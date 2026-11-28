@@ -92,6 +92,85 @@ class Mips(tablegen.Extractor):
             return f"FromEnd({m[1]})"
         return super().print_name(method)
 
+    # How control leaves an instruction (MIPS's and microMIPS's alike: one
+    # list, one numbering).
+    GROUPS = [
+        "j",  # j: a jump
+        "jal",  # jal, jalx, bal, balc: a call
+        "bc",  # bc, b16: a jump
+        "beq",  # beq: a jump if both registers are $zero, else conditional
+        "bgezal",  # bgezal: a call if its register is $zero, else conditional
+        "call_if",  # bltzal, bgezall, the compact *zalc: conditional calls
+        "jr",  # jr: a return through $ra, else an indirect jump
+        "jalr",  # jalr: to $zero, a return through $ra or a jump; else a call
+        "jic",  # jic: a return through $ra with no offset, else a jump
+        "call_register",  # jialc, 16-bit jalr: an indirect call
+        "return",  # eret, deret, jraddiusp
+        "trap",  # break, sdbbp
+        "trap_if",  # teq, tge, ...: on a condition
+        "system_call",  # syscall
+    ]
+
+    def attributes(self, name):
+        """LL and SC are atomic and may order; SYNC orders; coprocessor 0's
+        moves, the TLB's, CACHE, WAIT, EI and DI, and the exception
+        returns are privileged; the branch-likelies' delay slots run only
+        if they're taken."""
+        base = re.sub(r"(_MMR6|_MMR2|_MM|_R6|64|16)+$", "", name)
+        a = 0
+        if re.fullmatch(r"(LL|SC|LLD|SCD|LLE|SCE|LLWP|SCWP|LLDP|SCDP)", base):
+            a |= 1 | 2
+        if base in ("SYNC", "SYNCI"):
+            a |= 2
+        if re.fullmatch(r"(D?M[FT]H?C0|TLB[A-Z]*|CACHE|CACHEE|WAIT|EI|DI|ERET|ERETNC|DERET|RDPGPR|WRPGPR)", base):
+            a |= 4
+        if re.fullmatch(r"B(EQ|NE|LEZ|GTZ|LTZ|GEZ|LTZAL|GEZAL)L|BC[12][TF]L", base):
+            a |= 16
+        return a
+
+    def memory_size(self, name):
+        """The loads' and stores' sizes, by their names (`LW` 4, `LBU16_MM`
+        1, `LDC1` 8); the unaligned halves' (`LWL`), and MSA's, aren't
+        known."""
+        base = re.sub(r"(_MMR6|_MMR2|_MM|_R6|_E|E|64|16)+$", "", name)
+        m = re.fullmatch(r"(?:L|S)([BHWD])U?(?:X|XC1)?", base) or re.fullmatch(
+            r"(?:LL|SC)(D?)", base
+        )
+        if m:
+            k = m.group(1)
+            return {"B": 1, "H": 2, "W": 4, "D": 8, "": 4}[k]
+        m = re.fullmatch(r"(?:L|S)([WD])C[123]", base)
+        if m:
+            return 4 if m.group(1) == "W" else 8
+        return 0
+
+    def group(self, name):
+        base = re.sub(r"(?:_MMR6|_MMR2|_MM|_R6|_HB|64)+$", "", name)
+        groups = {
+            "J": "j",
+            "JAL": "jal", "JALS": "jal", "JALX": "jal", "BAL": "jal", "BALC": "jal",
+            "BC": "bc", "B16": "bc", "BC16": "bc",
+            "BEQ": "beq",
+            "BGEZAL": "bgezal", "BGEZALS": "bgezal",
+            "BLTZAL": "call_if", "BLTZALS": "call_if", "BGEZALL": "call_if", "BLTZALL": "call_if",
+            "BEQZALC": "call_if", "BNEZALC": "call_if", "BLEZALC": "call_if",
+            "BGEZALC": "call_if", "BGTZALC": "call_if", "BLTZALC": "call_if",
+            "JR": "jr", "JR16": "jr", "JRC16": "jr",
+            "JALR": "jalr", "JALRS": "jalr", "JALRC": "jalr",
+            "JIC": "jic",
+            "JIALC": "call_register", "JALR16": "call_register", "JALRS16": "call_register",
+            "JALRC16": "call_register",
+            "ERET": "return", "ERETNC": "return", "DERET": "return",
+            "JRADDIUSP": "return", "JRCADDIUSP": "return",
+            "BREAK": "trap", "BREAK16": "trap", "SDBBP": "trap", "SDBBP16": "trap",
+            "SYSCALL": "system_call",
+        }
+        if base in groups:
+            return groups[base]
+        if re.fullmatch(r"T(EQ|GE|GEU|LT|LTU|NE)I?(U)?", base):
+            return "trap_if"
+        return None
+
     def reg_of(self, name):
         r = self.d.get(name)
         if not r or "HWEncoding" not in r:
@@ -239,7 +318,11 @@ class Mips(tablegen.Extractor):
 class MicroMips(Mips):
     """microMIPS's instructions: LLVM's microMIPS decoder tables, which it
     tries (each of 16-bit instructions, then of 32-bit ones) in this
-    order."""
+    order. Its opcodes are numbered from 0x8000 (MIPS's below), its
+    operand names as MIPS's go on."""
+
+    OPCODE_BASE = 0x8000
+    CONTINUES_OPERAND_NAMES = True
 
     NAMESPACES = [
         "MicroMipsR6",

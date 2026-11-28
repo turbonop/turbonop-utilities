@@ -53,6 +53,45 @@ class RiscV(tablegen.Extractor):
             or "vendor" in feature_record.lower()
         )
 
+    SYSTEM_REGISTERS = ["FFLAGS", "FRM"]
+
+    def memory_size(self, name):
+        """The scalar loads' and stores' sizes, by their names' widths
+        (`LW`, `C_SD`, `FLQ`, `AMOADD_W`, `LR_D`, `SC_Q`); vector ones'
+        aren't constant."""
+        import re
+
+        n = re.sub(r"^C_", "", name)
+        m = re.fullmatch(r"(?:L|S|FL|FS)([BHWDQ])U?(?:SP)?", n)
+        if not m:
+            m = re.fullmatch(r"(?:AMO[A-Z]+|LR|SC)_([BHWDQ])(?:_AQ|_RL|_AQ_RL)?", n)
+        if not m:
+            return 0
+        return {"B": 1, "H": 2, "W": 4, "D": 8, "Q": 16}[m.group(1)]
+
+    def attributes(self, name):
+        """The atomic memory operations, LR, and SC are atomic and may
+        order (their aq and rl bits); fences order; the trap returns,
+        `wfi`, and the supervisor's fences are privileged."""
+        a = 0
+        if name.startswith(("AMO", "LR_", "SC_", "C_AMO")):
+            a |= 1 | 2
+        if name.startswith(("FENCE", "NTL", "C_NTL")) and not name.startswith("FENCE_I"):
+            a |= 2
+        if name in ("MRET", "SRET", "DRET", "MNRET", "WFI") or name.startswith(("SFENCE", "HFENCE", "HINVAL", "SINVAL")):
+            a |= 4
+        return a
+
+    def memory_operands(self, r, names):
+        """A memory access's base written alone: `rs1`, every RISC-V
+        memory instruction's (atomics' `(rs1)`, vector loads' and
+        stores')."""
+        # (Not the shadow stack's: its address is SSP's, rs1 what's pushed
+        # or checked.)
+        if r["AsmString"].lstrip("c.").startswith(("sspush", "sspopchk")):
+            return None
+        return (names.index("rs1"), None) if "rs1" in names else None
+
     def reg_of(self, name):
         """A register record's (file, number): X (GPRs, their FP views
         in Zfinx, pairs by their first), F, V (groups by their first)."""

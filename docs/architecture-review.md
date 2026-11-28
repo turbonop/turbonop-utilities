@@ -40,6 +40,13 @@ a better interface.
   be? Rename it.
 - Generated names may be ugly; is their noise trimmed only where nothing
   is lost (Arm's trailing `_`; `Opcode::name` keeps Arm's spelling)?
+- Is anything chosen by a name at run time (`match i.name()`,
+  `operand("rs1")`, `features.contains("booke")`)? A generated constant
+  should say it, compared as a number; strings are for input and final
+  text.
+- Does a rename cross an open pull request? Each passes CI alone and
+  main breaks once both land (#109 and #110): rebuild the other on the
+  renamed main before it merges.
 
 ## Layering
 

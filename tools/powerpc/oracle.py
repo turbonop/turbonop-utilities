@@ -1,4 +1,4 @@
-"""Writes crates/isa/powerpc/tests/golden.txt: LLVM's text (llvm-objdump
+"""Writes crates/isa/powerpc/tests/data/golden.txt: LLVM's text (llvm-objdump
 -d) for encodings of each PowerPC instruction hexcavator's decoder knows (up to
 four of each, their operand bits random), and for random words and
 prefixed pairs, on 64-bit little- and big-endian and 32-bit big-endian
@@ -219,7 +219,7 @@ def main():
                 text = "<unknown>"
             lines.append(f"{mode} {size} {w:0{size * 2}x} {at:x}\t{text}")
             at += size
-    path = os.path.join(crate, "tests", "golden.txt")
+    path = os.path.join(crate, "tests", "data", "golden.txt")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     open(path, "w", newline="\n").write("\n".join(lines) + "\n")
 

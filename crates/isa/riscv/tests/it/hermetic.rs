@@ -1,13 +1,11 @@
 //! Hermetic tests: a few encodings of each kind, as LLVM writes them.
 
-use alloc::string::String;
-
-use crate::format::format;
-use crate::{Features, decode};
+use turbonop_riscv::format::format;
+use turbonop_riscv::{Features, decode};
 
 fn text(bytes: &[u8], rv64: bool) -> String {
     let f = Features::standard(rv64);
-    let i = decode(bytes, &f).unwrap_or_else(|| panic!("{bytes:02x?}: doesn't decode"));
+    let i = decode(bytes, &f).unwrap_or_else(|e| panic!("{bytes:02x?}: {e}"));
     format(&i, 0x1000, &f)
 }
 
@@ -54,6 +52,6 @@ fn features_from_arch() {
     assert!(!g.rv64());
     // sh1add a0, a1, a2 (Zba): not rv64gc's.
     let sh1add = 0x20C5_A533u32.to_le_bytes();
-    assert!(decode(&sh1add, &f).is_none());
+    assert!(decode(&sh1add, &f).is_err());
     assert_eq!(text(&sh1add, true), "sh1add\ta0, a1, a2");
 }

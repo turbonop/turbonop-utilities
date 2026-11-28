@@ -1,4 +1,4 @@
-"""Writes crates/isa/loongarch/tests/golden.txt: LLVM's text (llvm-objdump
+"""Writes crates/isa/loongarch/tests/data/golden.txt: LLVM's text (llvm-objdump
 -d) for encodings of each LoongArch instruction hexcavator's decoder knows (up
 to four of each, their operand bits random), and for random words, on
 LA32 and LA64; `<unknown>` where LLVM decodes nothing.
@@ -120,7 +120,7 @@ def main():
         for k, w in enumerate(ws):
             at = 4 * k
             lines.append(f"{base} {w:08x} {at:x}\t{got.get(at, '<missing>')}")
-    path = os.path.join(crate, "tests", "golden.txt")
+    path = os.path.join(crate, "tests", "data", "golden.txt")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     open(path, "w", newline="\n").write("\n".join(lines) + "\n")
 

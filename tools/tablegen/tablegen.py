@@ -37,6 +37,61 @@ def flatten_dag_defs(x, out):
         out.append(x["def"])
 
 
+# LLVM's instruction flags (`MCID::` names), in the order of their bits
+# (turbonop-tablegen's `flag` constants).
+INSTRUCTION_FLAGS = [
+    "Branch",
+    "Call",
+    "Return",
+    "IndirectBranch",
+    "Barrier",
+    "Terminator",
+    "Trap",
+    "MayLoad",
+    "MayStore",
+    "UnmodeledSideEffects",
+    "MayRaiseFPException",
+]
+MEMORY_FLAGS = 1 << 7 | 1 << 8
+
+
+def instruction_info(path):
+    """LLVM's generated instruction descriptions (`llvm-tblgen
+    -gen-instr-info`): each instruction's (flags, implicit uses, implicit
+    defs), by name, as the machine-code layer has them (with what LLVM
+    infers from patterns: the records' dump has only what they set)."""
+    text = open(path, encoding="utf-8").read()
+    # The implicit registers, one array: `/* offset */ NS::R, NS::R, ...`.
+    start = text.index("ImplicitOps")
+    start = text.index("{", text.index("Descs = {", start))
+    regs = []
+    for m in re.finditer(r"/\* (\d+) \*/((?: \w+::\w+,)*)", text):
+        k = int(m.group(1))
+        names = re.findall(r"\w+::(\w+)", m.group(2))
+        if names:
+            del regs[k:]
+            regs.extend(names)
+    out = {}
+    row = re.compile(
+        r"\{ \d+,\s*\d+,\s*\d+,\s*\d+,\s*\d+,\s*(\d+),\s*(\d+),\s*\w+ \+ \d+,\s*(\d+),"
+        r"\s*([^,]+), 0x[0-9a-fA-F]+ULL \},\s*// (\w+)"
+    )
+    for m in row.finditer(text):
+        uses, defs, at, flags, name = int(m[1]), int(m[2]), int(m[3]), m[4], m[5]
+        out[name] = (
+            set(re.findall(r"MCID::(\w+)", flags)),
+            regs[at : at + uses],
+            regs[at + uses : at + uses + defs],
+        )
+    return out
+# The file of registers no other file has.
+SYSTEM = "SYSTEM"
+# The operand names of the target made last (a target that continues
+# them starts from them).
+LAST_OPERAND_NAMES = {}
+LAST_SYSTEM_REGISTERS = []
+
+
 class Extractor:
     def __init__(self, d):
         self.d = d
@@ -56,6 +111,14 @@ class Extractor:
         self.class_index = {}
         self.insts = []
         self.inst_index = {}
+        # Registers no file has, which instructions read and write
+        # implicitly (RISC-V's VL, PowerPC's LR): each a number in the
+        # target's system file, after its others.
+        self.system_registers = list(self.SYSTEM_REGISTERS)
+        if self.CONTINUES_OPERAND_NAMES:
+            for r in LAST_SYSTEM_REGISTERS:
+                if r not in self.system_registers:
+                    self.system_registers.append(r)
         # (A target whose encodings number their bits from the top, as
         # PowerPC's do: `Inst{0}` the most significant.)
         self.reversed_bits = any(
@@ -75,6 +138,36 @@ class Extractor:
     SPACES = {}
     PRINTS = {}
     SOURCE = ""
+    # What the target's opcodes are numbered from (a second target of one
+    # crate's numbered apart: microMIPS's from 0x8000), and whether its
+    # operand names go on numbering a target made before it (one name,
+    # one number, in both).
+    OPCODE_BASE = 0
+    CONTINUES_OPERAND_NAMES = False
+    # Registers no file has that the target's crate names whether or not
+    # an instruction's description does (RISC-V's FFLAGS).
+    SYSTEM_REGISTERS = []
+
+    # The groups instructions are in (a target's: what its crate matches
+    # on, as numbers, where an instruction's name would say): in a fixed
+    # order, so that two targets of one crate number them alike.
+    GROUPS = []
+
+    def group(self, name):
+        """An instruction's group (one of GROUPS), by its name; None if
+        none."""
+        return None
+
+    def memory_size(self, name):
+        """How many bytes an instruction's memory operand accesses, as the
+        target says by its name (0: not known)."""
+        return 0
+
+    def attributes(self, name):
+        """An instruction's attributes the target decides by its name, as
+        tables are made (turbonop-tablegen's `attribute` bits: 1 atomic,
+        2 may order memory, 4 privileged)."""
+        return 0
 
     def standard(self, feature_record):
         """Whether a feature is one to decode with (not a vendor's, not
@@ -489,8 +582,24 @@ class Extractor:
             if a in index_of and b in index_of and index_of[a] < index_of[b]:
                 ties.append((index_of[a], index_of[b]))
         self.inst_index[n] = len(self.insts)
+        mc_flags, mc_uses, mc_defs = self.instruction_info[n]
+        flags = 0
+        for bit, field in enumerate(INSTRUCTION_FLAGS):
+            if field in mc_flags:
+                flags |= 1 << bit
+        implicit_defs = [self.implicit_reg(x) for x in mc_defs]
+        implicit_uses = [self.implicit_reg(x) for x in mc_uses]
+        memory = self.memory_operand(r, names) if flags & MEMORY_FLAGS else None
+        if memory is not None:
+            memory = (memory[0], memory[1], self.memory_size(n))
         self.insts.append(
             {
+                "attributes": self.attributes(n),
+                "group": self.group_number(n),
+                "flags": flags,
+                "implicit_defs": implicit_defs,
+                "implicit_uses": implicit_uses,
+                "memory": memory,
                 "name": n,
                 "size": r["Size"],
                 "space": self.NAMESPACES.index(r["DecoderNamespace"]),
@@ -720,9 +829,44 @@ class Extractor:
             raise ValueError(f"print method {method}")
         return p
 
+    def group_number(self, name):
+        """An instruction's group's number: 1 on, by GROUPS; 0 none."""
+        g = self.group(name)
+        if g is None:
+            return 0
+        return self.GROUPS.index(g) + 1
+
     def reg_s(self, reg):
         file, n = reg
+        if file == SYSTEM:
+            return f"Reg::new({len(self.FILES)}, {n})"
         return f"Reg::new({self.FILES[file]}, {n})"
+
+    def implicit_reg(self, name):
+        """An implicit register's (file, number): its file's, or, if no
+        file has it, its number among the system registers."""
+        reg = self.reg_of(name)
+        if reg is not None:
+            return reg
+        if name not in self.system_registers:
+            self.system_registers.append(name)
+        return (SYSTEM, self.system_registers.index(name))
+
+    def memory_operand(self, r, names):
+        """A memory access's operands, (base, offset) by index (offset
+        None if it has none; a register offset is an index), as its
+        syntax writes them: `$offset($base)`; else as the target says
+        (`memory_operands`). None if neither."""
+        m = re.search(r"\$\{?(\w+)\}?\(\$\{?(\w+)\}?\)", r["AsmString"])
+        if m and m.group(1) in names and m.group(2) in names:
+            return (names.index(m.group(2)), names.index(m.group(1)))
+        return self.memory_operands(r, names)
+
+    def memory_operands(self, r, names):
+        """A target's memory operands its syntax doesn't write as
+        `$offset($base)` (RISC-V's atomics' `(rs1)`, LoongArch's `rj,
+        si12`): (base, offset or None) by index, or None."""
+        return None
 
     def emit(self):
         L = []
@@ -775,6 +919,7 @@ class Extractor:
         # Each list of operands once (most instructions share theirs with
         # others): a static the instructions refer to.
         op_lists = {}
+        self.operand_names = dict(LAST_OPERAND_NAMES) if self.CONTINUES_OPERAND_NAMES else {}
         w("pub static INSTRUCTIONS: &[Inst] = &[")
         for i in self.insts:
             ops = []
@@ -785,17 +930,24 @@ class Extractor:
                     segs = []
                 segs_s = ", ".join(f"({a}, {b}, {c})" for a, b, c in segs)
                 tie_s = f"Some({tie})" if tie is not None else "None"
+                op_id = self.operand_names.setdefault(name, len(self.operand_names))
                 ops.append(
-                    f"Op {{ name: {json.dumps(name)}, kind: {kind}, fields: &[{segs_s}], "
+                    f"Op {{ name: {json.dumps(name)}, id: {op_id}, kind: {kind}, fields: &[{segs_s}], "
                     f"constant: {const}, tied: {tie_s} }}"
                 )
             ops_s = ", ".join(ops)
             n = op_lists.setdefault(ops_s, len(op_lists))
             if len(i["name"]) > 255:
                 raise ValueError(f"{i['name']}: a name longer than 255")
+            regs = lambda rs: "&[" + ", ".join(self.reg_s(x) for x in rs) + "]"
+            mem = i["memory"]
+            mem_s = "None" if mem is None else f"Some(({mem[0]}, {255 if mem[1] is None else mem[1]}, {mem[2]}))"
             w(
                 f"    inst! {{ name: {json.dumps(i['name'])}, size: {i['size']}, space: {i['space']}, "
                 f"mask: {i['mask']:#x}, value: {i['value']:#x}, pred: {i['pred']}, defs: {i['defs']}, "
+                f"flags: {i['flags']:#x}, attributes: {i['attributes']}, group: {i['group']}, "
+                f"implicit_defs: {regs(i['implicit_defs'])}, "
+                f"implicit_uses: {regs(i['implicit_uses'])}, memory: {mem_s}, "
                 f"asm: {json.dumps(i['asm'])}, ops: &OPS{n} }},"
             )
         w("];")
@@ -902,7 +1054,79 @@ class Extractor:
         w("    starts64: STARTS64,")
         w(f"    key64: &{self.KEY64},")
         w(f"    spaces: &{self.space_preds},")
+        w("    system_registers: &SYSTEM_REGISTERS,")
         w("};")
+        w("")
+        w(f"pub static SYSTEM_REGISTERS: [&str; {len(self.system_registers)}] = {json.dumps(self.system_registers)};")
+        w("")
+        if len(self.operand_names) > 256:
+            raise ValueError(f"{len(self.operand_names)} operand names: more than a u8 numbers")
+        w("/// Every feature, by its name (as LLVM's `-mattr` names it).")
+        w("pub mod feature_ids {")
+        w("    use crate::FeatureId;")
+        seen = {}
+        for k, (name, _) in enumerate(self.feature_list):
+            # (A feature with no name, PowerPC's: none to call it by.)
+            if not name:
+                continue
+            c = re.sub(r"[^A-Za-z0-9_]", "_", name).upper()
+            if c[0].isdigit():
+                c = "_" + c
+            while c in seen:
+                c += "_"
+            seen[c] = name
+            w(f"    /// `{name}`.")
+            w(f"    pub const {c}: FeatureId = FeatureId({k});")
+        w("}")
+        w("")
+        w("/// Every operand's name, as instructions' syntax names them.")
+        w("pub mod operand_names {")
+        w("    use crate::OperandName;")
+        seen = {}
+        for name, k in self.operand_names.items():
+            c = re.sub(r"[^A-Za-z0-9_]", "_", name).upper()
+            if c[0].isdigit():
+                c = "_" + c
+            # (Names alike but for case, `RA` and `ra`: the later's own.)
+            while c in seen:
+                c += "_"
+            seen[c] = name
+            w(f"    /// `{name}`.")
+            w(f"    pub const {c}: OperandName = OperandName({k});")
+        w("}")
+        w("")
+        if len(self.GROUPS) > 255:
+            raise ValueError("more than 255 groups")
+        w("/// Every group an instruction may be in (`Instruction::group`).")
+        w("pub mod groups {")
+        if self.GROUPS:
+            w("    use crate::Group;")
+        for k, g in enumerate(self.GROUPS):
+            w(f"    /// `{g}`.")
+            w(f"    pub const {g.upper()}: Group = Group({k + 1});")
+        w("}")
+        w("")
+        w("/// Each system register's number (its `Reg::n` in the system file).")
+        w("pub mod system_register_ids {")
+        for k, name in enumerate(self.system_registers):
+            w(f"    /// `{name}`.")
+            w(f"    pub const {re.sub(r'[^A-Za-z0-9_]', '_', name).upper()}: u8 = {k};")
+        w("}")
+        w("")
+        w("/// Every opcode, named for its instruction in LLVM's records.")
+        w("pub mod opcodes {")
+        w("    use crate::Opcode;")
+        seen = {}
+        for k, i in enumerate(self.insts):
+            c = re.sub(r"[^A-Za-z0-9_]", "_", i["name"]).upper()
+            if c[0].isdigit():
+                c = "_" + c
+            if c in seen:
+                raise ValueError(f"{i['name']} and {seen[c]}: the same constant")
+            seen[c] = i["name"]
+            w(f"    /// `{i['name']}`.")
+            w(f"    pub const {c}: Opcode = Opcode({k + self.OPCODE_BASE:#x});")
+        w("}")
         w("")
         self.emit_more(w)
         return "\n".join(L)
@@ -916,12 +1140,20 @@ class Skip(Exception):
 
 
 def main(extractor):
-    """Runs an extractor class: `<records .json> <out tables.rs>`."""
+    """Runs an extractor class: `<records .json> <out tables.rs>`; the
+    target's instruction descriptions (`llvm-tblgen -gen-instr-info`)
+    beside the records, `<records>.instrinfo.inc`."""
     src, out = sys.argv[1], sys.argv[2]
     d = json.load(open(src, encoding="utf-8"))
     E = extractor(d)
+    E.instruction_info = instruction_info(re.sub(r"\.json$", "", src) + ".instrinfo.inc")
     E.run()
-    open(out, "w", encoding="utf-8", newline="\n").write(E.emit())
+    # (Made before the file is opened: a failure leaves it as it was.)
+    text = E.emit()
+    open(out, "w", encoding="utf-8", newline="\n").write(text)
+    LAST_OPERAND_NAMES.clear()
+    LAST_OPERAND_NAMES.update(E.operand_names)
+    LAST_SYSTEM_REGISTERS[:] = E.system_registers
     reasons = {}
     for n, why in E.skipped.items():
         # (By the reason, its instruction's name aside: `X: operand y has

@@ -204,60 +204,14 @@ pub fn decode_riscv(
     address: u64,
     features: &turbonop_riscv::Features,
 ) -> Option<Insn> {
-    let i = turbonop_riscv::decode(bytes, features)?;
-    let (flow, target) = riscv_flow(&i, address, features);
+    let i = turbonop_riscv::decode(bytes, features).ok()?;
+    let f = i.flow(address, features);
     Some(Insn {
         address,
         len: i.size,
-        flow,
-        target,
+        flow: Flow::of(f),
+        target: f.direct_target(),
     })
-}
-
-/// How control leaves a RISC-V instruction (a compressed one by its full
-/// form), and a direct jump's, call's, or branch's target: `jal` to
-/// `zero` jumps, to another register calls; `jalr` to `zero` through
-/// `ra` or `t0` with no offset returns (as the return address stack's
-/// hints have it), else jumps, and to another register calls; the
-/// conditional branches branch; `ebreak` and `unimp` stop, as the trap
-/// returns (`mret`, `sret`, `dret`) leave.
-pub fn riscv_flow(
-    i: &turbonop_riscv::Instruction,
-    address: u64,
-    features: &turbonop_riscv::Features,
-) -> (Flow, Option<u64>) {
-    let full = turbonop_riscv::uncompress(i, features);
-    let i = full.as_ref().unwrap_or(i);
-    let reg = |n: &str| i.operand(n).and_then(turbonop_riscv::gpr_of);
-    let imm = |n: &str| i.operand(n).and_then(turbonop_riscv::Operand::imm);
-    let target = |n: &str| imm(n).map(|v| address.wrapping_add_signed(v));
-    match i.name() {
-        "JAL" => {
-            let flow = if reg("rd") == Some(0) {
-                Flow::Jump
-            } else {
-                Flow::Call
-            };
-            (flow, target("imm20"))
-        }
-        "JALR" => {
-            let rd = reg("rd");
-            let rs1 = reg("rs1");
-            if rd == Some(0) {
-                if matches!(rs1, Some(1 | 5)) && imm("imm12") == Some(0) {
-                    (Flow::Return, None)
-                } else {
-                    (Flow::Jump, None)
-                }
-            } else {
-                (Flow::Call, None)
-            }
-        }
-        "BEQ" | "BNE" | "BLT" | "BGE" | "BLTU" | "BGEU" => (Flow::Branch, target("imm12")),
-        "EBREAK" | "C_EBREAK" | "UNIMP" | "C_UNIMP" => (Flow::Stop, None),
-        "MRET" | "SRET" | "DRET" | "MNRET" => (Flow::Return, None),
-        _ => (Flow::Next, None),
-    }
 }
 
 /// The LoongArch instruction at the start of `bytes`, which is at
@@ -268,45 +222,15 @@ pub fn decode_loongarch(
     address: u64,
     features: &turbonop_loongarch::Features,
 ) -> Option<Insn> {
-    let i = turbonop_loongarch::decode(bytes, features)?;
-    let (flow, target) = loongarch_flow(&i, address);
+    let f = turbonop_loongarch::decode(bytes, features)
+        .ok()?
+        .flow(address);
     Some(Insn {
         address,
         len: 4,
-        flow,
-        target,
+        flow: Flow::of(f),
+        target: f.direct_target(),
     })
-}
-
-/// How control leaves a LoongArch instruction, and a direct jump's,
-/// call's, or branch's target: `b` jumps, `bl` calls; `jirl` to `$zero`
-/// through `$ra` with no offset returns (`ret`), else jumps (`jr`, a
-/// `call36` tail call), and to another register calls; the conditional
-/// branches (on registers, or on a condition flag) branch; `break`,
-/// `dbcl` and `ud` stop, as `ertn` (the exception return) leaves.
-pub fn loongarch_flow(i: &turbonop_loongarch::Instruction, address: u64) -> (Flow, Option<u64>) {
-    let reg = |n: &str| i.operand(n).and_then(turbonop_loongarch::gpr_of);
-    let imm = |n: &str| i.operand(n).and_then(turbonop_loongarch::Operand::imm);
-    let target = turbonop_loongarch::branch_target(i, address);
-    match i.name() {
-        "B" => (Flow::Jump, target),
-        "BL" => (Flow::Call, target),
-        "JIRL" => {
-            if reg("rd") != Some(0) {
-                (Flow::Call, None)
-            } else if reg("rj") == Some(1) && imm("imm16") == Some(0) {
-                (Flow::Return, None)
-            } else {
-                (Flow::Jump, None)
-            }
-        }
-        "BEQ" | "BNE" | "BLT" | "BGE" | "BLTU" | "BGEU" | "BEQZ" | "BNEZ" | "BCEQZ" | "BCNEZ" => {
-            (Flow::Branch, target)
-        }
-        "BREAK" | "DBCL" | "UD" => (Flow::Stop, None),
-        "ERTN" => (Flow::Return, None),
-        _ => (Flow::Next, None),
-    }
 }
 
 /// The PowerPC instruction at the start of `bytes`, which is at
@@ -318,64 +242,14 @@ pub fn decode_powerpc(
     address: u64,
     features: &turbonop_powerpc::Features,
 ) -> Option<Insn> {
-    let i = turbonop_powerpc::decode(bytes, big, features)?;
-    let (flow, target) = powerpc_flow(&i, address, features);
+    let i = turbonop_powerpc::decode(bytes, big, features).ok()?;
+    let f = i.flow(address, features);
     Some(Insn {
         address,
         len: i.size,
-        flow,
-        target,
+        flow: Flow::of(f),
+        target: f.direct_target(),
     })
-}
-
-/// How control leaves a PowerPC instruction, and a direct jump's, call's,
-/// or branch's target: `b` jumps, `bl` calls (and `bcl`, which `bcl 20,
-/// 31` uses to read the PC, calls the next instruction); a conditional
-/// branch (`bc`, `bdnz`) branches, unless its BO field says always (its
-/// bits 0x14), when it jumps; `blr` returns, `bctr` jumps through the
-/// count register, and their linking forms call; conditional ones of
-/// those branch (to no known target); `trap`, `attn`, and `stop` stop, as
-/// the interrupt returns (`rfid`, `hrfid`, ...) leave.
-pub fn powerpc_flow(
-    i: &turbonop_powerpc::Instruction,
-    address: u64,
-    features: &turbonop_powerpc::Features,
-) -> (Flow, Option<u64>) {
-    let target = turbonop_powerpc::branch_target(i, address, features);
-    let always = || {
-        i.operand("BO")
-            .and_then(turbonop_powerpc::Operand::imm)
-            .is_some_and(|bo| bo & 0x14 == 0x14)
-    };
-    let name = i.name();
-    // (The `-` and `+` hint forms: as the instruction.)
-    let base = name.trim_end_matches(['m', 'p']);
-    match base {
-        "B" | "BA" => (Flow::Jump, target),
-        "BL" | "BLA" | "gBCL" | "gBCLA" => (Flow::Call, target),
-        "gBC" | "gBCA" if always() => (Flow::Jump, target),
-        "gBC" | "gBCA" => (Flow::Branch, target),
-        "BLR" => (Flow::Return, None),
-        "BCTR" => (Flow::Jump, None),
-        "BLRL" | "BCTRL" | "gBCLRL" | "gBCCTRL" => (Flow::Call, None),
-        "gBCLR" if always() => (Flow::Return, None),
-        "gBCCTR" if always() => (Flow::Jump, None),
-        "gBCLR" | "gBCCTR" => (Flow::Branch, None),
-        "TRAP" | "ATTN" | "STOP" => (Flow::Stop, None),
-        "RFI" | "RFID" | "HRFID" | "RFCI" | "RFDI" | "RFMCI" | "RFEBB" => (Flow::Return, None),
-        // `bdnz` and `bdz` (on the count register): conditional; their
-        // linking forms call; their returns (`bdnzlr`) branch.
-        _ if base.starts_with("BDNZ") || base.starts_with("BDZ") => {
-            let rest = base.trim_start_matches("BDNZ").trim_start_matches("BDZ");
-            match rest {
-                "" | "A" => (Flow::Branch, target),
-                "L" | "LA" => (Flow::Call, target),
-                "LR" => (Flow::Branch, None),
-                _ => (Flow::Call, None),
-            }
-        }
-        _ => (Flow::Next, None),
-    }
 }
 
 /// The MIPS features code read as `mode` has: as llvm-objdump takes them
@@ -407,105 +281,17 @@ pub fn decode_mips(
     address: u64,
     features: &turbonop_mips::Features,
 ) -> Option<(Insn, bool)> {
-    let i = turbonop_mips::decode(bytes, big, features)?;
-    let (flow, target) = mips_flow(&i, address);
+    let i = turbonop_mips::decode(bytes, big, features).ok()?;
+    let f = i.flow(address);
     Some((
         Insn {
             address,
             len: u8::try_from(turbonop_mips::size(&i)).unwrap_or(4),
-            flow,
-            target,
+            flow: Flow::of(f),
+            target: f.direct_target(),
         },
-        turbonop_mips::has_delay_slot(&i),
+        f.delay != turbonop_isa::Delay::None,
     ))
-}
-
-/// How control leaves a MIPS instruction, and a direct jump's, call's, or
-/// branch's target: `j` jumps, `jal` and `bal` call (as the branches and
-/// links do, `bgezal`, Release 6's `balc` and `beqzalc`); `jr $ra`
-/// returns (and `jic $ra, 0`), `jr` to another register jumps, `jalr`
-/// calls; `beq $zero, $zero` (`b`) jumps, the other branches branch;
-/// `break` and `sdbbp` stop, as `eret` and `deret` leave. microMIPS's
-/// are as their standard forms (`jrc $ra` returns, `jalrs16` calls, `b16`
-/// jumps), and `jraddiusp` returns.
-pub fn mips_flow(i: &turbonop_mips::Instruction, address: u64) -> (Flow, Option<u64>) {
-    let target = turbonop_mips::branch_target(i, address);
-    let reg = |k: usize| i.operands().get(k).and_then(|o| turbonop_mips::gpr_of(*o));
-    let name = match i.name() {
-        "J_MM" => "J",
-        "JAL_MM" | "JALS_MM" | "JALX_MM" => "JAL",
-        "B16_MM" | "BC16_MMR6" | "BC_MMR6" => "BC",
-        "BALC_MMR6" => "BALC",
-        "BEQ_MM" => "BEQ",
-        "BGEZAL_MM" | "BGEZALS_MM" => "BGEZAL",
-        "BLTZAL_MM" | "BLTZALS_MM" => "BLTZAL",
-        "BEQZALC_MMR6" => "BEQZALC",
-        "BNEZALC_MMR6" => "BNEZALC",
-        "BLEZALC_MMR6" => "BLEZALC",
-        "BGEZALC_MMR6" => "BGEZALC",
-        "BGTZALC_MMR6" => "BGTZALC",
-        "BLTZALC_MMR6" => "BLTZALC",
-        "JR_MM" | "JR16_MM" | "JRC16_MM" | "JRC16_MMR6" | "JR_HB_MM" => "JR",
-        "JALR_MM" | "JALRS_MM" | "JALRC_MMR6" | "JALR_HB_MM" | "JALRC_HB_MMR6" => "JALR",
-        "JIC_MMR6" => "JIC",
-        "JIALC_MMR6" => "JIALC",
-        "BREAK_MM" | "BREAK16_MM" | "BREAK16_MMR6" | "BREAK_MMR6" => "BREAK",
-        "SDBBP_MM" | "SDBBP16_MM" | "SDBBP16_MMR6" | "SDBBP_MMR6" => "SDBBP",
-        "ERET_MM" | "ERET_MMR6" | "ERETNC_MMR6" => "ERET",
-        "DERET_MM" | "DERET_MMR6" => "DERET",
-        // (16-bit calls through a register, linking $ra; returns that pop
-        // the stack.)
-        "JALR16_MM" | "JALRS16_MM" | "JALRC16_MMR6" => return (Flow::Call, None),
-        "JRADDIUSP" | "JRCADDIUSP_MMR6" => return (Flow::Return, None),
-        other => other,
-    };
-    match name {
-        "J" => (Flow::Jump, target),
-        "JAL" | "JALX" | "BAL" | "BALC" => (Flow::Call, target),
-        "BC" => (Flow::Jump, target),
-        "BEQ" | "BEQ64" if reg(0) == Some(0) && reg(1) == Some(0) => (Flow::Jump, target),
-        "BGEZAL" if reg(0) == Some(0) => (Flow::Call, target),
-        "BGEZAL" | "BLTZAL" | "BGEZALL" | "BLTZALL" | "BEQZALC" | "BNEZALC" | "BLEZALC"
-        | "BGEZALC" | "BGTZALC" | "BLTZALC" => (Flow::Call, target),
-        "JR" | "JR64" | "JR_HB" | "JR_HB64" | "JR_HB_R6" | "JR_HB64_R6" => (
-            if reg(0) == Some(31) {
-                Flow::Return
-            } else {
-                Flow::Jump
-            },
-            None,
-        ),
-        "JALR" | "JALR64" | "JALR_HB" | "JALR_HB64" => {
-            if reg(0) == Some(0) {
-                (
-                    if reg(1) == Some(31) {
-                        Flow::Return
-                    } else {
-                        Flow::Jump
-                    },
-                    None,
-                )
-            } else {
-                (Flow::Call, None)
-            }
-        }
-        "JIC" | "JIC64" => {
-            let off = i.operands().get(1).and_then(|o| o.imm());
-            (
-                if reg(0) == Some(31) && off == Some(0) {
-                    Flow::Return
-                } else {
-                    Flow::Jump
-                },
-                None,
-            )
-        }
-        "JIALC" | "JIALC64" => (Flow::Call, None),
-        "BREAK" | "SDBBP" | "SDBBP_R6" => (Flow::Stop, None),
-        "ERET" | "ERETNC" | "DERET" => (Flow::Return, None),
-        _ if target.is_some() => (Flow::Branch, target),
-        _ => (Flow::Next, None),
-    }
 }
 
 /// Moves each delayed branch's flow to its delay slot (`delayed[k]`: the

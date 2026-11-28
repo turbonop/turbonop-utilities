@@ -546,7 +546,9 @@ fn thumb(code: &[u8], address: u64, bias: u64, out: &mut Vec<CodeRef>) {
 }
 
 fn riscv(code: &[u8], address: u64, rv64: bool, out: &mut Vec<CodeRef>) {
-    use turbonop_riscv::Operand;
+    use turbonop_riscv::opcodes as op;
+    use turbonop_riscv::operand_names::{IMM12, IMM20, RD, RS1};
+    use turbonop_riscv::{Operand, OperandName};
     let features = turbonop_riscv::Features::standard(rv64);
     // Each register's upper part (from AUIPC or LUI), and its address
     // (from an ADDI to an upper part), until it's written.
@@ -557,37 +559,37 @@ fn riscv(code: &[u8], address: u64, rv64: bool, out: &mut Vec<CodeRef>) {
     let mut at = 0usize;
     while at < code.len() {
         let pc = address.wrapping_add(at as u64);
-        let Some(compact) = turbonop_riscv::decode(&code[at..], &features) else {
+        let Ok(compact) = turbonop_riscv::decode(&code[at..], &features) else {
             return;
         };
         at += usize::from(compact.size);
         let full = turbonop_riscv::uncompress(&compact, &features);
         let i = full.as_ref().unwrap_or(&compact);
-        let x = |n: &str| {
+        let x = |n: OperandName| {
             i.operand(n)
                 .and_then(turbonop_riscv::gpr_of)
                 .map(usize::from)
         };
-        let imm = |n: &str| i.operand(n).and_then(Operand::imm);
+        let imm = |n: OperandName| i.operand(n).and_then(Operand::imm);
         let mut push = |to: u64, via: Via| out.push(CodeRef { from: pc, to, via });
-        let name = i.name();
+        let opcode = i.opcode();
         // What the instruction leaves in its destination: an upper part,
         // an address, or neither.
         let mut set_upper = None;
         let mut set_addr = None;
-        match name {
-            "AUIPC" | "LUI" => {
+        match opcode {
+            op::AUIPC | op::LUI => {
                 // (The upper 20 bits, sign-extended from bit 31.)
                 let hi = sext(
-                    u32::try_from(imm("imm20").unwrap_or(0)).unwrap_or(0) << 12,
+                    u32::try_from(imm(IMM20).unwrap_or(0)).unwrap_or(0) << 12,
                     32,
                 );
-                let base = if name == "AUIPC" { pc } else { 0 };
+                let base = if opcode == op::AUIPC { pc } else { 0 };
                 set_upper = Some(wrap(base.wrapping_add_signed(hi)));
             }
-            "JAL" => {
-                if let Some(off) = imm("imm20") {
-                    let via = if x("rd") == Some(0) {
+            op::JAL => {
+                if let Some(off) = imm(IMM20) {
+                    let via = if x(RD) == Some(0) {
                         Via::Jump
                     } else {
                         Via::Call
@@ -595,14 +597,14 @@ fn riscv(code: &[u8], address: u64, rv64: bool, out: &mut Vec<CodeRef>) {
                     push(wrap(pc.wrapping_add_signed(off)), via);
                 }
             }
-            "BEQ" | "BNE" | "BLT" | "BGE" | "BLTU" | "BGEU" => {
-                if let Some(off) = imm("imm12") {
+            op::BEQ | op::BNE | op::BLT | op::BGE | op::BLTU | op::BGEU => {
+                if let Some(off) = imm(IMM12) {
                     push(wrap(pc.wrapping_add_signed(off)), Via::Jump);
                 }
             }
-            "JALR" => {
-                if let (Some(b), Some(off)) = (x("rs1").and_then(|r| upper[r]), imm("imm12")) {
-                    let via = if x("rd") == Some(0) {
+            op::JALR => {
+                if let (Some(b), Some(off)) = (x(RS1).and_then(|r| upper[r]), imm(IMM12)) {
+                    let via = if x(RD) == Some(0) {
                         Via::Jump
                     } else {
                         Via::Call
@@ -610,17 +612,34 @@ fn riscv(code: &[u8], address: u64, rv64: bool, out: &mut Vec<CodeRef>) {
                     push(wrap(b.wrapping_add_signed(off)), via);
                 }
             }
-            "ADDI" => {
-                if let (Some(b), Some(off)) = (x("rs1").and_then(|r| upper[r]), imm("imm12")) {
+            op::ADDI => {
+                if let (Some(b), Some(off)) = (x(RS1).and_then(|r| upper[r]), imm(IMM12)) {
                     let to = wrap(b.wrapping_add_signed(off));
                     push(to, Via::AddressOf);
                     set_addr = Some(to);
                 }
             }
-            "LB" | "LH" | "LW" | "LD" | "LBU" | "LHU" | "LWU" | "SB" | "SH" | "SW" | "SD"
-            | "FLH" | "FLW" | "FLD" | "FLQ" | "FSH" | "FSW" | "FSD" | "FSQ" => {
-                let base = x("rs1").and_then(|r| upper[r].or(addrs[r]));
-                if let (Some(b), Some(off)) = (base, imm("imm12")) {
+            op::LB
+            | op::LH
+            | op::LW
+            | op::LD
+            | op::LBU
+            | op::LHU
+            | op::LWU
+            | op::SB
+            | op::SH
+            | op::SW
+            | op::SD
+            | op::FLH
+            | op::FLW
+            | op::FLD
+            | op::FLQ
+            | op::FSH
+            | op::FSW
+            | op::FSD
+            | op::FSQ => {
+                let base = x(RS1).and_then(|r| upper[r].or(addrs[r]));
+                if let (Some(b), Some(off)) = (base, imm(IMM12)) {
                     push(wrap(b.wrapping_add_signed(off)), Via::Address);
                 }
             }
@@ -651,6 +670,9 @@ fn riscv(code: &[u8], address: u64, rv64: bool, out: &mut Vec<CodeRef>) {
 /// `lu12i.w` (an absolute one), each with an `addi`, `ori`, load, store,
 /// or `jirl` (`call36`) after; and `pcaddi` (an address, PC-relative).
 fn loongarch(code: &[u8], address: u64, la64: bool, out: &mut Vec<CodeRef>) {
+    use turbonop_loongarch::OperandName;
+    use turbonop_loongarch::opcodes as op;
+    use turbonop_loongarch::operand_names::{RD, RJ};
     let features = if la64 {
         turbonop_loongarch::Features::la64()
     } else {
@@ -664,10 +686,10 @@ fn loongarch(code: &[u8], address: u64, la64: bool, out: &mut Vec<CodeRef>) {
     let wrap = |v: u64| if la64 { v } else { v & 0xFFFF_FFFF };
     for (n, w) in code.as_chunks::<4>().0.iter().enumerate() {
         let pc = address.wrapping_add(n as u64 * 4);
-        let Some(i) = turbonop_loongarch::decode(w, &features) else {
+        let Ok(i) = turbonop_loongarch::decode(w, &features) else {
             return;
         };
-        let x = |name: &str| {
+        let x = |name: OperandName| {
             i.operand(name)
                 .and_then(turbonop_loongarch::gpr_of)
                 .map(usize::from)
@@ -675,35 +697,49 @@ fn loongarch(code: &[u8], address: u64, la64: bool, out: &mut Vec<CodeRef>) {
         // (Each instruction here has one immediate.)
         let imm = i.operands().iter().find_map(|o| o.imm());
         let mut push = |to: u64, via: Via| out.push(CodeRef { from: pc, to, via });
-        let name = i.name();
+        let opcode = i.opcode();
         let mut set_upper = None;
         let mut set_addr = None;
-        match name {
-            "PCALAU12I" | "PCADDU12I" | "PCADDU18I" | "LU12I_W" => {
-                let (base, shift) = match name {
-                    "PCALAU12I" => (pc & !0xFFF, 12),
-                    "PCADDU18I" => (pc, 18),
-                    "PCADDU12I" => (pc, 12),
+        match opcode {
+            op::PCALAU12I | op::PCADDU12I | op::PCADDU18I | op::LU12I_W => {
+                let (base, shift) = match opcode {
+                    op::PCALAU12I => (pc & !0xFFF, 12),
+                    op::PCADDU18I => (pc, 18),
+                    op::PCADDU12I => (pc, 12),
                     _ => (0, 12),
                 };
                 let hi = imm.unwrap_or(0) << shift;
                 set_upper = Some(wrap(base.wrapping_add_signed(hi)));
             }
-            "PCADDI" => {
+            op::PCADDI => {
                 let to = wrap(pc.wrapping_add_signed(imm.unwrap_or(0) << 2));
                 push(to, Via::AddressOf);
                 set_addr = Some(to);
             }
-            "B" | "BL" | "BEQ" | "BNE" | "BLT" | "BGE" | "BLTU" | "BGEU" | "BEQZ" | "BNEZ"
-            | "BCEQZ" | "BCNEZ" => {
+            op::B
+            | op::BL
+            | op::BEQ
+            | op::BNE
+            | op::BLT
+            | op::BGE
+            | op::BLTU
+            | op::BGEU
+            | op::BEQZ
+            | op::BNEZ
+            | op::BCEQZ
+            | op::BCNEZ => {
                 if let Some(to) = turbonop_loongarch::branch_target(&i, pc) {
-                    let via = if name == "BL" { Via::Call } else { Via::Jump };
+                    let via = if opcode == op::BL {
+                        Via::Call
+                    } else {
+                        Via::Jump
+                    };
                     push(wrap(to), via);
                 }
             }
-            "JIRL" => {
-                if let (Some(b), Some(off)) = (x("rj").and_then(|r| upper[r]), imm) {
-                    let via = if x("rd") == Some(0) {
+            op::JIRL => {
+                if let (Some(b), Some(off)) = (x(RJ).and_then(|r| upper[r]), imm) {
+                    let via = if x(RD) == Some(0) {
                         Via::Jump
                     } else {
                         Via::Call
@@ -711,9 +747,9 @@ fn loongarch(code: &[u8], address: u64, la64: bool, out: &mut Vec<CodeRef>) {
                     push(wrap(b.wrapping_add_signed(off)), via);
                 }
             }
-            "ADDI_W" | "ADDI_D" | "ORI" => {
-                if let (Some(b), Some(off)) = (x("rj").and_then(|r| upper[r]), imm) {
-                    let to = if name == "ORI" {
+            op::ADDI_W | op::ADDI_D | op::ORI => {
+                if let (Some(b), Some(off)) = (x(RJ).and_then(|r| upper[r]), imm) {
+                    let to = if opcode == op::ORI {
                         b | off.cast_unsigned()
                     } else {
                         b.wrapping_add_signed(off)
@@ -723,10 +759,31 @@ fn loongarch(code: &[u8], address: u64, la64: bool, out: &mut Vec<CodeRef>) {
                     set_addr = Some(to);
                 }
             }
-            "LD_B" | "LD_H" | "LD_W" | "LD_D" | "LD_BU" | "LD_HU" | "LD_WU" | "ST_B" | "ST_H"
-            | "ST_W" | "ST_D" | "LDPTR_W" | "LDPTR_D" | "STPTR_W" | "STPTR_D" | "FLD_S"
-            | "FLD_D" | "FST_S" | "FST_D" | "VLD" | "VST" | "XVLD" | "XVST" | "PRELD" => {
-                let base = x("rj").and_then(|r| upper[r].or(addrs[r]));
+            op::LD_B
+            | op::LD_H
+            | op::LD_W
+            | op::LD_D
+            | op::LD_BU
+            | op::LD_HU
+            | op::LD_WU
+            | op::ST_B
+            | op::ST_H
+            | op::ST_W
+            | op::ST_D
+            | op::LDPTR_W
+            | op::LDPTR_D
+            | op::STPTR_W
+            | op::STPTR_D
+            | op::FLD_S
+            | op::FLD_D
+            | op::FST_S
+            | op::FST_D
+            | op::VLD
+            | op::VST
+            | op::XVLD
+            | op::XVST
+            | op::PRELD => {
+                let base = x(RJ).and_then(|r| upper[r].or(addrs[r]));
                 if let (Some(b), Some(off)) = (base, imm) {
                     push(wrap(b.wrapping_add_signed(off)), Via::Address);
                 }
@@ -770,6 +827,9 @@ fn powerpc(
     memory: &Memory<'_>,
     out: &mut Vec<CodeRef>,
 ) {
+    use turbonop_powerpc::OperandName;
+    use turbonop_powerpc::opcodes as op;
+    use turbonop_powerpc::operand_names::{D, RA, RB, RS, SI};
     let features = turbonop_powerpc::Features::standard(ppc64);
     // The link register, after a call (`bcl 20, 31, .+4`: the PC).
     let mut lr = None::<u64>;
@@ -783,7 +843,7 @@ fn powerpc(
     let mut at = 0usize;
     while at < code.len() {
         let pc = address.wrapping_add(at as u64);
-        let Some(i) = turbonop_powerpc::decode(&code[at..], big, &features) else {
+        let Ok(i) = turbonop_powerpc::decode(&code[at..], big, &features) else {
             // (A literal a call steps over, `bl .+8`, as PIC code reads its
             // address: on, after it.)
             match resume.filter(|&t| t > pc) {
@@ -795,19 +855,19 @@ fn powerpc(
             }
         };
         at += usize::from(i.size);
-        let reg = |name: &str| {
+        let reg = |name: OperandName| {
             i.operand(name)
                 .and_then(turbonop_powerpc::gpr_of)
                 .map(usize::from)
         };
-        let imm = |name: &str| i.operand(name).and_then(turbonop_powerpc::Operand::imm);
+        let imm = |name: OperandName| i.operand(name).and_then(turbonop_powerpc::Operand::imm);
         // (A load's or store's displacement and base.)
         let mem = turbonop_powerpc::memory(&i)
             .and_then(|(d, r)| Some((d, usize::from(turbonop_powerpc::gpr(r)?))));
         let mut push = |to: u64, via: Via| out.push(CodeRef { from: pc, to, via });
-        let name = i.name();
+        let opcode = i.opcode();
         let mut set = None;
-        let flow = turbonop_code::powerpc_flow(&i, pc, &features).0;
+        let flow = turbonop_code::Flow::of(i.flow(pc, &features));
         let next_lr = (flow == turbonop_code::Flow::Call).then(|| wrap(pc + 4));
         if let Some(to) = turbonop_powerpc::branch_target(&i, pc, &features) {
             push(
@@ -818,12 +878,38 @@ fn powerpc(
                     Via::Jump
                 },
             );
-        } else if name.starts_with('P') && name.ends_with("pc") {
+        } else if matches!(
+            opcode,
+            op::PADDISPC
+                | op::PADDIPC
+                | op::PLBZPC
+                | op::PLDPC
+                | op::PLFDPC
+                | op::PLFSPC
+                | op::PLHAPC
+                | op::PLHZPC
+                | op::PLWAPC
+                | op::PLWZPC
+                | op::PLXSDPC
+                | op::PLXSSPPC
+                | op::PLXVPPC
+                | op::PLXVPC
+                | op::PSTBPC
+                | op::PSTDPC
+                | op::PSTFDPC
+                | op::PSTFSPC
+                | op::PSTHPC
+                | op::PSTWPC
+                | op::PSTXSDPC
+                | op::PSTXSSPPC
+                | op::PSTXVPPC
+                | op::PSTXVPC
+        ) {
             // A prefixed PC-relative instruction: `pld`, `plwz`, `pstd`,
             // `paddi`, ... (its displacement the address's offset).
-            if let Some(d) = mem.map(|(d, _)| d).or_else(|| imm("SI")) {
+            if let Some(d) = mem.map(|(d, _)| d).or_else(|| imm(SI)) {
                 let to = wrap(pc.wrapping_add_signed(d));
-                if name.starts_with("PADDI") || name.starts_with("PLI") {
+                if matches!(opcode, op::PADDIPC | op::PADDISPC) {
                     push(to, Via::AddressOf);
                     set = Some((to, false));
                 } else {
@@ -831,15 +917,15 @@ fn powerpc(
                 }
             }
         } else {
-            match name {
-                "LIS" => {
-                    let hi = imm("D").unwrap_or(0) << 16;
+            match opcode {
+                op::LIS => {
+                    let hi = imm(D).unwrap_or(0) << 16;
                     set = Some((wrap(hi.cast_unsigned()), true));
                 }
-                "ADDIS" => {
+                op::ADDIS => {
                     // (RA r0 is read as 0: `lis`.)
-                    let ra = reg("RA");
-                    let hi = imm("D").unwrap_or(0) << 16;
+                    let ra = reg(RA);
+                    let hi = imm(D).unwrap_or(0) << 16;
                     let from = match ra {
                         Some(0) => Some(0),
                         Some(r) => known[r].map(|(v, _)| v),
@@ -847,20 +933,20 @@ fn powerpc(
                     };
                     set = from.map(|b| (wrap(b.wrapping_add_signed(hi)), true));
                 }
-                "MFLR" => set = lr.map(|v| (v, false)),
-                "ADD4" => {
-                    if let (Some(a), Some(b)) = (reg("RA"), reg("RB"))
+                op::MFLR => set = lr.map(|v| (v, false)),
+                op::ADD4 => {
+                    if let (Some(a), Some(b)) = (reg(RA), reg(RB))
                         && let (Some((x, _)), Some((y, _))) = (known[a], known[b])
                     {
                         set = Some((wrap(x.wrapping_add(y)), false));
                     }
                 }
-                "ADDI" | "ORI" => {
-                    let src = if name == "ORI" { reg("RS") } else { reg("RA") };
-                    if let (Some(r), Some(lo)) = (src, imm("D"))
+                op::ADDI | op::ORI => {
+                    let src = if opcode == op::ORI { reg(RS) } else { reg(RA) };
+                    if let (Some(r), Some(lo)) = (src, imm(D))
                         && let Some((b, upper)) = known[r]
                     {
-                        let to = if name == "ORI" {
+                        let to = if opcode == op::ORI {
                             b | (lo.cast_unsigned() & 0xFFFF)
                         } else {
                             b.wrapping_add_signed(lo)
@@ -879,7 +965,7 @@ fn powerpc(
                     // GOT entry (an address, which it takes) or of a
                     // literal (its value) from a register whose value is
                     // known.
-                    let load = matches!(name, "LWZ" | "LD");
+                    let load = matches!(opcode, op::LWZ | op::LD);
                     if let Some((d, r)) = mem
                         && let Some((b, upper)) = known[r]
                     {
@@ -916,7 +1002,7 @@ fn powerpc(
         }
         // (The link register: a call's return address; `mtlr` sets it to
         // what isn't followed.)
-        if next_lr.is_some() || name == "MTLR" {
+        if next_lr.is_some() || opcode == op::MTLR {
             lr = next_lr;
         }
         resume = turbonop_powerpc::branch_target(&i, pc, &features)
@@ -944,6 +1030,9 @@ fn mips(
     out: &mut Vec<CodeRef>,
 ) {
     use turbonop_code::Flow;
+    use turbonop_mips::OperandName;
+    use turbonop_mips::opcodes::{self as op, micromips as mm};
+    use turbonop_mips::operand_names::{BASE, IMM, IMM16, OFFSET, RS, RT, SHAMT};
     let features = turbonop_code::mips_features_in(arch, mode);
     let big = mode.big;
     let mips64 = arch == Arch::Mips64;
@@ -968,29 +1057,30 @@ fn mips(
     let mut at = 0usize;
     while at < code.len() {
         let pc = address.wrapping_add(at as u64);
-        let Some(i) = turbonop_mips::decode(&code[at..], big, &features) else {
+        let Ok(i) = turbonop_mips::decode(&code[at..], big, &features) else {
             break;
         };
         at += turbonop_mips::size(&i);
-        let reg = |name: &str| {
+        let reg = |name: OperandName| {
             i.operand(name)
                 .and_then(turbonop_mips::gpr_of)
                 .map(usize::from)
         };
-        let imm = |name: &str| i.operand(name).and_then(turbonop_mips::Operand::imm);
-        let (flow, target) = turbonop_code::mips_flow(&i, pc);
-        // (microMIPS's by their standard forms' names: their operands'
-        // are the same.)
-        let name = match i.name() {
-            "LUi_MM" | "LUI_MMR6" => "LUi",
-            "ADDiu_MM" => "ADDiu",
-            "ORi_MM" => "ORi",
-            "ADDu_MM" | "ADDU16_MM" => "ADDu",
-            "AUIPC_MMR6" => "AUIPC",
-            "ALUIPC_MMR6" => "ALUIPC",
-            "ADDIUPC_MM" | "ADDIUPC_MMR6" => "ADDIUPC",
-            "LWPC_MMR6" => "LWPC",
-            "LW_MM" | "LW16_MM" | "LWSP_MM" | "LWGP_MM" => "LW",
+        let imm = |name: OperandName| i.operand(name).and_then(turbonop_mips::Operand::imm);
+        let f = i.flow(pc);
+        let (flow, target) = (Flow::of(f), f.direct_target());
+        // (microMIPS's as their standard forms: their operands' are the
+        // same.)
+        let opcode = match i.opcode() {
+            mm::LUI_MM | mm::LUI_MMR6 => op::LUI,
+            mm::ADDIU_MM => op::ADDIU,
+            mm::ORI_MM => op::ORI,
+            mm::ADDU_MM | mm::ADDU16_MM => op::ADDU,
+            mm::AUIPC_MMR6 => op::AUIPC,
+            mm::ALUIPC_MMR6 => op::ALUIPC,
+            mm::ADDIUPC_MM | mm::ADDIUPC_MMR6 => op::ADDIUPC,
+            mm::LWPC_MMR6 => op::LWPC,
+            mm::LW_MM | mm::LW16_MM | mm::LWSP_MM | mm::LWGP_MM => op::LW,
             other => other,
         };
         // What it sets its destination to, and the registers whose values
@@ -1008,41 +1098,45 @@ fn mips(
                 },
             );
         } else {
-            match name {
-                "LUi" => {
+            match opcode {
+                op::LUI => {
                     let hi = sext(
-                        u32::try_from(imm("imm16").unwrap_or(0) & 0xFFFF).unwrap_or(0) << 16,
+                        u32::try_from(imm(IMM16).unwrap_or(0) & 0xFFFF).unwrap_or(0) << 16,
                         32,
                     );
                     set = Some(wrap(hi.cast_unsigned()));
                 }
-                "AUIPC" | "ALUIPC" => {
-                    let hi = imm("imm").unwrap_or(0) << 16;
-                    let base = if name == "ALUIPC" { pc & !0xFFFF } else { pc };
+                op::AUIPC | op::ALUIPC => {
+                    let hi = imm(IMM).unwrap_or(0) << 16;
+                    let base = if opcode == op::ALUIPC {
+                        pc & !0xFFFF
+                    } else {
+                        pc
+                    };
                     set = Some(wrap(base.wrapping_add_signed(hi)));
                 }
-                "ADDIUPC" => {
+                op::ADDIUPC => {
                     // (microMIPS's from its address's word.)
                     let base = if turbonop_mips::is_micromips(&i) {
                         pc & !3
                     } else {
                         pc
                     };
-                    let to = wrap(base.wrapping_add_signed(imm("imm").unwrap_or(0)));
+                    let to = wrap(base.wrapping_add_signed(imm(IMM).unwrap_or(0)));
                     push(to, Via::AddressOf);
                 }
-                "LWPC" | "LWUPC" | "LDPC" => {
-                    let base = if name == "LDPC" { pc & !7 } else { pc };
+                op::LWPC | op::LWUPC | op::LDPC => {
+                    let base = if opcode == op::LDPC { pc & !7 } else { pc };
                     push(
-                        wrap(base.wrapping_add_signed(imm("imm").unwrap_or(0))),
+                        wrap(base.wrapping_add_signed(imm(IMM).unwrap_or(0))),
                         Via::Address,
                     );
                 }
-                "ADDiu" | "DADDiu" | "ORi" => {
-                    if let (Some(r), Some(lo)) = (reg("rs"), imm("imm16"))
+                op::ADDIU | op::DADDIU | op::ORI => {
+                    if let (Some(r), Some(lo)) = (reg(RS), imm(IMM16))
                         && let Some(b) = known[r]
                     {
-                        let to = if name == "ORi" {
+                        let to = if opcode == op::ORI {
                             b | (lo.cast_unsigned() & 0xFFFF)
                         } else {
                             b.wrapping_add_signed(lo)
@@ -1051,19 +1145,19 @@ fn mips(
                         building[0] = Some(r);
                     }
                 }
-                "ADDu" | "DADDu" => {
-                    if let (Some(a), Some(b)) = (reg("rs"), reg("rt"))
+                op::ADDU | op::DADDU => {
+                    if let (Some(a), Some(b)) = (reg(RS), reg(RT))
                         && let (Some(x), Some(y)) = (known[a], known[b])
                     {
                         set = Some(wrap(x.wrapping_add(y)));
                         building[0] = Some(a);
                     }
                 }
-                "DSLL" | "DSLL32" => {
-                    if let (Some(r), Some(sa)) = (reg("rt"), imm("shamt"))
+                op::DSLL | op::DSLL32 => {
+                    if let (Some(r), Some(sa)) = (reg(RT), imm(SHAMT))
                         && let Some(b) = known[r]
                     {
-                        let sa = sa + if name == "DSLL32" { 32 } else { 0 };
+                        let sa = sa + if opcode == op::DSLL32 { 32 } else { 0 };
                         set = Some(b.checked_shl(u32::try_from(sa).unwrap_or(64)).unwrap_or(0));
                         building[0] = Some(r);
                     }
@@ -1071,20 +1165,20 @@ fn mips(
                 _ => {
                     // A load or store (`lw $2, %lo(x)($1)`), or a jump or call
                     // through a register whose value is known.
-                    if let (Some(r), Some(off)) = (reg("base"), imm("offset"))
+                    if let (Some(r), Some(off)) = (reg(BASE), imm(OFFSET))
                         && let Some(b) = known[r]
                     {
                         let at = wrap(b.wrapping_add_signed(off));
                         // (A GOT entry's load: its value, an address, as
                         // the register's.)
-                        match got(at).filter(|_| matches!(name, "LW" | "LD")) {
+                        match got(at).filter(|_| matches!(opcode, op::LW | op::LD)) {
                             Some(v) => set = Some(v),
                             None => push(at, Via::Address),
                         }
                         pending[r] = None;
                         building[0] = Some(r);
                     } else if matches!(flow, Flow::Call | Flow::Jump)
-                        && let Some(r) = reg("rs")
+                        && let Some(r) = reg(RS)
                         && let Some(to) = known[r]
                     {
                         push(

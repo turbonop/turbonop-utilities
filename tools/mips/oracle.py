@@ -1,4 +1,4 @@
-"""Writes crates/isa/mips/tests/golden.txt: LLVM's text (llvm-objdump -d)
+"""Writes crates/isa/mips/tests/data/golden.txt: LLVM's text (llvm-objdump -d)
 for encodings of each MIPS instruction hexcavator's decoder knows (up to four
 of each, their operand bits random), and for random words, in several
 configurations (an ISA level, a byte order, and the ASEs llvm-objdump is
@@ -285,7 +285,7 @@ def micromips(llvm, crate, rng):
             got = mm_disassemble(llvm, triple, cpu, mattr, items, tmp)
         for k, (hi, lo) in enumerate(items):
             lines.append(f"{name} {hi:04x}{lo:04x} {8 * k:x}\t{got.get(8 * k, '<missing>')}")
-    path = os.path.join(crate, "tests", "golden-micromips.txt")
+    path = os.path.join(crate, "tests", "data", "golden-micromips.txt")
     open(path, "w", newline="\n").write("\n".join(lines) + "\n")
 
 
@@ -307,7 +307,7 @@ def main():
             got = disassemble(llvm, triple, cpu, mattr, ws, tmp)
         for k, w in enumerate(ws):
             lines.append(f"{name} {w:08x} {4 * k:x}\t{got.get(4 * k, '<missing>')}")
-    path = os.path.join(crate, "tests", "golden.txt")
+    path = os.path.join(crate, "tests", "data", "golden.txt")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     open(path, "w", newline="\n").write("\n".join(lines) + "\n")
 

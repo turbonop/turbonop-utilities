@@ -1044,6 +1044,7 @@ dependencies = [
  "turbonop-par",
  "turbonop-powerpc",
  "turbonop-riscv",
+ "turbonop-tablegen",
  "turbonop-x86",
  "turbonop-xref",
 ]
@@ -1199,6 +1200,7 @@ name = "turbonop-loongarch"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
  "turbonop-tablegen",
 ]
 
@@ -1252,6 +1254,7 @@ name = "turbonop-mips"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
  "turbonop-tablegen",
 ]
 
@@ -1350,6 +1353,7 @@ name = "turbonop-powerpc"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
  "turbonop-tablegen",
 ]
 
@@ -1396,6 +1400,7 @@ name = "turbonop-riscv"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
  "turbonop-tablegen",
 ]
 
@@ -1472,6 +1477,7 @@ name = "turbonop-tablegen"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
 ]
 
 [[package]]

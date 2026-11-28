@@ -451,10 +451,11 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             let features = riscv_features(f);
             while rest < f.code.len() {
                 let pc = f.address + rest as u64;
-                let Some(i) = turbonop_riscv::decode(&f.code[rest..], &features) else {
+                let Ok(i) = turbonop_riscv::decode(&f.code[rest..], &features) else {
                     break;
                 };
-                let (flow, target) = turbonop_code::riscv_flow(&i, pc, &features);
+                let flow = i.flow(pc, &features);
+                let (flow, target) = (Flow::of(flow), flow.direct_target());
                 insts.push(Decoded {
                     pc,
                     len: usize::from(i.size),
@@ -471,10 +472,11 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             let features = loongarch_features(f.isa);
             while rest < f.code.len() {
                 let pc = f.address + rest as u64;
-                let Some(i) = turbonop_loongarch::decode(&f.code[rest..], &features) else {
+                let Ok(i) = turbonop_loongarch::decode(&f.code[rest..], &features) else {
                     break;
                 };
-                let (flow, target) = turbonop_code::loongarch_flow(&i, pc);
+                let flow = i.flow(pc);
+                let (flow, target) = (Flow::of(flow), flow.direct_target());
                 insts.push(Decoded {
                     pc,
                     len: 4,
@@ -491,11 +493,12 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             let features = turbonop_powerpc::Features::standard(f.isa == Arch::PowerPc64);
             while rest < f.code.len() {
                 let pc = f.address + rest as u64;
-                let Some(i) = turbonop_powerpc::decode(&f.code[rest..], f.big_endian, &features)
+                let Ok(i) = turbonop_powerpc::decode(&f.code[rest..], f.big_endian, &features)
                 else {
                     break;
                 };
-                let (flow, target) = turbonop_code::powerpc_flow(&i, pc, &features);
+                let flow = i.flow(pc, &features);
+                let (flow, target) = (Flow::of(flow), flow.direct_target());
                 insts.push(Decoded {
                     pc,
                     len: usize::from(i.size),
@@ -512,11 +515,11 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             let features = mips_features(f);
             while rest < f.code.len() {
                 let pc = f.address + rest as u64;
-                let Some(i) = turbonop_mips::decode(&f.code[rest..], f.big_endian, &features)
-                else {
+                let Ok(i) = turbonop_mips::decode(&f.code[rest..], f.big_endian, &features) else {
                     break;
                 };
-                let (flow, target) = turbonop_code::mips_flow(&i, pc);
+                let mips_flow = i.flow(pc);
+                let (flow, target) = (Flow::of(mips_flow), mips_flow.direct_target());
                 let len = turbonop_mips::size(&i);
                 insts.push(Decoded {
                     pc,
@@ -525,7 +528,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                     flow,
                     target,
                     named: target.into_iter().collect(),
-                    delayed: turbonop_mips::has_delay_slot(&i),
+                    delayed: mips_flow.delay != turbonop_isa::Delay::None,
                 });
                 rest += len;
             }

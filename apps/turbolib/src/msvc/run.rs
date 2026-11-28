@@ -762,14 +762,13 @@ fn build(
             })?;
             let originals = (guard || settings.verify != Verify::Off).then(|| {
                 unfolded_symbols(flavor, ec, folded, &finals, &symbols, &unfolded)
-                    .and_then(|s| layout_of(flavor, style, ec, &unfolded, s))
+                    .map(|s| original_of(flavor, style, ec, &unfolded, s))
             });
             let layout = layout_of(flavor, style, ec, &finals, symbols).map_err(|d| {
                 Attempt::Unusable(format!("the folded library can't be laid out: {}", d.text))
             })?;
-            // (An unfolded library that can't be laid out, too large for its
-            // format, can't be written: the folded one is, whatever the
-            // guard says.)
+            // (An unfolded library too large for its format can't be written:
+            // the folded one is, whatever the guard says.)
             // (A lone library's unfolded library is its copy, lib.exe's.)
             let fallback = |o: &Layout<'_>| {
                 if lone {
@@ -778,11 +777,19 @@ fn build(
                     o.size()
                 }
             };
-            if let Some(Ok(o)) = &originals {
-                sizes.set(Some((layout.size(), fallback(o))));
+            match &originals {
+                Some(Ok(Original::LaidOut(o))) => {
+                    sizes.set(Some((layout.size(), fallback(o), true)));
+                }
+                Some(Ok(Original::TooLarge { size, .. })) => {
+                    sizes.set(Some((layout.size(), *size, false)));
+                }
+                _ => {}
             }
-            if guard && matches!(&originals, Some(Ok(o)) if layout.size() >= fallback(o)) {
-                let Some(Ok(o)) = originals else {
+            if guard
+                && matches!(&originals, Some(Ok(Original::LaidOut(o))) if layout.size() >= fallback(o))
+            {
+                let Some(Ok(Original::LaidOut(o))) = originals else {
                     unreachable!("matched above")
                 };
                 return Err(Attempt::NotSmaller(o));
@@ -792,29 +799,58 @@ fn build(
             }
             let datas: Vec<output::Bytes<'_>> = finals.iter().map(Final::bytes).collect();
             // The self-check's original (the unfolded library, laid out and
-            // read) on the other cores while the folded library is written.
+            // read, or read member by member when it is too large to lay
+            // out) on the other cores while the folded library is written.
             let start = std::time::Instant::now();
             let original = (settings.verify != Verify::Off)
-                .then(|| originals.expect("laid out for the self-check"))
+                .then(|| originals.expect("made for the self-check"))
                 .transpose()
                 .map_err(|d| {
                     Attempt::Unusable(format!(
                         "the unfolded library can't be laid out: {}",
                         d.text
                     ))
-                })?;
+                })?
+                .map(|o| match o {
+                    Original::TooLarge { error: Some(d), .. } => Err(Attempt::Unusable(format!(
+                        "the unfolded library can't be laid out: {}",
+                        d.text
+                    ))),
+                    o => Ok(o),
+                })
+                .transpose()?;
             let options = verify_options(settings);
             let (written, read) = turbonop_par::join(
                 || output::write_beside(&path, &layout, &datas, style.conventions().padding),
                 || {
-                    original.as_ref().map(|l| {
-                        let members: Vec<turbonop_verify::library::LaidOut<'_>> = unfolded
-                            .iter()
-                            .enumerate()
-                            .map(|(i, m)| (Cow::Borrowed(m.name), l.offset(i), m.data))
-                            .collect();
-                        let read =
-                            turbonop_verify::library::read_laid_out(l.head(), members, &options);
+                    original.as_ref().map(|o| {
+                        let read = match o {
+                            Original::LaidOut(l) => {
+                                let members: Vec<turbonop_verify::library::LaidOut<'_>> = unfolded
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, m)| (Cow::Borrowed(m.name), l.offset(i), m.data))
+                                    .collect();
+                                turbonop_verify::library::read_laid_out(l.head(), members, &options)
+                            }
+                            Original::TooLarge { index, .. } => {
+                                let members = unfolded
+                                    .iter()
+                                    .map(|m| (Cow::Borrowed(m.name), m.data))
+                                    .collect();
+                                let entries = index
+                                    .symbols
+                                    .iter()
+                                    .map(|s| (&*s.name, s.member as usize))
+                                    .collect();
+                                Ok(turbonop_verify::library::read_unlaid(
+                                    members,
+                                    entries,
+                                    index.ec_symbols.is_some(),
+                                    &options,
+                                ))
+                            }
+                        };
                         (read, start.elapsed())
                     })
                 },
@@ -839,9 +875,13 @@ fn build(
             Ok(Err(Attempt::NotSmaller(layout))) => not_smaller = Some(layout),
         }
         if settings.stats
-            && let Some((f, u)) = sizes.get()
+            && let Some((f, u, writable)) = sizes.get()
         {
-            r.lines.push(if not_smaller.is_some() {
+            r.lines.push(if !writable {
+                format!(
+                    "turbolib: size: {f} bytes folded, {u} bytes unfolded (too large to write unfolded)"
+                )
+            } else if not_smaller.is_some() {
                 format!(
                     "turbolib: size guard: the folded library ({f} bytes) wouldn't be smaller than the unfolded one ({u} bytes), so it was written unfolded"
                 )
@@ -866,19 +906,21 @@ fn build(
             ));
         }
     }
-    if let Some(why) = &fell_back {
-        if settings.strict {
-            let text = format!("turbolib: folding failed: {why}");
-            return r.report(match flavor {
-                Flavor::Lib => Diag::fatal(1000, text),
-                Flavor::LlvmLib => Diag::llvm(Kind::Fatal, text),
-            });
-        }
-        r.lines.push(format!(
-            "turbolib: warning: folding {out} failed, so it was written unfolded: {why}"
-        ));
+    if let Some(why) = &fell_back
+        && settings.strict
+    {
+        let text = format!("turbolib: folding failed: {why}");
+        return r.report(match flavor {
+            Flavor::Lib => Diag::fatal(1000, text),
+            Flavor::LlvmLib => Diag::llvm(Kind::Fatal, text),
+        });
     }
     if lone && (folded.is_none() || fell_back.is_some() || unchanged || not_smaller.is_some()) {
+        if let Some(why) = &fell_back {
+            r.lines.push(format!(
+                "turbolib: warning: folding {out} failed, so it was written unfolded: {why}"
+            ));
+        }
         drop(not_smaller);
         drop(unfolded);
         drop(folded);
@@ -894,8 +936,22 @@ fn build(
         };
         let layout = match laid_out {
             Ok(l) => l,
-            Err(d) => return r.report(d),
+            Err(d) => {
+                // No fallback can be written (the unfolded library is too
+                // large for its format): say why the folded one wasn't used.
+                if let Some(why) = &fell_back {
+                    r.lines.push(format!(
+                        "turbolib: folding {out} failed, and unfolded it can't be written either: {why}"
+                    ));
+                }
+                return r.report(d);
+            }
         };
+        if let Some(why) = &fell_back {
+            r.lines.push(format!(
+                "turbolib: warning: folding {out} failed, so it was written unfolded: {why}"
+            ));
+        }
         if !r.write_output {
             return Ok(());
         }
@@ -1154,6 +1210,58 @@ fn unfolded_symbols<'d>(
     .collect()
 }
 
+/// The unfolded library, for the size guard and the self-check: laid
+/// out, or, when it is too large for the format (past 4 GiB), its size
+/// and index, so that the check can read it member by member.
+enum Original<'d> {
+    LaidOut(Layout<'d>),
+    TooLarge {
+        /// Its size (as far as it was laid out, for an offset past 32 bits).
+        size: u64,
+        index: turbonop_archive::write::Index<'d>,
+        /// A failure other than the size, if that was it.
+        error: Option<Diag>,
+    },
+}
+
+/// The unfolded library of `finals`, whose symbols are `symbols`.
+fn original_of<'d>(
+    flavor: Flavor,
+    style: Style,
+    ec: bool,
+    finals: &[Final<'d>],
+    symbols: Vec<MemberSymbols<'d>>,
+) -> Original<'d> {
+    let index = library::index(flavor, symbols, ec);
+    match Layout::new(&headers(finals), &index, style, SizeLimit::FourGiB) {
+        Ok(l) => Original::LaidOut(l),
+        Err(e) => {
+            let size = match e {
+                WriteError::TooLarge { size } => Some(size),
+                WriteError::OffsetTooLarge { offset, .. } => Some(offset),
+                _ => None,
+            };
+            Original::TooLarge {
+                size: size.unwrap_or(0),
+                index,
+                error: size.is_none().then(|| write_error(flavor, &e)),
+            }
+        }
+    }
+}
+
+/// `finals`' archive headers.
+fn headers<'d>(finals: &[Final<'d>]) -> Vec<MemberHeader<'d>> {
+    finals
+        .iter()
+        .map(|m| MemberHeader {
+            name: m.name,
+            fields: m.fields,
+            size: m.len() as u64,
+        })
+        .collect()
+}
+
 /// The archive of `finals`, whose symbols are `symbols`.
 fn layout_of<'d>(
     flavor: Flavor,
@@ -1163,15 +1271,8 @@ fn layout_of<'d>(
     symbols: Vec<MemberSymbols<'d>>,
 ) -> Result<Layout<'d>, Diag> {
     let index = library::index(flavor, symbols, ec);
-    let headers: Vec<MemberHeader<'d>> = finals
-        .iter()
-        .map(|m| MemberHeader {
-            name: m.name,
-            fields: m.fields,
-            size: m.len() as u64,
-        })
-        .collect();
-    Layout::new(&headers, &index, style, SizeLimit::FourGiB).map_err(|e| write_error(flavor, &e))
+    Layout::new(&headers(finals), &index, style, SizeLimit::FourGiB)
+        .map_err(|e| write_error(flavor, &e))
 }
 
 /// The self-check's options: the modes folding used.

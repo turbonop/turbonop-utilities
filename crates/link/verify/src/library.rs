@@ -219,6 +219,11 @@ impl<'a> Library<'a> {
     /// Reads `files`, each on a core (the largest first), with `archive`'s
     /// index.
     fn read(archive: &Archive<'a>, files: Files<'a>, reading: member::Reading) -> Self {
+        Library::read_with(index::read(archive), files, reading)
+    }
+
+    /// Reads `files`, each on a core (the largest first), with `index`.
+    fn read_with(index: Index<'a>, files: Files<'a>, reading: member::Reading) -> Self {
         let bodies = turbonop_par::map_costed(
             files.len(),
             |i| files[i].2.len() as u64,
@@ -241,7 +246,7 @@ impl<'a> Library<'a> {
             .collect();
         Library {
             members,
-            index: index::read(archive),
+            index,
             by_offset,
         }
     }
@@ -313,6 +318,37 @@ pub fn read_laid_out<'a>(
 ) -> Result<Read<'a>, String> {
     let (oa, _) = open(head, "the original library")?;
     Ok(Read(Library::read(&oa, members, options.reading())))
+}
+
+/// The original library, as for [`read_laid_out`], but never laid out as
+/// one archive (it may be larger than an archive can be, past 4 GiB): each
+/// member's name and bytes, in archive order; and its index, each name with
+/// the member (its position) it is listed for, in the first linker
+/// member's order (`ec`: the library has an `/<ECSYMBOLS>/` too, whose
+/// names aren't among them). The second linker member is taken to be the
+/// same names sorted, as a writer makes it. Each member's position stands
+/// for its header's offset, which nothing compares across libraries.
+pub fn read_unlaid<'a>(
+    members: Vec<(Cow<'a, [u8]>, &'a [u8])>,
+    index: Vec<(&'a [u8], usize)>,
+    ec: bool,
+    options: &Options,
+) -> Read<'a> {
+    let first: Vec<(&'a [u8], u64)> = index.into_iter().map(|(n, m)| (n, m as u64)).collect();
+    let mut second = first.clone();
+    second.sort_by(|a, b| a.0.cmp(b.0));
+    let index = Index {
+        first,
+        second: Some(second),
+        ec,
+        damaged: false,
+    };
+    let files = members
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, data))| (name, i as u64, data))
+        .collect();
+    Read(Library::read_with(index, files, options.reading()))
 }
 
 /// The rewritten library, read.

@@ -768,10 +768,6 @@ plainly by default (the plan's 7.7).
     `clangSema.lib`): count them;
   - `--min-saving` for ELF (none yet; the size guard covers whole
     archives) and Mach-O;
-  - the self-check lays the unfolded library out with the 4 GiB limit: a
-    library that is past it unfolded but under it folded fails the check's
-    layout and falls back, and then can't be written (LNK1248). Lay the
-    check's original out without the limit;
   - what's left can't go while member sets are exact (merging two would
     change what `/OPT:NOREF` links keep); measure the defaults on clang's
     link and on the other corpus programs, and whether a minimum weighted

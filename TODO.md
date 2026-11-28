@@ -254,7 +254,10 @@ four are on it. Next, in this order (the review of 2026-11-28):
    nowhere (targets, PC-relative addresses): an `Isa`'s address width,
    asked once, so that tools don't each mask.
 2. **What an instruction computes** (a capability: the first slice of
-   the IR). Each write's value as a small expression over registers,
+   the IR). `turbonop_isa::Assignments` is in, for the TableGen four
+   (generated: each target's hooks), ARM64, and x86; left: the tools
+   over it, and wider coverage (PowerPC's rotates, x86's shifts and
+   `movzx` of a register, MIPS's microMIPS forms). Each write's value as a small expression over registers,
    the PC, immediates, and loads (`pc + imm`, `imm << k`, `reg + imm`,
    `reg | imm`, `[reg + imm]`): the sources of what it writes. Then
    `turbonop-xref`'s seven scanners (1,100 lines) and

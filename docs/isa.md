@@ -41,6 +41,14 @@ container (a .NET token, a WebAssembly index, a symbol) is resolved by a
 - `Operands`: the explicit operands in a common form; each ISA's richer
   form is its own crate's, used directly by ISA-specific code.
 - `Format`: text as classified tokens, in one of the ISA's syntaxes.
+- `Assignments`: what each instruction computes: each write's value as
+  an expression over the registers and memory before it (a term, a
+  binary operation of two, a memory operand's address, a load), to a
+  register, memory, or the PC (an indirect target). Only exact values,
+  of writes it always makes; what it doesn't list is unknown. The first
+  slice of the semantics layer: enough to follow constants and
+  addresses through registers, and to say where a written value comes
+  from.
 - Later: stack effects (WebAssembly, CIL, JVM), encoding, parsing.
 
 ## Rules

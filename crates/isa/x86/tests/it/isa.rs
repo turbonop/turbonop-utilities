@@ -4,9 +4,9 @@
 //! agree with the read and write sets.
 
 use turbonop_isa::{
-    Access, Attributes, Base, ControlFlow, DecodeError, FlowKind, Format, Index, Isa, Memory,
-    MemoryAccess, Operand, Operands, OtherBits, Reference, Registers, Resolver, Target, TokenKind,
-    TokenSink, Unresolved,
+    Access, Assignment, Assignments, Attributes, Base, BinaryOperation, ControlFlow, DecodeError,
+    Destination, FlowKind, Format, Index, Isa, Memory, MemoryAccess, Operand, Operands, OtherBits,
+    Reference, Registers, Resolver, Target, Term, TokenKind, TokenSink, Unresolved, Value,
 };
 use turbonop_x86::{Instruction, Mnemonic, Mode, Register, RegisterClass, X86};
 
@@ -281,10 +281,83 @@ fn sets_agree_with_the_accesses() {
                 let _ = (X64.flow(&(), &i, AT), X64.attributes(&i));
                 let _ = X64.memory_accesses(&(), &i, AT).count();
                 let _ = X64.operands(&(), &i, AT).count();
+                // (What it assigns a register, it writes.)
+                for x in X64.assignments(&(), &i, AT) {
+                    if let Destination::Register(r) = x.destination {
+                        assert!(writes.contains(r), "{code:02x?}: {x:?}");
+                    }
+                }
                 let mut s = String::new();
                 X64.format(&(), &i, AT, Default::default(), &Unresolved, &mut s);
             }
         }
     }
     assert!(checked > 5_000, "too few: {checked}");
+}
+
+/// What instructions compute: moves, `lea` (RIP-relative: an address),
+/// zeroing, arithmetic, loads and stores, pushes and pops, and the calls'
+/// pushed return addresses and the indirect targets.
+#[test]
+fn assignments() {
+    let of = |hex: &str| X64.assignments(&(), &insn(hex), AT).collect::<Vec<_>>();
+    let (rax, rbx, rsp, rbp) = (gpr(8, 0), gpr(8, 3), gpr(8, 4), gpr(8, 5));
+    let to = |r, v| Assignment::new(Destination::Register(r), v);
+    let term = Value::Term;
+    assert_eq!(
+        of("b8 05 00 00 00"),
+        [to(gpr(4, 0), term(Term::Constant(5)))]
+    ); // mov eax, 5
+    assert_eq!(of("48 89 d8"), [to(rax, term(Term::Register(rbx)))]); // mov rax, rbx
+    // lea rax, [rip + 0x10]: from the next instruction.
+    assert_eq!(
+        of("48 8d 05 10 00 00 00"),
+        [to(rax, term(Term::Address(AT + 7 + 0x10)))]
+    );
+    assert_eq!(of("31 c0"), [to(gpr(4, 0), term(Term::Constant(0)))]); // xor eax, eax
+    assert_eq!(
+        of("48 83 c4 08"), // add rsp, 8
+        [to(
+            rsp,
+            Value::Binary(BinaryOperation::Add, Term::Register(rsp), Term::Constant(8))
+        )]
+    );
+    // mov rax, [rbx + 8]; mov [rsp + 8], rax.
+    assert!(matches!(
+        of("48 8b 43 08")[..],
+        [Assignment { value: Value::Load(m), .. }] if m.displacement == 8
+    ));
+    assert!(matches!(
+        of("48 89 44 24 08")[..],
+        [Assignment { destination: Destination::Memory(_), value: Value::Term(Term::Register(r)), .. }]
+            if r == rax
+    ));
+    // push rbp; pop rbp.
+    assert!(matches!(
+        of("55")[..],
+        [Assignment { destination: Destination::Memory(_), value: Value::Term(Term::Register(r)), .. }]
+            if r == rbp
+    ));
+    assert!(matches!(
+        of("5d")[..],
+        [Assignment { destination: Destination::Register(r), value: Value::Load(_), .. }] if r == rbp
+    ));
+    // call: its return address pushed; call rax: and its target.
+    assert!(matches!(
+        of("e8 00 00 00 00")[..],
+        [Assignment { destination: Destination::Memory(_), value: Value::Term(Term::Address(a)), .. }]
+            if a == AT + 5
+    ));
+    let call_rax = of("ff d0");
+    assert_eq!(call_rax.len(), 2);
+    assert_eq!(
+        call_rax[1],
+        Assignment::new(Destination::Pc, term(Term::Register(rax)))
+    );
+    // jmp [rip]: a load its target.
+    assert!(matches!(
+        of("ff 25 00 00 00 00")[..],
+        [Assignment { destination: Destination::Pc, value: Value::Load(m), .. }]
+            if m.base == turbonop_isa::Base::Pc && m.displacement == 0x1006
+    ));
 }

@@ -387,7 +387,11 @@ def build(a):
     args = [tool("ninja", env), "-C", a.build_dir, f"-j{a.jobs}"] + (["-k", "0"] if a.keep_going else [])
     args += a.targets
     start = time.time()
-    rc = run_in_job(args, env, a.timeout)[1]
+    # Ninja's output (each failed step's, and anything an archiver printed,
+    # as turbolib's fallback warning) in <build dir>\proof-build.log.
+    with open(os.path.join(a.build_dir, "proof-build.log"), "a", encoding="utf-8",
+              errors="replace") as log:
+        rc = run_in_job(args, env, a.timeout, stdout=log)[1]
     seconds = time.time() - start
     record_time(a.build_dir, {"targets": a.targets or ["all"], "jobs": a.jobs,
                               "seconds": round(seconds, 1), "exit": rc,

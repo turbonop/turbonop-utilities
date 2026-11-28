@@ -17,6 +17,11 @@ every command finds an image's debug information (-debug gives it).
 options:
   -summary          header, GUID/age, stream counts (default)
   -streams          stream directory
+  -sizes            where the file's bytes go: each stream by its role (types,
+                    ids, DBI substreams, globals, publics, modules' symbols,
+                    lines, checksums, ...), the blocks each takes, and the
+                    record kinds that take the most; modules of turbolib's
+                    synthesized members (S_OBJNAME turbolib:...) apart
   -modules          modules and their source files
   -contribs         section contributions
   -publics          public symbols (in address order)
@@ -38,6 +43,7 @@ options:
 struct Options {
     summary: bool,
     streams: bool,
+    sizes: bool,
     modules: bool,
     contribs: bool,
     publics: bool,
@@ -64,6 +70,7 @@ pub fn run(args: &[String]) -> ExitCode {
         match a.trim_start_matches(['-', '/']) {
             "summary" => o.summary = true,
             "streams" => o.streams = true,
+            "sizes" => o.sizes = true,
             "modules" => o.modules = true,
             "contribs" => o.contribs = true,
             "publics" => o.publics = true,
@@ -76,6 +83,7 @@ pub fn run(args: &[String]) -> ExitCode {
             "all" => {
                 o.summary = true;
                 o.streams = true;
+                o.sizes = true;
                 o.modules = true;
                 o.contribs = true;
                 o.publics = true;
@@ -127,6 +135,7 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     let has_any = o.streams
+        || o.sizes
         || o.modules
         || o.contribs
         || o.publics
@@ -193,6 +202,283 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A row of `-sizes`: how many streams (or records), their bytes, and the
+/// blocks they take.
+#[derive(Default, Clone, Copy)]
+struct Size {
+    count: u64,
+    bytes: u64,
+    blocks: u64,
+}
+
+/// `-sizes`' rows, in the order first added.
+#[derive(Default)]
+struct Sizes {
+    rows: Vec<(String, Size)>,
+}
+
+impl Sizes {
+    fn add(&mut self, name: &str, count: u64, bytes: u64, blocks: u64) {
+        let i = match self.rows.iter().position(|(n, _)| n == name) {
+            Some(i) => i,
+            None => {
+                self.rows.push((name.to_string(), Size::default()));
+                self.rows.len() - 1
+            }
+        };
+        let r = &mut self.rows[i].1;
+        r.count += count;
+        r.bytes += bytes;
+        r.blocks += blocks;
+    }
+}
+
+/// Record kinds by the bytes they take: (kind, count, bytes).
+fn top_kinds(kinds: &std::collections::HashMap<u16, (u64, u64)>, n: usize) -> Vec<(u16, u64, u64)> {
+    let mut v: Vec<_> = kinds.iter().map(|(&k, &(c, b))| (k, c, b)).collect();
+    v.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    v.truncate(n);
+    v
+}
+
+/// The name a module's `S_OBJNAME` gives, if it is its first symbol.
+fn obj_name<'s>(stream: &'s turbonop_pdb::ModuleStream<'_>) -> Option<&'s [u8]> {
+    let r = stream.symbols().next()?;
+    if r.kind != kind::S_OBJNAME || r.data.len() < 4 {
+        return None;
+    }
+    let name = &r.data[4..];
+    Some(&name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())])
+}
+
+/// `-sizes`: every stream by its role, with the modules of turbolib's
+/// synthesized members apart from the others.
+fn sizes(out: &mut dyn Write, pdb: &Pdb<'_>, dbi: &turbonop_pdb::DbiStream<'_>) -> io::Result<()> {
+    use std::collections::HashMap;
+    let msf = pdb.msf();
+    let bs = u64::from(msf.block_size());
+    let count = u32::try_from(msf.stream_count()).unwrap_or(u32::MAX);
+    let size = |i: u32| u64::from(msf.stream_size(i).unwrap_or(0));
+    let blocks = |i: u32| msf.stream_blocks(i).map_or(0, |b| b.len() as u64);
+    let mut seen = vec![false; count as usize];
+    let mut rows = Sizes::default();
+    let whole = |rows: &mut Sizes, seen: &mut [bool], name: &str, i: u32| {
+        if (i as usize) < seen.len() && !seen[i as usize] && msf.stream_size(i).is_some() {
+            seen[i as usize] = true;
+            rows.add(name, 1, size(i), blocks(i));
+        }
+    };
+
+    // The fixed streams, and the type streams' hashes.
+    whole(&mut rows, &mut seen, "PDB info", turbonop_pdb::stream::INFO);
+    whole(
+        &mut rows,
+        &mut seen,
+        "old directory",
+        turbonop_pdb::stream::OLD_DIRECTORY,
+    );
+    let mut kinds: [HashMap<u16, (u64, u64)>; 2] = Default::default();
+    for (n, (label, stream)) in [
+        ("TPI", turbonop_pdb::stream::TPI),
+        ("IPI", turbonop_pdb::stream::IPI),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = if n == 0 { pdb.types() } else { pdb.ids() };
+        let Ok(t) = t else { continue };
+        let records = u64::from(t.header().type_record_bytes.get());
+        if (stream as usize) < seen.len() && msf.stream_size(stream).is_some() {
+            seen[stream as usize] = true;
+            rows.add(
+                &format!("{label} records"),
+                t.len() as u64,
+                records,
+                blocks(stream),
+            );
+            rows.add(&format!("{label} header"), 1, size(stream) - records, 0);
+        }
+        for h in [
+            t.header().hash_stream_index.get(),
+            t.header().hash_aux_stream_index.get(),
+        ] {
+            whole(
+                &mut rows,
+                &mut seen,
+                &format!("{label} hashes"),
+                u32::from(h),
+            );
+        }
+        for (_, r) in t.iter() {
+            let e = kinds[n].entry(r.kind).or_default();
+            e.0 += 1;
+            e.1 += r.data.len() as u64 + 4;
+        }
+    }
+
+    // The DBI's substreams.
+    if msf.stream_size(turbonop_pdb::stream::DBI).is_some() {
+        seen[turbonop_pdb::stream::DBI as usize] = true;
+        let h = dbi.header;
+        let n = |v: i32| u64::try_from(v).unwrap_or(0);
+        let parts = [
+            ("DBI module info", n(h.mod_info_size.get())),
+            (
+                "DBI section contributions",
+                n(h.section_contribution_size.get()),
+            ),
+            ("DBI section map", n(h.section_map_size.get())),
+            ("DBI source files", n(h.source_info_size.get())),
+            ("DBI type server map", n(h.type_server_map_size.get())),
+            ("DBI EC names", n(h.ec_substream_size.get())),
+            ("DBI debug header", n(h.optional_dbg_header_size.get())),
+        ];
+        let total = size(turbonop_pdb::stream::DBI);
+        let sum: u64 = parts.iter().map(|p| p.1).sum();
+        rows.add(
+            "DBI header",
+            1,
+            total.saturating_sub(sum),
+            blocks(turbonop_pdb::stream::DBI),
+        );
+        for (name, bytes) in parts {
+            rows.add(name, 0, bytes, 0);
+        }
+        for which in 0..16 {
+            if let Some(s) = dbi.debug_stream(which) {
+                whole(&mut rows, &mut seen, "DBI debug streams", s);
+            }
+        }
+    }
+    whole(&mut rows, &mut seen, "globals hash", dbi.globals_stream());
+    whole(&mut rows, &mut seen, "publics hash", dbi.publics_stream());
+    whole(
+        &mut rows,
+        &mut seen,
+        "global and public records",
+        dbi.symbol_records_stream(),
+    );
+    for (name, index) in pdb.info().named_streams() {
+        whole(&mut rows, &mut seen, &format!("named {}", s(name)), *index);
+    }
+
+    // Modules: each stream's parts, the synthesized members' apart.
+    let mut sym_kinds: [HashMap<u16, (u64, u64)>; 2] = Default::default();
+    for m in dbi.modules() {
+        let Some(i) = m.stream() else { continue };
+        if (i as usize) >= seen.len() || seen[i as usize] {
+            continue;
+        }
+        let Ok(Some(stream)) = pdb.module_stream(m) else {
+            continue;
+        };
+        seen[i as usize] = true;
+        let t = usize::from(obj_name(&stream).is_some_and(|n| n.starts_with(b"turbolib:")));
+        let g = ["modules", "turbolib modules"][t];
+        let h = m.header;
+        let total = size(i);
+        let sym = u64::from(h.sym_byte_size.get());
+        let c11 = u64::from(h.c11_byte_size.get());
+        let c13 = u64::from(h.c13_byte_size.get());
+        rows.add(&format!("{g}: streams (blocks)"), 1, 0, blocks(i));
+        let b = blocks(i);
+        let bucket = match b {
+            0..=1 => "1 block",
+            2 => "2 blocks",
+            3..=4 => "3-4 blocks",
+            5..=16 => "5-16 blocks",
+            _ => "17+ blocks",
+        };
+        rows.add(&format!("{g}: streams of {bucket}"), 1, size(i), b);
+        rows.add(&format!("{g}: symbols"), 0, sym, 0);
+        if c11 != 0 {
+            rows.add(&format!("{g}: C11 lines"), 0, c11, 0);
+        }
+        let mut sub = 0;
+        for (kind, body) in stream.subsections() {
+            let name = match kind {
+                0xF2 => "lines",
+                0xF3 => "string table",
+                0xF4 => "file checksums",
+                0xF5 => "frame data",
+                0xF6 => "inlinee lines",
+                0xF7 => "cross-scope imports",
+                0xF8 => "cross-scope exports",
+                _ => "other C13",
+            };
+            let bytes = 8 + body.len().next_multiple_of(4) as u64;
+            sub += bytes;
+            rows.add(&format!("{g}: C13 {name}"), 1, bytes, 0);
+        }
+        if c13 > sub {
+            rows.add(&format!("{g}: C13 other"), 0, c13 - sub, 0);
+        }
+        rows.add(
+            &format!("{g}: global refs"),
+            0,
+            total.saturating_sub(sym + c11 + c13),
+            0,
+        );
+        for r in stream.symbols() {
+            let e = sym_kinds[t].entry(r.kind).or_default();
+            e.0 += 1;
+            e.1 += r.data.len() as u64 + 4;
+        }
+    }
+    for i in 0..count {
+        whole(&mut rows, &mut seen, "other streams", i);
+    }
+    // (The streams by their blocks are counted once, as streams.)
+    let used: u64 = rows
+        .rows
+        .iter()
+        .filter(|r| !r.0.contains(": streams of "))
+        .map(|r| r.1.blocks)
+        .sum();
+    let file = msf.file_len();
+    rows.add(
+        "MSF (superblock, free block maps, directory, free blocks)",
+        0,
+        0,
+        file.div_ceil(bs).saturating_sub(used),
+    );
+
+    writeln!(out, "Sizes ({file} bytes, {bs}-byte blocks)")?;
+    writeln!(
+        out,
+        "  {:<58} {:>9} {:>14} {:>14}",
+        "", "count", "bytes", "in blocks"
+    )?;
+    for (name, r) in &rows.rows {
+        let in_blocks = if r.blocks == 0 {
+            String::new()
+        } else {
+            (r.blocks * bs).to_string()
+        };
+        writeln!(
+            out,
+            "  {name:<58} {:>9} {:>14} {in_blocks:>14}",
+            r.count, r.bytes
+        )?;
+    }
+    for (n, label) in ["TPI", "IPI"].iter().enumerate() {
+        writeln!(out, "  {label} by kind:")?;
+        for (k, c, b) in top_kinds(&kinds[n], 16) {
+            writeln!(out, "    {:<56} {c:>9} {b:>14}", leaf::name(k))?;
+        }
+    }
+    for (n, label) in ["modules", "turbolib modules"].iter().enumerate() {
+        if sym_kinds[n].is_empty() {
+            continue;
+        }
+        writeln!(out, "  {label}' symbols by kind:")?;
+        for (k, c, b) in top_kinds(&sym_kinds[n], 16) {
+            writeln!(out, "    {:<56} {c:>9} {b:>14}", kind::name(k))?;
+        }
+    }
+    writeln!(out)
 }
 
 /// The linker's environment block (`S_ENVBLOCK` in `* Linker *`).
@@ -277,6 +563,9 @@ fn dump(out: &mut dyn Write, pdb: &Pdb<'_>, o: &Options) -> io::Result<()> {
             }
         }
         writeln!(out)?;
+    }
+    if o.sizes {
+        sizes(out, pdb, &dbi)?;
     }
     if o.modules {
         writeln!(out, "Modules")?;

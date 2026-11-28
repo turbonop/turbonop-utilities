@@ -169,7 +169,18 @@ pub struct Options {
     pub precomp: Precomp,
     /// List the names whose definitions differ (`--report odr`).
     pub odr: bool,
+    /// A synthesized member is made only if its groups save at least this
+    /// many bytes (each group its copies but one; `--min-saving`); the
+    /// groups of one that would save less stay where they are
+    /// ([`Unfoldable::SmallMember`]). Every synthesized member a link loads
+    /// is a module of the PDB, a stream of at least one block (4 KiB), so a
+    /// member that saves less than that in the library costs more in each
+    /// program's PDB than it saves. 0 makes every one.
+    pub min_saving: u64,
 }
+
+/// The default [`Options::min_saving`]: one PDB block.
+pub const MIN_SAVING: u64 = 4096;
 
 /// Why a unit (or a whole member) isn't folded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -241,6 +252,9 @@ pub enum Unfoldable {
     /// could change which members a link loads (`--fold=select-any`,
     /// `--pull=preserve`).
     DifferingReferences,
+    /// Its synthesized member would save less than `--min-saving` bytes
+    /// (see [`Options::min_saving`]).
+    SmallMember,
 }
 
 impl Unfoldable {
@@ -281,6 +295,9 @@ impl Unfoldable {
             }
             Unfoldable::DifferingReferences => {
                 "copies with other code refer to other names (--fold=select-any, --pull=preserve)"
+            }
+            Unfoldable::SmallMember => {
+                "its synthesized member would save too little (--min-saving)"
             }
         }
     }
@@ -875,16 +892,12 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
         same: vec![Vec::new(); parsed.len()],
         synth_of: HashMap::default(),
         synths: Vec::new(),
+        pending: Vec::new(),
     };
     for (c, &by_name) in copies.iter().zip(&named) {
         d.group(c, by_name);
     }
-    let Decider {
-        mut removals,
-        same,
-        mut synths,
-        ..
-    } = d;
+    let (mut removals, same, mut synths) = d.finish();
     // What deciding needed, let go before the members are made.
     drop((first_definer, one_code, one_key, groups, copies, named));
     drop(defs);
@@ -1142,6 +1155,8 @@ struct Decider<'d, 'p, 'a> {
     same: Vec<Vec<usize>>,
     synth_of: HashMap<(u128, u64, Vec<usize>), usize>,
     synths: Vec<Synth>,
+    /// The groups decided to fold, in order (see [`Decider::finish`]).
+    pending: Vec<Pending>,
 }
 
 impl<'a> Decider<'_, '_, 'a> {
@@ -1239,10 +1254,9 @@ impl<'a> Decider<'_, '_, 'a> {
             return;
         }
         if keep_first {
-            self.report.kept_for_side_effects += 1;
-            self.fold(first, &c[1..], true);
+            self.fold(first, &c[1..], true, false);
         } else {
-            self.fold(first, c, false);
+            self.fold(first, c, false, false);
         }
     }
 
@@ -1348,30 +1362,20 @@ impl<'a> Decider<'_, '_, 'a> {
             self.not_folded(c, w);
             return;
         }
-        if !all_same {
-            self.report.differing_groups += 1;
-        }
-        self.fold(survivor, c, false);
+        self.fold(survivor, c, false, !all_same);
     }
 
     /// Folds `removed` (the copies that move, in member order) into the
-    /// synthesized member for their members, holding `survivor`.
-    fn fold(&mut self, survivor: (usize, usize), removed: &[(usize, usize)], renamed: bool) {
-        self.report.groups += 1;
-        let how = if renamed {
-            Removal::Weak
-        } else {
-            Removal::Undefined
-        };
-        let identity = self.unit(survivor).identity;
-        for &(m, u) in removed {
-            self.removals[m].push((u, how));
-            if self.parsed[m].facts.units[u].identity == identity {
-                self.same[m].push(u);
-            }
-        }
-        self.report.copies_removed += removed.len() as u64;
-        self.report.removed_bytes += removed.iter().map(|&x| self.unit(x).size).sum::<u64>();
+    /// synthesized member for their members, holding `survivor`: as a
+    /// pending group, which [`Decider::finish`] applies once every group is
+    /// decided and its synthesized member is known to save enough.
+    fn fold(
+        &mut self,
+        survivor: (usize, usize),
+        removed: &[(usize, usize)],
+        renamed: bool,
+        differing: bool,
+    ) {
         let mut givers: Vec<usize> = removed.iter().map(|&(m, _)| m).collect();
         givers.dedup();
         // (And the PCH its CodeView names, if any: see debug::key.)
@@ -1392,7 +1396,99 @@ impl<'a> Decider<'_, '_, 'a> {
             synths.len() - 1
         });
         self.synths[s].units.push((survivor.0, survivor.1, renamed));
+        // What it saves: the copies that go, but the one the synthesized
+        // member holds.
+        let saved = self.unit(survivor).size * (removed.len() as u64).saturating_sub(1);
+        self.pending.push(Pending {
+            synth: s,
+            survivor,
+            removed: removed.to_vec(),
+            renamed,
+            differing,
+            saved,
+        });
     }
+
+    /// Applies the pending groups, in the order they were decided, of the
+    /// synthesized members that save at least `--min-saving` bytes; the
+    /// others' copies stay where they are, and those members aren't made.
+    /// Returns the removals, the same-code removals, and the synthesized
+    /// members.
+    #[allow(clippy::type_complexity)]
+    fn finish(self) -> (Vec<Vec<(usize, Removal)>>, Vec<Vec<usize>>, Vec<Synth>) {
+        let Decider {
+            parsed,
+            options,
+            report,
+            mut removals,
+            mut same,
+            synths,
+            pending,
+            ..
+        } = self;
+        let mut saved = vec![0u64; synths.len()];
+        for p in &pending {
+            saved[p.synth] += p.saved;
+        }
+        let keep: Vec<bool> = saved.iter().map(|&s| s >= options.min_saving).collect();
+        // The kept members, in order.
+        let kept: Vec<Synth> = synths
+            .into_iter()
+            .zip(&keep)
+            .filter_map(|(synth, &k)| k.then_some(synth))
+            .collect();
+        let unit = |(m, u): (usize, usize)| &parsed[m].facts.units[u];
+        for p in pending {
+            if !keep[p.synth] {
+                // As the groups that don't fold for other reasons are
+                // counted: every copy, and what all but one would save.
+                let n = p.removed.len() as u64 + u64::from(p.renamed);
+                *report
+                    .not_folded
+                    .entry(Unfoldable::SmallMember)
+                    .or_default() += n;
+                *report
+                    .not_folded_bytes
+                    .entry(Unfoldable::SmallMember)
+                    .or_default() += unit(p.survivor).size * n.saturating_sub(1);
+                continue;
+            }
+            report.groups += 1;
+            report.kept_for_side_effects += u64::from(p.renamed);
+            report.differing_groups += u64::from(p.differing);
+            let how = if p.renamed {
+                Removal::Weak
+            } else {
+                Removal::Undefined
+            };
+            let identity = unit(p.survivor).identity;
+            for &(m, u) in &p.removed {
+                removals[m].push((u, how));
+                if parsed[m].facts.units[u].identity == identity {
+                    same[m].push(u);
+                }
+            }
+            report.copies_removed += p.removed.len() as u64;
+            report.removed_bytes += p.removed.iter().map(|&x| unit(x).size).sum::<u64>();
+        }
+        (removals, same, kept)
+    }
+}
+
+/// A group decided to fold, applied by [`Decider::finish`] if its
+/// synthesized member saves enough.
+struct Pending {
+    /// Its synthesized member (an index into [`Decider::synths`]).
+    synth: usize,
+    survivor: (usize, usize),
+    /// The copies that move, in member order.
+    removed: Vec<(usize, usize)>,
+    /// The first copy stays (renamed in the synthesized member).
+    renamed: bool,
+    /// Its copies' code differs (`--fold=select-any`).
+    differing: bool,
+    /// The bytes it saves.
+    saved: u64,
 }
 
 /// The local units of a member (`facts`) that go with the units it gives

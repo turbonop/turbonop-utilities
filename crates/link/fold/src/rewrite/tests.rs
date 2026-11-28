@@ -55,6 +55,7 @@ fn inputs<'a>(members: &[(&'a [u8], &'a [u8])]) -> Vec<Input<'a>> {
 const RELAXED: Options = Options {
     pull: Pull::Relaxed,
     weak_externals: false,
+    min_saving: 0,
     fold: crate::rewrite::Fold::Identical,
     locals: crate::rewrite::Locals::Keep,
     odr: false,
@@ -63,6 +64,7 @@ const RELAXED: Options = Options {
 const PRESERVE: Options = Options {
     pull: Pull::Preserve,
     weak_externals: false,
+    min_saving: 0,
     fold: crate::rewrite::Fold::Identical,
     locals: crate::rewrite::Locals::Keep,
     odr: false,
@@ -102,6 +104,54 @@ fn members_with_holes() {
         }
         assert!(holes > 0);
     }
+}
+
+/// `--min-saving`: a synthesized member that would save less than the
+/// minimum isn't made, and its groups' copies stay as they were.
+#[test]
+fn a_synthesized_member_that_saves_too_little_isnt_made() {
+    let (a, b) = pair();
+    let i = inputs(&[(b"a.obj", &a), (b"b.obj", &b)]);
+    let all = rewrite(&i, PRESERVE);
+    let r = &all.report;
+    assert_eq!(r.synthesized, 1);
+    // Two copies of each group: each saves one copy.
+    assert_eq!(r.copies_removed, 2 * r.groups);
+    let saving = r.removed_bytes / 2;
+    assert!(saving > 0);
+
+    // Exactly the saving: made, the same bytes as with no minimum.
+    let at = rewrite(
+        &i,
+        Options {
+            min_saving: saving,
+            ..PRESERVE
+        },
+    );
+    assert_eq!(at.report.synthesized, 1);
+    assert_eq!(at.members.len(), all.members.len());
+    for (x, y) in at.members.iter().zip(&all.members) {
+        assert_eq!(x.data, y.data);
+    }
+    assert!(!at.report.not_folded.contains_key(&Unfoldable::SmallMember));
+
+    // One byte more: nothing folds, and the members are the inputs.
+    let above = rewrite(
+        &i,
+        Options {
+            min_saving: saving + 1,
+            ..PRESERVE
+        },
+    );
+    let q = &above.report;
+    assert_eq!(q.synthesized, 0);
+    assert_eq!((q.groups, q.copies_removed, q.removed_bytes), (0, 0, 0));
+    assert_eq!(q.rewritten, 0);
+    assert_eq!(q.not_folded[&Unfoldable::SmallMember], r.copies_removed);
+    assert_eq!(q.not_folded_bytes[&Unfoldable::SmallMember], saving);
+    assert_eq!(above.members.len(), 2);
+    assert_eq!(&*above.members[0].data, &a[..]);
+    assert_eq!(&*above.members[1].data, &b[..]);
 }
 
 #[test]

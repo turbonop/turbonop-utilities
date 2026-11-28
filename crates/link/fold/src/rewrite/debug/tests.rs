@@ -34,6 +34,7 @@ pub(crate) fn object(data: &[u8]) -> Object<'_> {
 pub(crate) const RELAXED: Options = Options {
     pull: Pull::Relaxed,
     weak_externals: false,
+    min_saving: 0,
     fold: crate::rewrite::Fold::Identical,
     locals: crate::rewrite::Locals::Keep,
     odr: false,

@@ -180,7 +180,7 @@ def config(cfg):
         run(f'{cc} /nologo /c /O2 /EHsc {cflags} "{os.path.join(HERE, src)}"', d, e)
     run("lib /nologo /out:orig.lib one.obj two.obj three.obj", d, e)
     shutil.copy(TURBOLIB, os.path.join(d, "lib.exe"))
-    fe = dict(e, TURBOLIB_OPTIONS="--fold=identical --stats")
+    fe = dict(e, TURBOLIB_OPTIONS="--fold=identical --stats --min-saving=0")
     stats = run(r".\lib.exe /nologo /out:fold.lib one.obj two.obj three.obj", d, fe)
     report.append("  turbolib: " + " ".join((stats.stdout + stats.stderr).split())[:400])
     runnable = arch in ("x64", "x86")

@@ -244,7 +244,49 @@ ELF, Mach-O, and WebAssembly, with a PDB or DWARF. What's left:
 ## Instruction sets alike
 
 Every decoder on `turbonop-isa`'s interface (docs/isa.md), so that tools
-are written once over any instruction set. ARM64 is on it; what's left:
+are written once over any instruction set. ARM64, x86, and the TableGen
+four are on it. Next, in this order (the review of 2026-11-28):
+
+1. **PC-relative addresses typed.** The TableGen four's `auipc`,
+   `pcaddi`, `pcalau12i`, `lwpc`, `addiupc`, and PowerPC's prefixed
+   `p...pc` forms give an `Immediate`: they should give an
+   `Operand::Address` (or a `Base::Pc` memory access), from LLVM's
+   `OPERAND_PCREL` operand types and the generator's hooks.
+2. **What an instruction computes** (a capability: the first slice of
+   the IR). Each write's value as a small expression over registers,
+   the PC, immediates, and loads (`pc + imm`, `imm << k`, `reg + imm`,
+   `reg | imm`, `[reg + imm]`): the sources of what it writes. Then
+   `turbonop-xref`'s seven scanners (1,100 lines) and
+   `turbonop-fingerprint`'s per-ISA tables become one generic path.
+3. **`turbonop-isa-any`: the right decoder, made once.** One enum over
+   every ISA, made from an image's header (architecture, byte order,
+   ELF flags, RISC-V's attributes, MIPS's `$gp`): today five tools make
+   their own (`turbonop-size` reads RISC-V's attributes, `xref`,
+   `fingerprint`, and `code` don't), so one function decodes two ways.
+4. **Performance** (per instruction, 2026-11-28, release):
+   - Register sets cost more than accesses everywhere (TableGen ~50 ns
+     vs ~31; x86 145 vs 109; ARM64 85 vs 69): a generated per-opcode
+     set, plus the operands' registers, makes them the cheapest query.
+   - The TableGen four's instructions are 160 bytes (a target pointer,
+     eight operands decoded eagerly): their bytes and opcode, operands
+     read when asked, and a `size_of` assertion in each crate.
+   - RISC-V's `flow` (38 ns) expands a compressed instruction each time.
+5. **One API, the same names:** `memory_accesses` (an iterator)
+   everywhere, not `memory_access`; `branch_target` a method in every
+   crate (none taking features); `flow(address)` alone (RISC-V's and
+   PowerPC's take `&Features`); `Features`' constructors and queries
+   alike (`standard(bool)`, `la64()`, `from_elf`; `rv64()`, `ppc64()`,
+   `la64_on()`), `contains(&str)` not public; `big` as `big_endian`
+   (and ARM64 big-endian); `Riscv` as `RiscV` (as `Arch` spells it);
+   `Immediate::bits` filled from the encodings' field widths (0 but on
+   x86); jump tables (`table_targets`) where an ISA has them.
+6. **Provenance**: each generated file names its source's version (the
+   TableGen four's don't name LLVM's); every crate's documentation
+   names what it borrows from (LLVM, Arm's AARCHMRS, Intel's XED or
+   its tables, objdump), its license, and its oracle; `NOTICE` files
+   where a license asks for them.
+
+Then, and in parallel where they don't touch the same files:
 
 - **ARM64's operands without text.** Its operand evaluator reads its
   templates' text as it runs (`"<cond>"`, `"M"`, `Cond::parse`,

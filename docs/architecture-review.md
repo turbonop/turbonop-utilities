@@ -56,7 +56,8 @@ a better interface.
   instructions are calls, which bits are a branch's offset) belong in the
   member's crate, not in a tool above it.
 - Is configuration (modes, features, flags from a header) built in
-  exactly one place?
+  exactly one place? Do two tools reading the same input configure the
+  same way (count the places that build it)?
 - Is context the lower layer needs (names, tables) passed in through a
   trait the higher layer implements?
 
@@ -87,6 +88,9 @@ a better interface.
 - Is static knowledge precomputed (in tables) rather than recomputed at
   run time?
 - Are sizes of per-element values asserted and measured?
+- Is the cheapest question the cheapest to answer (a read or write set
+  costing less than the full list of accesses it summarizes)? Measure
+  each query, per element.
 - Does the work use every core (or saturate I/O)?
 - Did the change make the build slower? Generated code is checked in.
 
@@ -98,6 +102,10 @@ a better interface.
   what's present?
 
 ## Provenance
+
+- Is everything borrowed from another project or source (tables,
+  algorithms, test data, names) annotated where it's used: what, from
+  where, which version, under which license?
 
 - Can generated code be regenerated, and does it say from what and which
   version?

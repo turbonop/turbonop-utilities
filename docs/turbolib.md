@@ -350,6 +350,21 @@ What `lib.exe` indexes (measured):
 - An import object's code and constants get `__imp_X` and `X`, data only
   `__imp_X`; ARM64EC imports get their mangled and demangled names, and
   `__imp_aux_`, in `/<ECSYMBOLS>/`, after `//`.
+- Import objects archived again (rather than made by `lib /DEF`) are
+  listed with more names in an ARM64EC or ARM64X archive: an ARM64 one's
+  `__imp_aux_X` and `__auximpcopy_X` too, an ARM64EC or x64 one's
+  `__auximpcopy_X` and, for code, `__impchk_X`; in any other archive, an
+  ARM64EC import gets only `__imp_X` and `X` (demangled), in the linker
+  members. An ARM64 import library's descriptor objects' names are in
+  both tables. `/<ECSYMBOLS>/` is written only for `/MACHINE:ARM64EC` or
+  `ARM64X`, not for an ARM64EC machine inferred from a member.
+- Library members of other machines: the machine not given is the first
+  member's in the output's order; for ARM64, ARM64EC and x64 members are
+  left out without a word (an ARM64X library archived again without
+  `/MACHINE` loses its EC half), for an inferred ARM64EC x64 members, and
+  for x64 an ARM64 or ARM64EC member is LNK1392. (Measured on import
+  libraries from `.def` files: `tools/coff/arm64x.cmd`, whose 12 cases
+  turbolib's tests compare byte for byte.)
 
 Header fields: `lib.exe` dates tables and import members with the time of
 the run (mode 0), and objects with their file's time (mode `100666`, or
@@ -501,6 +516,33 @@ The libraries are the same bytes but for dates, which a linker doesn't
 read, so the programs linked against them are those `lib.exe`'s give
 (`relink.py` showed two links of the same libraries give identical
 images).
+
+### The SDK's and MSVC's libraries folded (2026-11-28)
+
+`tools/turbolib/corpus/everylib.py` over every library of the Windows SDK
+10.0.26100.0 and MSVC 14.52 (Visual Studio 2026 Professional, 1,736
+libraries; the self-check on, `--strict`, so a fallback shows as a failed
+fold), main's turbolib before this round and turbolib-sdk's after:
+
+| | before | after |
+|---|---|---|
+| folded, and `turbolib verify` against lib.exe's library passes | 1,027 | 322 |
+| nothing folded: lib.exe's bytes | 244 | 1,311 |
+| fell back (the self-check failed) | 9 | 0 |
+| `turbolib verify` fails, only checks the original library fails too | 156 | 103 |
+| `turbolib verify` fails otherwise | 300 | 0 |
+
+The 9 fallbacks were `libucrt.lib`'s and `Uuid.lib`'s C and C++ copies of
+one COMDAT (verify called them one COMDAT in two synthesized members) and
+`BufferOverflow.lib`'s `.retplne` (compared as bytes). The 300 were
+ARM64X libraries written again without their `/<ECSYMBOLS>/` (a lone
+library is lib.exe's copy now, also when folding changes nothing, falls
+back, or folds it). The 103 are Microsoft's indexes that verify doesn't
+model (`/<ECSYMBOLS>/` isn't read; UCRT's and the CRT's members that win
+a name), the same failures on the original. Before, a library that
+folding left unchanged was written again by turbolib's own writer rather
+than copied, so it counted in the first row; such libraries are copies
+now, in the second.
 
 ## Phase 2 results
 

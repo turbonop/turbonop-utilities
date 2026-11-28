@@ -175,10 +175,6 @@ Plain archiving is faster than the tools it replaces: see turbolib.md's
   not on large ones. link.exe 14.52's incremental relink can fail after a
   `/Yu` member of a library changes (LNK1235 with `lib.exe`'s library,
   LNK1236 with a folded one); the next link is a full one and is right.
-- **`/GL` members' index entries** can differ from `lib.exe`'s (turbolib
-  doesn't read every IL reference, so it lists fewer of a `/GL` object's
-  inline functions), with or without folding: a link may then load
-  another member that defines the same COMDAT.
 - **Libraries of folded libraries** fold again (a library folded before,
   alone or with more objects, and two folded libraries together):
   copies in the inputs' synthesized members fold with other copies, and
@@ -199,10 +195,6 @@ Plain archiving is faster than the tools it replaces: see turbolib.md's
   folded libraries of the same code together: lld-link refuses such a
   link (duplicate symbols; measured with `tools/turbolib/refold`'s
   objects, where link.exe linked it).
-- **The self-check rejects some folds**, which are then written unfolded
-  with the warning: some SDK libraries (`libucrt.lib`, `Uuid.lib`: one
-  COMDAT held by two synthesized members; `BufferOverflow.lib`:
-  `.retplne`).
 - **The self-check's cost**: on a loaded machine `full` adds about 0.65×
   the CPU folding takes on `clangSema.lib` (3.6 s against 5.5 s) and
   0.5× on `LLVMCore.lib` (0.94 s against 1.8 s); `links` about 0.5×
@@ -211,6 +203,16 @@ Plain archiving is faster than the tools it replaces: see turbolib.md's
   working set (mostly the written library, mapped to be read back).
   `verify=off` saves it all. (Measured beside other work at 100% load:
   noisy; see turbolib.md's "The self-check".)
+- **ARM64 libraries archived again** (with objects added, or `/REMOVE`):
+  of the SDK's and MSVC 14.52's 477 ARM64 libraries (Windows SDK
+  10.0.26100.0, Visual Studio 2026 Professional), archived again with
+  `/REMOVE` of a member that isn't there, turbolib writes `lib.exe`'s
+  bytes for 430 without `/MACHINE` and 414 with `/MACHINE:ARM64X`; the
+  rest differ in bytes (47 and 63), mostly where ARM64EC objects define
+  what ARM64 ones do (and 4 and 44 of the identical ones in LNK4006
+  messages only). Whether
+  those differences change a link wasn't tested. x64 and x86 libraries,
+  and a library given alone (which both copy), aren't affected.
 - **Two folded libraries with identical shared types** in one link share
   one precompiled-types member, which is fine; two whose 32-bit PCH
   signatures collide by chance (about n²/2³³ for n libraries) make

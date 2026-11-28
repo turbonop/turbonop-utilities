@@ -3552,6 +3552,17 @@ below); what it costs:
   checked the largest first.
 - `--stats` prints the time of each stage (`self-check ... original laid
   out and read ..., written library read ..., compared ...`).
+- **An original past 4 GiB.** A library too large for the format
+  unfolded (past 4 GiB) can't be laid out as one archive, nor written; its
+  members are read one by one instead, with its index as names and member
+  positions (`turbonop_verify::library::read_unlaid`, which checks as the
+  laid-out archive does). If the folded library passes, it is written:
+  folding rescues a library `lib.exe` can't write (LNK1248). If it
+  doesn't, or folding fails otherwise, no fallback can be written, and
+  turbolib fails with LNK1248 after a line saying why the folded library
+  wasn't used. `tools/turbolib/big4g/run.py` checks all of it on a
+  generated library of 4.25 GiB (68 hard links to one object with a
+  64 MiB COMDAT), folded to 64 MiB; nothing it makes is kept.
 - **Not when the size guard reverts.** The unfolded library's layout is
   made before the folded library is written (the guard needs its size,
   and the check reads it); when the folded library wouldn't be smaller,

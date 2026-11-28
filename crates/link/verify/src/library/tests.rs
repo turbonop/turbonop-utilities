@@ -970,3 +970,50 @@ fn a_changed_retpoline_record_is_caught() {
         &["side-table entries neither in their member nor in a synthesized member it anchors"],
     );
 }
+
+/// The original read member by member with its index as names and member
+/// positions (`read_unlaid`, for a library too large to lay out) checks
+/// as the same library read as an archive does: the same report, against
+/// a correct fold and broken ones, in both modes.
+#[test]
+fn an_original_never_laid_out_checks_as_its_archive_does() {
+    let lib = fixture("verify.lib");
+    let a = Archive::parse(&lib).unwrap();
+    let files: Vec<_> = a.files().collect();
+    let position: std::collections::HashMap<u64, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.header_offset, i))
+        .collect();
+    let index = index::read(&a);
+    let entries: Vec<(&[u8], usize)> = index
+        .first
+        .iter()
+        .map(|&(n, o)| (n, position[&o]))
+        .collect();
+    let mut broken = folded();
+    let s = broken.len() - 1;
+    let half = broken[s].1.len() / 2;
+    broken[s].1.truncate(half);
+    for rewritten in [
+        lib.clone(),
+        archive(&folded(), None),
+        archive(&broken, None),
+    ] {
+        for pull in [Pull::Preserve, Pull::Relaxed] {
+            let options = Options {
+                pull,
+                ..Options::default()
+            };
+            let members = files
+                .iter()
+                .map(|m| (Cow::Borrowed(&m.name[..]), m.data))
+                .collect();
+            let o = read_unlaid(members, entries.clone(), index.ec, &options);
+            let r = read_rewritten(&rewritten, &options).unwrap();
+            let unlaid = compare(&o, &r, &options);
+            let whole = super::verify(&lib, &rewritten, &options).unwrap();
+            assert_eq!(unlaid.text(), whole.text());
+        }
+    }
+}

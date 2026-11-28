@@ -91,6 +91,10 @@ for byte.
 
       turbolib: warning: folding x.lib failed, so it was written unfolded: <why>
 
+  (A library too large for `lib.exe`'s format unfolded, past 4 GiB, has no
+  unfolded library to fall back on: if its folded library passes the
+  self-check, that is written; otherwise turbolib says why and fails with
+  `LNK1248`, as `lib.exe` would.)
   `<why>` is a panic's message and place (`panic: ... at crates\link\fold\src\...:123`),
   a library that couldn't be laid out, or the self-check's first failure
   (`the self-check failed: <what> (<count>, e.g. <member and symbol>)`).

@@ -167,7 +167,8 @@ impl Instruction {
     /// Every register it reads or writes: its operands' and its implicit
     /// ones (LLVM's), and floating-point arithmetic's FCSR0 (its rounding
     /// mode read, its flags written).
-    pub fn register_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
+    /// The accesses its tables don't list (see [`Instruction::register_accesses`]).
+    fn more_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         let fp = self
             .inst()
             .may_raise_fp_exception()
@@ -177,9 +178,31 @@ impl Instruction {
                 other_bits: OtherBits::Preserved,
                 implicit: true,
             });
-        // (`$r0` is no register an access is of.)
+        fp.into_iter()
+    }
+
+    pub fn register_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         let accessed = |r| Register::of(r).filter(|&r| r != Register::R(0));
-        turbonop_tablegen::isa::register_accesses(self, accessed, other_bits).chain(fp)
+        turbonop_tablegen::isa::register_accesses(self, accessed, other_bits)
+            .chain(self.more_accesses())
+    }
+
+    /// The registers it reads, and those it writes (as
+    /// [`Instruction::register_accesses`]'s, built directly).
+    pub fn register_sets(&self) -> (BitSet<Register, 2>, BitSet<Register, 2>) {
+        let (mut reads, mut writes): (BitSet<Register, 2>, BitSet<Register, 2>) =
+            turbonop_tablegen::isa::register_sets(self, |r| {
+                Register::of(r).filter(|&r| r != Register::R(0))
+            });
+        for a in self.more_accesses() {
+            if a.access.may_read() {
+                reads.insert(a.register);
+            }
+            if a.access.may_write() {
+                writes.insert(a.register);
+            }
+        }
+        (reads, writes)
     }
 
     /// Its accesses of memory, it at `address` (a PC-relative one's
@@ -310,6 +333,16 @@ impl Registers for LoongArch {
         _: u64,
     ) -> impl Iterator<Item = RegisterAccess<Register>> {
         i.register_accesses()
+    }
+
+    #[inline]
+    fn register_sets(
+        &self,
+        _: &(),
+        i: &Instruction,
+        _: u64,
+    ) -> (Self::RegisterSet, Self::RegisterSet) {
+        i.register_sets()
     }
 }
 

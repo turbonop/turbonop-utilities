@@ -6,8 +6,8 @@
 
 use turbonop_isa::{
     Access, Assignment, Attributes, Base, BinaryOperation, ControlFlow, Destination, FlowKind,
-    Immediate, Index, MemoryAccess, Operand as IsaOperand, OtherBits, RegisterAccess, Target, Term,
-    Update, Value,
+    Immediate, Index, MemoryAccess, Operand as IsaOperand, OtherBits, RegisterAccess, RegisterSet,
+    Target, Term, Update, Value,
 };
 
 use crate::{Instruction, MAX_OPERANDS, Operand, Operation, Place, Reg, TermSpec, flag};
@@ -131,6 +131,55 @@ pub fn register_accesses<R: Copy + Eq, M: Fn(Reg) -> Option<R>, O: Fn(R) -> Othe
         add(r, Access::READ, true);
     }
     out.into_iter().flatten()
+}
+
+/// `i`'s registers as sets, those it reads and those it writes (as
+/// [`register_accesses`]'s, but built directly: no list, no merging), each
+/// register as `map` says it is.
+pub fn register_sets<R: turbonop_isa::Register, S: RegisterSet<R>, M: Fn(Reg) -> Option<R>>(
+    i: &Instruction,
+    map: M,
+) -> (S, S) {
+    let inst = i.inst();
+    let (mut reads, mut writes) = (S::default(), S::default());
+    let add = |set: &mut S, reg: Reg| {
+        if !reg.is_none()
+            && let Some(r) = map(reg)
+        {
+            set.insert(r);
+        }
+    };
+    let defs = usize::from(inst.defs);
+    let kinds = i.target().kinds;
+    for (k, o) in i.operands().iter().enumerate() {
+        if let Operand::Reg(r) = *o {
+            // (A register group, or a pair: each of its registers.)
+            let count = match inst
+                .ops
+                .get(k)
+                .and_then(|op| kinds.get(usize::from(op.kind)))
+            {
+                Some(kind) => match kind.decode {
+                    crate::Decode::RegGroup(lmul) => lmul,
+                    crate::Decode::RegPair(_) => 2,
+                    _ => 1,
+                },
+                None => 1,
+            };
+            let set = if k < defs { &mut writes } else { &mut reads };
+            for j in 0..count {
+                #[allow(clippy::cast_possible_truncation)] // A group's: < 8.
+                add(set, Reg::new(r.file, r.n.wrapping_add(j as u8)));
+            }
+        }
+    }
+    for &r in inst.implicit_defs {
+        add(&mut writes, r);
+    }
+    for &r in inst.implicit_uses {
+        add(&mut reads, r);
+    }
+    (reads, writes)
 }
 
 /// `i`'s memory access (it at `address`), if it makes one: its memory

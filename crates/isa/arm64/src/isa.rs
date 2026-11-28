@@ -293,6 +293,19 @@ impl Registers for Arm64 {
     ) -> impl Iterator<Item = RegisterAccess<Register>> {
         i.register_accesses()
     }
+
+    /// As [`Instruction::read_registers`] and
+    /// [`Instruction::written_registers`] have them: by its tables, built
+    /// directly.
+    #[inline]
+    fn register_sets(
+        &self,
+        _: &(),
+        i: &Instruction,
+        _: u64,
+    ) -> (Self::RegisterSet, Self::RegisterSet) {
+        (i.read_registers(), i.written_registers())
+    }
 }
 
 impl Memory for Arm64 {

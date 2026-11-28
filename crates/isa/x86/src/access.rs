@@ -424,6 +424,62 @@ impl Instruction {
         set
     }
 
+    /// The registers it may read and those it may write, with the flags,
+    /// in one pass of its accesses: [`Instruction::read_registers`]'s and
+    /// [`Instruction::written_registers`]'s (the x87 and MMX registers
+    /// aliased), and the flags its flag mask says.
+    pub(crate) fn register_sets(&self) -> (RegisterSet, RegisterSet) {
+        let (mut reads, mut writes) = (RegisterSet::EMPTY, RegisterSet::EMPTY);
+        for a in self.accesses() {
+            match a.operand {
+                Operand::Register(r) => {
+                    if a.access.may_read() {
+                        reads.insert(r);
+                    }
+                    if a.access.may_write() {
+                        writes.insert(r);
+                    }
+                }
+                Operand::Memory(m) => {
+                    for r in [m.segment, m.base, m.index].into_iter().flatten() {
+                        reads.insert(r);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (st, mm) = (
+            any_of(&writes, RegisterClass::St),
+            any_of(&writes, RegisterClass::Mmx),
+        );
+        if st {
+            insert_all(&mut writes, RegisterClass::Mmx);
+        }
+        if mm {
+            insert_all(&mut writes, RegisterClass::St);
+        }
+        let flags = self.flags();
+        let written = flags.written.0 | flags.undefined.0;
+        let mut bits = flags.read.0 | written;
+        while bits != 0 {
+            let bit = bits.trailing_zeros();
+            bits &= bits - 1;
+            // (IOPL's second bit is its first's.)
+            if bit == 13 {
+                continue;
+            }
+            #[allow(clippy::cast_possible_truncation)] // < 32.
+            let r = Register::new(RegisterClass::Flag, bit as u8);
+            if flags.read.0 >> bit & 1 != 0 {
+                reads.insert(r);
+            }
+            if written >> bit & 1 != 0 {
+                writes.insert(r);
+            }
+        }
+        (reads, writes)
+    }
+
     /// Whether it may read memory.
     pub fn reads_memory(&self) -> bool {
         self.accesses()

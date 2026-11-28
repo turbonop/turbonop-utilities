@@ -552,6 +552,51 @@ def libtimes(a):
             json.dump(rows, f, indent=1)
 
 
+def archive_times(a):
+    """Times each library's archiver command alone (one at a time, on a
+    quiet machine): the build's own command, its inputs in a response file
+    of our own, the output into --out-dir. The best of --runs."""
+    env = mode_env(a.mode, vs_env())
+    out = subprocess.run([tool("ninja", env), "-C", a.build_dir, "-t", "compdb", "-x"], env=env,
+                         capture_output=True, check=True).stdout
+    entries = {e["output"].replace("/", "\\"): e["command"]
+               for e in json.loads(out.decode("utf-8", errors="surrogateescape"))}
+    os.makedirs(a.out_dir, exist_ok=True)
+    libs = static_libraries(a.build_dir)
+    sizes = {l: os.path.getsize(os.path.join(a.build_dir, l)) for l in libs
+             if os.path.exists(os.path.join(a.build_dir, l))}
+    libs = list(sizes)
+    libs = sorted(libs, key=lambda l: -sizes[l])[:a.top]
+    results = []
+    for lib in libs:
+        command = entries[lib]
+        # cmd.exe /C "cd . && <archiver> <options and inputs> && cd ."
+        inner = command.split(" && ", 1)[1].rsplit(" && ", 1)[0]
+        exe, _, rest = inner.partition(" ")
+        target = os.path.join(os.path.abspath(a.out_dir), os.path.basename(lib))
+        rest = re.sub(r"/out:\S+", lambda m: f"/out:{target}", rest, flags=re.I)
+        rsp = target + ".rsp"
+        with open(rsp, "w") as f:
+            f.write(rest)
+        best = None
+        for _ in range(a.runs):
+            if os.path.exists(target):
+                os.remove(target)
+            seconds, rc, peak, _ = run_in_job(f'cmd /c "cd /d {a.build_dir} && {exe} @{rsp}"', env,
+                                              timeout=1800)
+            if rc:
+                raise SystemExit(f"{lib}: exit {rc}")
+            best = seconds if best is None else min(best, seconds)
+        r = {"library": lib, "seconds": round(best, 3), "peak_process_commit": peak,
+             "bytes": os.path.getsize(target)}
+        print(json.dumps(r), flush=True)
+        results.append(r)
+        os.remove(target)
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump(results, f, indent=1)
+
+
 def stats(a):
     steps = ninja_log(a.build_dir)
     libs = static_libraries(a.build_dir)
@@ -761,6 +806,13 @@ def link_noinc(a):
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
+    at = sub.add_parser("archive-times")
+    at.add_argument("mode", choices=MODES)
+    at.add_argument("build_dir")
+    at.add_argument("out_dir")
+    at.add_argument("--top", type=int, default=20)
+    at.add_argument("--runs", type=int, default=3)
+    at.add_argument("--json")
     lt = sub.add_parser("libtimes")
     lt.add_argument("base")
     lt.add_argument("other")
@@ -838,7 +890,7 @@ def main():
                 if v == "fail":
                     print(f"  FAIL {t}")
         return
-    {"configure": configure, "clone": clone, "build": build, "relink": relink, "link-noinc": link_noinc, "libtimes": libtimes, "test": test,
+    {"configure": configure, "clone": clone, "build": build, "relink": relink, "link-noinc": link_noinc, "libtimes": libtimes, "archive-times": archive_times, "test": test,
      "stats": stats,
      "measure": measure, "compare": compare}[a.cmd](a)
 

@@ -707,7 +707,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
                 Some(records) => retpolines.extend(records),
                 None => c
                     .side
-                    .push((name.into(), b"<a table that can't be read>".to_vec().into())),
+                    .push((name, b"<a table that can't be read>".to_vec().into())),
             }
         } else if RELOCATION_TABLES.contains(&name) && unit_of[s].is_none() {
             for r in &sec.relocations {
@@ -732,7 +732,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
     c.environment = env.finish();
 
     if !reading.contents && !structural {
-        shapes(
+        let piece_of = shapes(
             o,
             &mut c,
             &definition,
@@ -740,8 +740,8 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
             &leader,
             (&sections_of, &starts),
             &unit_of,
-            &retpolines,
         );
+        retpoline_entries(o, &mut c, &retpolines, &unit_of, &roots, &leader, &piece_of);
         finish(o, &mut c, structural);
         return c;
     }
@@ -984,8 +984,7 @@ fn shapes<'d>(
     leader: &[Option<usize>],
     (sections_of, starts): (&[usize], &[usize]),
     unit_of: &[Option<u32>],
-    retpolines: &[(usize, &[u8])],
-) {
+) -> Vec<Option<usize>> {
     let mut piece_of: Vec<Option<usize>> = vec![None; o.sections.len()];
     // Each section's definition.
     let definitions: Vec<Option<turbonop_coff::SectionDefinition>> = definition
@@ -1035,7 +1034,7 @@ fn shapes<'d>(
             fingerprint: h.finish(),
         });
     }
-    retpoline_entries(o, c, retpolines, unit_of, roots, leader, &piece_of);
+    piece_of
 }
 
 /// `.retplne`'s records as side-table entries: each names its section by

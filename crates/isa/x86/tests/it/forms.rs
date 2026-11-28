@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
-use turbonop_x86::{Mode, Operand, RegClass, Register, decode};
+use turbonop_x86::{Mode, Operand, Register, RegisterClass, decode};
 
 /// The bytes after the opcode: ModRM register forms (all 64 for the legacy
 /// maps, whose `!XX` forms need exact values), and a memory form with a
@@ -219,8 +219,8 @@ fn score(inst: &turbonop_x86::Instruction) -> i32 {
     let mut regs = Vec::new();
     for op in inst.operands() {
         match op {
-            Operand::Reg(r) => regs.push(r.full()),
-            Operand::Mem(m) => {
+            Operand::Register(r) => regs.push(r.full()),
+            Operand::Memory(m) => {
                 regs.extend([m.base, m.index].into_iter().flatten().map(Register::full));
             }
             _ => {}
@@ -232,7 +232,7 @@ fn score(inst: &turbonop_x86::Instruction) -> i32 {
             score -= 10;
         }
         let low = match r.class() {
-            RegClass::Gpr64 | RegClass::Zmm => r.index() < 8,
+            RegisterClass::Gpr64 | RegisterClass::Zmm => r.index() < 8,
             _ => false,
         };
         if low {
@@ -259,10 +259,13 @@ fn enumerate(mode: Mode) -> BTreeMap<u16, Found> {
                 s.spawn(move || {
                     let mut found: BTreeMap<u16, Found> = BTreeMap::new();
                     for bytes in batch {
-                        let Ok(inst) = decode(bytes, mode, 0x1000) else {
+                        let Ok(inst) = decode(bytes, mode) else {
                             continue;
                         };
-                        let mem = inst.operands().iter().any(|o| matches!(o, Operand::Mem(_)));
+                        let mem = inst
+                            .operands()
+                            .iter()
+                            .any(|o| matches!(o, Operand::Memory(_)));
                         found.entry(inst.form()).or_default().offer(
                             mem,
                             score(&inst),

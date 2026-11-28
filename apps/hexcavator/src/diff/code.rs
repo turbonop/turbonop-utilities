@@ -236,18 +236,9 @@ pub(super) fn compare(
         let o32 = u32::try_from(o).ok()?;
         let len = match arch {
             turbonop_core::Arch::X64 => {
-                let ix = turbonop_x86::decode(
-                    &x[o..],
-                    turbonop_x86::Mode::Bits64,
-                    u64::from(ra) + o as u64,
-                )
-                .ok()?;
-                let iy = turbonop_x86::decode(
-                    &y[o..],
-                    turbonop_x86::Mode::Bits64,
-                    u64::from(rb) + o as u64,
-                )
-                .ok()?;
+                let (ax, ay) = (u64::from(ra) + o as u64, u64::from(rb) + o as u64);
+                let ix = turbonop_x86::decode(&x[o..], turbonop_x86::Mode::Bits64).ok()?;
+                let iy = turbonop_x86::decode(&y[o..], turbonop_x86::Mode::Bits64).ok()?;
                 if ix.len() != iy.len() {
                     return Some(Same::Different(o));
                 }
@@ -256,8 +247,8 @@ pub(super) fn compare(
                     match x64_alike(
                         a,
                         b,
-                        &ix,
-                        &iy,
+                        (&ix, ax),
+                        (&iy, ay),
                         &x[o..o + n],
                         &y[o..o + n],
                         rx.get(&o32),
@@ -341,8 +332,8 @@ pub(super) fn compare(
 fn x64_alike(
     a: &Side<'_>,
     b: &Side<'_>,
-    ix: &turbonop_x86::Instruction,
-    iy: &turbonop_x86::Instruction,
+    (ix, ax): (&turbonop_x86::Instruction, u64),
+    (iy, ay): (&turbonop_x86::Instruction, u64),
     bx: &[u8],
     by: &[u8],
     rx: Option<&Vec<u64>>,
@@ -355,7 +346,7 @@ fn x64_alike(
     {
         return None;
     }
-    let next = |i: &turbonop_x86::Instruction| i.address() + i.len() as u64;
+    let (nx, ny) = (ix.next_address(ax), iy.next_address(ay));
     let (mut tx, mut ty) = (Vec::new(), Vec::new());
     let mut via_scan = false;
     // (Each target, the same or not: an instruction moved has the same
@@ -363,34 +354,38 @@ fn x64_alike(
     // same.)
     for (p, q) in ix.operands().iter().zip(iy.operands()) {
         match (p, q) {
-            (Operand::Rel(u), Operand::Rel(v)) => {
+            (Operand::Relative(u), Operand::Relative(v)) => {
+                tx.push(Extent::point(u.target(nx)));
+                ty.push(Extent::point(v.target(ny)));
+            }
+            (Operand::Absolute(u), Operand::Absolute(v)) => {
                 tx.push(Extent::point(*u));
                 ty.push(Extent::point(*v));
             }
             _ if p == q
-                && !matches!(p, Operand::Mem(m) if m.base.is_some_and(|r| r.class() == turbonop_x86::RegClass::Ip)) =>
+                && !matches!(p, Operand::Memory(m) if m.base.is_some_and(|r| r.class() == turbonop_x86::RegisterClass::Ip)) =>
                 {}
-            (Operand::Mem(m), Operand::Mem(n)) => {
+            (Operand::Memory(m), Operand::Memory(n)) => {
                 let rip = |m: &turbonop_x86::Memory| {
                     m.base
-                        .is_some_and(|r| r.class() == turbonop_x86::RegClass::Ip)
+                        .is_some_and(|r| r.class() == turbonop_x86::RegisterClass::Ip)
                 };
                 let (mut m2, mut n2) = (*m, *n);
-                m2.disp = 0;
-                n2.disp = 0;
+                m2.displacement = 0;
+                n2.displacement = 0;
                 if m2 != n2 {
                     return None;
                 }
                 if rip(m) {
-                    tx.push(x64_extent(next(ix).wrapping_add_signed(m.disp), m));
-                    ty.push(x64_extent(next(iy).wrapping_add_signed(n.disp), n));
+                    tx.push(x64_extent(nx.wrapping_add_signed(m.displacement), m));
+                    ty.push(x64_extent(ny.wrapping_add_signed(n.displacement), n));
                 } else {
                     // (A table read from a register holding __ImageBase:
                     // the scan's reference says where.)
                     via_scan = true;
                 }
             }
-            (Operand::Imm(_), Operand::Imm(_)) => via_scan = true,
+            (Operand::Immediate(_), Operand::Immediate(_)) => via_scan = true,
             _ => return None,
         }
     }
@@ -398,7 +393,7 @@ fn x64_alike(
         // (What the scan found at this instruction, sized as its memory
         // operand accesses, if it has one.)
         let mem = ix.operands().iter().find_map(|o| match o {
-            Operand::Mem(m) => Some(*m),
+            Operand::Memory(m) => Some(*m),
             _ => None,
         });
         let sized = |t: u64| mem.as_ref().map_or(Extent::point(t), |m| x64_extent(t, m));

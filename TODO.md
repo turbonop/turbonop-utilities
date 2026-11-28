@@ -258,9 +258,13 @@ are written once over any instruction set. ARM64 is on it; what's left:
 - **ARM64's register accesses, faster.** `register_accesses` costs ~60
   ns an instruction (the write set alone, ~20): a table of each record's
   accesses, made as the tables are generated, would make it a lookup.
-- **x86** on the interface: its instruction as its bytes and a decode
-  header (measured against today's eager decode, ~100+ bytes), its
-  `Flow`, `Access`, and `Symbols` the shared ones.
+- **x86's representation**: its instruction (152 bytes, 62 ns to
+  decode) as its bytes and a small decode header, operands read when
+  asked: measured against today's eager decode.
+- **x86's MXCSR reads.** The access data has no MXCSR read (its rounding
+  mode) for SSE and AVX floating-point arithmetic, nor writes of its
+  sticky flags: `Attributes::FP_EXCEPTION` over-approximates (every
+  instruction with an x87 or vector register) until it does.
 - **RISC-V, MIPS, PowerPC, LoongArch** (one engine, `turbonop-tablegen`):
   generated opcode and operand-slot constants, so that no caller
   matches `name()` or looks up `operand("rs1")`; register files as

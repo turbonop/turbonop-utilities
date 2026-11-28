@@ -27,7 +27,7 @@
 use crate::instruction::Instruction;
 use crate::spec::{AccessSpec, Imp, ImpKind};
 use crate::tables::{ACCESS, FLAG_SETS, IMPLICIT};
-use crate::{MemSize, Memory, Mode, Operand, RegClass, Register};
+use crate::{Memory, MemorySize, Mode, Operand, Register, RegisterClass};
 use core::fmt;
 
 /// The encoded accesses of `AccessSpec::ops` and `Imp::rw`.
@@ -41,56 +41,17 @@ pub(crate) mod rw {
     pub const REP: u8 = 0x80;
 }
 
-/// How an operand is accessed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Rw {
-    /// Neither read nor written: a memory operand whose address is all
-    /// that is used (`lea`; its address registers are still read), a
-    /// multi-byte NOP's operand, or an operand past the last.
-    None,
-    /// Read (immediates and branch targets too).
-    Read,
-    /// Written.
-    Write,
-    /// Read and written.
-    ReadWrite,
-    /// Written or not, depending on a condition (`cmov`): may-write.
-    CondWrite,
-    /// Read, and written or not.
-    ReadCondWrite,
-}
+pub use turbonop_isa::Access;
 
-impl Rw {
-    const fn from_code(code: u8) -> Self {
-        match code & 7 {
-            rw::READ => Rw::Read,
-            rw::WRITE => Rw::Write,
-            rw::READ_WRITE => Rw::ReadWrite,
-            rw::COND_WRITE => Rw::CondWrite,
-            rw::READ_COND_WRITE => Rw::ReadCondWrite,
-            _ => Rw::None,
-        }
-    }
-
-    /// Whether it reads.
-    #[inline]
-    pub const fn reads(self) -> bool {
-        matches!(self, Rw::Read | Rw::ReadWrite | Rw::ReadCondWrite)
-    }
-
-    /// Whether it may write (conditional writes included).
-    #[inline]
-    pub const fn writes(self) -> bool {
-        matches!(
-            self,
-            Rw::Write | Rw::ReadWrite | Rw::CondWrite | Rw::ReadCondWrite
-        )
-    }
-
-    /// Whether a write is conditional.
-    #[inline]
-    pub const fn is_conditional(self) -> bool {
-        matches!(self, Rw::CondWrite | Rw::ReadCondWrite)
+/// An access from its encoding (`AccessSpec::ops`' and `Imp::rw`'s).
+const fn access_of_code(code: u8) -> Access {
+    match code & 7 {
+        rw::READ => Access::READ,
+        rw::WRITE => Access::WRITE,
+        rw::READ_WRITE => Access::READ_WRITE,
+        rw::COND_WRITE => Access::MAY_WRITE,
+        rw::READ_COND_WRITE => Access::READ_MAY_WRITE,
+        _ => Access::NONE,
     }
 }
 
@@ -218,17 +179,15 @@ pub struct FlagAccess {
     pub undefined: Flags,
 }
 
-/// A set of full registers ([`Register::full`]): `rax` stands for `al`,
-/// `ah`, `ax`, `eax`, and `rax`; `zmm0` for `xmm0`, `ymm0`, and `zmm0`; and
-/// `st(0)`..`st(7)` are the x87 registers relative to the top of the stack.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct RegSet {
-    bits: [u64; 4],
-}
+/// A set of registers by storage ([`turbonop_isa::Register::storage`]):
+/// a full register stands for its parts (`rax` for `al`, `ah`, `ax`, and
+/// `eax`; `zmm0` for `xmm0` and `ymm0`), and `st(0)`..`st(7)` are the x87
+/// registers relative to the top of the stack.
+pub type RegisterSet = turbonop_isa::BitSet<Register, 3>;
 
-/// Where each class's registers start in a `RegSet` (and how many there
-/// are); `Ip` has one, `rip`.
-const SLOTS: [(u16, u16); 19] = [
+/// Where each class's registers start among the storages (and how many
+/// there are); `Ip` has one, `rip`; each flag one, by its bit.
+const SLOTS: [(u16, u16); 20] = [
     (0, 0),    // Gpr8: as Gpr64
     (0, 0),    // Gpr8High
     (0, 0),    // Gpr16
@@ -248,111 +207,80 @@ const SLOTS: [(u16, u16); 19] = [
     (140, 1),  // Ip
     (141, 8),  // Test
     (149, 14), // System
+    (163, 22), // Flag
 ];
-const SLOT_COUNT: u16 = 163;
+const SLOT_COUNT: u16 = 185;
 
-impl RegSet {
-    /// The empty set.
-    pub const EMPTY: Self = Self { bits: [0; 4] };
+/// The storage `r` is part of.
+fn slot(r: Register) -> Option<u16> {
+    let r = r.full();
+    let (start, count) = SLOTS[r.class() as usize];
+    let i = u16::from(r.index());
+    (i < count).then_some(start + i)
+}
 
-    fn slot(r: Register) -> Option<u16> {
-        let r = r.full();
-        let (start, count) = SLOTS[r.class() as usize];
-        let i = u16::from(r.index());
-        (i < count).then_some(start + i)
-    }
+/// The register that is all of storage `slot`.
+fn register_of(slot: u16) -> Option<Register> {
+    (0u8..).zip(SLOTS.iter()).find_map(|(c, &(start, count))| {
+        (count != 0 && (start..start + count).contains(&slot)).then(|| {
+            Register::new(
+                RegisterClass::from_u8(c),
+                u8::try_from(slot - start).unwrap_or(0),
+            )
+        })
+    })
+}
 
-    fn register(slot: u16) -> Register {
-        let mut found = Register::RAX;
-        for (c, &(start, count)) in (0u8..).zip(SLOTS.iter()) {
-            if count != 0 && (start..start + count).contains(&slot) {
-                let index = u8::try_from(slot - start).unwrap_or(0);
-                found = Register::new(RegClass::from_u8(c), index);
-            }
-        }
-        found
-    }
+/// Whether `set` has any of `class`'s registers.
+fn any_of(set: &RegisterSet, class: RegisterClass) -> bool {
+    let (start, count) = SLOTS[class as usize];
+    (start..start + count).any(|s| set.contains_storage(s))
+}
 
-    /// Adds `r`'s full register.
-    #[inline]
-    pub fn insert(&mut self, r: Register) {
-        if let Some(s) = Self::slot(r) {
-            self.bits[usize::from(s / 64)] |= 1 << (s % 64);
-        }
-    }
-
-    /// Whether it has `r`'s full register.
-    #[inline]
-    pub fn contains(&self, r: Register) -> bool {
-        Self::slot(r).is_some_and(|s| self.bits[usize::from(s / 64)] & 1 << (s % 64) != 0)
-    }
-
-    /// Whether it is empty.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.bits == [0; 4]
-    }
-
-    /// The number of registers.
-    pub fn len(&self) -> usize {
-        self.bits.iter().map(|b| b.count_ones() as usize).sum()
-    }
-
-    /// The registers in both.
-    #[inline]
-    pub fn intersection(&self, other: &Self) -> Self {
-        let mut bits = self.bits;
-        for (b, o) in bits.iter_mut().zip(other.bits) {
-            *b &= o;
-        }
-        Self { bits }
-    }
-
-    /// The registers in either.
-    #[inline]
-    pub fn union(&self, other: &Self) -> Self {
-        let mut bits = self.bits;
-        for (b, o) in bits.iter_mut().zip(other.bits) {
-            *b |= o;
-        }
-        Self { bits }
-    }
-
-    /// Its registers (full registers), in class order.
-    pub fn iter(&self) -> impl Iterator<Item = Register> + '_ {
-        (0..SLOT_COUNT)
-            .filter(|&s| self.bits[usize::from(s / 64)] & 1 << (s % 64) != 0)
-            .map(Self::register)
-    }
-
-    fn any_of(&self, class: RegClass) -> bool {
-        let (start, count) = SLOTS[class as usize];
-        (start..start + count).any(|s| self.bits[usize::from(s / 64)] & 1 << (s % 64) != 0)
-    }
-
-    fn insert_all(&mut self, class: RegClass) {
-        let (start, count) = SLOTS[class as usize];
-        for s in start..start + count {
-            self.bits[usize::from(s / 64)] |= 1 << (s % 64);
-        }
+/// Adds every one of `class`'s registers to `set`.
+fn insert_all(set: &mut RegisterSet, class: RegisterClass) {
+    let (start, count) = SLOTS[class as usize];
+    for s in start..start + count {
+        set.insert_storage(s);
     }
 }
 
-impl fmt::Debug for RegSet {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_set().entries(self.iter()).finish()
+impl turbonop_isa::Register for Register {
+    const STORAGE_COUNT: u16 = SLOT_COUNT;
+
+    #[inline]
+    fn storage(self) -> Option<u16> {
+        slot(self)
+    }
+
+    fn bits(self) -> turbonop_isa::Bits {
+        use turbonop_isa::Bits;
+        match self.class() {
+            RegisterClass::Gpr8High => Bits {
+                offset: 8,
+                width: 8,
+            },
+            RegisterClass::Flag if self.index() == 12 => Bits::low(2),
+            RegisterClass::Flag => Bits::low(1),
+            RegisterClass::System => Bits::low(64),
+            _ => Bits::low(u32::from(self.size()) * 8),
+        }
+    }
+
+    fn from_storage(s: u16) -> Option<Register> {
+        register_of(s)
     }
 }
 
 /// One thing an instruction accesses: an operand (explicit or implicit), a
 /// register or memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Access {
+pub struct OperandAccess {
     /// The register or memory (for an implicit one, as an operand would
     /// show it: a push writes `[rsp-8]`).
     pub operand: Operand,
     /// How.
-    pub rw: Rw,
+    pub access: Access,
     /// Whether it is implicit rather than one of [`Instruction::operands`].
     pub implicit: bool,
 }
@@ -360,7 +288,7 @@ pub struct Access {
 /// The accesses of an instruction: its operands, then its implicit
 /// operands. See [`Instruction::accesses`].
 #[derive(Clone)]
-pub struct Accesses<'a> {
+pub struct OperandAccesses<'a> {
     inst: &'a Instruction,
     implicit: &'static [Imp],
     /// Explicit operands, then implicit ones, then the opmask.
@@ -384,25 +312,29 @@ impl Instruction {
             })
     }
 
-    /// How operand `index` is accessed ([`Rw::None`] past the last).
-    pub fn operand_access(&self, index: usize) -> Rw {
+    /// How operand `index` is accessed ([`Access::NONE`] past the last).
+    pub fn operand_access(&self, index: usize) -> Access {
         if index >= self.operands().len() {
-            return Rw::None;
+            return Access::NONE;
         }
         let code = u8::try_from(self.access_spec().ops >> (3 * index) & 7).unwrap_or(0);
-        let rw = Rw::from_code(code);
+        let rw = access_of_code(code);
         // EVEX merge-masking keeps the masked-off elements: a vector
         // destination is read too. (A mask destination's masked-off bits
         // are zeroed.)
-        let vector =
-            |r: Register| matches!(r.class(), RegClass::Xmm | RegClass::Ymm | RegClass::Zmm);
+        let vector = |r: Register| {
+            matches!(
+                r.class(),
+                RegisterClass::Xmm | RegisterClass::Ymm | RegisterClass::Zmm
+            )
+        };
         if index == 0
-            && rw == Rw::Write
+            && rw == Access::WRITE
             && self.mask != 0
             && !self.zeroing
-            && matches!(self.ops[0], Operand::Reg(r) if vector(r))
+            && matches!(self.ops[0], Operand::Register(r) if vector(r))
         {
-            return Rw::ReadWrite;
+            return Access::READ_WRITE;
         }
         rw
     }
@@ -410,13 +342,13 @@ impl Instruction {
     /// Everything it reads and writes, register or memory: its operands
     /// (with [`Instruction::operand_access`]), then its implicit operands
     /// (`rdx` for `mul`, the stack for `push`, the EVEX opmask).
-    pub fn accesses(&self) -> Accesses<'_> {
+    pub fn accesses(&self) -> OperandAccesses<'_> {
         let spec = self.access_spec();
         let start = usize::from(spec.implicit);
         let implicit = IMPLICIT
             .get(start..start + usize::from(spec.implicit_len))
             .unwrap_or(&[]);
-        Accesses {
+        OperandAccesses {
             inst: self,
             implicit,
             next: 0,
@@ -449,12 +381,12 @@ impl Instruction {
 
     /// The full registers it reads: those of its read operands, and those
     /// that form its memory operands' addresses.
-    pub fn read_registers(&self) -> RegSet {
-        let mut set = RegSet::EMPTY;
+    pub fn read_registers(&self) -> RegisterSet {
+        let mut set = RegisterSet::EMPTY;
         for a in self.accesses() {
             match a.operand {
-                Operand::Reg(r) if a.rw.reads() => set.insert(r),
-                Operand::Mem(m) => {
+                Operand::Register(r) if a.access.may_read() => set.insert(r),
+                Operand::Memory(m) => {
                     for r in [m.segment, m.base, m.index].into_iter().flatten() {
                         set.insert(r);
                     }
@@ -470,21 +402,24 @@ impl Instruction {
     /// and zeroed by one of `eax` in 64-bit mode), and the x87 and MMX
     /// registers alias: a write of `st(i)` is a write of some `mm` register,
     /// and a write of an `mm` register changes every `st(i)`.
-    pub fn written_registers(&self) -> RegSet {
-        let mut set = RegSet::EMPTY;
+    pub fn written_registers(&self) -> RegisterSet {
+        let mut set = RegisterSet::EMPTY;
         for a in self.accesses() {
-            if let Operand::Reg(r) = a.operand
-                && a.rw.writes()
+            if let Operand::Register(r) = a.operand
+                && a.access.may_write()
             {
                 set.insert(r);
             }
         }
-        let (st, mm) = (set.any_of(RegClass::St), set.any_of(RegClass::Mmx));
+        let (st, mm) = (
+            any_of(&set, RegisterClass::St),
+            any_of(&set, RegisterClass::Mmx),
+        );
         if st {
-            set.insert_all(RegClass::Mmx);
+            insert_all(&mut set, RegisterClass::Mmx);
         }
         if mm {
-            set.insert_all(RegClass::St);
+            insert_all(&mut set, RegisterClass::St);
         }
         set
     }
@@ -492,13 +427,13 @@ impl Instruction {
     /// Whether it may read memory.
     pub fn reads_memory(&self) -> bool {
         self.accesses()
-            .any(|a| matches!(a.operand, Operand::Mem(_)) && a.rw.reads())
+            .any(|a| matches!(a.operand, Operand::Memory(_)) && a.access.may_read())
     }
 
     /// Whether it may write memory.
     pub fn writes_memory(&self) -> bool {
         self.accesses()
-            .any(|a| matches!(a.operand, Operand::Mem(_)) && a.rw.writes())
+            .any(|a| matches!(a.operand, Operand::Memory(_)) && a.access.may_write())
     }
 
     /// The stack size in bytes: the mode's.
@@ -515,18 +450,18 @@ impl Instruction {
     }
 }
 
-impl Accesses<'_> {
+impl OperandAccesses<'_> {
     /// The memory at `base`, `disp`, of `bytes` bytes (0: unknown).
     fn memory(&self, base: Register, disp: i64, bytes: u16, segment: Option<Register>) -> Operand {
         let inst = self.inst;
-        Operand::Mem(Memory {
+        Operand::Memory(Memory {
             segment,
             base: Some(base),
             index: None,
             scale: 1,
-            disp,
-            disp_size: 0,
-            size: MemSize::from_bytes(bytes),
+            displacement: disp,
+            displacement_size: 0,
+            size: MemorySize::from_bytes(bytes),
             address_size: inst.address_size(),
             broadcast: 0,
             moffs: false,
@@ -536,7 +471,7 @@ impl Accesses<'_> {
     /// The segment override, if any, of the instruction's memory operand.
     fn segment(&self) -> Option<Register> {
         self.inst.operands().iter().find_map(|o| match o {
-            Operand::Mem(m) => m.segment,
+            Operand::Memory(m) => m.segment,
             _ => None,
         })
     }
@@ -544,26 +479,28 @@ impl Accesses<'_> {
     /// The operand `imp` stands for (the `sub`th of a group), if any.
     fn implicit(&self, imp: &Imp, sub: u8) -> Option<Operand> {
         let inst = self.inst;
-        let gpr = |size: u8, index: u8| Operand::Reg(Register::gpr(size, index, true));
+        let gpr = |size: u8, index: u8| Operand::Register(Register::gpr(size, index, true));
         let stack = Register::gpr(inst.stack_size(), 4, true);
         Some(match imp.kind {
-            ImpKind::Reg => Operand::Reg(Register::new(RegClass::from_u8(imp.a), imp.b)),
+            ImpKind::Reg => Operand::Register(Register::new(RegisterClass::from_u8(imp.a), imp.b)),
             ImpKind::GprOs => gpr(inst.operand_size(), imp.a),
             ImpKind::GprAs => gpr(inst.address_size(), imp.a),
             ImpKind::GprSs => gpr(inst.stack_size(), imp.a),
             ImpKind::Group => {
-                let class = RegClass::from_u8(imp.a);
-                Operand::Reg(Register::new(class, sub))
+                let class = RegisterClass::from_u8(imp.a);
+                Operand::Register(Register::new(class, sub))
             }
             ImpKind::Pair => match inst.operands().get(usize::from(imp.a)) {
-                Some(Operand::Reg(r)) => Operand::Reg(Register::new(r.class(), r.index() ^ 1)),
+                Some(Operand::Register(r)) => {
+                    Operand::Register(Register::new(r.class(), r.index() ^ 1))
+                }
                 _ => return None,
             },
             ImpKind::MaskField => {
                 if inst.mask == 0 {
                     return None;
                 }
-                Operand::Reg(Register::new(RegClass::Mask, inst.mask))
+                Operand::Register(Register::new(RegisterClass::Mask, inst.mask))
             }
             ImpKind::Push => {
                 // (An unknown number of slots: from the first one down, of
@@ -584,7 +521,7 @@ impl Accesses<'_> {
             ImpKind::MemAt => {
                 let base = if imp.a & 0x80 != 0 {
                     match inst.operands().get(usize::from(imp.a & 0x7F)) {
-                        Some(Operand::Reg(r)) => *r,
+                        Some(Operand::Register(r)) => *r,
                         _ => return None,
                     }
                 } else {
@@ -609,20 +546,20 @@ impl Accesses<'_> {
     }
 }
 
-impl Iterator for Accesses<'_> {
-    type Item = Access;
+impl Iterator for OperandAccesses<'_> {
+    type Item = OperandAccess;
 
-    fn next(&mut self) -> Option<Access> {
+    fn next(&mut self) -> Option<OperandAccess> {
         let inst = self.inst;
         let explicit = inst.operands().len();
         while self.next < explicit {
             let i = self.next;
             self.next += 1;
             match inst.ops[i] {
-                Operand::Reg(_) | Operand::Mem(_) => {
-                    return Some(Access {
+                Operand::Register(_) | Operand::Memory(_) => {
+                    return Some(OperandAccess {
                         operand: inst.ops[i],
-                        rw: inst.operand_access(i),
+                        access: inst.operand_access(i),
                         implicit: false,
                     });
                 }
@@ -641,9 +578,9 @@ impl Iterator for Accesses<'_> {
                 continue;
             }
             if let Some(operand) = self.implicit(imp, sub) {
-                return Some(Access {
+                return Some(OperandAccess {
                     operand,
-                    rw: Rw::from_code(imp.rw),
+                    access: access_of_code(imp.rw),
                     implicit: true,
                 });
             }
@@ -651,9 +588,9 @@ impl Iterator for Accesses<'_> {
         if !self.mask_done {
             self.mask_done = true;
             if inst.mask != 0 {
-                return Some(Access {
-                    operand: Operand::Reg(Register::new(RegClass::Mask, inst.mask)),
-                    rw: Rw::Read,
+                return Some(OperandAccess {
+                    operand: Operand::Register(Register::new(RegisterClass::Mask, inst.mask)),
+                    access: Access::READ,
                     implicit: true,
                 });
             }

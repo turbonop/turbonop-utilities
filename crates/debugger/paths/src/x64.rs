@@ -5,7 +5,7 @@
 //! condition is.
 
 use turbonop_abi::{Abi, Preserved, regs};
-use turbonop_x86::{Instruction, Mnemonic, RegClass, Register};
+use turbonop_x86::{Instruction, Mnemonic, Register, RegisterClass};
 
 /// A set of the 16 general registers (by DWARF number's bit), or all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,11 +20,12 @@ pub struct Writes {
 /// are RAX).
 pub fn dwarf(r: Register) -> Option<u16> {
     match r.class() {
-        RegClass::Gpr64 | RegClass::Gpr32 | RegClass::Gpr16 | RegClass::Gpr8 => {
-            regs::x64::BY_ENCODING.get(usize::from(r.index())).copied()
-        }
+        RegisterClass::Gpr64
+        | RegisterClass::Gpr32
+        | RegisterClass::Gpr16
+        | RegisterClass::Gpr8 => regs::x64::BY_ENCODING.get(usize::from(r.index())).copied(),
         // AH, CH, DH, BH: RAX, RCX, RDX, RBX's.
-        RegClass::Gpr8High => regs::x64::BY_ENCODING
+        RegisterClass::Gpr8High => regs::x64::BY_ENCODING
             .get(usize::from(r.index() & 3))
             .copied(),
         _ => None,
@@ -45,7 +46,7 @@ pub fn writes(i: &Instruction, abi: Abi) -> Writes {
         ..Writes::default()
     };
     // (Vector and other registers aren't these.)
-    for r in i.written_registers().iter() {
+    for r in i.written_registers().registers() {
         if let Some(n) = dwarf(r) {
             w.registers |= bit(n);
         }

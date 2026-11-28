@@ -490,8 +490,8 @@ fn disasm(s: &Session, f: &Frame, count: u64) -> Json {
                 } else {
                     turbonop_x86::Mode::Bits32
                 };
-                match turbonop_x86::decode(&code, mode, pc) {
-                    Ok(i) => (i.len() as u64, turbonop_x86::format::to_string(&i)),
+                match turbonop_x86::decode(&code, mode) {
+                    Ok(i) => (i.len() as u64, turbonop_x86::format::format(&i, pc)),
                     Err(_) => (1, format!("db {:02x}", code[0])),
                 }
             }

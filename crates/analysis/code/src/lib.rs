@@ -148,12 +148,13 @@ pub fn decode_in(arch: Arch, mode: Mode, bytes: &[u8], address: u64) -> Option<I
             } else {
                 turbonop_x86::Mode::Bits64
             };
-            let i = turbonop_x86::decode(bytes, mode, address).ok()?;
+            let i = turbonop_x86::decode(bytes, mode).ok()?;
+            let f = i.flow(address);
             Some(Insn {
                 address,
                 len: u8::try_from(i.len()).ok()?,
-                flow: x86_flow(i.flow()),
-                target: i.branch_target(),
+                flow: Flow::of(f),
+                target: f.direct_target(),
             })
         }
         Arch::Arm64 => {
@@ -628,18 +629,6 @@ pub fn arm32_flow(i: &turbonop_arm32::Instruction) -> Flow {
         };
     }
     Flow::Next
-}
-
-fn x86_flow(f: turbonop_x86::Flow) -> Flow {
-    use turbonop_x86::Flow as X;
-    match f {
-        X::Next | X::Interrupt => Flow::Next,
-        X::Call => Flow::Call,
-        X::Jump => Flow::Jump,
-        X::ConditionalJump => Flow::Branch,
-        X::Return => Flow::Return,
-        X::Stop => Flow::Stop,
-    }
 }
 
 /// The instructions of `code` (at `address`), in order, up to the first

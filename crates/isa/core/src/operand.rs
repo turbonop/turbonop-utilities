@@ -13,8 +13,6 @@ pub struct Immediate {
     /// How many bits of the encoding hold it (its range, for a rewriter);
     /// 0 if not known.
     pub bits: u8,
-    /// Whether the encoding's bits are signed.
-    pub signed: bool,
 }
 
 /// An explicit operand.

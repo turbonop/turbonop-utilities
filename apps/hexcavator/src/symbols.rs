@@ -180,9 +180,3 @@ impl SymbolMap {
         e.2.then_some(e.1.as_str())
     }
 }
-
-impl turbonop_x86::format::Symbols for SymbolMap {
-    fn name_at(&self, address: u64) -> Option<&str> {
-        self.public_at(address)
-    }
-}

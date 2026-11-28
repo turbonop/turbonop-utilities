@@ -2,15 +2,16 @@
 //! control flow), independent of text formatting.
 
 use turbonop_x86::{
-    Encoding, Flow, MemSize, Mnemonic, Mode, Operand, RegClass, Register, Rounding, decode, prefix,
+    Encoding, MemorySize, Mnemonic, Mode, Operand, Register, RegisterClass, Rounding, decode,
+    prefix,
 };
 
 fn dec(bytes: &[u8]) -> turbonop_x86::Instruction {
-    decode(bytes, Mode::Bits64, 0x1000).unwrap()
+    decode(bytes, Mode::Bits64).unwrap()
 }
 
-fn reg(class: RegClass, index: u8) -> Operand {
-    Operand::Reg(Register::new(class, index))
+fn reg(class: RegisterClass, index: u8) -> Operand {
+    Operand::Register(Register::new(class, index))
 }
 
 #[test]
@@ -19,15 +20,18 @@ fn memory_operand_fields() {
     let i = dec(&[0x64, 0x48, 0x8B, 0x44, 0xD1, 0xF0]);
     assert_eq!(i.mnemonic(), Mnemonic::Mov);
     assert_eq!(i.len(), 6);
-    assert_eq!(i.operands()[0], reg(RegClass::Gpr64, 0));
-    let Operand::Mem(m) = i.operands()[1] else {
+    assert_eq!(i.operands()[0], reg(RegisterClass::Gpr64, 0));
+    let Operand::Memory(m) = i.operands()[1] else {
         panic!()
     };
-    assert_eq!(m.segment, Some(Register::new(RegClass::Segment, 4)));
-    assert_eq!(m.base, Some(Register::new(RegClass::Gpr64, 1)));
-    assert_eq!(m.index, Some(Register::new(RegClass::Gpr64, 2)));
-    assert_eq!((m.scale, m.disp, m.disp_size), (8, -0x10, 1));
-    assert_eq!(m.size, MemSize::Qword);
+    assert_eq!(m.segment, Some(Register::new(RegisterClass::Segment, 4)));
+    assert_eq!(m.base, Some(Register::new(RegisterClass::Gpr64, 1)));
+    assert_eq!(m.index, Some(Register::new(RegisterClass::Gpr64, 2)));
+    assert_eq!(
+        (m.scale, m.displacement, m.displacement_size),
+        (8, -0x10, 1)
+    );
+    assert_eq!(m.size, MemorySize::Qword);
     assert_eq!(m.address_size, 8);
 }
 
@@ -35,20 +39,23 @@ fn memory_operand_fields() {
 fn rip_relative() {
     // lea rcx, [rip+0x100]
     let i = dec(&[0x48, 0x8D, 0x0D, 0x00, 0x01, 0x00, 0x00]);
-    let Operand::Mem(m) = i.operands()[1] else {
+    let Operand::Memory(m) = i.operands()[1] else {
         panic!()
     };
     assert!(m.is_rip_relative());
-    assert_eq!(m.disp, 0x100);
-    assert_eq!(i.next_address().wrapping_add(m.disp as u64), 0x1107);
-    assert_eq!(m.size, MemSize::None);
+    assert_eq!(m.displacement, 0x100);
+    assert_eq!(
+        i.next_address(0x1000).wrapping_add(m.displacement as u64),
+        0x1107
+    );
+    assert_eq!(m.size, MemorySize::None);
 }
 
 #[test]
 fn immediates_are_extended_to_operand_size() {
     // add rsp, -8 (imm8 sign-extended to 64 bits)
     let i = dec(&[0x48, 0x83, 0xC4, 0xF8]);
-    let Operand::Imm(imm) = i.operands()[1] else {
+    let Operand::Immediate(imm) = i.operands()[1] else {
         panic!()
     };
     assert_eq!((imm.value, imm.size), (0xFFFF_FFFF_FFFF_FFF8, 8));
@@ -56,7 +63,7 @@ fn immediates_are_extended_to_operand_size() {
     let i = dec(&[0xB8, 0x78, 0x56, 0x34, 0x12]);
     assert_eq!(
         i.operands()[1],
-        Operand::Imm(turbonop_x86::Immediate {
+        Operand::Immediate(turbonop_x86::Immediate {
             value: 0x1234_5678,
             size: 4
         })
@@ -66,7 +73,7 @@ fn immediates_are_extended_to_operand_size() {
     assert_eq!(i.len(), 10);
     assert_eq!(
         i.operands()[1],
-        Operand::Imm(turbonop_x86::Immediate {
+        Operand::Immediate(turbonop_x86::Immediate {
             value: 0x0807_0605_0403_0201,
             size: 8
         })
@@ -75,33 +82,48 @@ fn immediates_are_extended_to_operand_size() {
 
 #[test]
 fn branches_and_flow() {
+    use turbonop_isa::{ControlFlow, FlowKind, Target};
+    let jump = |t| ControlFlow::new(FlowKind::Jump, t);
     let jcc = dec(&[0x74, 0x10]);
-    assert_eq!(jcc.flow(), Flow::ConditionalJump);
-    assert_eq!(jcc.branch_target(), Some(0x1012));
+    assert_eq!(jcc.flow(0x1000), jump(Target::Direct(0x1012)).when(true));
+    assert_eq!(jcc.branch_target(0x1000), Some(0x1012));
     let jmp = dec(&[0xE9, 0xFB, 0xFF, 0xFF, 0xFF]);
-    assert_eq!(jmp.flow(), Flow::Jump);
-    assert_eq!(jmp.branch_target(), Some(0x1000));
+    assert_eq!(jmp.flow(0x1000), jump(Target::Direct(0x1000)));
+    // (Where it is decides where it goes.)
+    assert_eq!(jmp.branch_target(0x2000), Some(0x2000));
     let call = dec(&[0xE8, 0, 0, 0, 0]);
-    assert_eq!(call.flow(), Flow::Call);
-    assert_eq!(call.branch_target(), Some(0x1005));
-    assert_eq!(dec(&[0xFF, 0xE0]).flow(), Flow::Jump);
-    assert_eq!(dec(&[0xFF, 0xE0]).branch_target(), None);
-    assert_eq!(dec(&[0xC3]).flow(), Flow::Return);
-    assert_eq!(dec(&[0xCC]).flow(), Flow::Interrupt);
-    assert_eq!(dec(&[0x0F, 0x0B]).flow(), Flow::Stop);
-    assert_eq!(dec(&[0x90]).flow(), Flow::Next);
+    assert_eq!(
+        call.flow(0x1000),
+        ControlFlow::new(FlowKind::Call, Target::Direct(0x1005))
+    );
+    assert_eq!(dec(&[0xFF, 0xE0]).flow(0x1000), jump(Target::Indirect));
+    assert_eq!(dec(&[0xFF, 0xE0]).branch_target(0x1000), None);
+    assert_eq!(dec(&[0xC3]).flow(0x1000), ControlFlow::RETURN);
+    // int 3 is a breakpoint; int 2Eh and syscall go on.
+    assert_eq!(dec(&[0xCC]).flow(0x1000), ControlFlow::TRAP);
+    assert_eq!(dec(&[0xCD, 0x2E]).flow(0x1000), ControlFlow::SYSTEM_CALL);
+    assert_eq!(dec(&[0x0F, 0x05]).flow(0x1000), ControlFlow::SYSTEM_CALL);
+    assert_eq!(dec(&[0x0F, 0x0B]).flow(0x1000), ControlFlow::TRAP);
+    assert_eq!(dec(&[0x90]).flow(0x1000), ControlFlow::NEXT);
+    // An operand-size prefix in 64-bit code makes the target 16 bits
+    // (the displacement still four bytes).
+    let short = dec(&[0x66, 0xE9, 0x00, 0x10, 0x00, 0x00]);
+    assert_eq!(short.branch_target(0xFFFF_F000), Some(0x0006));
 }
 
 #[test]
 fn byte_registers_depend_on_rex() {
-    assert_eq!(dec(&[0x88, 0xE0]).operands()[1], reg(RegClass::Gpr8High, 0)); // ah
+    assert_eq!(
+        dec(&[0x88, 0xE0]).operands()[1],
+        reg(RegisterClass::Gpr8High, 0)
+    ); // ah
     assert_eq!(
         dec(&[0x40, 0x88, 0xE0]).operands()[1],
-        reg(RegClass::Gpr8, 4)
+        reg(RegisterClass::Gpr8, 4)
     ); // spl
     assert_eq!(
         dec(&[0x45, 0x88, 0xC8]).operands()[0],
-        reg(RegClass::Gpr8, 8)
+        reg(RegisterClass::Gpr8, 8)
     ); // r8b
 }
 
@@ -123,9 +145,9 @@ fn vex_and_evex() {
     assert_eq!(
         i.operands(),
         &[
-            reg(RegClass::Ymm, 1),
-            reg(RegClass::Ymm, 2),
-            reg(RegClass::Ymm, 3)
+            reg(RegisterClass::Ymm, 1),
+            reg(RegisterClass::Ymm, 2),
+            reg(RegisterClass::Ymm, 3)
         ]
     );
 
@@ -143,43 +165,46 @@ fn vex_and_evex() {
 
     // vpaddd zmm0, zmm0, dword bcst [rax+4]: disp8*N with broadcast is N=4.
     let i = dec(&[0x62, 0xF1, 0x7D, 0x58, 0xFE, 0x40, 0x01]);
-    let Operand::Mem(m) = i.operands()[2] else {
+    let Operand::Memory(m) = i.operands()[2] else {
         panic!()
     };
-    assert_eq!((m.disp, m.size, m.broadcast), (4, MemSize::Dword, 16));
+    assert_eq!(
+        (m.displacement, m.size, m.broadcast),
+        (4, MemorySize::Dword, 16)
+    );
 
     // vmovups zmm0, [rsp+0x40]: disp8*N without broadcast is N=64.
     let i = dec(&[0x62, 0xF1, 0x7C, 0x48, 0x10, 0x44, 0x24, 0x01]);
-    let Operand::Mem(m) = i.operands()[1] else {
+    let Operand::Memory(m) = i.operands()[1] else {
         panic!()
     };
-    assert_eq!((m.disp, m.size), (0x40, MemSize::Zmmword));
+    assert_eq!((m.displacement, m.size), (0x40, MemorySize::Zmmword));
 
     // vgatherdps zmm0{k1}, [rax+zmm1*4]
     let i = dec(&[0x62, 0xF2, 0x7D, 0x49, 0x92, 0x04, 0x88]);
-    let Operand::Mem(m) = i.operands()[1] else {
+    let Operand::Memory(m) = i.operands()[1] else {
         panic!()
     };
-    assert_eq!(m.index, Some(Register::new(RegClass::Zmm, 1)));
+    assert_eq!(m.index, Some(Register::new(RegisterClass::Zmm, 1)));
     assert_eq!(m.scale, 4);
 }
 
 #[test]
 fn invalid_and_truncated() {
     assert_eq!(
-        decode(&[0x0F, 0xFF], Mode::Bits64, 0),
-        Err(turbonop_x86::DecodeError::Invalid)
+        decode(&[0x0F, 0xFF], Mode::Bits64),
+        Err(turbonop_x86::DecodeError::Undefined)
     );
     assert_eq!(
-        decode(&[0x48, 0x8B], Mode::Bits64, 0),
-        Err(turbonop_x86::DecodeError::Truncated)
+        decode(&[0x48, 0x8B], Mode::Bits64),
+        Err(turbonop_x86::DecodeError::Truncated { needed: 3 })
     );
     assert_eq!(
-        decode(&[], Mode::Bits64, 0),
-        Err(turbonop_x86::DecodeError::Truncated)
+        decode(&[], Mode::Bits64),
+        Err(turbonop_x86::DecodeError::Truncated { needed: 1 })
     );
     // 15 bytes of prefixes cannot form an instruction.
-    assert!(decode(&[0x66; 16], Mode::Bits64, 0).is_err());
+    assert!(decode(&[0x66; 16], Mode::Bits64).is_err());
     // Arbitrary inputs never panic.
     let mut state = 0x1234_5678_9ABC_DEF0u64;
     for _ in 0..200_000 {
@@ -191,9 +216,9 @@ fn invalid_and_truncated() {
             *b = state.to_le_bytes()[0];
         }
         for mode in [Mode::Bits16, Mode::Bits32, Mode::Bits64] {
-            if let Ok(i) = decode(&bytes, mode, 0) {
+            if let Ok(i) = decode(&bytes, mode) {
                 assert!(i.len() <= 15);
-                let _ = turbonop_x86::format::to_string(&i);
+                let _ = turbonop_x86::format::format(&i, 0);
             }
         }
     }
@@ -212,15 +237,15 @@ fn register_aliasing() {
 #[test]
 fn sixteen_bit_mode() {
     // mov ax, [bx+si+4]
-    let i = decode(&[0x8B, 0x40, 0x04], Mode::Bits16, 0).unwrap();
-    assert_eq!(i.operands()[0], reg(RegClass::Gpr16, 0));
-    let Operand::Mem(m) = i.operands()[1] else {
+    let i = decode(&[0x8B, 0x40, 0x04], Mode::Bits16).unwrap();
+    assert_eq!(i.operands()[0], reg(RegisterClass::Gpr16, 0));
+    let Operand::Memory(m) = i.operands()[1] else {
         panic!()
     };
-    assert_eq!(m.base, Some(Register::new(RegClass::Gpr16, 3)));
-    assert_eq!(m.index, Some(Register::new(RegClass::Gpr16, 6)));
+    assert_eq!(m.base, Some(Register::new(RegisterClass::Gpr16, 3)));
+    assert_eq!(m.index, Some(Register::new(RegisterClass::Gpr16, 6)));
     assert_eq!(m.address_size, 2);
     // 66 selects a 32-bit operand in 16-bit mode.
-    let i = decode(&[0x66, 0xB8, 1, 0, 0, 0], Mode::Bits16, 0).unwrap();
-    assert_eq!(i.operands()[0], reg(RegClass::Gpr32, 0));
+    let i = decode(&[0x66, 0xB8, 1, 0, 0, 0], Mode::Bits16).unwrap();
+    assert_eq!(i.operands()[0], reg(RegisterClass::Gpr32, 0));
 }

@@ -590,15 +590,16 @@ impl<'a> Program<'a> {
                 };
                 let mut at = 0;
                 while at < code.len() {
-                    let Ok(i) = decode(&code[at..], Mode::Bits64, start + at as u64) else {
+                    let pc = start + at as u64;
+                    let Ok(i) = decode(&code[at..], Mode::Bits64) else {
                         at += 1;
                         continue;
                     };
                     for o in i.operands() {
-                        if let Operand::Mem(m) = o
+                        if let Operand::Memory(m) = o
                             && m.is_rip_relative()
                         {
-                            let t = i.next_address().wrapping_add(m.disp as u64);
+                            let t = i.next_address(pc).wrapping_add(m.displacement as u64);
                             if self
                                 .section_at(t)
                                 .is_some_and(|s| s.flags & SHF_EXECINSTR == 0)
@@ -786,17 +787,18 @@ fn plt_slot(entry: &[u8], addr: u64) -> Option<u64> {
     use turbonop_x86::{Mode, Operand, decode};
     let mut at = 0usize;
     while at < entry.len() {
-        let Ok(i) = decode(&entry[at..], Mode::Bits64, addr + at as u64) else {
+        let pc = addr + at as u64;
+        let Ok(i) = decode(&entry[at..], Mode::Bits64) else {
             return None;
         };
         if i.is_empty() {
             return None;
         }
         for o in i.operands() {
-            if let Operand::Mem(m) = o
+            if let Operand::Memory(m) = o
                 && m.is_rip_relative()
             {
-                return Some(i.next_address().wrapping_add(m.disp as u64));
+                return Some(i.next_address(pc).wrapping_add(m.displacement as u64));
             }
         }
         at += i.len();

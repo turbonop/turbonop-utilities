@@ -338,6 +338,66 @@ pub struct Kind {
     pub target: bool,
 }
 
+pub use turbonop_isa::BinaryOperation;
+
+/// One of an instruction's assignments (what it computes), as its tables
+/// say: its destination, and its value's operation and terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssignmentSpec {
+    pub destination: Place,
+    pub operation: Operation,
+    pub a: TermSpec,
+    pub b: TermSpec,
+    /// The bits the value's computed in, sign-extended (0: the
+    /// destination's).
+    pub sign_extended_from: u8,
+}
+
+/// An assignment's destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The instruction's operand (a register).
+    Operand(u8),
+    /// A register no operand names (PowerPC's link register).
+    Register(Reg),
+    /// Its memory operand (a store).
+    Memory,
+    /// The program counter (an indirect jump's target).
+    Pc,
+}
+
+/// An assignment's value's operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    /// Its first term.
+    Term,
+    /// What memory holds at its memory operand.
+    Load,
+    /// Its terms' binary operation.
+    Binary(BinaryOperation),
+}
+
+/// One of an assignment's terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TermSpec {
+    None,
+    /// The instruction's operand: a register's value, or a constant
+    /// shifted this far, then this added (MIPS's `dsll32`'s 32).
+    Operand {
+        index: u8,
+        shift: u8,
+        add: u8,
+    },
+    /// A register no operand names.
+    Register(Reg),
+    /// Its PC-relative address.
+    PcRelative,
+    /// Its memory operand (a load's).
+    Memory,
+    /// The address this far past the instruction's (a return address).
+    Next(u8),
+}
+
 /// An instruction's operand that it computes an address from: the
 /// address is `(pc & !(2^align - 1)) + (value << shift)`, the shifted
 /// value first sign-extended from 32 bits if `sign_extend_32`.
@@ -485,6 +545,8 @@ pub struct Inst {
     /// Its operand it computes an address from, if any (not a branch's
     /// target: the flow's).
     pub pc_relative: Option<PcRelative>,
+    /// What it computes, where its tables say.
+    pub assignments: &'static [AssignmentSpec],
     pub ops: &'static [Op],
 }
 
@@ -518,6 +580,7 @@ macro_rules! inst {
         implicit_uses: $implicit_uses:expr,
         memory: $memory:expr,
         pc_relative: $pc_relative:expr,
+        assignments: $assignments:expr,
         asm: $asm:literal,
         ops: $ops:expr $(,)?
     } => {
@@ -540,6 +603,7 @@ macro_rules! inst {
             implicit_uses: $implicit_uses,
             memory: $memory,
             pc_relative: $pc_relative,
+            assignments: $assignments,
             ops: $ops,
         }
     };

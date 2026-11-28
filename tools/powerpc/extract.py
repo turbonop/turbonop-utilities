@@ -93,6 +93,18 @@ class PowerPc(tablegen.Extractor):
     # don't say they're targets.)
     TARGET_OPERANDS = ["absdirectbrtarget", "abscalltarget", "abscondbrtarget"]
 
+    def load_extension(self, name):
+        """The integer loads' (`lbz`, `lhz`, `lwz` zero-extend; `lha`,
+        `lwa` sign-extend; `ld` is a register's width), indexed and
+        prefixed (and their PC-relative forms) alike; not the updating
+        ones (two destinations)."""
+        if name.startswith("P"):
+            name = re.sub(r"(?:nopc|onlypc|pc)$", "", name)
+        m = re.fullmatch(r"P?(LBZ|LHZ|LWZ|LHA|LWA|LD)X?8?", name)
+        if not m:
+            return None
+        return {"LD": "full", "LHA": "sign", "LWA": "sign"}.get(m.group(1), "zero")
+
     def pc_relative(self, name):
         """The prefixed instructions' PC-relative forms (R = 1: `pld 3,
         x@pcrel`'s `PLDpc`; not `PLDnopc`, R = 0): a load's or store's

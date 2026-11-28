@@ -162,6 +162,96 @@ class Extractor:
         none."""
         return None
 
+    # Binary operations, as `turbonop_isa::BinaryOperation` names them.
+    OPERATIONS = (
+        "Add", "Subtract", "And", "Or", "Xor", "ShiftLeft", "ShiftRightLogical",
+        "ShiftRightArithmetic", "Multiply",
+    )
+
+    def operation(self, name):
+        """What an instruction computes into its one destination operand,
+        by its name: (an operation, its first term, its second, the bits
+        it's computed in, sign-extended, or 0). The operation is "Term" (a
+        move, or a constant: its first term alone) or one of OPERATIONS;
+        a term is an operand's name, or (its name, how far a constant's
+        shifted[, a constant added after: MIPS's `dsll32`'s 32]). None if
+        it isn't known."""
+        return None
+
+    def load_extension(self, name):
+        """How a load widens what it loads into its destination register:
+        "sign" or "zero" (or "full", its width), by its name; None if
+        not known (its value isn't listed)."""
+        return None
+
+    def links(self, name):
+        """The return address a call writes: (its operand's name, or an
+        implicit register's record name; how far past the instruction).
+        None if none (or not known)."""
+        return None
+
+    def jumps_to(self, name):
+        """An indirect jump's or call's target: (an operation, its first
+        term, its second), as `operation`'s; None if not known."""
+        return None
+
+    def assignments_of(self, n, flat, names, defs, flags, memory, pc_relative):
+        """The instruction's assignments: each (destination, operation,
+        a, b, sign-extended-from). A destination is ("operand", k),
+        ("register", reg), "memory", or "pc"; a term ("operand", k,
+        shift), ("register", reg), "pc_relative", ("next", offset),
+        "memory", or None."""
+        out = []
+        load = flags & (1 << 7) and not flags & (1 << 8)
+        store = flags & (1 << 8) and not flags & (1 << 7)
+        is_reg = lambda k: self.kinds[flat[k][1]][1] is not None
+
+        def term(t):
+            if t is None:
+                return None
+            name, shift, add = (t + (0,))[:3] if isinstance(t, tuple) else (t, 0, 0)
+            if name not in names:
+                raise ValueError(f"{n}: no operand {name}")
+            return ("operand", names.index(name), shift, add)
+
+        if pc_relative is not None and not flags & MEMORY_FLAGS:
+            if defs == 1 and is_reg(0):
+                out.append((("operand", 0), "Term", "pc_relative", None, 0))
+        elif load and memory is not None and defs == 1 and is_reg(0):
+            ext = self.load_extension(n)
+            size = memory[2]
+            if ext == "full" or (ext == "zero" and size):
+                out.append((("operand", 0), "Load", "memory", None, 0))
+            elif ext == "sign" and size:
+                out.append((("operand", 0), "Load", "memory", None, 8 * size))
+        elif store and memory is not None and defs == 0:
+            in_memory = {memory[0], memory[1]}
+            sources = [k for k in range(len(flat)) if k not in in_memory and is_reg(k)]
+            if len(sources) == 1:
+                out.append(("memory", "Term", ("operand", sources[0], 0, 0), None, 0))
+        op = self.operation(n)
+        if op is not None:
+            operation, a, b, bits = op
+            if defs != 1 or not is_reg(0):
+                raise ValueError(f"{n}: an operation, but not one destination register")
+            out.append((("operand", 0), operation, term(a), term(b), bits))
+        link = self.links(n)
+        if link is not None:
+            where, offset = link
+            if where in names:
+                dest = ("operand", names.index(where))
+            else:
+                reg = self.reg_of(where)
+                if reg is None:
+                    raise ValueError(f"{n}: its link register {where} is no register")
+                dest = ("register", reg)
+            out.append((dest, "Term", ("next", offset), None, 0))
+        jump = self.jumps_to(n)
+        if jump is not None:
+            operation, a, b = jump
+            out.append(("pc", operation, term(a), term(b), 0))
+        return out
+
     def pc_relative(self, name):
         """An instruction's PC-relative operand, if it computes an address
         from its own (RISC-V's `auipc`, not a branch: its target is the
@@ -628,6 +718,8 @@ class Extractor:
             else:
                 k = names.index(operand)
             pc_relative = (k, shift, align, sign_extend_32)
+        defs = sum(c for _, c in slots[: len(r["OutOperandList"]["args"])])
+        assignments = self.assignments_of(n, flat, names, defs, flags, memory, pc_relative)
         self.insts.append(
             {
                 "attributes": self.attributes(n),
@@ -637,6 +729,7 @@ class Extractor:
                 "implicit_uses": implicit_uses,
                 "memory": memory,
                 "pc_relative": pc_relative,
+                "assignments": assignments,
                 "name": n,
                 "size": r["Size"],
                 "space": self.NAMESPACES.index(r["DecoderNamespace"]),
@@ -982,6 +1075,41 @@ class Extractor:
             regs = lambda rs: "&[" + ", ".join(self.reg_s(x) for x in rs) + "]"
             mem = i["memory"]
             mem_s = "None" if mem is None else f"Some(({mem[0]}, {255 if mem[1] is None else mem[1]}, {mem[2]}))"
+            def term_s(t):
+                if t is None:
+                    return "TermSpec::None"
+                if t == "pc_relative":
+                    return "TermSpec::PcRelative"
+                if t == "memory":
+                    return "TermSpec::Memory"
+                if t[0] == "operand":
+                    return f"TermSpec::Operand {{ index: {t[1]}, shift: {t[2]}, add: {t[3]} }}"
+                if t[0] == "register":
+                    return f"TermSpec::Register({self.reg_s(t[1])})"
+                if t[0] == "next":
+                    return f"TermSpec::Next({t[1]})"
+                raise ValueError(t)
+
+            def place_s(p):
+                if p == "memory":
+                    return "Place::Memory"
+                if p == "pc":
+                    return "Place::Pc"
+                if p[0] == "operand":
+                    return f"Place::Operand({p[1]})"
+                return f"Place::Register({self.reg_s(p[1])})"
+
+            def op_s(o):
+                if o in ("Term", "Load"):
+                    return f"Operation::{o}"
+                return f"Operation::Binary(BinaryOperation::{o})"
+
+            specs = [
+                f"AssignmentSpec {{ destination: {place_s(d)}, operation: {op_s(o)}, a: {term_s(a)}, "
+                f"b: {term_s(b)}, sign_extended_from: {bits} }}"
+                for d, o, a, b, bits in i["assignments"]
+            ]
+            assignments_s = "&[" + ", ".join(specs) + "]"
             pc = i["pc_relative"]
             pc_s = (
                 "None"
@@ -995,6 +1123,7 @@ class Extractor:
                 f"flags: {i['flags']:#x}, attributes: {i['attributes']}, group: {i['group']}, "
                 f"implicit_defs: {regs(i['implicit_defs'])}, "
                 f"implicit_uses: {regs(i['implicit_uses'])}, memory: {mem_s}, pc_relative: {pc_s}, "
+                f"assignments: {assignments_s}, "
                 f"asm: {json.dumps(i['asm'])}, ops: &OPS{n} }},"
             )
         w("];")

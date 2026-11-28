@@ -5,11 +5,15 @@
 //! register's storage; RISC-V's `jal`, a call by its link register).
 
 use turbonop_isa::{
-    Access, Attributes, Base, ControlFlow, FlowKind, Immediate, Index, MemoryAccess,
-    Operand as IsaOperand, OtherBits, RegisterAccess, Target, Update,
+    Access, Assignment, Attributes, Base, BinaryOperation, ControlFlow, Destination, FlowKind,
+    Immediate, Index, MemoryAccess, Operand as IsaOperand, OtherBits, RegisterAccess, Target, Term,
+    Update, Value,
 };
 
-use crate::{Instruction, MAX_OPERANDS, Operand, Reg, flag};
+use crate::{Instruction, MAX_OPERANDS, Operand, Operation, Place, Reg, TermSpec, flag};
+
+/// The most assignments one instruction has.
+const MAX_ASSIGNMENTS: usize = 4;
 
 /// Defines a target crate's numbers: [`Opcode`](self) (which instruction:
 /// its number among the target's), `OperandName` (an operand's name, as a
@@ -241,6 +245,113 @@ pub fn operands<R: Copy, M: Fn(Reg) -> Option<R>>(
         }
     }
     out.into_iter().flatten()
+}
+
+/// `i`'s assignments (it at `address`, the next instruction at `next`),
+/// as its tables say, its registers as `map` says they are: `zero` (a
+/// register that reads as 0, if the instruction set has one) read is the
+/// constant 0, and written is no assignment; its memory operand's access
+/// `memory`. A value of constants alone is folded (`li`: `addi` to the
+/// zero register's), as is adding or or-ing 0 (`mv`).
+pub fn assignments<R: Copy + PartialEq, M: Fn(Reg) -> Option<R>>(
+    i: &Instruction,
+    address: u64,
+    next: u64,
+    map: M,
+    zero: Option<R>,
+    memory: Option<MemoryAccess<R>>,
+) -> impl Iterator<Item = Assignment<R>> + use<R, M> {
+    let mut out = [None; MAX_ASSIGNMENTS];
+    let ops = i.operands();
+    let register = |r: Reg| {
+        let r = map(r)?;
+        Some(if zero == Some(r) {
+            Term::Constant(0)
+        } else {
+            Term::Register(r)
+        })
+    };
+    let term = |t: TermSpec| -> Option<Term<R>> {
+        Some(match t {
+            TermSpec::None | TermSpec::Memory => return None,
+            TermSpec::Operand { index, shift, add } => match *ops.get(usize::from(index))? {
+                Operand::Reg(r) => register(r)?,
+                Operand::Imm(v) => Term::Constant(
+                    v.wrapping_shl(u32::from(shift))
+                        .wrapping_add(i64::from(add)),
+                ),
+            },
+            TermSpec::Register(r) => register(r)?,
+            TermSpec::PcRelative => Term::Address(i.pc_relative(address)?.1),
+            TermSpec::Next(0) => Term::Address(next),
+            TermSpec::Next(k) => Term::Address(address.wrapping_add(u64::from(k))),
+        })
+    };
+    let written = |r: Reg| map(r).filter(|&r| zero != Some(r));
+    let mut n = 0;
+    for spec in i.inst().assignments.iter().take(MAX_ASSIGNMENTS) {
+        let destination = match spec.destination {
+            Place::Operand(k) => match ops.get(usize::from(k)) {
+                Some(Operand::Reg(r)) => written(*r).map(Destination::Register),
+                _ => None,
+            },
+            Place::Register(r) => written(r).map(Destination::Register),
+            Place::Memory => memory.map(Destination::Memory),
+            Place::Pc => Some(Destination::Pc),
+        };
+        let value = match spec.operation {
+            Operation::Term => term(spec.a).map(Value::Term),
+            Operation::Load => memory.map(Value::Load),
+            Operation::Binary(op) => match (term(spec.a), term(spec.b)) {
+                (Some(a), Some(b)) => Some(fold(op, a, b)),
+                _ => None,
+            },
+        };
+        if let (Some(destination), Some(value)) = (destination, value) {
+            out[n] = Some(Assignment {
+                destination,
+                value,
+                sign_extended_from: (spec.sign_extended_from != 0)
+                    .then_some(spec.sign_extended_from),
+            });
+            n += 1;
+        }
+    }
+    out.into_iter().flatten()
+}
+
+/// `a op b`, folded where that loses nothing: two constants (the
+/// operation done in 64 bits: an assignment's width then applies), or
+/// adding, or-ing, or xor-ing 0.
+fn fold<R: Copy>(op: BinaryOperation, a: Term<R>, b: Term<R>) -> Value<R> {
+    use BinaryOperation as B;
+    match (op, a, b) {
+        (B::Add | B::Or | B::Xor | B::Subtract, t, Term::Constant(0))
+        | (B::Add | B::Or | B::Xor, Term::Constant(0), t) => Value::Term(t),
+        (_, Term::Constant(x), Term::Constant(y)) => {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // (Below 64.)
+            let shift = (y & 63) as u32;
+            let v = match op {
+                B::Add => x.wrapping_add(y),
+                B::Subtract => x.wrapping_sub(y),
+                B::And => x & y,
+                B::Or => x | y,
+                B::Xor => x ^ y,
+                B::ShiftLeft => x.wrapping_shl(shift),
+                B::ShiftRightLogical => (x.cast_unsigned() >> shift).cast_signed(),
+                B::ShiftRightArithmetic => x >> shift,
+                B::Multiply => x.wrapping_mul(y),
+                _ => return Value::Binary(op, a, b),
+            };
+            Value::Term(Term::Constant(v))
+        }
+        // (An address plus a constant: an address.)
+        (B::Add, Term::Address(x), Term::Constant(y))
+        | (B::Add, Term::Constant(y), Term::Address(x)) => {
+            Value::Term(Term::Address(x.wrapping_add_signed(y)))
+        }
+        _ => Value::Binary(op, a, b),
+    }
 }
 
 /// `i`'s attributes, as its flags say: one that may raise a

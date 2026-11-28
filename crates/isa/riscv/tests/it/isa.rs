@@ -3,8 +3,9 @@
 //! every instruction's fixed encoding, the traits' answers.
 
 use turbonop_isa::{
-    Access, Attributes, Base, ControlFlow, DecodeError, FlowKind, Format, Isa, Memory,
-    MemoryAccess, Operand, Operands, Registers, Target, Unresolved,
+    Access, Assignment, Assignments, Attributes, Base, BinaryOperation, ControlFlow, DecodeError,
+    Destination, FlowKind, Format, Isa, Memory, MemoryAccess, Operand, Operands, Registers, Target,
+    Term, Unresolved, Value,
 };
 use turbonop_riscv::{Features, Instruction, Register, Riscv, opcodes};
 
@@ -233,6 +234,12 @@ fn every_instruction() {
                 let _ = (rv.flow(&(), &i, AT), rv.attributes(&i));
                 let _ = rv.memory_accesses(&(), &i, AT).count();
                 let _ = rv.operands(&(), &i, AT).count();
+                // (What it assigns a register, it writes.)
+                for a in rv.assignments(&(), &i, AT) {
+                    if let Destination::Register(r) = a.destination {
+                        assert!(writes.contains(r), "{w:08x}: {a:?}");
+                    }
+                }
             }
         }
     }
@@ -264,4 +271,70 @@ fn pc_relative() {
         ops(0x0015_0513, AT)[2],
         Operand::Immediate(turbonop_isa::Immediate { value: 1, bits: 12 })
     ));
+}
+
+/// What instructions compute: constants (`li`, `lui`), moves, arithmetic,
+/// addresses (`auipc`), loads and stores, and a call's link and target.
+#[test]
+fn assignments() {
+    let r = rv64();
+    let of = |w: u32| r.assignments(&(), &insn(w), AT).collect::<Vec<_>>();
+    let x = Register::X;
+    let to = |reg, value| Assignment::new(Destination::Register(reg), value);
+    let term = |t| Value::Term(t);
+    // li a0, 5; mv a1, a0; addi a0, a0, 1.
+    assert_eq!(of(0x0050_0513), [to(x(10), term(Term::Constant(5)))]);
+    assert_eq!(of(0x0005_0593), [to(x(11), term(Term::Register(x(10))))]);
+    assert_eq!(
+        of(0x0015_0513),
+        [to(
+            x(10),
+            Value::Binary(
+                BinaryOperation::Add,
+                Term::Register(x(10)),
+                Term::Constant(1)
+            )
+        )]
+    );
+    // lui a0, 0x80000: computed in 32 bits, sign-extended.
+    assert_eq!(
+        of(0x8000_0537),
+        [to(x(10), term(Term::Constant(0x8000_0000))).sign_extended_from(32)]
+    );
+    // auipc a0, 0x12345.
+    assert_eq!(
+        of(0x1234_5517),
+        [to(x(10), term(Term::Address(0x1234_6000)))]
+    );
+    // lw a0, 8(sp): 4 bytes, sign-extended.
+    let lw = of(0x0081_2503);
+    assert!(matches!(
+        lw[..],
+        [Assignment {
+            destination: Destination::Register(Register::X(10)),
+            value: Value::Load(m),
+            sign_extended_from: Some(32),
+        }] if m.displacement == 8 && m.size == Some(4)
+    ));
+    // sw a0, 8(sp).
+    assert!(matches!(
+        of(0x00a1_2423)[..],
+        [Assignment {
+            destination: Destination::Memory(m),
+            value: Value::Term(Term::Register(Register::X(10))),
+            ..
+        }] if m.displacement == 8
+    ));
+    // jalr ra, 0(t0): the link, and the target.
+    assert_eq!(
+        of(0x0002_80e7),
+        [
+            to(x(1), term(Term::Address(AT + 4))),
+            Assignment::new(Destination::Pc, term(Term::Register(x(5))))
+        ]
+    );
+    // c.jalr t0: its link past its 2 bytes.
+    assert_eq!(of(0x9282)[0], to(x(1), term(Term::Address(AT + 2))));
+    // j (jal x0): no link.
+    assert!(of(0x0000_006f).is_empty());
 }

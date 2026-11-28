@@ -3,8 +3,9 @@
 //! sweep of encodings, the traits' answers.
 
 use turbonop_isa::{
-    Access, Attributes, Base, ControlFlow, DecodeError, FlowKind, Isa, Memory, MemoryAccess,
-    Operand, Operands, Register as _, Registers, Target,
+    Access, Assignment, Assignments, Attributes, Base, BinaryOperation, ControlFlow, DecodeError,
+    Destination, FlowKind, Isa, Memory, MemoryAccess, Operand, Operands, Register as _, Registers,
+    Target, Term, Value,
 };
 use turbonop_loongarch::{Features, Instruction, LoongArch, Register, opcodes};
 
@@ -149,6 +150,12 @@ fn a_sweep() {
             let _ = (l.flow(&(), &i, AT), l.attributes(&i));
             let _ = l.memory_accesses(&(), &i, AT).count();
             let _ = l.operands(&(), &i, AT).count();
+            // (What it assigns a register, it writes.)
+            for a in l.assignments(&(), &i, AT) {
+                if let Destination::Register(r) = a.destination {
+                    assert!(writes.contains(r), "{w:08x}: {a:?}");
+                }
+            }
         }
     }
     assert!(checked > 500, "too few: {checked}");
@@ -174,4 +181,59 @@ fn pc_relative() {
     assert_eq!(address(0x1e00_0024, AT), AT + 0x4_0000); // pcaddu18i
     assert_eq!(address(0x1a00_0024, 0x1234), 0x2000); // pcalau12i
     assert_eq!(address(0x1bff_ffe4, 0x1234), 0); // pcalau12i, -1
+}
+
+/// What instructions compute: constants, upper parts, addresses, loads,
+/// and the calls' links and `jirl`'s target.
+#[test]
+fn assignments() {
+    let la = la64();
+    let of = |w: u32, at: u64| la.assignments(&(), &insn(w), at).collect::<Vec<_>>();
+    let r = Register::R;
+    let to = |reg, value| Assignment::new(Destination::Register(reg), value);
+    // addi.d $a0, $zero, 5: 5.
+    assert_eq!(
+        of(0x02c0_1404, AT),
+        [to(r(4), Value::Term(Term::Constant(5)))]
+    );
+    // addi.d $a0, $a0, 5.
+    assert_eq!(
+        of(0x02c0_1484, AT),
+        [to(
+            r(4),
+            Value::Binary(
+                BinaryOperation::Add,
+                Term::Register(r(4)),
+                Term::Constant(5)
+            )
+        )]
+    );
+    // lu12i.w $a0, 1: its 32 bits, sign-extended.
+    assert_eq!(
+        of(0x1400_0024, AT),
+        [to(r(4), Value::Term(Term::Constant(0x1000))).sign_extended_from(32)]
+    );
+    // pcalau12i $a0, 1: an address.
+    assert_eq!(
+        of(0x1a00_0024, 0x1234),
+        [to(r(4), Value::Term(Term::Address(0x2000)))]
+    );
+    // ld.d $a0, $sp, 8: 8 bytes.
+    assert!(matches!(
+        of(0x28c0_2064, AT)[..],
+        [Assignment { destination: Destination::Register(Register::R(4)), value: Value::Load(m), sign_extended_from: None }]
+            if m.displacement == 8 && m.size == Some(8)
+    ));
+    // jirl $ra, $t0, 0: its link and target; bl: its link.
+    assert_eq!(
+        of(0x4c00_0181, AT),
+        [
+            to(r(1), Value::Term(Term::Address(AT + 4))),
+            Assignment::new(Destination::Pc, Value::Term(Term::Register(r(12))))
+        ]
+    );
+    assert_eq!(
+        of(0x5400_0400, AT),
+        [to(r(1), Value::Term(Term::Address(AT + 4)))]
+    );
 }

@@ -22,6 +22,10 @@
 //!   each instruction set's richer form staying its own crate's.
 //! - [`Format`]: its text, as a stream of classified tokens
 //!   ([`TokenSink`]), names supplied by the caller ([`Resolver`]).
+//! - [`Assignments`]: what each instruction computes: each write's value,
+//!   as an expression over the registers and memory before it
+//!   ([`Assignment`]): constants and addresses followed through
+//!   registers, the sources of what it writes.
 //!
 //! A tool asks for the capabilities it needs (`fn xrefs<I: Isa +
 //! Memory>`), and works with every instruction set that has them.
@@ -65,6 +69,7 @@ mod format;
 mod memory;
 mod operand;
 mod register;
+mod value;
 
 pub use attributes::Attributes;
 pub use error::DecodeError;
@@ -73,6 +78,7 @@ pub use format::{IndexSpace, Reference, Resolver, TokenKind, TokenSink, Unresolv
 pub use memory::{Base, Extend, Index, MemoryAccess, Offset, Update};
 pub use operand::{Immediate, Operand};
 pub use register::{Access, BitSet, Bits, OtherBits, Register, RegisterAccess, RegisterSet};
+pub use value::{Assignment, BinaryOperation, Destination, Term, Value};
 
 use core::fmt::Debug;
 use core::hash::Hash;
@@ -227,6 +233,22 @@ pub trait Operands: Registers {
         i: &Self::Instruction,
         address: u64,
     ) -> impl Iterator<Item = Operand<Self::Register>>;
+}
+
+/// What instructions compute.
+pub trait Assignments: Memory {
+    /// The writes of `i` (at `address`) whose values are known, each
+    /// once, with its value as the instruction set defines it: only
+    /// writes it makes whenever it runs (not a conditional move's, nor a
+    /// predicated instruction's). A write it makes that isn't listed is of
+    /// a value not modeled (unknown); a register a listed write is to is
+    /// in its write set ([`Registers::register_sets`]).
+    fn assignments(
+        &self,
+        cx: &Self::Context,
+        i: &Self::Instruction,
+        address: u64,
+    ) -> impl Iterator<Item = Assignment<Self::Register>>;
 }
 
 /// Instructions as text.

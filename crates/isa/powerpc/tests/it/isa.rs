@@ -3,8 +3,8 @@
 //! words); and over a sweep of encodings, the traits' answers.
 
 use turbonop_isa::{
-    Access, Attributes, Base, ControlFlow, DecodeError, FlowKind, Index, Isa, Memory, Operand,
-    Operands, Registers, Target, Update,
+    Access, Assignment, Assignments, Attributes, Base, ControlFlow, DecodeError, Destination,
+    FlowKind, Index, Isa, Memory, Operand, Operands, Registers, Target, Term, Update, Value,
 };
 use turbonop_powerpc::{Features, Instruction, PowerPc, Register};
 
@@ -156,6 +156,12 @@ fn a_sweep() {
             let _ = (p.flow(&(), &i, AT), p.attributes(&i));
             let _ = p.memory_accesses(&(), &i, AT).count();
             let _ = p.operands(&(), &i, AT).count();
+            // (What it assigns a register, it writes.)
+            for a in p.assignments(&(), &i, AT) {
+                if let Destination::Register(r) = a.destination {
+                    assert!(writes.contains(r), "{w:08x}: {a:?}");
+                }
+            }
         }
     }
     assert!(checked > 5_000, "too few: {checked}");
@@ -194,5 +200,48 @@ fn pc_relative() {
     assert!(
         p.operands(&(), &paddi, AT)
             .any(|o| o == Operand::Address(0x1010))
+    );
+}
+
+/// What instructions compute (so far): loads' and stores' values, and the
+/// PC-relative instructions' addresses.
+#[test]
+fn assignments() {
+    let p = ppc();
+    let of = |i: &Instruction| p.assignments(&(), i, AT).collect::<Vec<_>>();
+    // lwz r3, 8(r1): zero-extended (no sign extension said).
+    assert!(matches!(
+        of(&insn(0x8061_0008))[..],
+        [Assignment { destination: Destination::Register(Register::R(3)), value: Value::Load(m), sign_extended_from: None }]
+            if m.size == Some(4)
+    ));
+    // lha r3, 8(r1): sign-extended from 16.
+    assert!(matches!(
+        of(&insn(0xa861_0008))[..],
+        [Assignment {
+            value: Value::Load(_),
+            sign_extended_from: Some(16),
+            ..
+        }]
+    ));
+    // stw r3, 8(r1).
+    assert!(matches!(
+        of(&insn(0x9061_0008))[..],
+        [Assignment {
+            destination: Destination::Memory(_),
+            value: Value::Term(Term::Register(Register::R(3))),
+            ..
+        }]
+    ));
+    // paddi 3, 0, 16, 1: an address.
+    let mut b = 0x0610_0000u32.to_be_bytes().to_vec();
+    b.extend(0x3860_0010u32.to_be_bytes());
+    let paddi = p.decode(&(), &b, AT).unwrap();
+    assert_eq!(
+        of(&paddi),
+        [Assignment::new(
+            Destination::Register(Register::R(3)),
+            Value::Term(Term::Address(0x1010))
+        )]
     );
 }

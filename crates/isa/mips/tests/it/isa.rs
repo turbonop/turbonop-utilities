@@ -3,8 +3,8 @@
 //! (big-endian words); and over a sweep of encodings, the traits' answers.
 
 use turbonop_isa::{
-    Access, Attributes, Base, ControlFlow, DecodeError, Delay, FlowKind, Isa, Memory, Operand,
-    Operands, Registers, Target,
+    Access, Assignment, Assignments, Attributes, Base, BinaryOperation, ControlFlow, DecodeError,
+    Delay, Destination, FlowKind, Isa, Memory, Operand, Operands, Registers, Target, Term, Value,
 };
 use turbonop_mips::{Features, Instruction, Mips, Register};
 
@@ -192,6 +192,12 @@ fn a_sweep() {
                 let _ = (m.flow(&(), &i, AT), m.attributes(&i));
                 let _ = m.memory_accesses(&(), &i, AT).count();
                 let _ = m.operands(&(), &i, AT).count();
+                // (What it assigns a register, it writes.)
+                for a in m.assignments(&(), &i, AT) {
+                    if let Destination::Register(r) = a.destination {
+                        assert!(writes.contains(r), "{w:08x}: {a:?}");
+                    }
+                }
             }
         }
     }
@@ -227,4 +233,70 @@ fn pc_relative() {
         (ldpc.base, ldpc.displacement, ldpc.size),
         (Base::Pc, 0x1008, Some(8))
     );
+}
+
+/// What instructions compute: arithmetic (in 32 bits, sign-extended),
+/// upper parts, loads and stores, and the calls' links (past their delay
+/// slots) and `jalr`'s target.
+#[test]
+fn assignments() {
+    let m = r2();
+    let of = |w: u32| m.assignments(&(), &insn(&m, w), AT).collect::<Vec<_>>();
+    let g = Register::Gpr;
+    let to = |reg, value| Assignment::new(Destination::Register(reg), value);
+    // addiu $sp, $sp, -32.
+    assert_eq!(
+        of(0x27bd_ffe0),
+        [to(
+            g(29),
+            Value::Binary(
+                BinaryOperation::Add,
+                Term::Register(g(29)),
+                Term::Constant(-32)
+            )
+        )
+        .sign_extended_from(32)]
+    );
+    // lui $4, 0x1234; ori $4, $4, 0x8000 (zero-extended).
+    assert_eq!(
+        of(0x3c04_1234),
+        [to(g(4), Value::Term(Term::Constant(0x1234_0000))).sign_extended_from(32)]
+    );
+    assert_eq!(
+        of(0x3484_8000),
+        [to(
+            g(4),
+            Value::Binary(
+                BinaryOperation::Or,
+                Term::Register(g(4)),
+                Term::Constant(0x8000)
+            )
+        )]
+    );
+    // jal: $ra past its delay slot; jalr $25: that, and its target.
+    assert_eq!(
+        of(0x0c10_0040),
+        [to(g(31), Value::Term(Term::Address(AT + 8)))]
+    );
+    assert_eq!(
+        of(0x0320_f809),
+        [
+            to(g(31), Value::Term(Term::Address(AT + 8))),
+            Assignment::new(Destination::Pc, Value::Term(Term::Register(g(25))))
+        ]
+    );
+    // lw $4, 8($sp): sign-extended from 32; sw $4, 8($zero).
+    assert!(matches!(
+        of(0x8fa4_0008)[..],
+        [Assignment {
+            destination: Destination::Register(Register::Gpr(4)),
+            value: Value::Load(_),
+            sign_extended_from: Some(32)
+        }]
+    ));
+    assert!(matches!(
+        of(0xac04_0008)[..],
+        [Assignment { destination: Destination::Memory(a), value: Value::Term(Term::Register(Register::Gpr(4))), .. }]
+            if a.base == Base::None
+    ));
 }

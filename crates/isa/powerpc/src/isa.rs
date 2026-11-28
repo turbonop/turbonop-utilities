@@ -13,9 +13,9 @@
 //! instruction that names one says it isn't modeled).
 
 use turbonop_isa::{
-    Access, Attributes, Base, BitSet, Bits, ControlFlow, DecodeError, FlowKind, Format, Isa,
-    Memory, MemoryAccess, Operand as IsaOperand, Operands, OtherBits, RegisterAccess, Registers,
-    Resolver, Target, TokenKind, TokenSink, Update,
+    Access, Assignment, Assignments, Attributes, Base, BitSet, Bits, ControlFlow, DecodeError,
+    FlowKind, Format, Isa, Memory, MemoryAccess, Operand as IsaOperand, Operands, OtherBits,
+    RegisterAccess, Registers, Resolver, Target, TokenKind, TokenSink, Update,
 };
 
 use crate::{
@@ -288,6 +288,21 @@ impl Instruction {
         a
     }
 
+    /// What it computes (at `address`): loads' and stores' values, and the
+    /// PC-relative instructions' addresses. (Its arithmetic isn't listed
+    /// yet.)
+    pub fn assignments(&self, address: u64) -> impl Iterator<Item = Assignment<Register>> + use<> {
+        let next = address.wrapping_add(u64::from(self.size));
+        turbonop_tablegen::isa::assignments(
+            self,
+            address,
+            next,
+            Register::of,
+            None,
+            self.memory_access(address),
+        )
+    }
+
     /// Its operands (at `address`), in [`turbonop_isa`]'s common form.
     fn common_operands(
         &self,
@@ -394,6 +409,18 @@ impl Operands for PowerPc {
         address: u64,
     ) -> impl Iterator<Item = IsaOperand<Register>> {
         i.common_operands(address, &self.features)
+    }
+}
+
+impl Assignments for PowerPc {
+    #[inline]
+    fn assignments(
+        &self,
+        _: &(),
+        i: &Instruction,
+        address: u64,
+    ) -> impl Iterator<Item = Assignment<Register>> {
+        i.assignments(address)
     }
 }
 

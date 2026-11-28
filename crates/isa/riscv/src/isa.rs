@@ -11,9 +11,9 @@
 //! privileged.
 
 use turbonop_isa::{
-    Access, Attributes, BitSet, Bits, ControlFlow, DecodeError, FlowKind, Format, Isa, Memory,
-    MemoryAccess, Operand as IsaOperand, Operands, OtherBits, RegisterAccess, Registers, Resolver,
-    Target, TokenKind, TokenSink,
+    Access, Assignment, Assignments, Attributes, BitSet, Bits, ControlFlow, DecodeError, FlowKind,
+    Format, Isa, Memory, MemoryAccess, Operand as IsaOperand, Operands, OtherBits, RegisterAccess,
+    Registers, Resolver, Target, TokenKind, TokenSink,
 };
 
 use crate::{
@@ -302,6 +302,28 @@ impl Instruction {
         a
     }
 
+    /// What it computes (at `address`; a compressed one by its full form):
+    /// the integer arithmetic's results, `lui`'s and `auipc`'s, loads' and
+    /// stores' values, and `jal`'s and `jalr`'s links and `jalr`'s target
+    /// (`x0` read is 0, and written is none).
+    pub fn assignments(
+        &self,
+        address: u64,
+        features: &Features,
+    ) -> impl Iterator<Item = Assignment<Register>> + use<> {
+        let full = crate::uncompress(self, features);
+        let i = full.as_ref().unwrap_or(self);
+        let next = address.wrapping_add(u64::from(self.size));
+        turbonop_tablegen::isa::assignments(
+            i,
+            address,
+            next,
+            Register::of,
+            Some(Register::X(0)),
+            i.memory_access(address),
+        )
+    }
+
     /// Its operands (at `address`), in [`turbonop_isa`]'s common form: a
     /// register a register, an immediate an immediate (a branch's, its
     /// target; a memory operand's base and offset, its memory).
@@ -410,6 +432,18 @@ impl Operands for Riscv {
         address: u64,
     ) -> impl Iterator<Item = IsaOperand<Register>> {
         i.common_operands(address, &self.features)
+    }
+}
+
+impl Assignments for Riscv {
+    #[inline]
+    fn assignments(
+        &self,
+        _: &(),
+        i: &Instruction,
+        address: u64,
+    ) -> impl Iterator<Item = Assignment<Register>> {
+        i.assignments(address, &self.features)
     }
 }
 

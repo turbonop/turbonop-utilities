@@ -130,7 +130,7 @@ def compile_all(d, env, config, version=1, main_version=1, only=None):
 def archive(d, env, machine, turbolib, out, members, fold):
     if fold:
         e = dict(env)
-        e["TURBOLIB_OPTIONS"] = "--fold=identical --precomp=library --strict"
+        e["TURBOLIB_OPTIONS"] = "--fold=identical --precomp=library --strict --min-saving=0"
         text = run([turbolib, "lib", "/nologo", f"/MACHINE:{machine}", f"/OUT:{out}"] + members, d, e)
     else:
         text = run(["lib", "/nologo", f"/MACHINE:{machine}", f"/OUT:{out}"] + members, d, env)

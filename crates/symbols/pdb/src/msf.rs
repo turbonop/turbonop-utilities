@@ -201,6 +201,12 @@ impl<'data> Msf<'data> {
         self.block_size
     }
 
+    /// The file's length in bytes.
+    #[inline]
+    pub fn file_len(&self) -> u64 {
+        self.data.len()
+    }
+
     #[inline]
     pub fn stream_count(&self) -> usize {
         self.streams.len()

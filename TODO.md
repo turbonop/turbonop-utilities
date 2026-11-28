@@ -667,6 +667,22 @@ x64. Where the 3.5 MB went:
     there), `/Zi` objects in a link, and clang-cl's PCHs.
   - PDBs in `relink.py`'s matrix: `corpus/pdbcompare.py` compares them
     structurally (2.4's check); run it there too.
+- **Synthesized members in a PDB (the plan's 2.7).** Each one a link loads
+  is a module, an MSF stream of whole 4 KiB blocks: LLVM's Debug lld.pdb
+  was 10.8% larger folded (21,410 members, 20,676 of them one block of
+  356 bytes on average). `--min-saving` (default 4096) leaves members that
+  save less unmade: +5.1% for 3% of the libraries' saving. Open:
+  - what's left can't go while member sets are exact (merging two would
+    change what `/OPT:NOREF` links keep); measure the defaults on clang's
+    link and on the other corpus programs, and whether a minimum weighted
+    by the number of givers (how many links likely load the member) beats
+    a flat one;
+  - anchors' publics (1.8 MB in lld.pdb): a shorter anchor name;
+  - lld-link's import data differed (10 failures in `* Linker *`'s import
+    pieces and `__imp_` slots) in the lld link with every member made
+    (`--min-saving=0`, main's behavior), and not at 4096: find what it is
+    (a compare-images gap, or a real difference in which imports a link
+    has).
 - **Phase 3: shared types.** 3.1 to 3.4 are done (`--precomp=library`;
   see the plan's "Phase 3 results"). Still open:
   - 3.5, `--precomp=clustered[=<n>]`, is done (the plan's "Phase 3.5

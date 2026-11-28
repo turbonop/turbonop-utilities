@@ -64,8 +64,9 @@ SETS = {
     "clang-od": ("clang-cl", ["/Od", "-fno-addrsig"]),
 }
 MODES = {
-    "types": "--fold=identical --precomp=library",
-    "plain": "--fold=identical",
+    # (--min-saving=0: the fixtures' synthesized members are small.)
+    "types": "--fold=identical --precomp=library --min-saving=0",
+    "plain": "--fold=identical --min-saving=0",
 }
 SOURCES = [(os.path.join(LOOSE, f"{m}.cpp"), m) for m in "abc"] + [
     (os.path.join(HERE, f"{m}.cpp"), m) for m in "de"

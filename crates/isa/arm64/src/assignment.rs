@@ -102,8 +102,15 @@ impl Instruction {
                     BinaryOperation::Add
                 };
                 let n = Term::Register(rn(wide, Thirty1::StackPointer));
+                // (`mov` to or from SP is a copy; `add x0, x0, #0`, an
+                // addition: `adrp`'s page completed, a page-aligned
+                // object's address.)
+                let copy = matches!(
+                    opcode,
+                    op::MOV_ADD_64_ADDSUB_IMM | op::MOV_ADD_32_ADDSUB_IMM
+                );
                 let value = match imm12() {
-                    0 => Value::Term(n),
+                    0 if copy => Value::Term(n),
                     k => Value::Binary(operation, n, Term::Constant(k)),
                 };
                 out[0] = to(rd(wide, Thirty1::StackPointer), value);

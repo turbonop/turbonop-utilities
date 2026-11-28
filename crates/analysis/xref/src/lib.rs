@@ -20,7 +20,9 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+mod generic;
 mod scan;
+mod sweep;
 
 pub use scan::{
     Arch, CodeRef, Memory, Mode, Via, X86Sweep, scan, scan_absolute, scan_image, scan_with,

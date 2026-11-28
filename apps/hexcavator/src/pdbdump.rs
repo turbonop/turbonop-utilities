@@ -445,7 +445,7 @@ fn sizes(out: &mut dyn Write, pdb: &Pdb<'_>, dbi: &turbonop_pdb::DbiStream<'_>) 
         file.div_ceil(bs).saturating_sub(used),
     );
 
-    writeln!(out, "Sizes ({file} bytes, {}-byte blocks)", bs)?;
+    writeln!(out, "Sizes ({file} bytes, {bs}-byte blocks)")?;
     writeln!(
         out,
         "  {:<58} {:>9} {:>14} {:>14}",

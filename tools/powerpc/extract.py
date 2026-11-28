@@ -89,6 +89,23 @@ class PowerPc(tablegen.Extractor):
 
     # How control leaves an instruction: `bc` and its kin by their BO
     # operand (always, or on a condition).
+    # (The absolute branches' targets, `ba`'s and `bla`'s: LLVM's records
+    # don't say they're targets.)
+    TARGET_OPERANDS = ["absdirectbrtarget", "abscalltarget", "abscondbrtarget"]
+
+    def pc_relative(self, name):
+        """The prefixed instructions' PC-relative forms (R = 1: `pld 3,
+        x@pcrel`'s `PLDpc`; not `PLDnopc`, R = 0): a load's or store's
+        displacement, `paddi`'s and `pla`'s SI, from the instruction.
+        (`paddis` isn't: how its immediate is shifted isn't known here.)"""
+        if not re.fullmatch(r"P\w+pc", name) or name.endswith("nopc"):
+            return None
+        if name in ("PADDIpc", "PADDI8pc", "PLApc", "PLA8pc"):
+            return ("SI", 0, 0, False)
+        if name.startswith(("PL", "PST")):
+            return (None, 0, 0, False)
+        return None
+
     GROUPS = [
         "jump",  # b, ba
         "call",  # bl, bla
@@ -156,8 +173,15 @@ class PowerPc(tablegen.Extractor):
 
     def memory_size(self, name):
         """The loads' and stores' sizes, by their names (`LWZ` 4, `STDUX`
-        8, `PLFD` 8, `LXV` 16, `LXVP` 32, `LWARX` 4)."""
+        8, `PLFD` 8, `LXV` 16, `LXVP` 32, `LWARX` 4; a prefixed one's
+        PC-relative forms, `PLDpc`, as it)."""
         sizes = {"B": 1, "H": 2, "W": 4, "D": 8, "Q": 16}
+        if name.startswith("P"):
+            name = re.sub(r"(?:nopc|onlypc|pc)$", "", name)
+        if re.fullmatch(r"P?(?:LXSD|STXSD)", name):
+            return 8
+        if re.fullmatch(r"P?(?:LXSSP|STXSSP)", name):
+            return 4
         m = re.fullmatch(r"P?(?:L|ST)([BHWDQ])(?:Z|A)?(?:U)?(?:X)?(?:8|_rec)?", name) or re.fullmatch(
             r"L([BHWDQ])ARXL?|ST([BHWDQ])CX", name
         )

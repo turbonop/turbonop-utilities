@@ -153,3 +153,25 @@ fn a_sweep() {
     }
     assert!(checked > 500, "too few: {checked}");
 }
+
+/// The PC-relative instructions' operands are addresses: `pcaddi`'s (by
+/// words), `pcaddu12i`'s and `pcaddu18i`'s, and `pcalau12i`'s (from the
+/// instruction's 4 KiB page).
+#[test]
+fn pc_relative() {
+    let la = la64();
+    let address = |w: u32, at: u64| {
+        la.operands(&(), &insn(w), at)
+            .find_map(|o| match o {
+                Operand::Address(a) => Some(a),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{w:08x}: no address"))
+    };
+    // ($a0: r4; si20 1, then -1.)
+    assert_eq!(address(0x1800_0024, AT), AT + 4); // pcaddi
+    assert_eq!(address(0x1c00_0024, AT), AT + 0x1000); // pcaddu12i
+    assert_eq!(address(0x1e00_0024, AT), AT + 0x4_0000); // pcaddu18i
+    assert_eq!(address(0x1a00_0024, 0x1234), 0x2000); // pcalau12i
+    assert_eq!(address(0x1bff_ffe4, 0x1234), 0); // pcalau12i, -1
+}

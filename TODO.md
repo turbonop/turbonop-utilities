@@ -247,11 +247,12 @@ Every decoder on `turbonop-isa`'s interface (docs/isa.md), so that tools
 are written once over any instruction set. ARM64, x86, and the TableGen
 four are on it. Next, in this order (the review of 2026-11-28):
 
-1. **PC-relative addresses typed.** The TableGen four's `auipc`,
-   `pcaddi`, `pcalau12i`, `lwpc`, `addiupc`, and PowerPC's prefixed
-   `p...pc` forms give an `Immediate`: they should give an
-   `Operand::Address` (or a `Base::Pc` memory access), from LLVM's
-   `OPERAND_PCREL` operand types and the generator's hooks.
+1. ~~PC-relative addresses typed~~ (done: each target's `pc_relative`
+   hook; branch targets by LLVM's operand types). Left: PowerPC's
+   `paddis` (how its immediate is shifted, confirmed against the ISA
+   book, then typed); and addresses on 32-bit targets wrap at 32 bits
+   nowhere (targets, PC-relative addresses): an `Isa`'s address width,
+   asked once, so that tools don't each mask.
 2. **What an instruction computes** (a capability: the first slice of
    the IR). Each write's value as a small expression over registers,
    the PC, immediates, and loads (`pc + imm`, `imm << k`, `reg + imm`,

@@ -160,3 +160,39 @@ fn a_sweep() {
     }
     assert!(checked > 5_000, "too few: {checked}");
 }
+
+/// The prefixed instructions' PC-relative forms: a load's memory at the
+/// PC (the address resolved), `paddi`'s an address; their R = 0 forms
+/// neither.
+#[test]
+fn pc_relative() {
+    let p = ppc();
+    let decode = |prefix: u32, suffix: u32| {
+        let mut b = prefix.to_be_bytes().to_vec();
+        b.extend(suffix.to_be_bytes());
+        p.decode(&(), &b, AT).unwrap()
+    };
+    // pld 3, 8(0), 1.
+    let pld = decode(0x0410_0000, 0xe460_0008);
+    let m: Vec<_> = p.memory_accesses(&(), &pld, AT).collect();
+    assert_eq!(
+        (m[0].access, m[0].base, m[0].displacement, m[0].size),
+        (Access::READ, Base::Pc, 0x1008, Some(8))
+    );
+    assert!(
+        p.operands(&(), &pld, AT)
+            .any(|o| matches!(o, Operand::Memory(m) if m.base == Base::Pc))
+    );
+    // pld 3, 8(4), 0: from r4.
+    let pld0 = decode(0x0400_0000, 0xe464_0008);
+    assert_eq!(
+        p.memory_accesses(&(), &pld0, AT).next().map(|m| m.base),
+        Some(Base::Register(Register::R(4)))
+    );
+    // paddi 3, 0, 16, 1.
+    let paddi = decode(0x0610_0000, 0x3860_0010);
+    assert!(
+        p.operands(&(), &paddi, AT)
+            .any(|o| o == Operand::Address(0x1010))
+    );
+}

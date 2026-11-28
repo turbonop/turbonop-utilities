@@ -111,6 +111,29 @@ class Mips(tablegen.Extractor):
         "system_call",  # syscall
     ]
 
+    # Release 6's PC-relative instructions, MIPS's and microMIPS's: (their
+    # immediate, its shift, the low bits of the PC cleared, sign-extended
+    # from 32 bits; the loads' sizes, which LLVM's records don't mark as
+    # loads). (`addiupc`'s, `lwpc`'s, and `ldpc`'s immediates are decoded
+    # scaled; `ldpc` is from its doubleword, microMIPS's `addiupc` from
+    # its word.)
+    PC_RELATIVE = {
+        "AUIPC": ("imm", 16, 0, True),
+        "AUIPC_MMR6": ("imm", 16, 0, True),
+        "ALUIPC": ("imm", 16, 16, True),
+        "ALUIPC_MMR6": ("imm", 16, 16, True),
+        "ADDIUPC": ("imm", 0, 0, False),
+        "ADDIUPC_MM": ("imm", 0, 2, False),
+        "ADDIUPC_MMR6": ("imm", 0, 2, False),
+        "LWPC": ("imm", 0, 0, False, 4),
+        "LWPC_MMR6": ("imm", 0, 0, False, 4),
+        "LWUPC": ("imm", 0, 0, False, 4),
+        "LDPC": ("imm", 0, 3, False, 8),
+    }
+
+    def pc_relative(self, name):
+        return self.PC_RELATIVE.get(name)
+
     def attributes(self, name):
         """LL and SC are atomic and may order; SYNC orders; coprocessor 0's
         moves, the TLB's, CACHE, WAIT, EI and DI, and the exception

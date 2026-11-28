@@ -333,6 +333,50 @@ pub struct Kind {
     pub class: Option<u16>,
     pub decode: Decode,
     pub print: Print,
+    /// Whether it's a branch's target (its value an offset from the
+    /// instruction, or an address).
+    pub target: bool,
+}
+
+/// An instruction's operand that it computes an address from: the
+/// address is `(pc & !(2^align - 1)) + (value << shift)`, the shifted
+/// value first sign-extended from 32 bits if `sign_extend_32`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcRelative {
+    /// Its index among the instruction's operands.
+    pub operand: u8,
+    /// How far its value is shifted (RISC-V's `auipc`'s 12).
+    pub shift: u8,
+    /// How many low bits of the instruction's address are cleared first
+    /// (LoongArch's `pcalau12i`'s 12).
+    pub align: u8,
+    /// Whether the shifted value is 32 bits, sign-extended (`auipc`'s, on
+    /// RV64).
+    pub sign_extend_32: bool,
+}
+
+impl PcRelative {
+    /// The address it computes from `value` at `address`.
+    #[must_use]
+    pub fn address(self, address: u64, value: i64) -> u64 {
+        let mut offset = value.wrapping_shl(u32::from(self.shift));
+        if self.sign_extend_32 {
+            #[allow(clippy::cast_possible_truncation)] // (Its low 32 bits.)
+            let low = offset as i32;
+            offset = i64::from(low);
+        }
+        let base = address & !((1u64 << self.align) - 1);
+        base.wrapping_add_signed(offset)
+    }
+}
+
+impl Op {
+    /// How many of the encoding's bits hold it (its fields' lengths; 0
+    /// if the encoding fixes it).
+    #[must_use]
+    pub fn encoded_bits(&self) -> u8 {
+        self.fields.iter().map(|f| f.2).sum()
+    }
 }
 
 /// An instruction's operand: its name (as its syntax names it), its kind,
@@ -438,6 +482,9 @@ pub struct Inst {
     /// index among the operands, its offset's (255: none), and how many
     /// bytes it accesses (0: not known).
     pub memory: Option<(u8, u8, u8)>,
+    /// Its operand it computes an address from, if any (not a branch's
+    /// target: the flow's).
+    pub pc_relative: Option<PcRelative>,
     pub ops: &'static [Op],
 }
 
@@ -470,6 +517,7 @@ macro_rules! inst {
         implicit_defs: $implicit_defs:expr,
         implicit_uses: $implicit_uses:expr,
         memory: $memory:expr,
+        pc_relative: $pc_relative:expr,
         asm: $asm:literal,
         ops: $ops:expr $(,)?
     } => {
@@ -491,6 +539,7 @@ macro_rules! inst {
             implicit_defs: $implicit_defs,
             implicit_uses: $implicit_uses,
             memory: $memory,
+            pc_relative: $pc_relative,
             ops: $ops,
         }
     };
@@ -729,6 +778,18 @@ impl PartialEq for Instruction {
 impl Eq for Instruction {}
 
 impl Instruction {
+    /// The address it computes from its own (it at `address`), if it's
+    /// PC-relative (RISC-V's `auipc`; not a branch: its target is its
+    /// flow's), and its operand's index.
+    pub fn pc_relative(&self, address: u64) -> Option<(usize, u64)> {
+        let pc = self.inst().pc_relative?;
+        let k = usize::from(pc.operand);
+        match self.operands().get(k)? {
+            Operand::Imm(v) => Some((k, pc.address(address, *v))),
+            Operand::Reg(_) => None,
+        }
+    }
+
     /// Its description.
     pub fn inst(&self) -> &'static Inst {
         &self.target.instructions[usize::from(self.index)]

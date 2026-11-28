@@ -147,6 +147,10 @@ class Extractor:
     # Registers no file has that the target's crate names whether or not
     # an instruction's description does (RISC-V's FFLAGS).
     SYSTEM_REGISTERS = []
+    # Operand classes that are branch targets though LLVM's records don't
+    # say so (their OperandType isn't OPERAND_PCREL or
+    # OPERAND_JUMP_TARGET: PowerPC's absolute ones).
+    TARGET_OPERANDS = []
 
     # The groups instructions are in (a target's: what its crate matches
     # on, as numbers, where an instruction's name would say): in a fixed
@@ -156,6 +160,18 @@ class Extractor:
     def group(self, name):
         """An instruction's group (one of GROUPS), by its name; None if
         none."""
+        return None
+
+    def pc_relative(self, name):
+        """An instruction's PC-relative operand, if it computes an address
+        from its own (RISC-V's `auipc`, not a branch: its target is the
+        flow's), by its name: (the operand's name, or None for its memory
+        operand's offset; how far its value is shifted; how many low bits
+        of the instruction's address are cleared first; whether the
+        shifted value is a 32-bit one, sign-extended), and optionally a
+        fifth: the bytes it loads there, where LLVM's records don't say it
+        loads (MIPS's `lwpc`). The address is `(pc & !(2^align - 1)) +
+        (value << shift)`. None if none."""
         return None
 
     def memory_size(self, name):
@@ -346,7 +362,12 @@ class Extractor:
         r = d[cls]
         supers = r.get("!superclasses", [])
         print_method = r.get("PrintMethod") or "printOperand"
-        pcrel = r.get("OperandType") == "OPERAND_PCREL"
+        # (A branch's target: its value an offset from the instruction, or
+        # an address.)
+        target = (
+            r.get("OperandType") in ("OPERAND_PCREL", "OPERAND_JUMP_TARGET")
+            or cls in self.TARGET_OPERANDS
+        )
         dec = r.get("DecoderMethod", "") or ""
         reg = None
         # (A pointer class, PointerLikeRegClass, is the register class the
@@ -368,7 +389,7 @@ class Extractor:
             reg = self.reg_class(rc)
         else:
             decode = self.imm_decoder(dec, cls)
-        kind = (cls, reg, decode, print_method, pcrel, self.imm_pred(cls))
+        kind = (cls, reg, decode, print_method, target, self.imm_pred(cls))
         idx = len(self.kinds)
         self.kinds.append(kind)
         self.kind_index[cls] = idx
@@ -592,6 +613,21 @@ class Extractor:
         memory = self.memory_operand(r, names) if flags & MEMORY_FLAGS else None
         if memory is not None:
             memory = (memory[0], memory[1], self.memory_size(n))
+        pc_relative = self.pc_relative(n)
+        if pc_relative is not None:
+            operand, shift, align, sign_extend_32 = pc_relative[:4]
+            if len(pc_relative) > 4:
+                # (A load the records don't mark: its flag, and its size;
+                # it has no memory operand.)
+                flags |= 1 << INSTRUCTION_FLAGS.index("MayLoad")
+                memory = (255, 255, pc_relative[4])
+            if operand is None:
+                if memory is None or memory[1] is None:
+                    raise ValueError(f"{n}: PC-relative, but no memory operand's offset")
+                k = memory[1]
+            else:
+                k = names.index(operand)
+            pc_relative = (k, shift, align, sign_extend_32)
         self.insts.append(
             {
                 "attributes": self.attributes(n),
@@ -600,6 +636,7 @@ class Extractor:
                 "implicit_defs": implicit_defs,
                 "implicit_uses": implicit_uses,
                 "memory": memory,
+                "pc_relative": pc_relative,
                 "name": n,
                 "size": r["Size"],
                 "space": self.NAMESPACES.index(r["DecoderNamespace"]),
@@ -903,7 +940,7 @@ class Extractor:
         w("];")
         w("")
         w("pub static KINDS: &[Kind] = &[")
-        for cls, reg, dec, pm, pcrel, ipred in self.kinds:
+        for cls, reg, dec, pm, target, ipred in self.kinds:
             dk = dec[0]
             reg_s = f"Some({reg})" if reg is not None else "None"
             if dk.startswith("Reg") or dk in ("VMask", "Mvsa01", "CrBitM"):
@@ -913,7 +950,10 @@ class Extractor:
             else:
                 dec_s = f"Decode::{dk} {{ bits: {dec[1]}, arg: {dec[2]} }}"
             pm_s = "Print::" + self.print_name(pm)
-            w(f"    Kind {{ name: {json.dumps(cls)}, class: {reg_s}, decode: {dec_s}, print: {pm_s} }},")
+            w(
+                f"    Kind {{ name: {json.dumps(cls)}, class: {reg_s}, decode: {dec_s}, print: {pm_s}, "
+                f"target: {'true' if target else 'false'} }},"
+            )
         w("];")
         w("")
         # Each list of operands once (most instructions share theirs with
@@ -942,12 +982,19 @@ class Extractor:
             regs = lambda rs: "&[" + ", ".join(self.reg_s(x) for x in rs) + "]"
             mem = i["memory"]
             mem_s = "None" if mem is None else f"Some(({mem[0]}, {255 if mem[1] is None else mem[1]}, {mem[2]}))"
+            pc = i["pc_relative"]
+            pc_s = (
+                "None"
+                if pc is None
+                else f"Some(PcRelative {{ operand: {pc[0]}, shift: {pc[1]}, align: {pc[2]}, "
+                f"sign_extend_32: {'true' if pc[3] else 'false'} }})"
+            )
             w(
                 f"    inst! {{ name: {json.dumps(i['name'])}, size: {i['size']}, space: {i['space']}, "
                 f"mask: {i['mask']:#x}, value: {i['value']:#x}, pred: {i['pred']}, defs: {i['defs']}, "
                 f"flags: {i['flags']:#x}, attributes: {i['attributes']}, group: {i['group']}, "
                 f"implicit_defs: {regs(i['implicit_defs'])}, "
-                f"implicit_uses: {regs(i['implicit_uses'])}, memory: {mem_s}, "
+                f"implicit_uses: {regs(i['implicit_uses'])}, memory: {mem_s}, pc_relative: {pc_s}, "
                 f"asm: {json.dumps(i['asm'])}, ops: &OPS{n} }},"
             )
         w("];")

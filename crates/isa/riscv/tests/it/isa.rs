@@ -238,3 +238,30 @@ fn every_instruction() {
     }
     assert!(checked > 50_000, "too few: {checked}");
 }
+
+/// `auipc`'s operand is an address (from the instruction, its 32 bits
+/// sign-extended), not an immediate; an immediate has its encoding's
+/// width.
+#[test]
+fn pc_relative() {
+    let r = rv64();
+    let ops = |w: u32, at: u64| r.operands(&(), &insn(w), at).collect::<Vec<_>>();
+    // auipc a0, 0x12345.
+    assert_eq!(
+        ops(0x1234_5517, AT),
+        [
+            Operand::Register(Register::X(10), Access::WRITE),
+            Operand::Address(0x1234_6000)
+        ]
+    );
+    // auipc a0, 0xfffff: the page before.
+    assert_eq!(
+        ops(0xffff_f517, 0x8000_0000)[1],
+        Operand::Address(0x7fff_f000)
+    );
+    // addi a0, a0, 1: 12 bits.
+    assert!(matches!(
+        ops(0x0015_0513, AT)[2],
+        Operand::Immediate(turbonop_isa::Immediate { value: 1, bits: 12 })
+    ));
+}

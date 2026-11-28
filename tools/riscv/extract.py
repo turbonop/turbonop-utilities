@@ -69,6 +69,10 @@ class RiscV(tablegen.Extractor):
             return 0
         return {"B": 1, "H": 2, "W": 4, "D": 8, "Q": 16}[m.group(1)]
 
+    def pc_relative(self, name):
+        """`auipc`: `pc + (imm20 << 12)`, the 32 bits sign-extended."""
+        return ("imm20", 12, 0, True) if name == "AUIPC" else None
+
     def attributes(self, name):
         """The atomic memory operations, LR, and SC are atomic and may
         order (their aq and rl bits); fences order; the trap returns,

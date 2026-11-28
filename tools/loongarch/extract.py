@@ -31,6 +31,18 @@ class LoongArch(tablegen.Extractor):
         "printAtomicMemOp": "AtomicMem",
     }
 
+    # The PC-relative instructions: (their immediate, its shift, the low
+    # bits of the PC cleared). `pcalau12i` is from its 4 KiB page.
+    PC_RELATIVE = {
+        "PCADDI": ("imm20", 2, 0, False),
+        "PCADDU12I": ("imm20", 12, 0, False),
+        "PCADDU18I": ("imm20", 18, 0, False),
+        "PCALAU12I": ("imm20", 12, 12, False),
+    }
+
+    def pc_relative(self, name):
+        return self.PC_RELATIVE.get(name)
+
     def attributes(self, name):
         """The atomic memory operations (`am*`), LL and SC are atomic and
         may order; `dbar` and `ibar` order; the CSR, IOCSR, TLB, cache

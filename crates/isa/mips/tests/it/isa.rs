@@ -197,3 +197,34 @@ fn a_sweep() {
     }
     assert!(checked > 10_000, "too few: {checked}");
 }
+
+/// Release 6's PC-relative instructions: `auipc`'s and `addiupc`'s
+/// operands are addresses; `lwpc`'s and `ldpc`'s memory is at the PC (the
+/// address resolved; `ldpc`'s from its doubleword).
+#[test]
+fn pc_relative() {
+    let m = mips(&["mips64", "mips64r6"]);
+    let address = |w: u32, at: u64| {
+        m.operands(&(), &insn(&m, w), at)
+            .find_map(|o| match o {
+                Operand::Address(a) => Some(a),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{w:08x}: no address"))
+    };
+    // ($4; immediates 1.)
+    assert_eq!(address(0xec9e_0001, AT), AT + 0x1_0000); // auipc $4, 1
+    assert_eq!(address(0xec9f_0001, 0x1_1234), 0x2_0000); // aluipc $4, 1
+    assert_eq!(address(0xec80_0001, AT), AT + 4); // addiupc $4, 4
+    let memory = |w: u32, at: u64| m.memory_accesses(&(), &insn(&m, w), at).next().unwrap();
+    let lwpc = memory(0xec88_0002, AT); // lwpc $4, 8
+    assert_eq!(
+        (lwpc.access, lwpc.base, lwpc.displacement, lwpc.size),
+        (Access::READ, Base::Pc, 0x1008, Some(4))
+    );
+    let ldpc = memory(0xec98_0001, 0x1004); // ldpc $4, 8
+    assert_eq!(
+        (ldpc.base, ldpc.displacement, ldpc.size),
+        (Base::Pc, 0x1008, Some(8))
+    );
+}

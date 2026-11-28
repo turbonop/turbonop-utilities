@@ -8,9 +8,9 @@
 //! alias (`$f0` is `$vr0`'s low 64 bits, `$vr0` `$xr0`'s low 128).
 
 use turbonop_isa::{
-    Access, Attributes, BitSet, Bits, ControlFlow, DecodeError, FlowKind, Format, Immediate, Isa,
-    Memory, MemoryAccess, Operand as IsaOperand, Operands, OtherBits, RegisterAccess, Registers,
-    Resolver, Target, TokenKind, TokenSink,
+    Access, Attributes, BitSet, Bits, ControlFlow, DecodeError, FlowKind, Format, Isa, Memory,
+    MemoryAccess, Operand as IsaOperand, Operands, OtherBits, RegisterAccess, Registers, Resolver,
+    Target, TokenKind, TokenSink,
 };
 
 use crate::{
@@ -182,11 +182,20 @@ impl Instruction {
         turbonop_tablegen::isa::register_accesses(self, accessed, other_bits).chain(fp)
     }
 
+    /// Its accesses of memory, it at `address` (a PC-relative one's
+    /// address resolved): the one below, if it makes one.
+    pub fn memory_accesses(
+        &self,
+        address: u64,
+    ) -> impl Iterator<Item = MemoryAccess<Register>> + use<> {
+        self.memory_access(address).into_iter()
+    }
+
     /// Its access of memory, if it makes one: its memory operand's (its
     /// base `rj`, and its offset or index `rk`), sized where its name
     /// says.
-    pub fn memory_access(&self) -> Option<MemoryAccess<Register>> {
-        turbonop_tablegen::isa::memory_access(self, Register::of)
+    fn memory_access(&self, address: u64) -> Option<MemoryAccess<Register>> {
+        turbonop_tablegen::isa::memory_access(self, address, Register::of)
     }
 
     /// What it does beyond its registers, memory, and control flow (each
@@ -205,41 +214,13 @@ impl Instruction {
     /// Its operands (at `address`), in [`turbonop_isa`]'s common form.
     fn common_operands(&self, address: u64) -> impl Iterator<Item = IsaOperand<Register>> + use<> {
         let target = crate::branch_target(self, address);
-        let memory = self.memory_access();
-        let mem = self.inst().memory;
-        let defs = usize::from(self.inst().defs);
-        let mut out = [None; crate::MAX_OPERANDS];
-        let mut memory_done = false;
-        for (k, o) in self.operands().iter().enumerate() {
-            let in_memory =
-                mem.is_some_and(|(b, off, _)| usize::from(b) == k || usize::from(off) == k);
-            out[k] = if in_memory {
-                if memory_done {
-                    None
-                } else {
-                    memory_done = true;
-                    memory.map(IsaOperand::Memory)
-                }
-            } else {
-                match *o {
-                    Operand::Reg(r) => Register::of(r).map(|r| {
-                        IsaOperand::Register(
-                            r,
-                            if k < defs {
-                                Access::WRITE
-                            } else {
-                                Access::READ
-                            },
-                        )
-                    }),
-                    Operand::Imm(v) => Some(match target {
-                        Some(t) if t == address.wrapping_add_signed(v) => IsaOperand::Target(t),
-                        _ => IsaOperand::Immediate(Immediate { value: v, bits: 0 }),
-                    }),
-                }
-            };
-        }
-        out.into_iter().flatten()
+        turbonop_tablegen::isa::operands(
+            self,
+            address,
+            Register::of,
+            target,
+            self.memory_access(address),
+        )
     }
 }
 
@@ -322,9 +303,9 @@ impl Memory for LoongArch {
         &self,
         _: &(),
         i: &Instruction,
-        _: u64,
+        address: u64,
     ) -> impl Iterator<Item = MemoryAccess<Register>> {
-        i.memory_access().into_iter()
+        i.memory_accesses(address)
     }
 }
 

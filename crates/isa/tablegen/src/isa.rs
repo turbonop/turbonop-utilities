@@ -5,11 +5,11 @@
 //! register's storage; RISC-V's `jal`, a call by its link register).
 
 use turbonop_isa::{
-    Access, Attributes, Base, ControlFlow, FlowKind, Index, MemoryAccess, OtherBits,
-    RegisterAccess, Target, Update,
+    Access, Attributes, Base, ControlFlow, FlowKind, Immediate, Index, MemoryAccess,
+    Operand as IsaOperand, OtherBits, RegisterAccess, Target, Update,
 };
 
-use crate::{Instruction, Operand, Reg, flag};
+use crate::{Instruction, MAX_OPERANDS, Operand, Reg, flag};
 
 /// Defines a target crate's numbers: [`Opcode`](self) (which instruction:
 /// its number among the target's), `OperandName` (an operand's name, as a
@@ -129,12 +129,15 @@ pub fn register_accesses<R: Copy + Eq, M: Fn(Reg) -> Option<R>, O: Fn(R) -> Othe
     out.into_iter().flatten()
 }
 
-/// `i`'s memory access, if it makes one: its memory operand's (a register
-/// offset is an index), as `map` says its registers are; or, if its flags
-/// say it may load or store but no operand says where, an access at
+/// `i`'s memory access (it at `address`), if it makes one: its memory
+/// operand's (a register offset is an index), as `map` says its
+/// registers are; a PC-relative one's at [`Base::Pc`], the address
+/// resolved (MIPS's `lwpc`, PowerPC's `pld ..., 1`); or, if its flags say
+/// it may load or store but no operand says where, an access at
 /// [`Base::Unknown`]. Its size, where its target says it.
 pub fn memory_access<R: Copy>(
     i: &Instruction,
+    address: u64,
     map: impl Fn(Reg) -> Option<R>,
 ) -> Option<MemoryAccess<R>> {
     let inst = i.inst();
@@ -144,6 +147,12 @@ pub fn memory_access<R: Copy>(
         (false, true) => Access::WRITE,
         (false, false) => return None,
     };
+    let size = inst
+        .memory
+        .and_then(|(_, _, s)| (s != 0).then_some(u32::from(s)));
+    if let Some((_, to)) = i.pc_relative(address) {
+        return Some(MemoryAccess::new(access, Base::Pc, to.cast_signed(), size));
+    }
     let ops = i.operands();
     let Some((base, offset, size)) = inst.memory else {
         return Some(MemoryAccess::new(access, Base::Unknown, 0, None));
@@ -174,6 +183,64 @@ pub fn memory_access<R: Copy>(
             (size != 0).then_some(u32::from(size)),
         )
     })
+}
+
+/// `i`'s operands (it at `address`), in [`turbonop_isa`]'s common form,
+/// its registers as `map` says they are: a register a register (written
+/// if it's one `i` defines, else read); a branch's target operand its
+/// `target` (the flow's direct one); its PC-relative operand an
+/// [`Operand::Address`](IsaOperand::Address), or, if it accesses memory
+/// so, its `memory`; its memory operand's base and offset, its `memory`;
+/// any other immediate an immediate, with its encoding's width.
+pub fn operands<R: Copy, M: Fn(Reg) -> Option<R>>(
+    i: &Instruction,
+    address: u64,
+    map: M,
+    target: Option<u64>,
+    memory: Option<MemoryAccess<R>>,
+) -> impl Iterator<Item = IsaOperand<R>> + use<R, M> {
+    let inst = i.inst();
+    let kinds = i.target().kinds;
+    let pc_relative = i.pc_relative(address);
+    let mem = inst.memory;
+    let defs = usize::from(inst.defs);
+    let mut out = [None; MAX_OPERANDS];
+    let mut memory_done = false;
+    let mut once = |out: &mut Option<IsaOperand<R>>| {
+        if !memory_done {
+            memory_done = true;
+            *out = memory.map(IsaOperand::Memory);
+        }
+    };
+    for (k, (o, op)) in i.operands().iter().zip(inst.ops).enumerate() {
+        let in_memory = mem.is_some_and(|(b, off, _)| usize::from(b) == k || usize::from(off) == k);
+        match (pc_relative, *o) {
+            (Some((p, _)), _) if p == k && memory.is_some() => once(&mut out[k]),
+            (Some((p, to)), _) if p == k => out[k] = Some(IsaOperand::Address(to)),
+            _ if in_memory => once(&mut out[k]),
+            (_, Operand::Reg(r)) => {
+                let access = if k < defs {
+                    Access::WRITE
+                } else {
+                    Access::READ
+                };
+                out[k] = map(r).map(|r| IsaOperand::Register(r, access));
+            }
+            (_, Operand::Imm(value)) => {
+                let is_target = kinds
+                    .get(usize::from(op.kind))
+                    .is_some_and(|kind| kind.target);
+                out[k] = Some(match target {
+                    Some(t) if is_target => IsaOperand::Target(t),
+                    _ => IsaOperand::Immediate(Immediate {
+                        value,
+                        bits: op.encoded_bits(),
+                    }),
+                });
+            }
+        }
+    }
+    out.into_iter().flatten()
 }
 
 /// `i`'s attributes, as its flags say: one that may raise a

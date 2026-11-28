@@ -145,7 +145,7 @@ struct State {
     held_base: Vec<bool>,
     parts: Vec<Parts>,
     /// The parts of the references reported.
-    found_parts: Vec<u64>,
+    found_parts: Vec<(u64, u64)>,
 }
 
 impl State {
@@ -157,7 +157,8 @@ impl State {
                 to: p.to,
                 via: Via::AddressOf,
             });
-            self.found_parts.extend(p.parts.iter().filter(|&&x| x != 0));
+            self.found_parts
+                .extend(p.parts.iter().filter(|&&x| x != 0).map(|&x| (x, p.to)));
         }
     }
 
@@ -213,7 +214,7 @@ pub(crate) fn sweep<I: Assignments>(
     address: u64,
     options: &Options<'_, I::Register>,
     out: &mut Vec<CodeRef>,
-    parts_out: Option<&mut Vec<u64>>,
+    parts_out: Option<&mut Vec<(u64, u64)>>,
 ) {
     let first = out.len();
     let count = usize::from(I::Register::STORAGE_COUNT);
@@ -403,7 +404,10 @@ pub(crate) fn sweep<I: Assignments>(
                     && let Some(s) = storage(r, count)
                 {
                     let p = state.parts[s];
-                    state.found_parts.extend(p.iter().filter(|&&x| x != 0));
+                    let to = wrap(to);
+                    state
+                        .found_parts
+                        .extend(p.iter().filter(|&&x| x != 0).map(|&x| (x, to)));
                 }
             }
         }
@@ -663,9 +667,13 @@ pub(crate) fn sweep<I: Assignments>(
                 Destination::Pc => {
                     if let Some(k) = v.filter(|k| k.kind == Kind::Address || k.completes()) {
                         found_push(k.value, via_flow);
-                        state
-                            .found_parts
-                            .extend(parts.iter().filter(|&&x| x != 0 && x != pc));
+                        let to = wrap(k.value);
+                        state.found_parts.extend(
+                            parts
+                                .iter()
+                                .filter(|&&x| x != 0 && x != pc)
+                                .map(|&x| (x, to)),
+                        );
                     }
                     // (A jump through a register: the jump's the
                     // reference.)

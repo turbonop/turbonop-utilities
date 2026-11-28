@@ -84,7 +84,7 @@ pub(crate) struct Code<'a, N> {
     pub code: &'a [u8],
     pub start: u64,
     pub refs: &'a [CodeRef],
-    pub parts: &'a [u64],
+    pub parts: &'a [(u64, u64)],
     pub absolute: &'a [(u64, u64)],
     pub resolve: &'a N,
 }
@@ -143,7 +143,34 @@ impl<N: Resolve> Visit for Code<'_, N> {
                 a += 1;
             }
             let abs = &absolute[first..a];
-            let masked = !mine.is_empty() || !abs.is_empty() || parts.binary_search(&pc).is_ok();
+            // (A reference to nothing, from an instruction with nothing
+            // PC-relative, is a constant (x86-64's `mov rax, imm64` taken
+            // for an absolute address): hashed as it is.)
+            let pc_relative = isa.operands(&cx, &i, pc).any(|o| {
+                matches!(o, Operand::Target(_) | Operand::Address(_))
+                    || matches!(o, Operand::Memory(m) if m.base == Base::Pc)
+            });
+            let resolves = |c: &CodeRef| {
+                (start..end).contains(&c.to)
+                    || match c.via {
+                        Via::Call | Via::Jump => resolve.node_starting_at(c.to).is_some(),
+                        _ => resolve.node_at(c.to).is_some(),
+                    }
+            };
+            let mine = if pc_relative || mine.iter().any(resolves) {
+                mine
+            } else {
+                &[]
+            };
+            // (Its bits hold part of an address that refers to something.)
+            let part = {
+                let k = parts.partition_point(|&(x, _)| x < pc);
+                parts[k..]
+                    .iter()
+                    .take_while(|&&(x, _)| x == pc)
+                    .any(|&(_, to)| (start..end).contains(&to) || resolve.node_at(to).is_some())
+            };
+            let masked = !mine.is_empty() || !abs.is_empty() || part;
             h.write_u32(turbonop_isa::Opcode::index(I::opcode(&i)));
             for o in isa.operands(&cx, &i, pc) {
                 operand(&mut h, o, masked, (start, end));

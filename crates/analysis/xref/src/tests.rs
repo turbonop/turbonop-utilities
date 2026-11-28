@@ -560,5 +560,8 @@ fn riscv_address_parts() {
             (0x100c, 0x2_0008, Via::Address)
         ]
     );
-    assert_eq!(parts, [0x1000, 0x1004, 0x1008]);
+    assert_eq!(
+        parts,
+        [(0x1000, 0x2010), (0x1004, 0x2010), (0x1008, 0x2_0008)]
+    );
 }

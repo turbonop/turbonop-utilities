@@ -141,6 +141,37 @@ class PowerPc(tablegen.Extractor):
             }[m.group(1)]
         return None
 
+    def attributes(self, name):
+        """Load-and-reserve and store-conditional are atomic and may order;
+        the barriers order; the MSR's, the interrupt returns', the TLB's,
+        the SLB's, and `dcbi` are privileged."""
+        a = 0
+        if re.fullmatch(r"L[BHWDQ]ARXL?|ST[BHWDQ]CX", name):
+            a |= 1 | 2
+        if name in ("SYNC", "LWSYNC", "ISYNC", "EIEIO", "PTESYNC", "MSGSYNC", "MBAR"):
+            a |= 2
+        if re.match(r"(MTMSR|MFMSR|RFI|RFID|HRFID|RFCI|RFDI|RFMCI|TLBI|TLBSYNC|SLB|DCBI$|MSGSND|MSGCLR)", name):
+            a |= 4
+        return a
+
+    def memory_size(self, name):
+        """The loads' and stores' sizes, by their names (`LWZ` 4, `STDUX`
+        8, `PLFD` 8, `LXV` 16, `LXVP` 32, `LWARX` 4)."""
+        sizes = {"B": 1, "H": 2, "W": 4, "D": 8, "Q": 16}
+        m = re.fullmatch(r"P?(?:L|ST)([BHWDQ])(?:Z|A)?(?:U)?(?:X)?(?:8|_rec)?", name) or re.fullmatch(
+            r"L([BHWDQ])ARXL?|ST([BHWDQ])CX", name
+        )
+        if m:
+            return sizes[next(g for g in m.groups() if g)]
+        m = re.fullmatch(r"P?(?:L|ST)F([SD])(?:U)?(?:X)?", name)
+        if m:
+            return 4 if m.group(1) == "S" else 8
+        if re.fullmatch(r"P?(?:LXV|STXV)X?|(?:LVX|STVX)L?|LXVD2X|STXVD2X|LXVW4X|STXVW4X", name):
+            return 16
+        if re.fullmatch(r"P?(?:LXVP|STXVP)X?", name):
+            return 32
+        return 0
+
     def reg_of(self, name):
         """A register record's (file, number): by its encoding, Altivec's
         (`V`, `VF`) past the FPRs'."""

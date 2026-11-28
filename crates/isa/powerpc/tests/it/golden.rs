@@ -4,14 +4,12 @@
 //! PowerPC) decoded and written the same, or not decoded where LLVM
 //! decodes nothing.
 
-use turbonop_global_alloc as _;
-
 use turbonop_powerpc::format::format;
 use turbonop_powerpc::{Features, decode};
 
 #[test]
 fn llvm_text() {
-    let golden = include_str!("golden.txt");
+    let golden = include_str!("../data/golden.txt");
     let ppc32 = Features::standard(false);
     let ppc64 = Features::standard(true);
     let mut wrong = Vec::new();
@@ -50,10 +48,10 @@ fn llvm_text() {
             });
         }
         let got = match decode(&bytes, big, f) {
-            Some(i) if usize::from(i.size) == bytes.len() => format(&i, at, f),
+            Ok(i) if usize::from(i.size) == bytes.len() => format(&i, at, f),
             // (A word of a pair that isn't a prefixed instruction: LLVM's
             // line for it is the first word's.)
-            Some(i) if size == "8" => format(&i, at, f),
+            Ok(i) if size == "8" => format(&i, at, f),
             _ => "<unknown>".into(),
         };
         let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");

@@ -1,7 +1,7 @@
 @echo off
 rem Writes turbonop-powerpc's tables (crates\isa\powerpc\src\generated\tables.rs)
 rem from LLVM's TableGen records of its PowerPC target, and the decoder's
-rem golden file (crates\isa\powerpc\tests\golden.txt) from llvm-objdump's
+rem golden file (crates\isa\powerpc\tests\data\golden.txt) from llvm-objdump's
 rem text for encodings of each instruction. LLVM_BIN names an LLVM bin
 rem directory (llvm-tblgen, llvm-mc, llvm-objcopy, llvm-objdump); LLVM_SRC
 rem its llvm source directory.

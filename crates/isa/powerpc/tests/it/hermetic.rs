@@ -1,11 +1,8 @@
 //! Hermetic tests: a few encodings of each kind, as llvm-objdump writes
 //! them.
 
-use alloc::string::String;
-use alloc::vec::Vec;
-
-use crate::format::format;
-use crate::{Features, branch_target, decode, memory, r};
+use turbonop_powerpc::format::format;
+use turbonop_powerpc::{Features, branch_target, decode, memory, r};
 
 /// The instruction of `words` (big-endian, or little: `big`), as LLVM
 /// writes it at 0x1000.
@@ -21,7 +18,7 @@ fn text(words: &[u32], big: bool) -> String {
             }
         })
         .collect();
-    let i = decode(&bytes, big, &f).unwrap_or_else(|| panic!("{words:08x?}: doesn't decode"));
+    let i = decode(&bytes, big, &f).unwrap_or_else(|e| panic!("{words:08x?}: {e}"));
     format(&i, 0x1000, &f)
 }
 
@@ -122,15 +119,15 @@ fn prefixed() {
         .flat_map(|w| w.to_be_bytes())
         .collect();
     let i = decode(&bytes, true, &old);
-    assert!(i.is_none_or(|i| i.size == 4));
+    assert!(i.is_err() || i.is_ok_and(|i| i.size == 4));
     old = Features::standard(true);
-    assert_eq!(decode(&bytes, true, &old).map(|i| i.size), Some(8));
+    assert_eq!(decode(&bytes, true, &old).map(|i| i.size).ok(), Some(8));
 }
 
 #[test]
 fn not_instructions() {
     let f = Features::standard(true);
-    assert!(decode(&[0; 4], true, &f).is_none());
-    assert!(decode(&[0; 3], true, &f).is_none());
-    assert!(decode(&[], false, &f).is_none());
+    assert!(decode(&[0; 4], true, &f).is_err());
+    assert!(decode(&[0; 3], true, &f).is_err());
+    assert!(decode(&[], false, &f).is_err());
 }

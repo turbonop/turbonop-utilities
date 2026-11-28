@@ -216,7 +216,12 @@ fn assignments() {
     // pcalau12i $a0, 1: an address.
     assert_eq!(
         of(0x1a00_0024, 0x1234),
-        [to(r(4), Value::Term(Term::Address(0x2000)))]
+        [to(r(4), Value::Term(Term::UpperPart(0x2000)))]
+    );
+    // pcaddi $a0, 1: an address.
+    assert_eq!(
+        of(0x1800_0024, AT),
+        [to(r(4), Value::Term(Term::Address(AT + 4)))]
     );
     // ld.d $a0, $sp, 8: 8 bytes.
     assert!(matches!(

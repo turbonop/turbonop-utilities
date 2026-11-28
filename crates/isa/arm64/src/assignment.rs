@@ -81,7 +81,13 @@ impl Instruction {
                 } else {
                     address.wrapping_add_signed(imm)
                 };
-                out[0] = to(rd(true, Thirty1::Zero), Value::Term(Term::Address(at)));
+                // (`adrp`'s page: an upper part; `adr`'s, an address.)
+                let term = if opcode == op::ADRP_ONLY_PCRELADDR {
+                    Term::UpperPart(at)
+                } else {
+                    Term::Address(at)
+                };
+                out[0] = to(rd(true, Thirty1::Zero), Value::Term(term));
             }
             op::ADD_64_ADDSUB_IMM
             | op::MOV_ADD_64_ADDSUB_IMM

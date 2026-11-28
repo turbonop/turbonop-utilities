@@ -281,7 +281,15 @@ pub fn assignments<R: Copy, M: Fn(Reg) -> Option<R>, Z: Fn(Reg) -> bool>(
                 ),
             },
             TermSpec::Register(r) => register(r)?,
-            TermSpec::PcRelative => Term::Address(i.pc_relative(address)?.1),
+            // (Shifted 12 bits or more: an upper part, which the next
+            // instructions complete.)
+            TermSpec::PcRelative => {
+                let to = i.pc_relative(address)?.1;
+                match i.inst().pc_relative {
+                    Some(pc) if pc.shift >= 12 => Term::UpperPart(to),
+                    _ => Term::Address(to),
+                }
+            }
             TermSpec::Next(0) => Term::Address(next),
             TermSpec::Next(k) => Term::Address(address.wrapping_add(u64::from(k))),
         })

@@ -307,7 +307,7 @@ fn assignments() {
     let to = |r, v| Assignment::new(Destination::Register(r), v);
     let term = Value::Term;
     // adrp x0, the next page.
-    assert_eq!(of(0xb000_0000), [to(x(0), term(Term::Address(0x2000)))]);
+    assert_eq!(of(0xb000_0000), [to(x(0), term(Term::UpperPart(0x2000)))]);
     // add x0, x0, #0x10; mov x1, sp.
     assert_eq!(
         of(0x9100_4000),

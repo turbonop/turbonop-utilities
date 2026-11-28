@@ -299,4 +299,15 @@ fn assignments() {
         [Assignment { destination: Destination::Memory(a), value: Value::Term(Term::Register(Register::Gpr(4))), .. }]
             if a.base == Base::None
     ));
+    // auipc $4, 1 (Release 6): an upper part; addiupc $4, 4: an address.
+    let r6 = mips(&["mips32", "mips32r6"]);
+    let of6 = |w: u32| r6.assignments(&(), &insn(&r6, w), AT).collect::<Vec<_>>();
+    assert_eq!(
+        of6(0xec9e_0001),
+        [to(g(4), Value::Term(Term::UpperPart(AT + 0x1_0000)))]
+    );
+    assert_eq!(
+        of6(0xec80_0001),
+        [to(g(4), Value::Term(Term::Address(AT + 4)))]
+    );
 }

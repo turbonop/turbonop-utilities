@@ -304,7 +304,7 @@ fn assignments() {
     // auipc a0, 0x12345.
     assert_eq!(
         of(0x1234_5517),
-        [to(x(10), term(Term::Address(0x1234_6000)))]
+        [to(x(10), term(Term::UpperPart(0x1234_6000)))]
     );
     // lw a0, 8(sp): 4 bytes, sign-extended.
     let lw = of(0x0081_2503);

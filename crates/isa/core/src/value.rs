@@ -15,9 +15,14 @@ pub enum Term<R> {
     /// A constant that isn't an address (an immediate; an upper part
     /// shifted into place, as `lui` has it).
     Constant(i64),
-    /// An address computed from the instruction's own (`auipc`'s, `adrp`'s,
+    /// An address computed from the instruction's own (`adr`'s, `pcaddi`'s,
     /// x86's `lea` from RIP): moving the instruction moves it.
     Address(u64),
+    /// An address's upper part computed from the instruction's own, which
+    /// the instructions after complete (`adrp`'s page; `auipc`'s, RISC-V's
+    /// `%pcrel_hi`; `pcalau12i`'s): moving the instruction moves it, but
+    /// it's no address of anything itself.
+    UpperPart(u64),
 }
 
 /// A binary operation of two [`Term`]s, in the destination's width. A

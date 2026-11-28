@@ -15,6 +15,16 @@ ever fails, turbolib still writes the library, unfolded, exactly as
 `lib.exe` would have, and prints one line saying why: a build never breaks
 because of folding.
 
+**Formats.** COFF (`lib.exe`, `llvm-lib`) is the supported, recommended
+format. ELF and Mach-O (the `ar`, `llvm-ar`, `ranlib`, and `libtool`
+personalities; see [below](#elf-and-mach-o-ar-and-libtool)) are
+**experimental: a proof of concept, not profitable**. ELF folding saves
+1.0% (a gcc build of LLVM) to 2.4% (a clang build); Mach-O folding makes
+archives 5.0% larger by default (0.95% smaller with
+`--debug-types=shared`); in both, DWARF isn't per function the way
+CodeView is, so moved functions' debug information has to be rebuilt in
+the synthesized members.
+
 ## Installing it
 
 turbolib picks its personality by its file name:
@@ -58,7 +68,8 @@ in `TURBOLIB_OPTIONS`, `--<option>` words. Names and values are in any case.
 |---|---|---|
 | `fold=none\|identical\|select-any` | `none` | `identical` keeps one copy of each COMDAT whose copies are identical; the library links as the original does. `select-any` is less conservative (see turbolib.md) |
 | `precomp=none\|library\|clustered[=n]` | `none` | `library` moves the type records two or more members share into one precompiled-types member, which the others refer to as `/Yu` objects refer to a PCH |
-| `min-saving=<bytes>` | `4096` | a synthesized member is made only if it saves at least this many bytes; the copies of one that would save less stay where they are. Each synthesized member a link loads is a module of the program's PDB, a stream of at least one 4 KiB block, so a smaller one costs every PDB more than it saves in the library. `0` makes every one |
+| `min-saving=<bytes>` | `4096` | a synthesized member is made only if it saves at least this many bytes of the library, net: what it removes from the members that gave up copies, less everything it adds (its own bytes and headers, the records each giver gains, its index entries), counted so the saving is never overstated. The copies of one that would save less stay where they are. Each synthesized member a link loads is a module of the program's PDB, a stream of at least one 4 KiB block, so a smaller one costs every PDB more than it saves in the library. `0` makes every one, even one that makes the library larger |
+| `size-guard=on\|off` | `on` | after folding, if the folded library wouldn't be smaller than the unfolded one, write the unfolded one (`lib.exe`'s library) instead. Nothing is printed (`stats` says so), and it isn't a failure, under `strict` too. `off` writes the folded library whatever its size. COFF and ELF; off by default for Mach-O for now. The `ar`, `llvm-ar`, and `libtool` personalities take `--size-guard=` too, on the command line or in `TURBOLIB_OPTIONS` |
 | `verify=full\|links\|off` | `full` | after folding, check the written library against the unfolded one (`turbolib verify`'s checks, in the same process); if the check fails, write the unfolded library instead. `full` (also spelled `on`, or `verify` alone) is every check; `links` is lighter and proves less (see [Checking a library](#checking-a-library)); `off` checks nothing |
 | `strict` | off | a fold that fails is an error (`LNK1000`) and nothing is written, instead of the unfolded library: for testing turbolib, not for builds |
 | `stats` | off | print what was folded and shared, and how long each stage took |
@@ -80,6 +91,10 @@ for byte.
 
       turbolib: warning: folding x.lib failed, so it was written unfolded: <why>
 
+  (A library too large for `lib.exe`'s format unfolded, past 4 GiB, has no
+  unfolded library to fall back on: if its folded library passes the
+  self-check, that is written; otherwise turbolib says why and fails with
+  `LNK1248`, as `lib.exe` would.)
   `<why>` is a panic's message and place (`panic: ... at crates\link\fold\src\...:123`),
   a library that couldn't be laid out, or the self-check's first failure
   (`the self-check failed: <what> (<count>, e.g. <member and symbol>)`).
@@ -87,7 +102,15 @@ for byte.
   error, and `/IGNORE` doesn't silence it. MSBuild may show it as a
   warning. Please report it, with the library's inputs if they can be
   shared.
-- With `stats`, lines starting `turbolib:` with counts, sizes, and times.
+- With `stats`, lines starting `turbolib:` with counts, sizes, and times;
+  among them the folded and unfolded libraries' sizes
+  (`turbolib: size: <n> bytes folded, <m> bytes unfolded (<saved> saved)`),
+  or, when the size guard wrote the unfolded library, why
+  (`turbolib: size guard: the folded library (<n> bytes) wouldn't be
+  smaller than the unfolded one (<m> bytes), so it was written unfolded`);
+  and what `min-saving` left unmade (`turbolib: min-saving: ...`).
+- When the size guard writes the unfolded library, nothing else: it is
+  `lib.exe`'s library, as with folding off, and not a failure.
 
 ## Checking a library
 
@@ -132,6 +155,26 @@ unwind, and the PDBs' contents).
 - Or put the real `lib.exe` back. The libraries are ordinary libraries
   either way: nothing downstream needs turbolib.
 
+## ELF and Mach-O: `ar` and `libtool`
+
+Experimental (see [Formats](#in-one-paragraph)). Named `ar`, `llvm-ar`,
+`ranlib`, `llvm-ranlib`, `libtool`, or `llvm-libtool-darwin` (or run as
+`turbolib ar ...`, `turbolib libtool ...`), turbolib takes that tool's
+command line. turbolib's options are `--<option>` words there (and
+`-j N`), or `TURBOLIB_OPTIONS`; their names and meanings are COFF's (the
+gaps are listed in TODO.md's turbolib section).
+
+**Without options nothing is folded**, in every personality and for every
+member format: the archive is the one the tool it stands in for writes,
+byte for byte (`llvm-ar` and `llvm-ranlib`, GNU `ar` and `ranlib`, and
+`llvm-libtool-darwin`, universal files included; Apple's own `libtool`
+isn't emulated). For Mach-O this is the decision, not a default waiting to
+change: folding doesn't make Mach-O archives smaller. `--fold=identical`
+still folds (experimental for both formats).
+
+Plain archiving is faster than the tools it replaces: see turbolib.md's
+7.7 for the measurements against `llvm-ar` and `llvm-libtool-darwin`.
+
 ## Known limitations
 
 - **COFF only for folding in this personality**; `/GL` (LTCG) objects,
@@ -145,10 +188,6 @@ unwind, and the PDBs' contents).
   not on large ones. link.exe 14.52's incremental relink can fail after a
   `/Yu` member of a library changes (LNK1235 with `lib.exe`'s library,
   LNK1236 with a folded one); the next link is a full one and is right.
-- **`/GL` members' index entries** can differ from `lib.exe`'s (turbolib
-  doesn't read every IL reference, so it lists fewer of a `/GL` object's
-  inline functions), with or without folding: a link may then load
-  another member that defines the same COMDAT.
 - **Libraries of folded libraries** fold again (a library folded before,
   alone or with more objects, and two folded libraries together):
   copies in the inputs' synthesized members fold with other copies, and
@@ -156,8 +195,9 @@ unwind, and the PDBs' contents).
   duplicate (`LLVMSupport.lib` and `LLVMCore.lib`, each folded, folded
   together: 1.0% smaller than `lib.exe`'s combination of them, 0.3%
   larger than one fold of both), and each fold adds synthesized members
-  of its own: two small folded libraries combined can come out larger
-  than `lib.exe`'s combination of them.
+  of its own: two small folded libraries combined could come out larger
+  than `lib.exe`'s combination of them. The size guard now writes
+  `lib.exe`'s combination then (see [Options](#options)).
 - **Libraries folded before 2026-11-28** (each synthesized member defines
   `__turbolib$alias`, the old default of the aliases): `lib.exe` combining
   one with anything else warns LNK4006 for it, once per extra definition,
@@ -169,10 +209,6 @@ unwind, and the PDBs' contents).
   folded libraries of the same code together: lld-link refuses such a
   link (duplicate symbols; measured with `tools/turbolib/refold`'s
   objects, where link.exe linked it).
-- **The self-check rejects some folds**, which are then written unfolded
-  with the warning: some SDK libraries (`libucrt.lib`, `Uuid.lib`: one
-  COMDAT held by two synthesized members; `BufferOverflow.lib`:
-  `.retplne`).
 - **The self-check's cost**: on a loaded machine `full` adds about 0.65×
   the CPU folding takes on `clangSema.lib` (3.6 s against 5.5 s) and
   0.5× on `LLVMCore.lib` (0.94 s against 1.8 s); `links` about 0.5×
@@ -181,6 +217,16 @@ unwind, and the PDBs' contents).
   working set (mostly the written library, mapped to be read back).
   `verify=off` saves it all. (Measured beside other work at 100% load:
   noisy; see turbolib.md's "The self-check".)
+- **ARM64 libraries archived again** (with objects added, or `/REMOVE`):
+  of the SDK's and MSVC 14.52's 477 ARM64 libraries (Windows SDK
+  10.0.26100.0, Visual Studio 2026 Professional), archived again with
+  `/REMOVE` of a member that isn't there, turbolib writes `lib.exe`'s
+  bytes for 430 without `/MACHINE` and 414 with `/MACHINE:ARM64X`; the
+  rest differ in bytes (47 and 63), mostly where ARM64EC objects define
+  what ARM64 ones do (and 4 and 44 of the identical ones in LNK4006
+  messages only). Whether
+  those differences change a link wasn't tested. x64 and x86 libraries,
+  and a library given alone (which both copy), aren't affected.
 - **Two folded libraries with identical shared types** in one link share
   one precompiled-types member, which is fine; two whose 32-bit PCH
   signatures collide by chance (about n²/2³³ for n libraries) make

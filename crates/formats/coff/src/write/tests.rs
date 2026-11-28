@@ -569,3 +569,28 @@ fn a_skeleton_filled_is_the_file() {
         }
     }
 }
+
+/// `fresh_len` is the length a fresh layout writes, in both styles and
+/// formats, for built objects and objects read (whose recorded layout it
+/// ignores).
+#[test]
+fn fresh_len_is_what_a_fresh_layout_writes() {
+    for format in [Format::Regular, Format::BigObj] {
+        for style in [Style::Msvc, Style::Llvm] {
+            let mut o = sample(format);
+            o.style = style;
+            assert_eq!(o.fresh_len().unwrap(), o.write().unwrap().len());
+        }
+    }
+    for name in ["objects.obj", "objects-big.obj", "objects-zi.obj"] {
+        let data = testdata(name);
+        let o = Object::parse(&data).unwrap();
+        let mut fresh = o.clone();
+        fresh.forget_layout();
+        assert_eq!(
+            o.fresh_len().unwrap(),
+            fresh.write().unwrap().len(),
+            "{name}"
+        );
+    }
+}

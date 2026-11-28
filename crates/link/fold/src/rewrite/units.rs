@@ -67,6 +67,34 @@ pub struct Unit<'a> {
     /// What only `--locals` and `--report odr` use (under
     /// [`Mode::structural`]; `None` otherwise).
     pub local: Option<Box<LocalUnit>>,
+    /// What its records take in its member's file (`--min-saving`'s
+    /// accounting).
+    pub bytes: UnitBytes,
+}
+
+/// What a unit's records take in its member's file, as a rewrite that
+/// removes it counts them (`--min-saving`'s accounting: see
+/// `rewrite::cost`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnitBytes {
+    /// Its sections: their headers, stored data (none for uninitialized
+    /// data), relocations (with the record that holds an overflowing
+    /// count), and line numbers.
+    pub sections: u64,
+    /// Of `sections`, its `.debug$*` sections' (which a synthesized member
+    /// rewrites; the others it copies as they are).
+    pub debug_sections: u64,
+    /// How many sections it has.
+    pub section_count: u32,
+    /// Its internal symbols' records (a removed unit takes them along),
+    /// auxiliary records included.
+    pub statics: u64,
+    /// The names longer than 8 bytes of those symbols and of its sections,
+    /// each with its NUL (string table entries).
+    pub long_names: u64,
+    /// The auxiliary records of its external symbols (which stay, as weak
+    /// externals with one each).
+    pub external_aux: u32,
 }
 
 /// What a unit is to internal linkage (`--locals`, `--report odr`).
@@ -475,6 +503,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
                     checksum: checksum[l],
                     name_key: 0,
                     local: None,
+                    bytes: UnitBytes::default(),
                 });
                 units.len() - 1
             });
@@ -762,6 +791,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
                 u64::from(sec.size()) + 10 * sec.relocations.len() as u64
             })
             .sum();
+        u.bytes = unit_bytes(object, u);
     }
     // Kept until the members are made: without the doubling's spare room.
     units.shrink_to_fit();
@@ -772,6 +802,41 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
 }
 
 const IMAGE_SCN_LNK_COMDAT: u32 = 0x1000;
+
+/// What unit `u`'s records take in `object`'s file (see [`UnitBytes`]).
+fn unit_bytes(object: &Object<'_>, u: &Unit<'_>) -> UnitBytes {
+    const SECTION_HEADER: u64 = 40;
+    const RELOCATION: u64 = 10;
+    const LINE_NUMBER: u64 = 6;
+    let stride = object.format.record_size();
+    let long = |n: &[u8]| if n.len() > 8 { n.len() as u64 + 1 } else { 0 };
+    let mut b = UnitBytes::default();
+    for &id in &u.sections {
+        let sec = &object.sections[id.index()];
+        let relocations = sec.relocations.len() + usize::from(sec.needs_extended_relocations());
+        let bytes = SECTION_HEADER
+            + sec.bytes().len() as u64
+            + RELOCATION * relocations as u64
+            + LINE_NUMBER * sec.line_numbers.len() as u64;
+        b.sections += bytes;
+        if is_debug(sec.name.as_bytes()) {
+            b.debug_sections += bytes;
+        }
+        b.section_count += 1;
+        b.long_names += long(sec.name.as_bytes());
+    }
+    for &id in &u.symbols {
+        let s = &object.symbols[id.index()];
+        let aux = s.aux.count(stride);
+        if s.is_external() {
+            b.external_aux += aux as u32;
+        } else {
+            b.statics += (stride * (1 + aux)) as u64;
+            b.long_names += long(s.name.as_bytes());
+        }
+    }
+    b
+}
 
 /// A weak external's search kind and its default's name, when the default
 /// is an external symbol (which means the same in any object).

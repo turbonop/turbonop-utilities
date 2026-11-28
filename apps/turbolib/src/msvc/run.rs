@@ -18,7 +18,7 @@ use std::borrow::Cow;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use turbonop_archive::write::{
-    Fields, Layout, MemberHeader, MemberSymbol, SizeLimit, Style, WriteError,
+    Fields, Layout, MemberHeader, MemberSymbol, MemberSymbols, SizeLimit, Style, WriteError,
 };
 use turbonop_fold::rewrite;
 
@@ -402,28 +402,17 @@ fn build(
     // does the same unless it is to fold. (Its own tables would differ
     // where the input's weren't made from its members, as ARM64X import
     // libraries' /<ECSYMBOLS>/ aren't.)
+    // When folding, too, the library unfolded (nothing folded, or folding
+    // failed) is that copy, and lib.exe's warnings (LNK4068, LNK4006),
+    // which it doesn't give for a copy, aren't given.
     let folding =
         settings.fold != Fold::None || settings.precomp != Precomp::None || settings.report_odr;
-    if flavor == Flavor::Lib
-        && !folding
+    let lone = flavor == Flavor::Lib
         && read.len() == 1
         && opts.remove.is_empty()
-        && turbonop_archive::Archive::parse(&read[0].data).is_ok_and(|a| !a.is_thin())
-    {
-        if !r.write_output {
-            return Ok(());
-        }
-        let out = output_path(opts, &read);
-        let path = resolve(&env.cwd, &out);
-        let written = output::write_pieces_beside(&path, &[&read[0].data]);
-        // (The output may be the input: let it go first.)
-        drop(read);
-        if let Err(e) = written.and_then(|t| t.replace(&path)) {
-            let failed = r.report(Diag::fatal(1104, format!("cannot open file '{out}'")));
-            r.lines.push(format!("turbolib: {out}: {e}"));
-            return failed;
-        }
-        return Ok(());
+        && turbonop_archive::Archive::parse(&read[0].data).is_ok_and(|a| !a.is_thin());
+    if lone && !folding {
+        return copy_lone(opts, env, read, r);
     }
     // The threads to run: with others' turbolib processes in mind (see
     // `slots`), unless a number was given.
@@ -476,32 +465,71 @@ fn build(
                 return r.report(d);
             }
         }
-        for (i, kind) in read.iter().zip(&kinds) {
-            if *kind == InputKind::Library
-                && let Ok(archive) = turbonop_archive::Archive::parse(&i.data)
-            {
-                for m in archive.files() {
-                    if let Ok(k) = inputs::classify(flavor, "", m.data) {
-                        check.lib_member(k);
-                    }
-                }
-            }
-        }
-        if check.machine.is_none() {
-            r.report(Diag::warning(
-                4068,
-                "/MACHINE not specified; defaulting to X64",
-            ))?;
-        }
     }
     clock.lap("classify");
-    let ordered = match flavor {
+    let mut ordered = match flavor {
         Flavor::Lib => match order::lib_order(&inputs, &opts.remove, opts.verbose) {
             Ok(o) => o,
             Err(d) => return r.report(d),
         },
         Flavor::LlvmLib => order::llvm_order(&inputs),
     };
+    if flavor == Flavor::Lib {
+        // Library members' machines: see `members_for_machine`.
+        let archives: Vec<Option<turbonop_archive::Archive<'_>>> = read
+            .iter()
+            .zip(&kinds)
+            .map(|(i, k)| {
+                (*k == InputKind::Library)
+                    .then(|| turbonop_archive::Archive::parse(&i.data).ok())
+                    .flatten()
+            })
+            .collect();
+        let files: Vec<Vec<turbonop_archive::Member<'_>>> = archives
+            .iter()
+            .map(|a| a.map(|a| a.files().collect()).unwrap_or_default())
+            .collect();
+        let machine_of = |source: order::Source| match source {
+            order::Source::Member(i, m) => inputs::classify(flavor, "", files[i][m].data)
+                .ok()
+                .and_then(InputKind::machine),
+            order::Source::Object(_) => None,
+        };
+        let from_objects = check.machine.is_some();
+        if !from_objects {
+            check.machine = ordered.members.iter().find_map(|&s| machine_of(s));
+        }
+        if check.machine.is_none() && !lone {
+            r.report(Diag::warning(
+                4068,
+                "/MACHINE not specified; defaulting to X64",
+            ))?;
+        }
+        // (A lone library is lib.exe's copy, every member kept: folding it
+        // must keep them too.)
+        if let Some(target) = check.machine.filter(|_| !lone) {
+            let explicit = opts.machine.is_some() || from_objects;
+            let mut kept = Vec::with_capacity(ordered.members.len());
+            for &s in &ordered.members {
+                match members_for_machine(target, explicit, machine_of(s)) {
+                    Ok(true) => kept.push(s),
+                    Ok(false) => {}
+                    Err(d) => {
+                        let order::Source::Member(i, m) = s else {
+                            unreachable!("objects are checked apart")
+                        };
+                        let place = format!(
+                            "{}({})",
+                            shown_file(flavor, &read[i].name),
+                            text(&files[i][m].name)
+                        );
+                        return r.report(d.on(place));
+                    }
+                }
+            }
+            ordered.members = kept;
+        }
+    }
     r.lines.extend(ordered.messages.iter().cloned());
     for w in ordered.warnings {
         r.report(w)?;
@@ -573,8 +601,33 @@ fn build(
 
     // lib.exe's warnings about names defined twice: folding moves no
     // strong definition, so they are the unfolded library's.
-    let duplicates = if flavor == Flavor::Lib {
-        let strong = turbonop_par::map(&members, 16, |m| library::strong_definitions(m.data, None));
+    let duplicates = if flavor == Flavor::Lib && !lone {
+        // (Import objects' names too, outside ARM64EC and ARM64X archives;
+        // in those, lib.exe warns about some of an import's names and not
+        // others, which isn't modeled.)
+        let ec_archive = matches!(
+            opts.machine.map(options::Machine::number),
+            Some(inputs::ARM64EC | inputs::ARM64X)
+        );
+        let imports: Vec<Vec<Vec<u8>>> = members
+            .iter()
+            .map(|m| {
+                if ec_archive {
+                    Vec::new()
+                } else {
+                    library::import_definitions(m.data)
+                }
+            })
+            .collect();
+        let strong: Vec<Vec<&[u8]>> =
+            turbonop_par::map(&members, 16, |m| library::strong_definitions(m.data, None))
+                .into_iter()
+                .zip(&imports)
+                .map(|(mut s, i)| {
+                    s.extend(i.iter().map(Vec::as_slice));
+                    s
+                })
+                .collect();
         let places: Vec<String> = members.iter().map(|m| m.place.clone()).collect();
         library::duplicate_warnings(&strong, &places)
     } else {
@@ -639,7 +692,22 @@ fn build(
         r.report(w)?;
     }
     clock.lap("fold");
-    let ec = matches!(check.machine, Some(inputs::ARM64EC | inputs::ARM64X));
+    // (lib.exe writes `/<ECSYMBOLS>/` only for `/MACHINE:ARM64EC` or
+    // `ARM64X`: a machine it infers from a library's ARM64EC member gives
+    // none, measured.)
+    // (And a lone library folded that has one: lib.exe's library is its
+    // copy, `/<ECSYMBOLS>/` and all.)
+    let ec = match flavor {
+        Flavor::Lib => {
+            matches!(
+                opts.machine.map(options::Machine::number),
+                Some(inputs::ARM64EC | inputs::ARM64X)
+            ) || (lone
+                && turbonop_archive::Archive::parse(&read[0].data)
+                    .is_ok_and(|a| a.ec_symbols().is_some()))
+        }
+        Flavor::LlvmLib => matches!(check.machine, Some(inputs::ARM64EC | inputs::ARM64X)),
+    };
     let unfolded: Vec<Final<'_>> = members
         .iter()
         .map(|m| Final {
@@ -673,45 +741,116 @@ fn build(
     // The folded library, written beside the output and checked; or why
     // it can't be used.
     let mut temp: Option<output::Temp> = None;
+    // The unfolded library's layout, when the size guard found the folded
+    // one no smaller.
+    let mut not_smaller: Option<Layout<'_>> = None;
     if let Some(folded) = folded.as_ref().filter(|_| !unchanged) {
         let finals = folded_finals(folded, &members, style);
         let write_output = r.write_output;
         let checked = std::cell::Cell::new(None);
-        let attempt = crate::guard::catch(|| -> Result<Option<output::Temp>, Attempt> {
+        let sizes = std::cell::Cell::new(None);
+        let guard = settings.size_guard(crate::settings::Format::Coff);
+        let attempt = crate::guard::catch(|| -> Result<Option<output::Temp>, Attempt<'_>> {
             if settings.inject == Some(Inject::Layout) {
                 return Err(Attempt::Unusable("injected layout failure".into()));
             }
-            let layout = lay_out(flavor, style, ec, &finals).map_err(|d| {
+            // The folded library's layout; and the unfolded one's, for the
+            // size guard and the self-check (its members' symbols read
+            // again only where folding changed them).
+            let symbols = member_symbol_lists(flavor, ec, &finals).map_err(|d| {
                 Attempt::Unusable(format!("the folded library can't be laid out: {}", d.text))
             })?;
+            let originals = (guard || settings.verify != Verify::Off).then(|| {
+                unfolded_symbols(flavor, ec, folded, &finals, &symbols, &unfolded)
+                    .map(|s| original_of(flavor, style, ec, &unfolded, s))
+            });
+            let layout = layout_of(flavor, style, ec, &finals, symbols).map_err(|d| {
+                Attempt::Unusable(format!("the folded library can't be laid out: {}", d.text))
+            })?;
+            // (An unfolded library too large for its format can't be written:
+            // the folded one is, whatever the guard says.)
+            // (A lone library's unfolded library is its copy, lib.exe's.)
+            let fallback = |o: &Layout<'_>| {
+                if lone {
+                    read[0].data.len() as u64
+                } else {
+                    o.size()
+                }
+            };
+            match &originals {
+                Some(Ok(Original::LaidOut(o))) => {
+                    sizes.set(Some((layout.size(), fallback(o), true)));
+                }
+                Some(Ok(Original::TooLarge { size, .. })) => {
+                    sizes.set(Some((layout.size(), *size, false)));
+                }
+                _ => {}
+            }
+            if guard
+                && matches!(&originals, Some(Ok(Original::LaidOut(o))) if layout.size() >= fallback(o))
+            {
+                let Some(Ok(Original::LaidOut(o))) = originals else {
+                    unreachable!("matched above")
+                };
+                return Err(Attempt::NotSmaller(o));
+            }
             if !write_output {
                 return Ok(None);
             }
             let datas: Vec<output::Bytes<'_>> = finals.iter().map(Final::bytes).collect();
             // The self-check's original (the unfolded library, laid out and
-            // read) on the other cores while the folded library is written.
+            // read, or read member by member when it is too large to lay
+            // out) on the other cores while the folded library is written.
             let start = std::time::Instant::now();
             let original = (settings.verify != Verify::Off)
-                .then(|| lay_out(flavor, style, ec, &unfolded))
+                .then(|| originals.expect("made for the self-check"))
                 .transpose()
                 .map_err(|d| {
                     Attempt::Unusable(format!(
                         "the unfolded library can't be laid out: {}",
                         d.text
                     ))
-                })?;
+                })?
+                .map(|o| match o {
+                    Original::TooLarge { error: Some(d), .. } => Err(Attempt::Unusable(format!(
+                        "the unfolded library can't be laid out: {}",
+                        d.text
+                    ))),
+                    o => Ok(o),
+                })
+                .transpose()?;
             let options = verify_options(settings);
             let (written, read) = turbonop_par::join(
                 || output::write_beside(&path, &layout, &datas, style.conventions().padding),
                 || {
-                    original.as_ref().map(|l| {
-                        let members: Vec<turbonop_verify::library::LaidOut<'_>> = unfolded
-                            .iter()
-                            .enumerate()
-                            .map(|(i, m)| (Cow::Borrowed(m.name), l.offset(i), m.data))
-                            .collect();
-                        let read =
-                            turbonop_verify::library::read_laid_out(l.head(), members, &options);
+                    original.as_ref().map(|o| {
+                        let read = match o {
+                            Original::LaidOut(l) => {
+                                let members: Vec<turbonop_verify::library::LaidOut<'_>> = unfolded
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, m)| (Cow::Borrowed(m.name), l.offset(i), m.data))
+                                    .collect();
+                                turbonop_verify::library::read_laid_out(l.head(), members, &options)
+                            }
+                            Original::TooLarge { index, .. } => {
+                                let members = unfolded
+                                    .iter()
+                                    .map(|m| (Cow::Borrowed(m.name), m.data))
+                                    .collect();
+                                let entries = index
+                                    .symbols
+                                    .iter()
+                                    .map(|s| (&*s.name, s.member as usize))
+                                    .collect();
+                                Ok(turbonop_verify::library::read_unlaid(
+                                    members,
+                                    entries,
+                                    index.ec_symbols.is_some(),
+                                    &options,
+                                ))
+                            }
+                        };
                         (read, start.elapsed())
                     })
                 },
@@ -731,6 +870,28 @@ fn build(
             // same way.
             Ok(Err(Attempt::Io(e))) => return cannot(r, &out, &e),
             Ok(Err(Attempt::Unusable(why))) | Err(why) => fell_back = Some(why),
+            // Not a failure: lib.exe's library, which folding didn't make
+            // smaller, with nothing printed (but under stats).
+            Ok(Err(Attempt::NotSmaller(layout))) => not_smaller = Some(layout),
+        }
+        if settings.stats
+            && let Some((f, u, writable)) = sizes.get()
+        {
+            r.lines.push(if !writable {
+                format!(
+                    "turbolib: size: {f} bytes folded, {u} bytes unfolded (too large to write unfolded)"
+                )
+            } else if not_smaller.is_some() {
+                format!(
+                    "turbolib: size guard: the folded library ({f} bytes) wouldn't be smaller than the unfolded one ({u} bytes), so it was written unfolded"
+                )
+            } else {
+                format!(
+                    "turbolib: size: {f} bytes folded, {u} bytes unfolded ({} saved{})",
+                    u as i64 - f as i64,
+                    if guard { "" } else { "; size guard off" }
+                )
+            });
         }
         clock.lap("archive");
         if let (true, Some((all, originals, (rewritten, compared)))) =
@@ -745,23 +906,52 @@ fn build(
             ));
         }
     }
-    if let Some(why) = &fell_back {
-        if settings.strict {
-            let text = format!("turbolib: folding failed: {why}");
-            return r.report(match flavor {
-                Flavor::Lib => Diag::fatal(1000, text),
-                Flavor::LlvmLib => Diag::llvm(Kind::Fatal, text),
-            });
-        }
-        r.lines.push(format!(
-            "turbolib: warning: folding {out} failed, so it was written unfolded: {why}"
-        ));
+    if let Some(why) = &fell_back
+        && settings.strict
+    {
+        let text = format!("turbolib: folding failed: {why}");
+        return r.report(match flavor {
+            Flavor::Lib => Diag::fatal(1000, text),
+            Flavor::LlvmLib => Diag::llvm(Kind::Fatal, text),
+        });
     }
-    if folded.is_none() || fell_back.is_some() || unchanged {
-        let layout = match lay_out(flavor, style, ec, &unfolded) {
-            Ok(l) => l,
-            Err(d) => return r.report(d),
+    if lone && (folded.is_none() || fell_back.is_some() || unchanged || not_smaller.is_some()) {
+        if let Some(why) = &fell_back {
+            r.lines.push(format!(
+                "turbolib: warning: folding {out} failed, so it was written unfolded: {why}"
+            ));
+        }
+        drop(not_smaller);
+        drop(unfolded);
+        drop(folded);
+        drop(members);
+        drop(members_of);
+        drop(archives);
+        return copy_lone(opts, env, read, r);
+    }
+    if folded.is_none() || fell_back.is_some() || unchanged || not_smaller.is_some() {
+        let laid_out = match not_smaller.take() {
+            Some(l) => Ok(l),
+            None => lay_out(flavor, style, ec, &unfolded),
         };
+        let layout = match laid_out {
+            Ok(l) => l,
+            Err(d) => {
+                // No fallback can be written (the unfolded library is too
+                // large for its format): say why the folded one wasn't used.
+                if let Some(why) = &fell_back {
+                    r.lines.push(format!(
+                        "turbolib: folding {out} failed, and unfolded it can't be written either: {why}"
+                    ));
+                }
+                return r.report(d);
+            }
+        };
+        if let Some(why) = &fell_back {
+            r.lines.push(format!(
+                "turbolib: warning: folding {out} failed, so it was written unfolded: {why}"
+            ));
+        }
         if !r.write_output {
             return Ok(());
         }
@@ -794,12 +984,65 @@ fn build(
     Ok(())
 }
 
+/// Whether `lib.exe` keeps a library's member of `machine` in a library for
+/// `target` (`explicit`: given by `/MACHINE` or an object, rather than
+/// inferred from the first member), or the error it stops with. lib.exe
+/// doesn't check library members against the machine as it checks
+/// objects, but measured with 14.52 on import libraries `lib /DEF` made:
+///
+/// - for ARM64, it leaves out ARM64EC and x64 members, without a word (so
+///   an ARM64X library archived again without `/MACHINE` loses its EC
+///   half, its first member being ARM64);
+/// - for an ARM64EC machine inferred from the first member, x64 members;
+/// - for x64, an ARM64 or ARM64EC member is LNK1392;
+/// - x86 and x64 members together are kept, and so is everything for
+///   ARM64X, and for ARM64EC given by `/MACHINE`.
+fn members_for_machine(target: u16, explicit: bool, machine: Option<u16>) -> Result<bool, Diag> {
+    use inputs::{ARM64, ARM64EC, X64};
+    let Some(m) = machine else {
+        return Ok(true);
+    };
+    Ok(match target {
+        ARM64 => !matches!(m, ARM64EC | X64),
+        ARM64EC if !explicit => m != X64,
+        X64 if matches!(m, ARM64 | ARM64EC) => {
+            return Err(Diag::fatal(
+                1392,
+                "Incompatible object type found. Did you mean /machine:arm64x or /machine:arm64ec?",
+            ));
+        }
+        _ => true,
+    })
+}
+
+/// lib.exe's library for one library given alone (no objects, no
+/// `/REMOVE`): the input, byte for byte.
+fn copy_lone(opts: &Options, env: &Env, read: Vec<Read>, r: &mut Reporter) -> Result<(), ()> {
+    if !r.write_output {
+        return Ok(());
+    }
+    let out = output_path(opts, &read);
+    let path = resolve(&env.cwd, &out);
+    let written = output::write_pieces_beside(&path, &[&read[0].data]);
+    // (The output may be the input: let it go first.)
+    drop(read);
+    if let Err(e) = written.and_then(|t| t.replace(&path)) {
+        let failed = r.report(Diag::fatal(1104, format!("cannot open file '{out}'")));
+        r.lines.push(format!("turbolib: {out}: {e}"));
+        return failed;
+    }
+    Ok(())
+}
+
 /// Why a folded library wasn't used.
-enum Attempt {
+enum Attempt<'d> {
     /// Writing it failed (the disk, the output's place).
     Io(io::Error),
     /// It can't be used: the unfolded library is written instead.
     Unusable(String),
+    /// It wouldn't be smaller than the unfolded library (laid out), which
+    /// is written instead (the size guard).
+    NotSmaller(Layout<'d>),
 }
 
 /// Folds `members` as `settings` say.
@@ -894,37 +1137,142 @@ fn lay_out<'d>(
     ec: bool,
     finals: &[Final<'d>],
 ) -> Result<Layout<'d>, Diag> {
-    let symbols = turbonop_par::map(finals, 16, |m| {
-        library::member_symbols(flavor, &m.place, m.data, m.symbol_table, ec)
-    });
-    let mut member_symbols = Vec::with_capacity(symbols.len());
-    for (s, m) in symbols.into_iter().zip(finals) {
-        let mut s = s?;
-        if let Some(names) = m.index_only {
-            s.symbols = names
-                .iter()
-                .map(|n| MemberSymbol::defined(n.as_slice()))
-                .collect();
-        } else {
-            // Never indexed, so it loads no member of its own (see
-            // LEGACY_ALIAS_DEFAULT): what a synthesized member of a library
-            // an earlier turbolib folded defines, archived again unfolded.
-            // (Folded again, it is gone.)
-            s.symbols
-                .retain(|x| *x.name != *turbonop_fold::rewrite::LEGACY_ALIAS_DEFAULT);
-        }
-        member_symbols.push(s);
+    let symbols = member_symbol_lists(flavor, ec, finals)?;
+    layout_of(flavor, style, ec, finals, symbols)
+}
+
+/// Each of `finals`' symbols for the index.
+fn member_symbol_lists<'d>(
+    flavor: Flavor,
+    ec: bool,
+    finals: &[Final<'d>],
+) -> Result<Vec<MemberSymbols<'d>>, Diag> {
+    turbonop_par::map(finals, 16, |m| member_symbol_list(flavor, ec, m))
+        .into_iter()
+        .collect()
+}
+
+/// A member's symbols for the index.
+fn member_symbol_list<'d>(
+    flavor: Flavor,
+    ec: bool,
+    m: &Final<'d>,
+) -> Result<MemberSymbols<'d>, Diag> {
+    let mut s = library::member_symbols(flavor, &m.place, m.data, m.symbol_table, ec)?;
+    if let Some(names) = m.index_only {
+        s.symbols = names
+            .iter()
+            .map(|n| MemberSymbol::defined(n.as_slice()))
+            .collect();
+    } else {
+        // Never indexed, so it loads no member of its own (see
+        // LEGACY_ALIAS_DEFAULT): what a synthesized member of a library
+        // an earlier turbolib folded defines, archived again unfolded.
+        // (Folded again, it is gone.)
+        s.symbols
+            .retain(|x| *x.name != *turbonop_fold::rewrite::LEGACY_ALIAS_DEFAULT);
     }
-    let index = library::index(flavor, member_symbols, ec);
-    let headers: Vec<MemberHeader<'d>> = finals
+    Ok(s)
+}
+
+/// The unfolded library's members' symbols (`unfolded`), given the folded
+/// library's (`finals`, of `folded`, with `symbols`): a member folding
+/// passed through has the same ones, which are copied, not read again.
+fn unfolded_symbols<'d>(
+    flavor: Flavor,
+    ec: bool,
+    folded: &rewrite::Output<'_>,
+    finals: &[Final<'d>],
+    symbols: &[MemberSymbols<'d>],
+    unfolded: &[Final<'d>],
+) -> Result<Vec<MemberSymbols<'d>>, Diag> {
+    let mut known: Vec<Option<&MemberSymbols<'d>>> = vec![None; unfolded.len()];
+    let mut k = 0;
+    for ((o, f), s) in folded.members.iter().zip(finals).zip(symbols) {
+        if o.synthesized {
+            continue;
+        }
+        if let Some(u) = unfolded.get(k)
+            && f.holes.is_empty()
+            && f.index_only.is_none()
+            && std::ptr::eq(f.data, u.data)
+        {
+            known[k] = Some(s);
+        }
+        k += 1;
+    }
+    let indices: Vec<usize> = (0..unfolded.len()).collect();
+    turbonop_par::map(&indices, 16, |&i| match known[i] {
+        Some(s) => Ok(s.clone()),
+        None => member_symbol_list(flavor, ec, &unfolded[i]),
+    })
+    .into_iter()
+    .collect()
+}
+
+/// The unfolded library, for the size guard and the self-check: laid
+/// out, or, when it is too large for the format (past 4 GiB), its size
+/// and index, so that the check can read it member by member.
+enum Original<'d> {
+    LaidOut(Layout<'d>),
+    TooLarge {
+        /// Its size (as far as it was laid out, for an offset past 32 bits).
+        size: u64,
+        index: turbonop_archive::write::Index<'d>,
+        /// A failure other than the size, if that was it.
+        error: Option<Diag>,
+    },
+}
+
+/// The unfolded library of `finals`, whose symbols are `symbols`.
+fn original_of<'d>(
+    flavor: Flavor,
+    style: Style,
+    ec: bool,
+    finals: &[Final<'d>],
+    symbols: Vec<MemberSymbols<'d>>,
+) -> Original<'d> {
+    let index = library::index(flavor, symbols, ec);
+    match Layout::new(&headers(finals), &index, style, SizeLimit::FourGiB) {
+        Ok(l) => Original::LaidOut(l),
+        Err(e) => {
+            let size = match e {
+                WriteError::TooLarge { size } => Some(size),
+                WriteError::OffsetTooLarge { offset, .. } => Some(offset),
+                _ => None,
+            };
+            Original::TooLarge {
+                size: size.unwrap_or(0),
+                index,
+                error: size.is_none().then(|| write_error(flavor, &e)),
+            }
+        }
+    }
+}
+
+/// `finals`' archive headers.
+fn headers<'d>(finals: &[Final<'d>]) -> Vec<MemberHeader<'d>> {
+    finals
         .iter()
         .map(|m| MemberHeader {
             name: m.name,
             fields: m.fields,
             size: m.len() as u64,
         })
-        .collect();
-    Layout::new(&headers, &index, style, SizeLimit::FourGiB).map_err(|e| write_error(flavor, &e))
+        .collect()
+}
+
+/// The archive of `finals`, whose symbols are `symbols`.
+fn layout_of<'d>(
+    flavor: Flavor,
+    style: Style,
+    ec: bool,
+    finals: &[Final<'d>],
+    symbols: Vec<MemberSymbols<'d>>,
+) -> Result<Layout<'d>, Diag> {
+    let index = library::index(flavor, symbols, ec);
+    Layout::new(&headers(finals), &index, style, SizeLimit::FourGiB)
+        .map_err(|e| write_error(flavor, &e))
 }
 
 /// The self-check's options: the modes folding used.
@@ -1223,6 +1571,12 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
         out.push(format!(
             "turbolib: {n} copies not folded: {}",
             why.describe()
+        ));
+    }
+    if r.small_members > 0 || r.net_saving != 0 {
+        out.push(format!(
+            "turbolib: min-saving: {} synthesized members not made ({} of them made and measured first), {} made again under new names; the members made save at least {} bytes, net",
+            r.small_members, r.small_members_measured, r.remade, r.net_saving
         ));
     }
     out

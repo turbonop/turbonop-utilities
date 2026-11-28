@@ -562,6 +562,24 @@ x64. Where the 3.5 MB went:
 
 ## turbolib
 
+COFF is the supported, recommended format. ELF and Mach-O are kept in
+full but are **experimental: a proof of concept, not profitable** (ELF
+folding saves 1.0 to 2.4%; Mach-O folding makes archives 5.0% larger by
+default; DWARF isn't per function as CodeView is). Mach-O is archived
+plainly by default (the plan's 7.7).
+
+- **Option parity across formats.** Every option is accepted in every
+  personality, with the same names, but in the `ar`, `ranlib`, and
+  `libtool` personalities (ELF and Mach-O) these don't do what they do
+  for COFF yet:
+  - `fold=select-any` (and so `pick`) and `locals=copy|merge`: errors
+    ("isn't written for ELF yet", also said for Mach-O members);
+  - `precomp`: an error (CodeView's only; DWARF has no counterpart yet);
+  - `verify`, `strict`, `inject-failure`: accepted and ignored (no
+    self-check in these personalities, so a failed fold isn't caught and
+    written unfolded; `turbolib verify` checks by hand);
+  - `report=odr`, `extract-whole`, `diagnose`: accepted and ignored;
+  - `debug-types` is Mach-O's only (ignored for COFF and ELF).
 - **The rest of phase 0 of [the plan](docs/turbolib.md).**
   - Whether incremental linking uses `.chks64`: neither linker checks it
     in a full link.
@@ -593,19 +611,33 @@ x64. Where the 3.5 MB went:
     yet done);
   - (Found: the 305 SDK libraries whose `--fold=none /Brepro` output
     wasn't lib.exe's were lib.exe copying a lone library input byte for
-    byte; turbolib now copies it too.) Forced to write such a library
-    again (`/REMOVE` of a member that isn't there), lib.exe and turbolib
-    still differ on ARM64X import libraries (234 of the 305; the rest not
-    yet run): without `/MACHINE`, lib.exe drops the ARM64EC import
-    members that share a name with a native one and writes no
-    `/<ECSYMBOLS>/` (the library loses its EC half); turbolib keeps every
-    member and lists their EC names (`#name`, `__imp_aux_name`) in the
-    main index; with `/MACHINE:ARM64X` both keep every member but the
-    tables differ. Only re-archiving ARM64 import libraries meets this;
-    x64 and x86 libraries, and libraries made from objects, don't;
-  - the engine puts a COMDAT in two synthesized members (`libucrt.lib`,
-    `Uuid.lib`), and changes `.retplne` (`BufferOverflow.lib`): the
-    self-check falls back;
+    byte; turbolib now copies it too, also when folding leaves it
+    unchanged or falls back.) (Done: ARM64X libraries archived again as
+    lib.exe 14.52 does: for ARM64, ARM64EC and x64 members left out; the
+    machine inferred from the first member in output order;
+    `/<ECSYMBOLS>/` only for `/MACHINE:ARM64EC|ARM64X`; import objects
+    listed with `__imp_aux_`, `__auximpcopy_`, `__impchk_`; see
+    `tools/coff/arm64x.cmd`.) Left: of the SDK's and MSVC's 477 ARM64
+    libraries archived again (`tools/turbolib/corpus/rearchive.py`, the
+    threadripper's VS 2026 Professional), 47 differ in bytes and 4 in
+    messages only without `/MACHINE`, 63 and 44 with `/MACHINE:ARM64X`
+    (the rest are lib.exe's bytes and messages);
+    mostly libraries with ARM64EC objects beside ARM64 ones (lib.exe's
+    LNK4006 between them, which members keep a name). Known in the
+    fixtures: where an ARM64EC and an x64 import define one name in an EC
+    archive, lib.exe sends `__imp_X` and `__auximpcopy_X` to the later
+    (x64) one and warns about the other four (turbolib: all to the first,
+    no LNK4006 in `/<ECSYMBOLS>/`), and doesn't warn about x64 and ARM64
+    descriptor objects' common names (turbolib does). Not yet tested:
+    whether any of it changes a link (link.exe on the differing pairs);
+  - (Done: `libucrt.lib`'s and `Uuid.lib`'s fallbacks were cl's C and C++
+    front ends' copies of one COMDAT, kept apart by the environment's
+    `@comp.id`/`S_COMPILE3`: verify allows them now; `BufferOverflow.lib`'s,
+    verify comparing `.retplne` as bytes: its records are entries now.)
+  - `turbolib verify` (not the self-check, which skips index checks the
+    original fails too) reports Microsoft's ARM64X libraries' EC
+    definitions as missing from the index: it doesn't read
+    `/<ECSYMBOLS>/`;
   - folding a folded library works (the plan's "Folding a folded
     library"; `tools/turbolib/refold/run.py`). Done: `lib.exe` (/WX)
     combines folded libraries without LNK4006: the aliases' default is now
@@ -626,9 +658,9 @@ x64. Where the 3.5 MB went:
     image-relative words (`$ip2state$`, `$stateUnwindMap$`) and `.pdata`
     COMDATs' as bytes, not by what they name, so any two links of code
     with them differ;
-  - `/GL` objects' index: `use_shared`-like inline functions' IL
-    references read as none (`turbonop_pe::ltcg::function_il`), so fewer
-    names are listed than lib.exe lists (tools/turbolib/incremental);
+  - (Done: `/GL` objects' index: the IL's compressed fields (a body's
+    length, the reference count, each reference's use count) were read as
+    bytes, losing every reference after a large body; `tools/coff/ltcg-refs.cpp`.)
   - link.exe's incremental relink after a `/Yu` library member changes
     fails with lib.exe's library too (LNK1235; LNK1236 folded).
 - **Phase 1: what is left of the writers.**
@@ -724,7 +756,22 @@ x64. Where the 3.5 MB went:
   is a module, an MSF stream of whole 4 KiB blocks: LLVM's Debug lld.pdb
   was 10.8% larger folded (21,410 members, 20,676 of them one block of
   356 bytes on average). `--min-saving` (default 4096) leaves members that
-  save less unmade: +5.1% for 3% of the libraries' saving. Open:
+  save less unmade: +5.1% for 3% of the libraries' saving. The saving it
+  counts is net, a proven lower bound (the plan's 2.8), and the size guard
+  writes the unfolded library when a fold wouldn't be smaller. Open:
+  - the accounting makes members again when one before them isn't kept
+    (their names and anchors count the members before them): 28,089 in
+    `build-z7`; the fold stage takes up to a third longer
+    (`clangCodeGen.lib` 0.42 to 0.56 s, medians of 3 interleaved rounds),
+    the whole run the same within the noise (`clangSema.lib` 3.04 to
+    2.79 s, `clangAST.lib` 1.47 to 1.60 s). Patching a made member's name and anchor in place (both
+    fixed-width but for the name's digits) would save it;
+  - the bound leaves uncounted what a giver's string table loses beyond
+    the names counted (LLVM's merged tables) and the members' locals
+    absorbed under `--locals=copy` (up to 0.8% of a library's saving,
+    `clangSema.lib`): count them;
+  - `--min-saving` for ELF (none yet; the size guard covers whole
+    archives) and Mach-O;
   - what's left can't go while member sets are exact (merging two would
     change what `/OPT:NOREF` links keep); measure the defaults on clang's
     link and on the other corpus programs, and whether a minimum weighted
@@ -886,6 +933,16 @@ x64. Where the 3.5 MB went:
     bytes, so the member passes through), and GNU ld, which refuses CREL
     (gold accepts it and applies none of its relocations). A synthesized
     member's DWARF relocations are RELA even when its units' are CREL.
+- **Plain archiving's speed (ELF and Mach-O; the plan's 7.7).** Mach-O's
+  default is plain archiving, byte for byte `llvm-ar`'s and
+  `llvm-libtool-darwin`'s (160 of 160 corpus archives), in 0.59 to 0.75×
+  the Release tools' wall time (0.62 to 0.64× at `-j 1`). Left, if these
+  formats matter again: the index stage (about 40 ms for `libLLVMCore.a`'s
+  86 Mach-O members; on ELF, 1.74× `llvm-ar`'s CPU and more private
+  memory on the clang build), threads that don't pay for plain archiving
+  (more memory, no gain measured), mimalloc's 32 MiB at start (a
+  single-architecture `llvm-ar` peaks at 10 MiB private, turbolib 26 MiB);
+  Apple's `libtool` format (`__.SYMDEF SORTED`) isn't written.
 - **Phase 7: Mach-O** (see the plan's "Phase 7 results"). Done: Darwin
   archives and the `libtool -static` personality (7.1), the object model
   (7.2), `--fold=identical` with `verify` (7.3), x86-64's FDEs and LSDAs

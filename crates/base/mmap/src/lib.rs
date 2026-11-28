@@ -43,8 +43,8 @@ enum Inner {
     Mapped {
         map: memmap2::Mmap,
         // Held so that, on Windows, other processes cannot open the file for
-        // writing while it is mapped.
-        _file: File,
+        // writing while it is mapped (and lent out by `file`).
+        file: File,
     },
 }
 
@@ -89,7 +89,7 @@ impl Mmap {
         // we read, but parsers treat the bytes as untrusted input anyway.
         let map = unsafe { memmap2::MmapOptions::new().len(len).map(&file)? };
         Ok(Self {
-            inner: Inner::Mapped { map, _file: file },
+            inner: Inner::Mapped { map, file },
         })
     }
 
@@ -117,6 +117,19 @@ impl Mmap {
         !matches!(self.inner, Inner::Owned(_))
     }
 
+    /// The file mapped, opened for reading (none for data held in memory):
+    /// for copying its bytes elsewhere within the kernel (`copy_file_range`)
+    /// without faulting the mapping in. Its position is the caller's to
+    /// set; the mapping doesn't use it.
+    #[inline]
+    pub fn file(&self) -> Option<&File> {
+        match &self.inner {
+            Inner::Owned(_) => None,
+            #[cfg(any(windows, unix))]
+            Inner::Mapped { file, .. } => Some(file),
+        }
+    }
+
     /// Starts reading the mapped file into the system's cache, from its
     /// start, on `threads` threads, `chunk` bytes per read: so that a
     /// parser reading the mapping finds its pages in memory instead of
@@ -131,8 +144,8 @@ impl Mmap {
         match &self.inner {
             Inner::Owned(_) => Ok(Prefetch::done(self.len() as u64)),
             #[cfg(any(windows, unix))]
-            Inner::Mapped { _file, .. } => {
-                Prefetch::start(_file.try_clone()?, self.len() as u64, threads, chunk)
+            Inner::Mapped { file, .. } => {
+                Prefetch::start(file.try_clone()?, self.len() as u64, threads, chunk)
             }
         }
     }

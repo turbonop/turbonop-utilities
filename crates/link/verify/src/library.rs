@@ -219,6 +219,11 @@ impl<'a> Library<'a> {
     /// Reads `files`, each on a core (the largest first), with `archive`'s
     /// index.
     fn read(archive: &Archive<'a>, files: Files<'a>, reading: member::Reading) -> Self {
+        Library::read_with(index::read(archive), files, reading)
+    }
+
+    /// Reads `files`, each on a core (the largest first), with `index`.
+    fn read_with(index: Index<'a>, files: Files<'a>, reading: member::Reading) -> Self {
         let bodies = turbonop_par::map_costed(
             files.len(),
             |i| files[i].2.len() as u64,
@@ -241,7 +246,7 @@ impl<'a> Library<'a> {
             .collect();
         Library {
             members,
-            index: index::read(archive),
+            index,
             by_offset,
         }
     }
@@ -313,6 +318,37 @@ pub fn read_laid_out<'a>(
 ) -> Result<Read<'a>, String> {
     let (oa, _) = open(head, "the original library")?;
     Ok(Read(Library::read(&oa, members, options.reading())))
+}
+
+/// The original library, as for [`read_laid_out`], but never laid out as
+/// one archive (it may be larger than an archive can be, past 4 GiB): each
+/// member's name and bytes, in archive order; and its index, each name with
+/// the member (its position) it is listed for, in the first linker
+/// member's order (`ec`: the library has an `/<ECSYMBOLS>/` too, whose
+/// names aren't among them). The second linker member is taken to be the
+/// same names sorted, as a writer makes it. Each member's position stands
+/// for its header's offset, which nothing compares across libraries.
+pub fn read_unlaid<'a>(
+    members: Vec<(Cow<'a, [u8]>, &'a [u8])>,
+    index: Vec<(&'a [u8], usize)>,
+    ec: bool,
+    options: &Options,
+) -> Read<'a> {
+    let first: Vec<(&'a [u8], u64)> = index.into_iter().map(|(n, m)| (n, m as u64)).collect();
+    let mut second = first.clone();
+    second.sort_by(|a, b| a.0.cmp(b.0));
+    let index = Index {
+        first,
+        second: Some(second),
+        ec,
+        damaged: false,
+    };
+    let files = members
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, data))| (name, i as u64, data))
+        .collect();
+    Read(Library::read_with(index, files, options.reading()))
 }
 
 /// The rewritten library, read.
@@ -442,8 +478,8 @@ struct Facts<'s> {
     defined: &'s Definitions<'s>,
     /// The synthesized members that define each anchor.
     anchor_of: Map<&'s [u8], usize>,
-    /// The synthesized members holding each unit key.
-    holders: Map<u128, Vec<usize>>,
+    /// The synthesized members holding each unit key (and its leader).
+    holders: Map<u128, (&'s [u8], Vec<usize>)>,
     /// Under select-any, the synthesized members holding a copy of each
     /// name key, with the copy's size and checksum.
     by_name: Map<u128, Vec<(usize, u32, u32)>>,
@@ -723,7 +759,12 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options) -> Report {
                 .collect(),
         );
         for u in &c.units {
-            facts.holders.entry(u.key).or_default().push(j);
+            facts
+                .holders
+                .entry(u.key)
+                .or_insert_with(|| (u.leader, Vec::new()))
+                .1
+                .push(j);
             if options.fold == Fold::SelectAny && !u.local {
                 facts
                     .by_name
@@ -774,20 +815,30 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options) -> Report {
     } else {
         Set::default()
     };
-    let mut twice: Vec<&Vec<usize>> = facts
+    let mut twice: Vec<&(&[u8], Vec<usize>)> = facts
         .holders
         .iter()
-        .filter(|(k, h)| h.len() > 1 && !local_keys.contains(k))
+        // (Copies from two compilers' members, in two synthesized members
+        // that each name their own compiler, as turbolib keeps them apart.)
+        .filter(|(k, (_, h))| {
+            let mut compilers: Vec<u128> = h
+                .iter()
+                .map(|&j| r.members[j].body.coff().map_or(0, |c| c.compiler))
+                .collect();
+            compilers.sort_unstable();
+            compilers.windows(2).any(|w| w[0] == w[1]) && !local_keys.contains(k)
+        })
         .map(|(_, h)| h)
         .collect();
-    twice.sort_unstable();
-    for holders in twice {
+    twice.sort_unstable_by(|a, b| (&a.1, a.0).cmp(&(&b.1, b.0)));
+    for (leader, holders) in twice {
         report.fail("COMDATs held by more than one synthesized member", || {
-            holders
+            let held = holders
                 .iter()
                 .map(|&j| r.name(j))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", ");
+            format!("{}: {held}", show(leader))
         });
     }
 
@@ -965,7 +1016,7 @@ fn check_member(
                 "moved COMDATs that no synthesized member holds (in their environment)",
                 || format!("{}: {}", name(), show(u.leader)),
             ),
-            Some(holders) => {
+            Some((_, holders)) => {
                 if !holders.iter().any(|h| synthesized.binary_search(h).is_ok()) {
                     rep.fail(
                         "moved COMDATs whose synthesized member the original member doesn't anchor",

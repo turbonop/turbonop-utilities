@@ -929,3 +929,91 @@ fn an_alias_no_anchored_member_defines_is_caught() {
 }
 
 mod links;
+
+/// A `.retplne` record is an entry (what its section is, and its branches),
+/// not bytes that must stay the same: a record whose branches changed is
+/// caught, and the same library passes.
+#[test]
+fn a_changed_retpoline_record_is_caught() {
+    let read = |name: &str| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../testdata/coff/tables")
+            .join(name);
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+    let members = vec![
+        (b"one.obj".to_vec(), read("msvc-x64-retpoline-one.obj")),
+        (b"two.obj".to_vec(), read("msvc-x64-retpoline-two.obj")),
+    ];
+    let original = archive(&members, None);
+    let same = verify_with(&original, &original, Pull::Preserve);
+    fails(&same, &[]);
+    let Body::Coff(c) = member::read(&members[0].1) else {
+        panic!("one.obj isn't read as an object");
+    };
+    assert!(
+        c.side.iter().any(|(t, _)| &**t == member::RETPOLINE_TABLE),
+        "{:?}",
+        c.side
+    );
+    // The first record's first branch's offset, one byte later.
+    let mut changed = members.clone();
+    let data = &mut changed[0].1;
+    let magic = data
+        .windows(12)
+        .position(|w| w == b"RetpolineV1\0")
+        .expect("one.obj has a .retplne");
+    data[magic + 12 + 8 + 4] ^= 1;
+    let r = verify_with(&original, &archive(&changed, None), Pull::Preserve);
+    fails(
+        &r,
+        &["side-table entries neither in their member nor in a synthesized member it anchors"],
+    );
+}
+
+/// The original read member by member with its index as names and member
+/// positions (`read_unlaid`, for a library too large to lay out) checks
+/// as the same library read as an archive does: the same report, against
+/// a correct fold and broken ones, in both modes.
+#[test]
+fn an_original_never_laid_out_checks_as_its_archive_does() {
+    let lib = fixture("verify.lib");
+    let a = Archive::parse(&lib).unwrap();
+    let files: Vec<_> = a.files().collect();
+    let position: std::collections::HashMap<u64, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.header_offset, i))
+        .collect();
+    let index = index::read(&a);
+    let entries: Vec<(&[u8], usize)> = index
+        .first
+        .iter()
+        .map(|&(n, o)| (n, position[&o]))
+        .collect();
+    let mut broken = folded();
+    let s = broken.len() - 1;
+    let half = broken[s].1.len() / 2;
+    broken[s].1.truncate(half);
+    for rewritten in [
+        lib.clone(),
+        archive(&folded(), None),
+        archive(&broken, None),
+    ] {
+        for pull in [Pull::Preserve, Pull::Relaxed] {
+            let options = Options {
+                pull,
+                ..Options::default()
+            };
+            let members = files
+                .iter()
+                .map(|m| (Cow::Borrowed(&m.name[..]), m.data))
+                .collect();
+            let o = read_unlaid(members, entries.clone(), index.ec, &options);
+            let r = read_rewritten(&rewritten, &options).unwrap();
+            let unlaid = compare(&o, &r, &options);
+            let whole = super::verify(&lib, &rewritten, &options).unwrap();
+            assert_eq!(unlaid.text(), whole.text());
+        }
+    }
+}

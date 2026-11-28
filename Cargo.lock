@@ -1044,6 +1044,7 @@ dependencies = [
  "turbonop-par",
  "turbonop-powerpc",
  "turbonop-riscv",
+ "turbonop-tablegen",
  "turbonop-x86",
  "turbonop-xref",
 ]

@@ -265,10 +265,13 @@ are written once over any instruction set. ARM64 is on it; what's left:
   mode) for SSE and AVX floating-point arithmetic, nor writes of its
   sticky flags: `Attributes::FP_EXCEPTION` over-approximates (every
   instruction with an x87 or vector register) until it does.
-- **RISC-V, MIPS, PowerPC, LoongArch** (one engine, `turbonop-tablegen`):
-  generated opcode and operand-slot constants, so that no caller
-  matches `name()` or looks up `operand("rs1")`; register files as
-  typed registers; features as bits, not names.
+- **RISC-V, MIPS, PowerPC, LoongArch' formatters.** They are on the
+  interface (opcode, operand-name, feature, and system-register
+  constants; no caller matches names). Their formatters still choose
+  aliases by `match i.name()` and features by name
+  (`features.contains("booke")`), and write one `Text` token: aliases
+  by opcode, and tokens classified. The engine's own names (`Reg`,
+  `Inst`, `Op`, `Operand::Reg`/`Imm`) want their full names.
 - **32-bit ARM**: `field("imm12")` and its encodings' names as numbers;
   an IT block as a function's `Context`.
 - **WebAssembly and CIL**: `turbonop-wasm` (the format crate becoming

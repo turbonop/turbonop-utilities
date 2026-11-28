@@ -345,7 +345,8 @@ impl Features {
 pub fn decode(bytes: &[u8], features: &Features) -> Result<Instruction, DecodeError> {
     let b0 = *bytes.first().ok_or(DecodeError::Truncated { needed: 1 })?;
     let size: u8 = match length(b0, bytes.get(1).copied().unwrap_or(0)) {
-        Some(n @ (2 | 4)) => n as u8,
+        Some(2) => 2,
+        Some(4) => 4,
         _ if bytes.len() < 2 => return Err(DecodeError::Truncated { needed: 2 }),
         _ => return Err(DecodeError::Undefined),
     };

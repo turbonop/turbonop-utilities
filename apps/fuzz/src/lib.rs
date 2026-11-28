@@ -812,9 +812,24 @@ fn arm32(data: &[u8], _: &Scratch) {
     let _ = turbonop_code::sweep(turbonop_code::Arch::Arm, data, 1);
 }
 
+/// What `turbonop_isa`'s traits ask of `i` (at `address`), as `isa`
+/// decoded it.
+fn traits<I: turbonop_isa::Operands + turbonop_isa::Memory>(
+    isa: &I,
+    cx: &I::Context,
+    i: &I::Instruction,
+    address: u64,
+) {
+    let _ = (isa.flow(cx, i, address), isa.attributes(i));
+    let _ = isa.register_sets(cx, i, address);
+    let _ = isa.memory_accesses(cx, i, address).count();
+    let _ = isa.operands(cx, i, address).count();
+}
+
 /// The decoders generated from LLVM's TableGen records (RISC-V,
 /// LoongArch, PowerPC, MIPS and microMIPS), each in its configurations,
-/// with their formatters; and code read as each, its control flow.
+/// with their formatters and what the traits ask; and code read as each,
+/// its control flow.
 fn tablegen(data: &[u8], _: &Scratch) {
     let data = &data[..data.len().min(1 << 15)];
     // Each decoder over every offset (a halfword's: RISC-V's compressed
@@ -823,9 +838,13 @@ fn tablegen(data: &[u8], _: &Scratch) {
     let at = |k: usize| u64::MAX.wrapping_sub(k as u64 * 2);
     for rv64 in [false, true] {
         let f = turbonop_riscv::Features::standard(rv64);
+        let isa = turbonop_riscv::Riscv {
+            features: f.clone(),
+        };
         for k in (0..data.len()).step_by(2) {
-            if let Some(i) = turbonop_riscv::decode(&data[k..], &f) {
+            if let Ok(i) = turbonop_riscv::decode(&data[k..], &f) {
                 let _ = turbonop_riscv::format::format(&i, at(k), &f);
+                traits(&isa, &(), &i, at(k));
             }
         }
     }
@@ -833,17 +852,26 @@ fn tablegen(data: &[u8], _: &Scratch) {
         turbonop_loongarch::Features::la64(),
         turbonop_loongarch::Features::la32(),
     ] {
+        let isa = turbonop_loongarch::LoongArch {
+            features: f.clone(),
+        };
         for k in (0..data.len()).step_by(4) {
-            if let Some(i) = turbonop_loongarch::decode(&data[k..], &f) {
+            if let Ok(i) = turbonop_loongarch::decode(&data[k..], &f) {
                 let _ = turbonop_loongarch::format::format(&i, at(k), &f);
+                traits(&isa, &(), &i, at(k));
             }
         }
     }
     for (ppc64, big) in [(true, true), (true, false), (false, true)] {
         let f = turbonop_powerpc::Features::standard(ppc64);
+        let isa = turbonop_powerpc::PowerPc {
+            features: f.clone(),
+            big,
+        };
         for k in (0..data.len()).step_by(4) {
-            if let Some(i) = turbonop_powerpc::decode(&data[k..], big, &f) {
+            if let Ok(i) = turbonop_powerpc::decode(&data[k..], big, &f) {
                 let _ = turbonop_powerpc::format::format(&i, at(k), &f);
+                traits(&isa, &(), &i, at(k));
             }
         }
     }
@@ -858,10 +886,14 @@ fn tablegen(data: &[u8], _: &Scratch) {
     ] {
         let f = turbonop_mips::Features::from_elf(flags, mips64);
         for big in [true, false] {
+            let isa = turbonop_mips::Mips {
+                features: f.clone(),
+                big,
+            };
             for k in (0..data.len()).step_by(step) {
-                if let Some(i) = turbonop_mips::decode(&data[k..], big, &f) {
+                if let Ok(i) = turbonop_mips::decode(&data[k..], big, &f) {
                     let _ = turbonop_mips::format::format(&i, at(k), &f);
-                    let _ = turbonop_mips::branch_target(&i, at(k));
+                    traits(&isa, &(), &i, at(k));
                 }
             }
         }

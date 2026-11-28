@@ -217,7 +217,7 @@ fn every_instruction() {
         for word in 0u32..1 << 16 {
             // (A sweep of the 16-bit space, and of the 32-bit one's major
             // opcodes with every funct3 and some fields.)
-            let words = [word, word << 16 | 0x0000_0003 | (word & 0x7F) << 0];
+            let words = [word, word << 16 | 0x0000_0003 | (word & 0x7F)];
             for w in words {
                 let bytes = w.to_le_bytes();
                 let Ok(i) = rv.decode(&(), &bytes, AT) else {

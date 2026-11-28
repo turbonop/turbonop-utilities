@@ -232,78 +232,43 @@ pub fn code(
             // (All decoded by tables: what holds an address PC-relative,
             // what an absolute one's upper part, and the base registers
             // an addressing instruction adds to.)
-            type Table = (
-                Vec<(usize, turbonop_riscv::Instruction)>,
-                fn(&str) -> bool,
-                &'static [&'static str],
-                &'static [&'static str],
-            );
-            let (insts, pc_relative, upper, base): Table = match arch {
-                Arch::RiscV32 | Arch::RiscV64 => {
-                    (riscv(arch, code), |n| n == "AUIPC", &["LUI"], &["rs1"])
-                }
-                Arch::LoongArch32 | Arch::LoongArch64 => (
-                    loongarch(arch, code),
-                    |n| matches!(n, "PCALAU12I" | "PCADDU12I" | "PCADDU18I" | "PCADDI"),
-                    &["LU12I_W"],
-                    &["rj"],
-                ),
-                Arch::Mips | Arch::Mips64 => (
-                    mips(arch, mode, code),
-                    |n| {
-                        matches!(
-                            n,
-                            "AUIPC" | "ALUIPC" | "ADDIUPC" | "LWPC" | "LWUPC" | "LDPC"
-                        )
-                    },
-                    &["LUi"],
-                    &["rs", "base"],
-                ),
-                _ => (
-                    powerpc(arch, big, code),
-                    // (The prefixed PC-relative forms: `pld`'s `PLDpc`.)
-                    |n| n.starts_with('P') && n.ends_with("pc"),
-                    &["ADDIS", "LIS"],
-                    &["RA", "RS"],
-                ),
+            let insts = match arch {
+                Arch::RiscV32 | Arch::RiscV64 => riscv(arch, code),
+                Arch::LoongArch32 | Arch::LoongArch64 => loongarch(arch, code),
+                Arch::Mips | Arch::Mips64 => mips(arch, mode, code),
+                _ => powerpc(arch, big, code),
             };
             // The upper parts whose registers an addressing instruction
             // then uses (they are an address's).
             let mut masked = vec![false; insts.len()];
             let mut uppers = [None::<usize>; 32];
             let referring: std::collections::HashSet<u64> = refs.iter().map(|c| c.from).collect();
-            for (k, (off, i)) in insts.iter().enumerate() {
-                let pc = start + *off as u64;
-                if pc_relative(i.name()) {
+            for (k, t) in insts.iter().enumerate() {
+                let pc = start + t.offset as u64;
+                if t.pc_relative {
                     masked[k] = true;
                 }
                 if referring.contains(&pc) {
                     masked[k] = true;
-                    // (A PowerPC load's or store's base: its memory
-                    // operand's.)
-                    let memory_base = matches!(arch, Arch::PowerPc | Arch::PowerPc64)
-                        .then(|| turbonop_powerpc::memory(i))
-                        .flatten()
-                        .and_then(|(_, r)| gpr(turbonop_powerpc::Operand::Reg(r)));
-                    if let Some(rs) =
-                        memory_base.or_else(|| base.iter().find_map(|b| i.operand(b).and_then(gpr)))
+                    if let Some(rs) = t.base
                         && let Some(l) = uppers[usize::from(rs)]
                     {
                         masked[l] = true;
                     }
                 }
+                let i = &t.instruction;
                 for op in i.operands().iter().take(usize::from(i.inst().defs)) {
                     if let Some(rd) = gpr(*op) {
-                        uppers[usize::from(rd)] = upper.contains(&i.name()).then_some(k);
+                        uppers[usize::from(rd)] = t.upper.then_some(k);
                     }
                 }
             }
             let mut at = 0usize;
-            for (k, (off, i)) in insts.iter().enumerate() {
-                at = off + usize::from(i.size);
-                let pc = start + *off as u64;
+            for (k, t) in insts.iter().enumerate() {
+                at = t.offset + usize::from(t.instruction.size);
+                let pc = start + t.offset as u64;
                 let mine = take_refs(&refs, &mut r, pc);
-                table_instruction(&mut h, i, masked[k]);
+                table_instruction(&mut h, &t.instruction, masked[k]);
                 for c in mine {
                     target(&mut h, c.to, c.via, &mut item);
                 }
@@ -318,19 +283,44 @@ pub fn code(
     item
 }
 
+/// An instruction a table decoded (RISC-V's, LoongArch's, PowerPC's, or
+/// MIPS's), as an address's parts see it: by its opcode, whether it
+/// holds an address PC-relative, or an absolute one's upper part; and
+/// the integer register it adds to, as an addressing instruction.
+struct TableInstruction {
+    /// Where it is in its code.
+    offset: usize,
+    /// The engine's instruction.
+    instruction: turbonop_tablegen::Instruction,
+    /// Whether it holds an address, PC-relative (RISC-V's `auipc`).
+    pc_relative: bool,
+    /// Whether it holds an absolute address's upper part (`lui`).
+    upper: bool,
+    /// The integer register an addressing instruction adds to.
+    base: Option<u8>,
+}
+
 /// RISC-V code's instructions (compressed ones by their full forms), with
 /// their offsets, to the first that doesn't decode.
-fn riscv(arch: Arch, code: &[u8]) -> Vec<(usize, turbonop_riscv::Instruction)> {
+fn riscv(arch: Arch, code: &[u8]) -> Vec<TableInstruction> {
+    use turbonop_riscv::opcodes as op;
+    use turbonop_riscv::operand_names::RS1;
     let features = turbonop_riscv::Features::standard(arch == Arch::RiscV64);
     let mut out = Vec::new();
     let mut at = 0usize;
     while at < code.len() {
-        let Some(i) = turbonop_riscv::decode(&code[at..], &features) else {
+        let Ok(i) = turbonop_riscv::decode(&code[at..], &features) else {
             break;
         };
         let size = i.size;
         let full = turbonop_riscv::uncompress(&i, &features).unwrap_or(i);
-        out.push((at, full));
+        out.push(TableInstruction {
+            offset: at,
+            instruction: *full,
+            pc_relative: full.opcode() == op::AUIPC,
+            upper: full.opcode() == op::LUI,
+            base: full.operand(RS1).and_then(gpr),
+        });
         at += usize::from(size);
     }
     out
@@ -338,7 +328,9 @@ fn riscv(arch: Arch, code: &[u8]) -> Vec<(usize, turbonop_riscv::Instruction)> {
 
 /// LoongArch code's instructions, with their offsets, to the first that
 /// doesn't decode.
-fn loongarch(arch: Arch, code: &[u8]) -> Vec<(usize, turbonop_loongarch::Instruction)> {
+fn loongarch(arch: Arch, code: &[u8]) -> Vec<TableInstruction> {
+    use turbonop_loongarch::opcodes as op;
+    use turbonop_loongarch::operand_names::RJ;
     let features = if arch == Arch::LoongArch64 {
         turbonop_loongarch::Features::la64()
     } else {
@@ -347,24 +339,73 @@ fn loongarch(arch: Arch, code: &[u8]) -> Vec<(usize, turbonop_loongarch::Instruc
     code.as_chunks::<4>()
         .0
         .iter()
-        .map_while(|w| turbonop_loongarch::decode(w, &features))
+        .map_while(|w| turbonop_loongarch::decode(w, &features).ok())
         .enumerate()
-        .map(|(n, i)| (4 * n, i))
+        .map(|(n, i)| TableInstruction {
+            offset: 4 * n,
+            instruction: *i,
+            pc_relative: matches!(
+                i.opcode(),
+                op::PCALAU12I | op::PCADDU12I | op::PCADDU18I | op::PCADDI
+            ),
+            upper: i.opcode() == op::LU12I_W,
+            base: i.operand(RJ).and_then(gpr),
+        })
         .collect()
 }
 
 /// PowerPC code's instructions (a prefixed one's 8 bytes as one), its
 /// words big-endian (`big`) or not, with their offsets, to the first that
 /// doesn't decode.
-fn powerpc(arch: Arch, big: bool, code: &[u8]) -> Vec<(usize, turbonop_powerpc::Instruction)> {
+fn powerpc(arch: Arch, big: bool, code: &[u8]) -> Vec<TableInstruction> {
+    use turbonop_powerpc::opcodes as op;
+    use turbonop_powerpc::operand_names::{RA, RS};
     let features = turbonop_powerpc::Features::standard(arch == Arch::PowerPc64);
     let mut out = Vec::new();
     let mut at = 0usize;
     while at < code.len() {
-        let Some(i) = turbonop_powerpc::decode(&code[at..], big, &features) else {
+        let Ok(i) = turbonop_powerpc::decode(&code[at..], big, &features) else {
             break;
         };
-        out.push((at, i));
+        // (A load's or store's base: its memory operand's.)
+        let memory_base =
+            turbonop_powerpc::memory(&i).and_then(|(_, r)| gpr(turbonop_powerpc::Operand::Reg(r)));
+        out.push(TableInstruction {
+            offset: at,
+            instruction: *i,
+            // (The prefixed PC-relative forms: `pld`'s `PLDpc`.)
+            pc_relative: matches!(
+                i.opcode(),
+                op::PADDISPC
+                    | op::PADDIPC
+                    | op::PLBZPC
+                    | op::PLDPC
+                    | op::PLFDPC
+                    | op::PLFSPC
+                    | op::PLHAPC
+                    | op::PLHZPC
+                    | op::PLWAPC
+                    | op::PLWZPC
+                    | op::PLXSDPC
+                    | op::PLXSSPPC
+                    | op::PLXVPPC
+                    | op::PLXVPC
+                    | op::PSTBPC
+                    | op::PSTDPC
+                    | op::PSTFDPC
+                    | op::PSTFSPC
+                    | op::PSTHPC
+                    | op::PSTWPC
+                    | op::PSTXSDPC
+                    | op::PSTXSSPPC
+                    | op::PSTXVPPC
+                    | op::PSTXVPC
+            ),
+            upper: matches!(i.opcode(), op::ADDIS | op::LIS),
+            base: memory_base
+                .or_else(|| i.operand(RA).and_then(gpr))
+                .or_else(|| i.operand(RS).and_then(gpr)),
+        });
         at += usize::from(i.size);
     }
     out
@@ -372,22 +413,31 @@ fn powerpc(arch: Arch, big: bool, code: &[u8]) -> Vec<(usize, turbonop_powerpc::
 
 /// MIPS code's instructions, its words big-endian (`big`) or not, with
 /// their offsets, to the first that doesn't decode.
-fn mips(
-    arch: Arch,
-    mode: turbonop_code::Mode,
-    code: &[u8],
-) -> Vec<(usize, turbonop_mips::Instruction)> {
+fn mips(arch: Arch, mode: turbonop_code::Mode, code: &[u8]) -> Vec<TableInstruction> {
+    use turbonop_mips::opcodes as op;
+    use turbonop_mips::operand_names::{BASE, RS};
     let features = turbonop_code::mips_features_in(arch, mode);
     let big = mode.big;
     let mut out = Vec::new();
     let mut at = 0;
     while let Some(i) = code
         .get(at..)
-        .and_then(|c| turbonop_mips::decode(c, big, &features))
+        .and_then(|c| turbonop_mips::decode(c, big, &features).ok())
     {
-        let n = turbonop_mips::size(&i);
-        out.push((at, i));
-        at += n;
+        out.push(TableInstruction {
+            offset: at,
+            instruction: *i,
+            pc_relative: matches!(
+                i.opcode(),
+                op::AUIPC | op::ALUIPC | op::ADDIUPC | op::LWPC | op::LWUPC | op::LDPC
+            ),
+            upper: i.opcode() == op::LUI,
+            base: i
+                .operand(RS)
+                .and_then(gpr)
+                .or_else(|| i.operand(BASE).and_then(gpr)),
+        });
+        at += turbonop_mips::size(&i);
     }
     out
 }
@@ -401,7 +451,7 @@ fn gpr(o: turbonop_riscv::Operand) -> Option<u8> {
 /// A RISC-V or LoongArch instruction: its operation and operands; if
 /// `masked` (it holds part of an address), its operation and registers
 /// alone.
-fn table_instruction(h: &mut FxHasher, i: &turbonop_riscv::Instruction, masked: bool) {
+fn table_instruction(h: &mut FxHasher, i: &turbonop_tablegen::Instruction, masked: bool) {
     h.write(i.name().as_bytes());
     for op in i.operands() {
         match op {
@@ -669,7 +719,7 @@ pub fn shape(arch: Arch, mode: turbonop_code::Mode, code: &[u8]) -> Option<u64> 
                 Arch::Mips | Arch::Mips64 => mips(arch, mode, code),
                 _ => powerpc(arch, big, code),
             };
-            for (_, i) in insts {
+            for TableInstruction { instruction: i, .. } in insts {
                 h.write(i.name().as_bytes());
                 for op in i.operands() {
                     if let turbonop_riscv::Operand::Reg(r) = op {

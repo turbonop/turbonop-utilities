@@ -94,6 +94,9 @@ pub struct Run<'e> {
     /// GNU `ar`: an entry a file names that isn't in the archive is a
     /// message, not an error, but then the exit status is still 0.
     status: i32,
+    /// When the stage `--stats` reports last ended (the run's start, at
+    /// first).
+    stage: std::time::Instant,
 }
 
 impl<'e> Run<'e> {
@@ -107,7 +110,21 @@ impl<'e> Run<'e> {
             stderr: String::new(),
             settings: Settings::default(),
             status: 0,
+            stage: std::time::Instant::now(),
         }
+    }
+
+    /// Under `--stats`, says how long the stage that ends now took.
+    pub fn stage(&mut self, name: &str) {
+        let now = std::time::Instant::now();
+        if self.settings.stats {
+            let ms = (now - self.stage).as_secs_f64() * 1e3;
+            self.stderr.push_str(&format!(
+                "turbolib: {name}: {ms:.1} ms
+"
+            ));
+        }
+        self.stage = now;
     }
 
     /// A warning or message on standard error, worded as the tool words
@@ -208,7 +225,7 @@ impl Item {
     }
 
     /// Its bytes as parts in order.
-    fn parts(&self) -> Vec<&[u8]> {
+    pub fn parts(&self) -> Vec<&[u8]> {
         match &self.folded {
             Some(f) => f.written.slices(f.input.get()).collect(),
             None => vec![self.data()],
@@ -235,7 +252,7 @@ pub struct Old {
 }
 
 /// The fields of a file added now.
-fn new_fields(run: &Run<'_>, meta: &std::fs::Metadata, deterministic: bool) -> Fields {
+pub fn new_fields(run: &Run<'_>, meta: &std::fs::Metadata, deterministic: bool) -> Fields {
     if deterministic {
         return Fields::new(b"0", b"0", b"0", b"644").unwrap_or(Fields::BLANK);
     }
@@ -1187,7 +1204,9 @@ fn unchanged(path: &Path, layout: &Layout, members: &[Item]) -> bool {
 /// before the new archive takes the old one's place, which Windows needs.
 pub fn write_plan(run: &mut Run<'_>, archive: &str, plan: Plan) -> Result<(), Fatal> {
     let thin = plan.thin;
+    run.stage("reading the inputs");
     let (layout, members) = lay_out(run, archive, plan)?;
+    run.stage("the index and layout");
     let path = run.resolve(archive);
     if !thin && unchanged(&path, &layout, &members) {
         // The archive is already these bytes (`ranlib` after `ar qc` folded
@@ -1206,30 +1225,41 @@ pub fn write_plan(run: &mut Run<'_>, archive: &str, plan: Plan) -> Result<(), Fa
         .iter()
         .map(|m| if thin { Vec::new() } else { m.parts() })
         .collect();
-    let temp = output::write_unix_parts_beside(&path, &layout, &datas)
+    let mut maps = Vec::new();
+    sources(&members, &mut maps);
+    let temp = output::write_unix_parts_beside(&path, &layout, &datas, output::Sources::new(&maps))
         .map_err(|e| run.fatal(format!("{archive}: {}", io_text(&e))))?;
+    run.stage("writing");
+    drop(maps);
     drop(datas);
     drop(members);
     temp.replace(&path)
         .map_err(|e| run.fatal(format!("{archive}: {}", io_text(&e))))?;
+    run.stage("letting go of the inputs and renaming");
     Ok(())
 }
 
-/// The archive `plan` makes, in memory (for a universal file's slices).
-pub fn plan_bytes(run: &mut Run<'_>, archive: &str, plan: Plan) -> Result<Vec<u8>, Fatal> {
-    let thin = plan.thin;
-    let (layout, members) = lay_out(run, archive, plan)?;
-    let size =
-        usize::try_from(layout.size()).map_err(|_| run.fatal(format!("{archive}: too large")))?;
-    let mut out = vec![0u8; size];
-    let gathered: Vec<std::borrow::Cow<'_, [u8]>> = members.iter().map(Item::gathered).collect();
-    layout.write_into(&mut out, |i| if thin { &[] } else { &gathered[i] });
-    Ok(out)
+/// The mapped files `members`' bytes are in (theirs, or a rewritten
+/// member's input's), added to `maps` and sorted, for the writer to copy
+/// from (see [`output::Sources`]).
+pub fn sources<'a>(members: &'a [Item], maps: &mut Vec<(&'a [u8], &'a std::fs::File)>) {
+    for m in members {
+        let b = match &m.folded {
+            Some(f) => Some(&f.input),
+            None => m.bytes.as_ref(),
+        };
+        if let Some(b) = b
+            && let Some(file) = b.map.file()
+        {
+            maps.push((b.map.as_slice(), file));
+        }
+    }
+    output::Sources::sort(maps);
 }
 
 /// Folds `plan`'s members if asked, and lays the archive out: the layout,
 /// and the members in it.
-fn lay_out(run: &mut Run<'_>, archive: &str, plan: Plan) -> Result<(Layout, Vec<Item>), Fatal> {
+pub fn lay_out(run: &mut Run<'_>, archive: &str, plan: Plan) -> Result<(Layout, Vec<Item>), Fatal> {
     if plan.members.iter().any(|m| m.bytes.is_none()) && !plan.thin {
         return Err(run.fatal(format!("{archive}: a member's data is missing")));
     }
@@ -1241,6 +1271,23 @@ fn lay_out(run: &mut Run<'_>, archive: &str, plan: Plan) -> Result<(Layout, Vec<
     let archiver = run.archiver();
     // Each member's symbols, on every core (the largest first: members'
     // sizes differ a thousandfold).
+    // (The members' mappings, held here so that the index borrows its names
+    // from them while the members change below.)
+    let mapped: Vec<Option<Bytes>> = plan
+        .members
+        .iter()
+        .map(|m| m.folded.is_none().then(|| m.bytes.clone()).flatten())
+        .collect();
+    type Names<'a> = Vec<std::borrow::Cow<'a, [u8]>>;
+    let owned = |s: turbonop_archive::unix::symbols::MemberSymbols<'_>| -> (bool, Names<'static>) {
+        (
+            s.object,
+            s.symbols
+                .iter()
+                .map(|n| std::borrow::Cow::Owned(n.to_vec()))
+                .collect(),
+        )
+    };
     let symbols = turbonop_par::map_costed(
         plan.members.len(),
         |i| plan.members[i].size,
@@ -1264,21 +1311,20 @@ fn lay_out(run: &mut Run<'_>, archive: &str, plan: Plan) -> Result<(Layout, Vec<
                                 extended: s.extended,
                             }),
                     )
-                    .map(|s| (s.object, s.symbols.iter().map(|n| n.to_vec()).collect())),
-                    None => {
-                        let bytes = m.gathered();
-                        member_symbols(&bytes, archiver)
-                            .map(|s| (s.object, s.symbols.iter().map(|n| n.to_vec()).collect()))
-                    }
+                    .map(owned),
+                    None => member_symbols(&m.gathered(), archiver).map(owned),
                 };
                 return r.map_err(|e| format!("{}: {e}", m.name));
             }
-            match &m.bytes {
+            match &mapped[i] {
                 Some(b) => member_symbols(b.get(), archiver)
                     .map(|s| {
                         (
                             s.object,
-                            s.symbols.iter().map(|n| n.to_vec()).collect::<Vec<_>>(),
+                            s.symbols
+                                .into_iter()
+                                .map(std::borrow::Cow::Borrowed)
+                                .collect(),
                         )
                     })
                     .map_err(|e| format!("{}: {e}", m.name)),
@@ -1286,19 +1332,17 @@ fn lay_out(run: &mut Run<'_>, archive: &str, plan: Plan) -> Result<(Layout, Vec<
             }
         },
     );
-    let mut index: Vec<IndexSymbol<'_>> = Vec::new();
     let mut objects = false;
     let mut per_member = Vec::with_capacity(symbols.len());
     for s in symbols {
         per_member.push(s.map_err(|e| run.fatal(e))?);
     }
-    for (i, (object, names)) in per_member.iter().enumerate() {
-        objects |= *object;
+    let mut index: Vec<IndexSymbol<'_>> =
+        Vec::with_capacity(per_member.iter().map(|p| p.1.len()).sum());
+    for (i, (object, names)) in per_member.into_iter().enumerate() {
+        objects |= object;
         let member = u32::try_from(i).map_err(|_| run.fatal("too many members"))?;
-        index.extend(names.iter().map(|n| IndexSymbol {
-            name: std::borrow::Cow::Borrowed(n.as_slice()),
-            member,
-        }));
+        index.extend(names.into_iter().map(|name| IndexSymbol { name, member }));
     }
     let table = plan.symtab && (objects || plan.dialect == Dialect::Darwin);
     let mut options = Options::new(archiver, plan.dialect);

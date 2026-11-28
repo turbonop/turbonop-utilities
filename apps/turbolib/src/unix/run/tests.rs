@@ -292,3 +292,5 @@ fn calendar_dates() {
     assert_eq!(calendar(1_795_682_044), "Nov 26 08:34 2026");
     assert_eq!(calendar(-1), "Dec 31 23:59 1969");
 }
+
+mod macho;

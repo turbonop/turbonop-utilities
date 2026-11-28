@@ -15,6 +15,16 @@ ever fails, turbolib still writes the library, unfolded, exactly as
 `lib.exe` would have, and prints one line saying why: a build never breaks
 because of folding.
 
+**Formats.** COFF (`lib.exe`, `llvm-lib`) is the supported, recommended
+format. ELF and Mach-O (the `ar`, `llvm-ar`, `ranlib`, and `libtool`
+personalities; see [below](#elf-and-mach-o-ar-and-libtool)) are
+**experimental: a proof of concept, not profitable**. ELF folding saves
+1.0% (a gcc build of LLVM) to 2.4% (a clang build); Mach-O folding makes
+archives 5.0% larger by default (0.95% smaller with
+`--debug-types=shared`); in both, DWARF isn't per function the way
+CodeView is, so moved functions' debug information has to be rebuilt in
+the synthesized members.
+
 ## Installing it
 
 turbolib picks its personality by its file name:
@@ -131,6 +141,26 @@ unwind, and the PDBs' contents).
   /TURBOLIB:precomp=none`): turbolib then writes `lib.exe`'s library.
 - Or put the real `lib.exe` back. The libraries are ordinary libraries
   either way: nothing downstream needs turbolib.
+
+## ELF and Mach-O: `ar` and `libtool`
+
+Experimental (see [Formats](#in-one-paragraph)). Named `ar`, `llvm-ar`,
+`ranlib`, `llvm-ranlib`, `libtool`, or `llvm-libtool-darwin` (or run as
+`turbolib ar ...`, `turbolib libtool ...`), turbolib takes that tool's
+command line. turbolib's options are `--<option>` words there (and
+`-j N`), or `TURBOLIB_OPTIONS`; their names and meanings are COFF's (the
+gaps are listed in TODO.md's turbolib section).
+
+**Without options nothing is folded**, in every personality and for every
+member format: the archive is the one the tool it stands in for writes,
+byte for byte (`llvm-ar` and `llvm-ranlib`, GNU `ar` and `ranlib`, and
+`llvm-libtool-darwin`, universal files included; Apple's own `libtool`
+isn't emulated). For Mach-O this is the decision, not a default waiting to
+change: folding doesn't make Mach-O archives smaller. `--fold=identical`
+still folds (experimental for both formats).
+
+Plain archiving is faster than the tools it replaces: see turbolib.md's
+7.7 for the measurements against `llvm-ar` and `llvm-libtool-darwin`.
 
 ## Known limitations
 

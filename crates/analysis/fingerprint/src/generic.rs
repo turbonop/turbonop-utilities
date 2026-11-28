@@ -84,7 +84,7 @@ pub(crate) struct Code<'a, N> {
     pub code: &'a [u8],
     pub start: u64,
     pub refs: &'a [CodeRef],
-    pub parts: &'a [(u64, u64)],
+    pub parts: &'a [turbonop_xref::Part],
     pub absolute: &'a [(u64, u64)],
     pub resolve: &'a N,
 }
@@ -162,13 +162,18 @@ impl<N: Resolve> Visit for Code<'_, N> {
             } else {
                 &[]
             };
-            // (Its bits hold part of an address that refers to something.)
+            // (Its bits hold part of an address: from the PC or the
+            // function's, or one that refers to something.)
             let part = {
-                let k = parts.partition_point(|&(x, _)| x < pc);
+                let k = parts.partition_point(|p| p.instruction < pc);
                 parts[k..]
                     .iter()
-                    .take_while(|&&(x, _)| x == pc)
-                    .any(|&(_, to)| (start..end).contains(&to) || resolve.node_at(to).is_some())
+                    .take_while(|p| p.instruction == pc)
+                    .any(|p| {
+                        p.relative
+                            || (start..end).contains(&p.to)
+                            || resolve.node_at(p.to).is_some()
+                    })
             };
             let masked = !mine.is_empty() || !abs.is_empty() || part;
             h.write_u32(turbonop_isa::Opcode::index(I::opcode(&i)));

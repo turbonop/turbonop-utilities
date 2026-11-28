@@ -34,7 +34,7 @@ use turbonop_isa::{
     Register, RegisterSet, Term, Value,
 };
 
-use crate::scan::{CodeRef, Via};
+use crate::scan::{CodeRef, Part, Via};
 
 /// What a register holds, as far as the sweep knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,9 +95,29 @@ struct Pending {
 
 /// The instructions that built a value: the first (an upper part's, a
 /// PC-relative address's, a GOT entry's load) and the last (the addition
-/// that completed it); 0, none. Their bits hold the address's parts: a
-/// fingerprint leaves them out.
-type Parts = [u64; 2];
+/// that completed it); 0, none; and whether it's from the PC or the
+/// function's address (position-relative), or from constants alone. Their
+/// bits hold the address's parts: a fingerprint leaves them out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Parts {
+    first: u64,
+    last: u64,
+    relative: bool,
+}
+
+impl Parts {
+    /// Its instructions' parts, of a reference to `to`.
+    fn of(self, to: u64) -> impl Iterator<Item = Part> {
+        [self.first, self.last]
+            .into_iter()
+            .filter(|&x| x != 0)
+            .map(move |instruction| Part {
+                instruction,
+                to,
+                relative: self.relative,
+            })
+    }
+}
 
 /// How a sweep reads its code: the platform's facts about it.
 pub(crate) struct Options<'a, R> {
@@ -145,7 +165,7 @@ struct State {
     held_base: Vec<bool>,
     parts: Vec<Parts>,
     /// The parts of the references reported.
-    found_parts: Vec<(u64, u64)>,
+    found_parts: Vec<Part>,
 }
 
 impl State {
@@ -157,8 +177,7 @@ impl State {
                 to: p.to,
                 via: Via::AddressOf,
             });
-            self.found_parts
-                .extend(p.parts.iter().filter(|&&x| x != 0).map(|&x| (x, p.to)));
+            self.found_parts.extend(p.parts.of(p.to));
         }
     }
 
@@ -214,7 +233,7 @@ pub(crate) fn sweep<I: Assignments>(
     address: u64,
     options: &Options<'_, I::Register>,
     out: &mut Vec<CodeRef>,
-    parts_out: Option<&mut Vec<(u64, u64)>>,
+    parts_out: Option<&mut Vec<Part>>,
 ) {
     let first = out.len();
     let count = usize::from(I::Register::STORAGE_COUNT);
@@ -222,7 +241,7 @@ pub(crate) fn sweep<I: Assignments>(
         known: vec![None; count],
         pending: vec![None; count],
         held_base: vec![false; count],
-        parts: vec![[0; 2]; count],
+        parts: vec![Parts::default(); count],
         found_parts: Vec::new(),
     };
     let wrap = |v: u64| v & options.mask;
@@ -252,6 +271,12 @@ pub(crate) fn sweep<I: Assignments>(
                 kind: Kind::Base,
             }),
         );
+    }
+    // (The function's address, where it starts: position-relative.)
+    for &(r, _) in options.initial {
+        if let Some(s) = storage(r, count) {
+            state.parts[s].relative = true;
+        }
     }
     // (The storages a call clobbers, once.)
     let clobbered: Vec<usize> = (0..count)
@@ -404,10 +429,7 @@ pub(crate) fn sweep<I: Assignments>(
                     && let Some(s) = storage(r, count)
                 {
                     let p = state.parts[s];
-                    let to = wrap(to);
-                    state
-                        .found_parts
-                        .extend(p.iter().filter(|&&x| x != 0).map(|&x| (x, to)));
+                    state.found_parts.extend(p.of(wrap(to)));
                 }
             }
         }
@@ -457,10 +479,24 @@ pub(crate) fn sweep<I: Assignments>(
                 },
                 _ => None,
             };
-            let parts: Parts = match (value, built_from) {
+            // (From the PC, or a register that is: position-relative.)
+            let relative = match value {
+                Value::Term(Term::Address(_) | Term::UpperPart(_)) => true,
+                Value::AddressOf(m) | Value::Load(m) if m.base == Base::Pc => true,
+                _ => built_from.is_some_and(|p| p.relative),
+            };
+            let parts = match (value, built_from) {
                 (Value::Term(Term::Register(_)), Some(p)) => p,
-                (_, Some([first, _])) if first != 0 => [first, pc],
-                _ => [pc, 0],
+                (_, Some(p)) if p.first != 0 => Parts {
+                    first: p.first,
+                    last: pc,
+                    relative,
+                },
+                _ => Parts {
+                    first: pc,
+                    last: 0,
+                    relative,
+                },
             };
             // (Its value, and whether it's an address to report, weak if
             // a GOT entry's.)
@@ -668,12 +704,9 @@ pub(crate) fn sweep<I: Assignments>(
                     if let Some(k) = v.filter(|k| k.kind == Kind::Address || k.completes()) {
                         found_push(k.value, via_flow);
                         let to = wrap(k.value);
-                        state.found_parts.extend(
-                            parts
-                                .iter()
-                                .filter(|&&x| x != 0 && x != pc)
-                                .map(|&x| (x, to)),
-                        );
+                        state
+                            .found_parts
+                            .extend(parts.of(to).filter(|p| p.instruction != pc));
                     }
                     // (A jump through a register: the jump's the
                     // reference.)
@@ -822,7 +855,7 @@ pub(crate) fn sweep<I: Assignments>(
     out[first..].sort_by_key(|r| r.from);
     if let Some(parts) = parts_out {
         parts.append(&mut state.found_parts);
-        parts.sort_unstable();
+        parts.sort_unstable_by_key(|p| (p.instruction, p.to, p.relative));
         parts.dedup();
     }
 }

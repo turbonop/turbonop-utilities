@@ -35,7 +35,7 @@ pub(crate) fn scan(
     bias: u64,
     memory: &Memory<'_>,
     out: &mut Vec<CodeRef>,
-    parts: Option<&mut Vec<(u64, u64)>>,
+    parts: Option<&mut Vec<crate::scan::Part>>,
 ) -> bool {
     let Some(decoder) = isa(arch, mode) else {
         return false;

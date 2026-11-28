@@ -297,9 +297,23 @@ fn thumb(code: &[u8], address: u64, bias: u64, out: &mut Vec<CodeRef>) {
     }
 }
 
+/// One instruction whose bits hold (part of) an address a reference is to
+/// (see [`scan_parts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Part {
+    /// The instruction's address.
+    pub instruction: u64,
+    /// The address the reference is to.
+    pub to: u64,
+    /// Whether the address is from the PC or the function's own address
+    /// (it depends on where the code is), not from constants alone (an
+    /// absolute one's: perhaps a constant only).
+    pub relative: bool,
+}
+
 /// [`scan_with`], and the instructions whose bits hold (part of) an
-/// address a reference is to, each with that address, into `parts`
-/// (sorted, by instruction): an upper part's
+/// address a reference is to, into `parts` (sorted, by instruction): an
+/// upper part's
 /// (`adrp`, `auipc`, `lui`, `addis`), its completion's, a GOT entry's load,
 /// a PC-relative instruction's. A fingerprint leaves their addresses out
 /// (they depend on where the code and what it refers to are). `false`
@@ -315,7 +329,7 @@ pub fn scan_parts(
     bias: u64,
     memory: &Memory<'_>,
     out: &mut Vec<CodeRef>,
-    parts: &mut Vec<(u64, u64)>,
+    parts: &mut Vec<Part>,
 ) -> bool {
     crate::generic::scan(
         arch,

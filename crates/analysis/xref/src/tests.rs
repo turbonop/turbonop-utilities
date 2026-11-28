@@ -560,8 +560,17 @@ fn riscv_address_parts() {
             (0x100c, 0x2_0008, Via::Address)
         ]
     );
+    let parts: Vec<(u64, u64, bool)> = parts
+        .iter()
+        .map(|p| (p.instruction, p.to, p.relative))
+        .collect();
+    // (auipc's and its addi's, from the PC; lui's, a constant's.)
     assert_eq!(
         parts,
-        [(0x1000, 0x2010), (0x1004, 0x2010), (0x1008, 0x2_0008)]
+        [
+            (0x1000, 0x2010, true),
+            (0x1004, 0x2010, true),
+            (0x1008, 0x2_0008, false)
+        ]
     );
 }

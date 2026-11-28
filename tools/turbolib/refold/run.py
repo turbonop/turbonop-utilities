@@ -200,9 +200,12 @@ def main():
                 made[case] = folded
                 m = re.search(r"(\d+) groups folded, (\d+) copies removed", text)
                 removed = m.group(2) if m else "0"
-                if "written unfolded" in text:
+                if "failed, so it was written unfolded" in text:
                     print(f"{set_name} {mode} {case}: written UNFOLDED")
                     bad += 1
+                elif "turbolib: size guard:" in text:
+                    # Not a failure: folding wouldn't have made it smaller.
+                    print(f"{set_name} {mode} {case}: lib.exe's (the size guard)")
                 listed = r.must([turbolib, "/nologo", "/LIST", folded]).split()
                 lower = [n.lower() for n in listed]
                 if len(set(lower)) != len(lower):

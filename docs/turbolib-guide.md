@@ -68,7 +68,8 @@ in `TURBOLIB_OPTIONS`, `--<option>` words. Names and values are in any case.
 |---|---|---|
 | `fold=none\|identical\|select-any` | `none` | `identical` keeps one copy of each COMDAT whose copies are identical; the library links as the original does. `select-any` is less conservative (see turbolib.md) |
 | `precomp=none\|library\|clustered[=n]` | `none` | `library` moves the type records two or more members share into one precompiled-types member, which the others refer to as `/Yu` objects refer to a PCH |
-| `min-saving=<bytes>` | `4096` | a synthesized member is made only if it saves at least this many bytes; the copies of one that would save less stay where they are. Each synthesized member a link loads is a module of the program's PDB, a stream of at least one 4 KiB block, so a smaller one costs every PDB more than it saves in the library. `0` makes every one |
+| `min-saving=<bytes>` | `4096` | a synthesized member is made only if it saves at least this many bytes of the library, net: what it removes from the members that gave up copies, less everything it adds (its own bytes and headers, the records each giver gains, its index entries), counted so the saving is never overstated. The copies of one that would save less stay where they are. Each synthesized member a link loads is a module of the program's PDB, a stream of at least one 4 KiB block, so a smaller one costs every PDB more than it saves in the library. `0` makes every one, even one that makes the library larger |
+| `size-guard=on\|off` | `on` | after folding, if the folded library wouldn't be smaller than the unfolded one, write the unfolded one (`lib.exe`'s library) instead. Nothing is printed (`stats` says so), and it isn't a failure, under `strict` too. `off` writes the folded library whatever its size. COFF and ELF; off by default for Mach-O for now. The `ar`, `llvm-ar`, and `libtool` personalities take `--size-guard=` too, on the command line or in `TURBOLIB_OPTIONS` |
 | `verify=full\|links\|off` | `full` | after folding, check the written library against the unfolded one (`turbolib verify`'s checks, in the same process); if the check fails, write the unfolded library instead. `full` (also spelled `on`, or `verify` alone) is every check; `links` is lighter and proves less (see [Checking a library](#checking-a-library)); `off` checks nothing |
 | `strict` | off | a fold that fails is an error (`LNK1000`) and nothing is written, instead of the unfolded library: for testing turbolib, not for builds |
 | `stats` | off | print what was folded and shared, and how long each stage took |
@@ -97,7 +98,15 @@ for byte.
   error, and `/IGNORE` doesn't silence it. MSBuild may show it as a
   warning. Please report it, with the library's inputs if they can be
   shared.
-- With `stats`, lines starting `turbolib:` with counts, sizes, and times.
+- With `stats`, lines starting `turbolib:` with counts, sizes, and times;
+  among them the folded and unfolded libraries' sizes
+  (`turbolib: size: <n> bytes folded, <m> bytes unfolded (<saved> saved)`),
+  or, when the size guard wrote the unfolded library, why
+  (`turbolib: size guard: the folded library (<n> bytes) wouldn't be
+  smaller than the unfolded one (<m> bytes), so it was written unfolded`);
+  and what `min-saving` left unmade (`turbolib: min-saving: ...`).
+- When the size guard writes the unfolded library, nothing else: it is
+  `lib.exe`'s library, as with folding off, and not a failure.
 
 ## Checking a library
 
@@ -182,8 +191,9 @@ Plain archiving is faster than the tools it replaces: see turbolib.md's
   duplicate (`LLVMSupport.lib` and `LLVMCore.lib`, each folded, folded
   together: 1.0% smaller than `lib.exe`'s combination of them, 0.3%
   larger than one fold of both), and each fold adds synthesized members
-  of its own: two small folded libraries combined can come out larger
-  than `lib.exe`'s combination of them.
+  of its own: two small folded libraries combined could come out larger
+  than `lib.exe`'s combination of them. The size guard now writes
+  `lib.exe`'s combination then (see [Options](#options)).
 - **Libraries folded before 2026-11-28** (each synthesized member defines
   `__turbolib$alias`, the old default of the aliases): `lib.exe` combining
   one with anything else warns LNK4006 for it, once per extra definition,

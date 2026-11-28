@@ -18,15 +18,19 @@ fn w(words: &[&str]) -> Vec<String> {
     words.iter().map(ToString::to_string).collect()
 }
 
-/// [`super::run`], with `--min-saving=0` before the test's own
-/// `TURBOLIB_OPTIONS`: the fixtures' synthesized members are small, and
-/// would otherwise not be made (`a_small_synthesized_member_isnt_made`
-/// checks the default).
+/// What [`run`] puts before a test's own `TURBOLIB_OPTIONS`.
+const SMALL: &str = "--min-saving=0 --size-guard=off";
+
+/// [`super::run`], with `--min-saving=0 --size-guard=off` before the
+/// test's own `TURBOLIB_OPTIONS`: the fixtures' synthesized members are
+/// small, and would otherwise not be made, nor would the libraries they
+/// make larger be written (`a_small_synthesized_member_isnt_made` and the
+/// size guard's tests check the defaults).
 fn run(flavor: Flavor, args: &[String], env: &Env) -> Outcome {
     let mut e = env.clone();
     e.turbolib_options = Some(match &env.turbolib_options {
-        Some(o) => format!("--min-saving=0 {o}"),
-        None => "--min-saving=0".into(),
+        Some(o) => format!("{SMALL} {o}"),
+        None => SMALL.into(),
     });
     super::run(flavor, args, &e)
 }
@@ -1170,5 +1174,143 @@ fn a_lone_arm64x_library_folded_keeps_its_ec_symbols() {
         "nothing folded"
     );
     assert!(ec("f.lib"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The size guard: a fold that would make the library no smaller writes
+/// the unfolded library instead, lib.exe's bytes (with `/Brepro`), with
+/// nothing printed (but under `stats`), as a success even under `strict`;
+/// `size-guard=off` (on the command line or in `TURBOLIB_OPTIONS`) writes
+/// the folded library anyway; and a fold that makes the library smaller
+/// is written as ever.
+#[test]
+fn the_size_guard_writes_the_unfolded_library_when_folding_would_grow_it() {
+    let dir = scratch("guard");
+    for (from, to) in [
+        ("coff/loose/msvc-od-a.obj", "a.obj"),
+        ("coff/loose/msvc-od-b.obj", "b.obj"),
+        ("coff/loose/msvc-od-c.obj", "c.obj"),
+        ("coff/objects.obj", "p.obj"),
+        ("coff/objects-big.obj", "q.obj"),
+    ] {
+        std::fs::copy(testdata(from), dir.join(to)).unwrap();
+    }
+    // Every member made (`--min-saving=0`): the loose fixtures' members
+    // are too small to pay for themselves.
+    let lib = |out: &str, inputs: &[&str], more: &[&str], env: Option<&str>| {
+        let mut args = vec!["/nologo", "/Brepro"];
+        args.extend_from_slice(more);
+        let out_arg = format!("/OUT:{out}");
+        args.push(out_arg.as_str());
+        args.extend_from_slice(inputs);
+        let mut e = env_in(&dir);
+        e.turbolib_options = Some(format!("--min-saving=0 {}", env.unwrap_or("")));
+        let o = super::run(Flavor::Lib, &w(&args), &e);
+        let data = std::fs::read(dir.join(out)).unwrap_or_default();
+        let synthesized = turbonop_archive::Archive::parse(&data).map_or(0, |a| {
+            a.files()
+                .filter(|m| m.name.starts_with(b"turbolib"))
+                .count()
+        });
+        (o, data, synthesized)
+    };
+    let fold = ["/TURBOLIB:fold=identical"];
+    let grows = ["a.obj", "b.obj", "c.obj"];
+    let (plain, unfolded, _) = lib("plain.lib", &grows, &[], None);
+    assert_eq!(plain.exit, 0, "{plain:?}");
+
+    // Guarded: lib.exe's library, and nothing said.
+    let (o, data, n) = lib("guarded.lib", &grows, &fold, None);
+    assert_eq!((o.exit, o.stdout.as_str(), o.stderr.as_str()), (0, "", ""));
+    assert_eq!(n, 0);
+    assert!(data == unfolded, "not the unfolded library");
+    // Under strict: the same, not a failure.
+    let (o, data, _) = lib(
+        "strict.lib",
+        &grows,
+        &["/TURBOLIB:fold=identical", "/TURBOLIB:strict"],
+        None,
+    );
+    assert_eq!((o.exit, o.stdout.as_str()), (0, ""), "{o:?}");
+    assert!(data == unfolded);
+    // Under stats: why.
+    let (o, data, _) = lib(
+        "stats.lib",
+        &grows,
+        &["/TURBOLIB:fold=identical", "/TURBOLIB:stats"],
+        None,
+    );
+    assert_eq!(o.exit, 0);
+    assert!(data == unfolded);
+    let line = o
+        .stdout
+        .lines()
+        .find(|l| l.starts_with("turbolib: size guard: "))
+        .unwrap_or_else(|| panic!("{o:?}"));
+    assert!(
+        line.ends_with(&format!(
+            "than the unfolded one ({} bytes), so it was written unfolded",
+            unfolded.len()
+        )),
+        "{line}"
+    );
+    assert!(!o.stdout.contains("warning"), "{o:?}");
+
+    // Forced: the folded library, larger.
+    for (more, env) in [
+        (
+            &["/TURBOLIB:fold=identical", "/TURBOLIB:size-guard=off"][..],
+            None,
+        ),
+        (&fold[..], Some("--size-guard=off")),
+        (
+            &[
+                "/TURBOLIB:fold=identical",
+                "/TURBOLIB:SIZE-GUARD=OFF",
+                "/TURBOLIB:stats",
+            ][..],
+            Some("--size-guard=on"),
+        ),
+    ] {
+        let (o, data, n) = lib("forced.lib", &grows, more, env);
+        assert_eq!(o.exit, 0, "{o:?}");
+        assert_eq!(n, 2, "{o:?}");
+        assert!(
+            data.len() > unfolded.len(),
+            "{} {}",
+            data.len(),
+            unfolded.len()
+        );
+        if more.len() == 3 {
+            assert!(o.stdout.contains("; size guard off)"), "{o:?}");
+        }
+    }
+    // The command line's `on` over the environment's `off`.
+    let (_, data, _) = lib(
+        "on.lib",
+        &grows,
+        &["/TURBOLIB:fold=identical", "/TURBOLIB:size-guard=on"],
+        Some("--size-guard=off"),
+    );
+    assert!(data == unfolded);
+
+    // A fold that saves: written folded, smaller, and stats say how much.
+    let saves = ["p.obj", "q.obj"];
+    let (_, unfolded, _) = lib("plain2.lib", &saves, &[], None);
+    let (o, data, n) = lib(
+        "saves.lib",
+        &saves,
+        &["/TURBOLIB:fold=identical", "/TURBOLIB:stats"],
+        None,
+    );
+    assert_eq!((o.exit, n), (0, 1), "{o:?}");
+    assert!(data.len() < unfolded.len());
+    let want = format!(
+        "turbolib: size: {} bytes folded, {} bytes unfolded ({} saved)",
+        data.len(),
+        unfolded.len(),
+        unfolded.len() - data.len()
+    );
+    assert!(o.stdout.lines().any(|l| l == want), "{want}\n{o:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

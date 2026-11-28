@@ -23,7 +23,7 @@ items leave TODO.md as they ship.
 |---|---|
 | 0 Measurements and linker spikes | Mostly done (see [Phase 0 results](#phase-0-results)): `turbolib analyze`, both corpora's numbers, and the PCH, weak-external, size-limit, and `.chks64` spikes. Not yet: incremental linking and `.chks64`, sanitizers. |
 | 1 Writers, round trips, and `lib.exe` without folding | In progress (see [Phase 1 results](#phase-1-results)). Done: 1.1, `turbonop-coff`, which every corpus object round-trips through byte-identically; 1.2, the archive writer, import objects, and `.def` files, which every library tried writes back through byte for byte; 1.3, CodeView's fields, C13 subsections, and renumbering, clean on both corpora; 1.4, the `lib` and `llvm-lib` personalities, which remake all 245 libraries of each corpus build as the tool did. 1.2's `/DEF` too: import libraries and export files as `lib.exe` and `llvm-lib` write them. Not yet: thin libraries. |
-| 2 Identical folding (COFF) | In progress (see [Phase 2 results](#phase-2-results)). Done: 2.1 and 2.2, the engine (`turbonop_fold::rewrite`) in the `lib` personality (`/TURBOLIB:fold=identical`), the side tables (2.3), and `--pull=preserve` and `relaxed` with `--locals=keep` (2.5). 2.4, folded units' debug information (see [2.4](#debug-information-24)). Done too: the link-equivalence checks (2.6: `turbolib verify`, `compare-images`). |
+| 2 Identical folding (COFF) | In progress (see [Phase 2 results](#phase-2-results)). Done: 2.1 and 2.2, the engine (`turbonop_fold::rewrite`) in the `lib` personality (`/TURBOLIB:fold=identical`), the side tables (2.3), and `--pull=preserve` and `relaxed` with `--locals=keep` (2.5). 2.4, folded units' debug information (see [2.4](#debug-information-24)). Done too: the link-equivalence checks (2.6: `turbolib verify`, `compare-images`); `--min-saving` (2.7), counting the net saving, and the size guard (2.8): no library larger than the unfolded one unless asked. |
 | 3 Shared types: a synthesized precompiled-types object | In progress (see [Phase 3 results](#phase-3-results)): 3.1 to 3.4 done, as `--precomp=library` (opt-in; `none` stays the default until it is proven in more links); 3.5 done, as `--precomp=clustered[=<n>]` (opt-in; see [Phase 3.5 results](#phase-35-results-clustered)). |
 | 4 Less conservative folding | Done (see [Phase 4 results](#phase-4-results)): `--fold=select-any` with `--pick`, `--locals=copy` and `merge`, `--report odr`, and `verify`'s modes for them; opt-in (the defaults are unchanged). On LLVM they save little more than `identical` (0.15% of `build-z7` under `preserve`). |
 | 5 Speed | In progress (see [Phase 5](#phase-5-speed)): on the 20 largest libraries, turbolib takes 0.50× `lib.exe`'s time without folding, about 1.0× with it, and 1.06× with folding and shared types (0.92× on `build-z7-nopch`). Memory (2026-11-27): folding clangSema.lib peaks at 1.69 GiB of commit, from 2.39; 8 libraries at once share the cores (slots). Round 2 (2026-11-28): every mode reads its objects one at a time; with shared types clangSema.lib peaks at 1.33 GiB, from 1.97 (836 MiB on one thread, from 1,581). |
@@ -791,6 +791,122 @@ contributions: two 60-byte pieces only in one program each, and 8-byte
 `__imp_` slots whose second byte differs, so likely RVAs into the
 hint/name table that compare-images doesn't name): not explained yet, and
 not seen at 4096 (see TODO.md).
+
+### What a synthesized member costs, and the size guard (2.8)
+
+At work, libraries near the archive size limit: a fold must never make a
+library larger. Two things see to it.
+
+**`--min-saving` counts the net saving.** Before (#111), the saving
+`--min-saving` was compared against was gross: for each of the member's
+groups, the survivor's `size` (its sections' stored bytes and 10 bytes a
+relocation) times its copies less one. It counted nothing folding adds,
+and left out the headers and symbols removing a copy saves. Now it is a
+lower bound on the member's net saving of the library, as `lib.exe` lays
+it out (`turbonop_fold::rewrite::cost`):
+
+- **What removing the copies saves**, at least, in each giver: each
+  copy's section headers (40 bytes), stored data, relocations (with an
+  overflow record), and line numbers; its internal symbols, with their
+  auxiliary records; under MSVC's string table (an entry for each use)
+  their long names and the sections' long names; and 8 bytes of a cl-form
+  `.chks64` per section. (Measured from each unit when the member is read:
+  `units::UnitBytes`.)
+- **What it adds to each giver**, at most: for each moved name, its alias's
+  auxiliary record (the symbol stays) and the plain undefined record the
+  relocations name, with its long name under MSVC's table (LLVM's merges it
+  with the alias's); for a copy kept for side effects, the renamed default's
+  record and name; the anchor's record and its 51-byte name; the aliases'
+  default (`__ImageBase`); what a fresh layout of the giver adds over the
+  file as read (`Object::fresh_len`: nothing for cl's and LLVM's objects);
+  4 bytes per `.llvm_addrsig` entry (a ULEB128 index that may grow); and a
+  byte of archive padding.
+- **The member itself**, once made and measured: its bytes, its 60-byte
+  archive header and padding, its name in the long names (and their header,
+  if the library had none), and its anchor's index entries in both linker
+  members and `/<ECSYMBOLS>/` (charged always), a byte of padding each.
+  Under `--pull=relaxed` the index lists the member for every name it
+  defines, but each is a moved copy's name, already listed once for its
+  giver's alias: the index lists a name once.
+
+Costs shared between members (a giver's default, its layout, its padding)
+are charged in full to each member, so summed they are at least what
+folding adds. Before a member is made, an upper bound on its net saving
+(everything a giver's rewriting could save, less the member's headers and
+the sections it copies as they are, not its debug information) rules out
+the ones that can't reach the minimum; the rest are made, measured, and
+kept if the lower bound reaches it. (Under `--locals=copy` and `merge`
+every member is made and measured: absorbed locals save more than the
+upper bound counts.) A member kept after one that isn't has its name and
+anchor (which count the members before it) changed, and is made again, so
+the library is exactly what it would be had the dropped member never been
+a candidate; members before the first one dropped keep their bytes.
+
+On the fixtures (`rewrite::tests`: `objects.obj`, `fold/`, `loose/`, both
+`--pull` modes), the counted saving is at most the library's real saving,
+as `lib.exe /Brepro` lays it out, and within 90 bytes of it a member (the EC index
+entry, padding, and the shared costs charged twice). A member saving
+exactly the minimum is made, one byte less isn't; the loose fixtures'
+members (a few small functions each) save less than nothing, net, and
+aren't made at any minimum.
+
+On the 250 libraries of LLVM's `build-z7` (`--fold=identical`, the
+defaults, `/Brepro`, against #111's turbolib): 
+
+| | MB |
+|---|---|
+| `lib.exe`'s libraries (and turbolib's unfolded: the same sizes) | 14,692.6 |
+| folded, #111 (gross `--min-saving`) | 13,106.0 |
+| folded, net `--min-saving` | 13,087.9 (18.1 MB, 0.14%, smaller) |
+
+116 libraries changed size: 107 came out smaller (members whose net
+saving reaches 4096 though their gross one didn't, made now), by up to
+2.1 MB (`clangSema.lib`), and 9 larger, by 2.3 to 11.7 KB each (members
+whose gross saving reached 4096 and net one doesn't, no longer made, as
+asked). The other 134 are byte for byte #111's. 25,128 candidate members
+weren't made, 9,572 of them only after being made and measured; 28,089
+were made again under new names, in 114 libraries. On every library the
+counted saving was at most the real one (summed, 1,591.0 MB counted of
+1,604.7 MB saved; the most left uncounted, 2.1 MB of `clangSema.lib`'s
+264.6 MB). Every self-check passed. What it costs (medians of 3
+interleaved rounds on four of the largest libraries): the fold stage up
+to a third longer (`clangCodeGen.lib` 0.42 to 0.56 s, mostly the members
+made again), the whole run the same within the noise (`clangSema.lib`
+3.04 to 2.79 s, `clangAST.lib` 1.47 to 1.60 s).
+
+**The size guard.** After folding, turbolib lays the unfolded library out
+too (cheaply: the members folding passed through keep the symbols already
+read for the folded one; nothing is written), and if the folded library
+wouldn't be smaller, it writes the unfolded one, `lib.exe`'s bytes,
+through the path a failed fold takes. It isn't a failure: nothing is
+printed (`lib.exe` prints nothing, and a warning would trip `/WX`), only
+`--stats` says why (`turbolib: size guard: ...`; otherwise
+`turbolib: size: <folded> bytes folded, <unfolded> bytes unfolded`);
+`--strict` doesn't make it an error, and the self-check doesn't run (the
+library is `lib.exe`'s). An unfolded library too large to lay out (past
+4 GiB) can't be written at all, so the folded one is, whatever the guard.
+`size-guard=off` writes the folded library whatever its size. ELF archives
+have the same guard (the `ar`, `llvm-ar`, and `ranlib` personalities,
+`--size-guard=` on the command line or in `TURBOLIB_OPTIONS`). For Mach-O
+the code is the same, but it is off by default
+(`settings::MACHO_SIZE_GUARD`; `size-guard=on` turns it on): the default
+`--debug-types=complete` makes folded archives about 5% larger on purpose.
+
+The guard reverted none of `build-z7`'s 250 libraries, with the defaults
+or with every member made (`--min-saving=0`, whose libraries are byte for
+byte #111's): folding LLVM's libraries never makes one larger. It reverts
+small libraries: the loose fixtures' (`loose/`, each set's members too
+small to pay for themselves) at `--min-saving=0`, and `tools/turbolib/guard`'s
+ELF objects (an inline function of a few bytes: 4,178 bytes folded
+against 3,288; the large one's archive is still folded, 6,994 against
+8,936). And `tools/turbolib/refold/run.py`'s libraries of folded libraries
+(every member made, `--min-saving=0`): two folded libraries combined came
+out 1.3 to 3.9% larger than `lib.exe`'s combination of them. Now the
+guard writes `lib.exe`'s library for every case whose fold wouldn't be
+smaller: a folded library folded alone, two combined, and the combination
+folded again, in each compiler set and mode (18 libraries); the cases
+that fold objects (first, more) are folded, 0.1 to 3.3% smaller. The run's one other failure, a UDT's source line in one link's
+PDB, is the one it has on main too (TODO.md).
 
 ## Phase 3 results
 
@@ -2776,10 +2892,12 @@ select-any mode it bounds which copies may stand in for each other:
    within section limits (big-obj above 65,279 sections) and a size cap.
    Because a group is defined by its member set, a synthesized member is
    wanted exactly when one of those members is.
-   A synthesized member whose groups would save less than `--min-saving`
-   bytes (default 4096) isn't made, and its groups' copies stay: each
-   member a link loads costs the PDB a module stream of at least one 4 KiB
-   block (see [2.7](#synthesized-members-in-a-pdb-27)).
+   A synthesized member that would save less than `--min-saving` bytes
+   of the library, net (default 4096), isn't made, and its groups' copies
+   stay: each member a link loads costs the PDB a module stream of at
+   least one 4 KiB block (see [2.7](#synthesized-members-in-a-pdb-27)),
+   and what it adds can outweigh what it removes ([what a member
+   costs](#what-a-synthesized-member-costs-and-the-size-guard-28)).
 5. **Rewrite each original member**:
    - Remove the folded units' sections.
    - Make each removed leader (and each other external defined in the
@@ -3434,6 +3552,11 @@ below); what it costs:
   checked the largest first.
 - `--stats` prints the time of each stage (`self-check ... original laid
   out and read ..., written library read ..., compared ...`).
+- **Not when the size guard reverts.** The unfolded library's layout is
+  made before the folded library is written (the guard needs its size,
+  and the check reads it); when the folded library wouldn't be smaller,
+  nothing is written or checked, and the unfolded library is `lib.exe`'s
+  ([2.8](#what-a-synthesized-member-costs-and-the-size-guard-28)).
 
 Measured with `tools/turbolib/corpus/perflib.py single` (median of 3
 interleaved rounds, `--fold=identical --precomp=library`, check on minus

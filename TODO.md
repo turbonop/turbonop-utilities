@@ -522,7 +522,7 @@ x64. Where the 3.5 MB went:
   compilers other than cl 14.52.
 - **Hardening (docs/turbolib-guide.md).** Done: a failed fold (panic,
   layout, self-check) writes the unfolded library with one warning;
-  `verify` (on by default), `strict`, `inject-failure`; output retries and
+  `verify` (`full` by default; `links`, `off`), `strict`, `inject-failure`; output retries and
   cleanup; `tools/turbolib/incremental` (incremental, FASTLINK, LTCG,
   lld-link; x64, x86, ARM64); `tools/turbolib/corpus/everylib.py`. Open:
   - the self-check, made cheaper (the plan's "The self-check"), still
@@ -531,12 +531,13 @@ x64. Where the 3.5 MB went:
     what remains is kernel time, mostly faulting in the mapping of the
     library just written (prefetching the view would need new unsafe
     FFI); the compare stage's name hashing (interning names once per
-    library would make its maps integer-keyed); and a cheaper mode to
-    decide on: `verify=links`, every check but units' and sections'
-    fingerprints (it would no longer prove that a moved COMDAT is
-    identical to the copy kept, nor that what members keep is unchanged
-    byte for byte: only that the same names are defined, referred to,
-    indexed, and loaded); then decide the default again;
+    library would make its maps integer-keyed). `verify=links` is done
+    (opt-in; `full` stays the default): every check but the contents'
+    fingerprints, about a quarter cheaper with 8 threads (clangSema 3.57 s
+    to 2.64 s, LLVMCore 0.94 s to 0.74 s; loaded machine), no commit
+    saved. Most of what either mode costs now is reading the members and
+    faulting in the written library; profile the read stage next (not
+    yet done);
   - (Found: the 305 SDK libraries whose `--fold=none /Brepro` output
     wasn't lib.exe's were lib.exe copying a lone library input byte for
     byte; turbolib now copies it too.) Forced to write such a library
@@ -553,14 +554,22 @@ x64. Where the 3.5 MB went:
     `Uuid.lib`), and changes `.retplne` (`BufferOverflow.lib`): the
     self-check falls back;
   - folding a folded library works (the plan's "Folding a folded
-    library"; `tools/turbolib/refold/run.py`). Open: the inputs'
+    library"; `tools/turbolib/refold/run.py`). Done: `lib.exe` (/WX)
+    combines folded libraries without LNK4006: the aliases' default is now
+    `__ImageBase`, which the linkers define, not `__turbolib$alias`, which
+    every synthesized member defined (the alias technique has the options
+    measured); libraries in the old form fold again into the new. Open:
+    a link of an old-form and a new-form library of the same code fails
+    with lld-link (duplicate symbols; could the new form keep the name
+    `__turbolib$alias`, as a NOLIBRARY weak external defaulting to
+    `__ImageBase`? measure both linkers); `refold/run.py` fails on main
+    too: link.exe's PDBs differ between links in UDTs' source lines (which
+    cases, at random), and lld-link's clang-od `more` programs differ under
+    /OPT:NOREF (every run); the inputs'
     precompiled-types members stay beside the new one, so combining
     folded libraries can grow them (drop an input's types member when
     every user of it in the library was absorbed, and teach `verify` that
-    it may go); `lib.exe` combining a folded library warns LNK4006 for
-    `__turbolib$alias` (and fails under /WX): defining it so that lib.exe
-    doesn't count it as a definition (a COMDAT? both linkers' behavior to
-    measure first); compare-images compares FH4 C++ EH tables'
+    it may go); compare-images compares FH4 C++ EH tables'
     image-relative words (`$ip2state$`, `$stateUnwindMap$`) and `.pdata`
     COMDATs' as bytes, not by what they name, so any two links of code
     with them differ;

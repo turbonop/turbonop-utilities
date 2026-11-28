@@ -607,6 +607,82 @@ procedures' symbols of a few dozen implicit functions: each translation
 unit's copy has its own lines), and in link.exe's PDBs about 0.3% fewer
 type and id records (lld-link's keep them all; not explained yet).
 
+### The proof run: LLVM built with turbolib (2026-11-28)
+
+`tools/turbolib/proof` builds LLVM, clang, and lld (Debug, `/Z7`, PCH,
+X86 and AArch64, tests on, link.exe `/INCREMENTAL`) with `lib.exe`
+(`base`), with turbolib installed as `lib.exe` and
+`TURBOLIB_OPTIONS=--fold=identical` (`fold`), and with
+`/TURBOLIB:fold=identical /TURBOLIB:precomp=library` in
+`CMAKE_STATIC_LINKER_FLAGS` (`fold-types`); the self-check on (the
+default) in both. The turbolib builds reuse the baseline's objects
+(`proof.py clone`: Ninja's log rewritten so that only compiles whose
+commands differ in the build directory's include, PCH, and forced-include
+paths count as done): every library was archived by turbolib and every
+program linked by the build. turbolib was `0e274149` (main `6554ad8b`
+plus the proof scripts) for `fold` and `fe389e93` (main with #88 and #89)
+for `fold-types`. The machine was shared with other sessions' builds and
+tests throughout, so wall times are noisy.
+
+**Builds.** No turbolib warning and no fallback in either build: all 273
+libraries folded or written as they were, with the self-check passing.
+Seven programs failed to link in both turbolib builds, all with link.exe's
+`LNK1140: limit exceeded for program database`: `clang.exe`,
+`libclang.dll`, `clang-repl.exe`, `clang-check.exe`,
+`clang-import-test.exe`, `AllClangUnitTests.exe`, and
+`ClangReplInterpreterTests.exe` (and `c-index-test.exe`, which needs
+`libclang`). The cause: a synthesized member is made for each set of
+members that gave up copies (rewrite.rs's `synth_of` key), so the
+libraries hold 50,951 of them (`clangAST.lib` 4,574, `clangCodeGen.lib`
+3,525), and each one a link loads is a PDB module. `clang.exe` loads
+50,119 modules against the baseline's 2,752; its non-incremental link
+works (47,571 streams), and the incremental one fails, most likely
+because an incremental PDB takes about two streams a module (`lld.exe`'s
+incremental PDB: 46,363 streams for 24,640 modules) and MSF stream
+numbers are 16 bits. Linked again with `/INCREMENTAL:NO` (`proof.py
+link-noinc`), all eight link and their tests run. This is the run's main
+finding: folding must make far fewer synthesized members (for example,
+merging the sets of a library's members into few groups, at the cost of
+loading some code a link didn't load before) before it suits programs of
+`clang.exe`'s size; the user guide lists the limitation.
+
+A clone first ran some links incrementally against `.ilk` files that
+`lib.exe`'s libraries had made: 5 of 58 failed with `LNK1236` on
+`LLVMSupport.lib(cmake_pch.cxx.obj)`, the `/Yu` limitation the guide
+already lists (the measured builds linked from scratch).
+
+| | base | fold | fold-types |
+|---|---|---|---|
+| libraries' bytes | 15,389,665,694 | 13,727,970,134 (−10.8%) | 12,391,830,214 (−19.5%) |
+| archiver steps' total | 348.7 s | 697.3 s | 363.0 s |
+| longest archiver step | 27.3 s (`LLVMCodeGen.lib`) | 37.2 s (`clangSema.lib`) | 22.0 s (`clangCodeGen.lib`) |
+
+(The baseline's archiver steps ran amid its compiles; `fold`'s with
+another of this session's jobs reading its libraries.)
+
+**Links** (`proof.py relink`, each into a directory of its own; one run
+each, so ±30% or more):
+
+| | base | fold | fold-types |
+|---|---|---|---|
+| `clang.exe`, `/INCREMENTAL` | 155.5 s, 7.44 GiB | LNK1140 after 115.0 s | LNK1140 after 93.3 s |
+| `clang.exe`, `/INCREMENTAL:NO` | 184.3 s, 9.87 GiB | 95.8 s, 9.12 GiB | 151.9 s, 8.62 GiB |
+| `lld.exe`, `/INCREMENTAL` | 41.1 s, 2.90 GiB | 32.4 s, 2.96 GiB | 29.1 s, 2.59 GiB |
+| `lld.exe`, `/INCREMENTAL:NO` | 47.0 s, 4.08 GiB | 36.8 s, 3.95 GiB | 40.6 s, 3.50 GiB |
+
+(Peak commit of link.exe. `clang.exe`'s image is the same size in all
+three without `/INCREMENTAL` (357 MiB); its PDB is 1,604 MiB, 1,777 MiB,
+1,777 MiB.)
+
+**Debugging.** `clang::SourceLocation::isFileID` comes from
+`turbolib42.obj` of `clangBasic.lib` in the folded `clang.exe`
+(`hexcavator about`), from `DiagnosticIDs.cpp.obj` in the baseline's. A
+cdb session breaking there in `clang -cc1 -fsyntax-only` (`proof/debug.py`:
+stack, locals with types and values, source line, the caller's frame and
+locals) is the same, addresses masked, in both.
+
+**Tests**: PROOF_TESTS
+
 ### Side tables (2.3)
 
 Measured with cl 14.52 and clang-cl 24 (x64, x86, ARM64), and split as

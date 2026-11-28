@@ -59,7 +59,12 @@ import time
 import xml.etree.ElementTree as ET
 from ctypes import wintypes
 
-VCVARS = r"C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+VCVARS = os.environ.get("PROOF_VCVARS") or next(
+    (p for p in (rf"C:\Program Files\Microsoft Visual Studio\18\{e}\VC\Auxiliary\Build\vcvars64.bat"
+                 for e in ("Enterprise", "Professional", "Community")) if os.path.exists(p)),
+    r"C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat")
+# The MSVC the measurements were made with (another may be installed beside it).
+VCVARS_VER = os.environ.get("PROOF_VCVARS_VER", "14.52")
 LLVM_SRC = os.environ.get("LLVM_SRC", r"C:\jm\dev\llvm-project")
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 TURBOLIB = os.path.join(REPO, "target", "release", "turbolib.exe")
@@ -73,7 +78,7 @@ BIG = ("bin/clang.exe", "bin/lld.exe", "bin/llvm-objdump.exe", "bin/opt.exe", "b
 
 def vs_env():
     """The environment vcvars64.bat sets up."""
-    out = subprocess.run(f'"{VCVARS}" >nul && set', capture_output=True,
+    out = subprocess.run(f'"{VCVARS}" -vcvars_ver={VCVARS_VER} >nul && set', capture_output=True,
                          text=True, shell=True, check=True).stdout
     env = {}
     for line in out.splitlines():
@@ -414,9 +419,14 @@ def test(a):
             if a.lit_only:
                 # The check target's own command (lit), without building
                 # what it depends on first.
-                last = subprocess.run(args[:3] + ["-t", "commands", "-s", suite], env=e,
-                                      capture_output=True, text=True, check=True).stdout
-                args = last.strip().splitlines()[-1]  # cmd.exe /C "...", as Ninja runs it
+                # (`-t commands -s` prints nothing for the phony check
+                # target: take the lit command among all of its commands.)
+                every = subprocess.run(args[:3] + ["-t", "commands", suite], env=e,
+                                       capture_output=True, text=True, check=True).stdout
+                lit = [c for c in every.splitlines() if "llvm-lit" in c]
+                if not lit:
+                    raise SystemExit(f"{suite}: no lit command in ninja -t commands")
+                args = lit[-1]  # cmd.exe /C "...", as Ninja runs it
                 f.write(f"proof: {args}\n")
                 f.flush()
             r = run_in_job(args, e, a.timeout, stdout=f)[1]

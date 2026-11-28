@@ -503,7 +503,10 @@ fn riscv_calls_clobber_arguments() {
     let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     assert_eq!(
         refs(Arch::RiscV64, &code, 0x1000),
-        [(0x1004, 0x2010, Via::AddressOf), (0x1008, 0x1014, Via::Call)]
+        [
+            (0x1004, 0x2010, Via::AddressOf),
+            (0x1008, 0x1014, Via::Call)
+        ]
     );
 }
 

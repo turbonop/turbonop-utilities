@@ -1,0 +1,187 @@
+//! What [`turbonop_isa`]'s traits ask of an instruction, from its tables:
+//! its registers (its operands', by their roles, and its implicit ones),
+//! its memory operand, its attributes, and how control leaves it as
+//! LLVM's flags say. A target's crate adds what the tables don't say (a
+//! register's storage; RISC-V's `jal`, a call by its link register).
+
+use turbonop_isa::{
+    Access, Attributes, Base, ControlFlow, FlowKind, Index, MemoryAccess, OtherBits,
+    RegisterAccess, Target, Update,
+};
+
+use crate::{Instruction, Operand, Reg, flag};
+
+/// Defines a target crate's numbers: [`Opcode`](self) (which instruction:
+/// its number among the target's), `OperandName` (an operand's name, as a
+/// number), and `FeatureId` (a feature, by number). The generated tables'
+/// constants are of these.
+#[macro_export]
+macro_rules! numbers {
+    () => {
+        /// Which instruction an instruction is: its number among the
+        /// target's ([`opcodes`] has a constant for each).
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Opcode(pub(crate) u16);
+
+        /// An operand's name, as a number ([`operand_names`] has a
+        /// constant for each): what an instruction's operand is asked for
+        /// by.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct OperandName(pub(crate) u8);
+
+        /// A feature (an extension), by number ([`feature_ids`] has a
+        /// constant for each).
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct FeatureId(pub(crate) u16);
+    };
+}
+
+/// The most registers one instruction accesses: its operands (a register
+/// group or pair counts as one) and its implicit ones.
+const MAX_REGISTER_ACCESSES: usize = 16;
+
+/// `i`'s register accesses: its operands' (those it defines written, the
+/// rest read; a register both, once, read and written), then its implicit
+/// ones; each register as `map` says it is (`None`: no register, such as
+/// a zero register), and what a write does to the rest of it as
+/// `other_bits` says.
+pub fn register_accesses<R: Copy + Eq>(
+    i: &Instruction,
+    map: impl Fn(Reg) -> Option<R>,
+    other_bits: impl Fn(R) -> OtherBits,
+) -> impl Iterator<Item = RegisterAccess<R>> {
+    let inst = i.inst();
+    let mut out = [None::<RegisterAccess<R>>; MAX_REGISTER_ACCESSES];
+    let mut n = 0;
+    let mut add = |reg: Reg, access: Access, implicit: bool| {
+        if reg.is_none() {
+            return;
+        }
+        let Some(register) = map(reg) else {
+            return;
+        };
+        let rest = if access.may_write() {
+            other_bits(register)
+        } else {
+            OtherBits::Preserved
+        };
+        if let Some(a) = out[..n]
+            .iter_mut()
+            .flatten()
+            .find(|a| a.register == register)
+        {
+            a.access = a.access.union(access);
+            a.implicit &= implicit;
+            if access.may_write() {
+                a.other_bits = rest;
+            }
+            return;
+        }
+        if n < MAX_REGISTER_ACCESSES {
+            out[n] = Some(RegisterAccess {
+                register,
+                access,
+                other_bits: rest,
+                implicit,
+            });
+            n += 1;
+        }
+    };
+    let defs = usize::from(inst.defs);
+    for (k, o) in i.operands().iter().enumerate() {
+        if let Operand::Reg(r) = *o {
+            add(r, if k < defs { Access::WRITE } else { Access::READ }, false);
+        }
+    }
+    for &r in inst.implicit_defs {
+        add(r, Access::WRITE, true);
+    }
+    for &r in inst.implicit_uses {
+        add(r, Access::READ, true);
+    }
+    out.into_iter().flatten()
+}
+
+/// `i`'s memory access, if it makes one: its memory operand's (a register
+/// offset is an index), as `map` says its registers are; or, if its flags
+/// say it may load or store but no operand says where, an access at
+/// [`Base::Unknown`]. Its size isn't known (`None`).
+pub fn memory_access<R: Copy>(
+    i: &Instruction,
+    map: impl Fn(Reg) -> Option<R>,
+) -> Option<MemoryAccess<R>> {
+    let inst = i.inst();
+    let access = match (inst.flags & flag::LOAD != 0, inst.flags & flag::STORE != 0) {
+        (true, true) => Access::READ_WRITE,
+        (true, false) => Access::READ,
+        (false, true) => Access::WRITE,
+        (false, false) => return None,
+    };
+    let ops = i.operands();
+    let Some((base, offset)) = inst.memory else {
+        return Some(MemoryAccess::new(access, Base::Unknown, 0, None));
+    };
+    let base = match ops.get(usize::from(base)) {
+        Some(Operand::Reg(r)) if !r.is_none() => map(*r).map_or(Base::None, Base::Register),
+        _ => Base::Unknown,
+    };
+    let (displacement, index) = match ops.get(usize::from(offset)) {
+        Some(Operand::Imm(v)) => (*v, None),
+        Some(Operand::Reg(r)) => (
+            0,
+            map(*r).map(|register| Index {
+                register,
+                extend: turbonop_isa::Extend::None,
+                shift: 0,
+            }),
+        ),
+        None => (0, None),
+    };
+    Some(MemoryAccess {
+        index,
+        update: Update::None,
+        ..MemoryAccess::new(access, base, displacement, None)
+    })
+}
+
+/// `i`'s attributes, as its flags say: one that may raise a
+/// floating-point exception; one with effects its description doesn't
+/// model (system state: `UnmodeledSideEffects`) is a system instruction
+/// whose effects aren't all known here.
+pub fn attributes(i: &Instruction) -> Attributes {
+    let f = i.inst().flags;
+    let mut a = Attributes::NONE;
+    if f & flag::FP_EXCEPTION != 0 {
+        a |= Attributes::FP_EXCEPTION;
+    }
+    if f & flag::SIDE_EFFECTS != 0 {
+        a |= Attributes::SYSTEM | Attributes::UNMODELED;
+    }
+    a
+}
+
+/// How control leaves `i`, as LLVM's flags say (a target's crate says
+/// more where they don't: they say what machine code needs, not every
+/// instruction's role), its direct target `target` if it has one.
+pub fn flow(i: &Instruction, target: Option<u64>) -> ControlFlow {
+    let f = i.inst().flags;
+    let to = match target {
+        Some(t) => Target::Direct(t),
+        None => Target::Indirect,
+    };
+    if f & flag::RETURN != 0 {
+        ControlFlow::RETURN.when(f & flag::BARRIER == 0)
+    } else if f & flag::CALL != 0 {
+        ControlFlow::new(FlowKind::Call, to)
+    } else if f & (flag::BRANCH | flag::INDIRECT) != 0 {
+        ControlFlow::new(FlowKind::Jump, to).when(f & flag::BARRIER == 0)
+    } else if f & flag::TRAP != 0 {
+        ControlFlow::TRAP
+    } else if f & flag::BARRIER != 0 {
+        // (A barrier that's no branch: an indirect jump LLVM doesn't call
+        // one, RISC-V's `c.jr`.)
+        ControlFlow::new(FlowKind::Jump, Target::Indirect)
+    } else {
+        ControlFlow::NEXT
+    }
+}

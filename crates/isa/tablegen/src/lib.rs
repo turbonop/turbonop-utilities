@@ -21,6 +21,8 @@ use turbonop_global_alloc as _;
 
 extern crate alloc;
 
+pub mod isa;
+
 use alloc::string::String;
 
 /// A subtarget feature (an extension, `64bit`, ...): its name, as LLVM's
@@ -340,16 +342,48 @@ pub struct Kind {
 #[derive(Debug)]
 pub struct Op {
     pub name: &'static str,
+    /// Its name's number among the target's operand names (what callers
+    /// ask for an operand by: a number, not the text).
+    pub id: u8,
     pub kind: u16,
     pub fields: &'static [(u8, u8, u8)],
     pub constant: Option<u32>,
     pub tied: Option<u8>,
 }
 
+/// LLVM's flags of an instruction ([`Inst::flags`]), as its records set
+/// them: at the machine-code level, which some targets leave out (RISC-V's
+/// `jal` is neither a call nor a branch to LLVM; its link register says).
+pub mod flag {
+    /// A branch (conditional or not; not a call or return).
+    pub const BRANCH: u16 = 1 << 0;
+    /// A call.
+    pub const CALL: u16 = 1 << 1;
+    /// A return.
+    pub const RETURN: u16 = 1 << 2;
+    /// An indirect branch.
+    pub const INDIRECT: u16 = 1 << 3;
+    /// Control never goes on to the next instruction.
+    pub const BARRIER: u16 = 1 << 4;
+    /// It ends a basic block.
+    pub const TERMINATOR: u16 = 1 << 5;
+    /// A trap.
+    pub const TRAP: u16 = 1 << 6;
+    /// It may read memory.
+    pub const LOAD: u16 = 1 << 7;
+    /// It may write memory.
+    pub const STORE: u16 = 1 << 8;
+    /// It has effects beyond its operands (system state).
+    pub const SIDE_EFFECTS: u16 = 1 << 9;
+    /// It may raise a floating-point exception.
+    pub const FP_EXCEPTION: u16 = 1 << 10;
+}
+
 /// An instruction: its LLVM name ([`Inst::name`]), size in bytes, decoder
 /// table, fixed bits, the features it needs (an index into the
-/// predicates), how many operands it writes, its syntax ([`Inst::asm`]),
-/// and its operands. (Made by [`inst!`].)
+/// predicates), how many operands it writes, its [`flag`]s, the registers
+/// it writes and reads implicitly, its memory operand, its syntax
+/// ([`Inst::asm`]), and its operands. (Made by [`inst!`].)
 #[derive(Debug)]
 pub struct Inst {
     /// Its name, then its syntax, in one string (one reference, not two:
@@ -364,6 +398,14 @@ pub struct Inst {
     pub pred: u16,
     pub mask: u64,
     pub value: u64,
+    /// Its [`flag`]s.
+    pub flags: u16,
+    /// The registers it writes, and reads, that no operand names.
+    pub implicit_defs: &'static [Reg],
+    pub implicit_uses: &'static [Reg],
+    /// Its memory operand, if it accesses memory through one: its base's
+    /// index among the operands, and its offset's (255: none).
+    pub memory: Option<(u8, u8)>,
     pub ops: &'static [Op],
 }
 
@@ -390,6 +432,10 @@ macro_rules! inst {
         value: $value:expr,
         pred: $pred:expr,
         defs: $defs:expr,
+        flags: $flags:expr,
+        implicit_defs: $implicit_defs:expr,
+        implicit_uses: $implicit_uses:expr,
+        memory: $memory:expr,
         asm: $asm:literal,
         ops: $ops:expr $(,)?
     } => {
@@ -405,6 +451,10 @@ macro_rules! inst {
             pred: $pred,
             mask: $mask,
             value: $value,
+            flags: $flags,
+            implicit_defs: $implicit_defs,
+            implicit_uses: $implicit_uses,
+            memory: $memory,
             ops: $ops,
         }
     };
@@ -614,13 +664,16 @@ impl Operand {
     }
 }
 
-/// A decoded instruction: which one, its size in bytes, and its operands
-/// (in LLVM's order: what it writes, then what it reads).
+/// A decoded instruction: which one, its size in bytes, its encoding, and
+/// its operands (in LLVM's order: what it writes, then what it reads).
 #[derive(Clone, Copy, Debug)]
 pub struct Instruction {
     target: &'static Target,
     index: u16,
     pub size: u8,
+    /// Its encoding (its `size` bytes' worth, the first byte the least
+    /// significant: as the target's byte order reads it).
+    pub word: u64,
     ops: [Operand; MAX_OPERANDS],
     count: u8,
 }
@@ -668,9 +721,10 @@ impl Instruction {
         &self.ops[..usize::from(self.count)]
     }
 
-    /// Its operand named `name` (as its syntax names it).
-    pub fn operand(&self, name: &str) -> Option<Operand> {
-        let i = self.inst().ops.iter().position(|o| o.name == name)?;
+    /// Its operand whose name is number `id` among its target's operand
+    /// names (a target's `operand_names` constants).
+    pub fn operand(&self, id: u8) -> Option<Operand> {
+        let i = self.inst().ops.iter().position(|o| o.id == id)?;
         self.operands().get(i).copied()
     }
 }
@@ -733,31 +787,31 @@ pub fn decode_from(
     None
 }
 
-/// `w`'s operands decoded as the instruction named `name` (LLVM's name),
+/// `w`'s operands decoded as instruction `index` (an opcode's number),
 /// whatever its fixed bits: for what a target's decoder chooses between by
 /// hand (LoongArch's `ud` and `amswap.w`, one encoding).
 pub fn decode_as(
     t: &'static Target,
-    name: &str,
+    index: u16,
     w: u64,
     rv64: bool,
     rve: bool,
 ) -> Option<Instruction> {
-    let index = t.instructions.iter().position(|i| i.name() == name)?;
-    let inst = &t.instructions[index];
-    decode_operands(t, u16::try_from(index).ok()?, inst, w, rv64, rve)
+    let inst = t.instructions.get(usize::from(index))?;
+    decode_operands(t, index, inst, w, rv64, rve)
 }
 
-/// An instruction of `t` (by its LLVM name) of `size` bytes with these
-/// operands, as a target's own decoding builds it (MIPS's `dext`, whose
-/// operands LLVM's decoder computes).
+/// Instruction `index` of `t` (an opcode's number), encoded `w` in `size`
+/// bytes, with these operands, as a target's own decoding builds it
+/// (MIPS's `dext`, whose operands LLVM's decoder computes).
 pub fn build(
     t: &'static Target,
-    name: &str,
+    index: u16,
+    w: u64,
     size: u8,
     operands: &[Operand],
 ) -> Option<Instruction> {
-    let index = t.instructions.iter().position(|i| i.name() == name)?;
+    t.instructions.get(usize::from(index))?;
     if operands.len() > MAX_OPERANDS {
         return None;
     }
@@ -765,8 +819,9 @@ pub fn build(
     ops[..operands.len()].copy_from_slice(operands);
     Some(Instruction {
         target: t,
-        index: u16::try_from(index).ok()?,
+        index,
         size,
+        word: w,
         ops,
         count: u8::try_from(operands.len()).ok()?,
     })
@@ -829,6 +884,7 @@ fn decode_operands(
         target: t,
         index,
         size: inst.size,
+        word: w,
         ops,
         count: u8::try_from(inst.ops.len()).ok()?,
     })
@@ -1141,11 +1197,13 @@ pub fn uncompress(i: &Instruction, features: &Features) -> Option<Instruction> {
                 Build::Imm(v) => Operand::Imm(v),
             };
         }
-        // (Its size stays the compressed one's: it's still that long.)
+        // (Its size and encoding stay the compressed one's: it's still
+        // those bytes.)
         return Some(Instruction {
             target: t,
             index: u.to,
             size: i.size,
+            word: i.word,
             ops,
             count: u8::try_from(u.build.len()).ok()?,
         });

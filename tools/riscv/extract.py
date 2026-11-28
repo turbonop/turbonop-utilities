@@ -53,6 +53,12 @@ class RiscV(tablegen.Extractor):
             or "vendor" in feature_record.lower()
         )
 
+    def memory_operands(self, r, names):
+        """A memory access's base written alone: `rs1`, every RISC-V
+        memory instruction's (atomics' `(rs1)`, vector loads' and
+        stores')."""
+        return (names.index("rs1"), None) if "rs1" in names else None
+
     def reg_of(self, name):
         """A register record's (file, number): X (GPRs, their FP views
         in Zfinx, pairs by their first), F, V (groups by their first)."""

@@ -3637,1326 +3637,1327 @@ pub static KINDS: &[Kind] = &[
 ];
 
 pub static INSTRUCTIONS: &[Inst] = &[
-    inst! { name: "ABSQ_S_PH", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000252, pred: 0, defs: 1, asm: "absq_s.ph\t$rd, $rt", ops: &OPS0 },
-    inst! { name: "ABSQ_S_QB", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000052, pred: 1, defs: 1, asm: "absq_s.qb\t$rd, $rt", ops: &OPS0 },
-    inst! { name: "ABSQ_S_W", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000452, pred: 0, defs: 1, asm: "absq_s.w\t$rd, $rt", ops: &OPS1 },
-    inst! { name: "ADD", size: 4, space: 9, mask: 0xfc0007ff, value: 0x20, pred: 2, defs: 1, asm: "add\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "ADDIUPC", size: 4, space: 3, mask: 0xfc180000, value: 0xec000000, pred: 3, defs: 1, asm: "addiupc\t$rs, $imm", ops: &OPS3 },
-    inst! { name: "ADDQH_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000218, pred: 1, defs: 1, asm: "addqh.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "ADDQH_R_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000298, pred: 1, defs: 1, asm: "addqh_r.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "ADDQH_R_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000498, pred: 1, defs: 1, asm: "addqh_r.w\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "ADDQH_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000418, pred: 1, defs: 1, asm: "addqh.w\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "ADDQ_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000290, pred: 0, defs: 1, asm: "addq.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "ADDQ_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000390, pred: 0, defs: 1, asm: "addq_s.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "ADDQ_S_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000590, pred: 0, defs: 1, asm: "addq_s.w\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "ADDR_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c00018, pred: 4, defs: 1, asm: "addr.ps\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "ADDSC", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000410, pred: 0, defs: 1, asm: "addsc\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "ADDS_A_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78800010, pred: 5, defs: 1, asm: "adds_a.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ADDS_A_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00010, pred: 5, defs: 1, asm: "adds_a.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "ADDS_A_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00010, pred: 5, defs: 1, asm: "adds_a.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "ADDS_A_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00010, pred: 5, defs: 1, asm: "adds_a.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "ADDS_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000010, pred: 5, defs: 1, asm: "adds_s.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ADDS_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600010, pred: 5, defs: 1, asm: "adds_s.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "ADDS_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200010, pred: 5, defs: 1, asm: "adds_s.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "ADDS_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400010, pred: 5, defs: 1, asm: "adds_s.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "ADDS_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79800010, pred: 5, defs: 1, asm: "adds_u.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ADDS_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e00010, pred: 5, defs: 1, asm: "adds_u.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "ADDS_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a00010, pred: 5, defs: 1, asm: "adds_u.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "ADDS_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00010, pred: 5, defs: 1, asm: "adds_u.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "ADDUH_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000018, pred: 1, defs: 1, asm: "adduh.qb\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "ADDUH_R_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000098, pred: 1, defs: 1, asm: "adduh_r.qb\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "ADDU_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000210, pred: 1, defs: 1, asm: "addu.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "ADDU_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000010, pred: 0, defs: 1, asm: "addu.qb\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "ADDU_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000310, pred: 1, defs: 1, asm: "addu_s.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "ADDU_S_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000110, pred: 0, defs: 1, asm: "addu_s.qb\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "ADDVI_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000006, pred: 5, defs: 1, asm: "addvi.b\t$wd, $ws, $imm", ops: &OPS10 },
-    inst! { name: "ADDVI_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600006, pred: 5, defs: 1, asm: "addvi.d\t$wd, $ws, $imm", ops: &OPS11 },
-    inst! { name: "ADDVI_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200006, pred: 5, defs: 1, asm: "addvi.h\t$wd, $ws, $imm", ops: &OPS12 },
-    inst! { name: "ADDVI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400006, pred: 5, defs: 1, asm: "addvi.w\t$wd, $ws, $imm", ops: &OPS13 },
-    inst! { name: "ADDV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7800000e, pred: 5, defs: 1, asm: "addv.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ADDV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860000e, pred: 5, defs: 1, asm: "addv.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "ADDV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7820000e, pred: 5, defs: 1, asm: "addv.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "ADDV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840000e, pred: 5, defs: 1, asm: "addv.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "ADDWC", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000450, pred: 0, defs: 1, asm: "addwc\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "ADD_A_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000010, pred: 5, defs: 1, asm: "add_a.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ADD_A_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600010, pred: 5, defs: 1, asm: "add_a.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "ADD_A_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200010, pred: 5, defs: 1, asm: "add_a.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "ADD_A_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400010, pred: 5, defs: 1, asm: "add_a.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "ADDi", size: 4, space: 9, mask: 0xfc000000, value: 0x20000000, pred: 6, defs: 1, asm: "addi\t$rt, $rs, $imm16", ops: &OPS14 },
-    inst! { name: "ADDiu", size: 4, space: 9, mask: 0xfc000000, value: 0x24000000, pred: 2, defs: 1, asm: "addiu\t$rt, $rs, $imm16", ops: &OPS14 },
-    inst! { name: "ADDu", size: 4, space: 9, mask: 0xfc0007ff, value: 0x21, pred: 2, defs: 1, asm: "addu\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "ALIGN", size: 4, space: 3, mask: 0xfc00073f, value: 0x7c000220, pred: 3, defs: 1, asm: "align\t$rd, $rs, $rt, $bp", ops: &OPS15 },
-    inst! { name: "ALUIPC", size: 4, space: 3, mask: 0xfc1f0000, value: 0xec1f0000, pred: 3, defs: 1, asm: "aluipc\t$rs, $imm", ops: &OPS16 },
-    inst! { name: "AND", size: 4, space: 9, mask: 0xfc0007ff, value: 0x24, pred: 2, defs: 1, asm: "and\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "ANDI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x78000000, pred: 5, defs: 1, asm: "andi.b\t$wd, $ws, $u8", ops: &OPS17 },
-    inst! { name: "AND_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x7800001e, pred: 5, defs: 1, asm: "and.v\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ANDi", size: 4, space: 9, mask: 0xfc000000, value: 0x30000000, pred: 2, defs: 1, asm: "andi\t$rt, $rs, $imm16", ops: &OPS18 },
-    inst! { name: "APPEND", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000031, pred: 1, defs: 1, asm: "append\t$rt, $rs, $sa", ops: &OPS19 },
-    inst! { name: "ASUB_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a000011, pred: 5, defs: 1, asm: "asub_s.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ASUB_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600011, pred: 5, defs: 1, asm: "asub_s.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "ASUB_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200011, pred: 5, defs: 1, asm: "asub_s.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "ASUB_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400011, pred: 5, defs: 1, asm: "asub_s.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "ASUB_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a800011, pred: 5, defs: 1, asm: "asub_u.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ASUB_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00011, pred: 5, defs: 1, asm: "asub_u.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "ASUB_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00011, pred: 5, defs: 1, asm: "asub_u.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "ASUB_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00011, pred: 5, defs: 1, asm: "asub_u.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "AUI", size: 4, space: 3, mask: 0xfc000000, value: 0x3c000000, pred: 3, defs: 1, asm: "aui\t$rt, $rs, $imm", ops: &OPS20 },
-    inst! { name: "AUIPC", size: 4, space: 3, mask: 0xfc1f0000, value: 0xec1e0000, pred: 3, defs: 1, asm: "auipc\t$rs, $imm", ops: &OPS16 },
-    inst! { name: "AVER_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b000010, pred: 5, defs: 1, asm: "aver_s.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "AVER_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b600010, pred: 5, defs: 1, asm: "aver_s.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "AVER_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b200010, pred: 5, defs: 1, asm: "aver_s.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "AVER_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b400010, pred: 5, defs: 1, asm: "aver_s.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "AVER_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b800010, pred: 5, defs: 1, asm: "aver_u.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "AVER_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be00010, pred: 5, defs: 1, asm: "aver_u.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "AVER_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba00010, pred: 5, defs: 1, asm: "aver_u.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "AVER_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc00010, pred: 5, defs: 1, asm: "aver_u.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "AVE_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a000010, pred: 5, defs: 1, asm: "ave_s.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "AVE_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600010, pred: 5, defs: 1, asm: "ave_s.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "AVE_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200010, pred: 5, defs: 1, asm: "ave_s.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "AVE_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400010, pred: 5, defs: 1, asm: "ave_s.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "AVE_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a800010, pred: 5, defs: 1, asm: "ave_u.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "AVE_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00010, pred: 5, defs: 1, asm: "ave_u.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "AVE_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00010, pred: 5, defs: 1, asm: "ave_u.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "AVE_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00010, pred: 5, defs: 1, asm: "ave_u.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "BADDu", size: 4, space: 5, mask: 0xfc0007ff, value: 0x70000028, pred: 7, defs: 1, asm: "baddu\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "BAL", size: 4, space: 3, mask: 0xffff0000, value: 0x4110000, pred: 3, defs: 0, asm: "bal\t$offset", ops: &OPS22 },
-    inst! { name: "BALC", size: 4, space: 3, mask: 0xfc000000, value: 0xe8000000, pred: 3, defs: 0, asm: "balc\t$offset", ops: &OPS23 },
-    inst! { name: "BALIGN", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000431, pred: 1, defs: 1, asm: "balign\t$rt, $rs, $sa", ops: &OPS24 },
-    inst! { name: "BBIT0", size: 4, space: 5, mask: 0xfc000000, value: 0xc8000000, pred: 7, defs: 0, asm: "bbit0\t$rs, $p, $offset", ops: &OPS25 },
-    inst! { name: "BBIT032", size: 4, space: 5, mask: 0xfc000000, value: 0xd8000000, pred: 7, defs: 0, asm: "bbit032\t$rs, $p, $offset", ops: &OPS26 },
-    inst! { name: "BBIT1", size: 4, space: 5, mask: 0xfc000000, value: 0xe8000000, pred: 7, defs: 0, asm: "bbit1\t$rs, $p, $offset", ops: &OPS25 },
-    inst! { name: "BBIT132", size: 4, space: 5, mask: 0xfc000000, value: 0xf8000000, pred: 7, defs: 0, asm: "bbit132\t$rs, $p, $offset", ops: &OPS26 },
-    inst! { name: "BC", size: 4, space: 3, mask: 0xfc000000, value: 0xc8000000, pred: 8, defs: 0, asm: "bc\t$offset", ops: &OPS23 },
-    inst! { name: "BC1EQZ", size: 4, space: 3, mask: 0xffe00000, value: 0x45200000, pred: 9, defs: 0, asm: "bc1eqz $ft, $offset", ops: &OPS27 },
-    inst! { name: "BC1F", size: 4, space: 9, mask: 0xffe30000, value: 0x45000000, pred: 10, defs: 0, asm: "bc1f\t$fcc, $offset", ops: &OPS28 },
-    inst! { name: "BC1FL", size: 4, space: 9, mask: 0xffe30000, value: 0x45020000, pred: 11, defs: 0, asm: "bc1fl\t$fcc, $offset", ops: &OPS28 },
-    inst! { name: "BC1NEZ", size: 4, space: 3, mask: 0xffe00000, value: 0x45a00000, pred: 9, defs: 0, asm: "bc1nez $ft, $offset", ops: &OPS27 },
-    inst! { name: "BC1T", size: 4, space: 9, mask: 0xffe30000, value: 0x45010000, pred: 10, defs: 0, asm: "bc1t\t$fcc, $offset", ops: &OPS28 },
-    inst! { name: "BC1TL", size: 4, space: 9, mask: 0xffe30000, value: 0x45030000, pred: 11, defs: 0, asm: "bc1tl\t$fcc, $offset", ops: &OPS28 },
-    inst! { name: "BC2EQZ", size: 4, space: 3, mask: 0xffe00000, value: 0x49200000, pred: 8, defs: 0, asm: "bc2eqz $ct, $offset", ops: &OPS29 },
-    inst! { name: "BC2NEZ", size: 4, space: 3, mask: 0xffe00000, value: 0x49a00000, pred: 8, defs: 0, asm: "bc2nez $ct, $offset", ops: &OPS29 },
-    inst! { name: "BCLRI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x79f00009, pred: 5, defs: 1, asm: "bclri.b\t$wd, $ws, $m", ops: &OPS30 },
-    inst! { name: "BCLRI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x79800009, pred: 5, defs: 1, asm: "bclri.d\t$wd, $ws, $m", ops: &OPS31 },
-    inst! { name: "BCLRI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x79e00009, pred: 5, defs: 1, asm: "bclri.h\t$wd, $ws, $m", ops: &OPS32 },
-    inst! { name: "BCLRI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00009, pred: 5, defs: 1, asm: "bclri.w\t$wd, $ws, $m", ops: &OPS33 },
-    inst! { name: "BCLR_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7980000d, pred: 5, defs: 1, asm: "bclr.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "BCLR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e0000d, pred: 5, defs: 1, asm: "bclr.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "BCLR_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a0000d, pred: 5, defs: 1, asm: "bclr.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "BCLR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c0000d, pred: 5, defs: 1, asm: "bclr.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "BEQ", size: 4, space: 9, mask: 0xfc000000, value: 0x10000000, pred: 2, defs: 0, asm: "beq\t$rs, $rt, $offset", ops: &OPS34 },
-    inst! { name: "BEQC", size: 4, space: 3, mask: 0xfc000000, value: 0x20000000, pred: 8, defs: 0, asm: "beqc\t$rs, $rt, $offset", ops: &OPS34 },
-    inst! { name: "BEQC64", size: 4, space: 1, mask: 0xfc000000, value: 0x20000000, pred: 12, defs: 0, asm: "beqc\t$rs, $rt, $offset", ops: &OPS35 },
-    inst! { name: "BEQL", size: 4, space: 9, mask: 0xfc000000, value: 0x50000000, pred: 13, defs: 0, asm: "beql\t$rs, $rt, $offset", ops: &OPS34 },
-    inst! { name: "BEQZALC", size: 4, space: 10, mask: 0xffe00000, value: 0x20000000, pred: 8, defs: 0, asm: "beqzalc\t$rt, $offset", ops: &OPS36 },
-    inst! { name: "BEQZC", size: 4, space: 3, mask: 0xfc000000, value: 0xd8000000, pred: 8, defs: 0, asm: "beqzc\t$rs, $offset", ops: &OPS37 },
-    inst! { name: "BEQZC64", size: 4, space: 1, mask: 0xfc000000, value: 0xd8000000, pred: 12, defs: 0, asm: "beqzc\t$rs, $offset", ops: &OPS38 },
-    inst! { name: "BGEC", size: 4, space: 10, mask: 0xfc000000, value: 0x58000000, pred: 8, defs: 0, asm: "bgec\t$rs, $rt, $offset", ops: &OPS34 },
-    inst! { name: "BGEC64", size: 4, space: 1, mask: 0xfc000000, value: 0x58000000, pred: 12, defs: 0, asm: "bgec\t$rs, $rt, $offset", ops: &OPS35 },
-    inst! { name: "BGEUC", size: 4, space: 10, mask: 0xfc000000, value: 0x18000000, pred: 8, defs: 0, asm: "bgeuc\t$rs, $rt, $offset", ops: &OPS34 },
-    inst! { name: "BGEUC64", size: 4, space: 1, mask: 0xfc000000, value: 0x18000000, pred: 12, defs: 0, asm: "bgeuc\t$rs, $rt, $offset", ops: &OPS35 },
-    inst! { name: "BGEZ", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4010000, pred: 2, defs: 0, asm: "bgez\t$rs, $offset", ops: &OPS39 },
-    inst! { name: "BGEZAL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4110000, pred: 6, defs: 0, asm: "bgezal\t$rs, $offset", ops: &OPS39 },
-    inst! { name: "BGEZALC", size: 4, space: 3, mask: 0xfc000000, value: 0x18000000, pred: 8, defs: 0, asm: "bgezalc\t$rt, $offset", ops: &OPS40 },
-    inst! { name: "BGEZALL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4130000, pred: 13, defs: 0, asm: "bgezall\t$rs, $offset", ops: &OPS39 },
-    inst! { name: "BGEZC", size: 4, space: 3, mask: 0xfc000000, value: 0x58000000, pred: 8, defs: 0, asm: "bgezc\t$rt, $offset", ops: &OPS40 },
-    inst! { name: "BGEZC_MMR6", size: 4, space: 3, mask: 0xfc000000, value: 0xf4000000, pred: 14, defs: 0, asm: "bgezc\t$rt, $offset", ops: &OPS41 },
-    inst! { name: "BGEZL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4030000, pred: 13, defs: 0, asm: "bgezl\t$rs, $offset", ops: &OPS39 },
-    inst! { name: "BGTZ", size: 4, space: 9, mask: 0xfc1f0000, value: 0x1c000000, pred: 2, defs: 0, asm: "bgtz\t$rs, $offset", ops: &OPS39 },
-    inst! { name: "BGTZALC", size: 4, space: 10, mask: 0xffe00000, value: 0x1c000000, pred: 8, defs: 0, asm: "bgtzalc\t$rt, $offset", ops: &OPS36 },
-    inst! { name: "BGTZC", size: 4, space: 10, mask: 0xffe00000, value: 0x5c000000, pred: 8, defs: 0, asm: "bgtzc\t$rt, $offset", ops: &OPS36 },
-    inst! { name: "BGTZC64", size: 4, space: 1, mask: 0xffe00000, value: 0x5c000000, pred: 12, defs: 0, asm: "bgtzc\t$rt, $offset", ops: &OPS42 },
-    inst! { name: "BGTZC_MMR6", size: 4, space: 3, mask: 0xfc1f0000, value: 0xd4000000, pred: 14, defs: 0, asm: "bgtzc\t$rt, $offset", ops: &OPS43 },
-    inst! { name: "BGTZL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x5c000000, pred: 13, defs: 0, asm: "bgtzl\t$rs, $offset", ops: &OPS39 },
-    inst! { name: "BINSLI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x7b700009, pred: 5, defs: 1, asm: "binsli.b\t$wd, $ws, $m", ops: &OPS44 },
-    inst! { name: "BINSLI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7b000009, pred: 5, defs: 1, asm: "binsli.d\t$wd, $ws, $m", ops: &OPS45 },
-    inst! { name: "BINSLI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x7b600009, pred: 5, defs: 1, asm: "binsli.h\t$wd, $ws, $m", ops: &OPS46 },
-    inst! { name: "BINSLI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b400009, pred: 5, defs: 1, asm: "binsli.w\t$wd, $ws, $m", ops: &OPS47 },
-    inst! { name: "BINSL_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b00000d, pred: 5, defs: 1, asm: "binsl.b\t$wd, $ws, $wt", ops: &OPS48 },
-    inst! { name: "BINSL_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b60000d, pred: 5, defs: 1, asm: "binsl.d\t$wd, $ws, $wt", ops: &OPS49 },
-    inst! { name: "BINSL_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b20000d, pred: 5, defs: 1, asm: "binsl.h\t$wd, $ws, $wt", ops: &OPS50 },
-    inst! { name: "BINSL_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b40000d, pred: 5, defs: 1, asm: "binsl.w\t$wd, $ws, $wt", ops: &OPS51 },
-    inst! { name: "BINSRI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x7bf00009, pred: 5, defs: 1, asm: "binsri.b\t$wd, $ws, $m", ops: &OPS44 },
-    inst! { name: "BINSRI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7b800009, pred: 5, defs: 1, asm: "binsri.d\t$wd, $ws, $m", ops: &OPS45 },
-    inst! { name: "BINSRI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x7be00009, pred: 5, defs: 1, asm: "binsri.h\t$wd, $ws, $m", ops: &OPS46 },
-    inst! { name: "BINSRI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc00009, pred: 5, defs: 1, asm: "binsri.w\t$wd, $ws, $m", ops: &OPS47 },
-    inst! { name: "BINSR_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b80000d, pred: 5, defs: 1, asm: "binsr.b\t$wd, $ws, $wt", ops: &OPS48 },
-    inst! { name: "BINSR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be0000d, pred: 5, defs: 1, asm: "binsr.d\t$wd, $ws, $wt", ops: &OPS49 },
-    inst! { name: "BINSR_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba0000d, pred: 5, defs: 1, asm: "binsr.h\t$wd, $ws, $wt", ops: &OPS50 },
-    inst! { name: "BINSR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc0000d, pred: 5, defs: 1, asm: "binsr.w\t$wd, $ws, $wt", ops: &OPS51 },
-    inst! { name: "BITREV", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c0006d2, pred: 0, defs: 1, asm: "bitrev\t$rd, $rt", ops: &OPS1 },
-    inst! { name: "BITSWAP", size: 4, space: 3, mask: 0xffe007ff, value: 0x7c000020, pred: 3, defs: 1, asm: "bitswap\t$rd, $rt", ops: &OPS1 },
-    inst! { name: "BLEZ", size: 4, space: 9, mask: 0xfc1f0000, value: 0x18000000, pred: 2, defs: 0, asm: "blez\t$rs, $offset", ops: &OPS39 },
-    inst! { name: "BLEZALC", size: 4, space: 10, mask: 0xffe00000, value: 0x18000000, pred: 8, defs: 0, asm: "blezalc\t$rt, $offset", ops: &OPS36 },
-    inst! { name: "BLEZC", size: 4, space: 10, mask: 0xffe00000, value: 0x58000000, pred: 8, defs: 0, asm: "blezc\t$rt, $offset", ops: &OPS36 },
-    inst! { name: "BLEZC64", size: 4, space: 1, mask: 0xffe00000, value: 0x58000000, pred: 12, defs: 0, asm: "blezc\t$rt, $offset", ops: &OPS42 },
-    inst! { name: "BLEZC_MMR6", size: 4, space: 3, mask: 0xfc1f0000, value: 0xf4000000, pred: 14, defs: 0, asm: "blezc\t$rt, $offset", ops: &OPS43 },
-    inst! { name: "BLEZL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x58000000, pred: 13, defs: 0, asm: "blezl\t$rs, $offset", ops: &OPS39 },
-    inst! { name: "BLTC", size: 4, space: 10, mask: 0xfc000000, value: 0x5c000000, pred: 8, defs: 0, asm: "bltc\t$rs, $rt, $offset", ops: &OPS34 },
-    inst! { name: "BLTC64", size: 4, space: 1, mask: 0xfc000000, value: 0x5c000000, pred: 12, defs: 0, asm: "bltc\t$rs, $rt, $offset", ops: &OPS35 },
-    inst! { name: "BLTUC", size: 4, space: 10, mask: 0xfc000000, value: 0x1c000000, pred: 8, defs: 0, asm: "bltuc\t$rs, $rt, $offset", ops: &OPS34 },
-    inst! { name: "BLTUC64", size: 4, space: 1, mask: 0xfc000000, value: 0x1c000000, pred: 12, defs: 0, asm: "bltuc\t$rs, $rt, $offset", ops: &OPS35 },
-    inst! { name: "BLTZ", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4000000, pred: 2, defs: 0, asm: "bltz\t$rs, $offset", ops: &OPS39 },
-    inst! { name: "BLTZAL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4100000, pred: 6, defs: 0, asm: "bltzal\t$rs, $offset", ops: &OPS39 },
-    inst! { name: "BLTZALC", size: 4, space: 3, mask: 0xfc000000, value: 0x1c000000, pred: 8, defs: 0, asm: "bltzalc\t$rt, $offset", ops: &OPS40 },
-    inst! { name: "BLTZALL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4120000, pred: 13, defs: 0, asm: "bltzall\t$rs, $offset", ops: &OPS39 },
-    inst! { name: "BLTZC", size: 4, space: 3, mask: 0xfc000000, value: 0x5c000000, pred: 8, defs: 0, asm: "bltzc\t$rt, $offset", ops: &OPS40 },
-    inst! { name: "BLTZC_MMR6", size: 4, space: 3, mask: 0xfc000000, value: 0xd4000000, pred: 14, defs: 0, asm: "bltzc\t$rt, $offset", ops: &OPS41 },
-    inst! { name: "BLTZL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4020000, pred: 13, defs: 0, asm: "bltzl\t$rs, $offset", ops: &OPS39 },
-    inst! { name: "BMNZI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x78000001, pred: 5, defs: 1, asm: "bmnzi.b\t$wd, $ws, $u8", ops: &OPS52 },
-    inst! { name: "BMNZ_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x7880001e, pred: 5, defs: 1, asm: "bmnz.v\t$wd, $ws, $wt", ops: &OPS48 },
-    inst! { name: "BMZI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x79000001, pred: 5, defs: 1, asm: "bmzi.b\t$wd, $ws, $u8", ops: &OPS52 },
-    inst! { name: "BMZ_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a0001e, pred: 5, defs: 1, asm: "bmz.v\t$wd, $ws, $wt", ops: &OPS48 },
-    inst! { name: "BNE", size: 4, space: 9, mask: 0xfc000000, value: 0x14000000, pred: 2, defs: 0, asm: "bne\t$rs, $rt, $offset", ops: &OPS34 },
-    inst! { name: "BNEC", size: 4, space: 3, mask: 0xfc000000, value: 0x60000000, pred: 8, defs: 0, asm: "bnec\t$rs, $rt, $offset", ops: &OPS34 },
-    inst! { name: "BNEC64", size: 4, space: 1, mask: 0xfc000000, value: 0x60000000, pred: 12, defs: 0, asm: "bnec\t$rs, $rt, $offset", ops: &OPS35 },
-    inst! { name: "BNEGI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x7af00009, pred: 5, defs: 1, asm: "bnegi.b\t$wd, $ws, $m", ops: &OPS30 },
-    inst! { name: "BNEGI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7a800009, pred: 5, defs: 1, asm: "bnegi.d\t$wd, $ws, $m", ops: &OPS31 },
-    inst! { name: "BNEGI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x7ae00009, pred: 5, defs: 1, asm: "bnegi.h\t$wd, $ws, $m", ops: &OPS32 },
-    inst! { name: "BNEGI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00009, pred: 5, defs: 1, asm: "bnegi.w\t$wd, $ws, $m", ops: &OPS33 },
-    inst! { name: "BNEG_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a80000d, pred: 5, defs: 1, asm: "bneg.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "BNEG_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae0000d, pred: 5, defs: 1, asm: "bneg.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "BNEG_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa0000d, pred: 5, defs: 1, asm: "bneg.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "BNEG_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac0000d, pred: 5, defs: 1, asm: "bneg.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "BNEL", size: 4, space: 9, mask: 0xfc000000, value: 0x54000000, pred: 13, defs: 0, asm: "bnel\t$rs, $rt, $offset", ops: &OPS34 },
-    inst! { name: "BNEZALC", size: 4, space: 10, mask: 0xffe00000, value: 0x60000000, pred: 8, defs: 0, asm: "bnezalc\t$rt, $offset", ops: &OPS36 },
-    inst! { name: "BNEZC", size: 4, space: 3, mask: 0xfc000000, value: 0xf8000000, pred: 8, defs: 0, asm: "bnezc\t$rs, $offset", ops: &OPS37 },
-    inst! { name: "BNEZC64", size: 4, space: 1, mask: 0xfc000000, value: 0xf8000000, pred: 12, defs: 0, asm: "bnezc\t$rs, $offset", ops: &OPS38 },
-    inst! { name: "BNVC", size: 4, space: 10, mask: 0xfc000000, value: 0x60000000, pred: 8, defs: 0, asm: "bnvc\t$rs, $rt, $offset", ops: &OPS34 },
-    inst! { name: "BNZ_B", size: 4, space: 9, mask: 0xffe00000, value: 0x47800000, pred: 5, defs: 0, asm: "bnz.b\t$wt, $offset", ops: &OPS53 },
-    inst! { name: "BNZ_D", size: 4, space: 9, mask: 0xffe00000, value: 0x47e00000, pred: 5, defs: 0, asm: "bnz.d\t$wt, $offset", ops: &OPS54 },
-    inst! { name: "BNZ_H", size: 4, space: 9, mask: 0xffe00000, value: 0x47a00000, pred: 5, defs: 0, asm: "bnz.h\t$wt, $offset", ops: &OPS55 },
-    inst! { name: "BNZ_V", size: 4, space: 9, mask: 0xffe00000, value: 0x45e00000, pred: 5, defs: 0, asm: "bnz.v\t$wt, $offset", ops: &OPS53 },
-    inst! { name: "BNZ_W", size: 4, space: 9, mask: 0xffe00000, value: 0x47c00000, pred: 5, defs: 0, asm: "bnz.w\t$wt, $offset", ops: &OPS56 },
-    inst! { name: "BOVC", size: 4, space: 10, mask: 0xfc000000, value: 0x20000000, pred: 8, defs: 0, asm: "bovc\t$rs, $rt, $offset", ops: &OPS34 },
-    inst! { name: "BPOSGE32", size: 4, space: 9, mask: 0xffff0000, value: 0x41c0000, pred: 15, defs: 0, asm: "bposge32\t$offset", ops: &OPS22 },
-    inst! { name: "BREAK", size: 4, space: 9, mask: 0xfc00003f, value: 0xd, pred: 2, defs: 0, asm: "break\t$code_1, $code_2", ops: &OPS57 },
-    inst! { name: "BSELI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x7a000001, pred: 5, defs: 1, asm: "bseli.b\t$wd, $ws, $u8", ops: &OPS52 },
-    inst! { name: "BSEL_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0001e, pred: 5, defs: 1, asm: "bsel.v\t$wd, $ws, $wt", ops: &OPS48 },
-    inst! { name: "BSETI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x7a700009, pred: 5, defs: 1, asm: "bseti.b\t$wd, $ws, $m", ops: &OPS30 },
-    inst! { name: "BSETI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7a000009, pred: 5, defs: 1, asm: "bseti.d\t$wd, $ws, $m", ops: &OPS31 },
-    inst! { name: "BSETI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x7a600009, pred: 5, defs: 1, asm: "bseti.h\t$wd, $ws, $m", ops: &OPS32 },
-    inst! { name: "BSETI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400009, pred: 5, defs: 1, asm: "bseti.w\t$wd, $ws, $m", ops: &OPS33 },
-    inst! { name: "BSET_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a00000d, pred: 5, defs: 1, asm: "bset.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "BSET_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a60000d, pred: 5, defs: 1, asm: "bset.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "BSET_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a20000d, pred: 5, defs: 1, asm: "bset.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "BSET_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a40000d, pred: 5, defs: 1, asm: "bset.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "BZ_B", size: 4, space: 9, mask: 0xffe00000, value: 0x47000000, pred: 5, defs: 0, asm: "bz.b\t$wt, $offset", ops: &OPS53 },
-    inst! { name: "BZ_D", size: 4, space: 9, mask: 0xffe00000, value: 0x47600000, pred: 5, defs: 0, asm: "bz.d\t$wt, $offset", ops: &OPS54 },
-    inst! { name: "BZ_H", size: 4, space: 9, mask: 0xffe00000, value: 0x47200000, pred: 5, defs: 0, asm: "bz.h\t$wt, $offset", ops: &OPS55 },
-    inst! { name: "BZ_V", size: 4, space: 9, mask: 0xffe00000, value: 0x45600000, pred: 5, defs: 0, asm: "bz.v\t$wt, $offset", ops: &OPS53 },
-    inst! { name: "BZ_W", size: 4, space: 9, mask: 0xffe00000, value: 0x47400000, pred: 5, defs: 0, asm: "bz.w\t$wt, $offset", ops: &OPS56 },
-    inst! { name: "CACHE", size: 4, space: 9, mask: 0xfc000000, value: 0xbc000000, pred: 16, defs: 0, asm: "cache\t$hint, ${offset}(${base})", ops: &OPS58 },
-    inst! { name: "CACHEE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00001b, pred: 17, defs: 0, asm: "cachee\t$hint, ${offset}(${base})", ops: &OPS59 },
-    inst! { name: "CACHE_R6", size: 4, space: 3, mask: 0xfc00007f, value: 0x7c000025, pred: 8, defs: 0, asm: "cache\t$hint, ${offset}(${base})", ops: &OPS59 },
-    inst! { name: "CEIL_L_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x4620000a, pred: 18, defs: 1, asm: "ceil.l.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "CEIL_L_S", size: 4, space: 8, mask: 0xffff003f, value: 0x4600000a, pred: 19, defs: 1, asm: "ceil.l.s\t$fd, $fs", ops: &OPS61 },
-    inst! { name: "CEIL_W_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x4620000e, pred: 20, defs: 1, asm: "ceil.w.d\t$fd, $fs", ops: &OPS62 },
-    inst! { name: "CEIL_W_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x4620000e, pred: 19, defs: 1, asm: "ceil.w.d\t$fd, $fs", ops: &OPS63 },
-    inst! { name: "CEIL_W_S", size: 4, space: 9, mask: 0xffff003f, value: 0x4600000e, pred: 21, defs: 1, asm: "ceil.w.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "CEQI_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000007, pred: 5, defs: 1, asm: "ceqi.b\t$wd, $ws, $imm", ops: &OPS65 },
-    inst! { name: "CEQI_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600007, pred: 5, defs: 1, asm: "ceqi.d\t$wd, $ws, $imm", ops: &OPS66 },
-    inst! { name: "CEQI_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200007, pred: 5, defs: 1, asm: "ceqi.h\t$wd, $ws, $imm", ops: &OPS67 },
-    inst! { name: "CEQI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400007, pred: 5, defs: 1, asm: "ceqi.w\t$wd, $ws, $imm", ops: &OPS68 },
-    inst! { name: "CEQ_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7800000f, pred: 5, defs: 1, asm: "ceq.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "CEQ_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860000f, pred: 5, defs: 1, asm: "ceq.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "CEQ_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7820000f, pred: 5, defs: 1, asm: "ceq.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "CEQ_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840000f, pred: 5, defs: 1, asm: "ceq.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "CFC1", size: 4, space: 9, mask: 0xffe007ff, value: 0x44400000, pred: 22, defs: 1, asm: "cfc1\t$rt, $fs", ops: &OPS69 },
-    inst! { name: "CFCMSA", size: 4, space: 9, mask: 0xffff003f, value: 0x787e0019, pred: 5, defs: 1, asm: "cfcmsa\t$rd, $cs", ops: &OPS70 },
-    inst! { name: "CINS", size: 4, space: 5, mask: 0xfc00003f, value: 0x70000032, pred: 23, defs: 1, asm: "cins\t$rt, $rs, $pos, $lenm1", ops: &OPS71 },
-    inst! { name: "CINS32", size: 4, space: 5, mask: 0xfc00003f, value: 0x70000033, pred: 23, defs: 1, asm: "cins32\t$rt, $rs, $pos, $lenm1", ops: &OPS71 },
-    inst! { name: "CLASS_D", size: 4, space: 3, mask: 0xffff003f, value: 0x4620001b, pred: 9, defs: 1, asm: "class.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "CLASS_S", size: 4, space: 3, mask: 0xffff003f, value: 0x4600001b, pred: 9, defs: 1, asm: "class.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "CLEI_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a000007, pred: 5, defs: 1, asm: "clei_s.b\t$wd, $ws, $imm", ops: &OPS65 },
-    inst! { name: "CLEI_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600007, pred: 5, defs: 1, asm: "clei_s.d\t$wd, $ws, $imm", ops: &OPS66 },
-    inst! { name: "CLEI_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200007, pred: 5, defs: 1, asm: "clei_s.h\t$wd, $ws, $imm", ops: &OPS67 },
-    inst! { name: "CLEI_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400007, pred: 5, defs: 1, asm: "clei_s.w\t$wd, $ws, $imm", ops: &OPS68 },
-    inst! { name: "CLEI_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a800007, pred: 5, defs: 1, asm: "clei_u.b\t$wd, $ws, $imm", ops: &OPS10 },
-    inst! { name: "CLEI_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00007, pred: 5, defs: 1, asm: "clei_u.d\t$wd, $ws, $imm", ops: &OPS11 },
-    inst! { name: "CLEI_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00007, pred: 5, defs: 1, asm: "clei_u.h\t$wd, $ws, $imm", ops: &OPS12 },
-    inst! { name: "CLEI_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00007, pred: 5, defs: 1, asm: "clei_u.w\t$wd, $ws, $imm", ops: &OPS13 },
-    inst! { name: "CLE_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a00000f, pred: 5, defs: 1, asm: "cle_s.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "CLE_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a60000f, pred: 5, defs: 1, asm: "cle_s.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "CLE_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a20000f, pred: 5, defs: 1, asm: "cle_s.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "CLE_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a40000f, pred: 5, defs: 1, asm: "cle_s.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "CLE_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a80000f, pred: 5, defs: 1, asm: "cle_u.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "CLE_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae0000f, pred: 5, defs: 1, asm: "cle_u.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "CLE_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa0000f, pred: 5, defs: 1, asm: "cle_u.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "CLE_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac0000f, pred: 5, defs: 1, asm: "cle_u.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "CLO", size: 4, space: 9, mask: 0xfc0007ff, value: 0x70000021, pred: 24, defs: 1, asm: "clo\t$rd, $rs", ops: &OPS72 },
-    inst! { name: "CLO_R6", size: 4, space: 3, mask: 0xfc1f07ff, value: 0x51, pred: 3, defs: 1, asm: "clo\t$rd, $rs", ops: &OPS73 },
-    inst! { name: "CLTI_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000007, pred: 5, defs: 1, asm: "clti_s.b\t$wd, $ws, $imm", ops: &OPS65 },
-    inst! { name: "CLTI_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600007, pred: 5, defs: 1, asm: "clti_s.d\t$wd, $ws, $imm", ops: &OPS66 },
-    inst! { name: "CLTI_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200007, pred: 5, defs: 1, asm: "clti_s.h\t$wd, $ws, $imm", ops: &OPS67 },
-    inst! { name: "CLTI_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400007, pred: 5, defs: 1, asm: "clti_s.w\t$wd, $ws, $imm", ops: &OPS68 },
-    inst! { name: "CLTI_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79800007, pred: 5, defs: 1, asm: "clti_u.b\t$wd, $ws, $imm", ops: &OPS10 },
-    inst! { name: "CLTI_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e00007, pred: 5, defs: 1, asm: "clti_u.d\t$wd, $ws, $imm", ops: &OPS11 },
-    inst! { name: "CLTI_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a00007, pred: 5, defs: 1, asm: "clti_u.h\t$wd, $ws, $imm", ops: &OPS12 },
-    inst! { name: "CLTI_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00007, pred: 5, defs: 1, asm: "clti_u.w\t$wd, $ws, $imm", ops: &OPS13 },
-    inst! { name: "CLT_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7900000f, pred: 5, defs: 1, asm: "clt_s.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "CLT_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7960000f, pred: 5, defs: 1, asm: "clt_s.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "CLT_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7920000f, pred: 5, defs: 1, asm: "clt_s.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "CLT_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940000f, pred: 5, defs: 1, asm: "clt_s.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "CLT_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7980000f, pred: 5, defs: 1, asm: "clt_u.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "CLT_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e0000f, pred: 5, defs: 1, asm: "clt_u.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "CLT_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a0000f, pred: 5, defs: 1, asm: "clt_u.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "CLT_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c0000f, pred: 5, defs: 1, asm: "clt_u.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "CLZ", size: 4, space: 9, mask: 0xfc0007ff, value: 0x70000020, pred: 24, defs: 1, asm: "clz\t$rd, $rs", ops: &OPS72 },
-    inst! { name: "CLZ_R6", size: 4, space: 3, mask: 0xfc1f07ff, value: 0x50, pred: 3, defs: 1, asm: "clz\t$rd, $rs", ops: &OPS73 },
-    inst! { name: "CMPGDU_EQ_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000611, pred: 1, defs: 1, asm: "cmpgdu.eq.qb\t$rd, $rs, $rt", ops: &OPS74 },
-    inst! { name: "CMPGDU_LE_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000691, pred: 1, defs: 1, asm: "cmpgdu.le.qb\t$rd, $rs, $rt", ops: &OPS74 },
-    inst! { name: "CMPGDU_LT_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000651, pred: 1, defs: 1, asm: "cmpgdu.lt.qb\t$rd, $rs, $rt", ops: &OPS74 },
-    inst! { name: "CMPGU_EQ_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000111, pred: 0, defs: 1, asm: "cmpgu.eq.qb\t$rd, $rs, $rt", ops: &OPS74 },
-    inst! { name: "CMPGU_LE_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000191, pred: 0, defs: 1, asm: "cmpgu.le.qb\t$rd, $rs, $rt", ops: &OPS74 },
-    inst! { name: "CMPGU_LT_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000151, pred: 0, defs: 1, asm: "cmpgu.lt.qb\t$rd, $rs, $rt", ops: &OPS74 },
-    inst! { name: "CMPU_EQ_QB", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c000011, pred: 0, defs: 0, asm: "cmpu.eq.qb\t$rs, $rt", ops: &OPS75 },
-    inst! { name: "CMPU_LE_QB", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c000091, pred: 0, defs: 0, asm: "cmpu.le.qb\t$rs, $rt", ops: &OPS75 },
-    inst! { name: "CMPU_LT_QB", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c000051, pred: 0, defs: 0, asm: "cmpu.lt.qb\t$rs, $rt", ops: &OPS75 },
-    inst! { name: "CMP_EQ_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00002, pred: 9, defs: 1, asm: "cmp.eq.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_EQ_PH", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c000211, pred: 0, defs: 0, asm: "cmp.eq.ph\t$rs, $rt", ops: &OPS75 },
-    inst! { name: "CMP_EQ_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800002, pred: 9, defs: 1, asm: "cmp.eq.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_F_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00000, pred: 9, defs: 1, asm: "cmp.af.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_F_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800000, pred: 9, defs: 1, asm: "cmp.af.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_LE_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00006, pred: 9, defs: 1, asm: "cmp.le.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_LE_PH", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c000291, pred: 0, defs: 0, asm: "cmp.le.ph\t$rs, $rt", ops: &OPS75 },
-    inst! { name: "CMP_LE_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800006, pred: 9, defs: 1, asm: "cmp.le.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_LT_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00004, pred: 9, defs: 1, asm: "cmp.lt.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_LT_PH", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c000251, pred: 0, defs: 0, asm: "cmp.lt.ph\t$rs, $rt", ops: &OPS75 },
-    inst! { name: "CMP_LT_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800004, pred: 9, defs: 1, asm: "cmp.lt.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_SAF_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00008, pred: 9, defs: 1, asm: "cmp.saf.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_SAF_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800008, pred: 9, defs: 1, asm: "cmp.saf.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_SEQ_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a0000a, pred: 9, defs: 1, asm: "cmp.seq.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_SEQ_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4680000a, pred: 9, defs: 1, asm: "cmp.seq.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_SLE_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a0000e, pred: 9, defs: 1, asm: "cmp.sle.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_SLE_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4680000e, pred: 9, defs: 1, asm: "cmp.sle.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_SLT_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a0000c, pred: 9, defs: 1, asm: "cmp.slt.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_SLT_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4680000c, pred: 9, defs: 1, asm: "cmp.slt.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_SUEQ_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a0000b, pred: 9, defs: 1, asm: "cmp.sueq.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_SUEQ_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4680000b, pred: 9, defs: 1, asm: "cmp.sueq.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_SULE_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a0000f, pred: 9, defs: 1, asm: "cmp.sule.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_SULE_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4680000f, pred: 9, defs: 1, asm: "cmp.sule.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_SULT_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a0000d, pred: 9, defs: 1, asm: "cmp.sult.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_SULT_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4680000d, pred: 9, defs: 1, asm: "cmp.sult.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_SUN_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00009, pred: 9, defs: 1, asm: "cmp.sun.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_SUN_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800009, pred: 9, defs: 1, asm: "cmp.sun.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_UEQ_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00003, pred: 9, defs: 1, asm: "cmp.ueq.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_UEQ_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800003, pred: 9, defs: 1, asm: "cmp.ueq.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_ULE_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00007, pred: 9, defs: 1, asm: "cmp.ule.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_ULE_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800007, pred: 9, defs: 1, asm: "cmp.ule.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_ULT_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00005, pred: 9, defs: 1, asm: "cmp.ult.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_ULT_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800005, pred: 9, defs: 1, asm: "cmp.ult.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "CMP_UN_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00001, pred: 9, defs: 1, asm: "cmp.un.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "CMP_UN_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800001, pred: 9, defs: 1, asm: "cmp.un.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "COPY_S_B", size: 4, space: 9, mask: 0xfff0003f, value: 0x78800019, pred: 5, defs: 1, asm: "copy_s.b\t$rd, $ws[$n]", ops: &OPS77 },
-    inst! { name: "COPY_S_D", size: 4, space: 9, mask: 0xfffe003f, value: 0x78b80019, pred: 25, defs: 1, asm: "copy_s.d\t$rd, $ws[$n]", ops: &OPS78 },
-    inst! { name: "COPY_S_H", size: 4, space: 9, mask: 0xfff8003f, value: 0x78a00019, pred: 5, defs: 1, asm: "copy_s.h\t$rd, $ws[$n]", ops: &OPS79 },
-    inst! { name: "COPY_S_W", size: 4, space: 9, mask: 0xfffc003f, value: 0x78b00019, pred: 5, defs: 1, asm: "copy_s.w\t$rd, $ws[$n]", ops: &OPS80 },
-    inst! { name: "COPY_U_B", size: 4, space: 9, mask: 0xfff0003f, value: 0x78c00019, pred: 5, defs: 1, asm: "copy_u.b\t$rd, $ws[$n]", ops: &OPS77 },
-    inst! { name: "COPY_U_H", size: 4, space: 9, mask: 0xfff8003f, value: 0x78e00019, pred: 5, defs: 1, asm: "copy_u.h\t$rd, $ws[$n]", ops: &OPS79 },
-    inst! { name: "COPY_U_W", size: 4, space: 9, mask: 0xfffc003f, value: 0x78f00019, pred: 25, defs: 1, asm: "copy_u.w\t$rd, $ws[$n]", ops: &OPS80 },
-    inst! { name: "CRC32B", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c00000f, pred: 26, defs: 1, asm: "crc32b\t$rd, $rs, $rt", ops: &OPS81 },
-    inst! { name: "CRC32CB", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c00010f, pred: 26, defs: 1, asm: "crc32cb\t$rd, $rs, $rt", ops: &OPS81 },
-    inst! { name: "CRC32CD", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c0001cf, pred: 27, defs: 1, asm: "crc32cd\t$rd, $rs, $rt", ops: &OPS81 },
-    inst! { name: "CRC32CH", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c00014f, pred: 26, defs: 1, asm: "crc32ch\t$rd, $rs, $rt", ops: &OPS81 },
-    inst! { name: "CRC32CW", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c00018f, pred: 26, defs: 1, asm: "crc32cw\t$rd, $rs, $rt", ops: &OPS81 },
-    inst! { name: "CRC32D", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c0000cf, pred: 27, defs: 1, asm: "crc32d\t$rd, $rs, $rt", ops: &OPS81 },
-    inst! { name: "CRC32H", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c00004f, pred: 26, defs: 1, asm: "crc32h\t$rd, $rs, $rt", ops: &OPS81 },
-    inst! { name: "CRC32W", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c00008f, pred: 26, defs: 1, asm: "crc32w\t$rd, $rs, $rt", ops: &OPS81 },
-    inst! { name: "CTC1", size: 4, space: 9, mask: 0xffe007ff, value: 0x44c00000, pred: 22, defs: 1, asm: "ctc1\t$rt, $fs", ops: &OPS82 },
-    inst! { name: "CTCMSA", size: 4, space: 9, mask: 0xffff003f, value: 0x783e0019, pred: 5, defs: 0, asm: "ctcmsa\t$cd, $rs", ops: &OPS83 },
-    inst! { name: "CVT_D32_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000021, pred: 28, defs: 1, asm: "cvt.d.s\t$fd, $fs", ops: &OPS84 },
-    inst! { name: "CVT_D32_W", size: 4, space: 9, mask: 0xffff003f, value: 0x46800021, pred: 28, defs: 1, asm: "cvt.d.w\t$fd, $fs", ops: &OPS84 },
-    inst! { name: "CVT_D64_L", size: 4, space: 8, mask: 0xffff003f, value: 0x46a00021, pred: 29, defs: 1, asm: "cvt.d.l\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "CVT_D64_S", size: 4, space: 8, mask: 0xffff003f, value: 0x46000021, pred: 30, defs: 1, asm: "cvt.d.s\t$fd, $fs", ops: &OPS61 },
-    inst! { name: "CVT_D64_W", size: 4, space: 8, mask: 0xffff003f, value: 0x46800021, pred: 30, defs: 1, asm: "cvt.d.w\t$fd, $fs", ops: &OPS61 },
-    inst! { name: "CVT_L_D64", size: 4, space: 9, mask: 0xffff003f, value: 0x46200025, pred: 31, defs: 1, asm: "cvt.l.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "CVT_L_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000025, pred: 31, defs: 1, asm: "cvt.l.s\t$fd, $fs", ops: &OPS61 },
-    inst! { name: "CVT_PS_PW64", size: 4, space: 8, mask: 0xffff003f, value: 0x46800026, pred: 4, defs: 1, asm: "cvt.ps.pw\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "CVT_PS_S64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46000026, pred: 32, defs: 1, asm: "cvt.ps.s\t$fd, $fs, $ft", ops: &OPS85 },
-    inst! { name: "CVT_PW_PS64", size: 4, space: 8, mask: 0xffff003f, value: 0x46c00024, pred: 4, defs: 1, asm: "cvt.pw.ps\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "CVT_S_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200020, pred: 28, defs: 1, asm: "cvt.s.d\t$fd, $fs", ops: &OPS62 },
-    inst! { name: "CVT_S_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200020, pred: 30, defs: 1, asm: "cvt.s.d\t$fd, $fs", ops: &OPS63 },
-    inst! { name: "CVT_S_L", size: 4, space: 8, mask: 0xffff003f, value: 0x46a00020, pred: 29, defs: 1, asm: "cvt.s.l\t$fd, $fs", ops: &OPS63 },
-    inst! { name: "CVT_S_PL64", size: 4, space: 8, mask: 0xffff003f, value: 0x46c00028, pred: 32, defs: 1, asm: "cvt.s.pl\t$fd, $fs", ops: &OPS63 },
-    inst! { name: "CVT_S_PU64", size: 4, space: 8, mask: 0xffff003f, value: 0x46c00020, pred: 32, defs: 1, asm: "cvt.s.pu\t$fd, $fs", ops: &OPS63 },
-    inst! { name: "CVT_S_W", size: 4, space: 9, mask: 0xffff003f, value: 0x46800020, pred: 22, defs: 1, asm: "cvt.s.w\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "CVT_W_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200024, pred: 28, defs: 1, asm: "cvt.w.d\t$fd, $fs", ops: &OPS62 },
-    inst! { name: "CVT_W_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200024, pred: 30, defs: 1, asm: "cvt.w.d\t$fd, $fs", ops: &OPS63 },
-    inst! { name: "CVT_W_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000024, pred: 22, defs: 1, asm: "cvt.w.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "C_EQ_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200032, pred: 33, defs: 1, asm: "c.eq.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_EQ_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200032, pred: 34, defs: 1, asm: "c.eq.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_EQ_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540004bc, pred: 35, defs: 1, asm: "c.eq.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_EQ_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000032, pred: 10, defs: 1, asm: "c.eq.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_F_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200030, pred: 33, defs: 1, asm: "c.f.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_F_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200030, pred: 34, defs: 1, asm: "c.f.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_F_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400043c, pred: 35, defs: 1, asm: "c.f.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_F_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000030, pred: 10, defs: 1, asm: "c.f.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_LE_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x4620003e, pred: 33, defs: 1, asm: "c.le.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_LE_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x4620003e, pred: 34, defs: 1, asm: "c.le.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_LE_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540007bc, pred: 35, defs: 1, asm: "c.le.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_LE_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x4600003e, pred: 36, defs: 1, asm: "c.le.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_LT_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x4620003c, pred: 33, defs: 1, asm: "c.lt.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_LT_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x4620003c, pred: 34, defs: 1, asm: "c.lt.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_LT_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400073c, pred: 35, defs: 1, asm: "c.lt.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_LT_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x4600003c, pred: 36, defs: 1, asm: "c.lt.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_NGE_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x4620003d, pred: 33, defs: 1, asm: "c.nge.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_NGE_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x4620003d, pred: 34, defs: 1, asm: "c.nge.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_NGE_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400077c, pred: 35, defs: 1, asm: "c.nge.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_NGE_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x4600003d, pred: 36, defs: 1, asm: "c.nge.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_NGLE_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200039, pred: 33, defs: 1, asm: "c.ngle.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_NGLE_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200039, pred: 34, defs: 1, asm: "c.ngle.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_NGLE_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400067c, pred: 35, defs: 1, asm: "c.ngle.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_NGLE_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000039, pred: 36, defs: 1, asm: "c.ngle.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_NGL_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x4620003b, pred: 33, defs: 1, asm: "c.ngl.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_NGL_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x4620003b, pred: 34, defs: 1, asm: "c.ngl.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_NGL_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540006fc, pred: 35, defs: 1, asm: "c.ngl.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_NGL_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x4600003b, pred: 36, defs: 1, asm: "c.ngl.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_NGT_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x4620003f, pred: 33, defs: 1, asm: "c.ngt.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_NGT_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x4620003f, pred: 34, defs: 1, asm: "c.ngt.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_NGT_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540007fc, pred: 35, defs: 1, asm: "c.ngt.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_NGT_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x4600003f, pred: 36, defs: 1, asm: "c.ngt.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_OLE_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200036, pred: 33, defs: 1, asm: "c.ole.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_OLE_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200036, pred: 34, defs: 1, asm: "c.ole.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_OLE_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540005bc, pred: 35, defs: 1, asm: "c.ole.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_OLE_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000036, pred: 10, defs: 1, asm: "c.ole.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_OLT_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200034, pred: 33, defs: 1, asm: "c.olt.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_OLT_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200034, pred: 34, defs: 1, asm: "c.olt.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_OLT_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400053c, pred: 35, defs: 1, asm: "c.olt.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_OLT_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000034, pred: 10, defs: 1, asm: "c.olt.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_SEQ_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x4620003a, pred: 33, defs: 1, asm: "c.seq.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_SEQ_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x4620003a, pred: 34, defs: 1, asm: "c.seq.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_SEQ_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540006bc, pred: 35, defs: 1, asm: "c.seq.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_SEQ_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x4600003a, pred: 36, defs: 1, asm: "c.seq.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_SF_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200038, pred: 33, defs: 1, asm: "c.sf.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_SF_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200038, pred: 34, defs: 1, asm: "c.sf.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_SF_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400063c, pred: 35, defs: 1, asm: "c.sf.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_SF_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000038, pred: 36, defs: 1, asm: "c.sf.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_UEQ_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200033, pred: 33, defs: 1, asm: "c.ueq.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_UEQ_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200033, pred: 34, defs: 1, asm: "c.ueq.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_UEQ_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540004fc, pred: 35, defs: 1, asm: "c.ueq.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_UEQ_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000033, pred: 36, defs: 1, asm: "c.ueq.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_ULE_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200037, pred: 33, defs: 1, asm: "c.ule.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_ULE_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200037, pred: 34, defs: 1, asm: "c.ule.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_ULE_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540005fc, pred: 35, defs: 1, asm: "c.ule.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_ULE_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000037, pred: 36, defs: 1, asm: "c.ule.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_ULT_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200035, pred: 33, defs: 1, asm: "c.ult.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_ULT_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200035, pred: 34, defs: 1, asm: "c.ult.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_ULT_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400057c, pred: 35, defs: 1, asm: "c.ult.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_ULT_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000035, pred: 36, defs: 1, asm: "c.ult.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "C_UN_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200031, pred: 33, defs: 1, asm: "c.un.d\t$fcc, $fs, $ft", ops: &OPS86 },
-    inst! { name: "C_UN_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200031, pred: 34, defs: 1, asm: "c.un.d\t$fcc, $fs, $ft", ops: &OPS87 },
-    inst! { name: "C_UN_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400047c, pred: 35, defs: 1, asm: "c.un.d\t$fcc, $fs, $ft", ops: &OPS88 },
-    inst! { name: "C_UN_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000031, pred: 36, defs: 1, asm: "c.un.s\t$fcc, $fs, $ft", ops: &OPS89 },
-    inst! { name: "DADD", size: 4, space: 7, mask: 0xfc0007ff, value: 0x2c, pred: 37, defs: 1, asm: "dadd\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DADDi", size: 4, space: 7, mask: 0xfc000000, value: 0x60000000, pred: 38, defs: 1, asm: "daddi\t$rt, $rs, $imm16", ops: &OPS90 },
-    inst! { name: "DADDiu", size: 4, space: 7, mask: 0xfc000000, value: 0x64000000, pred: 37, defs: 1, asm: "daddiu\t$rt, $rs, $imm16", ops: &OPS90 },
-    inst! { name: "DADDu", size: 4, space: 7, mask: 0xfc0007ff, value: 0x2d, pred: 37, defs: 1, asm: "daddu\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DAHI", size: 4, space: 3, mask: 0xfc1f0000, value: 0x4060000, pred: 39, defs: 1, asm: "dahi\t$rs, $rt, $imm", ops: &OPS91 },
-    inst! { name: "DALIGN", size: 4, space: 3, mask: 0xfc00063f, value: 0x7c000224, pred: 39, defs: 1, asm: "dalign\t$rd, $rs, $rt, $bp", ops: &OPS92 },
-    inst! { name: "DATI", size: 4, space: 3, mask: 0xfc1f0000, value: 0x41e0000, pred: 39, defs: 1, asm: "dati\t$rs, $rt, $imm", ops: &OPS91 },
-    inst! { name: "DAUI", size: 4, space: 3, mask: 0xfc000000, value: 0x74000000, pred: 39, defs: 1, asm: "daui\t$rt, $rs, $imm", ops: &OPS93 },
-    inst! { name: "DBITSWAP", size: 4, space: 3, mask: 0xffe007ff, value: 0x7c000024, pred: 39, defs: 1, asm: "dbitswap\t$rd, $rt", ops: &OPS94 },
-    inst! { name: "DCLO", size: 4, space: 7, mask: 0xfc0007ff, value: 0x70000025, pred: 40, defs: 1, asm: "dclo\t$rd, $rs", ops: &OPS95 },
-    inst! { name: "DCLO_R6", size: 4, space: 3, mask: 0xfc1f07ff, value: 0x53, pred: 39, defs: 1, asm: "dclo\t$rd, $rs", ops: &OPS96 },
-    inst! { name: "DCLZ", size: 4, space: 7, mask: 0xfc0007ff, value: 0x70000024, pred: 40, defs: 1, asm: "dclz\t$rd, $rs", ops: &OPS95 },
-    inst! { name: "DCLZ_R6", size: 4, space: 3, mask: 0xfc1f07ff, value: 0x52, pred: 39, defs: 1, asm: "dclz\t$rd, $rs", ops: &OPS96 },
-    inst! { name: "DDIV", size: 4, space: 3, mask: 0xfc0007ff, value: 0x9e, pred: 39, defs: 1, asm: "ddiv\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DDIVU", size: 4, space: 3, mask: 0xfc0007ff, value: 0x9f, pred: 39, defs: 1, asm: "ddivu\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DERET", size: 4, space: 9, mask: 0xffffffff, value: 0x4200001f, pred: 41, defs: 0, asm: "deret", ops: &OPS97 },
-    inst! { name: "DEXT", size: 4, space: 7, mask: 0xfc00003f, value: 0x7c000003, pred: 42, defs: 1, asm: "dext\t$rt, $rs, $pos, $size", ops: &OPS98 },
-    inst! { name: "DEXTM", size: 4, space: 7, mask: 0xfc00003f, value: 0x7c000001, pred: 42, defs: 1, asm: "dextm\t$rt, $rs, $pos, $size", ops: &OPS99 },
-    inst! { name: "DEXTU", size: 4, space: 7, mask: 0xfc00003f, value: 0x7c000002, pred: 42, defs: 1, asm: "dextu\t$rt, $rs, $pos, $size", ops: &OPS100 },
-    inst! { name: "DI", size: 4, space: 9, mask: 0xffe0ffff, value: 0x41606000, pred: 43, defs: 1, asm: "di\t$rt", ops: &OPS101 },
-    inst! { name: "DINS", size: 4, space: 7, mask: 0xfc00003f, value: 0x7c000007, pred: 42, defs: 1, asm: "dins\t$rt, $rs, $pos, $size", ops: &OPS102 },
-    inst! { name: "DINSM", size: 4, space: 7, mask: 0xfc00003f, value: 0x7c000005, pred: 42, defs: 1, asm: "dinsm\t$rt, $rs, $pos, $size", ops: &OPS103 },
-    inst! { name: "DINSU", size: 4, space: 7, mask: 0xfc00003f, value: 0x7c000006, pred: 42, defs: 1, asm: "dinsu\t$rt, $rs, $pos, $size", ops: &OPS104 },
-    inst! { name: "DIV", size: 4, space: 3, mask: 0xfc0007ff, value: 0x9a, pred: 8, defs: 1, asm: "div\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "DIVU", size: 4, space: 3, mask: 0xfc0007ff, value: 0x9b, pred: 8, defs: 1, asm: "divu\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "DIV_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a000012, pred: 5, defs: 1, asm: "div_s.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "DIV_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600012, pred: 5, defs: 1, asm: "div_s.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "DIV_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200012, pred: 5, defs: 1, asm: "div_s.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "DIV_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400012, pred: 5, defs: 1, asm: "div_s.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "DIV_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a800012, pred: 5, defs: 1, asm: "div_u.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "DIV_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00012, pred: 5, defs: 1, asm: "div_u.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "DIV_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00012, pred: 5, defs: 1, asm: "div_u.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "DIV_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00012, pred: 5, defs: 1, asm: "div_u.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "DLSA", size: 4, space: 9, mask: 0xfc00073f, value: 0x15, pred: 25, defs: 1, asm: "dlsa\t$rd, $rs, $rt, $sa", ops: &OPS105 },
-    inst! { name: "DLSA_R6", size: 4, space: 3, mask: 0xfc00073f, value: 0x15, pred: 39, defs: 1, asm: "dlsa\t$rd, $rs, $rt, $imm2", ops: &OPS106 },
-    inst! { name: "DMFC0", size: 4, space: 7, mask: 0xffe007f8, value: 0x40200000, pred: 44, defs: 1, asm: "dmfc0\t$rt, $cop0", ops: &OPS107 },
-    inst! { name: "DMFC1", size: 4, space: 9, mask: 0xffe007ff, value: 0x44200000, pred: 45, defs: 1, asm: "dmfc1\t$rt, $fs", ops: &OPS108 },
-    inst! { name: "DMFC2", size: 4, space: 7, mask: 0xffe007f8, value: 0x48200000, pred: 44, defs: 1, asm: "dmfc2\t$rt, $rd, $sel", ops: &OPS109 },
-    inst! { name: "DMFC2_OCTEON", size: 4, space: 5, mask: 0xffe00000, value: 0x48200000, pred: 7, defs: 2, asm: "dmfc2\t$rt, $imm16", ops: &OPS110 },
-    inst! { name: "DMFGC0", size: 4, space: 7, mask: 0xffe007f8, value: 0x40600100, pred: 46, defs: 1, asm: "dmfgc0\t$rt, $cop0", ops: &OPS107 },
-    inst! { name: "DMOD", size: 4, space: 3, mask: 0xfc0007ff, value: 0xde, pred: 39, defs: 1, asm: "dmod\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DMODU", size: 4, space: 3, mask: 0xfc0007ff, value: 0xdf, pred: 39, defs: 1, asm: "dmodu\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DMT", size: 4, space: 9, mask: 0xffe0ffff, value: 0x41600bc1, pred: 47, defs: 1, asm: "dmt\t$rt", ops: &OPS101 },
-    inst! { name: "DMTC0", size: 4, space: 7, mask: 0xffe007f8, value: 0x40a00000, pred: 44, defs: 1, asm: "dmtc0\t$rt, $cop0", ops: &OPS111 },
-    inst! { name: "DMTC1", size: 4, space: 9, mask: 0xffe007ff, value: 0x44a00000, pred: 45, defs: 1, asm: "dmtc1\t$rt, $fs", ops: &OPS112 },
-    inst! { name: "DMTC2", size: 4, space: 7, mask: 0xffe007f8, value: 0x48a00000, pred: 44, defs: 1, asm: "dmtc2\t$rt, $rd, $sel", ops: &OPS113 },
-    inst! { name: "DMTC2_OCTEON", size: 4, space: 5, mask: 0xffe00000, value: 0x48a00000, pred: 7, defs: 2, asm: "dmtc2\t$rt, $imm16", ops: &OPS110 },
-    inst! { name: "DMTGC0", size: 4, space: 7, mask: 0xffe007f8, value: 0x40600300, pred: 46, defs: 1, asm: "dmtgc0\t$rt, $cop0", ops: &OPS111 },
-    inst! { name: "DMUH", size: 4, space: 3, mask: 0xfc0007ff, value: 0xdc, pred: 39, defs: 1, asm: "dmuh\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DMUHU", size: 4, space: 3, mask: 0xfc0007ff, value: 0xdd, pred: 39, defs: 1, asm: "dmuhu\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DMUL", size: 4, space: 5, mask: 0xfc0007ff, value: 0x70000003, pred: 7, defs: 1, asm: "dmul\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DMULT", size: 4, space: 7, mask: 0xfc00ffff, value: 0x1c, pred: 48, defs: 0, asm: "dmult\t$rs, $rt", ops: &OPS114 },
-    inst! { name: "DMULTu", size: 4, space: 7, mask: 0xfc00ffff, value: 0x1d, pred: 48, defs: 0, asm: "dmultu\t$rs, $rt", ops: &OPS114 },
-    inst! { name: "DMULU", size: 4, space: 3, mask: 0xfc0007ff, value: 0x9d, pred: 39, defs: 1, asm: "dmulu\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DMUL_R6", size: 4, space: 3, mask: 0xfc0007ff, value: 0x9c, pred: 39, defs: 1, asm: "dmul\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DOTP_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600013, pred: 5, defs: 1, asm: "dotp_s.d\t$wd, $ws, $wt", ops: &OPS115 },
-    inst! { name: "DOTP_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200013, pred: 5, defs: 1, asm: "dotp_s.h\t$wd, $ws, $wt", ops: &OPS116 },
-    inst! { name: "DOTP_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400013, pred: 5, defs: 1, asm: "dotp_s.w\t$wd, $ws, $wt", ops: &OPS117 },
-    inst! { name: "DOTP_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00013, pred: 5, defs: 1, asm: "dotp_u.d\t$wd, $ws, $wt", ops: &OPS115 },
-    inst! { name: "DOTP_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00013, pred: 5, defs: 1, asm: "dotp_u.h\t$wd, $ws, $wt", ops: &OPS116 },
-    inst! { name: "DOTP_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00013, pred: 5, defs: 1, asm: "dotp_u.w\t$wd, $ws, $wt", ops: &OPS117 },
-    inst! { name: "DPADD_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600013, pred: 5, defs: 1, asm: "dpadd_s.d\t$wd, $ws, $wt", ops: &OPS118 },
-    inst! { name: "DPADD_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200013, pred: 5, defs: 1, asm: "dpadd_s.h\t$wd, $ws, $wt", ops: &OPS119 },
-    inst! { name: "DPADD_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400013, pred: 5, defs: 1, asm: "dpadd_s.w\t$wd, $ws, $wt", ops: &OPS120 },
-    inst! { name: "DPADD_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e00013, pred: 5, defs: 1, asm: "dpadd_u.d\t$wd, $ws, $wt", ops: &OPS118 },
-    inst! { name: "DPADD_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a00013, pred: 5, defs: 1, asm: "dpadd_u.h\t$wd, $ws, $wt", ops: &OPS119 },
-    inst! { name: "DPADD_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00013, pred: 5, defs: 1, asm: "dpadd_u.w\t$wd, $ws, $wt", ops: &OPS120 },
-    inst! { name: "DPAQX_SA_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0006b0, pred: 1, defs: 1, asm: "dpaqx_sa.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPAQX_S_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000630, pred: 1, defs: 1, asm: "dpaqx_s.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPAQ_SA_L_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000330, pred: 0, defs: 1, asm: "dpaq_sa.l.w\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPAQ_S_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000130, pred: 0, defs: 1, asm: "dpaq_s.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPAU_H_QBL", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0000f0, pred: 0, defs: 1, asm: "dpau.h.qbl\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPAU_H_QBR", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0001f0, pred: 0, defs: 1, asm: "dpau.h.qbr\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPAX_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000230, pred: 1, defs: 1, asm: "dpax.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPA_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000030, pred: 1, defs: 1, asm: "dpa.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPOP", size: 4, space: 5, mask: 0xfc1f07ff, value: 0x7000002d, pred: 7, defs: 1, asm: "dpop\t$rd, $rs", ops: &OPS96 },
-    inst! { name: "DPSQX_SA_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0006f0, pred: 1, defs: 1, asm: "dpsqx_sa.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPSQX_S_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000670, pred: 1, defs: 1, asm: "dpsqx_s.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPSQ_SA_L_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000370, pred: 0, defs: 1, asm: "dpsq_sa.l.w\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPSQ_S_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000170, pred: 0, defs: 1, asm: "dpsq_s.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPSUB_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600013, pred: 5, defs: 1, asm: "dpsub_s.d\t$wd, $ws, $wt", ops: &OPS118 },
-    inst! { name: "DPSUB_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200013, pred: 5, defs: 1, asm: "dpsub_s.h\t$wd, $ws, $wt", ops: &OPS119 },
-    inst! { name: "DPSUB_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400013, pred: 5, defs: 1, asm: "dpsub_s.w\t$wd, $ws, $wt", ops: &OPS120 },
-    inst! { name: "DPSUB_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00013, pred: 5, defs: 1, asm: "dpsub_u.d\t$wd, $ws, $wt", ops: &OPS118 },
-    inst! { name: "DPSUB_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00013, pred: 5, defs: 1, asm: "dpsub_u.h\t$wd, $ws, $wt", ops: &OPS119 },
-    inst! { name: "DPSUB_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00013, pred: 5, defs: 1, asm: "dpsub_u.w\t$wd, $ws, $wt", ops: &OPS120 },
-    inst! { name: "DPSU_H_QBL", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0002f0, pred: 0, defs: 1, asm: "dpsu.h.qbl\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPSU_H_QBR", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0003f0, pred: 0, defs: 1, asm: "dpsu.h.qbr\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPSX_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000270, pred: 1, defs: 1, asm: "dpsx.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DPS_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000070, pred: 1, defs: 1, asm: "dps.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "DROTR", size: 4, space: 7, mask: 0xffe0003f, value: 0x20003a, pred: 42, defs: 1, asm: "drotr\t$rd, $rt, $shamt", ops: &OPS122 },
-    inst! { name: "DROTR32", size: 4, space: 7, mask: 0xffe0003f, value: 0x20003e, pred: 42, defs: 1, asm: "drotr32\t$rd, $rt, $shamt", ops: &OPS123 },
-    inst! { name: "DROTRV", size: 4, space: 7, mask: 0xfc0007ff, value: 0x56, pred: 42, defs: 1, asm: "drotrv\t$rd, $rt, $rs", ops: &OPS124 },
-    inst! { name: "DSBH", size: 4, space: 7, mask: 0xffe007ff, value: 0x7c0000a4, pred: 42, defs: 1, asm: "dsbh\t$rd, $rt", ops: &OPS94 },
-    inst! { name: "DSDIV", size: 4, space: 7, mask: 0xfc00ffff, value: 0x1e, pred: 48, defs: 0, asm: "ddiv\t$$zero, $rs, $rt", ops: &OPS114 },
-    inst! { name: "DSHD", size: 4, space: 7, mask: 0xffe007ff, value: 0x7c000164, pred: 42, defs: 1, asm: "dshd\t$rd, $rt", ops: &OPS94 },
-    inst! { name: "DSLL", size: 4, space: 7, mask: 0xffe0003f, value: 0x38, pred: 37, defs: 1, asm: "dsll\t$rd, $rt, $shamt", ops: &OPS122 },
-    inst! { name: "DSLL32", size: 4, space: 7, mask: 0xffe0003f, value: 0x3c, pred: 37, defs: 1, asm: "dsll32\t$rd, $rt, $shamt", ops: &OPS123 },
-    inst! { name: "DSLLV", size: 4, space: 7, mask: 0xfc0007ff, value: 0x14, pred: 37, defs: 1, asm: "dsllv\t$rd, $rt, $rs", ops: &OPS124 },
-    inst! { name: "DSRA", size: 4, space: 7, mask: 0xffe0003f, value: 0x3b, pred: 37, defs: 1, asm: "dsra\t$rd, $rt, $shamt", ops: &OPS122 },
-    inst! { name: "DSRA32", size: 4, space: 7, mask: 0xffe0003f, value: 0x3f, pred: 37, defs: 1, asm: "dsra32\t$rd, $rt, $shamt", ops: &OPS123 },
-    inst! { name: "DSRAV", size: 4, space: 7, mask: 0xfc0007ff, value: 0x17, pred: 37, defs: 1, asm: "dsrav\t$rd, $rt, $rs", ops: &OPS124 },
-    inst! { name: "DSRL", size: 4, space: 7, mask: 0xffe0003f, value: 0x3a, pred: 37, defs: 1, asm: "dsrl\t$rd, $rt, $shamt", ops: &OPS122 },
-    inst! { name: "DSRL32", size: 4, space: 7, mask: 0xffe0003f, value: 0x3e, pred: 37, defs: 1, asm: "dsrl32\t$rd, $rt, $shamt", ops: &OPS123 },
-    inst! { name: "DSRLV", size: 4, space: 7, mask: 0xfc0007ff, value: 0x16, pred: 37, defs: 1, asm: "dsrlv\t$rd, $rt, $rs", ops: &OPS124 },
-    inst! { name: "DSUB", size: 4, space: 7, mask: 0xfc0007ff, value: 0x2e, pred: 37, defs: 1, asm: "dsub\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DSUBu", size: 4, space: 7, mask: 0xfc0007ff, value: 0x2f, pred: 37, defs: 1, asm: "dsubu\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "DUDIV", size: 4, space: 7, mask: 0xfc00ffff, value: 0x1f, pred: 48, defs: 0, asm: "ddivu\t$$zero, $rs, $rt", ops: &OPS114 },
-    inst! { name: "DVP", size: 4, space: 3, mask: 0xffe0ffff, value: 0x41600024, pred: 3, defs: 1, asm: "dvp\t$rt", ops: &OPS101 },
-    inst! { name: "DVPE", size: 4, space: 9, mask: 0xffe0ffff, value: 0x41600001, pred: 47, defs: 1, asm: "dvpe\t$rt", ops: &OPS101 },
-    inst! { name: "EHB", size: 4, space: 9, mask: 0xffffffff, value: 0xc0, pred: 2, defs: 0, asm: "ehb", ops: &OPS97 },
-    inst! { name: "EI", size: 4, space: 9, mask: 0xffe0ffff, value: 0x41606020, pred: 43, defs: 1, asm: "ei\t$rt", ops: &OPS101 },
-    inst! { name: "EMT", size: 4, space: 9, mask: 0xffe0ffff, value: 0x41600be1, pred: 47, defs: 1, asm: "emt\t$rt", ops: &OPS101 },
-    inst! { name: "ERET", size: 4, space: 9, mask: 0xffffffff, value: 0x42000018, pred: 49, defs: 0, asm: "eret", ops: &OPS97 },
-    inst! { name: "ERETNC", size: 4, space: 9, mask: 0xffffffff, value: 0x42000058, pred: 50, defs: 0, asm: "eretnc", ops: &OPS97 },
-    inst! { name: "EVP", size: 4, space: 3, mask: 0xffe0ffff, value: 0x41600004, pred: 3, defs: 1, asm: "evp\t$rt", ops: &OPS101 },
-    inst! { name: "EVPE", size: 4, space: 9, mask: 0xffe0ffff, value: 0x41600021, pred: 47, defs: 1, asm: "evpe\t$rt", ops: &OPS101 },
-    inst! { name: "EXT", size: 4, space: 9, mask: 0xfc00003f, value: 0x7c000000, pred: 43, defs: 1, asm: "ext\t$rt, $rs, $pos, $size", ops: &OPS125 },
-    inst! { name: "EXTP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0000b8, pred: 0, defs: 1, asm: "extp\t$rt, $ac, $shift_rs", ops: &OPS126 },
-    inst! { name: "EXTPDP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0002b8, pred: 0, defs: 1, asm: "extpdp\t$rt, $ac, $shift_rs", ops: &OPS126 },
-    inst! { name: "EXTPDPV", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0002f8, pred: 0, defs: 1, asm: "extpdpv\t$rt, $ac, $shift_rs", ops: &OPS127 },
-    inst! { name: "EXTPV", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0000f8, pred: 0, defs: 1, asm: "extpv\t$rt, $ac, $shift_rs", ops: &OPS127 },
-    inst! { name: "EXTRV_RS_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0001f8, pred: 0, defs: 1, asm: "extrv_rs.w\t$rt, $ac, $shift_rs", ops: &OPS127 },
-    inst! { name: "EXTRV_R_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000178, pred: 0, defs: 1, asm: "extrv_r.w\t$rt, $ac, $shift_rs", ops: &OPS127 },
-    inst! { name: "EXTRV_S_H", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0003f8, pred: 0, defs: 1, asm: "extrv_s.h\t$rt, $ac, $shift_rs", ops: &OPS127 },
-    inst! { name: "EXTRV_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000078, pred: 0, defs: 1, asm: "extrv.w\t$rt, $ac, $shift_rs", ops: &OPS127 },
-    inst! { name: "EXTR_RS_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0001b8, pred: 0, defs: 1, asm: "extr_rs.w\t$rt, $ac, $shift_rs", ops: &OPS126 },
-    inst! { name: "EXTR_R_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000138, pred: 0, defs: 1, asm: "extr_r.w\t$rt, $ac, $shift_rs", ops: &OPS126 },
-    inst! { name: "EXTR_S_H", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0003b8, pred: 0, defs: 1, asm: "extr_s.h\t$rt, $ac, $shift_rs", ops: &OPS126 },
-    inst! { name: "EXTR_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000038, pred: 0, defs: 1, asm: "extr.w\t$rt, $ac, $shift_rs", ops: &OPS126 },
-    inst! { name: "EXTS", size: 4, space: 5, mask: 0xfc00003f, value: 0x7000003a, pred: 23, defs: 1, asm: "exts\t$rt, $rs, $pos, $lenm1", ops: &OPS71 },
-    inst! { name: "EXTS32", size: 4, space: 5, mask: 0xfc00003f, value: 0x7000003b, pred: 23, defs: 1, asm: "exts32\t$rt, $rs, $pos, $lenm1", ops: &OPS71 },
-    inst! { name: "FABS_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200005, pred: 28, defs: 1, asm: "abs.d\t$fd, $fs", ops: &OPS128 },
-    inst! { name: "FABS_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200005, pred: 30, defs: 1, asm: "abs.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "FABS_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000005, pred: 22, defs: 1, asm: "abs.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "FADD_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7820001b, pred: 5, defs: 1, asm: "fadd.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FADD_D32", size: 4, space: 9, mask: 0xffe0003f, value: 0x46200000, pred: 28, defs: 1, asm: "add.d\t$fd, $fs, $ft", ops: &OPS129 },
-    inst! { name: "FADD_D64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46200000, pred: 30, defs: 1, asm: "add.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "FADD_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c00000, pred: 32, defs: 1, asm: "add.ps\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "FADD_S", size: 4, space: 9, mask: 0xffe0003f, value: 0x46000000, pred: 22, defs: 1, asm: "add.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "FADD_S_MM", size: 4, space: 9, mask: 0xfc0007ff, value: 0x54000030, pred: 51, defs: 1, asm: "add.s\t$fd, $fs, $ft", ops: &OPS130 },
-    inst! { name: "FADD_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7800001b, pred: 5, defs: 1, asm: "fadd.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FCAF_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7820001a, pred: 5, defs: 1, asm: "fcaf.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FCAF_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7800001a, pred: 5, defs: 1, asm: "fcaf.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FCEQ_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a0001a, pred: 5, defs: 1, asm: "fceq.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FCEQ_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7880001a, pred: 5, defs: 1, asm: "fceq.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FCLASS_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b21001e, pred: 5, defs: 1, asm: "fclass.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "FCLASS_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b20001e, pred: 5, defs: 1, asm: "fclass.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "FCLE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a0001a, pred: 5, defs: 1, asm: "fcle.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FCLE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7980001a, pred: 5, defs: 1, asm: "fcle.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FCLT_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7920001a, pred: 5, defs: 1, asm: "fclt.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FCLT_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7900001a, pred: 5, defs: 1, asm: "fclt.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FCNE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e0001c, pred: 5, defs: 1, asm: "fcne.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FCNE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0001c, pred: 5, defs: 1, asm: "fcne.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FCOR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860001c, pred: 5, defs: 1, asm: "fcor.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FCOR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840001c, pred: 5, defs: 1, asm: "fcor.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FCUEQ_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e0001a, pred: 5, defs: 1, asm: "fcueq.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FCUEQ_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0001a, pred: 5, defs: 1, asm: "fcueq.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FCULE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e0001a, pred: 5, defs: 1, asm: "fcule.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FCULE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c0001a, pred: 5, defs: 1, asm: "fcule.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FCULT_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7960001a, pred: 5, defs: 1, asm: "fcult.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FCULT_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940001a, pred: 5, defs: 1, asm: "fcult.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FCUNE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a0001c, pred: 5, defs: 1, asm: "fcune.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FCUNE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7880001c, pred: 5, defs: 1, asm: "fcune.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FCUN_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860001a, pred: 5, defs: 1, asm: "fcun.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FCUN_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840001a, pred: 5, defs: 1, asm: "fcun.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FDIV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e0001b, pred: 5, defs: 1, asm: "fdiv.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FDIV_D32", size: 4, space: 9, mask: 0xffe0003f, value: 0x46200003, pred: 28, defs: 1, asm: "div.d\t$fd, $fs, $ft", ops: &OPS129 },
-    inst! { name: "FDIV_D64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46200003, pred: 30, defs: 1, asm: "div.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "FDIV_S", size: 4, space: 9, mask: 0xffe0003f, value: 0x46000003, pred: 22, defs: 1, asm: "div.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "FDIV_S_MM", size: 4, space: 9, mask: 0xfc0007ff, value: 0x540000f0, pred: 51, defs: 1, asm: "div.s\t$fd, $fs, $ft", ops: &OPS130 },
-    inst! { name: "FDIV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0001b, pred: 5, defs: 1, asm: "fdiv.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FEXDO_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a00001b, pred: 5, defs: 1, asm: "fexdo.h\t$wd, $ws, $wt", ops: &OPS133 },
-    inst! { name: "FEXDO_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a20001b, pred: 5, defs: 1, asm: "fexdo.w\t$wd, $ws, $wt", ops: &OPS134 },
-    inst! { name: "FEXP2_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e0001b, pred: 5, defs: 1, asm: "fexp2.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FEXP2_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c0001b, pred: 5, defs: 1, asm: "fexp2.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FEXUPL_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b31001e, pred: 5, defs: 1, asm: "fexupl.d\t$wd, $ws", ops: &OPS135 },
-    inst! { name: "FEXUPL_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b30001e, pred: 5, defs: 1, asm: "fexupl.w\t$wd, $ws", ops: &OPS136 },
-    inst! { name: "FEXUPR_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b33001e, pred: 5, defs: 1, asm: "fexupr.d\t$wd, $ws", ops: &OPS135 },
-    inst! { name: "FEXUPR_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b32001e, pred: 5, defs: 1, asm: "fexupr.w\t$wd, $ws", ops: &OPS136 },
-    inst! { name: "FFINT_S_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b3d001e, pred: 5, defs: 1, asm: "ffint_s.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "FFINT_S_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b3c001e, pred: 5, defs: 1, asm: "ffint_s.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "FFINT_U_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b3f001e, pred: 5, defs: 1, asm: "ffint_u.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "FFINT_U_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b3e001e, pred: 5, defs: 1, asm: "ffint_u.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "FFQL_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b35001e, pred: 5, defs: 1, asm: "ffql.d\t$wd, $ws", ops: &OPS135 },
-    inst! { name: "FFQL_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b34001e, pred: 5, defs: 1, asm: "ffql.w\t$wd, $ws", ops: &OPS136 },
-    inst! { name: "FFQR_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b37001e, pred: 5, defs: 1, asm: "ffqr.d\t$wd, $ws", ops: &OPS135 },
-    inst! { name: "FFQR_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b36001e, pred: 5, defs: 1, asm: "ffqr.w\t$wd, $ws", ops: &OPS136 },
-    inst! { name: "FILL_B", size: 4, space: 9, mask: 0xffff003f, value: 0x7b00001e, pred: 5, defs: 1, asm: "fill.b\t$wd, $rs", ops: &OPS137 },
-    inst! { name: "FILL_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b03001e, pred: 25, defs: 1, asm: "fill.d\t$wd, $rs", ops: &OPS138 },
-    inst! { name: "FILL_H", size: 4, space: 9, mask: 0xffff003f, value: 0x7b01001e, pred: 5, defs: 1, asm: "fill.h\t$wd, $rs", ops: &OPS139 },
-    inst! { name: "FILL_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b02001e, pred: 5, defs: 1, asm: "fill.w\t$wd, $rs", ops: &OPS140 },
-    inst! { name: "FLOG2_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b2f001e, pred: 5, defs: 1, asm: "flog2.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "FLOG2_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b2e001e, pred: 5, defs: 1, asm: "flog2.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "FLOOR_L_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x4620000b, pred: 18, defs: 1, asm: "floor.l.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "FLOOR_L_S", size: 4, space: 8, mask: 0xffff003f, value: 0x4600000b, pred: 19, defs: 1, asm: "floor.l.s\t$fd, $fs", ops: &OPS61 },
-    inst! { name: "FLOOR_W_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x4620000f, pred: 20, defs: 1, asm: "floor.w.d\t$fd, $fs", ops: &OPS62 },
-    inst! { name: "FLOOR_W_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x4620000f, pred: 19, defs: 1, asm: "floor.w.d\t$fd, $fs", ops: &OPS63 },
-    inst! { name: "FLOOR_W_S", size: 4, space: 9, mask: 0xffff003f, value: 0x4600000f, pred: 21, defs: 1, asm: "floor.w.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "FMADD_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7920001b, pred: 5, defs: 1, asm: "fmadd.d\t$wd, $ws, $wt", ops: &OPS49 },
-    inst! { name: "FMADD_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7900001b, pred: 5, defs: 1, asm: "fmadd.w\t$wd, $ws, $wt", ops: &OPS51 },
-    inst! { name: "FMAX_A_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be0001b, pred: 5, defs: 1, asm: "fmax_a.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FMAX_A_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc0001b, pred: 5, defs: 1, asm: "fmax_a.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FMAX_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba0001b, pred: 5, defs: 1, asm: "fmax.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FMAX_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b80001b, pred: 5, defs: 1, asm: "fmax.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FMIN_A_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b60001b, pred: 5, defs: 1, asm: "fmin_a.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FMIN_A_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b40001b, pred: 5, defs: 1, asm: "fmin_a.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FMIN_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b20001b, pred: 5, defs: 1, asm: "fmin.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FMIN_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b00001b, pred: 5, defs: 1, asm: "fmin.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FMOV_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200006, pred: 28, defs: 1, asm: "mov.d\t$fd, $fs", ops: &OPS128 },
-    inst! { name: "FMOV_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200006, pred: 30, defs: 1, asm: "mov.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "FMOV_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000006, pred: 22, defs: 1, asm: "mov.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "FMOV_S_MM", size: 4, space: 9, mask: 0xfc00ffff, value: 0x5400007b, pred: 51, defs: 1, asm: "mov.s\t$fd, $fs", ops: &OPS141 },
-    inst! { name: "FMSUB_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7960001b, pred: 5, defs: 1, asm: "fmsub.d\t$wd, $ws, $wt", ops: &OPS49 },
-    inst! { name: "FMSUB_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940001b, pred: 5, defs: 1, asm: "fmsub.w\t$wd, $ws, $wt", ops: &OPS51 },
-    inst! { name: "FMUL_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a0001b, pred: 5, defs: 1, asm: "fmul.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FMUL_D32", size: 4, space: 9, mask: 0xffe0003f, value: 0x46200002, pred: 28, defs: 1, asm: "mul.d\t$fd, $fs, $ft", ops: &OPS129 },
-    inst! { name: "FMUL_D64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46200002, pred: 30, defs: 1, asm: "mul.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "FMUL_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c00002, pred: 32, defs: 1, asm: "mul.ps\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "FMUL_S", size: 4, space: 9, mask: 0xffe0003f, value: 0x46000002, pred: 22, defs: 1, asm: "mul.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "FMUL_S_MM", size: 4, space: 9, mask: 0xfc0007ff, value: 0x540000b0, pred: 51, defs: 1, asm: "mul.s\t$fd, $fs, $ft", ops: &OPS130 },
-    inst! { name: "FMUL_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7880001b, pred: 5, defs: 1, asm: "fmul.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FNEG_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200007, pred: 28, defs: 1, asm: "neg.d\t$fd, $fs", ops: &OPS128 },
-    inst! { name: "FNEG_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200007, pred: 30, defs: 1, asm: "neg.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "FNEG_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000007, pred: 52, defs: 1, asm: "neg.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "FNEG_S_MM", size: 4, space: 9, mask: 0xfc00ffff, value: 0x54000b7b, pred: 51, defs: 1, asm: "neg.s\t$fd, $fs", ops: &OPS141 },
-    inst! { name: "FORK", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000008, pred: 47, defs: 2, asm: "fork\t$rd, $rs, $rt", ops: &OPS142 },
-    inst! { name: "FRCP_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b2b001e, pred: 5, defs: 1, asm: "frcp.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "FRCP_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b2a001e, pred: 5, defs: 1, asm: "frcp.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "FRINT_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b2d001e, pred: 5, defs: 1, asm: "frint.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "FRINT_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b2c001e, pred: 5, defs: 1, asm: "frint.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "FRSQRT_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b29001e, pred: 5, defs: 1, asm: "frsqrt.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "FRSQRT_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b28001e, pred: 5, defs: 1, asm: "frsqrt.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "FSAF_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a20001a, pred: 5, defs: 1, asm: "fsaf.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FSAF_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a00001a, pred: 5, defs: 1, asm: "fsaf.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FSEQ_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa0001a, pred: 5, defs: 1, asm: "fseq.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FSEQ_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a80001a, pred: 5, defs: 1, asm: "fseq.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FSLE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba0001a, pred: 5, defs: 1, asm: "fsle.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FSLE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b80001a, pred: 5, defs: 1, asm: "fsle.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FSLT_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b20001a, pred: 5, defs: 1, asm: "fslt.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FSLT_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b00001a, pred: 5, defs: 1, asm: "fslt.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FSNE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae0001c, pred: 5, defs: 1, asm: "fsne.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FSNE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac0001c, pred: 5, defs: 1, asm: "fsne.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FSOR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a60001c, pred: 5, defs: 1, asm: "fsor.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FSOR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a40001c, pred: 5, defs: 1, asm: "fsor.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FSQRT_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b27001e, pred: 5, defs: 1, asm: "fsqrt.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "FSQRT_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200004, pred: 20, defs: 1, asm: "sqrt.d\t$fd, $fs", ops: &OPS128 },
-    inst! { name: "FSQRT_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200004, pred: 19, defs: 1, asm: "sqrt.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "FSQRT_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000004, pred: 53, defs: 1, asm: "sqrt.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "FSQRT_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b26001e, pred: 5, defs: 1, asm: "fsqrt.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "FSUB_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860001b, pred: 5, defs: 1, asm: "fsub.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FSUB_D32", size: 4, space: 9, mask: 0xffe0003f, value: 0x46200001, pred: 28, defs: 1, asm: "sub.d\t$fd, $fs, $ft", ops: &OPS129 },
-    inst! { name: "FSUB_D64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46200001, pred: 30, defs: 1, asm: "sub.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "FSUB_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c00001, pred: 32, defs: 1, asm: "sub.ps\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "FSUB_S", size: 4, space: 9, mask: 0xffe0003f, value: 0x46000001, pred: 22, defs: 1, asm: "sub.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "FSUB_S_MM", size: 4, space: 9, mask: 0xfc0007ff, value: 0x54000070, pred: 51, defs: 1, asm: "sub.s\t$fd, $fs, $ft", ops: &OPS130 },
-    inst! { name: "FSUB_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840001b, pred: 5, defs: 1, asm: "fsub.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FSUEQ_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae0001a, pred: 5, defs: 1, asm: "fsueq.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FSUEQ_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac0001a, pred: 5, defs: 1, asm: "fsueq.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FSULE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be0001a, pred: 5, defs: 1, asm: "fsule.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FSULE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc0001a, pred: 5, defs: 1, asm: "fsule.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FSULT_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b60001a, pred: 5, defs: 1, asm: "fsult.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FSULT_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b40001a, pred: 5, defs: 1, asm: "fsult.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FSUNE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa0001c, pred: 5, defs: 1, asm: "fsune.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FSUNE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a80001c, pred: 5, defs: 1, asm: "fsune.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FSUN_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a60001a, pred: 5, defs: 1, asm: "fsun.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "FSUN_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a40001a, pred: 5, defs: 1, asm: "fsun.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "FTINT_S_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b39001e, pred: 5, defs: 1, asm: "ftint_s.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "FTINT_S_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b38001e, pred: 5, defs: 1, asm: "ftint_s.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "FTINT_U_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b3b001e, pred: 5, defs: 1, asm: "ftint_u.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "FTINT_U_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b3a001e, pred: 5, defs: 1, asm: "ftint_u.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "FTQ_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a80001b, pred: 5, defs: 1, asm: "ftq.h\t$wd, $ws, $wt", ops: &OPS133 },
-    inst! { name: "FTQ_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa0001b, pred: 5, defs: 1, asm: "ftq.w\t$wd, $ws, $wt", ops: &OPS134 },
-    inst! { name: "FTRUNC_S_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b23001e, pred: 5, defs: 1, asm: "ftrunc_s.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "FTRUNC_S_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b22001e, pred: 5, defs: 1, asm: "ftrunc_s.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "FTRUNC_U_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b25001e, pred: 5, defs: 1, asm: "ftrunc_u.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "FTRUNC_U_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b24001e, pred: 5, defs: 1, asm: "ftrunc_u.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "GINVI", size: 4, space: 3, mask: 0xfc1fffff, value: 0x7c00003d, pred: 54, defs: 0, asm: "ginvi\t$rs", ops: &OPS143 },
-    inst! { name: "GINVT", size: 4, space: 3, mask: 0xfc1ffcff, value: 0x7c0000bd, pred: 54, defs: 0, asm: "ginvt\t$rs, $type_", ops: &OPS144 },
-    inst! { name: "HADD_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600015, pred: 5, defs: 1, asm: "hadd_s.d\t$wd, $ws, $wt", ops: &OPS115 },
-    inst! { name: "HADD_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200015, pred: 5, defs: 1, asm: "hadd_s.h\t$wd, $ws, $wt", ops: &OPS116 },
-    inst! { name: "HADD_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400015, pred: 5, defs: 1, asm: "hadd_s.w\t$wd, $ws, $wt", ops: &OPS117 },
-    inst! { name: "HADD_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00015, pred: 5, defs: 1, asm: "hadd_u.d\t$wd, $ws, $wt", ops: &OPS115 },
-    inst! { name: "HADD_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00015, pred: 5, defs: 1, asm: "hadd_u.h\t$wd, $ws, $wt", ops: &OPS116 },
-    inst! { name: "HADD_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00015, pred: 5, defs: 1, asm: "hadd_u.w\t$wd, $ws, $wt", ops: &OPS117 },
-    inst! { name: "HSUB_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b600015, pred: 5, defs: 1, asm: "hsub_s.d\t$wd, $ws, $wt", ops: &OPS115 },
-    inst! { name: "HSUB_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b200015, pred: 5, defs: 1, asm: "hsub_s.h\t$wd, $ws, $wt", ops: &OPS116 },
-    inst! { name: "HSUB_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b400015, pred: 5, defs: 1, asm: "hsub_s.w\t$wd, $ws, $wt", ops: &OPS117 },
-    inst! { name: "HSUB_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be00015, pred: 5, defs: 1, asm: "hsub_u.d\t$wd, $ws, $wt", ops: &OPS115 },
-    inst! { name: "HSUB_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba00015, pred: 5, defs: 1, asm: "hsub_u.h\t$wd, $ws, $wt", ops: &OPS116 },
-    inst! { name: "HSUB_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc00015, pred: 5, defs: 1, asm: "hsub_u.w\t$wd, $ws, $wt", ops: &OPS117 },
-    inst! { name: "HYPCALL", size: 4, space: 9, mask: 0xfe00003f, value: 0x42000028, pred: 55, defs: 0, asm: "hypcall\t$code_", ops: &OPS145 },
-    inst! { name: "ILVEV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b000014, pred: 5, defs: 1, asm: "ilvev.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ILVEV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b600014, pred: 5, defs: 1, asm: "ilvev.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "ILVEV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b200014, pred: 5, defs: 1, asm: "ilvev.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "ILVEV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b400014, pred: 5, defs: 1, asm: "ilvev.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "ILVL_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a000014, pred: 5, defs: 1, asm: "ilvl.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ILVL_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600014, pred: 5, defs: 1, asm: "ilvl.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "ILVL_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200014, pred: 5, defs: 1, asm: "ilvl.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "ILVL_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400014, pred: 5, defs: 1, asm: "ilvl.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "ILVOD_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b800014, pred: 5, defs: 1, asm: "ilvod.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ILVOD_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be00014, pred: 5, defs: 1, asm: "ilvod.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "ILVOD_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba00014, pred: 5, defs: 1, asm: "ilvod.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "ILVOD_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc00014, pred: 5, defs: 1, asm: "ilvod.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "ILVR_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a800014, pred: 5, defs: 1, asm: "ilvr.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ILVR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00014, pred: 5, defs: 1, asm: "ilvr.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "ILVR_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00014, pred: 5, defs: 1, asm: "ilvr.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "ILVR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00014, pred: 5, defs: 1, asm: "ilvr.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "INS", size: 4, space: 9, mask: 0xfc00003f, value: 0x7c000004, pred: 43, defs: 1, asm: "ins\t$rt, $rs, $pos, $size", ops: &OPS146 },
-    inst! { name: "INSERT_B", size: 4, space: 9, mask: 0xfff0003f, value: 0x79000019, pred: 5, defs: 1, asm: "insert.b\t$wd[$n], $rs", ops: &OPS147 },
-    inst! { name: "INSERT_D", size: 4, space: 9, mask: 0xfffe003f, value: 0x79380019, pred: 25, defs: 1, asm: "insert.d\t$wd[$n], $rs", ops: &OPS148 },
-    inst! { name: "INSERT_H", size: 4, space: 9, mask: 0xfff8003f, value: 0x79200019, pred: 5, defs: 1, asm: "insert.h\t$wd[$n], $rs", ops: &OPS149 },
-    inst! { name: "INSERT_W", size: 4, space: 9, mask: 0xfffc003f, value: 0x79300019, pred: 5, defs: 1, asm: "insert.w\t$wd[$n], $rs", ops: &OPS150 },
-    inst! { name: "INSV", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c00000c, pred: 0, defs: 1, asm: "insv\t$rt, $rs", ops: &OPS151 },
-    inst! { name: "INSVE_B", size: 4, space: 9, mask: 0xfff0003f, value: 0x79400019, pred: 5, defs: 1, asm: "insve.b\t$wd[$n], $ws[$n2]", ops: &OPS152 },
-    inst! { name: "INSVE_D", size: 4, space: 9, mask: 0xfffe003f, value: 0x79780019, pred: 5, defs: 1, asm: "insve.d\t$wd[$n], $ws[$n2]", ops: &OPS153 },
-    inst! { name: "INSVE_H", size: 4, space: 9, mask: 0xfff8003f, value: 0x79600019, pred: 5, defs: 1, asm: "insve.h\t$wd[$n], $ws[$n2]", ops: &OPS154 },
-    inst! { name: "INSVE_W", size: 4, space: 9, mask: 0xfffc003f, value: 0x79700019, pred: 5, defs: 1, asm: "insve.w\t$wd[$n], $ws[$n2]", ops: &OPS155 },
-    inst! { name: "J", size: 4, space: 9, mask: 0xfc000000, value: 0x8000000, pred: 2, defs: 0, asm: "j\t$target", ops: &OPS156 },
-    inst! { name: "JAL", size: 4, space: 9, mask: 0xfc000000, value: 0xc000000, pred: 2, defs: 0, asm: "jal\t$target", ops: &OPS157 },
-    inst! { name: "JALR", size: 4, space: 9, mask: 0xfc1f07ff, value: 0x9, pred: 56, defs: 1, asm: "jalr\t$rd, $rs", ops: &OPS73 },
-    inst! { name: "JALR64", size: 4, space: 7, mask: 0xfc1f07ff, value: 0x9, pred: 57, defs: 1, asm: "jalr\t$rd, $rs", ops: &OPS96 },
-    inst! { name: "JALR_HB", size: 4, space: 9, mask: 0xfc1f07ff, value: 0x409, pred: 58, defs: 1, asm: "jalr.hb\t$rd, $rs", ops: &OPS73 },
-    inst! { name: "JALR_HB64", size: 4, space: 7, mask: 0xfc1f07ff, value: 0x409, pred: 42, defs: 1, asm: "jalr.hb\t$rd, $rs", ops: &OPS96 },
-    inst! { name: "JALX", size: 4, space: 9, mask: 0xfc000000, value: 0x74000000, pred: 24, defs: 0, asm: "jalx\t$target", ops: &OPS157 },
-    inst! { name: "JIALC", size: 4, space: 3, mask: 0xffe00000, value: 0xf8000000, pred: 3, defs: 0, asm: "jialc\t$rt, $offset", ops: &OPS158 },
-    inst! { name: "JIALC64", size: 4, space: 1, mask: 0xffe00000, value: 0xf8000000, pred: 12, defs: 0, asm: "jialc\t$rt, $offset", ops: &OPS159 },
-    inst! { name: "JIC", size: 4, space: 3, mask: 0xffe00000, value: 0xd8000000, pred: 3, defs: 0, asm: "jic\t$rt, $offset", ops: &OPS160 },
-    inst! { name: "JIC64", size: 4, space: 1, mask: 0xffe00000, value: 0xd8000000, pred: 12, defs: 0, asm: "jic\t$rt, $offset", ops: &OPS161 },
-    inst! { name: "JR", size: 4, space: 9, mask: 0xfc1fffff, value: 0x8, pred: 6, defs: 0, asm: "jr\t$rs", ops: &OPS143 },
-    inst! { name: "JR64", size: 4, space: 4, mask: 0xfc1fffff, value: 0x8, pred: 59, defs: 0, asm: "jr\t$rs", ops: &OPS162 },
-    inst! { name: "JR_HB", size: 4, space: 9, mask: 0xfc1fffff, value: 0x408, pred: 60, defs: 0, asm: "jr.hb\t$rs", ops: &OPS143 },
-    inst! { name: "JR_HB64", size: 4, space: 7, mask: 0xfc1fffff, value: 0x408, pred: 61, defs: 0, asm: "jr.hb\t$rs", ops: &OPS162 },
-    inst! { name: "JR_HB64_R6", size: 4, space: 1, mask: 0xfc1fffff, value: 0x409, pred: 3, defs: 0, asm: "jr.hb\t$rs", ops: &OPS162 },
-    inst! { name: "JR_HB_R6", size: 4, space: 3, mask: 0xfc1fffff, value: 0x409, pred: 3, defs: 0, asm: "jr.hb\t$rs", ops: &OPS143 },
-    inst! { name: "LB", size: 4, space: 9, mask: 0xfc000000, value: 0x80000000, pred: 2, defs: 1, asm: "lb\t$rt, ${offset}(${base})", ops: &OPS163 },
-    inst! { name: "LBE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00002c, pred: 17, defs: 1, asm: "lbe\t$rt, ${offset}(${base})", ops: &OPS164 },
-    inst! { name: "LBUX", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c00018a, pred: 0, defs: 1, asm: "lbux\t$rd, ${index}(${base})", ops: &OPS165 },
-    inst! { name: "LBu", size: 4, space: 9, mask: 0xfc000000, value: 0x90000000, pred: 2, defs: 1, asm: "lbu\t$rt, ${offset}(${base})", ops: &OPS163 },
-    inst! { name: "LBuE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c000028, pred: 17, defs: 1, asm: "lbue\t$rt, ${offset}(${base})", ops: &OPS164 },
-    inst! { name: "LD", size: 4, space: 7, mask: 0xfc000000, value: 0xdc000000, pred: 37, defs: 1, asm: "ld\t$rt, ${offset}(${base})", ops: &OPS166 },
-    inst! { name: "LDC1", size: 4, space: 9, mask: 0xfc000000, value: 0xd4000000, pred: 20, defs: 1, asm: "ldc1\t$rt, ${offset}(${base})", ops: &OPS167 },
-    inst! { name: "LDC164", size: 4, space: 8, mask: 0xfc000000, value: 0xd4000000, pred: 19, defs: 1, asm: "ldc1\t$rt, ${offset}(${base})", ops: &OPS168 },
-    inst! { name: "LDC1_MM_D64", size: 4, space: 7, mask: 0xfc000000, value: 0xbc000000, pred: 62, defs: 1, asm: "ldc1\t$rt, ${offset}(${base})", ops: &OPS169 },
-    inst! { name: "LDC2", size: 4, space: 9, mask: 0xfc000000, value: 0xd8000000, pred: 13, defs: 1, asm: "ldc2\t$rt, ${offset}(${base})", ops: &OPS170 },
-    inst! { name: "LDC2_R6", size: 4, space: 3, mask: 0xffe00000, value: 0x49c00000, pred: 8, defs: 1, asm: "ldc2\t$rt, ${offset}(${base})", ops: &OPS171 },
-    inst! { name: "LDC3", size: 4, space: 0, mask: 0xfc000000, value: 0xdc000000, pred: 63, defs: 1, asm: "ldc3\t$rt, ${offset}(${base})", ops: &OPS172 },
-    inst! { name: "LDI_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b000007, pred: 5, defs: 1, asm: "ldi.b\t$wd, $s10", ops: &OPS173 },
-    inst! { name: "LDI_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b600007, pred: 5, defs: 1, asm: "ldi.d\t$wd, $s10", ops: &OPS174 },
-    inst! { name: "LDI_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b200007, pred: 5, defs: 1, asm: "ldi.h\t$wd, $s10", ops: &OPS175 },
-    inst! { name: "LDI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b400007, pred: 5, defs: 1, asm: "ldi.w\t$wd, $s10", ops: &OPS176 },
-    inst! { name: "LDL", size: 4, space: 7, mask: 0xfc000000, value: 0x68000000, pred: 38, defs: 1, asm: "ldl\t$rt, ${offset}(${base})", ops: &OPS177 },
-    inst! { name: "LDPC", size: 4, space: 3, mask: 0xfc1c0000, value: 0xec180000, pred: 64, defs: 1, asm: "ldpc\t$rs, $imm", ops: &OPS178 },
-    inst! { name: "LDR", size: 4, space: 7, mask: 0xfc000000, value: 0x6c000000, pred: 38, defs: 1, asm: "ldr\t$rt, ${offset}(${base})", ops: &OPS177 },
-    inst! { name: "LDXC1", size: 4, space: 9, mask: 0xfc00f83f, value: 0x4c000001, pred: 65, defs: 1, asm: "ldxc1\t$fd, ${index}(${base})", ops: &OPS179 },
-    inst! { name: "LDXC164", size: 4, space: 8, mask: 0xfc00f83f, value: 0x4c000001, pred: 66, defs: 1, asm: "ldxc1\t$fd, ${index}(${base})", ops: &OPS180 },
-    inst! { name: "LD_B", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000020, pred: 5, defs: 1, asm: "ld.b\t$wd, ${offset}(${base})", ops: &OPS181 },
-    inst! { name: "LD_D", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000023, pred: 5, defs: 1, asm: "ld.d\t$wd, ${offset}(${base})", ops: &OPS182 },
-    inst! { name: "LD_H", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000021, pred: 5, defs: 1, asm: "ld.h\t$wd, ${offset}(${base})", ops: &OPS183 },
-    inst! { name: "LD_W", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000022, pred: 5, defs: 1, asm: "ld.w\t$wd, ${offset}(${base})", ops: &OPS184 },
-    inst! { name: "LH", size: 4, space: 9, mask: 0xfc000000, value: 0x84000000, pred: 2, defs: 1, asm: "lh\t$rt, ${offset}(${base})", ops: &OPS163 },
-    inst! { name: "LHE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00002d, pred: 17, defs: 1, asm: "lhe\t$rt, ${offset}(${base})", ops: &OPS164 },
-    inst! { name: "LHX", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c00010a, pred: 0, defs: 1, asm: "lhx\t$rd, ${index}(${base})", ops: &OPS165 },
-    inst! { name: "LHu", size: 4, space: 9, mask: 0xfc000000, value: 0x94000000, pred: 2, defs: 1, asm: "lhu\t$rt, ${offset}(${base})", ops: &OPS163 },
-    inst! { name: "LHuE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c000029, pred: 17, defs: 1, asm: "lhue\t$rt, ${offset}(${base})", ops: &OPS164 },
-    inst! { name: "LL", size: 4, space: 9, mask: 0xfc000000, value: 0xc0000000, pred: 67, defs: 1, asm: "ll\t$rt, ${offset}(${base})", ops: &OPS185 },
-    inst! { name: "LL64", size: 4, space: 4, mask: 0xfc000000, value: 0xc0000000, pred: 68, defs: 1, asm: "ll\t$rt, ${offset}(${base})", ops: &OPS185 },
-    inst! { name: "LL64_R6", size: 4, space: 2, mask: 0xfc00003f, value: 0x7c000036, pred: 69, defs: 1, asm: "ll\t$rt, ${offset}(${base})", ops: &OPS186 },
-    inst! { name: "LLD", size: 4, space: 7, mask: 0xfc000000, value: 0xd0000000, pred: 48, defs: 1, asm: "lld\t$rt, ${offset}(${base})", ops: &OPS166 },
-    inst! { name: "LLD_R6", size: 4, space: 3, mask: 0xfc00003f, value: 0x7c000037, pred: 39, defs: 1, asm: "lld\t$rt, ${offset}(${base})", ops: &OPS187 },
-    inst! { name: "LLE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00002e, pred: 17, defs: 1, asm: "lle\t$rt, ${offset}(${base})", ops: &OPS164 },
-    inst! { name: "LL_R6", size: 4, space: 3, mask: 0xfc00003f, value: 0x7c000036, pred: 70, defs: 1, asm: "ll\t$rt, ${offset}(${base})", ops: &OPS186 },
-    inst! { name: "LSA", size: 4, space: 9, mask: 0xfc00073f, value: 0x5, pred: 5, defs: 1, asm: "lsa\t$rd, $rs, $rt, $sa", ops: &OPS188 },
-    inst! { name: "LSA_R6", size: 4, space: 3, mask: 0xfc00073f, value: 0x5, pred: 3, defs: 1, asm: "lsa\t$rd, $rs, $rt, $imm2", ops: &OPS189 },
-    inst! { name: "LUXC1", size: 4, space: 9, mask: 0xfc00f83f, value: 0x4c000005, pred: 71, defs: 1, asm: "luxc1\t$fd, ${index}(${base})", ops: &OPS179 },
-    inst! { name: "LUXC164", size: 4, space: 8, mask: 0xfc00f83f, value: 0x4c000005, pred: 72, defs: 1, asm: "luxc1\t$fd, ${index}(${base})", ops: &OPS180 },
-    inst! { name: "LUi", size: 4, space: 9, mask: 0xffe00000, value: 0x3c000000, pred: 2, defs: 1, asm: "lui\t$rt, $imm16", ops: &OPS190 },
-    inst! { name: "LW", size: 4, space: 9, mask: 0xfc000000, value: 0x8c000000, pred: 2, defs: 1, asm: "lw\t$rt, ${offset}(${base})", ops: &OPS185 },
-    inst! { name: "LWC1", size: 4, space: 9, mask: 0xfc000000, value: 0xc4000000, pred: 22, defs: 1, asm: "lwc1\t$rt, ${offset}(${base})", ops: &OPS191 },
-    inst! { name: "LWC2", size: 4, space: 9, mask: 0xfc000000, value: 0xc8000000, pred: 6, defs: 1, asm: "lwc2\t$rt, ${offset}(${base})", ops: &OPS170 },
-    inst! { name: "LWC2_R6", size: 4, space: 3, mask: 0xffe00000, value: 0x49400000, pred: 8, defs: 1, asm: "lwc2\t$rt, ${offset}(${base})", ops: &OPS171 },
-    inst! { name: "LWC3", size: 4, space: 0, mask: 0xfc000000, value: 0xcc000000, pred: 73, defs: 1, asm: "lwc3\t$rt, ${offset}(${base})", ops: &OPS172 },
-    inst! { name: "LWE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00002f, pred: 17, defs: 1, asm: "lwe\t$rt, ${offset}(${base})", ops: &OPS164 },
-    inst! { name: "LWL", size: 4, space: 9, mask: 0xfc000000, value: 0x88000000, pred: 6, defs: 1, asm: "lwl\t$rt, ${offset}(${base})", ops: &OPS192 },
-    inst! { name: "LWLE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c000019, pred: 74, defs: 1, asm: "lwle\t$rt, ${offset}(${base})", ops: &OPS193 },
-    inst! { name: "LWPC", size: 4, space: 3, mask: 0xfc180000, value: 0xec080000, pred: 3, defs: 1, asm: "lwpc\t$rs, $imm", ops: &OPS3 },
-    inst! { name: "LWR", size: 4, space: 9, mask: 0xfc000000, value: 0x98000000, pred: 6, defs: 1, asm: "lwr\t$rt, ${offset}(${base})", ops: &OPS192 },
-    inst! { name: "LWRE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00001a, pred: 74, defs: 1, asm: "lwre\t$rt, ${offset}(${base})", ops: &OPS193 },
-    inst! { name: "LWUPC", size: 4, space: 3, mask: 0xfc180000, value: 0xec100000, pred: 64, defs: 1, asm: "lwupc\t$rs, $imm", ops: &OPS3 },
-    inst! { name: "LWX", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c00000a, pred: 0, defs: 1, asm: "lwx\t$rd, ${index}(${base})", ops: &OPS165 },
-    inst! { name: "LWXC1", size: 4, space: 9, mask: 0xfc00f83f, value: 0x4c000000, pred: 75, defs: 1, asm: "lwxc1\t$fd, ${index}(${base})", ops: &OPS194 },
-    inst! { name: "LWu", size: 4, space: 7, mask: 0xfc000000, value: 0x9c000000, pred: 37, defs: 1, asm: "lwu\t$rt, ${offset}(${base})", ops: &OPS195 },
-    inst! { name: "MADD", size: 4, space: 9, mask: 0xfc00ffff, value: 0x70000000, pred: 24, defs: 0, asm: "madd\t$rs, $rt", ops: &OPS196 },
-    inst! { name: "MADDF_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46200018, pred: 9, defs: 1, asm: "maddf.d\t$fd, $fs, $ft", ops: &OPS197 },
-    inst! { name: "MADDF_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46000018, pred: 9, defs: 1, asm: "maddf.s\t$fd, $fs, $ft", ops: &OPS198 },
-    inst! { name: "MADDR_Q_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b40001c, pred: 5, defs: 1, asm: "maddr_q.h\t$wd, $ws, $wt", ops: &OPS50 },
-    inst! { name: "MADDR_Q_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b60001c, pred: 5, defs: 1, asm: "maddr_q.w\t$wd, $ws, $wt", ops: &OPS51 },
-    inst! { name: "MADDU", size: 4, space: 9, mask: 0xfc00ffff, value: 0x70000001, pred: 24, defs: 0, asm: "maddu\t$rs, $rt", ops: &OPS196 },
-    inst! { name: "MADDU_DSP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x70000001, pred: 0, defs: 1, asm: "maddu\t$ac, $rs, $rt", ops: &OPS199 },
-    inst! { name: "MADDV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78800012, pred: 5, defs: 1, asm: "maddv.b\t$wd, $ws, $wt", ops: &OPS48 },
-    inst! { name: "MADDV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00012, pred: 5, defs: 1, asm: "maddv.d\t$wd, $ws, $wt", ops: &OPS49 },
-    inst! { name: "MADDV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00012, pred: 5, defs: 1, asm: "maddv.h\t$wd, $ws, $wt", ops: &OPS50 },
-    inst! { name: "MADDV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00012, pred: 5, defs: 1, asm: "maddv.w\t$wd, $ws, $wt", ops: &OPS51 },
-    inst! { name: "MADD_D32", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000021, pred: 76, defs: 1, asm: "madd.d\t$fd, $fr, $fs, $ft", ops: &OPS200 },
-    inst! { name: "MADD_D64", size: 4, space: 8, mask: 0xfc00003f, value: 0x4c000021, pred: 77, defs: 1, asm: "madd.d\t$fd, $fr, $fs, $ft", ops: &OPS201 },
-    inst! { name: "MADD_DSP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x70000000, pred: 0, defs: 1, asm: "madd\t$ac, $rs, $rt", ops: &OPS199 },
-    inst! { name: "MADD_Q_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940001c, pred: 5, defs: 1, asm: "madd_q.h\t$wd, $ws, $wt", ops: &OPS50 },
-    inst! { name: "MADD_Q_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7960001c, pred: 5, defs: 1, asm: "madd_q.w\t$wd, $ws, $wt", ops: &OPS51 },
-    inst! { name: "MADD_S", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000020, pred: 78, defs: 1, asm: "madd.s\t$fd, $fr, $fs, $ft", ops: &OPS202 },
-    inst! { name: "MAQ_SA_W_PHL", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000430, pred: 0, defs: 1, asm: "maq_sa.w.phl\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "MAQ_SA_W_PHR", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0004b0, pred: 0, defs: 1, asm: "maq_sa.w.phr\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "MAQ_S_W_PHL", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000530, pred: 0, defs: 1, asm: "maq_s.w.phl\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "MAQ_S_W_PHR", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0005b0, pred: 0, defs: 1, asm: "maq_s.w.phr\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "MAXA_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x4620001f, pred: 9, defs: 1, asm: "maxa.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "MAXA_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4600001f, pred: 9, defs: 1, asm: "maxa.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "MAXI_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000006, pred: 5, defs: 1, asm: "maxi_s.b\t$wd, $ws, $imm", ops: &OPS65 },
-    inst! { name: "MAXI_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600006, pred: 5, defs: 1, asm: "maxi_s.d\t$wd, $ws, $imm", ops: &OPS66 },
-    inst! { name: "MAXI_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200006, pred: 5, defs: 1, asm: "maxi_s.h\t$wd, $ws, $imm", ops: &OPS67 },
-    inst! { name: "MAXI_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400006, pred: 5, defs: 1, asm: "maxi_s.w\t$wd, $ws, $imm", ops: &OPS68 },
-    inst! { name: "MAXI_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79800006, pred: 5, defs: 1, asm: "maxi_u.b\t$wd, $ws, $imm", ops: &OPS10 },
-    inst! { name: "MAXI_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e00006, pred: 5, defs: 1, asm: "maxi_u.d\t$wd, $ws, $imm", ops: &OPS11 },
-    inst! { name: "MAXI_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a00006, pred: 5, defs: 1, asm: "maxi_u.h\t$wd, $ws, $imm", ops: &OPS12 },
-    inst! { name: "MAXI_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00006, pred: 5, defs: 1, asm: "maxi_u.w\t$wd, $ws, $imm", ops: &OPS13 },
-    inst! { name: "MAX_A_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b00000e, pred: 5, defs: 1, asm: "max_a.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "MAX_A_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b60000e, pred: 5, defs: 1, asm: "max_a.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "MAX_A_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b20000e, pred: 5, defs: 1, asm: "max_a.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "MAX_A_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b40000e, pred: 5, defs: 1, asm: "max_a.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "MAX_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x4620001e, pred: 9, defs: 1, asm: "max.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "MAX_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4600001e, pred: 9, defs: 1, asm: "max.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "MAX_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7900000e, pred: 5, defs: 1, asm: "max_s.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "MAX_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7960000e, pred: 5, defs: 1, asm: "max_s.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "MAX_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7920000e, pred: 5, defs: 1, asm: "max_s.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "MAX_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940000e, pred: 5, defs: 1, asm: "max_s.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "MAX_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7980000e, pred: 5, defs: 1, asm: "max_u.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "MAX_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e0000e, pred: 5, defs: 1, asm: "max_u.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "MAX_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a0000e, pred: 5, defs: 1, asm: "max_u.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "MAX_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c0000e, pred: 5, defs: 1, asm: "max_u.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "MFC0", size: 4, space: 9, mask: 0xffe007f8, value: 0x40000000, pred: 2, defs: 1, asm: "mfc0\t$rt, $cop0", ops: &OPS203 },
-    inst! { name: "MFC1", size: 4, space: 9, mask: 0xffe007ff, value: 0x44000000, pred: 22, defs: 1, asm: "mfc1\t$rt, $fs", ops: &OPS204 },
-    inst! { name: "MFC1_D64", size: 4, space: 8, mask: 0xffe007ff, value: 0x44000000, pred: 30, defs: 1, asm: "mfc1\t$rt, $fs", ops: &OPS205 },
-    inst! { name: "MFC2", size: 4, space: 9, mask: 0xffe007f8, value: 0x48000000, pred: 2, defs: 1, asm: "mfc2\t$rt, $rd, $sel", ops: &OPS206 },
-    inst! { name: "MFGC0", size: 4, space: 9, mask: 0xffe007f8, value: 0x40600000, pred: 55, defs: 1, asm: "mfgc0\t$rt, $cop0", ops: &OPS203 },
-    inst! { name: "MFHC1_D32", size: 4, space: 9, mask: 0xffe007ff, value: 0x44600000, pred: 79, defs: 1, asm: "mfhc1\t$rt, $fs", ops: &OPS207 },
-    inst! { name: "MFHC1_D64", size: 4, space: 8, mask: 0xffe007ff, value: 0x44600000, pred: 80, defs: 1, asm: "mfhc1\t$rt, $fs", ops: &OPS205 },
-    inst! { name: "MFHGC0", size: 4, space: 9, mask: 0xffe007f8, value: 0x40600400, pred: 55, defs: 1, asm: "mfhgc0\t$rt, $cop0", ops: &OPS203 },
-    inst! { name: "MFHI", size: 4, space: 9, mask: 0xffff07ff, value: 0x10, pred: 6, defs: 1, asm: "mfhi\t$rd", ops: &OPS208 },
-    inst! { name: "MFHI_DSP", size: 4, space: 9, mask: 0xff9f07ff, value: 0x10, pred: 0, defs: 1, asm: "mfhi\t$rd, $ac", ops: &OPS209 },
-    inst! { name: "MFLO", size: 4, space: 9, mask: 0xffff07ff, value: 0x12, pred: 6, defs: 1, asm: "mflo\t$rd", ops: &OPS208 },
-    inst! { name: "MFLO_DSP", size: 4, space: 9, mask: 0xff9f07ff, value: 0x12, pred: 0, defs: 1, asm: "mflo\t$rd, $ac", ops: &OPS209 },
-    inst! { name: "MFTR", size: 4, space: 9, mask: 0xffe007c8, value: 0x41000000, pred: 47, defs: 1, asm: "mftr\t$rd, $rt, $u, $sel, $h", ops: &OPS210 },
-    inst! { name: "MINA_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x4620001d, pred: 9, defs: 1, asm: "mina.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "MINA_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4600001d, pred: 9, defs: 1, asm: "mina.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "MINI_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a000006, pred: 5, defs: 1, asm: "mini_s.b\t$wd, $ws, $imm", ops: &OPS65 },
-    inst! { name: "MINI_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600006, pred: 5, defs: 1, asm: "mini_s.d\t$wd, $ws, $imm", ops: &OPS66 },
-    inst! { name: "MINI_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200006, pred: 5, defs: 1, asm: "mini_s.h\t$wd, $ws, $imm", ops: &OPS67 },
-    inst! { name: "MINI_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400006, pred: 5, defs: 1, asm: "mini_s.w\t$wd, $ws, $imm", ops: &OPS68 },
-    inst! { name: "MINI_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a800006, pred: 5, defs: 1, asm: "mini_u.b\t$wd, $ws, $imm", ops: &OPS10 },
-    inst! { name: "MINI_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00006, pred: 5, defs: 1, asm: "mini_u.d\t$wd, $ws, $imm", ops: &OPS11 },
-    inst! { name: "MINI_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00006, pred: 5, defs: 1, asm: "mini_u.h\t$wd, $ws, $imm", ops: &OPS12 },
-    inst! { name: "MINI_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00006, pred: 5, defs: 1, asm: "mini_u.w\t$wd, $ws, $imm", ops: &OPS13 },
-    inst! { name: "MIN_A_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b80000e, pred: 5, defs: 1, asm: "min_a.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "MIN_A_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be0000e, pred: 5, defs: 1, asm: "min_a.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "MIN_A_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba0000e, pred: 5, defs: 1, asm: "min_a.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "MIN_A_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc0000e, pred: 5, defs: 1, asm: "min_a.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "MIN_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x4620001c, pred: 9, defs: 1, asm: "min.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "MIN_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4600001c, pred: 9, defs: 1, asm: "min.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "MIN_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a00000e, pred: 5, defs: 1, asm: "min_s.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "MIN_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a60000e, pred: 5, defs: 1, asm: "min_s.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "MIN_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a20000e, pred: 5, defs: 1, asm: "min_s.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "MIN_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a40000e, pred: 5, defs: 1, asm: "min_s.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "MIN_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a80000e, pred: 5, defs: 1, asm: "min_u.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "MIN_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae0000e, pred: 5, defs: 1, asm: "min_u.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "MIN_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa0000e, pred: 5, defs: 1, asm: "min_u.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "MIN_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac0000e, pred: 5, defs: 1, asm: "min_u.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "MOD", size: 4, space: 3, mask: 0xfc0007ff, value: 0xda, pred: 8, defs: 1, asm: "mod\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "MODSUB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000490, pred: 0, defs: 1, asm: "modsub\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "MODU", size: 4, space: 3, mask: 0xfc0007ff, value: 0xdb, pred: 8, defs: 1, asm: "modu\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "MOD_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b000012, pred: 5, defs: 1, asm: "mod_s.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "MOD_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b600012, pred: 5, defs: 1, asm: "mod_s.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "MOD_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b200012, pred: 5, defs: 1, asm: "mod_s.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "MOD_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b400012, pred: 5, defs: 1, asm: "mod_s.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "MOD_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b800012, pred: 5, defs: 1, asm: "mod_u.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "MOD_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be00012, pred: 5, defs: 1, asm: "mod_u.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "MOD_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba00012, pred: 5, defs: 1, asm: "mod_u.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "MOD_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc00012, pred: 5, defs: 1, asm: "mod_u.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "MOVE_V", size: 4, space: 9, mask: 0xffff003f, value: 0x78be0019, pred: 5, defs: 1, asm: "move.v\t$wd, $ws", ops: &OPS211 },
-    inst! { name: "MOVF_D32", size: 4, space: 9, mask: 0xffe3003f, value: 0x46200011, pred: 81, defs: 1, asm: "movf.d\t$fd, $fs, $fcc", ops: &OPS212 },
-    inst! { name: "MOVF_D64", size: 4, space: 8, mask: 0xffe3003f, value: 0x46200011, pred: 82, defs: 1, asm: "movf.d\t$fd, $fs, $fcc", ops: &OPS213 },
-    inst! { name: "MOVF_I", size: 4, space: 9, mask: 0xfc0307ff, value: 0x1, pred: 83, defs: 1, asm: "movf\t$rd, $rs, $fcc", ops: &OPS214 },
-    inst! { name: "MOVF_S", size: 4, space: 9, mask: 0xffe3003f, value: 0x46000011, pred: 83, defs: 1, asm: "movf.s\t$fd, $fs, $fcc", ops: &OPS215 },
-    inst! { name: "MOVN_I_D32", size: 4, space: 9, mask: 0xffe0003f, value: 0x46200013, pred: 81, defs: 1, asm: "movn.d\t$fd, $fs, $rt", ops: &OPS216 },
-    inst! { name: "MOVN_I_D64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46200013, pred: 82, defs: 1, asm: "movn.d\t$fd, $fs, $rt", ops: &OPS217 },
-    inst! { name: "MOVN_I_I", size: 4, space: 9, mask: 0xfc0007ff, value: 0xb, pred: 84, defs: 1, asm: "movn\t$rd, $rs, $rt", ops: &OPS218 },
-    inst! { name: "MOVN_I_S", size: 4, space: 9, mask: 0xffe0003f, value: 0x46000013, pred: 83, defs: 1, asm: "movn.s\t$fd, $fs, $rt", ops: &OPS219 },
-    inst! { name: "MOVT_D32", size: 4, space: 9, mask: 0xffe3003f, value: 0x46210011, pred: 81, defs: 1, asm: "movt.d\t$fd, $fs, $fcc", ops: &OPS212 },
-    inst! { name: "MOVT_D64", size: 4, space: 8, mask: 0xffe3003f, value: 0x46210011, pred: 82, defs: 1, asm: "movt.d\t$fd, $fs, $fcc", ops: &OPS213 },
-    inst! { name: "MOVT_I", size: 4, space: 9, mask: 0xfc0307ff, value: 0x10001, pred: 83, defs: 1, asm: "movt\t$rd, $rs, $fcc", ops: &OPS214 },
-    inst! { name: "MOVT_S", size: 4, space: 9, mask: 0xffe3003f, value: 0x46010011, pred: 83, defs: 1, asm: "movt.s\t$fd, $fs, $fcc", ops: &OPS215 },
-    inst! { name: "MOVZ_I_D32", size: 4, space: 9, mask: 0xffe0003f, value: 0x46200012, pred: 81, defs: 1, asm: "movz.d\t$fd, $fs, $rt", ops: &OPS216 },
-    inst! { name: "MOVZ_I_D64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46200012, pred: 82, defs: 1, asm: "movz.d\t$fd, $fs, $rt", ops: &OPS217 },
-    inst! { name: "MOVZ_I_I", size: 4, space: 9, mask: 0xfc0007ff, value: 0xa, pred: 84, defs: 1, asm: "movz\t$rd, $rs, $rt", ops: &OPS218 },
-    inst! { name: "MOVZ_I_S", size: 4, space: 9, mask: 0xffe0003f, value: 0x46000012, pred: 83, defs: 1, asm: "movz.s\t$fd, $fs, $rt", ops: &OPS219 },
-    inst! { name: "MSUB", size: 4, space: 9, mask: 0xfc00ffff, value: 0x70000004, pred: 24, defs: 0, asm: "msub\t$rs, $rt", ops: &OPS196 },
-    inst! { name: "MSUBF_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46200019, pred: 9, defs: 1, asm: "msubf.d\t$fd, $fs, $ft", ops: &OPS197 },
-    inst! { name: "MSUBF_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46000019, pred: 9, defs: 1, asm: "msubf.s\t$fd, $fs, $ft", ops: &OPS198 },
-    inst! { name: "MSUBR_Q_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b80001c, pred: 5, defs: 1, asm: "msubr_q.h\t$wd, $ws, $wt", ops: &OPS50 },
-    inst! { name: "MSUBR_Q_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba0001c, pred: 5, defs: 1, asm: "msubr_q.w\t$wd, $ws, $wt", ops: &OPS51 },
-    inst! { name: "MSUBU", size: 4, space: 9, mask: 0xfc00ffff, value: 0x70000005, pred: 24, defs: 0, asm: "msubu\t$rs, $rt", ops: &OPS196 },
-    inst! { name: "MSUBU_DSP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x70000005, pred: 0, defs: 1, asm: "msubu\t$ac, $rs, $rt", ops: &OPS199 },
-    inst! { name: "MSUBV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000012, pred: 5, defs: 1, asm: "msubv.b\t$wd, $ws, $wt", ops: &OPS48 },
-    inst! { name: "MSUBV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600012, pred: 5, defs: 1, asm: "msubv.d\t$wd, $ws, $wt", ops: &OPS49 },
-    inst! { name: "MSUBV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200012, pred: 5, defs: 1, asm: "msubv.h\t$wd, $ws, $wt", ops: &OPS50 },
-    inst! { name: "MSUBV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400012, pred: 5, defs: 1, asm: "msubv.w\t$wd, $ws, $wt", ops: &OPS51 },
-    inst! { name: "MSUB_D32", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000029, pred: 76, defs: 1, asm: "msub.d\t$fd, $fr, $fs, $ft", ops: &OPS200 },
-    inst! { name: "MSUB_D64", size: 4, space: 8, mask: 0xfc00003f, value: 0x4c000029, pred: 77, defs: 1, asm: "msub.d\t$fd, $fr, $fs, $ft", ops: &OPS201 },
-    inst! { name: "MSUB_DSP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x70000004, pred: 0, defs: 1, asm: "msub\t$ac, $rs, $rt", ops: &OPS199 },
-    inst! { name: "MSUB_Q_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7980001c, pred: 5, defs: 1, asm: "msub_q.h\t$wd, $ws, $wt", ops: &OPS50 },
-    inst! { name: "MSUB_Q_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a0001c, pred: 5, defs: 1, asm: "msub_q.w\t$wd, $ws, $wt", ops: &OPS51 },
-    inst! { name: "MSUB_S", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000028, pred: 78, defs: 1, asm: "msub.s\t$fd, $fr, $fs, $ft", ops: &OPS202 },
-    inst! { name: "MTC0", size: 4, space: 9, mask: 0xffe007f8, value: 0x40800000, pred: 2, defs: 1, asm: "mtc0\t$rt, $cop0", ops: &OPS220 },
-    inst! { name: "MTC1", size: 4, space: 9, mask: 0xffe007ff, value: 0x44800000, pred: 22, defs: 1, asm: "mtc1\t$rt, $fs", ops: &OPS221 },
-    inst! { name: "MTC1_D64", size: 4, space: 8, mask: 0xffe007ff, value: 0x44800000, pred: 30, defs: 1, asm: "mtc1\t$rt, $fs", ops: &OPS222 },
-    inst! { name: "MTC2", size: 4, space: 9, mask: 0xffe007f8, value: 0x48800000, pred: 2, defs: 1, asm: "mtc2\t$rt, $rd, $sel", ops: &OPS223 },
-    inst! { name: "MTGC0", size: 4, space: 9, mask: 0xffe007f8, value: 0x40600200, pred: 55, defs: 1, asm: "mtgc0\t$rt, $cop0", ops: &OPS220 },
-    inst! { name: "MTHC1_D32", size: 4, space: 9, mask: 0xffe007ff, value: 0x44e00000, pred: 79, defs: 1, asm: "mthc1\t$rt, $fs", ops: &OPS224 },
-    inst! { name: "MTHC1_D64", size: 4, space: 8, mask: 0xffe007ff, value: 0x44e00000, pred: 80, defs: 1, asm: "mthc1\t$rt, $fs", ops: &OPS225 },
-    inst! { name: "MTHGC0", size: 4, space: 9, mask: 0xffe007f8, value: 0x40600600, pred: 55, defs: 1, asm: "mthgc0\t$rt, $cop0", ops: &OPS220 },
-    inst! { name: "MTHI", size: 4, space: 9, mask: 0xfc1fffff, value: 0x11, pred: 6, defs: 0, asm: "mthi\t$rs", ops: &OPS143 },
-    inst! { name: "MTHI_DSP", size: 4, space: 9, mask: 0xfc1fe7ff, value: 0x11, pred: 0, defs: 1, asm: "mthi\t$rs, $ac", ops: &OPS226 },
-    inst! { name: "MTHLIP", size: 4, space: 9, mask: 0xfc1fe7ff, value: 0x7c0007f8, pred: 0, defs: 1, asm: "mthlip\t$rs, $ac", ops: &OPS227 },
-    inst! { name: "MTLO", size: 4, space: 9, mask: 0xfc1fffff, value: 0x13, pred: 6, defs: 0, asm: "mtlo\t$rs", ops: &OPS143 },
-    inst! { name: "MTLO_DSP", size: 4, space: 9, mask: 0xfc1fe7ff, value: 0x13, pred: 0, defs: 1, asm: "mtlo\t$rs, $ac", ops: &OPS228 },
-    inst! { name: "MTM0", size: 4, space: 5, mask: 0xfc1fffff, value: 0x70000008, pred: 7, defs: 0, asm: "mtm0\t$rs", ops: &OPS162 },
-    inst! { name: "MTM1", size: 4, space: 5, mask: 0xfc1fffff, value: 0x7000000c, pred: 7, defs: 0, asm: "mtm1\t$rs", ops: &OPS162 },
-    inst! { name: "MTM2", size: 4, space: 5, mask: 0xfc1fffff, value: 0x7000000d, pred: 7, defs: 0, asm: "mtm2\t$rs", ops: &OPS162 },
-    inst! { name: "MTP0", size: 4, space: 5, mask: 0xfc1fffff, value: 0x70000009, pred: 7, defs: 0, asm: "mtp0\t$rs", ops: &OPS162 },
-    inst! { name: "MTP1", size: 4, space: 5, mask: 0xfc1fffff, value: 0x7000000a, pred: 7, defs: 0, asm: "mtp1\t$rs", ops: &OPS162 },
-    inst! { name: "MTP2", size: 4, space: 5, mask: 0xfc1fffff, value: 0x7000000b, pred: 7, defs: 0, asm: "mtp2\t$rs", ops: &OPS162 },
-    inst! { name: "MTTR", size: 4, space: 9, mask: 0xffe007c8, value: 0x41800000, pred: 47, defs: 1, asm: "mttr\t$rt, $rd, $u, $sel, $h", ops: &OPS210 },
-    inst! { name: "MUH", size: 4, space: 3, mask: 0xfc0007ff, value: 0xd8, pred: 8, defs: 1, asm: "muh\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "MUHU", size: 4, space: 3, mask: 0xfc0007ff, value: 0xd9, pred: 8, defs: 1, asm: "muhu\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "MUL", size: 4, space: 9, mask: 0xfc0007ff, value: 0x70000002, pred: 24, defs: 1, asm: "mul\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "MULEQ_S_W_PHL", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000710, pred: 0, defs: 1, asm: "muleq_s.w.phl\t$rd, $rs, $rt", ops: &OPS74 },
-    inst! { name: "MULEQ_S_W_PHR", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000750, pred: 0, defs: 1, asm: "muleq_s.w.phr\t$rd, $rs, $rt", ops: &OPS74 },
-    inst! { name: "MULEU_S_PH_QBL", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000190, pred: 0, defs: 1, asm: "muleu_s.ph.qbl\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "MULEU_S_PH_QBR", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0001d0, pred: 0, defs: 1, asm: "muleu_s.ph.qbr\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "MULQ_RS_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0007d0, pred: 0, defs: 1, asm: "mulq_rs.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "MULQ_RS_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0005d8, pred: 1, defs: 1, asm: "mulq_rs.w\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "MULQ_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000790, pred: 1, defs: 1, asm: "mulq_s.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "MULQ_S_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000598, pred: 1, defs: 1, asm: "mulq_s.w\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "MULR_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c0001a, pred: 4, defs: 1, asm: "mulr.ps\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "MULR_Q_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b00001c, pred: 5, defs: 1, asm: "mulr_q.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "MULR_Q_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b20001c, pred: 5, defs: 1, asm: "mulr_q.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "MULSAQ_S_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0001b0, pred: 0, defs: 1, asm: "mulsaq_s.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "MULSA_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0000b0, pred: 1, defs: 1, asm: "mulsa.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
-    inst! { name: "MULT", size: 4, space: 9, mask: 0xfc00ffff, value: 0x18, pred: 6, defs: 0, asm: "mult\t$rs, $rt", ops: &OPS196 },
-    inst! { name: "MULTU_DSP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x19, pred: 0, defs: 1, asm: "multu\t$ac, $rs, $rt", ops: &OPS229 },
-    inst! { name: "MULT_DSP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x18, pred: 0, defs: 1, asm: "mult\t$ac, $rs, $rt", ops: &OPS229 },
-    inst! { name: "MULTu", size: 4, space: 9, mask: 0xfc00ffff, value: 0x19, pred: 6, defs: 0, asm: "multu\t$rs, $rt", ops: &OPS196 },
-    inst! { name: "MULU", size: 4, space: 3, mask: 0xfc0007ff, value: 0x99, pred: 8, defs: 1, asm: "mulu\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "MULV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000012, pred: 5, defs: 1, asm: "mulv.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "MULV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600012, pred: 5, defs: 1, asm: "mulv.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "MULV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200012, pred: 5, defs: 1, asm: "mulv.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "MULV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400012, pred: 5, defs: 1, asm: "mulv.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "MUL_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000318, pred: 1, defs: 1, asm: "mul.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "MUL_Q_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7900001c, pred: 5, defs: 1, asm: "mul_q.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "MUL_Q_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7920001c, pred: 5, defs: 1, asm: "mul_q.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "MUL_R6", size: 4, space: 3, mask: 0xfc0007ff, value: 0x98, pred: 8, defs: 1, asm: "mul\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "MUL_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000398, pred: 1, defs: 1, asm: "mul_s.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "NAL", size: 4, space: 3, mask: 0xffffffff, value: 0x4100000, pred: 3, defs: 0, asm: "nal", ops: &OPS97 },
-    inst! { name: "NLOC_B", size: 4, space: 9, mask: 0xffff003f, value: 0x7b08001e, pred: 5, defs: 1, asm: "nloc.b\t$wd, $ws", ops: &OPS211 },
-    inst! { name: "NLOC_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b0b001e, pred: 5, defs: 1, asm: "nloc.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "NLOC_H", size: 4, space: 9, mask: 0xffff003f, value: 0x7b09001e, pred: 5, defs: 1, asm: "nloc.h\t$wd, $ws", ops: &OPS230 },
-    inst! { name: "NLOC_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b0a001e, pred: 5, defs: 1, asm: "nloc.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "NLZC_B", size: 4, space: 9, mask: 0xffff003f, value: 0x7b0c001e, pred: 5, defs: 1, asm: "nlzc.b\t$wd, $ws", ops: &OPS211 },
-    inst! { name: "NLZC_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b0f001e, pred: 5, defs: 1, asm: "nlzc.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "NLZC_H", size: 4, space: 9, mask: 0xffff003f, value: 0x7b0d001e, pred: 5, defs: 1, asm: "nlzc.h\t$wd, $ws", ops: &OPS230 },
-    inst! { name: "NLZC_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b0e001e, pred: 5, defs: 1, asm: "nlzc.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "NMADD_D32", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000031, pred: 85, defs: 1, asm: "nmadd.d\t$fd, $fr, $fs, $ft", ops: &OPS200 },
-    inst! { name: "NMADD_D64", size: 4, space: 8, mask: 0xfc00003f, value: 0x4c000031, pred: 86, defs: 1, asm: "nmadd.d\t$fd, $fr, $fs, $ft", ops: &OPS201 },
-    inst! { name: "NMADD_S", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000030, pred: 87, defs: 1, asm: "nmadd.s\t$fd, $fr, $fs, $ft", ops: &OPS202 },
-    inst! { name: "NMSUB_D32", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000039, pred: 85, defs: 1, asm: "nmsub.d\t$fd, $fr, $fs, $ft", ops: &OPS200 },
-    inst! { name: "NMSUB_D64", size: 4, space: 8, mask: 0xfc00003f, value: 0x4c000039, pred: 86, defs: 1, asm: "nmsub.d\t$fd, $fr, $fs, $ft", ops: &OPS201 },
-    inst! { name: "NMSUB_S", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000038, pred: 87, defs: 1, asm: "nmsub.s\t$fd, $fr, $fs, $ft", ops: &OPS202 },
-    inst! { name: "NOR", size: 4, space: 9, mask: 0xfc0007ff, value: 0x27, pred: 2, defs: 1, asm: "nor\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "NORI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x7a000000, pred: 5, defs: 1, asm: "nori.b\t$wd, $ws, $u8", ops: &OPS17 },
-    inst! { name: "NOR_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840001e, pred: 5, defs: 1, asm: "nor.v\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "OR", size: 4, space: 9, mask: 0xfc0007ff, value: 0x25, pred: 2, defs: 1, asm: "or\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "ORI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x79000000, pred: 5, defs: 1, asm: "ori.b\t$wd, $ws, $u8", ops: &OPS17 },
-    inst! { name: "OR_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x7820001e, pred: 5, defs: 1, asm: "or.v\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "ORi", size: 4, space: 9, mask: 0xfc000000, value: 0x34000000, pred: 2, defs: 1, asm: "ori\t$rt, $rs, $imm16", ops: &OPS18 },
-    inst! { name: "PACKRL_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000391, pred: 0, defs: 1, asm: "packrl.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "PAUSE", size: 4, space: 9, mask: 0xffffffff, value: 0x140, pred: 43, defs: 0, asm: "pause", ops: &OPS97 },
-    inst! { name: "PCKEV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000014, pred: 5, defs: 1, asm: "pckev.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "PCKEV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600014, pred: 5, defs: 1, asm: "pckev.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "PCKEV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200014, pred: 5, defs: 1, asm: "pckev.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "PCKEV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400014, pred: 5, defs: 1, asm: "pckev.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "PCKOD_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79800014, pred: 5, defs: 1, asm: "pckod.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "PCKOD_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e00014, pred: 5, defs: 1, asm: "pckod.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "PCKOD_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a00014, pred: 5, defs: 1, asm: "pckod.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "PCKOD_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00014, pred: 5, defs: 1, asm: "pckod.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "PCNT_B", size: 4, space: 9, mask: 0xffff003f, value: 0x7b04001e, pred: 5, defs: 1, asm: "pcnt.b\t$wd, $ws", ops: &OPS211 },
-    inst! { name: "PCNT_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b07001e, pred: 5, defs: 1, asm: "pcnt.d\t$wd, $ws", ops: &OPS131 },
-    inst! { name: "PCNT_H", size: 4, space: 9, mask: 0xffff003f, value: 0x7b05001e, pred: 5, defs: 1, asm: "pcnt.h\t$wd, $ws", ops: &OPS230 },
-    inst! { name: "PCNT_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b06001e, pred: 5, defs: 1, asm: "pcnt.w\t$wd, $ws", ops: &OPS132 },
-    inst! { name: "PICK_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0002d1, pred: 0, defs: 1, asm: "pick.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "PICK_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0000d1, pred: 0, defs: 1, asm: "pick.qb\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "PLL_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c0002c, pred: 32, defs: 1, asm: "pll.ps\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "PLU_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c0002d, pred: 32, defs: 1, asm: "plu.ps\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "POP", size: 4, space: 5, mask: 0xfc1f07ff, value: 0x7000002c, pred: 7, defs: 1, asm: "pop\t$rd, $rs", ops: &OPS73 },
-    inst! { name: "PRECEQU_PH_QBL", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000112, pred: 0, defs: 1, asm: "precequ.ph.qbl\t$rd, $rt", ops: &OPS0 },
-    inst! { name: "PRECEQU_PH_QBLA", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000192, pred: 0, defs: 1, asm: "precequ.ph.qbla\t$rd, $rt", ops: &OPS0 },
-    inst! { name: "PRECEQU_PH_QBR", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000152, pred: 0, defs: 1, asm: "precequ.ph.qbr\t$rd, $rt", ops: &OPS0 },
-    inst! { name: "PRECEQU_PH_QBRA", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c0001d2, pred: 0, defs: 1, asm: "precequ.ph.qbra\t$rd, $rt", ops: &OPS0 },
-    inst! { name: "PRECEQ_W_PHL", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000312, pred: 0, defs: 1, asm: "preceq.w.phl\t$rd, $rt", ops: &OPS231 },
-    inst! { name: "PRECEQ_W_PHR", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000352, pred: 0, defs: 1, asm: "preceq.w.phr\t$rd, $rt", ops: &OPS231 },
-    inst! { name: "PRECEU_PH_QBL", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000712, pred: 0, defs: 1, asm: "preceu.ph.qbl\t$rd, $rt", ops: &OPS0 },
-    inst! { name: "PRECEU_PH_QBLA", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000792, pred: 0, defs: 1, asm: "preceu.ph.qbla\t$rd, $rt", ops: &OPS0 },
-    inst! { name: "PRECEU_PH_QBR", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000752, pred: 0, defs: 1, asm: "preceu.ph.qbr\t$rd, $rt", ops: &OPS0 },
-    inst! { name: "PRECEU_PH_QBRA", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c0007d2, pred: 0, defs: 1, asm: "preceu.ph.qbra\t$rd, $rt", ops: &OPS0 },
-    inst! { name: "PRECRQU_S_QB_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0003d1, pred: 0, defs: 1, asm: "precrqu_s.qb.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "PRECRQ_PH_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000511, pred: 0, defs: 1, asm: "precrq.ph.w\t$rd, $rs, $rt", ops: &OPS232 },
-    inst! { name: "PRECRQ_QB_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000311, pred: 0, defs: 1, asm: "precrq.qb.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "PRECRQ_RS_PH_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000551, pred: 0, defs: 1, asm: "precrq_rs.ph.w\t$rd, $rs, $rt", ops: &OPS232 },
-    inst! { name: "PRECR_QB_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000351, pred: 1, defs: 1, asm: "precr.qb.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "PRECR_SRA_PH_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000791, pred: 1, defs: 1, asm: "precr_sra.ph.w\t$rt, $rs, $sa", ops: &OPS233 },
-    inst! { name: "PRECR_SRA_R_PH_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0007d1, pred: 1, defs: 1, asm: "precr_sra_r.ph.w\t$rt, $rs, $sa", ops: &OPS233 },
-    inst! { name: "PREF", size: 4, space: 9, mask: 0xfc000000, value: 0xcc000000, pred: 16, defs: 0, asm: "pref\t$hint, ${offset}(${base})", ops: &OPS58 },
-    inst! { name: "PREFE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c000023, pred: 17, defs: 0, asm: "prefe\t$hint, ${offset}(${base})", ops: &OPS59 },
-    inst! { name: "PREF_R6", size: 4, space: 3, mask: 0xfc00007f, value: 0x7c000035, pred: 8, defs: 0, asm: "pref\t$hint, ${offset}(${base})", ops: &OPS59 },
-    inst! { name: "PREPEND", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000071, pred: 1, defs: 1, asm: "prepend\t$rt, $rs, $sa", ops: &OPS19 },
-    inst! { name: "PUL_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c0002e, pred: 32, defs: 1, asm: "pul.ps\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "PUU_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c0002f, pred: 32, defs: 1, asm: "puu.ps\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "RADDU_W_QB", size: 4, space: 9, mask: 0xfc1f07ff, value: 0x7c000510, pred: 0, defs: 1, asm: "raddu.w.qb\t$rd, $rs", ops: &OPS234 },
-    inst! { name: "RDDSP", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0004b8, pred: 0, defs: 1, asm: "rddsp\t$rd, $mask", ops: &OPS235 },
-    inst! { name: "RDHWR", size: 4, space: 9, mask: 0xffe0063f, value: 0x7c00003b, pred: 2, defs: 1, asm: "rdhwr\t$rt, $rd, $sel", ops: &OPS236 },
-    inst! { name: "RECIP_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200015, pred: 88, defs: 1, asm: "recip.d\t$fd, $fs", ops: &OPS128 },
-    inst! { name: "RECIP_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200015, pred: 89, defs: 1, asm: "recip.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "RECIP_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000015, pred: 90, defs: 1, asm: "recip.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "REPLV_PH", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c0002d2, pred: 0, defs: 1, asm: "replv.ph\t$rd, $rt", ops: &OPS237 },
-    inst! { name: "REPLV_QB", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c0000d2, pred: 0, defs: 1, asm: "replv.qb\t$rd, $rt", ops: &OPS237 },
-    inst! { name: "REPL_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000292, pred: 0, defs: 1, asm: "repl.ph\t$rd, $imm", ops: &OPS238 },
-    inst! { name: "REPL_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000092, pred: 0, defs: 1, asm: "repl.qb\t$rd, $imm", ops: &OPS239 },
-    inst! { name: "RINT_D", size: 4, space: 3, mask: 0xffff003f, value: 0x4620001a, pred: 9, defs: 1, asm: "rint.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "RINT_S", size: 4, space: 3, mask: 0xffff003f, value: 0x4600001a, pred: 9, defs: 1, asm: "rint.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "ROTR", size: 4, space: 9, mask: 0xffe0003f, value: 0x200002, pred: 43, defs: 1, asm: "rotr\t$rd, $rt, $shamt", ops: &OPS240 },
-    inst! { name: "ROTRV", size: 4, space: 9, mask: 0xfc0007ff, value: 0x46, pred: 43, defs: 1, asm: "rotrv\t$rd, $rt, $rs", ops: &OPS241 },
-    inst! { name: "ROUND_L_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200008, pred: 18, defs: 1, asm: "round.l.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "ROUND_L_S", size: 4, space: 8, mask: 0xffff003f, value: 0x46000008, pred: 19, defs: 1, asm: "round.l.s\t$fd, $fs", ops: &OPS61 },
-    inst! { name: "ROUND_W_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x4620000c, pred: 20, defs: 1, asm: "round.w.d\t$fd, $fs", ops: &OPS62 },
-    inst! { name: "ROUND_W_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x4620000c, pred: 19, defs: 1, asm: "round.w.d\t$fd, $fs", ops: &OPS63 },
-    inst! { name: "ROUND_W_S", size: 4, space: 9, mask: 0xffff003f, value: 0x4600000c, pred: 21, defs: 1, asm: "round.w.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "RSQRT_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200016, pred: 88, defs: 1, asm: "rsqrt.d\t$fd, $fs", ops: &OPS128 },
-    inst! { name: "RSQRT_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200016, pred: 89, defs: 1, asm: "rsqrt.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "RSQRT_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000016, pred: 90, defs: 1, asm: "rsqrt.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "SAA", size: 4, space: 6, mask: 0xfc00ffff, value: 0x70000018, pred: 91, defs: 0, asm: "saa\t$rt, (${rs})", ops: &OPS242 },
-    inst! { name: "SAAD", size: 4, space: 6, mask: 0xfc00ffff, value: 0x70000019, pred: 91, defs: 0, asm: "saad\t$rt, (${rs})", ops: &OPS242 },
-    inst! { name: "SAT_S_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x7870000a, pred: 5, defs: 1, asm: "sat_s.b\t$wd, $ws, $m", ops: &OPS243 },
-    inst! { name: "SAT_S_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7800000a, pred: 5, defs: 1, asm: "sat_s.d\t$wd, $ws, $m", ops: &OPS244 },
-    inst! { name: "SAT_S_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x7860000a, pred: 5, defs: 1, asm: "sat_s.h\t$wd, $ws, $m", ops: &OPS245 },
-    inst! { name: "SAT_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840000a, pred: 5, defs: 1, asm: "sat_s.w\t$wd, $ws, $m", ops: &OPS246 },
-    inst! { name: "SAT_U_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x78f0000a, pred: 5, defs: 1, asm: "sat_u.b\t$wd, $ws, $m", ops: &OPS243 },
-    inst! { name: "SAT_U_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7880000a, pred: 5, defs: 1, asm: "sat_u.d\t$wd, $ws, $m", ops: &OPS244 },
-    inst! { name: "SAT_U_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x78e0000a, pred: 5, defs: 1, asm: "sat_u.h\t$wd, $ws, $m", ops: &OPS245 },
-    inst! { name: "SAT_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0000a, pred: 5, defs: 1, asm: "sat_u.w\t$wd, $ws, $m", ops: &OPS246 },
-    inst! { name: "SB", size: 4, space: 9, mask: 0xfc000000, value: 0xa0000000, pred: 2, defs: 0, asm: "sb\t$rt, ${offset}(${base})", ops: &OPS185 },
-    inst! { name: "SBE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00001c, pred: 17, defs: 0, asm: "sbe\t$rt, ${offset}(${base})", ops: &OPS164 },
-    inst! { name: "SC", size: 4, space: 9, mask: 0xfc000000, value: 0xe0000000, pred: 67, defs: 1, asm: "sc\t$rt, ${offset}(${base})", ops: &OPS247 },
-    inst! { name: "SC64", size: 4, space: 4, mask: 0xfc000000, value: 0xe0000000, pred: 68, defs: 1, asm: "sc\t$rt, ${offset}(${base})", ops: &OPS247 },
-    inst! { name: "SC64_R6", size: 4, space: 2, mask: 0xfc00003f, value: 0x7c000026, pred: 69, defs: 1, asm: "sc\t$rt, ${offset}(${base})", ops: &OPS248 },
-    inst! { name: "SCD", size: 4, space: 7, mask: 0xfc000000, value: 0xf0000000, pred: 92, defs: 1, asm: "scd\t$rt, ${offset}(${base})", ops: &OPS249 },
-    inst! { name: "SCD_R6", size: 4, space: 3, mask: 0xfc00003f, value: 0x7c000027, pred: 3, defs: 1, asm: "scd\t$rt, ${offset}(${base})", ops: &OPS250 },
-    inst! { name: "SCE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00001e, pred: 17, defs: 1, asm: "sce\t$rt, ${offset}(${base})", ops: &OPS251 },
-    inst! { name: "SC_R6", size: 4, space: 3, mask: 0xfc00003f, value: 0x7c000026, pred: 70, defs: 1, asm: "sc\t$rt, ${offset}(${base})", ops: &OPS248 },
-    inst! { name: "SD", size: 4, space: 7, mask: 0xfc000000, value: 0xfc000000, pred: 37, defs: 0, asm: "sd\t$rt, ${offset}(${base})", ops: &OPS166 },
-    inst! { name: "SDBBP", size: 4, space: 9, mask: 0xfc00003f, value: 0x7000003f, pred: 24, defs: 0, asm: "sdbbp\t$code_", ops: &OPS252 },
-    inst! { name: "SDBBP_R6", size: 4, space: 3, mask: 0xfc00003f, value: 0xe, pred: 8, defs: 0, asm: "sdbbp\t$code_", ops: &OPS252 },
-    inst! { name: "SDC1", size: 4, space: 9, mask: 0xfc000000, value: 0xf4000000, pred: 20, defs: 0, asm: "sdc1\t$rt, ${offset}(${base})", ops: &OPS167 },
-    inst! { name: "SDC164", size: 4, space: 8, mask: 0xfc000000, value: 0xf4000000, pred: 19, defs: 0, asm: "sdc1\t$rt, ${offset}(${base})", ops: &OPS168 },
-    inst! { name: "SDC1_MM_D64", size: 4, space: 7, mask: 0xfc000000, value: 0xb8000000, pred: 62, defs: 0, asm: "sdc1\t$rt, ${offset}(${base})", ops: &OPS169 },
-    inst! { name: "SDC2", size: 4, space: 9, mask: 0xfc000000, value: 0xf8000000, pred: 13, defs: 0, asm: "sdc2\t$rt, ${offset}(${base})", ops: &OPS170 },
-    inst! { name: "SDC2_R6", size: 4, space: 3, mask: 0xffe00000, value: 0x49e00000, pred: 8, defs: 0, asm: "sdc2\t$rt, ${offset}(${base})", ops: &OPS171 },
-    inst! { name: "SDC3", size: 4, space: 0, mask: 0xfc000000, value: 0xfc000000, pred: 63, defs: 0, asm: "sdc3\t$rt, ${offset}(${base})", ops: &OPS172 },
-    inst! { name: "SDIV", size: 4, space: 9, mask: 0xfc00ffff, value: 0x1a, pred: 6, defs: 0, asm: "div\t$$zero, $rs, $rt", ops: &OPS196 },
-    inst! { name: "SDL", size: 4, space: 7, mask: 0xfc000000, value: 0xb0000000, pred: 38, defs: 0, asm: "sdl\t$rt, ${offset}(${base})", ops: &OPS195 },
-    inst! { name: "SDR", size: 4, space: 7, mask: 0xfc000000, value: 0xb4000000, pred: 38, defs: 0, asm: "sdr\t$rt, ${offset}(${base})", ops: &OPS195 },
-    inst! { name: "SDXC1", size: 4, space: 9, mask: 0xfc0007ff, value: 0x4c000009, pred: 65, defs: 0, asm: "sdxc1\t$fs, ${index}(${base})", ops: &OPS253 },
-    inst! { name: "SDXC164", size: 4, space: 8, mask: 0xfc0007ff, value: 0x4c000009, pred: 66, defs: 0, asm: "sdxc1\t$fs, ${index}(${base})", ops: &OPS254 },
-    inst! { name: "SEB", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000420, pred: 43, defs: 1, asm: "seb\t$rd, $rt", ops: &OPS1 },
-    inst! { name: "SEH", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000620, pred: 43, defs: 1, asm: "seh\t$rd, $rt", ops: &OPS1 },
-    inst! { name: "SELEQZ", size: 4, space: 3, mask: 0xfc0007ff, value: 0x35, pred: 93, defs: 1, asm: "seleqz\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "SELEQZ64", size: 4, space: 1, mask: 0xfc0007ff, value: 0x35, pred: 94, defs: 1, asm: "seleqz\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "SELEQZ_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46200014, pred: 9, defs: 1, asm: "seleqz.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "SELEQZ_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46000014, pred: 9, defs: 1, asm: "seleqz.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "SELNEZ", size: 4, space: 3, mask: 0xfc0007ff, value: 0x37, pred: 93, defs: 1, asm: "selnez\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "SELNEZ64", size: 4, space: 1, mask: 0xfc0007ff, value: 0x37, pred: 94, defs: 1, asm: "selnez\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "SELNEZ_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46200017, pred: 9, defs: 1, asm: "selnez.d\t$fd, $fs, $ft", ops: &OPS5 },
-    inst! { name: "SELNEZ_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46000017, pred: 9, defs: 1, asm: "selnez.s\t$fd, $fs, $ft", ops: &OPS76 },
-    inst! { name: "SEL_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46200010, pred: 9, defs: 1, asm: "sel.d\t$fd, $fs, $ft", ops: &OPS197 },
-    inst! { name: "SEL_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46000010, pred: 9, defs: 1, asm: "sel.s\t$fd, $fs, $ft", ops: &OPS198 },
-    inst! { name: "SEQ", size: 4, space: 5, mask: 0xfc0007ff, value: 0x7000002a, pred: 7, defs: 1, asm: "seq\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "SEQi", size: 4, space: 5, mask: 0xfc00003f, value: 0x7000002e, pred: 7, defs: 1, asm: "seqi\t$rt, $rs, $imm10", ops: &OPS255 },
-    inst! { name: "SH", size: 4, space: 9, mask: 0xfc000000, value: 0xa4000000, pred: 2, defs: 0, asm: "sh\t$rt, ${offset}(${base})", ops: &OPS185 },
-    inst! { name: "SHE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00001d, pred: 17, defs: 0, asm: "she\t$rt, ${offset}(${base})", ops: &OPS164 },
-    inst! { name: "SHF_B", size: 4, space: 9, mask: 0xff00003f, value: 0x78000002, pred: 5, defs: 1, asm: "shf.b\t$wd, $ws, $u8", ops: &OPS256 },
-    inst! { name: "SHF_H", size: 4, space: 9, mask: 0xff00003f, value: 0x79000002, pred: 5, defs: 1, asm: "shf.h\t$wd, $ws, $u8", ops: &OPS257 },
-    inst! { name: "SHF_W", size: 4, space: 9, mask: 0xff00003f, value: 0x7a000002, pred: 5, defs: 1, asm: "shf.w\t$wd, $ws, $u8", ops: &OPS258 },
-    inst! { name: "SHILO", size: 4, space: 9, mask: 0xfc0fe7ff, value: 0x7c0006b8, pred: 0, defs: 1, asm: "shilo\t$ac, $shift", ops: &OPS259 },
-    inst! { name: "SHILOV", size: 4, space: 9, mask: 0xfc1fe7ff, value: 0x7c0006f8, pred: 0, defs: 1, asm: "shilov\t$ac, $rs", ops: &OPS227 },
-    inst! { name: "SHLLV_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000293, pred: 0, defs: 1, asm: "shllv.ph\t$rd, $rt, $rs_sa", ops: &OPS260 },
-    inst! { name: "SHLLV_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000093, pred: 0, defs: 1, asm: "shllv.qb\t$rd, $rt, $rs_sa", ops: &OPS260 },
-    inst! { name: "SHLLV_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000393, pred: 0, defs: 1, asm: "shllv_s.ph\t$rd, $rt, $rs_sa", ops: &OPS260 },
-    inst! { name: "SHLLV_S_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000593, pred: 0, defs: 1, asm: "shllv_s.w\t$rd, $rt, $rs_sa", ops: &OPS261 },
-    inst! { name: "SHLL_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000213, pred: 0, defs: 1, asm: "shll.ph\t$rd, $rt, $rs_sa", ops: &OPS262 },
-    inst! { name: "SHLL_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000013, pred: 0, defs: 1, asm: "shll.qb\t$rd, $rt, $rs_sa", ops: &OPS263 },
-    inst! { name: "SHLL_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000313, pred: 0, defs: 1, asm: "shll_s.ph\t$rd, $rt, $rs_sa", ops: &OPS262 },
-    inst! { name: "SHLL_S_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000513, pred: 0, defs: 1, asm: "shll_s.w\t$rd, $rt, $rs_sa", ops: &OPS264 },
-    inst! { name: "SHRAV_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0002d3, pred: 0, defs: 1, asm: "shrav.ph\t$rd, $rt, $rs_sa", ops: &OPS260 },
-    inst! { name: "SHRAV_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000193, pred: 1, defs: 1, asm: "shrav.qb\t$rd, $rt, $rs_sa", ops: &OPS260 },
-    inst! { name: "SHRAV_R_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0003d3, pred: 0, defs: 1, asm: "shrav_r.ph\t$rd, $rt, $rs_sa", ops: &OPS260 },
-    inst! { name: "SHRAV_R_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0001d3, pred: 1, defs: 1, asm: "shrav_r.qb\t$rd, $rt, $rs_sa", ops: &OPS260 },
-    inst! { name: "SHRAV_R_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0005d3, pred: 0, defs: 1, asm: "shrav_r.w\t$rd, $rt, $rs_sa", ops: &OPS261 },
-    inst! { name: "SHRA_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000253, pred: 0, defs: 1, asm: "shra.ph\t$rd, $rt, $rs_sa", ops: &OPS262 },
-    inst! { name: "SHRA_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000113, pred: 1, defs: 1, asm: "shra.qb\t$rd, $rt, $rs_sa", ops: &OPS263 },
-    inst! { name: "SHRA_R_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000353, pred: 0, defs: 1, asm: "shra_r.ph\t$rd, $rt, $rs_sa", ops: &OPS262 },
-    inst! { name: "SHRA_R_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000153, pred: 1, defs: 1, asm: "shra_r.qb\t$rd, $rt, $rs_sa", ops: &OPS263 },
-    inst! { name: "SHRA_R_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000553, pred: 0, defs: 1, asm: "shra_r.w\t$rd, $rt, $rs_sa", ops: &OPS264 },
-    inst! { name: "SHRLV_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0006d3, pred: 1, defs: 1, asm: "shrlv.ph\t$rd, $rt, $rs_sa", ops: &OPS260 },
-    inst! { name: "SHRLV_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0000d3, pred: 0, defs: 1, asm: "shrlv.qb\t$rd, $rt, $rs_sa", ops: &OPS260 },
-    inst! { name: "SHRL_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000653, pred: 1, defs: 1, asm: "shrl.ph\t$rd, $rt, $rs_sa", ops: &OPS262 },
-    inst! { name: "SHRL_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000053, pred: 0, defs: 1, asm: "shrl.qb\t$rd, $rt, $rs_sa", ops: &OPS263 },
-    inst! { name: "SIGRIE", size: 4, space: 3, mask: 0xffff0000, value: 0x4170000, pred: 8, defs: 0, asm: "sigrie\t$code_", ops: &OPS265 },
-    inst! { name: "SLDI_B", size: 4, space: 9, mask: 0xfff0003f, value: 0x78000019, pred: 5, defs: 1, asm: "sldi.b\t$wd, $ws[$n]", ops: &OPS266 },
-    inst! { name: "SLDI_D", size: 4, space: 9, mask: 0xfffe003f, value: 0x78380019, pred: 5, defs: 1, asm: "sldi.d\t$wd, $ws[$n]", ops: &OPS267 },
-    inst! { name: "SLDI_H", size: 4, space: 9, mask: 0xfff8003f, value: 0x78200019, pred: 5, defs: 1, asm: "sldi.h\t$wd, $ws[$n]", ops: &OPS268 },
-    inst! { name: "SLDI_W", size: 4, space: 9, mask: 0xfffc003f, value: 0x78300019, pred: 5, defs: 1, asm: "sldi.w\t$wd, $ws[$n]", ops: &OPS269 },
-    inst! { name: "SLD_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000014, pred: 5, defs: 1, asm: "sld.b\t$wd, $ws[$rt]", ops: &OPS270 },
-    inst! { name: "SLD_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600014, pred: 5, defs: 1, asm: "sld.d\t$wd, $ws[$rt]", ops: &OPS271 },
-    inst! { name: "SLD_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200014, pred: 5, defs: 1, asm: "sld.h\t$wd, $ws[$rt]", ops: &OPS272 },
-    inst! { name: "SLD_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400014, pred: 5, defs: 1, asm: "sld.w\t$wd, $ws[$rt]", ops: &OPS273 },
-    inst! { name: "SLL", size: 4, space: 9, mask: 0xffe0003f, value: 0x0, pred: 2, defs: 1, asm: "sll\t$rd, $rt, $shamt", ops: &OPS240 },
-    inst! { name: "SLLI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x78700009, pred: 5, defs: 1, asm: "slli.b\t$wd, $ws, $m", ops: &OPS30 },
-    inst! { name: "SLLI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x78000009, pred: 5, defs: 1, asm: "slli.d\t$wd, $ws, $m", ops: &OPS31 },
-    inst! { name: "SLLI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x78600009, pred: 5, defs: 1, asm: "slli.h\t$wd, $ws, $m", ops: &OPS32 },
-    inst! { name: "SLLI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400009, pred: 5, defs: 1, asm: "slli.w\t$wd, $ws, $m", ops: &OPS33 },
-    inst! { name: "SLLV", size: 4, space: 9, mask: 0xfc0007ff, value: 0x4, pred: 2, defs: 1, asm: "sllv\t$rd, $rt, $rs", ops: &OPS241 },
-    inst! { name: "SLL_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7800000d, pred: 5, defs: 1, asm: "sll.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "SLL_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860000d, pred: 5, defs: 1, asm: "sll.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "SLL_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7820000d, pred: 5, defs: 1, asm: "sll.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "SLL_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840000d, pred: 5, defs: 1, asm: "sll.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "SLT", size: 4, space: 9, mask: 0xfc0007ff, value: 0x2a, pred: 2, defs: 1, asm: "slt\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "SLTi", size: 4, space: 9, mask: 0xfc000000, value: 0x28000000, pred: 2, defs: 1, asm: "slti\t$rt, $rs, $imm16", ops: &OPS274 },
-    inst! { name: "SLTiu", size: 4, space: 9, mask: 0xfc000000, value: 0x2c000000, pred: 2, defs: 1, asm: "sltiu\t$rt, $rs, $imm16", ops: &OPS274 },
-    inst! { name: "SLTu", size: 4, space: 9, mask: 0xfc0007ff, value: 0x2b, pred: 2, defs: 1, asm: "sltu\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "SNE", size: 4, space: 5, mask: 0xfc0007ff, value: 0x7000002b, pred: 7, defs: 1, asm: "sne\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "SNEi", size: 4, space: 5, mask: 0xfc00003f, value: 0x7000002f, pred: 7, defs: 1, asm: "snei\t$rt, $rs, $imm10", ops: &OPS255 },
-    inst! { name: "SPLATI_B", size: 4, space: 9, mask: 0xfff0003f, value: 0x78400019, pred: 5, defs: 1, asm: "splati.b\t$wd, $ws[$n]", ops: &OPS275 },
-    inst! { name: "SPLATI_D", size: 4, space: 9, mask: 0xfffe003f, value: 0x78780019, pred: 5, defs: 1, asm: "splati.d\t$wd, $ws[$n]", ops: &OPS276 },
-    inst! { name: "SPLATI_H", size: 4, space: 9, mask: 0xfff8003f, value: 0x78600019, pred: 5, defs: 1, asm: "splati.h\t$wd, $ws[$n]", ops: &OPS277 },
-    inst! { name: "SPLATI_W", size: 4, space: 9, mask: 0xfffc003f, value: 0x78700019, pred: 5, defs: 1, asm: "splati.w\t$wd, $ws[$n]", ops: &OPS278 },
-    inst! { name: "SPLAT_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78800014, pred: 5, defs: 1, asm: "splat.b\t$wd, $ws[$rt]", ops: &OPS279 },
-    inst! { name: "SPLAT_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00014, pred: 5, defs: 1, asm: "splat.d\t$wd, $ws[$rt]", ops: &OPS280 },
-    inst! { name: "SPLAT_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00014, pred: 5, defs: 1, asm: "splat.h\t$wd, $ws[$rt]", ops: &OPS281 },
-    inst! { name: "SPLAT_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00014, pred: 5, defs: 1, asm: "splat.w\t$wd, $ws[$rt]", ops: &OPS282 },
-    inst! { name: "SRA", size: 4, space: 9, mask: 0xffe0003f, value: 0x3, pred: 2, defs: 1, asm: "sra\t$rd, $rt, $shamt", ops: &OPS240 },
-    inst! { name: "SRAI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x78f00009, pred: 5, defs: 1, asm: "srai.b\t$wd, $ws, $m", ops: &OPS30 },
-    inst! { name: "SRAI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x78800009, pred: 5, defs: 1, asm: "srai.d\t$wd, $ws, $m", ops: &OPS31 },
-    inst! { name: "SRAI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x78e00009, pred: 5, defs: 1, asm: "srai.h\t$wd, $ws, $m", ops: &OPS32 },
-    inst! { name: "SRAI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00009, pred: 5, defs: 1, asm: "srai.w\t$wd, $ws, $m", ops: &OPS33 },
-    inst! { name: "SRARI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x7970000a, pred: 5, defs: 1, asm: "srari.b\t$wd, $ws, $m", ops: &OPS243 },
-    inst! { name: "SRARI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7900000a, pred: 5, defs: 1, asm: "srari.d\t$wd, $ws, $m", ops: &OPS244 },
-    inst! { name: "SRARI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x7960000a, pred: 5, defs: 1, asm: "srari.h\t$wd, $ws, $m", ops: &OPS245 },
-    inst! { name: "SRARI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940000a, pred: 5, defs: 1, asm: "srari.w\t$wd, $ws, $m", ops: &OPS246 },
-    inst! { name: "SRAR_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78800015, pred: 5, defs: 1, asm: "srar.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "SRAR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00015, pred: 5, defs: 1, asm: "srar.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "SRAR_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00015, pred: 5, defs: 1, asm: "srar.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "SRAR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00015, pred: 5, defs: 1, asm: "srar.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "SRAV", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7, pred: 2, defs: 1, asm: "srav\t$rd, $rt, $rs", ops: &OPS241 },
-    inst! { name: "SRA_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7880000d, pred: 5, defs: 1, asm: "sra.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "SRA_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e0000d, pred: 5, defs: 1, asm: "sra.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "SRA_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a0000d, pred: 5, defs: 1, asm: "sra.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "SRA_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0000d, pred: 5, defs: 1, asm: "sra.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "SRL", size: 4, space: 9, mask: 0xffe0003f, value: 0x2, pred: 2, defs: 1, asm: "srl\t$rd, $rt, $shamt", ops: &OPS240 },
-    inst! { name: "SRLI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x79700009, pred: 5, defs: 1, asm: "srli.b\t$wd, $ws, $m", ops: &OPS30 },
-    inst! { name: "SRLI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x79000009, pred: 5, defs: 1, asm: "srli.d\t$wd, $ws, $m", ops: &OPS31 },
-    inst! { name: "SRLI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x79600009, pred: 5, defs: 1, asm: "srli.h\t$wd, $ws, $m", ops: &OPS32 },
-    inst! { name: "SRLI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400009, pred: 5, defs: 1, asm: "srli.w\t$wd, $ws, $m", ops: &OPS33 },
-    inst! { name: "SRLRI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x79f0000a, pred: 5, defs: 1, asm: "srlri.b\t$wd, $ws, $m", ops: &OPS243 },
-    inst! { name: "SRLRI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7980000a, pred: 5, defs: 1, asm: "srlri.d\t$wd, $ws, $m", ops: &OPS244 },
-    inst! { name: "SRLRI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x79e0000a, pred: 5, defs: 1, asm: "srlri.h\t$wd, $ws, $m", ops: &OPS245 },
-    inst! { name: "SRLRI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c0000a, pred: 5, defs: 1, asm: "srlri.w\t$wd, $ws, $m", ops: &OPS246 },
-    inst! { name: "SRLR_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000015, pred: 5, defs: 1, asm: "srlr.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "SRLR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600015, pred: 5, defs: 1, asm: "srlr.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "SRLR_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200015, pred: 5, defs: 1, asm: "srlr.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "SRLR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400015, pred: 5, defs: 1, asm: "srlr.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "SRLV", size: 4, space: 9, mask: 0xfc0007ff, value: 0x6, pred: 2, defs: 1, asm: "srlv\t$rd, $rt, $rs", ops: &OPS241 },
-    inst! { name: "SRL_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7900000d, pred: 5, defs: 1, asm: "srl.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "SRL_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7960000d, pred: 5, defs: 1, asm: "srl.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "SRL_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7920000d, pred: 5, defs: 1, asm: "srl.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "SRL_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940000d, pred: 5, defs: 1, asm: "srl.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "SSNOP", size: 4, space: 9, mask: 0xffffffff, value: 0x40, pred: 2, defs: 0, asm: "ssnop", ops: &OPS97 },
-    inst! { name: "ST_B", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000024, pred: 5, defs: 0, asm: "st.b\t$wd, ${offset}(${base})", ops: &OPS181 },
-    inst! { name: "ST_D", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000027, pred: 5, defs: 0, asm: "st.d\t$wd, ${offset}(${base})", ops: &OPS182 },
-    inst! { name: "ST_H", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000025, pred: 5, defs: 0, asm: "st.h\t$wd, ${offset}(${base})", ops: &OPS183 },
-    inst! { name: "ST_W", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000026, pred: 5, defs: 0, asm: "st.w\t$wd, ${offset}(${base})", ops: &OPS184 },
-    inst! { name: "SUB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x22, pred: 2, defs: 1, asm: "sub\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "SUBQH_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000258, pred: 1, defs: 1, asm: "subqh.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "SUBQH_R_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0002d8, pred: 1, defs: 1, asm: "subqh_r.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "SUBQH_R_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0004d8, pred: 1, defs: 1, asm: "subqh_r.w\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "SUBQH_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000458, pred: 1, defs: 1, asm: "subqh.w\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "SUBQ_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0002d0, pred: 0, defs: 1, asm: "subq.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "SUBQ_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0003d0, pred: 0, defs: 1, asm: "subq_s.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "SUBQ_S_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0005d0, pred: 0, defs: 1, asm: "subq_s.w\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "SUBSUS_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000011, pred: 5, defs: 1, asm: "subsus_u.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "SUBSUS_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600011, pred: 5, defs: 1, asm: "subsus_u.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "SUBSUS_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200011, pred: 5, defs: 1, asm: "subsus_u.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "SUBSUS_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400011, pred: 5, defs: 1, asm: "subsus_u.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "SUBSUU_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79800011, pred: 5, defs: 1, asm: "subsuu_s.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "SUBSUU_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e00011, pred: 5, defs: 1, asm: "subsuu_s.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "SUBSUU_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a00011, pred: 5, defs: 1, asm: "subsuu_s.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "SUBSUU_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00011, pred: 5, defs: 1, asm: "subsuu_s.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "SUBS_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000011, pred: 5, defs: 1, asm: "subs_s.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "SUBS_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600011, pred: 5, defs: 1, asm: "subs_s.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "SUBS_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200011, pred: 5, defs: 1, asm: "subs_s.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "SUBS_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400011, pred: 5, defs: 1, asm: "subs_s.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "SUBS_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78800011, pred: 5, defs: 1, asm: "subs_u.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "SUBS_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00011, pred: 5, defs: 1, asm: "subs_u.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "SUBS_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00011, pred: 5, defs: 1, asm: "subs_u.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "SUBS_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00011, pred: 5, defs: 1, asm: "subs_u.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "SUBUH_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000058, pred: 1, defs: 1, asm: "subuh.qb\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "SUBUH_R_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0000d8, pred: 1, defs: 1, asm: "subuh_r.qb\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "SUBU_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000250, pred: 1, defs: 1, asm: "subu.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "SUBU_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000050, pred: 0, defs: 1, asm: "subu.qb\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "SUBU_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000350, pred: 1, defs: 1, asm: "subu_s.ph\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "SUBU_S_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000150, pred: 0, defs: 1, asm: "subu_s.qb\t$rd, $rs, $rt", ops: &OPS4 },
-    inst! { name: "SUBVI_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78800006, pred: 5, defs: 1, asm: "subvi.b\t$wd, $ws, $imm", ops: &OPS10 },
-    inst! { name: "SUBVI_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00006, pred: 5, defs: 1, asm: "subvi.d\t$wd, $ws, $imm", ops: &OPS11 },
-    inst! { name: "SUBVI_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00006, pred: 5, defs: 1, asm: "subvi.h\t$wd, $ws, $imm", ops: &OPS12 },
-    inst! { name: "SUBVI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00006, pred: 5, defs: 1, asm: "subvi.w\t$wd, $ws, $imm", ops: &OPS13 },
-    inst! { name: "SUBV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7880000e, pred: 5, defs: 1, asm: "subv.b\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "SUBV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e0000e, pred: 5, defs: 1, asm: "subv.d\t$wd, $ws, $wt", ops: &OPS7 },
-    inst! { name: "SUBV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a0000e, pred: 5, defs: 1, asm: "subv.h\t$wd, $ws, $wt", ops: &OPS8 },
-    inst! { name: "SUBV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0000e, pred: 5, defs: 1, asm: "subv.w\t$wd, $ws, $wt", ops: &OPS9 },
-    inst! { name: "SUBu", size: 4, space: 9, mask: 0xfc0007ff, value: 0x23, pred: 2, defs: 1, asm: "subu\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "SUXC1", size: 4, space: 9, mask: 0xfc0007ff, value: 0x4c00000d, pred: 71, defs: 0, asm: "suxc1\t$fs, ${index}(${base})", ops: &OPS253 },
-    inst! { name: "SUXC164", size: 4, space: 8, mask: 0xfc0007ff, value: 0x4c00000d, pred: 72, defs: 0, asm: "suxc1\t$fs, ${index}(${base})", ops: &OPS254 },
-    inst! { name: "SW", size: 4, space: 9, mask: 0xfc000000, value: 0xac000000, pred: 2, defs: 0, asm: "sw\t$rt, ${offset}(${base})", ops: &OPS185 },
-    inst! { name: "SWC1", size: 4, space: 9, mask: 0xfc000000, value: 0xe4000000, pred: 22, defs: 0, asm: "swc1\t$rt, ${offset}(${base})", ops: &OPS191 },
-    inst! { name: "SWC2", size: 4, space: 9, mask: 0xfc000000, value: 0xe8000000, pred: 6, defs: 0, asm: "swc2\t$rt, ${offset}(${base})", ops: &OPS170 },
-    inst! { name: "SWC2_R6", size: 4, space: 3, mask: 0xffe00000, value: 0x49600000, pred: 8, defs: 0, asm: "swc2\t$rt, ${offset}(${base})", ops: &OPS171 },
-    inst! { name: "SWC3", size: 4, space: 0, mask: 0xfc000000, value: 0xec000000, pred: 73, defs: 0, asm: "swc3\t$rt, ${offset}(${base})", ops: &OPS172 },
-    inst! { name: "SWE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00001f, pred: 17, defs: 0, asm: "swe\t$rt, ${offset}(${base})", ops: &OPS164 },
-    inst! { name: "SWL", size: 4, space: 9, mask: 0xfc000000, value: 0xa8000000, pred: 6, defs: 0, asm: "swl\t$rt, ${offset}(${base})", ops: &OPS185 },
-    inst! { name: "SWLE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c000021, pred: 74, defs: 0, asm: "swle\t$rt, ${offset}(${base})", ops: &OPS164 },
-    inst! { name: "SWR", size: 4, space: 9, mask: 0xfc000000, value: 0xb8000000, pred: 6, defs: 0, asm: "swr\t$rt, ${offset}(${base})", ops: &OPS185 },
-    inst! { name: "SWRE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c000022, pred: 74, defs: 0, asm: "swre\t$rt, ${offset}(${base})", ops: &OPS164 },
-    inst! { name: "SWXC1", size: 4, space: 9, mask: 0xfc0007ff, value: 0x4c000008, pred: 75, defs: 0, asm: "swxc1\t$fs, ${index}(${base})", ops: &OPS283 },
-    inst! { name: "SYNC", size: 4, space: 9, mask: 0xfc00003f, value: 0xf, pred: 95, defs: 0, asm: "sync $stype", ops: &OPS284 },
-    inst! { name: "SYNCI", size: 4, space: 9, mask: 0xfc1f0000, value: 0x41f0000, pred: 43, defs: 0, asm: "synci\t${offset}(${base})", ops: &OPS285 },
-    inst! { name: "SYSCALL", size: 4, space: 9, mask: 0xfc00003f, value: 0xc, pred: 2, defs: 0, asm: "syscall\t$code_", ops: &OPS252 },
-    inst! { name: "TEQ", size: 4, space: 9, mask: 0xfc00003f, value: 0x34, pred: 95, defs: 0, asm: "teq\t$rs, $rt, $code_", ops: &OPS286 },
-    inst! { name: "TEQI", size: 4, space: 9, mask: 0xfc1f0000, value: 0x40c0000, pred: 13, defs: 0, asm: "teqi\t$rs, $imm16", ops: &OPS287 },
-    inst! { name: "TGE", size: 4, space: 9, mask: 0xfc00003f, value: 0x30, pred: 95, defs: 0, asm: "tge\t$rs, $rt, $code_", ops: &OPS286 },
-    inst! { name: "TGEI", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4080000, pred: 13, defs: 0, asm: "tgei\t$rs, $imm16", ops: &OPS287 },
-    inst! { name: "TGEIU", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4090000, pred: 13, defs: 0, asm: "tgeiu\t$rs, $imm16", ops: &OPS287 },
-    inst! { name: "TGEU", size: 4, space: 9, mask: 0xfc00003f, value: 0x31, pred: 95, defs: 0, asm: "tgeu\t$rs, $rt, $code_", ops: &OPS286 },
-    inst! { name: "TLBGINV", size: 4, space: 9, mask: 0xffffffff, value: 0x4200000b, pred: 55, defs: 0, asm: "tlbginv", ops: &OPS97 },
-    inst! { name: "TLBGINVF", size: 4, space: 9, mask: 0xffffffff, value: 0x4200000c, pred: 55, defs: 0, asm: "tlbginvf", ops: &OPS97 },
-    inst! { name: "TLBGP", size: 4, space: 9, mask: 0xffffffff, value: 0x42000010, pred: 55, defs: 0, asm: "tlbgp", ops: &OPS97 },
-    inst! { name: "TLBGR", size: 4, space: 9, mask: 0xffffffff, value: 0x42000009, pred: 55, defs: 0, asm: "tlbgr", ops: &OPS97 },
-    inst! { name: "TLBGWI", size: 4, space: 9, mask: 0xffffffff, value: 0x4200000a, pred: 55, defs: 0, asm: "tlbgwi", ops: &OPS97 },
-    inst! { name: "TLBGWR", size: 4, space: 9, mask: 0xffffffff, value: 0x4200000e, pred: 55, defs: 0, asm: "tlbgwr", ops: &OPS97 },
-    inst! { name: "TLBINV", size: 4, space: 9, mask: 0xffffffff, value: 0x42000003, pred: 17, defs: 0, asm: "tlbinv", ops: &OPS97 },
-    inst! { name: "TLBINVF", size: 4, space: 9, mask: 0xffffffff, value: 0x42000004, pred: 17, defs: 0, asm: "tlbinvf", ops: &OPS97 },
-    inst! { name: "TLBP", size: 4, space: 9, mask: 0xffffffff, value: 0x42000008, pred: 2, defs: 0, asm: "tlbp", ops: &OPS97 },
-    inst! { name: "TLBR", size: 4, space: 9, mask: 0xffffffff, value: 0x42000001, pred: 2, defs: 0, asm: "tlbr", ops: &OPS97 },
-    inst! { name: "TLBWI", size: 4, space: 9, mask: 0xffffffff, value: 0x42000002, pred: 2, defs: 0, asm: "tlbwi", ops: &OPS97 },
-    inst! { name: "TLBWR", size: 4, space: 9, mask: 0xffffffff, value: 0x42000006, pred: 2, defs: 0, asm: "tlbwr", ops: &OPS97 },
-    inst! { name: "TLT", size: 4, space: 9, mask: 0xfc00003f, value: 0x32, pred: 95, defs: 0, asm: "tlt\t$rs, $rt, $code_", ops: &OPS286 },
-    inst! { name: "TLTI", size: 4, space: 9, mask: 0xfc1f0000, value: 0x40a0000, pred: 13, defs: 0, asm: "tlti\t$rs, $imm16", ops: &OPS287 },
-    inst! { name: "TLTU", size: 4, space: 9, mask: 0xfc00003f, value: 0x33, pred: 95, defs: 0, asm: "tltu\t$rs, $rt, $code_", ops: &OPS286 },
-    inst! { name: "TNE", size: 4, space: 9, mask: 0xfc00003f, value: 0x36, pred: 95, defs: 0, asm: "tne\t$rs, $rt, $code_", ops: &OPS286 },
-    inst! { name: "TNEI", size: 4, space: 9, mask: 0xfc1f0000, value: 0x40e0000, pred: 13, defs: 0, asm: "tnei\t$rs, $imm16", ops: &OPS287 },
-    inst! { name: "TRUNC_L_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200009, pred: 18, defs: 1, asm: "trunc.l.d\t$fd, $fs", ops: &OPS60 },
-    inst! { name: "TRUNC_L_S", size: 4, space: 8, mask: 0xffff003f, value: 0x46000009, pred: 19, defs: 1, asm: "trunc.l.s\t$fd, $fs", ops: &OPS61 },
-    inst! { name: "TRUNC_W_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x4620000d, pred: 20, defs: 1, asm: "trunc.w.d\t$fd, $fs", ops: &OPS62 },
-    inst! { name: "TRUNC_W_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x4620000d, pred: 19, defs: 1, asm: "trunc.w.d\t$fd, $fs", ops: &OPS63 },
-    inst! { name: "TRUNC_W_S", size: 4, space: 9, mask: 0xffff003f, value: 0x4600000d, pred: 21, defs: 1, asm: "trunc.w.s\t$fd, $fs", ops: &OPS64 },
-    inst! { name: "TTLTIU", size: 4, space: 9, mask: 0xfc1f0000, value: 0x40b0000, pred: 13, defs: 0, asm: "tltiu\t$rs, $imm16", ops: &OPS287 },
-    inst! { name: "UDIV", size: 4, space: 9, mask: 0xfc00ffff, value: 0x1b, pred: 6, defs: 0, asm: "divu\t$$zero, $rs, $rt", ops: &OPS196 },
-    inst! { name: "V3MULU", size: 4, space: 5, mask: 0xfc0007ff, value: 0x70000011, pred: 7, defs: 1, asm: "v3mulu\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "VMM0", size: 4, space: 5, mask: 0xfc0007ff, value: 0x70000010, pred: 7, defs: 1, asm: "vmm0\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "VMULU", size: 4, space: 5, mask: 0xfc0007ff, value: 0x7000000f, pred: 7, defs: 1, asm: "vmulu\t$rd, $rs, $rt", ops: &OPS21 },
-    inst! { name: "VSHF_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000015, pred: 5, defs: 1, asm: "vshf.b\t$wd, $ws, $wt", ops: &OPS48 },
-    inst! { name: "VSHF_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600015, pred: 5, defs: 1, asm: "vshf.d\t$wd, $ws, $wt", ops: &OPS49 },
-    inst! { name: "VSHF_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200015, pred: 5, defs: 1, asm: "vshf.h\t$wd, $ws, $wt", ops: &OPS50 },
-    inst! { name: "VSHF_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400015, pred: 5, defs: 1, asm: "vshf.w\t$wd, $ws, $wt", ops: &OPS51 },
-    inst! { name: "WAIT", size: 4, space: 9, mask: 0xffffffff, value: 0x42000020, pred: 49, defs: 0, asm: "wait", ops: &OPS97 },
-    inst! { name: "WRDSP", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0004f8, pred: 15, defs: 0, asm: "wrdsp\t$rs, $mask", ops: &OPS288 },
-    inst! { name: "WSBH", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c0000a0, pred: 43, defs: 1, asm: "wsbh\t$rd, $rt", ops: &OPS1 },
-    inst! { name: "XOR", size: 4, space: 9, mask: 0xfc0007ff, value: 0x26, pred: 2, defs: 1, asm: "xor\t$rd, $rs, $rt", ops: &OPS2 },
-    inst! { name: "XORI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x7b000000, pred: 5, defs: 1, asm: "xori.b\t$wd, $ws, $u8", ops: &OPS17 },
-    inst! { name: "XOR_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860001e, pred: 5, defs: 1, asm: "xor.v\t$wd, $ws, $wt", ops: &OPS6 },
-    inst! { name: "XORi", size: 4, space: 9, mask: 0xfc000000, value: 0x38000000, pred: 2, defs: 1, asm: "xori\t$rt, $rs, $imm16", ops: &OPS18 },
-    inst! { name: "YIELD", size: 4, space: 9, mask: 0xfc1f07ff, value: 0x7c000009, pred: 47, defs: 1, asm: "yield\t$rd, $rs", ops: &OPS73 },
+    inst! { name: "ABSQ_S_PH", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000252, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "absq_s.ph\t$rd, $rt", ops: &OPS0 },
+    inst! { name: "ABSQ_S_QB", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000052, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "absq_s.qb\t$rd, $rt", ops: &OPS0 },
+    inst! { name: "ABSQ_S_W", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000452, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "absq_s.w\t$rd, $rt", ops: &OPS1 },
+    inst! { name: "ADD", size: 4, space: 9, mask: 0xfc0007ff, value: 0x20, pred: 2, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "add\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "ADDIUPC", size: 4, space: 3, mask: 0xfc180000, value: 0xec000000, pred: 3, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addiupc\t$rs, $imm", ops: &OPS3 },
+    inst! { name: "ADDQH_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000218, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addqh.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "ADDQH_R_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000298, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addqh_r.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "ADDQH_R_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000498, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addqh_r.w\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "ADDQH_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000418, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addqh.w\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "ADDQ_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000290, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "addq.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "ADDQ_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000390, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "addq_s.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "ADDQ_S_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000590, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "addq_s.w\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "ADDR_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c00018, pred: 4, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "addr.ps\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "ADDSC", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000410, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 1)], implicit_uses: &[], memory: None, asm: "addsc\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "ADDS_A_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78800010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adds_a.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ADDS_A_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adds_a.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "ADDS_A_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adds_a.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "ADDS_A_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adds_a.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "ADDS_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adds_s.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ADDS_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adds_s.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "ADDS_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adds_s.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "ADDS_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adds_s.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "ADDS_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79800010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adds_u.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ADDS_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e00010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adds_u.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "ADDS_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a00010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adds_u.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "ADDS_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adds_u.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "ADDUH_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000018, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adduh.qb\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "ADDUH_R_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000098, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "adduh_r.qb\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "ADDU_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000210, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "addu.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "ADDU_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000010, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "addu.qb\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "ADDU_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000310, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "addu_s.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "ADDU_S_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000110, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "addu_s.qb\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "ADDVI_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addvi.b\t$wd, $ws, $imm", ops: &OPS10 },
+    inst! { name: "ADDVI_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addvi.d\t$wd, $ws, $imm", ops: &OPS11 },
+    inst! { name: "ADDVI_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addvi.h\t$wd, $ws, $imm", ops: &OPS12 },
+    inst! { name: "ADDVI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addvi.w\t$wd, $ws, $imm", ops: &OPS13 },
+    inst! { name: "ADDV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7800000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addv.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ADDV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addv.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "ADDV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7820000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addv.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "ADDV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addv.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "ADDWC", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000450, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[Reg::new(13, 1)], memory: None, asm: "addwc\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "ADD_A_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "add_a.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ADD_A_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "add_a.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "ADD_A_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "add_a.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "ADD_A_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "add_a.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "ADDi", size: 4, space: 9, mask: 0xfc000000, value: 0x20000000, pred: 6, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addi\t$rt, $rs, $imm16", ops: &OPS14 },
+    inst! { name: "ADDiu", size: 4, space: 9, mask: 0xfc000000, value: 0x24000000, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addiu\t$rt, $rs, $imm16", ops: &OPS14 },
+    inst! { name: "ADDu", size: 4, space: 9, mask: 0xfc0007ff, value: 0x21, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "addu\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "ALIGN", size: 4, space: 3, mask: 0xfc00073f, value: 0x7c000220, pred: 3, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "align\t$rd, $rs, $rt, $bp", ops: &OPS15 },
+    inst! { name: "ALUIPC", size: 4, space: 3, mask: 0xfc1f0000, value: 0xec1f0000, pred: 3, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "aluipc\t$rs, $imm", ops: &OPS16 },
+    inst! { name: "AND", size: 4, space: 9, mask: 0xfc0007ff, value: 0x24, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "and\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "ANDI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x78000000, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "andi.b\t$wd, $ws, $u8", ops: &OPS17 },
+    inst! { name: "AND_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x7800001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "and.v\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ANDi", size: 4, space: 9, mask: 0xfc000000, value: 0x30000000, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "andi\t$rt, $rs, $imm16", ops: &OPS18 },
+    inst! { name: "APPEND", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000031, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "append\t$rt, $rs, $sa", ops: &OPS19 },
+    inst! { name: "ASUB_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a000011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "asub_s.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ASUB_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "asub_s.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "ASUB_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "asub_s.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "ASUB_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "asub_s.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "ASUB_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a800011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "asub_u.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ASUB_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "asub_u.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "ASUB_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "asub_u.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "ASUB_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "asub_u.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "AUI", size: 4, space: 3, mask: 0xfc000000, value: 0x3c000000, pred: 3, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "aui\t$rt, $rs, $imm", ops: &OPS20 },
+    inst! { name: "AUIPC", size: 4, space: 3, mask: 0xfc1f0000, value: 0xec1e0000, pred: 3, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "auipc\t$rs, $imm", ops: &OPS16 },
+    inst! { name: "AVER_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b000010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "aver_s.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "AVER_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b600010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "aver_s.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "AVER_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b200010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "aver_s.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "AVER_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b400010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "aver_s.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "AVER_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b800010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "aver_u.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "AVER_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be00010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "aver_u.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "AVER_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba00010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "aver_u.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "AVER_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc00010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "aver_u.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "AVE_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a000010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ave_s.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "AVE_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ave_s.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "AVE_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ave_s.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "AVE_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ave_s.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "AVE_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a800010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ave_u.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "AVE_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ave_u.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "AVE_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ave_u.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "AVE_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00010, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ave_u.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "BADDu", size: 4, space: 5, mask: 0xfc0007ff, value: 0x70000028, pred: 7, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "baddu\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "BAL", size: 4, space: 3, mask: 0xffff0000, value: 0x4110000, pred: 3, defs: 0, flags: 0x233, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "bal\t$offset", ops: &OPS22 },
+    inst! { name: "BALC", size: 4, space: 3, mask: 0xfc000000, value: 0xe8000000, pred: 3, defs: 0, flags: 0x233, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "balc\t$offset", ops: &OPS23 },
+    inst! { name: "BALIGN", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000431, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "balign\t$rt, $rs, $sa", ops: &OPS24 },
+    inst! { name: "BBIT0", size: 4, space: 5, mask: 0xfc000000, value: 0xc8000000, pred: 7, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bbit0\t$rs, $p, $offset", ops: &OPS25 },
+    inst! { name: "BBIT032", size: 4, space: 5, mask: 0xfc000000, value: 0xd8000000, pred: 7, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bbit032\t$rs, $p, $offset", ops: &OPS26 },
+    inst! { name: "BBIT1", size: 4, space: 5, mask: 0xfc000000, value: 0xe8000000, pred: 7, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bbit1\t$rs, $p, $offset", ops: &OPS25 },
+    inst! { name: "BBIT132", size: 4, space: 5, mask: 0xfc000000, value: 0xf8000000, pred: 7, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bbit132\t$rs, $p, $offset", ops: &OPS26 },
+    inst! { name: "BC", size: 4, space: 3, mask: 0xfc000000, value: 0xc8000000, pred: 8, defs: 0, flags: 0x231, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bc\t$offset", ops: &OPS23 },
+    inst! { name: "BC1EQZ", size: 4, space: 3, mask: 0xffe00000, value: 0x45200000, pred: 9, defs: 0, flags: 0x221, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bc1eqz $ft, $offset", ops: &OPS27 },
+    inst! { name: "BC1F", size: 4, space: 9, mask: 0xffe30000, value: 0x45000000, pred: 10, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bc1f\t$fcc, $offset", ops: &OPS28 },
+    inst! { name: "BC1FL", size: 4, space: 9, mask: 0xffe30000, value: 0x45020000, pred: 11, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bc1fl\t$fcc, $offset", ops: &OPS28 },
+    inst! { name: "BC1NEZ", size: 4, space: 3, mask: 0xffe00000, value: 0x45a00000, pred: 9, defs: 0, flags: 0x221, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bc1nez $ft, $offset", ops: &OPS27 },
+    inst! { name: "BC1T", size: 4, space: 9, mask: 0xffe30000, value: 0x45010000, pred: 10, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bc1t\t$fcc, $offset", ops: &OPS28 },
+    inst! { name: "BC1TL", size: 4, space: 9, mask: 0xffe30000, value: 0x45030000, pred: 11, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bc1tl\t$fcc, $offset", ops: &OPS28 },
+    inst! { name: "BC2EQZ", size: 4, space: 3, mask: 0xffe00000, value: 0x49200000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bc2eqz $ct, $offset", ops: &OPS29 },
+    inst! { name: "BC2NEZ", size: 4, space: 3, mask: 0xffe00000, value: 0x49a00000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bc2nez $ct, $offset", ops: &OPS29 },
+    inst! { name: "BCLRI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x79f00009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bclri.b\t$wd, $ws, $m", ops: &OPS30 },
+    inst! { name: "BCLRI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x79800009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bclri.d\t$wd, $ws, $m", ops: &OPS31 },
+    inst! { name: "BCLRI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x79e00009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bclri.h\t$wd, $ws, $m", ops: &OPS32 },
+    inst! { name: "BCLRI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bclri.w\t$wd, $ws, $m", ops: &OPS33 },
+    inst! { name: "BCLR_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7980000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bclr.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "BCLR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e0000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bclr.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "BCLR_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a0000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bclr.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "BCLR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c0000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bclr.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "BEQ", size: 4, space: 9, mask: 0xfc000000, value: 0x10000000, pred: 2, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "beq\t$rs, $rt, $offset", ops: &OPS34 },
+    inst! { name: "BEQC", size: 4, space: 3, mask: 0xfc000000, value: 0x20000000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "beqc\t$rs, $rt, $offset", ops: &OPS34 },
+    inst! { name: "BEQC64", size: 4, space: 1, mask: 0xfc000000, value: 0x20000000, pred: 12, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "beqc\t$rs, $rt, $offset", ops: &OPS35 },
+    inst! { name: "BEQL", size: 4, space: 9, mask: 0xfc000000, value: 0x50000000, pred: 13, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "beql\t$rs, $rt, $offset", ops: &OPS34 },
+    inst! { name: "BEQZALC", size: 4, space: 10, mask: 0xffe00000, value: 0x20000000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "beqzalc\t$rt, $offset", ops: &OPS36 },
+    inst! { name: "BEQZC", size: 4, space: 3, mask: 0xfc000000, value: 0xd8000000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "beqzc\t$rs, $offset", ops: &OPS37 },
+    inst! { name: "BEQZC64", size: 4, space: 1, mask: 0xfc000000, value: 0xd8000000, pred: 12, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "beqzc\t$rs, $offset", ops: &OPS38 },
+    inst! { name: "BGEC", size: 4, space: 10, mask: 0xfc000000, value: 0x58000000, pred: 8, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgec\t$rs, $rt, $offset", ops: &OPS34 },
+    inst! { name: "BGEC64", size: 4, space: 1, mask: 0xfc000000, value: 0x58000000, pred: 12, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgec\t$rs, $rt, $offset", ops: &OPS35 },
+    inst! { name: "BGEUC", size: 4, space: 10, mask: 0xfc000000, value: 0x18000000, pred: 8, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgeuc\t$rs, $rt, $offset", ops: &OPS34 },
+    inst! { name: "BGEUC64", size: 4, space: 1, mask: 0xfc000000, value: 0x18000000, pred: 12, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgeuc\t$rs, $rt, $offset", ops: &OPS35 },
+    inst! { name: "BGEZ", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4010000, pred: 2, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgez\t$rs, $offset", ops: &OPS39 },
+    inst! { name: "BGEZAL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4110000, pred: 6, defs: 0, flags: 0x202, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "bgezal\t$rs, $offset", ops: &OPS39 },
+    inst! { name: "BGEZALC", size: 4, space: 3, mask: 0xfc000000, value: 0x18000000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "bgezalc\t$rt, $offset", ops: &OPS40 },
+    inst! { name: "BGEZALL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4130000, pred: 13, defs: 0, flags: 0x202, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "bgezall\t$rs, $offset", ops: &OPS39 },
+    inst! { name: "BGEZC", size: 4, space: 3, mask: 0xfc000000, value: 0x58000000, pred: 8, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgezc\t$rt, $offset", ops: &OPS40 },
+    inst! { name: "BGEZC_MMR6", size: 4, space: 3, mask: 0xfc000000, value: 0xf4000000, pred: 14, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgezc\t$rt, $offset", ops: &OPS41 },
+    inst! { name: "BGEZL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4030000, pred: 13, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgezl\t$rs, $offset", ops: &OPS39 },
+    inst! { name: "BGTZ", size: 4, space: 9, mask: 0xfc1f0000, value: 0x1c000000, pred: 2, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgtz\t$rs, $offset", ops: &OPS39 },
+    inst! { name: "BGTZALC", size: 4, space: 10, mask: 0xffe00000, value: 0x1c000000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "bgtzalc\t$rt, $offset", ops: &OPS36 },
+    inst! { name: "BGTZC", size: 4, space: 10, mask: 0xffe00000, value: 0x5c000000, pred: 8, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgtzc\t$rt, $offset", ops: &OPS36 },
+    inst! { name: "BGTZC64", size: 4, space: 1, mask: 0xffe00000, value: 0x5c000000, pred: 12, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgtzc\t$rt, $offset", ops: &OPS42 },
+    inst! { name: "BGTZC_MMR6", size: 4, space: 3, mask: 0xfc1f0000, value: 0xd4000000, pred: 14, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgtzc\t$rt, $offset", ops: &OPS43 },
+    inst! { name: "BGTZL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x5c000000, pred: 13, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bgtzl\t$rs, $offset", ops: &OPS39 },
+    inst! { name: "BINSLI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x7b700009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsli.b\t$wd, $ws, $m", ops: &OPS44 },
+    inst! { name: "BINSLI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7b000009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsli.d\t$wd, $ws, $m", ops: &OPS45 },
+    inst! { name: "BINSLI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x7b600009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsli.h\t$wd, $ws, $m", ops: &OPS46 },
+    inst! { name: "BINSLI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b400009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsli.w\t$wd, $ws, $m", ops: &OPS47 },
+    inst! { name: "BINSL_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b00000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsl.b\t$wd, $ws, $wt", ops: &OPS48 },
+    inst! { name: "BINSL_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b60000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsl.d\t$wd, $ws, $wt", ops: &OPS49 },
+    inst! { name: "BINSL_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b20000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsl.h\t$wd, $ws, $wt", ops: &OPS50 },
+    inst! { name: "BINSL_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b40000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsl.w\t$wd, $ws, $wt", ops: &OPS51 },
+    inst! { name: "BINSRI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x7bf00009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsri.b\t$wd, $ws, $m", ops: &OPS44 },
+    inst! { name: "BINSRI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7b800009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsri.d\t$wd, $ws, $m", ops: &OPS45 },
+    inst! { name: "BINSRI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x7be00009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsri.h\t$wd, $ws, $m", ops: &OPS46 },
+    inst! { name: "BINSRI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc00009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsri.w\t$wd, $ws, $m", ops: &OPS47 },
+    inst! { name: "BINSR_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b80000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsr.b\t$wd, $ws, $wt", ops: &OPS48 },
+    inst! { name: "BINSR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be0000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsr.d\t$wd, $ws, $wt", ops: &OPS49 },
+    inst! { name: "BINSR_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba0000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsr.h\t$wd, $ws, $wt", ops: &OPS50 },
+    inst! { name: "BINSR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc0000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "binsr.w\t$wd, $ws, $wt", ops: &OPS51 },
+    inst! { name: "BITREV", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c0006d2, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bitrev\t$rd, $rt", ops: &OPS1 },
+    inst! { name: "BITSWAP", size: 4, space: 3, mask: 0xffe007ff, value: 0x7c000020, pred: 3, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bitswap\t$rd, $rt", ops: &OPS1 },
+    inst! { name: "BLEZ", size: 4, space: 9, mask: 0xfc1f0000, value: 0x18000000, pred: 2, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "blez\t$rs, $offset", ops: &OPS39 },
+    inst! { name: "BLEZALC", size: 4, space: 10, mask: 0xffe00000, value: 0x18000000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "blezalc\t$rt, $offset", ops: &OPS36 },
+    inst! { name: "BLEZC", size: 4, space: 10, mask: 0xffe00000, value: 0x58000000, pred: 8, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "blezc\t$rt, $offset", ops: &OPS36 },
+    inst! { name: "BLEZC64", size: 4, space: 1, mask: 0xffe00000, value: 0x58000000, pred: 12, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "blezc\t$rt, $offset", ops: &OPS42 },
+    inst! { name: "BLEZC_MMR6", size: 4, space: 3, mask: 0xfc1f0000, value: 0xf4000000, pred: 14, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "blezc\t$rt, $offset", ops: &OPS43 },
+    inst! { name: "BLEZL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x58000000, pred: 13, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "blezl\t$rs, $offset", ops: &OPS39 },
+    inst! { name: "BLTC", size: 4, space: 10, mask: 0xfc000000, value: 0x5c000000, pred: 8, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bltc\t$rs, $rt, $offset", ops: &OPS34 },
+    inst! { name: "BLTC64", size: 4, space: 1, mask: 0xfc000000, value: 0x5c000000, pred: 12, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bltc\t$rs, $rt, $offset", ops: &OPS35 },
+    inst! { name: "BLTUC", size: 4, space: 10, mask: 0xfc000000, value: 0x1c000000, pred: 8, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bltuc\t$rs, $rt, $offset", ops: &OPS34 },
+    inst! { name: "BLTUC64", size: 4, space: 1, mask: 0xfc000000, value: 0x1c000000, pred: 12, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bltuc\t$rs, $rt, $offset", ops: &OPS35 },
+    inst! { name: "BLTZ", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4000000, pred: 2, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bltz\t$rs, $offset", ops: &OPS39 },
+    inst! { name: "BLTZAL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4100000, pred: 6, defs: 0, flags: 0x202, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "bltzal\t$rs, $offset", ops: &OPS39 },
+    inst! { name: "BLTZALC", size: 4, space: 3, mask: 0xfc000000, value: 0x1c000000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "bltzalc\t$rt, $offset", ops: &OPS40 },
+    inst! { name: "BLTZALL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4120000, pred: 13, defs: 0, flags: 0x202, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "bltzall\t$rs, $offset", ops: &OPS39 },
+    inst! { name: "BLTZC", size: 4, space: 3, mask: 0xfc000000, value: 0x5c000000, pred: 8, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bltzc\t$rt, $offset", ops: &OPS40 },
+    inst! { name: "BLTZC_MMR6", size: 4, space: 3, mask: 0xfc000000, value: 0xd4000000, pred: 14, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bltzc\t$rt, $offset", ops: &OPS41 },
+    inst! { name: "BLTZL", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4020000, pred: 13, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bltzl\t$rs, $offset", ops: &OPS39 },
+    inst! { name: "BMNZI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x78000001, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bmnzi.b\t$wd, $ws, $u8", ops: &OPS52 },
+    inst! { name: "BMNZ_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x7880001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bmnz.v\t$wd, $ws, $wt", ops: &OPS48 },
+    inst! { name: "BMZI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x79000001, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bmzi.b\t$wd, $ws, $u8", ops: &OPS52 },
+    inst! { name: "BMZ_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a0001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bmz.v\t$wd, $ws, $wt", ops: &OPS48 },
+    inst! { name: "BNE", size: 4, space: 9, mask: 0xfc000000, value: 0x14000000, pred: 2, defs: 0, flags: 0x21, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bne\t$rs, $rt, $offset", ops: &OPS34 },
+    inst! { name: "BNEC", size: 4, space: 3, mask: 0xfc000000, value: 0x60000000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bnec\t$rs, $rt, $offset", ops: &OPS34 },
+    inst! { name: "BNEC64", size: 4, space: 1, mask: 0xfc000000, value: 0x60000000, pred: 12, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bnec\t$rs, $rt, $offset", ops: &OPS35 },
+    inst! { name: "BNEGI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x7af00009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bnegi.b\t$wd, $ws, $m", ops: &OPS30 },
+    inst! { name: "BNEGI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7a800009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bnegi.d\t$wd, $ws, $m", ops: &OPS31 },
+    inst! { name: "BNEGI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x7ae00009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bnegi.h\t$wd, $ws, $m", ops: &OPS32 },
+    inst! { name: "BNEGI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bnegi.w\t$wd, $ws, $m", ops: &OPS33 },
+    inst! { name: "BNEG_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a80000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bneg.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "BNEG_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae0000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bneg.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "BNEG_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa0000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bneg.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "BNEG_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac0000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bneg.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "BNEL", size: 4, space: 9, mask: 0xfc000000, value: 0x54000000, pred: 13, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bnel\t$rs, $rt, $offset", ops: &OPS34 },
+    inst! { name: "BNEZALC", size: 4, space: 10, mask: 0xffe00000, value: 0x60000000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "bnezalc\t$rt, $offset", ops: &OPS36 },
+    inst! { name: "BNEZC", size: 4, space: 3, mask: 0xfc000000, value: 0xf8000000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bnezc\t$rs, $offset", ops: &OPS37 },
+    inst! { name: "BNEZC64", size: 4, space: 1, mask: 0xfc000000, value: 0xf8000000, pred: 12, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bnezc\t$rs, $offset", ops: &OPS38 },
+    inst! { name: "BNVC", size: 4, space: 10, mask: 0xfc000000, value: 0x60000000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bnvc\t$rs, $rt, $offset", ops: &OPS34 },
+    inst! { name: "BNZ_B", size: 4, space: 9, mask: 0xffe00000, value: 0x47800000, pred: 5, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bnz.b\t$wt, $offset", ops: &OPS53 },
+    inst! { name: "BNZ_D", size: 4, space: 9, mask: 0xffe00000, value: 0x47e00000, pred: 5, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bnz.d\t$wt, $offset", ops: &OPS54 },
+    inst! { name: "BNZ_H", size: 4, space: 9, mask: 0xffe00000, value: 0x47a00000, pred: 5, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bnz.h\t$wt, $offset", ops: &OPS55 },
+    inst! { name: "BNZ_V", size: 4, space: 9, mask: 0xffe00000, value: 0x45e00000, pred: 5, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bnz.v\t$wt, $offset", ops: &OPS53 },
+    inst! { name: "BNZ_W", size: 4, space: 9, mask: 0xffe00000, value: 0x47c00000, pred: 5, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bnz.w\t$wt, $offset", ops: &OPS56 },
+    inst! { name: "BOVC", size: 4, space: 10, mask: 0xfc000000, value: 0x20000000, pred: 8, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bovc\t$rs, $rt, $offset", ops: &OPS34 },
+    inst! { name: "BPOSGE32", size: 4, space: 9, mask: 0xffff0000, value: 0x41c0000, pred: 15, defs: 0, flags: 0x221, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bposge32\t$offset", ops: &OPS22 },
+    inst! { name: "BREAK", size: 4, space: 9, mask: 0xfc00003f, value: 0xd, pred: 2, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "break\t$code_1, $code_2", ops: &OPS57 },
+    inst! { name: "BSELI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x7a000001, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bseli.b\t$wd, $ws, $u8", ops: &OPS52 },
+    inst! { name: "BSEL_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bsel.v\t$wd, $ws, $wt", ops: &OPS48 },
+    inst! { name: "BSETI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x7a700009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bseti.b\t$wd, $ws, $m", ops: &OPS30 },
+    inst! { name: "BSETI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7a000009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bseti.d\t$wd, $ws, $m", ops: &OPS31 },
+    inst! { name: "BSETI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x7a600009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bseti.h\t$wd, $ws, $m", ops: &OPS32 },
+    inst! { name: "BSETI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bseti.w\t$wd, $ws, $m", ops: &OPS33 },
+    inst! { name: "BSET_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a00000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bset.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "BSET_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a60000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bset.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "BSET_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a20000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bset.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "BSET_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a40000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "bset.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "BZ_B", size: 4, space: 9, mask: 0xffe00000, value: 0x47000000, pred: 5, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bz.b\t$wt, $offset", ops: &OPS53 },
+    inst! { name: "BZ_D", size: 4, space: 9, mask: 0xffe00000, value: 0x47600000, pred: 5, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bz.d\t$wt, $offset", ops: &OPS54 },
+    inst! { name: "BZ_H", size: 4, space: 9, mask: 0xffe00000, value: 0x47200000, pred: 5, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bz.h\t$wt, $offset", ops: &OPS55 },
+    inst! { name: "BZ_V", size: 4, space: 9, mask: 0xffe00000, value: 0x45600000, pred: 5, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bz.v\t$wt, $offset", ops: &OPS53 },
+    inst! { name: "BZ_W", size: 4, space: 9, mask: 0xffe00000, value: 0x47400000, pred: 5, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "bz.w\t$wt, $offset", ops: &OPS56 },
+    inst! { name: "CACHE", size: 4, space: 9, mask: 0xfc000000, value: 0xbc000000, pred: 16, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cache\t$hint, ${offset}(${base})", ops: &OPS58 },
+    inst! { name: "CACHEE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00001b, pred: 17, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cachee\t$hint, ${offset}(${base})", ops: &OPS59 },
+    inst! { name: "CACHE_R6", size: 4, space: 3, mask: 0xfc00007f, value: 0x7c000025, pred: 8, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cache\t$hint, ${offset}(${base})", ops: &OPS59 },
+    inst! { name: "CEIL_L_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x4620000a, pred: 18, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceil.l.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "CEIL_L_S", size: 4, space: 8, mask: 0xffff003f, value: 0x4600000a, pred: 19, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceil.l.s\t$fd, $fs", ops: &OPS61 },
+    inst! { name: "CEIL_W_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x4620000e, pred: 20, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceil.w.d\t$fd, $fs", ops: &OPS62 },
+    inst! { name: "CEIL_W_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x4620000e, pred: 19, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceil.w.d\t$fd, $fs", ops: &OPS63 },
+    inst! { name: "CEIL_W_S", size: 4, space: 9, mask: 0xffff003f, value: 0x4600000e, pred: 21, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceil.w.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "CEQI_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceqi.b\t$wd, $ws, $imm", ops: &OPS65 },
+    inst! { name: "CEQI_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceqi.d\t$wd, $ws, $imm", ops: &OPS66 },
+    inst! { name: "CEQI_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceqi.h\t$wd, $ws, $imm", ops: &OPS67 },
+    inst! { name: "CEQI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceqi.w\t$wd, $ws, $imm", ops: &OPS68 },
+    inst! { name: "CEQ_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7800000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceq.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "CEQ_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceq.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "CEQ_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7820000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceq.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "CEQ_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ceq.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "CFC1", size: 4, space: 9, mask: 0xffe007ff, value: 0x44400000, pred: 22, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cfc1\t$rt, $fs", ops: &OPS69 },
+    inst! { name: "CFCMSA", size: 4, space: 9, mask: 0xffff003f, value: 0x787e0019, pred: 5, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cfcmsa\t$rd, $cs", ops: &OPS70 },
+    inst! { name: "CINS", size: 4, space: 5, mask: 0xfc00003f, value: 0x70000032, pred: 23, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cins\t$rt, $rs, $pos, $lenm1", ops: &OPS71 },
+    inst! { name: "CINS32", size: 4, space: 5, mask: 0xfc00003f, value: 0x70000033, pred: 23, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cins32\t$rt, $rs, $pos, $lenm1", ops: &OPS71 },
+    inst! { name: "CLASS_D", size: 4, space: 3, mask: 0xffff003f, value: 0x4620001b, pred: 9, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "class.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "CLASS_S", size: 4, space: 3, mask: 0xffff003f, value: 0x4600001b, pred: 9, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "class.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "CLEI_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a000007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clei_s.b\t$wd, $ws, $imm", ops: &OPS65 },
+    inst! { name: "CLEI_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clei_s.d\t$wd, $ws, $imm", ops: &OPS66 },
+    inst! { name: "CLEI_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clei_s.h\t$wd, $ws, $imm", ops: &OPS67 },
+    inst! { name: "CLEI_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clei_s.w\t$wd, $ws, $imm", ops: &OPS68 },
+    inst! { name: "CLEI_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a800007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clei_u.b\t$wd, $ws, $imm", ops: &OPS10 },
+    inst! { name: "CLEI_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clei_u.d\t$wd, $ws, $imm", ops: &OPS11 },
+    inst! { name: "CLEI_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clei_u.h\t$wd, $ws, $imm", ops: &OPS12 },
+    inst! { name: "CLEI_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clei_u.w\t$wd, $ws, $imm", ops: &OPS13 },
+    inst! { name: "CLE_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a00000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cle_s.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "CLE_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a60000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cle_s.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "CLE_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a20000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cle_s.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "CLE_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a40000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cle_s.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "CLE_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a80000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cle_u.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "CLE_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae0000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cle_u.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "CLE_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa0000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cle_u.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "CLE_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac0000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cle_u.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "CLO", size: 4, space: 9, mask: 0xfc0007ff, value: 0x70000021, pred: 24, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clo\t$rd, $rs", ops: &OPS72 },
+    inst! { name: "CLO_R6", size: 4, space: 3, mask: 0xfc1f07ff, value: 0x51, pred: 3, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clo\t$rd, $rs", ops: &OPS73 },
+    inst! { name: "CLTI_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clti_s.b\t$wd, $ws, $imm", ops: &OPS65 },
+    inst! { name: "CLTI_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clti_s.d\t$wd, $ws, $imm", ops: &OPS66 },
+    inst! { name: "CLTI_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clti_s.h\t$wd, $ws, $imm", ops: &OPS67 },
+    inst! { name: "CLTI_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clti_s.w\t$wd, $ws, $imm", ops: &OPS68 },
+    inst! { name: "CLTI_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79800007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clti_u.b\t$wd, $ws, $imm", ops: &OPS10 },
+    inst! { name: "CLTI_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e00007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clti_u.d\t$wd, $ws, $imm", ops: &OPS11 },
+    inst! { name: "CLTI_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a00007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clti_u.h\t$wd, $ws, $imm", ops: &OPS12 },
+    inst! { name: "CLTI_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clti_u.w\t$wd, $ws, $imm", ops: &OPS13 },
+    inst! { name: "CLT_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7900000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clt_s.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "CLT_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7960000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clt_s.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "CLT_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7920000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clt_s.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "CLT_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clt_s.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "CLT_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7980000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clt_u.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "CLT_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e0000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clt_u.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "CLT_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a0000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clt_u.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "CLT_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c0000f, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clt_u.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "CLZ", size: 4, space: 9, mask: 0xfc0007ff, value: 0x70000020, pred: 24, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clz\t$rd, $rs", ops: &OPS72 },
+    inst! { name: "CLZ_R6", size: 4, space: 3, mask: 0xfc1f07ff, value: 0x50, pred: 3, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "clz\t$rd, $rs", ops: &OPS73 },
+    inst! { name: "CMPGDU_EQ_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000611, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 2)], implicit_uses: &[], memory: None, asm: "cmpgdu.eq.qb\t$rd, $rs, $rt", ops: &OPS74 },
+    inst! { name: "CMPGDU_LE_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000691, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 2)], implicit_uses: &[], memory: None, asm: "cmpgdu.le.qb\t$rd, $rs, $rt", ops: &OPS74 },
+    inst! { name: "CMPGDU_LT_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000651, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 2)], implicit_uses: &[], memory: None, asm: "cmpgdu.lt.qb\t$rd, $rs, $rt", ops: &OPS74 },
+    inst! { name: "CMPGU_EQ_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000111, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmpgu.eq.qb\t$rd, $rs, $rt", ops: &OPS74 },
+    inst! { name: "CMPGU_LE_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000191, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmpgu.le.qb\t$rd, $rs, $rt", ops: &OPS74 },
+    inst! { name: "CMPGU_LT_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000151, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmpgu.lt.qb\t$rd, $rs, $rt", ops: &OPS74 },
+    inst! { name: "CMPU_EQ_QB", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c000011, pred: 0, defs: 0, flags: 0x380, implicit_defs: &[Reg::new(13, 2)], implicit_uses: &[], memory: None, asm: "cmpu.eq.qb\t$rs, $rt", ops: &OPS75 },
+    inst! { name: "CMPU_LE_QB", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c000091, pred: 0, defs: 0, flags: 0x380, implicit_defs: &[Reg::new(13, 2)], implicit_uses: &[], memory: None, asm: "cmpu.le.qb\t$rs, $rt", ops: &OPS75 },
+    inst! { name: "CMPU_LT_QB", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c000051, pred: 0, defs: 0, flags: 0x380, implicit_defs: &[Reg::new(13, 2)], implicit_uses: &[], memory: None, asm: "cmpu.lt.qb\t$rs, $rt", ops: &OPS75 },
+    inst! { name: "CMP_EQ_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00002, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.eq.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_EQ_PH", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c000211, pred: 0, defs: 0, flags: 0x380, implicit_defs: &[Reg::new(13, 2)], implicit_uses: &[], memory: None, asm: "cmp.eq.ph\t$rs, $rt", ops: &OPS75 },
+    inst! { name: "CMP_EQ_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800002, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.eq.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_F_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00000, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.af.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_F_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800000, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.af.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_LE_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00006, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.le.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_LE_PH", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c000291, pred: 0, defs: 0, flags: 0x380, implicit_defs: &[Reg::new(13, 2)], implicit_uses: &[], memory: None, asm: "cmp.le.ph\t$rs, $rt", ops: &OPS75 },
+    inst! { name: "CMP_LE_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800006, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.le.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_LT_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00004, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.lt.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_LT_PH", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c000251, pred: 0, defs: 0, flags: 0x380, implicit_defs: &[Reg::new(13, 2)], implicit_uses: &[], memory: None, asm: "cmp.lt.ph\t$rs, $rt", ops: &OPS75 },
+    inst! { name: "CMP_LT_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800004, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.lt.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_SAF_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00008, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.saf.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_SAF_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800008, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.saf.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_SEQ_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a0000a, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.seq.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_SEQ_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4680000a, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.seq.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_SLE_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a0000e, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.sle.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_SLE_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4680000e, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.sle.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_SLT_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a0000c, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.slt.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_SLT_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4680000c, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.slt.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_SUEQ_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a0000b, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.sueq.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_SUEQ_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4680000b, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.sueq.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_SULE_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a0000f, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.sule.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_SULE_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4680000f, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.sule.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_SULT_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a0000d, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.sult.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_SULT_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4680000d, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.sult.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_SUN_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00009, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.sun.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_SUN_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800009, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.sun.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_UEQ_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00003, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.ueq.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_UEQ_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800003, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.ueq.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_ULE_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00007, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.ule.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_ULE_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800007, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.ule.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_ULT_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00005, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.ult.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_ULT_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800005, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.ult.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "CMP_UN_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46a00001, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.un.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "CMP_UN_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46800001, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cmp.un.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "COPY_S_B", size: 4, space: 9, mask: 0xfff0003f, value: 0x78800019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "copy_s.b\t$rd, $ws[$n]", ops: &OPS77 },
+    inst! { name: "COPY_S_D", size: 4, space: 9, mask: 0xfffe003f, value: 0x78b80019, pred: 25, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "copy_s.d\t$rd, $ws[$n]", ops: &OPS78 },
+    inst! { name: "COPY_S_H", size: 4, space: 9, mask: 0xfff8003f, value: 0x78a00019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "copy_s.h\t$rd, $ws[$n]", ops: &OPS79 },
+    inst! { name: "COPY_S_W", size: 4, space: 9, mask: 0xfffc003f, value: 0x78b00019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "copy_s.w\t$rd, $ws[$n]", ops: &OPS80 },
+    inst! { name: "COPY_U_B", size: 4, space: 9, mask: 0xfff0003f, value: 0x78c00019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "copy_u.b\t$rd, $ws[$n]", ops: &OPS77 },
+    inst! { name: "COPY_U_H", size: 4, space: 9, mask: 0xfff8003f, value: 0x78e00019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "copy_u.h\t$rd, $ws[$n]", ops: &OPS79 },
+    inst! { name: "COPY_U_W", size: 4, space: 9, mask: 0xfffc003f, value: 0x78f00019, pred: 25, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "copy_u.w\t$rd, $ws[$n]", ops: &OPS80 },
+    inst! { name: "CRC32B", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c00000f, pred: 26, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "crc32b\t$rd, $rs, $rt", ops: &OPS81 },
+    inst! { name: "CRC32CB", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c00010f, pred: 26, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "crc32cb\t$rd, $rs, $rt", ops: &OPS81 },
+    inst! { name: "CRC32CD", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c0001cf, pred: 27, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "crc32cd\t$rd, $rs, $rt", ops: &OPS81 },
+    inst! { name: "CRC32CH", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c00014f, pred: 26, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "crc32ch\t$rd, $rs, $rt", ops: &OPS81 },
+    inst! { name: "CRC32CW", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c00018f, pred: 26, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "crc32cw\t$rd, $rs, $rt", ops: &OPS81 },
+    inst! { name: "CRC32D", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c0000cf, pred: 27, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "crc32d\t$rd, $rs, $rt", ops: &OPS81 },
+    inst! { name: "CRC32H", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c00004f, pred: 26, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "crc32h\t$rd, $rs, $rt", ops: &OPS81 },
+    inst! { name: "CRC32W", size: 4, space: 3, mask: 0xfc00ffff, value: 0x7c00008f, pred: 26, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "crc32w\t$rd, $rs, $rt", ops: &OPS81 },
+    inst! { name: "CTC1", size: 4, space: 9, mask: 0xffe007ff, value: 0x44c00000, pred: 22, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ctc1\t$rt, $fs", ops: &OPS82 },
+    inst! { name: "CTCMSA", size: 4, space: 9, mask: 0xffff003f, value: 0x783e0019, pred: 5, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ctcmsa\t$cd, $rs", ops: &OPS83 },
+    inst! { name: "CVT_D32_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000021, pred: 28, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.d.s\t$fd, $fs", ops: &OPS84 },
+    inst! { name: "CVT_D32_W", size: 4, space: 9, mask: 0xffff003f, value: 0x46800021, pred: 28, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.d.w\t$fd, $fs", ops: &OPS84 },
+    inst! { name: "CVT_D64_L", size: 4, space: 8, mask: 0xffff003f, value: 0x46a00021, pred: 29, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.d.l\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "CVT_D64_S", size: 4, space: 8, mask: 0xffff003f, value: 0x46000021, pred: 30, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.d.s\t$fd, $fs", ops: &OPS61 },
+    inst! { name: "CVT_D64_W", size: 4, space: 8, mask: 0xffff003f, value: 0x46800021, pred: 30, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.d.w\t$fd, $fs", ops: &OPS61 },
+    inst! { name: "CVT_L_D64", size: 4, space: 9, mask: 0xffff003f, value: 0x46200025, pred: 31, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.l.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "CVT_L_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000025, pred: 31, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.l.s\t$fd, $fs", ops: &OPS61 },
+    inst! { name: "CVT_PS_PW64", size: 4, space: 8, mask: 0xffff003f, value: 0x46800026, pred: 4, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.ps.pw\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "CVT_PS_S64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46000026, pred: 32, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.ps.s\t$fd, $fs, $ft", ops: &OPS85 },
+    inst! { name: "CVT_PW_PS64", size: 4, space: 8, mask: 0xffff003f, value: 0x46c00024, pred: 4, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.pw.ps\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "CVT_S_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200020, pred: 28, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.s.d\t$fd, $fs", ops: &OPS62 },
+    inst! { name: "CVT_S_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200020, pred: 30, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.s.d\t$fd, $fs", ops: &OPS63 },
+    inst! { name: "CVT_S_L", size: 4, space: 8, mask: 0xffff003f, value: 0x46a00020, pred: 29, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.s.l\t$fd, $fs", ops: &OPS63 },
+    inst! { name: "CVT_S_PL64", size: 4, space: 8, mask: 0xffff003f, value: 0x46c00028, pred: 32, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cvt.s.pl\t$fd, $fs", ops: &OPS63 },
+    inst! { name: "CVT_S_PU64", size: 4, space: 8, mask: 0xffff003f, value: 0x46c00020, pred: 32, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "cvt.s.pu\t$fd, $fs", ops: &OPS63 },
+    inst! { name: "CVT_S_W", size: 4, space: 9, mask: 0xffff003f, value: 0x46800020, pred: 22, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.s.w\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "CVT_W_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200024, pred: 28, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.w.d\t$fd, $fs", ops: &OPS62 },
+    inst! { name: "CVT_W_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200024, pred: 30, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.w.d\t$fd, $fs", ops: &OPS63 },
+    inst! { name: "CVT_W_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000024, pred: 22, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "cvt.w.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "C_EQ_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200032, pred: 33, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.eq.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_EQ_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200032, pred: 34, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.eq.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_EQ_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540004bc, pred: 35, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.eq.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_EQ_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000032, pred: 10, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.eq.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_F_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200030, pred: 33, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.f.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_F_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200030, pred: 34, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.f.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_F_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400043c, pred: 35, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.f.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_F_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000030, pred: 10, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.f.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_LE_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x4620003e, pred: 33, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.le.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_LE_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x4620003e, pred: 34, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.le.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_LE_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540007bc, pred: 35, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.le.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_LE_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x4600003e, pred: 36, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.le.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_LT_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x4620003c, pred: 33, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.lt.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_LT_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x4620003c, pred: 34, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.lt.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_LT_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400073c, pred: 35, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.lt.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_LT_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x4600003c, pred: 36, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.lt.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_NGE_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x4620003d, pred: 33, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.nge.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_NGE_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x4620003d, pred: 34, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.nge.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_NGE_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400077c, pred: 35, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.nge.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_NGE_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x4600003d, pred: 36, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.nge.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_NGLE_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200039, pred: 33, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ngle.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_NGLE_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200039, pred: 34, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ngle.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_NGLE_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400067c, pred: 35, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ngle.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_NGLE_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000039, pred: 36, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ngle.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_NGL_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x4620003b, pred: 33, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ngl.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_NGL_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x4620003b, pred: 34, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ngl.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_NGL_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540006fc, pred: 35, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ngl.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_NGL_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x4600003b, pred: 36, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ngl.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_NGT_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x4620003f, pred: 33, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ngt.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_NGT_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x4620003f, pred: 34, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ngt.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_NGT_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540007fc, pred: 35, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ngt.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_NGT_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x4600003f, pred: 36, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ngt.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_OLE_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200036, pred: 33, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ole.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_OLE_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200036, pred: 34, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ole.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_OLE_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540005bc, pred: 35, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ole.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_OLE_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000036, pred: 10, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ole.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_OLT_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200034, pred: 33, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.olt.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_OLT_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200034, pred: 34, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.olt.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_OLT_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400053c, pred: 35, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.olt.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_OLT_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000034, pred: 10, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.olt.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_SEQ_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x4620003a, pred: 33, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.seq.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_SEQ_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x4620003a, pred: 34, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.seq.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_SEQ_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540006bc, pred: 35, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.seq.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_SEQ_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x4600003a, pred: 36, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.seq.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_SF_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200038, pred: 33, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.sf.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_SF_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200038, pred: 34, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.sf.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_SF_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400063c, pred: 35, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.sf.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_SF_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000038, pred: 36, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.sf.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_UEQ_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200033, pred: 33, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ueq.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_UEQ_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200033, pred: 34, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ueq.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_UEQ_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540004fc, pred: 35, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ueq.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_UEQ_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000033, pred: 36, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ueq.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_ULE_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200037, pred: 33, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ule.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_ULE_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200037, pred: 34, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ule.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_ULE_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x540005fc, pred: 35, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ule.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_ULE_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000037, pred: 36, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ule.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_ULT_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200035, pred: 33, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ult.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_ULT_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200035, pred: 34, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ult.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_ULT_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400057c, pred: 35, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ult.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_ULT_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000035, pred: 36, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.ult.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "C_UN_D32", size: 4, space: 9, mask: 0xffe000ff, value: 0x46200031, pred: 33, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.un.d\t$fcc, $fs, $ft", ops: &OPS86 },
+    inst! { name: "C_UN_D64", size: 4, space: 8, mask: 0xffe000ff, value: 0x46200031, pred: 34, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.un.d\t$fcc, $fs, $ft", ops: &OPS87 },
+    inst! { name: "C_UN_D64_MM", size: 4, space: 7, mask: 0xfc001fff, value: 0x5400047c, pred: 35, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.un.d\t$fcc, $fs, $ft", ops: &OPS88 },
+    inst! { name: "C_UN_S", size: 4, space: 9, mask: 0xffe000ff, value: 0x46000031, pred: 36, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "c.un.s\t$fcc, $fs, $ft", ops: &OPS89 },
+    inst! { name: "DADD", size: 4, space: 7, mask: 0xfc0007ff, value: 0x2c, pred: 37, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dadd\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DADDi", size: 4, space: 7, mask: 0xfc000000, value: 0x60000000, pred: 38, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "daddi\t$rt, $rs, $imm16", ops: &OPS90 },
+    inst! { name: "DADDiu", size: 4, space: 7, mask: 0xfc000000, value: 0x64000000, pred: 37, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "daddiu\t$rt, $rs, $imm16", ops: &OPS90 },
+    inst! { name: "DADDu", size: 4, space: 7, mask: 0xfc0007ff, value: 0x2d, pred: 37, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "daddu\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DAHI", size: 4, space: 3, mask: 0xfc1f0000, value: 0x4060000, pred: 39, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dahi\t$rs, $rt, $imm", ops: &OPS91 },
+    inst! { name: "DALIGN", size: 4, space: 3, mask: 0xfc00063f, value: 0x7c000224, pred: 39, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dalign\t$rd, $rs, $rt, $bp", ops: &OPS92 },
+    inst! { name: "DATI", size: 4, space: 3, mask: 0xfc1f0000, value: 0x41e0000, pred: 39, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dati\t$rs, $rt, $imm", ops: &OPS91 },
+    inst! { name: "DAUI", size: 4, space: 3, mask: 0xfc000000, value: 0x74000000, pred: 39, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "daui\t$rt, $rs, $imm", ops: &OPS93 },
+    inst! { name: "DBITSWAP", size: 4, space: 3, mask: 0xffe007ff, value: 0x7c000024, pred: 39, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dbitswap\t$rd, $rt", ops: &OPS94 },
+    inst! { name: "DCLO", size: 4, space: 7, mask: 0xfc0007ff, value: 0x70000025, pred: 40, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dclo\t$rd, $rs", ops: &OPS95 },
+    inst! { name: "DCLO_R6", size: 4, space: 3, mask: 0xfc1f07ff, value: 0x53, pred: 39, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dclo\t$rd, $rs", ops: &OPS96 },
+    inst! { name: "DCLZ", size: 4, space: 7, mask: 0xfc0007ff, value: 0x70000024, pred: 40, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dclz\t$rd, $rs", ops: &OPS95 },
+    inst! { name: "DCLZ_R6", size: 4, space: 3, mask: 0xfc1f07ff, value: 0x52, pred: 39, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dclz\t$rd, $rs", ops: &OPS96 },
+    inst! { name: "DDIV", size: 4, space: 3, mask: 0xfc0007ff, value: 0x9e, pred: 39, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ddiv\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DDIVU", size: 4, space: 3, mask: 0xfc0007ff, value: 0x9f, pred: 39, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ddivu\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DERET", size: 4, space: 9, mask: 0xffffffff, value: 0x4200001f, pred: 41, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "deret", ops: &OPS97 },
+    inst! { name: "DEXT", size: 4, space: 7, mask: 0xfc00003f, value: 0x7c000003, pred: 42, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dext\t$rt, $rs, $pos, $size", ops: &OPS98 },
+    inst! { name: "DEXTM", size: 4, space: 7, mask: 0xfc00003f, value: 0x7c000001, pred: 42, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dextm\t$rt, $rs, $pos, $size", ops: &OPS99 },
+    inst! { name: "DEXTU", size: 4, space: 7, mask: 0xfc00003f, value: 0x7c000002, pred: 42, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dextu\t$rt, $rs, $pos, $size", ops: &OPS100 },
+    inst! { name: "DI", size: 4, space: 9, mask: 0xffe0ffff, value: 0x41606000, pred: 43, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "di\t$rt", ops: &OPS101 },
+    inst! { name: "DINS", size: 4, space: 7, mask: 0xfc00003f, value: 0x7c000007, pred: 42, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dins\t$rt, $rs, $pos, $size", ops: &OPS102 },
+    inst! { name: "DINSM", size: 4, space: 7, mask: 0xfc00003f, value: 0x7c000005, pred: 42, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dinsm\t$rt, $rs, $pos, $size", ops: &OPS103 },
+    inst! { name: "DINSU", size: 4, space: 7, mask: 0xfc00003f, value: 0x7c000006, pred: 42, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dinsu\t$rt, $rs, $pos, $size", ops: &OPS104 },
+    inst! { name: "DIV", size: 4, space: 3, mask: 0xfc0007ff, value: 0x9a, pred: 8, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "div\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "DIVU", size: 4, space: 3, mask: 0xfc0007ff, value: 0x9b, pred: 8, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "divu\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "DIV_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a000012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "div_s.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "DIV_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "div_s.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "DIV_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "div_s.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "DIV_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "div_s.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "DIV_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a800012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "div_u.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "DIV_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "div_u.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "DIV_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "div_u.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "DIV_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "div_u.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "DLSA", size: 4, space: 9, mask: 0xfc00073f, value: 0x15, pred: 25, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dlsa\t$rd, $rs, $rt, $sa", ops: &OPS105 },
+    inst! { name: "DLSA_R6", size: 4, space: 3, mask: 0xfc00073f, value: 0x15, pred: 39, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dlsa\t$rd, $rs, $rt, $imm2", ops: &OPS106 },
+    inst! { name: "DMFC0", size: 4, space: 7, mask: 0xffe007f8, value: 0x40200000, pred: 44, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmfc0\t$rt, $cop0", ops: &OPS107 },
+    inst! { name: "DMFC1", size: 4, space: 9, mask: 0xffe007ff, value: 0x44200000, pred: 45, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmfc1\t$rt, $fs", ops: &OPS108 },
+    inst! { name: "DMFC2", size: 4, space: 7, mask: 0xffe007f8, value: 0x48200000, pred: 44, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmfc2\t$rt, $rd, $sel", ops: &OPS109 },
+    inst! { name: "DMFC2_OCTEON", size: 4, space: 5, mask: 0xffe00000, value: 0x48200000, pred: 7, defs: 2, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmfc2\t$rt, $imm16", ops: &OPS110 },
+    inst! { name: "DMFGC0", size: 4, space: 7, mask: 0xffe007f8, value: 0x40600100, pred: 46, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmfgc0\t$rt, $cop0", ops: &OPS107 },
+    inst! { name: "DMOD", size: 4, space: 3, mask: 0xfc0007ff, value: 0xde, pred: 39, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmod\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DMODU", size: 4, space: 3, mask: 0xfc0007ff, value: 0xdf, pred: 39, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmodu\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DMT", size: 4, space: 9, mask: 0xffe0ffff, value: 0x41600bc1, pred: 47, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmt\t$rt", ops: &OPS101 },
+    inst! { name: "DMTC0", size: 4, space: 7, mask: 0xffe007f8, value: 0x40a00000, pred: 44, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmtc0\t$rt, $cop0", ops: &OPS111 },
+    inst! { name: "DMTC1", size: 4, space: 9, mask: 0xffe007ff, value: 0x44a00000, pred: 45, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmtc1\t$rt, $fs", ops: &OPS112 },
+    inst! { name: "DMTC2", size: 4, space: 7, mask: 0xffe007f8, value: 0x48a00000, pred: 44, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmtc2\t$rt, $rd, $sel", ops: &OPS113 },
+    inst! { name: "DMTC2_OCTEON", size: 4, space: 5, mask: 0xffe00000, value: 0x48a00000, pred: 7, defs: 2, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmtc2\t$rt, $imm16", ops: &OPS110 },
+    inst! { name: "DMTGC0", size: 4, space: 7, mask: 0xffe007f8, value: 0x40600300, pred: 46, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmtgc0\t$rt, $cop0", ops: &OPS111 },
+    inst! { name: "DMUH", size: 4, space: 3, mask: 0xfc0007ff, value: 0xdc, pred: 39, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmuh\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DMUHU", size: 4, space: 3, mask: 0xfc0007ff, value: 0xdd, pred: 39, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmuhu\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DMUL", size: 4, space: 5, mask: 0xfc0007ff, value: 0x70000003, pred: 7, defs: 1, flags: 0x0, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0), Reg::new(13, 3), Reg::new(13, 4), Reg::new(13, 5)], implicit_uses: &[], memory: None, asm: "dmul\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DMULT", size: 4, space: 7, mask: 0xfc00ffff, value: 0x1c, pred: 48, defs: 0, flags: 0x0, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[], memory: None, asm: "dmult\t$rs, $rt", ops: &OPS114 },
+    inst! { name: "DMULTu", size: 4, space: 7, mask: 0xfc00ffff, value: 0x1d, pred: 48, defs: 0, flags: 0x0, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[], memory: None, asm: "dmultu\t$rs, $rt", ops: &OPS114 },
+    inst! { name: "DMULU", size: 4, space: 3, mask: 0xfc0007ff, value: 0x9d, pred: 39, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmulu\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DMUL_R6", size: 4, space: 3, mask: 0xfc0007ff, value: 0x9c, pred: 39, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dmul\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DOTP_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dotp_s.d\t$wd, $ws, $wt", ops: &OPS115 },
+    inst! { name: "DOTP_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dotp_s.h\t$wd, $ws, $wt", ops: &OPS116 },
+    inst! { name: "DOTP_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dotp_s.w\t$wd, $ws, $wt", ops: &OPS117 },
+    inst! { name: "DOTP_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dotp_u.d\t$wd, $ws, $wt", ops: &OPS115 },
+    inst! { name: "DOTP_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dotp_u.h\t$wd, $ws, $wt", ops: &OPS116 },
+    inst! { name: "DOTP_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dotp_u.w\t$wd, $ws, $wt", ops: &OPS117 },
+    inst! { name: "DPADD_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpadd_s.d\t$wd, $ws, $wt", ops: &OPS118 },
+    inst! { name: "DPADD_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpadd_s.h\t$wd, $ws, $wt", ops: &OPS119 },
+    inst! { name: "DPADD_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpadd_s.w\t$wd, $ws, $wt", ops: &OPS120 },
+    inst! { name: "DPADD_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e00013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpadd_u.d\t$wd, $ws, $wt", ops: &OPS118 },
+    inst! { name: "DPADD_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a00013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpadd_u.h\t$wd, $ws, $wt", ops: &OPS119 },
+    inst! { name: "DPADD_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpadd_u.w\t$wd, $ws, $wt", ops: &OPS120 },
+    inst! { name: "DPAQX_SA_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0006b0, pred: 1, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "dpaqx_sa.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPAQX_S_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000630, pred: 1, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "dpaqx_s.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPAQ_SA_L_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000330, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "dpaq_sa.l.w\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPAQ_S_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000130, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "dpaq_s.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPAU_H_QBL", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0000f0, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpau.h.qbl\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPAU_H_QBR", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0001f0, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpau.h.qbr\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPAX_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000230, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpax.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPA_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000030, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpa.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPOP", size: 4, space: 5, mask: 0xfc1f07ff, value: 0x7000002d, pred: 7, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpop\t$rd, $rs", ops: &OPS96 },
+    inst! { name: "DPSQX_SA_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0006f0, pred: 1, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "dpsqx_sa.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPSQX_S_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000670, pred: 1, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "dpsqx_s.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPSQ_SA_L_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000370, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "dpsq_sa.l.w\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPSQ_S_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000170, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "dpsq_s.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPSUB_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpsub_s.d\t$wd, $ws, $wt", ops: &OPS118 },
+    inst! { name: "DPSUB_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpsub_s.h\t$wd, $ws, $wt", ops: &OPS119 },
+    inst! { name: "DPSUB_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpsub_s.w\t$wd, $ws, $wt", ops: &OPS120 },
+    inst! { name: "DPSUB_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpsub_u.d\t$wd, $ws, $wt", ops: &OPS118 },
+    inst! { name: "DPSUB_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpsub_u.h\t$wd, $ws, $wt", ops: &OPS119 },
+    inst! { name: "DPSUB_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00013, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpsub_u.w\t$wd, $ws, $wt", ops: &OPS120 },
+    inst! { name: "DPSU_H_QBL", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0002f0, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpsu.h.qbl\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPSU_H_QBR", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0003f0, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpsu.h.qbr\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPSX_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000270, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dpsx.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DPS_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000070, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dps.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "DROTR", size: 4, space: 7, mask: 0xffe0003f, value: 0x20003a, pred: 42, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "drotr\t$rd, $rt, $shamt", ops: &OPS122 },
+    inst! { name: "DROTR32", size: 4, space: 7, mask: 0xffe0003f, value: 0x20003e, pred: 42, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "drotr32\t$rd, $rt, $shamt", ops: &OPS123 },
+    inst! { name: "DROTRV", size: 4, space: 7, mask: 0xfc0007ff, value: 0x56, pred: 42, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "drotrv\t$rd, $rt, $rs", ops: &OPS124 },
+    inst! { name: "DSBH", size: 4, space: 7, mask: 0xffe007ff, value: 0x7c0000a4, pred: 42, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dsbh\t$rd, $rt", ops: &OPS94 },
+    inst! { name: "DSDIV", size: 4, space: 7, mask: 0xfc00ffff, value: 0x1e, pred: 48, defs: 0, flags: 0x200, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[], memory: None, asm: "ddiv\t$$zero, $rs, $rt", ops: &OPS114 },
+    inst! { name: "DSHD", size: 4, space: 7, mask: 0xffe007ff, value: 0x7c000164, pred: 42, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dshd\t$rd, $rt", ops: &OPS94 },
+    inst! { name: "DSLL", size: 4, space: 7, mask: 0xffe0003f, value: 0x38, pred: 37, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dsll\t$rd, $rt, $shamt", ops: &OPS122 },
+    inst! { name: "DSLL32", size: 4, space: 7, mask: 0xffe0003f, value: 0x3c, pred: 37, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dsll32\t$rd, $rt, $shamt", ops: &OPS123 },
+    inst! { name: "DSLLV", size: 4, space: 7, mask: 0xfc0007ff, value: 0x14, pred: 37, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dsllv\t$rd, $rt, $rs", ops: &OPS124 },
+    inst! { name: "DSRA", size: 4, space: 7, mask: 0xffe0003f, value: 0x3b, pred: 37, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dsra\t$rd, $rt, $shamt", ops: &OPS122 },
+    inst! { name: "DSRA32", size: 4, space: 7, mask: 0xffe0003f, value: 0x3f, pred: 37, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dsra32\t$rd, $rt, $shamt", ops: &OPS123 },
+    inst! { name: "DSRAV", size: 4, space: 7, mask: 0xfc0007ff, value: 0x17, pred: 37, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dsrav\t$rd, $rt, $rs", ops: &OPS124 },
+    inst! { name: "DSRL", size: 4, space: 7, mask: 0xffe0003f, value: 0x3a, pred: 37, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dsrl\t$rd, $rt, $shamt", ops: &OPS122 },
+    inst! { name: "DSRL32", size: 4, space: 7, mask: 0xffe0003f, value: 0x3e, pred: 37, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dsrl32\t$rd, $rt, $shamt", ops: &OPS123 },
+    inst! { name: "DSRLV", size: 4, space: 7, mask: 0xfc0007ff, value: 0x16, pred: 37, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dsrlv\t$rd, $rt, $rs", ops: &OPS124 },
+    inst! { name: "DSUB", size: 4, space: 7, mask: 0xfc0007ff, value: 0x2e, pred: 37, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dsub\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DSUBu", size: 4, space: 7, mask: 0xfc0007ff, value: 0x2f, pred: 37, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dsubu\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "DUDIV", size: 4, space: 7, mask: 0xfc00ffff, value: 0x1f, pred: 48, defs: 0, flags: 0x200, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[], memory: None, asm: "ddivu\t$$zero, $rs, $rt", ops: &OPS114 },
+    inst! { name: "DVP", size: 4, space: 3, mask: 0xffe0ffff, value: 0x41600024, pred: 3, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dvp\t$rt", ops: &OPS101 },
+    inst! { name: "DVPE", size: 4, space: 9, mask: 0xffe0ffff, value: 0x41600001, pred: 47, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "dvpe\t$rt", ops: &OPS101 },
+    inst! { name: "EHB", size: 4, space: 9, mask: 0xffffffff, value: 0xc0, pred: 2, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ehb", ops: &OPS97 },
+    inst! { name: "EI", size: 4, space: 9, mask: 0xffe0ffff, value: 0x41606020, pred: 43, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ei\t$rt", ops: &OPS101 },
+    inst! { name: "EMT", size: 4, space: 9, mask: 0xffe0ffff, value: 0x41600be1, pred: 47, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "emt\t$rt", ops: &OPS101 },
+    inst! { name: "ERET", size: 4, space: 9, mask: 0xffffffff, value: 0x42000018, pred: 49, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "eret", ops: &OPS97 },
+    inst! { name: "ERETNC", size: 4, space: 9, mask: 0xffffffff, value: 0x42000058, pred: 50, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "eretnc", ops: &OPS97 },
+    inst! { name: "EVP", size: 4, space: 3, mask: 0xffe0ffff, value: 0x41600004, pred: 3, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "evp\t$rt", ops: &OPS101 },
+    inst! { name: "EVPE", size: 4, space: 9, mask: 0xffe0ffff, value: 0x41600021, pred: 47, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "evpe\t$rt", ops: &OPS101 },
+    inst! { name: "EXT", size: 4, space: 9, mask: 0xfc00003f, value: 0x7c000000, pred: 43, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ext\t$rt, $rs, $pos, $size", ops: &OPS125 },
+    inst! { name: "EXTP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0000b8, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 7)], implicit_uses: &[Reg::new(13, 8)], memory: None, asm: "extp\t$rt, $ac, $shift_rs", ops: &OPS126 },
+    inst! { name: "EXTPDP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0002b8, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 8), Reg::new(13, 7)], implicit_uses: &[Reg::new(13, 8)], memory: None, asm: "extpdp\t$rt, $ac, $shift_rs", ops: &OPS126 },
+    inst! { name: "EXTPDPV", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0002f8, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 8), Reg::new(13, 7)], implicit_uses: &[Reg::new(13, 8)], memory: None, asm: "extpdpv\t$rt, $ac, $shift_rs", ops: &OPS127 },
+    inst! { name: "EXTPV", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0000f8, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 7)], implicit_uses: &[Reg::new(13, 8)], memory: None, asm: "extpv\t$rt, $ac, $shift_rs", ops: &OPS127 },
+    inst! { name: "EXTRV_RS_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0001f8, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 9)], implicit_uses: &[], memory: None, asm: "extrv_rs.w\t$rt, $ac, $shift_rs", ops: &OPS127 },
+    inst! { name: "EXTRV_R_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000178, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 9)], implicit_uses: &[], memory: None, asm: "extrv_r.w\t$rt, $ac, $shift_rs", ops: &OPS127 },
+    inst! { name: "EXTRV_S_H", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0003f8, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 9)], implicit_uses: &[], memory: None, asm: "extrv_s.h\t$rt, $ac, $shift_rs", ops: &OPS127 },
+    inst! { name: "EXTRV_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000078, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 9)], implicit_uses: &[], memory: None, asm: "extrv.w\t$rt, $ac, $shift_rs", ops: &OPS127 },
+    inst! { name: "EXTR_RS_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0001b8, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 9)], implicit_uses: &[], memory: None, asm: "extr_rs.w\t$rt, $ac, $shift_rs", ops: &OPS126 },
+    inst! { name: "EXTR_R_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000138, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 9)], implicit_uses: &[], memory: None, asm: "extr_r.w\t$rt, $ac, $shift_rs", ops: &OPS126 },
+    inst! { name: "EXTR_S_H", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0003b8, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 9)], implicit_uses: &[], memory: None, asm: "extr_s.h\t$rt, $ac, $shift_rs", ops: &OPS126 },
+    inst! { name: "EXTR_W", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000038, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 9)], implicit_uses: &[], memory: None, asm: "extr.w\t$rt, $ac, $shift_rs", ops: &OPS126 },
+    inst! { name: "EXTS", size: 4, space: 5, mask: 0xfc00003f, value: 0x7000003a, pred: 23, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "exts\t$rt, $rs, $pos, $lenm1", ops: &OPS71 },
+    inst! { name: "EXTS32", size: 4, space: 5, mask: 0xfc00003f, value: 0x7000003b, pred: 23, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "exts32\t$rt, $rs, $pos, $lenm1", ops: &OPS71 },
+    inst! { name: "FABS_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200005, pred: 28, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "abs.d\t$fd, $fs", ops: &OPS128 },
+    inst! { name: "FABS_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200005, pred: 30, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "abs.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "FABS_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000005, pred: 22, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "abs.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "FADD_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7820001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fadd.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FADD_D32", size: 4, space: 9, mask: 0xffe0003f, value: 0x46200000, pred: 28, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "add.d\t$fd, $fs, $ft", ops: &OPS129 },
+    inst! { name: "FADD_D64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46200000, pred: 30, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "add.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "FADD_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c00000, pred: 32, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "add.ps\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "FADD_S", size: 4, space: 9, mask: 0xffe0003f, value: 0x46000000, pred: 22, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "add.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "FADD_S_MM", size: 4, space: 9, mask: 0xfc0007ff, value: 0x54000030, pred: 51, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "add.s\t$fd, $fs, $ft", ops: &OPS130 },
+    inst! { name: "FADD_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7800001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fadd.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FCAF_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7820001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcaf.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FCAF_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7800001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcaf.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FCEQ_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a0001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fceq.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FCEQ_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7880001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fceq.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FCLASS_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b21001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fclass.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "FCLASS_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b20001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fclass.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "FCLE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a0001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcle.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FCLE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7980001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcle.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FCLT_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7920001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fclt.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FCLT_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7900001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fclt.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FCNE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e0001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcne.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FCNE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcne.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FCOR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcor.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FCOR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcor.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FCUEQ_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e0001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcueq.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FCUEQ_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcueq.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FCULE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e0001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcule.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FCULE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c0001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcule.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FCULT_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7960001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcult.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FCULT_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcult.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FCUNE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a0001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcune.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FCUNE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7880001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcune.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FCUN_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcun.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FCUN_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fcun.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FDIV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e0001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fdiv.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FDIV_D32", size: 4, space: 9, mask: 0xffe0003f, value: 0x46200003, pred: 28, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "div.d\t$fd, $fs, $ft", ops: &OPS129 },
+    inst! { name: "FDIV_D64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46200003, pred: 30, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "div.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "FDIV_S", size: 4, space: 9, mask: 0xffe0003f, value: 0x46000003, pred: 22, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "div.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "FDIV_S_MM", size: 4, space: 9, mask: 0xfc0007ff, value: 0x540000f0, pred: 51, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "div.s\t$fd, $fs, $ft", ops: &OPS130 },
+    inst! { name: "FDIV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fdiv.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FEXDO_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a00001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fexdo.h\t$wd, $ws, $wt", ops: &OPS133 },
+    inst! { name: "FEXDO_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a20001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fexdo.w\t$wd, $ws, $wt", ops: &OPS134 },
+    inst! { name: "FEXP2_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e0001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fexp2.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FEXP2_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c0001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fexp2.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FEXUPL_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b31001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fexupl.d\t$wd, $ws", ops: &OPS135 },
+    inst! { name: "FEXUPL_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b30001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fexupl.w\t$wd, $ws", ops: &OPS136 },
+    inst! { name: "FEXUPR_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b33001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fexupr.d\t$wd, $ws", ops: &OPS135 },
+    inst! { name: "FEXUPR_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b32001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fexupr.w\t$wd, $ws", ops: &OPS136 },
+    inst! { name: "FFINT_S_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b3d001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ffint_s.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "FFINT_S_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b3c001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ffint_s.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "FFINT_U_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b3f001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ffint_u.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "FFINT_U_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b3e001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ffint_u.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "FFQL_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b35001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ffql.d\t$wd, $ws", ops: &OPS135 },
+    inst! { name: "FFQL_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b34001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ffql.w\t$wd, $ws", ops: &OPS136 },
+    inst! { name: "FFQR_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b37001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ffqr.d\t$wd, $ws", ops: &OPS135 },
+    inst! { name: "FFQR_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b36001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ffqr.w\t$wd, $ws", ops: &OPS136 },
+    inst! { name: "FILL_B", size: 4, space: 9, mask: 0xffff003f, value: 0x7b00001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fill.b\t$wd, $rs", ops: &OPS137 },
+    inst! { name: "FILL_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b03001e, pred: 25, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fill.d\t$wd, $rs", ops: &OPS138 },
+    inst! { name: "FILL_H", size: 4, space: 9, mask: 0xffff003f, value: 0x7b01001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fill.h\t$wd, $rs", ops: &OPS139 },
+    inst! { name: "FILL_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b02001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fill.w\t$wd, $rs", ops: &OPS140 },
+    inst! { name: "FLOG2_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b2f001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "flog2.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "FLOG2_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b2e001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "flog2.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "FLOOR_L_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x4620000b, pred: 18, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "floor.l.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "FLOOR_L_S", size: 4, space: 8, mask: 0xffff003f, value: 0x4600000b, pred: 19, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "floor.l.s\t$fd, $fs", ops: &OPS61 },
+    inst! { name: "FLOOR_W_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x4620000f, pred: 20, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "floor.w.d\t$fd, $fs", ops: &OPS62 },
+    inst! { name: "FLOOR_W_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x4620000f, pred: 19, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "floor.w.d\t$fd, $fs", ops: &OPS63 },
+    inst! { name: "FLOOR_W_S", size: 4, space: 9, mask: 0xffff003f, value: 0x4600000f, pred: 21, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "floor.w.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "FMADD_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7920001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmadd.d\t$wd, $ws, $wt", ops: &OPS49 },
+    inst! { name: "FMADD_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7900001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmadd.w\t$wd, $ws, $wt", ops: &OPS51 },
+    inst! { name: "FMAX_A_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be0001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmax_a.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FMAX_A_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc0001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmax_a.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FMAX_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba0001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmax.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FMAX_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b80001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmax.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FMIN_A_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b60001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmin_a.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FMIN_A_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b40001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmin_a.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FMIN_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b20001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmin.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FMIN_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b00001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmin.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FMOV_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200006, pred: 28, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mov.d\t$fd, $fs", ops: &OPS128 },
+    inst! { name: "FMOV_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200006, pred: 30, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mov.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "FMOV_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000006, pred: 22, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mov.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "FMOV_S_MM", size: 4, space: 9, mask: 0xfc00ffff, value: 0x5400007b, pred: 51, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mov.s\t$fd, $fs", ops: &OPS141 },
+    inst! { name: "FMSUB_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7960001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmsub.d\t$wd, $ws, $wt", ops: &OPS49 },
+    inst! { name: "FMSUB_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmsub.w\t$wd, $ws, $wt", ops: &OPS51 },
+    inst! { name: "FMUL_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a0001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmul.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FMUL_D32", size: 4, space: 9, mask: 0xffe0003f, value: 0x46200002, pred: 28, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "mul.d\t$fd, $fs, $ft", ops: &OPS129 },
+    inst! { name: "FMUL_D64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46200002, pred: 30, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "mul.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "FMUL_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c00002, pred: 32, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "mul.ps\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "FMUL_S", size: 4, space: 9, mask: 0xffe0003f, value: 0x46000002, pred: 22, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "mul.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "FMUL_S_MM", size: 4, space: 9, mask: 0xfc0007ff, value: 0x540000b0, pred: 51, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "mul.s\t$fd, $fs, $ft", ops: &OPS130 },
+    inst! { name: "FMUL_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7880001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fmul.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FNEG_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200007, pred: 28, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "neg.d\t$fd, $fs", ops: &OPS128 },
+    inst! { name: "FNEG_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200007, pred: 30, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "neg.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "FNEG_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000007, pred: 52, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "neg.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "FNEG_S_MM", size: 4, space: 9, mask: 0xfc00ffff, value: 0x54000b7b, pred: 51, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "neg.s\t$fd, $fs", ops: &OPS141 },
+    inst! { name: "FORK", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000008, pred: 47, defs: 2, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fork\t$rd, $rs, $rt", ops: &OPS142 },
+    inst! { name: "FRCP_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b2b001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "frcp.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "FRCP_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b2a001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "frcp.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "FRINT_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b2d001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "frint.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "FRINT_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b2c001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "frint.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "FRSQRT_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b29001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "frsqrt.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "FRSQRT_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b28001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "frsqrt.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "FSAF_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a20001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsaf.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FSAF_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a00001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsaf.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FSEQ_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa0001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fseq.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FSEQ_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a80001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fseq.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FSLE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba0001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsle.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FSLE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b80001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsle.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FSLT_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b20001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fslt.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FSLT_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b00001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fslt.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FSNE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae0001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsne.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FSNE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac0001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsne.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FSOR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a60001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsor.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FSOR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a40001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsor.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FSQRT_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b27001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsqrt.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "FSQRT_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200004, pred: 20, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "sqrt.d\t$fd, $fs", ops: &OPS128 },
+    inst! { name: "FSQRT_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200004, pred: 19, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "sqrt.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "FSQRT_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000004, pred: 53, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "sqrt.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "FSQRT_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b26001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsqrt.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "FSUB_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsub.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FSUB_D32", size: 4, space: 9, mask: 0xffe0003f, value: 0x46200001, pred: 28, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "sub.d\t$fd, $fs, $ft", ops: &OPS129 },
+    inst! { name: "FSUB_D64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46200001, pred: 30, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "sub.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "FSUB_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c00001, pred: 32, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "sub.ps\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "FSUB_S", size: 4, space: 9, mask: 0xffe0003f, value: 0x46000001, pred: 22, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "sub.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "FSUB_S_MM", size: 4, space: 9, mask: 0xfc0007ff, value: 0x54000070, pred: 51, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "sub.s\t$fd, $fs, $ft", ops: &OPS130 },
+    inst! { name: "FSUB_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsub.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FSUEQ_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae0001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsueq.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FSUEQ_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac0001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsueq.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FSULE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be0001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsule.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FSULE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc0001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsule.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FSULT_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b60001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsult.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FSULT_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b40001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsult.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FSUNE_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa0001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsune.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FSUNE_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a80001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsune.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FSUN_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a60001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsun.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "FSUN_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a40001a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "fsun.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "FTINT_S_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b39001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ftint_s.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "FTINT_S_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b38001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ftint_s.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "FTINT_U_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b3b001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ftint_u.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "FTINT_U_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b3a001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ftint_u.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "FTQ_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a80001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ftq.h\t$wd, $ws, $wt", ops: &OPS133 },
+    inst! { name: "FTQ_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa0001b, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ftq.w\t$wd, $ws, $wt", ops: &OPS134 },
+    inst! { name: "FTRUNC_S_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b23001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ftrunc_s.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "FTRUNC_S_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b22001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ftrunc_s.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "FTRUNC_U_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b25001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ftrunc_u.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "FTRUNC_U_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b24001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ftrunc_u.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "GINVI", size: 4, space: 3, mask: 0xfc1fffff, value: 0x7c00003d, pred: 54, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ginvi\t$rs", ops: &OPS143 },
+    inst! { name: "GINVT", size: 4, space: 3, mask: 0xfc1ffcff, value: 0x7c0000bd, pred: 54, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ginvt\t$rs, $type_", ops: &OPS144 },
+    inst! { name: "HADD_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hadd_s.d\t$wd, $ws, $wt", ops: &OPS115 },
+    inst! { name: "HADD_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hadd_s.h\t$wd, $ws, $wt", ops: &OPS116 },
+    inst! { name: "HADD_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hadd_s.w\t$wd, $ws, $wt", ops: &OPS117 },
+    inst! { name: "HADD_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hadd_u.d\t$wd, $ws, $wt", ops: &OPS115 },
+    inst! { name: "HADD_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hadd_u.h\t$wd, $ws, $wt", ops: &OPS116 },
+    inst! { name: "HADD_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hadd_u.w\t$wd, $ws, $wt", ops: &OPS117 },
+    inst! { name: "HSUB_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b600015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hsub_s.d\t$wd, $ws, $wt", ops: &OPS115 },
+    inst! { name: "HSUB_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b200015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hsub_s.h\t$wd, $ws, $wt", ops: &OPS116 },
+    inst! { name: "HSUB_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b400015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hsub_s.w\t$wd, $ws, $wt", ops: &OPS117 },
+    inst! { name: "HSUB_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be00015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hsub_u.d\t$wd, $ws, $wt", ops: &OPS115 },
+    inst! { name: "HSUB_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba00015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hsub_u.h\t$wd, $ws, $wt", ops: &OPS116 },
+    inst! { name: "HSUB_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc00015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hsub_u.w\t$wd, $ws, $wt", ops: &OPS117 },
+    inst! { name: "HYPCALL", size: 4, space: 9, mask: 0xfe00003f, value: 0x42000028, pred: 55, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "hypcall\t$code_", ops: &OPS145 },
+    inst! { name: "ILVEV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b000014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvev.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ILVEV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b600014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvev.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "ILVEV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b200014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvev.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "ILVEV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b400014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvev.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "ILVL_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a000014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvl.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ILVL_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvl.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "ILVL_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvl.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "ILVL_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvl.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "ILVOD_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b800014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvod.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ILVOD_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be00014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvod.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "ILVOD_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba00014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvod.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "ILVOD_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc00014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvod.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "ILVR_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a800014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvr.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ILVR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvr.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "ILVR_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvr.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "ILVR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ilvr.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "INS", size: 4, space: 9, mask: 0xfc00003f, value: 0x7c000004, pred: 43, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ins\t$rt, $rs, $pos, $size", ops: &OPS146 },
+    inst! { name: "INSERT_B", size: 4, space: 9, mask: 0xfff0003f, value: 0x79000019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "insert.b\t$wd[$n], $rs", ops: &OPS147 },
+    inst! { name: "INSERT_D", size: 4, space: 9, mask: 0xfffe003f, value: 0x79380019, pred: 25, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "insert.d\t$wd[$n], $rs", ops: &OPS148 },
+    inst! { name: "INSERT_H", size: 4, space: 9, mask: 0xfff8003f, value: 0x79200019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "insert.h\t$wd[$n], $rs", ops: &OPS149 },
+    inst! { name: "INSERT_W", size: 4, space: 9, mask: 0xfffc003f, value: 0x79300019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "insert.w\t$wd[$n], $rs", ops: &OPS150 },
+    inst! { name: "INSV", size: 4, space: 9, mask: 0xfc00ffff, value: 0x7c00000c, pred: 0, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[Reg::new(13, 8), Reg::new(13, 10)], memory: None, asm: "insv\t$rt, $rs", ops: &OPS151 },
+    inst! { name: "INSVE_B", size: 4, space: 9, mask: 0xfff0003f, value: 0x79400019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "insve.b\t$wd[$n], $ws[$n2]", ops: &OPS152 },
+    inst! { name: "INSVE_D", size: 4, space: 9, mask: 0xfffe003f, value: 0x79780019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "insve.d\t$wd[$n], $ws[$n2]", ops: &OPS153 },
+    inst! { name: "INSVE_H", size: 4, space: 9, mask: 0xfff8003f, value: 0x79600019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "insve.h\t$wd[$n], $ws[$n2]", ops: &OPS154 },
+    inst! { name: "INSVE_W", size: 4, space: 9, mask: 0xfffc003f, value: 0x79700019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "insve.w\t$wd[$n], $ws[$n2]", ops: &OPS155 },
+    inst! { name: "J", size: 4, space: 9, mask: 0xfc000000, value: 0x8000000, pred: 2, defs: 0, flags: 0x31, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "j\t$target", ops: &OPS156 },
+    inst! { name: "JAL", size: 4, space: 9, mask: 0xfc000000, value: 0xc000000, pred: 2, defs: 0, flags: 0x2, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "jal\t$target", ops: &OPS157 },
+    inst! { name: "JALR", size: 4, space: 9, mask: 0xfc1f07ff, value: 0x9, pred: 56, defs: 1, flags: 0x202, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "jalr\t$rd, $rs", ops: &OPS73 },
+    inst! { name: "JALR64", size: 4, space: 7, mask: 0xfc1f07ff, value: 0x9, pred: 57, defs: 1, flags: 0x202, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "jalr\t$rd, $rs", ops: &OPS96 },
+    inst! { name: "JALR_HB", size: 4, space: 9, mask: 0xfc1f07ff, value: 0x409, pred: 58, defs: 1, flags: 0x208, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "jalr.hb\t$rd, $rs", ops: &OPS73 },
+    inst! { name: "JALR_HB64", size: 4, space: 7, mask: 0xfc1f07ff, value: 0x409, pred: 42, defs: 1, flags: 0x208, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "jalr.hb\t$rd, $rs", ops: &OPS96 },
+    inst! { name: "JALX", size: 4, space: 9, mask: 0xfc000000, value: 0x74000000, pred: 24, defs: 0, flags: 0x2, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "jalx\t$target", ops: &OPS157 },
+    inst! { name: "JIALC", size: 4, space: 3, mask: 0xffe00000, value: 0xf8000000, pred: 3, defs: 0, flags: 0x20b, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "jialc\t$rt, $offset", ops: &OPS158 },
+    inst! { name: "JIALC64", size: 4, space: 1, mask: 0xffe00000, value: 0xf8000000, pred: 12, defs: 0, flags: 0x20b, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "jialc\t$rt, $offset", ops: &OPS159 },
+    inst! { name: "JIC", size: 4, space: 3, mask: 0xffe00000, value: 0xd8000000, pred: 3, defs: 0, flags: 0x239, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "jic\t$rt, $offset", ops: &OPS160 },
+    inst! { name: "JIC64", size: 4, space: 1, mask: 0xffe00000, value: 0xd8000000, pred: 12, defs: 0, flags: 0x239, implicit_defs: &[Reg::new(0, 1)], implicit_uses: &[], memory: None, asm: "jic\t$rt, $offset", ops: &OPS161 },
+    inst! { name: "JR", size: 4, space: 9, mask: 0xfc1fffff, value: 0x8, pred: 6, defs: 0, flags: 0x239, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "jr\t$rs", ops: &OPS143 },
+    inst! { name: "JR64", size: 4, space: 4, mask: 0xfc1fffff, value: 0x8, pred: 59, defs: 0, flags: 0x239, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "jr\t$rs", ops: &OPS162 },
+    inst! { name: "JR_HB", size: 4, space: 9, mask: 0xfc1fffff, value: 0x408, pred: 60, defs: 0, flags: 0x239, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "jr.hb\t$rs", ops: &OPS143 },
+    inst! { name: "JR_HB64", size: 4, space: 7, mask: 0xfc1fffff, value: 0x408, pred: 61, defs: 0, flags: 0x239, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "jr.hb\t$rs", ops: &OPS162 },
+    inst! { name: "JR_HB64_R6", size: 4, space: 1, mask: 0xfc1fffff, value: 0x409, pred: 3, defs: 0, flags: 0x239, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "jr.hb\t$rs", ops: &OPS162 },
+    inst! { name: "JR_HB_R6", size: 4, space: 3, mask: 0xfc1fffff, value: 0x409, pred: 3, defs: 0, flags: 0x239, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "jr.hb\t$rs", ops: &OPS143 },
+    inst! { name: "LB", size: 4, space: 9, mask: 0xfc000000, value: 0x80000000, pred: 2, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lb\t$rt, ${offset}(${base})", ops: &OPS163 },
+    inst! { name: "LBE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00002c, pred: 17, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lbe\t$rt, ${offset}(${base})", ops: &OPS164 },
+    inst! { name: "LBUX", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c00018a, pred: 0, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lbux\t$rd, ${index}(${base})", ops: &OPS165 },
+    inst! { name: "LBu", size: 4, space: 9, mask: 0xfc000000, value: 0x90000000, pred: 2, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lbu\t$rt, ${offset}(${base})", ops: &OPS163 },
+    inst! { name: "LBuE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c000028, pred: 17, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lbue\t$rt, ${offset}(${base})", ops: &OPS164 },
+    inst! { name: "LD", size: 4, space: 7, mask: 0xfc000000, value: 0xdc000000, pred: 37, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ld\t$rt, ${offset}(${base})", ops: &OPS166 },
+    inst! { name: "LDC1", size: 4, space: 9, mask: 0xfc000000, value: 0xd4000000, pred: 20, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ldc1\t$rt, ${offset}(${base})", ops: &OPS167 },
+    inst! { name: "LDC164", size: 4, space: 8, mask: 0xfc000000, value: 0xd4000000, pred: 19, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ldc1\t$rt, ${offset}(${base})", ops: &OPS168 },
+    inst! { name: "LDC1_MM_D64", size: 4, space: 7, mask: 0xfc000000, value: 0xbc000000, pred: 62, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ldc1\t$rt, ${offset}(${base})", ops: &OPS169 },
+    inst! { name: "LDC2", size: 4, space: 9, mask: 0xfc000000, value: 0xd8000000, pred: 13, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ldc2\t$rt, ${offset}(${base})", ops: &OPS170 },
+    inst! { name: "LDC2_R6", size: 4, space: 3, mask: 0xffe00000, value: 0x49c00000, pred: 8, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ldc2\t$rt, ${offset}(${base})", ops: &OPS171 },
+    inst! { name: "LDC3", size: 4, space: 0, mask: 0xfc000000, value: 0xdc000000, pred: 63, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ldc3\t$rt, ${offset}(${base})", ops: &OPS172 },
+    inst! { name: "LDI_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b000007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ldi.b\t$wd, $s10", ops: &OPS173 },
+    inst! { name: "LDI_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b600007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ldi.d\t$wd, $s10", ops: &OPS174 },
+    inst! { name: "LDI_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b200007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ldi.h\t$wd, $s10", ops: &OPS175 },
+    inst! { name: "LDI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b400007, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ldi.w\t$wd, $s10", ops: &OPS176 },
+    inst! { name: "LDL", size: 4, space: 7, mask: 0xfc000000, value: 0x68000000, pred: 38, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ldl\t$rt, ${offset}(${base})", ops: &OPS177 },
+    inst! { name: "LDPC", size: 4, space: 3, mask: 0xfc1c0000, value: 0xec180000, pred: 64, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ldpc\t$rs, $imm", ops: &OPS178 },
+    inst! { name: "LDR", size: 4, space: 7, mask: 0xfc000000, value: 0x6c000000, pred: 38, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ldr\t$rt, ${offset}(${base})", ops: &OPS177 },
+    inst! { name: "LDXC1", size: 4, space: 9, mask: 0xfc00f83f, value: 0x4c000001, pred: 65, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ldxc1\t$fd, ${index}(${base})", ops: &OPS179 },
+    inst! { name: "LDXC164", size: 4, space: 8, mask: 0xfc00f83f, value: 0x4c000001, pred: 66, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ldxc1\t$fd, ${index}(${base})", ops: &OPS180 },
+    inst! { name: "LD_B", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000020, pred: 5, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ld.b\t$wd, ${offset}(${base})", ops: &OPS181 },
+    inst! { name: "LD_D", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000023, pred: 5, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ld.d\t$wd, ${offset}(${base})", ops: &OPS182 },
+    inst! { name: "LD_H", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000021, pred: 5, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ld.h\t$wd, ${offset}(${base})", ops: &OPS183 },
+    inst! { name: "LD_W", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000022, pred: 5, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ld.w\t$wd, ${offset}(${base})", ops: &OPS184 },
+    inst! { name: "LH", size: 4, space: 9, mask: 0xfc000000, value: 0x84000000, pred: 2, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lh\t$rt, ${offset}(${base})", ops: &OPS163 },
+    inst! { name: "LHE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00002d, pred: 17, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lhe\t$rt, ${offset}(${base})", ops: &OPS164 },
+    inst! { name: "LHX", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c00010a, pred: 0, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lhx\t$rd, ${index}(${base})", ops: &OPS165 },
+    inst! { name: "LHu", size: 4, space: 9, mask: 0xfc000000, value: 0x94000000, pred: 2, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lhu\t$rt, ${offset}(${base})", ops: &OPS163 },
+    inst! { name: "LHuE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c000029, pred: 17, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lhue\t$rt, ${offset}(${base})", ops: &OPS164 },
+    inst! { name: "LL", size: 4, space: 9, mask: 0xfc000000, value: 0xc0000000, pred: 67, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ll\t$rt, ${offset}(${base})", ops: &OPS185 },
+    inst! { name: "LL64", size: 4, space: 4, mask: 0xfc000000, value: 0xc0000000, pred: 68, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ll\t$rt, ${offset}(${base})", ops: &OPS185 },
+    inst! { name: "LL64_R6", size: 4, space: 2, mask: 0xfc00003f, value: 0x7c000036, pred: 69, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ll\t$rt, ${offset}(${base})", ops: &OPS186 },
+    inst! { name: "LLD", size: 4, space: 7, mask: 0xfc000000, value: 0xd0000000, pred: 48, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lld\t$rt, ${offset}(${base})", ops: &OPS166 },
+    inst! { name: "LLD_R6", size: 4, space: 3, mask: 0xfc00003f, value: 0x7c000037, pred: 39, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lld\t$rt, ${offset}(${base})", ops: &OPS187 },
+    inst! { name: "LLE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00002e, pred: 17, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lle\t$rt, ${offset}(${base})", ops: &OPS164 },
+    inst! { name: "LL_R6", size: 4, space: 3, mask: 0xfc00003f, value: 0x7c000036, pred: 70, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "ll\t$rt, ${offset}(${base})", ops: &OPS186 },
+    inst! { name: "LSA", size: 4, space: 9, mask: 0xfc00073f, value: 0x5, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "lsa\t$rd, $rs, $rt, $sa", ops: &OPS188 },
+    inst! { name: "LSA_R6", size: 4, space: 3, mask: 0xfc00073f, value: 0x5, pred: 3, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "lsa\t$rd, $rs, $rt, $imm2", ops: &OPS189 },
+    inst! { name: "LUXC1", size: 4, space: 9, mask: 0xfc00f83f, value: 0x4c000005, pred: 71, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "luxc1\t$fd, ${index}(${base})", ops: &OPS179 },
+    inst! { name: "LUXC164", size: 4, space: 8, mask: 0xfc00f83f, value: 0x4c000005, pred: 72, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "luxc1\t$fd, ${index}(${base})", ops: &OPS180 },
+    inst! { name: "LUi", size: 4, space: 9, mask: 0xffe00000, value: 0x3c000000, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "lui\t$rt, $imm16", ops: &OPS190 },
+    inst! { name: "LW", size: 4, space: 9, mask: 0xfc000000, value: 0x8c000000, pred: 2, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lw\t$rt, ${offset}(${base})", ops: &OPS185 },
+    inst! { name: "LWC1", size: 4, space: 9, mask: 0xfc000000, value: 0xc4000000, pred: 22, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lwc1\t$rt, ${offset}(${base})", ops: &OPS191 },
+    inst! { name: "LWC2", size: 4, space: 9, mask: 0xfc000000, value: 0xc8000000, pred: 6, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lwc2\t$rt, ${offset}(${base})", ops: &OPS170 },
+    inst! { name: "LWC2_R6", size: 4, space: 3, mask: 0xffe00000, value: 0x49400000, pred: 8, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lwc2\t$rt, ${offset}(${base})", ops: &OPS171 },
+    inst! { name: "LWC3", size: 4, space: 0, mask: 0xfc000000, value: 0xcc000000, pred: 73, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lwc3\t$rt, ${offset}(${base})", ops: &OPS172 },
+    inst! { name: "LWE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00002f, pred: 17, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lwe\t$rt, ${offset}(${base})", ops: &OPS164 },
+    inst! { name: "LWL", size: 4, space: 9, mask: 0xfc000000, value: 0x88000000, pred: 6, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lwl\t$rt, ${offset}(${base})", ops: &OPS192 },
+    inst! { name: "LWLE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c000019, pred: 74, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lwle\t$rt, ${offset}(${base})", ops: &OPS193 },
+    inst! { name: "LWPC", size: 4, space: 3, mask: 0xfc180000, value: 0xec080000, pred: 3, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "lwpc\t$rs, $imm", ops: &OPS3 },
+    inst! { name: "LWR", size: 4, space: 9, mask: 0xfc000000, value: 0x98000000, pred: 6, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lwr\t$rt, ${offset}(${base})", ops: &OPS192 },
+    inst! { name: "LWRE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00001a, pred: 74, defs: 1, flags: 0x280, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lwre\t$rt, ${offset}(${base})", ops: &OPS193 },
+    inst! { name: "LWUPC", size: 4, space: 3, mask: 0xfc180000, value: 0xec100000, pred: 64, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "lwupc\t$rs, $imm", ops: &OPS3 },
+    inst! { name: "LWX", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c00000a, pred: 0, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lwx\t$rd, ${index}(${base})", ops: &OPS165 },
+    inst! { name: "LWXC1", size: 4, space: 9, mask: 0xfc00f83f, value: 0x4c000000, pred: 75, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lwxc1\t$fd, ${index}(${base})", ops: &OPS194 },
+    inst! { name: "LWu", size: 4, space: 7, mask: 0xfc000000, value: 0x9c000000, pred: 37, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "lwu\t$rt, ${offset}(${base})", ops: &OPS195 },
+    inst! { name: "MADD", size: 4, space: 9, mask: 0xfc00ffff, value: 0x70000000, pred: 24, defs: 0, flags: 0x200, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[Reg::new(4, 0), Reg::new(5, 0)], memory: None, asm: "madd\t$rs, $rt", ops: &OPS196 },
+    inst! { name: "MADDF_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46200018, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "maddf.d\t$fd, $fs, $ft", ops: &OPS197 },
+    inst! { name: "MADDF_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46000018, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "maddf.s\t$fd, $fs, $ft", ops: &OPS198 },
+    inst! { name: "MADDR_Q_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b40001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maddr_q.h\t$wd, $ws, $wt", ops: &OPS50 },
+    inst! { name: "MADDR_Q_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b60001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maddr_q.w\t$wd, $ws, $wt", ops: &OPS51 },
+    inst! { name: "MADDU", size: 4, space: 9, mask: 0xfc00ffff, value: 0x70000001, pred: 24, defs: 0, flags: 0x200, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[Reg::new(4, 0), Reg::new(5, 0)], memory: None, asm: "maddu\t$rs, $rt", ops: &OPS196 },
+    inst! { name: "MADDU_DSP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x70000001, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maddu\t$ac, $rs, $rt", ops: &OPS199 },
+    inst! { name: "MADDV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78800012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maddv.b\t$wd, $ws, $wt", ops: &OPS48 },
+    inst! { name: "MADDV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maddv.d\t$wd, $ws, $wt", ops: &OPS49 },
+    inst! { name: "MADDV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maddv.h\t$wd, $ws, $wt", ops: &OPS50 },
+    inst! { name: "MADDV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maddv.w\t$wd, $ws, $wt", ops: &OPS51 },
+    inst! { name: "MADD_D32", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000021, pred: 76, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "madd.d\t$fd, $fr, $fs, $ft", ops: &OPS200 },
+    inst! { name: "MADD_D64", size: 4, space: 8, mask: 0xfc00003f, value: 0x4c000021, pred: 77, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "madd.d\t$fd, $fr, $fs, $ft", ops: &OPS201 },
+    inst! { name: "MADD_DSP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x70000000, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "madd\t$ac, $rs, $rt", ops: &OPS199 },
+    inst! { name: "MADD_Q_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "madd_q.h\t$wd, $ws, $wt", ops: &OPS50 },
+    inst! { name: "MADD_Q_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7960001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "madd_q.w\t$wd, $ws, $wt", ops: &OPS51 },
+    inst! { name: "MADD_S", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000020, pred: 78, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "madd.s\t$fd, $fr, $fs, $ft", ops: &OPS202 },
+    inst! { name: "MAQ_SA_W_PHL", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000430, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "maq_sa.w.phl\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "MAQ_SA_W_PHR", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0004b0, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "maq_sa.w.phr\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "MAQ_S_W_PHL", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c000530, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "maq_s.w.phl\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "MAQ_S_W_PHR", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0005b0, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "maq_s.w.phr\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "MAXA_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x4620001f, pred: 9, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maxa.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "MAXA_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4600001f, pred: 9, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maxa.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "MAXI_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maxi_s.b\t$wd, $ws, $imm", ops: &OPS65 },
+    inst! { name: "MAXI_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maxi_s.d\t$wd, $ws, $imm", ops: &OPS66 },
+    inst! { name: "MAXI_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maxi_s.h\t$wd, $ws, $imm", ops: &OPS67 },
+    inst! { name: "MAXI_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maxi_s.w\t$wd, $ws, $imm", ops: &OPS68 },
+    inst! { name: "MAXI_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79800006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maxi_u.b\t$wd, $ws, $imm", ops: &OPS10 },
+    inst! { name: "MAXI_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e00006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maxi_u.d\t$wd, $ws, $imm", ops: &OPS11 },
+    inst! { name: "MAXI_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a00006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maxi_u.h\t$wd, $ws, $imm", ops: &OPS12 },
+    inst! { name: "MAXI_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "maxi_u.w\t$wd, $ws, $imm", ops: &OPS13 },
+    inst! { name: "MAX_A_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b00000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max_a.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "MAX_A_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b60000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max_a.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "MAX_A_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b20000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max_a.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "MAX_A_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b40000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max_a.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "MAX_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x4620001e, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "MAX_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4600001e, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "MAX_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7900000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max_s.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "MAX_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7960000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max_s.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "MAX_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7920000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max_s.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "MAX_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max_s.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "MAX_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7980000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max_u.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "MAX_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e0000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max_u.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "MAX_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a0000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max_u.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "MAX_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c0000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "max_u.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "MFC0", size: 4, space: 9, mask: 0xffe007f8, value: 0x40000000, pred: 2, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mfc0\t$rt, $cop0", ops: &OPS203 },
+    inst! { name: "MFC1", size: 4, space: 9, mask: 0xffe007ff, value: 0x44000000, pred: 22, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mfc1\t$rt, $fs", ops: &OPS204 },
+    inst! { name: "MFC1_D64", size: 4, space: 8, mask: 0xffe007ff, value: 0x44000000, pred: 30, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mfc1\t$rt, $fs", ops: &OPS205 },
+    inst! { name: "MFC2", size: 4, space: 9, mask: 0xffe007f8, value: 0x48000000, pred: 2, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mfc2\t$rt, $rd, $sel", ops: &OPS206 },
+    inst! { name: "MFGC0", size: 4, space: 9, mask: 0xffe007f8, value: 0x40600000, pred: 55, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mfgc0\t$rt, $cop0", ops: &OPS203 },
+    inst! { name: "MFHC1_D32", size: 4, space: 9, mask: 0xffe007ff, value: 0x44600000, pred: 79, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mfhc1\t$rt, $fs", ops: &OPS207 },
+    inst! { name: "MFHC1_D64", size: 4, space: 8, mask: 0xffe007ff, value: 0x44600000, pred: 80, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mfhc1\t$rt, $fs", ops: &OPS205 },
+    inst! { name: "MFHGC0", size: 4, space: 9, mask: 0xffe007f8, value: 0x40600400, pred: 55, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mfhgc0\t$rt, $cop0", ops: &OPS203 },
+    inst! { name: "MFHI", size: 4, space: 9, mask: 0xffff07ff, value: 0x10, pred: 6, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[Reg::new(3, 0)], memory: None, asm: "mfhi\t$rd", ops: &OPS208 },
+    inst! { name: "MFHI_DSP", size: 4, space: 9, mask: 0xff9f07ff, value: 0x10, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mfhi\t$rd, $ac", ops: &OPS209 },
+    inst! { name: "MFLO", size: 4, space: 9, mask: 0xffff07ff, value: 0x12, pred: 6, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[Reg::new(3, 0)], memory: None, asm: "mflo\t$rd", ops: &OPS208 },
+    inst! { name: "MFLO_DSP", size: 4, space: 9, mask: 0xff9f07ff, value: 0x12, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mflo\t$rd, $ac", ops: &OPS209 },
+    inst! { name: "MFTR", size: 4, space: 9, mask: 0xffe007c8, value: 0x41000000, pred: 47, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mftr\t$rd, $rt, $u, $sel, $h", ops: &OPS210 },
+    inst! { name: "MINA_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x4620001d, pred: 9, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mina.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "MINA_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4600001d, pred: 9, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mina.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "MINI_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a000006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mini_s.b\t$wd, $ws, $imm", ops: &OPS65 },
+    inst! { name: "MINI_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a600006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mini_s.d\t$wd, $ws, $imm", ops: &OPS66 },
+    inst! { name: "MINI_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a200006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mini_s.h\t$wd, $ws, $imm", ops: &OPS67 },
+    inst! { name: "MINI_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a400006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mini_s.w\t$wd, $ws, $imm", ops: &OPS68 },
+    inst! { name: "MINI_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a800006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mini_u.b\t$wd, $ws, $imm", ops: &OPS10 },
+    inst! { name: "MINI_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae00006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mini_u.d\t$wd, $ws, $imm", ops: &OPS11 },
+    inst! { name: "MINI_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa00006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mini_u.h\t$wd, $ws, $imm", ops: &OPS12 },
+    inst! { name: "MINI_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac00006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mini_u.w\t$wd, $ws, $imm", ops: &OPS13 },
+    inst! { name: "MIN_A_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b80000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min_a.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "MIN_A_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be0000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min_a.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "MIN_A_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba0000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min_a.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "MIN_A_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc0000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min_a.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "MIN_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x4620001c, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "MIN_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x4600001c, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "MIN_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a00000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min_s.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "MIN_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a60000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min_s.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "MIN_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a20000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min_s.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "MIN_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a40000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min_s.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "MIN_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7a80000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min_u.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "MIN_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ae0000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min_u.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "MIN_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7aa0000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min_u.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "MIN_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ac0000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "min_u.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "MOD", size: 4, space: 3, mask: 0xfc0007ff, value: 0xda, pred: 8, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mod\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "MODSUB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000490, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "modsub\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "MODU", size: 4, space: 3, mask: 0xfc0007ff, value: 0xdb, pred: 8, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "modu\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "MOD_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b000012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mod_s.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "MOD_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b600012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mod_s.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "MOD_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b200012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mod_s.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "MOD_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b400012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mod_s.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "MOD_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b800012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mod_u.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "MOD_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7be00012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mod_u.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "MOD_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba00012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mod_u.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "MOD_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7bc00012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mod_u.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "MOVE_V", size: 4, space: 9, mask: 0xffff003f, value: 0x78be0019, pred: 5, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "move.v\t$wd, $ws", ops: &OPS211 },
+    inst! { name: "MOVF_D32", size: 4, space: 9, mask: 0xffe3003f, value: 0x46200011, pred: 81, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movf.d\t$fd, $fs, $fcc", ops: &OPS212 },
+    inst! { name: "MOVF_D64", size: 4, space: 8, mask: 0xffe3003f, value: 0x46200011, pred: 82, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movf.d\t$fd, $fs, $fcc", ops: &OPS213 },
+    inst! { name: "MOVF_I", size: 4, space: 9, mask: 0xfc0307ff, value: 0x1, pred: 83, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movf\t$rd, $rs, $fcc", ops: &OPS214 },
+    inst! { name: "MOVF_S", size: 4, space: 9, mask: 0xffe3003f, value: 0x46000011, pred: 83, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movf.s\t$fd, $fs, $fcc", ops: &OPS215 },
+    inst! { name: "MOVN_I_D32", size: 4, space: 9, mask: 0xffe0003f, value: 0x46200013, pred: 81, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movn.d\t$fd, $fs, $rt", ops: &OPS216 },
+    inst! { name: "MOVN_I_D64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46200013, pred: 82, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movn.d\t$fd, $fs, $rt", ops: &OPS217 },
+    inst! { name: "MOVN_I_I", size: 4, space: 9, mask: 0xfc0007ff, value: 0xb, pred: 84, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movn\t$rd, $rs, $rt", ops: &OPS218 },
+    inst! { name: "MOVN_I_S", size: 4, space: 9, mask: 0xffe0003f, value: 0x46000013, pred: 83, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movn.s\t$fd, $fs, $rt", ops: &OPS219 },
+    inst! { name: "MOVT_D32", size: 4, space: 9, mask: 0xffe3003f, value: 0x46210011, pred: 81, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movt.d\t$fd, $fs, $fcc", ops: &OPS212 },
+    inst! { name: "MOVT_D64", size: 4, space: 8, mask: 0xffe3003f, value: 0x46210011, pred: 82, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movt.d\t$fd, $fs, $fcc", ops: &OPS213 },
+    inst! { name: "MOVT_I", size: 4, space: 9, mask: 0xfc0307ff, value: 0x10001, pred: 83, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movt\t$rd, $rs, $fcc", ops: &OPS214 },
+    inst! { name: "MOVT_S", size: 4, space: 9, mask: 0xffe3003f, value: 0x46010011, pred: 83, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movt.s\t$fd, $fs, $fcc", ops: &OPS215 },
+    inst! { name: "MOVZ_I_D32", size: 4, space: 9, mask: 0xffe0003f, value: 0x46200012, pred: 81, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movz.d\t$fd, $fs, $rt", ops: &OPS216 },
+    inst! { name: "MOVZ_I_D64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46200012, pred: 82, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movz.d\t$fd, $fs, $rt", ops: &OPS217 },
+    inst! { name: "MOVZ_I_I", size: 4, space: 9, mask: 0xfc0007ff, value: 0xa, pred: 84, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movz\t$rd, $rs, $rt", ops: &OPS218 },
+    inst! { name: "MOVZ_I_S", size: 4, space: 9, mask: 0xffe0003f, value: 0x46000012, pred: 83, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "movz.s\t$fd, $fs, $rt", ops: &OPS219 },
+    inst! { name: "MSUB", size: 4, space: 9, mask: 0xfc00ffff, value: 0x70000004, pred: 24, defs: 0, flags: 0x200, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[Reg::new(4, 0), Reg::new(5, 0)], memory: None, asm: "msub\t$rs, $rt", ops: &OPS196 },
+    inst! { name: "MSUBF_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46200019, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "msubf.d\t$fd, $fs, $ft", ops: &OPS197 },
+    inst! { name: "MSUBF_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46000019, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "msubf.s\t$fd, $fs, $ft", ops: &OPS198 },
+    inst! { name: "MSUBR_Q_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b80001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "msubr_q.h\t$wd, $ws, $wt", ops: &OPS50 },
+    inst! { name: "MSUBR_Q_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7ba0001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "msubr_q.w\t$wd, $ws, $wt", ops: &OPS51 },
+    inst! { name: "MSUBU", size: 4, space: 9, mask: 0xfc00ffff, value: 0x70000005, pred: 24, defs: 0, flags: 0x200, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[Reg::new(4, 0), Reg::new(5, 0)], memory: None, asm: "msubu\t$rs, $rt", ops: &OPS196 },
+    inst! { name: "MSUBU_DSP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x70000005, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "msubu\t$ac, $rs, $rt", ops: &OPS199 },
+    inst! { name: "MSUBV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "msubv.b\t$wd, $ws, $wt", ops: &OPS48 },
+    inst! { name: "MSUBV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "msubv.d\t$wd, $ws, $wt", ops: &OPS49 },
+    inst! { name: "MSUBV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "msubv.h\t$wd, $ws, $wt", ops: &OPS50 },
+    inst! { name: "MSUBV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "msubv.w\t$wd, $ws, $wt", ops: &OPS51 },
+    inst! { name: "MSUB_D32", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000029, pred: 76, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "msub.d\t$fd, $fr, $fs, $ft", ops: &OPS200 },
+    inst! { name: "MSUB_D64", size: 4, space: 8, mask: 0xfc00003f, value: 0x4c000029, pred: 77, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "msub.d\t$fd, $fr, $fs, $ft", ops: &OPS201 },
+    inst! { name: "MSUB_DSP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x70000004, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "msub\t$ac, $rs, $rt", ops: &OPS199 },
+    inst! { name: "MSUB_Q_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7980001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "msub_q.h\t$wd, $ws, $wt", ops: &OPS50 },
+    inst! { name: "MSUB_Q_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a0001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "msub_q.w\t$wd, $ws, $wt", ops: &OPS51 },
+    inst! { name: "MSUB_S", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000028, pred: 78, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "msub.s\t$fd, $fr, $fs, $ft", ops: &OPS202 },
+    inst! { name: "MTC0", size: 4, space: 9, mask: 0xffe007f8, value: 0x40800000, pred: 2, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mtc0\t$rt, $cop0", ops: &OPS220 },
+    inst! { name: "MTC1", size: 4, space: 9, mask: 0xffe007ff, value: 0x44800000, pred: 22, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mtc1\t$rt, $fs", ops: &OPS221 },
+    inst! { name: "MTC1_D64", size: 4, space: 8, mask: 0xffe007ff, value: 0x44800000, pred: 30, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mtc1\t$rt, $fs", ops: &OPS222 },
+    inst! { name: "MTC2", size: 4, space: 9, mask: 0xffe007f8, value: 0x48800000, pred: 2, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mtc2\t$rt, $rd, $sel", ops: &OPS223 },
+    inst! { name: "MTGC0", size: 4, space: 9, mask: 0xffe007f8, value: 0x40600200, pred: 55, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mtgc0\t$rt, $cop0", ops: &OPS220 },
+    inst! { name: "MTHC1_D32", size: 4, space: 9, mask: 0xffe007ff, value: 0x44e00000, pred: 79, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mthc1\t$rt, $fs", ops: &OPS224 },
+    inst! { name: "MTHC1_D64", size: 4, space: 8, mask: 0xffe007ff, value: 0x44e00000, pred: 80, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mthc1\t$rt, $fs", ops: &OPS225 },
+    inst! { name: "MTHGC0", size: 4, space: 9, mask: 0xffe007f8, value: 0x40600600, pred: 55, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mthgc0\t$rt, $cop0", ops: &OPS220 },
+    inst! { name: "MTHI", size: 4, space: 9, mask: 0xfc1fffff, value: 0x11, pred: 6, defs: 0, flags: 0x0, implicit_defs: &[Reg::new(4, 0)], implicit_uses: &[], memory: None, asm: "mthi\t$rs", ops: &OPS143 },
+    inst! { name: "MTHI_DSP", size: 4, space: 9, mask: 0xfc1fe7ff, value: 0x11, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mthi\t$rs, $ac", ops: &OPS226 },
+    inst! { name: "MTHLIP", size: 4, space: 9, mask: 0xfc1fe7ff, value: 0x7c0007f8, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 8)], implicit_uses: &[], memory: None, asm: "mthlip\t$rs, $ac", ops: &OPS227 },
+    inst! { name: "MTLO", size: 4, space: 9, mask: 0xfc1fffff, value: 0x13, pred: 6, defs: 0, flags: 0x0, implicit_defs: &[Reg::new(5, 0)], implicit_uses: &[], memory: None, asm: "mtlo\t$rs", ops: &OPS143 },
+    inst! { name: "MTLO_DSP", size: 4, space: 9, mask: 0xfc1fe7ff, value: 0x13, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mtlo\t$rs, $ac", ops: &OPS228 },
+    inst! { name: "MTM0", size: 4, space: 5, mask: 0xfc1fffff, value: 0x70000008, pred: 7, defs: 0, flags: 0x0, implicit_defs: &[Reg::new(13, 11), Reg::new(13, 3), Reg::new(13, 4), Reg::new(13, 5)], implicit_uses: &[], memory: None, asm: "mtm0\t$rs", ops: &OPS162 },
+    inst! { name: "MTM1", size: 4, space: 5, mask: 0xfc1fffff, value: 0x7000000c, pred: 7, defs: 0, flags: 0x0, implicit_defs: &[Reg::new(13, 12), Reg::new(13, 3), Reg::new(13, 4), Reg::new(13, 5)], implicit_uses: &[], memory: None, asm: "mtm1\t$rs", ops: &OPS162 },
+    inst! { name: "MTM2", size: 4, space: 5, mask: 0xfc1fffff, value: 0x7000000d, pred: 7, defs: 0, flags: 0x0, implicit_defs: &[Reg::new(13, 13), Reg::new(13, 3), Reg::new(13, 4), Reg::new(13, 5)], implicit_uses: &[], memory: None, asm: "mtm2\t$rs", ops: &OPS162 },
+    inst! { name: "MTP0", size: 4, space: 5, mask: 0xfc1fffff, value: 0x70000009, pred: 7, defs: 0, flags: 0x0, implicit_defs: &[Reg::new(13, 3)], implicit_uses: &[], memory: None, asm: "mtp0\t$rs", ops: &OPS162 },
+    inst! { name: "MTP1", size: 4, space: 5, mask: 0xfc1fffff, value: 0x7000000a, pred: 7, defs: 0, flags: 0x0, implicit_defs: &[Reg::new(13, 4)], implicit_uses: &[], memory: None, asm: "mtp1\t$rs", ops: &OPS162 },
+    inst! { name: "MTP2", size: 4, space: 5, mask: 0xfc1fffff, value: 0x7000000b, pred: 7, defs: 0, flags: 0x0, implicit_defs: &[Reg::new(13, 5)], implicit_uses: &[], memory: None, asm: "mtp2\t$rs", ops: &OPS162 },
+    inst! { name: "MTTR", size: 4, space: 9, mask: 0xffe007c8, value: 0x41800000, pred: 47, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mttr\t$rt, $rd, $u, $sel, $h", ops: &OPS210 },
+    inst! { name: "MUH", size: 4, space: 3, mask: 0xfc0007ff, value: 0xd8, pred: 8, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "muh\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "MUHU", size: 4, space: 3, mask: 0xfc0007ff, value: 0xd9, pred: 8, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "muhu\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "MUL", size: 4, space: 9, mask: 0xfc0007ff, value: 0x70000002, pred: 24, defs: 1, flags: 0x0, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[], memory: None, asm: "mul\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "MULEQ_S_W_PHL", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000710, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 14)], implicit_uses: &[], memory: None, asm: "muleq_s.w.phl\t$rd, $rs, $rt", ops: &OPS74 },
+    inst! { name: "MULEQ_S_W_PHR", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000750, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 14)], implicit_uses: &[], memory: None, asm: "muleq_s.w.phr\t$rd, $rs, $rt", ops: &OPS74 },
+    inst! { name: "MULEU_S_PH_QBL", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000190, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 14)], implicit_uses: &[], memory: None, asm: "muleu_s.ph.qbl\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "MULEU_S_PH_QBR", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0001d0, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 14)], implicit_uses: &[], memory: None, asm: "muleu_s.ph.qbr\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "MULQ_RS_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0007d0, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 14)], implicit_uses: &[], memory: None, asm: "mulq_rs.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "MULQ_RS_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0005d8, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 14)], implicit_uses: &[], memory: None, asm: "mulq_rs.w\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "MULQ_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000790, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 14)], implicit_uses: &[], memory: None, asm: "mulq_s.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "MULQ_S_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000598, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 14)], implicit_uses: &[], memory: None, asm: "mulq_s.w\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "MULR_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c0001a, pred: 4, defs: 1, flags: 0x600, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "mulr.ps\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "MULR_Q_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b00001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mulr_q.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "MULR_Q_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7b20001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mulr_q.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "MULSAQ_S_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0001b0, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 6)], implicit_uses: &[], memory: None, asm: "mulsaq_s.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "MULSA_W_PH", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x7c0000b0, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mulsa.w.ph\t$ac, $rs, $rt", ops: &OPS121 },
+    inst! { name: "MULT", size: 4, space: 9, mask: 0xfc00ffff, value: 0x18, pred: 6, defs: 0, flags: 0x0, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[], memory: None, asm: "mult\t$rs, $rt", ops: &OPS196 },
+    inst! { name: "MULTU_DSP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x19, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "multu\t$ac, $rs, $rt", ops: &OPS229 },
+    inst! { name: "MULT_DSP", size: 4, space: 9, mask: 0xfc00e7ff, value: 0x18, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mult\t$ac, $rs, $rt", ops: &OPS229 },
+    inst! { name: "MULTu", size: 4, space: 9, mask: 0xfc00ffff, value: 0x19, pred: 6, defs: 0, flags: 0x0, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[], memory: None, asm: "multu\t$rs, $rt", ops: &OPS196 },
+    inst! { name: "MULU", size: 4, space: 3, mask: 0xfc0007ff, value: 0x99, pred: 8, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mulu\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "MULV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mulv.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "MULV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mulv.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "MULV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mulv.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "MULV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400012, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mulv.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "MUL_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000318, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 14)], implicit_uses: &[], memory: None, asm: "mul.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "MUL_Q_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7900001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mul_q.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "MUL_Q_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7920001c, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mul_q.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "MUL_R6", size: 4, space: 3, mask: 0xfc0007ff, value: 0x98, pred: 8, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "mul\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "MUL_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000398, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 14)], implicit_uses: &[], memory: None, asm: "mul_s.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "NAL", size: 4, space: 3, mask: 0xffffffff, value: 0x4100000, pred: 3, defs: 0, flags: 0x221, implicit_defs: &[Reg::new(0, 31)], implicit_uses: &[], memory: None, asm: "nal", ops: &OPS97 },
+    inst! { name: "NLOC_B", size: 4, space: 9, mask: 0xffff003f, value: 0x7b08001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "nloc.b\t$wd, $ws", ops: &OPS211 },
+    inst! { name: "NLOC_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b0b001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "nloc.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "NLOC_H", size: 4, space: 9, mask: 0xffff003f, value: 0x7b09001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "nloc.h\t$wd, $ws", ops: &OPS230 },
+    inst! { name: "NLOC_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b0a001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "nloc.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "NLZC_B", size: 4, space: 9, mask: 0xffff003f, value: 0x7b0c001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "nlzc.b\t$wd, $ws", ops: &OPS211 },
+    inst! { name: "NLZC_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b0f001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "nlzc.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "NLZC_H", size: 4, space: 9, mask: 0xffff003f, value: 0x7b0d001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "nlzc.h\t$wd, $ws", ops: &OPS230 },
+    inst! { name: "NLZC_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b0e001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "nlzc.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "NMADD_D32", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000031, pred: 85, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "nmadd.d\t$fd, $fr, $fs, $ft", ops: &OPS200 },
+    inst! { name: "NMADD_D64", size: 4, space: 8, mask: 0xfc00003f, value: 0x4c000031, pred: 86, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "nmadd.d\t$fd, $fr, $fs, $ft", ops: &OPS201 },
+    inst! { name: "NMADD_S", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000030, pred: 87, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "nmadd.s\t$fd, $fr, $fs, $ft", ops: &OPS202 },
+    inst! { name: "NMSUB_D32", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000039, pred: 85, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "nmsub.d\t$fd, $fr, $fs, $ft", ops: &OPS200 },
+    inst! { name: "NMSUB_D64", size: 4, space: 8, mask: 0xfc00003f, value: 0x4c000039, pred: 86, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "nmsub.d\t$fd, $fr, $fs, $ft", ops: &OPS201 },
+    inst! { name: "NMSUB_S", size: 4, space: 9, mask: 0xfc00003f, value: 0x4c000038, pred: 87, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "nmsub.s\t$fd, $fr, $fs, $ft", ops: &OPS202 },
+    inst! { name: "NOR", size: 4, space: 9, mask: 0xfc0007ff, value: 0x27, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "nor\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "NORI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x7a000000, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "nori.b\t$wd, $ws, $u8", ops: &OPS17 },
+    inst! { name: "NOR_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "nor.v\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "OR", size: 4, space: 9, mask: 0xfc0007ff, value: 0x25, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "or\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "ORI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x79000000, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ori.b\t$wd, $ws, $u8", ops: &OPS17 },
+    inst! { name: "OR_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x7820001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "or.v\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "ORi", size: 4, space: 9, mask: 0xfc000000, value: 0x34000000, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ori\t$rt, $rs, $imm16", ops: &OPS18 },
+    inst! { name: "PACKRL_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000391, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "packrl.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "PAUSE", size: 4, space: 9, mask: 0xffffffff, value: 0x140, pred: 43, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pause", ops: &OPS97 },
+    inst! { name: "PCKEV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pckev.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "PCKEV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pckev.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "PCKEV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pckev.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "PCKEV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pckev.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "PCKOD_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79800014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pckod.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "PCKOD_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e00014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pckod.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "PCKOD_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a00014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pckod.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "PCKOD_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pckod.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "PCNT_B", size: 4, space: 9, mask: 0xffff003f, value: 0x7b04001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pcnt.b\t$wd, $ws", ops: &OPS211 },
+    inst! { name: "PCNT_D", size: 4, space: 9, mask: 0xffff003f, value: 0x7b07001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pcnt.d\t$wd, $ws", ops: &OPS131 },
+    inst! { name: "PCNT_H", size: 4, space: 9, mask: 0xffff003f, value: 0x7b05001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pcnt.h\t$wd, $ws", ops: &OPS230 },
+    inst! { name: "PCNT_W", size: 4, space: 9, mask: 0xffff003f, value: 0x7b06001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pcnt.w\t$wd, $ws", ops: &OPS132 },
+    inst! { name: "PICK_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0002d1, pred: 0, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[Reg::new(13, 2)], memory: None, asm: "pick.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "PICK_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0000d1, pred: 0, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[Reg::new(13, 2)], memory: None, asm: "pick.qb\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "PLL_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c0002c, pred: 32, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pll.ps\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "PLU_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c0002d, pred: 32, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "plu.ps\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "POP", size: 4, space: 5, mask: 0xfc1f07ff, value: 0x7000002c, pred: 7, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pop\t$rd, $rs", ops: &OPS73 },
+    inst! { name: "PRECEQU_PH_QBL", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000112, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "precequ.ph.qbl\t$rd, $rt", ops: &OPS0 },
+    inst! { name: "PRECEQU_PH_QBLA", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000192, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "precequ.ph.qbla\t$rd, $rt", ops: &OPS0 },
+    inst! { name: "PRECEQU_PH_QBR", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000152, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "precequ.ph.qbr\t$rd, $rt", ops: &OPS0 },
+    inst! { name: "PRECEQU_PH_QBRA", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c0001d2, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "precequ.ph.qbra\t$rd, $rt", ops: &OPS0 },
+    inst! { name: "PRECEQ_W_PHL", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000312, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "preceq.w.phl\t$rd, $rt", ops: &OPS231 },
+    inst! { name: "PRECEQ_W_PHR", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000352, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "preceq.w.phr\t$rd, $rt", ops: &OPS231 },
+    inst! { name: "PRECEU_PH_QBL", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000712, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "preceu.ph.qbl\t$rd, $rt", ops: &OPS0 },
+    inst! { name: "PRECEU_PH_QBLA", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000792, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "preceu.ph.qbla\t$rd, $rt", ops: &OPS0 },
+    inst! { name: "PRECEU_PH_QBR", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000752, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "preceu.ph.qbr\t$rd, $rt", ops: &OPS0 },
+    inst! { name: "PRECEU_PH_QBRA", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c0007d2, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "preceu.ph.qbra\t$rd, $rt", ops: &OPS0 },
+    inst! { name: "PRECRQU_S_QB_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0003d1, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 15)], implicit_uses: &[], memory: None, asm: "precrqu_s.qb.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "PRECRQ_PH_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000511, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "precrq.ph.w\t$rd, $rs, $rt", ops: &OPS232 },
+    inst! { name: "PRECRQ_QB_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000311, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "precrq.qb.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "PRECRQ_RS_PH_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000551, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 15)], implicit_uses: &[], memory: None, asm: "precrq_rs.ph.w\t$rd, $rs, $rt", ops: &OPS232 },
+    inst! { name: "PRECR_QB_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000351, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "precr.qb.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "PRECR_SRA_PH_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000791, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "precr_sra.ph.w\t$rt, $rs, $sa", ops: &OPS233 },
+    inst! { name: "PRECR_SRA_R_PH_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0007d1, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "precr_sra_r.ph.w\t$rt, $rs, $sa", ops: &OPS233 },
+    inst! { name: "PREF", size: 4, space: 9, mask: 0xfc000000, value: 0xcc000000, pred: 16, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pref\t$hint, ${offset}(${base})", ops: &OPS58 },
+    inst! { name: "PREFE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c000023, pred: 17, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "prefe\t$hint, ${offset}(${base})", ops: &OPS59 },
+    inst! { name: "PREF_R6", size: 4, space: 3, mask: 0xfc00007f, value: 0x7c000035, pred: 8, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pref\t$hint, ${offset}(${base})", ops: &OPS59 },
+    inst! { name: "PREPEND", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000071, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "prepend\t$rt, $rs, $sa", ops: &OPS19 },
+    inst! { name: "PUL_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c0002e, pred: 32, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "pul.ps\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "PUU_PS64", size: 4, space: 8, mask: 0xffe0003f, value: 0x46c0002f, pred: 32, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "puu.ps\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "RADDU_W_QB", size: 4, space: 9, mask: 0xfc1f07ff, value: 0x7c000510, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "raddu.w.qb\t$rd, $rs", ops: &OPS234 },
+    inst! { name: "RDDSP", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0004b8, pred: 0, defs: 1, flags: 0x80, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "rddsp\t$rd, $mask", ops: &OPS235 },
+    inst! { name: "RDHWR", size: 4, space: 9, mask: 0xffe0063f, value: 0x7c00003b, pred: 2, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "rdhwr\t$rt, $rd, $sel", ops: &OPS236 },
+    inst! { name: "RECIP_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200015, pred: 88, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "recip.d\t$fd, $fs", ops: &OPS128 },
+    inst! { name: "RECIP_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200015, pred: 89, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "recip.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "RECIP_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000015, pred: 90, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "recip.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "REPLV_PH", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c0002d2, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "replv.ph\t$rd, $rt", ops: &OPS237 },
+    inst! { name: "REPLV_QB", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c0000d2, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "replv.qb\t$rd, $rt", ops: &OPS237 },
+    inst! { name: "REPL_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000292, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "repl.ph\t$rd, $imm", ops: &OPS238 },
+    inst! { name: "REPL_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000092, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "repl.qb\t$rd, $imm", ops: &OPS239 },
+    inst! { name: "RINT_D", size: 4, space: 3, mask: 0xffff003f, value: 0x4620001a, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "rint.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "RINT_S", size: 4, space: 3, mask: 0xffff003f, value: 0x4600001a, pred: 9, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "rint.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "ROTR", size: 4, space: 9, mask: 0xffe0003f, value: 0x200002, pred: 43, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "rotr\t$rd, $rt, $shamt", ops: &OPS240 },
+    inst! { name: "ROTRV", size: 4, space: 9, mask: 0xfc0007ff, value: 0x46, pred: 43, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "rotrv\t$rd, $rt, $rs", ops: &OPS241 },
+    inst! { name: "ROUND_L_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200008, pred: 18, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "round.l.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "ROUND_L_S", size: 4, space: 8, mask: 0xffff003f, value: 0x46000008, pred: 19, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "round.l.s\t$fd, $fs", ops: &OPS61 },
+    inst! { name: "ROUND_W_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x4620000c, pred: 20, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "round.w.d\t$fd, $fs", ops: &OPS62 },
+    inst! { name: "ROUND_W_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x4620000c, pred: 19, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "round.w.d\t$fd, $fs", ops: &OPS63 },
+    inst! { name: "ROUND_W_S", size: 4, space: 9, mask: 0xffff003f, value: 0x4600000c, pred: 21, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "round.w.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "RSQRT_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x46200016, pred: 88, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "rsqrt.d\t$fd, $fs", ops: &OPS128 },
+    inst! { name: "RSQRT_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200016, pred: 89, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "rsqrt.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "RSQRT_S", size: 4, space: 9, mask: 0xffff003f, value: 0x46000016, pred: 90, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[Reg::new(7, 31)], memory: None, asm: "rsqrt.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "SAA", size: 4, space: 6, mask: 0xfc00ffff, value: 0x70000018, pred: 91, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "saa\t$rt, (${rs})", ops: &OPS242 },
+    inst! { name: "SAAD", size: 4, space: 6, mask: 0xfc00ffff, value: 0x70000019, pred: 91, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "saad\t$rt, (${rs})", ops: &OPS242 },
+    inst! { name: "SAT_S_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x7870000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sat_s.b\t$wd, $ws, $m", ops: &OPS243 },
+    inst! { name: "SAT_S_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7800000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sat_s.d\t$wd, $ws, $m", ops: &OPS244 },
+    inst! { name: "SAT_S_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x7860000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sat_s.h\t$wd, $ws, $m", ops: &OPS245 },
+    inst! { name: "SAT_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sat_s.w\t$wd, $ws, $m", ops: &OPS246 },
+    inst! { name: "SAT_U_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x78f0000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sat_u.b\t$wd, $ws, $m", ops: &OPS243 },
+    inst! { name: "SAT_U_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7880000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sat_u.d\t$wd, $ws, $m", ops: &OPS244 },
+    inst! { name: "SAT_U_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x78e0000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sat_u.h\t$wd, $ws, $m", ops: &OPS245 },
+    inst! { name: "SAT_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sat_u.w\t$wd, $ws, $m", ops: &OPS246 },
+    inst! { name: "SB", size: 4, space: 9, mask: 0xfc000000, value: 0xa0000000, pred: 2, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sb\t$rt, ${offset}(${base})", ops: &OPS185 },
+    inst! { name: "SBE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00001c, pred: 17, defs: 0, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sbe\t$rt, ${offset}(${base})", ops: &OPS164 },
+    inst! { name: "SC", size: 4, space: 9, mask: 0xfc000000, value: 0xe0000000, pred: 67, defs: 1, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((2, 3)), asm: "sc\t$rt, ${offset}(${base})", ops: &OPS247 },
+    inst! { name: "SC64", size: 4, space: 4, mask: 0xfc000000, value: 0xe0000000, pred: 68, defs: 1, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((2, 3)), asm: "sc\t$rt, ${offset}(${base})", ops: &OPS247 },
+    inst! { name: "SC64_R6", size: 4, space: 2, mask: 0xfc00003f, value: 0x7c000026, pred: 69, defs: 1, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((2, 3)), asm: "sc\t$rt, ${offset}(${base})", ops: &OPS248 },
+    inst! { name: "SCD", size: 4, space: 7, mask: 0xfc000000, value: 0xf0000000, pred: 92, defs: 1, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((2, 3)), asm: "scd\t$rt, ${offset}(${base})", ops: &OPS249 },
+    inst! { name: "SCD_R6", size: 4, space: 3, mask: 0xfc00003f, value: 0x7c000027, pred: 3, defs: 1, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((2, 3)), asm: "scd\t$rt, ${offset}(${base})", ops: &OPS250 },
+    inst! { name: "SCE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00001e, pred: 17, defs: 1, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((2, 3)), asm: "sce\t$rt, ${offset}(${base})", ops: &OPS251 },
+    inst! { name: "SC_R6", size: 4, space: 3, mask: 0xfc00003f, value: 0x7c000026, pred: 70, defs: 1, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((2, 3)), asm: "sc\t$rt, ${offset}(${base})", ops: &OPS248 },
+    inst! { name: "SD", size: 4, space: 7, mask: 0xfc000000, value: 0xfc000000, pred: 37, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sd\t$rt, ${offset}(${base})", ops: &OPS166 },
+    inst! { name: "SDBBP", size: 4, space: 9, mask: 0xfc00003f, value: 0x7000003f, pred: 24, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sdbbp\t$code_", ops: &OPS252 },
+    inst! { name: "SDBBP_R6", size: 4, space: 3, mask: 0xfc00003f, value: 0xe, pred: 8, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sdbbp\t$code_", ops: &OPS252 },
+    inst! { name: "SDC1", size: 4, space: 9, mask: 0xfc000000, value: 0xf4000000, pred: 20, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sdc1\t$rt, ${offset}(${base})", ops: &OPS167 },
+    inst! { name: "SDC164", size: 4, space: 8, mask: 0xfc000000, value: 0xf4000000, pred: 19, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sdc1\t$rt, ${offset}(${base})", ops: &OPS168 },
+    inst! { name: "SDC1_MM_D64", size: 4, space: 7, mask: 0xfc000000, value: 0xb8000000, pred: 62, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sdc1\t$rt, ${offset}(${base})", ops: &OPS169 },
+    inst! { name: "SDC2", size: 4, space: 9, mask: 0xfc000000, value: 0xf8000000, pred: 13, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sdc2\t$rt, ${offset}(${base})", ops: &OPS170 },
+    inst! { name: "SDC2_R6", size: 4, space: 3, mask: 0xffe00000, value: 0x49e00000, pred: 8, defs: 0, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sdc2\t$rt, ${offset}(${base})", ops: &OPS171 },
+    inst! { name: "SDC3", size: 4, space: 0, mask: 0xfc000000, value: 0xfc000000, pred: 63, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sdc3\t$rt, ${offset}(${base})", ops: &OPS172 },
+    inst! { name: "SDIV", size: 4, space: 9, mask: 0xfc00ffff, value: 0x1a, pred: 6, defs: 0, flags: 0x200, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[], memory: None, asm: "div\t$$zero, $rs, $rt", ops: &OPS196 },
+    inst! { name: "SDL", size: 4, space: 7, mask: 0xfc000000, value: 0xb0000000, pred: 38, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sdl\t$rt, ${offset}(${base})", ops: &OPS195 },
+    inst! { name: "SDR", size: 4, space: 7, mask: 0xfc000000, value: 0xb4000000, pred: 38, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sdr\t$rt, ${offset}(${base})", ops: &OPS195 },
+    inst! { name: "SDXC1", size: 4, space: 9, mask: 0xfc0007ff, value: 0x4c000009, pred: 65, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sdxc1\t$fs, ${index}(${base})", ops: &OPS253 },
+    inst! { name: "SDXC164", size: 4, space: 8, mask: 0xfc0007ff, value: 0x4c000009, pred: 66, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sdxc1\t$fs, ${index}(${base})", ops: &OPS254 },
+    inst! { name: "SEB", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000420, pred: 43, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "seb\t$rd, $rt", ops: &OPS1 },
+    inst! { name: "SEH", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c000620, pred: 43, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "seh\t$rd, $rt", ops: &OPS1 },
+    inst! { name: "SELEQZ", size: 4, space: 3, mask: 0xfc0007ff, value: 0x35, pred: 93, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "seleqz\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "SELEQZ64", size: 4, space: 1, mask: 0xfc0007ff, value: 0x35, pred: 94, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "seleqz\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "SELEQZ_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46200014, pred: 9, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "seleqz.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "SELEQZ_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46000014, pred: 9, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "seleqz.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "SELNEZ", size: 4, space: 3, mask: 0xfc0007ff, value: 0x37, pred: 93, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "selnez\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "SELNEZ64", size: 4, space: 1, mask: 0xfc0007ff, value: 0x37, pred: 94, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "selnez\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "SELNEZ_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46200017, pred: 9, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "selnez.d\t$fd, $fs, $ft", ops: &OPS5 },
+    inst! { name: "SELNEZ_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46000017, pred: 9, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "selnez.s\t$fd, $fs, $ft", ops: &OPS76 },
+    inst! { name: "SEL_D", size: 4, space: 3, mask: 0xffe0003f, value: 0x46200010, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sel.d\t$fd, $fs, $ft", ops: &OPS197 },
+    inst! { name: "SEL_S", size: 4, space: 3, mask: 0xffe0003f, value: 0x46000010, pred: 9, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sel.s\t$fd, $fs, $ft", ops: &OPS198 },
+    inst! { name: "SEQ", size: 4, space: 5, mask: 0xfc0007ff, value: 0x7000002a, pred: 7, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "seq\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "SEQi", size: 4, space: 5, mask: 0xfc00003f, value: 0x7000002e, pred: 7, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "seqi\t$rt, $rs, $imm10", ops: &OPS255 },
+    inst! { name: "SH", size: 4, space: 9, mask: 0xfc000000, value: 0xa4000000, pred: 2, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sh\t$rt, ${offset}(${base})", ops: &OPS185 },
+    inst! { name: "SHE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00001d, pred: 17, defs: 0, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "she\t$rt, ${offset}(${base})", ops: &OPS164 },
+    inst! { name: "SHF_B", size: 4, space: 9, mask: 0xff00003f, value: 0x78000002, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shf.b\t$wd, $ws, $u8", ops: &OPS256 },
+    inst! { name: "SHF_H", size: 4, space: 9, mask: 0xff00003f, value: 0x79000002, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shf.h\t$wd, $ws, $u8", ops: &OPS257 },
+    inst! { name: "SHF_W", size: 4, space: 9, mask: 0xff00003f, value: 0x7a000002, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shf.w\t$wd, $ws, $u8", ops: &OPS258 },
+    inst! { name: "SHILO", size: 4, space: 9, mask: 0xfc0fe7ff, value: 0x7c0006b8, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shilo\t$ac, $shift", ops: &OPS259 },
+    inst! { name: "SHILOV", size: 4, space: 9, mask: 0xfc1fe7ff, value: 0x7c0006f8, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shilov\t$ac, $rs", ops: &OPS227 },
+    inst! { name: "SHLLV_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000293, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 15)], implicit_uses: &[], memory: None, asm: "shllv.ph\t$rd, $rt, $rs_sa", ops: &OPS260 },
+    inst! { name: "SHLLV_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000093, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 15)], implicit_uses: &[], memory: None, asm: "shllv.qb\t$rd, $rt, $rs_sa", ops: &OPS260 },
+    inst! { name: "SHLLV_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000393, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 15)], implicit_uses: &[], memory: None, asm: "shllv_s.ph\t$rd, $rt, $rs_sa", ops: &OPS260 },
+    inst! { name: "SHLLV_S_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000593, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 15)], implicit_uses: &[], memory: None, asm: "shllv_s.w\t$rd, $rt, $rs_sa", ops: &OPS261 },
+    inst! { name: "SHLL_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000213, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 15)], implicit_uses: &[], memory: None, asm: "shll.ph\t$rd, $rt, $rs_sa", ops: &OPS262 },
+    inst! { name: "SHLL_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000013, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 15)], implicit_uses: &[], memory: None, asm: "shll.qb\t$rd, $rt, $rs_sa", ops: &OPS263 },
+    inst! { name: "SHLL_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000313, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 15)], implicit_uses: &[], memory: None, asm: "shll_s.ph\t$rd, $rt, $rs_sa", ops: &OPS262 },
+    inst! { name: "SHLL_S_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000513, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 15)], implicit_uses: &[], memory: None, asm: "shll_s.w\t$rd, $rt, $rs_sa", ops: &OPS264 },
+    inst! { name: "SHRAV_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0002d3, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shrav.ph\t$rd, $rt, $rs_sa", ops: &OPS260 },
+    inst! { name: "SHRAV_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000193, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shrav.qb\t$rd, $rt, $rs_sa", ops: &OPS260 },
+    inst! { name: "SHRAV_R_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0003d3, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shrav_r.ph\t$rd, $rt, $rs_sa", ops: &OPS260 },
+    inst! { name: "SHRAV_R_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0001d3, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shrav_r.qb\t$rd, $rt, $rs_sa", ops: &OPS260 },
+    inst! { name: "SHRAV_R_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0005d3, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shrav_r.w\t$rd, $rt, $rs_sa", ops: &OPS261 },
+    inst! { name: "SHRA_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000253, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shra.ph\t$rd, $rt, $rs_sa", ops: &OPS262 },
+    inst! { name: "SHRA_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000113, pred: 1, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shra.qb\t$rd, $rt, $rs_sa", ops: &OPS263 },
+    inst! { name: "SHRA_R_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000353, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shra_r.ph\t$rd, $rt, $rs_sa", ops: &OPS262 },
+    inst! { name: "SHRA_R_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000153, pred: 1, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shra_r.qb\t$rd, $rt, $rs_sa", ops: &OPS263 },
+    inst! { name: "SHRA_R_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000553, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shra_r.w\t$rd, $rt, $rs_sa", ops: &OPS264 },
+    inst! { name: "SHRLV_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0006d3, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shrlv.ph\t$rd, $rt, $rs_sa", ops: &OPS260 },
+    inst! { name: "SHRLV_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0000d3, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shrlv.qb\t$rd, $rt, $rs_sa", ops: &OPS260 },
+    inst! { name: "SHRL_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000653, pred: 1, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shrl.ph\t$rd, $rt, $rs_sa", ops: &OPS262 },
+    inst! { name: "SHRL_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000053, pred: 0, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "shrl.qb\t$rd, $rt, $rs_sa", ops: &OPS263 },
+    inst! { name: "SIGRIE", size: 4, space: 3, mask: 0xffff0000, value: 0x4170000, pred: 8, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sigrie\t$code_", ops: &OPS265 },
+    inst! { name: "SLDI_B", size: 4, space: 9, mask: 0xfff0003f, value: 0x78000019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sldi.b\t$wd, $ws[$n]", ops: &OPS266 },
+    inst! { name: "SLDI_D", size: 4, space: 9, mask: 0xfffe003f, value: 0x78380019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sldi.d\t$wd, $ws[$n]", ops: &OPS267 },
+    inst! { name: "SLDI_H", size: 4, space: 9, mask: 0xfff8003f, value: 0x78200019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sldi.h\t$wd, $ws[$n]", ops: &OPS268 },
+    inst! { name: "SLDI_W", size: 4, space: 9, mask: 0xfffc003f, value: 0x78300019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sldi.w\t$wd, $ws[$n]", ops: &OPS269 },
+    inst! { name: "SLD_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sld.b\t$wd, $ws[$rt]", ops: &OPS270 },
+    inst! { name: "SLD_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sld.d\t$wd, $ws[$rt]", ops: &OPS271 },
+    inst! { name: "SLD_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sld.h\t$wd, $ws[$rt]", ops: &OPS272 },
+    inst! { name: "SLD_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sld.w\t$wd, $ws[$rt]", ops: &OPS273 },
+    inst! { name: "SLL", size: 4, space: 9, mask: 0xffe0003f, value: 0x0, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sll\t$rd, $rt, $shamt", ops: &OPS240 },
+    inst! { name: "SLLI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x78700009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "slli.b\t$wd, $ws, $m", ops: &OPS30 },
+    inst! { name: "SLLI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x78000009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "slli.d\t$wd, $ws, $m", ops: &OPS31 },
+    inst! { name: "SLLI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x78600009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "slli.h\t$wd, $ws, $m", ops: &OPS32 },
+    inst! { name: "SLLI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "slli.w\t$wd, $ws, $m", ops: &OPS33 },
+    inst! { name: "SLLV", size: 4, space: 9, mask: 0xfc0007ff, value: 0x4, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sllv\t$rd, $rt, $rs", ops: &OPS241 },
+    inst! { name: "SLL_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7800000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sll.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "SLL_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sll.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "SLL_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7820000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sll.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "SLL_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7840000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sll.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "SLT", size: 4, space: 9, mask: 0xfc0007ff, value: 0x2a, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "slt\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "SLTi", size: 4, space: 9, mask: 0xfc000000, value: 0x28000000, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "slti\t$rt, $rs, $imm16", ops: &OPS274 },
+    inst! { name: "SLTiu", size: 4, space: 9, mask: 0xfc000000, value: 0x2c000000, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sltiu\t$rt, $rs, $imm16", ops: &OPS274 },
+    inst! { name: "SLTu", size: 4, space: 9, mask: 0xfc0007ff, value: 0x2b, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sltu\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "SNE", size: 4, space: 5, mask: 0xfc0007ff, value: 0x7000002b, pred: 7, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sne\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "SNEi", size: 4, space: 5, mask: 0xfc00003f, value: 0x7000002f, pred: 7, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "snei\t$rt, $rs, $imm10", ops: &OPS255 },
+    inst! { name: "SPLATI_B", size: 4, space: 9, mask: 0xfff0003f, value: 0x78400019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "splati.b\t$wd, $ws[$n]", ops: &OPS275 },
+    inst! { name: "SPLATI_D", size: 4, space: 9, mask: 0xfffe003f, value: 0x78780019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "splati.d\t$wd, $ws[$n]", ops: &OPS276 },
+    inst! { name: "SPLATI_H", size: 4, space: 9, mask: 0xfff8003f, value: 0x78600019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "splati.h\t$wd, $ws[$n]", ops: &OPS277 },
+    inst! { name: "SPLATI_W", size: 4, space: 9, mask: 0xfffc003f, value: 0x78700019, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "splati.w\t$wd, $ws[$n]", ops: &OPS278 },
+    inst! { name: "SPLAT_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78800014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "splat.b\t$wd, $ws[$rt]", ops: &OPS279 },
+    inst! { name: "SPLAT_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "splat.d\t$wd, $ws[$rt]", ops: &OPS280 },
+    inst! { name: "SPLAT_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "splat.h\t$wd, $ws[$rt]", ops: &OPS281 },
+    inst! { name: "SPLAT_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00014, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "splat.w\t$wd, $ws[$rt]", ops: &OPS282 },
+    inst! { name: "SRA", size: 4, space: 9, mask: 0xffe0003f, value: 0x3, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sra\t$rd, $rt, $shamt", ops: &OPS240 },
+    inst! { name: "SRAI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x78f00009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srai.b\t$wd, $ws, $m", ops: &OPS30 },
+    inst! { name: "SRAI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x78800009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srai.d\t$wd, $ws, $m", ops: &OPS31 },
+    inst! { name: "SRAI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x78e00009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srai.h\t$wd, $ws, $m", ops: &OPS32 },
+    inst! { name: "SRAI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srai.w\t$wd, $ws, $m", ops: &OPS33 },
+    inst! { name: "SRARI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x7970000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srari.b\t$wd, $ws, $m", ops: &OPS243 },
+    inst! { name: "SRARI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7900000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srari.d\t$wd, $ws, $m", ops: &OPS244 },
+    inst! { name: "SRARI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x7960000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srari.h\t$wd, $ws, $m", ops: &OPS245 },
+    inst! { name: "SRARI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srari.w\t$wd, $ws, $m", ops: &OPS246 },
+    inst! { name: "SRAR_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78800015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srar.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "SRAR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srar.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "SRAR_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srar.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "SRAR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srar.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "SRAV", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srav\t$rd, $rt, $rs", ops: &OPS241 },
+    inst! { name: "SRA_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7880000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sra.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "SRA_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e0000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sra.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "SRA_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a0000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sra.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "SRA_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sra.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "SRL", size: 4, space: 9, mask: 0xffe0003f, value: 0x2, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srl\t$rd, $rt, $shamt", ops: &OPS240 },
+    inst! { name: "SRLI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x79700009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srli.b\t$wd, $ws, $m", ops: &OPS30 },
+    inst! { name: "SRLI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x79000009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srli.d\t$wd, $ws, $m", ops: &OPS31 },
+    inst! { name: "SRLI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x79600009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srli.h\t$wd, $ws, $m", ops: &OPS32 },
+    inst! { name: "SRLI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400009, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srli.w\t$wd, $ws, $m", ops: &OPS33 },
+    inst! { name: "SRLRI_B", size: 4, space: 9, mask: 0xfff8003f, value: 0x79f0000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srlri.b\t$wd, $ws, $m", ops: &OPS243 },
+    inst! { name: "SRLRI_D", size: 4, space: 9, mask: 0xffc0003f, value: 0x7980000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srlri.d\t$wd, $ws, $m", ops: &OPS244 },
+    inst! { name: "SRLRI_H", size: 4, space: 9, mask: 0xfff0003f, value: 0x79e0000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srlri.h\t$wd, $ws, $m", ops: &OPS245 },
+    inst! { name: "SRLRI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c0000a, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srlri.w\t$wd, $ws, $m", ops: &OPS246 },
+    inst! { name: "SRLR_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srlr.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "SRLR_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srlr.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "SRLR_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srlr.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "SRLR_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srlr.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "SRLV", size: 4, space: 9, mask: 0xfc0007ff, value: 0x6, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srlv\t$rd, $rt, $rs", ops: &OPS241 },
+    inst! { name: "SRL_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7900000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srl.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "SRL_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x7960000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srl.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "SRL_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x7920000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srl.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "SRL_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x7940000d, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "srl.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "SSNOP", size: 4, space: 9, mask: 0xffffffff, value: 0x40, pred: 2, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "ssnop", ops: &OPS97 },
+    inst! { name: "ST_B", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000024, pred: 5, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "st.b\t$wd, ${offset}(${base})", ops: &OPS181 },
+    inst! { name: "ST_D", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000027, pred: 5, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "st.d\t$wd, ${offset}(${base})", ops: &OPS182 },
+    inst! { name: "ST_H", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000025, pred: 5, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "st.h\t$wd, ${offset}(${base})", ops: &OPS183 },
+    inst! { name: "ST_W", size: 4, space: 9, mask: 0xfc00003f, value: 0x78000026, pred: 5, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "st.w\t$wd, ${offset}(${base})", ops: &OPS184 },
+    inst! { name: "SUB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x22, pred: 2, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sub\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "SUBQH_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000258, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subqh.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "SUBQH_R_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0002d8, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subqh_r.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "SUBQH_R_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0004d8, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subqh_r.w\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "SUBQH_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000458, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subqh.w\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "SUBQ_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0002d0, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "subq.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "SUBQ_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0003d0, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "subq_s.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "SUBQ_S_W", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0005d0, pred: 0, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "subq_s.w\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "SUBSUS_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79000011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subsus_u.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "SUBSUS_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79600011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subsus_u.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "SUBSUS_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79200011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subsus_u.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "SUBSUS_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79400011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subsus_u.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "SUBSUU_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x79800011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subsuu_s.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "SUBSUU_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x79e00011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subsuu_s.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "SUBSUU_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x79a00011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subsuu_s.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "SUBSUU_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x79c00011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subsuu_s.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "SUBS_S_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subs_s.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "SUBS_S_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subs_s.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "SUBS_S_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subs_s.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "SUBS_S_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subs_s.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "SUBS_U_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78800011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subs_u.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "SUBS_U_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subs_u.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "SUBS_U_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subs_u.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "SUBS_U_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00011, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subs_u.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "SUBUH_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000058, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subuh.qb\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "SUBUH_R_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0000d8, pred: 1, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subuh_r.qb\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "SUBU_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000250, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "subu.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "SUBU_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000050, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "subu.qb\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "SUBU_S_PH", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000350, pred: 1, defs: 1, flags: 0x380, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "subu_s.ph\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "SUBU_S_QB", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c000150, pred: 0, defs: 1, flags: 0x0, implicit_defs: &[Reg::new(13, 0)], implicit_uses: &[], memory: None, asm: "subu_s.qb\t$rd, $rs, $rt", ops: &OPS4 },
+    inst! { name: "SUBVI_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78800006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subvi.b\t$wd, $ws, $imm", ops: &OPS10 },
+    inst! { name: "SUBVI_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e00006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subvi.d\t$wd, $ws, $imm", ops: &OPS11 },
+    inst! { name: "SUBVI_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a00006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subvi.h\t$wd, $ws, $imm", ops: &OPS12 },
+    inst! { name: "SUBVI_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c00006, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subvi.w\t$wd, $ws, $imm", ops: &OPS13 },
+    inst! { name: "SUBV_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x7880000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subv.b\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "SUBV_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78e0000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subv.d\t$wd, $ws, $wt", ops: &OPS7 },
+    inst! { name: "SUBV_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78a0000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subv.h\t$wd, $ws, $wt", ops: &OPS8 },
+    inst! { name: "SUBV_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78c0000e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subv.w\t$wd, $ws, $wt", ops: &OPS9 },
+    inst! { name: "SUBu", size: 4, space: 9, mask: 0xfc0007ff, value: 0x23, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "subu\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "SUXC1", size: 4, space: 9, mask: 0xfc0007ff, value: 0x4c00000d, pred: 71, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "suxc1\t$fs, ${index}(${base})", ops: &OPS253 },
+    inst! { name: "SUXC164", size: 4, space: 8, mask: 0xfc0007ff, value: 0x4c00000d, pred: 72, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "suxc1\t$fs, ${index}(${base})", ops: &OPS254 },
+    inst! { name: "SW", size: 4, space: 9, mask: 0xfc000000, value: 0xac000000, pred: 2, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "sw\t$rt, ${offset}(${base})", ops: &OPS185 },
+    inst! { name: "SWC1", size: 4, space: 9, mask: 0xfc000000, value: 0xe4000000, pred: 22, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "swc1\t$rt, ${offset}(${base})", ops: &OPS191 },
+    inst! { name: "SWC2", size: 4, space: 9, mask: 0xfc000000, value: 0xe8000000, pred: 6, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "swc2\t$rt, ${offset}(${base})", ops: &OPS170 },
+    inst! { name: "SWC2_R6", size: 4, space: 3, mask: 0xffe00000, value: 0x49600000, pred: 8, defs: 0, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "swc2\t$rt, ${offset}(${base})", ops: &OPS171 },
+    inst! { name: "SWC3", size: 4, space: 0, mask: 0xfc000000, value: 0xec000000, pred: 73, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "swc3\t$rt, ${offset}(${base})", ops: &OPS172 },
+    inst! { name: "SWE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c00001f, pred: 17, defs: 0, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "swe\t$rt, ${offset}(${base})", ops: &OPS164 },
+    inst! { name: "SWL", size: 4, space: 9, mask: 0xfc000000, value: 0xa8000000, pred: 6, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "swl\t$rt, ${offset}(${base})", ops: &OPS185 },
+    inst! { name: "SWLE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c000021, pred: 74, defs: 0, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "swle\t$rt, ${offset}(${base})", ops: &OPS164 },
+    inst! { name: "SWR", size: 4, space: 9, mask: 0xfc000000, value: 0xb8000000, pred: 6, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "swr\t$rt, ${offset}(${base})", ops: &OPS185 },
+    inst! { name: "SWRE", size: 4, space: 9, mask: 0xfc00007f, value: 0x7c000022, pred: 74, defs: 0, flags: 0x300, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "swre\t$rt, ${offset}(${base})", ops: &OPS164 },
+    inst! { name: "SWXC1", size: 4, space: 9, mask: 0xfc0007ff, value: 0x4c000008, pred: 75, defs: 0, flags: 0x100, implicit_defs: &[], implicit_uses: &[], memory: Some((1, 2)), asm: "swxc1\t$fs, ${index}(${base})", ops: &OPS283 },
+    inst! { name: "SYNC", size: 4, space: 9, mask: 0xfc00003f, value: 0xf, pred: 95, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "sync $stype", ops: &OPS284 },
+    inst! { name: "SYNCI", size: 4, space: 9, mask: 0xfc1f0000, value: 0x41f0000, pred: 43, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "synci\t${offset}(${base})", ops: &OPS285 },
+    inst! { name: "SYSCALL", size: 4, space: 9, mask: 0xfc00003f, value: 0xc, pred: 2, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "syscall\t$code_", ops: &OPS252 },
+    inst! { name: "TEQ", size: 4, space: 9, mask: 0xfc00003f, value: 0x34, pred: 95, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "teq\t$rs, $rt, $code_", ops: &OPS286 },
+    inst! { name: "TEQI", size: 4, space: 9, mask: 0xfc1f0000, value: 0x40c0000, pred: 13, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "teqi\t$rs, $imm16", ops: &OPS287 },
+    inst! { name: "TGE", size: 4, space: 9, mask: 0xfc00003f, value: 0x30, pred: 95, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tge\t$rs, $rt, $code_", ops: &OPS286 },
+    inst! { name: "TGEI", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4080000, pred: 13, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tgei\t$rs, $imm16", ops: &OPS287 },
+    inst! { name: "TGEIU", size: 4, space: 9, mask: 0xfc1f0000, value: 0x4090000, pred: 13, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tgeiu\t$rs, $imm16", ops: &OPS287 },
+    inst! { name: "TGEU", size: 4, space: 9, mask: 0xfc00003f, value: 0x31, pred: 95, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tgeu\t$rs, $rt, $code_", ops: &OPS286 },
+    inst! { name: "TLBGINV", size: 4, space: 9, mask: 0xffffffff, value: 0x4200000b, pred: 55, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlbginv", ops: &OPS97 },
+    inst! { name: "TLBGINVF", size: 4, space: 9, mask: 0xffffffff, value: 0x4200000c, pred: 55, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlbginvf", ops: &OPS97 },
+    inst! { name: "TLBGP", size: 4, space: 9, mask: 0xffffffff, value: 0x42000010, pred: 55, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlbgp", ops: &OPS97 },
+    inst! { name: "TLBGR", size: 4, space: 9, mask: 0xffffffff, value: 0x42000009, pred: 55, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlbgr", ops: &OPS97 },
+    inst! { name: "TLBGWI", size: 4, space: 9, mask: 0xffffffff, value: 0x4200000a, pred: 55, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlbgwi", ops: &OPS97 },
+    inst! { name: "TLBGWR", size: 4, space: 9, mask: 0xffffffff, value: 0x4200000e, pred: 55, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlbgwr", ops: &OPS97 },
+    inst! { name: "TLBINV", size: 4, space: 9, mask: 0xffffffff, value: 0x42000003, pred: 17, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlbinv", ops: &OPS97 },
+    inst! { name: "TLBINVF", size: 4, space: 9, mask: 0xffffffff, value: 0x42000004, pred: 17, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlbinvf", ops: &OPS97 },
+    inst! { name: "TLBP", size: 4, space: 9, mask: 0xffffffff, value: 0x42000008, pred: 2, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlbp", ops: &OPS97 },
+    inst! { name: "TLBR", size: 4, space: 9, mask: 0xffffffff, value: 0x42000001, pred: 2, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlbr", ops: &OPS97 },
+    inst! { name: "TLBWI", size: 4, space: 9, mask: 0xffffffff, value: 0x42000002, pred: 2, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlbwi", ops: &OPS97 },
+    inst! { name: "TLBWR", size: 4, space: 9, mask: 0xffffffff, value: 0x42000006, pred: 2, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlbwr", ops: &OPS97 },
+    inst! { name: "TLT", size: 4, space: 9, mask: 0xfc00003f, value: 0x32, pred: 95, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlt\t$rs, $rt, $code_", ops: &OPS286 },
+    inst! { name: "TLTI", size: 4, space: 9, mask: 0xfc1f0000, value: 0x40a0000, pred: 13, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tlti\t$rs, $imm16", ops: &OPS287 },
+    inst! { name: "TLTU", size: 4, space: 9, mask: 0xfc00003f, value: 0x33, pred: 95, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tltu\t$rs, $rt, $code_", ops: &OPS286 },
+    inst! { name: "TNE", size: 4, space: 9, mask: 0xfc00003f, value: 0x36, pred: 95, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tne\t$rs, $rt, $code_", ops: &OPS286 },
+    inst! { name: "TNEI", size: 4, space: 9, mask: 0xfc1f0000, value: 0x40e0000, pred: 13, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tnei\t$rs, $imm16", ops: &OPS287 },
+    inst! { name: "TRUNC_L_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x46200009, pred: 18, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "trunc.l.d\t$fd, $fs", ops: &OPS60 },
+    inst! { name: "TRUNC_L_S", size: 4, space: 8, mask: 0xffff003f, value: 0x46000009, pred: 19, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "trunc.l.s\t$fd, $fs", ops: &OPS61 },
+    inst! { name: "TRUNC_W_D32", size: 4, space: 9, mask: 0xffff003f, value: 0x4620000d, pred: 20, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "trunc.w.d\t$fd, $fs", ops: &OPS62 },
+    inst! { name: "TRUNC_W_D64", size: 4, space: 8, mask: 0xffff003f, value: 0x4620000d, pred: 19, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "trunc.w.d\t$fd, $fs", ops: &OPS63 },
+    inst! { name: "TRUNC_W_S", size: 4, space: 9, mask: 0xffff003f, value: 0x4600000d, pred: 21, defs: 1, flags: 0x400, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "trunc.w.s\t$fd, $fs", ops: &OPS64 },
+    inst! { name: "TTLTIU", size: 4, space: 9, mask: 0xfc1f0000, value: 0x40b0000, pred: 13, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "tltiu\t$rs, $imm16", ops: &OPS287 },
+    inst! { name: "UDIV", size: 4, space: 9, mask: 0xfc00ffff, value: 0x1b, pred: 6, defs: 0, flags: 0x200, implicit_defs: &[Reg::new(4, 0), Reg::new(5, 0)], implicit_uses: &[], memory: None, asm: "divu\t$$zero, $rs, $rt", ops: &OPS196 },
+    inst! { name: "V3MULU", size: 4, space: 5, mask: 0xfc0007ff, value: 0x70000011, pred: 7, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 3), Reg::new(13, 4), Reg::new(13, 5)], implicit_uses: &[], memory: None, asm: "v3mulu\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "VMM0", size: 4, space: 5, mask: 0xfc0007ff, value: 0x70000010, pred: 7, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 11), Reg::new(13, 3), Reg::new(13, 4), Reg::new(13, 5)], implicit_uses: &[], memory: None, asm: "vmm0\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "VMULU", size: 4, space: 5, mask: 0xfc0007ff, value: 0x7000000f, pred: 7, defs: 1, flags: 0x200, implicit_defs: &[Reg::new(13, 12), Reg::new(13, 13), Reg::new(13, 3), Reg::new(13, 4), Reg::new(13, 5)], implicit_uses: &[], memory: None, asm: "vmulu\t$rd, $rs, $rt", ops: &OPS21 },
+    inst! { name: "VSHF_B", size: 4, space: 9, mask: 0xffe0003f, value: 0x78000015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "vshf.b\t$wd, $ws, $wt", ops: &OPS48 },
+    inst! { name: "VSHF_D", size: 4, space: 9, mask: 0xffe0003f, value: 0x78600015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "vshf.d\t$wd, $ws, $wt", ops: &OPS49 },
+    inst! { name: "VSHF_H", size: 4, space: 9, mask: 0xffe0003f, value: 0x78200015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "vshf.h\t$wd, $ws, $wt", ops: &OPS50 },
+    inst! { name: "VSHF_W", size: 4, space: 9, mask: 0xffe0003f, value: 0x78400015, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "vshf.w\t$wd, $ws, $wt", ops: &OPS51 },
+    inst! { name: "WAIT", size: 4, space: 9, mask: 0xffffffff, value: 0x42000020, pred: 49, defs: 0, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "wait", ops: &OPS97 },
+    inst! { name: "WRDSP", size: 4, space: 9, mask: 0xfc0007ff, value: 0x7c0004f8, pred: 15, defs: 0, flags: 0x380, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "wrdsp\t$rs, $mask", ops: &OPS288 },
+    inst! { name: "WSBH", size: 4, space: 9, mask: 0xffe007ff, value: 0x7c0000a0, pred: 43, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "wsbh\t$rd, $rt", ops: &OPS1 },
+    inst! { name: "XOR", size: 4, space: 9, mask: 0xfc0007ff, value: 0x26, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "xor\t$rd, $rs, $rt", ops: &OPS2 },
+    inst! { name: "XORI_B", size: 4, space: 9, mask: 0xff00003f, value: 0x7b000000, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "xori.b\t$wd, $ws, $u8", ops: &OPS17 },
+    inst! { name: "XOR_V", size: 4, space: 9, mask: 0xffe0003f, value: 0x7860001e, pred: 5, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "xor.v\t$wd, $ws, $wt", ops: &OPS6 },
+    inst! { name: "XORi", size: 4, space: 9, mask: 0xfc000000, value: 0x38000000, pred: 2, defs: 1, flags: 0x0, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "xori\t$rt, $rs, $imm16", ops: &OPS18 },
+    inst! { name: "YIELD", size: 4, space: 9, mask: 0xfc1f07ff, value: 0x7c000009, pred: 47, defs: 1, flags: 0x200, implicit_defs: &[], implicit_uses: &[], memory: None, asm: "yield\t$rd, $rs", ops: &OPS73 },
 ];
 
 static OPS0: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 0,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -4964,6 +4965,7 @@ static OPS0: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 0,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -4973,6 +4975,7 @@ static OPS0: [Op; 2] = [
 static OPS1: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -4980,6 +4983,7 @@ static OPS1: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -4989,6 +4993,7 @@ static OPS1: [Op; 2] = [
 static OPS2: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -4996,6 +5001,7 @@ static OPS2: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5003,6 +5009,7 @@ static OPS2: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5012,6 +5019,7 @@ static OPS2: [Op; 3] = [
 static OPS3: [Op; 2] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5019,6 +5027,7 @@ static OPS3: [Op; 2] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 2,
         fields: &[(0, 0, 19)],
         constant: None,
@@ -5028,6 +5037,7 @@ static OPS3: [Op; 2] = [
 static OPS4: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 0,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5035,6 +5045,7 @@ static OPS4: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 0,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5042,6 +5053,7 @@ static OPS4: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 0,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5051,6 +5063,7 @@ static OPS4: [Op; 3] = [
 static OPS5: [Op; 3] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 3,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5058,6 +5071,7 @@ static OPS5: [Op; 3] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5065,6 +5079,7 @@ static OPS5: [Op; 3] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 3,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5074,6 +5089,7 @@ static OPS5: [Op; 3] = [
 static OPS6: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5081,6 +5097,7 @@ static OPS6: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5088,6 +5105,7 @@ static OPS6: [Op; 3] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 4,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5097,6 +5115,7 @@ static OPS6: [Op; 3] = [
 static OPS7: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5104,6 +5123,7 @@ static OPS7: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5111,6 +5131,7 @@ static OPS7: [Op; 3] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 5,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5120,6 +5141,7 @@ static OPS7: [Op; 3] = [
 static OPS8: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5127,6 +5149,7 @@ static OPS8: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5134,6 +5157,7 @@ static OPS8: [Op; 3] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 6,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5143,6 +5167,7 @@ static OPS8: [Op; 3] = [
 static OPS9: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5150,6 +5175,7 @@ static OPS9: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5157,6 +5183,7 @@ static OPS9: [Op; 3] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 7,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5166,6 +5193,7 @@ static OPS9: [Op; 3] = [
 static OPS10: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5173,6 +5201,7 @@ static OPS10: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5180,6 +5209,7 @@ static OPS10: [Op; 3] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 8,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5189,6 +5219,7 @@ static OPS10: [Op; 3] = [
 static OPS11: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5196,6 +5227,7 @@ static OPS11: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5203,6 +5235,7 @@ static OPS11: [Op; 3] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 8,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5212,6 +5245,7 @@ static OPS11: [Op; 3] = [
 static OPS12: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5219,6 +5253,7 @@ static OPS12: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5226,6 +5261,7 @@ static OPS12: [Op; 3] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 8,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5235,6 +5271,7 @@ static OPS12: [Op; 3] = [
 static OPS13: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5242,6 +5279,7 @@ static OPS13: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5249,6 +5287,7 @@ static OPS13: [Op; 3] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 8,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5258,6 +5297,7 @@ static OPS13: [Op; 3] = [
 static OPS14: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5265,6 +5305,7 @@ static OPS14: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5272,6 +5313,7 @@ static OPS14: [Op; 3] = [
     },
     Op {
         name: "imm16",
+        id: 10,
         kind: 9,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5281,6 +5323,7 @@ static OPS14: [Op; 3] = [
 static OPS15: [Op; 4] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5288,6 +5331,7 @@ static OPS15: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5295,6 +5339,7 @@ static OPS15: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5302,6 +5347,7 @@ static OPS15: [Op; 4] = [
     },
     Op {
         name: "bp",
+        id: 11,
         kind: 10,
         fields: &[(6, 0, 2)],
         constant: None,
@@ -5311,6 +5357,7 @@ static OPS15: [Op; 4] = [
 static OPS16: [Op; 2] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5318,6 +5365,7 @@ static OPS16: [Op; 2] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 11,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5327,6 +5375,7 @@ static OPS16: [Op; 2] = [
 static OPS17: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5334,6 +5383,7 @@ static OPS17: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5341,6 +5391,7 @@ static OPS17: [Op; 3] = [
     },
     Op {
         name: "u8",
+        id: 12,
         kind: 12,
         fields: &[(16, 0, 8)],
         constant: None,
@@ -5350,6 +5401,7 @@ static OPS17: [Op; 3] = [
 static OPS18: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5357,6 +5409,7 @@ static OPS18: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5364,6 +5417,7 @@ static OPS18: [Op; 3] = [
     },
     Op {
         name: "imm16",
+        id: 10,
         kind: 13,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5373,6 +5427,7 @@ static OPS18: [Op; 3] = [
 static OPS19: [Op; 4] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5380,6 +5435,7 @@ static OPS19: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5387,6 +5443,7 @@ static OPS19: [Op; 4] = [
     },
     Op {
         name: "sa",
+        id: 13,
         kind: 14,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5394,6 +5451,7 @@ static OPS19: [Op; 4] = [
     },
     Op {
         name: "src",
+        id: 14,
         kind: 1,
         fields: &[],
         constant: None,
@@ -5403,6 +5461,7 @@ static OPS19: [Op; 4] = [
 static OPS20: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5410,6 +5469,7 @@ static OPS20: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5417,6 +5477,7 @@ static OPS20: [Op; 3] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 13,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5426,6 +5487,7 @@ static OPS20: [Op; 3] = [
 static OPS21: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 15,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5433,6 +5495,7 @@ static OPS21: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5440,6 +5503,7 @@ static OPS21: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5448,6 +5512,7 @@ static OPS21: [Op; 3] = [
 ];
 static OPS22: [Op; 1] = [Op {
     name: "offset",
+    id: 15,
     kind: 16,
     fields: &[(0, 0, 16)],
     constant: None,
@@ -5455,6 +5520,7 @@ static OPS22: [Op; 1] = [Op {
 }];
 static OPS23: [Op; 1] = [Op {
     name: "offset",
+    id: 15,
     kind: 17,
     fields: &[(0, 0, 26)],
     constant: None,
@@ -5463,6 +5529,7 @@ static OPS23: [Op; 1] = [Op {
 static OPS24: [Op; 4] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5470,6 +5537,7 @@ static OPS24: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5477,6 +5545,7 @@ static OPS24: [Op; 4] = [
     },
     Op {
         name: "sa",
+        id: 13,
         kind: 10,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5484,6 +5553,7 @@ static OPS24: [Op; 4] = [
     },
     Op {
         name: "src",
+        id: 14,
         kind: 1,
         fields: &[],
         constant: None,
@@ -5493,6 +5563,7 @@ static OPS24: [Op; 4] = [
 static OPS25: [Op; 3] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5500,6 +5571,7 @@ static OPS25: [Op; 3] = [
     },
     Op {
         name: "p",
+        id: 16,
         kind: 18,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5507,6 +5579,7 @@ static OPS25: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5516,6 +5589,7 @@ static OPS25: [Op; 3] = [
 static OPS26: [Op; 3] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5523,6 +5597,7 @@ static OPS26: [Op; 3] = [
     },
     Op {
         name: "p",
+        id: 16,
         kind: 19,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5530,6 +5605,7 @@ static OPS26: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5539,6 +5615,7 @@ static OPS26: [Op; 3] = [
 static OPS27: [Op; 2] = [
     Op {
         name: "ft",
+        id: 6,
         kind: 20,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5546,6 +5623,7 @@ static OPS27: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5555,6 +5633,7 @@ static OPS27: [Op; 2] = [
 static OPS28: [Op; 2] = [
     Op {
         name: "fcc",
+        id: 17,
         kind: 21,
         fields: &[(18, 0, 3)],
         constant: None,
@@ -5562,6 +5641,7 @@ static OPS28: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5571,6 +5651,7 @@ static OPS28: [Op; 2] = [
 static OPS29: [Op; 2] = [
     Op {
         name: "ct",
+        id: 18,
         kind: 22,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5578,6 +5659,7 @@ static OPS29: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5587,6 +5669,7 @@ static OPS29: [Op; 2] = [
 static OPS30: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5594,6 +5677,7 @@ static OPS30: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5601,6 +5685,7 @@ static OPS30: [Op; 3] = [
     },
     Op {
         name: "m",
+        id: 19,
         kind: 23,
         fields: &[(16, 0, 3)],
         constant: None,
@@ -5610,6 +5695,7 @@ static OPS30: [Op; 3] = [
 static OPS31: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5617,6 +5703,7 @@ static OPS31: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5624,6 +5711,7 @@ static OPS31: [Op; 3] = [
     },
     Op {
         name: "m",
+        id: 19,
         kind: 24,
         fields: &[(16, 0, 6)],
         constant: None,
@@ -5633,6 +5721,7 @@ static OPS31: [Op; 3] = [
 static OPS32: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5640,6 +5729,7 @@ static OPS32: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5647,6 +5737,7 @@ static OPS32: [Op; 3] = [
     },
     Op {
         name: "m",
+        id: 19,
         kind: 25,
         fields: &[(16, 0, 4)],
         constant: None,
@@ -5656,6 +5747,7 @@ static OPS32: [Op; 3] = [
 static OPS33: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5663,6 +5755,7 @@ static OPS33: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5670,6 +5763,7 @@ static OPS33: [Op; 3] = [
     },
     Op {
         name: "m",
+        id: 19,
         kind: 8,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5679,6 +5773,7 @@ static OPS33: [Op; 3] = [
 static OPS34: [Op; 3] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5686,6 +5781,7 @@ static OPS34: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5693,6 +5789,7 @@ static OPS34: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5702,6 +5799,7 @@ static OPS34: [Op; 3] = [
 static OPS35: [Op; 3] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5709,6 +5807,7 @@ static OPS35: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5716,6 +5815,7 @@ static OPS35: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5725,6 +5825,7 @@ static OPS35: [Op; 3] = [
 static OPS36: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5732,6 +5833,7 @@ static OPS36: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5741,6 +5843,7 @@ static OPS36: [Op; 2] = [
 static OPS37: [Op; 2] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5748,6 +5851,7 @@ static OPS37: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 26,
         fields: &[(0, 0, 21)],
         constant: None,
@@ -5757,6 +5861,7 @@ static OPS37: [Op; 2] = [
 static OPS38: [Op; 2] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5764,6 +5869,7 @@ static OPS38: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 26,
         fields: &[(0, 0, 21)],
         constant: None,
@@ -5773,6 +5879,7 @@ static OPS38: [Op; 2] = [
 static OPS39: [Op; 2] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5780,6 +5887,7 @@ static OPS39: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5789,6 +5897,7 @@ static OPS39: [Op; 2] = [
 static OPS40: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[
             (16, 0, 1),
@@ -5807,6 +5916,7 @@ static OPS40: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5816,6 +5926,7 @@ static OPS40: [Op; 2] = [
 static OPS41: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[
             (16, 0, 1),
@@ -5834,6 +5945,7 @@ static OPS41: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 27,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5843,6 +5955,7 @@ static OPS41: [Op; 2] = [
 static OPS42: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5850,6 +5963,7 @@ static OPS42: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5859,6 +5973,7 @@ static OPS42: [Op; 2] = [
 static OPS43: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -5866,6 +5981,7 @@ static OPS43: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 27,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -5875,6 +5991,7 @@ static OPS43: [Op; 2] = [
 static OPS44: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5882,6 +5999,7 @@ static OPS44: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 4,
         fields: &[],
         constant: None,
@@ -5889,6 +6007,7 @@ static OPS44: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5896,6 +6015,7 @@ static OPS44: [Op; 4] = [
     },
     Op {
         name: "m",
+        id: 19,
         kind: 23,
         fields: &[(16, 0, 3)],
         constant: None,
@@ -5905,6 +6025,7 @@ static OPS44: [Op; 4] = [
 static OPS45: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5912,6 +6033,7 @@ static OPS45: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 5,
         fields: &[],
         constant: None,
@@ -5919,6 +6041,7 @@ static OPS45: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5926,6 +6049,7 @@ static OPS45: [Op; 4] = [
     },
     Op {
         name: "m",
+        id: 19,
         kind: 24,
         fields: &[(16, 0, 6)],
         constant: None,
@@ -5935,6 +6059,7 @@ static OPS45: [Op; 4] = [
 static OPS46: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5942,6 +6067,7 @@ static OPS46: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 6,
         fields: &[],
         constant: None,
@@ -5949,6 +6075,7 @@ static OPS46: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5956,6 +6083,7 @@ static OPS46: [Op; 4] = [
     },
     Op {
         name: "m",
+        id: 19,
         kind: 25,
         fields: &[(16, 0, 4)],
         constant: None,
@@ -5965,6 +6093,7 @@ static OPS46: [Op; 4] = [
 static OPS47: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -5972,6 +6101,7 @@ static OPS47: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 7,
         fields: &[],
         constant: None,
@@ -5979,6 +6109,7 @@ static OPS47: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -5986,6 +6117,7 @@ static OPS47: [Op; 4] = [
     },
     Op {
         name: "m",
+        id: 19,
         kind: 8,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -5995,6 +6127,7 @@ static OPS47: [Op; 4] = [
 static OPS48: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6002,6 +6135,7 @@ static OPS48: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 4,
         fields: &[],
         constant: None,
@@ -6009,6 +6143,7 @@ static OPS48: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6016,6 +6151,7 @@ static OPS48: [Op; 4] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 4,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6025,6 +6161,7 @@ static OPS48: [Op; 4] = [
 static OPS49: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6032,6 +6169,7 @@ static OPS49: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 5,
         fields: &[],
         constant: None,
@@ -6039,6 +6177,7 @@ static OPS49: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6046,6 +6185,7 @@ static OPS49: [Op; 4] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 5,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6055,6 +6195,7 @@ static OPS49: [Op; 4] = [
 static OPS50: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6062,6 +6203,7 @@ static OPS50: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 6,
         fields: &[],
         constant: None,
@@ -6069,6 +6211,7 @@ static OPS50: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6076,6 +6219,7 @@ static OPS50: [Op; 4] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 6,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6085,6 +6229,7 @@ static OPS50: [Op; 4] = [
 static OPS51: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6092,6 +6237,7 @@ static OPS51: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 7,
         fields: &[],
         constant: None,
@@ -6099,6 +6245,7 @@ static OPS51: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6106,6 +6253,7 @@ static OPS51: [Op; 4] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 7,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6115,6 +6263,7 @@ static OPS51: [Op; 4] = [
 static OPS52: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6122,6 +6271,7 @@ static OPS52: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 4,
         fields: &[],
         constant: None,
@@ -6129,6 +6279,7 @@ static OPS52: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6136,6 +6287,7 @@ static OPS52: [Op; 4] = [
     },
     Op {
         name: "u8",
+        id: 12,
         kind: 12,
         fields: &[(16, 0, 8)],
         constant: None,
@@ -6145,6 +6297,7 @@ static OPS52: [Op; 4] = [
 static OPS53: [Op; 2] = [
     Op {
         name: "wt",
+        id: 9,
         kind: 4,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6152,6 +6305,7 @@ static OPS53: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -6161,6 +6315,7 @@ static OPS53: [Op; 2] = [
 static OPS54: [Op; 2] = [
     Op {
         name: "wt",
+        id: 9,
         kind: 5,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6168,6 +6323,7 @@ static OPS54: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -6177,6 +6333,7 @@ static OPS54: [Op; 2] = [
 static OPS55: [Op; 2] = [
     Op {
         name: "wt",
+        id: 9,
         kind: 6,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6184,6 +6341,7 @@ static OPS55: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -6193,6 +6351,7 @@ static OPS55: [Op; 2] = [
 static OPS56: [Op; 2] = [
     Op {
         name: "wt",
+        id: 9,
         kind: 7,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6200,6 +6359,7 @@ static OPS56: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 16,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -6209,6 +6369,7 @@ static OPS56: [Op; 2] = [
 static OPS57: [Op; 2] = [
     Op {
         name: "code_1",
+        id: 21,
         kind: 28,
         fields: &[(16, 0, 10)],
         constant: None,
@@ -6216,6 +6377,7 @@ static OPS57: [Op; 2] = [
     },
     Op {
         name: "code_2",
+        id: 22,
         kind: 28,
         fields: &[(6, 0, 10)],
         constant: None,
@@ -6225,6 +6387,7 @@ static OPS57: [Op; 2] = [
 static OPS58: [Op; 3] = [
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6232,6 +6395,7 @@ static OPS58: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 30,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -6239,6 +6403,7 @@ static OPS58: [Op; 3] = [
     },
     Op {
         name: "hint",
+        id: 24,
         kind: 14,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6248,6 +6413,7 @@ static OPS58: [Op; 3] = [
 static OPS59: [Op; 3] = [
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6255,6 +6421,7 @@ static OPS59: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 31,
         fields: &[(7, 0, 9)],
         constant: None,
@@ -6262,6 +6429,7 @@ static OPS59: [Op; 3] = [
     },
     Op {
         name: "hint",
+        id: 24,
         kind: 14,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6271,6 +6439,7 @@ static OPS59: [Op; 3] = [
 static OPS60: [Op; 2] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 3,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6278,6 +6447,7 @@ static OPS60: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6287,6 +6457,7 @@ static OPS60: [Op; 2] = [
 static OPS61: [Op; 2] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 3,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6294,6 +6465,7 @@ static OPS61: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6303,6 +6475,7 @@ static OPS61: [Op; 2] = [
 static OPS62: [Op; 2] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 20,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6310,6 +6483,7 @@ static OPS62: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 32,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6319,6 +6493,7 @@ static OPS62: [Op; 2] = [
 static OPS63: [Op; 2] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 20,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6326,6 +6501,7 @@ static OPS63: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6335,6 +6511,7 @@ static OPS63: [Op; 2] = [
 static OPS64: [Op; 2] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 20,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6342,6 +6519,7 @@ static OPS64: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6351,6 +6529,7 @@ static OPS64: [Op; 2] = [
 static OPS65: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6358,6 +6537,7 @@ static OPS65: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6365,6 +6545,7 @@ static OPS65: [Op; 3] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 33,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6374,6 +6555,7 @@ static OPS65: [Op; 3] = [
 static OPS66: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6381,6 +6563,7 @@ static OPS66: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6388,6 +6571,7 @@ static OPS66: [Op; 3] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 33,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6397,6 +6581,7 @@ static OPS66: [Op; 3] = [
 static OPS67: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6404,6 +6589,7 @@ static OPS67: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6411,6 +6597,7 @@ static OPS67: [Op; 3] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 33,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6420,6 +6607,7 @@ static OPS67: [Op; 3] = [
 static OPS68: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6427,6 +6615,7 @@ static OPS68: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6434,6 +6623,7 @@ static OPS68: [Op; 3] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 33,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6443,6 +6633,7 @@ static OPS68: [Op; 3] = [
 static OPS69: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6450,6 +6641,7 @@ static OPS69: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 34,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6459,6 +6651,7 @@ static OPS69: [Op; 2] = [
 static OPS70: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6466,6 +6659,7 @@ static OPS70: [Op; 2] = [
     },
     Op {
         name: "cs",
+        id: 25,
         kind: 35,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6475,6 +6669,7 @@ static OPS70: [Op; 2] = [
 static OPS71: [Op; 4] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6482,6 +6677,7 @@ static OPS71: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6489,6 +6685,7 @@ static OPS71: [Op; 4] = [
     },
     Op {
         name: "pos",
+        id: 26,
         kind: 14,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6496,6 +6693,7 @@ static OPS71: [Op; 4] = [
     },
     Op {
         name: "lenm1",
+        id: 27,
         kind: 14,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6505,6 +6703,7 @@ static OPS71: [Op; 4] = [
 static OPS72: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[
             (11, 0, 1),
@@ -6523,6 +6722,7 @@ static OPS72: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6532,6 +6732,7 @@ static OPS72: [Op; 2] = [
 static OPS73: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6539,6 +6740,7 @@ static OPS73: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6548,6 +6750,7 @@ static OPS73: [Op; 2] = [
 static OPS74: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6555,6 +6758,7 @@ static OPS74: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 0,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6562,6 +6766,7 @@ static OPS74: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 0,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6571,6 +6776,7 @@ static OPS74: [Op; 3] = [
 static OPS75: [Op; 2] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 0,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6578,6 +6784,7 @@ static OPS75: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 0,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6587,6 +6794,7 @@ static OPS75: [Op; 2] = [
 static OPS76: [Op; 3] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 20,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6594,6 +6802,7 @@ static OPS76: [Op; 3] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6601,6 +6810,7 @@ static OPS76: [Op; 3] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 20,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6610,6 +6820,7 @@ static OPS76: [Op; 3] = [
 static OPS77: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6617,6 +6828,7 @@ static OPS77: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6624,6 +6836,7 @@ static OPS77: [Op; 3] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 36,
         fields: &[(16, 0, 4)],
         constant: None,
@@ -6633,6 +6846,7 @@ static OPS77: [Op; 3] = [
 static OPS78: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 15,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6640,6 +6854,7 @@ static OPS78: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6647,6 +6862,7 @@ static OPS78: [Op; 3] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 37,
         fields: &[(16, 0, 1)],
         constant: None,
@@ -6656,6 +6872,7 @@ static OPS78: [Op; 3] = [
 static OPS79: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6663,6 +6880,7 @@ static OPS79: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6670,6 +6888,7 @@ static OPS79: [Op; 3] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 38,
         fields: &[(16, 0, 3)],
         constant: None,
@@ -6679,6 +6898,7 @@ static OPS79: [Op; 3] = [
 static OPS80: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6686,6 +6906,7 @@ static OPS80: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6693,6 +6914,7 @@ static OPS80: [Op; 3] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 39,
         fields: &[(16, 0, 2)],
         constant: None,
@@ -6702,6 +6924,7 @@ static OPS80: [Op; 3] = [
 static OPS81: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[],
         constant: None,
@@ -6709,6 +6932,7 @@ static OPS81: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6716,6 +6940,7 @@ static OPS81: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6725,6 +6950,7 @@ static OPS81: [Op; 3] = [
 static OPS82: [Op; 2] = [
     Op {
         name: "fs",
+        id: 5,
         kind: 34,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6732,6 +6958,7 @@ static OPS82: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6741,6 +6968,7 @@ static OPS82: [Op; 2] = [
 static OPS83: [Op; 2] = [
     Op {
         name: "cd",
+        id: 29,
         kind: 35,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6748,6 +6976,7 @@ static OPS83: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6757,6 +6986,7 @@ static OPS83: [Op; 2] = [
 static OPS84: [Op; 2] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 32,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6764,6 +6994,7 @@ static OPS84: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6773,6 +7004,7 @@ static OPS84: [Op; 2] = [
 static OPS85: [Op; 3] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 3,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -6780,6 +7012,7 @@ static OPS85: [Op; 3] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6787,6 +7020,7 @@ static OPS85: [Op; 3] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 20,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6796,6 +7030,7 @@ static OPS85: [Op; 3] = [
 static OPS86: [Op; 3] = [
     Op {
         name: "fcc",
+        id: 17,
         kind: 21,
         fields: &[(8, 0, 3)],
         constant: None,
@@ -6803,6 +7038,7 @@ static OPS86: [Op; 3] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 32,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6810,6 +7046,7 @@ static OPS86: [Op; 3] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 32,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6819,6 +7056,7 @@ static OPS86: [Op; 3] = [
 static OPS87: [Op; 3] = [
     Op {
         name: "fcc",
+        id: 17,
         kind: 21,
         fields: &[(8, 0, 3)],
         constant: None,
@@ -6826,6 +7064,7 @@ static OPS87: [Op; 3] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6833,6 +7072,7 @@ static OPS87: [Op; 3] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 3,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6842,6 +7082,7 @@ static OPS87: [Op; 3] = [
 static OPS88: [Op; 3] = [
     Op {
         name: "fcc",
+        id: 17,
         kind: 21,
         fields: &[(13, 0, 3)],
         constant: None,
@@ -6849,6 +7090,7 @@ static OPS88: [Op; 3] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6856,6 +7098,7 @@ static OPS88: [Op; 3] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 3,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6865,6 +7108,7 @@ static OPS88: [Op; 3] = [
 static OPS89: [Op; 3] = [
     Op {
         name: "fcc",
+        id: 17,
         kind: 21,
         fields: &[(8, 0, 3)],
         constant: None,
@@ -6872,6 +7116,7 @@ static OPS89: [Op; 3] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6879,6 +7124,7 @@ static OPS89: [Op; 3] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 20,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6888,6 +7134,7 @@ static OPS89: [Op; 3] = [
 static OPS90: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6895,6 +7142,7 @@ static OPS90: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6902,6 +7150,7 @@ static OPS90: [Op; 3] = [
     },
     Op {
         name: "imm16",
+        id: 10,
         kind: 40,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -6911,6 +7160,7 @@ static OPS90: [Op; 3] = [
 static OPS91: [Op; 3] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6918,6 +7168,7 @@ static OPS91: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[],
         constant: None,
@@ -6925,6 +7176,7 @@ static OPS91: [Op; 3] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 41,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -6934,6 +7186,7 @@ static OPS91: [Op; 3] = [
 static OPS92: [Op; 4] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 15,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6941,6 +7194,7 @@ static OPS92: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6948,6 +7202,7 @@ static OPS92: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6955,6 +7210,7 @@ static OPS92: [Op; 4] = [
     },
     Op {
         name: "bp",
+        id: 11,
         kind: 42,
         fields: &[(6, 0, 3)],
         constant: None,
@@ -6964,6 +7220,7 @@ static OPS92: [Op; 4] = [
 static OPS93: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -6971,6 +7228,7 @@ static OPS93: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -6978,6 +7236,7 @@ static OPS93: [Op; 3] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 13,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -6987,6 +7246,7 @@ static OPS93: [Op; 3] = [
 static OPS94: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 15,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -6994,6 +7254,7 @@ static OPS94: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7003,6 +7264,7 @@ static OPS94: [Op; 2] = [
 static OPS95: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 15,
         fields: &[
             (11, 0, 1),
@@ -7021,6 +7283,7 @@ static OPS95: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7030,6 +7293,7 @@ static OPS95: [Op; 2] = [
 static OPS96: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 15,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7037,6 +7301,7 @@ static OPS96: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7047,6 +7312,7 @@ static OPS97: [Op; 0] = [];
 static OPS98: [Op; 4] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7054,6 +7320,7 @@ static OPS98: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7061,6 +7328,7 @@ static OPS98: [Op; 4] = [
     },
     Op {
         name: "pos",
+        id: 26,
         kind: 43,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7068,6 +7336,7 @@ static OPS98: [Op; 4] = [
     },
     Op {
         name: "size",
+        id: 30,
         kind: 44,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7077,6 +7346,7 @@ static OPS98: [Op; 4] = [
 static OPS99: [Op; 4] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7084,6 +7354,7 @@ static OPS99: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7091,6 +7362,7 @@ static OPS99: [Op; 4] = [
     },
     Op {
         name: "pos",
+        id: 26,
         kind: 14,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7098,6 +7370,7 @@ static OPS99: [Op; 4] = [
     },
     Op {
         name: "size",
+        id: 30,
         kind: 45,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7107,6 +7380,7 @@ static OPS99: [Op; 4] = [
 static OPS100: [Op; 4] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7114,6 +7388,7 @@ static OPS100: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7121,6 +7396,7 @@ static OPS100: [Op; 4] = [
     },
     Op {
         name: "pos",
+        id: 26,
         kind: 46,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7128,6 +7404,7 @@ static OPS100: [Op; 4] = [
     },
     Op {
         name: "size",
+        id: 30,
         kind: 47,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7136,6 +7413,7 @@ static OPS100: [Op; 4] = [
 ];
 static OPS101: [Op; 1] = [Op {
     name: "rt",
+    id: 1,
     kind: 1,
     fields: &[(16, 0, 5)],
     constant: None,
@@ -7144,6 +7422,7 @@ static OPS101: [Op; 1] = [Op {
 static OPS102: [Op; 5] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7151,6 +7430,7 @@ static OPS102: [Op; 5] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7158,6 +7438,7 @@ static OPS102: [Op; 5] = [
     },
     Op {
         name: "pos",
+        id: 26,
         kind: 48,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7165,6 +7446,7 @@ static OPS102: [Op; 5] = [
     },
     Op {
         name: "size",
+        id: 30,
         kind: 49,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7172,6 +7454,7 @@ static OPS102: [Op; 5] = [
     },
     Op {
         name: "src",
+        id: 14,
         kind: 15,
         fields: &[],
         constant: None,
@@ -7181,6 +7464,7 @@ static OPS102: [Op; 5] = [
 static OPS103: [Op; 5] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7188,6 +7472,7 @@ static OPS103: [Op; 5] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7195,6 +7480,7 @@ static OPS103: [Op; 5] = [
     },
     Op {
         name: "pos",
+        id: 26,
         kind: 14,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7202,6 +7488,7 @@ static OPS103: [Op; 5] = [
     },
     Op {
         name: "size",
+        id: 30,
         kind: 50,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7209,6 +7496,7 @@ static OPS103: [Op; 5] = [
     },
     Op {
         name: "src",
+        id: 14,
         kind: 15,
         fields: &[],
         constant: None,
@@ -7218,6 +7506,7 @@ static OPS103: [Op; 5] = [
 static OPS104: [Op; 5] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7225,6 +7514,7 @@ static OPS104: [Op; 5] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7232,6 +7522,7 @@ static OPS104: [Op; 5] = [
     },
     Op {
         name: "pos",
+        id: 26,
         kind: 46,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7239,6 +7530,7 @@ static OPS104: [Op; 5] = [
     },
     Op {
         name: "size",
+        id: 30,
         kind: 49,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7246,6 +7538,7 @@ static OPS104: [Op; 5] = [
     },
     Op {
         name: "src",
+        id: 14,
         kind: 15,
         fields: &[],
         constant: None,
@@ -7255,6 +7548,7 @@ static OPS104: [Op; 5] = [
 static OPS105: [Op; 4] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 15,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7262,6 +7556,7 @@ static OPS105: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7269,6 +7564,7 @@ static OPS105: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7276,6 +7572,7 @@ static OPS105: [Op; 4] = [
     },
     Op {
         name: "sa",
+        id: 13,
         kind: 51,
         fields: &[(6, 0, 2)],
         constant: None,
@@ -7285,6 +7582,7 @@ static OPS105: [Op; 4] = [
 static OPS106: [Op; 4] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 15,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7292,6 +7590,7 @@ static OPS106: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7299,6 +7598,7 @@ static OPS106: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7306,6 +7606,7 @@ static OPS106: [Op; 4] = [
     },
     Op {
         name: "imm2",
+        id: 31,
         kind: 51,
         fields: &[(6, 0, 2)],
         constant: None,
@@ -7315,6 +7616,7 @@ static OPS106: [Op; 4] = [
 static OPS107: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7322,6 +7624,7 @@ static OPS107: [Op; 2] = [
     },
     Op {
         name: "cop0",
+        id: 32,
         kind: 52,
         fields: &[(0, 0, 3), (11, 5, 5)],
         constant: None,
@@ -7331,6 +7634,7 @@ static OPS107: [Op; 2] = [
 static OPS108: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7338,6 +7642,7 @@ static OPS108: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7347,6 +7652,7 @@ static OPS108: [Op; 2] = [
 static OPS109: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7354,6 +7660,7 @@ static OPS109: [Op; 3] = [
     },
     Op {
         name: "rd",
+        id: 0,
         kind: 22,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7361,6 +7668,7 @@ static OPS109: [Op; 3] = [
     },
     Op {
         name: "sel",
+        id: 33,
         kind: 42,
         fields: &[(0, 0, 3)],
         constant: None,
@@ -7370,6 +7678,7 @@ static OPS109: [Op; 3] = [
 static OPS110: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7377,6 +7686,7 @@ static OPS110: [Op; 2] = [
     },
     Op {
         name: "imm16",
+        id: 10,
         kind: 13,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -7386,6 +7696,7 @@ static OPS110: [Op; 2] = [
 static OPS111: [Op; 2] = [
     Op {
         name: "cop0",
+        id: 32,
         kind: 52,
         fields: &[(0, 0, 3), (11, 5, 5)],
         constant: None,
@@ -7393,6 +7704,7 @@ static OPS111: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7402,6 +7714,7 @@ static OPS111: [Op; 2] = [
 static OPS112: [Op; 2] = [
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7409,6 +7722,7 @@ static OPS112: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7418,6 +7732,7 @@ static OPS112: [Op; 2] = [
 static OPS113: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 22,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7425,6 +7740,7 @@ static OPS113: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7432,6 +7748,7 @@ static OPS113: [Op; 3] = [
     },
     Op {
         name: "sel",
+        id: 33,
         kind: 42,
         fields: &[(0, 0, 3)],
         constant: None,
@@ -7441,6 +7758,7 @@ static OPS113: [Op; 3] = [
 static OPS114: [Op; 2] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7448,6 +7766,7 @@ static OPS114: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7457,6 +7776,7 @@ static OPS114: [Op; 2] = [
 static OPS115: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7464,6 +7784,7 @@ static OPS115: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7471,6 +7792,7 @@ static OPS115: [Op; 3] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 7,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7480,6 +7802,7 @@ static OPS115: [Op; 3] = [
 static OPS116: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7487,6 +7810,7 @@ static OPS116: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7494,6 +7818,7 @@ static OPS116: [Op; 3] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 4,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7503,6 +7828,7 @@ static OPS116: [Op; 3] = [
 static OPS117: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7510,6 +7836,7 @@ static OPS117: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7517,6 +7844,7 @@ static OPS117: [Op; 3] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 6,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7526,6 +7854,7 @@ static OPS117: [Op; 3] = [
 static OPS118: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7533,6 +7862,7 @@ static OPS118: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 5,
         fields: &[],
         constant: None,
@@ -7540,6 +7870,7 @@ static OPS118: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7547,6 +7878,7 @@ static OPS118: [Op; 4] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 7,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7556,6 +7888,7 @@ static OPS118: [Op; 4] = [
 static OPS119: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7563,6 +7896,7 @@ static OPS119: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 6,
         fields: &[],
         constant: None,
@@ -7570,6 +7904,7 @@ static OPS119: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7577,6 +7912,7 @@ static OPS119: [Op; 4] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 4,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7586,6 +7922,7 @@ static OPS119: [Op; 4] = [
 static OPS120: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7593,6 +7930,7 @@ static OPS120: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 7,
         fields: &[],
         constant: None,
@@ -7600,6 +7938,7 @@ static OPS120: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7607,6 +7946,7 @@ static OPS120: [Op; 4] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 6,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7616,6 +7956,7 @@ static OPS120: [Op; 4] = [
 static OPS121: [Op; 4] = [
     Op {
         name: "ac",
+        id: 34,
         kind: 53,
         fields: &[(11, 0, 2)],
         constant: None,
@@ -7623,6 +7964,7 @@ static OPS121: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 0,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7630,6 +7972,7 @@ static OPS121: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 0,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7637,6 +7980,7 @@ static OPS121: [Op; 4] = [
     },
     Op {
         name: "acin",
+        id: 35,
         kind: 53,
         fields: &[],
         constant: None,
@@ -7646,6 +7990,7 @@ static OPS121: [Op; 4] = [
 static OPS122: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 15,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7653,6 +7998,7 @@ static OPS122: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7660,6 +8006,7 @@ static OPS122: [Op; 3] = [
     },
     Op {
         name: "shamt",
+        id: 36,
         kind: 48,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7669,6 +8016,7 @@ static OPS122: [Op; 3] = [
 static OPS123: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 15,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7676,6 +8024,7 @@ static OPS123: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7683,6 +8032,7 @@ static OPS123: [Op; 3] = [
     },
     Op {
         name: "shamt",
+        id: 36,
         kind: 14,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7692,6 +8042,7 @@ static OPS123: [Op; 3] = [
 static OPS124: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 15,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7699,6 +8050,7 @@ static OPS124: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7706,6 +8058,7 @@ static OPS124: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7715,6 +8068,7 @@ static OPS124: [Op; 3] = [
 static OPS125: [Op; 4] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7722,6 +8076,7 @@ static OPS125: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7729,6 +8084,7 @@ static OPS125: [Op; 4] = [
     },
     Op {
         name: "pos",
+        id: 26,
         kind: 14,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7736,6 +8092,7 @@ static OPS125: [Op; 4] = [
     },
     Op {
         name: "size",
+        id: 30,
         kind: 47,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7745,6 +8102,7 @@ static OPS125: [Op; 4] = [
 static OPS126: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7752,6 +8110,7 @@ static OPS126: [Op; 3] = [
     },
     Op {
         name: "ac",
+        id: 34,
         kind: 53,
         fields: &[(11, 0, 2)],
         constant: None,
@@ -7759,6 +8118,7 @@ static OPS126: [Op; 3] = [
     },
     Op {
         name: "shift_rs",
+        id: 37,
         kind: 14,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7768,6 +8128,7 @@ static OPS126: [Op; 3] = [
 static OPS127: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7775,6 +8136,7 @@ static OPS127: [Op; 3] = [
     },
     Op {
         name: "ac",
+        id: 34,
         kind: 53,
         fields: &[(11, 0, 2)],
         constant: None,
@@ -7782,6 +8144,7 @@ static OPS127: [Op; 3] = [
     },
     Op {
         name: "shift_rs",
+        id: 37,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7791,6 +8154,7 @@ static OPS127: [Op; 3] = [
 static OPS128: [Op; 2] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 32,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7798,6 +8162,7 @@ static OPS128: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 32,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7807,6 +8172,7 @@ static OPS128: [Op; 2] = [
 static OPS129: [Op; 3] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 32,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7814,6 +8180,7 @@ static OPS129: [Op; 3] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 32,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7821,6 +8188,7 @@ static OPS129: [Op; 3] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 32,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7830,6 +8198,7 @@ static OPS129: [Op; 3] = [
 static OPS130: [Op; 3] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7837,6 +8206,7 @@ static OPS130: [Op; 3] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7844,6 +8214,7 @@ static OPS130: [Op; 3] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 20,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -7853,6 +8224,7 @@ static OPS130: [Op; 3] = [
 static OPS131: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7860,6 +8232,7 @@ static OPS131: [Op; 2] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7869,6 +8242,7 @@ static OPS131: [Op; 2] = [
 static OPS132: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7876,6 +8250,7 @@ static OPS132: [Op; 2] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7885,6 +8260,7 @@ static OPS132: [Op; 2] = [
 static OPS133: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7892,6 +8268,7 @@ static OPS133: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7899,6 +8276,7 @@ static OPS133: [Op; 3] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 7,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7908,6 +8286,7 @@ static OPS133: [Op; 3] = [
 static OPS134: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7915,6 +8294,7 @@ static OPS134: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7922,6 +8302,7 @@ static OPS134: [Op; 3] = [
     },
     Op {
         name: "wt",
+        id: 9,
         kind: 5,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -7931,6 +8312,7 @@ static OPS134: [Op; 3] = [
 static OPS135: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7938,6 +8320,7 @@ static OPS135: [Op; 2] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7947,6 +8330,7 @@ static OPS135: [Op; 2] = [
 static OPS136: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7954,6 +8338,7 @@ static OPS136: [Op; 2] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7963,6 +8348,7 @@ static OPS136: [Op; 2] = [
 static OPS137: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7970,6 +8356,7 @@ static OPS137: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7979,6 +8366,7 @@ static OPS137: [Op; 2] = [
 static OPS138: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -7986,6 +8374,7 @@ static OPS138: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -7995,6 +8384,7 @@ static OPS138: [Op; 2] = [
 static OPS139: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8002,6 +8392,7 @@ static OPS139: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8011,6 +8402,7 @@ static OPS139: [Op; 2] = [
 static OPS140: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8018,6 +8410,7 @@ static OPS140: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8027,6 +8420,7 @@ static OPS140: [Op; 2] = [
 static OPS141: [Op; 2] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 20,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8034,6 +8428,7 @@ static OPS141: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8043,6 +8438,7 @@ static OPS141: [Op; 2] = [
 static OPS142: [Op; 3] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8050,6 +8446,7 @@ static OPS142: [Op; 3] = [
     },
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8057,6 +8454,7 @@ static OPS142: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8065,6 +8463,7 @@ static OPS142: [Op; 3] = [
 ];
 static OPS143: [Op; 1] = [Op {
     name: "rs",
+    id: 2,
     kind: 1,
     fields: &[(21, 0, 5)],
     constant: None,
@@ -8073,6 +8472,7 @@ static OPS143: [Op; 1] = [Op {
 static OPS144: [Op; 2] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8080,6 +8480,7 @@ static OPS144: [Op; 2] = [
     },
     Op {
         name: "type_",
+        id: 38,
         kind: 10,
         fields: &[(8, 0, 2)],
         constant: None,
@@ -8088,6 +8489,7 @@ static OPS144: [Op; 2] = [
 ];
 static OPS145: [Op; 1] = [Op {
     name: "code_",
+    id: 39,
     kind: 28,
     fields: &[(11, 0, 10)],
     constant: None,
@@ -8096,6 +8498,7 @@ static OPS145: [Op; 1] = [Op {
 static OPS146: [Op; 5] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8103,6 +8506,7 @@ static OPS146: [Op; 5] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8110,6 +8514,7 @@ static OPS146: [Op; 5] = [
     },
     Op {
         name: "pos",
+        id: 26,
         kind: 14,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8117,6 +8522,7 @@ static OPS146: [Op; 5] = [
     },
     Op {
         name: "size",
+        id: 30,
         kind: 49,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8124,6 +8530,7 @@ static OPS146: [Op; 5] = [
     },
     Op {
         name: "src",
+        id: 14,
         kind: 1,
         fields: &[],
         constant: None,
@@ -8133,6 +8540,7 @@ static OPS146: [Op; 5] = [
 static OPS147: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8140,6 +8548,7 @@ static OPS147: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 4,
         fields: &[],
         constant: None,
@@ -8147,6 +8556,7 @@ static OPS147: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8154,6 +8564,7 @@ static OPS147: [Op; 4] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 54,
         fields: &[(16, 0, 4)],
         constant: None,
@@ -8163,6 +8574,7 @@ static OPS147: [Op; 4] = [
 static OPS148: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8170,6 +8582,7 @@ static OPS148: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 5,
         fields: &[],
         constant: None,
@@ -8177,6 +8590,7 @@ static OPS148: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8184,6 +8598,7 @@ static OPS148: [Op; 4] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 55,
         fields: &[(16, 0, 1)],
         constant: None,
@@ -8193,6 +8608,7 @@ static OPS148: [Op; 4] = [
 static OPS149: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8200,6 +8616,7 @@ static OPS149: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 6,
         fields: &[],
         constant: None,
@@ -8207,6 +8624,7 @@ static OPS149: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8214,6 +8632,7 @@ static OPS149: [Op; 4] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 42,
         fields: &[(16, 0, 3)],
         constant: None,
@@ -8223,6 +8642,7 @@ static OPS149: [Op; 4] = [
 static OPS150: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8230,6 +8650,7 @@ static OPS150: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 7,
         fields: &[],
         constant: None,
@@ -8237,6 +8658,7 @@ static OPS150: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8244,6 +8666,7 @@ static OPS150: [Op; 4] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 10,
         fields: &[(16, 0, 2)],
         constant: None,
@@ -8253,6 +8676,7 @@ static OPS150: [Op; 4] = [
 static OPS151: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8260,6 +8684,7 @@ static OPS151: [Op; 3] = [
     },
     Op {
         name: "src",
+        id: 14,
         kind: 1,
         fields: &[],
         constant: None,
@@ -8267,6 +8692,7 @@ static OPS151: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8276,6 +8702,7 @@ static OPS151: [Op; 3] = [
 static OPS152: [Op; 5] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8283,6 +8710,7 @@ static OPS152: [Op; 5] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 4,
         fields: &[],
         constant: None,
@@ -8290,6 +8718,7 @@ static OPS152: [Op; 5] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 54,
         fields: &[(16, 0, 4)],
         constant: None,
@@ -8297,6 +8726,7 @@ static OPS152: [Op; 5] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8304,6 +8734,7 @@ static OPS152: [Op; 5] = [
     },
     Op {
         name: "n2",
+        id: 40,
         kind: 56,
         fields: &[],
         constant: Some(0),
@@ -8313,6 +8744,7 @@ static OPS152: [Op; 5] = [
 static OPS153: [Op; 5] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8320,6 +8752,7 @@ static OPS153: [Op; 5] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 5,
         fields: &[],
         constant: None,
@@ -8327,6 +8760,7 @@ static OPS153: [Op; 5] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 55,
         fields: &[(16, 0, 1)],
         constant: None,
@@ -8334,6 +8768,7 @@ static OPS153: [Op; 5] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8341,6 +8776,7 @@ static OPS153: [Op; 5] = [
     },
     Op {
         name: "n2",
+        id: 40,
         kind: 56,
         fields: &[],
         constant: Some(0),
@@ -8350,6 +8786,7 @@ static OPS153: [Op; 5] = [
 static OPS154: [Op; 5] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8357,6 +8794,7 @@ static OPS154: [Op; 5] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 6,
         fields: &[],
         constant: None,
@@ -8364,6 +8802,7 @@ static OPS154: [Op; 5] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 42,
         fields: &[(16, 0, 3)],
         constant: None,
@@ -8371,6 +8810,7 @@ static OPS154: [Op; 5] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8378,6 +8818,7 @@ static OPS154: [Op; 5] = [
     },
     Op {
         name: "n2",
+        id: 40,
         kind: 56,
         fields: &[],
         constant: Some(0),
@@ -8387,6 +8828,7 @@ static OPS154: [Op; 5] = [
 static OPS155: [Op; 5] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8394,6 +8836,7 @@ static OPS155: [Op; 5] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 7,
         fields: &[],
         constant: None,
@@ -8401,6 +8844,7 @@ static OPS155: [Op; 5] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 10,
         fields: &[(16, 0, 2)],
         constant: None,
@@ -8408,6 +8852,7 @@ static OPS155: [Op; 5] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8415,6 +8860,7 @@ static OPS155: [Op; 5] = [
     },
     Op {
         name: "n2",
+        id: 40,
         kind: 56,
         fields: &[],
         constant: Some(0),
@@ -8423,6 +8869,7 @@ static OPS155: [Op; 5] = [
 ];
 static OPS156: [Op; 1] = [Op {
     name: "target",
+    id: 41,
     kind: 57,
     fields: &[(0, 0, 26)],
     constant: None,
@@ -8430,6 +8877,7 @@ static OPS156: [Op; 1] = [Op {
 }];
 static OPS157: [Op; 1] = [Op {
     name: "target",
+    id: 41,
     kind: 58,
     fields: &[(0, 0, 26)],
     constant: None,
@@ -8438,6 +8886,7 @@ static OPS157: [Op; 1] = [Op {
 static OPS158: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8445,6 +8894,7 @@ static OPS158: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 59,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -8454,6 +8904,7 @@ static OPS158: [Op; 2] = [
 static OPS159: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8461,6 +8912,7 @@ static OPS159: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 59,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -8470,6 +8922,7 @@ static OPS159: [Op; 2] = [
 static OPS160: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8477,6 +8930,7 @@ static OPS160: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 60,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -8486,6 +8940,7 @@ static OPS160: [Op; 2] = [
 static OPS161: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8493,6 +8948,7 @@ static OPS161: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 60,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -8501,6 +8957,7 @@ static OPS161: [Op; 2] = [
 ];
 static OPS162: [Op; 1] = [Op {
     name: "rs",
+    id: 2,
     kind: 15,
     fields: &[(21, 0, 5)],
     constant: None,
@@ -8509,6 +8966,7 @@ static OPS162: [Op; 1] = [Op {
 static OPS163: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8516,6 +8974,7 @@ static OPS163: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8523,6 +8982,7 @@ static OPS163: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 30,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -8532,6 +8992,7 @@ static OPS163: [Op; 3] = [
 static OPS164: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8539,6 +9000,7 @@ static OPS164: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8546,6 +9008,7 @@ static OPS164: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 31,
         fields: &[(7, 0, 9)],
         constant: None,
@@ -8555,6 +9018,7 @@ static OPS164: [Op; 3] = [
 static OPS165: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8562,6 +9026,7 @@ static OPS165: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 62,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8569,6 +9034,7 @@ static OPS165: [Op; 3] = [
     },
     Op {
         name: "index",
+        id: 42,
         kind: 62,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8578,6 +9044,7 @@ static OPS165: [Op; 3] = [
 static OPS166: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8585,6 +9052,7 @@ static OPS166: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8592,6 +9060,7 @@ static OPS166: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 30,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -8601,6 +9070,7 @@ static OPS166: [Op; 3] = [
 static OPS167: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 63,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8608,6 +9078,7 @@ static OPS167: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8615,6 +9086,7 @@ static OPS167: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 64,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -8624,6 +9096,7 @@ static OPS167: [Op; 3] = [
 static OPS168: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 3,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8631,6 +9104,7 @@ static OPS168: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8638,6 +9112,7 @@ static OPS168: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 64,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -8647,6 +9122,7 @@ static OPS168: [Op; 3] = [
 static OPS169: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 3,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8654,6 +9130,7 @@ static OPS169: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8661,6 +9138,7 @@ static OPS169: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 65,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -8670,6 +9148,7 @@ static OPS169: [Op; 3] = [
 static OPS170: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 22,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8677,6 +9156,7 @@ static OPS170: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8684,6 +9164,7 @@ static OPS170: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 64,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -8693,6 +9174,7 @@ static OPS170: [Op; 3] = [
 static OPS171: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 22,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8700,6 +9182,7 @@ static OPS171: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8707,6 +9190,7 @@ static OPS171: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 66,
         fields: &[(0, 0, 11)],
         constant: None,
@@ -8716,6 +9200,7 @@ static OPS171: [Op; 3] = [
 static OPS172: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 67,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8723,6 +9208,7 @@ static OPS172: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8730,6 +9216,7 @@ static OPS172: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 68,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -8739,6 +9226,7 @@ static OPS172: [Op; 3] = [
 static OPS173: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8746,6 +9234,7 @@ static OPS173: [Op; 2] = [
     },
     Op {
         name: "s10",
+        id: 43,
         kind: 69,
         fields: &[(11, 0, 10)],
         constant: None,
@@ -8755,6 +9244,7 @@ static OPS173: [Op; 2] = [
 static OPS174: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8762,6 +9252,7 @@ static OPS174: [Op; 2] = [
     },
     Op {
         name: "s10",
+        id: 43,
         kind: 69,
         fields: &[(11, 0, 10)],
         constant: None,
@@ -8771,6 +9262,7 @@ static OPS174: [Op; 2] = [
 static OPS175: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8778,6 +9270,7 @@ static OPS175: [Op; 2] = [
     },
     Op {
         name: "s10",
+        id: 43,
         kind: 69,
         fields: &[(11, 0, 10)],
         constant: None,
@@ -8787,6 +9280,7 @@ static OPS175: [Op; 2] = [
 static OPS176: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8794,6 +9288,7 @@ static OPS176: [Op; 2] = [
     },
     Op {
         name: "s10",
+        id: 43,
         kind: 69,
         fields: &[(11, 0, 10)],
         constant: None,
@@ -8803,6 +9298,7 @@ static OPS176: [Op; 2] = [
 static OPS177: [Op; 4] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8810,6 +9306,7 @@ static OPS177: [Op; 4] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8817,6 +9314,7 @@ static OPS177: [Op; 4] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 68,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -8824,6 +9322,7 @@ static OPS177: [Op; 4] = [
     },
     Op {
         name: "src",
+        id: 14,
         kind: 15,
         fields: &[],
         constant: None,
@@ -8833,6 +9332,7 @@ static OPS177: [Op; 4] = [
 static OPS178: [Op; 2] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8840,6 +9340,7 @@ static OPS178: [Op; 2] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 70,
         fields: &[(0, 0, 18)],
         constant: None,
@@ -8849,6 +9350,7 @@ static OPS178: [Op; 2] = [
 static OPS179: [Op; 3] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 32,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8856,6 +9358,7 @@ static OPS179: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 62,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8863,6 +9366,7 @@ static OPS179: [Op; 3] = [
     },
     Op {
         name: "index",
+        id: 42,
         kind: 62,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8872,6 +9376,7 @@ static OPS179: [Op; 3] = [
 static OPS180: [Op; 3] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 3,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8879,6 +9384,7 @@ static OPS180: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 62,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -8886,6 +9392,7 @@ static OPS180: [Op; 3] = [
     },
     Op {
         name: "index",
+        id: 42,
         kind: 62,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8895,6 +9402,7 @@ static OPS180: [Op; 3] = [
 static OPS181: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8902,6 +9410,7 @@ static OPS181: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8909,6 +9418,7 @@ static OPS181: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 71,
         fields: &[(16, 0, 10)],
         constant: None,
@@ -8918,6 +9428,7 @@ static OPS181: [Op; 3] = [
 static OPS182: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8925,6 +9436,7 @@ static OPS182: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8932,6 +9444,7 @@ static OPS182: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 72,
         fields: &[(16, 0, 10)],
         constant: None,
@@ -8941,6 +9454,7 @@ static OPS182: [Op; 3] = [
 static OPS183: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8948,6 +9462,7 @@ static OPS183: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8955,6 +9470,7 @@ static OPS183: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 73,
         fields: &[(16, 0, 10)],
         constant: None,
@@ -8964,6 +9480,7 @@ static OPS183: [Op; 3] = [
 static OPS184: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -8971,6 +9488,7 @@ static OPS184: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -8978,6 +9496,7 @@ static OPS184: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 74,
         fields: &[(16, 0, 10)],
         constant: None,
@@ -8987,6 +9506,7 @@ static OPS184: [Op; 3] = [
 static OPS185: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -8994,6 +9514,7 @@ static OPS185: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9001,6 +9522,7 @@ static OPS185: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 68,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -9010,6 +9532,7 @@ static OPS185: [Op; 3] = [
 static OPS186: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9017,6 +9540,7 @@ static OPS186: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9024,6 +9548,7 @@ static OPS186: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 75,
         fields: &[(7, 0, 9)],
         constant: None,
@@ -9033,6 +9558,7 @@ static OPS186: [Op; 3] = [
 static OPS187: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9040,6 +9566,7 @@ static OPS187: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9047,6 +9574,7 @@ static OPS187: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 75,
         fields: &[(7, 0, 9)],
         constant: None,
@@ -9056,6 +9584,7 @@ static OPS187: [Op; 3] = [
 static OPS188: [Op; 4] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9063,6 +9592,7 @@ static OPS188: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9070,6 +9600,7 @@ static OPS188: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9077,6 +9608,7 @@ static OPS188: [Op; 4] = [
     },
     Op {
         name: "sa",
+        id: 13,
         kind: 51,
         fields: &[(6, 0, 2)],
         constant: None,
@@ -9086,6 +9618,7 @@ static OPS188: [Op; 4] = [
 static OPS189: [Op; 4] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9093,6 +9626,7 @@ static OPS189: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9100,6 +9634,7 @@ static OPS189: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9107,6 +9642,7 @@ static OPS189: [Op; 4] = [
     },
     Op {
         name: "imm2",
+        id: 31,
         kind: 51,
         fields: &[(6, 0, 2)],
         constant: None,
@@ -9116,6 +9652,7 @@ static OPS189: [Op; 4] = [
 static OPS190: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9123,6 +9660,7 @@ static OPS190: [Op; 2] = [
     },
     Op {
         name: "imm16",
+        id: 10,
         kind: 76,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -9132,6 +9670,7 @@ static OPS190: [Op; 2] = [
 static OPS191: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 20,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9139,6 +9678,7 @@ static OPS191: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9146,6 +9686,7 @@ static OPS191: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 64,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -9155,6 +9696,7 @@ static OPS191: [Op; 3] = [
 static OPS192: [Op; 4] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9162,6 +9704,7 @@ static OPS192: [Op; 4] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9169,6 +9712,7 @@ static OPS192: [Op; 4] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 68,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -9176,6 +9720,7 @@ static OPS192: [Op; 4] = [
     },
     Op {
         name: "src",
+        id: 14,
         kind: 1,
         fields: &[],
         constant: None,
@@ -9185,6 +9730,7 @@ static OPS192: [Op; 4] = [
 static OPS193: [Op; 4] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9192,6 +9738,7 @@ static OPS193: [Op; 4] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9199,6 +9746,7 @@ static OPS193: [Op; 4] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 31,
         fields: &[(7, 0, 9)],
         constant: None,
@@ -9206,6 +9754,7 @@ static OPS193: [Op; 4] = [
     },
     Op {
         name: "src",
+        id: 14,
         kind: 1,
         fields: &[],
         constant: None,
@@ -9215,6 +9764,7 @@ static OPS193: [Op; 4] = [
 static OPS194: [Op; 3] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 20,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9222,6 +9772,7 @@ static OPS194: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 62,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9229,6 +9780,7 @@ static OPS194: [Op; 3] = [
     },
     Op {
         name: "index",
+        id: 42,
         kind: 62,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9238,6 +9790,7 @@ static OPS194: [Op; 3] = [
 static OPS195: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9245,6 +9798,7 @@ static OPS195: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9252,6 +9806,7 @@ static OPS195: [Op; 3] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 68,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -9261,6 +9816,7 @@ static OPS195: [Op; 3] = [
 static OPS196: [Op; 2] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9268,6 +9824,7 @@ static OPS196: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9277,6 +9834,7 @@ static OPS196: [Op; 2] = [
 static OPS197: [Op; 4] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 3,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9284,6 +9842,7 @@ static OPS197: [Op; 4] = [
     },
     Op {
         name: "fd_in",
+        id: 44,
         kind: 3,
         fields: &[],
         constant: None,
@@ -9291,6 +9850,7 @@ static OPS197: [Op; 4] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9298,6 +9858,7 @@ static OPS197: [Op; 4] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 3,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9307,6 +9868,7 @@ static OPS197: [Op; 4] = [
 static OPS198: [Op; 4] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 20,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9314,6 +9876,7 @@ static OPS198: [Op; 4] = [
     },
     Op {
         name: "fd_in",
+        id: 44,
         kind: 20,
         fields: &[],
         constant: None,
@@ -9321,6 +9884,7 @@ static OPS198: [Op; 4] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9328,6 +9892,7 @@ static OPS198: [Op; 4] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 20,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9337,6 +9902,7 @@ static OPS198: [Op; 4] = [
 static OPS199: [Op; 4] = [
     Op {
         name: "ac",
+        id: 34,
         kind: 53,
         fields: &[(11, 0, 2)],
         constant: None,
@@ -9344,6 +9910,7 @@ static OPS199: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9351,6 +9918,7 @@ static OPS199: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9358,6 +9926,7 @@ static OPS199: [Op; 4] = [
     },
     Op {
         name: "acin",
+        id: 35,
         kind: 53,
         fields: &[],
         constant: None,
@@ -9367,6 +9936,7 @@ static OPS199: [Op; 4] = [
 static OPS200: [Op; 4] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 32,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9374,6 +9944,7 @@ static OPS200: [Op; 4] = [
     },
     Op {
         name: "fr",
+        id: 45,
         kind: 32,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9381,6 +9952,7 @@ static OPS200: [Op; 4] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 32,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9388,6 +9960,7 @@ static OPS200: [Op; 4] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 32,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9397,6 +9970,7 @@ static OPS200: [Op; 4] = [
 static OPS201: [Op; 4] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 3,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9404,6 +9978,7 @@ static OPS201: [Op; 4] = [
     },
     Op {
         name: "fr",
+        id: 45,
         kind: 3,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9411,6 +9986,7 @@ static OPS201: [Op; 4] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9418,6 +9994,7 @@ static OPS201: [Op; 4] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 3,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9427,6 +10004,7 @@ static OPS201: [Op; 4] = [
 static OPS202: [Op; 4] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 20,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9434,6 +10012,7 @@ static OPS202: [Op; 4] = [
     },
     Op {
         name: "fr",
+        id: 45,
         kind: 20,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9441,6 +10020,7 @@ static OPS202: [Op; 4] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9448,6 +10028,7 @@ static OPS202: [Op; 4] = [
     },
     Op {
         name: "ft",
+        id: 6,
         kind: 20,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9457,6 +10038,7 @@ static OPS202: [Op; 4] = [
 static OPS203: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9464,6 +10046,7 @@ static OPS203: [Op; 2] = [
     },
     Op {
         name: "cop0",
+        id: 32,
         kind: 52,
         fields: &[(0, 0, 3), (11, 5, 5)],
         constant: None,
@@ -9473,6 +10056,7 @@ static OPS203: [Op; 2] = [
 static OPS204: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9480,6 +10064,7 @@ static OPS204: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9489,6 +10074,7 @@ static OPS204: [Op; 2] = [
 static OPS205: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9496,6 +10082,7 @@ static OPS205: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9505,6 +10092,7 @@ static OPS205: [Op; 2] = [
 static OPS206: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9512,6 +10100,7 @@ static OPS206: [Op; 3] = [
     },
     Op {
         name: "rd",
+        id: 0,
         kind: 22,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9519,6 +10108,7 @@ static OPS206: [Op; 3] = [
     },
     Op {
         name: "sel",
+        id: 33,
         kind: 42,
         fields: &[(0, 0, 3)],
         constant: None,
@@ -9528,6 +10118,7 @@ static OPS206: [Op; 3] = [
 static OPS207: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9535,6 +10126,7 @@ static OPS207: [Op; 2] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 32,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9543,6 +10135,7 @@ static OPS207: [Op; 2] = [
 ];
 static OPS208: [Op; 1] = [Op {
     name: "rd",
+    id: 0,
     kind: 1,
     fields: &[(11, 0, 5)],
     constant: None,
@@ -9551,6 +10144,7 @@ static OPS208: [Op; 1] = [Op {
 static OPS209: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9558,6 +10152,7 @@ static OPS209: [Op; 2] = [
     },
     Op {
         name: "ac",
+        id: 34,
         kind: 53,
         fields: &[(21, 0, 2)],
         constant: None,
@@ -9567,6 +10162,7 @@ static OPS209: [Op; 2] = [
 static OPS210: [Op; 5] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9574,6 +10170,7 @@ static OPS210: [Op; 5] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9581,6 +10178,7 @@ static OPS210: [Op; 5] = [
     },
     Op {
         name: "u",
+        id: 46,
         kind: 55,
         fields: &[(5, 0, 1)],
         constant: None,
@@ -9588,6 +10186,7 @@ static OPS210: [Op; 5] = [
     },
     Op {
         name: "sel",
+        id: 33,
         kind: 42,
         fields: &[(0, 0, 3)],
         constant: None,
@@ -9595,6 +10194,7 @@ static OPS210: [Op; 5] = [
     },
     Op {
         name: "h",
+        id: 47,
         kind: 55,
         fields: &[(4, 0, 1)],
         constant: None,
@@ -9604,6 +10204,7 @@ static OPS210: [Op; 5] = [
 static OPS211: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9611,6 +10212,7 @@ static OPS211: [Op; 2] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9620,6 +10222,7 @@ static OPS211: [Op; 2] = [
 static OPS212: [Op; 4] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 32,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9627,6 +10230,7 @@ static OPS212: [Op; 4] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 32,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9634,6 +10238,7 @@ static OPS212: [Op; 4] = [
     },
     Op {
         name: "fcc",
+        id: 17,
         kind: 21,
         fields: &[(18, 0, 3)],
         constant: None,
@@ -9641,6 +10246,7 @@ static OPS212: [Op; 4] = [
     },
     Op {
         name: "F",
+        id: 48,
         kind: 32,
         fields: &[],
         constant: None,
@@ -9650,6 +10256,7 @@ static OPS212: [Op; 4] = [
 static OPS213: [Op; 4] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 3,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9657,6 +10264,7 @@ static OPS213: [Op; 4] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9664,6 +10272,7 @@ static OPS213: [Op; 4] = [
     },
     Op {
         name: "fcc",
+        id: 17,
         kind: 21,
         fields: &[(18, 0, 3)],
         constant: None,
@@ -9671,6 +10280,7 @@ static OPS213: [Op; 4] = [
     },
     Op {
         name: "F",
+        id: 48,
         kind: 3,
         fields: &[],
         constant: None,
@@ -9680,6 +10290,7 @@ static OPS213: [Op; 4] = [
 static OPS214: [Op; 4] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9687,6 +10298,7 @@ static OPS214: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9694,6 +10306,7 @@ static OPS214: [Op; 4] = [
     },
     Op {
         name: "fcc",
+        id: 17,
         kind: 21,
         fields: &[(18, 0, 3)],
         constant: None,
@@ -9701,6 +10314,7 @@ static OPS214: [Op; 4] = [
     },
     Op {
         name: "F",
+        id: 48,
         kind: 1,
         fields: &[],
         constant: None,
@@ -9710,6 +10324,7 @@ static OPS214: [Op; 4] = [
 static OPS215: [Op; 4] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 20,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9717,6 +10332,7 @@ static OPS215: [Op; 4] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9724,6 +10340,7 @@ static OPS215: [Op; 4] = [
     },
     Op {
         name: "fcc",
+        id: 17,
         kind: 21,
         fields: &[(18, 0, 3)],
         constant: None,
@@ -9731,6 +10348,7 @@ static OPS215: [Op; 4] = [
     },
     Op {
         name: "F",
+        id: 48,
         kind: 20,
         fields: &[],
         constant: None,
@@ -9740,6 +10358,7 @@ static OPS215: [Op; 4] = [
 static OPS216: [Op; 4] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 32,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9747,6 +10366,7 @@ static OPS216: [Op; 4] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 32,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9754,6 +10374,7 @@ static OPS216: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9761,6 +10382,7 @@ static OPS216: [Op; 4] = [
     },
     Op {
         name: "F",
+        id: 48,
         kind: 32,
         fields: &[],
         constant: None,
@@ -9770,6 +10392,7 @@ static OPS216: [Op; 4] = [
 static OPS217: [Op; 4] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 3,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9777,6 +10400,7 @@ static OPS217: [Op; 4] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9784,6 +10408,7 @@ static OPS217: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9791,6 +10416,7 @@ static OPS217: [Op; 4] = [
     },
     Op {
         name: "F",
+        id: 48,
         kind: 3,
         fields: &[],
         constant: None,
@@ -9800,6 +10426,7 @@ static OPS217: [Op; 4] = [
 static OPS218: [Op; 4] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9807,6 +10434,7 @@ static OPS218: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9814,6 +10442,7 @@ static OPS218: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9821,6 +10450,7 @@ static OPS218: [Op; 4] = [
     },
     Op {
         name: "F",
+        id: 48,
         kind: 1,
         fields: &[],
         constant: None,
@@ -9830,6 +10460,7 @@ static OPS218: [Op; 4] = [
 static OPS219: [Op; 4] = [
     Op {
         name: "fd",
+        id: 4,
         kind: 20,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -9837,6 +10468,7 @@ static OPS219: [Op; 4] = [
     },
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9844,6 +10476,7 @@ static OPS219: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9851,6 +10484,7 @@ static OPS219: [Op; 4] = [
     },
     Op {
         name: "F",
+        id: 48,
         kind: 20,
         fields: &[],
         constant: None,
@@ -9860,6 +10494,7 @@ static OPS219: [Op; 4] = [
 static OPS220: [Op; 2] = [
     Op {
         name: "cop0",
+        id: 32,
         kind: 52,
         fields: &[(0, 0, 3), (11, 5, 5)],
         constant: None,
@@ -9867,6 +10502,7 @@ static OPS220: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9876,6 +10512,7 @@ static OPS220: [Op; 2] = [
 static OPS221: [Op; 2] = [
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9883,6 +10520,7 @@ static OPS221: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9892,6 +10530,7 @@ static OPS221: [Op; 2] = [
 static OPS222: [Op; 2] = [
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9899,6 +10538,7 @@ static OPS222: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9908,6 +10548,7 @@ static OPS222: [Op; 2] = [
 static OPS223: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 22,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9915,6 +10556,7 @@ static OPS223: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9922,6 +10564,7 @@ static OPS223: [Op; 3] = [
     },
     Op {
         name: "sel",
+        id: 33,
         kind: 42,
         fields: &[(0, 0, 3)],
         constant: None,
@@ -9931,6 +10574,7 @@ static OPS223: [Op; 3] = [
 static OPS224: [Op; 3] = [
     Op {
         name: "fs",
+        id: 5,
         kind: 32,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9938,6 +10582,7 @@ static OPS224: [Op; 3] = [
     },
     Op {
         name: "fs_in",
+        id: 49,
         kind: 32,
         fields: &[],
         constant: None,
@@ -9945,6 +10590,7 @@ static OPS224: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9954,6 +10600,7 @@ static OPS224: [Op; 3] = [
 static OPS225: [Op; 3] = [
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -9961,6 +10608,7 @@ static OPS225: [Op; 3] = [
     },
     Op {
         name: "fs_in",
+        id: 49,
         kind: 3,
         fields: &[],
         constant: None,
@@ -9968,6 +10616,7 @@ static OPS225: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -9977,6 +10626,7 @@ static OPS225: [Op; 3] = [
 static OPS226: [Op; 2] = [
     Op {
         name: "ac",
+        id: 34,
         kind: 77,
         fields: &[(11, 0, 2)],
         constant: None,
@@ -9984,6 +10634,7 @@ static OPS226: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -9993,6 +10644,7 @@ static OPS226: [Op; 2] = [
 static OPS227: [Op; 3] = [
     Op {
         name: "ac",
+        id: 34,
         kind: 53,
         fields: &[(11, 0, 2)],
         constant: None,
@@ -10000,6 +10652,7 @@ static OPS227: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10007,6 +10660,7 @@ static OPS227: [Op; 3] = [
     },
     Op {
         name: "acin",
+        id: 35,
         kind: 53,
         fields: &[],
         constant: None,
@@ -10016,6 +10670,7 @@ static OPS227: [Op; 3] = [
 static OPS228: [Op; 2] = [
     Op {
         name: "ac",
+        id: 34,
         kind: 78,
         fields: &[(11, 0, 2)],
         constant: None,
@@ -10023,6 +10678,7 @@ static OPS228: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10032,6 +10688,7 @@ static OPS228: [Op; 2] = [
 static OPS229: [Op; 3] = [
     Op {
         name: "ac",
+        id: 34,
         kind: 53,
         fields: &[(11, 0, 2)],
         constant: None,
@@ -10039,6 +10696,7 @@ static OPS229: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10046,6 +10704,7 @@ static OPS229: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10055,6 +10714,7 @@ static OPS229: [Op; 3] = [
 static OPS230: [Op; 2] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10062,6 +10722,7 @@ static OPS230: [Op; 2] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10071,6 +10732,7 @@ static OPS230: [Op; 2] = [
 static OPS231: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10078,6 +10740,7 @@ static OPS231: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 0,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10087,6 +10750,7 @@ static OPS231: [Op; 2] = [
 static OPS232: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 0,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10094,6 +10758,7 @@ static OPS232: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10101,6 +10766,7 @@ static OPS232: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10110,6 +10776,7 @@ static OPS232: [Op; 3] = [
 static OPS233: [Op; 4] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 0,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10117,6 +10784,7 @@ static OPS233: [Op; 4] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10124,6 +10792,7 @@ static OPS233: [Op; 4] = [
     },
     Op {
         name: "sa",
+        id: 13,
         kind: 14,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10131,6 +10800,7 @@ static OPS233: [Op; 4] = [
     },
     Op {
         name: "src",
+        id: 14,
         kind: 1,
         fields: &[],
         constant: None,
@@ -10140,6 +10810,7 @@ static OPS233: [Op; 4] = [
 static OPS234: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10147,6 +10818,7 @@ static OPS234: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 0,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10156,6 +10828,7 @@ static OPS234: [Op; 2] = [
 static OPS235: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10163,6 +10836,7 @@ static OPS235: [Op; 2] = [
     },
     Op {
         name: "mask",
+        id: 50,
         kind: 28,
         fields: &[(16, 0, 10)],
         constant: None,
@@ -10172,6 +10846,7 @@ static OPS235: [Op; 2] = [
 static OPS236: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10179,6 +10854,7 @@ static OPS236: [Op; 3] = [
     },
     Op {
         name: "rd",
+        id: 0,
         kind: 79,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10186,6 +10862,7 @@ static OPS236: [Op; 3] = [
     },
     Op {
         name: "sel",
+        id: 33,
         kind: 80,
         fields: &[(6, 0, 3)],
         constant: None,
@@ -10195,6 +10872,7 @@ static OPS236: [Op; 3] = [
 static OPS237: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 0,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10202,6 +10880,7 @@ static OPS237: [Op; 2] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10211,6 +10890,7 @@ static OPS237: [Op; 2] = [
 static OPS238: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 0,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10218,6 +10898,7 @@ static OPS238: [Op; 2] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 81,
         fields: &[(16, 0, 10)],
         constant: None,
@@ -10227,6 +10908,7 @@ static OPS238: [Op; 2] = [
 static OPS239: [Op; 2] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 0,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10234,6 +10916,7 @@ static OPS239: [Op; 2] = [
     },
     Op {
         name: "imm",
+        id: 3,
         kind: 80,
         fields: &[(16, 0, 10)],
         constant: None,
@@ -10243,6 +10926,7 @@ static OPS239: [Op; 2] = [
 static OPS240: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10250,6 +10934,7 @@ static OPS240: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10257,6 +10942,7 @@ static OPS240: [Op; 3] = [
     },
     Op {
         name: "shamt",
+        id: 36,
         kind: 14,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10266,6 +10952,7 @@ static OPS240: [Op; 3] = [
 static OPS241: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10273,6 +10960,7 @@ static OPS241: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10280,6 +10968,7 @@ static OPS241: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10289,6 +10978,7 @@ static OPS241: [Op; 3] = [
 static OPS242: [Op; 2] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10296,6 +10986,7 @@ static OPS242: [Op; 2] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10305,6 +10996,7 @@ static OPS242: [Op; 2] = [
 static OPS243: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10312,6 +11004,7 @@ static OPS243: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10319,6 +11012,7 @@ static OPS243: [Op; 3] = [
     },
     Op {
         name: "m",
+        id: 19,
         kind: 42,
         fields: &[(16, 0, 3)],
         constant: None,
@@ -10328,6 +11022,7 @@ static OPS243: [Op; 3] = [
 static OPS244: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10335,6 +11030,7 @@ static OPS244: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10342,6 +11038,7 @@ static OPS244: [Op; 3] = [
     },
     Op {
         name: "m",
+        id: 19,
         kind: 48,
         fields: &[(16, 0, 6)],
         constant: None,
@@ -10351,6 +11048,7 @@ static OPS244: [Op; 3] = [
 static OPS245: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10358,6 +11056,7 @@ static OPS245: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10365,6 +11064,7 @@ static OPS245: [Op; 3] = [
     },
     Op {
         name: "m",
+        id: 19,
         kind: 54,
         fields: &[(16, 0, 4)],
         constant: None,
@@ -10374,6 +11074,7 @@ static OPS245: [Op; 3] = [
 static OPS246: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10381,6 +11082,7 @@ static OPS246: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10388,6 +11090,7 @@ static OPS246: [Op; 3] = [
     },
     Op {
         name: "m",
+        id: 19,
         kind: 14,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10397,6 +11100,7 @@ static OPS246: [Op; 3] = [
 static OPS247: [Op; 4] = [
     Op {
         name: "dst",
+        id: 51,
         kind: 1,
         fields: &[],
         constant: None,
@@ -10404,6 +11108,7 @@ static OPS247: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10411,6 +11116,7 @@ static OPS247: [Op; 4] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10418,6 +11124,7 @@ static OPS247: [Op; 4] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 68,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -10427,6 +11134,7 @@ static OPS247: [Op; 4] = [
 static OPS248: [Op; 4] = [
     Op {
         name: "dst",
+        id: 51,
         kind: 1,
         fields: &[],
         constant: None,
@@ -10434,6 +11142,7 @@ static OPS248: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10441,6 +11150,7 @@ static OPS248: [Op; 4] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10448,6 +11158,7 @@ static OPS248: [Op; 4] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 75,
         fields: &[(7, 0, 9)],
         constant: None,
@@ -10457,6 +11168,7 @@ static OPS248: [Op; 4] = [
 static OPS249: [Op; 4] = [
     Op {
         name: "dst",
+        id: 51,
         kind: 15,
         fields: &[],
         constant: None,
@@ -10464,6 +11176,7 @@ static OPS249: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10471,6 +11184,7 @@ static OPS249: [Op; 4] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10478,6 +11192,7 @@ static OPS249: [Op; 4] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 68,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -10487,6 +11202,7 @@ static OPS249: [Op; 4] = [
 static OPS250: [Op; 4] = [
     Op {
         name: "dst",
+        id: 51,
         kind: 15,
         fields: &[],
         constant: None,
@@ -10494,6 +11210,7 @@ static OPS250: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10501,6 +11218,7 @@ static OPS250: [Op; 4] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10508,6 +11226,7 @@ static OPS250: [Op; 4] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 75,
         fields: &[(7, 0, 9)],
         constant: None,
@@ -10517,6 +11236,7 @@ static OPS250: [Op; 4] = [
 static OPS251: [Op; 4] = [
     Op {
         name: "dst",
+        id: 51,
         kind: 1,
         fields: &[],
         constant: None,
@@ -10524,6 +11244,7 @@ static OPS251: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10531,6 +11252,7 @@ static OPS251: [Op; 4] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10538,6 +11260,7 @@ static OPS251: [Op; 4] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 31,
         fields: &[(7, 0, 9)],
         constant: None,
@@ -10546,6 +11269,7 @@ static OPS251: [Op; 4] = [
 ];
 static OPS252: [Op; 1] = [Op {
     name: "code_",
+    id: 39,
     kind: 82,
     fields: &[(6, 0, 20)],
     constant: None,
@@ -10554,6 +11278,7 @@ static OPS252: [Op; 1] = [Op {
 static OPS253: [Op; 3] = [
     Op {
         name: "fs",
+        id: 5,
         kind: 32,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10561,6 +11286,7 @@ static OPS253: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 62,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10568,6 +11294,7 @@ static OPS253: [Op; 3] = [
     },
     Op {
         name: "index",
+        id: 42,
         kind: 62,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10577,6 +11304,7 @@ static OPS253: [Op; 3] = [
 static OPS254: [Op; 3] = [
     Op {
         name: "fs",
+        id: 5,
         kind: 3,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10584,6 +11312,7 @@ static OPS254: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 62,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10591,6 +11320,7 @@ static OPS254: [Op; 3] = [
     },
     Op {
         name: "index",
+        id: 42,
         kind: 62,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10600,6 +11330,7 @@ static OPS254: [Op; 3] = [
 static OPS255: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 15,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10607,6 +11338,7 @@ static OPS255: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 15,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10614,6 +11346,7 @@ static OPS255: [Op; 3] = [
     },
     Op {
         name: "imm10",
+        id: 52,
         kind: 83,
         fields: &[(6, 0, 10)],
         constant: None,
@@ -10623,6 +11356,7 @@ static OPS255: [Op; 3] = [
 static OPS256: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10630,6 +11364,7 @@ static OPS256: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10637,6 +11372,7 @@ static OPS256: [Op; 3] = [
     },
     Op {
         name: "u8",
+        id: 12,
         kind: 80,
         fields: &[(16, 0, 8)],
         constant: None,
@@ -10646,6 +11382,7 @@ static OPS256: [Op; 3] = [
 static OPS257: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10653,6 +11390,7 @@ static OPS257: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10660,6 +11398,7 @@ static OPS257: [Op; 3] = [
     },
     Op {
         name: "u8",
+        id: 12,
         kind: 80,
         fields: &[(16, 0, 8)],
         constant: None,
@@ -10669,6 +11408,7 @@ static OPS257: [Op; 3] = [
 static OPS258: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10676,6 +11416,7 @@ static OPS258: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10683,6 +11424,7 @@ static OPS258: [Op; 3] = [
     },
     Op {
         name: "u8",
+        id: 12,
         kind: 80,
         fields: &[(16, 0, 8)],
         constant: None,
@@ -10692,6 +11434,7 @@ static OPS258: [Op; 3] = [
 static OPS259: [Op; 3] = [
     Op {
         name: "ac",
+        id: 34,
         kind: 53,
         fields: &[(11, 0, 2)],
         constant: None,
@@ -10699,6 +11442,7 @@ static OPS259: [Op; 3] = [
     },
     Op {
         name: "shift",
+        id: 53,
         kind: 84,
         fields: &[(20, 0, 6)],
         constant: None,
@@ -10706,6 +11450,7 @@ static OPS259: [Op; 3] = [
     },
     Op {
         name: "acin",
+        id: 35,
         kind: 53,
         fields: &[],
         constant: None,
@@ -10715,6 +11460,7 @@ static OPS259: [Op; 3] = [
 static OPS260: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 0,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10722,6 +11468,7 @@ static OPS260: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 0,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10729,6 +11476,7 @@ static OPS260: [Op; 3] = [
     },
     Op {
         name: "rs_sa",
+        id: 54,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10738,6 +11486,7 @@ static OPS260: [Op; 3] = [
 static OPS261: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10745,6 +11494,7 @@ static OPS261: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10752,6 +11502,7 @@ static OPS261: [Op; 3] = [
     },
     Op {
         name: "rs_sa",
+        id: 54,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10761,6 +11512,7 @@ static OPS261: [Op; 3] = [
 static OPS262: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 0,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10768,6 +11520,7 @@ static OPS262: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 0,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10775,6 +11528,7 @@ static OPS262: [Op; 3] = [
     },
     Op {
         name: "rs_sa",
+        id: 54,
         kind: 54,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10784,6 +11538,7 @@ static OPS262: [Op; 3] = [
 static OPS263: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 0,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10791,6 +11546,7 @@ static OPS263: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 0,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10798,6 +11554,7 @@ static OPS263: [Op; 3] = [
     },
     Op {
         name: "rs_sa",
+        id: 54,
         kind: 42,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10807,6 +11564,7 @@ static OPS263: [Op; 3] = [
 static OPS264: [Op; 3] = [
     Op {
         name: "rd",
+        id: 0,
         kind: 1,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10814,6 +11572,7 @@ static OPS264: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10821,6 +11580,7 @@ static OPS264: [Op; 3] = [
     },
     Op {
         name: "rs_sa",
+        id: 54,
         kind: 14,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -10829,6 +11589,7 @@ static OPS264: [Op; 3] = [
 ];
 static OPS265: [Op; 1] = [Op {
     name: "code_",
+    id: 39,
     kind: 13,
     fields: &[(0, 0, 16)],
     constant: None,
@@ -10837,6 +11598,7 @@ static OPS265: [Op; 1] = [Op {
 static OPS266: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10844,6 +11606,7 @@ static OPS266: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 4,
         fields: &[],
         constant: None,
@@ -10851,6 +11614,7 @@ static OPS266: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10858,6 +11622,7 @@ static OPS266: [Op; 4] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 54,
         fields: &[(16, 0, 4)],
         constant: None,
@@ -10867,6 +11632,7 @@ static OPS266: [Op; 4] = [
 static OPS267: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10874,6 +11640,7 @@ static OPS267: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 5,
         fields: &[],
         constant: None,
@@ -10881,6 +11648,7 @@ static OPS267: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10888,6 +11656,7 @@ static OPS267: [Op; 4] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 55,
         fields: &[(16, 0, 1)],
         constant: None,
@@ -10897,6 +11666,7 @@ static OPS267: [Op; 4] = [
 static OPS268: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10904,6 +11674,7 @@ static OPS268: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 6,
         fields: &[],
         constant: None,
@@ -10911,6 +11682,7 @@ static OPS268: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10918,6 +11690,7 @@ static OPS268: [Op; 4] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 42,
         fields: &[(16, 0, 3)],
         constant: None,
@@ -10927,6 +11700,7 @@ static OPS268: [Op; 4] = [
 static OPS269: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10934,6 +11708,7 @@ static OPS269: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 7,
         fields: &[],
         constant: None,
@@ -10941,6 +11716,7 @@ static OPS269: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10948,6 +11724,7 @@ static OPS269: [Op; 4] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 10,
         fields: &[(16, 0, 2)],
         constant: None,
@@ -10957,6 +11734,7 @@ static OPS269: [Op; 4] = [
 static OPS270: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10964,6 +11742,7 @@ static OPS270: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 4,
         fields: &[],
         constant: None,
@@ -10971,6 +11750,7 @@ static OPS270: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -10978,6 +11758,7 @@ static OPS270: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -10987,6 +11768,7 @@ static OPS270: [Op; 4] = [
 static OPS271: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -10994,6 +11776,7 @@ static OPS271: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 5,
         fields: &[],
         constant: None,
@@ -11001,6 +11784,7 @@ static OPS271: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -11008,6 +11792,7 @@ static OPS271: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -11017,6 +11802,7 @@ static OPS271: [Op; 4] = [
 static OPS272: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -11024,6 +11810,7 @@ static OPS272: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 6,
         fields: &[],
         constant: None,
@@ -11031,6 +11818,7 @@ static OPS272: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -11038,6 +11826,7 @@ static OPS272: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -11047,6 +11836,7 @@ static OPS272: [Op; 4] = [
 static OPS273: [Op; 4] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -11054,6 +11844,7 @@ static OPS273: [Op; 4] = [
     },
     Op {
         name: "wd_in",
+        id: 20,
         kind: 7,
         fields: &[],
         constant: None,
@@ -11061,6 +11852,7 @@ static OPS273: [Op; 4] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -11068,6 +11860,7 @@ static OPS273: [Op; 4] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -11077,6 +11870,7 @@ static OPS273: [Op; 4] = [
 static OPS274: [Op; 3] = [
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -11084,6 +11878,7 @@ static OPS274: [Op; 3] = [
     },
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -11091,6 +11886,7 @@ static OPS274: [Op; 3] = [
     },
     Op {
         name: "imm16",
+        id: 10,
         kind: 11,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -11100,6 +11896,7 @@ static OPS274: [Op; 3] = [
 static OPS275: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -11107,6 +11904,7 @@ static OPS275: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -11114,6 +11912,7 @@ static OPS275: [Op; 3] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 25,
         fields: &[(16, 0, 4)],
         constant: None,
@@ -11123,6 +11922,7 @@ static OPS275: [Op; 3] = [
 static OPS276: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -11130,6 +11930,7 @@ static OPS276: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -11137,6 +11938,7 @@ static OPS276: [Op; 3] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 85,
         fields: &[(16, 0, 1)],
         constant: None,
@@ -11146,6 +11948,7 @@ static OPS276: [Op; 3] = [
 static OPS277: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -11153,6 +11956,7 @@ static OPS277: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -11160,6 +11964,7 @@ static OPS277: [Op; 3] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 23,
         fields: &[(16, 0, 3)],
         constant: None,
@@ -11169,6 +11974,7 @@ static OPS277: [Op; 3] = [
 static OPS278: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -11176,6 +11982,7 @@ static OPS278: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -11183,6 +11990,7 @@ static OPS278: [Op; 3] = [
     },
     Op {
         name: "n",
+        id: 28,
         kind: 86,
         fields: &[(16, 0, 2)],
         constant: None,
@@ -11192,6 +12000,7 @@ static OPS278: [Op; 3] = [
 static OPS279: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 4,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -11199,6 +12008,7 @@ static OPS279: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 4,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -11206,6 +12016,7 @@ static OPS279: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -11215,6 +12026,7 @@ static OPS279: [Op; 3] = [
 static OPS280: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 5,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -11222,6 +12034,7 @@ static OPS280: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 5,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -11229,6 +12042,7 @@ static OPS280: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -11238,6 +12052,7 @@ static OPS280: [Op; 3] = [
 static OPS281: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 6,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -11245,6 +12060,7 @@ static OPS281: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 6,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -11252,6 +12068,7 @@ static OPS281: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -11261,6 +12078,7 @@ static OPS281: [Op; 3] = [
 static OPS282: [Op; 3] = [
     Op {
         name: "wd",
+        id: 7,
         kind: 7,
         fields: &[(6, 0, 5)],
         constant: None,
@@ -11268,6 +12086,7 @@ static OPS282: [Op; 3] = [
     },
     Op {
         name: "ws",
+        id: 8,
         kind: 7,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -11275,6 +12094,7 @@ static OPS282: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -11284,6 +12104,7 @@ static OPS282: [Op; 3] = [
 static OPS283: [Op; 3] = [
     Op {
         name: "fs",
+        id: 5,
         kind: 20,
         fields: &[(11, 0, 5)],
         constant: None,
@@ -11291,6 +12112,7 @@ static OPS283: [Op; 3] = [
     },
     Op {
         name: "base",
+        id: 23,
         kind: 62,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -11298,6 +12120,7 @@ static OPS283: [Op; 3] = [
     },
     Op {
         name: "index",
+        id: 42,
         kind: 62,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -11306,6 +12129,7 @@ static OPS283: [Op; 3] = [
 ];
 static OPS284: [Op; 1] = [Op {
     name: "stype",
+    id: 55,
     kind: 14,
     fields: &[(6, 0, 5)],
     constant: None,
@@ -11314,6 +12138,7 @@ static OPS284: [Op; 1] = [Op {
 static OPS285: [Op; 2] = [
     Op {
         name: "base",
+        id: 23,
         kind: 29,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -11321,6 +12146,7 @@ static OPS285: [Op; 2] = [
     },
     Op {
         name: "offset",
+        id: 15,
         kind: 64,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -11330,6 +12156,7 @@ static OPS285: [Op; 2] = [
 static OPS286: [Op; 3] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -11337,6 +12164,7 @@ static OPS286: [Op; 3] = [
     },
     Op {
         name: "rt",
+        id: 1,
         kind: 1,
         fields: &[(16, 0, 5)],
         constant: None,
@@ -11344,6 +12172,7 @@ static OPS286: [Op; 3] = [
     },
     Op {
         name: "code_",
+        id: 39,
         kind: 28,
         fields: &[(6, 0, 10)],
         constant: None,
@@ -11353,6 +12182,7 @@ static OPS286: [Op; 3] = [
 static OPS287: [Op; 2] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -11360,6 +12190,7 @@ static OPS287: [Op; 2] = [
     },
     Op {
         name: "imm16",
+        id: 10,
         kind: 11,
         fields: &[(0, 0, 16)],
         constant: None,
@@ -11369,6 +12200,7 @@ static OPS287: [Op; 2] = [
 static OPS288: [Op; 2] = [
     Op {
         name: "rs",
+        id: 2,
         kind: 1,
         fields: &[(21, 0, 5)],
         constant: None,
@@ -11376,6 +12208,7 @@ static OPS288: [Op; 2] = [
     },
     Op {
         name: "mask",
+        id: 50,
         kind: 28,
         fields: &[(11, 0, 10)],
         constant: None,
@@ -13498,6 +14331,2954 @@ pub static TARGET: Target = Target {
     key64: &[],
     spaces: &[103, 104, 105, 106, 107, 7, 91, 108, 109, 110, 111],
 };
+
+pub static SYSTEM_REGISTERS: [&str; 16] = [
+    "DSPOutFlag20",
+    "DSPCarry",
+    "DSPCCond",
+    "P0",
+    "P1",
+    "P2",
+    "DSPOutFlag16_19",
+    "DSPEFI",
+    "DSPPos",
+    "DSPOutFlag23",
+    "DSPSCount",
+    "MPL0",
+    "MPL1",
+    "MPL2",
+    "DSPOutFlag21",
+    "DSPOutFlag22",
+];
+
+/// Every feature, by its name (as LLVM's `-mattr` names it).
+pub mod feature_ids {
+    use crate::FeatureId;
+    /// `abs2008`.
+    pub const ABS2008: FeatureId = FeatureId(0);
+    /// `crc`.
+    pub const CRC: FeatureId = FeatureId(1);
+    /// `cnmips`.
+    pub const CNMIPS: FeatureId = FeatureId(2);
+    /// `cnmipsp`.
+    pub const CNMIPSP: FeatureId = FeatureId(3);
+    /// `dsp`.
+    pub const DSP: FeatureId = FeatureId(4);
+    /// `dspr2`.
+    pub const DSPR2: FeatureId = FeatureId(5);
+    /// `dspr3`.
+    pub const DSPR3: FeatureId = FeatureId(6);
+    /// `eva`.
+    pub const EVA: FeatureId = FeatureId(7);
+    /// `fp64`.
+    pub const FP64: FeatureId = FeatureId(8);
+    /// `fpxx`.
+    pub const FPXX: FeatureId = FeatureId(9);
+    /// `fix-r5900`.
+    pub const FIX_R5900: FeatureId = FeatureId(10);
+    /// `ginv`.
+    pub const GINV: FeatureId = FeatureId(11);
+    /// `gp64`.
+    pub const GP64: FeatureId = FeatureId(12);
+    /// `long-calls`.
+    pub const LONG_CALLS: FeatureId = FeatureId(13);
+    /// `msa`.
+    pub const MSA: FeatureId = FeatureId(14);
+    /// `mt`.
+    pub const MT: FeatureId = FeatureId(15);
+    /// `micromips`.
+    pub const MICROMIPS: FeatureId = FeatureId(16);
+    /// `mips1`.
+    pub const MIPS1: FeatureId = FeatureId(17);
+    /// `mips16`.
+    pub const MIPS16: FeatureId = FeatureId(18);
+    /// `mips2`.
+    pub const MIPS2: FeatureId = FeatureId(19);
+    /// `mips3`.
+    pub const MIPS3: FeatureId = FeatureId(20);
+    /// `mips32`.
+    pub const MIPS32: FeatureId = FeatureId(21);
+    /// `mips32r2`.
+    pub const MIPS32R2: FeatureId = FeatureId(22);
+    /// `mips32r3`.
+    pub const MIPS32R3: FeatureId = FeatureId(23);
+    /// `mips32r5`.
+    pub const MIPS32R5: FeatureId = FeatureId(24);
+    /// `mips32r6`.
+    pub const MIPS32R6: FeatureId = FeatureId(25);
+    /// `mips3d`.
+    pub const MIPS3D: FeatureId = FeatureId(26);
+    /// `mips3_32`.
+    pub const MIPS3_32: FeatureId = FeatureId(27);
+    /// `mips3_32r2`.
+    pub const MIPS3_32R2: FeatureId = FeatureId(28);
+    /// `mips4`.
+    pub const MIPS4: FeatureId = FeatureId(29);
+    /// `mips4_32`.
+    pub const MIPS4_32: FeatureId = FeatureId(30);
+    /// `mips4_32r2`.
+    pub const MIPS4_32R2: FeatureId = FeatureId(31);
+    /// `mips5`.
+    pub const MIPS5: FeatureId = FeatureId(32);
+    /// `mips5_32r2`.
+    pub const MIPS5_32R2: FeatureId = FeatureId(33);
+    /// `mips64`.
+    pub const MIPS64: FeatureId = FeatureId(34);
+    /// `mips64r2`.
+    pub const MIPS64R2: FeatureId = FeatureId(35);
+    /// `mips64r3`.
+    pub const MIPS64R3: FeatureId = FeatureId(36);
+    /// `mips64r5`.
+    pub const MIPS64R5: FeatureId = FeatureId(37);
+    /// `mips64r6`.
+    pub const MIPS64R6: FeatureId = FeatureId(38);
+    /// `nan2008`.
+    pub const NAN2008: FeatureId = FeatureId(39);
+    /// `noabicalls`.
+    pub const NOABICALLS: FeatureId = FeatureId(40);
+    /// `nomadd4`.
+    pub const NOMADD4: FeatureId = FeatureId(41);
+    /// `nooddspreg`.
+    pub const NOODDSPREG: FeatureId = FeatureId(42);
+    /// `ptr64`.
+    pub const PTR64: FeatureId = FeatureId(43);
+    /// `r5900`.
+    pub const R5900: FeatureId = FeatureId(44);
+    /// `reserve-gpr1`.
+    pub const RESERVE_GPR1: FeatureId = FeatureId(45);
+    /// `reserve-gpr10`.
+    pub const RESERVE_GPR10: FeatureId = FeatureId(46);
+    /// `reserve-gpr11`.
+    pub const RESERVE_GPR11: FeatureId = FeatureId(47);
+    /// `reserve-gpr12`.
+    pub const RESERVE_GPR12: FeatureId = FeatureId(48);
+    /// `reserve-gpr13`.
+    pub const RESERVE_GPR13: FeatureId = FeatureId(49);
+    /// `reserve-gpr14`.
+    pub const RESERVE_GPR14: FeatureId = FeatureId(50);
+    /// `reserve-gpr15`.
+    pub const RESERVE_GPR15: FeatureId = FeatureId(51);
+    /// `reserve-gpr16`.
+    pub const RESERVE_GPR16: FeatureId = FeatureId(52);
+    /// `reserve-gpr17`.
+    pub const RESERVE_GPR17: FeatureId = FeatureId(53);
+    /// `reserve-gpr18`.
+    pub const RESERVE_GPR18: FeatureId = FeatureId(54);
+    /// `reserve-gpr19`.
+    pub const RESERVE_GPR19: FeatureId = FeatureId(55);
+    /// `reserve-gpr2`.
+    pub const RESERVE_GPR2: FeatureId = FeatureId(56);
+    /// `reserve-gpr20`.
+    pub const RESERVE_GPR20: FeatureId = FeatureId(57);
+    /// `reserve-gpr21`.
+    pub const RESERVE_GPR21: FeatureId = FeatureId(58);
+    /// `reserve-gpr22`.
+    pub const RESERVE_GPR22: FeatureId = FeatureId(59);
+    /// `reserve-gpr23`.
+    pub const RESERVE_GPR23: FeatureId = FeatureId(60);
+    /// `reserve-gpr24`.
+    pub const RESERVE_GPR24: FeatureId = FeatureId(61);
+    /// `reserve-gpr25`.
+    pub const RESERVE_GPR25: FeatureId = FeatureId(62);
+    /// `reserve-gpr26`.
+    pub const RESERVE_GPR26: FeatureId = FeatureId(63);
+    /// `reserve-gpr27`.
+    pub const RESERVE_GPR27: FeatureId = FeatureId(64);
+    /// `reserve-gpr28`.
+    pub const RESERVE_GPR28: FeatureId = FeatureId(65);
+    /// `reserve-gpr29`.
+    pub const RESERVE_GPR29: FeatureId = FeatureId(66);
+    /// `reserve-gpr3`.
+    pub const RESERVE_GPR3: FeatureId = FeatureId(67);
+    /// `reserve-gpr30`.
+    pub const RESERVE_GPR30: FeatureId = FeatureId(68);
+    /// `reserve-gpr31`.
+    pub const RESERVE_GPR31: FeatureId = FeatureId(69);
+    /// `reserve-gpr4`.
+    pub const RESERVE_GPR4: FeatureId = FeatureId(70);
+    /// `reserve-gpr5`.
+    pub const RESERVE_GPR5: FeatureId = FeatureId(71);
+    /// `reserve-gpr6`.
+    pub const RESERVE_GPR6: FeatureId = FeatureId(72);
+    /// `reserve-gpr7`.
+    pub const RESERVE_GPR7: FeatureId = FeatureId(73);
+    /// `reserve-gpr8`.
+    pub const RESERVE_GPR8: FeatureId = FeatureId(74);
+    /// `reserve-gpr9`.
+    pub const RESERVE_GPR9: FeatureId = FeatureId(75);
+    /// `single-float`.
+    pub const SINGLE_FLOAT: FeatureId = FeatureId(76);
+    /// `soft-float`.
+    pub const SOFT_FLOAT: FeatureId = FeatureId(77);
+    /// `strict-align`.
+    pub const STRICT_ALIGN: FeatureId = FeatureId(78);
+    /// `sym32`.
+    pub const SYM32: FeatureId = FeatureId(79);
+    /// `use-compact-branches`.
+    pub const USE_COMPACT_BRANCHES: FeatureId = FeatureId(80);
+    /// `use-indirect-jump-hazard`.
+    pub const USE_INDIRECT_JUMP_HAZARD: FeatureId = FeatureId(81);
+    /// `use-tcc-in-div`.
+    pub const USE_TCC_IN_DIV: FeatureId = FeatureId(82);
+    /// `vfpu`.
+    pub const VFPU: FeatureId = FeatureId(83);
+    /// `virt`.
+    pub const VIRT: FeatureId = FeatureId(84);
+    /// `xgot`.
+    pub const XGOT: FeatureId = FeatureId(85);
+}
+
+/// Every operand's name, as instructions' syntax names them.
+pub mod operand_names {
+    use crate::OperandName;
+    /// `rd`.
+    pub const RD: OperandName = OperandName(0);
+    /// `rt`.
+    pub const RT: OperandName = OperandName(1);
+    /// `rs`.
+    pub const RS: OperandName = OperandName(2);
+    /// `imm`.
+    pub const IMM: OperandName = OperandName(3);
+    /// `fd`.
+    pub const FD: OperandName = OperandName(4);
+    /// `fs`.
+    pub const FS: OperandName = OperandName(5);
+    /// `ft`.
+    pub const FT: OperandName = OperandName(6);
+    /// `wd`.
+    pub const WD: OperandName = OperandName(7);
+    /// `ws`.
+    pub const WS: OperandName = OperandName(8);
+    /// `wt`.
+    pub const WT: OperandName = OperandName(9);
+    /// `imm16`.
+    pub const IMM16: OperandName = OperandName(10);
+    /// `bp`.
+    pub const BP: OperandName = OperandName(11);
+    /// `u8`.
+    pub const U8: OperandName = OperandName(12);
+    /// `sa`.
+    pub const SA: OperandName = OperandName(13);
+    /// `src`.
+    pub const SRC: OperandName = OperandName(14);
+    /// `offset`.
+    pub const OFFSET: OperandName = OperandName(15);
+    /// `p`.
+    pub const P: OperandName = OperandName(16);
+    /// `fcc`.
+    pub const FCC: OperandName = OperandName(17);
+    /// `ct`.
+    pub const CT: OperandName = OperandName(18);
+    /// `m`.
+    pub const M: OperandName = OperandName(19);
+    /// `wd_in`.
+    pub const WD_IN: OperandName = OperandName(20);
+    /// `code_1`.
+    pub const CODE_1: OperandName = OperandName(21);
+    /// `code_2`.
+    pub const CODE_2: OperandName = OperandName(22);
+    /// `base`.
+    pub const BASE: OperandName = OperandName(23);
+    /// `hint`.
+    pub const HINT: OperandName = OperandName(24);
+    /// `cs`.
+    pub const CS: OperandName = OperandName(25);
+    /// `pos`.
+    pub const POS: OperandName = OperandName(26);
+    /// `lenm1`.
+    pub const LENM1: OperandName = OperandName(27);
+    /// `n`.
+    pub const N: OperandName = OperandName(28);
+    /// `cd`.
+    pub const CD: OperandName = OperandName(29);
+    /// `size`.
+    pub const SIZE: OperandName = OperandName(30);
+    /// `imm2`.
+    pub const IMM2: OperandName = OperandName(31);
+    /// `cop0`.
+    pub const COP0: OperandName = OperandName(32);
+    /// `sel`.
+    pub const SEL: OperandName = OperandName(33);
+    /// `ac`.
+    pub const AC: OperandName = OperandName(34);
+    /// `acin`.
+    pub const ACIN: OperandName = OperandName(35);
+    /// `shamt`.
+    pub const SHAMT: OperandName = OperandName(36);
+    /// `shift_rs`.
+    pub const SHIFT_RS: OperandName = OperandName(37);
+    /// `type_`.
+    pub const TYPE_: OperandName = OperandName(38);
+    /// `code_`.
+    pub const CODE_: OperandName = OperandName(39);
+    /// `n2`.
+    pub const N2: OperandName = OperandName(40);
+    /// `target`.
+    pub const TARGET: OperandName = OperandName(41);
+    /// `index`.
+    pub const INDEX: OperandName = OperandName(42);
+    /// `s10`.
+    pub const S10: OperandName = OperandName(43);
+    /// `fd_in`.
+    pub const FD_IN: OperandName = OperandName(44);
+    /// `fr`.
+    pub const FR: OperandName = OperandName(45);
+    /// `u`.
+    pub const U: OperandName = OperandName(46);
+    /// `h`.
+    pub const H: OperandName = OperandName(47);
+    /// `F`.
+    pub const F: OperandName = OperandName(48);
+    /// `fs_in`.
+    pub const FS_IN: OperandName = OperandName(49);
+    /// `mask`.
+    pub const MASK: OperandName = OperandName(50);
+    /// `dst`.
+    pub const DST: OperandName = OperandName(51);
+    /// `imm10`.
+    pub const IMM10: OperandName = OperandName(52);
+    /// `shift`.
+    pub const SHIFT: OperandName = OperandName(53);
+    /// `rs_sa`.
+    pub const RS_SA: OperandName = OperandName(54);
+    /// `stype`.
+    pub const STYPE: OperandName = OperandName(55);
+}
+
+/// Every opcode, named for its instruction in LLVM's records.
+pub mod opcodes {
+    use crate::Opcode;
+    /// `ABSQ_S_PH`.
+    pub const ABSQ_S_PH: Opcode = Opcode(0x0);
+    /// `ABSQ_S_QB`.
+    pub const ABSQ_S_QB: Opcode = Opcode(0x1);
+    /// `ABSQ_S_W`.
+    pub const ABSQ_S_W: Opcode = Opcode(0x2);
+    /// `ADD`.
+    pub const ADD: Opcode = Opcode(0x3);
+    /// `ADDIUPC`.
+    pub const ADDIUPC: Opcode = Opcode(0x4);
+    /// `ADDQH_PH`.
+    pub const ADDQH_PH: Opcode = Opcode(0x5);
+    /// `ADDQH_R_PH`.
+    pub const ADDQH_R_PH: Opcode = Opcode(0x6);
+    /// `ADDQH_R_W`.
+    pub const ADDQH_R_W: Opcode = Opcode(0x7);
+    /// `ADDQH_W`.
+    pub const ADDQH_W: Opcode = Opcode(0x8);
+    /// `ADDQ_PH`.
+    pub const ADDQ_PH: Opcode = Opcode(0x9);
+    /// `ADDQ_S_PH`.
+    pub const ADDQ_S_PH: Opcode = Opcode(0xa);
+    /// `ADDQ_S_W`.
+    pub const ADDQ_S_W: Opcode = Opcode(0xb);
+    /// `ADDR_PS64`.
+    pub const ADDR_PS64: Opcode = Opcode(0xc);
+    /// `ADDSC`.
+    pub const ADDSC: Opcode = Opcode(0xd);
+    /// `ADDS_A_B`.
+    pub const ADDS_A_B: Opcode = Opcode(0xe);
+    /// `ADDS_A_D`.
+    pub const ADDS_A_D: Opcode = Opcode(0xf);
+    /// `ADDS_A_H`.
+    pub const ADDS_A_H: Opcode = Opcode(0x10);
+    /// `ADDS_A_W`.
+    pub const ADDS_A_W: Opcode = Opcode(0x11);
+    /// `ADDS_S_B`.
+    pub const ADDS_S_B: Opcode = Opcode(0x12);
+    /// `ADDS_S_D`.
+    pub const ADDS_S_D: Opcode = Opcode(0x13);
+    /// `ADDS_S_H`.
+    pub const ADDS_S_H: Opcode = Opcode(0x14);
+    /// `ADDS_S_W`.
+    pub const ADDS_S_W: Opcode = Opcode(0x15);
+    /// `ADDS_U_B`.
+    pub const ADDS_U_B: Opcode = Opcode(0x16);
+    /// `ADDS_U_D`.
+    pub const ADDS_U_D: Opcode = Opcode(0x17);
+    /// `ADDS_U_H`.
+    pub const ADDS_U_H: Opcode = Opcode(0x18);
+    /// `ADDS_U_W`.
+    pub const ADDS_U_W: Opcode = Opcode(0x19);
+    /// `ADDUH_QB`.
+    pub const ADDUH_QB: Opcode = Opcode(0x1a);
+    /// `ADDUH_R_QB`.
+    pub const ADDUH_R_QB: Opcode = Opcode(0x1b);
+    /// `ADDU_PH`.
+    pub const ADDU_PH: Opcode = Opcode(0x1c);
+    /// `ADDU_QB`.
+    pub const ADDU_QB: Opcode = Opcode(0x1d);
+    /// `ADDU_S_PH`.
+    pub const ADDU_S_PH: Opcode = Opcode(0x1e);
+    /// `ADDU_S_QB`.
+    pub const ADDU_S_QB: Opcode = Opcode(0x1f);
+    /// `ADDVI_B`.
+    pub const ADDVI_B: Opcode = Opcode(0x20);
+    /// `ADDVI_D`.
+    pub const ADDVI_D: Opcode = Opcode(0x21);
+    /// `ADDVI_H`.
+    pub const ADDVI_H: Opcode = Opcode(0x22);
+    /// `ADDVI_W`.
+    pub const ADDVI_W: Opcode = Opcode(0x23);
+    /// `ADDV_B`.
+    pub const ADDV_B: Opcode = Opcode(0x24);
+    /// `ADDV_D`.
+    pub const ADDV_D: Opcode = Opcode(0x25);
+    /// `ADDV_H`.
+    pub const ADDV_H: Opcode = Opcode(0x26);
+    /// `ADDV_W`.
+    pub const ADDV_W: Opcode = Opcode(0x27);
+    /// `ADDWC`.
+    pub const ADDWC: Opcode = Opcode(0x28);
+    /// `ADD_A_B`.
+    pub const ADD_A_B: Opcode = Opcode(0x29);
+    /// `ADD_A_D`.
+    pub const ADD_A_D: Opcode = Opcode(0x2a);
+    /// `ADD_A_H`.
+    pub const ADD_A_H: Opcode = Opcode(0x2b);
+    /// `ADD_A_W`.
+    pub const ADD_A_W: Opcode = Opcode(0x2c);
+    /// `ADDi`.
+    pub const ADDI: Opcode = Opcode(0x2d);
+    /// `ADDiu`.
+    pub const ADDIU: Opcode = Opcode(0x2e);
+    /// `ADDu`.
+    pub const ADDU: Opcode = Opcode(0x2f);
+    /// `ALIGN`.
+    pub const ALIGN: Opcode = Opcode(0x30);
+    /// `ALUIPC`.
+    pub const ALUIPC: Opcode = Opcode(0x31);
+    /// `AND`.
+    pub const AND: Opcode = Opcode(0x32);
+    /// `ANDI_B`.
+    pub const ANDI_B: Opcode = Opcode(0x33);
+    /// `AND_V`.
+    pub const AND_V: Opcode = Opcode(0x34);
+    /// `ANDi`.
+    pub const ANDI: Opcode = Opcode(0x35);
+    /// `APPEND`.
+    pub const APPEND: Opcode = Opcode(0x36);
+    /// `ASUB_S_B`.
+    pub const ASUB_S_B: Opcode = Opcode(0x37);
+    /// `ASUB_S_D`.
+    pub const ASUB_S_D: Opcode = Opcode(0x38);
+    /// `ASUB_S_H`.
+    pub const ASUB_S_H: Opcode = Opcode(0x39);
+    /// `ASUB_S_W`.
+    pub const ASUB_S_W: Opcode = Opcode(0x3a);
+    /// `ASUB_U_B`.
+    pub const ASUB_U_B: Opcode = Opcode(0x3b);
+    /// `ASUB_U_D`.
+    pub const ASUB_U_D: Opcode = Opcode(0x3c);
+    /// `ASUB_U_H`.
+    pub const ASUB_U_H: Opcode = Opcode(0x3d);
+    /// `ASUB_U_W`.
+    pub const ASUB_U_W: Opcode = Opcode(0x3e);
+    /// `AUI`.
+    pub const AUI: Opcode = Opcode(0x3f);
+    /// `AUIPC`.
+    pub const AUIPC: Opcode = Opcode(0x40);
+    /// `AVER_S_B`.
+    pub const AVER_S_B: Opcode = Opcode(0x41);
+    /// `AVER_S_D`.
+    pub const AVER_S_D: Opcode = Opcode(0x42);
+    /// `AVER_S_H`.
+    pub const AVER_S_H: Opcode = Opcode(0x43);
+    /// `AVER_S_W`.
+    pub const AVER_S_W: Opcode = Opcode(0x44);
+    /// `AVER_U_B`.
+    pub const AVER_U_B: Opcode = Opcode(0x45);
+    /// `AVER_U_D`.
+    pub const AVER_U_D: Opcode = Opcode(0x46);
+    /// `AVER_U_H`.
+    pub const AVER_U_H: Opcode = Opcode(0x47);
+    /// `AVER_U_W`.
+    pub const AVER_U_W: Opcode = Opcode(0x48);
+    /// `AVE_S_B`.
+    pub const AVE_S_B: Opcode = Opcode(0x49);
+    /// `AVE_S_D`.
+    pub const AVE_S_D: Opcode = Opcode(0x4a);
+    /// `AVE_S_H`.
+    pub const AVE_S_H: Opcode = Opcode(0x4b);
+    /// `AVE_S_W`.
+    pub const AVE_S_W: Opcode = Opcode(0x4c);
+    /// `AVE_U_B`.
+    pub const AVE_U_B: Opcode = Opcode(0x4d);
+    /// `AVE_U_D`.
+    pub const AVE_U_D: Opcode = Opcode(0x4e);
+    /// `AVE_U_H`.
+    pub const AVE_U_H: Opcode = Opcode(0x4f);
+    /// `AVE_U_W`.
+    pub const AVE_U_W: Opcode = Opcode(0x50);
+    /// `BADDu`.
+    pub const BADDU: Opcode = Opcode(0x51);
+    /// `BAL`.
+    pub const BAL: Opcode = Opcode(0x52);
+    /// `BALC`.
+    pub const BALC: Opcode = Opcode(0x53);
+    /// `BALIGN`.
+    pub const BALIGN: Opcode = Opcode(0x54);
+    /// `BBIT0`.
+    pub const BBIT0: Opcode = Opcode(0x55);
+    /// `BBIT032`.
+    pub const BBIT032: Opcode = Opcode(0x56);
+    /// `BBIT1`.
+    pub const BBIT1: Opcode = Opcode(0x57);
+    /// `BBIT132`.
+    pub const BBIT132: Opcode = Opcode(0x58);
+    /// `BC`.
+    pub const BC: Opcode = Opcode(0x59);
+    /// `BC1EQZ`.
+    pub const BC1EQZ: Opcode = Opcode(0x5a);
+    /// `BC1F`.
+    pub const BC1F: Opcode = Opcode(0x5b);
+    /// `BC1FL`.
+    pub const BC1FL: Opcode = Opcode(0x5c);
+    /// `BC1NEZ`.
+    pub const BC1NEZ: Opcode = Opcode(0x5d);
+    /// `BC1T`.
+    pub const BC1T: Opcode = Opcode(0x5e);
+    /// `BC1TL`.
+    pub const BC1TL: Opcode = Opcode(0x5f);
+    /// `BC2EQZ`.
+    pub const BC2EQZ: Opcode = Opcode(0x60);
+    /// `BC2NEZ`.
+    pub const BC2NEZ: Opcode = Opcode(0x61);
+    /// `BCLRI_B`.
+    pub const BCLRI_B: Opcode = Opcode(0x62);
+    /// `BCLRI_D`.
+    pub const BCLRI_D: Opcode = Opcode(0x63);
+    /// `BCLRI_H`.
+    pub const BCLRI_H: Opcode = Opcode(0x64);
+    /// `BCLRI_W`.
+    pub const BCLRI_W: Opcode = Opcode(0x65);
+    /// `BCLR_B`.
+    pub const BCLR_B: Opcode = Opcode(0x66);
+    /// `BCLR_D`.
+    pub const BCLR_D: Opcode = Opcode(0x67);
+    /// `BCLR_H`.
+    pub const BCLR_H: Opcode = Opcode(0x68);
+    /// `BCLR_W`.
+    pub const BCLR_W: Opcode = Opcode(0x69);
+    /// `BEQ`.
+    pub const BEQ: Opcode = Opcode(0x6a);
+    /// `BEQC`.
+    pub const BEQC: Opcode = Opcode(0x6b);
+    /// `BEQC64`.
+    pub const BEQC64: Opcode = Opcode(0x6c);
+    /// `BEQL`.
+    pub const BEQL: Opcode = Opcode(0x6d);
+    /// `BEQZALC`.
+    pub const BEQZALC: Opcode = Opcode(0x6e);
+    /// `BEQZC`.
+    pub const BEQZC: Opcode = Opcode(0x6f);
+    /// `BEQZC64`.
+    pub const BEQZC64: Opcode = Opcode(0x70);
+    /// `BGEC`.
+    pub const BGEC: Opcode = Opcode(0x71);
+    /// `BGEC64`.
+    pub const BGEC64: Opcode = Opcode(0x72);
+    /// `BGEUC`.
+    pub const BGEUC: Opcode = Opcode(0x73);
+    /// `BGEUC64`.
+    pub const BGEUC64: Opcode = Opcode(0x74);
+    /// `BGEZ`.
+    pub const BGEZ: Opcode = Opcode(0x75);
+    /// `BGEZAL`.
+    pub const BGEZAL: Opcode = Opcode(0x76);
+    /// `BGEZALC`.
+    pub const BGEZALC: Opcode = Opcode(0x77);
+    /// `BGEZALL`.
+    pub const BGEZALL: Opcode = Opcode(0x78);
+    /// `BGEZC`.
+    pub const BGEZC: Opcode = Opcode(0x79);
+    /// `BGEZC_MMR6`.
+    pub const BGEZC_MMR6: Opcode = Opcode(0x7a);
+    /// `BGEZL`.
+    pub const BGEZL: Opcode = Opcode(0x7b);
+    /// `BGTZ`.
+    pub const BGTZ: Opcode = Opcode(0x7c);
+    /// `BGTZALC`.
+    pub const BGTZALC: Opcode = Opcode(0x7d);
+    /// `BGTZC`.
+    pub const BGTZC: Opcode = Opcode(0x7e);
+    /// `BGTZC64`.
+    pub const BGTZC64: Opcode = Opcode(0x7f);
+    /// `BGTZC_MMR6`.
+    pub const BGTZC_MMR6: Opcode = Opcode(0x80);
+    /// `BGTZL`.
+    pub const BGTZL: Opcode = Opcode(0x81);
+    /// `BINSLI_B`.
+    pub const BINSLI_B: Opcode = Opcode(0x82);
+    /// `BINSLI_D`.
+    pub const BINSLI_D: Opcode = Opcode(0x83);
+    /// `BINSLI_H`.
+    pub const BINSLI_H: Opcode = Opcode(0x84);
+    /// `BINSLI_W`.
+    pub const BINSLI_W: Opcode = Opcode(0x85);
+    /// `BINSL_B`.
+    pub const BINSL_B: Opcode = Opcode(0x86);
+    /// `BINSL_D`.
+    pub const BINSL_D: Opcode = Opcode(0x87);
+    /// `BINSL_H`.
+    pub const BINSL_H: Opcode = Opcode(0x88);
+    /// `BINSL_W`.
+    pub const BINSL_W: Opcode = Opcode(0x89);
+    /// `BINSRI_B`.
+    pub const BINSRI_B: Opcode = Opcode(0x8a);
+    /// `BINSRI_D`.
+    pub const BINSRI_D: Opcode = Opcode(0x8b);
+    /// `BINSRI_H`.
+    pub const BINSRI_H: Opcode = Opcode(0x8c);
+    /// `BINSRI_W`.
+    pub const BINSRI_W: Opcode = Opcode(0x8d);
+    /// `BINSR_B`.
+    pub const BINSR_B: Opcode = Opcode(0x8e);
+    /// `BINSR_D`.
+    pub const BINSR_D: Opcode = Opcode(0x8f);
+    /// `BINSR_H`.
+    pub const BINSR_H: Opcode = Opcode(0x90);
+    /// `BINSR_W`.
+    pub const BINSR_W: Opcode = Opcode(0x91);
+    /// `BITREV`.
+    pub const BITREV: Opcode = Opcode(0x92);
+    /// `BITSWAP`.
+    pub const BITSWAP: Opcode = Opcode(0x93);
+    /// `BLEZ`.
+    pub const BLEZ: Opcode = Opcode(0x94);
+    /// `BLEZALC`.
+    pub const BLEZALC: Opcode = Opcode(0x95);
+    /// `BLEZC`.
+    pub const BLEZC: Opcode = Opcode(0x96);
+    /// `BLEZC64`.
+    pub const BLEZC64: Opcode = Opcode(0x97);
+    /// `BLEZC_MMR6`.
+    pub const BLEZC_MMR6: Opcode = Opcode(0x98);
+    /// `BLEZL`.
+    pub const BLEZL: Opcode = Opcode(0x99);
+    /// `BLTC`.
+    pub const BLTC: Opcode = Opcode(0x9a);
+    /// `BLTC64`.
+    pub const BLTC64: Opcode = Opcode(0x9b);
+    /// `BLTUC`.
+    pub const BLTUC: Opcode = Opcode(0x9c);
+    /// `BLTUC64`.
+    pub const BLTUC64: Opcode = Opcode(0x9d);
+    /// `BLTZ`.
+    pub const BLTZ: Opcode = Opcode(0x9e);
+    /// `BLTZAL`.
+    pub const BLTZAL: Opcode = Opcode(0x9f);
+    /// `BLTZALC`.
+    pub const BLTZALC: Opcode = Opcode(0xa0);
+    /// `BLTZALL`.
+    pub const BLTZALL: Opcode = Opcode(0xa1);
+    /// `BLTZC`.
+    pub const BLTZC: Opcode = Opcode(0xa2);
+    /// `BLTZC_MMR6`.
+    pub const BLTZC_MMR6: Opcode = Opcode(0xa3);
+    /// `BLTZL`.
+    pub const BLTZL: Opcode = Opcode(0xa4);
+    /// `BMNZI_B`.
+    pub const BMNZI_B: Opcode = Opcode(0xa5);
+    /// `BMNZ_V`.
+    pub const BMNZ_V: Opcode = Opcode(0xa6);
+    /// `BMZI_B`.
+    pub const BMZI_B: Opcode = Opcode(0xa7);
+    /// `BMZ_V`.
+    pub const BMZ_V: Opcode = Opcode(0xa8);
+    /// `BNE`.
+    pub const BNE: Opcode = Opcode(0xa9);
+    /// `BNEC`.
+    pub const BNEC: Opcode = Opcode(0xaa);
+    /// `BNEC64`.
+    pub const BNEC64: Opcode = Opcode(0xab);
+    /// `BNEGI_B`.
+    pub const BNEGI_B: Opcode = Opcode(0xac);
+    /// `BNEGI_D`.
+    pub const BNEGI_D: Opcode = Opcode(0xad);
+    /// `BNEGI_H`.
+    pub const BNEGI_H: Opcode = Opcode(0xae);
+    /// `BNEGI_W`.
+    pub const BNEGI_W: Opcode = Opcode(0xaf);
+    /// `BNEG_B`.
+    pub const BNEG_B: Opcode = Opcode(0xb0);
+    /// `BNEG_D`.
+    pub const BNEG_D: Opcode = Opcode(0xb1);
+    /// `BNEG_H`.
+    pub const BNEG_H: Opcode = Opcode(0xb2);
+    /// `BNEG_W`.
+    pub const BNEG_W: Opcode = Opcode(0xb3);
+    /// `BNEL`.
+    pub const BNEL: Opcode = Opcode(0xb4);
+    /// `BNEZALC`.
+    pub const BNEZALC: Opcode = Opcode(0xb5);
+    /// `BNEZC`.
+    pub const BNEZC: Opcode = Opcode(0xb6);
+    /// `BNEZC64`.
+    pub const BNEZC64: Opcode = Opcode(0xb7);
+    /// `BNVC`.
+    pub const BNVC: Opcode = Opcode(0xb8);
+    /// `BNZ_B`.
+    pub const BNZ_B: Opcode = Opcode(0xb9);
+    /// `BNZ_D`.
+    pub const BNZ_D: Opcode = Opcode(0xba);
+    /// `BNZ_H`.
+    pub const BNZ_H: Opcode = Opcode(0xbb);
+    /// `BNZ_V`.
+    pub const BNZ_V: Opcode = Opcode(0xbc);
+    /// `BNZ_W`.
+    pub const BNZ_W: Opcode = Opcode(0xbd);
+    /// `BOVC`.
+    pub const BOVC: Opcode = Opcode(0xbe);
+    /// `BPOSGE32`.
+    pub const BPOSGE32: Opcode = Opcode(0xbf);
+    /// `BREAK`.
+    pub const BREAK: Opcode = Opcode(0xc0);
+    /// `BSELI_B`.
+    pub const BSELI_B: Opcode = Opcode(0xc1);
+    /// `BSEL_V`.
+    pub const BSEL_V: Opcode = Opcode(0xc2);
+    /// `BSETI_B`.
+    pub const BSETI_B: Opcode = Opcode(0xc3);
+    /// `BSETI_D`.
+    pub const BSETI_D: Opcode = Opcode(0xc4);
+    /// `BSETI_H`.
+    pub const BSETI_H: Opcode = Opcode(0xc5);
+    /// `BSETI_W`.
+    pub const BSETI_W: Opcode = Opcode(0xc6);
+    /// `BSET_B`.
+    pub const BSET_B: Opcode = Opcode(0xc7);
+    /// `BSET_D`.
+    pub const BSET_D: Opcode = Opcode(0xc8);
+    /// `BSET_H`.
+    pub const BSET_H: Opcode = Opcode(0xc9);
+    /// `BSET_W`.
+    pub const BSET_W: Opcode = Opcode(0xca);
+    /// `BZ_B`.
+    pub const BZ_B: Opcode = Opcode(0xcb);
+    /// `BZ_D`.
+    pub const BZ_D: Opcode = Opcode(0xcc);
+    /// `BZ_H`.
+    pub const BZ_H: Opcode = Opcode(0xcd);
+    /// `BZ_V`.
+    pub const BZ_V: Opcode = Opcode(0xce);
+    /// `BZ_W`.
+    pub const BZ_W: Opcode = Opcode(0xcf);
+    /// `CACHE`.
+    pub const CACHE: Opcode = Opcode(0xd0);
+    /// `CACHEE`.
+    pub const CACHEE: Opcode = Opcode(0xd1);
+    /// `CACHE_R6`.
+    pub const CACHE_R6: Opcode = Opcode(0xd2);
+    /// `CEIL_L_D64`.
+    pub const CEIL_L_D64: Opcode = Opcode(0xd3);
+    /// `CEIL_L_S`.
+    pub const CEIL_L_S: Opcode = Opcode(0xd4);
+    /// `CEIL_W_D32`.
+    pub const CEIL_W_D32: Opcode = Opcode(0xd5);
+    /// `CEIL_W_D64`.
+    pub const CEIL_W_D64: Opcode = Opcode(0xd6);
+    /// `CEIL_W_S`.
+    pub const CEIL_W_S: Opcode = Opcode(0xd7);
+    /// `CEQI_B`.
+    pub const CEQI_B: Opcode = Opcode(0xd8);
+    /// `CEQI_D`.
+    pub const CEQI_D: Opcode = Opcode(0xd9);
+    /// `CEQI_H`.
+    pub const CEQI_H: Opcode = Opcode(0xda);
+    /// `CEQI_W`.
+    pub const CEQI_W: Opcode = Opcode(0xdb);
+    /// `CEQ_B`.
+    pub const CEQ_B: Opcode = Opcode(0xdc);
+    /// `CEQ_D`.
+    pub const CEQ_D: Opcode = Opcode(0xdd);
+    /// `CEQ_H`.
+    pub const CEQ_H: Opcode = Opcode(0xde);
+    /// `CEQ_W`.
+    pub const CEQ_W: Opcode = Opcode(0xdf);
+    /// `CFC1`.
+    pub const CFC1: Opcode = Opcode(0xe0);
+    /// `CFCMSA`.
+    pub const CFCMSA: Opcode = Opcode(0xe1);
+    /// `CINS`.
+    pub const CINS: Opcode = Opcode(0xe2);
+    /// `CINS32`.
+    pub const CINS32: Opcode = Opcode(0xe3);
+    /// `CLASS_D`.
+    pub const CLASS_D: Opcode = Opcode(0xe4);
+    /// `CLASS_S`.
+    pub const CLASS_S: Opcode = Opcode(0xe5);
+    /// `CLEI_S_B`.
+    pub const CLEI_S_B: Opcode = Opcode(0xe6);
+    /// `CLEI_S_D`.
+    pub const CLEI_S_D: Opcode = Opcode(0xe7);
+    /// `CLEI_S_H`.
+    pub const CLEI_S_H: Opcode = Opcode(0xe8);
+    /// `CLEI_S_W`.
+    pub const CLEI_S_W: Opcode = Opcode(0xe9);
+    /// `CLEI_U_B`.
+    pub const CLEI_U_B: Opcode = Opcode(0xea);
+    /// `CLEI_U_D`.
+    pub const CLEI_U_D: Opcode = Opcode(0xeb);
+    /// `CLEI_U_H`.
+    pub const CLEI_U_H: Opcode = Opcode(0xec);
+    /// `CLEI_U_W`.
+    pub const CLEI_U_W: Opcode = Opcode(0xed);
+    /// `CLE_S_B`.
+    pub const CLE_S_B: Opcode = Opcode(0xee);
+    /// `CLE_S_D`.
+    pub const CLE_S_D: Opcode = Opcode(0xef);
+    /// `CLE_S_H`.
+    pub const CLE_S_H: Opcode = Opcode(0xf0);
+    /// `CLE_S_W`.
+    pub const CLE_S_W: Opcode = Opcode(0xf1);
+    /// `CLE_U_B`.
+    pub const CLE_U_B: Opcode = Opcode(0xf2);
+    /// `CLE_U_D`.
+    pub const CLE_U_D: Opcode = Opcode(0xf3);
+    /// `CLE_U_H`.
+    pub const CLE_U_H: Opcode = Opcode(0xf4);
+    /// `CLE_U_W`.
+    pub const CLE_U_W: Opcode = Opcode(0xf5);
+    /// `CLO`.
+    pub const CLO: Opcode = Opcode(0xf6);
+    /// `CLO_R6`.
+    pub const CLO_R6: Opcode = Opcode(0xf7);
+    /// `CLTI_S_B`.
+    pub const CLTI_S_B: Opcode = Opcode(0xf8);
+    /// `CLTI_S_D`.
+    pub const CLTI_S_D: Opcode = Opcode(0xf9);
+    /// `CLTI_S_H`.
+    pub const CLTI_S_H: Opcode = Opcode(0xfa);
+    /// `CLTI_S_W`.
+    pub const CLTI_S_W: Opcode = Opcode(0xfb);
+    /// `CLTI_U_B`.
+    pub const CLTI_U_B: Opcode = Opcode(0xfc);
+    /// `CLTI_U_D`.
+    pub const CLTI_U_D: Opcode = Opcode(0xfd);
+    /// `CLTI_U_H`.
+    pub const CLTI_U_H: Opcode = Opcode(0xfe);
+    /// `CLTI_U_W`.
+    pub const CLTI_U_W: Opcode = Opcode(0xff);
+    /// `CLT_S_B`.
+    pub const CLT_S_B: Opcode = Opcode(0x100);
+    /// `CLT_S_D`.
+    pub const CLT_S_D: Opcode = Opcode(0x101);
+    /// `CLT_S_H`.
+    pub const CLT_S_H: Opcode = Opcode(0x102);
+    /// `CLT_S_W`.
+    pub const CLT_S_W: Opcode = Opcode(0x103);
+    /// `CLT_U_B`.
+    pub const CLT_U_B: Opcode = Opcode(0x104);
+    /// `CLT_U_D`.
+    pub const CLT_U_D: Opcode = Opcode(0x105);
+    /// `CLT_U_H`.
+    pub const CLT_U_H: Opcode = Opcode(0x106);
+    /// `CLT_U_W`.
+    pub const CLT_U_W: Opcode = Opcode(0x107);
+    /// `CLZ`.
+    pub const CLZ: Opcode = Opcode(0x108);
+    /// `CLZ_R6`.
+    pub const CLZ_R6: Opcode = Opcode(0x109);
+    /// `CMPGDU_EQ_QB`.
+    pub const CMPGDU_EQ_QB: Opcode = Opcode(0x10a);
+    /// `CMPGDU_LE_QB`.
+    pub const CMPGDU_LE_QB: Opcode = Opcode(0x10b);
+    /// `CMPGDU_LT_QB`.
+    pub const CMPGDU_LT_QB: Opcode = Opcode(0x10c);
+    /// `CMPGU_EQ_QB`.
+    pub const CMPGU_EQ_QB: Opcode = Opcode(0x10d);
+    /// `CMPGU_LE_QB`.
+    pub const CMPGU_LE_QB: Opcode = Opcode(0x10e);
+    /// `CMPGU_LT_QB`.
+    pub const CMPGU_LT_QB: Opcode = Opcode(0x10f);
+    /// `CMPU_EQ_QB`.
+    pub const CMPU_EQ_QB: Opcode = Opcode(0x110);
+    /// `CMPU_LE_QB`.
+    pub const CMPU_LE_QB: Opcode = Opcode(0x111);
+    /// `CMPU_LT_QB`.
+    pub const CMPU_LT_QB: Opcode = Opcode(0x112);
+    /// `CMP_EQ_D`.
+    pub const CMP_EQ_D: Opcode = Opcode(0x113);
+    /// `CMP_EQ_PH`.
+    pub const CMP_EQ_PH: Opcode = Opcode(0x114);
+    /// `CMP_EQ_S`.
+    pub const CMP_EQ_S: Opcode = Opcode(0x115);
+    /// `CMP_F_D`.
+    pub const CMP_F_D: Opcode = Opcode(0x116);
+    /// `CMP_F_S`.
+    pub const CMP_F_S: Opcode = Opcode(0x117);
+    /// `CMP_LE_D`.
+    pub const CMP_LE_D: Opcode = Opcode(0x118);
+    /// `CMP_LE_PH`.
+    pub const CMP_LE_PH: Opcode = Opcode(0x119);
+    /// `CMP_LE_S`.
+    pub const CMP_LE_S: Opcode = Opcode(0x11a);
+    /// `CMP_LT_D`.
+    pub const CMP_LT_D: Opcode = Opcode(0x11b);
+    /// `CMP_LT_PH`.
+    pub const CMP_LT_PH: Opcode = Opcode(0x11c);
+    /// `CMP_LT_S`.
+    pub const CMP_LT_S: Opcode = Opcode(0x11d);
+    /// `CMP_SAF_D`.
+    pub const CMP_SAF_D: Opcode = Opcode(0x11e);
+    /// `CMP_SAF_S`.
+    pub const CMP_SAF_S: Opcode = Opcode(0x11f);
+    /// `CMP_SEQ_D`.
+    pub const CMP_SEQ_D: Opcode = Opcode(0x120);
+    /// `CMP_SEQ_S`.
+    pub const CMP_SEQ_S: Opcode = Opcode(0x121);
+    /// `CMP_SLE_D`.
+    pub const CMP_SLE_D: Opcode = Opcode(0x122);
+    /// `CMP_SLE_S`.
+    pub const CMP_SLE_S: Opcode = Opcode(0x123);
+    /// `CMP_SLT_D`.
+    pub const CMP_SLT_D: Opcode = Opcode(0x124);
+    /// `CMP_SLT_S`.
+    pub const CMP_SLT_S: Opcode = Opcode(0x125);
+    /// `CMP_SUEQ_D`.
+    pub const CMP_SUEQ_D: Opcode = Opcode(0x126);
+    /// `CMP_SUEQ_S`.
+    pub const CMP_SUEQ_S: Opcode = Opcode(0x127);
+    /// `CMP_SULE_D`.
+    pub const CMP_SULE_D: Opcode = Opcode(0x128);
+    /// `CMP_SULE_S`.
+    pub const CMP_SULE_S: Opcode = Opcode(0x129);
+    /// `CMP_SULT_D`.
+    pub const CMP_SULT_D: Opcode = Opcode(0x12a);
+    /// `CMP_SULT_S`.
+    pub const CMP_SULT_S: Opcode = Opcode(0x12b);
+    /// `CMP_SUN_D`.
+    pub const CMP_SUN_D: Opcode = Opcode(0x12c);
+    /// `CMP_SUN_S`.
+    pub const CMP_SUN_S: Opcode = Opcode(0x12d);
+    /// `CMP_UEQ_D`.
+    pub const CMP_UEQ_D: Opcode = Opcode(0x12e);
+    /// `CMP_UEQ_S`.
+    pub const CMP_UEQ_S: Opcode = Opcode(0x12f);
+    /// `CMP_ULE_D`.
+    pub const CMP_ULE_D: Opcode = Opcode(0x130);
+    /// `CMP_ULE_S`.
+    pub const CMP_ULE_S: Opcode = Opcode(0x131);
+    /// `CMP_ULT_D`.
+    pub const CMP_ULT_D: Opcode = Opcode(0x132);
+    /// `CMP_ULT_S`.
+    pub const CMP_ULT_S: Opcode = Opcode(0x133);
+    /// `CMP_UN_D`.
+    pub const CMP_UN_D: Opcode = Opcode(0x134);
+    /// `CMP_UN_S`.
+    pub const CMP_UN_S: Opcode = Opcode(0x135);
+    /// `COPY_S_B`.
+    pub const COPY_S_B: Opcode = Opcode(0x136);
+    /// `COPY_S_D`.
+    pub const COPY_S_D: Opcode = Opcode(0x137);
+    /// `COPY_S_H`.
+    pub const COPY_S_H: Opcode = Opcode(0x138);
+    /// `COPY_S_W`.
+    pub const COPY_S_W: Opcode = Opcode(0x139);
+    /// `COPY_U_B`.
+    pub const COPY_U_B: Opcode = Opcode(0x13a);
+    /// `COPY_U_H`.
+    pub const COPY_U_H: Opcode = Opcode(0x13b);
+    /// `COPY_U_W`.
+    pub const COPY_U_W: Opcode = Opcode(0x13c);
+    /// `CRC32B`.
+    pub const CRC32B: Opcode = Opcode(0x13d);
+    /// `CRC32CB`.
+    pub const CRC32CB: Opcode = Opcode(0x13e);
+    /// `CRC32CD`.
+    pub const CRC32CD: Opcode = Opcode(0x13f);
+    /// `CRC32CH`.
+    pub const CRC32CH: Opcode = Opcode(0x140);
+    /// `CRC32CW`.
+    pub const CRC32CW: Opcode = Opcode(0x141);
+    /// `CRC32D`.
+    pub const CRC32D: Opcode = Opcode(0x142);
+    /// `CRC32H`.
+    pub const CRC32H: Opcode = Opcode(0x143);
+    /// `CRC32W`.
+    pub const CRC32W: Opcode = Opcode(0x144);
+    /// `CTC1`.
+    pub const CTC1: Opcode = Opcode(0x145);
+    /// `CTCMSA`.
+    pub const CTCMSA: Opcode = Opcode(0x146);
+    /// `CVT_D32_S`.
+    pub const CVT_D32_S: Opcode = Opcode(0x147);
+    /// `CVT_D32_W`.
+    pub const CVT_D32_W: Opcode = Opcode(0x148);
+    /// `CVT_D64_L`.
+    pub const CVT_D64_L: Opcode = Opcode(0x149);
+    /// `CVT_D64_S`.
+    pub const CVT_D64_S: Opcode = Opcode(0x14a);
+    /// `CVT_D64_W`.
+    pub const CVT_D64_W: Opcode = Opcode(0x14b);
+    /// `CVT_L_D64`.
+    pub const CVT_L_D64: Opcode = Opcode(0x14c);
+    /// `CVT_L_S`.
+    pub const CVT_L_S: Opcode = Opcode(0x14d);
+    /// `CVT_PS_PW64`.
+    pub const CVT_PS_PW64: Opcode = Opcode(0x14e);
+    /// `CVT_PS_S64`.
+    pub const CVT_PS_S64: Opcode = Opcode(0x14f);
+    /// `CVT_PW_PS64`.
+    pub const CVT_PW_PS64: Opcode = Opcode(0x150);
+    /// `CVT_S_D32`.
+    pub const CVT_S_D32: Opcode = Opcode(0x151);
+    /// `CVT_S_D64`.
+    pub const CVT_S_D64: Opcode = Opcode(0x152);
+    /// `CVT_S_L`.
+    pub const CVT_S_L: Opcode = Opcode(0x153);
+    /// `CVT_S_PL64`.
+    pub const CVT_S_PL64: Opcode = Opcode(0x154);
+    /// `CVT_S_PU64`.
+    pub const CVT_S_PU64: Opcode = Opcode(0x155);
+    /// `CVT_S_W`.
+    pub const CVT_S_W: Opcode = Opcode(0x156);
+    /// `CVT_W_D32`.
+    pub const CVT_W_D32: Opcode = Opcode(0x157);
+    /// `CVT_W_D64`.
+    pub const CVT_W_D64: Opcode = Opcode(0x158);
+    /// `CVT_W_S`.
+    pub const CVT_W_S: Opcode = Opcode(0x159);
+    /// `C_EQ_D32`.
+    pub const C_EQ_D32: Opcode = Opcode(0x15a);
+    /// `C_EQ_D64`.
+    pub const C_EQ_D64: Opcode = Opcode(0x15b);
+    /// `C_EQ_D64_MM`.
+    pub const C_EQ_D64_MM: Opcode = Opcode(0x15c);
+    /// `C_EQ_S`.
+    pub const C_EQ_S: Opcode = Opcode(0x15d);
+    /// `C_F_D32`.
+    pub const C_F_D32: Opcode = Opcode(0x15e);
+    /// `C_F_D64`.
+    pub const C_F_D64: Opcode = Opcode(0x15f);
+    /// `C_F_D64_MM`.
+    pub const C_F_D64_MM: Opcode = Opcode(0x160);
+    /// `C_F_S`.
+    pub const C_F_S: Opcode = Opcode(0x161);
+    /// `C_LE_D32`.
+    pub const C_LE_D32: Opcode = Opcode(0x162);
+    /// `C_LE_D64`.
+    pub const C_LE_D64: Opcode = Opcode(0x163);
+    /// `C_LE_D64_MM`.
+    pub const C_LE_D64_MM: Opcode = Opcode(0x164);
+    /// `C_LE_S`.
+    pub const C_LE_S: Opcode = Opcode(0x165);
+    /// `C_LT_D32`.
+    pub const C_LT_D32: Opcode = Opcode(0x166);
+    /// `C_LT_D64`.
+    pub const C_LT_D64: Opcode = Opcode(0x167);
+    /// `C_LT_D64_MM`.
+    pub const C_LT_D64_MM: Opcode = Opcode(0x168);
+    /// `C_LT_S`.
+    pub const C_LT_S: Opcode = Opcode(0x169);
+    /// `C_NGE_D32`.
+    pub const C_NGE_D32: Opcode = Opcode(0x16a);
+    /// `C_NGE_D64`.
+    pub const C_NGE_D64: Opcode = Opcode(0x16b);
+    /// `C_NGE_D64_MM`.
+    pub const C_NGE_D64_MM: Opcode = Opcode(0x16c);
+    /// `C_NGE_S`.
+    pub const C_NGE_S: Opcode = Opcode(0x16d);
+    /// `C_NGLE_D32`.
+    pub const C_NGLE_D32: Opcode = Opcode(0x16e);
+    /// `C_NGLE_D64`.
+    pub const C_NGLE_D64: Opcode = Opcode(0x16f);
+    /// `C_NGLE_D64_MM`.
+    pub const C_NGLE_D64_MM: Opcode = Opcode(0x170);
+    /// `C_NGLE_S`.
+    pub const C_NGLE_S: Opcode = Opcode(0x171);
+    /// `C_NGL_D32`.
+    pub const C_NGL_D32: Opcode = Opcode(0x172);
+    /// `C_NGL_D64`.
+    pub const C_NGL_D64: Opcode = Opcode(0x173);
+    /// `C_NGL_D64_MM`.
+    pub const C_NGL_D64_MM: Opcode = Opcode(0x174);
+    /// `C_NGL_S`.
+    pub const C_NGL_S: Opcode = Opcode(0x175);
+    /// `C_NGT_D32`.
+    pub const C_NGT_D32: Opcode = Opcode(0x176);
+    /// `C_NGT_D64`.
+    pub const C_NGT_D64: Opcode = Opcode(0x177);
+    /// `C_NGT_D64_MM`.
+    pub const C_NGT_D64_MM: Opcode = Opcode(0x178);
+    /// `C_NGT_S`.
+    pub const C_NGT_S: Opcode = Opcode(0x179);
+    /// `C_OLE_D32`.
+    pub const C_OLE_D32: Opcode = Opcode(0x17a);
+    /// `C_OLE_D64`.
+    pub const C_OLE_D64: Opcode = Opcode(0x17b);
+    /// `C_OLE_D64_MM`.
+    pub const C_OLE_D64_MM: Opcode = Opcode(0x17c);
+    /// `C_OLE_S`.
+    pub const C_OLE_S: Opcode = Opcode(0x17d);
+    /// `C_OLT_D32`.
+    pub const C_OLT_D32: Opcode = Opcode(0x17e);
+    /// `C_OLT_D64`.
+    pub const C_OLT_D64: Opcode = Opcode(0x17f);
+    /// `C_OLT_D64_MM`.
+    pub const C_OLT_D64_MM: Opcode = Opcode(0x180);
+    /// `C_OLT_S`.
+    pub const C_OLT_S: Opcode = Opcode(0x181);
+    /// `C_SEQ_D32`.
+    pub const C_SEQ_D32: Opcode = Opcode(0x182);
+    /// `C_SEQ_D64`.
+    pub const C_SEQ_D64: Opcode = Opcode(0x183);
+    /// `C_SEQ_D64_MM`.
+    pub const C_SEQ_D64_MM: Opcode = Opcode(0x184);
+    /// `C_SEQ_S`.
+    pub const C_SEQ_S: Opcode = Opcode(0x185);
+    /// `C_SF_D32`.
+    pub const C_SF_D32: Opcode = Opcode(0x186);
+    /// `C_SF_D64`.
+    pub const C_SF_D64: Opcode = Opcode(0x187);
+    /// `C_SF_D64_MM`.
+    pub const C_SF_D64_MM: Opcode = Opcode(0x188);
+    /// `C_SF_S`.
+    pub const C_SF_S: Opcode = Opcode(0x189);
+    /// `C_UEQ_D32`.
+    pub const C_UEQ_D32: Opcode = Opcode(0x18a);
+    /// `C_UEQ_D64`.
+    pub const C_UEQ_D64: Opcode = Opcode(0x18b);
+    /// `C_UEQ_D64_MM`.
+    pub const C_UEQ_D64_MM: Opcode = Opcode(0x18c);
+    /// `C_UEQ_S`.
+    pub const C_UEQ_S: Opcode = Opcode(0x18d);
+    /// `C_ULE_D32`.
+    pub const C_ULE_D32: Opcode = Opcode(0x18e);
+    /// `C_ULE_D64`.
+    pub const C_ULE_D64: Opcode = Opcode(0x18f);
+    /// `C_ULE_D64_MM`.
+    pub const C_ULE_D64_MM: Opcode = Opcode(0x190);
+    /// `C_ULE_S`.
+    pub const C_ULE_S: Opcode = Opcode(0x191);
+    /// `C_ULT_D32`.
+    pub const C_ULT_D32: Opcode = Opcode(0x192);
+    /// `C_ULT_D64`.
+    pub const C_ULT_D64: Opcode = Opcode(0x193);
+    /// `C_ULT_D64_MM`.
+    pub const C_ULT_D64_MM: Opcode = Opcode(0x194);
+    /// `C_ULT_S`.
+    pub const C_ULT_S: Opcode = Opcode(0x195);
+    /// `C_UN_D32`.
+    pub const C_UN_D32: Opcode = Opcode(0x196);
+    /// `C_UN_D64`.
+    pub const C_UN_D64: Opcode = Opcode(0x197);
+    /// `C_UN_D64_MM`.
+    pub const C_UN_D64_MM: Opcode = Opcode(0x198);
+    /// `C_UN_S`.
+    pub const C_UN_S: Opcode = Opcode(0x199);
+    /// `DADD`.
+    pub const DADD: Opcode = Opcode(0x19a);
+    /// `DADDi`.
+    pub const DADDI: Opcode = Opcode(0x19b);
+    /// `DADDiu`.
+    pub const DADDIU: Opcode = Opcode(0x19c);
+    /// `DADDu`.
+    pub const DADDU: Opcode = Opcode(0x19d);
+    /// `DAHI`.
+    pub const DAHI: Opcode = Opcode(0x19e);
+    /// `DALIGN`.
+    pub const DALIGN: Opcode = Opcode(0x19f);
+    /// `DATI`.
+    pub const DATI: Opcode = Opcode(0x1a0);
+    /// `DAUI`.
+    pub const DAUI: Opcode = Opcode(0x1a1);
+    /// `DBITSWAP`.
+    pub const DBITSWAP: Opcode = Opcode(0x1a2);
+    /// `DCLO`.
+    pub const DCLO: Opcode = Opcode(0x1a3);
+    /// `DCLO_R6`.
+    pub const DCLO_R6: Opcode = Opcode(0x1a4);
+    /// `DCLZ`.
+    pub const DCLZ: Opcode = Opcode(0x1a5);
+    /// `DCLZ_R6`.
+    pub const DCLZ_R6: Opcode = Opcode(0x1a6);
+    /// `DDIV`.
+    pub const DDIV: Opcode = Opcode(0x1a7);
+    /// `DDIVU`.
+    pub const DDIVU: Opcode = Opcode(0x1a8);
+    /// `DERET`.
+    pub const DERET: Opcode = Opcode(0x1a9);
+    /// `DEXT`.
+    pub const DEXT: Opcode = Opcode(0x1aa);
+    /// `DEXTM`.
+    pub const DEXTM: Opcode = Opcode(0x1ab);
+    /// `DEXTU`.
+    pub const DEXTU: Opcode = Opcode(0x1ac);
+    /// `DI`.
+    pub const DI: Opcode = Opcode(0x1ad);
+    /// `DINS`.
+    pub const DINS: Opcode = Opcode(0x1ae);
+    /// `DINSM`.
+    pub const DINSM: Opcode = Opcode(0x1af);
+    /// `DINSU`.
+    pub const DINSU: Opcode = Opcode(0x1b0);
+    /// `DIV`.
+    pub const DIV: Opcode = Opcode(0x1b1);
+    /// `DIVU`.
+    pub const DIVU: Opcode = Opcode(0x1b2);
+    /// `DIV_S_B`.
+    pub const DIV_S_B: Opcode = Opcode(0x1b3);
+    /// `DIV_S_D`.
+    pub const DIV_S_D: Opcode = Opcode(0x1b4);
+    /// `DIV_S_H`.
+    pub const DIV_S_H: Opcode = Opcode(0x1b5);
+    /// `DIV_S_W`.
+    pub const DIV_S_W: Opcode = Opcode(0x1b6);
+    /// `DIV_U_B`.
+    pub const DIV_U_B: Opcode = Opcode(0x1b7);
+    /// `DIV_U_D`.
+    pub const DIV_U_D: Opcode = Opcode(0x1b8);
+    /// `DIV_U_H`.
+    pub const DIV_U_H: Opcode = Opcode(0x1b9);
+    /// `DIV_U_W`.
+    pub const DIV_U_W: Opcode = Opcode(0x1ba);
+    /// `DLSA`.
+    pub const DLSA: Opcode = Opcode(0x1bb);
+    /// `DLSA_R6`.
+    pub const DLSA_R6: Opcode = Opcode(0x1bc);
+    /// `DMFC0`.
+    pub const DMFC0: Opcode = Opcode(0x1bd);
+    /// `DMFC1`.
+    pub const DMFC1: Opcode = Opcode(0x1be);
+    /// `DMFC2`.
+    pub const DMFC2: Opcode = Opcode(0x1bf);
+    /// `DMFC2_OCTEON`.
+    pub const DMFC2_OCTEON: Opcode = Opcode(0x1c0);
+    /// `DMFGC0`.
+    pub const DMFGC0: Opcode = Opcode(0x1c1);
+    /// `DMOD`.
+    pub const DMOD: Opcode = Opcode(0x1c2);
+    /// `DMODU`.
+    pub const DMODU: Opcode = Opcode(0x1c3);
+    /// `DMT`.
+    pub const DMT: Opcode = Opcode(0x1c4);
+    /// `DMTC0`.
+    pub const DMTC0: Opcode = Opcode(0x1c5);
+    /// `DMTC1`.
+    pub const DMTC1: Opcode = Opcode(0x1c6);
+    /// `DMTC2`.
+    pub const DMTC2: Opcode = Opcode(0x1c7);
+    /// `DMTC2_OCTEON`.
+    pub const DMTC2_OCTEON: Opcode = Opcode(0x1c8);
+    /// `DMTGC0`.
+    pub const DMTGC0: Opcode = Opcode(0x1c9);
+    /// `DMUH`.
+    pub const DMUH: Opcode = Opcode(0x1ca);
+    /// `DMUHU`.
+    pub const DMUHU: Opcode = Opcode(0x1cb);
+    /// `DMUL`.
+    pub const DMUL: Opcode = Opcode(0x1cc);
+    /// `DMULT`.
+    pub const DMULT: Opcode = Opcode(0x1cd);
+    /// `DMULTu`.
+    pub const DMULTU: Opcode = Opcode(0x1ce);
+    /// `DMULU`.
+    pub const DMULU: Opcode = Opcode(0x1cf);
+    /// `DMUL_R6`.
+    pub const DMUL_R6: Opcode = Opcode(0x1d0);
+    /// `DOTP_S_D`.
+    pub const DOTP_S_D: Opcode = Opcode(0x1d1);
+    /// `DOTP_S_H`.
+    pub const DOTP_S_H: Opcode = Opcode(0x1d2);
+    /// `DOTP_S_W`.
+    pub const DOTP_S_W: Opcode = Opcode(0x1d3);
+    /// `DOTP_U_D`.
+    pub const DOTP_U_D: Opcode = Opcode(0x1d4);
+    /// `DOTP_U_H`.
+    pub const DOTP_U_H: Opcode = Opcode(0x1d5);
+    /// `DOTP_U_W`.
+    pub const DOTP_U_W: Opcode = Opcode(0x1d6);
+    /// `DPADD_S_D`.
+    pub const DPADD_S_D: Opcode = Opcode(0x1d7);
+    /// `DPADD_S_H`.
+    pub const DPADD_S_H: Opcode = Opcode(0x1d8);
+    /// `DPADD_S_W`.
+    pub const DPADD_S_W: Opcode = Opcode(0x1d9);
+    /// `DPADD_U_D`.
+    pub const DPADD_U_D: Opcode = Opcode(0x1da);
+    /// `DPADD_U_H`.
+    pub const DPADD_U_H: Opcode = Opcode(0x1db);
+    /// `DPADD_U_W`.
+    pub const DPADD_U_W: Opcode = Opcode(0x1dc);
+    /// `DPAQX_SA_W_PH`.
+    pub const DPAQX_SA_W_PH: Opcode = Opcode(0x1dd);
+    /// `DPAQX_S_W_PH`.
+    pub const DPAQX_S_W_PH: Opcode = Opcode(0x1de);
+    /// `DPAQ_SA_L_W`.
+    pub const DPAQ_SA_L_W: Opcode = Opcode(0x1df);
+    /// `DPAQ_S_W_PH`.
+    pub const DPAQ_S_W_PH: Opcode = Opcode(0x1e0);
+    /// `DPAU_H_QBL`.
+    pub const DPAU_H_QBL: Opcode = Opcode(0x1e1);
+    /// `DPAU_H_QBR`.
+    pub const DPAU_H_QBR: Opcode = Opcode(0x1e2);
+    /// `DPAX_W_PH`.
+    pub const DPAX_W_PH: Opcode = Opcode(0x1e3);
+    /// `DPA_W_PH`.
+    pub const DPA_W_PH: Opcode = Opcode(0x1e4);
+    /// `DPOP`.
+    pub const DPOP: Opcode = Opcode(0x1e5);
+    /// `DPSQX_SA_W_PH`.
+    pub const DPSQX_SA_W_PH: Opcode = Opcode(0x1e6);
+    /// `DPSQX_S_W_PH`.
+    pub const DPSQX_S_W_PH: Opcode = Opcode(0x1e7);
+    /// `DPSQ_SA_L_W`.
+    pub const DPSQ_SA_L_W: Opcode = Opcode(0x1e8);
+    /// `DPSQ_S_W_PH`.
+    pub const DPSQ_S_W_PH: Opcode = Opcode(0x1e9);
+    /// `DPSUB_S_D`.
+    pub const DPSUB_S_D: Opcode = Opcode(0x1ea);
+    /// `DPSUB_S_H`.
+    pub const DPSUB_S_H: Opcode = Opcode(0x1eb);
+    /// `DPSUB_S_W`.
+    pub const DPSUB_S_W: Opcode = Opcode(0x1ec);
+    /// `DPSUB_U_D`.
+    pub const DPSUB_U_D: Opcode = Opcode(0x1ed);
+    /// `DPSUB_U_H`.
+    pub const DPSUB_U_H: Opcode = Opcode(0x1ee);
+    /// `DPSUB_U_W`.
+    pub const DPSUB_U_W: Opcode = Opcode(0x1ef);
+    /// `DPSU_H_QBL`.
+    pub const DPSU_H_QBL: Opcode = Opcode(0x1f0);
+    /// `DPSU_H_QBR`.
+    pub const DPSU_H_QBR: Opcode = Opcode(0x1f1);
+    /// `DPSX_W_PH`.
+    pub const DPSX_W_PH: Opcode = Opcode(0x1f2);
+    /// `DPS_W_PH`.
+    pub const DPS_W_PH: Opcode = Opcode(0x1f3);
+    /// `DROTR`.
+    pub const DROTR: Opcode = Opcode(0x1f4);
+    /// `DROTR32`.
+    pub const DROTR32: Opcode = Opcode(0x1f5);
+    /// `DROTRV`.
+    pub const DROTRV: Opcode = Opcode(0x1f6);
+    /// `DSBH`.
+    pub const DSBH: Opcode = Opcode(0x1f7);
+    /// `DSDIV`.
+    pub const DSDIV: Opcode = Opcode(0x1f8);
+    /// `DSHD`.
+    pub const DSHD: Opcode = Opcode(0x1f9);
+    /// `DSLL`.
+    pub const DSLL: Opcode = Opcode(0x1fa);
+    /// `DSLL32`.
+    pub const DSLL32: Opcode = Opcode(0x1fb);
+    /// `DSLLV`.
+    pub const DSLLV: Opcode = Opcode(0x1fc);
+    /// `DSRA`.
+    pub const DSRA: Opcode = Opcode(0x1fd);
+    /// `DSRA32`.
+    pub const DSRA32: Opcode = Opcode(0x1fe);
+    /// `DSRAV`.
+    pub const DSRAV: Opcode = Opcode(0x1ff);
+    /// `DSRL`.
+    pub const DSRL: Opcode = Opcode(0x200);
+    /// `DSRL32`.
+    pub const DSRL32: Opcode = Opcode(0x201);
+    /// `DSRLV`.
+    pub const DSRLV: Opcode = Opcode(0x202);
+    /// `DSUB`.
+    pub const DSUB: Opcode = Opcode(0x203);
+    /// `DSUBu`.
+    pub const DSUBU: Opcode = Opcode(0x204);
+    /// `DUDIV`.
+    pub const DUDIV: Opcode = Opcode(0x205);
+    /// `DVP`.
+    pub const DVP: Opcode = Opcode(0x206);
+    /// `DVPE`.
+    pub const DVPE: Opcode = Opcode(0x207);
+    /// `EHB`.
+    pub const EHB: Opcode = Opcode(0x208);
+    /// `EI`.
+    pub const EI: Opcode = Opcode(0x209);
+    /// `EMT`.
+    pub const EMT: Opcode = Opcode(0x20a);
+    /// `ERET`.
+    pub const ERET: Opcode = Opcode(0x20b);
+    /// `ERETNC`.
+    pub const ERETNC: Opcode = Opcode(0x20c);
+    /// `EVP`.
+    pub const EVP: Opcode = Opcode(0x20d);
+    /// `EVPE`.
+    pub const EVPE: Opcode = Opcode(0x20e);
+    /// `EXT`.
+    pub const EXT: Opcode = Opcode(0x20f);
+    /// `EXTP`.
+    pub const EXTP: Opcode = Opcode(0x210);
+    /// `EXTPDP`.
+    pub const EXTPDP: Opcode = Opcode(0x211);
+    /// `EXTPDPV`.
+    pub const EXTPDPV: Opcode = Opcode(0x212);
+    /// `EXTPV`.
+    pub const EXTPV: Opcode = Opcode(0x213);
+    /// `EXTRV_RS_W`.
+    pub const EXTRV_RS_W: Opcode = Opcode(0x214);
+    /// `EXTRV_R_W`.
+    pub const EXTRV_R_W: Opcode = Opcode(0x215);
+    /// `EXTRV_S_H`.
+    pub const EXTRV_S_H: Opcode = Opcode(0x216);
+    /// `EXTRV_W`.
+    pub const EXTRV_W: Opcode = Opcode(0x217);
+    /// `EXTR_RS_W`.
+    pub const EXTR_RS_W: Opcode = Opcode(0x218);
+    /// `EXTR_R_W`.
+    pub const EXTR_R_W: Opcode = Opcode(0x219);
+    /// `EXTR_S_H`.
+    pub const EXTR_S_H: Opcode = Opcode(0x21a);
+    /// `EXTR_W`.
+    pub const EXTR_W: Opcode = Opcode(0x21b);
+    /// `EXTS`.
+    pub const EXTS: Opcode = Opcode(0x21c);
+    /// `EXTS32`.
+    pub const EXTS32: Opcode = Opcode(0x21d);
+    /// `FABS_D32`.
+    pub const FABS_D32: Opcode = Opcode(0x21e);
+    /// `FABS_D64`.
+    pub const FABS_D64: Opcode = Opcode(0x21f);
+    /// `FABS_S`.
+    pub const FABS_S: Opcode = Opcode(0x220);
+    /// `FADD_D`.
+    pub const FADD_D: Opcode = Opcode(0x221);
+    /// `FADD_D32`.
+    pub const FADD_D32: Opcode = Opcode(0x222);
+    /// `FADD_D64`.
+    pub const FADD_D64: Opcode = Opcode(0x223);
+    /// `FADD_PS64`.
+    pub const FADD_PS64: Opcode = Opcode(0x224);
+    /// `FADD_S`.
+    pub const FADD_S: Opcode = Opcode(0x225);
+    /// `FADD_S_MM`.
+    pub const FADD_S_MM: Opcode = Opcode(0x226);
+    /// `FADD_W`.
+    pub const FADD_W: Opcode = Opcode(0x227);
+    /// `FCAF_D`.
+    pub const FCAF_D: Opcode = Opcode(0x228);
+    /// `FCAF_W`.
+    pub const FCAF_W: Opcode = Opcode(0x229);
+    /// `FCEQ_D`.
+    pub const FCEQ_D: Opcode = Opcode(0x22a);
+    /// `FCEQ_W`.
+    pub const FCEQ_W: Opcode = Opcode(0x22b);
+    /// `FCLASS_D`.
+    pub const FCLASS_D: Opcode = Opcode(0x22c);
+    /// `FCLASS_W`.
+    pub const FCLASS_W: Opcode = Opcode(0x22d);
+    /// `FCLE_D`.
+    pub const FCLE_D: Opcode = Opcode(0x22e);
+    /// `FCLE_W`.
+    pub const FCLE_W: Opcode = Opcode(0x22f);
+    /// `FCLT_D`.
+    pub const FCLT_D: Opcode = Opcode(0x230);
+    /// `FCLT_W`.
+    pub const FCLT_W: Opcode = Opcode(0x231);
+    /// `FCNE_D`.
+    pub const FCNE_D: Opcode = Opcode(0x232);
+    /// `FCNE_W`.
+    pub const FCNE_W: Opcode = Opcode(0x233);
+    /// `FCOR_D`.
+    pub const FCOR_D: Opcode = Opcode(0x234);
+    /// `FCOR_W`.
+    pub const FCOR_W: Opcode = Opcode(0x235);
+    /// `FCUEQ_D`.
+    pub const FCUEQ_D: Opcode = Opcode(0x236);
+    /// `FCUEQ_W`.
+    pub const FCUEQ_W: Opcode = Opcode(0x237);
+    /// `FCULE_D`.
+    pub const FCULE_D: Opcode = Opcode(0x238);
+    /// `FCULE_W`.
+    pub const FCULE_W: Opcode = Opcode(0x239);
+    /// `FCULT_D`.
+    pub const FCULT_D: Opcode = Opcode(0x23a);
+    /// `FCULT_W`.
+    pub const FCULT_W: Opcode = Opcode(0x23b);
+    /// `FCUNE_D`.
+    pub const FCUNE_D: Opcode = Opcode(0x23c);
+    /// `FCUNE_W`.
+    pub const FCUNE_W: Opcode = Opcode(0x23d);
+    /// `FCUN_D`.
+    pub const FCUN_D: Opcode = Opcode(0x23e);
+    /// `FCUN_W`.
+    pub const FCUN_W: Opcode = Opcode(0x23f);
+    /// `FDIV_D`.
+    pub const FDIV_D: Opcode = Opcode(0x240);
+    /// `FDIV_D32`.
+    pub const FDIV_D32: Opcode = Opcode(0x241);
+    /// `FDIV_D64`.
+    pub const FDIV_D64: Opcode = Opcode(0x242);
+    /// `FDIV_S`.
+    pub const FDIV_S: Opcode = Opcode(0x243);
+    /// `FDIV_S_MM`.
+    pub const FDIV_S_MM: Opcode = Opcode(0x244);
+    /// `FDIV_W`.
+    pub const FDIV_W: Opcode = Opcode(0x245);
+    /// `FEXDO_H`.
+    pub const FEXDO_H: Opcode = Opcode(0x246);
+    /// `FEXDO_W`.
+    pub const FEXDO_W: Opcode = Opcode(0x247);
+    /// `FEXP2_D`.
+    pub const FEXP2_D: Opcode = Opcode(0x248);
+    /// `FEXP2_W`.
+    pub const FEXP2_W: Opcode = Opcode(0x249);
+    /// `FEXUPL_D`.
+    pub const FEXUPL_D: Opcode = Opcode(0x24a);
+    /// `FEXUPL_W`.
+    pub const FEXUPL_W: Opcode = Opcode(0x24b);
+    /// `FEXUPR_D`.
+    pub const FEXUPR_D: Opcode = Opcode(0x24c);
+    /// `FEXUPR_W`.
+    pub const FEXUPR_W: Opcode = Opcode(0x24d);
+    /// `FFINT_S_D`.
+    pub const FFINT_S_D: Opcode = Opcode(0x24e);
+    /// `FFINT_S_W`.
+    pub const FFINT_S_W: Opcode = Opcode(0x24f);
+    /// `FFINT_U_D`.
+    pub const FFINT_U_D: Opcode = Opcode(0x250);
+    /// `FFINT_U_W`.
+    pub const FFINT_U_W: Opcode = Opcode(0x251);
+    /// `FFQL_D`.
+    pub const FFQL_D: Opcode = Opcode(0x252);
+    /// `FFQL_W`.
+    pub const FFQL_W: Opcode = Opcode(0x253);
+    /// `FFQR_D`.
+    pub const FFQR_D: Opcode = Opcode(0x254);
+    /// `FFQR_W`.
+    pub const FFQR_W: Opcode = Opcode(0x255);
+    /// `FILL_B`.
+    pub const FILL_B: Opcode = Opcode(0x256);
+    /// `FILL_D`.
+    pub const FILL_D: Opcode = Opcode(0x257);
+    /// `FILL_H`.
+    pub const FILL_H: Opcode = Opcode(0x258);
+    /// `FILL_W`.
+    pub const FILL_W: Opcode = Opcode(0x259);
+    /// `FLOG2_D`.
+    pub const FLOG2_D: Opcode = Opcode(0x25a);
+    /// `FLOG2_W`.
+    pub const FLOG2_W: Opcode = Opcode(0x25b);
+    /// `FLOOR_L_D64`.
+    pub const FLOOR_L_D64: Opcode = Opcode(0x25c);
+    /// `FLOOR_L_S`.
+    pub const FLOOR_L_S: Opcode = Opcode(0x25d);
+    /// `FLOOR_W_D32`.
+    pub const FLOOR_W_D32: Opcode = Opcode(0x25e);
+    /// `FLOOR_W_D64`.
+    pub const FLOOR_W_D64: Opcode = Opcode(0x25f);
+    /// `FLOOR_W_S`.
+    pub const FLOOR_W_S: Opcode = Opcode(0x260);
+    /// `FMADD_D`.
+    pub const FMADD_D: Opcode = Opcode(0x261);
+    /// `FMADD_W`.
+    pub const FMADD_W: Opcode = Opcode(0x262);
+    /// `FMAX_A_D`.
+    pub const FMAX_A_D: Opcode = Opcode(0x263);
+    /// `FMAX_A_W`.
+    pub const FMAX_A_W: Opcode = Opcode(0x264);
+    /// `FMAX_D`.
+    pub const FMAX_D: Opcode = Opcode(0x265);
+    /// `FMAX_W`.
+    pub const FMAX_W: Opcode = Opcode(0x266);
+    /// `FMIN_A_D`.
+    pub const FMIN_A_D: Opcode = Opcode(0x267);
+    /// `FMIN_A_W`.
+    pub const FMIN_A_W: Opcode = Opcode(0x268);
+    /// `FMIN_D`.
+    pub const FMIN_D: Opcode = Opcode(0x269);
+    /// `FMIN_W`.
+    pub const FMIN_W: Opcode = Opcode(0x26a);
+    /// `FMOV_D32`.
+    pub const FMOV_D32: Opcode = Opcode(0x26b);
+    /// `FMOV_D64`.
+    pub const FMOV_D64: Opcode = Opcode(0x26c);
+    /// `FMOV_S`.
+    pub const FMOV_S: Opcode = Opcode(0x26d);
+    /// `FMOV_S_MM`.
+    pub const FMOV_S_MM: Opcode = Opcode(0x26e);
+    /// `FMSUB_D`.
+    pub const FMSUB_D: Opcode = Opcode(0x26f);
+    /// `FMSUB_W`.
+    pub const FMSUB_W: Opcode = Opcode(0x270);
+    /// `FMUL_D`.
+    pub const FMUL_D: Opcode = Opcode(0x271);
+    /// `FMUL_D32`.
+    pub const FMUL_D32: Opcode = Opcode(0x272);
+    /// `FMUL_D64`.
+    pub const FMUL_D64: Opcode = Opcode(0x273);
+    /// `FMUL_PS64`.
+    pub const FMUL_PS64: Opcode = Opcode(0x274);
+    /// `FMUL_S`.
+    pub const FMUL_S: Opcode = Opcode(0x275);
+    /// `FMUL_S_MM`.
+    pub const FMUL_S_MM: Opcode = Opcode(0x276);
+    /// `FMUL_W`.
+    pub const FMUL_W: Opcode = Opcode(0x277);
+    /// `FNEG_D32`.
+    pub const FNEG_D32: Opcode = Opcode(0x278);
+    /// `FNEG_D64`.
+    pub const FNEG_D64: Opcode = Opcode(0x279);
+    /// `FNEG_S`.
+    pub const FNEG_S: Opcode = Opcode(0x27a);
+    /// `FNEG_S_MM`.
+    pub const FNEG_S_MM: Opcode = Opcode(0x27b);
+    /// `FORK`.
+    pub const FORK: Opcode = Opcode(0x27c);
+    /// `FRCP_D`.
+    pub const FRCP_D: Opcode = Opcode(0x27d);
+    /// `FRCP_W`.
+    pub const FRCP_W: Opcode = Opcode(0x27e);
+    /// `FRINT_D`.
+    pub const FRINT_D: Opcode = Opcode(0x27f);
+    /// `FRINT_W`.
+    pub const FRINT_W: Opcode = Opcode(0x280);
+    /// `FRSQRT_D`.
+    pub const FRSQRT_D: Opcode = Opcode(0x281);
+    /// `FRSQRT_W`.
+    pub const FRSQRT_W: Opcode = Opcode(0x282);
+    /// `FSAF_D`.
+    pub const FSAF_D: Opcode = Opcode(0x283);
+    /// `FSAF_W`.
+    pub const FSAF_W: Opcode = Opcode(0x284);
+    /// `FSEQ_D`.
+    pub const FSEQ_D: Opcode = Opcode(0x285);
+    /// `FSEQ_W`.
+    pub const FSEQ_W: Opcode = Opcode(0x286);
+    /// `FSLE_D`.
+    pub const FSLE_D: Opcode = Opcode(0x287);
+    /// `FSLE_W`.
+    pub const FSLE_W: Opcode = Opcode(0x288);
+    /// `FSLT_D`.
+    pub const FSLT_D: Opcode = Opcode(0x289);
+    /// `FSLT_W`.
+    pub const FSLT_W: Opcode = Opcode(0x28a);
+    /// `FSNE_D`.
+    pub const FSNE_D: Opcode = Opcode(0x28b);
+    /// `FSNE_W`.
+    pub const FSNE_W: Opcode = Opcode(0x28c);
+    /// `FSOR_D`.
+    pub const FSOR_D: Opcode = Opcode(0x28d);
+    /// `FSOR_W`.
+    pub const FSOR_W: Opcode = Opcode(0x28e);
+    /// `FSQRT_D`.
+    pub const FSQRT_D: Opcode = Opcode(0x28f);
+    /// `FSQRT_D32`.
+    pub const FSQRT_D32: Opcode = Opcode(0x290);
+    /// `FSQRT_D64`.
+    pub const FSQRT_D64: Opcode = Opcode(0x291);
+    /// `FSQRT_S`.
+    pub const FSQRT_S: Opcode = Opcode(0x292);
+    /// `FSQRT_W`.
+    pub const FSQRT_W: Opcode = Opcode(0x293);
+    /// `FSUB_D`.
+    pub const FSUB_D: Opcode = Opcode(0x294);
+    /// `FSUB_D32`.
+    pub const FSUB_D32: Opcode = Opcode(0x295);
+    /// `FSUB_D64`.
+    pub const FSUB_D64: Opcode = Opcode(0x296);
+    /// `FSUB_PS64`.
+    pub const FSUB_PS64: Opcode = Opcode(0x297);
+    /// `FSUB_S`.
+    pub const FSUB_S: Opcode = Opcode(0x298);
+    /// `FSUB_S_MM`.
+    pub const FSUB_S_MM: Opcode = Opcode(0x299);
+    /// `FSUB_W`.
+    pub const FSUB_W: Opcode = Opcode(0x29a);
+    /// `FSUEQ_D`.
+    pub const FSUEQ_D: Opcode = Opcode(0x29b);
+    /// `FSUEQ_W`.
+    pub const FSUEQ_W: Opcode = Opcode(0x29c);
+    /// `FSULE_D`.
+    pub const FSULE_D: Opcode = Opcode(0x29d);
+    /// `FSULE_W`.
+    pub const FSULE_W: Opcode = Opcode(0x29e);
+    /// `FSULT_D`.
+    pub const FSULT_D: Opcode = Opcode(0x29f);
+    /// `FSULT_W`.
+    pub const FSULT_W: Opcode = Opcode(0x2a0);
+    /// `FSUNE_D`.
+    pub const FSUNE_D: Opcode = Opcode(0x2a1);
+    /// `FSUNE_W`.
+    pub const FSUNE_W: Opcode = Opcode(0x2a2);
+    /// `FSUN_D`.
+    pub const FSUN_D: Opcode = Opcode(0x2a3);
+    /// `FSUN_W`.
+    pub const FSUN_W: Opcode = Opcode(0x2a4);
+    /// `FTINT_S_D`.
+    pub const FTINT_S_D: Opcode = Opcode(0x2a5);
+    /// `FTINT_S_W`.
+    pub const FTINT_S_W: Opcode = Opcode(0x2a6);
+    /// `FTINT_U_D`.
+    pub const FTINT_U_D: Opcode = Opcode(0x2a7);
+    /// `FTINT_U_W`.
+    pub const FTINT_U_W: Opcode = Opcode(0x2a8);
+    /// `FTQ_H`.
+    pub const FTQ_H: Opcode = Opcode(0x2a9);
+    /// `FTQ_W`.
+    pub const FTQ_W: Opcode = Opcode(0x2aa);
+    /// `FTRUNC_S_D`.
+    pub const FTRUNC_S_D: Opcode = Opcode(0x2ab);
+    /// `FTRUNC_S_W`.
+    pub const FTRUNC_S_W: Opcode = Opcode(0x2ac);
+    /// `FTRUNC_U_D`.
+    pub const FTRUNC_U_D: Opcode = Opcode(0x2ad);
+    /// `FTRUNC_U_W`.
+    pub const FTRUNC_U_W: Opcode = Opcode(0x2ae);
+    /// `GINVI`.
+    pub const GINVI: Opcode = Opcode(0x2af);
+    /// `GINVT`.
+    pub const GINVT: Opcode = Opcode(0x2b0);
+    /// `HADD_S_D`.
+    pub const HADD_S_D: Opcode = Opcode(0x2b1);
+    /// `HADD_S_H`.
+    pub const HADD_S_H: Opcode = Opcode(0x2b2);
+    /// `HADD_S_W`.
+    pub const HADD_S_W: Opcode = Opcode(0x2b3);
+    /// `HADD_U_D`.
+    pub const HADD_U_D: Opcode = Opcode(0x2b4);
+    /// `HADD_U_H`.
+    pub const HADD_U_H: Opcode = Opcode(0x2b5);
+    /// `HADD_U_W`.
+    pub const HADD_U_W: Opcode = Opcode(0x2b6);
+    /// `HSUB_S_D`.
+    pub const HSUB_S_D: Opcode = Opcode(0x2b7);
+    /// `HSUB_S_H`.
+    pub const HSUB_S_H: Opcode = Opcode(0x2b8);
+    /// `HSUB_S_W`.
+    pub const HSUB_S_W: Opcode = Opcode(0x2b9);
+    /// `HSUB_U_D`.
+    pub const HSUB_U_D: Opcode = Opcode(0x2ba);
+    /// `HSUB_U_H`.
+    pub const HSUB_U_H: Opcode = Opcode(0x2bb);
+    /// `HSUB_U_W`.
+    pub const HSUB_U_W: Opcode = Opcode(0x2bc);
+    /// `HYPCALL`.
+    pub const HYPCALL: Opcode = Opcode(0x2bd);
+    /// `ILVEV_B`.
+    pub const ILVEV_B: Opcode = Opcode(0x2be);
+    /// `ILVEV_D`.
+    pub const ILVEV_D: Opcode = Opcode(0x2bf);
+    /// `ILVEV_H`.
+    pub const ILVEV_H: Opcode = Opcode(0x2c0);
+    /// `ILVEV_W`.
+    pub const ILVEV_W: Opcode = Opcode(0x2c1);
+    /// `ILVL_B`.
+    pub const ILVL_B: Opcode = Opcode(0x2c2);
+    /// `ILVL_D`.
+    pub const ILVL_D: Opcode = Opcode(0x2c3);
+    /// `ILVL_H`.
+    pub const ILVL_H: Opcode = Opcode(0x2c4);
+    /// `ILVL_W`.
+    pub const ILVL_W: Opcode = Opcode(0x2c5);
+    /// `ILVOD_B`.
+    pub const ILVOD_B: Opcode = Opcode(0x2c6);
+    /// `ILVOD_D`.
+    pub const ILVOD_D: Opcode = Opcode(0x2c7);
+    /// `ILVOD_H`.
+    pub const ILVOD_H: Opcode = Opcode(0x2c8);
+    /// `ILVOD_W`.
+    pub const ILVOD_W: Opcode = Opcode(0x2c9);
+    /// `ILVR_B`.
+    pub const ILVR_B: Opcode = Opcode(0x2ca);
+    /// `ILVR_D`.
+    pub const ILVR_D: Opcode = Opcode(0x2cb);
+    /// `ILVR_H`.
+    pub const ILVR_H: Opcode = Opcode(0x2cc);
+    /// `ILVR_W`.
+    pub const ILVR_W: Opcode = Opcode(0x2cd);
+    /// `INS`.
+    pub const INS: Opcode = Opcode(0x2ce);
+    /// `INSERT_B`.
+    pub const INSERT_B: Opcode = Opcode(0x2cf);
+    /// `INSERT_D`.
+    pub const INSERT_D: Opcode = Opcode(0x2d0);
+    /// `INSERT_H`.
+    pub const INSERT_H: Opcode = Opcode(0x2d1);
+    /// `INSERT_W`.
+    pub const INSERT_W: Opcode = Opcode(0x2d2);
+    /// `INSV`.
+    pub const INSV: Opcode = Opcode(0x2d3);
+    /// `INSVE_B`.
+    pub const INSVE_B: Opcode = Opcode(0x2d4);
+    /// `INSVE_D`.
+    pub const INSVE_D: Opcode = Opcode(0x2d5);
+    /// `INSVE_H`.
+    pub const INSVE_H: Opcode = Opcode(0x2d6);
+    /// `INSVE_W`.
+    pub const INSVE_W: Opcode = Opcode(0x2d7);
+    /// `J`.
+    pub const J: Opcode = Opcode(0x2d8);
+    /// `JAL`.
+    pub const JAL: Opcode = Opcode(0x2d9);
+    /// `JALR`.
+    pub const JALR: Opcode = Opcode(0x2da);
+    /// `JALR64`.
+    pub const JALR64: Opcode = Opcode(0x2db);
+    /// `JALR_HB`.
+    pub const JALR_HB: Opcode = Opcode(0x2dc);
+    /// `JALR_HB64`.
+    pub const JALR_HB64: Opcode = Opcode(0x2dd);
+    /// `JALX`.
+    pub const JALX: Opcode = Opcode(0x2de);
+    /// `JIALC`.
+    pub const JIALC: Opcode = Opcode(0x2df);
+    /// `JIALC64`.
+    pub const JIALC64: Opcode = Opcode(0x2e0);
+    /// `JIC`.
+    pub const JIC: Opcode = Opcode(0x2e1);
+    /// `JIC64`.
+    pub const JIC64: Opcode = Opcode(0x2e2);
+    /// `JR`.
+    pub const JR: Opcode = Opcode(0x2e3);
+    /// `JR64`.
+    pub const JR64: Opcode = Opcode(0x2e4);
+    /// `JR_HB`.
+    pub const JR_HB: Opcode = Opcode(0x2e5);
+    /// `JR_HB64`.
+    pub const JR_HB64: Opcode = Opcode(0x2e6);
+    /// `JR_HB64_R6`.
+    pub const JR_HB64_R6: Opcode = Opcode(0x2e7);
+    /// `JR_HB_R6`.
+    pub const JR_HB_R6: Opcode = Opcode(0x2e8);
+    /// `LB`.
+    pub const LB: Opcode = Opcode(0x2e9);
+    /// `LBE`.
+    pub const LBE: Opcode = Opcode(0x2ea);
+    /// `LBUX`.
+    pub const LBUX: Opcode = Opcode(0x2eb);
+    /// `LBu`.
+    pub const LBU: Opcode = Opcode(0x2ec);
+    /// `LBuE`.
+    pub const LBUE: Opcode = Opcode(0x2ed);
+    /// `LD`.
+    pub const LD: Opcode = Opcode(0x2ee);
+    /// `LDC1`.
+    pub const LDC1: Opcode = Opcode(0x2ef);
+    /// `LDC164`.
+    pub const LDC164: Opcode = Opcode(0x2f0);
+    /// `LDC1_MM_D64`.
+    pub const LDC1_MM_D64: Opcode = Opcode(0x2f1);
+    /// `LDC2`.
+    pub const LDC2: Opcode = Opcode(0x2f2);
+    /// `LDC2_R6`.
+    pub const LDC2_R6: Opcode = Opcode(0x2f3);
+    /// `LDC3`.
+    pub const LDC3: Opcode = Opcode(0x2f4);
+    /// `LDI_B`.
+    pub const LDI_B: Opcode = Opcode(0x2f5);
+    /// `LDI_D`.
+    pub const LDI_D: Opcode = Opcode(0x2f6);
+    /// `LDI_H`.
+    pub const LDI_H: Opcode = Opcode(0x2f7);
+    /// `LDI_W`.
+    pub const LDI_W: Opcode = Opcode(0x2f8);
+    /// `LDL`.
+    pub const LDL: Opcode = Opcode(0x2f9);
+    /// `LDPC`.
+    pub const LDPC: Opcode = Opcode(0x2fa);
+    /// `LDR`.
+    pub const LDR: Opcode = Opcode(0x2fb);
+    /// `LDXC1`.
+    pub const LDXC1: Opcode = Opcode(0x2fc);
+    /// `LDXC164`.
+    pub const LDXC164: Opcode = Opcode(0x2fd);
+    /// `LD_B`.
+    pub const LD_B: Opcode = Opcode(0x2fe);
+    /// `LD_D`.
+    pub const LD_D: Opcode = Opcode(0x2ff);
+    /// `LD_H`.
+    pub const LD_H: Opcode = Opcode(0x300);
+    /// `LD_W`.
+    pub const LD_W: Opcode = Opcode(0x301);
+    /// `LH`.
+    pub const LH: Opcode = Opcode(0x302);
+    /// `LHE`.
+    pub const LHE: Opcode = Opcode(0x303);
+    /// `LHX`.
+    pub const LHX: Opcode = Opcode(0x304);
+    /// `LHu`.
+    pub const LHU: Opcode = Opcode(0x305);
+    /// `LHuE`.
+    pub const LHUE: Opcode = Opcode(0x306);
+    /// `LL`.
+    pub const LL: Opcode = Opcode(0x307);
+    /// `LL64`.
+    pub const LL64: Opcode = Opcode(0x308);
+    /// `LL64_R6`.
+    pub const LL64_R6: Opcode = Opcode(0x309);
+    /// `LLD`.
+    pub const LLD: Opcode = Opcode(0x30a);
+    /// `LLD_R6`.
+    pub const LLD_R6: Opcode = Opcode(0x30b);
+    /// `LLE`.
+    pub const LLE: Opcode = Opcode(0x30c);
+    /// `LL_R6`.
+    pub const LL_R6: Opcode = Opcode(0x30d);
+    /// `LSA`.
+    pub const LSA: Opcode = Opcode(0x30e);
+    /// `LSA_R6`.
+    pub const LSA_R6: Opcode = Opcode(0x30f);
+    /// `LUXC1`.
+    pub const LUXC1: Opcode = Opcode(0x310);
+    /// `LUXC164`.
+    pub const LUXC164: Opcode = Opcode(0x311);
+    /// `LUi`.
+    pub const LUI: Opcode = Opcode(0x312);
+    /// `LW`.
+    pub const LW: Opcode = Opcode(0x313);
+    /// `LWC1`.
+    pub const LWC1: Opcode = Opcode(0x314);
+    /// `LWC2`.
+    pub const LWC2: Opcode = Opcode(0x315);
+    /// `LWC2_R6`.
+    pub const LWC2_R6: Opcode = Opcode(0x316);
+    /// `LWC3`.
+    pub const LWC3: Opcode = Opcode(0x317);
+    /// `LWE`.
+    pub const LWE: Opcode = Opcode(0x318);
+    /// `LWL`.
+    pub const LWL: Opcode = Opcode(0x319);
+    /// `LWLE`.
+    pub const LWLE: Opcode = Opcode(0x31a);
+    /// `LWPC`.
+    pub const LWPC: Opcode = Opcode(0x31b);
+    /// `LWR`.
+    pub const LWR: Opcode = Opcode(0x31c);
+    /// `LWRE`.
+    pub const LWRE: Opcode = Opcode(0x31d);
+    /// `LWUPC`.
+    pub const LWUPC: Opcode = Opcode(0x31e);
+    /// `LWX`.
+    pub const LWX: Opcode = Opcode(0x31f);
+    /// `LWXC1`.
+    pub const LWXC1: Opcode = Opcode(0x320);
+    /// `LWu`.
+    pub const LWU: Opcode = Opcode(0x321);
+    /// `MADD`.
+    pub const MADD: Opcode = Opcode(0x322);
+    /// `MADDF_D`.
+    pub const MADDF_D: Opcode = Opcode(0x323);
+    /// `MADDF_S`.
+    pub const MADDF_S: Opcode = Opcode(0x324);
+    /// `MADDR_Q_H`.
+    pub const MADDR_Q_H: Opcode = Opcode(0x325);
+    /// `MADDR_Q_W`.
+    pub const MADDR_Q_W: Opcode = Opcode(0x326);
+    /// `MADDU`.
+    pub const MADDU: Opcode = Opcode(0x327);
+    /// `MADDU_DSP`.
+    pub const MADDU_DSP: Opcode = Opcode(0x328);
+    /// `MADDV_B`.
+    pub const MADDV_B: Opcode = Opcode(0x329);
+    /// `MADDV_D`.
+    pub const MADDV_D: Opcode = Opcode(0x32a);
+    /// `MADDV_H`.
+    pub const MADDV_H: Opcode = Opcode(0x32b);
+    /// `MADDV_W`.
+    pub const MADDV_W: Opcode = Opcode(0x32c);
+    /// `MADD_D32`.
+    pub const MADD_D32: Opcode = Opcode(0x32d);
+    /// `MADD_D64`.
+    pub const MADD_D64: Opcode = Opcode(0x32e);
+    /// `MADD_DSP`.
+    pub const MADD_DSP: Opcode = Opcode(0x32f);
+    /// `MADD_Q_H`.
+    pub const MADD_Q_H: Opcode = Opcode(0x330);
+    /// `MADD_Q_W`.
+    pub const MADD_Q_W: Opcode = Opcode(0x331);
+    /// `MADD_S`.
+    pub const MADD_S: Opcode = Opcode(0x332);
+    /// `MAQ_SA_W_PHL`.
+    pub const MAQ_SA_W_PHL: Opcode = Opcode(0x333);
+    /// `MAQ_SA_W_PHR`.
+    pub const MAQ_SA_W_PHR: Opcode = Opcode(0x334);
+    /// `MAQ_S_W_PHL`.
+    pub const MAQ_S_W_PHL: Opcode = Opcode(0x335);
+    /// `MAQ_S_W_PHR`.
+    pub const MAQ_S_W_PHR: Opcode = Opcode(0x336);
+    /// `MAXA_D`.
+    pub const MAXA_D: Opcode = Opcode(0x337);
+    /// `MAXA_S`.
+    pub const MAXA_S: Opcode = Opcode(0x338);
+    /// `MAXI_S_B`.
+    pub const MAXI_S_B: Opcode = Opcode(0x339);
+    /// `MAXI_S_D`.
+    pub const MAXI_S_D: Opcode = Opcode(0x33a);
+    /// `MAXI_S_H`.
+    pub const MAXI_S_H: Opcode = Opcode(0x33b);
+    /// `MAXI_S_W`.
+    pub const MAXI_S_W: Opcode = Opcode(0x33c);
+    /// `MAXI_U_B`.
+    pub const MAXI_U_B: Opcode = Opcode(0x33d);
+    /// `MAXI_U_D`.
+    pub const MAXI_U_D: Opcode = Opcode(0x33e);
+    /// `MAXI_U_H`.
+    pub const MAXI_U_H: Opcode = Opcode(0x33f);
+    /// `MAXI_U_W`.
+    pub const MAXI_U_W: Opcode = Opcode(0x340);
+    /// `MAX_A_B`.
+    pub const MAX_A_B: Opcode = Opcode(0x341);
+    /// `MAX_A_D`.
+    pub const MAX_A_D: Opcode = Opcode(0x342);
+    /// `MAX_A_H`.
+    pub const MAX_A_H: Opcode = Opcode(0x343);
+    /// `MAX_A_W`.
+    pub const MAX_A_W: Opcode = Opcode(0x344);
+    /// `MAX_D`.
+    pub const MAX_D: Opcode = Opcode(0x345);
+    /// `MAX_S`.
+    pub const MAX_S: Opcode = Opcode(0x346);
+    /// `MAX_S_B`.
+    pub const MAX_S_B: Opcode = Opcode(0x347);
+    /// `MAX_S_D`.
+    pub const MAX_S_D: Opcode = Opcode(0x348);
+    /// `MAX_S_H`.
+    pub const MAX_S_H: Opcode = Opcode(0x349);
+    /// `MAX_S_W`.
+    pub const MAX_S_W: Opcode = Opcode(0x34a);
+    /// `MAX_U_B`.
+    pub const MAX_U_B: Opcode = Opcode(0x34b);
+    /// `MAX_U_D`.
+    pub const MAX_U_D: Opcode = Opcode(0x34c);
+    /// `MAX_U_H`.
+    pub const MAX_U_H: Opcode = Opcode(0x34d);
+    /// `MAX_U_W`.
+    pub const MAX_U_W: Opcode = Opcode(0x34e);
+    /// `MFC0`.
+    pub const MFC0: Opcode = Opcode(0x34f);
+    /// `MFC1`.
+    pub const MFC1: Opcode = Opcode(0x350);
+    /// `MFC1_D64`.
+    pub const MFC1_D64: Opcode = Opcode(0x351);
+    /// `MFC2`.
+    pub const MFC2: Opcode = Opcode(0x352);
+    /// `MFGC0`.
+    pub const MFGC0: Opcode = Opcode(0x353);
+    /// `MFHC1_D32`.
+    pub const MFHC1_D32: Opcode = Opcode(0x354);
+    /// `MFHC1_D64`.
+    pub const MFHC1_D64: Opcode = Opcode(0x355);
+    /// `MFHGC0`.
+    pub const MFHGC0: Opcode = Opcode(0x356);
+    /// `MFHI`.
+    pub const MFHI: Opcode = Opcode(0x357);
+    /// `MFHI_DSP`.
+    pub const MFHI_DSP: Opcode = Opcode(0x358);
+    /// `MFLO`.
+    pub const MFLO: Opcode = Opcode(0x359);
+    /// `MFLO_DSP`.
+    pub const MFLO_DSP: Opcode = Opcode(0x35a);
+    /// `MFTR`.
+    pub const MFTR: Opcode = Opcode(0x35b);
+    /// `MINA_D`.
+    pub const MINA_D: Opcode = Opcode(0x35c);
+    /// `MINA_S`.
+    pub const MINA_S: Opcode = Opcode(0x35d);
+    /// `MINI_S_B`.
+    pub const MINI_S_B: Opcode = Opcode(0x35e);
+    /// `MINI_S_D`.
+    pub const MINI_S_D: Opcode = Opcode(0x35f);
+    /// `MINI_S_H`.
+    pub const MINI_S_H: Opcode = Opcode(0x360);
+    /// `MINI_S_W`.
+    pub const MINI_S_W: Opcode = Opcode(0x361);
+    /// `MINI_U_B`.
+    pub const MINI_U_B: Opcode = Opcode(0x362);
+    /// `MINI_U_D`.
+    pub const MINI_U_D: Opcode = Opcode(0x363);
+    /// `MINI_U_H`.
+    pub const MINI_U_H: Opcode = Opcode(0x364);
+    /// `MINI_U_W`.
+    pub const MINI_U_W: Opcode = Opcode(0x365);
+    /// `MIN_A_B`.
+    pub const MIN_A_B: Opcode = Opcode(0x366);
+    /// `MIN_A_D`.
+    pub const MIN_A_D: Opcode = Opcode(0x367);
+    /// `MIN_A_H`.
+    pub const MIN_A_H: Opcode = Opcode(0x368);
+    /// `MIN_A_W`.
+    pub const MIN_A_W: Opcode = Opcode(0x369);
+    /// `MIN_D`.
+    pub const MIN_D: Opcode = Opcode(0x36a);
+    /// `MIN_S`.
+    pub const MIN_S: Opcode = Opcode(0x36b);
+    /// `MIN_S_B`.
+    pub const MIN_S_B: Opcode = Opcode(0x36c);
+    /// `MIN_S_D`.
+    pub const MIN_S_D: Opcode = Opcode(0x36d);
+    /// `MIN_S_H`.
+    pub const MIN_S_H: Opcode = Opcode(0x36e);
+    /// `MIN_S_W`.
+    pub const MIN_S_W: Opcode = Opcode(0x36f);
+    /// `MIN_U_B`.
+    pub const MIN_U_B: Opcode = Opcode(0x370);
+    /// `MIN_U_D`.
+    pub const MIN_U_D: Opcode = Opcode(0x371);
+    /// `MIN_U_H`.
+    pub const MIN_U_H: Opcode = Opcode(0x372);
+    /// `MIN_U_W`.
+    pub const MIN_U_W: Opcode = Opcode(0x373);
+    /// `MOD`.
+    pub const MOD: Opcode = Opcode(0x374);
+    /// `MODSUB`.
+    pub const MODSUB: Opcode = Opcode(0x375);
+    /// `MODU`.
+    pub const MODU: Opcode = Opcode(0x376);
+    /// `MOD_S_B`.
+    pub const MOD_S_B: Opcode = Opcode(0x377);
+    /// `MOD_S_D`.
+    pub const MOD_S_D: Opcode = Opcode(0x378);
+    /// `MOD_S_H`.
+    pub const MOD_S_H: Opcode = Opcode(0x379);
+    /// `MOD_S_W`.
+    pub const MOD_S_W: Opcode = Opcode(0x37a);
+    /// `MOD_U_B`.
+    pub const MOD_U_B: Opcode = Opcode(0x37b);
+    /// `MOD_U_D`.
+    pub const MOD_U_D: Opcode = Opcode(0x37c);
+    /// `MOD_U_H`.
+    pub const MOD_U_H: Opcode = Opcode(0x37d);
+    /// `MOD_U_W`.
+    pub const MOD_U_W: Opcode = Opcode(0x37e);
+    /// `MOVE_V`.
+    pub const MOVE_V: Opcode = Opcode(0x37f);
+    /// `MOVF_D32`.
+    pub const MOVF_D32: Opcode = Opcode(0x380);
+    /// `MOVF_D64`.
+    pub const MOVF_D64: Opcode = Opcode(0x381);
+    /// `MOVF_I`.
+    pub const MOVF_I: Opcode = Opcode(0x382);
+    /// `MOVF_S`.
+    pub const MOVF_S: Opcode = Opcode(0x383);
+    /// `MOVN_I_D32`.
+    pub const MOVN_I_D32: Opcode = Opcode(0x384);
+    /// `MOVN_I_D64`.
+    pub const MOVN_I_D64: Opcode = Opcode(0x385);
+    /// `MOVN_I_I`.
+    pub const MOVN_I_I: Opcode = Opcode(0x386);
+    /// `MOVN_I_S`.
+    pub const MOVN_I_S: Opcode = Opcode(0x387);
+    /// `MOVT_D32`.
+    pub const MOVT_D32: Opcode = Opcode(0x388);
+    /// `MOVT_D64`.
+    pub const MOVT_D64: Opcode = Opcode(0x389);
+    /// `MOVT_I`.
+    pub const MOVT_I: Opcode = Opcode(0x38a);
+    /// `MOVT_S`.
+    pub const MOVT_S: Opcode = Opcode(0x38b);
+    /// `MOVZ_I_D32`.
+    pub const MOVZ_I_D32: Opcode = Opcode(0x38c);
+    /// `MOVZ_I_D64`.
+    pub const MOVZ_I_D64: Opcode = Opcode(0x38d);
+    /// `MOVZ_I_I`.
+    pub const MOVZ_I_I: Opcode = Opcode(0x38e);
+    /// `MOVZ_I_S`.
+    pub const MOVZ_I_S: Opcode = Opcode(0x38f);
+    /// `MSUB`.
+    pub const MSUB: Opcode = Opcode(0x390);
+    /// `MSUBF_D`.
+    pub const MSUBF_D: Opcode = Opcode(0x391);
+    /// `MSUBF_S`.
+    pub const MSUBF_S: Opcode = Opcode(0x392);
+    /// `MSUBR_Q_H`.
+    pub const MSUBR_Q_H: Opcode = Opcode(0x393);
+    /// `MSUBR_Q_W`.
+    pub const MSUBR_Q_W: Opcode = Opcode(0x394);
+    /// `MSUBU`.
+    pub const MSUBU: Opcode = Opcode(0x395);
+    /// `MSUBU_DSP`.
+    pub const MSUBU_DSP: Opcode = Opcode(0x396);
+    /// `MSUBV_B`.
+    pub const MSUBV_B: Opcode = Opcode(0x397);
+    /// `MSUBV_D`.
+    pub const MSUBV_D: Opcode = Opcode(0x398);
+    /// `MSUBV_H`.
+    pub const MSUBV_H: Opcode = Opcode(0x399);
+    /// `MSUBV_W`.
+    pub const MSUBV_W: Opcode = Opcode(0x39a);
+    /// `MSUB_D32`.
+    pub const MSUB_D32: Opcode = Opcode(0x39b);
+    /// `MSUB_D64`.
+    pub const MSUB_D64: Opcode = Opcode(0x39c);
+    /// `MSUB_DSP`.
+    pub const MSUB_DSP: Opcode = Opcode(0x39d);
+    /// `MSUB_Q_H`.
+    pub const MSUB_Q_H: Opcode = Opcode(0x39e);
+    /// `MSUB_Q_W`.
+    pub const MSUB_Q_W: Opcode = Opcode(0x39f);
+    /// `MSUB_S`.
+    pub const MSUB_S: Opcode = Opcode(0x3a0);
+    /// `MTC0`.
+    pub const MTC0: Opcode = Opcode(0x3a1);
+    /// `MTC1`.
+    pub const MTC1: Opcode = Opcode(0x3a2);
+    /// `MTC1_D64`.
+    pub const MTC1_D64: Opcode = Opcode(0x3a3);
+    /// `MTC2`.
+    pub const MTC2: Opcode = Opcode(0x3a4);
+    /// `MTGC0`.
+    pub const MTGC0: Opcode = Opcode(0x3a5);
+    /// `MTHC1_D32`.
+    pub const MTHC1_D32: Opcode = Opcode(0x3a6);
+    /// `MTHC1_D64`.
+    pub const MTHC1_D64: Opcode = Opcode(0x3a7);
+    /// `MTHGC0`.
+    pub const MTHGC0: Opcode = Opcode(0x3a8);
+    /// `MTHI`.
+    pub const MTHI: Opcode = Opcode(0x3a9);
+    /// `MTHI_DSP`.
+    pub const MTHI_DSP: Opcode = Opcode(0x3aa);
+    /// `MTHLIP`.
+    pub const MTHLIP: Opcode = Opcode(0x3ab);
+    /// `MTLO`.
+    pub const MTLO: Opcode = Opcode(0x3ac);
+    /// `MTLO_DSP`.
+    pub const MTLO_DSP: Opcode = Opcode(0x3ad);
+    /// `MTM0`.
+    pub const MTM0: Opcode = Opcode(0x3ae);
+    /// `MTM1`.
+    pub const MTM1: Opcode = Opcode(0x3af);
+    /// `MTM2`.
+    pub const MTM2: Opcode = Opcode(0x3b0);
+    /// `MTP0`.
+    pub const MTP0: Opcode = Opcode(0x3b1);
+    /// `MTP1`.
+    pub const MTP1: Opcode = Opcode(0x3b2);
+    /// `MTP2`.
+    pub const MTP2: Opcode = Opcode(0x3b3);
+    /// `MTTR`.
+    pub const MTTR: Opcode = Opcode(0x3b4);
+    /// `MUH`.
+    pub const MUH: Opcode = Opcode(0x3b5);
+    /// `MUHU`.
+    pub const MUHU: Opcode = Opcode(0x3b6);
+    /// `MUL`.
+    pub const MUL: Opcode = Opcode(0x3b7);
+    /// `MULEQ_S_W_PHL`.
+    pub const MULEQ_S_W_PHL: Opcode = Opcode(0x3b8);
+    /// `MULEQ_S_W_PHR`.
+    pub const MULEQ_S_W_PHR: Opcode = Opcode(0x3b9);
+    /// `MULEU_S_PH_QBL`.
+    pub const MULEU_S_PH_QBL: Opcode = Opcode(0x3ba);
+    /// `MULEU_S_PH_QBR`.
+    pub const MULEU_S_PH_QBR: Opcode = Opcode(0x3bb);
+    /// `MULQ_RS_PH`.
+    pub const MULQ_RS_PH: Opcode = Opcode(0x3bc);
+    /// `MULQ_RS_W`.
+    pub const MULQ_RS_W: Opcode = Opcode(0x3bd);
+    /// `MULQ_S_PH`.
+    pub const MULQ_S_PH: Opcode = Opcode(0x3be);
+    /// `MULQ_S_W`.
+    pub const MULQ_S_W: Opcode = Opcode(0x3bf);
+    /// `MULR_PS64`.
+    pub const MULR_PS64: Opcode = Opcode(0x3c0);
+    /// `MULR_Q_H`.
+    pub const MULR_Q_H: Opcode = Opcode(0x3c1);
+    /// `MULR_Q_W`.
+    pub const MULR_Q_W: Opcode = Opcode(0x3c2);
+    /// `MULSAQ_S_W_PH`.
+    pub const MULSAQ_S_W_PH: Opcode = Opcode(0x3c3);
+    /// `MULSA_W_PH`.
+    pub const MULSA_W_PH: Opcode = Opcode(0x3c4);
+    /// `MULT`.
+    pub const MULT: Opcode = Opcode(0x3c5);
+    /// `MULTU_DSP`.
+    pub const MULTU_DSP: Opcode = Opcode(0x3c6);
+    /// `MULT_DSP`.
+    pub const MULT_DSP: Opcode = Opcode(0x3c7);
+    /// `MULTu`.
+    pub const MULTU: Opcode = Opcode(0x3c8);
+    /// `MULU`.
+    pub const MULU: Opcode = Opcode(0x3c9);
+    /// `MULV_B`.
+    pub const MULV_B: Opcode = Opcode(0x3ca);
+    /// `MULV_D`.
+    pub const MULV_D: Opcode = Opcode(0x3cb);
+    /// `MULV_H`.
+    pub const MULV_H: Opcode = Opcode(0x3cc);
+    /// `MULV_W`.
+    pub const MULV_W: Opcode = Opcode(0x3cd);
+    /// `MUL_PH`.
+    pub const MUL_PH: Opcode = Opcode(0x3ce);
+    /// `MUL_Q_H`.
+    pub const MUL_Q_H: Opcode = Opcode(0x3cf);
+    /// `MUL_Q_W`.
+    pub const MUL_Q_W: Opcode = Opcode(0x3d0);
+    /// `MUL_R6`.
+    pub const MUL_R6: Opcode = Opcode(0x3d1);
+    /// `MUL_S_PH`.
+    pub const MUL_S_PH: Opcode = Opcode(0x3d2);
+    /// `NAL`.
+    pub const NAL: Opcode = Opcode(0x3d3);
+    /// `NLOC_B`.
+    pub const NLOC_B: Opcode = Opcode(0x3d4);
+    /// `NLOC_D`.
+    pub const NLOC_D: Opcode = Opcode(0x3d5);
+    /// `NLOC_H`.
+    pub const NLOC_H: Opcode = Opcode(0x3d6);
+    /// `NLOC_W`.
+    pub const NLOC_W: Opcode = Opcode(0x3d7);
+    /// `NLZC_B`.
+    pub const NLZC_B: Opcode = Opcode(0x3d8);
+    /// `NLZC_D`.
+    pub const NLZC_D: Opcode = Opcode(0x3d9);
+    /// `NLZC_H`.
+    pub const NLZC_H: Opcode = Opcode(0x3da);
+    /// `NLZC_W`.
+    pub const NLZC_W: Opcode = Opcode(0x3db);
+    /// `NMADD_D32`.
+    pub const NMADD_D32: Opcode = Opcode(0x3dc);
+    /// `NMADD_D64`.
+    pub const NMADD_D64: Opcode = Opcode(0x3dd);
+    /// `NMADD_S`.
+    pub const NMADD_S: Opcode = Opcode(0x3de);
+    /// `NMSUB_D32`.
+    pub const NMSUB_D32: Opcode = Opcode(0x3df);
+    /// `NMSUB_D64`.
+    pub const NMSUB_D64: Opcode = Opcode(0x3e0);
+    /// `NMSUB_S`.
+    pub const NMSUB_S: Opcode = Opcode(0x3e1);
+    /// `NOR`.
+    pub const NOR: Opcode = Opcode(0x3e2);
+    /// `NORI_B`.
+    pub const NORI_B: Opcode = Opcode(0x3e3);
+    /// `NOR_V`.
+    pub const NOR_V: Opcode = Opcode(0x3e4);
+    /// `OR`.
+    pub const OR: Opcode = Opcode(0x3e5);
+    /// `ORI_B`.
+    pub const ORI_B: Opcode = Opcode(0x3e6);
+    /// `OR_V`.
+    pub const OR_V: Opcode = Opcode(0x3e7);
+    /// `ORi`.
+    pub const ORI: Opcode = Opcode(0x3e8);
+    /// `PACKRL_PH`.
+    pub const PACKRL_PH: Opcode = Opcode(0x3e9);
+    /// `PAUSE`.
+    pub const PAUSE: Opcode = Opcode(0x3ea);
+    /// `PCKEV_B`.
+    pub const PCKEV_B: Opcode = Opcode(0x3eb);
+    /// `PCKEV_D`.
+    pub const PCKEV_D: Opcode = Opcode(0x3ec);
+    /// `PCKEV_H`.
+    pub const PCKEV_H: Opcode = Opcode(0x3ed);
+    /// `PCKEV_W`.
+    pub const PCKEV_W: Opcode = Opcode(0x3ee);
+    /// `PCKOD_B`.
+    pub const PCKOD_B: Opcode = Opcode(0x3ef);
+    /// `PCKOD_D`.
+    pub const PCKOD_D: Opcode = Opcode(0x3f0);
+    /// `PCKOD_H`.
+    pub const PCKOD_H: Opcode = Opcode(0x3f1);
+    /// `PCKOD_W`.
+    pub const PCKOD_W: Opcode = Opcode(0x3f2);
+    /// `PCNT_B`.
+    pub const PCNT_B: Opcode = Opcode(0x3f3);
+    /// `PCNT_D`.
+    pub const PCNT_D: Opcode = Opcode(0x3f4);
+    /// `PCNT_H`.
+    pub const PCNT_H: Opcode = Opcode(0x3f5);
+    /// `PCNT_W`.
+    pub const PCNT_W: Opcode = Opcode(0x3f6);
+    /// `PICK_PH`.
+    pub const PICK_PH: Opcode = Opcode(0x3f7);
+    /// `PICK_QB`.
+    pub const PICK_QB: Opcode = Opcode(0x3f8);
+    /// `PLL_PS64`.
+    pub const PLL_PS64: Opcode = Opcode(0x3f9);
+    /// `PLU_PS64`.
+    pub const PLU_PS64: Opcode = Opcode(0x3fa);
+    /// `POP`.
+    pub const POP: Opcode = Opcode(0x3fb);
+    /// `PRECEQU_PH_QBL`.
+    pub const PRECEQU_PH_QBL: Opcode = Opcode(0x3fc);
+    /// `PRECEQU_PH_QBLA`.
+    pub const PRECEQU_PH_QBLA: Opcode = Opcode(0x3fd);
+    /// `PRECEQU_PH_QBR`.
+    pub const PRECEQU_PH_QBR: Opcode = Opcode(0x3fe);
+    /// `PRECEQU_PH_QBRA`.
+    pub const PRECEQU_PH_QBRA: Opcode = Opcode(0x3ff);
+    /// `PRECEQ_W_PHL`.
+    pub const PRECEQ_W_PHL: Opcode = Opcode(0x400);
+    /// `PRECEQ_W_PHR`.
+    pub const PRECEQ_W_PHR: Opcode = Opcode(0x401);
+    /// `PRECEU_PH_QBL`.
+    pub const PRECEU_PH_QBL: Opcode = Opcode(0x402);
+    /// `PRECEU_PH_QBLA`.
+    pub const PRECEU_PH_QBLA: Opcode = Opcode(0x403);
+    /// `PRECEU_PH_QBR`.
+    pub const PRECEU_PH_QBR: Opcode = Opcode(0x404);
+    /// `PRECEU_PH_QBRA`.
+    pub const PRECEU_PH_QBRA: Opcode = Opcode(0x405);
+    /// `PRECRQU_S_QB_PH`.
+    pub const PRECRQU_S_QB_PH: Opcode = Opcode(0x406);
+    /// `PRECRQ_PH_W`.
+    pub const PRECRQ_PH_W: Opcode = Opcode(0x407);
+    /// `PRECRQ_QB_PH`.
+    pub const PRECRQ_QB_PH: Opcode = Opcode(0x408);
+    /// `PRECRQ_RS_PH_W`.
+    pub const PRECRQ_RS_PH_W: Opcode = Opcode(0x409);
+    /// `PRECR_QB_PH`.
+    pub const PRECR_QB_PH: Opcode = Opcode(0x40a);
+    /// `PRECR_SRA_PH_W`.
+    pub const PRECR_SRA_PH_W: Opcode = Opcode(0x40b);
+    /// `PRECR_SRA_R_PH_W`.
+    pub const PRECR_SRA_R_PH_W: Opcode = Opcode(0x40c);
+    /// `PREF`.
+    pub const PREF: Opcode = Opcode(0x40d);
+    /// `PREFE`.
+    pub const PREFE: Opcode = Opcode(0x40e);
+    /// `PREF_R6`.
+    pub const PREF_R6: Opcode = Opcode(0x40f);
+    /// `PREPEND`.
+    pub const PREPEND: Opcode = Opcode(0x410);
+    /// `PUL_PS64`.
+    pub const PUL_PS64: Opcode = Opcode(0x411);
+    /// `PUU_PS64`.
+    pub const PUU_PS64: Opcode = Opcode(0x412);
+    /// `RADDU_W_QB`.
+    pub const RADDU_W_QB: Opcode = Opcode(0x413);
+    /// `RDDSP`.
+    pub const RDDSP: Opcode = Opcode(0x414);
+    /// `RDHWR`.
+    pub const RDHWR: Opcode = Opcode(0x415);
+    /// `RECIP_D32`.
+    pub const RECIP_D32: Opcode = Opcode(0x416);
+    /// `RECIP_D64`.
+    pub const RECIP_D64: Opcode = Opcode(0x417);
+    /// `RECIP_S`.
+    pub const RECIP_S: Opcode = Opcode(0x418);
+    /// `REPLV_PH`.
+    pub const REPLV_PH: Opcode = Opcode(0x419);
+    /// `REPLV_QB`.
+    pub const REPLV_QB: Opcode = Opcode(0x41a);
+    /// `REPL_PH`.
+    pub const REPL_PH: Opcode = Opcode(0x41b);
+    /// `REPL_QB`.
+    pub const REPL_QB: Opcode = Opcode(0x41c);
+    /// `RINT_D`.
+    pub const RINT_D: Opcode = Opcode(0x41d);
+    /// `RINT_S`.
+    pub const RINT_S: Opcode = Opcode(0x41e);
+    /// `ROTR`.
+    pub const ROTR: Opcode = Opcode(0x41f);
+    /// `ROTRV`.
+    pub const ROTRV: Opcode = Opcode(0x420);
+    /// `ROUND_L_D64`.
+    pub const ROUND_L_D64: Opcode = Opcode(0x421);
+    /// `ROUND_L_S`.
+    pub const ROUND_L_S: Opcode = Opcode(0x422);
+    /// `ROUND_W_D32`.
+    pub const ROUND_W_D32: Opcode = Opcode(0x423);
+    /// `ROUND_W_D64`.
+    pub const ROUND_W_D64: Opcode = Opcode(0x424);
+    /// `ROUND_W_S`.
+    pub const ROUND_W_S: Opcode = Opcode(0x425);
+    /// `RSQRT_D32`.
+    pub const RSQRT_D32: Opcode = Opcode(0x426);
+    /// `RSQRT_D64`.
+    pub const RSQRT_D64: Opcode = Opcode(0x427);
+    /// `RSQRT_S`.
+    pub const RSQRT_S: Opcode = Opcode(0x428);
+    /// `SAA`.
+    pub const SAA: Opcode = Opcode(0x429);
+    /// `SAAD`.
+    pub const SAAD: Opcode = Opcode(0x42a);
+    /// `SAT_S_B`.
+    pub const SAT_S_B: Opcode = Opcode(0x42b);
+    /// `SAT_S_D`.
+    pub const SAT_S_D: Opcode = Opcode(0x42c);
+    /// `SAT_S_H`.
+    pub const SAT_S_H: Opcode = Opcode(0x42d);
+    /// `SAT_S_W`.
+    pub const SAT_S_W: Opcode = Opcode(0x42e);
+    /// `SAT_U_B`.
+    pub const SAT_U_B: Opcode = Opcode(0x42f);
+    /// `SAT_U_D`.
+    pub const SAT_U_D: Opcode = Opcode(0x430);
+    /// `SAT_U_H`.
+    pub const SAT_U_H: Opcode = Opcode(0x431);
+    /// `SAT_U_W`.
+    pub const SAT_U_W: Opcode = Opcode(0x432);
+    /// `SB`.
+    pub const SB: Opcode = Opcode(0x433);
+    /// `SBE`.
+    pub const SBE: Opcode = Opcode(0x434);
+    /// `SC`.
+    pub const SC: Opcode = Opcode(0x435);
+    /// `SC64`.
+    pub const SC64: Opcode = Opcode(0x436);
+    /// `SC64_R6`.
+    pub const SC64_R6: Opcode = Opcode(0x437);
+    /// `SCD`.
+    pub const SCD: Opcode = Opcode(0x438);
+    /// `SCD_R6`.
+    pub const SCD_R6: Opcode = Opcode(0x439);
+    /// `SCE`.
+    pub const SCE: Opcode = Opcode(0x43a);
+    /// `SC_R6`.
+    pub const SC_R6: Opcode = Opcode(0x43b);
+    /// `SD`.
+    pub const SD: Opcode = Opcode(0x43c);
+    /// `SDBBP`.
+    pub const SDBBP: Opcode = Opcode(0x43d);
+    /// `SDBBP_R6`.
+    pub const SDBBP_R6: Opcode = Opcode(0x43e);
+    /// `SDC1`.
+    pub const SDC1: Opcode = Opcode(0x43f);
+    /// `SDC164`.
+    pub const SDC164: Opcode = Opcode(0x440);
+    /// `SDC1_MM_D64`.
+    pub const SDC1_MM_D64: Opcode = Opcode(0x441);
+    /// `SDC2`.
+    pub const SDC2: Opcode = Opcode(0x442);
+    /// `SDC2_R6`.
+    pub const SDC2_R6: Opcode = Opcode(0x443);
+    /// `SDC3`.
+    pub const SDC3: Opcode = Opcode(0x444);
+    /// `SDIV`.
+    pub const SDIV: Opcode = Opcode(0x445);
+    /// `SDL`.
+    pub const SDL: Opcode = Opcode(0x446);
+    /// `SDR`.
+    pub const SDR: Opcode = Opcode(0x447);
+    /// `SDXC1`.
+    pub const SDXC1: Opcode = Opcode(0x448);
+    /// `SDXC164`.
+    pub const SDXC164: Opcode = Opcode(0x449);
+    /// `SEB`.
+    pub const SEB: Opcode = Opcode(0x44a);
+    /// `SEH`.
+    pub const SEH: Opcode = Opcode(0x44b);
+    /// `SELEQZ`.
+    pub const SELEQZ: Opcode = Opcode(0x44c);
+    /// `SELEQZ64`.
+    pub const SELEQZ64: Opcode = Opcode(0x44d);
+    /// `SELEQZ_D`.
+    pub const SELEQZ_D: Opcode = Opcode(0x44e);
+    /// `SELEQZ_S`.
+    pub const SELEQZ_S: Opcode = Opcode(0x44f);
+    /// `SELNEZ`.
+    pub const SELNEZ: Opcode = Opcode(0x450);
+    /// `SELNEZ64`.
+    pub const SELNEZ64: Opcode = Opcode(0x451);
+    /// `SELNEZ_D`.
+    pub const SELNEZ_D: Opcode = Opcode(0x452);
+    /// `SELNEZ_S`.
+    pub const SELNEZ_S: Opcode = Opcode(0x453);
+    /// `SEL_D`.
+    pub const SEL_D: Opcode = Opcode(0x454);
+    /// `SEL_S`.
+    pub const SEL_S: Opcode = Opcode(0x455);
+    /// `SEQ`.
+    pub const SEQ: Opcode = Opcode(0x456);
+    /// `SEQi`.
+    pub const SEQI: Opcode = Opcode(0x457);
+    /// `SH`.
+    pub const SH: Opcode = Opcode(0x458);
+    /// `SHE`.
+    pub const SHE: Opcode = Opcode(0x459);
+    /// `SHF_B`.
+    pub const SHF_B: Opcode = Opcode(0x45a);
+    /// `SHF_H`.
+    pub const SHF_H: Opcode = Opcode(0x45b);
+    /// `SHF_W`.
+    pub const SHF_W: Opcode = Opcode(0x45c);
+    /// `SHILO`.
+    pub const SHILO: Opcode = Opcode(0x45d);
+    /// `SHILOV`.
+    pub const SHILOV: Opcode = Opcode(0x45e);
+    /// `SHLLV_PH`.
+    pub const SHLLV_PH: Opcode = Opcode(0x45f);
+    /// `SHLLV_QB`.
+    pub const SHLLV_QB: Opcode = Opcode(0x460);
+    /// `SHLLV_S_PH`.
+    pub const SHLLV_S_PH: Opcode = Opcode(0x461);
+    /// `SHLLV_S_W`.
+    pub const SHLLV_S_W: Opcode = Opcode(0x462);
+    /// `SHLL_PH`.
+    pub const SHLL_PH: Opcode = Opcode(0x463);
+    /// `SHLL_QB`.
+    pub const SHLL_QB: Opcode = Opcode(0x464);
+    /// `SHLL_S_PH`.
+    pub const SHLL_S_PH: Opcode = Opcode(0x465);
+    /// `SHLL_S_W`.
+    pub const SHLL_S_W: Opcode = Opcode(0x466);
+    /// `SHRAV_PH`.
+    pub const SHRAV_PH: Opcode = Opcode(0x467);
+    /// `SHRAV_QB`.
+    pub const SHRAV_QB: Opcode = Opcode(0x468);
+    /// `SHRAV_R_PH`.
+    pub const SHRAV_R_PH: Opcode = Opcode(0x469);
+    /// `SHRAV_R_QB`.
+    pub const SHRAV_R_QB: Opcode = Opcode(0x46a);
+    /// `SHRAV_R_W`.
+    pub const SHRAV_R_W: Opcode = Opcode(0x46b);
+    /// `SHRA_PH`.
+    pub const SHRA_PH: Opcode = Opcode(0x46c);
+    /// `SHRA_QB`.
+    pub const SHRA_QB: Opcode = Opcode(0x46d);
+    /// `SHRA_R_PH`.
+    pub const SHRA_R_PH: Opcode = Opcode(0x46e);
+    /// `SHRA_R_QB`.
+    pub const SHRA_R_QB: Opcode = Opcode(0x46f);
+    /// `SHRA_R_W`.
+    pub const SHRA_R_W: Opcode = Opcode(0x470);
+    /// `SHRLV_PH`.
+    pub const SHRLV_PH: Opcode = Opcode(0x471);
+    /// `SHRLV_QB`.
+    pub const SHRLV_QB: Opcode = Opcode(0x472);
+    /// `SHRL_PH`.
+    pub const SHRL_PH: Opcode = Opcode(0x473);
+    /// `SHRL_QB`.
+    pub const SHRL_QB: Opcode = Opcode(0x474);
+    /// `SIGRIE`.
+    pub const SIGRIE: Opcode = Opcode(0x475);
+    /// `SLDI_B`.
+    pub const SLDI_B: Opcode = Opcode(0x476);
+    /// `SLDI_D`.
+    pub const SLDI_D: Opcode = Opcode(0x477);
+    /// `SLDI_H`.
+    pub const SLDI_H: Opcode = Opcode(0x478);
+    /// `SLDI_W`.
+    pub const SLDI_W: Opcode = Opcode(0x479);
+    /// `SLD_B`.
+    pub const SLD_B: Opcode = Opcode(0x47a);
+    /// `SLD_D`.
+    pub const SLD_D: Opcode = Opcode(0x47b);
+    /// `SLD_H`.
+    pub const SLD_H: Opcode = Opcode(0x47c);
+    /// `SLD_W`.
+    pub const SLD_W: Opcode = Opcode(0x47d);
+    /// `SLL`.
+    pub const SLL: Opcode = Opcode(0x47e);
+    /// `SLLI_B`.
+    pub const SLLI_B: Opcode = Opcode(0x47f);
+    /// `SLLI_D`.
+    pub const SLLI_D: Opcode = Opcode(0x480);
+    /// `SLLI_H`.
+    pub const SLLI_H: Opcode = Opcode(0x481);
+    /// `SLLI_W`.
+    pub const SLLI_W: Opcode = Opcode(0x482);
+    /// `SLLV`.
+    pub const SLLV: Opcode = Opcode(0x483);
+    /// `SLL_B`.
+    pub const SLL_B: Opcode = Opcode(0x484);
+    /// `SLL_D`.
+    pub const SLL_D: Opcode = Opcode(0x485);
+    /// `SLL_H`.
+    pub const SLL_H: Opcode = Opcode(0x486);
+    /// `SLL_W`.
+    pub const SLL_W: Opcode = Opcode(0x487);
+    /// `SLT`.
+    pub const SLT: Opcode = Opcode(0x488);
+    /// `SLTi`.
+    pub const SLTI: Opcode = Opcode(0x489);
+    /// `SLTiu`.
+    pub const SLTIU: Opcode = Opcode(0x48a);
+    /// `SLTu`.
+    pub const SLTU: Opcode = Opcode(0x48b);
+    /// `SNE`.
+    pub const SNE: Opcode = Opcode(0x48c);
+    /// `SNEi`.
+    pub const SNEI: Opcode = Opcode(0x48d);
+    /// `SPLATI_B`.
+    pub const SPLATI_B: Opcode = Opcode(0x48e);
+    /// `SPLATI_D`.
+    pub const SPLATI_D: Opcode = Opcode(0x48f);
+    /// `SPLATI_H`.
+    pub const SPLATI_H: Opcode = Opcode(0x490);
+    /// `SPLATI_W`.
+    pub const SPLATI_W: Opcode = Opcode(0x491);
+    /// `SPLAT_B`.
+    pub const SPLAT_B: Opcode = Opcode(0x492);
+    /// `SPLAT_D`.
+    pub const SPLAT_D: Opcode = Opcode(0x493);
+    /// `SPLAT_H`.
+    pub const SPLAT_H: Opcode = Opcode(0x494);
+    /// `SPLAT_W`.
+    pub const SPLAT_W: Opcode = Opcode(0x495);
+    /// `SRA`.
+    pub const SRA: Opcode = Opcode(0x496);
+    /// `SRAI_B`.
+    pub const SRAI_B: Opcode = Opcode(0x497);
+    /// `SRAI_D`.
+    pub const SRAI_D: Opcode = Opcode(0x498);
+    /// `SRAI_H`.
+    pub const SRAI_H: Opcode = Opcode(0x499);
+    /// `SRAI_W`.
+    pub const SRAI_W: Opcode = Opcode(0x49a);
+    /// `SRARI_B`.
+    pub const SRARI_B: Opcode = Opcode(0x49b);
+    /// `SRARI_D`.
+    pub const SRARI_D: Opcode = Opcode(0x49c);
+    /// `SRARI_H`.
+    pub const SRARI_H: Opcode = Opcode(0x49d);
+    /// `SRARI_W`.
+    pub const SRARI_W: Opcode = Opcode(0x49e);
+    /// `SRAR_B`.
+    pub const SRAR_B: Opcode = Opcode(0x49f);
+    /// `SRAR_D`.
+    pub const SRAR_D: Opcode = Opcode(0x4a0);
+    /// `SRAR_H`.
+    pub const SRAR_H: Opcode = Opcode(0x4a1);
+    /// `SRAR_W`.
+    pub const SRAR_W: Opcode = Opcode(0x4a2);
+    /// `SRAV`.
+    pub const SRAV: Opcode = Opcode(0x4a3);
+    /// `SRA_B`.
+    pub const SRA_B: Opcode = Opcode(0x4a4);
+    /// `SRA_D`.
+    pub const SRA_D: Opcode = Opcode(0x4a5);
+    /// `SRA_H`.
+    pub const SRA_H: Opcode = Opcode(0x4a6);
+    /// `SRA_W`.
+    pub const SRA_W: Opcode = Opcode(0x4a7);
+    /// `SRL`.
+    pub const SRL: Opcode = Opcode(0x4a8);
+    /// `SRLI_B`.
+    pub const SRLI_B: Opcode = Opcode(0x4a9);
+    /// `SRLI_D`.
+    pub const SRLI_D: Opcode = Opcode(0x4aa);
+    /// `SRLI_H`.
+    pub const SRLI_H: Opcode = Opcode(0x4ab);
+    /// `SRLI_W`.
+    pub const SRLI_W: Opcode = Opcode(0x4ac);
+    /// `SRLRI_B`.
+    pub const SRLRI_B: Opcode = Opcode(0x4ad);
+    /// `SRLRI_D`.
+    pub const SRLRI_D: Opcode = Opcode(0x4ae);
+    /// `SRLRI_H`.
+    pub const SRLRI_H: Opcode = Opcode(0x4af);
+    /// `SRLRI_W`.
+    pub const SRLRI_W: Opcode = Opcode(0x4b0);
+    /// `SRLR_B`.
+    pub const SRLR_B: Opcode = Opcode(0x4b1);
+    /// `SRLR_D`.
+    pub const SRLR_D: Opcode = Opcode(0x4b2);
+    /// `SRLR_H`.
+    pub const SRLR_H: Opcode = Opcode(0x4b3);
+    /// `SRLR_W`.
+    pub const SRLR_W: Opcode = Opcode(0x4b4);
+    /// `SRLV`.
+    pub const SRLV: Opcode = Opcode(0x4b5);
+    /// `SRL_B`.
+    pub const SRL_B: Opcode = Opcode(0x4b6);
+    /// `SRL_D`.
+    pub const SRL_D: Opcode = Opcode(0x4b7);
+    /// `SRL_H`.
+    pub const SRL_H: Opcode = Opcode(0x4b8);
+    /// `SRL_W`.
+    pub const SRL_W: Opcode = Opcode(0x4b9);
+    /// `SSNOP`.
+    pub const SSNOP: Opcode = Opcode(0x4ba);
+    /// `ST_B`.
+    pub const ST_B: Opcode = Opcode(0x4bb);
+    /// `ST_D`.
+    pub const ST_D: Opcode = Opcode(0x4bc);
+    /// `ST_H`.
+    pub const ST_H: Opcode = Opcode(0x4bd);
+    /// `ST_W`.
+    pub const ST_W: Opcode = Opcode(0x4be);
+    /// `SUB`.
+    pub const SUB: Opcode = Opcode(0x4bf);
+    /// `SUBQH_PH`.
+    pub const SUBQH_PH: Opcode = Opcode(0x4c0);
+    /// `SUBQH_R_PH`.
+    pub const SUBQH_R_PH: Opcode = Opcode(0x4c1);
+    /// `SUBQH_R_W`.
+    pub const SUBQH_R_W: Opcode = Opcode(0x4c2);
+    /// `SUBQH_W`.
+    pub const SUBQH_W: Opcode = Opcode(0x4c3);
+    /// `SUBQ_PH`.
+    pub const SUBQ_PH: Opcode = Opcode(0x4c4);
+    /// `SUBQ_S_PH`.
+    pub const SUBQ_S_PH: Opcode = Opcode(0x4c5);
+    /// `SUBQ_S_W`.
+    pub const SUBQ_S_W: Opcode = Opcode(0x4c6);
+    /// `SUBSUS_U_B`.
+    pub const SUBSUS_U_B: Opcode = Opcode(0x4c7);
+    /// `SUBSUS_U_D`.
+    pub const SUBSUS_U_D: Opcode = Opcode(0x4c8);
+    /// `SUBSUS_U_H`.
+    pub const SUBSUS_U_H: Opcode = Opcode(0x4c9);
+    /// `SUBSUS_U_W`.
+    pub const SUBSUS_U_W: Opcode = Opcode(0x4ca);
+    /// `SUBSUU_S_B`.
+    pub const SUBSUU_S_B: Opcode = Opcode(0x4cb);
+    /// `SUBSUU_S_D`.
+    pub const SUBSUU_S_D: Opcode = Opcode(0x4cc);
+    /// `SUBSUU_S_H`.
+    pub const SUBSUU_S_H: Opcode = Opcode(0x4cd);
+    /// `SUBSUU_S_W`.
+    pub const SUBSUU_S_W: Opcode = Opcode(0x4ce);
+    /// `SUBS_S_B`.
+    pub const SUBS_S_B: Opcode = Opcode(0x4cf);
+    /// `SUBS_S_D`.
+    pub const SUBS_S_D: Opcode = Opcode(0x4d0);
+    /// `SUBS_S_H`.
+    pub const SUBS_S_H: Opcode = Opcode(0x4d1);
+    /// `SUBS_S_W`.
+    pub const SUBS_S_W: Opcode = Opcode(0x4d2);
+    /// `SUBS_U_B`.
+    pub const SUBS_U_B: Opcode = Opcode(0x4d3);
+    /// `SUBS_U_D`.
+    pub const SUBS_U_D: Opcode = Opcode(0x4d4);
+    /// `SUBS_U_H`.
+    pub const SUBS_U_H: Opcode = Opcode(0x4d5);
+    /// `SUBS_U_W`.
+    pub const SUBS_U_W: Opcode = Opcode(0x4d6);
+    /// `SUBUH_QB`.
+    pub const SUBUH_QB: Opcode = Opcode(0x4d7);
+    /// `SUBUH_R_QB`.
+    pub const SUBUH_R_QB: Opcode = Opcode(0x4d8);
+    /// `SUBU_PH`.
+    pub const SUBU_PH: Opcode = Opcode(0x4d9);
+    /// `SUBU_QB`.
+    pub const SUBU_QB: Opcode = Opcode(0x4da);
+    /// `SUBU_S_PH`.
+    pub const SUBU_S_PH: Opcode = Opcode(0x4db);
+    /// `SUBU_S_QB`.
+    pub const SUBU_S_QB: Opcode = Opcode(0x4dc);
+    /// `SUBVI_B`.
+    pub const SUBVI_B: Opcode = Opcode(0x4dd);
+    /// `SUBVI_D`.
+    pub const SUBVI_D: Opcode = Opcode(0x4de);
+    /// `SUBVI_H`.
+    pub const SUBVI_H: Opcode = Opcode(0x4df);
+    /// `SUBVI_W`.
+    pub const SUBVI_W: Opcode = Opcode(0x4e0);
+    /// `SUBV_B`.
+    pub const SUBV_B: Opcode = Opcode(0x4e1);
+    /// `SUBV_D`.
+    pub const SUBV_D: Opcode = Opcode(0x4e2);
+    /// `SUBV_H`.
+    pub const SUBV_H: Opcode = Opcode(0x4e3);
+    /// `SUBV_W`.
+    pub const SUBV_W: Opcode = Opcode(0x4e4);
+    /// `SUBu`.
+    pub const SUBU: Opcode = Opcode(0x4e5);
+    /// `SUXC1`.
+    pub const SUXC1: Opcode = Opcode(0x4e6);
+    /// `SUXC164`.
+    pub const SUXC164: Opcode = Opcode(0x4e7);
+    /// `SW`.
+    pub const SW: Opcode = Opcode(0x4e8);
+    /// `SWC1`.
+    pub const SWC1: Opcode = Opcode(0x4e9);
+    /// `SWC2`.
+    pub const SWC2: Opcode = Opcode(0x4ea);
+    /// `SWC2_R6`.
+    pub const SWC2_R6: Opcode = Opcode(0x4eb);
+    /// `SWC3`.
+    pub const SWC3: Opcode = Opcode(0x4ec);
+    /// `SWE`.
+    pub const SWE: Opcode = Opcode(0x4ed);
+    /// `SWL`.
+    pub const SWL: Opcode = Opcode(0x4ee);
+    /// `SWLE`.
+    pub const SWLE: Opcode = Opcode(0x4ef);
+    /// `SWR`.
+    pub const SWR: Opcode = Opcode(0x4f0);
+    /// `SWRE`.
+    pub const SWRE: Opcode = Opcode(0x4f1);
+    /// `SWXC1`.
+    pub const SWXC1: Opcode = Opcode(0x4f2);
+    /// `SYNC`.
+    pub const SYNC: Opcode = Opcode(0x4f3);
+    /// `SYNCI`.
+    pub const SYNCI: Opcode = Opcode(0x4f4);
+    /// `SYSCALL`.
+    pub const SYSCALL: Opcode = Opcode(0x4f5);
+    /// `TEQ`.
+    pub const TEQ: Opcode = Opcode(0x4f6);
+    /// `TEQI`.
+    pub const TEQI: Opcode = Opcode(0x4f7);
+    /// `TGE`.
+    pub const TGE: Opcode = Opcode(0x4f8);
+    /// `TGEI`.
+    pub const TGEI: Opcode = Opcode(0x4f9);
+    /// `TGEIU`.
+    pub const TGEIU: Opcode = Opcode(0x4fa);
+    /// `TGEU`.
+    pub const TGEU: Opcode = Opcode(0x4fb);
+    /// `TLBGINV`.
+    pub const TLBGINV: Opcode = Opcode(0x4fc);
+    /// `TLBGINVF`.
+    pub const TLBGINVF: Opcode = Opcode(0x4fd);
+    /// `TLBGP`.
+    pub const TLBGP: Opcode = Opcode(0x4fe);
+    /// `TLBGR`.
+    pub const TLBGR: Opcode = Opcode(0x4ff);
+    /// `TLBGWI`.
+    pub const TLBGWI: Opcode = Opcode(0x500);
+    /// `TLBGWR`.
+    pub const TLBGWR: Opcode = Opcode(0x501);
+    /// `TLBINV`.
+    pub const TLBINV: Opcode = Opcode(0x502);
+    /// `TLBINVF`.
+    pub const TLBINVF: Opcode = Opcode(0x503);
+    /// `TLBP`.
+    pub const TLBP: Opcode = Opcode(0x504);
+    /// `TLBR`.
+    pub const TLBR: Opcode = Opcode(0x505);
+    /// `TLBWI`.
+    pub const TLBWI: Opcode = Opcode(0x506);
+    /// `TLBWR`.
+    pub const TLBWR: Opcode = Opcode(0x507);
+    /// `TLT`.
+    pub const TLT: Opcode = Opcode(0x508);
+    /// `TLTI`.
+    pub const TLTI: Opcode = Opcode(0x509);
+    /// `TLTU`.
+    pub const TLTU: Opcode = Opcode(0x50a);
+    /// `TNE`.
+    pub const TNE: Opcode = Opcode(0x50b);
+    /// `TNEI`.
+    pub const TNEI: Opcode = Opcode(0x50c);
+    /// `TRUNC_L_D64`.
+    pub const TRUNC_L_D64: Opcode = Opcode(0x50d);
+    /// `TRUNC_L_S`.
+    pub const TRUNC_L_S: Opcode = Opcode(0x50e);
+    /// `TRUNC_W_D32`.
+    pub const TRUNC_W_D32: Opcode = Opcode(0x50f);
+    /// `TRUNC_W_D64`.
+    pub const TRUNC_W_D64: Opcode = Opcode(0x510);
+    /// `TRUNC_W_S`.
+    pub const TRUNC_W_S: Opcode = Opcode(0x511);
+    /// `TTLTIU`.
+    pub const TTLTIU: Opcode = Opcode(0x512);
+    /// `UDIV`.
+    pub const UDIV: Opcode = Opcode(0x513);
+    /// `V3MULU`.
+    pub const V3MULU: Opcode = Opcode(0x514);
+    /// `VMM0`.
+    pub const VMM0: Opcode = Opcode(0x515);
+    /// `VMULU`.
+    pub const VMULU: Opcode = Opcode(0x516);
+    /// `VSHF_B`.
+    pub const VSHF_B: Opcode = Opcode(0x517);
+    /// `VSHF_D`.
+    pub const VSHF_D: Opcode = Opcode(0x518);
+    /// `VSHF_H`.
+    pub const VSHF_H: Opcode = Opcode(0x519);
+    /// `VSHF_W`.
+    pub const VSHF_W: Opcode = Opcode(0x51a);
+    /// `WAIT`.
+    pub const WAIT: Opcode = Opcode(0x51b);
+    /// `WRDSP`.
+    pub const WRDSP: Opcode = Opcode(0x51c);
+    /// `WSBH`.
+    pub const WSBH: Opcode = Opcode(0x51d);
+    /// `XOR`.
+    pub const XOR: Opcode = Opcode(0x51e);
+    /// `XORI_B`.
+    pub const XORI_B: Opcode = Opcode(0x51f);
+    /// `XOR_V`.
+    pub const XOR_V: Opcode = Opcode(0x520);
+    /// `XORi`.
+    pub const XORI: Opcode = Opcode(0x521);
+    /// `YIELD`.
+    pub const YIELD: Opcode = Opcode(0x522);
+}
 
 /// Each register's name, by file and number, as LLVM writes it.
 pub static REG_NAMES: &[&[&str]] = &[

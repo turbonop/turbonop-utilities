@@ -71,6 +71,22 @@ class PowerPc(tablegen.Extractor):
         # (`printUImmOperand<5>`: its template's arguments aside.)
         return super().print_name(re.sub(r"<.*>$", "", method))
 
+    def memory_operands(self, r, names):
+        """A memory access's operands, PowerPC's complex `$addr` (or
+        `$src`, `$dst`): a displacement form's (`addr` the displacement,
+        `addr.RA` the base) or an indexed form's (`addr` the base,
+        `addr.RB` the index); or a register alone. (A base of RA 0 is
+        none: the crate says so.)"""
+        for k, n in enumerate(names):
+            if f"{n}.RA" in names:
+                return (names.index(f"{n}.RA"), k)
+            if f"{n}.RB" in names:
+                return (k, names.index(f"{n}.RB"))
+        # (A length-controlled vector access's `$addr`: a register alone.)
+        if "addr" in names:
+            return (names.index("addr"), None)
+        return None
+
     def reg_of(self, name):
         """A register record's (file, number): by its encoding, Altivec's
         (`V`, `VF`) past the FPRs'."""

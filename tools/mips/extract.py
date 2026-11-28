@@ -239,7 +239,11 @@ class Mips(tablegen.Extractor):
 class MicroMips(Mips):
     """microMIPS's instructions: LLVM's microMIPS decoder tables, which it
     tries (each of 16-bit instructions, then of 32-bit ones) in this
-    order."""
+    order. Its opcodes are numbered from 0x8000 (MIPS's below), its
+    operand names as MIPS's go on."""
+
+    OPCODE_BASE = 0x8000
+    CONTINUES_OPERAND_NAMES = True
 
     NAMESPACES = [
         "MicroMipsR6",

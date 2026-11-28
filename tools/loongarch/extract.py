@@ -31,6 +31,15 @@ class LoongArch(tablegen.Extractor):
         "printAtomicMemOp": "AtomicMem",
     }
 
+    def memory_operands(self, r, names):
+        """A memory access's operands, as LoongArch writes them apart: `rj`
+        the base, then an offset (`si12`, `si14`, `imm12`, ...) or an
+        index (`rk`); an atomic's `rj` alone."""
+        if "rj" not in names:
+            return None
+        rest = [n for n in names if re.fullmatch(r"(si|ui|imm)\d+", n) or n == "rk"]
+        return (names.index("rj"), names.index(rest[0]) if rest else None)
+
     def reg_of(self, name):
         """A register record's (file, number)."""
         m = re.fullmatch(r"(R|F|VR|XR|FCC|FCSR|SCR)(\d+)(_64)?", name)

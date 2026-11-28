@@ -17,6 +17,10 @@ pub enum Base<R> {
     /// A value on the operand stack (a stack machine's), this far from
     /// its top (0: the top).
     Stack(u8),
+    /// Not known: the instruction may access memory, but nothing it
+    /// names says where (a system instruction its description says may
+    /// load or store).
+    Unknown,
 }
 
 /// How an index register's value is widened before it is scaled.

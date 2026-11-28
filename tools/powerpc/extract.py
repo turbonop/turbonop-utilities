@@ -93,6 +93,41 @@ class PowerPc(tablegen.Extractor):
     # don't say they're targets.)
     TARGET_OPERANDS = ["absdirectbrtarget", "abscalltarget", "abscondbrtarget"]
 
+    # What the integer instructions compute: (operation, a, b, computed in
+    # bits[, a destination no operand names]). (RA's `ZERO`, r0 read as 0,
+    # is 0: `li` is `addi`'s.)
+    OPERATIONS_BY_NAME = {
+        "ADDI": ("Add", "RA", "D", 0),
+        "ADDIS": ("Add", "RA", ("D", 16), 0),
+        "LI": ("Term", "D", None, 0),
+        "LIS": ("Term", ("D", 16), None, 0),
+        "ADD4": ("Add", "RA", "RB", 0),
+        "SUBF": ("Subtract", "RB", "RA", 0),
+        "AND": ("And", "RST", "RB", 0),
+        "OR": ("Or", "RST", "RB", 0),
+        "XOR": ("Xor", "RST", "RB", 0),
+        "ORI": ("Or", "RST", "D", 0),
+        "ORIS": ("Or", "RST", ("D", 16), 0),
+        "XORI": ("Xor", "RST", "D", 0),
+        "XORIS": ("Xor", "RST", ("D", 16), 0),
+        "MULLD": ("Multiply", "RA", "RB", 0),
+        "MFLR": ("Term", "LR", None, 0),
+        "MFCTR": ("Term", "CTR", None, 0),
+        "MTLR": ("Term", "RST", None, 0, "LR"),
+        "MTCTR": ("Term", "RST", None, 0, "CTR"),
+    }
+
+    def operation(self, name):
+        return self.OPERATIONS_BY_NAME.get(name)
+
+    def links(self, name):
+        """The calls' return address, in LR (`bl`, `bla`, `bctrl`)."""
+        return ("LR", 0) if name in ("BL", "BLA", "BCTRL") else None
+
+    def jumps_to(self, name):
+        """`bctr`'s and `bctrl`'s targets: CTR."""
+        return ("Term", "CTR", None) if name in ("BCTR", "BCTRL") else None
+
     def load_extension(self, name):
         """The integer loads' (`lbz`, `lhz`, `lwz` zero-extend; `lha`,
         `lwa` sign-extend; `ld` is a register's width), indexed and
@@ -217,7 +252,10 @@ class PowerPc(tablegen.Extractor):
         n = sum(b << i for i, b in enumerate(r["HWEncoding"]))
         m = re.fullmatch(r"([A-Za-z_]+?)(\d+)(LT|GT|EQ|UN)?", name)
         if name in ("ZERO", "ZERO8"):
-            return ("R", 0)
+            # (r0 read as 0, where an operand's class says (RA's in
+            # `addi`, a base's): a number of its own, past the GPRs, so
+            # that it's no read of r0.)
+            return ("R", 32)
         if not m:
             return None
         base = m[1]
@@ -265,6 +303,9 @@ class PowerPc(tablegen.Extractor):
         rc = self.reg_class_record(rc)
         if dec == "decodeVSRpEvenOperands":
             return ("RegHalf", 0)
+        if re.fullmatch(r"Decode(GPRC_NOR0|G8RC_NOX0)RegisterClass", dec):
+            # (LLVM's own table: 0 is ZERO, r0 read as 0; else the GPR.)
+            return ("RegOrZero", 32)
         if dec == "DecodeFpRCRegisterClass":
             return ("RegPair", 0)
         if dec.startswith("Decode") and dec.endswith("RegisterClass") or dec == "":

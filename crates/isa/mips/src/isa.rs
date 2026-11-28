@@ -338,7 +338,7 @@ impl Instruction {
             address,
             next,
             Register::of,
-            Some(Register::Gpr(0)),
+            |r| r == Reg::new(crate::files::GPR, 0),
             self.memory_access(address),
         )
     }

@@ -319,7 +319,7 @@ impl Instruction {
             address,
             next,
             Register::of,
-            Some(Register::X(0)),
+            |r| r == Reg::new(crate::X, 0),
             i.memory_access(address),
         )
     }

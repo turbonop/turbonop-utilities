@@ -169,8 +169,9 @@ class Extractor:
     )
 
     def operation(self, name):
-        """What an instruction computes into its one destination operand,
-        by its name: (an operation, its first term, its second, the bits
+        """What an instruction computes into its one destination operand
+        (or, a fifth, a register no operand names: `mtlr`'s LR), by its
+        name: (an operation, its first term, its second, the bits
         it's computed in, sign-extended, or 0). The operation is "Term" (a
         move, or a constant: its first term alone) or one of OPERATIONS;
         a term is an operand's name, or (its name, how far a constant's
@@ -206,12 +207,22 @@ class Extractor:
         store = flags & (1 << 8) and not flags & (1 << 7)
         is_reg = lambda k: self.kinds[flat[k][1]][1] is not None
 
+        def register(name):
+            # (A register record, or one of the target's system registers:
+            # never a name the target doesn't have.)
+            reg = self.reg_of(name)
+            if reg is None and name in self.system_registers:
+                reg = (SYSTEM, self.system_registers.index(name))
+            if reg is None:
+                raise ValueError(f"{n}: {name} is no operand, and no register")
+            return reg
+
         def term(t):
             if t is None:
                 return None
             name, shift, add = (t + (0,))[:3] if isinstance(t, tuple) else (t, 0, 0)
             if name not in names:
-                raise ValueError(f"{n}: no operand {name}")
+                return ("register", register(name))
             return ("operand", names.index(name), shift, add)
 
         if pc_relative is not None and not flags & MEMORY_FLAGS:
@@ -231,20 +242,22 @@ class Extractor:
                 out.append(("memory", "Term", ("operand", sources[0], 0, 0), None, 0))
         op = self.operation(n)
         if op is not None:
-            operation, a, b, bits = op
-            if defs != 1 or not is_reg(0):
+            operation, a, b, bits = op[:4]
+            if len(op) > 4:
+                # (Its destination a register no operand names: `mtlr`'s.)
+                dest = ("register", register(op[4]))
+            elif defs != 1 or not is_reg(0):
                 raise ValueError(f"{n}: an operation, but not one destination register")
-            out.append((("operand", 0), operation, term(a), term(b), bits))
+            else:
+                dest = ("operand", 0)
+            out.append((dest, operation, term(a), term(b), bits))
         link = self.links(n)
         if link is not None:
             where, offset = link
             if where in names:
                 dest = ("operand", names.index(where))
             else:
-                reg = self.reg_of(where)
-                if reg is None:
-                    raise ValueError(f"{n}: its link register {where} is no register")
-                dest = ("register", reg)
+                dest = ("register", register(where))
             out.append((dest, "Term", ("next", offset), None, 0))
         jump = self.jumps_to(n)
         if jump is not None:

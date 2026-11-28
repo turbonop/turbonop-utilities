@@ -203,8 +203,9 @@ fn pc_relative() {
     );
 }
 
-/// What instructions compute (so far): loads' and stores' values, and the
-/// PC-relative instructions' addresses.
+/// What instructions compute: arithmetic (`li` as `addi` from RA's 0),
+/// loads' and stores' values, the PC-relative instructions' addresses,
+/// LR and CTR, and the calls' links and `bctrl`'s target.
 #[test]
 fn assignments() {
     let p = ppc();
@@ -243,5 +244,45 @@ fn assignments() {
             Destination::Register(Register::R(3)),
             Value::Term(Term::Address(0x1010))
         )]
+    );
+    let to = |r, v| Assignment::new(Destination::Register(r), v);
+    // li r3, 5: 5; addi r3, r1, 8; lis r3, 0x1234.
+    assert_eq!(
+        of(&insn(0x3860_0005)),
+        [to(Register::R(3), Value::Term(Term::Constant(5)))]
+    );
+    assert_eq!(
+        of(&insn(0x3861_0008)),
+        [to(
+            Register::R(3),
+            Value::Binary(
+                turbonop_isa::BinaryOperation::Add,
+                Term::Register(Register::R(1)),
+                Term::Constant(8)
+            )
+        )]
+    );
+    assert_eq!(
+        of(&insn(0x3c60_1234)),
+        [to(Register::R(3), Value::Term(Term::Constant(0x1234_0000)))]
+    );
+    // mtlr r0; bl: LR; bctrl: LR, and CTR its target.
+    assert_eq!(
+        of(&insn(0x7c08_03a6)),
+        [to(
+            Register::Lr,
+            Value::Term(Term::Register(Register::R(0)))
+        )]
+    );
+    assert_eq!(
+        of(&insn(0x4800_0011)),
+        [to(Register::Lr, Value::Term(Term::Address(AT + 4)))]
+    );
+    assert_eq!(
+        of(&insn(0x4e80_0421)),
+        [
+            to(Register::Lr, Value::Term(Term::Address(AT + 4))),
+            Assignment::new(Destination::Pc, Value::Term(Term::Register(Register::Ctr)))
+        ]
     );
 }

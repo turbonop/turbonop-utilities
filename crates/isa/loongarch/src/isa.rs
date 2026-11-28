@@ -222,7 +222,7 @@ impl Instruction {
             address,
             next,
             Register::of,
-            Some(Register::R(0)),
+            |r| r == Reg::new(crate::R, 0),
             self.memory_access(address),
         )
     }

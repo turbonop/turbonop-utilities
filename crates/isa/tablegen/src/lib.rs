@@ -101,6 +101,9 @@ pub enum Decode {
     RegPair(u32),
     /// RISC-V's Zcmp s0-s7: 0 and 1 are x8 and x9, 2 to 7 x18 to x23.
     RegS07(u32),
+    /// The register the field is, but 0: this one (PowerPC's `ZERO`, r0
+    /// read as 0, in RA's classes that say so).
+    RegOrZero(u32),
     /// RISC-V's vector mask operand: 0 is v0 (masked), 1 none (unmasked).
     VMask(u32),
     /// RISC-V's `cm.mvsa01` second register: as `RegS07`, unlike the
@@ -1104,6 +1107,10 @@ fn operand(
     Some(match kind.decode {
         Decode::RegSimple(base) => reg(u64::from(base) + v?)?,
         Decode::RegSingle(n) => reg(u64::from(n))?,
+        Decode::RegOrZero(zero) => match v? {
+            0 => reg(u64::from(zero))?,
+            f => reg(f)?,
+        },
         Decode::RegGroup(lmul) => {
             let f = v?;
             if lmul == 0 || f % u64::from(lmul) != 0 {

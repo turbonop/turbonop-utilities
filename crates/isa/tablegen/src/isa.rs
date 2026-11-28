@@ -248,28 +248,27 @@ pub fn operands<R: Copy, M: Fn(Reg) -> Option<R>>(
 }
 
 /// `i`'s assignments (it at `address`, the next instruction at `next`),
-/// as its tables say, its registers as `map` says they are: `zero` (a
-/// register that reads as 0, if the instruction set has one) read is the
+/// as its tables say, its registers as `map` says they are: a register
+/// `zero` says reads as 0 (a zero register, PowerPC's `ZERO`) read is the
 /// constant 0, and written is no assignment; its memory operand's access
 /// `memory`. A value of constants alone is folded (`li`: `addi` to the
 /// zero register's), as is adding or or-ing 0 (`mv`).
-pub fn assignments<R: Copy + PartialEq, M: Fn(Reg) -> Option<R>>(
+pub fn assignments<R: Copy, M: Fn(Reg) -> Option<R>, Z: Fn(Reg) -> bool>(
     i: &Instruction,
     address: u64,
     next: u64,
     map: M,
-    zero: Option<R>,
+    zero: Z,
     memory: Option<MemoryAccess<R>>,
-) -> impl Iterator<Item = Assignment<R>> + use<R, M> {
+) -> impl Iterator<Item = Assignment<R>> + use<R, M, Z> {
     let mut out = [None; MAX_ASSIGNMENTS];
     let ops = i.operands();
     let register = |r: Reg| {
-        let r = map(r)?;
-        Some(if zero == Some(r) {
-            Term::Constant(0)
+        if zero(r) {
+            Some(Term::Constant(0))
         } else {
-            Term::Register(r)
-        })
+            map(r).map(Term::Register)
+        }
     };
     let term = |t: TermSpec| -> Option<Term<R>> {
         Some(match t {
@@ -287,7 +286,7 @@ pub fn assignments<R: Copy + PartialEq, M: Fn(Reg) -> Option<R>>(
             TermSpec::Next(k) => Term::Address(address.wrapping_add(u64::from(k))),
         })
     };
-    let written = |r: Reg| map(r).filter(|&r| zero != Some(r));
+    let written = |r: Reg| if zero(r) { None } else { map(r) };
     let mut n = 0;
     for spec in i.inst().assignments.iter().take(MAX_ASSIGNMENTS) {
         let destination = match spec.destination {

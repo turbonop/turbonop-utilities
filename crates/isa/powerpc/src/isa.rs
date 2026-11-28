@@ -78,6 +78,8 @@ impl Register {
     /// The register `r` (an operand's or an implicit one) is, if it's one.
     pub fn of(r: Reg) -> Option<Register> {
         Some(match r.file {
+            // (`ZERO`, r0 read as 0, is no register.)
+            files::R if r.n == crate::ZERO => return None,
             files::R => Register::R(r.n),
             // (An FPR pair's registers are each the FPR.)
             files::VS | files::FP => Register::Vs(r.n),
@@ -298,7 +300,7 @@ impl Instruction {
             address,
             next,
             Register::of,
-            None,
+            |r| r == Reg::new(crate::files::R, crate::ZERO),
             self.memory_access(address),
         )
     }

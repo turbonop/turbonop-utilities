@@ -879,11 +879,8 @@ dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-isa",
- "turbonop-loongarch",
+ "turbonop-isa-any",
  "turbonop-mips",
- "turbonop-powerpc",
- "turbonop-riscv",
- "turbonop-x86",
 ]
 
 [[package]]
@@ -1035,17 +1032,12 @@ version = "0.0.7"
 dependencies = [
  "rustc-hash",
  "turbonop-arm32",
- "turbonop-arm64",
  "turbonop-code",
  "turbonop-core",
  "turbonop-global-alloc",
- "turbonop-loongarch",
- "turbonop-mips",
+ "turbonop-isa",
+ "turbonop-isa-any",
  "turbonop-par",
- "turbonop-powerpc",
- "turbonop-riscv",
- "turbonop-tablegen",
- "turbonop-x86",
  "turbonop-xref",
 ]
 
@@ -1161,6 +1153,21 @@ name = "turbonop-isa"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+]
+
+[[package]]
+name = "turbonop-isa-any"
+version = "0.0.7"
+dependencies = [
+ "turbonop-arm64",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-isa",
+ "turbonop-loongarch",
+ "turbonop-mips",
+ "turbonop-powerpc",
+ "turbonop-riscv",
+ "turbonop-x86",
 ]
 
 [[package]]
@@ -1649,6 +1656,7 @@ dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-isa",
+ "turbonop-isa-any",
  "turbonop-loongarch",
  "turbonop-mips",
  "turbonop-par",

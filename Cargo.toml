@@ -75,6 +75,7 @@ turbonop-wasm = { path = "crates/formats/wasm" }
 turbonop-bitcode = { path = "crates/formats/bitcode" }
 turbonop-clr = { path = "crates/formats/clr" }
 turbonop-isa = { path = "crates/isa/core" }
+turbonop-isa-any = { path = "crates/isa/any" }
 turbonop-wasm-isa = { path = "crates/isa/wasm" }
 turbonop-pe = { path = "crates/formats/pe" }
 turbonop-coff = { path = "crates/formats/coff" }

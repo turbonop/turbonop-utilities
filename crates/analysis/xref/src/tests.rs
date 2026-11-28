@@ -503,7 +503,10 @@ fn riscv_calls_clobber_arguments() {
     let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     assert_eq!(
         refs(Arch::RiscV64, &code, 0x1000),
-        [(0x1004, 0x2010, Via::AddressOf), (0x1008, 0x1014, Via::Call)]
+        [
+            (0x1004, 0x2010, Via::AddressOf),
+            (0x1008, 0x1014, Via::Call)
+        ]
     );
 }
 
@@ -523,4 +526,39 @@ fn x86_64_objects_fields_and_returns() {
         refs(Arch::X64, &code, 0x1000),
         [(0x1000, 0x1107, Via::AddressOf)]
     );
+}
+
+/// The instructions whose bits hold an address's parts: a PC-relative
+/// upper part and its completion, an absolute one's (`lui`) and the load
+/// that completes it.
+#[test]
+fn riscv_address_parts() {
+    let words: [u32; 4] = [
+        0x0000_1517, // 1000: auipc a0, 1
+        0x0105_0513, // 1004: addi a0, a0, 16 -> 0x2010
+        0x0002_05b7, // 1008: lui a1, 0x20 -> 0x20000
+        0x0085_b603, // 100c: ld a2, 8(a1) -> 0x20008
+    ];
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let (mut out, mut parts) = (Vec::new(), Vec::new());
+    assert!(crate::scan_parts(
+        Arch::RiscV64,
+        Mode::default(),
+        &code,
+        0x1000,
+        None,
+        0,
+        &Memory::NONE,
+        &mut out,
+        &mut parts,
+    ));
+    let got: Vec<(u64, u64, Via)> = out.iter().map(|r| (r.from, r.to, r.via)).collect();
+    assert_eq!(
+        got,
+        [
+            (0x1004, 0x2010, Via::AddressOf),
+            (0x100c, 0x2_0008, Via::Address)
+        ]
+    );
+    assert_eq!(parts, [0x1000, 0x1004, 0x1008]);
 }

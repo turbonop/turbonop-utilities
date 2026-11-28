@@ -124,13 +124,8 @@ pub fn listing(
     bytes: &[u8],
     symbols: Option<&SymbolMap>,
 ) -> io::Result<()> {
-    let none = turbonop_x86::format::NoSymbols;
     let width = if mode == Mode::Bits64 { 16 } else { 8 };
     in_parts(out, bytes.len(), |offset, out| {
-        let names: &dyn turbonop_x86::format::Symbols = match symbols {
-            Some(s) => s,
-            None => &none,
-        };
         let here = address + offset as u64;
         if let Some(label) = symbols.and_then(|s| s.at(here)) {
             let _ = writeln!(out, "{label}:");
@@ -142,17 +137,16 @@ pub fn listing(
             let _ = data_line(out, width, here, &bytes[offset..offset + n]);
             return Some(offset + n);
         }
-        let (len, inst) = match decode(&bytes[offset..], mode, here) {
+        let (len, inst) = match decode(&bytes[offset..], mode) {
             Ok(inst) => (inst.len(), Some(inst)),
             Err(_) => (1, None),
         };
-        let text = format::listing_with(
-            mode,
-            here,
-            &bytes[offset..offset + len],
-            inst.as_ref(),
-            names,
-        );
+        let line = &bytes[offset..offset + len];
+        // (With symbols, as dumpbin writes with a PDB.)
+        let text = match symbols {
+            Some(names) => format::listing_with(mode, here, line, inst.as_ref(), names),
+            None => format::listing(mode, here, line, inst.as_ref()),
+        };
         out.extend_from_slice(text.as_bytes());
         Some(offset + len)
     })

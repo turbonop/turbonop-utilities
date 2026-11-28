@@ -154,7 +154,7 @@ pub fn code(
             let mut at = 0usize;
             while at < code.len() {
                 let pc = start + at as u64;
-                let Ok(inst) = turbonop_x86::decode(&code[at..], mode, pc) else {
+                let Ok(inst) = turbonop_x86::decode(&code[at..], mode) else {
                     h.write_u8(0xFF);
                     h.write(&code[at..]);
                     break;
@@ -500,18 +500,18 @@ fn x86_instruction(h: &mut FxHasher, inst: &turbonop_x86::Instruction, masked: b
     };
     for op in inst.operands() {
         match op {
-            Operand::Reg(r) => {
+            Operand::Register(r) => {
                 h.write_u8(b'r');
                 reg(h, Some(*r));
             }
-            Operand::Imm(i) => {
+            Operand::Immediate(i) => {
                 h.write_u8(b'i');
                 h.write_u8(i.size);
                 if !masked {
                     h.write_u64(i.value);
                 }
             }
-            Operand::Mem(m) => {
+            Operand::Memory(m) => {
                 h.write_u8(b'm');
                 reg(h, m.segment);
                 reg(h, m.base);
@@ -523,10 +523,11 @@ fn x86_instruction(h: &mut FxHasher, inst: &turbonop_x86::Instruction, masked: b
                 // (A RIP-relative displacement depends on where the code is,
                 // whatever it reaches.)
                 if !masked && !m.is_rip_relative() {
-                    h.write_i64(m.disp);
+                    h.write_i64(m.displacement);
                 }
             }
-            Operand::Rel(_) => h.write_u8(b'l'),
+            // (A branch's target, relative or not, as it was: one kind.)
+            Operand::Relative(_) | Operand::Absolute(_) => h.write_u8(b'l'),
             Operand::Far {
                 segment,
                 offset,
@@ -569,7 +570,8 @@ fn arm64_address_bits(encoding: &str, refers: bool) -> u32 {
 /// of a template differ from another left out (every constant and
 /// displacement, operand widths and scales, and what it refers to), so
 /// that two of one shape differ only in constants, the sizes of what they
-/// work on, or what they call. `None` for code no decoder here reads.
+/// work on, or what they call: where the code is doesn't matter. `None`
+/// for code no decoder here reads.
 ///
 /// - x86: each instruction's operation (prefixes aside) and its operands'
 ///   kinds, with their registers' numbers but not their widths (`eax` and
@@ -581,7 +583,7 @@ fn arm64_address_bits(encoding: &str, refers: bool) -> u32 {
 ///   or 32), and its registers.
 /// - RISC-V: each instruction's operation (a compressed one's full form's:
 ///   `c.addi` and `addi` alike) and its registers.
-pub fn shape(arch: Arch, mode: turbonop_code::Mode, code: &[u8], start: u64) -> Option<u64> {
+pub fn shape(arch: Arch, mode: turbonop_code::Mode, code: &[u8]) -> Option<u64> {
     let big = mode.big;
     let mut h = hasher(b's');
     let mut count = 0usize;
@@ -598,25 +600,25 @@ pub fn shape(arch: Arch, mode: turbonop_code::Mode, code: &[u8], start: u64) -> 
             };
             let mut at = 0usize;
             while at < code.len() {
-                let pc = start + at as u64;
-                let Ok(inst) = turbonop_x86::decode(&code[at..], mode, pc) else {
+                let Ok(inst) = turbonop_x86::decode(&code[at..], mode) else {
                     h.write_u8(0xFF);
                     break;
                 };
                 h.write_u16(inst.mnemonic() as u16);
                 for op in inst.operands() {
                     match op {
-                        Operand::Reg(r) => {
+                        Operand::Register(r) => {
                             h.write_u8(b'r');
                             reg(&mut h, Some(*r));
                         }
-                        Operand::Imm(_) => h.write_u8(b'i'),
-                        Operand::Mem(m) => {
+                        Operand::Immediate(_) => h.write_u8(b'i'),
+                        Operand::Memory(m) => {
                             h.write_u8(b'm');
                             reg(&mut h, m.base);
                             reg(&mut h, m.index);
                         }
-                        Operand::Rel(_) => h.write_u8(b'l'),
+                        // (A branch's target, relative or not, as it was: one kind.)
+                        Operand::Relative(_) | Operand::Absolute(_) => h.write_u8(b'l'),
                         Operand::None => h.write_u8(b'-'),
                         _ => h.write_u8(b'?'),
                     }

@@ -206,7 +206,7 @@ fn x86(
     let mut at = 0usize;
     while at < code.len() {
         let pc = address.wrapping_add(at as u64);
-        let Ok(inst) = turbonop_x86::decode(&code[at..], mode, pc) else {
+        let Ok(inst) = turbonop_x86::decode(&code[at..], mode) else {
             return;
         };
         sweep.step(&inst, pc, out);
@@ -255,15 +255,17 @@ impl X86Sweep {
 
     /// The references of `inst`, at `pc`, pushed to `out`.
     pub fn step(&mut self, inst: &turbonop_x86::Instruction, pc: u64, out: &mut Vec<CodeRef>) {
-        use turbonop_x86::{Flow, Mnemonic, Operand, RegClass, Register};
+        use turbonop_isa::FlowKind;
+        use turbonop_x86::{Mnemonic, Operand, Register, RegisterClass};
+        let flow = inst.flow(pc);
         let gpr = |r: Register| {
             matches!(
                 r.class(),
-                RegClass::Gpr8
-                    | RegClass::Gpr8High
-                    | RegClass::Gpr16
-                    | RegClass::Gpr32
-                    | RegClass::Gpr64
+                RegisterClass::Gpr8
+                    | RegisterClass::Gpr8High
+                    | RegisterClass::Gpr16
+                    | RegisterClass::Gpr32
+                    | RegisterClass::Gpr64
             )
             .then(|| r.full().index())
             .filter(|&i| i < 32)
@@ -281,13 +283,13 @@ impl X86Sweep {
             });
         }
         if self.based != 0
-            && matches!(inst.flow(), Flow::Jump | Flow::ConditionalJump)
-            && let Some(target) = inst.branch_target()
+            && flow.kind == FlowKind::Jump
+            && let Some(target) = flow.direct_target()
             && target > pc
         {
             self.ahead.push((target, self.based));
         }
-        let branch = matches!(inst.flow(), Flow::Call | Flow::Jump | Flow::ConditionalJump);
+        let branch = matches!(flow.kind, FlowKind::Call | FlowKind::Jump);
         let ops = inst.operands();
         let access = if inst.mnemonic() == Mnemonic::Lea {
             Via::AddressOf
@@ -305,20 +307,20 @@ impl X86Sweep {
                 // table's cases run in an order the sweep can't see, so a
                 // write in one case doesn't end it in the next; a field's
                 // offset is rarely that large).
-                let Operand::Mem(m) = op else {
+                let Operand::Memory(m) = op else {
                     continue;
                 };
-                let sticky = m.disp >= 0x1000;
+                let sticky = m.displacement >= 0x1000;
                 let held = |r| holds_base(self.based, r) || (sticky && holds_base(self.ever, r));
                 if !m.is_rip_relative()
-                    && m.disp > 0
+                    && m.displacement > 0
                     && (held(m.base)
                         || (m.scale <= 1 && held(m.index))
                         || (m.base.is_none() && m.index.is_some() && (self.based | self.ever) != 0))
                 {
                     out.push(CodeRef {
                         from: pc,
-                        to: base.wrapping_add(m.disp as u64),
+                        to: base.wrapping_add(m.displacement as u64),
                         via: access,
                     });
                 }
@@ -326,16 +328,16 @@ impl X86Sweep {
             // What the instruction writes no longer holds the image's
             // address, unless it is a lea of it.
             let lea_of_base = match ops {
-                [Operand::Reg(r), Operand::Mem(m)]
+                [Operand::Register(r), Operand::Memory(m)]
                     if inst.mnemonic() == Mnemonic::Lea && m.is_rip_relative() =>
                 {
-                    (inst.next_address().wrapping_add_signed(m.disp) == base)
+                    (inst.next_address(pc).wrapping_add_signed(m.displacement) == base)
                         .then(|| gpr(*r))
                         .flatten()
                 }
                 _ => None,
             };
-            if let Some(Operand::Reg(r)) = ops.first()
+            if let Some(Operand::Register(r)) = ops.first()
                 && let Some(i) = gpr(*r)
             {
                 self.based &= !(1 << i);
@@ -347,19 +349,23 @@ impl X86Sweep {
         }
         for op in ops {
             match op {
-                Operand::Rel(target) if branch => out.push(CodeRef {
-                    from: pc,
-                    to: *target,
-                    via: if inst.flow() == Flow::Call {
-                        Via::Call
-                    } else {
-                        Via::Jump
-                    },
-                }),
-                Operand::Mem(m)
+                Operand::Relative(_) | Operand::Absolute(_) if branch => {
+                    if let Some(to) = flow.direct_target() {
+                        out.push(CodeRef {
+                            from: pc,
+                            to,
+                            via: if flow.kind == FlowKind::Call {
+                                Via::Call
+                            } else {
+                                Via::Jump
+                            },
+                        });
+                    }
+                }
+                Operand::Memory(m)
                     if m.is_rip_relative() && m.segment.is_none() && m.index.is_none() =>
                 {
-                    let to = inst.next_address().wrapping_add_signed(m.disp);
+                    let to = inst.next_address(pc).wrapping_add_signed(m.displacement);
                     if to != 0 {
                         out.push(CodeRef {
                             from: pc,
@@ -373,23 +379,23 @@ impl X86Sweep {
                 // `fs:[...]` being thread-local storage; nor an image's
                 // offsets from a register holding its address, below its
                 // base).
-                Operand::Mem(m)
+                Operand::Memory(m)
                     if !m.is_rip_relative()
                         && m.segment.is_none()
-                        && m.disp >= 0x1_0000
-                        && self.absolute.is_some_and(|b| m.disp as u64 >= b) =>
+                        && m.displacement >= 0x1_0000
+                        && self.absolute.is_some_and(|b| m.displacement as u64 >= b) =>
                 {
                     if let Some(bias) = self.absolute {
                         out.push(CodeRef {
                             from: pc,
-                            to: (m.disp as u64).wrapping_sub(bias),
+                            to: (m.displacement as u64).wrapping_sub(bias),
                             via: access,
                         });
                     }
                 }
-                Operand::Imm(i)
+                Operand::Immediate(i)
                     if inst.mnemonic() == Mnemonic::Mov
-                        && matches!(ops.first(), Some(Operand::Reg(r)) if gpr(*r).is_some())
+                        && matches!(ops.first(), Some(Operand::Register(r)) if gpr(*r).is_some())
                         && i.value >= 0x1_0000 =>
                 {
                     if let Some(bias) = self.absolute {

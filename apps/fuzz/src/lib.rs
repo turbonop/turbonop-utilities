@@ -751,9 +751,16 @@ fn x86(data: &[u8], _: &Scratch) {
     ] {
         let mut at = 0;
         while at < data.len().min(1 << 16) {
-            match turbonop_x86::decode(&data[at..], mode, at as u64) {
+            match turbonop_x86::decode(&data[at..], mode) {
                 Ok(i) => {
-                    let _ = turbonop_x86::format::to_string(&i);
+                    let _ = turbonop_x86::format::format(&i, at as u64);
+                    // (And what the traits ask of it.)
+                    let _ = (
+                        i.flow(at as u64),
+                        i.attributes(),
+                        i.register_accesses().count(),
+                    );
+                    let _ = i.memory_accesses(at as u64).count();
                     at += i.len().max(1);
                 }
                 Err(_) => at += 1,

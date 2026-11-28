@@ -430,13 +430,18 @@ fn calls_unknown(image: &turbonop_image::Image<'_>, x: &Xref, start: u64, end: u
             };
             let mut at = 0usize;
             while at < code.len() {
-                let Ok(inst) = turbonop_x86::decode(&code[at..], mode, start + at as u64) else {
+                let pc = start + at as u64;
+                let Ok(inst) = turbonop_x86::decode(&code[at..], mode) else {
                     return false;
                 };
                 if inst.mnemonic() == turbonop_x86::Mnemonic::Call
                     && inst.operands().iter().any(|o| match o {
-                        turbonop_x86::Operand::Reg(_) | turbonop_x86::Operand::Mem(_) => true,
-                        turbonop_x86::Operand::Rel(to) => !known(*to),
+                        turbonop_x86::Operand::Register(_) | turbonop_x86::Operand::Memory(_) => {
+                            true
+                        }
+                        turbonop_x86::Operand::Relative(_) | turbonop_x86::Operand::Absolute(_) => {
+                            inst.branch_target(pc).is_some_and(|to| !known(to))
+                        }
                         _ => false,
                     })
                 {

@@ -401,7 +401,7 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
     fields: &mut Fields,
     fail: &mut dyn FnMut(&str, String),
 ) {
-    use turbonop_x86::{Mnemonic, Mode, Operand, RegClass, Register, decode};
+    use turbonop_x86::{Mnemonic, Mode, Operand, Register, RegisterClass, decode};
     let len = hard.len();
     let base_a = a.image.image_base() + u64::from(a.rva);
     let base_b = b.image.image_base() + u64::from(b.rva);
@@ -414,7 +414,7 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
     // The registers known to hold the block's start are followed through
     // copies and forgotten when written; at any instruction that could
     // write one other than as its first operand (or jumps), all are.
-    let fs = Register::new(RegClass::Segment, 4);
+    let fs = Register::new(RegisterClass::Segment, 4);
     let mut fs_loaded: Option<Register> = None;
     let mut block: Vec<Register> = Vec::new();
     // Windows: where the code reads the TLS array (`gs:[58h]`), in both. A
@@ -422,8 +422,8 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
     // such a read: MSVC loads it a few instructions before or after.
     let in_section = a.image.tls_in_section() && b.image.tls_in_section();
     let tls_reads: Vec<usize> = if in_section {
-        let theirs = tls_array_reads(&b.bytes[..len], base_b);
-        tls_array_reads(&a.bytes[..len], base_a)
+        let theirs = tls_array_reads(&b.bytes[..len]);
+        tls_array_reads(&a.bytes[..len])
             .into_iter()
             .filter(|p| theirs.binary_search(p).is_ok())
             .collect()
@@ -453,9 +453,10 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             block.clear();
             continue;
         }
+        let (pa, pb) = (base_a + at as u64, base_b + at as u64);
         let (Ok(ia), Ok(ib)) = (
-            decode(&a.bytes[at..len], Mode::Bits64, base_a + at as u64),
-            decode(&b.bytes[at..len], Mode::Bits64, base_b + at as u64),
+            decode(&a.bytes[at..len], Mode::Bits64),
+            decode(&b.bytes[at..len], Mode::Bits64),
         ) else {
             at += 1;
             fs_loaded = None;
@@ -486,20 +487,24 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
         for (oa, ob) in ia.operands().iter().zip(ib.operands()) {
             // (target, the field's encoded value, its possible sizes)
             let (ta, tb, sizes): (u64, u64, &[usize]) = match (oa, ob) {
-                (Operand::Rel(ta), Operand::Rel(tb)) => (*ta, *tb, &[4, 1, 2]),
-                (Operand::Mem(ma), Operand::Mem(mb))
+                (Operand::Relative(ra), Operand::Relative(rb)) => (
+                    ra.target(ia.next_address(pa)),
+                    rb.target(ib.next_address(pb)),
+                    &[4, 1, 2],
+                ),
+                (Operand::Memory(ma), Operand::Memory(mb))
                     if ma.is_rip_relative() && mb.is_rip_relative() =>
                 {
                     (
-                        ia.next_address().wrapping_add(ma.disp as u64),
-                        ib.next_address().wrapping_add(mb.disp as u64),
+                        ia.next_address(pa).wrapping_add(ma.displacement as u64),
+                        ib.next_address(pb).wrapping_add(mb.displacement as u64),
                         &[4],
                     )
                 }
                 _ => continue,
             };
-            let da = ta.wrapping_sub(ia.next_address()) as i64;
-            let db = tb.wrapping_sub(ib.next_address()) as i64;
+            let da = ta.wrapping_sub(ia.next_address(pa)) as i64;
+            let db = tb.wrapping_sub(ib.next_address(pb)) as i64;
             let Some((p, size)) = sizes
                 .iter()
                 .find_map(|&s| field(ea, eb, 1, s, da, db).map(|p| (p, s)))
@@ -525,7 +530,7 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             // past it into what the layout puts after it. A load of a size
             // reads that many bytes, so the same bytes there are the same.
             let accessed = match (oa, ob) {
-                (Operand::Mem(ma), Operand::Mem(mb)) if ma.size == mb.size => {
+                (Operand::Memory(ma), Operand::Memory(mb)) if ma.size == mb.size => {
                     u32::from(ma.size.bytes())
                 }
                 _ => 0,
@@ -577,27 +582,41 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
         if ea != eb && (!in_section || near_tls_read(at)) {
             for (oa, ob) in ia.operands().iter().zip(ib.operands()) {
                 let (va, vb, size) = match (oa, ob) {
-                    (Operand::Mem(ma), Operand::Mem(mb))
+                    (Operand::Memory(ma), Operand::Memory(mb))
                         if !ma.is_rip_relative()
-                            && matches!(ma.disp_size, 1 | 4)
-                            && ma.disp_size == mb.disp_size =>
+                            && matches!(ma.displacement_size, 1 | 4)
+                            && ma.displacement_size == mb.displacement_size =>
                     {
-                        (ma.disp, mb.disp, usize::from(ma.disp_size))
+                        (
+                            ma.displacement,
+                            mb.displacement,
+                            usize::from(ma.displacement_size),
+                        )
                     }
-                    (Operand::Imm(xa), Operand::Imm(xb)) if xa.size == 4 && xb.size == 4 => (
-                        i64::from(xa.value as u32 as i32),
-                        i64::from(xb.value as u32 as i32),
-                        4,
-                    ),
+                    (Operand::Immediate(xa), Operand::Immediate(xb))
+                        if xa.size == 4 && xb.size == 4 =>
+                    {
+                        (
+                            i64::from(xa.value as u32 as i32),
+                            i64::from(xb.value as u32 as i32),
+                            4,
+                        )
+                    }
                     // (An imm32 sign-extended to 64 bits.)
-                    (Operand::Imm(xa), Operand::Imm(xb)) if xa.size == 8 && xb.size == 8 => {
+                    (Operand::Immediate(xa), Operand::Immediate(xb))
+                        if xa.size == 8 && xb.size == 8 =>
+                    {
                         (xa.value as i64, xb.value as i64, 4)
                     }
-                    (Operand::Imm(xa), Operand::Imm(xb)) if xa.size == 1 && xb.size == 1 => (
-                        i64::from(xa.value as u8 as i8),
-                        i64::from(xb.value as u8 as i8),
-                        1,
-                    ),
+                    (Operand::Immediate(xa), Operand::Immediate(xb))
+                        if xa.size == 1 && xb.size == 1 =>
+                    {
+                        (
+                            i64::from(xa.value as u8 as i8),
+                            i64::from(xb.value as u8 as i8),
+                            1,
+                        )
+                    }
                     _ => continue,
                 };
                 if va == vb {
@@ -625,9 +644,9 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             && checked
             && ia.mnemonic() == Mnemonic::Mov
             && near_tls_read(at)
-            && let [Operand::Reg(r), Operand::Imm(xa)] = ia.operands()
+            && let [Operand::Register(r), Operand::Immediate(xa)] = ia.operands()
             && xa.size == 4
-            && indexes_soon(&a.bytes[at + n..len], base_a + (at + n) as u64, *r)
+            && indexes_soon(&a.bytes[at + n..len], *r)
         {
             let v = i64::from(xa.value as u32);
             if let (Some(na), Some(nb)) = (a.image.tls(v), b.image.tls(v))
@@ -640,14 +659,18 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             }
         }
         for (oa, ob) in ia.operands().iter().zip(ib.operands()) {
-            if let (Operand::Mem(ma), Operand::Mem(mb)) = (oa, ob)
+            if let (Operand::Memory(ma), Operand::Memory(mb)) = (oa, ob)
                 && !ma.is_rip_relative()
                 && ma.base.is_some()
                 && ma.index.is_some()
                 && matches!(ma.scale, 1 | 4)
-                && ma.disp_size == 4
-                && (mb.base, mb.index, mb.scale, mb.disp_size) == (ma.base, ma.index, ma.scale, 4)
-                && let (Ok(ta), Ok(tb)) = (u32::try_from(ma.disp), u32::try_from(mb.disp))
+                && ma.displacement_size == 4
+                && (mb.base, mb.index, mb.scale, mb.displacement_size)
+                    == (ma.base, ma.index, ma.scale, 4)
+                && let (Ok(ta), Ok(tb)) = (
+                    u32::try_from(ma.displacement),
+                    u32::try_from(mb.displacement),
+                )
                 && let (Some(oa), Some(ob)) = (ta.checked_sub(a.rva), tb.checked_sub(b.rva))
                 && oa == ob
                 && (oa as usize) > at
@@ -674,18 +697,21 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
         // switch's): by inference, as image-relative words are below.
         if ea != eb {
             for (oa, ob) in ia.operands().iter().zip(ib.operands()) {
-                if let (Operand::Mem(ma), Operand::Mem(mb)) = (oa, ob)
+                if let (Operand::Memory(ma), Operand::Memory(mb)) = (oa, ob)
                     && !ma.is_rip_relative()
                     && !mb.is_rip_relative()
-                    && ma.disp_size == 4
-                    && mb.disp_size == 4
-                    && ma.disp != mb.disp
+                    && ma.displacement_size == 4
+                    && mb.displacement_size == 4
+                    && ma.displacement != mb.displacement
                     && ma.base == mb.base
                     && ma.index == mb.index
-                    && let (Ok(ra), Ok(rb)) = (u32::try_from(ma.disp), u32::try_from(mb.disp))
+                    && let (Ok(ra), Ok(rb)) = (
+                        u32::try_from(ma.displacement),
+                        u32::try_from(mb.displacement),
+                    )
                     && a.image.name(ra).is_some()
                     && same(a.image, Some(ra), b.image, Some(rb))
-                    && let Some(p) = field(ea, eb, 1, 4, ma.disp, mb.disp)
+                    && let Some(p) = field(ea, eb, 1, 4, ma.displacement, mb.displacement)
                     && !masked[at + p..at + p + 4].contains(&true)
                 {
                     masked[at + p..at + p + 4].fill(true);
@@ -705,22 +731,26 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
         let (sa, sb) = (a.image.tls_block(), b.image.tls_block());
         if let (Some(sa), Some(sb)) = (sa, sb) {
             for (oa, ob) in ia.operands().iter().zip(ib.operands()) {
-                if let (Operand::Mem(ma), Operand::Mem(mb)) = (oa, ob)
+                if let (Operand::Memory(ma), Operand::Memory(mb)) = (oa, ob)
                     && ma.base.is_some_and(|r| block.contains(&r))
                     && mb.base == ma.base
                     && ma.index.is_none()
                     && mb.index.is_none()
-                    && matches!(ma.disp_size, 1 | 4)
-                    && ma.disp_size == mb.disp_size
+                    && matches!(ma.displacement_size, 1 | 4)
+                    && ma.displacement_size == mb.displacement_size
                 {
                     let tpoff = |d: i64, s: u64| d.checked_sub(i64::try_from(s).ok()?);
-                    let na = tpoff(ma.disp, sa).and_then(|t| a.image.tls(t));
-                    let nb = tpoff(mb.disp, sb).and_then(|t| b.image.tls(t));
+                    let na = tpoff(ma.displacement, sa).and_then(|t| a.image.tls(t));
+                    let nb = tpoff(mb.displacement, sb).and_then(|t| b.image.tls(t));
                     match (na, nb) {
                         (Some(x), Some(y)) if x == y => {
-                            if ma.disp != mb.disp {
-                                let size = usize::from(ma.disp_size);
-                                mask(field(ea, eb, 1, size, ma.disp, mb.disp), size, fields);
+                            if ma.displacement != mb.displacement {
+                                let size = usize::from(ma.displacement_size);
+                                mask(
+                                    field(ea, eb, 1, size, ma.displacement, mb.displacement),
+                                    size,
+                                    fields,
+                                );
                             }
                         }
                         (None, None) => {}
@@ -737,10 +767,10 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
         match (ia.mnemonic(), ia.operands(), ib.operands()) {
             (
                 Mnemonic::Mov,
-                [Operand::Reg(r), Operand::Mem(ma)],
-                [Operand::Reg(rb), Operand::Mem(mb)],
+                [Operand::Register(r), Operand::Memory(ma)],
+                [Operand::Register(rb), Operand::Memory(mb)],
             ) if r == rb
-                && r.class() == RegClass::Gpr64
+                && r.class() == RegisterClass::Gpr64
                 && ma.segment == Some(fs)
                 && mb.segment == Some(fs) =>
             {
@@ -749,8 +779,8 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             }
             (
                 Mnemonic::Sub,
-                [Operand::Reg(r), Operand::Imm(xa)],
-                [Operand::Reg(rb), Operand::Imm(xb)],
+                [Operand::Register(r), Operand::Immediate(xa)],
+                [Operand::Register(rb), Operand::Immediate(xb)],
             ) if loaded == Some(*r) && r == rb && sa == Some(xa.value) && sb == Some(xb.value) => {
                 block.push(*r);
                 if xa.value != xb.value {
@@ -761,10 +791,10 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             // A copy.
             (
                 Mnemonic::Mov,
-                [Operand::Reg(to), Operand::Reg(from)],
-                [Operand::Reg(to_b), Operand::Reg(from_b)],
+                [Operand::Register(to), Operand::Register(from)],
+                [Operand::Register(to_b), Operand::Register(from_b)],
             ) if to == to_b && from == from_b => {
-                let held = block.contains(from) && to.class() == RegClass::Gpr64;
+                let held = block.contains(from) && to.class() == RegisterClass::Gpr64;
                 block.retain(|x| x != to);
                 if held {
                     block.push(*to);
@@ -787,7 +817,7 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
                 ops,
                 _,
             ) => {
-                if let Some(Operand::Reg(r)) = ops.first() {
+                if let Some(Operand::Register(r)) = ops.first() {
                     // (Any width of it: `mov %ecx,...` writes all of rcx.)
                     block.retain(|x| x.index() != r.index() || !is_gpr(r.class()));
                 }
@@ -805,15 +835,15 @@ const TLS_WINDOW: usize = 48;
 /// as `[base + r]` (or `[r + index]`), `r` the register (of any width) a
 /// `SECREL` was loaded into: MSVC's `movzx eax, byte ptr [rcx+rax]`, rcx
 /// the thread's block.
-fn indexes_soon(code: &[u8], va: u64, r: turbonop_x86::Register) -> bool {
+fn indexes_soon(code: &[u8], r: turbonop_x86::Register) -> bool {
     use turbonop_x86::{Mode, Operand, decode};
     let mut at = 0;
     for _ in 0..6 {
-        let Ok(i) = decode(&code[at..], Mode::Bits64, va + at as u64) else {
+        let Ok(i) = decode(&code[at..], Mode::Bits64) else {
             return false;
         };
         let hit = i.operands().iter().any(|o| {
-            matches!(o, Operand::Mem(m) if m.base.is_some() && m.index.is_some()
+            matches!(o, Operand::Memory(m) if m.base.is_some() && m.index.is_some()
                 && (m.base.is_some_and(|b| b.index() == r.index())
                     || m.index.is_some_and(|x| x.index() == r.index())))
         });
@@ -835,9 +865,9 @@ fn indexes_soon(code: &[u8], va: u64, r: turbonop_x86::Register) -> bool {
 
 /// The offsets of the instructions in `code` that read the TLS array
 /// (`gs:[58h]`, x64 Windows), decoded from the start.
-fn tls_array_reads(code: &[u8], va: u64) -> Vec<usize> {
-    use turbonop_x86::{Mode, Operand, RegClass, Register, decode};
-    let gs = Register::new(RegClass::Segment, 5);
+fn tls_array_reads(code: &[u8]) -> Vec<usize> {
+    use turbonop_x86::{Mode, Operand, Register, RegisterClass, decode};
+    let gs = Register::new(RegisterClass::Segment, 5);
     let mut out = Vec::new();
     // (Cheap: most code has no gs prefix at all.)
     if !code.contains(&0x65) {
@@ -845,12 +875,12 @@ fn tls_array_reads(code: &[u8], va: u64) -> Vec<usize> {
     }
     let mut at = 0;
     while at < code.len() {
-        let Ok(i) = decode(&code[at..], Mode::Bits64, va + at as u64) else {
+        let Ok(i) = decode(&code[at..], Mode::Bits64) else {
             at += 1;
             continue;
         };
         if i.operands().iter().any(|o| {
-            matches!(o, Operand::Mem(m) if m.segment == Some(gs) && m.base.is_none() && m.index.is_none() && m.disp == 0x58)
+            matches!(o, Operand::Memory(m) if m.segment == Some(gs) && m.base.is_none() && m.index.is_none() && m.displacement == 0x58)
         }) {
             out.push(at);
         }
@@ -860,11 +890,15 @@ fn tls_array_reads(code: &[u8], va: u64) -> Vec<usize> {
 }
 
 /// Whether registers of `c` are general-purpose (of any width).
-fn is_gpr(c: turbonop_x86::RegClass) -> bool {
-    use turbonop_x86::RegClass;
+fn is_gpr(c: turbonop_x86::RegisterClass) -> bool {
+    use turbonop_x86::RegisterClass;
     matches!(
         c,
-        RegClass::Gpr8 | RegClass::Gpr8High | RegClass::Gpr16 | RegClass::Gpr32 | RegClass::Gpr64
+        RegisterClass::Gpr8
+            | RegisterClass::Gpr8High
+            | RegisterClass::Gpr16
+            | RegisterClass::Gpr32
+            | RegisterClass::Gpr64
     )
 }
 

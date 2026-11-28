@@ -294,7 +294,7 @@ fn data_masks_pointers() {
 /// and callees; unlike for other operations or registers.
 #[test]
 fn shapes() {
-    let x64 = |code: &[u8]| shape(Arch::X64, Mode::default(), code, 0x1000).unwrap();
+    let x64 = |code: &[u8]| shape(Arch::X64, Mode::default(), code).unwrap();
     // mov eax, [rdi+4]; add eax, 3; ret  vs  mov rax, [rdi+8]; add rax, 5; ret
     let a = x64(&[0x8B, 0x47, 0x04, 0x83, 0xC0, 0x03, 0xC3]);
     let b = x64(&[0x48, 0x8B, 0x47, 0x08, 0x48, 0x83, 0xC0, 0x05, 0xC3]);
@@ -312,7 +312,7 @@ fn shapes() {
     // other offsets and constants.
     let arm = |words: &[u32]| {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        shape(Arch::Arm64, Mode::default(), &bytes, 0x1000).unwrap()
+        shape(Arch::Arm64, Mode::default(), &bytes).unwrap()
     };
     let w = arm(&[0xB940_0400, 0x1100_0C00, 0xD65F_03C0]);
     let x = arm(&[0xF940_0400, 0x9100_1400, 0xD65F_03C0]);
@@ -320,5 +320,5 @@ fn shapes() {
     // (sub, not add)
     assert_ne!(w, arm(&[0xB940_0400, 0x5100_0C00, 0xD65F_03C0]));
     // No decoder: no shape.
-    assert_eq!(shape(Arch::Sparc, Mode::default(), &[0, 0, 0, 0], 0), None);
+    assert_eq!(shape(Arch::Sparc, Mode::default(), &[0, 0, 0, 0]), None);
 }

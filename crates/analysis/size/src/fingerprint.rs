@@ -314,7 +314,7 @@ pub fn near_identical(
                             if code.len() as u64 != node.end - node.start {
                                 return None;
                             }
-                            turbonop_fingerprint::shape(x.arch, x.mode, code, node.start)
+                            turbonop_fingerprint::shape(x.arch, x.mode, code)
                         })
                         .collect::<Vec<_>>()
                 })

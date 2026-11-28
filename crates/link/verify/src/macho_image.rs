@@ -674,7 +674,7 @@ fn unpadded(b: &[u8], isa: Isa) -> usize {
                 if b[at..].iter().all(|&x| x == 0) {
                     break;
                 }
-                let Ok(i) = decode(&b[at..], Mode::Bits64, at as u64) else {
+                let Ok(i) = decode(&b[at..], Mode::Bits64) else {
                     return b.len();
                 };
                 let n = i.len();

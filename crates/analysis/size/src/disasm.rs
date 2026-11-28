@@ -186,12 +186,6 @@ impl Names<'_> {
     }
 }
 
-impl turbonop_x86::format::Symbols for Names<'_> {
-    fn name_at(&self, address: u64) -> Option<&str> {
-        self.name(address)
-    }
-}
-
 impl turbonop_isa::Resolver for Names<'_> {
     fn resolve(&self, r: turbonop_isa::Reference, out: &mut dyn turbonop_isa::TokenSink) -> bool {
         let turbonop_isa::Reference::Address(a) = r else {
@@ -352,12 +346,12 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             };
             while rest < f.code.len() {
                 let pc = f.address + rest as u64;
-                let Ok(i) = turbonop_x86::decode(&f.code[rest..], mode, pc) else {
+                let Ok(i) = turbonop_x86::decode(&f.code[rest..], mode) else {
                     break;
                 };
                 let insn = turbonop_code::decode(f.isa, &f.code[rest..], pc);
                 let flow = insn.map_or(Flow::Next, |c| c.flow);
-                let target = i.branch_target();
+                let target = i.branch_target(pc);
                 insts.push(Decoded {
                     pc,
                     len: i.len(),
@@ -595,11 +589,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             symbols: &f.symbols,
         };
         let text = match &d.inst {
-            Inst::X86(i) => {
-                let mut s = String::new();
-                turbonop_x86::format::format_with(i, &mut s, &names);
-                s
-            }
+            Inst::X86(i) => turbonop_x86::format::format_with(i, d.pc, &names),
             Inst::Arm64(i) => turbonop_arm64::format_with(i, d.pc, &names),
             Inst::RiscV(i) => {
                 let mut s = turbonop_riscv::format::format(i, d.pc, &riscv_features(f));

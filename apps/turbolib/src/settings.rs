@@ -28,8 +28,13 @@
 //! equivalent, the library is written unfolded, as `lib.exe` writes it,
 //! with one warning line saying why (`strict` makes that an error).
 //!
-//! The default folding is still `none` (`identical` is the plan's default,
-//! once the build systems using turbolib choose it). `pick` matters only
+//! The default folding is `none`, in every personality and for every
+//! member format: nothing folds unless `fold` asks. For COFF and ELF that
+//! may change (`identical` is the plan's default, once the build systems
+//! using turbolib choose it); for Mach-O it won't: folding doesn't make
+//! Mach-O archives smaller (the plan's 7.7), so they are archived as
+//! `llvm-ar` and `llvm-libtool-darwin` archive them, and `fold=identical`
+//! is experimental there. `pick` matters only
 //! with `select-any`, and `locals` only when something folds.
 
 /// `fold`: which copies count as the same.

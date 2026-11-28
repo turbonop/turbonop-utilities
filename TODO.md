@@ -558,6 +558,24 @@ x64. Where the 3.5 MB went:
 
 ## turbolib
 
+COFF is the supported, recommended format. ELF and Mach-O are kept in
+full but are **experimental: a proof of concept, not profitable** (ELF
+folding saves 1.0 to 2.4%; Mach-O folding makes archives 5.0% larger by
+default; DWARF isn't per function as CodeView is). Mach-O is archived
+plainly by default (the plan's 7.7).
+
+- **Option parity across formats.** Every option is accepted in every
+  personality, with the same names, but in the `ar`, `ranlib`, and
+  `libtool` personalities (ELF and Mach-O) these don't do what they do
+  for COFF yet:
+  - `fold=select-any` (and so `pick`) and `locals=copy|merge`: errors
+    ("isn't written for ELF yet", also said for Mach-O members);
+  - `precomp`: an error (CodeView's only; DWARF has no counterpart yet);
+  - `verify`, `strict`, `inject-failure`: accepted and ignored (no
+    self-check in these personalities, so a failed fold isn't caught and
+    written unfolded; `turbolib verify` checks by hand);
+  - `report=odr`, `extract-whole`, `diagnose`: accepted and ignored;
+  - `debug-types` is Mach-O's only (ignored for COFF and ELF).
 - **The rest of phase 0 of [the plan](docs/turbolib.md).**
   - Whether incremental linking uses `.chks64`: neither linker checks it
     in a full link.
@@ -882,6 +900,16 @@ x64. Where the 3.5 MB went:
     bytes, so the member passes through), and GNU ld, which refuses CREL
     (gold accepts it and applies none of its relocations). A synthesized
     member's DWARF relocations are RELA even when its units' are CREL.
+- **Plain archiving's speed (ELF and Mach-O; the plan's 7.7).** Mach-O's
+  default is plain archiving, byte for byte `llvm-ar`'s and
+  `llvm-libtool-darwin`'s (160 of 160 corpus archives), in 0.59 to 0.75×
+  the Release tools' wall time (0.62 to 0.64× at `-j 1`). Left, if these
+  formats matter again: the index stage (about 40 ms for `libLLVMCore.a`'s
+  86 Mach-O members; on ELF, 1.74× `llvm-ar`'s CPU and more private
+  memory on the clang build), threads that don't pay for plain archiving
+  (more memory, no gain measured), mimalloc's 32 MiB at start (a
+  single-architecture `llvm-ar` peaks at 10 MiB private, turbolib 26 MiB);
+  Apple's `libtool` format (`__.SYMDEF SORTED`) isn't written.
 - **Phase 7: Mach-O** (see the plan's "Phase 7 results"). Done: Darwin
   archives and the `libtool -static` personality (7.1), the object model
   (7.2), `--fold=identical` with `verify` (7.3), x86-64's FDEs and LSDAs

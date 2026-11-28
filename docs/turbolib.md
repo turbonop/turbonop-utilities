@@ -27,8 +27,17 @@ items leave TODO.md as they ship.
 | 3 Shared types: a synthesized precompiled-types object | In progress (see [Phase 3 results](#phase-3-results)): 3.1 to 3.4 done, as `--precomp=library` (opt-in; `none` stays the default until it is proven in more links); 3.5 done, as `--precomp=clustered[=<n>]` (opt-in; see [Phase 3.5 results](#phase-35-results-clustered)). |
 | 4 Less conservative folding | Done (see [Phase 4 results](#phase-4-results)): `--fold=select-any` with `--pick`, `--locals=copy` and `merge`, `--report odr`, and `verify`'s modes for them; opt-in (the defaults are unchanged). On LLVM they save little more than `identical` (0.15% of `build-z7` under `preserve`). |
 | 5 Speed | In progress (see [Phase 5](#phase-5-speed)): on the 20 largest libraries, turbolib takes 0.50Ã— `lib.exe`'s time without folding, about 1.0Ã— with it, and 1.06Ã— with folding and shared types (0.92Ã— on `build-z7-nopch`). Memory (2026-11-27): folding clangSema.lib peaks at 1.69 GiB of commit, from 2.39; 8 libraries at once share the cores (slots). Round 2 (2026-11-28): every mode reads its objects one at a time; with shared types clangSema.lib peaks at 1.33 GiB, from 1.97 (836 MiB on one thread, from 1,581). |
-| 6 ELF, with split DWARF | In progress (see [Phase 6 results](#phase-6-results)). Done: 6.1, the GNU and BSD archive writers (every archive of the gcc corpus written back byte for byte) and the `ar`, `llvm-ar`, and `ranlib` personalities (60 of 60 command lines as GNU `ar` and `llvm-ar` behave; all 265 libraries of the gcc build remade by its own commands, in 0.27Ã— GNU `ar`'s time); 6.2, `turbonop-elf-object`, which every corpus object round-trips through byte-identically; 6.3, `--fold=identical` for ELF (`llvm-nm` and `llvm-readobj` link to the same members, symbols, and outputs with GNU ld, gold, lld, and mold); 6.4, ELF `verify` and `compare-images`; 6.5, folded functions' DWARF in synthesized members (DWARF 4 and 5, split DWARF 5 described unsplit): all 265 libraries of the gcc build folded (1.0% smaller, every folded function with DWARF) and verified; in the relinked programs every function and table equivalent and every subprogram described, 7 to 22 per program by another unit's copy; gdb sessions in folded functions the same; GNU's split DWARF 4 too; initializer entries in groups kept from folding; the original members loaded in the original order by all four linkers; the clang corpus (relib byte for byte, folded 2.4% smaller, verified, relinked; see 6.6); every differing description proven another unit's copy; folding the 20 largest libraries in 0.34Ã— GNU `ar`'s time, 1.88Ã— a Release `llvm-ar`'s (6.8, from 3.46Ã—; noisy measurements); `compare-images` reading the clang corpus's last differences; CREL objects read, written, and folded (6.7). Not yet: `select-any` and `--locals` for ELF. |
-| 7 Mach-O | In progress (see [Phase 7 results](#phase-7-results)). Done: 7.1, Darwin archives (all 160 archives of the Mach-O corpus written back byte for byte and remade by their own commands; 41 of 41 command lines as `llvm-ar`, `llvm-ranlib`, and `llvm-libtool-darwin` behave) and the `libtool -static` personality (`llvm-libtool-darwin`'s; 0.70Ã— the real tools' time); 7.2, `turbonop-macho-object` (all 5,732 corpus objects round-trip byte for byte, and laid out afresh reproduce LLVM's bytes); 7.3, a first `--fold=identical` for Mach-O, with `verify`; 7.4, x86-64's FDEs and LSDAs move with their units (x86-64 now folds as arm64 does: 36,348 units, 169,617 copies), givers' DWARF moves with their code, synthesized members carry their units' DWARF (every folded unit's), and `compare-images` for Mach-O (dSYMs' DWARF too); 7.5, givers' DWARF without the moved copies' DIEs (the folded links' dSYMs equivalent to 7.4's). Not yet: Apple's `libtool`/`ranlib`, linkers, and dsymutil (not available here); the size the DWARF costs (the folded archives are 5.9% larger; 7.4: 9.1%); speed (3.55Ã— the real tools' time folding in 7.4, and pruning adds about a quarter more CPU). |
+| 6 ELF, with split DWARF | **Experimental: a proof of concept, not profitable** (folding saves 1.0% on the gcc build, 2.4% on the clang build; DWARF isn't per function as CodeView is). In progress (see [Phase 6 results](#phase-6-results)). Done: 6.1, the GNU and BSD archive writers (every archive of the gcc corpus written back byte for byte) and the `ar`, `llvm-ar`, and `ranlib` personalities (60 of 60 command lines as GNU `ar` and `llvm-ar` behave; all 265 libraries of the gcc build remade by its own commands, in 0.27Ã— GNU `ar`'s time); 6.2, `turbonop-elf-object`, which every corpus object round-trips through byte-identically; 6.3, `--fold=identical` for ELF (`llvm-nm` and `llvm-readobj` link to the same members, symbols, and outputs with GNU ld, gold, lld, and mold); 6.4, ELF `verify` and `compare-images`; 6.5, folded functions' DWARF in synthesized members (DWARF 4 and 5, split DWARF 5 described unsplit): all 265 libraries of the gcc build folded (1.0% smaller, every folded function with DWARF) and verified; in the relinked programs every function and table equivalent and every subprogram described, 7 to 22 per program by another unit's copy; gdb sessions in folded functions the same; GNU's split DWARF 4 too; initializer entries in groups kept from folding; the original members loaded in the original order by all four linkers; the clang corpus (relib byte for byte, folded 2.4% smaller, verified, relinked; see 6.6); every differing description proven another unit's copy; folding the 20 largest libraries in 0.34Ã— GNU `ar`'s time, 1.88Ã— a Release `llvm-ar`'s (6.8, from 3.46Ã—; noisy measurements); `compare-images` reading the clang corpus's last differences; CREL objects read, written, and folded (6.7). Not yet: `select-any` and `--locals` for ELF. |
+| 7 Mach-O | **Experimental: a proof of concept, not profitable** (folding makes the archives 5.0% larger by default, 0.95% smaller with `--debug-types=shared`; DWARF isn't per function as CodeView is). By default Mach-O is archived plainly, as `llvm-ar` and `llvm-libtool-darwin` archive it (7.7). In progress (see [Phase 7 results](#phase-7-results)). Done: 7.1, Darwin archives (all 160 archives of the Mach-O corpus written back byte for byte and remade by their own commands; 41 of 41 command lines as `llvm-ar`, `llvm-ranlib`, and `llvm-libtool-darwin` behave) and the `libtool -static` personality (`llvm-libtool-darwin`'s; 0.70Ã— the real tools' time); 7.2, `turbonop-macho-object` (all 5,732 corpus objects round-trip byte for byte, and laid out afresh reproduce LLVM's bytes); 7.3, a first `--fold=identical` for Mach-O, with `verify`; 7.4, x86-64's FDEs and LSDAs move with their units (x86-64 now folds as arm64 does: 36,348 units, 169,617 copies), givers' DWARF moves with their code, synthesized members carry their units' DWARF (every folded unit's), and `compare-images` for Mach-O (dSYMs' DWARF too); 7.5, givers' DWARF without the moved copies' DIEs (the folded links' dSYMs equivalent to 7.4's). Not yet: Apple's `libtool`/`ranlib`, linkers, and dsymutil (not available here); the size the DWARF costs (the folded archives are 5.9% larger; 7.4: 9.1%); speed (3.55Ã— the real tools' time folding in 7.4, and pruning adds about a quarter more CPU). |
+
+**COFF is the supported, recommended format.** ELF and Mach-O support is
+kept in full, and takes COFF's options with the same names and meanings
+(the gaps are listed in TODO.md), but is experimental: a proof
+of concept, not profitable. ELF folding saves 1.0% (gcc build) to 2.4%
+(clang build); Mach-O folding makes archives 5.0% larger by default
+(0.95% smaller with `--debug-types=shared`); in both, DWARF isn't per
+function the way CodeView is, so a moved function's description has to be
+built again, with the types it names, in the synthesized member.
 
 ### Picking this up elsewhere
 
@@ -2490,6 +2499,110 @@ stays; a synthesized member loaded by its own name, with no giver, has
 only declarations); the versions of classes in a dSYM aren't preserved;
 the dSYMs are this LLVM's dsymutil's, and Apple's wasn't run.
 
+
+### Plain archiving by default, and its speed (7.7)
+
+**The default.** Folding Mach-O doesn't make archives smaller (5.0% larger
+with `--debug-types=complete`, 0.95% smaller with `shared`: each
+synthesized member carries its own DWARF, whole class definitions
+included, while the givers keep theirs), and the goal is library size. So
+Mach-O is archived plainly: as `llvm-ar`, `llvm-ranlib`, and
+`llvm-libtool-darwin` archive it, byte for byte. How it is chosen: by
+neither the personality nor the members' format. `fold` is `none` unless
+an option (`--fold=identical` on the command line, or in
+`TURBOLIB_OPTIONS`) asks for folding, in every personality (`lib`,
+`llvm-lib`, `ar`, `llvm-ar`, `ranlib`, `llvm-ranlib`, `libtool`) and for
+every member format; for Mach-O this is now a decision, not a default
+waiting for the build systems (the plan's eventual `identical` default is
+COFF's and ELF's). An explicit `--fold=identical` still folds a library
+with Mach-O members (any member Mach-O: the Mach-O engine), experimental
+and tested as before (7.3 to 7.6). Universal inputs to `libtool` are
+flattened into their architectures' members and written as a universal
+file of plain archives; a library mixing ELF and Mach-O members is
+archived plainly too. The unit test
+`unix::run::tests::macho` pins this: two Mach-O objects with an
+identical weak definition, archived by `llvm-ar qc`, `llvm-ranlib`,
+`llvm-ar rcs`, and `llvm-libtool-darwin -static` without options, give
+the inputs as members byte for byte; `--fold=identical` gives a third,
+synthesized member. (GNU `ar`'s personality refuses Mach-O members, as
+before: its index of them isn't modeled.)
+
+**What changed for speed** (all three personalities, ELF too):
+
+- Member bytes are copied file to file by the kernel (`std::io::copy`
+  between files, `copy_file_range` on Linux) from the mapped inputs,
+  rather than written from the mappings: the inputs' pages are never
+  faulted into the process (`turbonop_mmap::Mmap::file`,
+  `output::Sources`). Windows keeps its chunked writer.
+- A universal file's slices are written from the members (each slice's
+  layout and the members' bytes as pieces), no longer built in memory
+  first (each slice was a `Vec` the size of the archive, and its first
+  member was copied to read its header).
+- `libtool` maps each input once (it opened and mapped every object
+  twice), and the index borrows its names from the mapped members (each
+  name was its own allocation).
+- `--stats` prints each stage's time in these personalities.
+
+**Byte identity.** `relib.py` (every command of the corpus with turbolib
+in the tools' place, deterministic mode, as the corpus was built): all
+160 archives (both architectures as `llvm-ar qc` + `llvm-ranlib` and as
+`llvm-libtool-darwin -static`, and the 32 universal files) byte for byte.
+`perfar.py` compares every timed output with the Release tool's: none
+differ.
+
+**Speed** (`tools/turbolib/perfar.py`, WSL on this laptop: each archive's
+corpus commands with the Release `llvm-ar`, `llvm-ranlib`, and
+`llvm-libtool-darwin` of the corpus's LLVM and with turbolib, 3 rounds,
+the order rotated from archive to archive, median per archive and the
+medians summed; outputs written to ext4 with the inputs in the page
+cache. Load average 1.2 to 1.4 from other work. Peak memory sampled every
+millisecond: resident set (mapped input pages count) and private
+(`RssAnon`)):
+
+| | wall | CPU | peak RSS | peak private |
+|---|---|---|---|---|
+| 6 largest (1.40 GiB), `llvm` tools | 3.08 s | 3.06 s | 865 MiB | 454 MiB |
+| turbolib, default threads | 1.82 s (0.59×) | 2.01 s (0.66×) | 122 MiB | 76 MiB |
+| 6 largest, `llvm` tools (again) | 2.28 s | 2.25 s | 865 MiB | 454 MiB |
+| turbolib, `-j 1` | 1.40 s (0.62×) | 1.39 s (0.62×) | 88 MiB | 42 MiB |
+| all 160, `llvm` tools | 5.37 s | 5.29 s | 865 MiB | 454 MiB |
+| turbolib, default threads | 4.05 s (0.75×) | 4.24 s (0.80×) | 126 MiB | 80 MiB |
+| all 160, `llvm` tools (again) | 4.51 s | 4.41 s | 865 MiB | 454 MiB |
+| turbolib, `-j 1` | 2.91 s (0.64×) | 2.81 s (0.64×) | 88 MiB | 42 MiB |
+
+Per archive (the `-j 1` round): the universal `libLLVMCore.a` (425 MiB)
+0.39 s against 0.99 s (`llvm-libtool-darwin` builds both slices in memory:
+454 MiB private), `libLLVMMC.a`'s 0.085 s against 0.29 s; single
+architectures are close, either way: `libtool` arm64 `libLLVMCore.a`
+0.130 against 0.137 s, x86-64 0.25 against 0.38 s, and `llvm-ar qc` +
+`llvm-ranlib` arm64 0.27 against 0.15 s (slower: writing varies by 2×
+from run to run on this VHD; turbolib's `ranlib` only re-dates an archive
+that is already what it would write, where `llvm-ranlib` writes it
+again).
+What can't be won: almost all the time is the kernel's copy of the
+members into the page cache (system time), the same for both tools;
+turbolib's index of `libLLVMCore.a`'s 86 members takes about 40 ms.
+Threads don't help plain archiving here (the index is the only parallel
+part, and the default rounds were the noisier ones), and cost 30 to 40
+MiB more private memory (mimalloc's per-thread segments); a single-
+architecture `llvm-ar` peaks at 10 MiB private against turbolib's 26 MiB
+(`-j 1`; mimalloc's 32 MiB at start, see Phase 5). Not done (the scope is
+a proof of concept): profiling the index stage, and a smaller start.
+
+**ELF** (the same writer; checked, not worked on: the 5 largest
+libraries of each build, `perfar.py --corpus elf`, 3 rounds, default
+threads, every output byte for byte the real tool's):
+
+| | wall | CPU | peak RSS | peak private |
+|---|---|---|---|---|
+| gcc build (7.41 GiB), GNU `ar qc` + `ranlib` 2.46 | 42.4 s | 36.8 s | 790 MiB | 612 MiB |
+| turbolib | 8.5 s (0.20×) | 12.0 s (0.33×) | 674 MiB | 206 MiB |
+| clang build (2.07 GiB), Release `llvm-ar qc` + `llvm-ranlib` | 2.01 s | 1.99 s | 569 MiB | 91 MiB |
+| turbolib | 1.92 s (0.96×) | 3.47 s (1.74×) | 308 MiB | 156 MiB |
+
+Against `llvm-ar` on ELF turbolib is level in wall time but takes more
+CPU and private memory (the index reads every ELF symbol table on every
+core); not profiled.
 
 ## Decisions
 

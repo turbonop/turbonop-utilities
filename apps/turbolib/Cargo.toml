@@ -28,5 +28,8 @@ turbonop-verify.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 
+[dev-dependencies]
+turbonop-macho-object.workspace = true
+
 [lints]
 workspace = true

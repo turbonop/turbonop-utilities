@@ -271,23 +271,26 @@ four are on it. Next, in this order (the review of 2026-11-28):
    ELF flags, RISC-V's attributes, MIPS's `$gp`): today five tools make
    their own (`turbonop-size` reads RISC-V's attributes, `xref`,
    `fingerprint`, and `code` don't), so one function decodes two ways.
-4. **Performance** (per instruction, 2026-11-28, release):
-   - Register sets cost more than accesses everywhere (TableGen ~50 ns
-     vs ~31; x86 145 vs 109; ARM64 85 vs 69): a generated per-opcode
-     set, plus the operands' registers, makes them the cheapest query.
-   - The TableGen four's instructions are 160 bytes (a target pointer,
-     eight operands decoded eagerly): their bytes and opcode, operands
-     read when asked, and a `size_of` assertion in each crate.
-   - RISC-V's `flow` (38 ns) expands a compressed instruction each time.
-5. **One API, the same names:** `memory_accesses` (an iterator)
-   everywhere, not `memory_access`; `branch_target` a method in every
-   crate (none taking features); `flow(address)` alone (RISC-V's and
-   PowerPC's take `&Features`); `Features`' constructors and queries
-   alike (`standard(bool)`, `la64()`, `from_elf`; `rv64()`, `ppc64()`,
-   `la64_on()`), `contains(&str)` not public; `big` as `big_endian`
-   (and ARM64 big-endian); `Riscv` as `RiscV` (as `Arch` spells it);
-   `Immediate::bits` filled from the encodings' field widths (0 but on
-   x86); jump tables (`table_targets`) where an ISA has them.
+4. **Performance** (per instruction, 2026-11-28, release). Done: register
+   sets built directly, cheaper than the accesses (x64 145 ns to 48,
+   ARM64 85 to 40, the TableGen four ~50 to 15-23); RISC-V's `flow`
+   without its compressed form's expansion (36 to 15). Left: the TableGen
+   four's and x86's 160-byte instructions (operands decoded eagerly): no
+   tool holds many at once (the sweeps one, the listings a function's),
+   and reading operands when asked would decode them once per query (an
+   instruction is asked several things): to measure before choosing; and
+   xref's sweep, about 15% over the seven scanners' (assignments, memory
+   accesses, and sets per instruction).
+5. **One API, the same names.** Done: `memory_accesses` everywhere;
+   `big_endian`; `RiscV`; `Features::standard(bool)` and `is_64_bit()`
+   alike (LoongArch's `la32`/`la64`, PowerPC's `ppc64`, RISC-V's `rv64`
+   gone; `contains(&str)` input's alone: the formatters ask by number);
+   `Immediate::bits`. Left: `flow(address)` alone (RISC-V's and
+   PowerPC's take `&Features`: RISC-V's for a compressed form's
+   expansion, PowerPC's for 32-bit targets' wrap) and `branch_target` a
+   method in every crate; addresses on 32-bit targets wrapped at 32 bits
+   by the decoders (an `Isa`'s address width), not each tool; jump tables
+   (`table_targets`) where an ISA has them.
 6. **Provenance**: each generated file names its source's version (the
    TableGen four's don't name LLVM's); every crate's documentation
    names what it borrows from (LLVM, Arm's AARCHMRS, Intel's XED or
@@ -935,10 +938,10 @@ plainly by default (the plan's 7.7).
     member's DWARF relocations are RELA even when its units' are CREL.
 - **Plain archiving's speed (ELF and Mach-O; the plan's 7.7).** Mach-O's
   default is plain archiving, byte for byte `llvm-ar`'s and
-  `llvm-libtool-darwin`'s (160 of 160 corpus archives), in 0.59 to 0.75×
-  the Release tools' wall time (0.62 to 0.64× at `-j 1`). Left, if these
+  `llvm-libtool-darwin`'s (160 of 160 corpus archives), in 0.59 to 0.75Ã—
+  the Release tools' wall time (0.62 to 0.64Ã— at `-j 1`). Left, if these
   formats matter again: the index stage (about 40 ms for `libLLVMCore.a`'s
-  86 Mach-O members; on ELF, 1.74× `llvm-ar`'s CPU and more private
+  86 Mach-O members; on ELF, 1.74Ã— `llvm-ar`'s CPU and more private
   memory on the clang build), threads that don't pay for plain archiving
   (more memory, no gain measured), mimalloc's 32 MiB at start (a
   single-architecture `llvm-ar` peaks at 10 MiB private, turbolib 26 MiB);

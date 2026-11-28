@@ -524,6 +524,34 @@ def static_libraries(build_dir):
     return out
 
 
+def libtimes(a):
+    """Each library's archiver step in two builds (.ninja_log), side by
+    side: seconds, their ratio, and the libraries' sizes; the largest
+    first. With --json, all of them."""
+    base_steps, other_steps = ninja_log(a.base), ninja_log(a.other)
+    rows = []
+    for lib in static_libraries(a.base):
+        if lib not in base_steps or lib not in other_steps:
+            continue
+        b = (base_steps[lib][1] - base_steps[lib][0]) / 1000
+        o = (other_steps[lib][1] - other_steps[lib][0]) / 1000
+        bs = os.path.getsize(os.path.join(a.base, lib))
+        os_ = os.path.getsize(os.path.join(a.other, lib))
+        rows.append({"library": lib, "base_seconds": b, "other_seconds": o,
+                     "ratio": round(o / b, 2) if b else None, "base_bytes": bs, "other_bytes": os_})
+    rows.sort(key=lambda r: -r["base_bytes"])
+    tb = sum(r["base_seconds"] for r in rows)
+    to = sum(r["other_seconds"] for r in rows)
+    print(f"{len(rows)} libraries: {tb:.1f} s against {to:.1f} s ({to / tb:.2f}x); "
+          f"{sum(r['base_bytes'] for r in rows):,} bytes against {sum(r['other_bytes'] for r in rows):,}")
+    for r in rows[:a.top]:
+        print(f"  {r['library']:45} {r['base_seconds']:7.2f} s {r['other_seconds']:7.2f} s "
+              f"{r['ratio']:5}x {r['base_bytes']:>14,} {r['other_bytes']:>14,}")
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump(rows, f, indent=1)
+
+
 def stats(a):
     steps = ninja_log(a.build_dir)
     libs = static_libraries(a.build_dir)
@@ -733,6 +761,11 @@ def link_noinc(a):
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
+    lt = sub.add_parser("libtimes")
+    lt.add_argument("base")
+    lt.add_argument("other")
+    lt.add_argument("--top", type=int, default=20)
+    lt.add_argument("--json")
     ln = sub.add_parser("link-noinc")
     ln.add_argument("build_dir")
     ln.add_argument("targets", nargs="+")
@@ -805,7 +838,7 @@ def main():
                 if v == "fail":
                     print(f"  FAIL {t}")
         return
-    {"configure": configure, "clone": clone, "build": build, "relink": relink, "link-noinc": link_noinc, "test": test,
+    {"configure": configure, "clone": clone, "build": build, "relink": relink, "link-noinc": link_noinc, "libtimes": libtimes, "test": test,
      "stats": stats,
      "measure": measure, "compare": compare}[a.cmd](a)
 

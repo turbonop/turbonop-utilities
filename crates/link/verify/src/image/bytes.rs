@@ -588,8 +588,8 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             // array that another layout would name the same is still a
             // difference.)
             let secrel = |o: &Operand| match o {
-                Operand::Mem(m) => m.disp_size == 4,
-                Operand::Imm(x) => ia.mnemonic() == Mnemonic::Mov && matches!(x.size, 4 | 8),
+                Operand::Memory(m) => m.displacement_size == 4,
+                Operand::Immediate(x) => ia.mnemonic() == Mnemonic::Mov && matches!(x.size, 4 | 8),
                 _ => false,
             };
             for (oa, ob) in ia.operands().iter().zip(ib.operands()) {

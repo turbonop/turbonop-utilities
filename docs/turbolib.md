@@ -517,6 +517,33 @@ read, so the programs linked against them are those `lib.exe`'s give
 (`relink.py` showed two links of the same libraries give identical
 images).
 
+### The SDK's and MSVC's libraries folded (2026-11-28)
+
+`tools/turbolib/corpus/everylib.py` over every library of the Windows SDK
+10.0.26100.0 and MSVC 14.52 (Visual Studio 2026 Professional, 1,736
+libraries; the self-check on, `--strict`, so a fallback shows as a failed
+fold), main's turbolib before this round and turbolib-sdk's after:
+
+| | before | after |
+|---|---|---|
+| folded, and `turbolib verify` against lib.exe's library passes | 1,027 | 322 |
+| nothing folded: lib.exe's bytes | 244 | 1,311 |
+| fell back (the self-check failed) | 9 | 0 |
+| `turbolib verify` fails, only checks the original library fails too | 156 | 103 |
+| `turbolib verify` fails otherwise | 300 | 0 |
+
+The 9 fallbacks were `libucrt.lib`'s and `Uuid.lib`'s C and C++ copies of
+one COMDAT (verify called them one COMDAT in two synthesized members) and
+`BufferOverflow.lib`'s `.retplne` (compared as bytes). The 300 were
+ARM64X libraries written again without their `/<ECSYMBOLS>/` (a lone
+library is lib.exe's copy now, also when folding changes nothing, falls
+back, or folds it). The 103 are Microsoft's indexes that verify doesn't
+model (`/<ECSYMBOLS>/` isn't read; UCRT's and the CRT's members that win
+a name), the same failures on the original. Before, a library that
+folding left unchanged was written again by turbolib's own writer rather
+than copied, so it counted in the first row; such libraries are copies
+now, in the second.
+
 ## Phase 2 results
 
 `turbonop_fold::rewrite` folds a library's members as "Rewriting a

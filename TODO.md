@@ -613,10 +613,11 @@ plainly by default (the plan's 7.7).
     machine inferred from the first member in output order;
     `/<ECSYMBOLS>/` only for `/MACHINE:ARM64EC|ARM64X`; import objects
     listed with `__imp_aux_`, `__auximpcopy_`, `__impchk_`; see
-    `tools/coff/arm64x.cmd`.) Left: of the SDK's and MSVC's 566 ARM64
-    libraries archived again (`/REMOVE` of a member that isn't there),
-    47 differ in bytes and 10 in messages without `/MACHINE`, 80 and 87
-    with `/MACHINE:ARM64X` (the rest are lib.exe's bytes and messages);
+    `tools/coff/arm64x.cmd`.) Left: of the SDK's and MSVC's 477 ARM64
+    libraries archived again (`tools/turbolib/corpus/rearchive.py`, the
+    threadripper's VS 2026 Professional), 47 differ in bytes and 4 in
+    messages only without `/MACHINE`, 63 and 44 with `/MACHINE:ARM64X`
+    (the rest are lib.exe's bytes and messages);
     mostly libraries with ARM64EC objects beside ARM64 ones (lib.exe's
     LNK4006 between them, which members keep a name). Known in the
     fixtures: where an ARM64EC and an x64 import define one name in an EC

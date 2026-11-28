@@ -204,11 +204,13 @@ Plain archiving is faster than the tools it replaces: see turbolib.md's
   `verify=off` saves it all. (Measured beside other work at 100% load:
   noisy; see turbolib.md's "The self-check".)
 - **ARM64 libraries archived again** (with objects added, or `/REMOVE`):
-  of the SDK's and MSVC's 566 ARM64 libraries, archived again with
+  of the SDK's and MSVC 14.52's 477 ARM64 libraries (Windows SDK
+  10.0.26100.0, Visual Studio 2026 Professional), archived again with
   `/REMOVE` of a member that isn't there, turbolib writes `lib.exe`'s
-  bytes for 519 without `/MACHINE` and 486 with `/MACHINE:ARM64X`; the
-  rest differ in bytes (47 and 80) or only in LNK4006 messages (10 and
-  87), mostly where ARM64EC objects define what ARM64 ones do. Whether
+  bytes for 430 without `/MACHINE` and 414 with `/MACHINE:ARM64X`; the
+  rest differ in bytes (47 and 63), mostly where ARM64EC objects define
+  what ARM64 ones do (and 4 and 44 of the identical ones in LNK4006
+  messages only). Whether
   those differences change a link wasn't tested. x64 and x86 libraries,
   and a library given alone (which both copy), aren't affected.
 - **Two folded libraries with identical shared types** in one link share

@@ -3,14 +3,12 @@
 //! LA64) decoded and written the same, or not decoded where LLVM decodes
 //! nothing.
 
-use turbonop_global_alloc as _;
-
 use turbonop_loongarch::format::format;
 use turbonop_loongarch::{Features, decode};
 
 #[test]
 fn llvm_text() {
-    let golden = include_str!("golden.txt");
+    let golden = include_str!("../data/golden.txt");
     let la32 = Features::la32();
     let la64 = Features::la64();
     let mut wrong = Vec::new();
@@ -26,8 +24,8 @@ fn llvm_text() {
         let at = u64::from_str_radix(at, 16).unwrap();
         let f = if base == "LA64" { &la64 } else { &la32 };
         let got = match decode(&w.to_le_bytes(), f) {
-            Some(i) => format(&i, at, f),
-            None => "<unknown>".into(),
+            Ok(i) => format(&i, at, f),
+            Err(_) => "<unknown>".into(),
         };
         let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         count += 1;

@@ -235,7 +235,7 @@ impl Instruction {
             implicit: true,
         };
         let mut more = [None; 3];
-        if self.inst().flags & turbonop_tablegen::flag::FP_EXCEPTION != 0 {
+        if self.inst().may_raise_fp_exception() {
             more[0] = Some(implicit(Register::Fflags, Access::WRITE));
             // (A rounding mode of 7: FRM's.)
             if self.operand(name::FRM).and_then(Operand::imm) == Some(7) {

@@ -31,12 +31,51 @@ class LoongArch(tablegen.Extractor):
         "printAtomicMemOp": "AtomicMem",
     }
 
+    def attributes(self, name):
+        """The atomic memory operations (`am*`), LL and SC are atomic and
+        may order; `dbar` and `ibar` order; the CSR, IOCSR, TLB, cache
+        operation, `idle`, and `ertn` instructions are privileged."""
+        a = 0
+        if re.match(r"(AM[A-Z]+_|LL_|SC_|LLACQ_|SCREL_)", name):
+            a |= 1 | 2
+        if name in ("DBAR", "IBAR"):
+            a |= 2
+        if re.match(r"(CSR|IOCSR|TLB|CACOP|IDLE$|ERTN$|LDDIR$|LDPTE$|INVTLB$)", name):
+            a |= 4
+        # Floating-point arithmetic, conversions, and compares, scalar and
+        # vector, may raise floating-point exceptions (LLVM marks none).
+        if re.match(
+            r"X?V?F(ADD|SUB|MUL|DIV|MADD|MSUB|NMADD|NMSUB|MAX|MIN|MAXA|MINA|SQRT|RECIP|RSQRT|"
+            r"SCALEB|LOGB|CMP|CVT|FINT|TINT|RINT)",
+            name,
+        ):
+            a |= 8
+        return a
+
+    def memory_size(self, name):
+        """The scalar and vector loads' and stores' sizes, by their names
+        (`LD_W` 4, `FLDX_D` 8, `VLD` 16, `XVLD` 32, `AMADD_D` 8)."""
+        m = re.fullmatch(
+            r"(?:LD|ST|LDX|STX|LDPTR|STPTR|LDGT|LDLE|STGT|STLE|AM[A-Z]+(?:_DB)?|LL|SC|LLACQ|SCREL)_([BHWDQ])U?",
+            name,
+        ) or re.fullmatch(r"F(?:LD|ST|LDX|STX|LDGT|LDLE|STGT|STLE)_([SD])", name)
+        if m:
+            return {"B": 1, "H": 2, "W": 4, "S": 4, "D": 8, "Q": 16}[m.group(1)]
+        if re.fullmatch(r"VLDX?|VSTX?", name):
+            return 16
+        if re.fullmatch(r"XVLDX?|XVSTX?", name):
+            return 32
+        return 0
+
     def memory_operands(self, r, names):
         """A memory access's operands, as LoongArch writes them apart: `rj`
         the base, then an offset (`si12`, `si14`, `imm12`, ...) or an
         index (`rk`); an atomic's `rj` alone."""
         if "rj" not in names:
             return None
+        # (An atomic's rk is its value, not an index: rj is the address.)
+        if r["AsmString"].startswith("am"):
+            return (names.index("rj"), None)
         rest = [n for n in names if re.fullmatch(r"(si|ui|imm)\d+", n) or n == "rk"]
         return (names.index("rj"), names.index(rest[0]) if rest else None)
 

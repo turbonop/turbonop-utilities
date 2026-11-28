@@ -13,17 +13,83 @@
 
 #![no_std]
 
-#[cfg(test)]
-use turbonop_global_alloc as _;
-
 extern crate alloc;
 
 #[path = "generated/tables.rs"]
 mod tables;
 
 pub mod format;
+mod isa;
 
-pub use turbonop_tablegen::{Inst, Instruction, Op, Operand, Reg};
+pub use isa::{LoongArch, Register, Syntax};
+pub use tables::{feature_ids, opcodes, operand_names};
+pub use turbonop_isa::DecodeError;
+pub use turbonop_tablegen::{Inst, Op, Operand, Reg};
+
+turbonop_tablegen::numbers!();
+
+/// A decoded instruction: its bytes and what they decode to (the engine's
+/// [`turbonop_tablegen::Instruction`], whose methods it has).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Instruction {
+    inner: turbonop_tablegen::Instruction,
+    bytes: [u8; 4],
+}
+
+impl core::ops::Deref for Instruction {
+    type Target = turbonop_tablegen::Instruction;
+
+    #[inline]
+    fn deref(&self) -> &turbonop_tablegen::Instruction {
+        &self.inner
+    }
+}
+
+impl core::hash::Hash for Instruction {
+    fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
+        self.inner.index().hash(h);
+        self.bytes.hash(h);
+    }
+}
+
+impl Instruction {
+    fn new(inner: turbonop_tablegen::Instruction) -> Self {
+        #[allow(clippy::cast_possible_truncation)] // A word.
+        let bytes = (inner.word as u32).to_le_bytes();
+        Instruction { inner, bytes }
+    }
+
+    /// Which instruction it is.
+    #[inline]
+    pub fn opcode(&self) -> Opcode {
+        Opcode(self.inner.index())
+    }
+
+    /// Its bytes, as encoded.
+    #[inline]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Its operand named `name`, if it has one.
+    #[inline]
+    pub fn operand(&self, name: OperandName) -> Option<Operand> {
+        self.inner.operand(name.0)
+    }
+}
+
+impl Opcode {
+    /// Its name in LLVM's records (`ADD_W`).
+    pub fn name(self) -> &'static str {
+        tables::TARGET.instructions[usize::from(self.0)].name()
+    }
+
+    /// Its mnemonic, as LLVM's syntax writes it.
+    pub fn mnemonic(self) -> &'static str {
+        let asm = tables::TARGET.instructions[usize::from(self.0)].asm();
+        asm.split(['\t', ' ']).next().unwrap_or(asm)
+    }
+}
 
 /// The integer registers' file.
 pub const R: u8 = 0;
@@ -87,29 +153,49 @@ impl Features {
         Self(turbonop_tablegen::Features::of(&tables::TARGET, names))
     }
 
-    /// Whether a feature (by name) is on.
+    /// Whether a feature named so (as LLVM names it: input's) is on;
+    /// [`Features::has`] asks by number.
     pub fn contains(&self, name: &str) -> bool {
         self.0.contains(&tables::TARGET, name)
     }
 
+    /// Whether feature `f` is on.
+    #[inline]
+    pub fn has(&self, f: FeatureId) -> bool {
+        self.0.has(usize::from(f.0))
+    }
+
     /// Whether the code is LA64's.
+    #[inline]
     pub fn la64_on(&self) -> bool {
-        self.contains("64bit")
+        self.has(feature_ids::_64BIT)
     }
 }
 
 /// The instruction at the start of `bytes` (a little-endian word), with
-/// `features` on; `None` if it isn't one (or `bytes` is too short).
-pub fn decode(bytes: &[u8], features: &Features) -> Option<Instruction> {
-    let w = u64::from(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?));
+/// `features` on.
+///
+/// # Errors
+///
+/// [`DecodeError::Truncated`]: `bytes` is shorter than a word;
+/// [`DecodeError::Undefined`]: no instruction (with `features` on) is
+/// encoded so.
+pub fn decode(bytes: &[u8], features: &Features) -> Result<Instruction, DecodeError> {
+    let b = bytes
+        .first_chunk::<4>()
+        .ok_or(DecodeError::Truncated { needed: 4 })?;
+    let w = u64::from(u32::from_le_bytes(*b));
     let t = &tables::TARGET;
-    let i = turbonop_tablegen::decode(t, w, 4, &features.0, false, false)?;
+    let i = turbonop_tablegen::decode(t, w, 4, &features.0, false, false)
+        .ok_or(DecodeError::Undefined)?;
     // `ud` is `amswap.w` with rk 1 and rd rj: otherwise it's `amswap.w`
     // (as LLVM's DecodeAMOrUDInstruction decides, whatever the features).
-    if i.name() == "UD" && (w >> 5) & 31 != w & 31 {
-        return turbonop_tablegen::decode_as(t, "AMSWAP_W", w, false, false);
+    if i.index() == opcodes::UD.0 && (w >> 5) & 31 != w & 31 {
+        return turbonop_tablegen::decode_as(t, opcodes::AMSWAP_W.0, w, false, false)
+            .map(Instruction::new)
+            .ok_or(DecodeError::Undefined);
     }
-    Some(i)
+    Ok(Instruction::new(i))
 }
 
 /// Where a branch goes, if `i` is one with a target (`b`, `bl`, `beq`,
@@ -126,6 +212,3 @@ pub fn branch_target(i: &Instruction, address: u64) -> Option<u64> {
         Some(address.wrapping_add_signed(off))
     })
 }
-
-#[cfg(test)]
-mod tests;

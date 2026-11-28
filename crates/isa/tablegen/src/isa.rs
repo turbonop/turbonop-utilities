@@ -188,7 +188,7 @@ pub fn attributes(i: &Instruction) -> Attributes {
     if t & crate::attribute::PRIVILEGED != 0 {
         a |= Attributes::PRIVILEGED;
     }
-    if f & flag::FP_EXCEPTION != 0 {
+    if i.inst().may_raise_fp_exception() {
         a |= Attributes::FP_EXCEPTION;
     }
     if f & flag::SIDE_EFFECTS != 0 {

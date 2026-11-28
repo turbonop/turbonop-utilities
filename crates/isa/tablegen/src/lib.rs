@@ -388,6 +388,18 @@ pub mod attribute {
     pub const ORDERED: u8 = 1 << 1;
     /// It runs only at a privileged level.
     pub const PRIVILEGED: u8 = 1 << 2;
+    /// It may raise a floating-point exception (where LLVM's flag doesn't
+    /// say so: LoongArch's).
+    pub const FP_EXCEPTION: u8 = 1 << 3;
+}
+
+impl Inst {
+    /// Whether it may raise a floating-point exception: LLVM's flag, or
+    /// its target's attribute.
+    #[inline]
+    pub fn may_raise_fp_exception(&self) -> bool {
+        self.flags & flag::FP_EXCEPTION != 0 || self.attributes & attribute::FP_EXCEPTION != 0
+    }
 }
 
 /// An instruction: its LLVM name ([`Inst::name`]), size in bytes, decoder

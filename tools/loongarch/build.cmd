@@ -1,7 +1,7 @@
 @echo off
 rem Writes turbonop-loongarch's tables (crates\isa\loongarch\src\generated\tables.rs)
 rem from LLVM's TableGen records of its LoongArch target, and the decoder's
-rem golden file (crates\isa\loongarch\tests\golden.txt) from llvm-objdump's
+rem golden file (crates\isa\loongarch\tests\data\golden.txt) from llvm-objdump's
 rem text for encodings of each instruction. LLVM_BIN names an LLVM bin
 rem directory (llvm-tblgen, llvm-mc, llvm-objdump); LLVM_SRC its llvm source
 rem directory.

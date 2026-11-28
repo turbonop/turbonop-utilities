@@ -147,6 +147,10 @@ class Extractor:
     # Registers no file has that the target's crate names whether or not
     # an instruction's description does (RISC-V's FFLAGS).
     SYSTEM_REGISTERS = []
+    # Operand classes that are branch targets though LLVM's records don't
+    # say so (their OperandType isn't OPERAND_PCREL or
+    # OPERAND_JUMP_TARGET: PowerPC's absolute ones).
+    TARGET_OPERANDS = []
 
     # The groups instructions are in (a target's: what its crate matches
     # on, as numbers, where an instruction's name would say): in a fixed
@@ -156,6 +160,121 @@ class Extractor:
     def group(self, name):
         """An instruction's group (one of GROUPS), by its name; None if
         none."""
+        return None
+
+    # Binary operations, as `turbonop_isa::BinaryOperation` names them.
+    OPERATIONS = (
+        "Add", "Subtract", "And", "Or", "Xor", "ShiftLeft", "ShiftRightLogical",
+        "ShiftRightArithmetic", "Multiply",
+    )
+
+    def operation(self, name):
+        """What an instruction computes into its one destination operand
+        (or, a fifth, a register no operand names: `mtlr`'s LR), by its
+        name: (an operation, its first term, its second, the bits
+        it's computed in, sign-extended, or 0). The operation is "Term" (a
+        move, or a constant: its first term alone) or one of OPERATIONS;
+        a term is an operand's name, or (its name, how far a constant's
+        shifted[, a constant added after: MIPS's `dsll32`'s 32]). None if
+        it isn't known."""
+        return None
+
+    def load_extension(self, name):
+        """How a load widens what it loads into its destination register:
+        "sign" or "zero" (or "full", its width), by its name; None if
+        not known (its value isn't listed)."""
+        return None
+
+    def links(self, name):
+        """The return address a call writes: (its operand's name, or an
+        implicit register's record name; how far past the instruction).
+        None if none (or not known)."""
+        return None
+
+    def jumps_to(self, name):
+        """An indirect jump's or call's target: (an operation, its first
+        term, its second), as `operation`'s; None if not known."""
+        return None
+
+    def assignments_of(self, n, flat, names, defs, flags, memory, pc_relative):
+        """The instruction's assignments: each (destination, operation,
+        a, b, sign-extended-from). A destination is ("operand", k),
+        ("register", reg), "memory", or "pc"; a term ("operand", k,
+        shift), ("register", reg), "pc_relative", ("next", offset),
+        "memory", or None."""
+        out = []
+        load = flags & (1 << 7) and not flags & (1 << 8)
+        store = flags & (1 << 8) and not flags & (1 << 7)
+        is_reg = lambda k: self.kinds[flat[k][1]][1] is not None
+
+        def register(name):
+            # (A register record, or one of the target's system registers:
+            # never a name the target doesn't have.)
+            reg = self.reg_of(name)
+            if reg is None and name in self.system_registers:
+                reg = (SYSTEM, self.system_registers.index(name))
+            if reg is None:
+                raise ValueError(f"{n}: {name} is no operand, and no register")
+            return reg
+
+        def term(t):
+            if t is None:
+                return None
+            name, shift, add = (t + (0,))[:3] if isinstance(t, tuple) else (t, 0, 0)
+            if name not in names:
+                return ("register", register(name))
+            return ("operand", names.index(name), shift, add)
+
+        if pc_relative is not None and not flags & MEMORY_FLAGS:
+            if defs == 1 and is_reg(0):
+                out.append((("operand", 0), "Term", "pc_relative", None, 0))
+        elif load and memory is not None and defs == 1 and is_reg(0):
+            ext = self.load_extension(n)
+            size = memory[2]
+            if ext == "full" or (ext == "zero" and size):
+                out.append((("operand", 0), "Load", "memory", None, 0))
+            elif ext == "sign" and size:
+                out.append((("operand", 0), "Load", "memory", None, 8 * size))
+        elif store and memory is not None and defs == 0:
+            in_memory = {memory[0], memory[1]}
+            sources = [k for k in range(len(flat)) if k not in in_memory and is_reg(k)]
+            if len(sources) == 1:
+                out.append(("memory", "Term", ("operand", sources[0], 0, 0), None, 0))
+        op = self.operation(n)
+        if op is not None:
+            operation, a, b, bits = op[:4]
+            if len(op) > 4:
+                # (Its destination a register no operand names: `mtlr`'s.)
+                dest = ("register", register(op[4]))
+            elif defs != 1 or not is_reg(0):
+                raise ValueError(f"{n}: an operation, but not one destination register")
+            else:
+                dest = ("operand", 0)
+            out.append((dest, operation, term(a), term(b), bits))
+        link = self.links(n)
+        if link is not None:
+            where, offset = link
+            if where in names:
+                dest = ("operand", names.index(where))
+            else:
+                dest = ("register", register(where))
+            out.append((dest, "Term", ("next", offset), None, 0))
+        jump = self.jumps_to(n)
+        if jump is not None:
+            operation, a, b = jump
+            out.append(("pc", operation, term(a), term(b), 0))
+        return out
+
+    def pc_relative(self, name):
+        """An instruction's PC-relative operand, if it computes an address
+        from its own (RISC-V's `auipc`, not a branch: its target is the
+        flow's), by its name: (the operand's name, or None for its memory
+        operand's offset; how far its value is shifted; how many low bits
+        of the instruction's address are cleared first; whether the
+        shifted value is a 32-bit one, sign-extended), and optionally a
+        fifth: the bytes it loads there, where LLVM's records don't say it
+        loads (MIPS's `lwpc`). The address is `(pc & !(2^align - 1)) +
+        (value << shift)`. None if none."""
         return None
 
     def memory_size(self, name):
@@ -346,7 +465,12 @@ class Extractor:
         r = d[cls]
         supers = r.get("!superclasses", [])
         print_method = r.get("PrintMethod") or "printOperand"
-        pcrel = r.get("OperandType") == "OPERAND_PCREL"
+        # (A branch's target: its value an offset from the instruction, or
+        # an address.)
+        target = (
+            r.get("OperandType") in ("OPERAND_PCREL", "OPERAND_JUMP_TARGET")
+            or cls in self.TARGET_OPERANDS
+        )
         dec = r.get("DecoderMethod", "") or ""
         reg = None
         # (A pointer class, PointerLikeRegClass, is the register class the
@@ -368,7 +492,7 @@ class Extractor:
             reg = self.reg_class(rc)
         else:
             decode = self.imm_decoder(dec, cls)
-        kind = (cls, reg, decode, print_method, pcrel, self.imm_pred(cls))
+        kind = (cls, reg, decode, print_method, target, self.imm_pred(cls))
         idx = len(self.kinds)
         self.kinds.append(kind)
         self.kind_index[cls] = idx
@@ -592,6 +716,23 @@ class Extractor:
         memory = self.memory_operand(r, names) if flags & MEMORY_FLAGS else None
         if memory is not None:
             memory = (memory[0], memory[1], self.memory_size(n))
+        pc_relative = self.pc_relative(n)
+        if pc_relative is not None:
+            operand, shift, align, sign_extend_32 = pc_relative[:4]
+            if len(pc_relative) > 4:
+                # (A load the records don't mark: its flag, and its size;
+                # it has no memory operand.)
+                flags |= 1 << INSTRUCTION_FLAGS.index("MayLoad")
+                memory = (255, 255, pc_relative[4])
+            if operand is None:
+                if memory is None or memory[1] is None:
+                    raise ValueError(f"{n}: PC-relative, but no memory operand's offset")
+                k = memory[1]
+            else:
+                k = names.index(operand)
+            pc_relative = (k, shift, align, sign_extend_32)
+        defs = sum(c for _, c in slots[: len(r["OutOperandList"]["args"])])
+        assignments = self.assignments_of(n, flat, names, defs, flags, memory, pc_relative)
         self.insts.append(
             {
                 "attributes": self.attributes(n),
@@ -600,6 +741,8 @@ class Extractor:
                 "implicit_defs": implicit_defs,
                 "implicit_uses": implicit_uses,
                 "memory": memory,
+                "pc_relative": pc_relative,
+                "assignments": assignments,
                 "name": n,
                 "size": r["Size"],
                 "space": self.NAMESPACES.index(r["DecoderNamespace"]),
@@ -903,7 +1046,7 @@ class Extractor:
         w("];")
         w("")
         w("pub static KINDS: &[Kind] = &[")
-        for cls, reg, dec, pm, pcrel, ipred in self.kinds:
+        for cls, reg, dec, pm, target, ipred in self.kinds:
             dk = dec[0]
             reg_s = f"Some({reg})" if reg is not None else "None"
             if dk.startswith("Reg") or dk in ("VMask", "Mvsa01", "CrBitM"):
@@ -913,7 +1056,10 @@ class Extractor:
             else:
                 dec_s = f"Decode::{dk} {{ bits: {dec[1]}, arg: {dec[2]} }}"
             pm_s = "Print::" + self.print_name(pm)
-            w(f"    Kind {{ name: {json.dumps(cls)}, class: {reg_s}, decode: {dec_s}, print: {pm_s} }},")
+            w(
+                f"    Kind {{ name: {json.dumps(cls)}, class: {reg_s}, decode: {dec_s}, print: {pm_s}, "
+                f"target: {'true' if target else 'false'} }},"
+            )
         w("];")
         w("")
         # Each list of operands once (most instructions share theirs with
@@ -942,12 +1088,55 @@ class Extractor:
             regs = lambda rs: "&[" + ", ".join(self.reg_s(x) for x in rs) + "]"
             mem = i["memory"]
             mem_s = "None" if mem is None else f"Some(({mem[0]}, {255 if mem[1] is None else mem[1]}, {mem[2]}))"
+            def term_s(t):
+                if t is None:
+                    return "TermSpec::None"
+                if t == "pc_relative":
+                    return "TermSpec::PcRelative"
+                if t == "memory":
+                    return "TermSpec::Memory"
+                if t[0] == "operand":
+                    return f"TermSpec::Operand {{ index: {t[1]}, shift: {t[2]}, add: {t[3]} }}"
+                if t[0] == "register":
+                    return f"TermSpec::Register({self.reg_s(t[1])})"
+                if t[0] == "next":
+                    return f"TermSpec::Next({t[1]})"
+                raise ValueError(t)
+
+            def place_s(p):
+                if p == "memory":
+                    return "Place::Memory"
+                if p == "pc":
+                    return "Place::Pc"
+                if p[0] == "operand":
+                    return f"Place::Operand({p[1]})"
+                return f"Place::Register({self.reg_s(p[1])})"
+
+            def op_s(o):
+                if o in ("Term", "Load"):
+                    return f"Operation::{o}"
+                return f"Operation::Binary(BinaryOperation::{o})"
+
+            specs = [
+                f"AssignmentSpec {{ destination: {place_s(d)}, operation: {op_s(o)}, a: {term_s(a)}, "
+                f"b: {term_s(b)}, sign_extended_from: {bits} }}"
+                for d, o, a, b, bits in i["assignments"]
+            ]
+            assignments_s = "&[" + ", ".join(specs) + "]"
+            pc = i["pc_relative"]
+            pc_s = (
+                "None"
+                if pc is None
+                else f"Some(PcRelative {{ operand: {pc[0]}, shift: {pc[1]}, align: {pc[2]}, "
+                f"sign_extend_32: {'true' if pc[3] else 'false'} }})"
+            )
             w(
                 f"    inst! {{ name: {json.dumps(i['name'])}, size: {i['size']}, space: {i['space']}, "
                 f"mask: {i['mask']:#x}, value: {i['value']:#x}, pred: {i['pred']}, defs: {i['defs']}, "
                 f"flags: {i['flags']:#x}, attributes: {i['attributes']}, group: {i['group']}, "
                 f"implicit_defs: {regs(i['implicit_defs'])}, "
-                f"implicit_uses: {regs(i['implicit_uses'])}, memory: {mem_s}, "
+                f"implicit_uses: {regs(i['implicit_uses'])}, memory: {mem_s}, pc_relative: {pc_s}, "
+                f"assignments: {assignments_s}, "
                 f"asm: {json.dumps(i['asm'])}, ops: &OPS{n} }},"
             )
         w("];")

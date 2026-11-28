@@ -111,6 +111,92 @@ class Mips(tablegen.Extractor):
         "system_call",  # syscall
     ]
 
+    # What the integer instructions compute: (operation, a, b, computed
+    # in bits; a 32-bit one's result sign-extended on MIPS64). Shifts by
+    # an immediate only.
+    OPERATIONS_BY_NAME = {
+        "ADDiu": ("Add", "rs", "imm16", 32),
+        "DADDiu": ("Add", "rs", "imm16", 0),
+        "ADDu": ("Add", "rs", "rt", 32),
+        "DADDu": ("Add", "rs", "rt", 0),
+        "SUBu": ("Subtract", "rs", "rt", 32),
+        "DSUBu": ("Subtract", "rs", "rt", 0),
+        "AND": ("And", "rs", "rt", 0),
+        "OR": ("Or", "rs", "rt", 0),
+        "XOR": ("Xor", "rs", "rt", 0),
+        "ANDi": ("And", "rs", "imm16", 0),
+        "ORi": ("Or", "rs", "imm16", 0),
+        "XORi": ("Xor", "rs", "imm16", 0),
+        "SLL": ("ShiftLeft", "rt", "shamt", 32),
+        "SRL": ("ShiftRightLogical", "rt", "shamt", 32),
+        "SRA": ("ShiftRightArithmetic", "rt", "shamt", 32),
+        "DSLL": ("ShiftLeft", "rt", "shamt", 0),
+        "DSRL": ("ShiftRightLogical", "rt", "shamt", 0),
+        "DSRA": ("ShiftRightArithmetic", "rt", "shamt", 0),
+        "DSLL32": ("ShiftLeft", "rt", ("shamt", 0, 32), 0),
+        "DSRL32": ("ShiftRightLogical", "rt", ("shamt", 0, 32), 0),
+        "DSRA32": ("ShiftRightArithmetic", "rt", ("shamt", 0, 32), 0),
+        # (`lui`: its 16 bits shifted into place, the 32 sign-extended.)
+        "LUi": ("Term", ("imm16", 16), None, 32),
+        "LUi64": ("Term", ("imm16", 16), None, 32),
+    }
+
+    def operation(self, name):
+        return self.OPERATIONS_BY_NAME.get(name)
+
+    def load_extension(self, name):
+        """The integer loads' (`lb`, `lh`, `lw` sign-extend; `lbu`, `lhu`,
+        `lwu` don't; `ld` is a register's width), and the PC-relative
+        ones'."""
+        return {
+            "LB": "sign", "LH": "sign", "LW": "sign", "LB64": "sign", "LH64": "sign",
+            "LW64": "sign", "LWPC": "sign",
+            "LBu": "zero", "LHu": "zero", "LWu": "zero", "LBu64": "zero", "LHu64": "zero",
+            "LWUPC": "zero",
+            "LD": "full", "LDPC": "full",
+        }.get(name)
+
+    def links(self, name):
+        """The calls' return addresses: past their delay slots (8 bytes
+        on), or a compact one's (4)."""
+        return {
+            "JAL": ("R31", 8),
+            "BGEZAL": ("R31", 8),
+            "BLTZAL": ("R31", 8),
+            "JALR": ("rd", 8),
+            "JALR64": ("rd", 8),
+            "BALC": ("R31", 4),
+        }.get(name)
+
+    def jumps_to(self, name):
+        """`jr`'s and `jalr`'s targets: their register."""
+        if name in ("JR", "JR64", "JALR", "JALR64"):
+            return ("Term", "rs", None)
+        return None
+
+    # Release 6's PC-relative instructions, MIPS's and microMIPS's: (their
+    # immediate, its shift, the low bits of the PC cleared, sign-extended
+    # from 32 bits; the loads' sizes, which LLVM's records don't mark as
+    # loads). (`addiupc`'s, `lwpc`'s, and `ldpc`'s immediates are decoded
+    # scaled; `ldpc` is from its doubleword, microMIPS's `addiupc` from
+    # its word.)
+    PC_RELATIVE = {
+        "AUIPC": ("imm", 16, 0, True),
+        "AUIPC_MMR6": ("imm", 16, 0, True),
+        "ALUIPC": ("imm", 16, 16, True),
+        "ALUIPC_MMR6": ("imm", 16, 16, True),
+        "ADDIUPC": ("imm", 0, 0, False),
+        "ADDIUPC_MM": ("imm", 0, 2, False),
+        "ADDIUPC_MMR6": ("imm", 0, 2, False),
+        "LWPC": ("imm", 0, 0, False, 4),
+        "LWPC_MMR6": ("imm", 0, 0, False, 4),
+        "LWUPC": ("imm", 0, 0, False, 4),
+        "LDPC": ("imm", 0, 3, False, 8),
+    }
+
+    def pc_relative(self, name):
+        return self.PC_RELATIVE.get(name)
+
     def attributes(self, name):
         """LL and SC are atomic and may order; SYNC orders; coprocessor 0's
         moves, the TLB's, CACHE, WAIT, EI and DI, and the exception

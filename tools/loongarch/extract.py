@@ -31,6 +31,68 @@ class LoongArch(tablegen.Extractor):
         "printAtomicMemOp": "AtomicMem",
     }
 
+    # What the integer instructions compute: (operation, a, b, computed
+    # in bits). Shifts by an immediate only.
+    OPERATIONS_BY_NAME = {
+        "ADDI_W": ("Add", "rj", "imm12", 32),
+        "ADDI_D": ("Add", "rj", "imm12", 0),
+        "ADDU16I_D": ("Add", "rj", ("imm16", 16), 0),
+        "ADD_W": ("Add", "rj", "rk", 32),
+        "ADD_D": ("Add", "rj", "rk", 0),
+        "SUB_W": ("Subtract", "rj", "rk", 32),
+        "SUB_D": ("Subtract", "rj", "rk", 0),
+        "AND": ("And", "rj", "rk", 0),
+        "OR": ("Or", "rj", "rk", 0),
+        "XOR": ("Xor", "rj", "rk", 0),
+        "ANDI": ("And", "rj", "imm12", 0),
+        "ORI": ("Or", "rj", "imm12", 0),
+        "XORI": ("Xor", "rj", "imm12", 0),
+        "SLLI_W": ("ShiftLeft", "rj", "imm5", 32),
+        "SLLI_D": ("ShiftLeft", "rj", "imm6", 0),
+        "SRLI_D": ("ShiftRightLogical", "rj", "imm6", 0),
+        "SRAI_W": ("ShiftRightArithmetic", "rj", "imm5", 32),
+        "SRAI_D": ("ShiftRightArithmetic", "rj", "imm6", 0),
+        "MUL_W": ("Multiply", "rj", "rk", 32),
+        "MUL_D": ("Multiply", "rj", "rk", 0),
+        # (`lu12i.w`: its 20 bits shifted into place, the 32 sign-extended.)
+        "LU12I_W": ("Term", ("imm20", 12), None, 32),
+    }
+
+    def operation(self, name):
+        return self.OPERATIONS_BY_NAME.get(name)
+
+    def load_extension(self, name):
+        """The integer loads' (`ld.b`, `ld.h`, `ld.w` sign-extend; `ld.bu`,
+        `ld.hu`, `ld.wu` don't; `ld.d` is a register's width)."""
+        return {
+            "LD_B": "sign", "LD_H": "sign", "LD_W": "sign", "LDPTR_W": "sign",
+            "LDX_B": "sign", "LDX_H": "sign", "LDX_W": "sign",
+            "LD_BU": "zero", "LD_HU": "zero", "LD_WU": "zero",
+            "LDX_BU": "zero", "LDX_HU": "zero", "LDX_WU": "zero",
+            "LD_D": "full", "LDPTR_D": "full", "LDX_D": "full",
+        }.get(name)
+
+    def links(self, name):
+        """`bl` writes the next instruction's address to `$ra`, `jirl` to
+        rd."""
+        return {"BL": ("R1", 0), "JIRL": ("rd", 0)}.get(name)
+
+    def jumps_to(self, name):
+        """`jirl`'s target: rj plus its offset."""
+        return ("Add", "rj", "imm16") if name == "JIRL" else None
+
+    # The PC-relative instructions: (their immediate, its shift, the low
+    # bits of the PC cleared). `pcalau12i` is from its 4 KiB page.
+    PC_RELATIVE = {
+        "PCADDI": ("imm20", 2, 0, False),
+        "PCADDU12I": ("imm20", 12, 0, False),
+        "PCADDU18I": ("imm20", 18, 0, False),
+        "PCALAU12I": ("imm20", 12, 12, False),
+    }
+
+    def pc_relative(self, name):
+        return self.PC_RELATIVE.get(name)
+
     def attributes(self, name):
         """The atomic memory operations (`am*`), LL and SC are atomic and
         may order; `dbar` and `ibar` order; the CSR, IOCSR, TLB, cache

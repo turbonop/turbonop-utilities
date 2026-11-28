@@ -27,6 +27,7 @@ use turbonop_global_alloc as _;
 extern crate alloc;
 
 mod access;
+mod assignment;
 mod decode;
 pub mod format;
 mod instruction;

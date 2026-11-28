@@ -307,7 +307,12 @@ impl Instruction {
 }
 
 /// An x86 memory operand as an access.
-fn memory_access(m: &Memory, access: Access, implicit: bool, next: u64) -> MemoryAccess<Register> {
+pub(crate) fn memory_access(
+    m: &Memory,
+    access: Access,
+    implicit: bool,
+    next: u64,
+) -> MemoryAccess<Register> {
     let mask = match m.address_size {
         2 => 0xFFFF,
         4 => 0xFFFF_FFFF,
@@ -449,6 +454,18 @@ impl Operands for X86 {
         address: u64,
     ) -> impl Iterator<Item = IsaOperand<Register>> {
         i.common_operands(address)
+    }
+}
+
+impl turbonop_isa::Assignments for X86 {
+    #[inline]
+    fn assignments(
+        &self,
+        _: &(),
+        i: &Instruction,
+        address: u64,
+    ) -> impl Iterator<Item = turbonop_isa::Assignment<Register>> {
+        i.assignments(address)
     }
 }
 

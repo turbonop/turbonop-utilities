@@ -445,7 +445,8 @@ fn mips(arch: Arch, mode: turbonop_code::Mode, code: &[u8]) -> Vec<TableInstruct
 /// An integer register's number (RISC-V's, LoongArch's, PowerPC's, and
 /// MIPS's tables all number theirs file 0).
 fn gpr(o: turbonop_riscv::Operand) -> Option<u8> {
-    o.reg().filter(|r| r.file == 0).map(|r| r.n)
+    // (Below 32: PowerPC's `ZERO`, r0 read as 0, is numbered past them.)
+    o.reg().filter(|r| r.file == 0 && r.n < 32).map(|r| r.n)
 }
 
 /// A RISC-V or LoongArch instruction: its operation and operands; if

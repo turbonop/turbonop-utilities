@@ -89,6 +89,70 @@ class PowerPc(tablegen.Extractor):
 
     # How control leaves an instruction: `bc` and its kin by their BO
     # operand (always, or on a condition).
+    # (The absolute branches' targets, `ba`'s and `bla`'s: LLVM's records
+    # don't say they're targets.)
+    TARGET_OPERANDS = ["absdirectbrtarget", "abscalltarget", "abscondbrtarget"]
+
+    # What the integer instructions compute: (operation, a, b, computed in
+    # bits[, a destination no operand names]). (RA's `ZERO`, r0 read as 0,
+    # is 0: `li` is `addi`'s.)
+    OPERATIONS_BY_NAME = {
+        "ADDI": ("Add", "RA", "D", 0),
+        "ADDIS": ("Add", "RA", ("D", 16), 0),
+        "LI": ("Term", "D", None, 0),
+        "LIS": ("Term", ("D", 16), None, 0),
+        "ADD4": ("Add", "RA", "RB", 0),
+        "SUBF": ("Subtract", "RB", "RA", 0),
+        "AND": ("And", "RST", "RB", 0),
+        "OR": ("Or", "RST", "RB", 0),
+        "XOR": ("Xor", "RST", "RB", 0),
+        "ORI": ("Or", "RST", "D", 0),
+        "ORIS": ("Or", "RST", ("D", 16), 0),
+        "XORI": ("Xor", "RST", "D", 0),
+        "XORIS": ("Xor", "RST", ("D", 16), 0),
+        "MULLD": ("Multiply", "RA", "RB", 0),
+        "MFLR": ("Term", "LR", None, 0),
+        "MFCTR": ("Term", "CTR", None, 0),
+        "MTLR": ("Term", "RST", None, 0, "LR"),
+        "MTCTR": ("Term", "RST", None, 0, "CTR"),
+    }
+
+    def operation(self, name):
+        return self.OPERATIONS_BY_NAME.get(name)
+
+    def links(self, name):
+        """The calls' return address, in LR (`bl`, `bla`, `bctrl`)."""
+        return ("LR", 0) if name in ("BL", "BLA", "BCTRL") else None
+
+    def jumps_to(self, name):
+        """`bctr`'s and `bctrl`'s targets: CTR."""
+        return ("Term", "CTR", None) if name in ("BCTR", "BCTRL") else None
+
+    def load_extension(self, name):
+        """The integer loads' (`lbz`, `lhz`, `lwz` zero-extend; `lha`,
+        `lwa` sign-extend; `ld` is a register's width), indexed and
+        prefixed (and their PC-relative forms) alike; not the updating
+        ones (two destinations)."""
+        if name.startswith("P"):
+            name = re.sub(r"(?:nopc|onlypc|pc)$", "", name)
+        m = re.fullmatch(r"P?(LBZ|LHZ|LWZ|LHA|LWA|LD)X?8?", name)
+        if not m:
+            return None
+        return {"LD": "full", "LHA": "sign", "LWA": "sign"}.get(m.group(1), "zero")
+
+    def pc_relative(self, name):
+        """The prefixed instructions' PC-relative forms (R = 1: `pld 3,
+        x@pcrel`'s `PLDpc`; not `PLDnopc`, R = 0): a load's or store's
+        displacement, `paddi`'s and `pla`'s SI, from the instruction.
+        (`paddis` isn't: how its immediate is shifted isn't known here.)"""
+        if not re.fullmatch(r"P\w+pc", name) or name.endswith("nopc"):
+            return None
+        if name in ("PADDIpc", "PADDI8pc", "PLApc", "PLA8pc"):
+            return ("SI", 0, 0, False)
+        if name.startswith(("PL", "PST")):
+            return (None, 0, 0, False)
+        return None
+
     GROUPS = [
         "jump",  # b, ba
         "call",  # bl, bla
@@ -156,8 +220,15 @@ class PowerPc(tablegen.Extractor):
 
     def memory_size(self, name):
         """The loads' and stores' sizes, by their names (`LWZ` 4, `STDUX`
-        8, `PLFD` 8, `LXV` 16, `LXVP` 32, `LWARX` 4)."""
+        8, `PLFD` 8, `LXV` 16, `LXVP` 32, `LWARX` 4; a prefixed one's
+        PC-relative forms, `PLDpc`, as it)."""
         sizes = {"B": 1, "H": 2, "W": 4, "D": 8, "Q": 16}
+        if name.startswith("P"):
+            name = re.sub(r"(?:nopc|onlypc|pc)$", "", name)
+        if re.fullmatch(r"P?(?:LXSD|STXSD)", name):
+            return 8
+        if re.fullmatch(r"P?(?:LXSSP|STXSSP)", name):
+            return 4
         m = re.fullmatch(r"P?(?:L|ST)([BHWDQ])(?:Z|A)?(?:U)?(?:X)?(?:8|_rec)?", name) or re.fullmatch(
             r"L([BHWDQ])ARXL?|ST([BHWDQ])CX", name
         )
@@ -181,7 +252,10 @@ class PowerPc(tablegen.Extractor):
         n = sum(b << i for i, b in enumerate(r["HWEncoding"]))
         m = re.fullmatch(r"([A-Za-z_]+?)(\d+)(LT|GT|EQ|UN)?", name)
         if name in ("ZERO", "ZERO8"):
-            return ("R", 0)
+            # (r0 read as 0, where an operand's class says (RA's in
+            # `addi`, a base's): a number of its own, past the GPRs, so
+            # that it's no read of r0.)
+            return ("R", 32)
         if not m:
             return None
         base = m[1]
@@ -229,6 +303,9 @@ class PowerPc(tablegen.Extractor):
         rc = self.reg_class_record(rc)
         if dec == "decodeVSRpEvenOperands":
             return ("RegHalf", 0)
+        if re.fullmatch(r"Decode(GPRC_NOR0|G8RC_NOX0)RegisterClass", dec):
+            # (LLVM's own table: 0 is ZERO, r0 read as 0; else the GPR.)
+            return ("RegOrZero", 32)
         if dec == "DecodeFpRCRegisterClass":
             return ("RegPair", 0)
         if dec.startswith("Decode") and dec.endswith("RegisterClass") or dec == "":

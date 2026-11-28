@@ -69,6 +69,58 @@ class RiscV(tablegen.Extractor):
             return 0
         return {"B": 1, "H": 2, "W": 4, "D": 8, "Q": 16}[m.group(1)]
 
+    # What the integer instructions compute (their full forms: compressed
+    # ones are asked by them): (operation, a, b, computed in bits). Shifts
+    # by an immediate only (a register's amount is masked, as other
+    # instruction sets' aren't).
+    OPERATIONS_BY_NAME = {
+        "ADDI": ("Add", "rs1", "imm12", 0),
+        "ADDIW": ("Add", "rs1", "imm12", 32),
+        "ADD": ("Add", "rs1", "rs2", 0),
+        "ADDW": ("Add", "rs1", "rs2", 32),
+        "SUB": ("Subtract", "rs1", "rs2", 0),
+        "SUBW": ("Subtract", "rs1", "rs2", 32),
+        "ANDI": ("And", "rs1", "imm12", 0),
+        "AND": ("And", "rs1", "rs2", 0),
+        "ORI": ("Or", "rs1", "imm12", 0),
+        "OR": ("Or", "rs1", "rs2", 0),
+        "XORI": ("Xor", "rs1", "imm12", 0),
+        "XOR": ("Xor", "rs1", "rs2", 0),
+        "SLLI": ("ShiftLeft", "rs1", "shamt", 0),
+        "SLLIW": ("ShiftLeft", "rs1", "shamt", 32),
+        "SRLI": ("ShiftRightLogical", "rs1", "shamt", 0),
+        "SRAI": ("ShiftRightArithmetic", "rs1", "shamt", 0),
+        "SRAIW": ("ShiftRightArithmetic", "rs1", "shamt", 32),
+        "MUL": ("Multiply", "rs1", "rs2", 0),
+        "MULW": ("Multiply", "rs1", "rs2", 32),
+        # (`lui`: its 20 bits shifted into place, the 32 sign-extended.)
+        "LUI": ("Term", ("imm20", 12), None, 32),
+    }
+
+    def operation(self, name):
+        return self.OPERATIONS_BY_NAME.get(name)
+
+    def load_extension(self, name):
+        """The integer loads' (LB, LH, LW sign-extend; LBU, LHU, LWU
+        don't; LD is a register's width on RV64)."""
+        return {
+            "LB": "sign", "LH": "sign", "LW": "sign",
+            "LBU": "zero", "LHU": "zero", "LWU": "zero",
+            "LD": "full",
+        }.get(name)
+
+    def links(self, name):
+        """`jal` and `jalr` write the next instruction's address to rd."""
+        return ("rd", 0) if name in ("JAL", "JALR") else None
+
+    def jumps_to(self, name):
+        """`jalr`'s target: rs1 plus its offset."""
+        return ("Add", "rs1", "imm12") if name == "JALR" else None
+
+    def pc_relative(self, name):
+        """`auipc`: `pc + (imm20 << 12)`, the 32 bits sign-extended."""
+        return ("imm20", 12, 0, True) if name == "AUIPC" else None
+
     def attributes(self, name):
         """The atomic memory operations, LR, and SC are atomic and may
         order (their aq and rl bits); fences order; the trap returns,

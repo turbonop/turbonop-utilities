@@ -126,7 +126,23 @@ pub const fn r(n: u8) -> Reg {
 
 /// A GPR's number, if `reg` is one.
 pub fn gpr(reg: Reg) -> Option<u8> {
-    (reg.file == files::R).then_some(reg.n)
+    // (`ZERO`, r0 read as 0, as r0.)
+    (reg.file == files::R).then_some(if reg.is_zero_gpr() { 0 } else { reg.n })
+}
+
+/// `ZERO`'s number in the GPRs' file: r0 read as 0 (where an operand's
+/// class says: RA's in `addi`, a base's), not a read of r0.
+pub const ZERO: u8 = 32;
+
+/// Whether a register is `ZERO`.
+trait ZeroGpr {
+    fn is_zero_gpr(&self) -> bool;
+}
+
+impl ZeroGpr for Reg {
+    fn is_zero_gpr(&self) -> bool {
+        self.file == files::R && self.n == ZERO
+    }
 }
 
 /// An operand's GPR's number, if it's one.

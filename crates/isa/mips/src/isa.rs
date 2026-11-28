@@ -13,12 +13,12 @@
 //! are one register each.
 
 use turbonop_isa::{
-    Access, Attributes, Base, BitSet, Bits, ControlFlow, DecodeError, Delay, FlowKind, Format,
-    Immediate, Isa, Memory, MemoryAccess, Operand as IsaOperand, Operands, OtherBits,
+    Access, Assignment, Assignments, Attributes, Base, BitSet, Bits, ControlFlow, DecodeError,
+    Delay, FlowKind, Format, Isa, Memory, MemoryAccess, Operand as IsaOperand, Operands, OtherBits,
     RegisterAccess, Registers, Resolver, Target, TokenKind, TokenSink,
 };
 
-use crate::{Features, Instruction, Opcode, Operand, Reg, files, groups as g, tables};
+use crate::{Features, Instruction, Opcode, Reg, files, groups as g, tables};
 
 /// The MIPS decoder: its features (MIPS's or microMIPS's), and its byte
 /// order.
@@ -295,10 +295,19 @@ impl Instruction {
         .chain(fp)
     }
 
+    /// Its accesses of memory, it at `address` (a PC-relative one's
+    /// address resolved): the one below, if it makes one.
+    pub fn memory_accesses(
+        &self,
+        address: u64,
+    ) -> impl Iterator<Item = MemoryAccess<Register>> + use<> {
+        self.memory_access(address).into_iter()
+    }
+
     /// Its access of memory, if it makes one: its memory operand's
     /// (`$zero` as its base, no base), sized where its name says.
-    pub fn memory_access(&self) -> Option<MemoryAccess<Register>> {
-        let mut m = turbonop_tablegen::isa::memory_access(self, Register::of)?;
+    fn memory_access(&self, address: u64) -> Option<MemoryAccess<Register>> {
+        let mut m = turbonop_tablegen::isa::memory_access(self, address, Register::of)?;
         if m.base == Base::Register(Register::Gpr(0)) {
             m.base = Base::None;
         }
@@ -318,46 +327,32 @@ impl Instruction {
         a
     }
 
+    /// What it computes (at `address`): the integer arithmetic's results,
+    /// `lui`'s and Release 6's PC-relative instructions', loads' and
+    /// stores' values, the calls' links (past their delay slots), and `jr`'s
+    /// and `jalr`'s targets (`$zero` read is 0, and written is none).
+    pub fn assignments(&self, address: u64) -> impl Iterator<Item = Assignment<Register>> + use<> {
+        let next = address.wrapping_add(u64::from(self.size));
+        turbonop_tablegen::isa::assignments(
+            self,
+            address,
+            next,
+            Register::of,
+            |r| r == Reg::new(crate::files::GPR, 0),
+            self.memory_access(address),
+        )
+    }
+
     /// Its operands (at `address`), in [`turbonop_isa`]'s common form.
     fn common_operands(&self, address: u64) -> impl Iterator<Item = IsaOperand<Register>> + use<> {
         let target = crate::branch_target(self, address);
-        let memory = self.memory_access();
-        let mem = self.inst().memory;
-        let defs = usize::from(self.inst().defs);
-        let mut out = [None; crate::MAX_OPERANDS];
-        let mut memory_done = false;
-        for (k, o) in self.operands().iter().enumerate() {
-            let in_memory =
-                mem.is_some_and(|(b, off, _)| usize::from(b) == k || usize::from(off) == k);
-            out[k] = if in_memory {
-                if memory_done {
-                    None
-                } else {
-                    memory_done = true;
-                    memory.map(IsaOperand::Memory)
-                }
-            } else {
-                match *o {
-                    Operand::Reg(r) => Register::of(r).map(|r| {
-                        IsaOperand::Register(
-                            r,
-                            if k < defs {
-                                Access::WRITE
-                            } else {
-                                Access::READ
-                            },
-                        )
-                    }),
-                    Operand::Imm(v) => Some(match target {
-                        Some(t) if k + 1 == self.operands().len() && target.is_some() => {
-                            IsaOperand::Target(t)
-                        }
-                        _ => IsaOperand::Immediate(Immediate { value: v, bits: 0 }),
-                    }),
-                }
-            };
-        }
-        out.into_iter().flatten()
+        turbonop_tablegen::isa::operands(
+            self,
+            address,
+            Register::of,
+            target,
+            self.memory_access(address),
+        )
     }
 }
 
@@ -435,9 +430,9 @@ impl Memory for Mips {
         &self,
         _: &(),
         i: &Instruction,
-        _: u64,
+        address: u64,
     ) -> impl Iterator<Item = MemoryAccess<Register>> {
-        i.memory_access().into_iter()
+        i.memory_accesses(address)
     }
 }
 
@@ -450,6 +445,18 @@ impl Operands for Mips {
         address: u64,
     ) -> impl Iterator<Item = IsaOperand<Register>> {
         i.common_operands(address)
+    }
+}
+
+impl Assignments for Mips {
+    #[inline]
+    fn assignments(
+        &self,
+        _: &(),
+        i: &Instruction,
+        address: u64,
+    ) -> impl Iterator<Item = Assignment<Register>> {
+        i.assignments(address)
     }
 }
 

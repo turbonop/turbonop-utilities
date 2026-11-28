@@ -3,8 +3,8 @@
 //! words); and over a sweep of encodings, the traits' answers.
 
 use turbonop_isa::{
-    Access, Attributes, Base, ControlFlow, DecodeError, FlowKind, Index, Isa, Memory, Operand,
-    Operands, Registers, Target, Update,
+    Access, Assignment, Assignments, Attributes, Base, ControlFlow, DecodeError, Destination,
+    FlowKind, Index, Isa, Memory, Operand, Operands, Registers, Target, Term, Update, Value,
 };
 use turbonop_powerpc::{Features, Instruction, PowerPc, Register};
 
@@ -156,7 +156,133 @@ fn a_sweep() {
             let _ = (p.flow(&(), &i, AT), p.attributes(&i));
             let _ = p.memory_accesses(&(), &i, AT).count();
             let _ = p.operands(&(), &i, AT).count();
+            // (What it assigns a register, it writes.)
+            for a in p.assignments(&(), &i, AT) {
+                if let Destination::Register(r) = a.destination {
+                    assert!(writes.contains(r), "{w:08x}: {a:?}");
+                }
+            }
         }
     }
     assert!(checked > 5_000, "too few: {checked}");
+}
+
+/// The prefixed instructions' PC-relative forms: a load's memory at the
+/// PC (the address resolved), `paddi`'s an address; their R = 0 forms
+/// neither.
+#[test]
+fn pc_relative() {
+    let p = ppc();
+    let decode = |prefix: u32, suffix: u32| {
+        let mut b = prefix.to_be_bytes().to_vec();
+        b.extend(suffix.to_be_bytes());
+        p.decode(&(), &b, AT).unwrap()
+    };
+    // pld 3, 8(0), 1.
+    let pld = decode(0x0410_0000, 0xe460_0008);
+    let m: Vec<_> = p.memory_accesses(&(), &pld, AT).collect();
+    assert_eq!(
+        (m[0].access, m[0].base, m[0].displacement, m[0].size),
+        (Access::READ, Base::Pc, 0x1008, Some(8))
+    );
+    assert!(
+        p.operands(&(), &pld, AT)
+            .any(|o| matches!(o, Operand::Memory(m) if m.base == Base::Pc))
+    );
+    // pld 3, 8(4), 0: from r4.
+    let pld0 = decode(0x0400_0000, 0xe464_0008);
+    assert_eq!(
+        p.memory_accesses(&(), &pld0, AT).next().map(|m| m.base),
+        Some(Base::Register(Register::R(4)))
+    );
+    // paddi 3, 0, 16, 1.
+    let paddi = decode(0x0610_0000, 0x3860_0010);
+    assert!(
+        p.operands(&(), &paddi, AT)
+            .any(|o| o == Operand::Address(0x1010))
+    );
+}
+
+/// What instructions compute: arithmetic (`li` as `addi` from RA's 0),
+/// loads' and stores' values, the PC-relative instructions' addresses,
+/// LR and CTR, and the calls' links and `bctrl`'s target.
+#[test]
+fn assignments() {
+    let p = ppc();
+    let of = |i: &Instruction| p.assignments(&(), i, AT).collect::<Vec<_>>();
+    // lwz r3, 8(r1): zero-extended (no sign extension said).
+    assert!(matches!(
+        of(&insn(0x8061_0008))[..],
+        [Assignment { destination: Destination::Register(Register::R(3)), value: Value::Load(m), sign_extended_from: None }]
+            if m.size == Some(4)
+    ));
+    // lha r3, 8(r1): sign-extended from 16.
+    assert!(matches!(
+        of(&insn(0xa861_0008))[..],
+        [Assignment {
+            value: Value::Load(_),
+            sign_extended_from: Some(16),
+            ..
+        }]
+    ));
+    // stw r3, 8(r1).
+    assert!(matches!(
+        of(&insn(0x9061_0008))[..],
+        [Assignment {
+            destination: Destination::Memory(_),
+            value: Value::Term(Term::Register(Register::R(3))),
+            ..
+        }]
+    ));
+    // paddi 3, 0, 16, 1: an address.
+    let mut b = 0x0610_0000u32.to_be_bytes().to_vec();
+    b.extend(0x3860_0010u32.to_be_bytes());
+    let paddi = p.decode(&(), &b, AT).unwrap();
+    assert_eq!(
+        of(&paddi),
+        [Assignment::new(
+            Destination::Register(Register::R(3)),
+            Value::Term(Term::Address(0x1010))
+        )]
+    );
+    let to = |r, v| Assignment::new(Destination::Register(r), v);
+    // li r3, 5: 5; addi r3, r1, 8; lis r3, 0x1234.
+    assert_eq!(
+        of(&insn(0x3860_0005)),
+        [to(Register::R(3), Value::Term(Term::Constant(5)))]
+    );
+    assert_eq!(
+        of(&insn(0x3861_0008)),
+        [to(
+            Register::R(3),
+            Value::Binary(
+                turbonop_isa::BinaryOperation::Add,
+                Term::Register(Register::R(1)),
+                Term::Constant(8)
+            )
+        )]
+    );
+    assert_eq!(
+        of(&insn(0x3c60_1234)),
+        [to(Register::R(3), Value::Term(Term::Constant(0x1234_0000)))]
+    );
+    // mtlr r0; bl: LR; bctrl: LR, and CTR its target.
+    assert_eq!(
+        of(&insn(0x7c08_03a6)),
+        [to(
+            Register::Lr,
+            Value::Term(Term::Register(Register::R(0)))
+        )]
+    );
+    assert_eq!(
+        of(&insn(0x4800_0011)),
+        [to(Register::Lr, Value::Term(Term::Address(AT + 4)))]
+    );
+    assert_eq!(
+        of(&insn(0x4e80_0421)),
+        [
+            to(Register::Lr, Value::Term(Term::Address(AT + 4))),
+            Assignment::new(Destination::Pc, Value::Term(Term::Register(Register::Ctr)))
+        ]
+    );
 }

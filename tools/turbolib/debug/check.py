@@ -65,7 +65,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("turbolib")
     ap.add_argument("--work")
-    ap.add_argument("--options", default="--fold=identical",
+    ap.add_argument("--options", default="--fold=identical --min-saving=0",
                     help="turbolib's options (TURBOLIB_OPTIONS), --stats added")
     a = ap.parse_args()
     work = a.work or tempfile.mkdtemp(prefix="turbolib-debug-")

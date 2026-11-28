@@ -100,6 +100,9 @@ pub struct Settings {
     pub extract_whole: bool,
     /// `report=odr`.
     pub report_odr: bool,
+    /// `min-saving=<bytes>`: a COFF synthesized member is made only if it
+    /// saves at least this many bytes (`turbonop_fold::rewrite::Options`).
+    pub min_saving: u64,
     /// Check the folded library (`turbonop_verify`) before it is put in
     /// place, and write the unfolded one if the check fails.
     pub verify: Verify,
@@ -147,6 +150,7 @@ impl Default for Settings {
             stats: false,
             extract_whole: false,
             report_odr: false,
+            min_saving: turbonop_fold::rewrite::MIN_SAVING,
             verify: Verify::Full,
             strict: false,
             inject: None,
@@ -195,6 +199,7 @@ impl Settings {
             ("stats", None) => self.stats = true,
             ("extract-whole", None) => self.extract_whole = true,
             ("report", Some("odr")) => self.report_odr = true,
+            ("min-saving", Some(v)) => self.min_saving = v.parse().map_err(|_| bad())?,
             ("verify", None | Some("on" | "full")) => self.verify = Verify::Full,
             ("verify", Some("links")) => self.verify = Verify::Links,
             ("verify", Some("off")) => self.verify = Verify::Off,

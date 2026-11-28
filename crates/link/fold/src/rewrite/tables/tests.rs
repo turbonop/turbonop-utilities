@@ -21,6 +21,7 @@ const CONFIGURATIONS: &[&str] = &[
 const RELAXED: Options = Options {
     pull: Pull::Relaxed,
     weak_externals: false,
+    min_saving: 0,
     fold: crate::rewrite::Fold::Identical,
     locals: crate::rewrite::Locals::Keep,
     odr: false,
@@ -29,6 +30,7 @@ const RELAXED: Options = Options {
 const PRESERVE: Options = Options {
     pull: Pull::Preserve,
     weak_externals: false,
+    min_saving: 0,
     fold: crate::rewrite::Fold::Identical,
     locals: crate::rewrite::Locals::Keep,
     odr: false,

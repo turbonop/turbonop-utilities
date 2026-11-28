@@ -644,6 +644,103 @@ lld-link, the images grow (2.8 MiB for `llvm-nm`); on `build-z7-nopch`
 by exactly as much with the phase 2.2 engine, which drops debug
 information, so not from 2.4.
 
+### Synthesized members in a PDB (2.7)
+
+A Debug `/Z7 /RTC1` LLVM build with PCHs (the proof run's), relinked with
+link.exe `/INCREMENTAL:NO`, had PDBs 10.7% (clang) and 10.8% (lld) larger
+against folded libraries, with the images the same size. The cause,
+measured with `hexcavator pdb -sizes` (written for this: every stream by
+its role, modules of synthesized members apart) on lld.pdb
+(`tools/turbolib/proof/pdbsize.py` folds the 79 libraries lld's link
+command names from lib.exe's and relinks it; sizes in MB, a stream's blocks
+where it has its own):
+
+| | lib.exe's | folded | `--min-saving=4096` |
+|---|---|---|---|
+| PDB | 800.61 | 887.25 (+10.8%) | 841.22 (+5.1%) |
+| Synthesized members' module streams (blocks) | 0 | 100.86 (21,410 streams) | 56.54 (10,589) |
+| their contents | 0 | 21.80 | 18.79 |
+| of them one block (4 KiB) | | 20,676, holding 356 bytes each | 9,855 |
+| The other modules' streams (blocks) | 280.75 | 263.29 | 264.44 |
+| DBI (module info, source files) | 34.42 | 37.88 | 36.07 |
+| Publics and their records | 259.84 | 261.67 | 260.69 |
+| TPI and IPI, with hashes | 217.69 | 215.43 | 215.47 |
+| The 79 libraries | 5,539.8 | 5,015.2 | 5,031.8 |
+
+Each synthesized member a link loads is a module, and each module's
+symbols and lines are an MSF stream of whole 4 KiB blocks. Most of
+LLVM's synthesized members hold one or two small functions (a group's
+member set is exact, so there are many), so 79.1 MB of the 100.9 is
+blocks' padding, 3.5 MB more is the modules' DBI records (150 bytes
+each, mostly the library's path) and source file lists, and 1.8 MB the
+anchors' publics. Everything else moved rather than grew. Measured, not
+the cause:
+
+- **Moved functions' debug information is not written twice.** The
+  other modules lost exactly what the synthesized ones gained: 54,495
+  `S_GPROC32` (523,050 against 468,555 + 54,495), 104,581 `S_REGREL32`
+  (`/RTC1`'s frame variables among them), and 3.07 MB of lines.
+- **Synthesized members' own types** don't add records: link.exe merges
+  them with everyone's, and the TPI is 2.0 MB smaller (fewer translation
+  units' definitions of a class reach the link) and the IPI 0.2 MB.
+  Records that differ only by translation units' tags are among those
+  fewer, not more.
+- **File checksums and string tables**: 1.76 MB in synthesized modules;
+  the givers keep theirs (6.86 MB, unchanged). **`S_OBJNAME` and
+  `S_COMPILE3`**: 2.31 MB. Both inside the blocks above.
+- No inlinee lines (a Debug build inlines nothing).
+
+`--precomp=library` changes none of it (887.56 MB, and 841.49 with
+`--min-saving=4096`): its users' types come from one module, but the
+synthesized members are the same.
+
+**What turbolib can do.** A member can't share its stream, and the
+member sets can't merge: a synthesized member holding two sets' copies
+would bring one set's COMDATs to links that load only the other set's
+givers, which keep them under `/OPT:NOREF` (the default with `/DEBUG`), so
+the images would differ. What it can do is not make a member that saves
+too little: `--min-saving=<bytes>` (default 4096, one block; `0` makes
+every member) keeps the copies of a member whose groups save less (each
+group all copies but one) where they were. Those links are the original
+ones for those copies. The trade, folding lld's libraries with each
+minimum (before #106, which changed neither size):
+
+| `--min-saving` | Libraries (MB) | Saved | lld.pdb (MB) | Over lib.exe's |
+|---|---|---|---|---|
+| (lib.exe) | 5,539.8 | | 800.61 | |
+| 0 | 5,016.0 | 523.8 | 887.19 | 10.8% |
+| 1024 | 5,013.0 | 526.8 | 874.62 | 9.2% |
+| 4096 | 5,032.2 | 507.6 | 841.24 | 5.1% |
+| 16384 | 5,128.9 | 410.8 | 813.17 | 1.6% |
+| 65536 | 5,299.3 | 240.5 | 801.92 | 0.16% |
+
+Members that save under 1 KiB make the libraries larger (a member's own
+headers, symbols, and debug information outweigh what it removes), so
+1024 is better on both counts; 4096 gives up 16 MB (3%) of the saving and
+halves the PDB's growth. No minimum short of not folding makes the PDB as
+small as lib.exe's: every member a link loads costs about 4.3 KB however
+much it saves, while what it saves is in the library, once. compare-images
+of lld linked against lib.exe's libraries and against each folded set
+(`--min-saving` 0 and 4096, with and without `--precomp=library`) finds
+the same expected categories, and as failures only what it finds between
+two links of lib.exe's libraries by `pdbsize.py` and by proof.py (the
+linker's command line, and the `.res` module's records, which name a
+temporary file); with `--precomp=library` also one `S_UDT` pick, `<lambda_9>`'s
+source line, at both minimums.
+
+**lld-link** (24, the same libraries and command line, less the PCH
+object it names twice, which lld-link refuses with lib.exe's libraries
+too): 830.92 MB against lib.exe's libraries, 918.84 (+10.6%) folded, 873.55
+(+5.1%) with `--min-saving=4096`; the same cause (it writes a stream per
+module too). compare-images finds the 4096 link equivalent but for the
+linker's own records (its command line names the folded libraries'
+directory). The link with every member (`--min-saving=0`, main's
+behavior) also had 10 failures in lld-link's own import data (`* Linker *`
+contributions: two 60-byte pieces only in one program each, and 8-byte
+`__imp_` slots whose second byte differs, so likely RVAs into the
+hint/name table that compare-images doesn't name): not explained yet, and
+not seen at 4096 (see TODO.md).
+
 ## Phase 3 results
 
 `--precomp=library` (`/TURBOLIB:precomp=library`, or in
@@ -2524,6 +2621,10 @@ select-any mode it bounds which copies may stand in for each other:
    within section limits (big-obj above 65,279 sections) and a size cap.
    Because a group is defined by its member set, a synthesized member is
    wanted exactly when one of those members is.
+   A synthesized member whose groups would save less than `--min-saving`
+   bytes (default 4096) isn't made, and its groups' copies stay: each
+   member a link loads costs the PDB a module stream of at least one 4 KiB
+   block (see [2.7](#synthesized-members-in-a-pdb-27)).
 5. **Rewrite each original member**:
    - Remove the folded units' sections.
    - Make each removed leader (and each other external defined in the

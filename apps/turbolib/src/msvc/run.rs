@@ -839,6 +839,7 @@ fn fold<'d>(members: &'d [Placed<'_>], settings: &Settings) -> rewrite::Output<'
                 Locals::Merge => rewrite::Locals::Merge,
             },
             odr: settings.report_odr,
+            min_saving: settings.min_saving,
             precomp: match settings.precomp {
                 Precomp::Library => rewrite::Precomp::Library { min: 2 },
                 Precomp::Clustered(max) => rewrite::Precomp::Clustered {

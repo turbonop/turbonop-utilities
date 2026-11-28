@@ -18,6 +18,19 @@ fn w(words: &[&str]) -> Vec<String> {
     words.iter().map(ToString::to_string).collect()
 }
 
+/// [`super::run`], with `--min-saving=0` before the test's own
+/// `TURBOLIB_OPTIONS`: the fixtures' synthesized members are small, and
+/// would otherwise not be made (`a_small_synthesized_member_isnt_made`
+/// checks the default).
+fn run(flavor: Flavor, args: &[String], env: &Env) -> Outcome {
+    let mut e = env.clone();
+    e.turbolib_options = Some(match &env.turbolib_options {
+        Some(o) => format!("--min-saving=0 {o}"),
+        None => "--min-saving=0".into(),
+    });
+    super::run(flavor, args, &e)
+}
+
 fn env_in(cwd: &Path) -> Env {
     Env {
         lib_options: None,
@@ -258,6 +271,33 @@ fn folding_writes_a_library_with_synthesized_members_last() {
         .collect();
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert!(listed[0].starts_with(b"__turbolib$anchor$"));
+}
+
+/// By default (`--min-saving=4096`), a synthesized member that would save
+/// less than a PDB block isn't made: the fixtures' pair folds nothing, and
+/// the library is the members as they were.
+#[test]
+fn a_small_synthesized_member_isnt_made() {
+    let dir = scratch("small");
+    std::fs::copy(testdata("coff/objects.obj"), dir.join("a.obj")).unwrap();
+    std::fs::copy(testdata("coff/objects-big.obj"), dir.join("b.obj")).unwrap();
+    let lib = |out: &str, more: &[&str]| {
+        let mut args = vec!["/nologo", "/TURBOLIB:fold=identical", "/TURBOLIB:stats"];
+        args.extend_from_slice(more);
+        let out_arg = format!("/OUT:{out}");
+        args.extend([out_arg.as_str(), "a.obj", "b.obj"]);
+        let o = super::run(Flavor::Lib, &w(&args), &env_in(&dir));
+        assert_eq!(o.exit, 0, "{o:?}");
+        let data = std::fs::read(dir.join(out)).unwrap();
+        let archive = turbonop_archive::Archive::parse(&data).unwrap();
+        let names: Vec<String> = archive.files().map(|m| text(&m.name)).collect();
+        (o, names)
+    };
+    let (o, names) = lib("default.lib", &[]);
+    assert_eq!(names, ["b.obj", "a.obj"], "{o:?}");
+    assert!(o.stdout.contains("--min-saving"), "{o:?}");
+    let (_, names) = lib("all.lib", &["/TURBOLIB:min-saving=0"]);
+    assert_eq!(names.len(), 3, "{names:?}");
 }
 
 /// Phase 4's modes, through the `lib` personality: each folds the

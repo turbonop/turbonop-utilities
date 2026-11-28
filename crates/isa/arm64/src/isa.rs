@@ -178,7 +178,6 @@ impl Instruction {
                 OperandKind::Immediate(v) => push(IsaOperand::Immediate(Immediate {
                     value: v,
                     bits: 0,
-                    signed: v < 0,
                 })),
                 OperandKind::Label(t) if e.intersects(Effects::BRANCH | Effects::CALL) => {
                     push(IsaOperand::Target(t));

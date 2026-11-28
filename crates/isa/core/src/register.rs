@@ -217,9 +217,10 @@ impl<R, const W: usize> Default for BitSet<R, W> {
     }
 }
 
-impl<R, const W: usize> Debug for BitSet<R, W> {
+/// Its registers (each storage as the register that is all of it).
+impl<R: Register, const W: usize> Debug for BitSet<R, W> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_set().entries(self.storages()).finish()
+        f.debug_set().entries(self.registers()).finish()
     }
 }
 

@@ -18,15 +18,19 @@ fn w(words: &[&str]) -> Vec<String> {
     words.iter().map(ToString::to_string).collect()
 }
 
-/// [`super::run`], with `--min-saving=0` before the test's own
-/// `TURBOLIB_OPTIONS`: the fixtures' synthesized members are small, and
-/// would otherwise not be made (`a_small_synthesized_member_isnt_made`
-/// checks the default).
+/// What [`run`] puts before a test's own `TURBOLIB_OPTIONS`.
+const SMALL: &str = "--min-saving=0 --size-guard=off";
+
+/// [`super::run`], with `--min-saving=0 --size-guard=off` before the
+/// test's own `TURBOLIB_OPTIONS`: the fixtures' synthesized members are
+/// small, and would otherwise not be made, nor would the libraries they
+/// make larger be written (`a_small_synthesized_member_isnt_made` and the
+/// size guard's tests check the defaults).
 fn run(flavor: Flavor, args: &[String], env: &Env) -> Outcome {
     let mut e = env.clone();
     e.turbolib_options = Some(match &env.turbolib_options {
-        Some(o) => format!("--min-saving=0 {o}"),
-        None => "--min-saving=0".into(),
+        Some(o) => format!("{SMALL} {o}"),
+        None => SMALL.into(),
     });
     super::run(flavor, args, &e)
 }
@@ -988,3 +992,325 @@ fn one_library_alone_is_copied() {
 }
 
 mod links;
+
+/// Folds `objects` (of testdata/coff/tables) with the self-check under
+/// `strict`, so a fold the self-check rejects fails the test; gives the
+/// library's members' names.
+fn fold_strictly(name: &str, objects: &[&str]) -> Vec<String> {
+    let dir = scratch(name);
+    let mut args = w(&["/nologo", "/Brepro", "/OUT:f.lib"]);
+    for o in objects {
+        let file = format!("{o}.obj");
+        std::fs::copy(testdata(&format!("coff/tables/{file}")), dir.join(&file)).unwrap();
+        args.push(file);
+    }
+    let mut env = env_in(&dir);
+    env.turbolib_options = Some("--fold=identical --precomp=library --strict".into());
+    let o = run(Flavor::Lib, &args, &env);
+    assert_eq!(o.exit, 0, "{name}: {o:?}");
+    assert!(!o.stdout.contains("warning"), "{name}: {o:?}");
+    let data = std::fs::read(dir.join("f.lib")).unwrap();
+    let archive = turbonop_archive::Archive::parse(&data).unwrap();
+    let names = archive.files().map(|m| text(&m.name)).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    names
+}
+
+/// cl's C and C++ front ends write the same COMDATs (a `selectany`
+/// constant, a floating-point constant) under their own `@comp.id` and
+/// `S_COMPILE3`, as `libucrt.lib`'s members do (`_Fenv1`,
+/// `__real@0000000000000000`): each language's copies fold into a
+/// synthesized member of its own, which the self-check accepts (it once
+/// fell back: one COMDAT held by two synthesized members).
+#[test]
+fn c_and_cpp_copies_of_one_comdat_fold_apart() {
+    for arch in ["x64", "x86"] {
+        let objects: Vec<String> = ["c", "c2", "cpp", "cpp2"]
+            .iter()
+            .map(|u| format!("msvc-{arch}-mixed-{u}"))
+            .collect();
+        let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+        let names = fold_strictly(&format!("mixed-{arch}"), &objects);
+        let synthesized = names.iter().filter(|n| n.starts_with("turbolib")).count();
+        assert_eq!(synthesized, 3, "{arch}: {names:?}");
+    }
+}
+
+/// `.retplne` records (`/d2guardretpoline`) move with their code, and the
+/// self-check reads them as entries, not as a section that must stay the
+/// same (`BufferOverflow.lib` once fell back: `.retplne` changed).
+#[test]
+fn retpoline_tables_split_and_pass_the_self_check() {
+    let names = fold_strictly(
+        "retpoline",
+        &["msvc-x64-retpoline-one", "msvc-x64-retpoline-two"],
+    );
+    assert!(names.iter().any(|n| n.starts_with("turbolib")), "{names:?}");
+}
+
+/// ARM64X, ARM64EC, ARM64 and x64 import libraries archived again (with
+/// `/REMOVE` of a member that isn't there, or together): the bytes and
+/// messages lib.exe 14.52 gave (tools/coff/arm64x.cmd): members of other
+/// machines left out, `/<ECSYMBOLS>/` only for `/MACHINE:ARM64EC` or
+/// `ARM64X`, import objects' names as lib.exe lists them when archiving,
+/// LNK4006 for an import's names defined twice.
+#[test]
+fn arm64x_libraries_archived_again_are_lib_exes() {
+    let cases: &[(&str, &[&str])] = &[
+        ("nomach", &["/REMOVE:none.obj", "x.lib"]),
+        ("arm64x", &["/machine:arm64x", "/REMOVE:none.obj", "x.lib"]),
+        ("arm64", &["/machine:arm64", "/REMOVE:none.obj", "x.lib"]),
+        (
+            "arm64ec",
+            &["/machine:arm64ec", "/REMOVE:none.obj", "x.lib"],
+        ),
+        ("ec-nomach", &["/REMOVE:none.obj", "ec.lib"]),
+        (
+            "ec-arm64",
+            &["/machine:arm64", "/REMOVE:none.obj", "ec.lib"],
+        ),
+        (
+            "ec-arm64ec",
+            &["/machine:arm64ec", "/REMOVE:none.obj", "ec.lib"],
+        ),
+        ("x-x64-nomach", &["x.lib", "x64.lib"]),
+        ("ec-x64-nomach", &["ec.lib", "x64.lib"]),
+        ("nat-x64-nomach", &["nat.lib", "x64.lib"]),
+        (
+            "const-arm64x",
+            &["/machine:arm64x", "/REMOVE:none.obj", "c.lib"],
+        ),
+        ("x64-dup", &["x64.lib", "x64b.lib"]),
+    ];
+    let dir = scratch("arm64x");
+    for lib in ["x", "ec", "c", "x64", "x64b", "nat"] {
+        let name = format!("{lib}.lib");
+        std::fs::copy(testdata(&format!("coff/arm64x/{name}")), dir.join(&name)).unwrap();
+    }
+    for &(name, args) in cases {
+        let out = format!("lib-{name}.lib");
+        let mut all = w(&["/nologo", "/Brepro", &format!("/out:{out}")]);
+        all.extend(w(args));
+        let o = run(Flavor::Lib, &all, &env_in(&dir));
+        let want =
+            std::fs::read_to_string(testdata(&format!("coff/arm64x/lib-{name}.txt"))).unwrap();
+        let lf = |s: &str| s.replace("\r\n", "\n").trim_end().to_string();
+        assert_eq!(lf(&o.stdout), lf(&want), "{name}: {o:?}");
+        let want = std::fs::read(testdata(&format!("coff/arm64x/{out}"))).unwrap();
+        assert!(
+            std::fs::read(dir.join(&out)).unwrap() == want,
+            "{name}: not lib.exe's bytes"
+        );
+    }
+    // Alone, with folding on: lib.exe's copy, the EC half kept.
+    let mut env = env_in(&dir);
+    env.turbolib_options = Some("--fold=identical --precomp=library --strict".into());
+    let o = run(
+        Flavor::Lib,
+        &w(&["/nologo", "/out:alone.lib", "x.lib"]),
+        &env,
+    );
+    assert_eq!(o.exit, 0, "{o:?}");
+    assert!(
+        std::fs::read(dir.join("alone.lib")).unwrap()
+            == std::fs::read(testdata("coff/arm64x/x.lib")).unwrap()
+    );
+    // x64 then ARM64 (inferred x64): lib.exe stops.
+    let o = run(
+        Flavor::Lib,
+        &w(&["/nologo", "/out:bad.lib", "x64.lib", "nat.lib"]),
+        &env_in(&dir),
+    );
+    assert_eq!(o.exit, 1392, "{o:?}");
+    assert!(
+        o.stdout.contains("nat.lib(nat.dll) : fatal error LNK1392"),
+        "{o:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An ARM64X library given alone and folded keeps its `/<ECSYMBOLS>/`
+/// (lib.exe's library is its copy): without it, the folded library would
+/// list its EC names in the linker members, and ARM64EC links couldn't
+/// find them.
+#[test]
+fn a_lone_arm64x_library_folded_keeps_its_ec_symbols() {
+    let dir = scratch("lone-arm64x");
+    for o in ["msvc-arm64-cf-one", "msvc-arm64-cf-two"] {
+        std::fs::copy(
+            testdata(&format!("coff/tables/{o}.obj")),
+            dir.join(format!("{o}.obj")),
+        )
+        .unwrap();
+    }
+    let o = run(
+        Flavor::Lib,
+        &w(&[
+            "/nologo",
+            "/machine:arm64x",
+            "/out:x.lib",
+            "msvc-arm64-cf-one.obj",
+            "msvc-arm64-cf-two.obj",
+        ]),
+        &env_in(&dir),
+    );
+    assert_eq!(o.exit, 0, "{o:?}");
+    let ec = |name: &str| {
+        let data = std::fs::read(dir.join(name)).unwrap();
+        turbonop_archive::Archive::parse(&data)
+            .unwrap()
+            .ec_symbols()
+            .is_some()
+    };
+    assert!(ec("x.lib"));
+    let mut env = env_in(&dir);
+    env.turbolib_options = Some("--fold=identical --precomp=library --strict".into());
+    let o = run(Flavor::Lib, &w(&["/nologo", "/out:f.lib", "x.lib"]), &env);
+    assert_eq!(o.exit, 0, "{o:?}");
+    let folded = std::fs::read(dir.join("f.lib")).unwrap();
+    assert_ne!(
+        folded,
+        std::fs::read(dir.join("x.lib")).unwrap(),
+        "nothing folded"
+    );
+    assert!(ec("f.lib"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The size guard: a fold that would make the library no smaller writes
+/// the unfolded library instead, lib.exe's bytes (with `/Brepro`), with
+/// nothing printed (but under `stats`), as a success even under `strict`;
+/// `size-guard=off` (on the command line or in `TURBOLIB_OPTIONS`) writes
+/// the folded library anyway; and a fold that makes the library smaller
+/// is written as ever.
+#[test]
+fn the_size_guard_writes_the_unfolded_library_when_folding_would_grow_it() {
+    let dir = scratch("guard");
+    for (from, to) in [
+        ("coff/loose/msvc-od-a.obj", "a.obj"),
+        ("coff/loose/msvc-od-b.obj", "b.obj"),
+        ("coff/loose/msvc-od-c.obj", "c.obj"),
+        ("coff/objects.obj", "p.obj"),
+        ("coff/objects-big.obj", "q.obj"),
+    ] {
+        std::fs::copy(testdata(from), dir.join(to)).unwrap();
+    }
+    // Every member made (`--min-saving=0`): the loose fixtures' members
+    // are too small to pay for themselves.
+    let lib = |out: &str, inputs: &[&str], more: &[&str], env: Option<&str>| {
+        let mut args = vec!["/nologo", "/Brepro"];
+        args.extend_from_slice(more);
+        let out_arg = format!("/OUT:{out}");
+        args.push(out_arg.as_str());
+        args.extend_from_slice(inputs);
+        let mut e = env_in(&dir);
+        e.turbolib_options = Some(format!("--min-saving=0 {}", env.unwrap_or("")));
+        let o = super::run(Flavor::Lib, &w(&args), &e);
+        let data = std::fs::read(dir.join(out)).unwrap_or_default();
+        let synthesized = turbonop_archive::Archive::parse(&data).map_or(0, |a| {
+            a.files()
+                .filter(|m| m.name.starts_with(b"turbolib"))
+                .count()
+        });
+        (o, data, synthesized)
+    };
+    let fold = ["/TURBOLIB:fold=identical"];
+    let grows = ["a.obj", "b.obj", "c.obj"];
+    let (plain, unfolded, _) = lib("plain.lib", &grows, &[], None);
+    assert_eq!(plain.exit, 0, "{plain:?}");
+
+    // Guarded: lib.exe's library, and nothing said.
+    let (o, data, n) = lib("guarded.lib", &grows, &fold, None);
+    assert_eq!((o.exit, o.stdout.as_str(), o.stderr.as_str()), (0, "", ""));
+    assert_eq!(n, 0);
+    assert!(data == unfolded, "not the unfolded library");
+    // Under strict: the same, not a failure.
+    let (o, data, _) = lib(
+        "strict.lib",
+        &grows,
+        &["/TURBOLIB:fold=identical", "/TURBOLIB:strict"],
+        None,
+    );
+    assert_eq!((o.exit, o.stdout.as_str()), (0, ""), "{o:?}");
+    assert!(data == unfolded);
+    // Under stats: why.
+    let (o, data, _) = lib(
+        "stats.lib",
+        &grows,
+        &["/TURBOLIB:fold=identical", "/TURBOLIB:stats"],
+        None,
+    );
+    assert_eq!(o.exit, 0);
+    assert!(data == unfolded);
+    let line = o
+        .stdout
+        .lines()
+        .find(|l| l.starts_with("turbolib: size guard: "))
+        .unwrap_or_else(|| panic!("{o:?}"));
+    assert!(
+        line.ends_with(&format!(
+            "than the unfolded one ({} bytes), so it was written unfolded",
+            unfolded.len()
+        )),
+        "{line}"
+    );
+    assert!(!o.stdout.contains("warning"), "{o:?}");
+
+    // Forced: the folded library, larger.
+    for (more, env) in [
+        (
+            &["/TURBOLIB:fold=identical", "/TURBOLIB:size-guard=off"][..],
+            None,
+        ),
+        (&fold[..], Some("--size-guard=off")),
+        (
+            &[
+                "/TURBOLIB:fold=identical",
+                "/TURBOLIB:SIZE-GUARD=OFF",
+                "/TURBOLIB:stats",
+            ][..],
+            Some("--size-guard=on"),
+        ),
+    ] {
+        let (o, data, n) = lib("forced.lib", &grows, more, env);
+        assert_eq!(o.exit, 0, "{o:?}");
+        assert_eq!(n, 2, "{o:?}");
+        assert!(
+            data.len() > unfolded.len(),
+            "{} {}",
+            data.len(),
+            unfolded.len()
+        );
+        if more.len() == 3 {
+            assert!(o.stdout.contains("; size guard off)"), "{o:?}");
+        }
+    }
+    // The command line's `on` over the environment's `off`.
+    let (_, data, _) = lib(
+        "on.lib",
+        &grows,
+        &["/TURBOLIB:fold=identical", "/TURBOLIB:size-guard=on"],
+        Some("--size-guard=off"),
+    );
+    assert!(data == unfolded);
+
+    // A fold that saves: written folded, smaller, and stats say how much.
+    let saves = ["p.obj", "q.obj"];
+    let (_, unfolded, _) = lib("plain2.lib", &saves, &[], None);
+    let (o, data, n) = lib(
+        "saves.lib",
+        &saves,
+        &["/TURBOLIB:fold=identical", "/TURBOLIB:stats"],
+        None,
+    );
+    assert_eq!((o.exit, n), (0, 1), "{o:?}");
+    assert!(data.len() < unfolded.len());
+    let want = format!(
+        "turbolib: size: {} bytes folded, {} bytes unfolded ({} saved)",
+        data.len(),
+        unfolded.len(),
+        unfolded.len() - data.len()
+    );
+    assert!(o.stdout.lines().any(|l| l == want), "{want}\n{o:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

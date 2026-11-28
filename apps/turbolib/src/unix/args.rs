@@ -158,6 +158,7 @@ const TURBOLIB: &[&str] = &[
     "threads",
     "diagnose",
     "stats",
+    "size-guard",
 ];
 
 /// `--name[=value]` if it is one of turbolib's options.

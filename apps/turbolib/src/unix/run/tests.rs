@@ -292,3 +292,89 @@ fn calendar_dates() {
     assert_eq!(calendar(1_795_682_044), "Nov 26 08:34 2026");
     assert_eq!(calendar(-1), "Dec 31 23:59 1969");
 }
+
+mod macho;
+/// The size guard for ELF (testdata/elf/guard, from
+/// tools/turbolib/guard): an archive whose fold would be no smaller is
+/// written unfolded, the archive `ar` makes, saying why only under
+/// `--stats`; `--size-guard=off` (on the command line or in
+/// `TURBOLIB_OPTIONS`) writes the folded one; one whose fold saves is
+/// written folded.
+#[test]
+fn the_size_guard() {
+    let dir = fixture("guard");
+    for f in ["small-a.o", "small-b.o", "large-a.o", "large-b.o"] {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/elf/guard")
+            .join(f);
+        std::fs::copy(from, dir.join(f)).unwrap();
+    }
+    let with_env = |line: &str, options: Option<&str>| {
+        let env = Env {
+            cwd: dir.clone(),
+            tz: Some("UTC0".into()),
+            turbolib_options: options.map(String::from),
+            ..Env::default()
+        };
+        let words: Vec<String> = line.split_whitespace().map(String::from).collect();
+        let o = run(Flavor::GnuAr, "ar", &words, &env);
+        assert_eq!(o.exit, 0, "{line}: {}", o.stderr);
+        o
+    };
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    let synthesized = |name: &str| {
+        names(&dir.join(name))
+            .iter()
+            .filter(|n| n.starts_with("__turbolib"))
+            .count()
+    };
+    for set in ["small", "large"] {
+        let members = format!("{set}-a.o {set}-b.o");
+        with_env(&format!("rcsD {set}-plain.a {members}"), None);
+        let o = with_env(&format!("rcsD --fold=identical {set}.a {members}"), None);
+        assert_eq!(o.stderr, "");
+        let s = with_env(
+            &format!("rcsD --fold=identical --stats {set}-stats.a {members}"),
+            None,
+        );
+        let stats = s.stderr;
+        with_env(
+            &format!("rcsD --fold=identical --size-guard=off {set}-off.a {members}"),
+            None,
+        );
+        with_env(
+            &format!("rcsD --fold=identical {set}-env.a {members}"),
+            Some("--size-guard=off"),
+        );
+        let plain = read(&format!("{set}-plain.a"));
+        let off = read(&format!("{set}-off.a"));
+        assert_eq!(off, read(&format!("{set}-env.a")));
+        assert_eq!(synthesized(&format!("{set}-off.a")), 1);
+        if set == "small" {
+            assert!(read("small.a") == plain);
+            assert!(read("small-stats.a") == plain);
+            assert!(off.len() > plain.len());
+            assert!(
+                stats.contains(&format!(
+                    "size guard: the folded archive ({} bytes) wouldn't be smaller than the unfolded one ({} bytes), so it was written unfolded",
+                    off.len(),
+                    plain.len()
+                )),
+                "{stats}"
+            );
+        } else {
+            assert!(read("large.a") == off);
+            assert!(off.len() < plain.len());
+            assert!(
+                stats.contains(&format!(
+                    "size: {} bytes folded, {} bytes unfolded ({} saved)",
+                    off.len(),
+                    plain.len(),
+                    plain.len() - off.len()
+                )),
+                "{stats}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

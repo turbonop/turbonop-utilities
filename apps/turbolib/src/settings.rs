@@ -21,6 +21,7 @@
 //! | `extract-whole` | `/EXTRACT` re-inlines folded units |
 //! | `verify` | `full` (or `on`, or no value), `links`, `off`: check the folded library before it replaces the output, in full or its names and links alone |
 //! | `strict` | a fold that fails is an error, not the unfolded library (for testing) |
+//! | `size-guard` | `on`, `off`: write the unfolded library if the folded one wouldn't be smaller (on by default, but for Mach-O) |
 //! | `inject-failure` | `panic`, `verify`, `layout`: make folding fail, to test the fallback |
 //!
 //! Folding never breaks a build: if it panics, if what it made can't be
@@ -28,9 +29,26 @@
 //! equivalent, the library is written unfolded, as `lib.exe` writes it,
 //! with one warning line saying why (`strict` makes that an error).
 //!
-//! The default folding is still `none` (`identical` is the plan's default,
-//! once the build systems using turbolib choose it). `pick` matters only
+//! The default folding is `none`, in every personality and for every
+//! member format: nothing folds unless `fold` asks. For COFF and ELF that
+//! may change (`identical` is the plan's default, once the build systems
+//! using turbolib choose it); for Mach-O it won't: folding doesn't make
+//! Mach-O archives smaller (the plan's 7.7), so they are archived as
+//! `llvm-ar` and `llvm-libtool-darwin` archive them, and `fold=identical`
+//! is experimental there. `pick` matters only
 //! with `select-any`, and `locals` only when something folds.
+
+/// The size guard's default for Mach-O archives (see
+/// [`Settings::size_guard`]).
+pub const MACHO_SIZE_GUARD: bool = false;
+
+/// A library's object format, for the defaults that differ by format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Coff,
+    Elf,
+    MachO,
+}
 
 /// `fold`: which copies count as the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +126,10 @@ pub struct Settings {
     pub verify: Verify,
     /// A failed fold is an error rather than the unfolded library.
     pub strict: bool,
+    /// `size-guard`: write the unfolded library if the folded one would
+    /// be no smaller (`None`: the format's default, see
+    /// [`Settings::size_guard`]).
+    pub size_guard: Option<bool>,
     /// A failure to make on purpose, to test the fallback.
     pub inject: Option<Inject>,
 }
@@ -153,6 +175,7 @@ impl Default for Settings {
             min_saving: turbonop_fold::rewrite::MIN_SAVING,
             verify: Verify::Full,
             strict: false,
+            size_guard: None,
             inject: None,
         }
     }
@@ -204,6 +227,8 @@ impl Settings {
             ("verify", Some("links")) => self.verify = Verify::Links,
             ("verify", Some("off")) => self.verify = Verify::Off,
             ("strict", None) => self.strict = true,
+            ("size-guard", Some("on")) => self.size_guard = Some(true),
+            ("size-guard", Some("off")) => self.size_guard = Some(false),
             ("inject-failure", Some("panic")) => self.inject = Some(Inject::Panic),
             ("inject-failure", Some("verify")) => self.inject = Some(Inject::Verify),
             ("inject-failure", Some("layout")) => self.inject = Some(Inject::Layout),
@@ -229,6 +254,17 @@ impl Settings {
             }
         }
         Ok(())
+    }
+
+    /// Whether the size guard applies to a library of `format`: as asked,
+    /// or the format's default (on for COFF and ELF; off for Mach-O for
+    /// now, whose default `debug-types=complete` makes folded archives
+    /// larger on purpose: [`MACHO_SIZE_GUARD`]).
+    pub fn size_guard(&self, format: Format) -> bool {
+        self.size_guard.unwrap_or(match format {
+            Format::Coff | Format::Elf => true,
+            Format::MachO => MACHO_SIZE_GUARD,
+        })
     }
 
     /// The modes asked for that turbolib can't do yet, as an error (none,

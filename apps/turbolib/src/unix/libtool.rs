@@ -374,7 +374,7 @@ impl Reader<'_, '_> {
     /// A file named on the command line.
     fn add_file(&mut self, file: &str) -> Result<(), Fatal> {
         let path = self.run.env.cwd.join(file);
-        std::fs::metadata(&path)
+        let meta = std::fs::metadata(&path)
             .map_err(|e| self.error(format!("'{file}': {}", run::io_text(&e))))?;
         let map = Arc::new(
             Mmap::open(&path).map_err(|e| self.error(format!("'{file}': {}", run::io_text(&e))))?,
@@ -419,8 +419,17 @@ impl Reader<'_, '_> {
             }
             return Ok(());
         }
-        let mut item = run::new_item(self.run, "", file, false, false, false, self.deterministic)?;
-        item.name = name;
+        // (As `new_item` makes it, from the file already mapped.)
+        let len = data.len();
+        let item = Item {
+            name,
+            origin: None,
+            fields: run::new_fields(self.run, &meta, self.deterministic),
+            size: len as u64,
+            bytes: Some(Bytes { start: 0, len, map }),
+            old: false,
+            folded: None,
+        };
         self.add_object(item, file)
     }
 }
@@ -656,19 +665,26 @@ fn print_version(r: &mut Run<'_>) {
 /// them (by type and subtype for the same type, arm64-family last, else by
 /// alignment), stably, from the architectures' order.
 fn write_universal(r: &mut Run<'_>, output: &str, plans: Vec<Plan>) -> Result<(), Fatal> {
+    // Each slice laid out (its bytes are written from the members' own,
+    // never gathered in memory), with its CPU and alignment.
+    r.stage("reading the inputs");
     let mut slices = Vec::with_capacity(plans.len());
     for plan in plans {
-        let first = plan
+        let (cputype, cpusubtype, is64) = plan
             .members
             .first()
-            .map(|m| m.data().to_vec())
-            .unwrap_or_default();
-        let (cputype, cpusubtype, is64) = match turbonop_macho::MachO::parse(&first) {
-            Ok(o) => (o.header().cputype, o.header().cpusubtype, o.header().is64),
-            Err(_) => (0, 0, false),
-        };
-        let bytes = run::plan_bytes(r, output, plan)?;
-        slices.push((cputype, cpusubtype, if is64 { 3u32 } else { 2 }, bytes));
+            .and_then(|m| turbonop_macho::MachO::parse(m.data()).ok())
+            .map_or((0, 0, false), |o| {
+                (o.header().cputype, o.header().cpusubtype, o.header().is64)
+            });
+        let (layout, members) = run::lay_out(r, output, plan)?;
+        slices.push((
+            cputype,
+            cpusubtype,
+            if is64 { 3u32 } else { 2 },
+            layout,
+            members,
+        ));
     }
     slices.sort_by(|a, b| {
         use std::cmp::Ordering;
@@ -683,30 +699,43 @@ fn write_universal(r: &mut Run<'_>, output: &str, plans: Vec<Plan>) -> Result<()
         }
         a.2.cmp(&b.2)
     });
-    let shape: Vec<(u32, u32, u64, u32)> = slices
-        .iter()
-        .map(|s| (s.0, s.1, s.3.len() as u64, s.2))
-        .collect();
+    let shape: Vec<(u32, u32, u64, u32)> =
+        slices.iter().map(|s| (s.0, s.1, s.3.size(), s.2)).collect();
     let (head, offsets) = turbonop_macho::fat_layout(&shape)
         .ok_or_else(|| Fatal("error: fat file too large to be created".into()))?;
+    let datas: Vec<Vec<Vec<&[u8]>>> = slices
+        .iter()
+        .map(|s| s.4.iter().map(run::Item::parts).collect())
+        .collect();
+    let io = |e: std::io::Error| Fatal(format!("error: {output}: {}", run::io_text(&e)));
     let zeros = [0u8; 8];
     let mut pieces: Vec<&[u8]> = vec![&head];
     let mut at = head.len() as u64;
-    for (s, &o) in slices.iter().zip(&offsets) {
+    let mut maps = Vec::new();
+    for ((s, &o), data) in slices.iter().zip(&offsets).zip(&datas) {
         let mut gap = usize::try_from(o - at).unwrap_or(0);
         while gap > 0 {
             let n = gap.min(zeros.len());
             pieces.push(&zeros[..n]);
             gap -= n;
         }
-        pieces.push(&s.3);
-        at = o + s.3.len() as u64;
+        crate::output::unix_pieces(&s.3, data, &mut pieces).map_err(io)?;
+        run::sources(&s.4, &mut maps);
+        at = o + s.3.size();
     }
     let path = r.env.cwd.join(output);
-    let temp = crate::output::write_pieces_beside(&path, &pieces)
-        .map_err(|e| Fatal(format!("error: {output}: {}", run::io_text(&e))))?;
-    temp.replace(&path)
-        .map_err(|e| Fatal(format!("error: {output}: {}", run::io_text(&e))))
+    r.stage("the indexes and layout");
+    let temp =
+        crate::output::write_pieces_from_beside(&path, &pieces, crate::output::Sources::new(&maps))
+            .map_err(io)?;
+    r.stage("writing");
+    drop(maps);
+    drop(pieces);
+    drop(datas);
+    drop(slices);
+    temp.replace(&path).map_err(io)?;
+    r.stage("letting go of the inputs and renaming");
+    Ok(())
 }
 
 #[cfg(test)]

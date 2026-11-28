@@ -43,14 +43,71 @@ impl Bytes<'_> {
 #[cfg_attr(unix, allow(dead_code))]
 const CHUNK: usize = 4 << 20;
 
-/// Writes `pieces` in order, each large one straight from its bytes (the
-/// kernel's copy is the only one) and runs of small ones (headers,
-/// padding) gathered first. On Linux this is faster than copying chunks
-/// on every thread and writing those: writing `libclangSema.a` folded
-/// (1.45 GB, its inputs in the page cache) took 0.32 to 0.35 s this way
-/// against 0.38 to 0.63 s.
+/// The mapped inputs whose bytes the pieces may be: each one's bytes and
+/// the file they are mapped from, so that the kernel can copy a piece from
+/// the file to the output (`copy_file_range` on Linux) without the mapping
+/// being faulted in, or its pages counted in the process's memory.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sources<'a> {
+    /// By address.
+    maps: &'a [(&'a [u8], &'a File)],
+}
+
+impl<'a> Sources<'a> {
+    /// None: every piece is written from its bytes.
+    pub const NONE: Sources<'static> = Sources { maps: &[] };
+
+    /// `maps`, sorted by address (see [`Sources::sort`]).
+    pub fn new(maps: &'a [(&'a [u8], &'a File)]) -> Self {
+        debug_assert!(maps.is_sorted_by_key(|m| m.0.as_ptr() as usize));
+        Sources { maps }
+    }
+
+    /// Sorts `maps` as [`Sources::new`] wants them, and drops duplicates.
+    pub fn sort(maps: &mut Vec<(&[u8], &File)>) {
+        maps.sort_by_key(|m| m.0.as_ptr() as usize);
+        maps.dedup_by_key(|m| m.0.as_ptr() as usize);
+    }
+
+    /// The file holding `piece`, and its offset there.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn find(&self, piece: &[u8]) -> Option<(&'a File, u64)> {
+        let at = piece.as_ptr() as usize;
+        let i = self
+            .maps
+            .partition_point(|m| m.0.as_ptr() as usize <= at)
+            .checked_sub(1)?;
+        let (bytes, file) = self.maps[i];
+        let start = bytes.as_ptr() as usize;
+        let offset = at - start;
+        (offset + piece.len() <= bytes.len()).then_some((file, offset as u64))
+    }
+}
+
+/// Copies `len` bytes of `from` at `offset` to `to` (at its position),
+/// within the kernel where it can (`std::io::copy` between files is
+/// `copy_file_range`, or `sendfile`, on Linux).
 #[cfg(unix)]
-fn write_direct(file: &File, pieces: &[&[u8]]) -> io::Result<()> {
+fn copy_range(from: &File, offset: u64, len: u64, to: &File) -> io::Result<()> {
+    use std::io::{Read, Seek};
+    let mut f = from;
+    f.seek(io::SeekFrom::Start(offset))?;
+    let copied = io::copy(&mut Read::take(f, len), &mut &*to)?;
+    if copied != len {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+    }
+    Ok(())
+}
+
+/// Writes `pieces` in order, each large one straight from its input file
+/// (copied by the kernel, from file to file, when `sources` has it) or its
+/// bytes (the kernel's copy is the only one), and runs of small ones
+/// (headers, padding) gathered first. On Linux this is faster than copying
+/// chunks on every thread and writing those: writing `libclangSema.a`
+/// folded (1.45 GB, its inputs in the page cache) took 0.32 to 0.35 s this
+/// way against 0.38 to 0.63 s.
+#[cfg(unix)]
+fn write_direct(file: &File, pieces: &[&[u8]], sources: Sources<'_>) -> io::Result<()> {
     const SMALL: usize = 64 << 10;
     let mut buf: Vec<u8> = Vec::with_capacity(SMALL);
     for &p in pieces {
@@ -59,7 +116,10 @@ fn write_direct(file: &File, pieces: &[&[u8]]) -> io::Result<()> {
                 io::Write::write_all(&mut &*file, &buf)?;
                 buf.clear();
             }
-            io::Write::write_all(&mut &*file, p)?;
+            match sources.find(p) {
+                Some((from, offset)) => copy_range(from, offset, p.len() as u64, file)?,
+                None => io::Write::write_all(&mut &*file, p)?,
+            }
         } else {
             if buf.len() + p.len() > SMALL {
                 io::Write::write_all(&mut &*file, &buf)?;
@@ -238,9 +298,22 @@ pub fn write_unix_parts_beside(
     path: &Path,
     layout: &turbonop_archive::unix::Layout,
     members: &[Vec<&[u8]>],
+    sources: Sources<'_>,
 ) -> io::Result<Temp> {
-    const NEWLINES: [u8; 8] = [b'\n'; 8];
-    let mut pieces: Vec<&[u8]> = vec![layout.head()];
+    let mut pieces = Vec::new();
+    unix_pieces(layout, members, &mut pieces)?;
+    write_pieces_from_beside(path, &pieces, sources)
+}
+
+/// The pieces of the GNU or BSD archive `layout` describes, with each
+/// member's bytes from `members` as parts in order, appended to `pieces`.
+pub fn unix_pieces<'a>(
+    layout: &'a turbonop_archive::unix::Layout,
+    members: &[Vec<&'a [u8]>],
+    pieces: &mut Vec<&'a [u8]>,
+) -> io::Result<()> {
+    const NEWLINES: &[u8; 8] = &[b'\n'; 8];
+    pieces.push(layout.head());
     let mut at = layout.head().len() as u64;
     for (i, m) in members.iter().enumerate() {
         if at != layout.offset(i) {
@@ -263,12 +336,22 @@ pub fn write_unix_parts_beside(
     if at != layout.size() {
         return Err(io::Error::other("members not where the layout puts them"));
     }
-    write_pieces_beside(path, &pieces)
+    Ok(())
 }
 
 /// Writes `pieces`, in order, to a new file beside `path`, and returns
 /// that file's path.
 pub fn write_pieces_beside(path: &Path, pieces: &[&[u8]]) -> io::Result<Temp> {
+    write_pieces_from_beside(path, pieces, Sources::NONE)
+}
+
+/// [`write_pieces_beside`], the pieces from `sources` copied from their
+/// files where the system can.
+pub fn write_pieces_from_beside(
+    path: &Path,
+    pieces: &[&[u8]],
+    sources: Sources<'_>,
+) -> io::Result<Temp> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".turbolib-{}.tmp", std::process::id()));
     let temp = Temp {
@@ -276,9 +359,12 @@ pub fn write_pieces_beside(path: &Path, pieces: &[&[u8]]) -> io::Result<Temp> {
     };
     let file = File::create(temp.path())?;
     #[cfg(unix)]
-    let result = write_direct(&file, pieces);
+    let result = write_direct(&file, pieces, sources);
     #[cfg(not(unix))]
-    let result = write_chunked(&file, &chunks(pieces));
+    let result = {
+        let _ = sources;
+        write_chunked(&file, &chunks(pieces))
+    };
     // (A full disk shows as a write's error: NTFS allocates as it writes.)
     drop(file);
     // On an error, dropping `temp` removes the file.

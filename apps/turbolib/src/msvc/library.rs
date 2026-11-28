@@ -136,10 +136,36 @@ pub fn member_symbols<'d>(
     ec: bool,
 ) -> Result<MemberSymbols<'d>, Diag> {
     use turbonop_archive::symbols::{self, SymbolsError};
+    use turbonop_pe::import_object::ImportObject;
+    // lib.exe archiving import objects again lists more of their names
+    // than `lib /DEF` does (see `archived_import_symbols`).
+    if flavor == Flavor::Lib
+        && symbol_table.is_none()
+        && ImportObject::is_import_object(data)
+        && let Ok(import) = ImportObject::parse(data)
+    {
+        return Ok(symbols::archived_import_symbols(&import, ec));
+    }
     let listed = match symbol_table {
         Some(at) => symbols::skeleton_symbols(data, at, tool(flavor), ec),
         None => symbols::member_symbols(data, tool(flavor), ec),
     };
+    // In an ARM64EC or ARM64X archive, lib.exe lists an import library's
+    // descriptor objects' names (`__IMPORT_DESCRIPTOR_x`, and the rest) in
+    // `/<ECSYMBOLS>/` too, when the object is ARM64 (an x64 one's are
+    // there already); other ARM64 objects' only in the linker members.
+    let listed = listed.map(|mut s| {
+        if flavor == Flavor::Lib && ec && !s.symbols.is_empty() {
+            let descriptors: Vec<MemberSymbol<'d>> = s
+                .symbols
+                .iter()
+                .filter(|m| symbols::is_import_descriptor(&m.name))
+                .cloned()
+                .collect();
+            s.ec_symbols.extend(descriptors);
+        }
+        s
+    });
     match listed {
         Ok(s) => Ok(s),
         Err(SymbolsError::Ltcg) => ltcg_symbols(data).ok_or_else(|| match flavor {
@@ -211,6 +237,25 @@ pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> 
         }
     }
     out
+}
+
+/// The names an import object defines, which LNK4006 is about when another
+/// member defines them too (`__imp_X` and `X`, or `__imp_X` for data, as
+/// it indexes them outside ARM64EC and ARM64X archives; measured on two
+/// x64 import libraries exporting one name). Nothing for other members.
+pub fn import_definitions(data: &[u8]) -> Vec<Vec<u8>> {
+    use turbonop_pe::import_object::ImportObject;
+    if !ImportObject::is_import_object(data) {
+        return Vec::new();
+    }
+    let Ok(import) = ImportObject::parse(data) else {
+        return Vec::new();
+    };
+    turbonop_archive::symbols::archived_import_symbols(&import, false)
+        .symbols
+        .into_iter()
+        .map(|s| s.name.into_owned())
+        .collect()
 }
 
 /// How `lib.exe` shows a name in a message: a C++ name undecorated, with

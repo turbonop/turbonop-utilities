@@ -18,6 +18,7 @@ fn options_in_any_case() {
         "Min-Saving=1024",
         "verify=OFF",
         "strict",
+        "Size-Guard=OFF",
         "inject-failure=panic",
     ] {
         s.apply(o).unwrap();
@@ -39,6 +40,7 @@ fn options_in_any_case() {
             min_saving: 1024,
             verify: Verify::Off,
             strict: true,
+            size_guard: Some(false),
             inject: Some(Inject::Panic),
         }
     );
@@ -153,4 +155,24 @@ fn what_is_written_so_far() {
     assert_eq!(s.precomp, Precomp::Clustered(Some(4)));
     s.apply("precomp=clustered").unwrap();
     assert_eq!(s.precomp, Precomp::Clustered(None));
+}
+
+/// `size-guard`: on by default for COFF and ELF, off for Mach-O (for now);
+/// `on` and `off` as asked for every format; anything else refused.
+#[test]
+fn size_guard_by_format() {
+    let all = [Format::Coff, Format::Elf, Format::MachO];
+    let d = Settings::default();
+    assert_eq!(all.map(|f| d.size_guard(f)), [true, true, MACHO_SIZE_GUARD]);
+    for (o, want) in [("size-guard=on", true), ("size-guard=off", false)] {
+        let mut s = Settings::default();
+        s.apply(o).unwrap();
+        assert_eq!(all.map(|f| s.size_guard(f)), [want; 3]);
+        let mut e = Settings::default();
+        e.apply_env(&format!("--{o}")).unwrap();
+        assert_eq!(e, s);
+    }
+    for bad in ["size-guard", "size-guard=yes"] {
+        assert!(Settings::default().apply(bad).is_err(), "{bad}");
+    }
 }

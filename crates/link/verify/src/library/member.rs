@@ -70,6 +70,14 @@ pub const INDEX_TABLES: [&[u8]; 5] = [
 /// section its relocation names).
 pub const RELOCATION_TABLES: [&[u8]; 1] = [b".voltbl"];
 
+/// The retpoline table (`/d2guardretpoline`): `RetpolineV1\0`, then records
+/// of a 32-bit size, a section number, and (kind, offset) pairs for that
+/// section's indirect branches. Each record moves with its section; its
+/// entry is what the section is (a unit's leader, or a piece's contents)
+/// and the pairs.
+pub const RETPOLINE_TABLE: &[u8] = b".retplne";
+const RETPOLINE_MAGIC: &[u8] = b"RetpolineV1\0";
+
 /// What a definition is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
@@ -204,6 +212,9 @@ pub struct Coff<'d> {
     /// The environment key: machine, `@feat.00`, and the sorted
     /// `/FAILIFMISMATCH` directives.
     pub environment: u128,
+    /// Its compiler (see `compiler_key`): the `@` markers other than
+    /// `@feat.00`, and the compiler's `S_COMPILE3`.
+    pub compiler: u128,
     pub definitions: Vec<Definition<'d>>,
     /// Undefined externals that aren't weak or common, in the symbol
     /// table's order (a name with two records is listed twice).
@@ -336,6 +347,84 @@ pub fn read_as(data: &[u8], reading: Reading) -> Body<'_> {
     }
 }
 
+/// What tells compilers apart beyond `verify`'s environment (machine,
+/// `@feat.00`, `/FAILIFMISMATCH`): the static absolute `@` markers other
+/// than `@feat.00` (`@comp.id`, `@vol.md`), and the first `S_COMPILE3` of
+/// the `.debug$S` outside COMDATs. turbolib's environment has the markers
+/// and `S_COMPILE3`, so copies of one COMDAT from two compilers (cl's C and
+/// C++ front ends: `libucrt.lib`'s `_Fenv1` and `__real@0000000000000000`)
+/// go to two synthesized members, each with its own compiler's `@comp.id`
+/// (and `S_COMPILE3`, when its units have CodeView).
+fn compiler_key(o: &Object<'_>) -> u128 {
+    const S_COMPILE3: u16 = 0x113C;
+    let mut h = H128::new();
+    for s in &o.symbols {
+        let name = s.name.as_bytes();
+        if s.section == SectionNumber::Absolute
+            && s.storage_class == storage_class::STATIC
+            && name.starts_with(b"@")
+            && name != b"@feat.00"
+        {
+            h.u64(name.len() as u64);
+            h.bytes(name);
+            h.u64(u64::from(s.value));
+        }
+    }
+    let compile = o
+        .sections
+        .iter()
+        .filter(|s| s.name.as_bytes() == b".debug$S" && !is_comdat(s.characteristics))
+        .find_map(|s| {
+            use turbonop_codeview::c13;
+            let subsections = c13::section_subsections(s.bytes()).ok()?;
+            subsections
+                .into_iter()
+                .filter(|x| x.kind == turbonop_codeview::lines::subsection::DEBUG_S_SYMBOLS)
+                .find_map(|x| {
+                    c13::symbol_records(x.data)
+                        .ok()?
+                        .into_iter()
+                        .find(|r| r.kind == S_COMPILE3)
+                        .map(|r| r.data)
+                })
+        });
+    match compile {
+        Some(c) => {
+            h.u64(c.len() as u64);
+            h.bytes(c);
+        }
+        None => h.u64(u64::MAX),
+    }
+    h.finish()
+}
+
+/// A `.retplne` section's records, as (section index, the record's
+/// (kind, offset) pairs), or `None` if it can't be read.
+fn retpoline_records(data: &[u8], sections: usize) -> Option<Vec<(usize, &[u8])>> {
+    let mut at = RETPOLINE_MAGIC.len();
+    if !data.starts_with(RETPOLINE_MAGIC) {
+        return None;
+    }
+    let u32_at = |i: usize| {
+        data.get(i..i + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    };
+    let mut out = Vec::new();
+    while at < data.len() {
+        let size = u32_at(at)?;
+        let number = u32_at(at + 4)?;
+        if size < 8 || !size.is_multiple_of(4) || at + size > data.len() {
+            return None;
+        }
+        if number == 0 || number > sections {
+            return None;
+        }
+        out.push((number - 1, &data[at + 8..at + size]));
+        at += size;
+    }
+    Some(out)
+}
+
 fn is_comdat(characteristics: u32) -> bool {
     characteristics & scn::LNK_COMDAT != 0
 }
@@ -448,6 +537,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
             feat00 = Some(s.value);
         }
     }
+    c.compiler = compiler_key(o);
     let def = |at: usize| {
         definition[at]
             .and_then(|i| o.symbols[i].section_definition())
@@ -579,6 +669,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
 
     // Directives, side effects, side tables, debug sections.
     let indices = o.symbol_table_indices();
+    let mut retpolines: Vec<(usize, &[u8])> = Vec::new();
     let mut mismatches: Vec<&[u8]> = Vec::new();
     for (s, sec) in o.sections.iter().enumerate() {
         let name = borrowed(&sec.name);
@@ -611,6 +702,13 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
                 };
                 c.side.push((name, entry));
             }
+        } else if name == RETPOLINE_TABLE {
+            match retpoline_records(sec.bytes(), n) {
+                Some(records) => retpolines.extend(records),
+                None => c
+                    .side
+                    .push((name, b"<a table that can't be read>".to_vec().into())),
+            }
         } else if RELOCATION_TABLES.contains(&name) && unit_of[s].is_none() {
             for r in &sec.relocations {
                 let entry = o
@@ -634,7 +732,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
     c.environment = env.finish();
 
     if !reading.contents && !structural {
-        shapes(
+        let piece_of = shapes(
             o,
             &mut c,
             &definition,
@@ -643,6 +741,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
             (&sections_of, &starts),
             &unit_of,
         );
+        retpoline_entries(o, &mut c, &retpolines, &unit_of, &roots, &leader, &piece_of);
         finish(o, &mut c, structural);
         return c;
     }
@@ -845,6 +944,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
     }
 
     // Pieces: the other sections.
+    let mut piece_of: Vec<Option<usize>> = vec![None; n];
     for (s, sec) in o.sections.iter().enumerate() {
         let name = borrowed(&sec.name);
         if unit_of[s].is_some() || !is_piece(name) {
@@ -862,11 +962,13 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
             locals: None,
         };
         form.section(s, &mut h);
+        piece_of[s] = Some(c.pieces.len());
         c.pieces.push(Piece {
             name,
             fingerprint: h.finish(),
         });
     }
+    retpoline_entries(o, &mut c, &retpolines, &unit_of, &roots, &leader, &piece_of);
     finish(o, &mut c, structural);
     c
 }
@@ -882,7 +984,8 @@ fn shapes<'d>(
     leader: &[Option<usize>],
     (sections_of, starts): (&[usize], &[usize]),
     unit_of: &[Option<u32>],
-) {
+) -> Vec<Option<usize>> {
+    let mut piece_of: Vec<Option<usize>> = vec![None; o.sections.len()];
     // Each section's definition.
     let definitions: Vec<Option<turbonop_coff::SectionDefinition>> = definition
         .iter()
@@ -925,11 +1028,66 @@ fn shapes<'d>(
         let mut h = H128::new();
         h.u64(u64::from(definitions[s].map_or(0, |d| d.selection)));
         h.u128(shape(o, s, definitions[s]));
+        piece_of[s] = Some(c.pieces.len());
         c.pieces.push(Piece {
             name,
             fingerprint: h.finish(),
         });
     }
+    piece_of
+}
+
+/// `.retplne`'s records as side-table entries: each names its section by
+/// what holds it (a unit's leader, with the section's name and size; or a
+/// piece's name and fingerprint), then its (kind, offset) pairs, so a
+/// record matches its copy wherever the section went.
+fn retpoline_entries<'d>(
+    o: &Object<'d>,
+    c: &mut Coff<'d>,
+    retpolines: &[(usize, &[u8])],
+    unit_of: &[Option<u32>],
+    roots: &[usize],
+    leader: &[Option<usize>],
+    piece_of: &[Option<usize>],
+) {
+    if retpolines.is_empty() {
+        return;
+    }
+    for &(s, pairs) in retpolines {
+        let sec = &o.sections[s];
+        let mut entry: Vec<u8> = match unit_of[s] {
+            Some(u) => match leader[roots[u as usize]] {
+                Some(l) => [
+                    &b"unit "[..],
+                    canonical(borrowed(&o.symbols[l].name)),
+                    b" ",
+                    borrowed(&sec.name),
+                    format!(" {:#x}", sec.size()).as_bytes(),
+                ]
+                .concat(),
+                None => [&b"a unit without a leader, "[..], borrowed(&sec.name)].concat(),
+            },
+            None => match piece_of[s] {
+                Some(p) => {
+                    let piece = &c.pieces[p];
+                    [
+                        &b"section "[..],
+                        piece.name,
+                        format!(" {:032x}", piece.fingerprint).as_bytes(),
+                    ]
+                    .concat()
+                }
+                None => [&b"section "[..], borrowed(&sec.name)].concat(),
+            },
+        };
+        entry.extend_from_slice(b": ");
+        for p in pairs.chunks(4) {
+            entry.extend_from_slice(format!("{p:02x?}").as_bytes());
+        }
+        c.side.push((RETPOLINE_TABLE, Cow::Owned(entry)));
+    }
+    c.side.sort_unstable();
+    c.side.dedup();
 }
 
 /// Whether a section outside every unit is a piece: not a debug section,
@@ -939,7 +1097,8 @@ fn is_piece(name: &[u8]) -> bool {
         || name == b".drectve"
         || name == b".chks64"
         || INDEX_TABLES.contains(&name)
-        || RELOCATION_TABLES.contains(&name))
+        || RELOCATION_TABLES.contains(&name)
+        || name == RETPOLINE_TABLE)
 }
 
 /// What [`coff`] does last: the pieces sorted, the units' keys and

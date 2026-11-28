@@ -13,7 +13,7 @@ const AT: u64 = 0x1000;
 
 fn la64() -> LoongArch {
     LoongArch {
-        features: Features::la64(),
+        features: Features::standard(true),
     }
 }
 

@@ -105,7 +105,7 @@ fn print_operand(
         },
         Print::Branch => {
             let mut target = address.wrapping_add_signed(imm);
-            if !features.rv64() {
+            if !features.is_64_bit() {
                 target &= 0xFFFF_FFFF;
             }
             let _ = write!(out, "{target:#x}");
@@ -149,7 +149,7 @@ fn print_operand(
         Print::RegList => reg_list(out, imm),
         Print::StackAdj | Print::NegStackAdj => {
             let rlist = i.operands().first().and_then(|o| o.imm()).unwrap_or(4);
-            let mut adj = imm + stack_adj_base(rlist, features.rv64());
+            let mut adj = imm + stack_adj_base(rlist, features.is_64_bit());
             if print == Print::NegStackAdj {
                 adj = -adj;
             }
@@ -216,7 +216,7 @@ pub fn csr_name(number: i64, features: &Features) -> Option<&'static str> {
     let first = tables::CSRS.partition_point(|c| c.encoding < n);
     let range = tables::CSRS[first..].iter().take_while(|c| c.encoding == n);
     let ok = |c: &Csr| {
-        !(c.rv32_only && features.rv64())
+        !(c.rv32_only && features.is_64_bit())
             && c.features
                 .iter()
                 .all(|&f| features.has_index(usize::from(f)))

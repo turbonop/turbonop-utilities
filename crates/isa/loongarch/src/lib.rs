@@ -135,15 +135,13 @@ pub const MAX_OPERANDS: usize = turbonop_tablegen::MAX_OPERANDS;
 pub struct Features(turbonop_tablegen::Features);
 
 impl Features {
-    /// LA32's.
-    pub fn la32() -> Self {
-        Self::of(&["32bit", "f", "d", "lsx", "lasx", "lvz", "lbt"])
-    }
-
-    /// LA64's: LA32's and LA64's own instructions.
-    pub fn la64() -> Self {
-        let mut f = Self::la32();
-        f.0.extend(&Self::of(&["64bit"]).0);
+    /// The standard extensions': LA32's, or (`la64`) LA64's (LA32's and
+    /// LA64's own instructions).
+    pub fn standard(la64: bool) -> Self {
+        let mut f = Self::of(&["32bit", "f", "d", "lsx", "lasx", "lvz", "lbt"]);
+        if la64 {
+            f.0.extend(&Self::of(&["64bit"]).0);
+        }
         f
     }
 
@@ -167,7 +165,7 @@ impl Features {
 
     /// Whether the code is LA64's.
     #[inline]
-    pub fn la64_on(&self) -> bool {
+    pub fn is_64_bit(&self) -> bool {
         self.has(feature_ids::_64BIT)
     }
 }

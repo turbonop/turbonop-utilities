@@ -29,7 +29,7 @@ pub struct PowerPc {
     /// The features code may use.
     pub features: Features,
     /// Whether its words are big-endian.
-    pub big: bool,
+    pub big_endian: bool,
 }
 
 /// PowerPC's text syntaxes.
@@ -372,7 +372,7 @@ impl Isa for PowerPc {
 
     #[inline]
     fn decode(&self, _: &(), bytes: &[u8], _: u64) -> Result<Instruction, DecodeError> {
-        crate::decode(bytes, self.big, &self.features)
+        crate::decode(bytes, self.big_endian, &self.features)
     }
 
     #[inline]

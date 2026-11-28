@@ -1,4 +1,4 @@
-//! RISC-V as [`turbonop_isa`] sees it: the decoder ([`Riscv`]), and its
+//! RISC-V as [`turbonop_isa`] sees it: the decoder ([`RiscV`]), and its
 //! instructions' control flow, attributes, registers, memory, operands,
 //! and text.
 //!
@@ -23,7 +23,7 @@ use crate::{
 
 /// The RISC-V decoder, with features on (RV32 or RV64, and extensions).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Riscv {
+pub struct RiscV {
     /// The features code may use.
     pub features: Features,
 }
@@ -418,7 +418,7 @@ impl turbonop_isa::Opcode for Opcode {
     }
 }
 
-impl Isa for Riscv {
+impl Isa for RiscV {
     type Instruction = Instruction;
     type Opcode = Opcode;
     type Context = ();
@@ -456,7 +456,7 @@ impl Isa for Riscv {
     }
 }
 
-impl Registers for Riscv {
+impl Registers for RiscV {
     type Register = Register;
     type RegisterSet = BitSet<Register, 2>;
 
@@ -481,7 +481,7 @@ impl Registers for Riscv {
     }
 }
 
-impl Memory for Riscv {
+impl Memory for RiscV {
     #[inline]
     fn memory_accesses(
         &self,
@@ -493,7 +493,7 @@ impl Memory for Riscv {
     }
 }
 
-impl Operands for Riscv {
+impl Operands for RiscV {
     #[inline]
     fn operands(
         &self,
@@ -505,7 +505,7 @@ impl Operands for Riscv {
     }
 }
 
-impl Assignments for Riscv {
+impl Assignments for RiscV {
     #[inline]
     fn assignments(
         &self,
@@ -517,7 +517,7 @@ impl Assignments for Riscv {
     }
 }
 
-impl Format for Riscv {
+impl Format for RiscV {
     type Syntax = Syntax;
 
     /// The text as a [`TokenKind::Mnemonic`] token and [`TokenKind::Text`]

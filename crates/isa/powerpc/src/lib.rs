@@ -194,7 +194,7 @@ impl Features {
     }
 
     /// Whether the code is 64-bit.
-    pub fn ppc64(&self) -> bool {
+    pub fn is_64_bit(&self) -> bool {
         self.ppc64
     }
 }
@@ -253,7 +253,7 @@ pub fn branch_target(i: &Instruction, address: u64, features: &Features) -> Opti
             turbonop_tablegen::Print::AbsBranch => v.cast_unsigned(),
             _ => return None,
         };
-        Some(if features.ppc64() {
+        Some(if features.is_64_bit() {
             to
         } else {
             to & 0xFFFF_FFFF

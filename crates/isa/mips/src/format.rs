@@ -139,7 +139,7 @@ fn operand(
         Print::Branch => {
             let mut target = address.wrapping_add_signed(imm);
             // (As LLVM's printer: 32 bits, wherever MIPS32 is on.)
-            if features.contains("mips32") {
+            if features.has(crate::feature_ids::MIPS32) {
                 target &= 0xFFFF_FFFF;
             }
             let _ = write!(out, "{target:#x}");

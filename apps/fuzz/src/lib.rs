@@ -838,7 +838,7 @@ fn tablegen(data: &[u8], _: &Scratch) {
     let at = |k: usize| u64::MAX.wrapping_sub(k as u64 * 2);
     for rv64 in [false, true] {
         let f = turbonop_riscv::Features::standard(rv64);
-        let isa = turbonop_riscv::Riscv {
+        let isa = turbonop_riscv::RiscV {
             features: f.clone(),
         };
         for k in (0..data.len()).step_by(2) {
@@ -849,8 +849,8 @@ fn tablegen(data: &[u8], _: &Scratch) {
         }
     }
     for f in [
-        turbonop_loongarch::Features::la64(),
-        turbonop_loongarch::Features::la32(),
+        turbonop_loongarch::Features::standard(true),
+        turbonop_loongarch::Features::standard(false),
     ] {
         let isa = turbonop_loongarch::LoongArch {
             features: f.clone(),
@@ -866,7 +866,7 @@ fn tablegen(data: &[u8], _: &Scratch) {
         let f = turbonop_powerpc::Features::standard(ppc64);
         let isa = turbonop_powerpc::PowerPc {
             features: f.clone(),
-            big,
+            big_endian: big,
         };
         for k in (0..data.len()).step_by(4) {
             if let Ok(i) = turbonop_powerpc::decode(&data[k..], big, &f) {
@@ -888,7 +888,7 @@ fn tablegen(data: &[u8], _: &Scratch) {
         for big in [true, false] {
             let isa = turbonop_mips::Mips {
                 features: f.clone(),
-                big,
+                big_endian: big,
             };
             for k in (0..data.len()).step_by(step) {
                 if let Ok(i) = turbonop_mips::decode(&data[k..], big, &f) {

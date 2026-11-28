@@ -19,7 +19,7 @@
 
 use super::args::{self, Command, Flavor, Op, Position};
 use crate::output;
-use crate::settings::{DebugTypes, Fold, Locals, Precomp, Pull, Settings};
+use crate::settings::{DebugTypes, Fold, Format, Locals, Precomp, Pull, Settings};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1263,11 +1263,66 @@ pub fn lay_out(run: &mut Run<'_>, archive: &str, plan: Plan) -> Result<(Layout, 
     if plan.members.iter().any(|m| m.bytes.is_none()) && !plan.thin {
         return Err(run.fatal(format!("{archive}: a member's data is missing")));
     }
-    let mut plan = plan;
-    if run.settings.fold != Fold::None {
-        let members = fold_members(run, archive, &plan)?;
-        plan.members = members;
+    if run.settings.fold == Fold::None {
+        return index_layout(run, archive, plan);
     }
+    // The size guard: the unfolded archive, if the folded one wouldn't be
+    // smaller (`size-guard`; off by default for Mach-O for now).
+    let format = if plan
+        .members
+        .iter()
+        .any(|m| turbonop_macho::is_macho(m.data()))
+    {
+        Format::MachO
+    } else {
+        Format::Elf
+    };
+    let guard = run.settings.size_guard(format);
+    let original = guard.then(|| plan.members.clone());
+    let mut plan = plan;
+    let (thin, dialect, symtab, deterministic) =
+        (plan.thin, plan.dialect, plan.symtab, plan.deterministic);
+    plan.members = fold_members(run, archive, &plan)?;
+    let (layout, members) = index_layout(run, archive, plan)?;
+    let Some(original) = original else {
+        return Ok((layout, members));
+    };
+    // (The unfolded members' symbols are read again: the index borrows the
+    // folded ones' from their mappings.)
+    let unfolded = Plan {
+        members: original,
+        thin,
+        dialect,
+        symtab,
+        deterministic,
+    };
+    let (u, unfolded_members) = index_layout(run, archive, unfolded)?;
+    let (f, n) = (layout.size(), u.size());
+    if run.settings.stats {
+        run.stderr.push_str(&if f >= n {
+            format!(
+                "turbolib: {archive}: size guard: the folded archive ({f} bytes) wouldn't be smaller than the unfolded one ({n} bytes), so it was written unfolded\n"
+            )
+        } else {
+            format!(
+                "turbolib: {archive}: size: {f} bytes folded, {n} bytes unfolded ({} saved)\n",
+                n - f
+            )
+        });
+    }
+    if f >= n {
+        return Ok((u, unfolded_members));
+    }
+    Ok((layout, members))
+}
+
+/// Lays the archive of `plan` out (its members as they are): the layout,
+/// and the members in it.
+fn index_layout(
+    run: &mut Run<'_>,
+    archive: &str,
+    plan: Plan,
+) -> Result<(Layout, Vec<Item>), Fatal> {
     let archiver = run.archiver();
     // Each member's symbols, on every core (the largest first: members'
     // sizes differ a thousandfold).
@@ -1390,6 +1445,7 @@ pub fn lay_out(run: &mut Run<'_>, archive: &str, plan: Plan) -> Result<(Layout, 
     let layout = Layout::new(&entries, table.then_some(index.as_slice()), &options)
         .map_err(|e| run.fatal(format!("{archive}: {e}")))?;
     drop(entries);
+    drop(index);
     Ok((layout, members))
 }
 

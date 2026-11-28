@@ -752,7 +752,26 @@ plainly by default (the plan's 7.7).
   is a module, an MSF stream of whole 4 KiB blocks: LLVM's Debug lld.pdb
   was 10.8% larger folded (21,410 members, 20,676 of them one block of
   356 bytes on average). `--min-saving` (default 4096) leaves members that
-  save less unmade: +5.1% for 3% of the libraries' saving. Open:
+  save less unmade: +5.1% for 3% of the libraries' saving. The saving it
+  counts is net, a proven lower bound (the plan's 2.8), and the size guard
+  writes the unfolded library when a fold wouldn't be smaller. Open:
+  - the accounting makes members again when one before them isn't kept
+    (their names and anchors count the members before them): 28,089 in
+    `build-z7`; the fold stage takes up to a third longer
+    (`clangCodeGen.lib` 0.42 to 0.56 s, medians of 3 interleaved rounds),
+    the whole run the same within the noise (`clangSema.lib` 3.04 to
+    2.79 s, `clangAST.lib` 1.47 to 1.60 s). Patching a made member's name and anchor in place (both
+    fixed-width but for the name's digits) would save it;
+  - the bound leaves uncounted what a giver's string table loses beyond
+    the names counted (LLVM's merged tables) and the members' locals
+    absorbed under `--locals=copy` (up to 0.8% of a library's saving,
+    `clangSema.lib`): count them;
+  - `--min-saving` for ELF (none yet; the size guard covers whole
+    archives) and Mach-O;
+  - the self-check lays the unfolded library out with the 4 GiB limit: a
+    library that is past it unfolded but under it folded fails the check's
+    layout and falls back, and then can't be written (LNK1248). Lay the
+    check's original out without the limit;
   - what's left can't go while member sets are exact (merging two would
     change what `/OPT:NOREF` links keep); measure the defaults on clang's
     link and on the other corpus programs, and whether a minimum weighted

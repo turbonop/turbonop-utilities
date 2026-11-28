@@ -45,6 +45,7 @@
 //! [`Locals::Copy`], units that reach internal-linkage symbols fold with
 //! copies of what they reach ([`locals`]).
 
+mod cost;
 pub mod debug;
 pub mod locals;
 pub mod precomp;
@@ -169,13 +170,16 @@ pub struct Options {
     pub precomp: Precomp,
     /// List the names whose definitions differ (`--report odr`).
     pub odr: bool,
-    /// A synthesized member is made only if its groups save at least this
-    /// many bytes (each group its copies but one; `--min-saving`); the
-    /// groups of one that would save less stay where they are
-    /// ([`Unfoldable::SmallMember`]). Every synthesized member a link loads
-    /// is a module of the PDB, a stream of at least one block (4 KiB), so a
-    /// member that saves less than that in the library costs more in each
-    /// program's PDB than it saves. 0 makes every one.
+    /// A synthesized member is made only if it saves at least this many
+    /// bytes of the library, net (`--min-saving`): what its groups remove
+    /// from the givers, at least, less everything making it adds, at most
+    /// (its own bytes and headers, the givers' new records, the archive
+    /// index's entries; see [`cost`]). The groups of one that would save
+    /// less stay where they are ([`Unfoldable::SmallMember`]). Every
+    /// synthesized member a link loads is a module of the PDB, a stream of
+    /// at least one block (4 KiB), so a member that saves less than that in
+    /// the library costs more in each program's PDB than it saves. 0 makes
+    /// every one, even one that makes the library larger.
     pub min_saving: u64,
 }
 
@@ -297,7 +301,7 @@ impl Unfoldable {
                 "copies with other code refer to other names (--fold=select-any, --pull=preserve)"
             }
             Unfoldable::SmallMember => {
-                "its synthesized member would save too little (--min-saving)"
+                "its synthesized member would save too little, net (--min-saving)"
             }
         }
     }
@@ -375,6 +379,17 @@ pub struct Report {
     /// Members rewritten, and members synthesized.
     pub rewritten: u64,
     pub synthesized: u64,
+    /// Synthesized members not made because they would save less than
+    /// `--min-saving` bytes, net (see [`cost`]); of them, those made and
+    /// measured first (the others' upper bound was below it); and the
+    /// members kept that were made again, their names and anchors changed
+    /// by the ones before them that weren't.
+    pub small_members: u64,
+    pub small_members_measured: u64,
+    pub remade: u64,
+    /// Under `--min-saving`'s accounting, what the synthesized members
+    /// made save at least, net: the sum of their lower bounds.
+    pub net_saving: i64,
     /// Bytes of all members, before and after.
     pub bytes_in: u64,
     pub bytes_out: u64,
@@ -507,6 +522,8 @@ struct Parsed<'a> {
     /// Under select-any with `--pull=preserve`, each unit's references
     /// ([`locals::references`]; 0 for a unit without external names).
     references: Vec<u128>,
+    /// What its file is to `--min-saving`'s accounting ([`cost`]).
+    bytes: cost::MemberBytes,
 }
 
 /// What reading a member computes beyond its facts, for the options.
@@ -519,6 +536,8 @@ struct Needs {
     clustered: bool,
     /// Each unit's references (select-any, `--pull=preserve`).
     references: bool,
+    /// What `--min-saving`'s accounting needs of each member ([`cost`]).
+    accounting: bool,
     /// Keep the object (tests).
     keep: bool,
 }
@@ -534,6 +553,7 @@ impl Needs {
             clustered: matches!(options.precomp, Precomp::Clustered { .. }),
             references: matches!(options.fold, Fold::SelectAny(_))
                 && options.pull == Pull::Preserve,
+            accounting: options.min_saving > 0 && options.fold != Fold::None,
             keep: false,
         }
     }
@@ -586,6 +606,7 @@ fn parse<'a>(input: &Input<'a>, needs: Needs) -> Parsed<'a> {
         definitions: Vec::new(),
         scan: precomp::Scan::default(),
         references: Vec::new(),
+        bytes: cost::MemberBytes::default(),
     };
     let mut p = match File::parse(input.data) {
         Ok(File::Object(object)) => match units::find_with(&object, needs.mode) {
@@ -611,6 +632,11 @@ fn parse<'a>(input: &Input<'a>, needs: Needs) -> Parsed<'a> {
                 } else {
                     Vec::new()
                 };
+                let bytes = if needs.accounting {
+                    cost::member(&object, input.data.len(), &facts)
+                } else {
+                    cost::MemberBytes::default()
+                };
                 Parsed {
                     machine: object.machine,
                     object: Some(object),
@@ -622,6 +648,7 @@ fn parse<'a>(input: &Input<'a>, needs: Needs) -> Parsed<'a> {
                     definitions: Vec::new(),
                     scan: precomp::Scan::default(),
                     references,
+                    bytes,
                 }
             }
             Err(why) => Parsed {
@@ -636,6 +663,7 @@ fn parse<'a>(input: &Input<'a>, needs: Needs) -> Parsed<'a> {
                 definitions: Vec::new(),
                 scan: precomp::Scan::default(),
                 references: Vec::new(),
+                bytes: cost::MemberBytes::default(),
             },
         },
         Ok(File::Opaque { kind, .. }) => pass(match kind {
@@ -897,10 +925,170 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
     for (c, &by_name) in copies.iter().zip(&named) {
         d.group(c, by_name);
     }
-    let (mut removals, same, mut synths) = d.finish();
+    let Decider {
+        mut removals,
+        mut same,
+        mut synths,
+        pending,
+        ..
+    } = d;
     // What deciding needed, let go before the members are made.
     drop((first_definer, one_code, one_key, groups, copies, named));
     drop(defs);
+    for s in &mut synths {
+        s.units.sort_unstable();
+    }
+
+    // --min-saving's accounting (see `cost`): the members whose net saving
+    // can't reach the minimum aren't made; the others are made, measured,
+    // and kept if they reach it.
+    let min = i64::try_from(options.min_saving).unwrap_or(i64::MAX);
+    let accounting = options.min_saving > 0;
+    let mut of_synth: Vec<Vec<usize>> = vec![Vec::new(); synths.len()];
+    for (i, p) in pending.iter().enumerate() {
+        of_synth[p.synth].push(i);
+    }
+    let bounds: Vec<cost::Bounds> = if accounting {
+        turbonop_par::map_range(synths.len(), 64, |n| {
+            cost::bounds(
+                &synths[n],
+                of_synth[n].iter().map(|&i| &pending[i]),
+                &parsed,
+            )
+        })
+    } else {
+        Vec::new()
+    };
+    // (Under --locals=copy and merge, a member's absorbed locals save more
+    // than the upper bound counts: every member is made and measured.)
+    let bounded = options.locals == Locals::Keep;
+    let mut list: Vec<usize> = (0..synths.len())
+        .filter(|&n| !accounting || !bounded || bounds[n].most() >= min)
+        .collect();
+    report.small_members = (synths.len() - list.len()) as u64;
+    if options.locals != Locals::Keep {
+        for &n in &list {
+            synths[n].copies = local_copies(&synths[n], &parsed, options.locals);
+        }
+    }
+
+    lap(2);
+    // Names and anchors, of the members in `list`.
+    //
+    // `turbolib<n>-<the end of its anchor's hash>.obj`: a name no other
+    // library's synthesized members have, so that a library made of folded
+    // libraries (or lib.exe's combination of them) has no two members of
+    // one name, which is one too many (lib.exe replaces one with the other
+    // when it archives the library again with an object of that name).
+    // Should an input member have the name anyway, the next `n` is taken.
+    let taken: std::collections::HashSet<Vec<u8>> =
+        inputs.iter().map(|i| i.name.to_ascii_lowercase()).collect();
+    let naming = |list: &[usize]| -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        let anchors: Vec<Vec<u8>> = list
+            .iter()
+            .enumerate()
+            .map(|(n, &k)| anchor_name(n, &synths[k], inputs, &parsed))
+            .collect();
+        let mut k = 0usize;
+        let names = anchors
+            .iter()
+            .map(|anchor| {
+                let tag = &anchor[anchor.len().saturating_sub(12)..];
+                loop {
+                    let mut name = format!("turbolib{k}-").into_bytes();
+                    name.extend_from_slice(tag);
+                    name.extend_from_slice(b".obj");
+                    k += 1;
+                    if !taken.contains(&name) {
+                        break name;
+                    }
+                }
+            })
+            .collect();
+        (anchors, names)
+    };
+    let synthesized = |s: &Synth, anchor: &[u8], name: &[u8], objects: Objects<'_, 'a>| {
+        let skeleton = synthesize(s, objects, &parsed, plan.as_ref(), anchor, name);
+        OutputMember {
+            name: Cow::Owned(name.to_vec()),
+            data: Cow::Owned(skeleton.bytes),
+            holes: skeleton.holes,
+            symbol_table: Some(skeleton.symbol_table),
+            synthesized: true,
+            index_only: (options.pull == Pull::Preserve).then(|| vec![anchor.to_vec()]),
+        }
+    };
+    let (mut anchors, mut names) = naming(&list);
+    // Under the accounting, the members are made first, and measured; one
+    // kept keeps its bytes unless a member before it wasn't kept (its name
+    // and anchor count the members before it), and is made again then.
+    let mut made: Vec<Option<OutputMember<'a>>> = (0..list.len()).map(|_| None).collect();
+    if accounting && !list.is_empty() {
+        let members: Vec<&Synth> = list.iter().map(|&n| &synths[n]).collect();
+        let nothing = vec![false; parsed.len()];
+        let (_, measured) = one_at_a_time_members(
+            inputs,
+            &parsed,
+            &nothing,
+            &members,
+            &vec![true; members.len()],
+            &|_, _| unreachable!("no member is rewritten while members are measured"),
+            &|n, objects| synthesized(members[n], &anchors[n], &names[n], objects),
+        );
+        let long_names = inputs.iter().any(|i| i.name.len() > 15);
+        let net: Vec<i64> = list
+            .iter()
+            .zip(&measured)
+            .map(|(&n, o)| {
+                let o = o.as_ref().expect("every member measured");
+                bounds[n].net(o.len() as u64, o.name.len() as u64, long_names)
+            })
+            .collect();
+        let kept: Vec<usize> = (0..list.len()).filter(|&i| net[i] >= min).collect();
+        report.small_members_measured = (list.len() - kept.len()) as u64;
+        report.small_members += report.small_members_measured;
+        report.net_saving = kept.iter().map(|&i| net[i]).sum();
+        let mut measured = measured;
+        if kept.len() == list.len() {
+            made = measured;
+        } else {
+            let before = (anchors, names);
+            list = kept.iter().map(|&i| list[i]).collect();
+            (anchors, names) = naming(&list);
+            made = kept
+                .iter()
+                .enumerate()
+                .map(|(j, &i)| {
+                    if before.0[i] == anchors[j] && before.1[i] == names[j] {
+                        measured[i].take()
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            report.remade = made.iter().filter(|m| m.is_none()).count() as u64;
+        }
+    }
+
+    // The groups of the members made, applied; the others' copies stay.
+    let mut place: Vec<Option<usize>> = vec![None; synths.len()];
+    for (i, &n) in list.iter().enumerate() {
+        place[n] = Some(i);
+    }
+    apply(
+        &parsed,
+        &mut report,
+        pending,
+        &place,
+        &mut removals,
+        &mut same,
+    );
+    let synths: Vec<Synth> = {
+        let mut all: Vec<Option<Synth>> = synths.into_iter().map(Some).collect();
+        list.iter()
+            .map(|&n| all[n].take().expect("each member once"))
+            .collect()
+    };
 
     // Under --locals=copy, a member's local units that only moved units
     // refer to go too (their copies are in the synthesized members).
@@ -914,11 +1102,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
                 removals[m].push((v, Removal::Undefined));
             }
         }
-    }
-    for s in &mut synths {
-        s.units.sort_unstable();
-        if options.locals != Locals::Keep {
-            s.copies = local_copies(s, &parsed, options.locals);
+        for s in &synths {
             for c in &s.copies {
                 let facts = &parsed[c.member].facts;
                 match c.node {
@@ -937,12 +1121,6 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
         }
     }
 
-    // Names and anchors.
-    let anchors: Vec<Vec<u8>> = synths
-        .iter()
-        .enumerate()
-        .map(|(n, s)| anchor_name(n, s, inputs, &parsed))
-        .collect();
     let mut anchors_of: Vec<Vec<usize>> = vec![Vec::new(); parsed.len()];
     for (n, s) in synths.iter().enumerate() {
         for &m in &s.givers {
@@ -950,52 +1128,6 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
         }
     }
 
-    lap(2);
-    // `turbolib<n>-<the end of its anchor's hash>.obj`: a name no other
-    // library's synthesized members have, so that a library made of folded
-    // libraries (or lib.exe's combination of them) has no two members of
-    // one name, which is one too many (lib.exe replaces one with the other
-    // when it archives the library again with an object of that name).
-    // Should an input member have the name anyway, the next `n` is taken.
-    let names: Vec<Vec<u8>> = {
-        let taken: std::collections::HashSet<Vec<u8>> =
-            inputs.iter().map(|i| i.name.to_ascii_lowercase()).collect();
-        let mut k = 0usize;
-        (0..synths.len())
-            .map(|n| {
-                let tag = &anchors[n][anchors[n].len().saturating_sub(12)..];
-                loop {
-                    let mut name = format!("turbolib{k}-").into_bytes();
-                    name.extend_from_slice(tag);
-                    name.extend_from_slice(b".obj");
-                    k += 1;
-                    if !taken.contains(&name) {
-                        break name;
-                    }
-                }
-            })
-            .collect()
-    };
-    let name_of = |n: usize| names[n].clone();
-    let synthesized = |n: usize, objects: Objects<'_, 'a>| {
-        let name = name_of(n);
-        let skeleton = synthesize(
-            &synths[n],
-            objects,
-            &parsed,
-            plan.as_ref(),
-            &anchors[n],
-            &name,
-        );
-        OutputMember {
-            name: Cow::Owned(name),
-            data: Cow::Owned(skeleton.bytes),
-            holes: skeleton.holes,
-            symbol_table: Some(skeleton.symbol_table),
-            synthesized: true,
-            index_only: (options.pull == Pull::Preserve).then(|| vec![anchors[n].clone()]),
-        }
-    };
     // A member that gives up copies or shares types, rewritten from its
     // object (read again).
     let rewrite_member = |m: usize, mut object: Object<'a>| -> Rewritten<'a> {
@@ -1058,14 +1190,22 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
                 && parsed[m].passed.is_none()
                 && may_have_legacy_alias_default(inputs[m].data))
     });
-    let (members, made) = one_at_a_time_members(
+    let members_made: Vec<&Synth> = synths.iter().collect();
+    let to_make: Vec<bool> = made.iter().map(Option::is_none).collect();
+    let (members, again) = one_at_a_time_members(
         inputs,
         &parsed,
         &rewrites,
-        &synths,
+        &members_made,
+        &to_make,
         &rewrite_member,
-        &synthesized,
+        &|n, objects| synthesized(members_made[n], &anchors[n], &names[n], objects),
     );
+    let made: Vec<OutputMember<'a>> = made
+        .into_iter()
+        .zip(again)
+        .map(|(a, b)| a.or(b).expect("every synthesized member made"))
+        .collect();
     let mut rewritten = 0;
     for (m, _, sizes) in &members {
         if let Some((before, after)) = sizes {
@@ -1155,7 +1295,7 @@ struct Decider<'d, 'p, 'a> {
     same: Vec<Vec<usize>>,
     synth_of: HashMap<(u128, u64, Vec<usize>), usize>,
     synths: Vec<Synth>,
-    /// The groups decided to fold, in order (see [`Decider::finish`]).
+    /// The groups decided to fold, in order (see [`apply`]).
     pending: Vec<Pending>,
 }
 
@@ -1367,7 +1507,7 @@ impl<'a> Decider<'_, '_, 'a> {
 
     /// Folds `removed` (the copies that move, in member order) into the
     /// synthesized member for their members, holding `survivor`: as a
-    /// pending group, which [`Decider::finish`] applies once every group is
+    /// pending group, which [`apply`] applies once every group is
     /// decided and its synthesized member is known to save enough.
     fn fold(
         &mut self,
@@ -1396,87 +1536,65 @@ impl<'a> Decider<'_, '_, 'a> {
             synths.len() - 1
         });
         self.synths[s].units.push((survivor.0, survivor.1, renamed));
-        // What it saves: the copies that go, but the one the synthesized
-        // member holds.
-        let saved = self.unit(survivor).size * (removed.len() as u64).saturating_sub(1);
         self.pending.push(Pending {
             synth: s,
             survivor,
             removed: removed.to_vec(),
             renamed,
             differing,
-            saved,
         });
-    }
-
-    /// Applies the pending groups, in the order they were decided, of the
-    /// synthesized members that save at least `--min-saving` bytes; the
-    /// others' copies stay where they are, and those members aren't made.
-    /// Returns the removals, the same-code removals, and the synthesized
-    /// members.
-    #[allow(clippy::type_complexity)]
-    fn finish(self) -> (Vec<Vec<(usize, Removal)>>, Vec<Vec<usize>>, Vec<Synth>) {
-        let Decider {
-            parsed,
-            options,
-            report,
-            mut removals,
-            mut same,
-            synths,
-            pending,
-            ..
-        } = self;
-        let mut saved = vec![0u64; synths.len()];
-        for p in &pending {
-            saved[p.synth] += p.saved;
-        }
-        let keep: Vec<bool> = saved.iter().map(|&s| s >= options.min_saving).collect();
-        // The kept members, in order.
-        let kept: Vec<Synth> = synths
-            .into_iter()
-            .zip(&keep)
-            .filter_map(|(synth, &k)| k.then_some(synth))
-            .collect();
-        let unit = |(m, u): (usize, usize)| &parsed[m].facts.units[u];
-        for p in pending {
-            if !keep[p.synth] {
-                // As the groups that don't fold for other reasons are
-                // counted: every copy, and what all but one would save.
-                let n = p.removed.len() as u64 + u64::from(p.renamed);
-                *report
-                    .not_folded
-                    .entry(Unfoldable::SmallMember)
-                    .or_default() += n;
-                *report
-                    .not_folded_bytes
-                    .entry(Unfoldable::SmallMember)
-                    .or_default() += unit(p.survivor).size * n.saturating_sub(1);
-                continue;
-            }
-            report.groups += 1;
-            report.kept_for_side_effects += u64::from(p.renamed);
-            report.differing_groups += u64::from(p.differing);
-            let how = if p.renamed {
-                Removal::Weak
-            } else {
-                Removal::Undefined
-            };
-            let identity = unit(p.survivor).identity;
-            for &(m, u) in &p.removed {
-                removals[m].push((u, how));
-                if parsed[m].facts.units[u].identity == identity {
-                    same[m].push(u);
-                }
-            }
-            report.copies_removed += p.removed.len() as u64;
-            report.removed_bytes += p.removed.iter().map(|&x| unit(x).size).sum::<u64>();
-        }
-        (removals, same, kept)
     }
 }
 
-/// A group decided to fold, applied by [`Decider::finish`] if its
-/// synthesized member saves enough.
+/// Applies the pending groups, in the order they were decided, of the
+/// synthesized members made (`place`: each member's place among those
+/// made, if it is); the others' copies stay where they are.
+fn apply(
+    parsed: &[Parsed<'_>],
+    report: &mut Report,
+    pending: Vec<Pending>,
+    place: &[Option<usize>],
+    removals: &mut [Vec<(usize, Removal)>],
+    same: &mut [Vec<usize>],
+) {
+    let unit = |(m, u): (usize, usize)| &parsed[m].facts.units[u];
+    for p in pending {
+        if place[p.synth].is_none() {
+            // As the groups that don't fold for other reasons are counted:
+            // every copy, and what all but one would save.
+            let n = p.removed.len() as u64 + u64::from(p.renamed);
+            *report
+                .not_folded
+                .entry(Unfoldable::SmallMember)
+                .or_default() += n;
+            *report
+                .not_folded_bytes
+                .entry(Unfoldable::SmallMember)
+                .or_default() += unit(p.survivor).size * n.saturating_sub(1);
+            continue;
+        }
+        report.groups += 1;
+        report.kept_for_side_effects += u64::from(p.renamed);
+        report.differing_groups += u64::from(p.differing);
+        let how = if p.renamed {
+            Removal::Weak
+        } else {
+            Removal::Undefined
+        };
+        let identity = unit(p.survivor).identity;
+        for &(m, u) in &p.removed {
+            removals[m].push((u, how));
+            if parsed[m].facts.units[u].identity == identity {
+                same[m].push(u);
+            }
+        }
+        report.copies_removed += p.removed.len() as u64;
+        report.removed_bytes += p.removed.iter().map(|&x| unit(x).size).sum::<u64>();
+    }
+}
+
+/// A group decided to fold, applied by [`apply`] if its synthesized
+/// member is made.
 struct Pending {
     /// Its synthesized member (an index into [`Decider::synths`]).
     synth: usize,
@@ -1487,8 +1605,6 @@ struct Pending {
     renamed: bool,
     /// Its copies' code differs (`--fold=select-any`).
     differing: bool,
-    /// The bytes it saves.
-    saved: u64,
 }
 
 /// The local units of a member (`facts`) that go with the units it gives
@@ -1927,7 +2043,8 @@ fn strip<'a>(
 }
 
 /// The rewritten members (in member order, each as [`Rewritten`]) and the
-/// synthesized members (in their order), made one member's object at a
+/// synthesized members `make` says to make (in their order; `None` for
+/// the others), made one member's object at a
 /// time (see [`Objects`]): each member's work is the synthesized members
 /// whose units are its own (in chunks, so that a member holding many isn't
 /// one thread's work) and its rewriting (if `rewrites` says so), and its
@@ -1939,10 +2056,11 @@ fn one_at_a_time_members<'a>(
     inputs: &[Input<'a>],
     parsed: &[Parsed<'a>],
     rewrites: &[bool],
-    synths: &[Synth],
+    synths: &[&Synth],
+    make: &[bool],
     rewrite: &(dyn Fn(usize, Object<'a>) -> Rewritten<'a> + Sync),
     synthesized: &(dyn Fn(usize, Objects<'_, 'a>) -> OutputMember<'a> + Sync),
-) -> (Vec<Rewritten<'a>>, Vec<OutputMember<'a>>) {
+) -> (Vec<Rewritten<'a>>, Vec<Option<OutputMember<'a>>>) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     /// The units' bytes a chunk of synthesized members holds, at least.
@@ -1955,7 +2073,7 @@ fn one_at_a_time_members<'a>(
     // its rewriting, with its cost.
     let mut home: Vec<Vec<usize>> = vec![Vec::new(); parsed.len()];
     let mut several: Vec<usize> = Vec::new();
-    for (n, s) in synths.iter().enumerate() {
+    for (n, s) in synths.iter().enumerate().filter(|&(n, _)| make[n]) {
         let m0 = s.units[0].0;
         if s.units.iter().all(|&(m, _, _)| m == m0) {
             home[m0].push(n);
@@ -2086,10 +2204,6 @@ fn one_at_a_time_members<'a>(
         .into_iter()
         .enumerate()
         .map(|(m, o)| o.unwrap_or_else(|| (m, passed_through(&inputs[m]), None)))
-        .collect();
-    let made = made
-        .into_iter()
-        .map(|o| o.expect("every synthesized member made"))
         .collect();
     (members, made)
 }

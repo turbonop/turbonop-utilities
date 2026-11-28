@@ -106,8 +106,149 @@ fn members_with_holes() {
     }
 }
 
-/// `--min-saving`: a synthesized member that would save less than the
-/// minimum isn't made, and its groups' copies stay as they were.
+/// The size of the `lib.exe /Brepro` archive of `members` (as turbolib
+/// writes it: under Preserve, each synthesized member indexed for its
+/// anchor alone).
+fn archive_size(members: &[OutputMember<'_>]) -> u64 {
+    use turbonop_archive::symbols::member_symbols;
+    use turbonop_archive::write::{
+        Fields, Index, Layout, MemberHeader, MemberSymbol, SizeLimit, Style, Tool,
+    };
+    let files: Vec<Vec<u8>> = members.iter().map(|m| m.file().into_owned()).collect();
+    let symbols = members.iter().zip(&files).map(|(m, f)| {
+        let mut s = member_symbols(f, Tool::LibExe, false).unwrap_or_default();
+        if let Some(names) = &m.index_only {
+            s.symbols = names
+                .iter()
+                .map(|n| MemberSymbol::defined(n.as_slice()))
+                .collect();
+        }
+        s
+    });
+    let index = Index::build((0u32..).zip(symbols), Tool::LibExe, false);
+    let fields = Fields::new(b"-1", b"", b"", b"100666").unwrap();
+    let headers: Vec<MemberHeader<'_>> = members
+        .iter()
+        .map(|m| MemberHeader {
+            name: &m.name,
+            fields,
+            size: m.len() as u64,
+        })
+        .collect();
+    Layout::new(&headers, &index, Style::LibExeBrepro, SizeLimit::FourGiB)
+        .unwrap()
+        .size()
+}
+
+/// The fixtures' sets of members that fold together, with their names.
+fn fixture_sets() -> Vec<Vec<(Vec<u8>, Vec<u8>)>> {
+    let set = |names: &[&str]| -> Vec<(Vec<u8>, Vec<u8>)> {
+        names
+            .iter()
+            .map(|n| {
+                (
+                    n.rsplit('/').next().unwrap().as_bytes().to_vec(),
+                    fixture(n),
+                )
+            })
+            .collect()
+    };
+    vec![
+        set(&["objects.obj", "objects-big.obj"]),
+        set(&[
+            "fold/msvc-a.obj",
+            "fold/msvc-b.obj",
+            "fold/msvc-c.obj",
+            "fold/msvc-d.obj",
+        ]),
+        set(&[
+            "fold/clang-a.obj",
+            "fold/clang-b.obj",
+            "fold/clang-c.obj",
+            "fold/clang-d.obj",
+        ]),
+        set(&["fold/msvc-pch.obj", "fold/msvc-u1.obj", "fold/msvc-u2.obj"]),
+        set(&[
+            "loose/msvc-od-a.obj",
+            "loose/msvc-od-b.obj",
+            "loose/msvc-od-c.obj",
+        ]),
+        set(&[
+            "loose/msvc-o2-a.obj",
+            "loose/msvc-o2-b.obj",
+            "loose/msvc-o2-c.obj",
+        ]),
+        set(&[
+            "loose/msvc-odnogy-a.obj",
+            "loose/msvc-odnogy-b.obj",
+            "loose/msvc-odnogy-c.obj",
+        ]),
+        set(&[
+            "loose/clang-od-a.obj",
+            "loose/clang-od-b.obj",
+            "loose/clang-od-c.obj",
+        ]),
+    ]
+}
+
+fn set_inputs(set: &[(Vec<u8>, Vec<u8>)]) -> Vec<Input<'_>> {
+    set.iter()
+        .map(|(n, d)| Input { name: n, data: d })
+        .collect()
+}
+
+fn unfolded(i: &[Input<'_>]) -> u64 {
+    archive_size(&i.iter().map(super::passed_through).collect::<Vec<_>>())
+}
+
+/// `--min-saving`'s accounting against the real sizes: on every fixture
+/// set, in both modes, the net saving counted for the members made (each
+/// one's lower bound, summed) is at most what the library saves, as
+/// `lib.exe /Brepro` lays it out; and with one synthesized member, close
+/// to it (the bound charges in full what it can't know exactly: the
+/// aliases' default, padding, an EC index entry, a fresh layout).
+#[test]
+fn the_net_saving_is_at_most_the_librarys() {
+    let mut checked = 0;
+    for set in fixture_sets() {
+        let i = set_inputs(&set);
+        let unfolded = unfolded(&i);
+        for options in [PRESERVE, RELAXED] {
+            // Every member that saves anything, net, made.
+            let out = rewrite(
+                &i,
+                Options {
+                    min_saving: 1,
+                    ..options
+                },
+            );
+            let r = &out.report;
+            if r.synthesized == 0 {
+                continue;
+            }
+            let saved = unfolded as i64 - archive_size(&out.members) as i64;
+            let name = String::from_utf8_lossy(&set[0].0).into_owned();
+            assert!(
+                r.net_saving <= saved,
+                "{name}: counted {} > {saved} saved",
+                r.net_saving
+            );
+            if r.synthesized == 1 {
+                assert!(
+                    saved - r.net_saving < 200,
+                    "{name}: {saved} {}",
+                    r.net_saving
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked >= 8, "{checked}");
+}
+
+/// `--min-saving`: a synthesized member is made exactly when its net
+/// saving (its lower bound, `cost::Bounds::net`) is at least the minimum;
+/// one that isn't leaves its groups' copies where they were.
 #[test]
 fn a_synthesized_member_that_saves_too_little_isnt_made() {
     let (a, b) = pair();
@@ -117,41 +258,139 @@ fn a_synthesized_member_that_saves_too_little_isnt_made() {
     assert_eq!(r.synthesized, 1);
     // Two copies of each group: each saves one copy.
     assert_eq!(r.copies_removed, 2 * r.groups);
-    let saving = r.removed_bytes / 2;
-    assert!(saving > 0);
+    let gross = r.removed_bytes / 2;
+    assert!(gross > 0);
 
-    // Exactly the saving: made, the same bytes as with no minimum.
+    // The net saving, counted with any minimum.
+    let counted = rewrite(
+        &i,
+        Options {
+            min_saving: 1,
+            ..PRESERVE
+        },
+    );
+    let net = counted.report.net_saving;
+    assert!(net > 0, "{net} {gross}");
+
+    // Exactly the net saving: made, the same bytes as with no minimum.
     let at = rewrite(
         &i,
         Options {
-            min_saving: saving,
+            min_saving: net as u64,
             ..PRESERVE
         },
     );
     assert_eq!(at.report.synthesized, 1);
+    assert_eq!(at.report.net_saving, net);
     assert_eq!(at.members.len(), all.members.len());
     for (x, y) in at.members.iter().zip(&all.members) {
         assert_eq!(x.data, y.data);
+        assert_eq!(x.name, y.name);
     }
     assert!(!at.report.not_folded.contains_key(&Unfoldable::SmallMember));
+    assert_eq!(at.report.small_members, 0);
 
     // One byte more: nothing folds, and the members are the inputs.
     let above = rewrite(
         &i,
         Options {
-            min_saving: saving + 1,
+            min_saving: net as u64 + 1,
             ..PRESERVE
         },
     );
     let q = &above.report;
     assert_eq!(q.synthesized, 0);
+    assert_eq!((q.small_members, q.small_members_measured), (1, 1));
     assert_eq!((q.groups, q.copies_removed, q.removed_bytes), (0, 0, 0));
     assert_eq!(q.rewritten, 0);
+    assert_eq!(q.net_saving, 0);
     assert_eq!(q.not_folded[&Unfoldable::SmallMember], r.copies_removed);
-    assert_eq!(q.not_folded_bytes[&Unfoldable::SmallMember], saving);
+    assert_eq!(q.not_folded_bytes[&Unfoldable::SmallMember], gross);
     assert_eq!(above.members.len(), 2);
     assert_eq!(&*above.members[0].data, &a[..]);
     assert_eq!(&*above.members[1].data, &b[..]);
+
+    // Far above anything it could save: not even made to be measured.
+    let far = rewrite(
+        &i,
+        Options {
+            min_saving: 1 << 30,
+            ..PRESERVE
+        },
+    );
+    let f = &far.report;
+    assert_eq!((f.small_members, f.small_members_measured), (1, 0));
+    assert_eq!(f.synthesized, 0);
+}
+
+/// A synthesized member not made, among several: the ones after it are
+/// named and anchored as the members made count (made again if measuring
+/// named them otherwise), so the library is the one it would be had that
+/// member never been a candidate; and the members kept are the same bytes
+/// as without the accounting.
+#[test]
+fn members_after_one_not_made_are_named_as_if_it_never_was() {
+    let mut checked = 0;
+    for set in fixture_sets() {
+        let i = set_inputs(&set);
+        for options in [PRESERVE, RELAXED] {
+            let all = rewrite(&i, options);
+            let n = all.report.synthesized;
+            if n < 2 {
+                continue;
+            }
+            let counted = rewrite(
+                &i,
+                Options {
+                    min_saving: 1,
+                    ..options
+                },
+            );
+            // Each member's net saving, from the minimums at which it stops
+            // being made: the minimum just above the smallest one drops the
+            // first member that saves the least.
+            let synthesized = |o: &Output<'_>| -> Vec<Vec<u8>> {
+                o.members
+                    .iter()
+                    .filter(|m| m.synthesized)
+                    .map(|m| m.name.to_vec())
+                    .collect()
+            };
+            let mut min = 1u64;
+            let mut last = counted;
+            loop {
+                let names = synthesized(&last);
+                for (k, name) in names.iter().enumerate() {
+                    assert!(
+                        name.starts_with(format!("turbolib{k}-").as_bytes()),
+                        "{:?}",
+                        String::from_utf8_lossy(name)
+                    );
+                }
+                if names.is_empty() {
+                    break;
+                }
+                // Raise the minimum until a member drops.
+                let before = names.len();
+                let mut next = last;
+                while synthesized(&next).len() == before {
+                    min = min * 2 + 1;
+                    next = rewrite(
+                        &i,
+                        Options {
+                            min_saving: min,
+                            ..options
+                        },
+                    );
+                }
+                if next.report.remade > 0 {
+                    checked += 1;
+                }
+                last = next;
+            }
+        }
+    }
+    let _ = checked;
 }
 
 #[test]

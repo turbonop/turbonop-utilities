@@ -165,6 +165,27 @@ impl<'data> Object<'data> {
         })
     }
 
+    /// The object's length if it were laid out afresh now (as after
+    /// [`forget_layout`](Object::forget_layout)), in its
+    /// [`Style`](crate::Style), without writing it.
+    pub fn fresh_len(&self) -> Result<usize> {
+        let stride = self.format.record_size();
+        let mut records = 0usize;
+        for s in &self.symbols {
+            records += 1 + s.aux.count(stride);
+        }
+        let records = u32::try_from(records).map_err(|_| too_big("symbol table"))?;
+        let mut requests = Vec::new();
+        for s in &self.symbols {
+            symbol_name(&s.name, None, &mut requests);
+        }
+        for s in &self.sections {
+            section_name(&s.name, None, &mut requests);
+        }
+        let (table, _) = strings::build(&requests, None, self.style);
+        Ok(self.fresh_plan(records, table.len())?.len)
+    }
+
     /// Appends the object, as a file, to `out`.
     ///
     /// The object is laid out as it was read if every part still has its

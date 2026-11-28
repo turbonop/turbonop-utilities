@@ -33,6 +33,11 @@ macro_rules! numbers {
         /// constant for each).
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct FeatureId(pub(crate) u16);
+
+        /// A group of instructions (alike in how control leaves them:
+        /// [`groups`] has a constant for each).
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct Group(pub(crate) u8);
     };
 }
 

@@ -425,6 +425,9 @@ pub struct Inst {
     pub flags: u16,
     /// Its [`attribute`]s (its target's, by its name).
     pub attributes: u8,
+    /// Its group (its target's, by its name: what the target's crate
+    /// matches on), 1 on; 0 none.
+    pub group: u8,
     /// The registers it writes, and reads, that no operand names.
     pub implicit_defs: &'static [Reg],
     pub implicit_uses: &'static [Reg],
@@ -460,6 +463,7 @@ macro_rules! inst {
         defs: $defs:expr,
         flags: $flags:expr,
         attributes: $attributes:expr,
+        group: $group:expr,
         implicit_defs: $implicit_defs:expr,
         implicit_uses: $implicit_uses:expr,
         memory: $memory:expr,
@@ -480,6 +484,7 @@ macro_rules! inst {
             value: $value,
             flags: $flags,
             attributes: $attributes,
+            group: $group,
             implicit_defs: $implicit_defs,
             implicit_uses: $implicit_uses,
             memory: $memory,
@@ -580,6 +585,9 @@ pub struct Target {
     /// instructions decode only with them on (MIPS's tables, each tried
     /// with some features).
     pub spaces: &'static [u16],
+    /// The names of the registers no file has (its system file's, by
+    /// number: RISC-V's FFLAGS).
+    pub system_registers: &'static [&'static str],
 }
 
 /// The most operands an instruction has.

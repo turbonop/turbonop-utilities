@@ -4,7 +4,7 @@
 
 use turbonop_isa::{
     Access, Attributes, Base, ControlFlow, DecodeError, FlowKind, Isa, Memory, MemoryAccess,
-    Operand, Operands, Register as _, RegisterSet, Registers, Target,
+    Operand, Operands, Register as _, Registers, Target,
 };
 use turbonop_loongarch::{Features, Instruction, LoongArch, Register, opcodes};
 

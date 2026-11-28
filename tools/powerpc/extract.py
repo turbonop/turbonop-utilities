@@ -87,6 +87,60 @@ class PowerPc(tablegen.Extractor):
             return (names.index("addr"), None)
         return None
 
+    # How control leaves an instruction: `bc` and its kin by their BO
+    # operand (always, or on a condition).
+    GROUPS = [
+        "jump",  # b, ba
+        "call",  # bl, bla
+        "bc",  # bc, bca: a jump, if BO says always, else conditional
+        "bcl",  # bcl, bcla: a call, so
+        "return",  # blr, the interrupt returns
+        "jump_ctr",  # bctr
+        "call_register",  # blrl, bctrl
+        "bclr",  # bclr: a return, if BO says always, else conditional
+        "bcctr",  # bcctr: an indirect jump, so
+        "bc_call_register",  # bclrl, bcctrl: an indirect call, so
+        "branch",  # bdnz, bdz (on CTR): conditional
+        "branch_call",  # bdnzl, bdzl: a conditional call
+        "branch_return",  # bdnzlr, bdzlr: a conditional return
+        "branch_call_register",  # bdnzlrl, bdzlrl: a conditional indirect call
+        "trap",  # trap, attn, stop
+        "trap_if",  # tw, td, twi, tdi: on a condition
+        "system_call",  # sc, scv
+    ]
+
+    def group(self, name):
+        # (The `-` and `+` hint forms, `m` and `p`: as the instruction.)
+        base = re.sub(r"[mp]$", "", name)
+        groups = {
+            "B": "jump", "BA": "jump",
+            "BL": "call", "BLA": "call",
+            "gBC": "bc", "gBCA": "bc",
+            "gBCL": "bcl", "gBCLA": "bcl",
+            "BLR": "return",
+            "BCTR": "jump_ctr",
+            "BLRL": "call_register", "BCTRL": "call_register",
+            "gBCLR": "bclr",
+            "gBCCTR": "bcctr",
+            "gBCLRL": "bc_call_register", "gBCCTRL": "bc_call_register",
+            "TRAP": "trap", "ATTN": "trap", "STOP": "trap",
+            "TW": "trap_if", "TWI": "trap_if", "TD": "trap_if", "TDI": "trap_if",
+            "SC": "system_call", "SCV": "system_call",
+        }
+        if base in groups:
+            return groups[base]
+        if base in ("RFI", "RFID", "HRFID", "RFCI", "RFDI", "RFMCI", "RFEBB"):
+            return "return"
+        m = re.fullmatch(r"BD(?:NZ|Z)(A|L|LA|LR|LRL)?", base)
+        if m:
+            return {
+                None: "branch", "A": "branch",
+                "L": "branch_call", "LA": "branch_call",
+                "LR": "branch_return",
+                "LRL": "branch_call_register",
+            }[m.group(1)]
+        return None
+
     def reg_of(self, name):
         """A register record's (file, number): by its encoding, Altivec's
         (`V`, `VF`) past the FPRs'."""

@@ -143,6 +143,16 @@ class Extractor:
     # an instruction's description does (RISC-V's FFLAGS).
     SYSTEM_REGISTERS = []
 
+    # The groups instructions are in (a target's: what its crate matches
+    # on, as numbers, where an instruction's name would say): in a fixed
+    # order, so that two targets of one crate number them alike.
+    GROUPS = []
+
+    def group(self, name):
+        """An instruction's group (one of GROUPS), by its name; None if
+        none."""
+        return None
+
     def memory_size(self, name):
         """How many bytes an instruction's memory operand accesses, as the
         target says by its name (0: not known)."""
@@ -580,6 +590,7 @@ class Extractor:
         self.insts.append(
             {
                 "attributes": self.attributes(n),
+                "group": self.group_number(n),
                 "flags": flags,
                 "implicit_defs": implicit_defs,
                 "implicit_uses": implicit_uses,
@@ -813,6 +824,13 @@ class Extractor:
             raise ValueError(f"print method {method}")
         return p
 
+    def group_number(self, name):
+        """An instruction's group's number: 1 on, by GROUPS; 0 none."""
+        g = self.group(name)
+        if g is None:
+            return 0
+        return self.GROUPS.index(g) + 1
+
     def reg_s(self, reg):
         file, n = reg
         if file == SYSTEM:
@@ -922,7 +940,7 @@ class Extractor:
             w(
                 f"    inst! {{ name: {json.dumps(i['name'])}, size: {i['size']}, space: {i['space']}, "
                 f"mask: {i['mask']:#x}, value: {i['value']:#x}, pred: {i['pred']}, defs: {i['defs']}, "
-                f"flags: {i['flags']:#x}, attributes: {i['attributes']}, "
+                f"flags: {i['flags']:#x}, attributes: {i['attributes']}, group: {i['group']}, "
                 f"implicit_defs: {regs(i['implicit_defs'])}, "
                 f"implicit_uses: {regs(i['implicit_uses'])}, memory: {mem_s}, "
                 f"asm: {json.dumps(i['asm'])}, ops: &OPS{n} }},"
@@ -1031,6 +1049,7 @@ class Extractor:
         w("    starts64: STARTS64,")
         w(f"    key64: &{self.KEY64},")
         w(f"    spaces: &{self.space_preds},")
+        w("    system_registers: &SYSTEM_REGISTERS,")
         w("};")
         w("")
         w(f"pub static SYSTEM_REGISTERS: [&str; {len(self.system_registers)}] = {json.dumps(self.system_registers)};")
@@ -1069,6 +1088,17 @@ class Extractor:
             seen[c] = name
             w(f"    /// `{name}`.")
             w(f"    pub const {c}: OperandName = OperandName({k});")
+        w("}")
+        w("")
+        if len(self.GROUPS) > 255:
+            raise ValueError("more than 255 groups")
+        w("/// Every group an instruction may be in (`Instruction::group`).")
+        w("pub mod groups {")
+        if self.GROUPS:
+            w("    use crate::Group;")
+        for k, g in enumerate(self.GROUPS):
+            w(f"    /// `{g}`.")
+            w(f"    pub const {g.upper()}: Group = Group({k + 1});")
         w("}")
         w("")
         w("/// Every opcode, named for its instruction in LLVM's records.")

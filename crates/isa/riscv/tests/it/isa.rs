@@ -4,7 +4,7 @@
 
 use turbonop_isa::{
     Access, Attributes, Base, ControlFlow, DecodeError, FlowKind, Format, Isa, Memory,
-    MemoryAccess, Operand, Operands, RegisterSet, Registers, Target, Unresolved,
+    MemoryAccess, Operand, Operands, Registers, Target, Unresolved,
 };
 use turbonop_riscv::{Features, Instruction, Register, Riscv, opcodes};
 

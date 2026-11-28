@@ -106,7 +106,6 @@ a better interface.
 - Is everything borrowed from another project or source (tables,
   algorithms, test data, names) annotated where it's used: what, from
   where, which version, under which license?
-
 - Can generated code be regenerated, and does it say from what and which
   version?
 - Are licenses and notices of sources present and consistent?

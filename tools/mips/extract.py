@@ -145,7 +145,7 @@ class Mips(tablegen.Extractor):
         return 0
 
     def group(self, name):
-        base = re.sub(r"(_MMR6|_MMR2|_MM|_R6|64|_HB|_HB64)+$", "", name)
+        base = re.sub(r"(?:_MMR6|_MMR2|_MM|_R6|_HB|64)+$", "", name)
         groups = {
             "J": "j",
             "JAL": "jal", "JALS": "jal", "JALX": "jal", "BAL": "jal", "BALC": "jal",

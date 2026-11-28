@@ -217,7 +217,9 @@ pub fn csr_name(number: i64, features: &Features) -> Option<&'static str> {
     let range = tables::CSRS[first..].iter().take_while(|c| c.encoding == n);
     let ok = |c: &Csr| {
         !(c.rv32_only && features.rv64())
-            && c.features.iter().all(|&f| features.has(usize::from(f)))
+            && c.features
+                .iter()
+                .all(|&f| features.has_index(usize::from(f)))
     };
     let specific = range.clone().any(|c| !c.features.is_empty() && ok(c));
     range

@@ -45,11 +45,11 @@ const MAX_REGISTER_ACCESSES: usize = 16;
 /// ones; each register as `map` says it is (`None`: no register, such as
 /// a zero register), and what a write does to the rest of it as
 /// `other_bits` says.
-pub fn register_accesses<R: Copy + Eq>(
+pub fn register_accesses<R: Copy + Eq, M: Fn(Reg) -> Option<R>, O: Fn(R) -> OtherBits>(
     i: &Instruction,
-    map: impl Fn(Reg) -> Option<R>,
-    other_bits: impl Fn(R) -> OtherBits,
-) -> impl Iterator<Item = RegisterAccess<R>> {
+    map: M,
+    other_bits: O,
+) -> impl Iterator<Item = RegisterAccess<R>> + use<R, M, O> {
     let inst = i.inst();
     let mut out = [None::<RegisterAccess<R>>; MAX_REGISTER_ACCESSES];
     let mut n = 0;
@@ -88,9 +88,31 @@ pub fn register_accesses<R: Copy + Eq>(
         }
     };
     let defs = usize::from(inst.defs);
+    let kinds = i.target().kinds;
     for (k, o) in i.operands().iter().enumerate() {
         if let Operand::Reg(r) = *o {
-            add(r, if k < defs { Access::WRITE } else { Access::READ }, false);
+            let access = if k < defs {
+                Access::WRITE
+            } else {
+                Access::READ
+            };
+            // (A register group, or a pair: each of its registers.)
+            let count = match inst
+                .ops
+                .get(k)
+                .and_then(|op| kinds.get(usize::from(op.kind)))
+            {
+                Some(kind) => match kind.decode {
+                    crate::Decode::RegGroup(lmul) => lmul,
+                    crate::Decode::RegPair(_) => 2,
+                    _ => 1,
+                },
+                None => 1,
+            };
+            for j in 0..count {
+                #[allow(clippy::cast_possible_truncation)] // A group's: < 8.
+                add(Reg::new(r.file, r.n.wrapping_add(j as u8)), access, false);
+            }
         }
     }
     for &r in inst.implicit_defs {
@@ -105,7 +127,7 @@ pub fn register_accesses<R: Copy + Eq>(
 /// `i`'s memory access, if it makes one: its memory operand's (a register
 /// offset is an index), as `map` says its registers are; or, if its flags
 /// say it may load or store but no operand says where, an access at
-/// [`Base::Unknown`]. Its size isn't known (`None`).
+/// [`Base::Unknown`]. Its size, where its target says it.
 pub fn memory_access<R: Copy>(
     i: &Instruction,
     map: impl Fn(Reg) -> Option<R>,
@@ -118,7 +140,7 @@ pub fn memory_access<R: Copy>(
         (false, false) => return None,
     };
     let ops = i.operands();
-    let Some((base, offset)) = inst.memory else {
+    let Some((base, offset, size)) = inst.memory else {
         return Some(MemoryAccess::new(access, Base::Unknown, 0, None));
     };
     let base = match ops.get(usize::from(base)) {
@@ -140,7 +162,12 @@ pub fn memory_access<R: Copy>(
     Some(MemoryAccess {
         index,
         update: Update::None,
-        ..MemoryAccess::new(access, base, displacement, None)
+        ..MemoryAccess::new(
+            access,
+            base,
+            displacement,
+            (size != 0).then_some(u32::from(size)),
+        )
     })
 }
 
@@ -150,7 +177,17 @@ pub fn memory_access<R: Copy>(
 /// whose effects aren't all known here.
 pub fn attributes(i: &Instruction) -> Attributes {
     let f = i.inst().flags;
+    let t = i.inst().attributes;
     let mut a = Attributes::NONE;
+    if t & crate::attribute::ATOMIC != 0 {
+        a |= Attributes::ATOMIC;
+    }
+    if t & crate::attribute::ORDERED != 0 {
+        a |= Attributes::BARRIER;
+    }
+    if t & crate::attribute::PRIVILEGED != 0 {
+        a |= Attributes::PRIVILEGED;
+    }
     if f & flag::FP_EXCEPTION != 0 {
         a |= Attributes::FP_EXCEPTION;
     }

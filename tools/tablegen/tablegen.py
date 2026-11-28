@@ -113,7 +113,7 @@ class Extractor:
         # Registers no file has, which instructions read and write
         # implicitly (RISC-V's VL, PowerPC's LR): each a number in the
         # target's system file, after its others.
-        self.system_registers = []
+        self.system_registers = list(self.SYSTEM_REGISTERS)
         # (A target whose encodings number their bits from the top, as
         # PowerPC's do: `Inst{0}` the most significant.)
         self.reversed_bits = any(
@@ -139,6 +139,20 @@ class Extractor:
     # one number, in both).
     OPCODE_BASE = 0
     CONTINUES_OPERAND_NAMES = False
+    # Registers no file has that the target's crate names whether or not
+    # an instruction's description does (RISC-V's FFLAGS).
+    SYSTEM_REGISTERS = []
+
+    def memory_size(self, name):
+        """How many bytes an instruction's memory operand accesses, as the
+        target says by its name (0: not known)."""
+        return 0
+
+    def attributes(self, name):
+        """An instruction's attributes the target decides by its name, as
+        tables are made (turbonop-tablegen's `attribute` bits: 1 atomic,
+        2 may order memory, 4 privileged)."""
+        return 0
 
     def standard(self, feature_record):
         """Whether a feature is one to decode with (not a vendor's, not
@@ -561,8 +575,11 @@ class Extractor:
         implicit_defs = [self.implicit_reg(x) for x in mc_defs]
         implicit_uses = [self.implicit_reg(x) for x in mc_uses]
         memory = self.memory_operand(r, names) if flags & MEMORY_FLAGS else None
+        if memory is not None:
+            memory = (memory[0], memory[1], self.memory_size(n))
         self.insts.append(
             {
+                "attributes": self.attributes(n),
                 "flags": flags,
                 "implicit_defs": implicit_defs,
                 "implicit_uses": implicit_uses,
@@ -901,11 +918,12 @@ class Extractor:
                 raise ValueError(f"{i['name']}: a name longer than 255")
             regs = lambda rs: "&[" + ", ".join(self.reg_s(x) for x in rs) + "]"
             mem = i["memory"]
-            mem_s = "None" if mem is None else f"Some(({mem[0]}, {255 if mem[1] is None else mem[1]}))"
+            mem_s = "None" if mem is None else f"Some(({mem[0]}, {255 if mem[1] is None else mem[1]}, {mem[2]}))"
             w(
                 f"    inst! {{ name: {json.dumps(i['name'])}, size: {i['size']}, space: {i['space']}, "
                 f"mask: {i['mask']:#x}, value: {i['value']:#x}, pred: {i['pred']}, defs: {i['defs']}, "
-                f"flags: {i['flags']:#x}, implicit_defs: {regs(i['implicit_defs'])}, "
+                f"flags: {i['flags']:#x}, attributes: {i['attributes']}, "
+                f"implicit_defs: {regs(i['implicit_defs'])}, "
                 f"implicit_uses: {regs(i['implicit_uses'])}, memory: {mem_s}, "
                 f"asm: {json.dumps(i['asm'])}, ops: &OPS{n} }},"
             )

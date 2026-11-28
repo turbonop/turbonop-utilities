@@ -379,6 +379,17 @@ pub mod flag {
     pub const FP_EXCEPTION: u16 = 1 << 10;
 }
 
+/// An instruction's attributes its target decides as its tables are made
+/// ([`Inst::attributes`]).
+pub mod attribute {
+    /// An atomic memory access.
+    pub const ATOMIC: u8 = 1 << 0;
+    /// It may order memory accesses.
+    pub const ORDERED: u8 = 1 << 1;
+    /// It runs only at a privileged level.
+    pub const PRIVILEGED: u8 = 1 << 2;
+}
+
 /// An instruction: its LLVM name ([`Inst::name`]), size in bytes, decoder
 /// table, fixed bits, the features it needs (an index into the
 /// predicates), how many operands it writes, its [`flag`]s, the registers
@@ -400,12 +411,15 @@ pub struct Inst {
     pub value: u64,
     /// Its [`flag`]s.
     pub flags: u16,
+    /// Its [`attribute`]s (its target's, by its name).
+    pub attributes: u8,
     /// The registers it writes, and reads, that no operand names.
     pub implicit_defs: &'static [Reg],
     pub implicit_uses: &'static [Reg],
     /// Its memory operand, if it accesses memory through one: its base's
-    /// index among the operands, and its offset's (255: none).
-    pub memory: Option<(u8, u8)>,
+    /// index among the operands, its offset's (255: none), and how many
+    /// bytes it accesses (0: not known).
+    pub memory: Option<(u8, u8, u8)>,
     pub ops: &'static [Op],
 }
 
@@ -433,6 +447,7 @@ macro_rules! inst {
         pred: $pred:expr,
         defs: $defs:expr,
         flags: $flags:expr,
+        attributes: $attributes:expr,
         implicit_defs: $implicit_defs:expr,
         implicit_uses: $implicit_uses:expr,
         memory: $memory:expr,
@@ -452,6 +467,7 @@ macro_rules! inst {
             mask: $mask,
             value: $value,
             flags: $flags,
+            attributes: $attributes,
             implicit_defs: $implicit_defs,
             implicit_uses: $implicit_uses,
             memory: $memory,
@@ -640,7 +656,7 @@ impl Features {
 }
 
 /// An operand of a decoded instruction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Operand {
     Reg(Reg),
     Imm(i64),

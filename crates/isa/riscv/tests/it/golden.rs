@@ -3,14 +3,12 @@
 //! RV64 with the standard extensions on) decoded and written the same, or
 //! not decoded where LLVM decodes nothing.
 
-use turbonop_global_alloc as _;
-
 use turbonop_riscv::format::format;
 use turbonop_riscv::{Features, decode};
 
 #[test]
 fn llvm_text() {
-    let golden = include_str!("golden.txt");
+    let golden = include_str!("../data/golden.txt");
     let rv32 = Features::standard(false);
     let rv64 = Features::standard(true);
     let mut wrong = Vec::new();
@@ -33,8 +31,8 @@ fn llvm_text() {
         let bytes = if size == "2" { &bytes[..2] } else { &bytes[..] };
         let f = if xlen == "RV64" { &rv64 } else { &rv32 };
         let got = match decode(bytes, f) {
-            Some(i) => format(&i, at, f),
-            None => "<unknown>".into(),
+            Ok(i) => format(&i, at, f),
+            Err(_) => "<unknown>".into(),
         };
         let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         count += 1;

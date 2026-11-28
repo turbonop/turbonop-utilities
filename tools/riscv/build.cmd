@@ -1,7 +1,7 @@
 @echo off
 rem Writes turbonop-riscv's tables (crates\isa\riscv\src\generated\tables.rs) from
 rem LLVM's TableGen records of its RISC-V target, and the decoder's golden
-rem file (crates\isa\riscv\tests\golden.txt) from llvm-objdump's text for
+rem file (crates\isa\riscv\tests\data\golden.txt) from llvm-objdump's text for
 rem encodings of each instruction. LLVM_BIN names an LLVM bin directory
 rem (llvm-tblgen, llvm-mc, llvm-objdump); LLVM_SRC its llvm source
 rem directory. The records' dump is large, and slow to make.

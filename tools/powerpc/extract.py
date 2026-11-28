@@ -122,7 +122,7 @@ class PowerPc(tablegen.Extractor):
 
     def links(self, name):
         """The calls' return address, in LR (`bl`, `bla`, `bctrl`)."""
-        return ("LR", 0) if name in ("BL", "BLA", "BCTRL") else None
+        return ("LR", 0) if name in ("BL", "BLA", "BCTRL", "gBCL", "gBCLA", "BDNZL") else None
 
     def jumps_to(self, name):
         """`bctr`'s and `bctrl`'s targets: CTR."""

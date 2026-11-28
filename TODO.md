@@ -255,9 +255,13 @@ four are on it. Next, in this order (the review of 2026-11-28):
    asked once, so that tools don't each mask.
 2. **What an instruction computes** (a capability: the first slice of
    the IR). `turbonop_isa::Assignments` is in, for the TableGen four
-   (generated: each target's hooks), ARM64, and x86; left: the tools
+   (generated: each target's hooks), ARM64, and x86; `turbonop-xref`'s
+   scanners are one sweep over it (`sweep.rs`, with each ABI's facts in
+   `generic.rs`), which on a corpus of every target finds every edge the
+   seven did and 266 true ones they missed. Left: `turbonop-fingerprint`
    over it, and wider coverage (PowerPC's rotates, x86's shifts and
-   `movzx` of a register, MIPS's microMIPS forms). Each write's value as a small expression over registers,
+   `movzx` of a register); and the sweep's cost
+   (about 20% over the seven's, its register sets': item 4). Each write's value as a small expression over registers,
    the PC, immediates, and loads (`pc + imm`, `imm << k`, `reg + imm`,
    `reg | imm`, `[reg + imm]`): the sources of what it writes. Then
    `turbonop-xref`'s seven scanners (1,100 lines) and

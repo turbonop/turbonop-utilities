@@ -144,17 +144,19 @@ class Mips(tablegen.Extractor):
     def operation(self, name):
         return self.OPERATIONS_BY_NAME.get(name)
 
+    # The integer loads' extension (`lb`, `lh`, `lw` sign-extend; `lbu`,
+    # `lhu`, `lwu` don't; `ld` is a register's width), and the
+    # PC-relative ones'.
+    LOADS = {
+        "LB": "sign", "LH": "sign", "LW": "sign", "LB64": "sign", "LH64": "sign",
+        "LW64": "sign", "LWPC": "sign",
+        "LBu": "zero", "LHu": "zero", "LWu": "zero", "LBu64": "zero", "LHu64": "zero",
+        "LWUPC": "zero",
+        "LD": "full", "LDPC": "full",
+    }
+
     def load_extension(self, name):
-        """The integer loads' (`lb`, `lh`, `lw` sign-extend; `lbu`, `lhu`,
-        `lwu` don't; `ld` is a register's width), and the PC-relative
-        ones'."""
-        return {
-            "LB": "sign", "LH": "sign", "LW": "sign", "LB64": "sign", "LH64": "sign",
-            "LW64": "sign", "LWPC": "sign",
-            "LBu": "zero", "LHu": "zero", "LWu": "zero", "LBu64": "zero", "LHu64": "zero",
-            "LWUPC": "zero",
-            "LD": "full", "LDPC": "full",
-        }.get(name)
+        return self.LOADS.get(name)
 
     def links(self, name):
         """The calls' return addresses: past their delay slots (8 bytes
@@ -218,7 +220,8 @@ class Mips(tablegen.Extractor):
         """The loads' and stores' sizes, by their names (`LW` 4, `LBU16_MM`
         1, `LDC1` 8); the unaligned halves' (`LWL`), and MSA's, aren't
         known."""
-        base = re.sub(r"(_MMR6|_MMR2|_MM|_R6|_E|E|64|16)+$", "", name)
+        # (microMIPS's `LWSP_MM` and `LWGP_MM`: `lw`'s, from `$sp` or `$gp`.)
+        base = re.sub(r"(?:_MMR6|_MMR2|_MM|_R6|_E|E|64|16|SP|GP)+$", "", name)
         m = re.fullmatch(r"(?:L|S)([BHWD])U?(?:X|XC1)?", base) or re.fullmatch(
             r"(?:LL|SC)(D?)", base
         )
@@ -428,6 +431,63 @@ class MicroMips(Mips):
     KEY32 = [26, 27, 28, 29, 30, 31, 0, 1, 2, 3, 4, 5]
     KEY16 = [10, 11, 12, 13, 14, 15]
     PRINTS = dict(Mips.PRINTS, printRegisterList="RegList")
+
+    # (Its forms' MIPS names: `ADDiu_MM` is `ADDiu`'s; `LW16_MM`,
+    # `LWSP_MM`, and `LWGP_MM` are `LW`'s, their base `$sp` or `$gp`.)
+    @staticmethod
+    def mips_name(name, load=False):
+        # (A load's `SP` and `GP` forms are its base's; elsewhere,
+        # `ADDIUSP` is its own.)
+        pattern = r"(?:16)?(?:SP|GP)?_MM(?:R6)?$" if load else r"_MM(?:R6)?$"
+        base = re.sub(pattern, "", name)
+        if base == name:
+            return None
+        return base
+
+    def by_mips_name(self, table, name, load=False):
+        base = self.mips_name(name, load)
+        if base is None:
+            return None
+        for k, v in table.items():
+            if k.upper() == base.upper():
+                return v
+        return None
+
+    def operation(self, name):
+        # (The 16-bit forms' operands are named apart, `rd` and `rt` as
+        # their encodings have them: their own entries.)
+        own = self.MICROMIPS_OPERATIONS.get(name)
+        if own is not None:
+            return own
+        if re.search(r"16_MM", name):
+            return None
+        return self.by_mips_name(self.OPERATIONS_BY_NAME, name)
+
+    # The 16-bit forms whose operands' names differ from their MIPS forms'.
+    MICROMIPS_OPERATIONS = {
+        "LI16_MM": ("Term", "imm", None, 0),
+        "LI16_MMR6": ("Term", "imm", None, 0),
+        "MOVE16_MM": ("Term", "rs", None, 0),
+        "MOVE16_MMR6": ("Term", "rs", None, 0),
+        "ADDU16_MM": ("Add", "rs", "rt", 32),
+        "ADDU16_MMR6": ("Add", "rs", "rt", 32),
+        "SUBU16_MM": ("Subtract", "rs", "rt", 32),
+        "ADDIUS5_MM": ("Add", "rd", "imm", 32),
+        "ADDIUR2_MM": ("Add", "rs", "imm", 32),
+        "AND16_MM": ("And", "rt", "rs", 0),
+        "OR16_MM": ("Or", "rt", "rs", 0),
+        "XOR16_MM": ("Xor", "rt", "rs", 0),
+        "SLL16_MM": ("ShiftLeft", "rt", "shamt", 32),
+    }
+
+    def load_extension(self, name):
+        return self.by_mips_name(self.LOADS, name, load=True)
+
+    def links(self, name):
+        return None
+
+    def jumps_to(self, name):
+        return None
 
     def emit_more(self, w):
         # (Its registers' names are the standard tables'.)

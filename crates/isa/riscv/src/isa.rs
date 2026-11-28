@@ -72,14 +72,17 @@ impl Register {
             crate::F => Register::F(r.n),
             crate::V => Register::V(r.n),
             // The system file: as the tables number its registers.
-            3 => match tables::SYSTEM_REGISTERS.get(usize::from(r.n)).copied()? {
-                "FFLAGS" => Register::Fflags,
-                "FRM" => Register::Frm,
-                "SSP" => Register::Ssp,
-                "VL" => Register::Vl,
-                "VTYPE" => Register::Vtype,
-                _ => Register::Csrs,
-            },
+            3 => {
+                use tables::system_register_ids as id;
+                match r.n {
+                    id::FFLAGS => Register::Fflags,
+                    id::FRM => Register::Frm,
+                    id::SSP => Register::Ssp,
+                    id::VL => Register::Vl,
+                    id::VTYPE => Register::Vtype,
+                    _ => Register::Csrs,
+                }
+            }
             _ => return None,
         })
     }

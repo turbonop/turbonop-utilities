@@ -391,6 +391,9 @@ pub mod attribute {
     /// It may raise a floating-point exception (where LLVM's flag doesn't
     /// say so: LoongArch's).
     pub const FP_EXCEPTION: u8 = 1 << 3;
+    /// A branch-likely: its delay slot runs only if it's taken (MIPS's
+    /// `beql`).
+    pub const LIKELY: u8 = 1 << 4;
 }
 
 impl Inst {

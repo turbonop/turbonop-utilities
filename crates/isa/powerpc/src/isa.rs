@@ -88,14 +88,17 @@ impl Register {
             files::WACC | files::WACC_HI => Register::Wacc(r.n),
             files::DMR | files::DMRROWP | files::DMRP | files::DMRROW => Register::Dmr(r.n),
             // The system file: as the tables number its registers.
-            13 => match tables::SYSTEM_REGISTERS.get(usize::from(r.n)).copied()? {
-                "XER" => Register::Xer,
-                "CARRY" => Register::Carry,
-                "CTR" => Register::Ctr,
-                "LR" => Register::Lr,
-                "RM" => Register::Rm,
-                _ => return None,
-            },
+            13 => {
+                use tables::system_register_ids as id;
+                match r.n {
+                    id::XER => Register::Xer,
+                    id::CARRY => Register::Carry,
+                    id::CTR => Register::Ctr,
+                    id::LR => Register::Lr,
+                    id::RM => Register::Rm,
+                    _ => return None,
+                }
+            }
             _ => return None,
         })
     }

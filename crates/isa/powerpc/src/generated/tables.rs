@@ -15793,6 +15793,20 @@ pub mod groups {
     pub const SYSTEM_CALL: Group = Group(17);
 }
 
+/// Each system register's number (its `Reg::n` in the system file).
+pub mod system_register_ids {
+    /// `XER`.
+    pub const XER: u8 = 0;
+    /// `CARRY`.
+    pub const CARRY: u8 = 1;
+    /// `CTR`.
+    pub const CTR: u8 = 2;
+    /// `LR`.
+    pub const LR: u8 = 3;
+    /// `RM`.
+    pub const RM: u8 = 4;
+}
+
 /// Every opcode, named for its instruction in LLVM's records.
 pub mod opcodes {
     use crate::Opcode;

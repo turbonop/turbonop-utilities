@@ -3,8 +3,6 @@
 //! configurations) decoded and written the same, or not decoded where
 //! LLVM decodes nothing.
 
-use turbonop_global_alloc as _;
-
 use turbonop_mips::format::format;
 use turbonop_mips::{Features, decode};
 
@@ -37,7 +35,7 @@ fn config(name: &str) -> (bool, Features) {
 
 #[test]
 fn llvm_text() {
-    let golden = include_str!("golden.txt");
+    let golden = include_str!("../data/golden.txt");
     let mut wrong = Vec::new();
     let mut count = 0;
     let mut configs = std::collections::HashMap::new();
@@ -57,8 +55,8 @@ fn llvm_text() {
             w.to_le_bytes()
         };
         let got = match decode(&bytes, *big, f) {
-            Some(i) => format(&i, at, f),
-            None => "<unknown>".into(),
+            Ok(i) => format(&i, at, f),
+            Err(_) => "<unknown>".into(),
         };
         let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         count += 1;
@@ -109,7 +107,7 @@ fn mm_config(name: &str) -> (bool, Features) {
 /// as llvm-objdump writes it, or not decoded where it decodes nothing.
 #[test]
 fn llvm_micromips_text() {
-    let golden = include_str!("golden-micromips.txt");
+    let golden = include_str!("../data/golden-micromips.txt");
     let mut wrong = Vec::new();
     let mut count = 0;
     let mut configs = std::collections::HashMap::new();
@@ -138,8 +136,8 @@ fn llvm_micromips_text() {
             });
         }
         let got = match turbonop_mips::decode_micromips(&bytes, *big, f) {
-            Some(i) => format(&i, at, f),
-            None => "<unknown>".into(),
+            Ok(i) => format(&i, at, f),
+            Err(_) => "<unknown>".into(),
         };
         let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         count += 1;

@@ -7214,6 +7214,9 @@ pub mod operand_names {
 /// Every group an instruction may be in (`Instruction::group`).
 pub mod groups {}
 
+/// Each system register's number (its `Reg::n` in the system file).
+pub mod system_register_ids {}
+
 /// Every opcode, named for its instruction in LLVM's records.
 pub mod opcodes {
     use crate::Opcode;

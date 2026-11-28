@@ -1,7 +1,7 @@
 @echo off
 rem Writes turbonop-mips's tables (crates\isa\mips\src\generated\tables.rs, and
 rem generated\micromips.rs, microMIPS's) from LLVM's TableGen records of its MIPS
-rem target, and the decoder's golden files (crates\isa\mips\tests\golden.txt
+rem target, and the decoder's golden files (crates\isa\mips\tests\data\golden.txt
 rem and golden-micromips.txt) from llvm-objdump's text for encodings of
 rem each instruction. LLVM_BIN names an LLVM bin directory
 rem (llvm-tblgen, llvm-mc, llvm-objcopy, llvm-objdump); LLVM_SRC its llvm

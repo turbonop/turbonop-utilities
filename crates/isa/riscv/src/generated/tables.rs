@@ -13604,6 +13604,20 @@ pub mod operand_names {
 /// Every group an instruction may be in (`Instruction::group`).
 pub mod groups {}
 
+/// Each system register's number (its `Reg::n` in the system file).
+pub mod system_register_ids {
+    /// `FFLAGS`.
+    pub const FFLAGS: u8 = 0;
+    /// `FRM`.
+    pub const FRM: u8 = 1;
+    /// `SSP`.
+    pub const SSP: u8 = 2;
+    /// `VL`.
+    pub const VL: u8 = 3;
+    /// `VTYPE`.
+    pub const VTYPE: u8 = 4;
+}
+
 /// Every opcode, named for its instruction in LLVM's records.
 pub mod opcodes {
     use crate::Opcode;

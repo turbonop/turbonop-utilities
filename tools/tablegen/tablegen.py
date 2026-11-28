@@ -89,6 +89,7 @@ SYSTEM = "SYSTEM"
 # The operand names of the target made last (a target that continues
 # them starts from them).
 LAST_OPERAND_NAMES = {}
+LAST_SYSTEM_REGISTERS = []
 
 
 class Extractor:
@@ -114,6 +115,10 @@ class Extractor:
         # implicitly (RISC-V's VL, PowerPC's LR): each a number in the
         # target's system file, after its others.
         self.system_registers = list(self.SYSTEM_REGISTERS)
+        if self.CONTINUES_OPERAND_NAMES:
+            for r in LAST_SYSTEM_REGISTERS:
+                if r not in self.system_registers:
+                    self.system_registers.append(r)
         # (A target whose encodings number their bits from the top, as
         # PowerPC's do: `Inst{0}` the most significant.)
         self.reversed_bits = any(
@@ -1101,6 +1106,13 @@ class Extractor:
             w(f"    pub const {g.upper()}: Group = Group({k + 1});")
         w("}")
         w("")
+        w("/// Each system register's number (its `Reg::n` in the system file).")
+        w("pub mod system_register_ids {")
+        for k, name in enumerate(self.system_registers):
+            w(f"    /// `{name}`.")
+            w(f"    pub const {re.sub(r'[^A-Za-z0-9_]', '_', name).upper()}: u8 = {k};")
+        w("}")
+        w("")
         w("/// Every opcode, named for its instruction in LLVM's records.")
         w("pub mod opcodes {")
         w("    use crate::Opcode;")
@@ -1141,6 +1153,7 @@ def main(extractor):
     open(out, "w", encoding="utf-8", newline="\n").write(text)
     LAST_OPERAND_NAMES.clear()
     LAST_OPERAND_NAMES.update(E.operand_names)
+    LAST_SYSTEM_REGISTERS[:] = E.system_registers
     reasons = {}
     for n, why in E.skipped.items():
         # (By the reason, its instruction's name aside: `X: operand y has

@@ -111,6 +111,39 @@ class Mips(tablegen.Extractor):
         "system_call",  # syscall
     ]
 
+    def attributes(self, name):
+        """LL and SC are atomic and may order; SYNC orders; coprocessor 0's
+        moves, the TLB's, CACHE, WAIT, EI and DI, and the exception
+        returns are privileged; the branch-likelies' delay slots run only
+        if they're taken."""
+        base = re.sub(r"(_MMR6|_MMR2|_MM|_R6|64|16)+$", "", name)
+        a = 0
+        if re.fullmatch(r"(LL|SC|LLD|SCD|LLE|SCE|LLWP|SCWP|LLDP|SCDP)", base):
+            a |= 1 | 2
+        if base in ("SYNC", "SYNCI"):
+            a |= 2
+        if re.fullmatch(r"(D?M[FT]H?C0|TLB[A-Z]*|CACHE|CACHEE|WAIT|EI|DI|ERET|ERETNC|DERET|RDPGPR|WRPGPR)", base):
+            a |= 4
+        if re.fullmatch(r"B(EQ|NE|LEZ|GTZ|LTZ|GEZ|LTZAL|GEZAL)L|BC[12][TF]L", base):
+            a |= 16
+        return a
+
+    def memory_size(self, name):
+        """The loads' and stores' sizes, by their names (`LW` 4, `LBU16_MM`
+        1, `LDC1` 8); the unaligned halves' (`LWL`), and MSA's, aren't
+        known."""
+        base = re.sub(r"(_MMR6|_MMR2|_MM|_R6|_E|E|64|16)+$", "", name)
+        m = re.fullmatch(r"(?:L|S)([BHWD])U?(?:X|XC1)?", base) or re.fullmatch(
+            r"(?:LL|SC)(D?)", base
+        )
+        if m:
+            k = m.group(1)
+            return {"B": 1, "H": 2, "W": 4, "D": 8, "": 4}[k]
+        m = re.fullmatch(r"(?:L|S)([WD])C[123]", base)
+        if m:
+            return 4 if m.group(1) == "W" else 8
+        return 0
+
     def group(self, name):
         base = re.sub(r"(_MMR6|_MMR2|_MM|_R6|64|_HB|_HB64)+$", "", name)
         groups = {

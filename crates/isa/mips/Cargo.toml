@@ -9,10 +9,17 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-isa.workspace = true
 turbonop-tablegen.workspace = true
+
+# (No unit tests: their build of the crate would be wasted. The workspace's
+# tests check that a target marked so has none.)
+[lib]
+test = false
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+turbonop-isa.workspace = true
 turbonop-global-alloc.workspace = true

@@ -4,9 +4,9 @@
 
 use turbonop_arm64::{Arm64, Instruction, Register, opcodes};
 use turbonop_isa::{
-    Access, Attributes, Base, ControlFlow, DecodeError, FlowKind, Format, Isa, Memory,
-    MemoryAccess, Offset, Operand, Operands, OtherBits, Reference, Registers, Resolver, Target,
-    TokenKind, TokenSink, Unresolved, Update,
+    Access, Assignment, Assignments, Attributes, Base, BinaryOperation, ControlFlow, DecodeError,
+    Destination, FlowKind, Format, Isa, Memory, MemoryAccess, Offset, Operand, Operands, OtherBits,
+    Reference, Registers, Resolver, Target, Term, TokenKind, TokenSink, Unresolved, Update, Value,
 };
 
 const AT: u64 = 0x1000;
@@ -286,7 +286,69 @@ fn accesses_agree_with_the_sets_for_every_encoding() {
             let _ = (Arm64.flow(&(), &i, AT), Arm64.attributes(&i));
             let _ = Arm64.memory_accesses(&(), &i, AT).count();
             let _ = Arm64.operands(&(), &i, AT).count();
+            // (What it assigns a register, it writes.)
+            for a in Arm64.assignments(&(), &i, AT) {
+                if let Destination::Register(r) = a.destination {
+                    assert!(writes.contains(r), "{name} {word:08x}: {a:?}");
+                }
+            }
         }
     }
     assert!(checked > 8_000, "too few: {checked}");
+}
+
+/// What instructions compute: addresses (`adrp`), immediate arithmetic,
+/// constant and register moves, loads and stores, and the calls' links
+/// and the indirect branches' targets.
+#[test]
+fn assignments() {
+    let of = |w: u32| Arm64.assignments(&(), &insn(w), AT).collect::<Vec<_>>();
+    let x = Register::X;
+    let to = |r, v| Assignment::new(Destination::Register(r), v);
+    let term = Value::Term;
+    // adrp x0, the next page.
+    assert_eq!(of(0xb000_0000), [to(x(0), term(Term::Address(0x2000)))]);
+    // add x0, x0, #0x10; mov x1, sp.
+    assert_eq!(
+        of(0x9100_4000),
+        [to(
+            x(0),
+            Value::Binary(
+                BinaryOperation::Add,
+                Term::Register(x(0)),
+                Term::Constant(16)
+            )
+        )]
+    );
+    assert_eq!(
+        of(0x9100_03e1),
+        [to(x(1), term(Term::Register(Register::Sp)))]
+    );
+    // movz x0, #1, lsl #16; mov x1, x2.
+    assert_eq!(of(0xd2a0_0020), [to(x(0), term(Term::Constant(0x1_0000)))]);
+    assert_eq!(of(0xaa02_03e1), [to(x(1), term(Term::Register(x(2))))]);
+    // ldr x0, [x1, #8]; str xzr, [sp, #8].
+    assert!(matches!(
+        of(0xf940_0420)[..],
+        [Assignment { destination: Destination::Register(Register::X(0)), value: Value::Load(m), .. }]
+            if m.displacement == 8
+    ));
+    assert!(matches!(
+        of(0xf900_07ff)[..],
+        [Assignment {
+            destination: Destination::Memory(_),
+            value: Value::Term(Term::Constant(0)),
+            ..
+        }]
+    ));
+    // bl; blr x16: the link, and the target.
+    let link = to(x(30), term(Term::Address(AT + 4)));
+    assert_eq!(of(0x9400_0002), [link]);
+    assert_eq!(
+        of(0xd63f_0200),
+        [
+            link,
+            Assignment::new(Destination::Pc, term(Term::Register(x(16))))
+        ]
+    );
 }

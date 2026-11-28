@@ -23,6 +23,7 @@ extern crate alloc;
 
 mod access;
 mod alias;
+mod assignment;
 mod format;
 mod operand;
 mod tables;

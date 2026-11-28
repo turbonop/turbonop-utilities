@@ -319,6 +319,18 @@ impl Operands for Arm64 {
     }
 }
 
+impl turbonop_isa::Assignments for Arm64 {
+    #[inline]
+    fn assignments(
+        &self,
+        _: &(),
+        i: &Instruction,
+        address: u64,
+    ) -> impl Iterator<Item = turbonop_isa::Assignment<Register>> {
+        i.assignments(address)
+    }
+}
+
 impl Format for Arm64 {
     type Syntax = Syntax;
 

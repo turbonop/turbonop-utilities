@@ -11,7 +11,6 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use turbonop_archive::{Archive, MemberKind};
 use turbonop_coff::{Kind, Object, SectionData};
 use turbonop_elf::ElfFile;
 use turbonop_macho::MachO;
@@ -71,6 +70,67 @@ fn le16(data: &[u8], at: usize) -> Option<u16> {
 fn le32(data: &[u8], at: usize) -> Option<u32> {
     let b = data.get(at..at + 4)?;
     Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// A regular archive's files (its tables left out): each one's name (GNU's
+/// `name/`, `/<offset>` into `//`, or BSD's `#1/<length>`), where its data
+/// starts, and its data. (A small reader of its own: `turbonop-archive`
+/// reads bitcode with this crate.)
+fn archive_files(data: &[u8]) -> Vec<(&[u8], u64, &[u8])> {
+    fn decimal(b: &[u8]) -> Option<usize> {
+        let t = &b[..b.iter().rposition(|&c| c != b' ').map_or(0, |p| p + 1)];
+        if t.is_empty() || !t.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        core::str::from_utf8(t).ok()?.parse().ok()
+    }
+    let mut out = Vec::new();
+    let mut at = 8usize;
+    let mut long: &[u8] = &[];
+    while let Some(h) = data.get(at..at.saturating_add(60)) {
+        if &h[58..60] != b"`\n" {
+            break;
+        }
+        let Some(size) = decimal(&h[48..58]) else {
+            break;
+        };
+        let start = at + 60;
+        let Some(body) = data.get(start..start.saturating_add(size)) else {
+            break;
+        };
+        let field = &h[..16];
+        let field = &field[..field.iter().rposition(|&c| c != b' ').map_or(0, |p| p + 1)];
+        match field {
+            b"/" | b"/SYM64/" | b"/<ECSYMBOLS>/" => {}
+            b"//" => long = body,
+            _ if field.starts_with(b"#1/") => {
+                if let Some(n) = decimal(&field[3..]).filter(|&n| n <= body.len()) {
+                    let name = &body[..n];
+                    let name = &name[..name.iter().position(|&c| c == 0).unwrap_or(n)];
+                    if !name.starts_with(b"__.SYMDEF") {
+                        out.push((name, (start + n) as u64, &body[n..]));
+                    }
+                }
+            }
+            [b'/', digits @ ..] if decimal(digits).is_some() => {
+                let o = decimal(digits).unwrap_or(0);
+                let rest = long.get(o..).unwrap_or(&[]);
+                let end = rest
+                    .iter()
+                    .position(|&c| c == b'\n' || c == 0)
+                    .unwrap_or(rest.len());
+                let name = &rest[..end];
+                out.push((name.strip_suffix(b"/").unwrap_or(name), start as u64, body));
+            }
+            _ => out.push((
+                field.strip_suffix(b"/").unwrap_or(field),
+                start as u64,
+                body,
+            )),
+        }
+        at = start + size + (size & 1);
+    }
+    out
 }
 
 /// The bitcode files in `data` (a section's bytes): each from its magic
@@ -264,16 +324,18 @@ impl<'d> Finder<'d> {
             }
             return;
         }
-        if Archive::is_archive(data) {
+        if data.starts_with(
+            b"!<arch>
+",
+        ) {
             if depth > 0 {
                 return;
             }
-            let Ok(a) = Archive::parse(data) else { return };
-            for m in a.members().filter(|m| m.kind == MemberKind::File) {
+            for (name, offset, bytes) in archive_files(data) {
                 self.file(
-                    m.data,
-                    base + m.data_offset,
-                    Some(m.name.clone()),
+                    bytes,
+                    base + offset,
+                    Some(Cow::Borrowed(name)),
                     slice,
                     depth + 1,
                 );

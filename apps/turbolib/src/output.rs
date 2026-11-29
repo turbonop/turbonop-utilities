@@ -414,21 +414,6 @@ pub fn write_beside(
     write_pieces_from_beside(path, &pieces, sources)
 }
 
-/// Writes the GNU or BSD archive `layout` describes, with each member's
-/// bytes from `members` as parts in order (none for a thin archive's: a
-/// member folding rewrote is mostly its input's bytes), to a new file
-/// beside `path`, and returns that file's path.
-pub fn write_unix_parts_beside(
-    path: &Path,
-    layout: &turbonop_archive::unix::Layout,
-    members: &[Vec<&[u8]>],
-    sources: Sources<'_>,
-) -> io::Result<Temp> {
-    let mut pieces = Vec::new();
-    unix_pieces(layout, members, &mut pieces)?;
-    write_pieces_from_beside(path, &pieces, sources)
-}
-
 /// The pieces of the GNU or BSD archive `layout` describes, with each
 /// member's bytes from `members` as parts in order, appended to `pieces`.
 pub fn unix_pieces<'a>(

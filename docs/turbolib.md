@@ -1827,41 +1827,119 @@ groups' code is 215 MiB, with 161 MiB of relocations.
 
 ### Archives and the `ar` personality (6.1)
 
-`turbonop_archive::unix` writes the GNU dialect (the `/` and `/SYM64/`
-symbol tables, `//`, thin archives, GNU `ar`'s `/<offset>:<origin>`
-members of nested archives) and `llvm-ar`'s BSD and Darwin dialects,
-each as GNU `ar` 2.46 and `llvm-ar` 24 write them; `unix::symbols` gives
-the symbols each indexes for an ELF member (they differ on mapping
-symbols, `STT_FILE`, other bindings than local, global, weak, and unique,
-and local commons). Where the writers differ (read in `bfd/archive.c` and
-`ArchiveWriter.cpp`, and measured): GNU `ar` writes a long name once per
-member that has it, `llvm-ar` once (and a name with `/` long);
-`llvm-ar` gives an empty symbol table three NULs; `/SYM64/` comes when a
-member with symbols passes 32 bits (GNU, padded to 8) or the last member's
-header reaches 2^32 (`llvm-ar`, padded to 2; `SYM64_THRESHOLD`).
+turbolib stands in for GNU `ar` and `ranlib` 2.46 and for `llvm-ar` and
+`llvm-ranlib` 24: run under one of their names (a link named `ar`, or
+`x86_64-linux-gnu-ranlib`, ...), as `turbolib ar ...`, or as a copy or
+hard link of the binary named for the tool. Such a copy named `ar` or
+`ranlib` is GNU's tool whatever its `argv[0]` (GNU's are separate
+programs); one named `llvm-ar` is LLVM's program, which picks `ar`,
+`ranlib`, or `lib` by `argv[0]` as `llvm-ar` does. Without turbolib's own
+options, every run writes, prints, and returns what the tool it stands in
+for does: the archive byte for byte, standard output and standard error,
+and the exit status.
+
+**How it was made.** The earlier code for these was removed (its comments
+said GPL sources had been read) and written again in a clean room, from
+two specifications in `docs/clean-room/`: `ar-format.md` (the bytes, claims
+F1 to F65) and `ar-commands.md` (the command lines, C1 to C109). Each claim
+cites an experiment of `tools/clean-room/ar/format_experiments.py` or
+`command_experiments.py`, which build their own inputs, run the real tools,
+and check what they wrote and printed; or the binutils manual; or, for
+`llvm-ar`, LLVM 24's sources (`ArchiveWriter.cpp`, `Archive.cpp`,
+`llvm-ar.cpp`, `CommandLine.cpp`, at `c74b358f44c3`), which the code that
+follows them names in its Provenance sections. No GPL or LGPL source was
+read, by the specifications' writers or by the implementation's. What the
+specifications left open was measured the same way and added to them
+(E28, E29, E-KEY, E-REPLACE-ONCE, E-LIBDEP-PLACE).
+
+**The archives** (`turbonop_archive::unix`). A layout is worked out from
+the members' names, header fields, and sizes and the index's symbols,
+without their data, so the archive is written straight from the members'
+own bytes (mapped inputs, folded members' pieces), as the COFF writer
+does. The dialects are peers:
+
+- `gnu`: `name/`, `//` long names, the big-endian `/` index (`/SYM64/`
+  past 4 GiB), and thin archives (`!<thin>\n`, every name in `//`, no
+  data). Both tools write it; it is also what `ar` and `llvm-ar` write for
+  ELF members.
+- `bsd` and `darwin` (`llvm-ar` only): `#1/<length>` names padded so the
+  data is 8-aligned, the little-endian `__.SYMDEF` (`__.SYMDEF_64`);
+  Darwin also pads each member's data to 8 bytes, always writes the index,
+  and in deterministic mode dates a name's copies 1, 2, ... (see 7.1).
+- `coff`: `llvm-ar`'s dialect for COFF members (and Windows-triple
+  bitcode): Microsoft's two linker members, from the COFF writer of 1.2.
+
+`unix::symbols` gives what each tool's index lists for a member, and
+whether it is an object to it (an archive of one has an index, empty if
+need be): ELF `.symtab` entries by each tool's rule, GCC LTO objects (GNU:
+the definitions of their `.gnu.lto_.symtab`, F36a), LLVM bitcode (its
+`irsymtab`'s global definitions; GNU's plugin lists none for a Windows
+triple), Mach-O nlists (`llvm-ar` only: GNU's build has no Mach-O target),
+COFF objects. `Contents::read` takes an archive apart into what the writer
+takes, so `examples/roundtrip_unix.rs` can write it again.
+
+**Where the two tools differ** (each a claim of the specifications), the
+ones a build sees most:
+
+| | GNU `ar` 2.46 | `llvm-ar` 24 |
+|---|---|---|
+| ELF symbols indexed | commons whatever their binding (local ones too), and defined global, weak, and unique symbols of any type | non-local, defined, not section or file symbols, not the machine's mapping symbols |
+| an index of objects without symbols | count 0 (4 bytes) | count 0 and three NULs (8 bytes) |
+| a long name used twice | in `//` each time (in a thin archive, once for consecutive copies) | once (a thin archive: each time) |
+| `/SYM64/` | when an indexed member's header is past 4 GiB; padded to 8 | when the last member's is (or `SYM64_THRESHOLD`); padded to 2 |
+| `U` mode's mode field | `st_mode` whole (`100644`) | permission bits (`644`) |
+| members carried over, deterministic mode | keep their fields | reset to 0, 0, 0, 644 |
+| `s` and `ranlib` on an indexed archive | rewrite the index | leave the file alone |
+| the dialect without `--format` | GNU | by the first member: Darwin for Mach-O, COFF for COFF, else GNU |
+| reading damage | the whole list first: an error lists nothing, a cut-off header ends it | member by member: an error after those before it |
+
+**The command lines** (`apps/turbolib/src/unix`): each tool's parsing
+(GNU's getopt with its permutation and `POSIXLY_CORRECT`, and its keys
+read from later arguments until one gives an operation; `llvm-ar`'s
+letters and its usage errors with the help on standard output),
+response files with each tool's tokenizer and limits (GNU's 1999 files,
+LLVM's recursion check and `--rsp-quoting`), every operation and
+modifier (`r q d m t p x s`; `a b i N P f o O u c v l L T S D U`, and how
+each tool places, matches, and dates members), thin archives (paths from
+the archive's directory; a regular archive given to GNU's flattened into
+`/<offset>:<header>` members), `__.LIBDEP`, MRI scripts (GNU's: comments,
+continuations, list syntax, its syntax errors, the `stXXXXXX` working file,
+the `AR >` prompt at a terminal; LLVM's), every message, and the exit
+statuses (GNU's 9 for a missing archive and MRI errors). `tv` prints dates
+in local time as each tool's C library call does: `TZ` strings and zone
+files, and a rule-less string like `EST5EDT` taking `posixrules`'
+transitions, its end differing between `localtime` (GNU) and
+`localtime_r` without `tzset` (`llvm-ar`, C75).
+
+The texts differ by design. The help (which usage errors print too, where
+the tool prints it) is turbolib's own: it names turbolib, describes the
+options turbolib takes, and sends bug reports to turbolib's issues. The
+version (`--version`, `V`, ranlib's `-v`) is turbolib's banner, such as
+`turbolib 0.0.1 (TurboNOP), an archiver compatible with GNU ar`. Neither
+reproduces the real tools' texts: turbolib behaves like these tools but
+doesn't claim to be them.
+
+**turbolib's options** in these personalities are words before `--`:
+`--<name>[=<value>]` for `compact`, `fold`, `pick`, `pull`, `locals`,
+`precomp`, `debug-types`, `report`, `threads`, `diagnose`, `stats`, and
+`size-guard`, and `-j N` or `-jN`, taken out before the tool's own
+parsing; `TURBOLIB_OPTIONS` adds more. With folding asked for, the
+archive's members go to `turbonop_fold::elf` (or `::macho`, for Mach-O
+members, as in 7.3), the folded members are written in their places and
+the synthesized ones after them, and as for COFF (2.8, and Verification)
+the size guard and the self-check (`turbonop_verify`'s ELF and Mach-O
+library checks) can send the unfolded archive instead, which a failed or
+panicking fold does too, with one warning line. Thin archives aren't
+folded.
+
+**Tested** by:
 
 | Check | Result |
 |---|---|
-| `roundtrip_unix` on all 265 libraries of the gcc build (22.11 GiB, 3,777 members) | all written back byte for byte (264 by either writer's conventions, one by GNU `ar`'s only), every index computed from the members as the archive has it, 17.3 s |
-| the same on 26 archives each tool made from crafted members (long names twice, thin, nested, BSD, Darwin, no objects, commons, absolutes) | all 26 |
-| `arcompare.py`: 60 command lines run with GNU `ar`/`ranlib` and `llvm-ar`/`llvm-ranlib`, and with turbolib in their place | 60 of 60 the same: every file left, standard output, standard error, and exit status |
-| `relib.py`: every library of the gcc build remade by its own commands (`cmake -E rm`, `ar Dqc`, `ranlib`) with turbolib as `ar` and `ranlib` | 265 of 265 byte for byte (22.11 GiB) |
-| speed (`relib.py --time`: the 20 largest libraries, 13.79 GiB, each library's commands, best of 2, warm cache) | GNU `ar` 36.62 s, turbolib 9.78 s: 0.27Ã— |
-
-(Before an index fix, 261 of 265: a symbol whose section index comes
-from `SHT_SYMTAB_SHNDX` is in that section, even when the number is
-`SHN_COMMON`'s, 0xFFF2, which objects of more than 65,280 sections
-have.)
-
-The scenarios cover `r` (replacing, positions `a`/`b`, `P`, `u`), `q`,
-`d` (with `N`), `m`, `t` (`v`, `O`, thin), `p`, `x`, `s`, `S`, `T` and
-`--thin` (nested archives, the same file twice), `U` (dates compared as
-"a number"), `--record-libdeps`, `-M` scripts, `L`, `--format=bsd` and
-`darwin`, `SYM64_THRESHOLD`, a missing file, and creating messages. GNU
-`ar`'s `-M` puts each `ADDMOD`'s files first and an `ADDLIB`'s members
-one by one (backwards), as `arsup.c` does. `ar tv` prints dates in local
-time (`TZ`, else `/etc/localtime`, read as TZif with its footer's POSIX
-rule).
+| `crates/formats/archive/tests/unix.rs`: the format specification's claims, with its stated bytes (headers, every dialect's tables and padding, the 1,344 ELF symbol cases, Mach-O's, GCC LTO's, COFF's, thin archives, `Contents::read` written back, damage) | 19 tests |
+| the personalities' own tests (`unix::tests` and each module's): parsing, response files, readers, listings, member order, MRI, thin archives | 22 tests |
+| `tools/clean-room/ar/compare.py` (WSL): both evidence scripts run against the real tools and against turbolib (copies named `ar`, `ranlib`, `llvm-ar`), every observed value compared; then command lines run by GNU `ar` and turbolib in two copies of a directory of gcc-built objects, every file compared | 29 of 29 format experiments the same (E19, archives past 4 GiB, run apart with `--large`: the same), 89 of 89 command experiments passed by both, 5 of 5 scenarios the same |
+| the `defaults` tests (`src/defaults.rs`): the real tools' archives of `testdata/turbolib/defaults` remade without options | byte for byte |
 
 ### The ELF object model (6.2)
 
@@ -2653,7 +2731,8 @@ timestamps, for the debug map). What was added:
   universal file is not an object).
 - **A Darwin table without symbols**: `llvm-ar` writes `__.SYMDEF` even
   when no member is an object, and then without the three NULs it puts in
-  an empty table of an archive with objects (`Options::filler`).
+  an empty table of an archive with objects (the writer's index given as
+  `None`, no member an object, rather than an empty list).
 - **The `libtool -static` personality** (`turbolib` run as
   `llvm-libtool-darwin` or `libtool`, or `turbolib libtool`):
   `llvm-libtool-darwin`'s command line (`-static`, `-o`, `-D`/`-U`,
@@ -3181,20 +3260,20 @@ millisecond: resident set (mapped input pages count) and private
 | | wall | CPU | peak RSS | peak private |
 |---|---|---|---|---|
 | 6 largest (1.40 GiB), `llvm` tools | 3.08 s | 3.06 s | 865 MiB | 454 MiB |
-| turbolib, default threads | 1.82 s (0.59×) | 2.01 s (0.66×) | 122 MiB | 76 MiB |
+| turbolib, default threads | 1.82 s (0.59Ã—) | 2.01 s (0.66Ã—) | 122 MiB | 76 MiB |
 | 6 largest, `llvm` tools (again) | 2.28 s | 2.25 s | 865 MiB | 454 MiB |
-| turbolib, `-j 1` | 1.40 s (0.62×) | 1.39 s (0.62×) | 88 MiB | 42 MiB |
+| turbolib, `-j 1` | 1.40 s (0.62Ã—) | 1.39 s (0.62Ã—) | 88 MiB | 42 MiB |
 | all 160, `llvm` tools | 5.37 s | 5.29 s | 865 MiB | 454 MiB |
-| turbolib, default threads | 4.05 s (0.75×) | 4.24 s (0.80×) | 126 MiB | 80 MiB |
+| turbolib, default threads | 4.05 s (0.75Ã—) | 4.24 s (0.80Ã—) | 126 MiB | 80 MiB |
 | all 160, `llvm` tools (again) | 4.51 s | 4.41 s | 865 MiB | 454 MiB |
-| turbolib, `-j 1` | 2.91 s (0.64×) | 2.81 s (0.64×) | 88 MiB | 42 MiB |
+| turbolib, `-j 1` | 2.91 s (0.64Ã—) | 2.81 s (0.64Ã—) | 88 MiB | 42 MiB |
 
 Per archive (the `-j 1` round): the universal `libLLVMCore.a` (425 MiB)
 0.39 s against 0.99 s (`llvm-libtool-darwin` builds both slices in memory:
 454 MiB private), `libLLVMMC.a`'s 0.085 s against 0.29 s; single
 architectures are close, either way: `libtool` arm64 `libLLVMCore.a`
 0.130 against 0.137 s, x86-64 0.25 against 0.38 s, and `llvm-ar qc` +
-`llvm-ranlib` arm64 0.27 against 0.15 s (slower: writing varies by 2×
+`llvm-ranlib` arm64 0.27 against 0.15 s (slower: writing varies by 2Ã—
 from run to run on this VHD; turbolib's `ranlib` only re-dates an archive
 that is already what it would write, where `llvm-ranlib` writes it
 again).
@@ -3215,9 +3294,9 @@ threads, every output byte for byte the real tool's):
 | | wall | CPU | peak RSS | peak private |
 |---|---|---|---|---|
 | gcc build (7.41 GiB), GNU `ar qc` + `ranlib` 2.46 | 42.4 s | 36.8 s | 790 MiB | 612 MiB |
-| turbolib | 8.5 s (0.20×) | 12.0 s (0.33×) | 674 MiB | 206 MiB |
+| turbolib | 8.5 s (0.20Ã—) | 12.0 s (0.33Ã—) | 674 MiB | 206 MiB |
 | clang build (2.07 GiB), Release `llvm-ar qc` + `llvm-ranlib` | 2.01 s | 1.99 s | 569 MiB | 91 MiB |
-| turbolib | 1.92 s (0.96×) | 3.47 s (1.74×) | 308 MiB | 156 MiB |
+| turbolib | 1.92 s (0.96Ã—) | 3.47 s (1.74Ã—) | 308 MiB | 156 MiB |
 
 Against `llvm-ar` on ELF turbolib is level in wall time but takes more
 CPU and private memory (the index reads every ELF symbol table on every

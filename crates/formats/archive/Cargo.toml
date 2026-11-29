@@ -1,14 +1,15 @@
 [package]
 name = "turbonop-archive"
-description = "ar archives (.lib, .a): members, long names, and symbol tables, in their GNU, BSD, and Microsoft forms"
+description = "ar archives (.lib, .a): members, long names, and symbol tables, in their GNU, BSD, Darwin, and Microsoft forms, written as lib.exe, llvm-lib, GNU ar, and llvm-ar write them"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception"
 authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-bitcode.workspace = true
 turbonop-core.workspace = true
 turbonop-elf.workspace = true
 turbonop-macho.workspace = true

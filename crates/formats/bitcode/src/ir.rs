@@ -804,6 +804,29 @@ fn read_identification(data: &[u8], b: &TopBlock) -> Result<Identification> {
     }
 }
 
+/// A bitcode file's symbol table (its first `SYMTAB` block, with the
+/// first `STRTAB`), read without its modules: `None` if it has none.
+pub fn read_symtab(data: &[u8]) -> Result<Option<Symtab<'_>>> {
+    let stream = Stream::new(data)?;
+    if stream.kind != StreamKind::LlvmIr {
+        return Err(Error::new(
+            ErrorKind::BadMagic,
+            stream.offset,
+            "bitcode magic",
+        ));
+    }
+    let blocks = stream.top_blocks();
+    let bytes = stream.data;
+    let Some(symtab) = blocks.iter().find(|b| b.id == SYMTAB_BLOCK_ID) else {
+        return Ok(None);
+    };
+    let strtab = match blocks.iter().find(|b| b.id == STRTAB_BLOCK_ID) {
+        Some(b) => top_blob(bytes, b)?,
+        None => &[],
+    };
+    Ok(Some(Symtab::new(top_blob(bytes, symtab)?, strtab)))
+}
+
 impl<'d> Bitcode<'d> {
     /// Reads a bitcode file (bare or wrapped): every module, with every
     /// function body (on every core).

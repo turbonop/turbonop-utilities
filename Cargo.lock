@@ -821,6 +821,7 @@ dependencies = [
 name = "turbonop-archive"
 version = "0.0.7"
 dependencies = [
+ "turbonop-bitcode",
  "turbonop-core",
  "turbonop-elf",
  "turbonop-elf-object",
@@ -850,7 +851,6 @@ dependencies = [
 name = "turbonop-bitcode"
 version = "0.0.7"
 dependencies = [
- "turbonop-archive",
  "turbonop-coff",
  "turbonop-core",
  "turbonop-elf",

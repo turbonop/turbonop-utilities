@@ -231,7 +231,7 @@ fn archive(members: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
         .collect();
     write(
         &new,
-        Some(&symbols),
+        Some(&symbols[..]),
         &ArOptions::new(Archiver::GnuAr, Dialect::Gnu),
     )
     .unwrap()

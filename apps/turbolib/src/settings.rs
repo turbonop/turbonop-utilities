@@ -22,7 +22,7 @@
 //! | `extract-whole` | `/EXTRACT` re-inlines folded units |
 //! | `verify` | `full` (or `on`, or no value), `links`, `off`: check the folded library before it replaces the output, in full or its names and links alone |
 //! | `strict` | a fold that fails is an error, not the unfolded library (for testing) |
-//! | `max-members` | `<p>%` (of the library's members), `<p>%:<floor>` (and at least `<floor>`), `<p>%:<floor>:<cap>` (and at most `<cap>`), `<n>`, `none`: at most so many COFF synthesized members, the groups of the others folded partially or not at all (`none`, the default: one member for each set of members) |
+//! | `max-members` | `auto` (by profitability: see `turbonop_fold::rewrite::budget::Auto`; `auto,min=<bytes>,rel=<p>%,cap=<p>%,knee` change its rule), `<p>%` (of the library's members), `<p>%:<floor>` (and at least `<floor>`), `<p>%:<floor>:<cap>` (and at most `<cap>`), `<n>`, `none`: at most so many COFF synthesized members, the groups of the others folded partially or not at all (`none`, the default: one member for each set of members) |
 //! | `size-guard` | `on`, `off`: write the unfolded library if the folded one wouldn't be smaller (on by default, but for Mach-O without `compact`) |
 //! | `inject-failure` | `panic`, `verify`, `layout`: make folding fail, to test the fallback |
 //!
@@ -291,6 +291,11 @@ impl Settings {
                 self.max_members = None;
                 self.named_max_members = true;
             }
+            ("max-members", Some(v)) if v == "auto" || v.starts_with("auto,") => {
+                self.named_max_members = true;
+                let rule = parse_auto(v).ok_or_else(bad)?;
+                self.max_members = Some(turbonop_fold::rewrite::budget::MaxMembers::Auto(rule));
+            }
             ("max-members", Some(v)) => {
                 self.named_max_members = true;
                 use turbonop_fold::rewrite::budget::MaxMembers;
@@ -401,6 +406,54 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// `auto[,min=<bytes>][,rel=<percent>%][,cap=<percent>%|cap=none][,knee]`
+/// (lowercase): `auto`'s default rule, with what is named changed.
+/// `<bytes>` may end in `k` or `m` (KiB, MiB); `rel`'s percentage has at
+/// most two decimals (basis points).
+fn parse_auto(v: &str) -> Option<turbonop_fold::rewrite::budget::Auto> {
+    let mut rule = turbonop_fold::rewrite::budget::Auto::DEFAULT;
+    let mut words = v.split(',');
+    if words.next()? != "auto" {
+        return None;
+    }
+    for w in words {
+        if w == "knee" {
+            rule.knee = true;
+        } else if let Some(b) = w.strip_prefix("min=") {
+            let (n, unit) = match b.as_bytes().last()? {
+                b'k' => (&b[..b.len() - 1], 1024),
+                b'm' => (&b[..b.len() - 1], 1024 * 1024),
+                _ => (b, 1),
+            };
+            rule.min_bytes = n.parse::<u64>().ok()?.checked_mul(unit)?;
+        } else if let Some(r) = w.strip_prefix("rel=") {
+            let r = r.strip_suffix('%')?;
+            let (whole, frac) = r.split_once('.').unwrap_or((r, ""));
+            if frac.len() > 2 || (whole.is_empty() && frac.is_empty()) {
+                return None;
+            }
+            let whole: u64 = if whole.is_empty() {
+                0
+            } else {
+                whole.parse().ok()?
+            };
+            let frac: u64 = if frac.is_empty() {
+                0
+            } else {
+                format!("{frac:0<2}").parse().ok()?
+            };
+            rule.basis_points = whole.checked_mul(100)?.checked_add(frac)?;
+        } else if w == "cap=none" {
+            rule.cap_percent = None;
+        } else if let Some(c) = w.strip_prefix("cap=") {
+            rule.cap_percent = Some(c.strip_suffix('%')?.parse().ok()?);
+        } else {
+            return None;
+        }
+    }
+    Some(rule)
 }
 
 #[cfg(test)]

@@ -955,9 +955,9 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
     if let Some(max) = options.max_members
         && options.fold != Fold::None
     {
-        let limit = max.limit(inputs.len());
         let min = i64::try_from(options.min_saving).unwrap_or(i64::MAX);
-        let (s, p, unfolded, stats) = budget::choose(&parsed, synths, pending, limit, min);
+        let (s, p, unfolded, stats) =
+            budget::choose(&parsed, synths, pending, max, inputs.len(), min);
         synths = s;
         pending = p;
         let unit = |(m, u): (usize, usize)| &parsed[m].facts.units[u];

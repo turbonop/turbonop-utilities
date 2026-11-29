@@ -776,11 +776,29 @@ fn max_members_by_percentage() {
                 roomy += 1;
             }
             // The same bytes on one thread as on all.
+            // `auto`: one that asks more than anything saves makes nothing;
+            // a knee's members are a prefix of the unlimited choice's.
+            let auto = |min_bytes, basis_points, knee| {
+                Some(MaxMembers::Auto(super::budget::Auto {
+                    min_bytes,
+                    basis_points,
+                    knee,
+                    cap_percent: None,
+                }))
+            };
+            assert_eq!(with(auto(1 << 40, 0, false)).report.synthesized, 0);
+            let unlimited = with(auto(0, 0, false)).report.budget.unwrap();
+            let some = with(auto(0, 0, true)).report.budget.unwrap();
+            assert_eq!(unlimited.curve, some.curve);
+            assert!(some.chosen <= unlimited.chosen);
             for m in [
                 pct(5, 0, None),
                 pct(5, 1, None),
                 pct(50, 2, Some(1)),
                 pct(200, 4, None),
+                Some(MaxMembers::Auto(super::budget::Auto::DEFAULT)),
+                auto(0, 0, true),
+                auto(1024, 100, false),
             ] {
                 turbonop_par::set_limit(1);
                 let one = with(m);

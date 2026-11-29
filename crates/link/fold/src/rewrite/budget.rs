@@ -52,6 +52,84 @@ pub enum MaxMembers {
         floor: u64,
         cap: Option<u64>,
     },
+    /// By profitability ([`Auto`]): members are chosen in order of what
+    /// each saves next, while it saves enough.
+    Auto(Auto),
+}
+
+/// `--max-members=auto`'s rule: the greedy choice (members in order of
+/// their estimated net saving next, which only falls) stops at the first
+/// member that would save less than `min_bytes`, or less than `basis_points`
+/// per ten thousand of what every member the choice would make saves in
+/// all (the library's achievable saving, by the estimate), or at the knee
+/// of the cumulative saving (`knee`: the farthest point from the chord
+/// from nothing to everything, after the other two cuts), or after
+/// `cap_percent` per hundred of the library's members; whichever comes
+/// first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Auto {
+    pub min_bytes: u64,
+    pub basis_points: u64,
+    pub knee: bool,
+    pub cap_percent: Option<u64>,
+}
+
+impl Auto {
+    /// The default rule (`--max-members=auto`).
+    pub const DEFAULT: Auto = Auto {
+        min_bytes: 64 * 1024,
+        basis_points: 50,
+        knee: false,
+        cap_percent: Some(100),
+    };
+
+    /// How many of the chosen members, whose gains (in order) are `gains`,
+    /// to keep, in a library of `members` members.
+    pub fn cut(&self, gains: &[i64], members: usize) -> usize {
+        let total: i128 = gains.iter().map(|&g| i128::from(g.max(0))).sum();
+        let relative = total * i128::from(self.basis_points) / 10_000;
+        let least = relative.max(i128::from(self.min_bytes));
+        let mut k = gains
+            .iter()
+            .take_while(|&&g| i128::from(g) >= least)
+            .count();
+        if let Some(p) = self.cap_percent {
+            k = k.min(
+                MaxMembers::Percent {
+                    percent: p,
+                    floor: 0,
+                    cap: None,
+                }
+                .limit(members),
+            );
+        }
+        if self.knee {
+            k = k.min(knee(&gains[..k]));
+        }
+        k
+    }
+}
+
+/// The knee of the cumulative sum of `gains` (each positive, falling): the
+/// count k farthest above the chord from (0, 0) to (n, sum), in units
+/// normalized to it (Kneedle); the first such k.
+pub fn knee(gains: &[i64]) -> usize {
+    let n = gains.len();
+    let total: i128 = gains.iter().map(|&g| i128::from(g.max(0))).sum();
+    if n < 2 || total == 0 {
+        return n;
+    }
+    // (y_k / total - k / n), compared as y_k * n - k * total, exactly.
+    let (mut best, mut at, mut y) = (0i128, n, 0i128);
+    for (k, &g) in gains.iter().enumerate() {
+        y += i128::from(g.max(0));
+        let d = y * n as i128 - (k as i128 + 1) * total;
+        if d > best {
+            best = d;
+            at = k + 1;
+        }
+    }
+    at
 }
 
 impl MaxMembers {
@@ -70,6 +148,15 @@ impl MaxMembers {
                     .min(cap.map_or(u128::MAX, u128::from));
                 usize::try_from(n).unwrap_or(usize::MAX)
             }
+            MaxMembers::Auto(a) => match a.cap_percent {
+                Some(p) => MaxMembers::Percent {
+                    percent: p,
+                    floor: 0,
+                    cap: None,
+                }
+                .limit(members),
+                None => usize::MAX,
+            },
         }
     }
 }
@@ -87,7 +174,7 @@ const PAIRS: usize = 256;
 const ROUNDS: usize = 4;
 
 /// What [`choose`] did, for `--stats`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     /// The limit.
     pub limit: u64,
@@ -107,6 +194,10 @@ pub struct Stats {
     /// with it (all but one copy, each copy's own saving).
     pub estimate_before: i64,
     pub estimate_after: i64,
+    /// The greedy choice's estimated net saving of each member it would
+    /// make with no limit, in order (the first round's): the curve the
+    /// limit and `auto`'s rule cut.
+    pub curve: Vec<i64>,
 }
 
 /// A set of members (sorted member indices) in an environment and debug
@@ -201,9 +292,11 @@ pub(super) fn choose(
     parsed: &[Parsed<'_>],
     synths: Vec<Synth>,
     pending: Vec<Pending>,
-    limit: usize,
+    max: MaxMembers,
+    members: usize,
     min_saving: i64,
 ) -> (Vec<Synth>, Vec<Pending>, Vec<Pending>, Stats) {
+    let limit = max.limit(members);
     let mut stats = Stats {
         limit: limit as u64,
         before: synths.len() as u64,
@@ -327,15 +420,27 @@ pub(super) fn choose(
     let mut excluded = vec![false; candidates.len()];
     let mut chosen: Vec<u32> = Vec::new();
     let mut best: Vec<Option<u32>> = Vec::new();
-    for _ in 0..ROUNDS {
-        chosen = greedy(
+    for round in 0..ROUNDS {
+        // The whole choice, then its first members: as many as the limit
+        // or the rule allows (the choice is the same up to any count).
+        let all = greedy(
             &nodes,
             &candidates,
             &rigid_weight,
             &excluded,
-            limit,
+            usize::MAX,
             min_saving,
         );
+        let gains: Vec<i64> = all.iter().map(|&(_, g)| g).collect();
+        let k = match max {
+            MaxMembers::Auto(a) => a.cut(&gains, members),
+            _ => limit,
+        }
+        .min(all.len());
+        if round == 0 {
+            stats.curve = gains;
+        }
+        chosen = all[..k].iter().map(|&(c, _)| c).collect();
         best = assign(&nodes, &candidates, &chosen);
         // What each chosen set saves with the groups it was given.
         let mut value: HashMap<u32, i64> = HashMap::default();
@@ -425,7 +530,8 @@ pub(super) fn choose(
 
 /// The lazy greedy choice: at most `limit` candidates, each the one that
 /// gains the most next, while that is at least `min_saving` over its
-/// estimated cost.
+/// estimated cost, with each one's gain (net of that cost) when chosen:
+/// they only fall.
 fn greedy(
     nodes: &[Node],
     candidates: &[Candidate],
@@ -433,7 +539,7 @@ fn greedy(
     excluded: &[bool],
     limit: usize,
     min_saving: i64,
-) -> Vec<u32> {
+) -> Vec<(u32, i64)> {
     // Each node's level: the copies (less one) its groups save so far.
     let mut level: Vec<i64> = vec![0; nodes.len()];
     let gain = |c: usize, level: &[i64]| -> i64 {
@@ -467,7 +573,7 @@ fn greedy(
         if now < min_saving {
             break;
         }
-        chosen.push(c);
+        chosen.push((c, now));
         let cand = &candidates[c as usize];
         let len = cand.key.members.len() as i64;
         for &n in &cand.supersets {

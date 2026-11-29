@@ -150,3 +150,16 @@ the real tool is here (lib.exe by vswhere, GNU `ar` on PATH, LLVM's tools
 from `LLVM_BIN`), with the tool's; CI's `turbolib-defaults` job runs it
 with the runner's lib.exe and GNU `ar`. `cargo test` compares with the
 committed archives alone (`apps/turbolib/src/defaults.rs`).
+
+## `budget`: `--max-members` and merging synthesized members (2.9)
+
+`run.py <turbolib.exe>` folds p1.cpp to p5.cpp (inline functions held by
+nested sets of members; their initializers in i1.cpp to i5.cpp) at several
+`--max-members` budgets, checks each with `turbolib verify`, and links
+seven programs against each with link.exe and lld-link, `/OPT:REF` and
+`/OPT:NOREF`: the output, the original members loaded and their order
+(`/VERBOSE`), and `compare-images` must match lib.exe's library's. Then
+`merge/` shows what a synthesized member holding two giver sets' COMDATs
+would do (hand-made, as objects): an unresolved reference, an extra member
+loaded with its initializer, the extra code kept under `/OPT:NOREF`, and a
+member that no longer loads. The plan's 2.9 has the results.

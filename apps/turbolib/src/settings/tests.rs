@@ -396,3 +396,58 @@ fn a_named_member_budget_wins_over_compact() {
     // Folding nothing, compact implies no budget either.
     assert_eq!(read("", &["compact", "fold=none"], c).max_members, None);
 }
+
+/// `max-members=auto` and its rule's words.
+#[test]
+fn max_members_auto() {
+    use turbonop_fold::rewrite::budget::{Auto, MaxMembers};
+    let get = |o: &str| {
+        let mut s = Settings::default();
+        s.apply(o).map(|()| s.max_members)
+    };
+    assert_eq!(
+        get("max-members=auto"),
+        Ok(Some(MaxMembers::Auto(Auto::DEFAULT)))
+    );
+    assert_eq!(
+        get("MAX-MEMBERS=Auto"),
+        Ok(Some(MaxMembers::Auto(Auto::DEFAULT)))
+    );
+    assert_eq!(
+        get("max-members=auto,min=16k,rel=0.25%,cap=none,knee"),
+        Ok(Some(MaxMembers::Auto(Auto {
+            min_bytes: 16 * 1024,
+            basis_points: 25,
+            knee: true,
+            cap_percent: None,
+        })))
+    );
+    assert_eq!(
+        get("max-members=auto,min=1m,rel=1%,cap=200%"),
+        Ok(Some(MaxMembers::Auto(Auto {
+            min_bytes: 1 << 20,
+            basis_points: 100,
+            knee: false,
+            cap_percent: Some(200),
+        })))
+    );
+    assert_eq!(
+        get("max-members=auto,rel=.5%,min=0"),
+        Ok(Some(MaxMembers::Auto(Auto {
+            min_bytes: 0,
+            basis_points: 50,
+            ..Auto::DEFAULT
+        })))
+    );
+    for bad in [
+        "max-members=auto,",
+        "max-members=auto,min=",
+        "max-members=auto,rel=1",
+        "max-members=auto,rel=0.125%",
+        "max-members=auto,cap=5",
+        "max-members=auto,foo",
+        "max-members=autox",
+    ] {
+        assert!(get(bad).is_err(), "{bad}");
+    }
+}

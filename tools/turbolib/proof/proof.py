@@ -547,6 +547,48 @@ def static_libraries(build_dir):
     return out
 
 
+def members(a):
+    """Each library's members in two builds (lib.exe /LIST, the real
+    lib.exe's): their counts, the other's synthesized members
+    (turbolib*.obj), and that count as a share of the base's members,
+    against --budget (a fraction). Exits 1 if any library is over it."""
+    env = vs_env()
+    lib_exe = tool("lib.exe", env)
+
+    def listing(path):
+        out = subprocess.run([lib_exe, "/nologo", "/list", path], env=env, capture_output=True,
+                             text=True, errors="replace").stdout
+        return [l.strip() for l in out.splitlines() if l.strip()]
+
+    rows, over = [], []
+    for lib in static_libraries(a.base):
+        b, o = os.path.join(a.base, lib), os.path.join(a.other, lib)
+        if not (os.path.exists(b) and os.path.exists(o)):
+            continue
+        bm, om = listing(b), listing(o)
+        synth = sum(1 for m in om if os.path.basename(m).lower().startswith("turbolib"))
+        share = synth / len(bm) if bm else 0
+        r = {"library": lib, "base_members": len(bm), "other_members": len(om),
+             "synthesized": synth, "share": round(share, 4),
+             "base_bytes": os.path.getsize(b), "other_bytes": os.path.getsize(o)}
+        rows.append(r)
+        if share > a.budget:
+            over.append(r)
+    folded = [r for r in rows if r["synthesized"]]
+    print(f"{len(rows)} libraries, {len(folded)} with synthesized members, "
+          f"{sum(r['synthesized'] for r in rows)} synthesized in all; base members "
+          f"{sum(r['base_members'] for r in rows)}, other {sum(r['other_members'] for r in rows)}; "
+          f"largest share {max((r['share'] for r in rows), default=0):.3f}; "
+          f"{len(over)} over {a.budget}")
+    for r in sorted(rows, key=lambda r: -r["share"])[:10]:
+        print(f"  {r['library']:45} {r['base_members']:6} -> {r['other_members']:6}, "
+              f"{r['synthesized']:5} synthesized ({r['share']:.3f})")
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump(rows, f, indent=1)
+    sys.exit(1 if over else 0)
+
+
 def libtimes(a):
     """Each library's archiver step in two builds (.ninja_log), side by
     side: seconds, their ratio, and the libraries' sizes; the largest
@@ -836,6 +878,11 @@ def main():
     at.add_argument("--top", type=int, default=20)
     at.add_argument("--runs", type=int, default=3)
     at.add_argument("--json")
+    mb = sub.add_parser("members")
+    mb.add_argument("base")
+    mb.add_argument("other")
+    mb.add_argument("--budget", type=float, default=0.5)
+    mb.add_argument("--json")
     lt = sub.add_parser("libtimes")
     lt.add_argument("base")
     lt.add_argument("other")
@@ -915,7 +962,7 @@ def main():
                 if v == "fail":
                     print(f"  FAIL {t}")
         return
-    {"configure": configure, "clone": clone, "build": build, "relink": relink, "link-noinc": link_noinc, "libtimes": libtimes, "archive-times": archive_times, "test": test,
+    {"configure": configure, "clone": clone, "build": build, "relink": relink, "link-noinc": link_noinc, "libtimes": libtimes, "members": members, "archive-times": archive_times, "test": test,
      "stats": stats,
      "measure": measure, "compare": compare}[a.cmd](a)
 

@@ -2120,7 +2120,7 @@ fn default_program(
         }
         return Ok(None);
     }
-    let pe = Image::parse(&map).is_ok_and(|i| i.pe().is_some());
+    let pe = Image::parse(&map).is_ok_and(|i| i.coff().is_some());
     if options.map.is_some() {
         // (A PE image's map is a model; a Unix linker's labels the data
         // sources.)

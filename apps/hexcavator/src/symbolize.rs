@@ -355,7 +355,7 @@ fn frames_at(m: &mut Module<'_>, at: Address, ret: bool, demangler: &mut Demangl
         .as_mut()
         .map(|l| l.frames(look))
         .unwrap_or_default();
-    if frames.is_empty() && !(m.locator.is_some() && m.image.pe().is_some()) {
+    if frames.is_empty() && !(m.locator.is_some() && m.image.coff().is_some()) {
         frames.extend(image_symbol(m, look));
     }
     frames

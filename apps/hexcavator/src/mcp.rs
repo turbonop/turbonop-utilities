@@ -74,7 +74,7 @@ impl Loaded {
         let object = image
             .as_ref()
             .is_none_or(|i| i.kind() != turbonop_image::Kind::Linked);
-        let pe = image.as_ref().is_some_and(|i| i.pe().is_some());
+        let pe = image.as_ref().is_some_and(|i| i.coff().is_some());
         let format = image.as_ref().map(Image::format);
         Ok(Self {
             path: path.to_path_buf(),

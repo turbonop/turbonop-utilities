@@ -831,7 +831,7 @@ fn info_json(path: &str) -> serde_json::Value {
     let coff = image.is_none() && size::is_object_input(data);
     let format = match &image {
         _ if archive => "archive",
-        Some(turbonop_image::Image::Pe(_)) => "pe",
+        Some(turbonop_image::Image::Pe(_) | turbonop_image::Image::CoffObject(_)) => "pe",
         Some(turbonop_image::Image::Elf(_)) => "elf",
         Some(turbonop_image::Image::MachO(_)) => "macho",
         Some(turbonop_image::Image::Wasm(_)) => "wasm",

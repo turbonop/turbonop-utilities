@@ -196,7 +196,7 @@ pub fn find_debug_file(
         }
     }
     // (PE images name PDBs; the others' debug information is DWARF.)
-    let what = if image.pe().is_some() {
+    let what = if image.coff().is_some() {
         "PDB"
     } else {
         "debug information"

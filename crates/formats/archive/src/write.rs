@@ -640,7 +640,7 @@ enum Padding {
 /// Appends a table member: its header, `body`, and its padding.
 fn push_table(out: &mut Vec<u8>, name: &[u8], fields: &Fields, body: &[u8], pad: Padding) {
     push_table_with(out, name, fields, body.len(), pad, |out| {
-        out.extend_from_slice(body)
+        out.extend_from_slice(body);
     });
 }
 

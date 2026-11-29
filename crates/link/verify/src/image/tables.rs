@@ -3,10 +3,10 @@
 //! `/guard` tables, and the unwind data, function by function.
 
 use turbonop_core::Rva;
-use turbonop_pe::exception::RuntimeFunction;
-use turbonop_pe::exports::ExportTarget;
-use turbonop_pe::imports::ImportName;
-use turbonop_pe::load_config::field;
+use turbonop_pe_image::exception::RuntimeFunction;
+use turbonop_pe_image::exports::ExportTarget;
+use turbonop_pe_image::imports::ImportName;
+use turbonop_pe_image::load_config::field;
 
 use super::bytes::{self, Isa, Side};
 use super::program::Linked;
@@ -139,15 +139,7 @@ fn table(p: &Linked<'_>, first: &[u8], last: &[u8]) -> Option<Vec<String>> {
             .map(|l| l.rva)
     };
     let (start, end) = (find(first)?, find(last)?);
-    let width = if p
-        .pe
-        .optional_header()
-        .is_some_and(turbonop_pe::OptionalHeader::is_64)
-    {
-        8
-    } else {
-        4
-    };
+    let width = if p.pe.optional_header().is_64() { 8 } else { 4 };
     let bytes = p.bytes(start, end.checked_sub(start)?);
     Some(
         bytes
@@ -201,7 +193,7 @@ pub(crate) fn initializers(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
 
 /// Every load configuration field: equal, or (pointer-sized fields) both
 /// naming the same thing.
-const LOAD_CONFIG: &[(&str, turbonop_pe::load_config::Field)] = &[
+const LOAD_CONFIG: &[(&str, turbonop_pe_image::load_config::Field)] = &[
     ("Size", field::SIZE),
     ("TimeDateStamp", field::TIME_DATE_STAMP),
     ("MajorVersion", field::MAJOR_VERSION),
@@ -358,20 +350,21 @@ pub(crate) fn load_config(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
             });
         }
     }
-    let guard = |c: &turbonop_pe::LoadConfig<'_>, p: &Linked<'_>, which: usize| -> Vec<String> {
-        let t = match which {
-            0 => c.guard_cf_functions(),
-            1 => c.guard_address_taken_iat_entries(),
-            2 => c.guard_long_jump_targets(),
-            _ => c.guard_eh_continuations(),
+    let guard =
+        |c: &turbonop_pe_image::LoadConfig<'_>, p: &Linked<'_>, which: usize| -> Vec<String> {
+            let t = match which {
+                0 => c.guard_cf_functions(),
+                1 => c.guard_address_taken_iat_entries(),
+                2 => c.guard_long_jump_targets(),
+                _ => c.guard_eh_continuations(),
+            };
+            let mut v: Vec<String> = t
+                .iter()
+                .map(|e| format!("{} (flags {:#x})", rva_name(p, e.rva.get()), e.flags))
+                .collect();
+            v.sort();
+            v
         };
-        let mut v: Vec<String> = t
-            .iter()
-            .map(|e| format!("{} (flags {:#x})", rva_name(p, e.rva.get()), e.flags))
-            .collect();
-        v.sort();
-        v
-    };
     for (which, what) in [
         "CFG function table entries",
         "CFG address-taken IAT entries",
@@ -389,7 +382,7 @@ pub(crate) fn load_config(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
             rep,
         );
     }
-    let seh = |c: &turbonop_pe::LoadConfig<'_>, p: &Linked<'_>| -> Vec<String> {
+    let seh = |c: &turbonop_pe_image::LoadConfig<'_>, p: &Linked<'_>| -> Vec<String> {
         let mut v: Vec<String> = c
             .safe_seh_handlers()
             .iter()
@@ -457,7 +450,7 @@ fn unwinds(p: &Linked<'_>) -> Vec<Unwind> {
                     Err(unwind)
                 } else {
                     let (size, _) =
-                        turbonop_pe::exception::arm_xdata_extent(&p.pe, Rva(unwind), false)?;
+                        turbonop_pe_image::exception::arm_xdata_extent(&p.pe, Rva(unwind), false)?;
                     Ok((unwind, size))
                 };
                 Some(Unwind {

@@ -749,7 +749,7 @@ fn changes_to_an_original_members_other_parts_are_caught() {
         .iter_mut()
         .find(|s| {
             (s.name == b".bss" || s.name == b".data")
-                && s.characteristics & turbonop_pe::consts::section_characteristics::LNK_COMDAT == 0
+                && s.characteristics & turbonop_coff::section_characteristics::LNK_COMDAT == 0
         })
         .unwrap();
     data.characteristics ^= 0x0040_0000;

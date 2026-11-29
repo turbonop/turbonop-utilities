@@ -365,7 +365,7 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
         .iter_mut()
         .find(|s| {
             (s.name == b".bss" || s.name == b".data")
-                && s.characteristics & turbonop_pe::consts::section_characteristics::LNK_COMDAT == 0
+                && s.characteristics & turbonop_coff::section_characteristics::LNK_COMDAT == 0
         })
         .unwrap();
     data.characteristics ^= 0x0040_0000;
@@ -399,7 +399,7 @@ fn flip_first_byte(
 #[test]
 fn full_catches_other_bytes_that_links_leaves_out() {
     let lib = fixture("verify.lib");
-    let comdat = turbonop_pe::consts::section_characteristics::LNK_COMDAT;
+    let comdat = turbonop_coff::section_characteristics::LNK_COMDAT;
     // A moved COMDAT whose synthesized copy has other bytes, of the same
     // size and with the same recorded checksum.
     let mut m = folded();

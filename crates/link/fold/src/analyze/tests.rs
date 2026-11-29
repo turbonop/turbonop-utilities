@@ -40,7 +40,7 @@ fn the_same_object_twice_folds_completely() {
     };
     let expected: u64 = facts
         .iter()
-        .filter(|u| u.selection != comdat_select::NODUPLICATES)
+        .filter(|u| u.selection != ComdatSelection::NODUPLICATES)
         .map(|u| u.bytes.total())
         .sum();
     assert_eq!(c.saved[0].total(), expected);

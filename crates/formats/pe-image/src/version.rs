@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use turbonop_core::Rva;
 use turbonop_core::{u16_le_at, u32_le_at};
 
-use crate::PeFile;
+use crate::ImageFile;
 use crate::resources::{ResourceName, ResourceTarget, resource_type};
 
 /// `VS_FIXEDFILEINFO`.
@@ -254,7 +254,7 @@ impl<'a> Node<'a> {
     }
 }
 
-impl PeFile<'_> {
+impl ImageFile<'_> {
     /// The image's version resource (the first of type `RT_VERSION`).
     pub fn version_info(&self) -> Option<VersionInfo> {
         let root = self.resource_root()?;

@@ -505,7 +505,7 @@ fn archive(mut members: Vec<Member>) -> Vec<u8> {
 mod tests {
     use super::*;
     use turbonop_archive::Archive;
-    use turbonop_pe::import_object::{ImportObject, ImportType};
+    use turbonop_coff_object::import_object::{ImportObject, ImportType};
 
     #[test]
     fn readable_by_the_archive_reader() {

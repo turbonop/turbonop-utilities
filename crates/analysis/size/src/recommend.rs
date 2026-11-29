@@ -99,7 +99,7 @@ impl Toolchain {
             }
         } else if image.wasm().is_some() {
             Toolchain::Wasm
-        } else if let Some(pe) = image.pe() {
+        } else if let Some(pe) = image.coff() {
             let gnu = match debug {
                 Some(d) => d.pdb().is_none(),
                 None => {

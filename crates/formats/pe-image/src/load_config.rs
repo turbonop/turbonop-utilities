@@ -8,8 +8,10 @@
 
 use turbonop_core::{Reader, Rva, U32Le, Va};
 
-use crate::PeFile;
-use crate::consts::{directory, machine};
+use crate::ImageFile;
+use turbonop_coff::Machine;
+
+use crate::consts::directory;
 
 /// A load config field's position: (offset in PE32, offset in PE32+, width).
 /// A width of 0 means pointer-sized (4 or 8 bytes).
@@ -119,17 +121,17 @@ pub mod guard_entry {
 /// The load configuration directory.
 #[derive(Clone, Copy, Debug)]
 pub struct LoadConfig<'data> {
-    file: PeFile<'data>,
+    file: ImageFile<'data>,
     /// The structure, cut to the size it declares.
     data: &'data [u8],
     is_64: bool,
 }
 
 impl<'data> LoadConfig<'data> {
-    pub(crate) fn parse(file: &PeFile<'data>) -> Option<Self> {
+    pub(crate) fn parse(file: &ImageFile<'data>) -> Option<Self> {
         let dir = file.data_directory(directory::LOAD_CONFIG)?;
         let rva = Rva(dir.virtual_address.get());
-        let is_64 = file.optional_header()?.is_64();
+        let is_64 = file.optional_header().is_64();
         // The structure's own size field wins over the directory's size
         // (which old linkers set to 0x40 for x86 regardless).
         let size = u32::from_le_bytes(file.bytes_at_rva(rva, 4).ok()?.try_into().ok()?);
@@ -143,7 +145,7 @@ impl<'data> LoadConfig<'data> {
 
     /// The image this load config belongs to.
     #[inline]
-    pub fn file(&self) -> PeFile<'data> {
+    pub fn file(&self) -> ImageFile<'data> {
         self.file
     }
 
@@ -321,7 +323,7 @@ impl GuardTable<'_> {
 /// `IMAGE_VOLATILE_METADATA`.
 #[derive(Clone, Copy, Debug)]
 pub struct VolatileMetadata<'data> {
-    file: PeFile<'data>,
+    file: ImageFile<'data>,
     data: &'data [u8],
 }
 
@@ -398,7 +400,7 @@ pub struct CodeRange {
     pub kind: CodeKind,
 }
 
-impl<'data> PeFile<'data> {
+impl<'data> ImageFile<'data> {
     /// The load configuration directory.
     pub fn load_config(&self) -> Option<LoadConfig<'data>> {
         LoadConfig::parse(self)
@@ -407,7 +409,7 @@ impl<'data> PeFile<'data> {
     /// Whether the image is an ARM64EC or ARM64X hybrid: an x64 or ARM64
     /// image with ARM64EC metadata.
     pub fn is_arm64ec(&self) -> bool {
-        matches!(self.machine(), machine::AMD64 | machine::ARM64)
+        matches!(self.machine(), Machine::AMD64 | Machine::ARM64)
             && self
                 .load_config()
                 .is_some_and(|c| c.get(field::CHPE_METADATA_POINTER).is_some_and(|p| p != 0))
@@ -479,7 +481,7 @@ pub mod chpe_x86 {
 /// whose number depends on the version.
 #[derive(Clone, Copy, Debug)]
 pub struct HybridMetadata<'data> {
-    file: PeFile<'data>,
+    file: ImageFile<'data>,
     data: &'data [u8],
     x86: bool,
 }
@@ -492,7 +494,7 @@ impl<'data> HybridMetadata<'data> {
             .filter(|&v| v != 0)?;
         let rva = file.va_to_rva(Va(va))?;
         let version = u32::from_le_bytes(file.bytes_at_rva(rva, 4).ok()?.try_into().ok()?);
-        let x86 = matches!(file.machine(), machine::I386 | machine::CHPE_X86);
+        let x86 = matches!(file.machine(), Machine::I386 | Machine::CHPE_X86);
         let count = if x86 {
             chpe_x86::field_count(version)
         } else {
@@ -600,7 +602,7 @@ impl<'data> HybridMetadata<'data> {
 /// `IMAGE_ENCLAVE_CONFIG32/64`: the configuration of a VBS enclave image.
 #[derive(Clone, Copy, Debug)]
 pub struct EnclaveConfig<'data> {
-    file: PeFile<'data>,
+    file: ImageFile<'data>,
     data: &'data [u8],
     is_64: bool,
 }

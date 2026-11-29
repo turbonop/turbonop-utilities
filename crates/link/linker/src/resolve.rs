@@ -28,8 +28,8 @@
 use std::path::{Path, PathBuf};
 
 use turbonop_archive::Archive;
+use turbonop_coff_object::import_object::{ImportObject, ImportType};
 use turbonop_hash::{Map, Set};
-use turbonop_pe::import_object::{ImportObject, ImportType};
 
 use crate::config::{Config, NoDefaultLib};
 use crate::object::{Object, Selection, SymbolKind};
@@ -269,7 +269,7 @@ pub fn identify(data: &[u8]) -> InputKind {
         InputKind::Library
     } else if ImportObject::is_import_object(data) {
         InputKind::Import
-    } else if turbonop_pe::ltcg::LtcgObject::is_ltcg(data) {
+    } else if turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data) {
         InputKind::Ltcg
     } else if data.len() >= 32 && data[..8] == [0, 0, 0, 0, 0x20, 0, 0, 0] {
         InputKind::Resources

@@ -46,16 +46,16 @@ fn the_fixtures_descriptors() {
         let tool = if llvm { Tool::LlvmLib } else { Tool::LibExe };
         // The library's machine: the import objects' (ARM64X if there are
         // ARM64EC and ARM64 ones).
-        let machines: Vec<u16> = members[3..]
+        let machines: Vec<Machine> = members[3..]
             .iter()
-            .map(|m| u16::from_le_bytes([m.data[6], m.data[7]]))
+            .map(|m| Machine(u16::from_le_bytes([m.data[6], m.data[7]])))
             .collect();
-        let m = if machines.contains(&machine::ARM64EC) && machines.contains(&machine::ARM64) {
-            machine::ARM64X
+        let m = if machines.contains(&Machine::ARM64EC) && machines.contains(&Machine::ARM64) {
+            Machine::ARM64X
         } else if let Some(&m) = machines.first() {
             m
         } else {
-            u16::from_le_bytes([members[0].data[0], members[0].data[1]])
+            Machine(u16::from_le_bytes([members[0].data[0], members[0].data[1]]))
         };
         let d = Descriptors {
             machine: m,
@@ -98,7 +98,7 @@ fn brepro_stamps_of_import_objects() {
 #[test]
 fn symbols() {
     let d = Descriptors {
-        machine: machine::AMD64,
+        machine: Machine::AMD64,
         dll: b"foo.bar.dll",
         stem: b"foo.bar",
         tool: Tool::LibExe,

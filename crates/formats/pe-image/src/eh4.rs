@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use turbonop_core::Rva;
 
-use crate::PeFile;
+use crate::ImageFile;
 
 /// Bounds the entries read from one table (input is untrusted).
 const MAX_ENTRIES: u32 = 0x10_0000;
@@ -40,7 +40,7 @@ pub fn compressed(bytes: &[u8]) -> Option<(u32, u32)> {
 
 /// A cursor over image bytes by RVA.
 struct Cursor<'a, 'data> {
-    file: &'a PeFile<'data>,
+    file: &'a ImageFile<'data>,
     start: u32,
     at: u32,
 }
@@ -187,7 +187,7 @@ pub struct Segment4 {
     pub ip_map: Rva,
 }
 
-impl<'data> PeFile<'data> {
+impl<'data> ImageFile<'data> {
     fn cursor(&self, rva: Rva) -> Cursor<'_, 'data> {
         Cursor {
             file: self,

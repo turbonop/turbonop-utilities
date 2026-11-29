@@ -8,8 +8,10 @@
 
 use turbonop_core::{Reader, Rva};
 
-use crate::PeFile;
-use crate::consts::{directory, machine};
+use crate::ImageFile;
+use turbonop_coff::Machine;
+
+use crate::consts::directory;
 use crate::load_config::CodeKind;
 
 /// One `.pdata` entry.
@@ -43,7 +45,7 @@ impl RuntimeFunction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PdataEntry {
     /// The entry's offset from the start of the table (both tables, for
-    /// hybrid images; see [`PeFile::runtime_functions`]).
+    /// hybrid images; see [`ImageFile::runtime_functions`]).
     pub offset: u32,
     /// The entry's own RVA.
     pub rva: Rva,
@@ -53,7 +55,7 @@ pub struct PdataEntry {
     pub function: RuntimeFunction,
 }
 
-impl<'data> PeFile<'data> {
+impl<'data> ImageFile<'data> {
     /// The exception directory's raw bytes.
     pub fn pdata(&self) -> &'data [u8] {
         self.data_directory(directory::EXCEPTION)
@@ -87,9 +89,9 @@ impl<'data> PeFile<'data> {
             .data_directory(directory::EXCEPTION)
             .map_or(0, |d| d.virtual_address.get());
         let fixed = match self.machine() {
-            machine::ARM64 | machine::ARM64EC | machine::ARM64X | machine::ARMNT => Some(false),
-            machine::AMD64 if hybrid.is_none() => Some(true),
-            machine::AMD64 => None,
+            Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X | Machine::ARMNT => Some(false),
+            Machine::AMD64 if hybrid.is_none() => Some(true),
+            Machine::AMD64 => None,
             _ => Some(true),
         };
         let is_x64 = move |begin: Rva| {
@@ -101,7 +103,7 @@ impl<'data> PeFile<'data> {
             })
         };
         let extra_len = u32::try_from(extra.len()).unwrap_or(u32::MAX);
-        let arm64x = self.machine() == machine::ARM64 && hybrid.is_some();
+        let arm64x = self.machine() == Machine::ARM64 && hybrid.is_some();
         let pdata = self.pdata();
         let pdata_len = u32::try_from(pdata.len()).unwrap_or(u32::MAX);
         // (data, its RVA, offset of its first entry, all x64 / all ARM / by
@@ -200,7 +202,7 @@ pub struct X64UnwindInfo<'data> {
     pub codes: &'data [u8],
     /// The RVA after the codes: the handler, or the chained entry.
     tail: Rva,
-    file: PeFile<'data>,
+    file: ImageFile<'data>,
 }
 
 /// One decoded x64 unwind operation.
@@ -398,7 +400,7 @@ impl X64UnwindInfo<'_> {
 /// scopes, unwind codes, and the handler RVA if it has one), and the
 /// handler's RVA. The two differ only in how the first word packs the
 /// epilog count and code words.
-pub fn arm_xdata_extent(file: &PeFile<'_>, rva: Rva, arm32: bool) -> Option<(u32, Option<Rva>)> {
+pub fn arm_xdata_extent(file: &ImageFile<'_>, rva: Rva, arm32: bool) -> Option<(u32, Option<Rva>)> {
     let word = |at: u32| -> Option<u32> {
         Some(u32::from_le_bytes(
             file.bytes_at_rva(Rva(at), 4).ok()?.try_into().ok()?,
@@ -507,7 +509,7 @@ pub struct Arm64EpilogScope {
 }
 
 impl<'data> Arm64Xdata<'data> {
-    pub fn parse(file: &PeFile<'data>, rva: Rva) -> Option<Self> {
+    pub fn parse(file: &ImageFile<'data>, rva: Rva) -> Option<Self> {
         let first = u32::from_le_bytes(file.bytes_at_rva(rva, 4).ok()?.try_into().ok()?);
         let mut function_length = (first & 0x3_FFFF) * 4;
         let version = ((first >> 18) & 3) as u8;

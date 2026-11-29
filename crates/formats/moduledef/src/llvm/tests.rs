@@ -22,15 +22,15 @@ fn the_fixtures() {
         (
             "def-x64_llvm-x64-llvm.lib",
             "x64_llvm",
-            machine::AMD64,
+            Machine::AMD64,
             None,
         ),
-        ("def-x86-x86-llvm.lib", "x86", machine::I386, None),
-        ("def-ec2-arm64ec-llvm.lib", "ec2", machine::ARM64EC, None),
+        ("def-x86-x86-llvm.lib", "x86", Machine::I386, None),
+        ("def-ec2-arm64ec-llvm.lib", "ec2", Machine::ARM64EC, None),
         (
             "def-ec-arm64x-llvm.lib",
             "ec",
-            machine::ARM64X,
+            Machine::ARM64X,
             Some("native"),
         ),
     ];
@@ -39,7 +39,7 @@ fn the_fixtures() {
         let d = parse(&def(name), m).unwrap();
         let (n, out) = match native {
             Some(n) => {
-                let n = parse(&def(n), machine::ARM64).unwrap();
+                let n = parse(&def(n), Machine::ARM64).unwrap();
                 let out = n.output_file.clone();
                 (n.exports, out)
             }
@@ -57,7 +57,7 @@ fn the_fixtures() {
 fn grammar() {
     let d = parse(
         b"LIBRARY \"a b\" BASE = 0x10\nEXPORTS\n  f = g @3 NONAME DATA ; c\n  h == i\n  j EXPORTAS k\n  @fast@4\n  m @ 5\n  n\n  @bad\nHEAPSIZE 010, 0b11\nVERSION 2.7\n",
-        machine::AMD64,
+        Machine::AMD64,
     )
     .unwrap();
     assert_eq!(d.output_file, b"a b.dll");
@@ -82,17 +82,17 @@ fn grammar() {
     // "n", then "@bad", which isn't an ordinal: the next export.
     assert_eq!((&e[5].name[..], &e[6].name[..]), (&b"n"[..], &b"@bad"[..]));
     // Keywords only in capitals; others are errors at the top.
-    assert!(parse(b"exports\n f\n", machine::AMD64).is_err());
-    assert!(parse(b"DESCRIPTION x\n", machine::AMD64).is_err());
+    assert!(parse(b"exports\n f\n", Machine::AMD64).is_err());
+    assert!(parse(b"DESCRIPTION x\n", Machine::AMD64).is_err());
     // A keyword ends EXPORTS: DATA alone is then an unknown directive.
     assert_eq!(
-        parse(b"EXPORTS\n DATA\n", machine::AMD64),
+        parse(b"EXPORTS\n DATA\n", Machine::AMD64),
         Err(LlvmParseError("unknown directive: DATA".into()))
     );
     // x86's underscores.
     let d = parse(
         b"EXPORTS\n f\n _g@4\n ?h@@YAXXZ\n a=b\n c=x.y\n",
-        machine::I386,
+        Machine::I386,
     )
     .unwrap();
     let names: Vec<(&[u8], &[u8])> = d
@@ -137,7 +137,7 @@ fn paths() {
 /// `turbonop-coff-object` as written.
 #[test]
 fn weak_externals() {
-    let o = weak_external(b"b", b"a", true, machine::AMD64);
+    let o = weak_external(b"b", b"a", true, Machine::AMD64);
     assert_eq!(o.len(), 20 + 40 + 5 * 18 + 4 + 8 + 8);
     let parsed = turbonop_coff_object::Object::parse(&o).unwrap();
     assert_eq!(parsed.symbols.len(), 4);

@@ -23,7 +23,7 @@ turbonop-macho-object.workspace = true
 turbonop-hash.workspace = true
 turbonop-par.workspace = true
 turbonop-pdb.workspace = true
-turbonop-pe.workspace = true
+turbonop-pe-image.workspace = true
 turbonop-x86.workspace = true
 
 [lints]

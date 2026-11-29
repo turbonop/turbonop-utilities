@@ -16,10 +16,11 @@
 //! symbol at or before them.
 
 use turbonop_archive::{Archive, MemberKind};
+use turbonop_coff::section_characteristics as scn;
+use turbonop_coff::{CoffSymbol, ComdatSelection};
+use turbonop_coff_object::ObjectFile;
+use turbonop_coff_object::import_object::ImportObject;
 use turbonop_core::Result;
-use turbonop_pe::consts::section_characteristics as scn;
-use turbonop_pe::import_object::ImportObject;
-use turbonop_pe::{CoffSymbol, PeFile, comdat_select};
 
 use crate::rangemap::{DualMap, Label, Labels};
 use crate::sources::{Maps, Source, UNMAPPED};
@@ -56,7 +57,7 @@ fn loaded(characteristics: u32, name: &[u8]) -> bool {
 struct Unit<'d> {
     offset: u64,
     member: String,
-    pe: Option<PeFile<'d>>,
+    pe: Option<ObjectFile<'d>>,
     import: Option<ImportObject<'d>>,
     len: u64,
 }
@@ -79,7 +80,7 @@ struct Builder {
 }
 
 /// Each section's synthetic address, if loaded.
-fn layout(pe: &PeFile<'_>, vm_next: &mut u64) -> Vec<Option<u64>> {
+fn layout(pe: &ObjectFile<'_>, vm_next: &mut u64) -> Vec<Option<u64>> {
     pe.sections()
         .iter()
         .map(|s| {
@@ -105,7 +106,7 @@ impl Builder {
     }
 
     /// The base map's ranges for an object at `offset`.
-    fn object(&mut self, offset: u64, pe: &PeFile<'_>, addrs: &[Option<u64>]) {
+    fn object(&mut self, offset: u64, pe: &ObjectFile<'_>, addrs: &[Option<u64>]) {
         let header = if pe.is_bigobj() { 56 } else { 20 };
         let header = header + u64::from(pe.file_header().size_of_optional_header.get());
         self.file(offset, header, COFF_HEADER);
@@ -161,7 +162,7 @@ impl Builder {
 
 /// The bytes of a section's relocation table (with the count entry of an
 /// overflowed one).
-fn relocation_bytes(pe: &PeFile<'_>, s: &turbonop_pe::raw::SectionHeader) -> u64 {
+fn relocation_bytes(pe: &ObjectFile<'_>, s: &turbonop_coff::raw::SectionHeader) -> u64 {
     if s.pointer_to_relocations.get() == 0 {
         return 0;
     }
@@ -185,14 +186,14 @@ fn display(demangler: &mut turbonop_demangle::msvc::Demangler, name: &[u8]) -> S
 
 /// Whether a symbol names a place worth charging bytes to (not a label,
 /// a section's own symbol, or a file name).
-fn charges(symbols: &turbonop_pe::SymbolTable<'_>, s: &CoffSymbol<'_>) -> bool {
-    use turbonop_pe::consts::storage_class;
+fn charges(symbols: &turbonop_coff::SymbolTable<'_>, s: &CoffSymbol<'_>) -> bool {
+    use turbonop_coff::StorageClass;
     if s.section <= 0 || s.section_definition().is_some() {
         return false;
     }
     if !matches!(
         s.storage_class,
-        storage_class::EXTERNAL | storage_class::STATIC
+        StorageClass::EXTERNAL | StorageClass::STATIC
     ) {
         return false;
     }
@@ -204,7 +205,7 @@ fn charges(symbols: &turbonop_pe::SymbolTable<'_>, s: &CoffSymbol<'_>) -> bool {
 }
 
 /// The symbols source's pieces of each section of an object (by index).
-fn symbol_pieces(pe: &PeFile<'_>, labels: &mut Labels) -> Vec<Vec<Piece>> {
+fn symbol_pieces(pe: &ObjectFile<'_>, labels: &mut Labels) -> Vec<Vec<Piece>> {
     let sections = pe.sections();
     let mut out = vec![Vec::new(); sections.len()];
     let Ok(Some(symbols)) = pe.symbols() else {
@@ -245,7 +246,7 @@ fn symbol_pieces(pe: &PeFile<'_>, labels: &mut Labels) -> Vec<Vec<Piece>> {
                 return None;
             }
             match defs.get(n).copied().flatten() {
-                Some(d) if d.selection == comdat_select::ASSOCIATIVE => {
+                Some(d) if d.selection == ComdatSelection::ASSOCIATIVE => {
                     n = usize::try_from(d.number).ok()?;
                 }
                 _ => {
@@ -368,10 +369,7 @@ pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
             Source::Archs => {
                 let name = units
                     .iter()
-                    .find_map(|u| {
-                        u.pe.as_ref()
-                            .map(|p| turbonop_image::coff_machine_name(p.machine()))
-                    })
+                    .find_map(|u| u.pe.as_ref().map(|p| p.machine().short_name()))
                     .unwrap_or("unknown");
                 let l = b.labels.intern(name);
                 map.fill_from(&b.base, |_| l);
@@ -471,7 +469,7 @@ fn unit<'d>(data: &'d [u8], offset: u64, member: String) -> Unit<'d> {
     let pe = if import.is_some() {
         None
     } else {
-        PeFile::parse_object(data).ok()
+        ObjectFile::parse(data).ok()
     };
     Unit {
         offset,

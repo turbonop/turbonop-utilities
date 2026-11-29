@@ -52,7 +52,7 @@ pub trait Image {
     fn bytes(&self, address: u64, len: u64) -> Option<&[u8]>;
 }
 
-impl Image for turbonop_pe::PeFile<'_> {
+impl Image for turbonop_pe_image::ImageFile<'_> {
     fn bytes(&self, address: u64, len: u64) -> Option<&[u8]> {
         let rva = u32::try_from(address).ok()?;
         let len = u32::try_from(len).ok()?;

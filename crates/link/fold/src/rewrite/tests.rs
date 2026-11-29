@@ -608,7 +608,7 @@ fn passed_through_members_are_unchanged() {
     let archive = turbonop_archive::Archive::parse(&imports).unwrap();
     let import = archive
         .files()
-        .find(|m| turbonop_pe::import_object::ImportObject::is_import_object(m.data))
+        .find(|m| turbonop_coff_object::import_object::ImportObject::is_import_object(m.data))
         .unwrap();
     let ltcg = fixture("ltcg.obj");
     let out = rewrite(

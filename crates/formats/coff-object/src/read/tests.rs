@@ -4,7 +4,7 @@ use turbonop_coff::{ComdatSelection, FileKind, Machine, StorageClass, file_kind,
 
 use alloc::vec::Vec;
 
-use turbonop_pe::PeFile;
+use crate::ObjectFile;
 
 use super::*;
 use crate::file::File;
@@ -16,7 +16,7 @@ use crate::testutil::{same_content, testdata};
 fn check_round_trip(data: &[u8]) -> Object<'_> {
     let object = Object::parse(data).unwrap();
     assert_eq!(object.write().unwrap(), data);
-    let pe = PeFile::parse_object(data).unwrap();
+    let pe = ObjectFile::parse(data).unwrap();
     assert_eq!(object.sections.len(), pe.sections().len());
     for (s, h) in object.sections.iter().zip(pe.sections()) {
         assert_eq!(s.name.as_bytes(), pe.section_name(h));
@@ -31,11 +31,11 @@ fn check_round_trip(data: &[u8]) -> Object<'_> {
         assert_eq!(index as usize, p.index);
         assert_eq!(s.name.as_bytes(), table.name(p).unwrap());
         assert_eq!(s.value, p.value);
-        assert_eq!(s.storage_class.0, p.storage_class);
+        assert_eq!(s.storage_class, p.storage_class);
         assert_eq!(s.section.raw(), p.section);
         if let (Some(d), Some(e)) = (s.section_definition(), p.section_definition()) {
             assert_eq!(d.length, e.length);
-            assert_eq!(d.selection.0, e.selection);
+            assert_eq!(d.selection, e.selection);
             assert_eq!(d.number.map_or(0, SectionId::number), e.number);
         }
     }

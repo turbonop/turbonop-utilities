@@ -33,7 +33,7 @@ fn field(md: &Metadata<'_>, ty: &str, name: &str) -> u32 {
 fn hello_exe() {
     let data = testdata("Hello.exe");
     let cli = CliImage::parse_bytes(&data).unwrap().unwrap();
-    assert!(!cli.pe().optional_header().unwrap().is_64());
+    assert!(!cli.pe().optional_header().is_64());
     assert_eq!(cli.header().flag_names(), ["IL only", "32-bit required"]);
     let EntryPoint::Token(t) = cli.entry_point() else {
         panic!("{:?}", cli.entry_point());

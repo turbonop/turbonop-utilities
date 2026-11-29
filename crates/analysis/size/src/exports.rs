@@ -113,9 +113,9 @@ pub fn exports<'d>(image: &turbonop_image::Image<'d>) -> Option<Exports<'d>> {
 /// aside: another DLL's).
 fn pe_exports<'d>(
     image: &turbonop_image::Image<'d>,
-    pe: &turbonop_pe::PeFile<'d>,
+    pe: &turbonop_pe_image::ImageFile<'d>,
 ) -> Option<Exports<'d>> {
-    use turbonop_pe::exports::ExportTarget;
+    use turbonop_pe_image::exports::ExportTarget;
     let table = pe.exports()?;
     let code: Vec<(u64, u64)> = image
         .sections()
@@ -400,7 +400,7 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
     if let Some(pe) = image.pe() {
         // Its imports of the DLL (delay-loaded too), by name, or by
         // ordinal (`#n`).
-        use turbonop_pe::imports::ImportName;
+        use turbonop_pe_image::imports::ImportName;
         let wanted =
             |dll: &[u8]| name.is_none_or(|want| base(dll).eq_ignore_ascii_case(&base(want)));
         let mut out = Vec::new();

@@ -22,8 +22,8 @@
 use turbonop_hash::{Map as HashMap, Set as HashSet};
 
 use turbonop_core::Rva;
-use turbonop_pe::PeFile;
-use turbonop_pe::resources::{
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::resources::{
     DATA_ENTRY_SIZE, ResourceEntry, ResourceName, ResourceTarget, resource_type as rt,
 };
 
@@ -82,7 +82,7 @@ struct Resource {
 }
 
 struct Walker<'a, 'data> {
-    pe: &'a PeFile<'data>,
+    pe: &'a ImageFile<'data>,
     base: Rva,
     seen: HashSet<u64>,
     directories: HashSet<u32>,
@@ -332,14 +332,14 @@ impl Walker<'_, '_> {
 }
 
 /// The range of the resource directory, if there is one.
-pub fn resource_range(pe: &PeFile<'_>) -> Option<(u64, u64)> {
-    let d = pe.data_directory(turbonop_pe::consts::directory::RESOURCE)?;
+pub fn resource_range(pe: &ImageFile<'_>) -> Option<(u64, u64)> {
+    let d = pe.data_directory(turbonop_pe_image::consts::directory::RESOURCE)?;
     let start = u64::from(d.virtual_address.get());
     (start != 0).then(|| (start, start + u64::from(d.size.get())))
 }
 
 /// The resource symbols of `pe`, sorted by address.
-pub fn symbols(pe: &PeFile<'_>) -> Vec<Symbol> {
+pub fn symbols(pe: &ImageFile<'_>) -> Vec<Symbol> {
     let Some(root) = pe.resource_root() else {
         return Vec::new();
     };

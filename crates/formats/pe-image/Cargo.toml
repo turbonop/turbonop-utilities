@@ -1,6 +1,6 @@
 [package]
-name = "turbonop-pe"
-description = "Zero-copy PE/COFF image and object reader"
+name = "turbonop-pe-image"
+description = "Zero-copy PE image reader: headers, data directories, RVA mapping, and the tables images hold (imports, exports, relocations, load config, exception data, resources, TLS, debug directory)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 turbonop-core.workspace = true
+turbonop-coff.workspace = true
 turbonop-mz.workspace = true
 
 [lints]

@@ -14,7 +14,7 @@ use turbonop_codeview::symbols::kind as sk;
 use turbonop_codeview::type_refs;
 use turbonop_codeview::types::{leaf, simple};
 use turbonop_codeview::{annotations, write};
-use turbonop_pe::{FileKind, PeFile};
+use turbonop_coff_object::ObjectFile;
 
 /// Up to this many examples of each failure are kept.
 pub const EXAMPLES: usize = 5;
@@ -116,22 +116,19 @@ pub fn le32(b: &[u8], at: usize) -> u32 {
     turbonop_core::u32_le_at(b, at).expect("a u32 in bounds")
 }
 
-pub fn section_bytes<'d>(pe: &PeFile<'d>, s: &turbonop_pe::raw::SectionHeader) -> Option<&'d [u8]> {
+pub fn section_bytes<'d>(
+    pe: &ObjectFile<'d>,
+    s: &turbonop_coff::raw::SectionHeader,
+) -> Option<&'d [u8]> {
     let at = usize::try_from(s.pointer_to_raw_data.get()).ok()?;
     let len = usize::try_from(s.size_of_raw_data.get()).ok()?;
     pe.data().get(at..at.checked_add(len)?)
 }
 
 /// (SECTION, SECREL, ADDR32NB, TOKEN) relocation types by machine.
-fn reloc_types(machine: u16) -> Option<[u16; 4]> {
-    use turbonop_pe::consts::machine as m;
-    Some(match machine {
-        m::AMD64 => [0x0A, 0x0B, 0x03, 0x0D],
-        m::I386 => [0x0A, 0x0B, 0x07, 0x0C],
-        m::ARM64 | m::ARM64EC | m::ARM64X => [0x0D, 0x08, 0x02, 0x0C],
-        m::ARM | m::ARMNT | m::THUMB => [0x0E, 0x0F, 0x02, 0x05],
-        _ => return None,
-    })
+fn reloc_types(machine: turbonop_coff::Machine) -> Option<[u16; 4]> {
+    let t = turbonop_coff::relocation::Types::of(machine)?;
+    Some([t.section(), t.secrel(), t.addr32nb(), t.token()])
 }
 
 /// A precompiled header's records: the kind of each, from 0x1000.
@@ -261,14 +258,10 @@ impl Remap for Up {
 }
 
 pub fn check_object(data: &[u8], name: &str, pchs: &HashMap<u32, Pch>, st: &mut Stats) {
-    let Ok(pe) = PeFile::parse(data) else {
+    let Ok(pe) = ObjectFile::parse(data) else {
         st.not_objects += 1;
         return;
     };
-    if pe.kind() != FileKind::Object {
-        st.not_objects += 1;
-        return;
-    }
     st.objects += 1;
     st.bytes += data.len() as u64;
     let sections = pe.sections();
@@ -682,10 +675,7 @@ fn check_field(
 /// A precompiled header's signature and records' kinds, if `data` is one
 /// (an object with `.debug$P`).
 pub fn pch_of(data: &[u8]) -> Option<(u32, Vec<u16>)> {
-    let pe = PeFile::parse(data).ok()?;
-    if pe.kind() != FileKind::Object {
-        return None;
-    }
+    let pe = ObjectFile::parse(data).ok()?;
     let s = pe
         .sections()
         .iter()

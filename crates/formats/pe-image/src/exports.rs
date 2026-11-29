@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use turbonop_core::{Rva, U16Le, U32Le, cstr_at, pod, read_at, read_slice_at};
 
-use crate::PeFile;
+use crate::ImageFile;
 use crate::consts::directory;
 
 pod! {
@@ -52,7 +52,7 @@ pub struct Export<'data> {
 /// The export directory and its tables.
 #[derive(Clone, Copy, Debug)]
 pub struct Exports<'data> {
-    file: PeFile<'data>,
+    file: ImageFile<'data>,
     pub directory: &'data ExportDirectory,
     /// The directory's RVA range: function RVAs inside it are forwarders.
     range: (u32, u32),
@@ -62,7 +62,7 @@ pub struct Exports<'data> {
 }
 
 impl<'data> Exports<'data> {
-    fn parse(file: &PeFile<'data>) -> Option<Self> {
+    fn parse(file: &ImageFile<'data>) -> Option<Self> {
         let dir = file.data_directory(directory::EXPORT)?;
         let start = dir.virtual_address.get();
         let directory: &ExportDirectory =
@@ -221,7 +221,7 @@ impl<'data> Exports<'data> {
     }
 }
 
-impl<'data> PeFile<'data> {
+impl<'data> ImageFile<'data> {
     /// The export directory.
     pub fn exports(&self) -> Option<Exports<'data>> {
         Exports::parse(self)

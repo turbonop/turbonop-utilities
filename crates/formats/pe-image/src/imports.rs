@@ -3,7 +3,7 @@
 
 use turbonop_core::{Rva, U32Le, cstr_at, pod, read_at};
 
-use crate::PeFile;
+use crate::ImageFile;
 use crate::consts::directory;
 
 pod! {
@@ -58,7 +58,7 @@ pub struct ImportThunk<'data> {
 /// One imported DLL.
 #[derive(Clone, Copy, Debug)]
 pub struct ImportedDll<'data> {
-    file: PeFile<'data>,
+    file: ImageFile<'data>,
     pub descriptor: &'data ImportDescriptor,
     pub name: &'data [u8],
 }
@@ -66,17 +66,14 @@ pub struct ImportedDll<'data> {
 /// One delay-loaded DLL.
 #[derive(Clone, Copy, Debug)]
 pub struct DelayImportedDll<'data> {
-    file: PeFile<'data>,
+    file: ImageFile<'data>,
     pub descriptor: &'data DelayLoadDescriptor,
     pub name: &'data [u8],
 }
 
-impl<'data> PeFile<'data> {
+impl<'data> ImageFile<'data> {
     fn thunk_size(&self) -> u32 {
-        match self.optional_header() {
-            Some(h) if h.is_64() => 8,
-            _ => 4,
-        }
+        if self.optional_header().is_64() { 8 } else { 4 }
     }
 
     /// The pointer-sized value (an import thunk) at `rva`.
@@ -232,6 +229,6 @@ impl<'data> DelayImportedDll<'data> {
     }
 }
 
-fn file_base(file: &PeFile<'_>) -> u64 {
-    file.optional_header().map_or(0, |h| h.image_base().get())
+fn file_base(file: &ImageFile<'_>) -> u64 {
+    file.optional_header().image_base().get()
 }

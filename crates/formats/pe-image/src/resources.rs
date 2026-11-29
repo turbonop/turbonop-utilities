@@ -7,7 +7,7 @@
 
 use turbonop_core::{Rva, U16Le, U32Le, pod, read_at, read_slice_at};
 
-use crate::PeFile;
+use crate::ImageFile;
 use crate::consts::directory;
 
 pod! {
@@ -126,7 +126,7 @@ pub struct ResourceEntry<'data> {
 /// One table of the resource tree.
 #[derive(Clone, Copy, Debug)]
 pub struct ResourceDirectory<'data> {
-    file: PeFile<'data>,
+    file: ImageFile<'data>,
     /// The resource tree's base (the resource directory's RVA).
     base: Rva,
     /// This table's RVA.
@@ -185,7 +185,7 @@ impl<'data> ResourceDirectory<'data> {
     }
 }
 
-impl<'data> PeFile<'data> {
+impl<'data> ImageFile<'data> {
     /// The root of the resource tree, if there is one.
     pub fn resource_root(&self) -> Option<ResourceDirectory<'data>> {
         let d = self.data_directory(directory::RESOURCE)?;
@@ -290,7 +290,7 @@ mod tests {
             &tree(),
             &[(directory::RESOURCE, 0x2000, 0x94)],
         );
-        let pe = PeFile::parse(&data).unwrap();
+        let pe = ImageFile::parse(&data).unwrap();
         let root = pe.resource_root().unwrap();
         assert_eq!(root.rva, Rva(0x2000));
         assert_eq!(root.size(), 32);
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn no_resources() {
         let data = image64_with(b".rsrc", 0x2000, &tree(), &[]);
-        assert!(PeFile::parse(&data).unwrap().resource_root().is_none());
+        assert!(ImageFile::parse(&data).unwrap().resource_root().is_none());
     }
 
     #[test]
@@ -347,7 +347,7 @@ mod tests {
         // Claim 0xFFFF + 0xFFFF entries in the root.
         t[12..16].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
         let data = image64_with(b".rsrc", 0x2000, &t, &[(directory::RESOURCE, 0x2000, 0x94)]);
-        let pe = PeFile::parse(&data).unwrap();
+        let pe = ImageFile::parse(&data).unwrap();
         let root = pe.resource_root().unwrap();
         assert_eq!(root.claimed_entries, 0x1FFFE);
         assert!(root.entries.len() < 0x1FFFE);
@@ -361,7 +361,7 @@ mod tests {
         let mut t = tree();
         t[16..20].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
         let data = image64_with(b".rsrc", 0x2000, &t, &[(directory::RESOURCE, 0x2000, 0x94)]);
-        let pe = PeFile::parse(&data).unwrap();
+        let pe = ImageFile::parse(&data).unwrap();
         assert_eq!(
             pe.resource_root().unwrap().iter().next().unwrap().name,
             None

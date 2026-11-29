@@ -67,6 +67,11 @@ impl<'data> Image<'data> {
     pub fn symbols(&self) -> Vec<ImageSymbol<'data>> {
         let mut out = match self {
             Image::Pe(pe) => pe_symbols(pe),
+            Image::CoffObject(o) => {
+                let mut out = Vec::new();
+                coff_symbols(o.file().coff(), &mut out);
+                out
+            }
             Image::Elf(elf) => elf_symbols(elf),
             Image::MachO(m) => macho_symbols(m),
             Image::Wasm(m) => wasm_symbols(m),
@@ -146,8 +151,10 @@ impl<'data> Image<'data> {
             return Some((0, end));
         }
         match self {
+            // (Handled above.)
+            Image::CoffObject(_) => None,
             Image::Pe(pe) => {
-                let h = pe.optional_header()?;
+                let h = pe.optional_header();
                 let base = h.image_base().get();
                 Some((base, base.checked_add(u64::from(h.size_of_image()))?))
             }
@@ -205,8 +212,8 @@ fn sort(symbols: &mut Vec<ImageSymbol<'_>>) {
     symbols.dedup_by(|a, b| a.addr == b.addr && a.name == b.name);
 }
 
-fn pe_symbols<'data>(pe: &turbonop_pe::PeFile<'data>) -> Vec<ImageSymbol<'data>> {
-    use turbonop_pe::exports::ExportTarget;
+fn pe_symbols<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<ImageSymbol<'data>> {
+    use turbonop_pe_image::exports::ExportTarget;
     let mut out = Vec::new();
     if let Some(exports) = pe.exports() {
         for e in exports.iter() {
@@ -224,6 +231,13 @@ fn pe_symbols<'data>(pe: &turbonop_pe::PeFile<'data>) -> Vec<ImageSymbol<'data>>
         }
     }
     // A COFF symbol table (MinGW's images keep one).
+    coff_symbols(pe.coff(), &mut out);
+    out
+}
+
+/// The defined symbols of a COFF symbol table, at their section's address
+/// (an image's RVA; an object's, its header's, normally 0) and value.
+fn coff_symbols<'data>(pe: &turbonop_coff::Coff<'data>, out: &mut Vec<ImageSymbol<'data>>) {
     if let Ok(Some(table)) = pe.symbols() {
         let sections = pe.sections();
         let mut i = 0;
@@ -237,10 +251,11 @@ fn pe_symbols<'data>(pe: &turbonop_pe::PeFile<'data>) -> Vec<ImageSymbol<'data>>
             };
             // External, static, and label symbols; not files, sections,
             // or functions' begin and end markers.
-            const EXTERNAL: u8 = 2;
-            const STATIC: u8 = 3;
-            if !matches!(s.storage_class, EXTERNAL | STATIC)
-                || (s.storage_class == STATIC && s.value == 0 && s.aux_count() > 0)
+            use turbonop_coff::StorageClass;
+            if !matches!(
+                s.storage_class,
+                StorageClass::EXTERNAL | StorageClass::STATIC
+            ) || (s.storage_class == StorageClass::STATIC && s.value == 0 && s.aux_count() > 0)
             {
                 continue;
             }
@@ -259,11 +274,10 @@ fn pe_symbols<'data>(pe: &turbonop_pe::PeFile<'data>) -> Vec<ImageSymbol<'data>>
                     SymbolKind::Other
                 },
                 source: SymbolSource::SymbolTable,
-                global: s.storage_class == EXTERNAL,
+                global: s.storage_class == turbonop_coff::StorageClass::EXTERNAL,
             });
         }
     }
-    out
 }
 
 fn elf_symbols<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImageSymbol<'data>> {

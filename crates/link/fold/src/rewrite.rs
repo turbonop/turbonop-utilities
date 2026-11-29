@@ -713,7 +713,7 @@ fn definitions<'a>(input: &Input<'a>, parsed: &Parsed<'a>) -> Vec<Cow<'a, [u8]>>
             .collect();
     }
     if parsed.passed == Some(Unfoldable::Import)
-        && let Ok(i) = turbonop_pe::import_object::ImportObject::parse(input.data)
+        && let Ok(i) = turbonop_coff_object::import_object::ImportObject::parse(input.data)
     {
         let mut imp = b"__imp_".to_vec();
         imp.extend_from_slice(i.symbol);

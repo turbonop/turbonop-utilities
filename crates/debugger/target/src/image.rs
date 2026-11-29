@@ -49,7 +49,7 @@ impl<'a> LoadedImage<'a> {
         let mut pieces = Vec::new();
         let (bias, size) = match image {
             Image::Pe(pe) => {
-                let header = pe.optional_header()?;
+                let header = pe.optional_header();
                 let headers = u64::from(header.size_of_headers());
                 pieces.push(Piece {
                     addr: 0,

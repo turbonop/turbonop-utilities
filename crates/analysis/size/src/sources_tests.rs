@@ -10,7 +10,7 @@ fn entries<'a>(m: &RangeMap, labels: &'a Labels) -> Vec<(u64, u64, &'a str)> {
 }
 
 fn base_of(data: &[u8]) -> (DualMap, Labels) {
-    let pe = PeFile::parse(data).unwrap();
+    let pe = ImageFile::parse(data).unwrap();
     let mut labels = Labels::default();
     let base = pe_base(&pe, &mut labels);
     (base, labels)

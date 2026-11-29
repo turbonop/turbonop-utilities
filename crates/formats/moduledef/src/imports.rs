@@ -115,8 +115,8 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use turbonop_pe::consts::machine;
-use turbonop_pe::import_object::{ImportNameType, ImportObject, ImportType};
+use turbonop_coff::Machine;
+use turbonop_coff_object::import_object::{ImportNameType, ImportObject, ImportType};
 
 use turbonop_archive::write::Tool;
 
@@ -144,7 +144,7 @@ impl Import<'_> {
     /// The short import object, for `machine`, of `dll`, with `time_date_stamp`.
     pub fn object<'s>(
         &'s self,
-        machine: u16,
+        machine: Machine,
         dll: &'s [u8],
         time_date_stamp: u32,
     ) -> ImportObject<'s> {
@@ -166,7 +166,7 @@ impl Import<'_> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportLibrary<'a> {
     /// The machine.
-    pub machine: u16,
+    pub machine: Machine,
     /// The DLL's file name.
     pub dll: Vec<u8>,
     /// The imports, in the `.def` file's order (the second linker
@@ -185,7 +185,7 @@ impl<'a> ImportLibrary<'a> {
     /// The import library `lib /DEF:<def_stem>.def /MACHINE:<machine>`
     /// makes of `def` (the DLL is named for the `.def` file when `def`
     /// names none).
-    pub fn lib_exe(def: &ModuleDefinition<'a>, machine: u16, def_stem: &[u8]) -> Self {
+    pub fn lib_exe(def: &ModuleDefinition<'a>, machine: Machine, def_stem: &[u8]) -> Self {
         Self {
             machine,
             dll: def.file_name(def_stem),
@@ -205,17 +205,17 @@ impl<'a> ImportLibrary<'a> {
         def_stem: &[u8],
     ) -> Self {
         Self {
-            machine: machine::ARM64X,
+            machine: Machine::ARM64X,
             dll: def.file_name(def_stem),
-            imports: Self::lib_exe_imports(&def.exports(), machine::ARM64EC),
-            native: Self::lib_exe_imports(&native.exports(), machine::ARM64),
+            imports: Self::lib_exe_imports(&def.exports(), Machine::ARM64EC),
+            native: Self::lib_exe_imports(&native.exports(), Machine::ARM64),
             holes: Vec::new(),
         }
     }
 
     /// `lib.exe`'s import of each of `exports` but the `PRIVATE` ones, for
     /// `machine`.
-    pub fn lib_exe_imports(exports: &[crate::Export<'a>], machine: u16) -> Vec<Import<'a>> {
+    pub fn lib_exe_imports(exports: &[crate::Export<'a>], machine: Machine) -> Vec<Import<'a>> {
         let given: Vec<_> = exports.iter().map(|&e| (e, Origin::Definition)).collect();
         // Without objects, every export resolves.
         let resolved = resolve(&given, machine, None).unwrap_or_default();
@@ -224,9 +224,9 @@ impl<'a> ImportLibrary<'a> {
 
     /// The import of each of `resolved` but the `PRIVATE` ones, for
     /// `machine`.
-    pub fn imports_of(resolved: &[Resolved<'a>], machine: u16) -> Vec<Import<'a>> {
+    pub fn imports_of(resolved: &[Resolved<'a>], machine: Machine) -> Vec<Import<'a>> {
         let hints = hints(resolved);
-        let ec = machine == machine::ARM64EC;
+        let ec = machine == Machine::ARM64EC;
         resolved
             .iter()
             .zip(hints)
@@ -287,11 +287,11 @@ impl<'a> ImportLibrary<'a> {
             (
                 &self.imports,
                 match self.machine {
-                    machine::ARM64X => machine::ARM64EC,
+                    Machine::ARM64X => Machine::ARM64EC,
                     m => m,
                 },
             ),
-            (&self.native, machine::ARM64),
+            (&self.native, Machine::ARM64),
         ];
         for (imports, m) in groups {
             let first = data.len();
@@ -321,7 +321,7 @@ fn sorted(imports: &[Import<'_>]) -> Vec<usize> {
 }
 
 /// An import object's bytes, with `stamp`.
-pub fn import_bytes(import: &Import<'_>, machine: u16, dll: &[u8], stamp: Stamp) -> Vec<u8> {
+pub fn import_bytes(import: &Import<'_>, machine: Machine, dll: &[u8], stamp: Stamp) -> Vec<u8> {
     let mut bytes = import.object(machine, dll, 0).to_vec().unwrap_or_default();
     set_stamp(&mut bytes, 8, stamp);
     bytes

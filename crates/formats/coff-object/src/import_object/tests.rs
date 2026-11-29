@@ -19,7 +19,7 @@ fn object(kind: u16, name_type: u16, hint: u16, names: &[u8]) -> Vec<u8> {
 fn names_by_type() {
     let o = object(0, 1, 7, b"CreateFileW\0KERNEL32.dll\0");
     let i = ImportObject::parse(&o).unwrap();
-    assert_eq!(i.machine, 0x8664);
+    assert_eq!(i.machine, Machine::AMD64);
     assert_eq!(i.time_date_stamp, 0x1234_5678);
     assert_eq!(i.ordinal_or_hint, 7);
     assert_eq!(i.kind, ImportType::Code);
@@ -96,7 +96,7 @@ fn writes_every_kind() {
         for name_type in name_types {
             for export_name in [None, Some(&b"Exported"[..]), Some(&b""[..])] {
                 let mut i = ImportObject::new(
-                    0xAA64,
+                    Machine::ARM64,
                     kind,
                     name_type,
                     42,
@@ -118,7 +118,7 @@ fn writes_every_kind() {
     }
     // The header, field by field.
     let mut i = ImportObject::new(
-        0x14C,
+        Machine::I386,
         ImportType::Data,
         ImportNameType::NoPrefix,
         7,
@@ -150,7 +150,7 @@ fn writes_every_kind() {
 #[test]
 fn write_errors() {
     let i = ImportObject::new(
-        0x8664,
+        Machine::AMD64,
         ImportType::Code,
         ImportNameType::Name,
         0,

@@ -13,8 +13,8 @@ use std::process::ExitCode;
 use serde_json::{Value, json};
 use turbonop_core::leb128;
 use turbonop_mmap::Mmap;
-use turbonop_pe::resource_data::{self as rd, MenuItem, NameOrId};
-use turbonop_pe::resources::{ResourceName, ResourceTarget};
+use turbonop_pe_image::resources::{ResourceName, ResourceTarget};
+use turbonop_pe_image::{resource_data as rd, resource_data::MenuItem, resource_data::NameOrId};
 
 pub const USAGE: &str = "\
 usage: hexcavator resources [options] <image>
@@ -308,7 +308,7 @@ fn name_text(n: Option<ResourceName<'_>>) -> (String, Option<u16>) {
 
 /// What `data` holds.
 fn items(data: &[u8]) -> Result<Vec<Item<'_>>, String> {
-    if let Ok(pe) = turbonop_pe::PeFile::parse_image(data) {
+    if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
         return Ok(pe_items(&pe));
     }
     if let Ok(image) = turbonop_image::Image::parse(data) {
@@ -328,7 +328,7 @@ fn items(data: &[u8]) -> Result<Vec<Item<'_>>, String> {
     Err("not a PE, Mach-O, ELF, WebAssembly, or NE image".into())
 }
 
-fn pe_items<'d>(pe: &turbonop_pe::PeFile<'d>) -> Vec<Item<'d>> {
+fn pe_items<'d>(pe: &turbonop_pe_image::ImageFile<'d>) -> Vec<Item<'d>> {
     let mut out = Vec::new();
     let Some(root) = pe.resource_root() else {
         return out;
@@ -952,7 +952,7 @@ fn single_image(data: &[u8], cursor: bool) -> Vec<u8> {
 fn summary(item: &Item<'_>, items: &[Item<'_>]) -> String {
     let data = item.data;
     match item.view {
-        View::Version => match turbonop_pe::version::VersionInfo::parse(data) {
+        View::Version => match turbonop_pe_image::version::VersionInfo::parse(data) {
             Some(v) => {
                 let mut s = Vec::new();
                 for key in ["ProductName", "FileDescription"] {
@@ -962,7 +962,7 @@ fn summary(item: &Item<'_>, items: &[Item<'_>]) -> String {
                     }
                 }
                 if let Some(f) = &v.fixed {
-                    s.push(turbonop_pe::version::dotted(f.file_version));
+                    s.push(turbonop_pe_image::version::dotted(f.file_version));
                 }
                 if let Some(c) = v.get("CompanyName") {
                     s.push(format!("({c})"));
@@ -1265,11 +1265,11 @@ fn detail(item: &Item<'_>, items: &[Item<'_>]) -> Value {
     });
     match item.view {
         View::Version => {
-            if let Some(info) = turbonop_pe::version::VersionInfo::parse(data) {
+            if let Some(info) = turbonop_pe_image::version::VersionInfo::parse(data) {
                 let fixed = info.fixed.as_ref().map(|f| {
                     json!({
-                        "fileVersion": turbonop_pe::version::dotted(f.file_version),
-                        "productVersion": turbonop_pe::version::dotted(f.product_version),
+                        "fileVersion": turbonop_pe_image::version::dotted(f.file_version),
+                        "productVersion": turbonop_pe_image::version::dotted(f.product_version),
                         "flags": f.flag_names(),
                         "type": f.type_name(),
                     })

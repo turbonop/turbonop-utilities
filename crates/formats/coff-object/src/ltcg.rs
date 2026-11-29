@@ -1,5 +1,5 @@
 //! Visual C++ link-time code generation objects (`cl /GL`): an anonymous
-//! object header (version 1, class ID [`CLASS_ID`]) around a COFF object
+//! object header (version 1, class ID [`LTCG_CLASS_ID`]) around a COFF object
 //! whose sections hold the compiler's intermediate language, which
 //! `link /LTCG` hands to the back end (the c2.dll that `.drectve` names).
 //!
@@ -52,14 +52,9 @@
 //! `tools/turbolib/incremental`.)
 
 use alloc::vec::Vec;
+use turbonop_coff::{LTCG_CLASS_ID, Machine};
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_core::{u16_le_at, u32_le_at};
-
-/// The class ID of an LTCG object, `{0CB3FE38-D9A5-4DAB-AC9B-D6B6222653C2}`,
-/// as stored.
-pub const CLASS_ID: [u8; 16] = [
-    0x38, 0xFE, 0xB3, 0x0C, 0xA5, 0xD9, 0xAB, 0x4D, 0xAC, 0x9B, 0xD6, 0xB6, 0x22, 0x26, 0x53, 0xC2,
-];
 
 /// The size of the anonymous object header (version 1).
 pub const HEADER_SIZE: usize = 32;
@@ -88,7 +83,7 @@ pub struct CoffSymbol<'data> {
 pub struct LtcgObject<'data> {
     /// The anonymous header's version (1).
     pub version: u16,
-    pub machine: u16,
+    pub machine: Machine,
     pub time_date_stamp: u32,
     pub class_id: [u8; 16],
     /// The size of what follows the header (the IL object).
@@ -106,7 +101,7 @@ impl<'data> LtcgObject<'data> {
         data.len() >= HEADER_SIZE
             && data[0..4] == [0, 0, 0xFF, 0xFF]
             && u16_le_at(data, 4) == Some(1)
-            && data[12..28] == CLASS_ID
+            && data[12..28] == LTCG_CLASS_ID
     }
 
     pub fn parse(data: &'data [u8]) -> Result<Self> {
@@ -180,7 +175,7 @@ impl<'data> LtcgObject<'data> {
         }
         Ok(Self {
             version: 1,
-            machine: u16_le_at(data, 6).unwrap_or(0),
+            machine: Machine(u16_le_at(data, 6).unwrap_or(0)),
             time_date_stamp: u32_le_at(data, 8).unwrap_or(0),
             class_id: data[12..28].try_into().unwrap(),
             size_of_data,
@@ -898,7 +893,7 @@ mod tests {
         h[2] = 0xff;
         h[3] = 0xff;
         h[4] = 1;
-        h[12..28].copy_from_slice(&CLASS_ID);
+        h[12..28].copy_from_slice(&LTCG_CLASS_ID);
         assert!(LtcgObject::is_ltcg(&h));
         // (No IL object after it.)
         assert!(LtcgObject::parse(&h[..32]).is_err());

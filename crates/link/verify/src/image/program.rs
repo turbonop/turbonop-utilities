@@ -18,7 +18,7 @@ use turbonop_codeview::symbols::{Symbol, kind};
 use turbonop_core::{Rva, Va};
 use turbonop_hash::Map;
 use turbonop_pdb::Pdb;
-use turbonop_pe::PeFile;
+use turbonop_pe_image::ImageFile;
 
 use crate::library::member::{RENAMED, canonical};
 
@@ -78,9 +78,9 @@ pub(crate) struct Code {
 
 /// A program, read.
 pub(crate) struct Linked<'a> {
-    pub pe: PeFile<'a>,
+    pub pe: ImageFile<'a>,
     pub pdb: Pdb<'a>,
-    pub machine: u16,
+    pub machine: turbonop_coff::Machine,
     pub image_base: u64,
     pub sections: Vec<Section<'a>>,
     /// The PDB's section headers (virtual address, size, name), for
@@ -112,10 +112,10 @@ pub(crate) struct Linked<'a> {
 impl<'a> Linked<'a> {
     /// Reads an image and its PDB, and checks that they belong together.
     pub fn read(image: &'a [u8], pdb: &'a [u8], what: &str) -> Result<Self, String> {
-        let pe = PeFile::parse_image(image).map_err(|e| format!("{what}'s image: {e}"))?;
+        let pe = ImageFile::parse(image).map_err(|e| format!("{what}'s image: {e}"))?;
         let pdb = Pdb::parse(pdb).map_err(|e| format!("{what}'s PDB: {e}"))?;
         let machine = pe.machine();
-        let image_base = pe.optional_header().map_or(0, |h| h.image_base().get());
+        let image_base = pe.optional_header().image_base().get();
         let sections = pe
             .sections()
             .iter()
@@ -145,8 +145,8 @@ impl<'a> Linked<'a> {
         let mut relocations: Vec<(u32, u8)> = pe
             .base_relocs()
             .filter_map(|r| match r.kind {
-                turbonop_pe::reloc::base_reloc::HIGHLOW => Some((r.rva.get(), 4)),
-                turbonop_pe::reloc::base_reloc::DIR64 => Some((r.rva.get(), 8)),
+                turbonop_pe_image::reloc::base_reloc::HIGHLOW => Some((r.rva.get(), 4)),
+                turbonop_pe_image::reloc::base_reloc::DIR64 => Some((r.rva.get(), 8)),
                 _ => None,
             })
             .collect();
@@ -289,8 +289,8 @@ impl<'a> Linked<'a> {
     }
 
     fn table_ranges(&self) -> Vec<(u32, u32)> {
-        use turbonop_pe::consts::directory;
-        use turbonop_pe::load_config::field;
+        use turbonop_pe_image::consts::directory;
+        use turbonop_pe_image::load_config::field;
         let mut out = Vec::new();
         // (The exception directory's `.pdata` is compared function by
         // function, with its unwind data; the base relocations by what

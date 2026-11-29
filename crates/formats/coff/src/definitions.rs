@@ -80,6 +80,7 @@ impl StorageClass {
     pub const MEMBER_OF_ENUM: StorageClass = StorageClass(16);
     pub const REGISTER_PARAM: StorageClass = StorageClass(17);
     pub const BIT_FIELD: StorageClass = StorageClass(18);
+    pub const FAR_EXTERNAL: StorageClass = StorageClass(68);
     pub const BLOCK: StorageClass = StorageClass(100);
     /// `.bf`, `.ef`, and `.lf`.
     pub const FUNCTION: StorageClass = StorageClass(101);

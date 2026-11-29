@@ -25,7 +25,7 @@ which `hexcavator licenses` prints; a test keeps it current.
   [`crates/symbols/dwarf`](crates/symbols/dwarf/LICENSE-LLVM),
   [`crates/formats/elf`](crates/formats/elf/LICENSE-LLVM),
   [`crates/formats/elf-object`](crates/formats/elf-object/LICENSE-LLVM),
-  [`crates/formats/coff`](crates/formats/coff/LICENSE-LLVM),
+  [`crates/formats/coff-object`](crates/formats/coff-object/LICENSE-LLVM),
   [`crates/formats/macho`](crates/formats/macho/LICENSE-LLVM),
   [`crates/formats/macho-object`](crates/formats/macho-object/LICENSE-LLVM),
   [`crates/formats/bitcode`](crates/formats/bitcode/LICENSE-LLVM),
@@ -69,7 +69,7 @@ which `hexcavator licenses` prints; a test keeps it current.
   disassemblers and instruction printers (`*Disassembler.cpp`,
   `*InstPrinter.cpp`). The object formats follow LLVM where they write
   or decode as LLVM does: COFF's and Mach-O's fresh string tables are
-  `StringTableBuilder`'s order (`crates/formats/coff`,
+  `StringTableBuilder`'s order (`crates/formats/coff-object`,
   `crates/formats/macho-object`), and Mach-O's fresh layout and x86-64
   relocations `MachObjectWriter.cpp`'s and `X86MachObjectWriter.cpp`'s;
   ELF's CREL codec follows `decodeCrel` and `encodeCrel`

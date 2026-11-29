@@ -36,7 +36,7 @@ pub fn check(image: &Image<'_>, debug: &DebugInfo<'_>) -> std::result::Result<()
             return crate::pe::check(image, debug);
         }
         if pe
-            .data_directory(turbonop_pe::consts::directory::COM_DESCRIPTOR)
+            .data_directory(turbonop_pe_image::consts::directory::COM_DESCRIPTOR)
             .is_some()
         {
             return Err(Unsupported::Managed);

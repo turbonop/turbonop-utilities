@@ -10,9 +10,9 @@ use turbonop_global_alloc as _;
 use std::path::{Path, PathBuf};
 
 use turbonop_archive::Archive;
+use turbonop_coff::Machine;
+use turbonop_coff_object::import_object::ImportObject;
 use turbonop_moduledef::imports::ImportLibrary;
-use turbonop_pe::consts::machine;
-use turbonop_pe::import_object::ImportObject;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -25,22 +25,22 @@ fn show(b: &[u8]) -> String {
 /// `def-<name>[-<machine>].lib`: the `.def` file's name and the machine,
 /// or `None` for those this doesn't plan (objects given too, ARM64X,
 /// llvm-lib's).
-fn case(file: &str) -> Option<(String, u16)> {
+fn case(file: &str) -> Option<(String, Machine)> {
     let stem = file.strip_prefix("def-")?.strip_suffix(".lib")?;
     let mut parts = stem.split('-');
     let name = parts.next()?.to_owned();
     let rest: Vec<&str> = parts.collect();
     let m = match rest.as_slice() {
-        [] | ["x64"] | ["x64", "dated"] => machine::AMD64,
-        ["x86"] => machine::I386,
-        ["arm64"] => machine::ARM64,
-        ["arm64ec"] => machine::ARM64EC,
+        [] | ["x64"] | ["x64", "dated"] => Machine::AMD64,
+        ["x86"] => Machine::I386,
+        ["arm64"] => Machine::ARM64,
+        ["arm64ec"] => Machine::ARM64EC,
         _ => return None,
     };
     Some((name, m))
 }
 
-fn check(lib: &Path, def_name: &str, m: u16) -> usize {
+fn check(lib: &Path, def_name: &str, m: Machine) -> usize {
     let file = lib.file_name().unwrap().to_string_lossy().into_owned();
     let text = std::fs::read(
         root()
@@ -99,8 +99,9 @@ fn check(lib: &Path, def_name: &str, m: u16) -> usize {
             assert_eq!(g.export_name, w.export_name.as_deref(), "{what}");
             // (lib.exe's ARM64EC hints of imports by name aren't
             // reproduced.)
-            let by_name = g.name_type != turbonop_pe::import_object::ImportNameType::Ordinal;
-            if !(m == machine::ARM64EC && by_name) {
+            let by_name =
+                g.name_type != turbonop_coff_object::import_object::ImportNameType::Ordinal;
+            if !(m == Machine::ARM64EC && by_name) {
                 assert_eq!(g.ordinal_or_hint, w.ordinal_or_hint, "{what}: hint");
             }
             // The object the plan describes, written: lib.exe's but its
@@ -137,26 +138,26 @@ fn import_libraries_as_lib_exe_makes_them() {
 /// What each module statement makes the DLL's name, and its stem.
 #[test]
 fn dll_names() {
-    let plan = |text: &'static str, m: u16| {
+    let plan = |text: &'static str, m: Machine| {
         let def = turbonop_moduledef::parse(text.as_bytes()).unwrap();
         let p = ImportLibrary::lib_exe(&def, m, b"out");
         (show(&p.dll), show(p.stem()))
     };
     let p = |a: &str, b: &str| (a.to_owned(), b.to_owned());
     assert_eq!(
-        plan("LIBRARY foo.bar.baz\n", machine::AMD64),
+        plan("LIBRARY foo.bar.baz\n", Machine::AMD64),
         p("foo.bar.baz", "foo.bar")
     );
-    assert_eq!(plan("NAME prog\n", machine::AMD64), p("prog.exe", "prog"));
-    assert_eq!(plan("", machine::AMD64), p("out.dll", "out"));
-    assert_eq!(plan("LIBRARY .dll\n", machine::AMD64), p(".dll", ""));
+    assert_eq!(plan("NAME prog\n", Machine::AMD64), p("prog.exe", "prog"));
+    assert_eq!(plan("", Machine::AMD64), p("out.dll", "out"));
+    assert_eq!(plan("LIBRARY .dll\n", Machine::AMD64), p(".dll", ""));
 }
 
 /// lib.exe's ARM64EC hints of imports by name aren't reproduced (they are
 /// 0, or bytes of memory lib.exe didn't set: the same `.def` file gave 0
 /// and 26982 in two runs), so each is taken from the library.
 fn take_ec_hints(plan: &mut [turbonop_moduledef::imports::Import<'_>], lib: &[ImportObject<'_>]) {
-    use turbonop_pe::import_object::ImportNameType;
+    use turbonop_coff_object::import_object::ImportNameType;
     for i in plan.iter_mut() {
         if i.name_type != ImportNameType::Ordinal
             && let Some(g) = lib.iter().find(|g| g.symbol == &*i.symbol)
@@ -190,7 +191,7 @@ fn whole_libraries_as_lib_exe_writes_them() {
         let (text, native) = match case(&file) {
             Some((name, m)) => ((def(&name), name, m), None),
             None if file == "def-ec-arm64x.lib" => (
-                (def("ec"), "ec".to_owned(), machine::ARM64X),
+                (def("ec"), "ec".to_owned(), Machine::ARM64X),
                 Some(def("native")),
             ),
             None => continue,
@@ -212,7 +213,7 @@ fn whole_libraries_as_lib_exe_writes_them() {
             .collect();
         let ec: Vec<ImportObject<'_>> = objects
             .iter()
-            .filter(|o| o.machine == machine::ARM64EC)
+            .filter(|o| o.machine == Machine::ARM64EC)
             .copied()
             .collect();
         take_ec_hints(&mut plan.imports, &ec);

@@ -3,7 +3,7 @@
 
 use turbonop_core::{Reader, Rva, U32Le, bytes_at};
 
-use crate::PeFile;
+use crate::ImageFile;
 use crate::consts::debug_type;
 use crate::raw::DebugDirectory;
 
@@ -16,7 +16,7 @@ pub struct DebugEntry<'data> {
 }
 
 impl<'data> DebugEntry<'data> {
-    pub(crate) fn new(file: &PeFile<'data>, header: &'data DebugDirectory) -> Self {
+    pub(crate) fn new(file: &ImageFile<'data>, header: &'data DebugDirectory) -> Self {
         let size = u64::from(header.size_of_data.get());
         let ptr = header.pointer_to_raw_data.get();
         let data = if ptr != 0 {
@@ -191,7 +191,7 @@ impl<'data> Pogo<'data> {
     }
 }
 
-impl<'data> PeFile<'data> {
+impl<'data> ImageFile<'data> {
     /// The debug directory entries with their data.
     pub fn debug_entries(&self) -> impl Iterator<Item = DebugEntry<'data>> + '_ {
         let file = *self;

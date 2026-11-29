@@ -39,10 +39,10 @@ use turbonop_coff::{ComdatSelection, Machine, StorageClass};
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use turbonop_coff::section_characteristics as scn;
+use turbonop_coff_object::import_object::{ImportObject, ImportType};
 use turbonop_coff_object::{Aux, Name, Object, SectionId, SectionNumber, Symbol};
 use turbonop_hash::Map;
-use turbonop_pe::consts::section_characteristics as scn;
-use turbonop_pe::import_object::{ImportObject, ImportType};
 
 use super::pch;
 use crate::hash::H128;

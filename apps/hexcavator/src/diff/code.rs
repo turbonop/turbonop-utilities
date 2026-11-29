@@ -210,10 +210,10 @@ pub(super) fn compare(
     rb: u32,
     y: &[u8],
 ) -> Option<Same> {
-    use turbonop_pe::consts::machine;
+    use turbonop_coff::Machine;
     let arch = match a.pe.machine() {
-        machine::AMD64 => turbonop_core::Arch::X64,
-        machine::ARM64 => turbonop_core::Arch::Arm64,
+        Machine::AMD64 => turbonop_core::Arch::X64,
+        Machine::ARM64 => turbonop_core::Arch::Arm64,
         _ => return None,
     };
     if b.pe.machine() != a.pe.machine() || x.len() != y.len() || !a.in_code(ra) || !b.in_code(rb) {

@@ -10,6 +10,7 @@
 //! first four bytes, little-endian, with the top two bits set
 //! (`| 0xC000_0000`).
 
+use turbonop_coff::relocation::{Types, amd64};
 use turbonop_coff::{Machine, StorageClass};
 
 use alloc::vec;
@@ -21,7 +22,6 @@ use turbonop_coff_object::{
     Format, Object, Relocation, Section, SectionData, SectionNumber, Symbol,
 };
 use turbonop_coff_object::{SectionId, SymbolId};
-use turbonop_pe::consts::machine;
 
 /// A member's time stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -77,7 +77,7 @@ const SECTION_SYMBOL_VALUE: u32 = 0xC000_0040;
 pub struct Descriptors<'a> {
     /// The library's machine: x64, x86, ARM64, ARM64EC, or ARM64X (whose
     /// descriptors are ARM64 objects).
-    pub machine: u16,
+    pub machine: Machine,
     /// The DLL's file name.
     pub dll: &'a [u8],
     /// What the symbols are named for (the DLL's name without its last
@@ -89,25 +89,21 @@ pub struct Descriptors<'a> {
 
 impl Descriptors<'_> {
     /// The objects' machine: ARM64 for ARM64EC and ARM64X.
-    fn object_machine(&self) -> u16 {
+    fn object_machine(&self) -> Machine {
         match self.machine {
-            machine::ARM64EC | machine::ARM64X => machine::ARM64,
+            Machine::ARM64EC | Machine::ARM64X => Machine::ARM64,
             m => m,
         }
     }
 
     fn is_x86(&self) -> bool {
-        self.machine == machine::I386
+        self.machine == Machine::I386
     }
 
-    /// The `ADDR32NB` relocation type of the machine.
+    /// The `ADDR32NB` relocation type of the machine (x64's for those
+    /// with no relocation types here).
     fn addr32nb(&self) -> u16 {
-        match self.object_machine() {
-            machine::I386 => 7,
-            machine::ARM64 => 2,
-            // x64.
-            _ => 3,
-        }
+        Types::of(self.object_machine()).map_or(amd64::ADDR32NB, Types::addr32nb)
     }
 
     /// The symbols: `__IMPORT_DESCRIPTOR_<stem>`, `__NULL_IMPORT_DESCRIPTOR`,
@@ -136,9 +132,9 @@ impl Descriptors<'_> {
         d.extend_from_slice(name);
         // S_COMPILE2_ST.
         let cv_machine: u16 = match self.machine {
-            machine::I386 => 0x03,
-            machine::ARM64 => 0xF6,
-            machine::ARM64EC | machine::ARM64X => 0xF8,
+            Machine::I386 => 0x03,
+            Machine::ARM64 => 0xF6,
+            Machine::ARM64EC | Machine::ARM64X => 0xF8,
             _ => 0xD0,
         };
         const LINKER: &[u8; 18] = b"Microsoft (R) LINK";
@@ -156,9 +152,9 @@ impl Descriptors<'_> {
     }
 
     fn object(&self) -> Object<'static> {
-        let mut o = Object::new(Format::Regular, Machine(self.object_machine()));
+        let mut o = Object::new(Format::Regular, self.object_machine());
         if self.is_x86() {
-            o.characteristics = turbonop_pe::consts::file_characteristics::MACHINE_32BIT;
+            o.characteristics = turbonop_coff::file_characteristics::MACHINE_32BIT;
         }
         o
     }

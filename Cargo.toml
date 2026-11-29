@@ -77,7 +77,7 @@ turbonop-clr = { path = "crates/formats/clr" }
 turbonop-isa = { path = "crates/isa/core" }
 turbonop-isa-any = { path = "crates/isa/any" }
 turbonop-wasm-isa = { path = "crates/isa/wasm" }
-turbonop-pe = { path = "crates/formats/pe" }
+turbonop-pe-image = { path = "crates/formats/pe-image" }
 turbonop-coff = { path = "crates/formats/coff" }
 turbonop-coff-object = { path = "crates/formats/coff-object" }
 turbonop-moduledef = { path = "crates/formats/moduledef" }

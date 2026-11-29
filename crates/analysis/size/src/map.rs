@@ -10,11 +10,11 @@
 
 use turbonop_hash::Map as HashMap;
 
+use turbonop_coff::section_characteristics as sc;
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_debuginfo::{Compiland, Contribution, Group as DebugGroup};
 use turbonop_image::Image;
 use turbonop_linkmap::{LinkMap, MapSource};
-use turbonop_pe::consts::section_characteristics as sc;
 
 use crate::pe::{PeInputs, extract_image};
 use crate::symbols::{Symbol, SymbolKind};
@@ -146,7 +146,7 @@ pub fn inputs(image: &Image<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symbol>
 
 /// The size model of an image from its map, and the map's symbols.
 pub fn model(image: &Image<'_>, map: &LinkMap) -> Result<(Model, Vec<Symbol>)> {
-    if image.pe().is_none() {
+    if image.coff().is_none() {
         return Err(Error::new(ErrorKind::Unsupported, 0, "not a PE image"));
     }
     let (inputs, symbols) = inputs(image, map)?;

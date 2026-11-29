@@ -2,9 +2,10 @@
 
 use std::io::{self, Write};
 
-use turbonop_pe::load_config::{arm64ec, chpe_x86, field, guard_entry, guard_flags as gf};
-use turbonop_pe::reloc::{DynamicRelocationTable, FunctionOverrides, dynamic_symbol};
-use turbonop_pe::{CodeKind, GuardTable, LoadConfig, PeFile};
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::load_config::{arm64ec, chpe_x86, field, guard_entry, guard_flags as gf};
+use turbonop_pe_image::reloc::{DynamicRelocationTable, FunctionOverrides, dynamic_symbol};
+use turbonop_pe_image::{CodeKind, GuardTable, LoadConfig};
 
 /// `%016.<digits>X`: right-aligned in 16 columns, zero-padded to `digits`.
 fn fixed(value: u64, digits: usize) -> String {
@@ -21,7 +22,7 @@ struct Printer<'a, 'd> {
 impl Printer<'_, '_> {
     fn line(
         &mut self,
-        f: turbonop_pe::load_config::Field,
+        f: turbonop_pe_image::load_config::Field,
         label: &str,
         style: Style,
     ) -> io::Result<()> {
@@ -82,12 +83,12 @@ const GUARD_FLAGS: &[(u32, &str)] = &[
     (gf::MEMCPY_PRESENT, "Guarded Memcpy protection present"),
 ];
 
-pub fn dump(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
+pub fn dump(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> {
     let Some(config) = file.load_config() else {
         return Ok(());
     };
     let ptr = if config.is_64() { 16 } else { 8 };
-    let base = file.optional_header().map_or(0, |h| h.image_base().get());
+    let base = file.optional_header().image_base().get();
     writeln!(out, "\n  Section contains the following load config:\n")?;
     let mut p = Printer { out, config, ptr };
     use Style::*;
@@ -395,7 +396,7 @@ const X64_REGISTERS: [&str; 16] = [
 /// The dynamic value relocation table.
 fn dvrt(
     out: &mut dyn Write,
-    file: &PeFile<'_>,
+    file: &ImageFile<'_>,
     table: DynamicRelocationTable<'_>,
     ptr: usize,
 ) -> io::Result<()> {
@@ -607,14 +608,14 @@ fn guard_table(
 /// The ARM64EC or CHPE metadata.
 fn hybrid(
     out: &mut dyn Write,
-    file: &PeFile<'_>,
+    file: &ImageFile<'_>,
     config: &LoadConfig<'_>,
     ptr: usize,
 ) -> io::Result<()> {
     let Some(h) = config.hybrid_metadata() else {
         return Ok(());
     };
-    let base = file.optional_header().map_or(0, |o| o.image_base().get());
+    let base = file.optional_header().image_base().get();
     writeln!(out, "\n  Section contains the following hybrid metadata:\n")?;
     writeln!(out, "    {:16X} Version", h.version())?;
     if h.is_x86() {
@@ -782,7 +783,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 
 fn enclave_config(
     out: &mut dyn Write,
-    e: &turbonop_pe::EnclaveConfig<'_>,
+    e: &turbonop_pe_image::EnclaveConfig<'_>,
     ptr: usize,
 ) -> io::Result<()> {
     writeln!(out, "\n    Enclave Configuration\n")?;
@@ -872,14 +873,11 @@ fn enclave_config(
 }
 
 /// `/tls`: the TLS directory and its callbacks.
-pub fn tls(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
+pub fn tls(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> {
     let Some(t) = file.tls() else {
         return Ok(());
     };
-    let ptr = if file
-        .optional_header()
-        .is_some_and(turbonop_pe::OptionalHeader::is_64)
-    {
+    let ptr = if file.optional_header().is_64() {
         16
     } else {
         8
@@ -899,8 +897,7 @@ pub fn tls(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
         "    {} Characteristics",
         fixed(t.characteristics.into(), 8)
     )?;
-    if let Some(align) = turbonop_pe::consts::section_characteristics::alignment(t.characteristics)
-    {
+    if let Some(align) = turbonop_coff::section_characteristics::alignment(t.characteristics) {
         writeln!(out, "                       {align} byte align")?;
     }
     writeln!(out, "\n    TLS Callbacks\n")?;

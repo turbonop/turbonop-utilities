@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use turbonop_core::{Rva, bytes_at};
 
-use crate::PeFile;
+use crate::ImageFile;
 use crate::consts::directory;
 
 /// The most entries any of these lists has.
@@ -111,7 +111,7 @@ pub const COMIMAGE_FLAGS_32BITPREFERRED: u32 = 0x0002_0000;
 const RICH: u32 = 0x6863_6952; // "Rich"
 const DANS: u32 = 0x536E_6144; // "DanS"
 
-impl<'data> PeFile<'data> {
+impl<'data> ImageFile<'data> {
     /// The Rich header, if the DOS stub has one.
     pub fn rich(&self) -> Option<Rich> {
         let data = self.data();
@@ -370,7 +370,7 @@ mod tests {
         rich.extend_from_slice(&RICH.to_le_bytes());
         rich.extend_from_slice(&key.to_le_bytes());
         data[0x40..0x40 + rich.len()].copy_from_slice(&rich);
-        let r = PeFile::parse_image(&data).unwrap().rich().unwrap();
+        let r = ImageFile::parse(&data).unwrap().rich().unwrap();
         assert_eq!((r.offset, r.end), (0x40, 0x68));
         assert_eq!(r.key, key);
         assert!(r.valid);
@@ -392,10 +392,10 @@ mod tests {
         // A changed count: the checksum fails.
         let mut bad = data.clone();
         bad[0x40 + 20] ^= 1;
-        assert!(!PeFile::parse_image(&bad).unwrap().rich().unwrap().valid);
+        assert!(!ImageFile::parse(&bad).unwrap().rich().unwrap().valid);
         // No marker: none.
         let plain = crate::testutil::image64_with(b".text", 0x1000, &[0xC3], &[]);
-        assert!(PeFile::parse_image(&plain).unwrap().rich().is_none());
+        assert!(ImageFile::parse(&plain).unwrap().rich().is_none());
     }
 
     #[test]
@@ -420,7 +420,7 @@ mod tests {
         let at = 0x98 + 112 + directory::SECURITY * 8;
         data[at..at + 4].copy_from_slice(&(end as u32).to_le_bytes());
         data[at + 4..at + 8].copy_from_slice(&(table.len() as u32).to_le_bytes());
-        let pe = PeFile::parse_image(&data).unwrap();
+        let pe = ImageFile::parse(&data).unwrap();
         let certs = pe.certificates();
         assert_eq!(certs.len(), 2);
         assert_eq!(
@@ -436,7 +436,7 @@ mod tests {
         for bad in [0xFFFF_FFFFu32, 4] {
             let mut d = data.clone();
             d[end as usize..end as usize + 4].copy_from_slice(&bad.to_le_bytes());
-            assert!(PeFile::parse_image(&d).unwrap().certificates().is_empty());
+            assert!(ImageFile::parse(&d).unwrap().certificates().is_empty());
         }
     }
 }

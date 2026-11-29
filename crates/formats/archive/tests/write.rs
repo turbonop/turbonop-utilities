@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use turbonop_archive::symbols::{Tool, is_import_descriptor, member_symbols};
 use turbonop_archive::write::{Contents, Index, IndexSymbol, SizeLimit, Style};
 use turbonop_archive::{Archive, ArchiveSymbol, MemberKind};
-use turbonop_pe::import_object::{ImportNameType, ImportObject, ImportType};
+use turbonop_coff_object::import_object::{ImportNameType, ImportObject, ImportType};
 
 fn coff() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/coff")

@@ -5,7 +5,7 @@
 
 use turbonop_core::{Reader, Rva, U16Le, Va};
 
-use crate::PeFile;
+use crate::ImageFile;
 use crate::consts::directory;
 use crate::load_config::{LoadConfig, field};
 
@@ -81,7 +81,7 @@ pub struct BaseReloc {
     pub raw: u16,
 }
 
-impl<'data> PeFile<'data> {
+impl<'data> ImageFile<'data> {
     /// The base relocation blocks.
     pub fn base_reloc_blocks(&self) -> impl Iterator<Item = RelocBlock<'data>> + 'data {
         let data = self
@@ -343,115 +343,5 @@ impl<'data> LoadConfig<'data> {
             data,
             is_64: self.is_64(),
         })
-    }
-}
-
-/// `IMAGE_REL_*` COFF relocation type names, by machine, as dumpbin shows
-/// them.
-pub fn coff_reloc_name(machine: u16, kind: u16) -> Option<&'static str> {
-    use crate::consts::machine as m;
-    let names: &[&str] = match machine {
-        m::AMD64 => &[
-            "ABSOLUTE", "ADDR64", "ADDR32", "ADDR32NB", "REL32", "REL32_1", "REL32_2", "REL32_3",
-            "REL32_4", "REL32_5", "SECTION", "SECREL", "SECREL7", "TOKEN", "SREL32", "PAIR",
-            "SSPAN32",
-        ],
-        m::I386 => &[
-            "ABSOLUTE", "DIR16", "REL16", "", "", "", "DIR32", "DIR32NB", "", "SEG12", "SECTION",
-            "SECREL", "TOKEN", "SECREL7", "", "", "", "", "", "", "REL32",
-        ],
-        m::ARM64 | m::ARM64EC | m::ARM64X => &[
-            "ABSOLUTE",
-            "ADDR32",
-            "ADDR32NB",
-            "BRANCH26",
-            "PAGEBASE_REL21",
-            "REL21",
-            "PAGEOFFSET_12A",
-            "PAGEOFFSET_12L",
-            "SECREL",
-            "SECREL_LOW12A",
-            "SECREL_HIGH12A",
-            "SECREL_LOW12L",
-            "TOKEN",
-            "SECTION",
-            "ADDR64",
-            "BRANCH19",
-            "BRANCH14",
-            "REL32",
-        ],
-        m::ARM | m::ARMNT | m::THUMB => &[
-            "ABSOLUTE",
-            "ADDR32",
-            "ADDR32NB",
-            "BRANCH24",
-            "BRANCH11",
-            "TOKEN",
-            "GPREL12",
-            "GPREL7",
-            "BLX24",
-            "BLX11",
-            "REL32",
-            "",
-            "",
-            "",
-            "SECTION",
-            "SECREL",
-            "MOV32A",
-            "MOV32T",
-            "BRANCH20T",
-            "",
-            "BRANCH24T",
-            "BLX23T",
-            "PAIR",
-        ],
-        _ => return None,
-    };
-    names
-        .get(usize::from(kind))
-        .copied()
-        .filter(|n| !n.is_empty())
-}
-
-/// The number of bytes a COFF relocation of `kind` patches (for showing the
-/// value it is applied to), by machine.
-pub fn coff_reloc_size(machine: u16, kind: u16) -> usize {
-    use crate::consts::machine as m;
-    match (machine, kind) {
-        (m::AMD64, 0x01) => 8,
-        (m::AMD64 | m::I386, 0x0A) => 2,
-        (m::ARM64 | m::ARM64EC | m::ARM64X, 0x0D) => 2,
-        (m::ARM64 | m::ARM64EC | m::ARM64X, 0x0E) => 8,
-        (m::ARM | m::ARMNT | m::THUMB, 0x0E) => 2,
-        (m::ARM | m::ARMNT | m::THUMB, 0x10..=0x11) => 8,
-        (m::I386, 0x01 | 0x02) => 2,
-        (_, 0) => 0,
-        _ => 4,
-    }
-}
-
-impl<'data> PeFile<'data> {
-    /// The COFF relocations of an object's section.
-    pub fn section_relocations(
-        &self,
-        section: &crate::raw::SectionHeader,
-    ) -> &'data [crate::raw::Relocation] {
-        use crate::consts::section_characteristics as scn;
-        let offset = u64::from(section.pointer_to_relocations.get());
-        let mut count = u64::from(section.number_of_relocations.get());
-        if offset == 0 {
-            return &[];
-        }
-        let mut start = offset;
-        // With more than 0xFFFF relocations, the first one holds the count
-        // (itself included).
-        if section.characteristics.get() & scn::LNK_NRELOC_OVFL != 0
-            && count == 0xFFFF
-            && let Ok(first) = turbonop_core::read_at::<crate::raw::Relocation>(self.data(), offset)
-        {
-            count = u64::from(first.virtual_address.get()).saturating_sub(1);
-            start += size_of::<crate::raw::Relocation>() as u64;
-        }
-        turbonop_core::read_slice_at(self.data(), start, count).unwrap_or(&[])
     }
 }

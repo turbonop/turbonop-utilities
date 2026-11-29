@@ -13,7 +13,8 @@ turbonop-bitcode.workspace = true
 turbonop-core.workspace = true
 turbonop-elf.workspace = true
 turbonop-macho.workspace = true
-turbonop-pe.workspace = true
+turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true

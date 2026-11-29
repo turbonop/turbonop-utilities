@@ -143,7 +143,7 @@ fn public(p: &Files, name: &[u8]) -> u32 {
 
 /// The file offset of `rva` in a program's image.
 fn offset(p: &Files, rva: u32) -> usize {
-    let pe = turbonop_pe::PeFile::parse_image(&p.0).unwrap();
+    let pe = turbonop_pe_image::ImageFile::parse(&p.0).unwrap();
     pe.rva_to_offset(turbonop_core::Rva(rva)).unwrap() as usize
 }
 

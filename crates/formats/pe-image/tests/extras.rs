@@ -4,7 +4,7 @@
 
 use turbonop_global_alloc as _;
 
-use turbonop_pe::PeFile;
+use turbonop_pe_image::ImageFile;
 
 fn images() -> Vec<(String, Vec<u8>)> {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -28,7 +28,7 @@ fn images() -> Vec<(String, Vec<u8>)> {
 fn rich_headers_check_out() {
     let mut with = 0;
     for (name, data) in images() {
-        let pe = PeFile::parse_image(&data).unwrap();
+        let pe = ImageFile::parse(&data).unwrap();
         let Some(r) = pe.rich() else { continue };
         with += 1;
         // link.exe's checksum holds, and the tools made objects.
@@ -43,7 +43,7 @@ fn rich_headers_check_out() {
         .into_iter()
         .find(|(n, _)| n.contains("ClangClx64"))
         .unwrap();
-    assert!(PeFile::parse_image(&clang.1).unwrap().rich().is_none());
+    assert!(ImageFile::parse(&clang.1).unwrap().rich().is_none());
 }
 
 #[test]
@@ -52,14 +52,14 @@ fn a_managed_images_clr_header() {
         .into_iter()
         .find(|(n, _)| n.contains("Dllx64Managed"))
         .unwrap();
-    let pe = PeFile::parse_image(&data).unwrap();
+    let pe = ImageFile::parse(&data).unwrap();
     let clr = pe.clr().unwrap();
     assert_eq!(
         (clr.major_runtime_version, clr.minor_runtime_version),
         (2, 5)
     );
     assert_eq!(clr.metadata, (0x2050, 0x5D8));
-    assert_eq!(clr.flags, turbonop_pe::extras::COMIMAGE_FLAGS_ILONLY);
+    assert_eq!(clr.flags, turbonop_pe_image::extras::COMIMAGE_FLAGS_ILONLY);
     assert_eq!(clr.entry_point, 0);
     assert_eq!(clr.resources, (0, 0));
     let version = String::from_utf8_lossy(clr.version.unwrap()).into_owned();
@@ -83,10 +83,7 @@ fn a_managed_images_clr_header() {
     // Native images have none.
     for (name, data) in images() {
         if !name.contains("Managed") {
-            assert!(
-                PeFile::parse_image(&data).unwrap().clr().is_none(),
-                "{name}"
-            );
+            assert!(ImageFile::parse(&data).unwrap().clr().is_none(), "{name}");
         }
     }
 }
@@ -94,7 +91,7 @@ fn a_managed_images_clr_header() {
 #[test]
 fn overlays_and_bound_imports() {
     for (name, data) in images() {
-        let pe = PeFile::parse_image(&data).unwrap();
+        let pe = ImageFile::parse(&data).unwrap();
         // An overlay, if any, is past every section's data.
         if let Some((at, size)) = pe.overlay() {
             assert_eq!(at + size, data.len() as u64, "{name}");
@@ -113,7 +110,7 @@ fn damaged_headers_do_not_panic() {
             let was = d[at];
             for v in [0x00, 0xFF, was ^ 0x5A] {
                 d[at] = v;
-                if let Ok(pe) = PeFile::parse_image(&d) {
+                if let Ok(pe) = ImageFile::parse(&d) {
                     let _ = (
                         pe.rich(),
                         pe.certificates(),

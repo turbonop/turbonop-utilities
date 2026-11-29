@@ -63,7 +63,7 @@ pub fn exceptions(image: &turbonop_image::Image<'_>, x: &Xref, symbols: &[Symbol
         arm_costs(image, x, &mut costs);
     } else if let Some(m) = image.macho() {
         macho_costs(image, m, x, &mut costs);
-    } else if image.pe().is_some() {
+    } else if image.coff().is_some() {
         pe_costs(x, symbols, &mut costs);
     }
     let mut functions: Vec<FunctionEh> = costs

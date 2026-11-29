@@ -3,7 +3,9 @@
 extern crate std;
 use std::vec::Vec;
 
-use crate::consts::{machine, magic};
+use turbonop_coff::Machine;
+
+use crate::consts::magic;
 
 /// A PE32+ DLL with one section `name` at `va` holding `contents`, file
 /// alignment 0x200 and section alignment 0x1000, image base 0x1_8000_0000,
@@ -27,7 +29,7 @@ pub(crate) fn image64_with(
     put(&mut b, 0, b"MZ");
     put(&mut b, 0x3C, &0x80u32.to_le_bytes());
     put(&mut b, 0x80, b"PE\0\0");
-    put(&mut b, 0x84, &machine::AMD64.to_le_bytes());
+    put(&mut b, 0x84, &Machine::AMD64.0.to_le_bytes());
     put(&mut b, 0x86, &1u16.to_le_bytes());
     put(&mut b, 0x94, &0xF0u16.to_le_bytes());
     put(&mut b, 0x96, &0x2022u16.to_le_bytes());

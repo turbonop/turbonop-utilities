@@ -15,19 +15,19 @@ fn classifies_the_fixtures() {
     let lib = Flavor::Lib;
     assert_eq!(
         classify(lib, "x", &fixture("objects.obj")),
-        Ok(InputKind::Object(X64))
+        Ok(InputKind::Object(Machine::AMD64))
     );
     assert_eq!(
         classify(lib, "x", &fixture("objects-big.obj")),
-        Ok(InputKind::Object(X64))
+        Ok(InputKind::Object(Machine::AMD64))
     );
     assert_eq!(
         classify(lib, "x", &fixture("ltcg.obj")),
-        Ok(InputKind::Ltcg(X64))
+        Ok(InputKind::Ltcg(Machine::AMD64))
     );
     assert_eq!(
         classify(lib, "x", &fixture("ltcg-x86.obj")),
-        Ok(InputKind::Ltcg(X86))
+        Ok(InputKind::Ltcg(Machine::I386))
     );
     assert_eq!(
         classify(lib, "x", &fixture("objects.lib")),
@@ -37,9 +37,12 @@ fn classifies_the_fixtures() {
     let archive = turbonop_archive::Archive::parse(&imports).unwrap();
     let first = archive
         .files()
-        .find(|m| turbonop_pe::import_object::ImportObject::is_import_object(m.data))
+        .find(|m| turbonop_coff_object::import_object::ImportObject::is_import_object(m.data))
         .unwrap();
-    assert_eq!(classify(lib, "x", first.data), Ok(InputKind::Import(X64)));
+    assert_eq!(
+        classify(lib, "x", first.data),
+        Ok(InputKind::Import(Machine::AMD64))
+    );
 }
 
 #[test]
@@ -86,9 +89,10 @@ fn resources_bitcode_and_junk() {
 fn lib_machine_rules() {
     // The first object sets it; later ones must match.
     let mut c = MachineCheck::new(None, Flavor::Lib);
-    c.lib_object("a64.obj", InputKind::Object(X64)).unwrap();
+    c.lib_object("a64.obj", InputKind::Object(Machine::AMD64))
+        .unwrap();
     assert_eq!(
-        c.lib_object("c86.obj", InputKind::Object(X86))
+        c.lib_object("c86.obj", InputKind::Object(Machine::I386))
             .unwrap_err()
             .to_string(),
         "c86.obj : fatal error LNK1112: module machine type 'x86' conflicts with target \
@@ -96,21 +100,25 @@ fn lib_machine_rules() {
     );
     // /GL objects are checked too.
     let mut c = MachineCheck::new(None, Flavor::Lib);
-    c.lib_object("c86.obj", InputKind::Object(X86)).unwrap();
-    assert!(c.lib_object("gl.obj", InputKind::Ltcg(X64)).is_err());
-    // ARM64EC needs /MACHINE:ARM64EC or ARM64X, which take x64 and ARM64.
-    for m in [None, Some(ARM64)] {
+    c.lib_object("c86.obj", InputKind::Object(Machine::I386))
+        .unwrap();
+    assert!(
+        c.lib_object("gl.obj", InputKind::Ltcg(Machine::AMD64))
+            .is_err()
+    );
+    // Machine::ARM64EC needs /MACHINE:ARM64EC or Machine::ARM64X, which take x64 and Machine::ARM64.
+    for m in [None, Some(Machine::ARM64)] {
         let mut c = MachineCheck::new(m, Flavor::Lib);
         assert_eq!(
-            c.lib_object("cec.obj", InputKind::Object(ARM64EC))
+            c.lib_object("cec.obj", InputKind::Object(Machine::ARM64EC))
                 .unwrap_err()
                 .code,
             1392
         );
     }
-    for m in [ARM64EC, ARM64X] {
+    for m in [Machine::ARM64EC, Machine::ARM64X] {
         let mut c = MachineCheck::new(Some(m), Flavor::Lib);
-        for o in [X64, ARM64, ARM64EC] {
+        for o in [Machine::AMD64, Machine::ARM64, Machine::ARM64EC] {
             c.lib_object("o.obj", InputKind::Object(o)).unwrap();
         }
     }
@@ -123,25 +131,28 @@ fn lib_machine_rules() {
 #[test]
 fn llvm_machine_rules() {
     let mut c = MachineCheck::new(None, Flavor::LlvmLib);
-    c.llvm("a.obj", InputKind::Object(X64)).unwrap();
+    c.llvm("a.obj", InputKind::Object(Machine::AMD64)).unwrap();
     assert_eq!(
-        c.llvm("b.obj", InputKind::Object(ARM64))
+        c.llvm("b.obj", InputKind::Object(Machine::ARM64))
             .unwrap_err()
             .render(Flavor::LlvmLib),
         "b.obj: file machine type arm64 conflicts with library machine type x64 (inferred \
          from earlier file 'a.obj')"
     );
-    let mut c = MachineCheck::new(Some(X86), Flavor::LlvmLib);
+    let mut c = MachineCheck::new(Some(Machine::I386), Flavor::LlvmLib);
     assert_eq!(
-        c.llvm("a.obj", InputKind::Object(X64))
+        c.llvm("a.obj", InputKind::Object(Machine::AMD64))
             .unwrap_err()
             .render(Flavor::LlvmLib),
         "a.obj: file machine type x64 conflicts with library machine type x86 (from \
          '/machine:x86' flag)"
     );
     let mut c = MachineCheck::new(None, Flavor::LlvmLib);
-    assert!(c.llvm("ec.obj", InputKind::Object(ARM64EC)).is_err());
+    assert!(
+        c.llvm("ec.obj", InputKind::Object(Machine::ARM64EC))
+            .is_err()
+    );
     // Import objects aren't checked by llvm-lib.
-    let mut c = MachineCheck::new(Some(X86), Flavor::LlvmLib);
-    c.llvm("i", InputKind::Import(X64)).unwrap();
+    let mut c = MachineCheck::new(Some(Machine::I386), Flavor::LlvmLib);
+    c.llvm("i", InputKind::Import(Machine::AMD64)).unwrap();
 }

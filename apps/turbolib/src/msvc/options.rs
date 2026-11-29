@@ -38,17 +38,18 @@ pub enum Machine {
 }
 
 impl Machine {
-    /// The COFF machine number.
-    pub fn number(self) -> u16 {
+    /// The COFF machine.
+    pub fn coff(self) -> turbonop_coff::Machine {
+        use turbonop_coff::Machine as M;
         match self {
-            Machine::X86 => 0x014C,
-            Machine::X64 => 0x8664,
-            Machine::Arm => 0x01C4,
-            Machine::Arm64 => 0xAA64,
-            Machine::Arm64Ec => 0xA641,
-            Machine::Arm64X => 0xA64E,
-            Machine::Ebc => 0x0EBC,
-            Machine::Mips => 0x0166,
+            Machine::X86 => M::I386,
+            Machine::X64 => M::AMD64,
+            Machine::Arm => M::ARMNT,
+            Machine::Arm64 => M::ARM64,
+            Machine::Arm64Ec => M::ARM64EC,
+            Machine::Arm64X => M::ARM64X,
+            Machine::Ebc => M::EBC,
+            Machine::Mips => M::R4000,
         }
     }
 }

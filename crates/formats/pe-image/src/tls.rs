@@ -2,7 +2,7 @@
 
 use turbonop_core::{Rva, Va};
 
-use crate::PeFile;
+use crate::ImageFile;
 use crate::consts::directory;
 
 /// The TLS directory. Addresses are VAs, as stored.
@@ -17,11 +17,11 @@ pub struct TlsDirectory {
     pub characteristics: u32,
 }
 
-impl<'data> PeFile<'data> {
+impl<'data> ImageFile<'data> {
     /// The TLS directory.
     pub fn tls(&self) -> Option<TlsDirectory> {
         let dir = self.data_directory(directory::TLS)?;
-        let is_64 = self.optional_header()?.is_64();
+        let is_64 = self.optional_header().is_64();
         let w = if is_64 { 8 } else { 4 };
         let b = self
             .bytes_at_rva(Rva(dir.virtual_address.get()), 4 * w + 8)
@@ -50,14 +50,7 @@ impl<'data> PeFile<'data> {
             .tls()
             .map(|t| t.address_of_callbacks)
             .filter(|v| v.get() != 0);
-        let w: u64 = if self
-            .optional_header()
-            .is_some_and(super::file::OptionalHeader::is_64)
-        {
-            8
-        } else {
-            4
-        };
+        let w: u64 = if self.optional_header().is_64() { 8 } else { 4 };
         (0u64..).map_while(move |i| {
             let va = Va(start?.get().checked_add(i * w)?);
             let v = file.thunk(file.va_to_rva(va)?)?;

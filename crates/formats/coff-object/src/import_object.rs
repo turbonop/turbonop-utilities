@@ -29,6 +29,7 @@
 
 use alloc::vec::Vec;
 
+use turbonop_coff::Machine;
 use turbonop_core::{Error, ErrorKind, Result};
 
 /// The size of the header.
@@ -89,7 +90,7 @@ impl ImportNameType {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImportObject<'data> {
     pub version: u16,
-    pub machine: u16,
+    pub machine: Machine,
     pub time_date_stamp: u32,
     /// The size of the data after the header (the names).
     pub size_of_data: u32,
@@ -180,7 +181,7 @@ impl<'data> ImportObject<'data> {
         let export_name = next();
         Ok(Self {
             version: u16_at(4),
-            machine: u16_at(6),
+            machine: Machine(u16_at(6)),
             time_date_stamp: u32_at(8),
             size_of_data,
             ordinal_or_hint: u16_at(16),
@@ -196,7 +197,7 @@ impl<'data> ImportObject<'data> {
     /// A new import (version 0, time stamp 0, no reserved bits) of
     /// `symbol` from `dll`.
     pub fn new(
-        machine: u16,
+        machine: Machine,
         kind: ImportType,
         name_type: ImportNameType,
         ordinal_or_hint: u16,
@@ -243,7 +244,7 @@ impl<'data> ImportObject<'data> {
         let size = u32::try_from(self.names_len()).map_err(|_| ImportWriteError::TooLarge)?;
         out.extend_from_slice(&[0, 0, 0xFF, 0xFF]);
         out.extend_from_slice(&self.version.to_le_bytes());
-        out.extend_from_slice(&self.machine.to_le_bytes());
+        out.extend_from_slice(&self.machine.0.to_le_bytes());
         out.extend_from_slice(&self.time_date_stamp.to_le_bytes());
         out.extend_from_slice(&size.to_le_bytes());
         out.extend_from_slice(&self.ordinal_or_hint.to_le_bytes());

@@ -2,16 +2,38 @@
 
 use alloc::vec::Vec;
 
+use turbonop_coff::Coff;
+use turbonop_coff::raw::SectionHeader;
+use turbonop_coff::section_characteristics as sc;
+use turbonop_coff_object::ObjectFile;
 use turbonop_core::Rva;
-use turbonop_pe::consts::section_characteristics as sc;
-use turbonop_pe::{CodeView, FileKind, PeFile};
+use turbonop_pe_image::{CodeView, ImageFile};
 
-use crate::{DebugId, Format, Section, SectionFlags};
+use crate::{DebugId, Section, SectionFlags};
 
-pub(crate) fn format(pe: &PeFile<'_>) -> Format {
-    match pe.kind() {
-        FileKind::Image => Format::Pe,
-        FileKind::Object => Format::Coff,
+/// A COFF object, with its sections laid out (see
+/// [`ObjectFile::section_addresses`]) once.
+#[derive(Clone, Debug)]
+pub struct CoffObject<'data> {
+    file: ObjectFile<'data>,
+    addresses: Vec<u64>,
+}
+
+impl<'data> CoffObject<'data> {
+    pub(crate) fn new(file: ObjectFile<'data>) -> Self {
+        let addresses = file.section_addresses();
+        Self { file, addresses }
+    }
+
+    /// The object.
+    pub fn file(&self) -> &ObjectFile<'data> {
+        &self.file
+    }
+
+    /// Each section's address, by its index (see
+    /// [`ObjectFile::section_addresses`]).
+    pub fn section_addresses(&self) -> &[u64] {
+        &self.addresses
     }
 }
 
@@ -41,47 +63,75 @@ pub fn flags(characteristics: u32) -> SectionFlags {
     )
 }
 
-pub(crate) fn sections<'data>(pe: &PeFile<'data>) -> Vec<Section<'data>> {
-    let object = pe.kind() == FileKind::Object;
-    let addresses = pe.section_addresses();
+/// A section of either kind: its address and size in memory given.
+fn section<'data>(
+    coff: &Coff<'data>,
+    index: usize,
+    h: &'data SectionHeader,
+    addr: u64,
+    vm_size: u64,
+) -> Section<'data> {
+    let raw_size = u64::from(h.size_of_raw_data.get());
+    let characteristics = h.characteristics.get();
+    // Zero-fill object sections have a size but no data.
+    let file_size = if h.pointer_to_raw_data.get() == 0 {
+        0
+    } else {
+        raw_size
+    };
+    Section {
+        index,
+        name: coff.section_name(h),
+        addr,
+        vm_size,
+        file_offset: u64::from(h.pointer_to_raw_data.get()),
+        file_size,
+        flags: flags(characteristics),
+        raw_flags: characteristics,
+    }
+}
+
+pub(crate) fn image_sections<'data>(pe: &ImageFile<'data>) -> Vec<Section<'data>> {
     pe.sections()
         .iter()
         .enumerate()
         .map(|(index, h)| {
-            let raw_size = u64::from(h.size_of_raw_data.get());
-            let characteristics = h.characteristics.get();
-            // Zero-fill object sections have a size but no data.
-            let file_size = if h.pointer_to_raw_data.get() == 0 {
-                0
-            } else {
-                raw_size
+            // A virtual size of 0 means the raw size (old linkers).
+            let vm_size = match h.virtual_size.get() {
+                0 => u64::from(h.size_of_raw_data.get()),
+                v => u64::from(v),
             };
-            let (addr, vm_size) = if object {
-                // (Laid out as a linker would: `section_addresses`.)
-                (addresses.get(index).copied().unwrap_or(0), raw_size)
-            } else {
-                // A virtual size of 0 means the raw size (old linkers).
-                let vsize = match h.virtual_size.get() {
-                    0 => raw_size,
-                    v => u64::from(v),
-                };
-                (u64::from(h.virtual_address.get()), vsize)
-            };
-            Section {
+            section(
+                pe.coff(),
                 index,
-                name: pe.section_name(h),
-                addr,
+                h,
+                u64::from(h.virtual_address.get()),
                 vm_size,
-                file_offset: u64::from(h.pointer_to_raw_data.get()),
-                file_size,
-                flags: flags(characteristics),
-                raw_flags: characteristics,
-            }
+            )
         })
         .collect()
 }
 
-pub(crate) fn debug_ids<'data>(pe: &PeFile<'data>) -> Vec<DebugId<'data>> {
+pub(crate) fn object_sections<'data>(o: &CoffObject<'data>) -> Vec<Section<'data>> {
+    o.file
+        .sections()
+        .iter()
+        .enumerate()
+        .map(|(index, h)| {
+            // (Laid out as a linker would: `section_addresses`.)
+            let addr = o.addresses.get(index).copied().unwrap_or(0);
+            section(
+                o.file.coff(),
+                index,
+                h,
+                addr,
+                u64::from(h.size_of_raw_data.get()),
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn debug_ids<'data>(pe: &ImageFile<'data>) -> Vec<DebugId<'data>> {
     let mut out: Vec<DebugId<'data>> = pe
         .debug_entries()
         .filter_map(|e| match e.codeview()? {
@@ -102,14 +152,14 @@ pub(crate) fn debug_ids<'data>(pe: &PeFile<'data>) -> Vec<DebugId<'data>> {
         .collect();
     // A MinGW image's separate DWARF, as `objcopy --add-gnu-debuglink`
     // names it: the file's name, NUL-padded to 4 bytes, and its CRC-32.
-    if let Some(link) = gnu_debuglink(pe) {
+    if let Some(link) = gnu_debuglink(pe.coff()) {
         out.push(link);
     }
     out
 }
 
 /// A `.gnu_debuglink` section's file and CRC.
-fn gnu_debuglink<'data>(pe: &PeFile<'data>) -> Option<DebugId<'data>> {
+pub(crate) fn gnu_debuglink<'data>(pe: &Coff<'data>) -> Option<DebugId<'data>> {
     let s = pe
         .sections()
         .iter()
@@ -131,7 +181,7 @@ fn gnu_debuglink<'data>(pe: &PeFile<'data>) -> Option<DebugId<'data>> {
 /// Whether it is a separate debug file of a MinGW image (`objcopy
 /// --only-keep-debug`'s): its sections' contents gone but its DWARF's (and
 /// its build ID's).
-pub(crate) fn debug_only(pe: &PeFile<'_>) -> bool {
+pub(crate) fn debug_only(pe: &ImageFile<'_>) -> bool {
     let mut emptied = false;
     let mut dwarf = false;
     for s in pe.sections() {
@@ -149,12 +199,9 @@ pub(crate) fn debug_only(pe: &PeFile<'_>) -> bool {
     emptied && dwarf
 }
 
-pub(crate) fn pointer_slots(pe: &PeFile<'_>) -> Vec<crate::PointerSlot> {
-    use turbonop_pe::reloc::base_reloc;
-    if pe.kind() == FileKind::Object {
-        return Vec::new();
-    }
-    let base = pe.optional_header().map_or(0, |h| h.image_base().get());
+pub(crate) fn pointer_slots(pe: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
+    use turbonop_pe_image::reloc::base_reloc;
+    let base = pe.optional_header().image_base().get();
     pe.base_relocs()
         .filter_map(|r| {
             let width: u8 = match r.kind {
@@ -164,7 +211,7 @@ pub(crate) fn pointer_slots(pe: &PeFile<'_>) -> Vec<crate::PointerSlot> {
             };
             let at = u64::from(r.rva.0);
             // The address the file holds, at the image's preferred base.
-            let target = bytes_at(pe, at, u64::from(width)).and_then(|b| {
+            let target = image_bytes_at(pe, at, u64::from(width)).and_then(|b| {
                 let va = b.iter().rev().fold(0u64, |v, &x| (v << 8) | u64::from(x));
                 va.checked_sub(base)
             });
@@ -177,23 +224,36 @@ pub(crate) fn pointer_slots(pe: &PeFile<'_>) -> Vec<crate::PointerSlot> {
         .collect()
 }
 
-pub(crate) fn bytes_at<'data>(pe: &PeFile<'data>, addr: u64, len: u64) -> Option<&'data [u8]> {
-    if pe.kind() == FileKind::Object {
-        // (Where its sections are laid out: `section_addresses`.)
-        let addresses = pe.section_addresses();
-        let (h, base) = pe.sections().iter().zip(addresses).find(|(h, base)| {
+pub(crate) fn object_bytes_at<'data>(
+    o: &CoffObject<'data>,
+    addr: u64,
+    len: u64,
+) -> Option<&'data [u8]> {
+    // (Where its sections are laid out: `section_addresses`.)
+    let (h, &base) = o
+        .file
+        .sections()
+        .iter()
+        .zip(&o.addresses)
+        .find(|(h, base)| {
             let size = u64::from(h.size_of_raw_data.get());
-            *base != 0
+            **base != 0
                 && h.pointer_to_raw_data.get() != 0
-                && addr >= *base
-                && addr - base < size
-                && len <= size - (addr - base)
+                && addr >= **base
+                && addr - **base < size
+                && len <= size - (addr - **base)
         })?;
-        let at = usize::try_from(u64::from(h.pointer_to_raw_data.get()) + (addr - base)).ok()?;
-        return pe
-            .data()
-            .get(at..at.checked_add(usize::try_from(len).ok()?)?);
-    }
+    let at = usize::try_from(u64::from(h.pointer_to_raw_data.get()) + (addr - base)).ok()?;
+    o.file
+        .data()
+        .get(at..at.checked_add(usize::try_from(len).ok()?)?)
+}
+
+pub(crate) fn image_bytes_at<'data>(
+    pe: &ImageFile<'data>,
+    addr: u64,
+    len: u64,
+) -> Option<&'data [u8]> {
     let rva = u32::try_from(addr).ok()?;
     let len = u32::try_from(len).ok()?;
     pe.bytes_at_rva(Rva(rva), len).ok()

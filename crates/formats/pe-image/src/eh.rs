@@ -13,7 +13,7 @@
 
 use turbonop_core::{I32Le, Rva, U32Le, pod};
 
-use crate::PeFile;
+use crate::ImageFile;
 
 /// `__CxxFrameHandler3` magic numbers (in the low 29 bits of the first
 /// field; the top three are "BBT" flags).
@@ -103,7 +103,7 @@ impl FuncInfo {
     }
 }
 
-impl<'data> PeFile<'data> {
+impl<'data> ImageFile<'data> {
     fn table<T: turbonop_core::Pod>(&self, rva: u32, count: u32) -> &'data [T] {
         let Ok(size) = u32::try_from(size_of::<T>()) else {
             return &[];

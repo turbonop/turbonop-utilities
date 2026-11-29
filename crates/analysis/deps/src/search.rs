@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use turbonop_coff::Machine;
 
 use turbonop_mmap::Mmap;
 
@@ -22,7 +23,7 @@ enum Key {
     /// A PE machine; hybrid (ARM64EC, ARM64X: loadable by x64 and ARM64
     /// processes both).
     Pe {
-        machine: u16,
+        machine: Machine,
         hybrid: bool,
     },
     Elf {
@@ -39,9 +40,6 @@ enum Key {
     },
 }
 
-const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
-const IMAGE_FILE_MACHINE_ARM64: u16 = 0xAA64;
-
 impl Arch {
     /// Whether it is a big-endian ELF image's.
     pub(crate) fn big_endian(&self) -> bool {
@@ -54,10 +52,10 @@ impl Arch {
             (Key::Pe { machine: a, hybrid }, Key::Pe { machine: b, .. }) => {
                 a == b
                     || (hybrid
-                        && matches!(b, IMAGE_FILE_MACHINE_AMD64 | IMAGE_FILE_MACHINE_ARM64)
+                        && matches!(b, Machine::AMD64 | Machine::ARM64)
                         && matches!(
                             a,
-                            IMAGE_FILE_MACHINE_AMD64 | IMAGE_FILE_MACHINE_ARM64 | 0xA641 | 0xA64E
+                            Machine::AMD64 | Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X
                         ))
             }
             (a, b) => a == b,
@@ -65,9 +63,14 @@ impl Arch {
     }
 
     /// Whether this is a 32-bit image (PE: x86, ARM32).
-    pub fn pe_32_bit(&self) -> Option<u16> {
+    pub fn pe_32_bit(&self) -> Option<Machine> {
         match self.key {
-            Key::Pe { machine, .. } if matches!(machine, 0x14C | 0x1C0 | 0x1C2 | 0x1C4) => {
+            Key::Pe { machine, .. }
+                if matches!(
+                    machine,
+                    Machine::I386 | Machine::ARM | Machine::THUMB | Machine::ARMNT
+                ) =>
+            {
                 Some(machine)
             }
             _ => None,
@@ -94,7 +97,7 @@ impl Arch {
 /// The format of the image in `data`, and where it is (a universal Mach-O
 /// file's slice: for `cputype`, or the preferred one).
 pub(crate) fn identify(data: &[u8], cputype: Option<u32>) -> Option<(Format, Range<usize>)> {
-    if turbonop_pe::PeFile::parse_image(data).is_ok() {
+    if turbonop_pe_image::ImageFile::parse(data).is_ok() {
         return Some((Format::Pe, 0..data.len()));
     }
     if turbonop_elf::ElfFile::parse(data).is_ok() {
@@ -125,14 +128,14 @@ pub(crate) fn arch_of(format: Format, data: &[u8]) -> Option<Arch> {
     let image = turbonop_image::Image::parse(data).ok();
     match format {
         Format::Pe => {
-            let pe = turbonop_pe::PeFile::parse_image(data).ok()?;
+            let pe = turbonop_pe_image::ImageFile::parse(data).ok()?;
             let machine = pe.machine();
             let hybrid = image
                 .as_ref()
                 .and_then(turbonop_image::Image::hybrid)
                 .is_some();
             Some(Arch {
-                name: turbonop_image::coff_machine_name(machine).to_string(),
+                name: machine.short_name().to_string(),
                 key: Key::Pe { machine, hybrid },
             })
         }

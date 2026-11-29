@@ -25,11 +25,12 @@
 //!   block), and the initializer groups, whose entries the CRT calls
 //!   between bounds it names, not entry by entry.
 
+use turbonop_coff::Machine;
 use turbonop_core::Rva;
-use turbonop_pe::PeFile;
-use turbonop_pe::consts::{directory, machine};
-use turbonop_pe::exception::RuntimeFunction;
-use turbonop_pe::reloc::base_reloc;
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::consts::directory;
+use turbonop_pe_image::exception::RuntimeFunction;
+use turbonop_pe_image::reloc::base_reloc;
 use turbonop_xref::{Arch, Builder, Edge, Graph, Node, Reach};
 
 use crate::Model;
@@ -226,20 +227,23 @@ fn is_initializer_group(name: &str) -> bool {
     name.starts_with(".CRT$X") || name.starts_with(".rtc$")
 }
 
-/// The graph of `file`, with its debug information and the model and
-/// symbols built from it.
+/// The graph of a PE image or a COFF object, with its debug information
+/// and the model and symbols built from it. (An object has only what its
+/// symbols and data give: no code at RVAs, relocations, or tables.)
 pub fn pe(
     image: &turbonop_image::Image<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
 ) -> Result<Xref, String> {
-    let file: &PeFile<'_> = image.pe().ok_or("not a PE image")?;
-    let arch = match file.machine() {
-        machine::AMD64 => Arch::X64,
-        machine::I386 => Arch::X86,
-        machine::ARM64 | machine::ARM64X => Arch::Arm64,
-        machine::ARMNT | machine::THUMB => Arch::Arm,
+    let coff = image.coff().ok_or("not a PE image")?;
+    let file = image.pe();
+    let bytes_at = |rva: u32, len: u32| file.and_then(|f| f.bytes_at_rva(Rva(rva), len).ok());
+    let arch = match coff.machine() {
+        Machine::AMD64 => Arch::X64,
+        Machine::I386 => Arch::X86,
+        Machine::ARM64 | Machine::ARM64X => Arch::Arm64,
+        Machine::ARMNT | Machine::THUMB => Arch::Arm,
         m => return Err(format!("no cross-references for machine {m:#06x}")),
     };
     let executable = |addr: u64| {
@@ -271,7 +275,8 @@ pub fn pe(
     }
     // The base relocations: (slot, width).
     let relocs: Vec<(u64, u32)> = file
-        .base_relocs()
+        .into_iter()
+        .flat_map(ImageFile::base_relocs)
         .filter_map(|r| match r.kind {
             base_reloc::DIR64 => Some((u64::from(r.rva.0), 8)),
             base_reloc::HIGHLOW => Some((u64::from(r.rva.0), 4)),
@@ -283,7 +288,8 @@ pub fn pe(
     // Nodes are at RVAs: the image starts at 0, and an absolute address
     // code builds (32-bit ARM's) is its preferred base more.
     b.image_base(0);
-    b.absolute_bias(file.optional_header().map_or(0, |h| h.image_base().get()));
+    let base = file.map_or(0, |f| f.optional_header().image_base().get());
+    b.absolute_bias(base);
 
     // Code (scanned on every core).
     let mut code: Vec<(u32, &[u8])> = Vec::new();
@@ -296,9 +302,9 @@ pub fn pe(
         let Ok(rva) = u32::try_from(n.start) else {
             continue;
         };
-        if let Ok(bytes) = file.bytes_at_rva(Rva(rva), len).or_else(|_| {
+        if let Some(bytes) = bytes_at(rva, len).or_else(|| {
             // A function's last bytes can lie past its section's file data.
-            file.bytes_at_rva(Rva(rva), 0).map(|_| &[][..])
+            bytes_at(rva, 0).map(|_| &[][..])
         }) {
             code.push((i, bytes));
         }
@@ -306,10 +312,7 @@ pub fn pe(
     b.code_all(arch, &code, &|_| None);
 
     // Each vtable's RTTI slot: the pointer just before it.
-    let pointer_size: u64 = if file
-        .optional_header()
-        .is_some_and(turbonop_pe::OptionalHeader::is_64)
-    {
+    let pointer_size: u64 = if file.is_some_and(|f| f.optional_header().is_64()) {
         8
     } else {
         4
@@ -325,9 +328,8 @@ pub fn pe(
     }
 
     // Pointers, from the base relocations.
-    let base = file.optional_header().map_or(0, |h| h.image_base().get());
     for &(slot, width) in &relocs {
-        let Ok(bytes) = file.bytes_at_rva(Rva(slot as u32), width) else {
+        let Some(bytes) = bytes_at(slot as u32, width) else {
             continue;
         };
         let value = if width == 8 {
@@ -368,7 +370,7 @@ pub fn pe(
 
     // Exception data: functions own their .pdata entries, which own their
     // unwind data.
-    for e in file.runtime_functions() {
+    for e in file.into_iter().flat_map(ImageFile::runtime_functions) {
         let entry = u64::from(e.rva.0);
         let (Some(func), Some(pdata)) =
             (b.node_at(u64::from(e.function.begin().0)), b.node_at(entry))
@@ -388,7 +390,7 @@ pub fn pe(
     // table's entries up to and including the zero that ends it): the
     // delay-load helper reads it, as the loader reads imports.
     let mut delay_data: Vec<u32> = Vec::new();
-    for dll in file.delay_imports() {
+    for dll in file.into_iter().flat_map(ImageFile::delay_imports) {
         let d = dll.descriptor;
         if let Some(h) = dll.rva(d.module_handle.get())
             && let Some(n) = b.node_at(u64::from(h.0))
@@ -410,7 +412,7 @@ pub fn pe(
                 let Ok(rva) = u32::try_from(at) else {
                     break;
                 };
-                let Ok(entry) = file.bytes_at_rva(Rva(rva), pointer_size as u32) else {
+                let Some(entry) = bytes_at(rva, pointer_size as u32) else {
                     break;
                 };
                 if let Some(n) = b.node_at(at) {
@@ -445,7 +447,7 @@ pub fn pe(
         let (Ok(rva), Ok(len)) = (u32::try_from(n.start), u32::try_from(n.end - n.start)) else {
             continue;
         };
-        let Ok(bytes) = file.bytes_at_rva(Rva(rva), len) else {
+        let Some(bytes) = bytes_at(rva, len) else {
             continue;
         };
         for w in bytes.windows(4) {
@@ -458,14 +460,14 @@ pub fn pe(
 
     // Roots.
     let mut roots: Vec<(u32, Root)> = Vec::new();
-    if let Some(h) = file.optional_header()
+    if let Some(h) = file.map(ImageFile::optional_header)
         && let Some(n) = b.node_at(u64::from(h.address_of_entry_point()))
     {
         roots.push((n, Root::EntryPoint));
     }
-    if let Some(exports) = file.exports() {
+    if let Some(exports) = file.and_then(ImageFile::exports) {
         for e in exports.iter() {
-            if let turbonop_pe::exports::ExportTarget::Rva(rva) = e.target
+            if let turbonop_pe_image::exports::ExportTarget::Rva(rva) = e.target
                 && let Some(n) = b.node_at(u64::from(rva.0))
             {
                 let name = e.name.map_or_else(
@@ -485,7 +487,7 @@ pub fn pe(
         (directory::DEBUG, "debug"),
         (directory::DELAY_IMPORT, "delay-load import"),
     ] {
-        if let Some(d) = file.data_directory(index) {
+        if let Some(d) = file.and_then(|f| f.data_directory(index)) {
             let start = u64::from(d.virtual_address.get());
             let end = start + u64::from(d.size.get());
             let mut inside = within(&b, start, end);
@@ -499,7 +501,7 @@ pub fn pe(
     }
     // Thread-local data: code reaches it by offsets from the thread's
     // block, which no relocation or address shows.
-    if let Some(t) = file.tls() {
+    if let Some(t) = file.and_then(ImageFile::tls) {
         let start = t.start_of_raw_data.get().wrapping_sub(base);
         let end = t.end_of_raw_data.get().wrapping_sub(base) + u64::from(t.size_of_zero_fill);
         if start < end {
@@ -804,7 +806,7 @@ pub fn build(
     model: &Model,
     symbols: &[Symbol],
 ) -> Result<Xref, String> {
-    if image.pe().is_some() {
+    if image.coff().is_some() {
         return pe(image, debug, model, symbols);
     }
     if image.elf().is_some() {

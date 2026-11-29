@@ -17,7 +17,7 @@ const WEAK: u8 = 105;
 type Symbol<'a> = (&'a str, u32, i16, u8, &'a [[u8; 18]]);
 
 /// A COFF object with one section and these symbols.
-fn object(machine: u16, symbols: &[Symbol<'_>]) -> Vec<u8> {
+fn object(machine: Machine, symbols: &[Symbol<'_>]) -> Vec<u8> {
     let mut strings = vec![0u8; 4];
     let mut records = Vec::new();
     let mut count = 0u32;
@@ -45,7 +45,7 @@ fn object(machine: u16, symbols: &[Symbol<'_>]) -> Vec<u8> {
     let len = strings.len() as u32;
     strings[..4].copy_from_slice(&len.to_le_bytes());
     let mut out = Vec::new();
-    out.extend_from_slice(&machine.to_le_bytes());
+    out.extend_from_slice(&machine.0.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&(20u32 + 40 + 4).to_le_bytes());
@@ -73,7 +73,7 @@ fn weak(tag: u32, kind: u32) -> [u8; 18] {
 fn kinds() -> Vec<u8> {
     let w = |k| [weak(1, k)];
     object(
-        machine::AMD64,
+        Machine::AMD64,
         &[
             (".text", 0, 1, STATIC, &[[0; 18]]),
             ("defined", 0, 1, EXTERNAL, &[]),
@@ -142,22 +142,22 @@ fn coff_objects() {
     let ec = member_symbols(&data, Tool::LibExe, true).unwrap();
     assert!(ec.symbols.is_empty());
     assert_eq!(names(&ec.ec_symbols), names(&lib.symbols));
-    let arm64 = object(machine::ARM64, &[("f", 0, 1, EXTERNAL, &[])]);
+    let arm64 = object(Machine::ARM64, &[("f", 0, 1, EXTERNAL, &[])]);
     let s = member_symbols(&arm64, Tool::LibExe, true).unwrap();
     assert_eq!(
         (names(&s.symbols), s.ec_symbols.len()),
         (vec!["f".into()], 0)
     );
-    let arm64ec = object(machine::ARM64EC, &[("#f", 0, 1, EXTERNAL, &[])]);
+    let arm64ec = object(Machine::ARM64EC, &[("#f", 0, 1, EXTERNAL, &[])]);
     let s = member_symbols(&arm64ec, Tool::LibExe, true).unwrap();
     assert_eq!(names(&s.ec_symbols), ["#f"]);
-    assert!(is_ec_machine(machine::AMD64) && !is_ec_machine(machine::I386));
+    assert!(is_ec_machine(Machine::AMD64) && !is_ec_machine(Machine::I386));
 }
 
 /// What `lib.exe` refuses (and `llvm-lib` takes).
 #[test]
 fn refused() {
-    let debug = object(machine::AMD64, &[("x", 0, -2, EXTERNAL, &[])]);
+    let debug = object(Machine::AMD64, &[("x", 0, -2, EXTERNAL, &[])]);
     assert_eq!(
         member_symbols(&debug, Tool::LibExe, false).unwrap_err(),
         SymbolsError::Refused { symbol: 0 }
@@ -165,7 +165,7 @@ fn refused() {
     let s = member_symbols(&debug, Tool::LlvmLib, false).unwrap();
     assert_eq!(names(&s.symbols), ["x"]);
     for aux in [&[][..], &[weak(0, 0)], &[weak(0, 5)]] {
-        let bad = object(machine::AMD64, &[("w", 0, 0, WEAK, aux)]);
+        let bad = object(Machine::AMD64, &[("w", 0, 0, WEAK, aux)]);
         assert_eq!(
             member_symbols(&bad, Tool::LibExe, false).unwrap_err(),
             SymbolsError::Refused { symbol: 0 }
@@ -224,11 +224,11 @@ fn bigobj_and_ltcg() {
     );
 }
 
-fn import<'a>(machine: u16, kind: ImportType, symbol: &'a [u8]) -> ImportObject<'a> {
+fn import<'a>(machine: Machine, kind: ImportType, symbol: &'a [u8]) -> ImportObject<'a> {
     ImportObject::new(
         machine,
         kind,
-        turbonop_pe::import_object::ImportNameType::Name,
+        turbonop_coff_object::import_object::ImportNameType::Name,
         0,
         symbol,
         b"x.dll",
@@ -241,20 +241,20 @@ fn import_objects() {
     let s = |i: &ImportObject<'_>, tool| names(&import_symbols(i, tool, false).symbols);
     for tool in [Tool::LibExe, Tool::LlvmLib] {
         assert_eq!(
-            s(&import(machine::AMD64, ImportType::Code, b"f"), tool),
+            s(&import(Machine::AMD64, ImportType::Code, b"f"), tool),
             ["__imp_f", "f"]
         );
         assert_eq!(
-            s(&import(machine::AMD64, ImportType::Const, b"c"), tool),
+            s(&import(Machine::AMD64, ImportType::Const, b"c"), tool),
             ["__imp_c", "c"]
         );
         assert_eq!(
-            s(&import(machine::I386, ImportType::Data, b"_d"), tool),
+            s(&import(Machine::I386, ImportType::Data, b"_d"), tool),
             ["__imp__d"]
         );
     }
     // From the bytes, the same.
-    let bytes = import(machine::AMD64, ImportType::Code, b"f")
+    let bytes = import(Machine::AMD64, ImportType::Code, b"f")
         .to_vec()
         .unwrap();
     assert_eq!(
@@ -264,7 +264,7 @@ fn import_objects() {
     // ARM64EC: in /<ECSYMBOLS>/, with the mangled and plain names and
     // __imp_aux_.
     let ec = |kind, symbol: &'static [u8], tool| {
-        let i = import(machine::ARM64EC, kind, symbol);
+        let i = import(Machine::ARM64EC, kind, symbol);
         let m = import_symbols(&i, tool, true);
         assert!(m.symbols.is_empty());
         let mut v = names(&m.ec_symbols);
@@ -299,7 +299,7 @@ fn import_objects() {
     );
     assert_eq!(ec(ImportType::Data, b"d", Tool::LibExe), ["__imp_d"]);
     // Outside an EC archive, an ARM64EC import's symbols are ordinary.
-    let i = import(machine::ARM64EC, ImportType::Data, b"d");
+    let i = import(Machine::ARM64EC, ImportType::Data, b"d");
     assert_eq!(
         names(&import_symbols(&i, Tool::LibExe, false).symbols),
         ["__imp_d"]

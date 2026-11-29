@@ -20,7 +20,6 @@ turbonop-core.workspace = true
 turbonop-dwarf.workspace = true
 turbonop-hash.workspace = true
 turbonop-par.workspace = true
-turbonop-pe.workspace = true
 serde.workspace = true
 
 [lints]

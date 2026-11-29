@@ -28,7 +28,7 @@ fn found_in_objects() {
         .into_iter()
         .map(|e| (e, Origin::Definition))
         .collect();
-    let (r, holes) = resolve_with_holes(&given, machine::I386, Some(&defs)).unwrap();
+    let (r, holes) = resolve_with_holes(&given, Machine::I386, Some(&defs)).unwrap();
     let got: Vec<(String, ImportNameType, String)> = r
         .iter()
         .map(|r| (s(&r.symbol), r.name_type, s(&r.internal)))
@@ -63,7 +63,7 @@ fn unresolved() {
         .into_iter()
         .map(|e| (e, Origin::Definition))
         .collect();
-    let e = resolve(&given, machine::AMD64, Some(&defs)).unwrap_err();
+    let e = resolve(&given, Machine::AMD64, Some(&defs)).unwrap_err();
     assert_eq!(
         e,
         [
@@ -91,7 +91,7 @@ fn directives() {
         (e(b"_f"), Origin::Directive),
         (e(b"_g@4"), Origin::Directive),
     ];
-    let r = resolve(&given, machine::I386, None).unwrap();
+    let r = resolve(&given, Machine::I386, None).unwrap();
     assert_eq!(
         (s(&r[0].name), r[0].name_type),
         ("f".into(), ImportNameType::NoPrefix)

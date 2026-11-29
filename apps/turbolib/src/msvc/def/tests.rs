@@ -23,7 +23,7 @@ fn masked(lib: &[u8]) -> Vec<Vec<u8>> {
         let mut d = m.data.to_vec();
         let ec_by_name = d.len() > 20
             && d[..4] == [0, 0, 0xFF, 0xFF]
-            && u16::from_le_bytes([d[6], d[7]]) == inputs::ARM64EC
+            && u16::from_le_bytes([d[6], d[7]]) == turbonop_coff::Machine::ARM64EC.0
             && (u16::from_le_bytes([d[18], d[19]]) >> 2) & 7 != 0;
         if ec_by_name {
             d[8..12].fill(0);

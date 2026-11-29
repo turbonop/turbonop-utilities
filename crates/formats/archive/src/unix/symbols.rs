@@ -215,13 +215,13 @@ pub fn format_of(data: &[u8]) -> Format {
     if data.starts_with(b"\0asm") {
         return Format::Wasm;
     }
-    if turbonop_pe::import_object::ImportObject::is_import_object(data) {
+    if turbonop_coff_object::import_object::ImportObject::is_import_object(data) {
         return Format::CoffImport;
     }
     let machine = data.get(..2).map(|b| u16::from_le_bytes([b[0], b[1]]));
     let bigobj = data.get(..4) == Some(&[0, 0, 0xFF, 0xFF]);
     if (bigobj || machine.is_some_and(|m| COFF_MACHINES.contains(&m)))
-        && turbonop_pe::PeFile::parse_object(data).is_ok()
+        && turbonop_coff_object::ObjectFile::parse(data).is_ok()
     {
         return Format::Coff;
     }
@@ -312,15 +312,15 @@ pub fn member_symbols(data: &[u8], archiver: Archiver) -> Result<MemberSymbols<'
 /// x86-64): external symbols in a section or absolute, and commons (F41);
 /// `None` for another machine's (not an object to it).
 fn gnu_coff_symbols(data: &[u8]) -> Option<MemberSymbols<'_>> {
-    use turbonop_pe::consts::{machine, storage_class};
-    let file = turbonop_pe::PeFile::parse_object(data).ok()?;
-    if file.machine() != machine::I386 && file.machine() != machine::AMD64 {
+    use turbonop_coff::{Machine, StorageClass};
+    let file = turbonop_coff_object::ObjectFile::parse(data).ok()?;
+    if file.machine() != Machine::I386 && file.machine() != Machine::AMD64 {
         return None;
     }
     let mut symbols = Vec::new();
     if let Ok(Some(table)) = file.symbols() {
         for s in table.iter() {
-            if s.storage_class == storage_class::EXTERNAL && (s.section != 0 || s.value != 0) {
+            if s.storage_class == StorageClass::EXTERNAL && (s.section != 0 || s.value != 0) {
                 symbols.push(Cow::Borrowed(table.name(&s).unwrap_or_default()));
             }
         }

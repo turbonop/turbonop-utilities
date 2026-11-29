@@ -86,16 +86,13 @@ pub fn assembly(
             continue;
         };
         let same = Image::parse(map.as_slice()).is_ok_and(|image| {
-            image
-                .pe()
-                .and_then(|pe| pe.optional_header())
-                .is_none_or(|h| {
-                    (img.size == 0 || u64::from(h.size_of_image()) == img.size)
-                        && (img.time_date_stamp == 0
-                            || image.pe().is_some_and(|pe| {
-                                pe.file_header().time_date_stamp.get() == img.time_date_stamp
-                            }))
-                })
+            image.pe().map(|pe| *pe.optional_header()).is_none_or(|h| {
+                (img.size == 0 || u64::from(h.size_of_image()) == img.size)
+                    && (img.time_date_stamp == 0
+                        || image.pe().is_some_and(|pe| {
+                            pe.file_header().time_date_stamp.get() == img.time_date_stamp
+                        }))
+            })
         });
         if same {
             found = Some(map);

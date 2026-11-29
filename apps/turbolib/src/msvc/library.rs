@@ -32,19 +32,19 @@ pub fn tool(flavor: Flavor) -> Tool {
 /// definitions and commons, by their decorated names (x86's C names get
 /// back the underscore the IL leaves off).
 pub fn ltcg_symbols(data: &[u8]) -> Option<MemberSymbols<'_>> {
-    use turbonop_pe::ltcg::{LtcgObject, Storage};
+    use turbonop_coff_object::ltcg::{LtcgObject, Storage};
     let object = LtcgObject::parse(data).ok()?;
     let globals = object.globals().ok()?;
-    use turbonop_pe::ltcg::{SymbolKind, function};
-    let x86 = object.machine == 0x014C;
+    use turbonop_coff_object::ltcg::{SymbolKind, function};
+    let x86 = object.machine == turbonop_coff::Machine::I386;
     // lib.exe lists an inline function only if something listed refers to
     // it, transitively. The roots: functions not inline; inline virtual
     // member functions, which vftables refer to (their initializers aren't
     // read); and data no inline function refers to (a local static of an
     // inline function is listed with its function). Matched on the
     // fixtures' 31 and x86 symbols; likely incomplete for other shapes.
-    let inline = |s: &turbonop_pe::ltcg::IlSymbol<'_>| matches!(s.kind, SymbolKind::Function { attributes, .. } if attributes & function::INLINE != 0);
-    let virtual_member = |s: &turbonop_pe::ltcg::IlSymbol<'_>| {
+    let inline = |s: &turbonop_coff_object::ltcg::IlSymbol<'_>| matches!(s.kind, SymbolKind::Function { attributes, .. } if attributes & function::INLINE != 0);
+    let virtual_member = |s: &turbonop_coff_object::ltcg::IlSymbol<'_>| {
         let name = String::from_utf8_lossy(s.name);
         turbonop_demangle::msvc::demangle(&name, 0).is_some_and(|d| {
             d.starts_with("public: virtual ")
@@ -136,7 +136,7 @@ pub fn member_symbols<'d>(
     ec: bool,
 ) -> Result<MemberSymbols<'d>, Diag> {
     use turbonop_archive::symbols::{self, SymbolsError};
-    use turbonop_pe::import_object::ImportObject;
+    use turbonop_coff_object::import_object::ImportObject;
     // lib.exe archiving import objects again lists more of their names
     // than `lib /DEF` does (see `archived_import_symbols`).
     if flavor == Flavor::Lib
@@ -184,13 +184,12 @@ pub fn member_symbols<'d>(
 /// The absolute `__turbolib$alias` of libraries an earlier turbolib folded
 /// isn't one (see below).
 pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> {
-    const IMAGE_SCN_LNK_COMDAT: u32 = 0x1000;
-    const EXTERNAL: u8 = 2;
-    const STATIC: u8 = 3;
-    const NODUPLICATES: u8 = 1;
+    use turbonop_coff::section_characteristics::LNK_COMDAT;
+    use turbonop_coff::{ComdatSelection, StorageClass};
+    use turbonop_coff_object::ObjectFile;
     let file = match symbol_table {
-        Some(at) => turbonop_pe::PeFile::parse_object_at(data, at),
-        None => turbonop_pe::PeFile::parse_object(data),
+        Some(at) => ObjectFile::parse_at(data, at),
+        None => ObjectFile::parse(data),
     };
     let Ok(file) = file else {
         return Vec::new();
@@ -199,28 +198,28 @@ pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> 
         return Vec::new();
     };
     let sections = file.sections();
-    let mut selection = vec![0u8; sections.len() + 1];
+    let mut selection = vec![ComdatSelection(0); sections.len() + 1];
     for s in table.iter() {
-        if s.storage_class == STATIC
+        if s.storage_class == StorageClass::STATIC
             && let Ok(n) = usize::try_from(s.section)
             && n >= 1
             && n <= sections.len()
             && let Some(aux) = s.aux().next()
             && aux.len() > 14
         {
-            selection[n] = aux[14];
+            selection[n] = ComdatSelection(aux[14]);
         }
     }
     let mut out = Vec::new();
     for s in table.iter() {
-        if s.storage_class != EXTERNAL {
+        if s.storage_class != StorageClass::EXTERNAL {
             continue;
         }
         let strong = match s.section {
             -1 => true,
             n if n >= 1 && (n as usize) <= sections.len() => {
-                sections[n as usize - 1].characteristics.get() & IMAGE_SCN_LNK_COMDAT == 0
-                    || selection[n as usize] == NODUPLICATES
+                sections[n as usize - 1].characteristics.get() & LNK_COMDAT == 0
+                    || selection[n as usize] == ComdatSelection::NODUPLICATES
             }
             _ => false,
         };
@@ -244,7 +243,7 @@ pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> 
 /// it indexes them outside ARM64EC and ARM64X archives; measured on two
 /// x64 import libraries exporting one name). Nothing for other members.
 pub fn import_definitions(data: &[u8]) -> Vec<Vec<u8>> {
-    use turbonop_pe::import_object::ImportObject;
+    use turbonop_coff_object::import_object::ImportObject;
     if !ImportObject::is_import_object(data) {
         return Vec::new();
     }

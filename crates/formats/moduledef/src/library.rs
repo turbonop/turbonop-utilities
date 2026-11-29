@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use turbonop_archive::symbols::{SymbolsError, is_import_descriptor, member_symbols};
 use turbonop_archive::write::{Index, NewMember, SizeLimit, Style, Tool, WriteError};
-use turbonop_pe::consts::machine;
+use turbonop_coff::Machine;
 
 /// Why an import library can't be written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,14 +52,14 @@ pub struct Members {
     pub holes: Vec<usize>,
     /// The library's machine (ARM64EC and ARM64X libraries have a
     /// `/<ECSYMBOLS>/`).
-    pub machine: u16,
+    pub machine: Machine,
 }
 
 impl Members {
     /// The archive, with `style`'s header fields, and the index `tool`
     /// computes from the members.
     pub fn write(&self, style: Style, tool: Tool) -> Result<Vec<u8>, LibraryError> {
-        let ec = matches!(self.machine, machine::ARM64EC | machine::ARM64X);
+        let ec = matches!(self.machine, Machine::ARM64EC | Machine::ARM64X);
         let mut symbols = Vec::with_capacity(self.listed.len());
         for &at in &self.listed {
             let data = &self.data[at as usize];

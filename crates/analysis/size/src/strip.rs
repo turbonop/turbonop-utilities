@@ -28,11 +28,13 @@
 //! sections in `.shstrtab`, are kept: a few bytes each.
 
 use turbonop_archive::{Archive, MemberKind};
+use turbonop_coff::Coff;
+use turbonop_coff_object::ObjectFile;
 use turbonop_elf::ElfFile;
 use turbonop_elf::consts::*;
 use turbonop_macho::MachO;
 use turbonop_macho::consts::{MH_EXECUTE, MH_OBJECT, N_EXT, N_TYPE, N_UNDF, S_ATTR_DEBUG};
-use turbonop_pe::{FileKind, PeFile};
+use turbonop_pe_image::ImageFile;
 
 /// `n_desc`'s `REFERENCED_DYNAMICALLY`: a symbol `strip` keeps in an
 /// executable (`__mh_execute_header`).
@@ -75,20 +77,24 @@ pub fn ranges(data: &[u8]) -> Vec<(u64, u64)> {
         // A COFF library's objects.
         if let Ok(ar) = Archive::parse(data) {
             for m in ar.files() {
-                if let Ok(p) = PeFile::parse_object(m.data) {
-                    pe(&p, m.data_offset, &mut out);
+                if let Ok(p) = ObjectFile::parse(m.data) {
+                    pe(p.coff(), m.data_offset, true, &mut out);
                 }
             }
         }
-    } else if let Ok(p) = PeFile::parse(data) {
-        pe(&p, 0, &mut out);
+    } else if data.starts_with(b"MZ") {
+        if let Ok(p) = ImageFile::parse(data) {
+            pe(p.coff(), 0, false, &mut out);
+        }
+    } else if let Ok(p) = ObjectFile::parse(data) {
+        pe(p.coff(), 0, true, &mut out);
     }
     merged(out)
 }
 
 /// A PE image's or COFF object's (at `offset` in the file): its DWARF
 /// sections, and an image's symbol and string tables.
-fn pe(p: &PeFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
+fn pe(p: &Coff<'_>, offset: u64, object: bool, out: &mut Vec<(u64, u64)>) {
     let len = p.data().len() as u64;
     for s in p.sections() {
         let name = p.section_name(s);
@@ -98,7 +104,7 @@ fn pe(p: &PeFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
             out.push(clamped(offset, len, at, size));
         }
     }
-    if p.kind() == FileKind::Object {
+    if object {
         // (Linking needs an object's symbols.)
         return;
     }

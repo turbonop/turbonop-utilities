@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use turbonop_pe::PeFile;
-use turbonop_pe::apiset::{ApiSetSchema, is_api_set_name};
-use turbonop_pe::exports::ExportTarget;
-use turbonop_pe::imports::ImportName;
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::apiset::{ApiSetSchema, is_api_set_name};
+use turbonop_pe_image::exports::ExportTarget;
+use turbonop_pe_image::imports::ImportName;
 
 use crate::manifest::{self, Assembly};
 use crate::search::{Reject, is_plain_name};
@@ -98,7 +98,7 @@ impl State {
             .as_ref()
             .and_then(crate::search::Arch::pe_32_bit)
         {
-            Some(0x14C) => Some("SysWOW64"),
+            Some(turbonop_coff::Machine::I386) => Some("SysWOW64"),
             Some(_) => Some("SysArm32"),
             None => None,
         };
@@ -120,7 +120,7 @@ impl State {
 /// The API set schema in the `.apiset` section of the DLL at `path`.
 fn read_schema(path: &Path) -> Option<ApiSetSchema> {
     let map = turbonop_mmap::Mmap::open_named(path).ok()?;
-    let pe = PeFile::parse_image(&map).ok()?;
+    let pe = ImageFile::parse(&map).ok()?;
     let section = pe.sections().iter().find(|s| s.raw_name() == b".apiset")?;
     let start = usize::try_from(section.pointer_to_raw_data.get()).ok()?;
     let len = usize::try_from(section.size_of_raw_data.get()).ok()?;
@@ -136,7 +136,7 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
     let Some(loaded) = ctx.loaded[m].as_ref() else {
         return Vec::new();
     };
-    let Ok(pe) = PeFile::parse_image(loaded.data()) else {
+    let Ok(pe) = ImageFile::parse(loaded.data()) else {
         return Vec::new();
     };
     let imported = |name: ImportName<'_>| match name {
@@ -198,8 +198,8 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
 
 /// The assemblies the image's manifest (`RT_MANIFEST` 1, 2, or 3) depends
 /// on.
-fn manifest_assemblies(pe: &PeFile<'_>) -> Vec<Assembly> {
-    use turbonop_pe::resources::{ResourceName, ResourceTarget, resource_type};
+fn manifest_assemblies(pe: &ImageFile<'_>) -> Vec<Assembly> {
+    use turbonop_pe_image::resources::{ResourceName, ResourceTarget, resource_type};
     let Some(root) = pe.resource_root() else {
         return Vec::new();
     };
@@ -386,7 +386,7 @@ fn exports<'c>(ctx: &'c mut Ctx<'_>, m: usize) -> Option<&'c Exports> {
         let mut e = Exports::default();
         if let Some(pe) = ctx.loaded[m]
             .as_ref()
-            .and_then(|l| PeFile::parse_image(l.data()).ok())
+            .and_then(|l| ImageFile::parse(l.data()).ok())
             && let Some(table) = pe.exports()
         {
             for x in table.iter() {

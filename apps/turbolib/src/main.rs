@@ -382,7 +382,7 @@ fn run_msvc(flavor: msvc::Flavor, args: &[String]) -> ! {
 /// Runs an `ar` personality and exits with its code.
 fn run_unix(flavor: unix::Flavor, argv0: &str, args: &[String]) -> ! {
     use std::io::Write;
-    let env = unix::Env::from_process(args.iter().any(|a| a == "-M"));
+    let env = unix::Env::from_process(true);
     let outcome = unix::run(flavor, argv0, args, &env);
     let _ = std::io::stdout().write_all(&outcome.stdout);
     let _ = std::io::stdout().flush();
@@ -421,6 +421,28 @@ fn main() -> ExitCode {
     let mut argv = std::env::args_os().map(|a| a.to_string_lossy().into_owned());
     let argv0 = argv.next().unwrap_or_default();
     let args: Vec<String> = argv.collect();
+    // A copy of turbolib named for a tool is that tool (GNU's whatever
+    // its argv[0], LLVM's by it, as theirs are).
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
+    match exe.as_deref().and_then(unix::executable) {
+        Some(unix::Executable::Gnu(flavor)) => run_unix(flavor, &argv0, &args),
+        Some(unix::Executable::Llvm) => match unix::llvm_tool(&argv0) {
+            Some(unix::LlvmTool::Ar) => run_unix(unix::Flavor::LlvmAr, &argv0, &args),
+            Some(unix::LlvmTool::Ranlib) => run_unix(unix::Flavor::LlvmRanlib, &argv0, &args),
+            Some(unix::LlvmTool::Lib) => run_msvc(msvc::Flavor::LlvmLib, &args),
+            Some(unix::LlvmTool::Dlltool) => {
+                eprintln!("{argv0}: error: turbolib doesn't stand in for dlltool");
+                std::process::exit(1)
+            }
+            None => {
+                eprintln!("{argv0}: error: not ranlib, ar, lib or dlltool");
+                std::process::exit(1)
+            }
+        },
+        None => {}
+    }
     if let Some(flavor) = personality(&argv0) {
         run_msvc(flavor, &args);
     }

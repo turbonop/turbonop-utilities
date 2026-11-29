@@ -1,0 +1,291 @@
+//! The personalities run on archives made in a scratch directory, against
+//! what docs/clean-room/ar-commands.md says each tool prints, writes, and
+//! returns (the cases of tools/clean-room/ar/command_experiments.py that
+//! don't need the real tools: those run in WSL, `compare.py`).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use super::run::{Env, Outcome, Stdin, run};
+use super::{Flavor, flavor};
+
+/// A scratch directory, removed when dropped.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(tag: &str) -> Dir {
+        let p = std::env::temp_dir().join(format!("turbolib-unix-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Dir(p)
+    }
+
+    fn write(&self, name: &str, data: &[u8]) {
+        let p = self.0.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+
+    fn read(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.0.join(name)).unwrap()
+    }
+
+    fn env(&self, stdin: Option<&str>) -> Env {
+        let mut vars = BTreeMap::new();
+        vars.insert("TZ".to_string(), "UTC".to_string());
+        Env {
+            cwd: self.0.clone(),
+            turbolib_options: None,
+            vars,
+            stdin: stdin.map_or(Stdin::None, |s| Stdin::Bytes(s.as_bytes().to_vec())),
+            now: Some(1_000_000_000),
+        }
+    }
+
+    /// Runs `tool` (`ar`, `ranlib`, `llvm-ar`, `llvm-ranlib`).
+    fn run(&self, tool: &str, args: &[&str]) -> Outcome {
+        self.run_in(tool, args, None)
+    }
+
+    fn run_in(&self, tool: &str, args: &[&str], stdin: Option<&str>) -> Outcome {
+        let f = flavor(tool).unwrap();
+        let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+        run(f, tool, &args, &self.env(stdin))
+    }
+
+    /// Runs and checks the status and what was printed.
+    fn check(&self, tool: &str, args: &[&str], out: &str, err: &str, code: i32) {
+        let o = self.run(tool, args);
+        assert_eq!(
+            (String::from_utf8_lossy(&o.stdout).as_ref(), o.stderr.as_str(), o.exit),
+            (out, err, code),
+            "{tool} {}",
+            args.join(" ")
+        );
+    }
+
+    /// The member names `ar t` lists.
+    fn members(&self, archive: &str) -> String {
+        let o = self.run("ar", &["t", archive]);
+        assert_eq!(o.exit, 0, "{}", o.stderr);
+        String::from_utf8_lossy(&o.stdout).trim_end().replace('\n', ",")
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn path_exists(d: &Dir, name: &str) -> bool {
+    Path::new(&d.0.join(name)).exists()
+}
+
+/// Files `a`, `b`, `c` (each its name and a newline) and `t.a` of them.
+fn abc(d: &Dir, tool: &str) {
+    for n in ["a", "b", "c"] {
+        d.write(n, format!("{n}\n").as_bytes());
+    }
+    let o = d.run(tool, &["qc", "t.a", "a", "b", "c"]);
+    assert_eq!(o.exit, 0, "{}", o.stderr);
+}
+
+#[test]
+fn personalities() {
+    assert_eq!(flavor("ar"), Some(Flavor::GnuAr));
+    assert_eq!(super::executable("ar"), Some(super::Executable::Gnu(Flavor::GnuAr)));
+    assert_eq!(super::executable("llvm-ranlib.exe"), Some(super::Executable::Llvm));
+    assert_eq!(super::executable("turbolib"), None);
+}
+
+/// E-TABLE, E-TV-FORMAT, E-DETERMINISTIC.
+#[test]
+fn tables() {
+    for tool in ["ar", "llvm-ar"] {
+        let d = Dir::new(&format!("table-{tool}"));
+        abc(&d, tool);
+        d.check(tool, &["t", "t.a"], "a\nb\nc\n", "", 0);
+        d.check(tool, &["tO", "t.a"], "a 0x44\nb 0x82\nc 0xc0\n", "", 0);
+        d.check(tool, &["tv", "t.a", "c"], "rw-r--r-- 0/0      2 Jan  1 00:00 1970 c\n", "", 0);
+        let bytes = d.read("t.a");
+        assert_eq!(&bytes[..8], b"!<arch>\n");
+        assert_eq!(bytes.len(), 8 + 3 * 62);
+    }
+    let d = Dir::new("table-names");
+    abc(&d, "ar");
+    d.check("ar", &["t", "t.a", "c", "zz", "a"], "c\na\n", "no entry zz in archive\n", 0);
+    d.check(
+        "llvm-ar",
+        &["t", "t.a", "c", "zz", "a"],
+        "a\nc\n",
+        "llvm-ar: error: 'zz' was not found\n",
+        1,
+    );
+}
+
+/// E-CREATE, E-NAME, E-NOT-ARCHIVE.
+#[test]
+fn creating_and_missing() {
+    let d = Dir::new("create");
+    d.write("a", b"a\n");
+    d.check("ar", &["r", "n1.a", "a"], "", "ar: creating n1.a\n", 0);
+    d.check("ar", &["rv", "n2.a", "a"], "a - a\n", "ar: creating n2.a\n", 0);
+    d.check("llvm-ar", &["r", "n3.a", "a"], "", "llvm-ar: warning: creating n3.a\n", 0);
+    d.check("ar", &["t", "n7.a"], "", "ar: n7.a: No such file or directory\n", 9);
+    d.check("ar", &["s", "n7.a"], "", "ar: 'n7.a': No such file\n", 1);
+    d.check(
+        "llvm-ar",
+        &["t", "n7.a"],
+        "",
+        "llvm-ar: error: unable to load 'n7.a': No such file or directory\n",
+        1,
+    );
+    d.check("ar", &["m", "n6.a", "a"], "", "ar: creating n6.a\nar: no entry a in archive n6.a!\n", 1);
+    d.write("junk", b"not an archive\n");
+    d.check("ar", &["t", "junk"], "", "ar: junk: file format not recognized\n", 1);
+    d.check(
+        "llvm-ar",
+        &["t", "junk"],
+        "",
+        "llvm-ar: error: unable to load 'junk': file too small to be an archive\n",
+        1,
+    );
+    d.check("ar", &["rc", "new.a", "a", "missing"], "", "ar: missing: No such file or directory\n", 1);
+    assert!(!path_exists(&d, "new.a"));
+    assert_eq!(d.members("n1.a"), "a");
+}
+
+/// E-POSITION, E-MOVE, E-DELETE, E-QUICK.
+#[test]
+fn orders() {
+    for (tool, relpos_replaced) in [("ar", "a,b,d,c"), ("llvm-ar", "a,c,d,b")] {
+        let d = Dir::new(&format!("order-{tool}"));
+        let fresh = || {
+            let _ = std::fs::remove_file(d.0.join("t.a"));
+            abc(&d, tool);
+            d.write("d", b"d\n");
+        };
+        fresh();
+        assert_eq!(d.run(tool, &["ra", "a", "t.a", "d"]).exit, 0);
+        assert_eq!(d.members("t.a"), "a,d,b,c");
+        fresh();
+        assert_eq!(d.run(tool, &["rb", "a", "t.a", "d", "c"]).exit, 0);
+        assert_eq!(d.members("t.a"), "d,c,a,b");
+        fresh();
+        assert_eq!(d.run(tool, &["ri", "c", "t.a", "b"]).exit, 0);
+        assert_eq!(d.members("t.a"), "a,b,c");
+        fresh();
+        assert_eq!(d.run(tool, &["ra", "b", "t.a", "b", "d"]).exit, 0);
+        assert_eq!(d.members("t.a"), relpos_replaced);
+        fresh();
+        assert_eq!(d.run(tool, &["ma", "b", "t.a", "c", "a"]).exit, 0);
+        assert_eq!(d.members("t.a"), "b,a,c");
+        fresh();
+        assert_eq!(d.run(tool, &["q", "t.a", "a", "a"]).exit, 0);
+        assert_eq!(d.run(tool, &["d", "t.a", "a", "a"]).exit, 0);
+        assert_eq!(d.members("t.a"), "b,c,a");
+    }
+    let d = Dir::new("order-qs");
+    abc(&d, "ar");
+    d.write("d", b"d\n");
+    d.check("ar", &["qsv", "t.a", "a", "d"], "r - a\na - d\n", "", 0);
+    assert_eq!(d.members("t.a"), "a,b,c,d");
+}
+
+/// E-PRINT, E-EXTRACT.
+#[test]
+fn printing_and_extracting() {
+    let d = Dir::new("print");
+    abc(&d, "ar");
+    d.check("ar", &["p", "t.a"], "a\nb\nc\n", "", 0);
+    d.check("ar", &["pv", "t.a", "a", "c"], "\n<a>\n\na\n\n<c>\n\nc\n", "", 0);
+    d.check("llvm-ar", &["pv", "t.a", "a", "c"], "Printing a\na\nPrinting c\nc\n", "", 0);
+    d.check("llvm-ar", &["p", "t.a", "c", "a"], "a\nc\n", "", 0);
+    std::fs::remove_file(d.0.join("b")).unwrap();
+    d.check("ar", &["xv", "t.a", "b"], "x - b\n", "", 0);
+    assert_eq!(d.read("b"), b"b\n");
+}
+
+/// E-COMBO, E-DASH, E-HELP, E-VER: parse results end to end.
+#[test]
+fn usage() {
+    let d = Dir::new("usage");
+    let o = d.run("ar", &[]);
+    assert_eq!(o.exit, 1);
+    assert!(o.stderr.starts_with("Usage: ar [emulation options]"));
+    let o = d.run("ar", &["--help"]);
+    assert!(String::from_utf8_lossy(&o.stdout).ends_with("Report bugs to <https://sourceware.org/bugzilla/>\n"));
+    let o = d.run("llvm-ar", &["t"]);
+    assert_eq!(
+        (o.stderr.as_str(), o.exit),
+        ("llvm-ar: error: an archive name must be specified\n", 1)
+    );
+    assert!(String::from_utf8_lossy(&o.stdout).starts_with("OVERVIEW: LLVM Archiver"));
+    let o = d.run("llvm-ranlib", &["-h"]);
+    assert!(String::from_utf8_lossy(&o.stdout).starts_with("OVERVIEW: LLVM ranlib"));
+    let o = d.run("ar", &["--version"]);
+    assert!(String::from_utf8_lossy(&o.stdout).starts_with("GNU ar (GNU Binutils for Ubuntu) 2.46\n"));
+}
+
+/// E-RSP-SPECIAL, E-RSP-NEST.
+#[test]
+fn response_files() {
+    for tool in ["ar", "llvm-ar"] {
+        let d = Dir::new(&format!("rsp-{tool}"));
+        d.write("a", b"x");
+        d.write("b", b"x");
+        d.write("ops", b"rc");
+        assert_eq!(d.run(tool, &["@ops", "o.a", "a"]).exit, 0);
+        assert_eq!(d.members("o.a"), "a");
+        d.write("d1/outer", b"b @inner");
+        d.write("inner", b"a");
+        assert_eq!(d.run(tool, &["qc", "t.a", "@d1/outer"]).exit, 0);
+        assert_eq!(d.members("t.a"), "b,a");
+    }
+}
+
+/// E-MRI-GNU, E-MRI-LLVM (a few of their cases).
+#[test]
+fn mri_scripts() {
+    let d = Dir::new("mri");
+    for n in ["a", "b", "c", "d"] {
+        d.write(n, format!("{n}\n").as_bytes());
+    }
+    let o = d.run_in("ar", &["-M"], Some("create out.a\naddmod a\naddmod b\nsave\nend\n"));
+    assert_eq!((o.exit, o.stderr.as_str()), (0, ""));
+    assert_eq!(d.members("out.a"), "b,a");
+    let o = d.run_in("ar", &["-M"], Some("create out.a\nfoo bar\naddmod a\nsave\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "Syntax error in archive script, line 2\nSyntax error in archive script, line 2\n"
+    );
+    let o = d.run_in("ar", &["-M"], Some("addmod a\n"));
+    assert_eq!((o.stderr.as_str(), o.exit), ("ar: no open output archive\n", 9));
+    let o = d.run_in("llvm-ar", &["-M"], Some("create l.a\naddmod a\naddmod b\nsave\nend\n"));
+    assert_eq!((o.exit, o.stderr.as_str()), (0, ""));
+    assert_eq!(d.members("l.a"), "a,b");
+    let o = d.run_in("llvm-ar", &["-M"], Some("\n\n* c\ncreate x.a\nbogus\n"));
+    assert_eq!(
+        (o.stderr.as_str(), o.exit),
+        ("llvm-ar: error: script line 5: unknown command: bogus\n", 1)
+    );
+    for t in std::fs::read_dir(&d.0).unwrap() {
+        let n = t.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!n.starts_with("st") || n.len() != 8, "{n} left behind");
+    }
+}
+
+/// E-THIN (on this host's paths).
+#[test]
+fn thin() {
+    for tool in ["ar", "llvm-ar"] {
+        let d = Dir::new(&format!("thin-{tool}"));
+        d.write("a", b"a\n");
+        d.write("sub/s", b"s\n");
+        assert_eq!(d.run(tool, &["rcT", "th.a", "a", "sub/s"]).exit, 0);
+        d.check(tool, &["t", "th.a"], "a\nsub/s\n", "", 0);
+        d.check(tool, &["p", "th.a", "a"], "a\n", "", 0);
+        assert_eq!(&d.read("th.a")[..8], b"!<thin>\n");
+    }
+}

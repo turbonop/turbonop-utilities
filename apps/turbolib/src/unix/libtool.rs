@@ -358,7 +358,6 @@ impl Reader<'_, '_> {
                     start: at,
                     len: m.data.len(),
                 }),
-                old: false,
                 folded: None,
             };
             self.add_object(item, file).map_err(|Fatal(t)| {
@@ -411,7 +410,6 @@ impl Reader<'_, '_> {
                             start,
                             len,
                         }),
-                        old: false,
                         folded: None,
                     };
                     self.add_object(item, file)?;
@@ -427,7 +425,6 @@ impl Reader<'_, '_> {
             fields: run::new_fields(self.run, &meta, self.deterministic),
             size: len as u64,
             bytes: Some(Bytes { start: 0, len, map }),
-            old: false,
             folded: None,
         };
         self.add_object(item, file)

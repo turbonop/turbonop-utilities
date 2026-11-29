@@ -232,6 +232,26 @@ impl<'a> Reader<'a> {
         self.leb128(leb128::read_signed, "signed LEB128")
     }
 
+    /// Reads an unsigned LEB128 number of at most `max_len` bytes, dropping
+    /// bits past bit 63 (see [`leb128::read_unsigned_bounded`]).
+    #[inline]
+    pub fn unsigned_leb128_bounded(&mut self, max_len: usize) -> Result<u64> {
+        self.leb128(
+            |d, at| leb128::read_unsigned_bounded(d, at, max_len),
+            "unsigned LEB128",
+        )
+    }
+
+    /// Reads a signed LEB128 number of at most `max_len` bytes, dropping
+    /// bits past bit 63 (see [`leb128::read_signed_bounded`]).
+    #[inline]
+    pub fn signed_leb128_bounded(&mut self, max_len: usize) -> Result<i64> {
+        self.leb128(
+            |d, at| leb128::read_signed_bounded(d, at, max_len),
+            "signed LEB128",
+        )
+    }
+
     /// Reads a strict 32-bit unsigned LEB128 number (see
     /// [`leb128::read_u32`]).
     #[inline]

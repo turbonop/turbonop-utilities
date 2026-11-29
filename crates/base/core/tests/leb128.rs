@@ -627,6 +627,18 @@ fn reader_methods() {
     assert_eq!(r.unsigned_leb128(), Ok(0x1_FFFF_FFFF));
     let e = r.unsigned_leb128().unwrap_err();
     assert_eq!((e.kind, e.offset), (ErrorKind::Truncated, at + 5));
+    let ten = [
+        0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00,
+    ];
+    let mut r = Reader::new(&ten);
+    let e = r.unsigned_leb128_bounded(10).unwrap_err();
+    assert_eq!((e.kind, e.offset), (ErrorKind::Malformed, 0));
+    let e = r.signed_leb128_bounded(10).unwrap_err();
+    assert_eq!((e.kind, e.offset), (ErrorKind::Malformed, 0));
+    assert_eq!(r.signed_leb128_bounded(11), Ok(0));
+    assert!(r.is_empty());
+    let mut r = Reader::new(&ten);
+    assert_eq!(r.unsigned_leb128_bounded(11), Ok(0));
     let mut r = Reader::new(&[0x80, 0x80]);
     assert_eq!(r.signed_leb128().unwrap_err().kind, ErrorKind::Truncated);
     assert_eq!(r.i64_leb128().unwrap_err().kind, ErrorKind::Truncated);

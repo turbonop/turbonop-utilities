@@ -86,31 +86,39 @@ pub fn read_unsigned_bounded(
     unsigned_slow(data, at, max_len)
 }
 
-#[cold]
+/// The bytes a bounded reader may look at, from `start`.
+#[inline]
+fn window(data: &[u8], start: usize, max_len: usize) -> &[u8] {
+    let rest = data.get(start..).unwrap_or(&[]);
+    &rest[..rest.len().min(max_len)]
+}
+
+/// Where a reader that found no last byte in `bytes` (of at most `max_len`)
+/// stops, and why.
+#[inline]
+fn unfinished(at: &mut usize, bytes: &[u8], max_len: usize) -> DecodeError {
+    *at += bytes.len();
+    if bytes.len() == max_len {
+        DecodeError::TooLong
+    } else {
+        DecodeError::Truncated
+    }
+}
+
+#[inline]
 fn unsigned_slow(data: &[u8], at: &mut usize, max_len: usize) -> Result<u64, DecodeError> {
-    let start = *at;
+    let bytes = window(data, *at, max_len);
     let mut value = 0u64;
-    let mut shift = 0u32;
-    let mut pos = start;
-    loop {
-        if pos - start == max_len {
-            *at = pos;
-            return Err(DecodeError::TooLong);
-        }
-        let Some(&b) = data.get(pos) else {
-            *at = pos;
-            return Err(DecodeError::Truncated);
-        };
-        pos += 1;
-        if shift < 64 {
-            value |= u64::from(b & 0x7F) << shift;
-            shift += 7;
+    for (i, &b) in bytes.iter().enumerate() {
+        if i < 10 {
+            value |= u64::from(b & 0x7F) << (7 * i);
         }
         if b & 0x80 == 0 {
-            *at = pos;
+            *at += i + 1;
             return Ok(value);
         }
     }
+    Err(unfinished(at, bytes, max_len))
 }
 
 /// A signed LEB128 number of at most `max_len` bytes
@@ -134,34 +142,24 @@ pub fn read_signed_bounded(
     signed_slow(data, at, max_len)
 }
 
-#[cold]
+#[inline]
 fn signed_slow(data: &[u8], at: &mut usize, max_len: usize) -> Result<i64, DecodeError> {
-    let start = *at;
+    let bytes = window(data, *at, max_len);
     let mut value = 0i64;
-    let mut shift = 0u32;
-    let mut pos = start;
-    loop {
-        if pos - start == max_len {
-            *at = pos;
-            return Err(DecodeError::TooLong);
-        }
-        let Some(&b) = data.get(pos) else {
-            *at = pos;
-            return Err(DecodeError::Truncated);
-        };
-        pos += 1;
-        if shift < 64 {
-            value |= i64::from(b & 0x7F) << shift;
-            shift += 7;
+    for (i, &b) in bytes.iter().enumerate() {
+        if i < 10 {
+            value |= i64::from(b & 0x7F) << (7 * i);
         }
         if b & 0x80 == 0 {
-            if shift < 64 && b & 0x40 != 0 {
-                value |= -1 << shift;
+            // Sign-extend from this byte's bit 6, while that is below bit 63.
+            if i < 9 && b & 0x40 != 0 {
+                value |= -1 << (7 * (i + 1));
             }
-            *at = pos;
+            *at += i + 1;
             return Ok(value);
         }
     }
+    Err(unfinished(at, bytes, max_len))
 }
 
 /// An unsigned LEB128 number of `bits` bits (1 to 64), by WebAssembly's
@@ -184,34 +182,30 @@ pub fn read_unsigned_bits(data: &[u8], at: &mut usize, bits: u32) -> Result<u64,
     unsigned_bits_slow(data, at, bits)
 }
 
-#[cold]
+#[inline]
 fn unsigned_bits_slow(data: &[u8], at: &mut usize, bits: u32) -> Result<u64, DecodeError> {
+    let max_len = bits.div_ceil(7) as usize;
+    // The bits the last byte may hold (1 to 7).
+    let last_bits = bits - 7 * (bits.div_ceil(7) - 1);
+    let bytes = window(data, *at, max_len);
     let mut value = 0u64;
-    let mut shift = 0u32;
-    let mut pos = *at;
-    loop {
-        let Some(&b) = data.get(pos) else {
-            *at = pos;
-            return Err(DecodeError::Truncated);
-        };
-        pos += 1;
-        let left = bits - shift;
-        let last = left <= 7;
-        if last && left < 7 && u32::from(b & 0x7F) >> left != 0 {
-            *at = pos;
+    for (i, &b) in bytes.iter().enumerate() {
+        let last = i + 1 == max_len;
+        if last && u32::from(b & 0x7F) >> last_bits != 0 {
+            *at += i + 1;
             return Err(DecodeError::Overflow);
         }
-        value |= u64::from(b & 0x7F) << shift;
+        value |= u64::from(b & 0x7F) << (7 * i);
         if b & 0x80 == 0 {
-            *at = pos;
+            *at += i + 1;
             return Ok(value);
         }
         if last {
-            *at = pos;
+            *at += i + 1;
             return Err(DecodeError::TooLong);
         }
-        shift += 7;
     }
+    Err(unfinished(at, bytes, max_len))
 }
 
 /// A signed LEB128 number of `bits` bits (1 to 64), by WebAssembly's rule:
@@ -235,42 +229,38 @@ pub fn read_signed_bits(data: &[u8], at: &mut usize, bits: u32) -> Result<i64, D
     signed_bits_slow(data, at, bits)
 }
 
-#[cold]
+#[inline]
 fn signed_bits_slow(data: &[u8], at: &mut usize, bits: u32) -> Result<i64, DecodeError> {
+    let max_len = bits.div_ceil(7) as usize;
+    // The bits the last byte may hold (1 to 7), the top one the sign.
+    let last_bits = bits - 7 * (bits.div_ceil(7) - 1);
+    let bytes = window(data, *at, max_len);
     let mut value = 0i64;
-    let mut shift = 0u32;
-    let mut pos = *at;
-    loop {
-        let Some(&b) = data.get(pos) else {
-            *at = pos;
-            return Err(DecodeError::Truncated);
-        };
-        pos += 1;
-        let left = bits - shift;
-        let last = left <= 7;
-        if last && left < 7 {
-            // The sign bit (bit `left - 1`) and the unused bits above it
-            // must be all zeros or all ones.
-            let high = (b & 0x7F) >> (left - 1);
-            if high != 0 && high != 0x7F >> (left - 1) {
-                *at = pos;
+    for (i, &b) in bytes.iter().enumerate() {
+        let last = i + 1 == max_len;
+        if last {
+            // The sign bit and the unused bits above it must be all zeros
+            // or all ones.
+            let high = (b & 0x7F) >> (last_bits - 1);
+            if high != 0 && high != 0x7F >> (last_bits - 1) {
+                *at += i + 1;
                 return Err(DecodeError::Overflow);
             }
         }
-        value |= i64::from(b & 0x7F) << shift;
-        shift += 7;
+        value |= i64::from(b & 0x7F) << (7 * i);
         if b & 0x80 == 0 {
-            if shift < 64 && b & 0x40 != 0 {
-                value |= -1 << shift;
+            if i < 9 && b & 0x40 != 0 {
+                value |= -1 << (7 * (i + 1));
             }
-            *at = pos;
+            *at += i + 1;
             return Ok(value);
         }
         if last {
-            *at = pos;
+            *at += i + 1;
             return Err(DecodeError::TooLong);
         }
     }
+    Err(unfinished(at, bytes, max_len))
 }
 
 /// An unsigned 32-bit LEB128 number, strictly (see

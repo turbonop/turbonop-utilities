@@ -29,6 +29,11 @@ param(
 )
 $ErrorActionPreference = 'Continue'
 if ($LlvmSrc) { $env:LLVM_SRC = $LlvmSrc }
+# (powershell -File passes "fold,fold-types" as one string: split lists.)
+$Modes = @($Modes | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$Build = @($Build | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$Suites = @($Suites | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+"modes $($Modes -join ' '); build $($Build -join ' '); suites $($Suites -join ' ')"
 $proof = Join-Path $PSScriptRoot 'proof.py'
 $results = Join-Path $Root 'results'
 New-Item -ItemType Directory -Force $results | Out-Null

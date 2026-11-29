@@ -28,6 +28,7 @@ fn main() {
                 pull,
                 weak_externals: false,
                 min_saving: 0,
+                max_members: None,
                 fold: turbonop_fold::rewrite::Fold::Identical,
                 locals: turbonop_fold::rewrite::Locals::Keep,
                 odr: false,

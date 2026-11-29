@@ -28,6 +28,7 @@ fn options(fold: Fold, locals: Locals, pull: Pull) -> Options {
         pull,
         weak_externals: false,
         min_saving: 0,
+        max_members: None,
         fold,
         locals,
         precomp: Precomp::None,

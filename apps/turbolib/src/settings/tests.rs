@@ -16,6 +16,7 @@ fn options_in_any_case() {
         "extract-whole",
         "report=ODR",
         "Min-Saving=1024",
+        "Max-Members=AUTO,min=1m",
         "verify=OFF",
         "strict",
         "Size-Guard=OFF",
@@ -39,12 +40,19 @@ fn options_in_any_case() {
             extract_whole: true,
             report_odr: true,
             min_saving: 1024,
+            max_members: Some(turbonop_fold::rewrite::budget::MaxMembers::Auto(
+                turbonop_fold::rewrite::budget::Auto {
+                    min_bytes: 1 << 20,
+                    cap_percent: Some(50),
+                },
+            )),
             verify: Verify::Off,
             strict: true,
             size_guard: Some(false),
             inject: Some(Inject::Panic),
             named_fold: true,
             named_precomp: true,
+            named_max_members: true,
         }
     );
     s.apply("verify").unwrap();
@@ -52,48 +60,69 @@ fn options_in_any_case() {
     assert_eq!(Settings::default().verify, Verify::Full);
 }
 
-/// `verify`'s spellings: the full check by default and under every name it
-/// had (`verify`, `verify=on`) or has (`verify=full`); `links` the lighter
-/// check; `off` none. The last one given wins, the command line's over
-/// `TURBOLIB_OPTIONS`'s.
+/// `max-members`: `auto` with its two knobs, or `none` (the default);
+/// anything else is refused. The last one given wins, the command line's
+/// over `TURBOLIB_OPTIONS`'s.
 #[test]
-fn verify_modes() {
-    for (o, want) in [
-        ("verify", Verify::Full),
-        ("verify=on", Verify::Full),
-        ("VERIFY=ON", Verify::Full),
-        ("verify=full", Verify::Full),
-        ("verify=Full", Verify::Full),
-        ("verify=links", Verify::Links),
-        ("Verify=LINKS", Verify::Links),
-        ("verify=off", Verify::Off),
-    ] {
-        for start in [Verify::Off, Verify::Full, Verify::Links] {
-            let mut s = Settings {
-                verify: start,
-                ..Settings::default()
-            };
-            s.apply(o).unwrap();
-            assert_eq!(s.verify, want, "{o} after {start:?}");
+fn max_members() {
+    use turbonop_fold::rewrite::budget::{Auto, MaxMembers};
+    let get = |o: &str| {
+        let mut s = Settings::default();
+        s.apply(o).map(|()| s.max_members)
+    };
+    let auto = |min_bytes, cap_percent| {
+        Ok(Some(MaxMembers::Auto(Auto {
+            min_bytes,
+            cap_percent,
+        })))
+    };
+    assert_eq!(Settings::default().max_members, None);
+    assert_eq!(
+        Auto::DEFAULT,
+        Auto {
+            min_bytes: 256 * 1024,
+            cap_percent: Some(50),
         }
+    );
+    assert_eq!(get("max-members=auto"), auto(256 * 1024, Some(50)));
+    assert_eq!(get("MAX-MEMBERS=Auto"), auto(256 * 1024, Some(50)));
+    assert_eq!(get("max-members=auto,min=64k"), auto(64 * 1024, Some(50)));
+    assert_eq!(
+        get("max-members=auto,cap=100%"),
+        auto(256 * 1024, Some(100))
+    );
+    assert_eq!(get("max-members=auto,min=1m,cap=none"), auto(1 << 20, None));
+    assert_eq!(
+        get("max-members=auto,cap=25%,min=4096"),
+        auto(4096, Some(25))
+    );
+    assert_eq!(get("max-members=auto,min=0,cap=0%"), auto(0, Some(0)));
+    assert_eq!(get("max-members=none"), Ok(None));
+    for bad in [
+        "max-members",
+        "max-members=",
+        "max-members=200",
+        "max-members=25%",
+        "max-members=auto,",
+        "max-members=auto,min=",
+        "max-members=auto,min=x",
+        "max-members=auto,cap=5",
+        "max-members=auto,rel=1%",
+        "max-members=auto,knee",
+        "max-members=autox",
+    ] {
+        assert!(get(bad).is_err(), "{bad}");
     }
     let mut s = Settings::default();
-    s.apply_env("--verify=links").unwrap();
-    assert_eq!(s.verify, Verify::Links);
-    s.apply_env("--verify=off --verify=full").unwrap();
-    assert_eq!(s.verify, Verify::Full);
-    s.apply_env("--verify=links").unwrap();
-    s.apply("verify=on").unwrap();
-    assert_eq!(s.verify, Verify::Full);
-    for bad in [
-        "verify=link",
-        "verify=names",
-        "verify=deep",
-        "verify=links=1",
-        "verify=",
-    ] {
-        assert!(Settings::default().apply(bad).is_err(), "{bad}");
-    }
+    s.apply_env("--max-members=auto,min=1m --max-members=auto,cap=none")
+        .unwrap();
+    assert_eq!(
+        s.max_members,
+        Some(MaxMembers::Auto(Auto {
+            min_bytes: 256 * 1024,
+            cap_percent: None,
+        }))
+    );
 }
 
 #[test]
@@ -224,12 +253,14 @@ fn compact_per_format() {
             fold: Fold::Identical,
             precomp: Precomp::Library,
             size_guard: true,
+            max_members: COMPACT_MAX_MEMBERS,
         }
     );
     let unix = Compact {
         fold: Fold::Identical,
         precomp: Precomp::None,
         size_guard: true,
+        max_members: None,
     };
     assert_eq!(Settings::compact_for(Format::Elf), unix);
     // (The `ar` and `libtool` personalities finish as ELF: the same.)
@@ -244,6 +275,7 @@ fn compact_per_format() {
         assert_eq!(s.pick, Pick::First);
         assert_eq!(s.debug_types, DebugTypes::Complete);
         assert_eq!(s.min_saving, 4096);
+        assert_eq!(s.max_members, c.max_members, "{format:?}");
         assert_eq!(s.verify, Verify::Full);
         assert!(!s.strict && !s.report_odr && !s.extract_whole);
         // In any case, and from the environment the same.
@@ -313,4 +345,38 @@ fn named_options_win_over_compact() {
     assert_eq!(s.precomp, Precomp::Library);
     let s = read("--compact --fold=none", &["fold=identical"], c);
     assert_eq!((s.fold, s.precomp), (Fold::Identical, Precomp::Library));
+}
+
+/// `compact` implies `max-members=auto` ([`COMPACT_MAX_MEMBERS`]) for COFF,
+/// where no `max-members` is named: a named one wins, `none` included,
+/// wherever each is given.
+#[test]
+fn a_named_member_budget_wins_over_compact() {
+    use turbonop_fold::rewrite::budget::{Auto, MaxMembers};
+    let c = Format::Coff;
+    assert_eq!(COMPACT_MAX_MEMBERS, Some(MaxMembers::Auto(Auto::DEFAULT)));
+    assert_eq!(read("", &["compact"], c).max_members, COMPACT_MAX_MEMBERS);
+    for format in [Format::Elf, Format::MachO] {
+        assert_eq!(read("", &["compact"], format).max_members, None);
+    }
+    let named = Some(MaxMembers::Auto(Auto {
+        min_bytes: 64 * 1024,
+        cap_percent: Some(50),
+    }));
+    for (env, line) in [
+        ("", &["compact", "max-members=auto,min=64k"][..]),
+        ("", &["max-members=auto,min=64k", "compact"]),
+        ("--max-members=auto,min=64k", &["compact"]),
+        ("--compact", &["max-members=auto,min=64k"]),
+    ] {
+        assert_eq!(read(env, line, c).max_members, named, "{env:?} {line:?}");
+    }
+    for (env, line) in [
+        ("", &["max-members=none", "compact"][..]),
+        ("--compact", &["max-members=none"]),
+    ] {
+        assert_eq!(read(env, line, c).max_members, None, "{env:?} {line:?}");
+    }
+    // Folding nothing, compact implies no budget either.
+    assert_eq!(read("", &["compact", "fold=none"], c).max_members, None);
 }

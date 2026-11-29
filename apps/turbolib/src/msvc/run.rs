@@ -1083,6 +1083,7 @@ fn fold<'d>(members: &'d [Placed<'_>], settings: &Settings) -> rewrite::Output<'
             },
             odr: settings.report_odr,
             min_saving: settings.min_saving,
+            max_members: settings.max_members,
             precomp: match settings.precomp {
                 Precomp::Library => rewrite::Precomp::Library { min: 2 },
                 Precomp::Clustered(max) => rewrite::Precomp::Clustered {
@@ -1571,6 +1572,21 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
         out.push(format!(
             "turbolib: {n} copies not folded: {}",
             why.describe()
+        ));
+    }
+    if let Some(b) = &r.budget {
+        out.push(format!(
+            "turbolib: max-members: {} synthesized members chosen of {} (limit {}, {} candidate sets); {} groups folded partially, keeping {} copies; {} groups not folded ({} copies); estimated saving {} bytes of {}",
+            b.chosen,
+            b.before,
+            b.limit,
+            b.candidates,
+            b.partial_groups,
+            b.kept_copies,
+            b.dropped_groups,
+            b.dropped_copies,
+            b.estimate_after,
+            b.estimate_before
         ));
     }
     if r.small_members > 0 || r.net_saving != 0 {

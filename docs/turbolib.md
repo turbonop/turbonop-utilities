@@ -23,7 +23,7 @@ items leave TODO.md as they ship.
 |---|---|
 | 0 Measurements and linker spikes | Mostly done (see [Phase 0 results](#phase-0-results)): `turbolib analyze`, both corpora's numbers, and the PCH, weak-external, size-limit, and `.chks64` spikes. Not yet: incremental linking and `.chks64`, sanitizers. |
 | 1 Writers, round trips, and `lib.exe` without folding | In progress (see [Phase 1 results](#phase-1-results)). Done: 1.1, `turbonop-coff`, which every corpus object round-trips through byte-identically; 1.2, the archive writer, import objects, and `.def` files, which every library tried writes back through byte for byte; 1.3, CodeView's fields, C13 subsections, and renumbering, clean on both corpora; 1.4, the `lib` and `llvm-lib` personalities, which remake all 245 libraries of each corpus build as the tool did. 1.2's `/DEF` too: import libraries and export files as `lib.exe` and `llvm-lib` write them. Not yet: thin libraries. |
-| 2 Identical folding (COFF) | In progress (see [Phase 2 results](#phase-2-results)). Done: 2.1 and 2.2, the engine (`turbonop_fold::rewrite`) in the `lib` personality (`/TURBOLIB:fold=identical`), the side tables (2.3), and `--pull=preserve` and `relaxed` with `--locals=keep` (2.5). 2.4, folded units' debug information (see [2.4](#debug-information-24)). Done too: the link-equivalence checks (2.6: `turbolib verify`, `compare-images`); `--min-saving` (2.7), counting the net saving, and the size guard (2.8): no library larger than the unfolded one unless asked. |
+| 2 Identical folding (COFF) | In progress (see [Phase 2 results](#phase-2-results)). Done: 2.1 and 2.2, the engine (`turbonop_fold::rewrite`) in the `lib` personality (`/TURBOLIB:fold=identical`), the side tables (2.3), and `--pull=preserve` and `relaxed` with `--locals=keep` (2.5). 2.4, folded units' debug information (see [2.4](#debug-information-24)). Done too: the link-equivalence checks (2.6: `turbolib verify`, `compare-images`); `--min-saving` (2.7), counting the net saving, and the size guard (2.8): no library larger than the unfolded one unless asked. `--max-members=auto` (2.9, which `compact` implies): partial folds to a budget of the synthesized members that save at least 256 KiB, at most half the library's member count, exact; merging members of different sets shown unsafe. |
 | 3 Shared types: a synthesized precompiled-types object | In progress (see [Phase 3 results](#phase-3-results)): 3.1 to 3.4 done, as `--precomp=library` (opt-in, as all compaction is: part of `compact`); 3.5 done, as `--precomp=clustered[=<n>]` (opt-in; see [Phase 3.5 results](#phase-35-results-clustered)). |
 | 4 Less conservative folding | Done (see [Phase 4 results](#phase-4-results)): `--fold=select-any` with `--pick`, `--locals=copy` and `merge`, `--report odr`, and `verify`'s modes for them; opt-in (the defaults are unchanged). On LLVM they save little more than `identical` (0.15% of `build-z7` under `preserve`). |
 | 5 Speed | In progress (see [Phase 5](#phase-5-speed)): on the 20 largest libraries, turbolib takes 0.50× `lib.exe`'s time without folding, about 1.0× with it, and 1.06× with folding and shared types (0.92× on `build-z7-nopch`). Memory (2026-11-27): folding clangSema.lib peaks at 1.69 GiB of commit, from 2.39; 8 libraries at once share the cores (slots). Round 2 (2026-11-28): every mode reads its objects one at a time; with shared types clangSema.lib peaks at 1.33 GiB, from 1.97 (836 MiB on one thread, from 1,581). |
@@ -886,7 +886,10 @@ synthesized members are the same.
 member sets can't merge: a synthesized member holding two sets' copies
 would bring one set's COMDATs to links that load only the other set's
 givers, which keep them under `/OPT:NOREF` (the default with `/DEBUG`), so
-the images would differ. What it can do is not make a member that saves
+the images would differ (2.9 shows it, with every other trap). A group can
+fold into the member of a subset of its set, though, the rest keeping
+their copies: `--max-members` (2.9) folds to a budget of members that way.
+What it can also do is not make a member that saves
 too little: `--min-saving=<bytes>` (default 4096, one block; `0` makes
 every member) keeps the copies of a member whose groups save less (each
 group all copies but one) where they were. Those links are the original
@@ -1044,6 +1047,326 @@ smaller: a folded library folded alone, two combined, and the combination
 folded again, in each compiler set and mode (18 libraries); the cases
 that fold objects (first, more) are folded, 0.1 to 3.3% smaller. The run's one other failure, a UDT's source line in one link's
 PDB, is the one it has on main too (TODO.md).
+
+### Synthesized members to a budget (2.9)
+
+One synthesized member for each set of givers keeps every link exact,
+but it makes many members: with `--fold=identical --precomp=library` and
+the default `--min-saving=4096`, `build-z7`'s 250 libraries (5,537
+members) get 29,854 more (`clangSema.lib`'s 88 members 3,779), and each
+one a link loads is a module of its PDB (2.7). `--max-members`
+(`compact` implies `auto`; without either, one member for each set) folds
+to a budget.
+
+**Partial folds.** A group of copies held by the members S may fold into
+the synthesized member of any subset T of S with at least two members:
+T's members give up their copies, and those of S \ T keep theirs as they
+were. The member for T is loaded only when a member of T is (through the
+anchors), and each of its COMDATs was in every one of T's members, so no
+link loads, defines, or keeps anything it didn't: a link that loads only
+members of S \ T is the original link for that group, and one that loads a
+member of T gets the copy from T's member, as without a budget. (A later
+reference to a name T's member defines is satisfied as it was: the member
+of T that the link loaded defined the name too.) Only the saving is
+smaller: |T| - 1 copies instead of |S| - 1.
+
+**The choice** (`turbonop_fold::rewrite::budget`). Per library, at most
+the budget's number of sets, chosen greedily: each time, the set whose
+groups would gain the most bytes next (each group's per-copy saving from
+`cost`'s accounting, times the copies it gains over the largest chosen
+subset of its set so far, less an estimate of a member's cost: 1,024
+bytes and 128 per giver), among the groups' own sets and the intersections
+of the 256 heaviest pairs of them (the inline functions of a header most
+of a library includes are held by most of its members, each by a slightly
+different set). Gains only fall as sets are chosen, so the choice is lazy.
+Each group goes to the largest chosen subset of its set; sets whose groups
+then save less than `--min-saving` (by the estimate) are dropped and the
+choice made again (up to 4 rounds); `--min-saving`'s exact accounting
+still decides which chosen members are made. A group whose copies' code
+differs (`select-any`) or whose first copy stays for side effects folds
+whole or not at all. The groups no chosen set fits, and the copies partial
+folds keep, are reported as not folded (`no synthesized member chosen
+holds it (--max-members)`), and `--stats` prints a `max-members:` line.
+
+The option is `max-members=auto` (below: members that save at least 256
+KiB each, at most half the library's member count), with two knobs,
+`min=<bytes>[k|m]` and `cap=<p>%|none`, or `none` (one member for each
+set). `compact` implies `auto` for COFF (`settings::COMPACT_MAX_MEMBERS`)
+where no `max-members` is named. The budget and shared types
+(`--precomp`) are independent: the budget chooses which synthesized
+members hold the folded copies; shared types move members' type records
+into one precompiled-types member whatever is folded (it is planned
+before folding decides anything, so it is the same member with and
+without a budget).
+
+The measurements below were made first with fixed budgets (a percentage
+of the library's members, with an optional floor, and absolute counts),
+which the option had until `auto` replaced them; the engine's
+`MaxMembers::Count` remains, for tests and tools.
+
+`verify` checks the rule: each COMDAT of a synthesized member must be one
+that every member anchoring it had (by its key; under `select-any`, a copy
+of its name). Its tests' hand-made fold had a member holding two sets'
+COMDATs (c.obj anchored `twice<int>`, which it never held); it now has
+one member for each set, and the merged form is a test that fails
+(`synthesized members' COMDATs a member anchoring them didn't have`).
+
+**Merging members of different sets isn't safe** (`tools/turbolib/budget/run.py`,
+its merge/ part: a hand-made merged member, an object holding two sets'
+COMDATs and an anchor that one set's giver refers to; cl 14.52 `/Od /Gy
+/Z7`, link.exe 14.52 and lld-link 24, `/OPT:REF` and `/OPT:NOREF`). A merged
+member is loaded whenever a giver of either set is, so it brings the other
+set's COMDATs to links that loaded none of their givers. Every trap
+reproduces, with both linkers:
+
+- **Unresolved references.** f1 (held by a and b) merged with m (held by g
+  and h, and calling `missing_fn`, which nothing defines): a program that
+  calls only a's function links against the original library, and fails
+  against the merged one, link.exe with LNK2019 and lld-link with
+  `undefined symbol`, under `/OPT:REF` too (both resolve a loaded object's
+  references before discarding anything).
+- **Extra loading.** f1 merged with k (held by c and d, calling `helper`
+  in e.obj, which has an initializer): the same program now loads e.obj
+  and prints `init e`, under `/OPT:REF` too.
+- **What a link keeps.** Under `/OPT:NOREF` (the default with `/DEBUG`, and
+  what `/INCREMENTAL` needs: `/OPT:REF` turns incremental linking off) the
+  image has k's code, which the original link never had (the map).
+- **Resolution order.** A program that calls a's function and then fy (in
+  a second library, which calls k without defining it): originally the
+  search for k loads d.obj (the index's definer of k), whose initializer
+  prints `init d`; with the merged member, a's anchor has already defined
+  k, so d.obj is never loaded and `init d` is gone.
+
+So no merge of two sets' COMDATs is invisible to a `/DEBUG` link, whatever
+the library's own symbols say: the extra COMDATs are kept under NOREF
+however their references resolve. The only members that carry nothing
+extra to any link are those whose COMDATs every anchoring member held,
+which is exactly the partial fold's rule; no condition decidable from the
+library adds members beyond it, so approach B removes none on top of it.
+`verify` now fails such a member (above).
+
+**Partial folds in links** (the same script's first part: p1.cpp to
+p5.cpp, whose inline functions are held by nested sets, each with an
+initializer in a member of its own, i1.cpp to i5.cpp, and y.cpp in a
+second library referring to one of the inline functions without defining
+it; cl and clang-cl `/Od /Gy /Z7`): folded with no budget, at `auto`, and at
+`auto,min=0` capped at 0, 10, 20, and 30% (0 to 3 members) and uncapped,
+every library passes `turbolib verify`, and seven
+programs (each member's function alone, one member's then the second
+library's, all five) linked with link.exe and lld-link under `/OPT:REF`
+and `/OPT:NOREF` print the same initializers in the same order and the
+same result, load the same original members in the same order
+(`/VERBOSE`), and compare equivalent (`compare-images`; link.exe's
+changing UDT source lines, which two links of the same inputs differ in,
+allowed): 392 link pairs, no failure. At 1 to 3 members, 2 to 4 copies
+stay in members whose set wasn't chosen.
+
+**On the corpus** (`build-z7`, Debug `/Z7` with PCHs, on this laptop;
+`--fold=identical --precomp=library`, the default `--min-saving=4096`;
+every library folded at each setting passed the self-check, `verify=full`,
+with no fallback; the size guard reverted the same libraries as without a
+budget). "Members added" counts the folded libraries' members over the
+originals (the precompiled-types members, about one a library, included);
+"kept" is the share of folding's own saving kept (each library's size with
+`--precomp=library` alone, less its size folded), so shared types aren't
+counted:
+
+| Fixed budget | all 250 (5,537 members; folding saves 1,626.6 MB) | the 20 largest (1,592 members; 1,121.4 MB) | `clangSema.lib` (88 members; 266.7 MB) |
+|---|---|---|---|
+| none | 29,854 added, 100% | 20,145, 100% | 3,779, 100% |
+| `5%` | 366, 41.4% | 101, 40.9% | 5, 62.0% |
+| `5%:4` | 671, 47.0% | 116, 42.4% | 5, 62.0% |
+| `5%:16` | 1,879, 62.8% | 334, 56.0% | 16, 68.9% |
+| `10%` | 529, 49.2% | 179, 48.6% | 9, 65.3% |
+| `10%:4` | 769, 52.0% | 187, 49.1% | 9, 65.3% |
+| `10%:16` | 1,890, 63.0% | 342, 56.3% | 16, 68.9% |
+| `25%` | 1,054, 61.2% | 420, 59.9% | 22, 70.9% |
+| `25%:4` | 1,170, 61.8% | 420, 59.9% | 22, 70.9% |
+| `25%:16` | 2,067, 66.7% | 474, 61.2% | 22, 70.9% |
+| `50%` | 1,932, 70.8% | 817, 68.7% | 44, 75.0% |
+| `50%:16` | 2,577, 72.8% | 844, 69.2% | 44, 75.0% |
+| `100%` | 3,614, 80.1% | 1,595, 77.7% | 88, 79.9% |
+| `100%:16` | 3,879, 80.5% | 1,596, 77.7% | 88, 79.9% |
+| `200%` | 6,688, 88.5% | 3,145, 86.1% | 176, 84.7% |
+
+And with absolute caps on the 20 largest (50, 100, 200, 500 a library):
+1,010 members added for 71.0%, 1,994 for 79.9%, 3,812 for 87.8%, 7,891 for
+96.0%; `clangSema.lib` at 1,000: 96.7%. Several libraries come out *above*
+100% at 200 to 500 (`LLVMX86CodeGen.lib` 101.9%): their exact sets' many
+small members cost more than the copies they removed.
+
+A floor costs more than it saves: small libraries' members save little
+each, so `5%:16` and `10%:16` make about 1,900 members for 63% where `50%`
+makes 1,932 for 70.8%, and `25%:16` (2,067, 66.7%) is worse than `50%`
+too. A floor of 4 is close to free, and harmless. The choice's estimate
+barely matters: doubling the member-cost estimate, or intersecting 1,024
+instead of 256 of the heaviest sets, changed `clangSema.lib`'s savings by
+under 0.1% at every budget. What the small budgets lose is mostly in
+libraries of many 2- and 3-member sets (`clangAST.lib` keeps 56% at 50
+members, `MLIRCIR.lib` 92%), which have no subset to fold into.
+Every setting writes the same bytes on 1 thread and on 8 (`clangSema.lib`,
+`/Brepro`: `5%`, `25%:16`, `100%`, `50%:4:20`, `200`).
+
+**In the relinks** (the programs' own link commands from `build.ninja`,
+against each setting's libraries, link.exe 14.52 `/DEBUG /INCREMENTAL:NO`;
+the objects and the four lld libraries `build-z7` hadn't built, built
+apart with the build's own commands and folded as the rest; the version
+resource left out of every link): modules are the PDB's, of them the
+synthesized members' (`S_OBJNAME turbolib:`), and streams the MSF's:
+
+| `--max-members` | lld.exe: members + synthesized | modules | streams | PDB (MB) | clang.exe: members + synthesized | modules | streams | PDB (MB) |
+|---|---|---|---|---|---|---|---|---|
+| (lib.exe) | 1,770 + 0 | 1,774 | 1,789 | 800.6 | 2,744 + 0 | 2,751 | 2,766 | 1,682.1 |
+| none | 1,826 + 12,098 | 13,928 | 13,939 | 847.9 | 2,806 + 26,098 | 28,911 | 28,918 | 1,784.0 |
+| `5%` | 1,822 + 120 | 1,946 | 1,961 | 800.7 | 2,798 + 196 | 3,001 | 3,016 | 1,681.4 |
+| `5%:4` | 1,822 + 217 | 2,043 | 2,058 | 800.9 | 2,798 + 377 | 3,182 | 3,197 | 1,681.9 |
+| `10%` | 1,822 + 208 | 2,034 | 2,049 | 800.8 | 2,798 + 324 | 3,129 | 3,144 | 1,681.5 |
+| `25%` | 1,822 + 485 | 2,311 | 2,326 | 801.5 | 2,798 + 735 | 3,540 | 3,555 | 1,682.6 |
+| `25%:16` | 1,822 + 800 | 2,626 | 2,641 | 802.6 | 2,798 + 1,329 | 4,134 | 4,149 | 1,684.7 |
+| `50%` | 1,822 + 943 | 2,769 | 2,784 | 803.0 | 2,798 + 1,415 | 4,220 | 4,235 | 1,684.8 |
+| `100%` | 1,822 + 1,837 | 3,663 | 3,678 | 806.2 | 2,798 + 2,734 | 5,539 | 5,554 | 1,689.5 |
+| `200%` | 1,822 + 3,407 | 5,233 | 5,248 | 812.1 | 2,798 + 5,219 | 8,024 | 8,039 | 1,698.8 |
+
+(The members beyond lib.exe's are the precompiled-types members.) The
+images are the same size to within 3 KB in every setting. At `5%` and
+`10%` clang.pdb is *smaller* than lib.exe's (fewer translation units'
+definitions of a class reach the link, as in 2.7, and almost no module
+padding is added); lld.pdb is within 0.1 MB.
+
+**Equivalence.** `compare-images` of llvm-nm, llvm-objdump, and lld.exe
+linked against each fold (none, `5%`, `100%`) and against lib.exe's
+libraries, with link.exe (`/INCREMENTAL:NO`, so NOREF) and lld-link: at
+`5%` and `100%` every pair finds exactly the failure categories the
+unbudgeted fold's pair finds, nothing more: the linker's own records (its
+command line names the libraries' directory), and with link.exe, for lld,
+the UDTs' source lines it picks differently from link to link, and for
+llvm-nm the `.res` module's records (which name a temporary file), as
+between two links of lib.exe's libraries (2.7).
+
+**By profitability: `--max-members=auto`.** The greedy choice ranks the
+members by what each saves next (its estimate, net of a member's cost),
+and that only falls, so the choice is a curve, and a budget is a cut of it
+(`Stats::curve`; `crates/link/fold/examples/budget_curve.rs` prints each
+library's). The curves fall about as 1/k, with no sharp edge:
+
+| Library | Members (no limit) | 1st | 10th | 100th | 500th | Cumulative at 10, 100, 500 | Knee |
+|---|---|---|---|---|---|---|---|
+| `clangSema.lib` (88 members, 284 MB estimated) | 2,244 | 135 MB (48.6%) | 1.8 MB | 203 KiB | 41 KiB | 64%, 80%, 91% | 163 |
+| `clangAST.lib` (117, 114 MB) | 1,576 | 10 MB (9.0%) | 1.4 MB | 165 KiB | 26 KiB | 33%, 67%, 90% | 227 |
+| `LLVMCore.lib` (87, 36 MB) | 705 | 3.5 MB (9.8%) | 462 KiB | 64 KiB | 8.5 KiB | 35%, 72%, 97% | 125 |
+| `LLVMInstCombine.lib` (17, 25 MB) | 315 | 6.5 MB (27%) | 335 KiB | 29 KiB | | 57%, 90%, | 44 |
+| `LLVMMC.lib` (75, 10 MB) | 213 | 1.3 MB (13%) | 168 KiB | 17 KiB | | 44%, 90%, | 46 |
+
+Over all 250 libraries (20,556 members with no limit, 1,840 MB by the
+estimate): the 344 members that save most (1.7%) hold half of it, 2,839
+(14%) 80%, 6,204 (30%) 90%; 10,134 save at least 16 KiB (95% of it), 3,709
+at least 64 KiB (84%), 1,033 at least 256 KiB (66%), 217 at least 1 MiB
+(44%).
+
+The rules measured cut the curve at the first member that would save less
+than a minimum (absolute; or relative, a share of the library's whole
+curve), at the knee (Kneedle: the point of the cumulative curve farthest
+above its chord), or after a cap (a share of the library's members),
+whichever comes first, in integer arithmetic (a prefix of one greedy pass:
+the same bytes at any thread count). `auto` keeps the absolute minimum
+and the cap (`min=`, `cap=`); the relative minimum and the knee were
+dropped after these measurements. Folded at each rule (all 250 libraries,
+as above; every self-check passed; a rule's other parts off unless given;
+the relinks as above, link.exe `/INCREMENTAL:NO`):
+
+| Rule | Members added | Saving kept | lld.exe modules (synthesized) | clang.exe modules (synthesized) |
+|---|---|---|---|---|
+| (lib.exe) | | | 1,774 (0) | 2,751 (0) |
+| none (no budget) | 29,854 | 100% | 13,928 (12,098) | 28,911 (26,098) |
+| `25%` (for comparison) | 1,054 | 61.2% | 2,311 (485) | 3,540 (735) |
+| `100%` (for comparison) | 3,614 | 80.1% | 3,663 (1,837) | 5,539 (2,734) |
+| `min=16k` | 10,073 | 95.9% | 5,900 (4,074) | 11,318 (8,513) |
+| `min=64k` | 3,785 | 84.4% | 3,309 (1,484) | 5,888 (3,084) |
+| `min=256k` | 1,118 | 66.7% | 2,211 (388) | 3,633 (831) |
+| `min=1m` | 297 | 45.4% | 1,888 (68) | 2,978 (179) |
+| `rel=0.5%` | 2,876 | 70.8% | 3,039 (1,213) | 4,697 (1,892) |
+| knee | 3,251 | 81.4% | 3,325 (1,499) | 5,479 (2,674) |
+| `rel=0.5%,min=64k,cap=100%` | 1,846 | 68.7% | 2,648 (823) | 4,095 (1,291) |
+| `rel=0.25%,min=64k,cap=100%` | 2,320 | 74.3% | 2,935 (1,110) | 4,521 (1,717) |
+| `min=64k,cap=100%` | 2,721 | 78.5% | 3,042 (1,217) | 4,918 (2,114) |
+| **`min=256k,cap=50%` (`auto`)** | **1,004** | **64.7%** | **2,179 (356)** | **3,526 (724)** |
+
+The relative cut starves a library whose first member saves half of
+everything (`clangSema.lib` keeps 12 members at 0.5%, 67.2%; 79 at 256
+KiB, 79.1%), and at any count keeps less than the absolute one. The knee
+does about as well as 64 KiB, but it isn't stable: dropping one of a
+library's member objects moves it by under 5% (`clangSema.lib` 163 to 163
+to 166, `LLVMCore.lib` 125 to 120 to 126, `LLVMInstCombine.lib` 44 to 37 to
+38), as it does the absolute and relative cuts, but changing
+`--min-saving` moves it a lot (`clangSema.lib` 245 at 1024, 78 at 16384;
+`LLVMCore.lib` 169 and 61), since it depends on the tail's length; the
+absolute and relative cuts don't move with `--min-saving` at all. The
+absolute minimum is also the one that matches the cost: a member a link
+loads costs that link's PDB about the same whatever it saves (2.7).
+
+Capping too (from the curves, by the estimate; members added over the
+5,537 originals, and in the largest libraries over their own counts):
+
+| Rule | Added | Over originals | Kept (est.) | clangSema (88) | clangAST (117) | clangCodeGen (106) | LLVMScalarOpts (85) | LLVMCore (87) | clangStaticAnalyzerCheckers (140) | LLVMInstCombine (17) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `min=64k,cap=25%` | 930 | 17% | 60.1% | 22 | 30 | 27 | 22 | 22 | 35 | 5 |
+| `min=64k,cap=50%` | 1,623 | 29% | 69.4% | 44 | 59 | 53 | 43 | 44 | 70 | 9 |
+| `min=64k,cap=100%` | 2,643 | 48% | 77.8% | 88 | 117 | 106 | 85 | 87 | 140 | 17 |
+| `min=128k,cap=25%` | 830 | 15% | 59.6% | 22 | 30 | 27 | 22 | 22 | 35 | 5 |
+| `min=128k,cap=50%` | 1,347 | 24% | 68.0% | 44 | 59 | 53 | 43 | 44 | 70 | 9 |
+| `min=128k,cap=100%` | 1,809 | 33% | 73.4% | 88 | 117 | 106 | 85 | 46 | 100 | 17 |
+| `min=256k,cap=25%` | 677 | 12% | 58.0% | 22 | 30 | 27 | 22 | 21 | 35 | 5 |
+| `min=256k,cap=50%` | 919 | 17% | 63.6% | 44 | 59 | 53 | 43 | 21 | 54 | 9 |
+| `min=256k,cap=100%` | 1,033 | 19% | 65.6% | 79 | 68 | 66 | 56 | 21 | 54 | 14 |
+
+**The default `auto` is `min=256k,cap=50%`**: members that save at least
+256 KiB each, and at most half as many as the library has members. Folded
+for real: 1,004 members added over the 5,537 originals (18%, the
+precompiled-types members included; 29,854 without a budget), keeping
+1,051.7 MB of folding's 1,626.6 MB (64.7%); the 20 largest libraries 551
+(734.4 MB of 1,121.4, 65.5%), `clangSema.lib` 44. What the cap costs the largest
+libraries (members, folding's saving kept; all real folds):
+
+| Library | `auto` (256 KiB, cap 50%) | 256 KiB, no cap | Folding's saving without a budget |
+|---|---|---|---|
+| `clangSema.lib` (88 members) | 44, 200.0 MB (75.0%) | 79, 211.0 MB (79.1%) | 266.7 MB |
+| `clangAST.lib` (117) | 59, 59.0 MB (58.9%) | 68, 61.2 MB (61.1%) | 100.2 MB |
+| `clangCodeGen.lib` (106) | 53, 88.3 MB (67.0%) | 66, 91.8 MB (69.7%) | 131.7 MB |
+| `LLVMScalarOpts.lib` (85) | 43, 40.9 MB (57.0%) | 56, 44.5 MB (62.1%) | 71.7 MB |
+| `LLVMCore.lib` (87) | 21, 13.8 MB (45.0%) | 21, 13.8 MB (45.0%) | 30.6 MB |
+| `clangStaticAnalyzerCheckers.lib` (140) | 54, 91.6 MB (79.8%) | 54, 91.6 MB (79.8%) | 114.8 MB |
+| `LLVMInstCombine.lib` (17) | 9, 12.8 MB (59.1%) | 14, 14.2 MB (65.5%) | 21.7 MB |
+
+The cap costs `clangSema.lib` 11.0 MB (79.1% to 75.0%) for 35 fewer
+members; in libraries where fewer than half the members' worth of sets
+save 256 KiB (`LLVMCore.lib`, `clangStaticAnalyzerCheckers.lib`) it costs
+nothing. `auto,min=64k,cap=100%` (2,721 members, 78.5%) and
+`auto,min=64k,cap=none` (3,785, 84.4%) keep more for more members.
+
+**`auto` in the relinks** (link.exe 14.52 and lld-link 24, the programs'
+own commands; `/INCREMENTAL` as the build links, `/INCREMENTAL:NO`, and
+lld-link; times in seconds on this laptop, one run each, two where given
+(a/b), so about +-20%: no budget changes link time beyond that noise):
+
+| Libraries | lld.exe: link.exe `/INCREMENTAL`, `/INCREMENTAL:NO`, lld-link (s) | modules (synthesized), streams, PDB MB (`/INCREMENTAL:NO`) | incremental PDB: streams, MB | clang.exe: the same times (s) | modules (synthesized), streams, PDB MB | incremental PDB: streams, MB |
+|---|---|---|---|---|---|---|
+| lib.exe's | 25.8/21.0, 24.9/19.4, 18.6/14.5 | 1,774 (0), 1,789, 800.6 | 3,542, 1,008.4 | 62.7/71.1, 45.3/58.7, 46.5/55.3 | 2,751 (0), 2,766, 1,682.1 | 5,498, 2,235.0 |
+| no budget | 17.4/19.0, 21.3/17.0, 18.9/14.9 | 13,928 (12,098), 13,939, 847.8 | 27,894, 1,011.3 | 45.1/51.9, 42.0/51.9, 61.8/94.5 | 28,911 (26,098), 28,918, 1,784.0 | 57,856, 2,334.7 |
+| `100%` | 20.6/21.1, 17.7/18.3, 20.4/16.4 | 3,663 (1,837), 3,678, 806.2 | 7,372, 927.5 | 42.4/50.5, 48.8/50.7, 46.6/46.4 | 5,539 (2,734), 5,554, 1,689.5 | 11,128, 2,144.9 |
+| **`auto`** | 15.3, 16.9, 18.3 | 2,179 (356), 2,194, 800.9 | 4,401, 916.3 | 47.3, 48.7, 48.5 | 3,526 (724), 3,541, 1,682.2 | 7,099, 2,129.3 |
+
+With `auto`, clang.pdb is lib.exe's size (1,682.2 MB against 1,682.1;
+without a budget 1,784.0) and lld.pdb within 0.3 MB; the incremental PDBs
+are smaller than lib.exe's (fewer translation units' type definitions), and
+clang.exe's incremental PDB has 7,099 streams where the unbudgeted fold's
+had 57,856 (LNK1140's limit is 65,535). The images are the same size to
+within 3 KB. `compare-images` of llvm-nm, llvm-objdump, and lld.exe linked
+against `auto`'s libraries and against lib.exe's, with link.exe and
+lld-link, finds exactly the categories the unbudgeted fold finds: the
+linker's own records, and with link.exe the UDT source-line picks (lld) and
+the `.res` module's records (llvm-nm). (llvm-nm loads 752 modules, 77 of
+them synthesized, against lib.exe's 651; llvm-objdump 783 and 77, against
+681.)
 
 ## Phase 3 results
 
@@ -3031,6 +3354,10 @@ select-any mode it bounds which copies may stand in for each other:
    within section limits (big-obj above 65,279 sections) and a size cap.
    Because a group is defined by its member set, a synthesized member is
    wanted exactly when one of those members is.
+   Under `--max-members` ([2.9](#synthesized-members-to-a-budget-29)),
+   at most so many members are made, each for a chosen set, and a group
+   goes to the largest chosen subset of its own set (its other members
+   keep their copies) or doesn't fold.
    A synthesized member that would save less than `--min-saving` bytes
    of the library, net (default 4096), isn't made, and its groups' copies
    stay: each member a link loads costs the PDB a module stream of at
@@ -3240,14 +3567,16 @@ library's format, with the safe defaults of everything else
 
 | Format | `compact` means |
 |---|---|
-| COFF (`lib`, `llvm-lib`) | `fold=identical precomp=library` |
+| COFF (`lib`, `llvm-lib`) | `fold=identical precomp=library max-members=auto` (the members that save at least 256 KiB each, at most half the library's member count: [2.9](#synthesized-members-to-a-budget-29)) |
 | ELF (`ar`, `llvm-ar`, `ranlib`, `llvm-ranlib`) | `fold=identical` (`precomp` is CodeView's) |
 | Mach-O (the same, and `libtool`) | `fold=identical`, with `size-guard=on` (off by default for Mach-O). Experimental, and not profitable (the Mach-O corpus's archives folded are 5.0% larger: [7.7](#plain-archiving-by-default-and-its-speed-77)); the size guard writes the plain archive whenever the folded one wouldn't be smaller |
 
 The other options tune it. **An option that is named wins over what
 `compact` implies**, whatever their order, and whether each is on the
 command line or in `TURBOLIB_OPTIONS`: `compact` fills in only what no
-option names. So `compact precomp=none` folds without shared types, and
+option names. So `compact precomp=none` folds without shared types,
+`compact max-members=none` makes one synthesized member for each set of
+members (as before the budget), and
 `compact fold=none` turns compaction off (nothing folds, and `compact`
 implies no `precomp` or `size-guard` either; a named `precomp` still
 applies). Between named options the settings precedence is as before:

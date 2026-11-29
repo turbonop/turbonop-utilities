@@ -263,6 +263,7 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
             "moved COMDATs that no synthesized member holds (in their environment)",
             "symbols no longer defined with their kind",
             "synthesized COMDATs that match no original copy (in their environment)",
+            "synthesized members' COMDATs a member anchoring them didn't have",
         ],
     );
     // A weak external of the wrong form.
@@ -407,6 +408,7 @@ fn full_catches_other_bytes_that_links_leaves_out() {
         &[
             "moved COMDATs that no synthesized member holds (in their environment)",
             "synthesized COMDATs that match no original copy (in their environment)",
+            "synthesized members' COMDATs a member anchoring them didn't have",
         ],
     );
     let links = verify_at(&lib, &rewritten, Pull::Relaxed, Depth::Links);
@@ -470,6 +472,7 @@ fn full_catches_other_bytes_that_links_leaves_out() {
         &[
             "moved COMDATs that no synthesized member holds (in their environment)",
             "synthesized COMDATs that match no original copy (in their environment)",
+            "synthesized members' COMDATs a member anchoring them didn't have",
         ],
     );
     // And a changed recorded checksum.
@@ -490,6 +493,7 @@ fn full_catches_other_bytes_that_links_leaves_out() {
         &[
             "moved COMDATs that no synthesized member holds (in their environment)",
             "synthesized COMDATs that match no original copy (in their environment)",
+            "synthesized members' COMDATs a member anchoring them didn't have",
         ],
     );
 }

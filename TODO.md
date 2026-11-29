@@ -166,7 +166,7 @@ when they're ready. What's left:
   shared libraries), threads (with stacks, symbolized by
   `turbonop-symbolize`), handles and open files, environment, memory
   regions, and network connections. On Windows, its image's version
-  information (description, company) from `turbonop-pe`, as Process
+  information (description, company) from `turbonop-pe-image`, as Process
   Explorer's Description and Company columns.
 - **Finding a handle or module** across every process (Process
   Explorer's Find), on every core.
@@ -383,16 +383,30 @@ In this order:
    sliced and parallel, replacing three; one tail-merged string-table
    builder for COFF, ELF, and Mach-O, replacing three, byte-identical and
    5-20x faster.
-3. **The family layout above.** Crates split and renamed (today
-   `turbonop-coff` is the COFF model and `turbonop-pe` the zero-copy
-   PE/COFF reader; `turbonop-elf` and `turbonop-macho` the readers), each
-   kind's definitions from its family's shared crate (the COFF constants
-   are in pe and coff both, and differ: pe's `storage_class` has four
-   values, `comdat_select` lacks `NEWEST`; elf-object's `SHN_*` are
-   `u32`, elf's `u16`). Typed machines (one `Machine` per family with its
-   name and `Arch`), replacing six mappings above formats. Dialects and
-   formats peers everywhere (fold's and verify's COFF are their top
-   level beside `elf/` and `macho/`).
+3. **The family layout above.** COFF/PE done (2026-11-29):
+   `turbonop-coff` holds COFF's definitions once (a typed `Machine` with
+   its name, short name, and `Arch`; `StorageClass` and
+   `ComdatSelection`, complete, the model's lists winning over pe's
+   four storage classes and `NEWEST`-less selections; the flags; each
+   machine's relocation types), the on-disk structures, `Coff` (what
+   images and objects share, read in place), and `file_kind`;
+   `turbonop-coff-object` the zero-copy `ObjectFile`, the model, import
+   objects, and LTCG objects; `turbonop-pe-image` the zero-copy
+   `ImageFile` and the image-only tables; `turbonop-pe` is gone, and
+   `turbonop-image`'s `Image` has `Pe` and `CoffObject` (its section
+   layout made once at parse). The linker's, hexcavator's, and
+   turbolib's own copies of the constants, and the machine mappings above
+   formats, are `turbonop-coff`'s (but turbonop-process's, a peer of the
+   formats layer). Left:
+   - ELF and Mach-O likewise (`turbonop-elf` and `turbonop-macho` are
+     their readers; elf-object's `SHN_*` are `u32`, elf's `u16`).
+   - The flag sets (`file_characteristics`, `section_characteristics`)
+     are typed bit sets nowhere yet: constants of `u16` and `u32`.
+   - CodeView's CPU for each machine (`CV_CFL_*`) is mapped in moduledef
+     and the linker (five places), which formats can't take from
+     `turbonop-codeview`.
+   - Dialects and formats peers everywhere (fold's and verify's COFF are
+     their top level beside `elf/` and `macho/`).
 4. **Readers alike.** One shape: `parse`, sections as slices, tables
    decoded once at parse (`Image::bytes_at` rebuilds every section
    header per call, `MachO::command` all load commands), kinds as
@@ -1182,7 +1196,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     240 MiB more); what isn't reused is pages left part-used (purging at
     once, `MIMALLOC_PURGE_DELAY=0`: 330 MiB less commit, 23% more CPU).
     Left: a smaller object model (96 bytes a symbol, 128 a section, in
-    `turbonop-coff`), writing members as they are made rather than holding
+    `turbonop-coff-object`), writing members as they are made rather than holding
     them all (222 + 58 MiB on clangSema.lib), maybe a scoped thread pool.
   - Slots for the `ar` and `libtool` personalities (only `lib` takes them).
 - **The analyzer's speed.** It reads 13.7 GiB in 14.7 s on 8 threads, and

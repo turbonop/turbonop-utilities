@@ -38,6 +38,8 @@ Each tool is released on its own, with tags named for it
 | `crates/base/core` (`turbonop-core`) | Endian types, `Pod` overlays, bounds-checked readers, typed addresses, a bump arena |
 | `crates/base/mmap` (`turbonop-mmap`) | Read-only file mapping (Win32 / POSIX `mmap`) |
 | `crates/formats/archive` (`turbonop-archive`) | `ar` archives (`.lib`, `.a`) in their GNU, Microsoft, and BSD forms, and thin archives: members, long names, symbol tables |
+| `crates/formats/coff` (`turbonop-coff`) | COFF's definitions (machines, flags, storage classes, COMDAT selections, relocation types) and what PE images and COFF objects share: file header, section table, symbol and string tables, relocations; which kind of COFF file a file is |
+| `crates/formats/coff-object` (`turbonop-coff-object`) | COFF objects, regular and big-obj: read in place, and an editable model written back byte for byte; short import objects; Visual C++ LTCG (`/GL`) objects' IL |
 | `crates/formats/elf` (`turbonop-elf`) | ELF files of either class and byte order: headers (extended numbering), segments, sections, symbols, notes and build IDs, relocations, `.eh_frame`/`.eh_frame_hdr` |
 | `crates/formats/etl` (`turbonop-etl`) | Reader for Windows event trace log (ETL) files |
 | `crates/formats/image` (`turbonop-image`) | A format-independent view of executables and objects: architecture, sections, debug identity |
@@ -48,7 +50,7 @@ Each tool is released on its own, with tags named for it
 | `crates/formats/minidump` (`turbonop-minidump`) | Minidumps (MDMP): Windows, Breakpad, and Crashpad crash dumps (threads, modules, memory, exception, system information) |
 | `crates/formats/mz` (`turbonop-mz`) | MS-DOS MZ headers; dispatch to PE/NE/LE/LX new headers |
 | `crates/formats/ne` (`turbonop-ne`) | 16-bit NE (New Executable) files: Windows 1.x-3.x and OS/2 1.x modules and fonts |
-| `crates/formats/pe` (`turbonop-pe`) | PE images and COFF objects: headers, sections, symbols, RVA mapping, debug directory, imports, exports, relocations, load config (Guard CF, DVRT, CHPE/ARM64EC metadata), exception and unwind data, C++ EH and SEH handler data, TLS; Visual C++ LTCG (`/GL`) objects' IL |
+| `crates/formats/pe-image` (`turbonop-pe-image`) | PE images: headers, RVA mapping, debug directory, imports, exports, base and dynamic relocations, load config (Guard CF, DVRT, CHPE/ARM64EC metadata), exception and unwind data, C++ EH and SEH handler data, TLS, resources |
 | `crates/formats/signature` (`turbonop-signature`) | Code signatures, verified the same on every platform: DER, X.509, CMS, Authenticode (nested signatures, RFC 3161 and PKCS #9 timestamps), and Apple code signing (code directories, page hashes, requirements, entitlements); the cryptography is RustCrypto's, trust a bundled set of roots |
 | `crates/formats/wasm` (`turbonop-wasm`) | WebAssembly modules: sections, the name section, imports, globals, function bodies, data segments |
 | `crates/symbols/codeview` (`turbonop-codeview`) | CodeView records, as cvinfo.h defines them: symbols, types (with a C++-style formatter and type layouts), C13 line and checksum subsections, inline annotations, register numbers |

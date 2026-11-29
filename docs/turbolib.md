@@ -22,7 +22,7 @@ items leave TODO.md as they ship.
 | Phase | State |
 |---|---|
 | 0 Measurements and linker spikes | Mostly done (see [Phase 0 results](#phase-0-results)): `turbolib analyze`, both corpora's numbers, and the PCH, weak-external, size-limit, and `.chks64` spikes. Not yet: incremental linking and `.chks64`, sanitizers. |
-| 1 Writers, round trips, and `lib.exe` without folding | In progress (see [Phase 1 results](#phase-1-results)). Done: 1.1, `turbonop-coff`, which every corpus object round-trips through byte-identically; 1.2, the archive writer, import objects, and `.def` files, which every library tried writes back through byte for byte; 1.3, CodeView's fields, C13 subsections, and renumbering, clean on both corpora; 1.4, the `lib` and `llvm-lib` personalities, which remake all 245 libraries of each corpus build as the tool did. 1.2's `/DEF` too: import libraries and export files as `lib.exe` and `llvm-lib` write them. Not yet: thin libraries. |
+| 1 Writers, round trips, and `lib.exe` without folding | In progress (see [Phase 1 results](#phase-1-results)). Done: 1.1, `turbonop-coff-object`, which every corpus object round-trips through byte-identically; 1.2, the archive writer, import objects, and `.def` files, which every library tried writes back through byte for byte; 1.3, CodeView's fields, C13 subsections, and renumbering, clean on both corpora; 1.4, the `lib` and `llvm-lib` personalities, which remake all 245 libraries of each corpus build as the tool did. 1.2's `/DEF` too: import libraries and export files as `lib.exe` and `llvm-lib` write them. Not yet: thin libraries. |
 | 2 Identical folding (COFF) | In progress (see [Phase 2 results](#phase-2-results)). Done: 2.1 and 2.2, the engine (`turbonop_fold::rewrite`) in the `lib` personality (`/TURBOLIB:fold=identical`), the side tables (2.3), and `--pull=preserve` and `relaxed` with `--locals=keep` (2.5). 2.4, folded units' debug information (see [2.4](#debug-information-24)). Done too: the link-equivalence checks (2.6: `turbolib verify`, `compare-images`); `--min-saving` (2.7), counting the net saving, and the size guard (2.8): no library larger than the unfolded one unless asked. `--max-members=auto` (2.9, which `compact` implies): partial folds to a budget of the synthesized members that save at least 256 KiB, at most half the library's member count, exact; merging members of different sets shown unsafe. |
 | 3 Shared types: a synthesized precompiled-types object | In progress (see [Phase 3 results](#phase-3-results)): 3.1 to 3.4 done, as `--precomp=library` (opt-in, as all compaction is: part of `compact`); 3.5 done, as `--precomp=clustered[=<n>]` (opt-in; see [Phase 3.5 results](#phase-35-results-clustered)). |
 | 4 Less conservative folding | Done (see [Phase 4 results](#phase-4-results)): `--fold=select-any` with `--pick`, `--locals=copy` and `merge`, `--report odr`, and `verify`'s modes for them; opt-in (the defaults are unchanged). On LLVM they save little more than `identical` (0.15% of `build-z7` under `preserve`). |
@@ -269,7 +269,7 @@ one that `link.exe` accepts above it.
 
 ### The COFF object model (1.1)
 
-`turbonop-coff` reads an object into values (headers, sections with
+`turbonop-coff-object` reads an object into values (headers, sections with
 their data, relocations, and line numbers, and symbols with every
 auxiliary record typed) and writes it back. Its `examples/roundtrip`
 checks every object and library member under the paths it's given, on
@@ -3351,8 +3351,9 @@ byte for byte from either place.
   each indexes (`symbols`) (phase 1.2).
 - `turbonop-moduledef` reads `.def` files as `lib.exe` does, and plans
   the import library `lib /DEF` makes of one (phase 1.2).
-- `turbonop-pe` reads COFF objects and import objects. Its `ltcg.rs` can
-  recognize `/GL` objects, which are passed through untouched.
+- `turbonop-pe` read COFF objects and import objects (today
+  `turbonop-coff-object` does). Its `ltcg.rs` could recognize `/GL`
+  objects, which are passed through untouched.
 - `turbonop-codeview` reads type and symbol records, line tables, and
   inlinee annotations.
 - `turbonop-debuginfo`'s `coff_object.rs` already turns an object's
@@ -4572,7 +4573,7 @@ What compare-images reports for the folded libraries (link.exe,
 ### Phase 1: writers, round trips, and `lib.exe` without folding
 
 - **1.1** The COFF object model and writer, including big-obj. Done:
-  `turbonop-coff` (`crates/formats/coff`).
+  `turbonop-coff-object` (`crates/formats/coff-object`).
 - **1.2** The Microsoft archive writer, and import-library writing from
   `/DEF`. Done: the writer, short import objects, the `.def` readers
   (`lib.exe`'s and LLVM's), the descriptor objects, whole import
@@ -4719,7 +4720,7 @@ What the memory was, and what changed:
   the whole file with zeros in its holes, which Windows commits (the size
   of the output, 726 MiB for clangSema.lib's 984): a `Skeleton` is now the
   bytes but the holes', the index's symbols read from it where it has its
-  symbol table (`PeFile::parse_object_at`), and data of 32 bytes or more
+  symbol table (`ObjectFile::parse_at`), and data of 32 bytes or more
   is a hole (4,096 before). Held now: 222 MiB for clangSema.lib's
   rewritten members, 58 MiB for its synthesized ones.
 - **Every object at once.** The object model is about 5× the file's

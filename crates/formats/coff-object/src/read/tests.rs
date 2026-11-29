@@ -12,7 +12,7 @@ use crate::object::Aux;
 use crate::testutil::{same_content, testdata};
 
 /// Checks that `data` is read and written back as it was, and that the
-/// model agrees with `turbonop-pe`'s reader.
+/// model agrees with `ObjectFile`.
 fn check_round_trip(data: &[u8]) -> Object<'_> {
     let object = Object::parse(data).unwrap();
     assert_eq!(object.write().unwrap(), data);

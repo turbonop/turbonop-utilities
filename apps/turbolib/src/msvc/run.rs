@@ -1195,7 +1195,12 @@ fn lay_out<'d>(
     ec: bool,
     finals: &[Final<'d>],
 ) -> Result<Layout<'d>, Diag> {
-    let symbols = member_symbol_lists(flavor, ec, finals)?;
+    let symbols = library::unique_symbol_lists(
+        flavor,
+        finals.len(),
+        |i| finals[i].data.len() as u64,
+        |i| member_symbol_list(flavor, ec, &finals[i]),
+    )?;
     layout_of(flavor, style, ec, finals, symbols)
 }
 

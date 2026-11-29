@@ -639,10 +639,28 @@ enum Padding {
 
 /// Appends a table member: its header, `body`, and its padding.
 fn push_table(out: &mut Vec<u8>, name: &[u8], fields: &Fields, body: &[u8], pad: Padding) {
-    let odd = body.len() % 2 == 1;
-    let size = body.len() + usize::from(odd && matches!(pad, Padding::Inside(_)));
+    push_table_with(out, name, fields, body.len(), pad, |out| {
+        out.extend_from_slice(body)
+    });
+}
+
+/// Appends a table member of `len` bytes, which `fill` appends after its
+/// header (straight into `out`: an archive index is tens of megabytes,
+/// and a body made apart would be a second copy of it), and its padding.
+fn push_table_with(
+    out: &mut Vec<u8>,
+    name: &[u8],
+    fields: &Fields,
+    len: usize,
+    pad: Padding,
+    fill: impl FnOnce(&mut Vec<u8>),
+) {
+    let odd = len % 2 == 1;
+    let size = len + usize::from(odd && matches!(pad, Padding::Inside(_)));
     out.extend_from_slice(&header(name, fields, size as u64));
-    out.extend_from_slice(body);
+    let start = out.len();
+    fill(out);
+    debug_assert_eq!(out.len() - start, len);
     if odd {
         out.push(match pad {
             Padding::Inside(b) | Padding::After(b) => b,
@@ -806,33 +824,34 @@ impl<'a> Layout<'a> {
             Padding::After(conventions.padding)
         };
         // The first linker member.
-        let mut body = Vec::with_capacity(first_len);
-        body.extend_from_slice(&u32_len(n).to_be_bytes());
-        for s in &index.symbols {
-            body.extend_from_slice(&offset(s.member).to_be_bytes());
-        }
-        for s in &index.symbols {
-            body.extend_from_slice(&s.name);
-            body.push(0);
-        }
-        push_table(&mut head, b"/", &fields, &body, pad);
+        push_table_with(&mut head, b"/", &fields, first_len, pad, |body| {
+            body.extend_from_slice(&u32_len(n).to_be_bytes());
+            for s in &index.symbols {
+                body.extend_from_slice(&offset(s.member).to_be_bytes());
+            }
+            for s in &index.symbols {
+                body.extend_from_slice(&s.name);
+                body.push(0);
+            }
+        });
         // The second, sorted.
-        body.clear();
-        body.extend_from_slice(&u32_len(list.len()).to_le_bytes());
-        for m in &list {
-            body.extend_from_slice(&m.map_or(0, offset).to_le_bytes());
-        }
-        body.extend_from_slice(&u32_len(n).to_le_bytes());
         let order = sorted_order(index.symbols.iter().map(|s| &*s.name), sort);
-        for &i in &order {
-            let number = numbers[index.symbols[i as usize].member as usize];
-            body.extend_from_slice(&number.to_le_bytes());
-        }
-        for &i in &order {
-            body.extend_from_slice(&index.symbols[i as usize].name);
-            body.push(0);
-        }
-        push_table(&mut head, b"/", &fields, &body, pad);
+        push_table_with(&mut head, b"/", &fields, second_len, pad, |body| {
+            body.extend_from_slice(&u32_len(list.len()).to_le_bytes());
+            for m in &list {
+                body.extend_from_slice(&m.map_or(0, offset).to_le_bytes());
+            }
+            body.extend_from_slice(&u32_len(n).to_le_bytes());
+            for &i in &order {
+                let number = numbers[index.symbols[i as usize].member as usize];
+                body.extend_from_slice(&number.to_le_bytes());
+            }
+            for &i in &order {
+                body.extend_from_slice(&index.symbols[i as usize].name);
+                body.push(0);
+            }
+        });
+        drop(order);
         if !long_names.is_empty() {
             let pad = if inside { Padding::Inside(b'\n') } else { pad };
             push_table(
@@ -843,19 +862,19 @@ impl<'a> Layout<'a> {
                 pad,
             );
         }
-        if let Some(ec) = &index.ec_symbols {
-            body.clear();
-            body.extend_from_slice(&u32_len(ec.len()).to_le_bytes());
+        if let (Some(ec), Some(ec_len)) = (&index.ec_symbols, ec_len) {
             let order = sorted_order(ec.iter().map(|s| &*s.name), sort);
-            for &i in &order {
-                let number = numbers[ec[i as usize].member as usize];
-                body.extend_from_slice(&number.to_le_bytes());
-            }
-            for &i in &order {
-                body.extend_from_slice(&ec[i as usize].name);
-                body.push(0);
-            }
-            push_table(&mut head, b"/<ECSYMBOLS>/", &fields, &body, pad);
+            push_table_with(&mut head, b"/<ECSYMBOLS>/", &fields, ec_len, pad, |body| {
+                body.extend_from_slice(&u32_len(ec.len()).to_le_bytes());
+                for &i in &order {
+                    let number = numbers[ec[i as usize].member as usize];
+                    body.extend_from_slice(&number.to_le_bytes());
+                }
+                for &i in &order {
+                    body.extend_from_slice(&ec[i as usize].name);
+                    body.push(0);
+                }
+            });
         }
         debug_assert_eq!(head.len(), head_len);
         Ok(Self {

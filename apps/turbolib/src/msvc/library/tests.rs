@@ -99,3 +99,50 @@ fn strong_definitions_skip_comdats_but_noduplicates() {
         .count();
     assert!(strong.len() < defined, "some definitions are ANY COMDATs");
 }
+
+/// Members' symbols made unique a window at a time, with the index built
+/// from them, are the index built from all of them at once: names repeated
+/// across windows, common symbols superseded in their window and later,
+/// a common symbol after a definition (kept as it was), and all commons
+/// (the last wins), for both tools.
+#[test]
+fn unique_symbol_lists_index_as_all_at_once() {
+    let members: Vec<MemberSymbols<'static>> = (0..23u32)
+        .map(|m| {
+            let mut symbols = Vec::new();
+            for k in 0..(3000 + m * 37) {
+                // Shared names, names of their own, and some in every member.
+                let name = match k % 4 {
+                    0 => format!("shared{}", k % 1500),
+                    1 => format!("own{m}_{k}"),
+                    2 => format!("every{}", k % 10),
+                    _ => format!("mid{}", (k + m) % 700),
+                };
+                symbols.push(MemberSymbol {
+                    name: Cow::Owned(name.into_bytes()),
+                    common: (k + m) % 11 == 0,
+                });
+            }
+            symbols.push(MemberSymbol {
+                name: Cow::Owned(b"commons".to_vec()),
+                common: true,
+            });
+            MemberSymbols {
+                symbols,
+                ec_symbols: Vec::new(),
+            }
+        })
+        .collect();
+    for flavor in [Flavor::Lib, Flavor::LlvmLib] {
+        let all = index(flavor, members.clone(), false);
+        let unique = unique_symbol_lists(
+            flavor,
+            members.len(),
+            |i| members[i].symbols.len() as u64,
+            |i| Ok::<_, ()>(members[i].clone()),
+        )
+        .unwrap();
+        let windowed = index(flavor, unique, false);
+        assert_eq!(windowed.symbols, all.symbols, "{flavor:?}");
+    }
+}

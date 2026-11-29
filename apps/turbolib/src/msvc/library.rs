@@ -402,5 +402,142 @@ fn one_of_each(members: &mut [MemberSymbols<'_>], lib_exe: bool) {
     });
 }
 
+/// Each member's symbols for the index (`list` makes member `i`'s), each
+/// name left once as [`index`] would keep it ([`one_of_each`]), made a
+/// window of members at a time so that every member's list is never in
+/// memory at once: a library of objects that each define the same inline
+/// functions lists millions of names for an index of some thousands
+/// (clangSema.lib: 83 MiB of lists, held at once before; its peak commit
+/// on one thread went from 113 MiB to 82). Each window's members are
+/// listed on every thread and sorted (`lib.exe`), then their names checked
+/// against the ones kept so far by shards of their hashes, a shard a
+/// thread. With `lib.exe`, a common symbol kept is let go when a later
+/// member defines its name. The first error, in member order, is
+/// returned, as listing the members one by one would.
+#[allow(clippy::cast_possible_truncation)] // positions below 2^32; shards below 2^16
+pub fn unique_symbol_lists<'d, E: Send>(
+    flavor: Flavor,
+    count: usize,
+    cost: impl Fn(usize) -> u64 + Sync,
+    list: impl Fn(usize) -> Result<MemberSymbols<'d>, E> + Sync,
+) -> Result<Vec<MemberSymbols<'d>>, E> {
+    use std::hash::BuildHasher;
+    /// The names one thread checks: each kept so far (its member, its
+    /// position in that member's list as made, whether it is common), and
+    /// this window's kept and let go.
+    struct Shard {
+        number: u16,
+        kept: turbonop_hash::Map<Box<[u8]>, (u32, u32, bool)>,
+        taken: Vec<(u32, u32)>,
+        dropped: Vec<(u32, u32)>,
+    }
+    let lib_exe = tool(flavor) == Tool::LibExe;
+    let threads = turbonop_par::threads();
+    let window = (threads * 2).max(1);
+    let shards = threads.clamp(1, 1 << 12);
+    let state = turbonop_hash::State::default();
+    let shard_of = |name: &[u8]| -> u16 {
+        if shards < 2 {
+            return 0;
+        }
+        let middle = (state.hash_one(name) >> 24) & 0xFFFF_FFFF;
+        ((middle * shards as u64) >> 32) as u16
+    };
+    let mut seen: Vec<Shard> = (0..shards)
+        .map(|n| Shard {
+            number: n as u16,
+            kept: turbonop_hash::Map::default(),
+            taken: Vec::new(),
+            dropped: Vec::new(),
+        })
+        .collect();
+    let mut out: Vec<MemberSymbols<'d>> = Vec::with_capacity(count);
+    // Each member's kept symbols' positions in its list as made.
+    let mut positions: Vec<Vec<u32>> = Vec::with_capacity(count);
+    let mut dropped: Vec<(u32, u32)> = Vec::new();
+    for start in (0..count).step_by(window) {
+        let end = count.min(start + window);
+        let made = turbonop_par::map_costed(
+            end - start,
+            |i| cost(start + i),
+            |i| {
+                list(start + i).map(|mut s| {
+                    if lib_exe {
+                        s.symbols.sort_by(|a, b| a.name.cmp(&b.name));
+                    }
+                    let ids: Vec<u16> = s.symbols.iter().map(|x| shard_of(&x.name)).collect();
+                    (s, ids)
+                })
+            },
+        );
+        let mut lists = Vec::with_capacity(made.len());
+        for m in made {
+            lists.push(m?);
+        }
+        let shown = &lists;
+        turbonop_par::for_each_chunk_mut(&mut seen, 1, |part| {
+            for shard in part {
+                shard.taken.clear();
+                shard.dropped.clear();
+                for (i, (s, ids)) in shown.iter().enumerate() {
+                    let m = (start + i) as u32;
+                    for (k, (x, &id)) in s.symbols.iter().zip(ids).enumerate() {
+                        if id != shard.number {
+                            continue;
+                        }
+                        let at = (m, k as u32, x.common);
+                        match shard.kept.get_mut(&*x.name) {
+                            None => {
+                                shard.kept.insert(Box::from(&*x.name), at);
+                                shard.taken.push((at.0, at.1));
+                            }
+                            Some(w) if lib_exe && w.2 => {
+                                shard.dropped.push((w.0, w.1));
+                                *w = at;
+                                shard.taken.push((at.0, at.1));
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+            }
+        });
+        let mut keep: Vec<Vec<bool>> = lists
+            .iter()
+            .map(|(s, _)| vec![false; s.symbols.len()])
+            .collect();
+        for shard in &seen {
+            for &(m, k) in &shard.taken {
+                keep[m as usize - start][k as usize] = true;
+            }
+            dropped.extend_from_slice(&shard.dropped);
+        }
+        for ((mut s, _), keep) in lists.into_iter().zip(keep) {
+            positions.push(
+                (0..s.symbols.len() as u32)
+                    .zip(&keep)
+                    .filter_map(|(k, &kept)| kept.then_some(k))
+                    .collect(),
+            );
+            let mut flags = keep.iter();
+            s.symbols
+                .retain(|_| *flags.next().expect("a flag a symbol"));
+            out.push(s);
+        }
+    }
+    // The common symbols a later definition superseded (from the last, so
+    // that each member's earlier positions stay where they are).
+    dropped.sort_unstable();
+    dropped.dedup();
+    for (m, k) in dropped.into_iter().rev() {
+        let m = m as usize;
+        if let Ok(at) = positions[m].binary_search(&k) {
+            positions[m].remove(at);
+            out[m].symbols.remove(at);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests;

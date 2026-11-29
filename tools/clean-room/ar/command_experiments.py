@@ -300,6 +300,144 @@ class Mismatch(Exception):
     pass
 
 
+# --------------------------------------------------------------------------
+# turbolib's wording of GNU's diagnostics. turbolib's GNU personalities
+# behave as GNU's tools do (statuses, streams, when they print) but word
+# their messages as llvm-ar does (its format "PROG: error: MSG" and
+# "PROG: warning: MSG", in an MRI script "PROG: error: script line N: MSG",
+# and its phrases where it has them; docs/clean-room/ar-commands.md, 3.1).
+# ours() maps what the real tools print to what turbolib prints.
+# --------------------------------------------------------------------------
+
+# The strerror texts turbolib prints (run::io_text).
+STRERRORS = ("Operation not permitted|No such file or directory|Input/output error|"
+             "Permission denied|Device or resource busy|File exists|Invalid cross-device link|"
+             "Not a directory|Is a directory|Invalid argument|Too many open files|Text file busy|"
+             "File too large|No space left on device|Read-only file system|File name too long|"
+             "Too many levels of symbolic links")
+
+
+def _ours_line(s, tool, prog, rc, line):
+    """One line (without its newline) of a GNU tool's output, as turbolib
+    prints it: `prog` is argv[0], `rc` the exit status, `line` the MRI
+    script line of the command the line's error is from (None outside a
+    script)."""
+    P = re.escape(prog)
+    where = f"script line {line}: " if line is not None else ""
+    ranlib = tool == "gnu-ranlib"
+
+    def err(msg, who=prog):
+        return f"{who}: error: {where}{msg}"
+
+    def warn(msg, who=prog):
+        return f"{who}: warning: {msg}"
+
+    # GNU ranlib carries on after options it ignores: warnings.
+    option = warn if ranlib else err
+
+    def m(pattern):
+        return re.fullmatch(pattern, s)
+
+    # Standard output's.
+    if g := m(r"Syntax error in archive script, line (\d+)"):
+        return f"script line {g[1]}: syntax error"
+    if g := m(r"Current open archive is (.*)"):
+        return f"open archive: {g[1]}"
+    if g := m(r"No member named `(.*)'"):
+        return f"'{g[1]}' was not found"
+    # Options (the name before a bad key letter is the argument before it).
+    if g := m(r"(.*?): invalid option -- '(.)'"):
+        return option(f"unknown option {g[2]}", g[1])
+    if g := m(P + r": unrecognized option '(.*)'"):
+        return option(f"unknown option {g[1]}")
+    if g := m(P + r": option '--(.*)' requires an argument"):
+        return option(f"--{g[1]} requires an argument")
+    if g := m(P + r": option '--(.*)' doesn't allow an argument"):
+        return option(f"--{g[1]} takes no value")
+    if g := m(P + r": option requires an argument -- '(.)'"):
+        return option(f"expected text for '{g[1]}' modifier")
+    if g := m(P + r": option '--(.*)' is ambiguous; possibilities:((?: '--[^']*')+)"):
+        names = ", ".join(re.findall(r"'(--[^']*)'", g[2]))
+        return option(f"ambiguous option --{g[1]}: could be {names}")
+    fixed = {
+        "no operation specified": err("you must specify at least one of the operations"),
+        "two different operation options specified": err("only one operation may be specified"),
+        "`u' is only meaningful with the `r' option.":
+            err("the 'u' modifier is only applicable to the 'r' operation"),
+        "`N' is only meaningful with the `x' and `d' options.":
+            err("the 'N' modifier can only be specified with the 'x' or 'd' operations"),
+        "Value for `N' must be positive.": err("value for [count] must be positive"),
+        "`u' modifier ignored since `D' is the default (see `U')":
+            warn("the 'u' modifier has no effect with 'D', the default (see 'U')"),
+        "`u' is not meaningful with the `D' option - replacement will always happen.":
+            warn("the 'u' modifier has no effect with 'D': every file replaces its member"),
+        "`x' cannot be used on thin archives.": err("extracting from a thin archive is not supported"),
+        "error: @-file refers to a directory": err("a response file is a directory"),
+        "error: too many @-files encountered": err("too many response files"),
+        "no open output archive": err("no output archive has been opened"),
+    }
+    if s.startswith(prog + ": ") and s[len(prog) + 2:] in fixed:
+        return fixed[s[len(prog) + 2:]]
+    # Operations.
+    if g := m(P + r": (.*): invalid bfd target"):
+        return err(f"{g[1]}: unknown target")
+    if g := m(P + r": '(.*)': No such file"):
+        return err(f"unable to open '{g[1]}': No such file or directory")
+    if g := m(P + r": (.*): no archive map to update"):
+        return err(f"{g[1]}: no symbol index to update")
+    if g := m(P + r": (.*): file format not recognized"):
+        return err(f"{g[1]}: The file was not recognized as a valid object file")
+    if g := m(P + r": Cannot convert existing thin library (.*) to normal format"):
+        return err(f"cannot convert the thin archive {g[1]} to a regular one")
+    if g := m(P + r": Cannot convert existing library (.*) to thin format"):
+        return err(f"cannot convert the regular archive {g[1]} to a thin one")
+    if g := m(r"no entry (.*) in archive"):
+        return warn(f"'{g[1]}' was not found")
+    if g := m(P + r": no entry (.*) in archive (.*)!"):
+        return err(f"'{g[1]}' was not found in {g[2]}")
+    if g := m(P + r": creating (.*)"):
+        return warn(f"creating {g[1]}")
+    # MRI scripts'.
+    if g := m(P + r": Can't open input archive (.*)"):
+        return err(f"could not open library {g[1]}")
+    if g := m(P + r": can't open file (.*)"):
+        return err(f"could not open {g[1]}")
+    if g := m(P + r": can't find module file (.*)"):
+        return err(f"'{g[1]}' was not found")
+    if line is not None and (g := m(P + r": (.*): No such file or directory")):
+        return err(f"could not open library {g[1]}: No such file or directory")
+    # An archive that isn't there (status 9).
+    if rc == 9 and (g := m(P + r": (.*): No such file or directory")):
+        return err(f"unable to load '{g[1]}': No such file or directory")
+    # Any other error: the prefix (an unprefixed one gets it too).
+    if g := m(P + r": (?!error: |warning: )(.*)"):
+        return err(g[1])
+    if not s.startswith(prog + ": ") and (g := m(r"(.+): (" + STRERRORS + ")")):
+        return err(f"{g[1]}: {g[2]}")
+    return s
+
+
+def ours(text, tool="gnu-ar", prog=None, rc=None, line=None):
+    """What turbolib prints where GNU's `tool` (gnu-ar or gnu-ranlib, run
+    as `prog`, exiting with `rc`) prints `text`; `line` is the MRI script
+    line its errors are from. A Text's literal strings are mapped, its
+    named texts kept; other expectations (Regex, Hashed, None) are kept."""
+    prog = prog or ARGV0[tool]
+    if isinstance(text, Text):
+        return Text([ours(p, tool, prog, rc, line) if isinstance(p, str) else p for p in text.parts])
+    if not isinstance(text, str):
+        return text
+    return "\n".join(_ours_line(l, tool, prog, rc, line) if l else l for l in text.split("\n"))
+
+
+def expected(text, tool, prog=None, rc=None, line=None):
+    """`text`, a GNU tool's output as measured; with --turbolib, turbolib's
+    for it (ours())."""
+    if TURBOLIB and tool.startswith("gnu-"):
+        return ours(text, tool, prog, rc, line)
+    return text
+
+
 def _cmp(what, expected, actual, ctx):
     if expected is None:
         return
@@ -365,6 +503,9 @@ class Exp:
 
     def check(self, tool, args, out="", err="", rc=0, **kw):
         o, e, c = self.run(tool, args, **kw)
+        prog = kw.get("argv0") or ARGV0[tool]
+        out = expected(out, tool, prog, rc)
+        err = expected(err, tool, prog, rc)
         ctx = f"{self.eid} [{tool} {' '.join(map(str, args))}]"
         if VERBOSE:
             print(f"  {ctx}\n    rc={c} out={o!r}\n    err={e!r}")
@@ -1542,11 +1683,11 @@ def _(x, fam):
     # Empty quoted token -> an empty argument.
     c, m, e = rsp_names(x, fam, b'"" a')
     x.eq("empty arg rc", 1, c)
-    x.eq("empty arg err", "ar: : No such file or directory\n" if fam == "gnu"
+    x.eq("empty arg err", expected("ar: : No such file or directory\n", "gnu-ar", rc=1) if fam == "gnu"
          else llvm_err("No such file or directory"), e)
     # Unterminated quote runs to end of file.
     c, m, e = rsp_names(x, fam, b'"a b\n')
-    x.eq("unterminated", "ar: a b\n: No such file or directory\n" if fam == "gnu"
+    x.eq("unterminated", expected("ar: a b\n: No such file or directory\n", "gnu-ar", rc=1) if fam == "gnu"
          else llvm_err("a b\n: No such file or directory"), e)
     # Response file supplying the operation.
     x.write("ops", "rc")
@@ -1798,7 +1939,14 @@ def mri(x, tool, script, **kw):
 
 
 def mri_check(x, fam, script, out="", err="", rc=0, archives=None):
+    """Runs `script`; `err` may be (line, text), its errors from that
+    script line (turbolib's GNU personality names it)."""
     A = AR(fam)
+    line = None
+    if isinstance(err, tuple):
+        line, err = err
+    out = expected(out, A, rc=rc, line=line)
+    err = expected(err, A, rc=rc, line=line)
     o, e, c = mri(x, A, script)
     ctx = f"{x.eid} [{fam} -M {script!r}]"
     _cmp("stdout", out, o, ctx)
@@ -1834,28 +1982,28 @@ def _(x, fam):
         ("comments", "* hello\n; hi\ncreate out.a ; c\naddmod a * x\nsave\n", "", "", 0, {"out.a": ["a"]}),
         ("continuation", "create out.a\naddmod a +\nb\nsave\n", "", "", 0, {"out.a": ["a", "b"]}),
         ("continuation-not-last", "create out.a\naddmod a, +  ; c\nb\nsave\n", "",
-         "ar: can't open file +\n", 9, {"out.a": None}),
+         (2, "ar: can't open file +\n"), 9, {"out.a": None}),
         ("addlib", "create out.a\naddlib lib.a\nsave\n", "", "", 0, {"out.a": ["d", "c"]}),
         ("addlib-modules", "create out.a\naddlib lib.a (d)\nsave\n", "", "", 0, {"out.a": ["d"]}),
         ("addlib-modules2", "create out.a\naddlib lib.a (c,d)\nsave\n", "", "", 0, {"out.a": ["c", "d"]}),
         ("delete", "create out.a\naddmod a b\ndelete a\nsave\n", "", "", 0, {"out.a": ["b"]}),
         ("delete-multi", "open lib.a\ndelete c d\nsave\n", "", "", 0, {"lib.a": []}),
-        ("delete-missing", "open lib.a\ndelete zz\nsave\n", "", "ar: can't find module file zz\n", 9,
+        ("delete-missing", "open lib.a\ndelete zz\nsave\n", "", (2, "ar: can't find module file zz\n"), 9,
          {"lib.a": ["c", "d"]}),
         ("open-add", "open lib.a\naddmod a\nsave\n", "", "", 0, {"lib.a": ["a", "c", "d"]}),
         ("open-nosave", "open lib.a\naddmod a\nend\n", "", "", 0, {"lib.a": ["c", "d"]}),
-        ("open-missing", "open nope.a\naddmod a\nsave\n", "", "ar: Can't open input archive nope.a\n", 9, {}),
+        ("open-missing", "open nope.a\naddmod a\nsave\n", "", (1, "ar: Can't open input archive nope.a\n"), 9, {}),
         ("replace-ok", "open lib.a\nreplace c\nsave\n", "", "", 0, {"lib.a": ["c", "d"]}),
-        ("replace-absent", "open lib.a\nreplace a\nsave\n", "", "ar: can't find module file a\n", 0,
+        ("replace-absent", "open lib.a\nreplace a\nsave\n", "", (2, "ar: can't find module file a\n"), 0,
          {"lib.a": ["c", "d", "a"]}),
         ("replace-nofile", "open lib.a\nreplace zz\nsave\n", "",
-         "ar: can't find module file zz\nar: can't open file zz\n", 9, {"lib.a": ["c", "d"]}),
-        ("no-open", "addmod a\n", "", "ar: no open output archive\n", 9, {}),
-        ("save-none", "save\n", "", "ar: no open output archive\n", 9, {}),
-        ("list-none", "list\n", "", "ar: no open output archive\n", 9, {}),
-        ("missing-file", "create out.a\naddmod zz\naddmod a\nsave\n", "", "ar: can't open file zz\n", 9,
+         (2, "ar: can't find module file zz\nar: can't open file zz\n"), 9, {"lib.a": ["c", "d"]}),
+        ("no-open", "addmod a\n", "", (1, "ar: no open output archive\n"), 9, {}),
+        ("save-none", "save\n", "", (1, "ar: no open output archive\n"), 9, {}),
+        ("list-none", "list\n", "", (1, "ar: no open output archive\n"), 9, {}),
+        ("missing-file", "create out.a\naddmod zz\naddmod a\nsave\n", "", (2, "ar: can't open file zz\n"), 9,
          {"out.a": None}),
-        ("addlib-missing", "create out.a\naddlib zz.a\nsave\n", "", "ar: zz.a: No such file or directory\n", 9,
+        ("addlib-missing", "create out.a\naddlib zz.a\nsave\n", "", (2, "ar: zz.a: No such file or directory\n"), 9,
          {"out.a": None}),
         ("clear", "create out.a\naddmod a\nclear\naddmod b\nsave\n", "", "", 0, {"out.a": ["b"]}),
         ("clear-none", "clear\nend\n", "", "", 0, {}),
@@ -1863,7 +2011,7 @@ def _(x, fam):
         ("after-end", "create out.a\naddmod a\nend\naddmod b\nsave\n", "", "", 0, {"out.a": None}),
         ("two-create", "create out.a\naddmod a\ncreate out2.a\naddmod b\nsave\n", "", "", 0,
          {"out.a": None, "out2.a": ["b"]}),
-        ("save-twice", "create out.a\naddmod a\nsave\naddmod b\nsave\n", "", "ar: no open output archive\n", 9,
+        ("save-twice", "create out.a\naddmod a\nsave\naddmod b\nsave\n", "", (4, "ar: no open output archive\n"), 9,
          {"out.a": ["a"]}),
         ("create-existing", "create lib.a\naddmod a\nsave\n", "", "", 0, {"lib.a": ["a"]}),
         ("dup", "create out.a\naddmod a a\nsave\n", "", "", 0, {"out.a": ["a", "a"]}),
@@ -1880,7 +2028,7 @@ def _(x, fam):
          {"out.a": None}),
         ("createl", "createl out.a\naddmod a\nsave\n",
          "Syntax error in archive script, line 1\nSyntax error in archive script, line 1\n",
-         "ar: no open output archive\n", 9, {"out.a": None}),
+         (2, "ar: no open output archive\n"), 9, {"out.a": None}),
         ("create-noname", "create\n", "Syntax error in archive script, line 2\n", "", 0, {}),
         ("no-final-newline", "create out.a\naddmod a\nsave", "Syntax error in archive script, line 3\n", "", 0,
          {"out.a": ["a"]}),
@@ -1921,17 +2069,18 @@ def _(x, fam):
     mri_check(x, fam, "open lib.a\naddmod a\nsave\n")
     x.eq("SAVE consumes the temp file", 0, len(temp_names(x)))
     mri_setup(x)
-    mri_check(x, fam, "open lib.a\nextract zz\nend\n", err="ar: can't find module file zz\n")
+    mri_check(x, fam, "open lib.a\nextract zz\nend\n", err=(2, "ar: can't find module file zz\n"))
     mri_setup(x)
     o, e, c = mri(x, "gnu-ar", "open lib.a\nlist\nend\n")
-    x.eq("list", True, re.fullmatch(r"Current open archive is st[A-Za-z0-9]{6}\n"
+    x.eq("list", True, re.fullmatch((r"open archive: " if TURBOLIB else r"Current open archive is ")
+                                   + r"st[A-Za-z0-9]{6}\n"
                                    r"rw-r--r-- 0/0      2 Jan  1 00:00 1970 c\n"
                                    r"rw-r--r-- 0/0      2 Jan  1 00:00 1970 d\n", o) is not None)
     o, e, c = mri(x, "gnu-ar", "open lib.a\ndirectory lib.a (c d) dir.txt\n")
     x.eq("directory to file", (b"d\nc\n", ""), (x.read("dir.txt"), o))
     # The archive is only written at SAVE: a failing later command leaves it.
     mri_setup(x)
-    mri_check(x, fam, "create out.a\naddmod a\nsave\naddmod zz\n", err="ar: no open output archive\n", rc=9,
+    mri_check(x, fam, "create out.a\naddmod a\nsave\naddmod zz\n", err=(4, "ar: no open output archive\n"), rc=9,
               archives={"out.a": ["a"]})
     # ADDMOD in CREATE prepends; ADDLIB in order of lib reversed.
     mri_setup(x)
@@ -1960,7 +2109,7 @@ def _(x, fam):
     out, err = p.communicate(timeout=20)
     os.close(master)
     x.eq("prompt stdout", "AR >AR >AR >AR >AR >", out.decode())
-    x.eq("stderr", "ar: no open output archive\n", err.decode())
+    x.eq("stderr", expected("ar: no open output archive\n", "gnu-ar", line=1), err.decode())
     x.eq("rc", 0, p.returncode)
     x.eq("saved", ["a"], x.members("out.a"))
 

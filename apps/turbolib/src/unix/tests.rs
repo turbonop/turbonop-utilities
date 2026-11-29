@@ -136,8 +136,30 @@ fn tables() {
         "ar",
         &["t", "t.a", "c", "zz", "a"],
         "c\na\n",
-        "no entry zz in archive\n",
+        "ar: warning: 'zz' was not found\n",
         0,
+    );
+    d.check("ar", &["dv", "t.a", "zz"], "'zz' was not found\n", "", 0);
+    d.check(
+        "ar",
+        &["--target=bogus", "t", "t.a"],
+        "",
+        "ar: error: t.a: unknown target\n",
+        1,
+    );
+    d.check(
+        "ar",
+        &["mv", "t.a", "zz"],
+        "",
+        "ar: error: 'zz' was not found in t.a\n",
+        1,
+    );
+    d.check(
+        "ranlib",
+        &["-t", "t.a"],
+        "",
+        "ranlib: error: t.a: no symbol index to update\n",
+        1,
     );
     d.check(
         "llvm-ar",
@@ -153,12 +175,18 @@ fn tables() {
 fn creating_and_missing() {
     let d = Dir::new("create");
     d.write("a", b"a\n");
-    d.check("ar", &["r", "n1.a", "a"], "", "ar: creating n1.a\n", 0);
+    d.check(
+        "ar",
+        &["r", "n1.a", "a"],
+        "",
+        "ar: warning: creating n1.a\n",
+        0,
+    );
     d.check(
         "ar",
         &["rv", "n2.a", "a"],
         "a - a\n",
-        "ar: creating n2.a\n",
+        "ar: warning: creating n2.a\n",
         0,
     );
     d.check(
@@ -172,10 +200,16 @@ fn creating_and_missing() {
         "ar",
         &["t", "n7.a"],
         "",
-        "ar: n7.a: No such file or directory\n",
+        "ar: error: unable to load 'n7.a': No such file or directory\n",
         9,
     );
-    d.check("ar", &["s", "n7.a"], "", "ar: 'n7.a': No such file\n", 1);
+    d.check(
+        "ar",
+        &["s", "n7.a"],
+        "",
+        "ar: error: unable to open 'n7.a': No such file or directory\n",
+        1,
+    );
     d.check(
         "llvm-ar",
         &["t", "n7.a"],
@@ -187,7 +221,7 @@ fn creating_and_missing() {
         "ar",
         &["m", "n6.a", "a"],
         "",
-        "ar: creating n6.a\nar: no entry a in archive n6.a!\n",
+        "ar: warning: creating n6.a\nar: error: 'a' was not found in n6.a\n",
         1,
     );
     d.write("junk", b"not an archive\n");
@@ -195,7 +229,7 @@ fn creating_and_missing() {
         "ar",
         &["t", "junk"],
         "",
-        "ar: junk: file format not recognized\n",
+        "ar: error: junk: The file was not recognized as a valid object file\n",
         1,
     );
     d.check(
@@ -209,7 +243,7 @@ fn creating_and_missing() {
         "ar",
         &["rc", "new.a", "a", "missing"],
         "",
-        "ar: missing: No such file or directory\n",
+        "ar: error: missing: No such file or directory\n",
         1,
     );
     assert!(!path_exists(&d, "new.a"));
@@ -356,12 +390,15 @@ fn mri_scripts() {
     );
     assert_eq!(
         String::from_utf8_lossy(&o.stdout),
-        "Syntax error in archive script, line 2\nSyntax error in archive script, line 2\n"
+        "script line 2: syntax error\nscript line 2: syntax error\n"
     );
     let o = d.run_in("ar", &["-M"], Some("addmod a\n"));
     assert_eq!(
         (o.stderr.as_str(), o.exit),
-        ("ar: no open output archive\n", 9)
+        (
+            "ar: error: script line 1: no output archive has been opened\n",
+            9
+        )
     );
     let o = d.run_in(
         "llvm-ar",
@@ -381,6 +418,51 @@ fn mri_scripts() {
     }
 }
 
+/// E-MRI-GNU's errors, in turbolib's words.
+#[test]
+fn gnu_mri_messages() {
+    let d = Dir::new("mri-messages");
+    d.write("a", b"a\n");
+    assert_eq!(d.run("ar", &["qc", "out.a", "a"]).exit, 0);
+    let gnu = |script: &str| {
+        let o = d.run_in("ar", &["-M"], Some(script));
+        (
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            o.stderr,
+            o.exit,
+        )
+    };
+    assert_eq!(
+        gnu("open nope.a\naddmod a\nsave\n"),
+        (
+            String::new(),
+            "ar: error: script line 1: could not open library nope.a\n".into(),
+            9
+        )
+    );
+    assert_eq!(
+        gnu("create out.a\naddlib zz.a\nsave\n"),
+        (
+            String::new(),
+            "ar: error: script line 2: could not open library zz.a: No such file or directory\n"
+                .into(),
+            9
+        )
+    );
+    assert_eq!(
+        gnu("open out.a\nreplace zz\nsave\n"),
+        (
+            String::new(),
+            "ar: error: script line 2: 'zz' was not found\nar: error: script line 2: could not open zz\n"
+                .into(),
+            9
+        )
+    );
+    let (out, err, code) = gnu("open out.a\nlist\nend\n");
+    assert!(out.starts_with("open archive: st"), "{out}");
+    assert_eq!((err.as_str(), code), ("", 0));
+}
+
 /// E-THIN (on this host's paths).
 #[test]
 fn thin() {
@@ -392,5 +474,21 @@ fn thin() {
         d.check(tool, &["t", "th.a"], "a\nsub/s\n", "", 0);
         d.check(tool, &["p", "th.a", "a"], "a\n", "", 0);
         assert_eq!(&d.read("th.a")[..8], b"!<thin>\n");
+        if tool == "ar" {
+            d.check(
+                tool,
+                &["x", "th.a"],
+                "",
+                "ar: error: extracting from a thin archive is not supported\n",
+                1,
+            );
+            d.check(
+                tool,
+                &["rc", "th.a", "a"],
+                "",
+                "ar: error: cannot convert the thin archive th.a to a regular one\n",
+                1,
+            );
+        }
     }
 }

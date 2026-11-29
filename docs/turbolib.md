@@ -1915,9 +1915,14 @@ The texts differ by design. The help (which usage errors print too, where
 the tool prints it) is turbolib's own: it names turbolib, describes the
 options turbolib takes, and sends bug reports to turbolib's issues. The
 version (`--version`, `V`, ranlib's `-v`) is turbolib's banner, such as
-`turbolib 0.0.1 (TurboNOP), an archiver compatible with GNU ar`. Neither
-reproduces the real tools' texts: turbolib behaves like these tools but
-doesn't claim to be them.
+`turbolib 0.0.1 (TurboNOP), an archiver compatible with GNU ar`. The GNU
+personalities' messages (errors, warnings, MRI scripts') are worded as
+`llvm-ar` words them, in its format (`ar: error: ...`, `ar: warning: ...`,
+`ar: error: script line N: ...`), or else in turbolib's own words; when and
+where they're printed, and the exit statuses, are still GNU's
+(docs/clean-room/ar-commands.md, 3.1). None of these reproduces the real
+GNU tools' texts: turbolib behaves like these tools but doesn't claim to be
+them.
 
 **turbolib's options** in these personalities are words before `--`:
 `--<name>[=<value>]` for `compact`, `fold`, `pick`, `pull`, `locals`,

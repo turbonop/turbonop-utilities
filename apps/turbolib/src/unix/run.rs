@@ -176,20 +176,22 @@ impl<'e> Run<'e> {
         self.stderr.push('\n');
     }
 
-    /// An error's line: `PROG: MSG` (GNU), `PROG: error: MSG` (LLVM).
+    /// An error's line, `llvm-ar`'s for every personality: `PROG: error:
+    /// MSG`, in an MRI script `PROG: error: script line N: MSG`.
+    pub fn error_line(&self, text: &str) -> String {
+        match self.script_line {
+            Some(n) => format!("{}: error: script line {n}: {text}", self.prog),
+            None => format!("{}: error: {text}", self.prog),
+        }
+    }
+
+    /// Prints an error's line ([`Run::error_line`]).
     pub fn error(&mut self, text: &str) {
-        let line = if self.flavor.is_llvm() {
-            match self.script_line {
-                Some(n) => format!("{}: error: script line {n}: {text}", self.prog),
-                None => format!("{}: error: {text}", self.prog),
-            }
-        } else {
-            format!("{}: {text}", self.prog)
-        };
+        let line = self.error_line(text);
         self.line(&line);
     }
 
-    /// `llvm-ar`'s warning line.
+    /// A warning's line, `llvm-ar`'s for every personality.
     pub fn warning(&mut self, text: &str) {
         let line = format!("{}: warning: {text}", self.prog);
         self.line(&line);
@@ -556,11 +558,7 @@ fn options(r: &Run<'_>, plan: &Plan) -> Options {
 
 /// The error line for an archive `output` that can't be written.
 fn write_error(r: &Run<'_>, output: &str, e: &str) -> Fatal {
-    if r.flavor.is_llvm() {
-        Fatal(format!("{}: error: {output}: {e}", r.prog))
-    } else {
-        Fatal(format!("{}: {output}: {e}", r.prog))
-    }
+    Fatal(r.error_line(&format!("{output}: {e}")))
 }
 
 /// Lays out `plan`'s archive, folded if the settings say so: the layout,

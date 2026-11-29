@@ -169,6 +169,65 @@ llvm-ranlib`). H-L3 is
 `LLVM (http://llvm.org/):\n  LLVM version 24.0.0git\n  Optimized build.\n` for
 this build (the third line depends on the build). [E-HELP, E-VER]
 
+### 3.1 turbolib's wording of GNU's diagnostics
+
+The messages this document quotes for G are what GNU's tools print, as
+measured. turbolib's GNU personalities print none of GNU's wording: every
+error, warning, and MRI message is worded as `llvm-ar` words it where it has
+an equivalent, else in turbolib's own plain words. Behaviour is unchanged:
+the exit status (9 included), the stream, when it is printed, and the help
+after a usage error are GNU's. Data formats are kept: archive bytes, `t` and
+`tv` listings, `x - NAME`-style verbose lines, `p`'s `\n<NAME>\n\n` headers,
+and strerror texts.
+
+The format is `llvm-ar`'s: errors `{prog}: error: MSG`, warnings
+`{prog}: warning: MSG`, and errors in an MRI script
+`{prog}: error: script line N: MSG`, N being the line the command starts on.
+Messages G printed without a prefix get it too, but for those on stdout.
+(The prefix after a bad key letter stays the argument before it, C105.)
+
+| G prints | turbolib prints |
+|---|---|
+| `invalid option -- 'c'` | error `unknown option c` (ranlib, which goes on: warning) |
+| `unrecognized option '--x'` | error `unknown option --x` (ranlib: warning) |
+| `option '--name' requires an argument` | error `--name requires an argument` (ranlib: warning) |
+| `option '--name' doesn't allow an argument` | error `--name takes no value` |
+| `option requires an argument -- 'l'` | error `expected text for 'l' modifier` |
+| `option '--t' is ambiguous; possibilities: '--a' '--b'` | error `ambiguous option --t: could be --a, --b` |
+| `no operation specified` | error `you must specify at least one of the operations` |
+| `two different operation options specified` | error `only one operation may be specified` |
+| `` `u' is only meaningful with the `r' option. `` | error `the 'u' modifier is only applicable to the 'r' operation` |
+| `` `N' is only meaningful with the `x' and `d' options. `` | error `the 'N' modifier can only be specified with the 'x' or 'd' operations` |
+| `` Value for `N' must be positive. `` | error `value for [count] must be positive` |
+| `` `u' modifier ignored since `D' is the default (see `U') `` | warning `the 'u' modifier has no effect with 'D', the default (see 'U')` |
+| `` `u' is not meaningful with the `D' option - replacement will always happen. `` | warning `the 'u' modifier has no effect with 'D': every file replaces its member` |
+| `A: invalid bfd target` | error `A: unknown target` |
+| `A: No such file or directory` (status 9) | error `unable to load 'A': No such file or directory` |
+| `'A': No such file` | error `unable to open 'A': No such file or directory` |
+| `A: no archive map to update` | error `A: no symbol index to update` |
+| `F: file format not recognized` | error `F: The file was not recognized as a valid object file` |
+| `` `x' cannot be used on thin archives. `` | error `extracting from a thin archive is not supported` |
+| `Cannot convert existing thin library A to normal format` | error `cannot convert the thin archive A to a regular one` |
+| `Cannot convert existing library A to thin format` | error `cannot convert the regular archive A to a thin one` |
+| `no entry N in archive` (no prefix) | warning `'N' was not found` |
+| `no entry N in archive A!` | error `'N' was not found in A` |
+| `` No member named `N' `` (stdout) | `'N' was not found` (stdout) |
+| `creating A` | warning `creating A` |
+| `F: STRERROR` (no prefix: `x` writing a file) | error `F: STRERROR` |
+| `error: @-file refers to a directory` | error `a response file is a directory` |
+| `error: too many @-files encountered` | error `too many response files` |
+| MRI: `Syntax error in archive script, line N` (stdout) | `script line N: syntax error` (stdout) |
+| MRI: `Can't open input archive A` | error `could not open library A` |
+| MRI: `A: No such file or directory` (`ADDLIB`, `DIRECTORY`) | error `could not open library A: No such file or directory` |
+| MRI: `can't open file F` | error `could not open F` |
+| MRI: `can't find module file M` | error `'M' was not found` |
+| MRI: `no open output archive` | error `no output archive has been opened` |
+| MRI: `Current open archive is A` (stdout) | `open archive: A` (stdout) |
+
+Any other G error line `{prog}: MSG` is `{prog}: error: MSG`. With
+`--turbolib` the experiments map the measured texts by these rules
+(`ours()` in `tools/clean-room/ar/command_experiments.py`).
+
 ---
 
 ## 4. GNU ar argument parsing

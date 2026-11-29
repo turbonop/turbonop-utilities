@@ -13,6 +13,11 @@ workspace = true
 
 [dependencies]
 memchr.workspace = true
+turbonop-par = { workspace = true, optional = true }
+
+[features]
+# Large inputs (CRC-32s) worked on every core (turbonop-par, std).
+parallel = ["dep:turbonop-par"]
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true

@@ -10,7 +10,8 @@ repository.workspace = true
 
 [dependencies]
 turbonop-codeview.workspace = true
-turbonop-core.workspace = true
+# Large CRC-32s (a .gnu_debuglink's file) on every core.
+turbonop-core = { workspace = true, features = ["parallel"] }
 turbonop-hash.workspace = true
 turbonop-image.workspace = true
 turbonop-pdb.workspace = true

@@ -314,23 +314,10 @@ fn elf_debug_identities() {
     });
     let (path, crc) = link.expect("a debug link");
     assert_eq!(path, b"program-split.debug");
-    assert_eq!(crc, Some(crc32(&read("program-split.debug"))));
-}
-
-/// The CRC-32 `.gnu_debuglink` has (zlib's, ISO 3309).
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xEDB8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
+    assert_eq!(
+        crc,
+        Some(turbonop_core::crc32::checksum(&read("program-split.debug")))
+    );
 }
 
 /// A universal file parses as the image of the architecture chosen

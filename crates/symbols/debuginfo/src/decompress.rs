@@ -77,7 +77,7 @@ const XZ_MAGIC: &[u8; 6] = b"\xFD7zXZ\0";
 
 /// One xz stream's blocks into `out`; what follows its footer.
 fn xz_stream<'d>(data: &'d [u8], limit: u64, out: &mut Vec<u8>) -> Option<&'d [u8]> {
-    use crate::dwarf_backend::crc32;
+    use turbonop_core::crc32::checksum as crc32;
     let header = data.get(..12)?;
     if &header[..6] != XZ_MAGIC || header[6] != 0 || u32_le_at(header, 8)? != crc32(&header[6..8]) {
         return None;

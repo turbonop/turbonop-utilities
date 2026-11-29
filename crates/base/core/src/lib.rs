@@ -18,6 +18,7 @@ extern crate alloc;
 
 mod addr;
 mod arch;
+pub mod crc32;
 mod endian;
 mod error;
 pub mod leb128;

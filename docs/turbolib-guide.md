@@ -40,8 +40,17 @@ turbolib picks its personality by its file name:
 | `llvm-lib.exe` | `llvm-lib` (messages on standard error, exit code 1) |
 | anything else | `turbolib lib ...` or `turbolib llvm-lib ...` selects one |
 
-Build it with `cargo build --release -p turbonop-turbolib`; the binary is
-`target\release\turbolib.exe` and needs nothing beside it.
+**Get it** from the repository's
+[releases](https://github.com/turbonop/turbonop-utilities/releases): each
+`turbolib-v<version>` release has a zip for Windows x64
+(`turbolib-<version>-x86_64-pc-windows-msvc.zip`) and one for ARM64
+(`aarch64-pc-windows-msvc`), each holding a signed `turbolib.exe`, its
+license and notices, and this guide; its symbols (`turbolib.pdb`) are in
+the `-symbols.zip` beside it, and `SHA256SUMS` has every file's SHA-256
+(`certutil -hashfile <zip> SHA256`, or `Get-FileHash`, to check one).
+`turbolib.exe` needs nothing beside it (the C runtime is linked in).
+Or build it with `cargo build --release -p turbonop-turbolib`; the binary
+is `target\release\turbolib.exe`.
 
 - **Buck2.** Point the `cxx_toolchain`'s archiver at a copy of turbolib
   named `lib.exe` (the toolchain's `archiver` attribute, or the tool the

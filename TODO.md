@@ -397,9 +397,32 @@ In this order:
    layout made once at parse). The linker's, hexcavator's, and
    turbolib's own copies of the constants, and the machine mappings above
    formats, are `turbonop-coff`'s (but turbonop-process's, a peer of the
-   formats layer). Left:
-   - ELF and Mach-O likewise (`turbonop-elf` and `turbonop-macho` are
-     their readers; elf-object's `SHN_*` are `u32`, elf's `u16`).
+   formats layer).
+   ELF done (2026-11-29): `turbonop-elf` holds ELF's definitions once (a
+   typed `Machine` with its readobj name and `Arch`; `FileKind`, `OsAbi`,
+   `SectionType`, `SegmentType`, `SymbolBinding`, `SymbolType`,
+   `SymbolVisibility`, `DynamicTag`, `CompressionType`; the flags,
+   section indexes (the gABI's `SHN_*`, `u32`, winning over
+   elf-object's mixed `u32` and `u16` and elf's `u16`), note types; every
+   machine's relocation types, generated from LLVM's `ELFRelocs/*.def`,
+   whose `R_386_JUMP_SLOT` won over the hand-written `R_386_JMP_SLOT`),
+   the on-disk structures, `Elf` (what every kind shares, read in
+   place), and `file_kind`; `turbonop-elf-object` the zero-copy
+   `ObjectFile` (images refused; the object layout, `OBJECT_BASE`) and
+   the model, on those definitions; `turbonop-elf-image` the zero-copy
+   `ImageFile` (objects refused: segments, dynamic section, RELR,
+   address mapping, versions) and core files. `ElfFile` is gone, and
+   `Image` has `Elf` and `ElfObject` (its section layout made once at
+   parse). The archive's, fold's, verify's, size's, the image crate's,
+   and hexcavator's own copies of the constants and machine numbers are
+   `turbonop-elf`'s. Left:
+   - Mach-O likewise (`turbonop-macho` is its reader).
+   - The ELF flag sets (`section_flags`, `segment_flags`) are constants,
+     as COFF's are; `Relocation::kind` and note types stay numbers (their
+     meaning is the machine's, or the owner's).
+   - Readers of either ELF kind take the `Elf` and an optional `ImageFile`
+     (hexcavator's dump, checksec, and info, the size and deps analyses);
+     the common views (step 5) should take that over.
    - The flag sets (`file_characteristics`, `section_characteristics`)
      are typed bit sets nowhere yet: constants of `u16` and `u32`.
    - CodeView's CPU for each machine (`CV_CFL_*`) is mapped in moduledef

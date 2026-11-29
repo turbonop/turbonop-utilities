@@ -53,9 +53,10 @@ which `hexcavator licenses` prints; a test keeps it current.
   `Dwarf.def` and `Dwarf.h` (by `tools/dwarf/names.py`), and `hexcavator dwarf`'s
   type names (`apps/hexcavator/src/dwarfdump/types.rs`) port the rules of
   LLVM's `DWARFTypePrinter.h`. The ELF constants' names
-  (`crates/formats/elf/src/spelling.rs`) are generated from LLVM's
-  `BinaryFormat/ELF.h`, `ELF.def`, `DynamicTags.def`, and `ELFRelocs/*.def`
-  (by `tools/elf/names.py`), and `hexcavator dump`'s ELF, Mach-O, and WebAssembly
+  (`crates/formats/elf/src/spelling.rs`) and each machine's relocation
+  types (`crates/formats/elf/src/relocation/types.rs`) are generated from
+  LLVM's `BinaryFormat/ELF.h`, `ELF.def`, `DynamicTags.def`, and
+  `ELFRelocs/*.def` (by `tools/elf/names.py`), and `hexcavator dump`'s ELF, Mach-O, and WebAssembly
   output (`apps/hexcavator/src/dump/readobj`) follows llvm-readobj's
   (`ELFDumper.cpp`, `MachODumper.cpp`, `WasmDumper.cpp`). The x86 tables'
   AMD AVX512_BMM lines (`crates/isa/x86/tables/05-evex.txt`) come from

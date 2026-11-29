@@ -757,14 +757,15 @@ fn records_of(library: &[u8], name: &[u8]) -> Vec<(String, bool)> {
     let archive = turbonop_archive::Archive::parse(library).unwrap();
     let mut out = Vec::new();
     for m in archive.files() {
-        let Ok(turbonop_coff::File::Object(o)) = turbonop_coff::File::parse(m.data) else {
+        let Ok(turbonop_coff_object::File::Object(o)) = turbonop_coff_object::File::parse(m.data)
+        else {
             continue;
         };
         for s in &o.symbols {
             if s.is_external() && s.name.as_bytes() == name {
                 out.push((
                     text(&m.name),
-                    s.section != turbonop_coff::SectionNumber::Undefined,
+                    s.section != turbonop_coff_object::SectionNumber::Undefined,
                 ));
             }
         }
@@ -816,12 +817,13 @@ fn assert_new_alias_form(library: &[u8], what: &str) {
         "{what}: the alias default is never indexed"
     );
     for m in archive.files() {
-        let Ok(turbonop_coff::File::Object(o)) = turbonop_coff::File::parse(m.data) else {
+        let Ok(turbonop_coff_object::File::Object(o)) = turbonop_coff_object::File::parse(m.data)
+        else {
             continue;
         };
         for s in &o.symbols {
-            if let turbonop_coff::Aux::WeakExternal(w) = &s.aux
-                && w.search == turbonop_coff::weak_search::ALIAS
+            if let turbonop_coff_object::Aux::WeakExternal(w) = &s.aux
+                && w.search == turbonop_coff_object::weak_search::ALIAS
             {
                 assert_eq!(o.symbols[w.tag.index()].name.as_bytes(), default, "{what}");
             }
@@ -836,15 +838,15 @@ fn assert_new_alias_form(library: &[u8], what: &str) {
 /// `__turbolib$alias`, which each synthesized member defines as the
 /// absolute 0. The member names, in order.
 fn legacy_members(library: &[u8], dir: &Path) -> Vec<String> {
-    use turbonop_coff::{Name, SectionNumber, Symbol, storage_class};
+    use turbonop_coff_object::{Name, SectionNumber, Symbol, storage_class};
     let legacy = turbonop_fold::rewrite::LEGACY_ALIAS_DEFAULT;
     let default = turbonop_fold::rewrite::alias_default(0x8664);
     let archive = turbonop_archive::Archive::parse(library).unwrap();
     let mut names = Vec::new();
     for m in archive.files() {
         let name = text(&m.name);
-        let data = match turbonop_coff::File::parse(m.data) {
-            Ok(turbonop_coff::File::Object(o)) => {
+        let data = match turbonop_coff_object::File::parse(m.data) {
+            Ok(turbonop_coff_object::File::Object(o)) => {
                 let mut o = o.into_owned();
                 for s in &mut o.symbols {
                     if s.is_external() && s.name.as_bytes() == default {

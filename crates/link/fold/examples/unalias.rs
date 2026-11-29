@@ -2,7 +2,7 @@
 //! for experiments with how linkers treat them: `unalias <in> <out>
 //! [--keep-alias]`. With `--keep-alias`, each also gets a second record of
 //! the same name: the alias, which relocations don't name.
-use turbonop_coff::{Aux, File, Symbol, storage_class, weak_search};
+use turbonop_coff_object::{Aux, File, Symbol, storage_class, weak_search};
 use turbonop_global_alloc as _;
 
 fn main() {

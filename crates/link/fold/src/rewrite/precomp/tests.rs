@@ -12,7 +12,7 @@ use super::super::debug::tests::{
 use super::super::{Options, Output, OutputMember, Precomp, gathered as rewrite};
 use super::*;
 use turbonop_codeview::symbols::kind as sym;
-use turbonop_coff::File;
+use turbonop_coff_object::File;
 use turbonop_hash::Set as HashSet;
 
 const LIBRARY: Options = Options {

@@ -68,7 +68,7 @@ fn codeview(data: &[u8]) -> Vec<(u32, Vec<u8>)> {
 
 /// An export file as values, but for what [`codeview`] leaves out.
 fn exp_values(b: &[u8]) -> String {
-    let o = turbonop_coff::Object::parse(b).unwrap();
+    let o = turbonop_coff_object::Object::parse(b).unwrap();
     let mut s = format!(
         "{:x} {:x} {:x}\n",
         o.machine, o.time_date_stamp, o.characteristics

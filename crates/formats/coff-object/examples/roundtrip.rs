@@ -2,7 +2,7 @@
 //! of `.lib` files), writes each back, and reports how many are the same
 //! file, and where each one that isn't first differs. On every core.
 //!
-//!     cargo run --release -p turbonop-coff --example roundtrip -- <dir or file>...
+//!     cargo run --release -p turbonop-coff-object --example roundtrip -- <dir or file>...
 //!
 //! For each object it also checks:
 //!
@@ -11,7 +11,7 @@
 //!   follows, and that whatever the layout it reads back the same;
 //! - that converted to the other header and back it is unchanged;
 //! - that its section definitions agree with its sections;
-//! - whether its COMDAT checksums are [`turbonop_coff::checksum`]'s.
+//! - whether its COMDAT checksums are [`turbonop_coff_object::checksum`]'s.
 
 // Offsets in a mapped file fit in a usize.
 #![allow(clippy::cast_possible_truncation)]
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use turbonop_coff::{Aux, File, Format, Object, SectionNumber, comdat_select};
+use turbonop_coff_object::{Aux, File, Format, Object, SectionNumber, comdat_select};
 use turbonop_global_alloc as _;
 use turbonop_pe::consts::section_characteristics as scn;
 
@@ -408,7 +408,7 @@ fn check(data: &[u8], name: &str, t: &mut Tally) {
         };
         let outcome = if x.checksum == 0 {
             "0"
-        } else if x.checksum == turbonop_coff::checksum(section.bytes()) {
+        } else if x.checksum == turbonop_coff_object::checksum(section.bytes()) {
             "checksum()"
         } else {
             "something else"

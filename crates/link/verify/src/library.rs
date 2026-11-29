@@ -103,7 +103,7 @@ fn same_weak(o: &member::Weak<'_>, r: &member::Weak<'_>, machine: u16) -> bool {
     o == r
         || (o.name == r.name
             && o.search == r.search
-            && o.search == turbonop_coff::weak_search::ALIAS
+            && o.search == turbonop_coff_object::weak_search::ALIAS
             && o.alternate == LEGACY_ALIAS_DEFAULT
             && r.alternate == alias_default(machine))
 }
@@ -122,7 +122,7 @@ use crate::report::{Report, show};
 use crate::shard::Sharded;
 use index::Index;
 use member::{Body, Class, Coff, Kind, RENAMED, canonical, starts_with_ignore_case};
-use turbonop_coff::comdat_select;
+use turbonop_coff_object::comdat_select;
 
 /// What `--pull` promised about which members a link loads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -585,7 +585,7 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options) -> Report {
         let aliases = c
             .weak
             .iter()
-            .filter(|w| w.search == turbonop_coff::weak_search::ALIAS);
+            .filter(|w| w.search == turbonop_coff_object::weak_search::ALIAS);
         let mut form = (false, false);
         for w in aliases {
             form.0 |= w.alternate == LEGACY_ALIAS_DEFAULT;
@@ -850,7 +850,7 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options) -> Report {
             m.body.coff().is_some_and(|c| {
                 c.weak
                     .iter()
-                    .any(|w| w.search == turbonop_coff::weak_search::ALIAS)
+                    .any(|w| w.search == turbonop_coff_object::weak_search::ALIAS)
             })
         })
     };
@@ -886,7 +886,7 @@ fn index_names<'s>(lib: &'s Library<'_>, indexed: &'s [Indexed<'s>]) -> Definiti
                 out.extend(
                     c.weak
                         .iter()
-                        .filter(|w| w.search == turbonop_coff::weak_search::ALIAS)
+                        .filter(|w| w.search == turbonop_coff_object::weak_search::ALIAS)
                         .map(|w| (w.name, (i, alias))),
                 );
             }
@@ -1018,7 +1018,7 @@ fn check_member(
         }
         lost_leaders.insert(u.leader);
         rep.checked("COMDATs moved out of original members", 1);
-        if u.selection == turbonop_coff::comdat_select::NODUPLICATES {
+        if u.selection == turbonop_coff_object::comdat_select::NODUPLICATES {
             rep.fail("strong (NODUPLICATES) COMDATs moved", || {
                 format!("{}: {}", name(), show(u.leader))
             });
@@ -1337,7 +1337,7 @@ fn check_moved(
     // An alias first (whether or not the name also has a plain undefined
     // record, as the engine writes it), then undefined.
     if let Some(w) = s.r_weak
-        && w.search == turbonop_coff::weak_search::ALIAS
+        && w.search == turbonop_coff_object::weak_search::ALIAS
     {
         if !is_alias_default(w.alternate, machine) {
             rep.fail(
@@ -1362,7 +1362,7 @@ fn check_moved(
         }
     } else if let Some(w) = s.r_weak {
         let renamed = [RENAMED, d.name].concat();
-        if w.search != turbonop_coff::weak_search::NOLIBRARY || *w.alternate != *renamed {
+        if w.search != turbonop_coff_object::weak_search::NOLIBRARY || *w.alternate != *renamed {
             rep.fail(
                 "weak externals that aren't NOLIBRARY with the renamed copy as default",
                 || format!("{}: {}", name(), show(d.name)),

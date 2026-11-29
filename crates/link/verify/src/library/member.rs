@@ -37,7 +37,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use turbonop_coff::{
+use turbonop_coff_object::{
     Aux, Name, Object, SectionId, SectionNumber, Symbol, comdat_select, storage_class,
 };
 use turbonop_hash::Map;
@@ -255,7 +255,7 @@ pub enum Body<'d> {
     Import(Vec<Box<[u8]>>),
     /// A `/GL` object.
     Ltcg,
-    /// Another anonymous object, or something turbonop-coff can't read
+    /// Another anonymous object, or something turbonop-coff-object can't read
     /// (and why).
     Other(String),
 }
@@ -317,8 +317,8 @@ pub struct Reading {
 
 /// Reads a member's data as `reading` says.
 pub fn read_as(data: &[u8], reading: Reading) -> Body<'_> {
-    match turbonop_coff::kind(data) {
-        Some(turbonop_coff::Kind::Import) => match ImportObject::parse(data) {
+    match turbonop_coff_object::kind(data) {
+        Some(turbonop_coff_object::Kind::Import) => match ImportObject::parse(data) {
             Ok(i) => {
                 let mut names: Vec<Box<[u8]>> = vec![[b"__imp_", i.symbol].concat().into()];
                 if matches!(i.kind, ImportType::Code) {
@@ -328,8 +328,8 @@ pub fn read_as(data: &[u8], reading: Reading) -> Body<'_> {
             }
             Err(e) => Body::Other(format!("an import object: {e}")),
         },
-        Some(turbonop_coff::Kind::Ltcg) => Body::Ltcg,
-        Some(turbonop_coff::Kind::Anonymous) => Body::Other("an anonymous object".into()),
+        Some(turbonop_coff_object::Kind::Ltcg) => Body::Ltcg,
+        Some(turbonop_coff_object::Kind::Anonymous) => Body::Other("an anonymous object".into()),
         None => Body::Other("too short for an object".into()),
         // (Debug sections' relocations aren't read: nothing here looks
         // at them, and under /Z7 they are most of an object's.)
@@ -496,7 +496,7 @@ fn borrowed<'d>(name: &Name<'d>) -> &'d [u8] {
 pub fn shape(
     o: &Object<'_>,
     s: usize,
-    definition: Option<turbonop_coff::SectionDefinition>,
+    definition: Option<turbonop_coff_object::SectionDefinition>,
 ) -> u128 {
     let sec = &o.sections[s];
     let mut h = H128::new();
@@ -987,7 +987,7 @@ fn shapes<'d>(
 ) -> Vec<Option<usize>> {
     let mut piece_of: Vec<Option<usize>> = vec![None; o.sections.len()];
     // Each section's definition.
-    let definitions: Vec<Option<turbonop_coff::SectionDefinition>> = definition
+    let definitions: Vec<Option<turbonop_coff_object::SectionDefinition>> = definition
         .iter()
         .map(|d| d.and_then(|i| o.symbols[i].section_definition()).copied())
         .collect();
@@ -1172,7 +1172,10 @@ impl Locals<'_> {
                             v.dedup();
                             v
                         });
-                        let size = o.sections.get(s).map_or(0, turbonop_coff::Section::size);
+                        let size = o
+                            .sections
+                            .get(s)
+                            .map_or(0, turbonop_coff_object::Section::size);
                         let end = bounds
                             .iter()
                             .copied()
@@ -1293,7 +1296,7 @@ impl<F: Fn(SectionId) -> bool> Form<'_, '_, F> {
         let o = self.o;
         let sec = &o.sections[s];
         let bytes = sec.bytes().get(start as usize..end as usize).unwrap_or(&[]);
-        let relocations: Vec<&turbonop_coff::Relocation> = sec
+        let relocations: Vec<&turbonop_coff_object::Relocation> = sec
             .relocations
             .iter()
             .filter(|r| r.offset >= start && r.offset < end)

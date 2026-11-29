@@ -53,7 +53,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
-use turbonop_coff::{
+use turbonop_coff_object::{
     Format, Object, Relocation, Section, SectionData, SectionId, SectionNumber, Symbol, SymbolId,
     storage_class,
 };
@@ -348,7 +348,7 @@ impl ExportFile<'_> {
         let debug = SectionNumber::Section(SectionId::from_number(2).unwrap_or(SectionId(0)));
         let stat = |name: Cow<'static, [u8]>, value: u32, section| {
             Symbol::new(
-                turbonop_coff::Name::new(name),
+                turbonop_coff_object::Name::new(name),
                 value,
                 section,
                 0,
@@ -430,7 +430,7 @@ impl ExportFile<'_> {
                 name,
                 16 * count(i),
                 thunk_section,
-                turbonop_coff::symbol_type::FUNCTION,
+                turbonop_coff_object::symbol_type::FUNCTION,
                 storage_class::EXTERNAL,
             ));
         }

@@ -89,7 +89,8 @@ fn strong_definitions_skip_comdats_but_noduplicates() {
     let data = fixture("objects.obj");
     let strong = strong_definitions(&data, None);
     assert!(!strong.is_empty());
-    let turbonop_coff::File::Object(o) = turbonop_coff::File::parse(&data).unwrap() else {
+    let turbonop_coff_object::File::Object(o) = turbonop_coff_object::File::parse(&data).unwrap()
+    else {
         unreachable!("objects.obj is a COFF object")
     };
     let defined = o

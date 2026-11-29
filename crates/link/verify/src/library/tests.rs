@@ -5,7 +5,9 @@
 
 use super::*;
 use std::borrow::Cow;
-use turbonop_coff::{Aux, Object, SectionNumber, Symbol, SymbolId, storage_class, weak_search};
+use turbonop_coff_object::{
+    Aux, Object, SectionNumber, Symbol, SymbolId, storage_class, weak_search,
+};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -192,7 +194,7 @@ fn unit_sections(o: &Object<'_>, leader: &[u8]) -> Vec<usize> {
         let before = out.len();
         for sym in &o.symbols {
             if let (Some(id), Some(d)) = (sym.section.id(), sym.section_definition())
-                && d.selection == turbonop_coff::comdat_select::ASSOCIATIVE
+                && d.selection == turbonop_coff_object::comdat_select::ASSOCIATIVE
                 && d.number.is_some_and(|n| out.contains(&n.index()))
                 && !out.contains(&id.index())
             {
@@ -213,7 +215,7 @@ fn unit_sections(o: &Object<'_>, leader: &[u8]) -> Vec<usize> {
 fn renumber_tables(
     o: &mut Object<'_>,
     before: &[u32],
-    renumbering: Option<&turbonop_coff::Renumbering>,
+    renumbering: Option<&turbonop_coff_object::Renumbering>,
 ) {
     let after = o.symbol_table_indices();
     for s in &mut o.sections {
@@ -227,7 +229,7 @@ fn renumber_tables(
             let id = renumbering.map_or(Some(id), |r| r.symbol(id)).unwrap();
             e.copy_from_slice(&after[id.index()].to_le_bytes());
         }
-        s.data = turbonop_coff::SectionData::Bytes(Cow::Owned(bytes));
+        s.data = turbonop_coff_object::SectionData::Bytes(Cow::Owned(bytes));
     }
 }
 
@@ -255,7 +257,7 @@ fn without(data: &[u8], leaders: &[&[u8]], weak: bool, anchor: Option<&[u8]>) ->
             s.section = SectionNumber::Undefined;
             s.value = 0;
             s.storage_class = storage_class::WEAK_EXTERNAL;
-            s.aux = Aux::WeakExternal(turbonop_coff::WeakExternal {
+            s.aux = Aux::WeakExternal(turbonop_coff_object::WeakExternal {
                 tag: alt,
                 search: weak_search::NOLIBRARY,
             });
@@ -541,7 +543,7 @@ fn a_changed_copy_is_caught() {
         .unwrap();
     let mut bytes = text.bytes().to_vec();
     bytes[0] ^= 0xFF;
-    text.data = turbonop_coff::SectionData::Bytes(Cow::Owned(bytes));
+    text.data = turbonop_coff_object::SectionData::Bytes(Cow::Owned(bytes));
     m[s].1 = o.write().unwrap();
     let r = verify_with(&lib, &archive(&m, None), Pull::Relaxed);
     fails(
@@ -610,8 +612,8 @@ fn another_selection_is_caught() {
         .iter_mut()
         .filter_map(|s| s.section_definition_mut())
     {
-        if d.selection == turbonop_coff::comdat_select::ANY {
-            d.selection = turbonop_coff::comdat_select::LARGEST;
+        if d.selection == turbonop_coff_object::comdat_select::ANY {
+            d.selection = turbonop_coff_object::comdat_select::LARGEST;
         }
     }
     m[s].1 = o.write().unwrap();
@@ -740,7 +742,8 @@ fn changes_to_an_original_members_other_parts_are_caught() {
         .iter_mut()
         .find(|s| s.name == b".drectve")
         .unwrap();
-    drectve.data = turbonop_coff::SectionData::Bytes(Cow::Owned(b"/DEFAULTLIB:other ".to_vec()));
+    drectve.data =
+        turbonop_coff_object::SectionData::Bytes(Cow::Owned(b"/DEFAULTLIB:other ".to_vec()));
     let data = o
         .sections
         .iter_mut()
@@ -805,7 +808,7 @@ fn aliased(data: &[u8], leaders: &[&[u8]], default: &[u8], anchor: &[u8]) -> Vec
     for l in leaders {
         let s = o.symbols.iter_mut().find(|s| s.name == *l).unwrap();
         s.storage_class = storage_class::WEAK_EXTERNAL;
-        s.aux = Aux::WeakExternal(turbonop_coff::WeakExternal {
+        s.aux = Aux::WeakExternal(turbonop_coff_object::WeakExternal {
             tag,
             search: weak_search::ALIAS,
         });

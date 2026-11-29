@@ -1,7 +1,7 @@
 use super::*;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use turbonop_coff::{File, Name, Section, Symbol};
+use turbonop_coff_object::{File, Name, Section, Symbol};
 
 fn fixture(rel: &str) -> Vec<u8> {
     std::fs::read(
@@ -119,7 +119,7 @@ const CODE: u32 = 0x6050_0020;
 /// An object with a COMDAT function `f` (selection `ANY`) and whatever
 /// `extra` adds.
 fn with_comdat(extra: impl FnOnce(&mut Object<'static>, SectionId, SymbolId)) -> Vec<u8> {
-    let mut o = Object::new(turbonop_coff::Format::Regular, 0x8664);
+    let mut o = Object::new(turbonop_coff_object::Format::Regular, 0x8664);
     let text = o.push_section(Section::new(
         Name::new(b".text$mn".to_vec()),
         CODE | COMDAT,
@@ -132,7 +132,7 @@ fn with_comdat(extra: impl FnOnce(&mut Object<'static>, SectionId, SymbolId)) ->
         0,
         storage_class::STATIC,
     );
-    ss.aux = Aux::Section(turbonop_coff::SectionDefinition {
+    ss.aux = Aux::Section(turbonop_coff_object::SectionDefinition {
         selection: comdat_select::ANY,
         ..Default::default()
     });
@@ -164,7 +164,7 @@ fn a_local_symbol_referred_to_from_outside_holds_a_unit_back() {
             0xC030_0040,
             SectionData::Bytes(Cow::Owned(vec![0; 8])),
         );
-        data.relocations.push(turbonop_coff::Relocation {
+        data.relocations.push(turbonop_coff_object::Relocation {
             offset: 0,
             symbol: label,
             kind: 1,
@@ -194,7 +194,7 @@ fn a_reference_to_a_local_outside_holds_a_unit_back() {
         ));
         o.sections[text.index()]
             .relocations
-            .push(turbonop_coff::Relocation {
+            .push(turbonop_coff_object::Relocation {
                 offset: 0,
                 symbol: local,
                 kind: 4,
@@ -305,7 +305,7 @@ fn a_unit_with_an_initializer_entry_stays() {
             0,
             storage_class::STATIC,
         );
-        ss.aux = Aux::Section(turbonop_coff::SectionDefinition {
+        ss.aux = Aux::Section(turbonop_coff_object::SectionDefinition {
             selection: comdat_select::ASSOCIATIVE,
             number: Some(text),
             ..Default::default()
@@ -313,7 +313,7 @@ fn a_unit_with_an_initializer_entry_stays() {
         o.push_symbol(ss);
         o.sections[crt.index()]
             .relocations
-            .push(turbonop_coff::Relocation {
+            .push(turbonop_coff_object::Relocation {
                 offset: 0,
                 symbol: f,
                 kind: 1,

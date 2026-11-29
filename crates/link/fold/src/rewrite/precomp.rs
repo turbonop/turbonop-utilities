@@ -50,7 +50,7 @@ use turbonop_codeview::remap;
 use turbonop_codeview::type_refs::{self, Ref};
 use turbonop_codeview::types::leaf;
 use turbonop_codeview::write;
-use turbonop_coff::{
+use turbonop_coff_object::{
     Aux, Format, Name, Object, Section, SectionData, SectionDefinition, SectionId, SectionNumber,
     Skeleton, Symbol, storage_class,
 };

@@ -134,12 +134,12 @@ fn paths() {
 }
 
 /// The weak external of `a == b` when `b` is imported too, read back by
-/// `turbonop-coff` as written.
+/// `turbonop-coff-object` as written.
 #[test]
 fn weak_externals() {
     let o = weak_external(b"b", b"a", true, machine::AMD64);
     assert_eq!(o.len(), 20 + 40 + 5 * 18 + 4 + 8 + 8);
-    let parsed = turbonop_coff::Object::parse(&o).unwrap();
+    let parsed = turbonop_coff_object::Object::parse(&o).unwrap();
     assert_eq!(parsed.symbols.len(), 4);
     assert_eq!(parsed.symbols[3].name.as_bytes(), b"__imp_a");
     assert_eq!(parsed.symbols[3].storage_class, 105);

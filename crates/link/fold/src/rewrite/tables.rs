@@ -56,7 +56,7 @@ use super::units::{Reasons, Unit, weak_default};
 use super::{Parsed, Placed, Unfoldable, section_symbol};
 use crate::hash::H128;
 use std::borrow::Cow;
-use turbonop_coff::{
+use turbonop_coff_object::{
     Object, Relocation, Renumbering, Section, SectionData, SectionDefinition, SectionId, SymbolId,
     storage_class,
 };
@@ -843,7 +843,7 @@ pub(super) fn place<'d>(
     }
     for b in building {
         let mut section = Section::new(
-            turbonop_coff::Name::new(b.name.clone()),
+            turbonop_coff_object::Name::new(b.name.clone()),
             b.characteristics,
             SectionData::Bytes(Cow::Owned(b.data)),
         );

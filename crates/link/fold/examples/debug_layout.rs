@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use turbonop_codeview::c13;
 use turbonop_codeview::symbols::kind;
-use turbonop_coff::{File, Object, SectionNumber};
+use turbonop_coff_object::{File, Object, SectionNumber};
 use turbonop_global_alloc as _;
 
 #[derive(Default)]

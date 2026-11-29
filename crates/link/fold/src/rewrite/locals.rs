@@ -54,7 +54,7 @@
 use super::Unfoldable;
 use super::units::{Facts, Unit, is_debug, weak_default};
 use crate::hash::H128;
-use turbonop_coff::{Aux, Object, SectionId, SectionNumber, SymbolId, storage_class};
+use turbonop_coff_object::{Aux, Object, SectionId, SectionNumber, SymbolId, storage_class};
 use turbonop_hash::Map as HashMap;
 
 /// A relocation that refers to a local: its section, offset, and type.

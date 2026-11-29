@@ -1,6 +1,6 @@
 //! The three import descriptor objects at the head of an import library
 //! (laid out in [`crate::imports`]'s documentation), written with
-//! `turbonop-coff` as `lib.exe` and `llvm-lib` write them, and the time
+//! `turbonop-coff-object` as `lib.exe` and `llvm-lib` write them, and the time
 //! stamps `lib.exe /Brepro` gives the members it makes.
 //!
 //! **`/Brepro`'s time stamps** (measured on every member of every `/DEF`
@@ -15,8 +15,10 @@ use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
 use turbonop_archive::write::Tool;
-use turbonop_coff::{Format, Object, Relocation, Section, SectionData, SectionNumber, Symbol};
-use turbonop_coff::{SectionId, SymbolId, storage_class};
+use turbonop_coff_object::{
+    Format, Object, Relocation, Section, SectionData, SectionNumber, Symbol,
+};
+use turbonop_coff_object::{SectionId, SymbolId, storage_class};
 use turbonop_pe::consts::machine;
 
 /// A member's time stamp.

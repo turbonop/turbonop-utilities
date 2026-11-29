@@ -4,7 +4,7 @@
 use super::super::units::{self, Mode, find_with};
 use super::*;
 use std::borrow::Cow;
-use turbonop_coff::{
+use turbonop_coff_object::{
     File, Name, Relocation, Section, SectionData, SectionDefinition, Symbol, comdat_select,
 };
 
@@ -136,7 +136,7 @@ pub(crate) fn build(f: impl FnOnce(&mut Object<'static>)) -> Vec<u8> {
 }
 
 fn build_for(machine: u16, f: impl FnOnce(&mut Object<'static>)) -> Vec<u8> {
-    let mut o = Object::new(turbonop_coff::Format::Regular, machine);
+    let mut o = Object::new(turbonop_coff_object::Format::Regular, machine);
     f(&mut o);
     o.sync_section_definitions();
     o.write().unwrap()

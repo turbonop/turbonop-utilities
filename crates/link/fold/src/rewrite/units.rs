@@ -24,7 +24,7 @@ use super::locals::{self, Edge, Piece};
 use super::tables::{self, Tables};
 use crate::hash::H128;
 use std::borrow::Cow;
-use turbonop_coff::{
+use turbonop_coff_object::{
     Aux, Object, SectionData, SectionId, SectionNumber, SymbolId, comdat_select, storage_class,
 };
 
@@ -664,7 +664,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
             && symbol_unit[i] != Some(b)
             && !object
                 .symbol(t)
-                .is_some_and(turbonop_coff::Symbol::is_external)
+                .is_some_and(turbonop_coff_object::Symbol::is_external)
         {
             if structural {
                 aux_refs.push((i, t));
@@ -842,7 +842,7 @@ fn unit_bytes(object: &Object<'_>, u: &Unit<'_>) -> UnitBytes {
 /// is an external symbol (which means the same in any object).
 pub fn weak_default<'o>(
     object: &'o Object<'_>,
-    symbol: &turbonop_coff::Symbol<'_>,
+    symbol: &turbonop_coff_object::Symbol<'_>,
 ) -> Option<(u32, &'o [u8])> {
     if symbol.storage_class != storage_class::WEAK_EXTERNAL {
         return None;

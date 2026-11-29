@@ -11,7 +11,7 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use turbonop_coff::{Kind, Object, SectionData};
+use turbonop_coff_object::{Kind, Object, SectionData};
 use turbonop_core::{u16_le_at, u32_le_at};
 use turbonop_elf::ElfFile;
 use turbonop_macho::MachO;
@@ -333,7 +333,7 @@ impl<'d> Finder<'d> {
             }
             return;
         }
-        let coff = match turbonop_coff::kind(data) {
+        let coff = match turbonop_coff_object::kind(data) {
             Some(Kind::BigObj) => true,
             Some(Kind::Regular) => {
                 u16_le_at(data, 0).is_some_and(|m| COFF_MACHINES.contains(&m))

@@ -127,7 +127,7 @@ pub fn ltcg_symbols(data: &[u8]) -> Option<MemberSymbols<'_>> {
 
 /// A member's symbols for the index. `symbol_table` is where `data` has
 /// the symbol table, if `data` is an object without its larger section
-/// data (see `turbonop_coff::Skeleton`).
+/// data (see `turbonop_coff_object::Skeleton`).
 pub fn member_symbols<'d>(
     flavor: Flavor,
     name: &str,

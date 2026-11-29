@@ -1,7 +1,7 @@
 use super::super::{Input, Options, Pull, gathered as rewrite, units};
 use super::*;
 use std::collections::BTreeSet;
-use turbonop_coff::{Aux, File, SectionNumber};
+use turbonop_coff_object::{Aux, File, SectionNumber};
 
 /// The configurations `tools/coff/tables.cmd` builds, each as
 /// `<name>-one.obj` and `<name>-two.obj`.
@@ -546,7 +546,7 @@ fn tables_turbolib_can_t_read_make_the_member_pass_through() {
         .iter_mut()
         .find(|s| s.name.as_bytes() == b".gfids$y")
         .unwrap();
-    g.name = turbonop_coff::Name::new(b".gfids$yy".to_vec());
+    g.name = turbonop_coff_object::Name::new(b".gfids$yy".to_vec());
     assert!(passes_through(&o.write().unwrap()));
 }
 

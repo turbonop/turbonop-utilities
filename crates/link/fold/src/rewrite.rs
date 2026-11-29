@@ -56,7 +56,7 @@ pub mod units;
 use crate::hash::H128;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use turbonop_coff::{
+use turbonop_coff_object::{
     Aux, File, Format, Name, Object, Relocation, Renumbering, Section, SectionData,
     SectionDefinition, SectionId, SectionNumber, Skeleton, Symbol, SymbolId, WeakExternal,
     comdat_select, storage_class, weak_search,
@@ -331,12 +331,12 @@ pub struct OutputMember<'a> {
     /// Its bytes, but for the holes'.
     pub data: Cow<'a, [u8]>,
     /// The pieces of the member that `data` leaves out (see
-    /// [`turbonop_coff::Skeleton`]): each offset in the member, and the
+    /// [`turbonop_coff_object::Skeleton`]): each offset in the member, and the
     /// bytes to put there, in order. Only section contents are left out:
     /// the headers are where the member has them.
     pub holes: Vec<(usize, &'a [u8])>,
     /// Where `data` has the symbol table (and the string table after it),
-    /// for a member with holes (see [`turbonop_coff::Skeleton`]).
+    /// for a member with holes (see [`turbonop_coff_object::Skeleton`]).
     pub symbol_table: Option<u32>,
     /// Made by turbolib.
     pub synthesized: bool,
@@ -363,7 +363,7 @@ impl OutputMember<'_> {
         if self.holes.is_empty() {
             Cow::Borrowed(&self.data)
         } else {
-            Cow::Owned(turbonop_coff::skeleton_parts(&self.data, &self.holes).concat())
+            Cow::Owned(turbonop_coff_object::skeleton_parts(&self.data, &self.holes).concat())
         }
     }
 }
@@ -681,8 +681,8 @@ fn parse<'a>(input: &Input<'a>, needs: Needs) -> Parsed<'a> {
             },
         },
         Ok(File::Opaque { kind, .. }) => pass(match kind {
-            turbonop_coff::Kind::Import => Unfoldable::Import,
-            turbonop_coff::Kind::Ltcg => Unfoldable::Ltcg,
+            turbonop_coff_object::Kind::Import => Unfoldable::Import,
+            turbonop_coff_object::Kind::Ltcg => Unfoldable::Ltcg,
             _ => Unfoldable::Anonymous,
         }),
         Err(_) => pass(Unfoldable::Unreadable),

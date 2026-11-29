@@ -232,7 +232,7 @@ impl<'data> PeFile<'data> {
     /// `symbol_table` in `data` rather than where its header says: `data`
     /// holds the object's headers where they are, but not all of what
     /// follows them (an object written without its larger section data,
-    /// as `turbonop_coff::Skeleton` holds one). Only the headers, the
+    /// as `turbonop_coff_object::Skeleton` holds one). Only the headers, the
     /// section table, and the symbol and string tables are then read.
     pub fn parse_object_at(data: &'data [u8], symbol_table: u32) -> Result<Self> {
         let mut file = Self::parse_object(data)?;

@@ -304,7 +304,7 @@ struct ObjectExports {
 }
 
 fn object_exports(name: &str, data: &[u8]) -> Option<ObjectExports> {
-    let o = turbonop_coff::Object::parse(data).ok()?;
+    let o = turbonop_coff_object::Object::parse(data).ok()?;
     let defined = o
         .symbols
         .iter()

@@ -133,7 +133,7 @@ pub fn member_symbols(
 
 /// The symbols `tool` lists in the index for a COFF object whose bytes
 /// `data` holds but for its larger section data (as a
-/// `turbonop_coff::Skeleton` does), its symbol table at `symbol_table` in
+/// `turbonop_coff_object::Skeleton` does), its symbol table at `symbol_table` in
 /// `data`.
 pub fn skeleton_symbols(
     data: &[u8],

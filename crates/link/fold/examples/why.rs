@@ -22,7 +22,8 @@ fn main() {
     }
     for path in paths {
         let data = std::fs::read(&path).unwrap();
-        let Ok(turbonop_coff::File::Object(o)) = turbonop_coff::File::parse(&data) else {
+        let Ok(turbonop_coff_object::File::Object(o)) = turbonop_coff_object::File::parse(&data)
+        else {
             continue;
         };
         let facts = match units::find_with(&o, mode) {

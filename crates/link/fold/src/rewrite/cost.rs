@@ -53,7 +53,7 @@
 use super::tables::Kind;
 use super::units::{Facts, Unit};
 use super::{Parsed, Pending, Synth, alias_default, renamed as renamed_name};
-use turbonop_coff::{Object, Style};
+use turbonop_coff_object::{Object, Style};
 
 /// An archive member's header.
 const ARCHIVE_HEADER: u64 = 60;

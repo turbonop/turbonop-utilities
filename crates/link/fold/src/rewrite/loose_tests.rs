@@ -393,7 +393,7 @@ fn merge_makes_one_copy_of_equal_locals() {
 fn a_pinned_local_unit_stays_and_is_copied() {
     let member = |n: &'static [u8]| {
         super::locals::tests::caller(n, |o, _, h| {
-            let g = o.push_section(turbonop_coff::Section::new(
+            let g = o.push_section(turbonop_coff_object::Section::new(
                 Name::new(b".text$mn".to_vec()),
                 0x6050_0020,
                 SectionData::Bytes(Cow::Owned(vec![0xE8, 0, 0, 0, 0, 0xC3])),

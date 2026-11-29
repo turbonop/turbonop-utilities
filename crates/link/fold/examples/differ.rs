@@ -4,7 +4,7 @@
 //! characteristics, relocations, or symbols, or the environment), with the
 //! bytes at stake.
 use std::collections::{BTreeMap, HashMap};
-use turbonop_coff::{Object, SectionData};
+use turbonop_coff_object::{Object, SectionData};
 use turbonop_fold::rewrite::units::{self, Unit};
 use turbonop_global_alloc as _;
 
@@ -30,7 +30,7 @@ fn what(a: Copy<'_>, b: Copy<'_>) -> String {
     }
     let (oa, _, ua) = a;
     let (ob, _, ub) = b;
-    let keep = |o: &Object<'_>, s: &&turbonop_coff::SectionId| {
+    let keep = |o: &Object<'_>, s: &&turbonop_coff_object::SectionId| {
         !units::is_debug(o.sections[s.index()].name.as_bytes())
     };
     let sa: Vec<_> = ua.sections.iter().filter(|s| keep(oa, s)).collect();
@@ -95,7 +95,8 @@ fn main() {
         let members: Vec<_> = archive.files().collect();
         let mut objects = Vec::new();
         for m in &members {
-            if let Ok(turbonop_coff::File::Object(o)) = turbonop_coff::File::parse(m.data)
+            if let Ok(turbonop_coff_object::File::Object(o)) =
+                turbonop_coff_object::File::parse(m.data)
                 && let Ok(f) = units::find(&o)
             {
                 objects.push((o, f));

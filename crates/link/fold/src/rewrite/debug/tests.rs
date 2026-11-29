@@ -13,7 +13,7 @@
 use super::super::{Input, Options, Pull, gathered as rewrite};
 use super::*;
 use crate::hash::H128;
-use turbonop_coff::File;
+use turbonop_coff_object::File;
 
 pub(crate) fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -274,7 +274,7 @@ pub(crate) fn unit_sections<'o>(o: &'o Object<'o>) -> Vec<(Vec<u8>, &'o Section<
     for s in &o.symbols {
         if let (SectionNumber::Section(id), Aux::Section(d)) = (s.section, &s.aux)
             && let Some(n) = d.number
-            && d.selection == turbonop_coff::comdat_select::ASSOCIATIVE
+            && d.selection == turbonop_coff_object::comdat_select::ASSOCIATIVE
         {
             assoc.insert(id.0, n.0);
         }
@@ -755,7 +755,7 @@ fn annotations_that_change_length_rebuild_the_section() {
                 copy.relocations = sec
                     .relocations
                     .iter()
-                    .map(|r| turbonop_coff::Relocation {
+                    .map(|r| turbonop_coff_object::Relocation {
                         offset: b.offset(k, id, r.offset),
                         ..*r
                     })
@@ -851,7 +851,7 @@ fn a_unit_whose_local_symbol_the_per_object_debug_s_names_doesnt_fold() {
     let leader = unit.leader;
     o.sections[main]
         .relocations
-        .push(turbonop_coff::Relocation {
+        .push(turbonop_coff_object::Relocation {
             offset: 8,
             symbol: local,
             kind: 0x000B, // IMAGE_REL_AMD64_SECREL

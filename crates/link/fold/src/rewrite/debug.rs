@@ -77,10 +77,10 @@ use turbonop_codeview::symbols::kind as sym;
 use turbonop_codeview::type_refs::{self, Ref};
 use turbonop_codeview::types::leaf;
 use turbonop_codeview::write;
-use turbonop_coff::{
+use turbonop_coff_object::{
     Aux, Object, Section, SectionData, SectionDefinition, SectionId, SectionNumber,
 };
-use turbonop_coff::{Name, Symbol, storage_class};
+use turbonop_coff_object::{Name, Symbol, storage_class};
 use turbonop_hash::{Map as HashMap, Set as HashSet};
 
 /// The first index that isn't a built-in type.

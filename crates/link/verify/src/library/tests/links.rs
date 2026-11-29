@@ -250,8 +250,8 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
         .iter_mut()
         .filter_map(|s| s.section_definition_mut())
     {
-        if d.selection == turbonop_coff::comdat_select::ANY {
-            d.selection = turbonop_coff::comdat_select::LARGEST;
+        if d.selection == turbonop_coff_object::comdat_select::ANY {
+            d.selection = turbonop_coff_object::comdat_select::LARGEST;
         }
     }
     m[s].1 = o.write().unwrap();
@@ -358,7 +358,8 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
         .iter_mut()
         .find(|s| s.name == b".drectve")
         .unwrap();
-    drectve.data = turbonop_coff::SectionData::Bytes(Cow::Owned(b"/DEFAULTLIB:other ".to_vec()));
+    drectve.data =
+        turbonop_coff_object::SectionData::Bytes(Cow::Owned(b"/DEFAULTLIB:other ".to_vec()));
     let data = o
         .sections
         .iter_mut()
@@ -383,12 +384,15 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
 
 /// `section`'s first byte (of the first section `pick` accepts) flipped,
 /// its size and checksum field left as they were.
-fn flip_first_byte(data: &[u8], pick: impl Fn(&turbonop_coff::Section<'_>) -> bool) -> Vec<u8> {
+fn flip_first_byte(
+    data: &[u8],
+    pick: impl Fn(&turbonop_coff_object::Section<'_>) -> bool,
+) -> Vec<u8> {
     let mut o = Object::parse(data).unwrap().into_owned();
     let s = o.sections.iter_mut().find(|s| pick(s)).unwrap();
     let mut bytes = s.bytes().to_vec();
     bytes[0] ^= 0xFF;
-    s.data = turbonop_coff::SectionData::Bytes(Cow::Owned(bytes));
+    s.data = turbonop_coff_object::SectionData::Bytes(Cow::Owned(bytes));
     o.write().unwrap()
 }
 
@@ -463,7 +467,7 @@ fn full_catches_other_bytes_that_links_leaves_out() {
         .unwrap();
     let mut bytes = text.bytes().to_vec();
     bytes.push(0xCC);
-    text.data = turbonop_coff::SectionData::Bytes(Cow::Owned(bytes));
+    text.data = turbonop_coff_object::SectionData::Bytes(Cow::Owned(bytes));
     m[s].1 = o.write().unwrap();
     both(
         &lib,
@@ -483,7 +487,7 @@ fn full_catches_other_bytes_that_links_leaves_out() {
         .symbols
         .iter_mut()
         .filter_map(|s| s.section_definition_mut())
-        .find(|d| d.selection == turbonop_coff::comdat_select::ANY)
+        .find(|d| d.selection == turbonop_coff_object::comdat_select::ANY)
         .unwrap();
     d.checksum ^= 1;
     m[s].1 = o.write().unwrap();

@@ -95,7 +95,7 @@ fn same_model(a: &Object<'_>, b: &Object<'_>) -> Result<(), String> {
                     return Err(format!("section {i}'s symbols"));
                 }
             }
-            (Data::Bytes(_), Data::Bytes(_)) if x.kind == 3 => {}
+            (Data::Bytes(_), Data::Bytes(_)) if x.kind == turbonop_elf::SectionType::STRTAB => {}
             (p, q) if p != q => return Err(format!("section {i}'s contents")),
             _ => {}
         }

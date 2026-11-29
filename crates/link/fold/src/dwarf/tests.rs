@@ -3,13 +3,14 @@
 //! member's DWARF read back.
 
 use std::borrow::Cow;
+use turbonop_elf::{SectionType, section_flags};
 
 use turbonop_dwarf::{Abbrevs, Sections, Unit};
-use turbonop_elf_object::{Data, Group, Header, Object, Relocation, Section, Symbol, shf, sht};
+use turbonop_elf_object::{Data, Group, Header, Object, Relocation, Section, Symbol};
 
 use crate::elf::{Input, Options, Pull, fold};
 
-fn sec<'a>(name: &'a [u8], kind: u32, flags: u64, data: Data<'a>) -> Section<'a> {
+fn sec<'a>(name: &'a [u8], kind: SectionType, flags: u64, data: Data<'a>) -> Section<'a> {
     Section {
         name: Cow::Borrowed(name),
         name_offset: 0,
@@ -155,26 +156,26 @@ fn member(own: &'static [u8]) -> Vec<u8> {
     ident[6] = 1;
     let header = Header {
         ident,
-        kind: 1,
-        machine: 62,
+        kind: turbonop_elf::FileKind::Relocatable,
+        machine: turbonop_elf::Machine::X86_64,
         version: 1,
         entry: 0,
         flags: 0,
     };
-    let code = shf::ALLOC | shf::EXECINSTR;
+    let code = section_flags::ALLOC | section_flags::EXECINSTR;
     let (ab, info, info_rels) = debug_info(own);
     let (line, line_rels) = debug_line();
     let mut sections = vec![
-        sec(b"", 0, 0, Data::NoBits),
+        sec(b"", SectionType::NULL, 0, Data::NoBits),
         sec(
             b".text",
-            sht::PROGBITS,
+            SectionType::PROGBITS,
             code,
             Data::Bytes(Cow::Borrowed(b"\xc3")),
         ),
         sec(
             b".group",
-            sht::GROUP,
+            SectionType::GROUP,
             0,
             Data::Group(Group {
                 flags: 1,
@@ -183,61 +184,76 @@ fn member(own: &'static [u8]) -> Vec<u8> {
         ),
         sec(
             b".text._Z1fv",
-            sht::PROGBITS,
-            code | shf::GROUP,
+            SectionType::PROGBITS,
+            code | section_flags::GROUP,
             Data::Bytes(Cow::Borrowed(b"\x55\xc3")),
         ),
         sec(
             b".debug_abbrev",
-            sht::PROGBITS,
+            SectionType::PROGBITS,
             0,
             Data::Bytes(Cow::Owned(ab)),
         ),
         sec(
             b".debug_info",
-            sht::PROGBITS,
+            SectionType::PROGBITS,
             0,
             Data::Bytes(Cow::Owned(info)),
         ),
-        sec(b".rela.debug_info", sht::RELA, shf::INFO_LINK, Data::NoBits),
+        sec(
+            b".rela.debug_info",
+            SectionType::RELA,
+            section_flags::INFO_LINK,
+            Data::NoBits,
+        ),
         sec(
             b".debug_str",
-            sht::PROGBITS,
-            shf::MERGE | shf::STRINGS,
+            SectionType::PROGBITS,
+            section_flags::MERGE | section_flags::STRINGS,
             Data::Bytes(Cow::Borrowed(b"x\0")),
         ),
         sec(
             b".debug_line",
-            sht::PROGBITS,
+            SectionType::PROGBITS,
             0,
             Data::Bytes(Cow::Owned(line)),
         ),
-        sec(b".rela.debug_line", sht::RELA, shf::INFO_LINK, Data::NoBits),
+        sec(
+            b".rela.debug_line",
+            SectionType::RELA,
+            section_flags::INFO_LINK,
+            Data::NoBits,
+        ),
         sec(
             b".note.GNU-stack",
-            sht::PROGBITS,
+            SectionType::PROGBITS,
             0,
             Data::Bytes(Cow::Borrowed(b"")),
         ),
-        sec(b".symtab", sht::SYMTAB, 0, Data::Symbols(Vec::new())),
+        sec(
+            b".symtab",
+            SectionType::SYMTAB,
+            0,
+            Data::Symbols(Vec::new()),
+        ),
         sec(
             b".strtab",
-            sht::STRTAB,
+            SectionType::STRTAB,
             0,
             Data::Bytes(Cow::Borrowed(b"\0")),
         ),
         sec(
             b".shstrtab",
-            sht::STRTAB,
+            SectionType::STRTAB,
             0,
             Data::Bytes(Cow::Borrowed(b"\0")),
         ),
     ];
     let symtab = 11u32;
     for s in &mut sections {
-        if s.kind == sht::RELA || s.kind == sht::GROUP {
+        if s.kind == SectionType::RELA || s.kind == SectionType::GROUP {
             s.link = symtab;
-            s.entsize = if s.kind == sht::GROUP { 4 } else { 24 };
+            s.entsize = if s.kind == SectionType::GROUP { 4 } else { 24 };
             s.addralign = 8;
         }
     }

@@ -14,6 +14,8 @@ turbonop-coff.workspace = true
 turbonop-coff-object.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-elf.workspace = true
+turbonop-elf-image.workspace = true
+turbonop-elf-object.workspace = true
 turbonop-macho.workspace = true
 turbonop-wasm = { workspace = true, features = ["std"] }
 

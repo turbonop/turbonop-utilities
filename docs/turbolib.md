@@ -3360,7 +3360,8 @@ byte for byte from either place.
   CodeView into a PDB view: relocations applied, `S_GPROC32_ID` resolved,
   checksums and the string table read. That is most of what remapping
   needs to understand.
-- `turbonop-elf`, `turbonop-macho`, and `turbonop-dwarf` read the other
+- `turbonop-elf` (and `turbonop-elf-image`, `turbonop-elf-object`),
+  `turbonop-macho`, and `turbonop-dwarf` read the other
   formats, including split DWARF (`program/tests/it/split_dwarf.rs`) and
   Darwin debug maps (`macho/src/debugmap.rs`).
 

@@ -281,7 +281,7 @@ impl Reader<'_, '_> {
             )));
         }
         let Ok(o) = turbonop_macho::MachO::parse(data) else {
-            let other = turbonop_elf::ElfFile::is_elf(data)
+            let other = turbonop_elf::Elf::is_elf(data)
                 || turbonop_coff_object::ObjectFile::parse(data).is_ok()
                 || data.starts_with(b"\0asm");
             return Err(self.error(if other {

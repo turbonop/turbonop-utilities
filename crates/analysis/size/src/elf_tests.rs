@@ -7,6 +7,8 @@ use turbonop_hash::Map as HashMap;
 
 use super::*;
 use crate::rangemap::sweep;
+use turbonop_elf::{SectionType, SegmentType, SymbolType, section_flags, segment_flags};
+use turbonop_elf_image::ImageFile;
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -128,11 +130,14 @@ fn segments_and_sections_of_an_executable() {
         "program.so",
     ] {
         let data = fixture(f);
-        let elf = ElfFile::parse(&data).unwrap();
+        let elf = ImageFile::parse(&data).unwrap();
         let maps = maps(&data, f, &[Source::Segments, Source::Sections]).unwrap();
         let (seg_vm, seg_file) = totals(&maps, 0);
         // Load segments don't overlap: each gets its whole extent.
-        let loads: Vec<_> = elf.segments().filter(|p| p.kind == PT_LOAD).collect();
+        let loads: Vec<_> = elf
+            .segments()
+            .filter(|p| p.kind == SegmentType::LOAD)
+            .collect();
         assert!(loads.len() >= 2, "{f}");
         for p in &loads {
             let name = segment_label(p.index, p.flags, false);
@@ -154,7 +159,7 @@ fn segments_and_sections_of_an_executable() {
                 continue;
             }
             // `.tbss` overlaps the sections after it in memory.
-            if s.flags & SHF_TLS != 0 && s.kind == SHT_NOBITS {
+            if s.flags & section_flags::TLS != 0 && s.kind == SectionType::NOBITS {
                 continue;
             }
             assert_eq!(get(&sec_file, &name), s.file_size(), "{f} {name}");
@@ -164,9 +169,9 @@ fn segments_and_sections_of_an_executable() {
                 "{f} {name}"
             );
         }
-        let (_, ss) = elf.section_headers_range();
+        let (_, ss) = elf.elf().section_headers_range();
         assert_eq!(get(&sec_file, ELF_SECTION_HEADERS), ss, "{f}");
-        let (_, eh) = elf.header_range();
+        let (_, eh) = elf.elf().header_range();
         assert_eq!(get(&sec_file, ELF_HEADER), eh, "{f}");
     }
 }
@@ -174,7 +179,7 @@ fn segments_and_sections_of_an_executable() {
 #[test]
 fn object_segments_are_section_flags() {
     let data = fixture("program-x86_64-linux-gnu.o");
-    let elf = ElfFile::parse(&data).unwrap();
+    let elf = Elf::parse(&data).unwrap();
     let maps = maps(&data, "x.o", &[Source::Segments, Source::Sections]).unwrap();
     let (vm, file) = totals(&maps, 0);
     let mut want_vm: HashMap<String, u64> = HashMap::default();
@@ -204,7 +209,7 @@ fn object_segments_are_section_flags() {
 /// The bytes the symbols source should charge `name` beyond its own
 /// range, as the file's tables say: (in memory, in the file). Entries in
 /// loaded sections (unwind tables) count in both.
-fn table_charges(elf: &ElfFile<'_>, name: &[u8]) -> (u64, u64) {
+fn table_charges(elf: &ImageFile<'_>, name: &[u8]) -> (u64, u64) {
     let syms = elf.all_symbols();
     let sym = syms.iter().find(|s| s.name == name).unwrap();
     let entry = if elf.class() == turbonop_elf::Class::Elf64 {
@@ -228,11 +233,11 @@ fn table_charges(elf: &ElfFile<'_>, name: &[u8]) -> (u64, u64) {
     }
     let within = |a: u64| ranges.iter().any(|&(s, e)| a >= s && a < e);
     for s in elf.sections() {
-        if s.kind == SHT_SYMTAB || s.kind == SHT_DYNSYM {
+        if s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM {
             // Every defined symbol pointing into it (mapping symbols such
             // as `$x` too), and its name.
             for t in elf.symbols(&s).iter().skip(1) {
-                if t.kind != STT_SECTION && t.shndx != 0 && within(t.value) {
+                if t.kind != SymbolType::SECTION && t.shndx != 0 && within(t.value) {
                     total += entry
                         + if t.name.is_empty() {
                             0
@@ -242,7 +247,7 @@ fn table_charges(elf: &ElfFile<'_>, name: &[u8]) -> (u64, u64) {
                 }
             }
         }
-        if s.kind == SHT_RELA || s.kind == SHT_REL {
+        if s.kind == SectionType::RELA || s.kind == SectionType::REL {
             total += elf
                 .relocations(&s)
                 .iter()
@@ -275,7 +280,7 @@ fn symbols_take_their_table_entries() {
         "unwind-i386-linux-gnu",
     ] {
         let data = fixture(f);
-        let elf = ElfFile::parse(&data).unwrap();
+        let elf = ImageFile::parse(&data).unwrap();
         let maps = maps(&data, f, &[Source::Symbols]).unwrap();
         let (vm, file) = totals(&maps, 0);
         for name in ["compute", "_start", "buffer", "message", "counter"] {
@@ -312,7 +317,7 @@ fn symbols_take_their_table_entries() {
 #[test]
 fn object_symbols() {
     let data = fixture("unwind-x86_64-linux-gnu.o");
-    let elf = ElfFile::parse(&data).unwrap();
+    let elf = Elf::parse(&data).unwrap();
     let maps = maps(&data, "x.o", &[Source::Symbols]).unwrap();
     let (vm, file) = totals(&maps, 0);
     let syms = elf.all_symbols();
@@ -322,7 +327,7 @@ fn object_symbols() {
     let text = elf.section_by_name(b".text").unwrap();
     let rela = elf
         .sections()
-        .find(|s| s.kind == SHT_RELA && s.info as usize == text.index)
+        .find(|s| s.kind == SectionType::RELA && s.info as usize == text.index)
         .unwrap();
     let relocs: u64 = elf
         .relocations(&rela)
@@ -356,7 +361,7 @@ fn archives() {
             MemberKind::File => {
                 let name = String::from_utf8_lossy(&m.name).into_owned();
                 assert_eq!(get(&file, &name), m.data.len() as u64, "{name}");
-                let elf = ElfFile::parse(m.data).unwrap();
+                let elf = Elf::parse(m.data).unwrap();
                 let alloc: u64 = elf
                     .sections()
                     .filter(turbonop_elf::Section::is_alloc)
@@ -378,14 +383,23 @@ fn archives() {
 
 #[test]
 fn labels() {
-    assert_eq!(flags_label(SHF_ALLOC | SHF_EXECINSTR), "Section [AX]");
     assert_eq!(
-        flags_label(SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR),
+        flags_label(section_flags::ALLOC | section_flags::EXECINSTR),
+        "Section [AX]"
+    );
+    assert_eq!(
+        flags_label(section_flags::ALLOC | section_flags::WRITE | section_flags::EXECINSTR),
         "Section [AWX]"
     );
     assert_eq!(flags_label(0), "Section []");
-    assert_eq!(segment_label(3, PF_R | PF_W, false), "LOAD #3 [RW]");
-    assert_eq!(segment_label(0, PF_R | PF_X, true), "[LOAD #0 [RX]]");
+    assert_eq!(
+        segment_label(3, segment_flags::R | segment_flags::W, false),
+        "LOAD #3 [RW]"
+    );
+    assert_eq!(
+        segment_label(0, segment_flags::R | segment_flags::X, true),
+        "[LOAD #0 [RX]]"
+    );
     assert_eq!(to_vm(0x10, 3, true), Some((3 << 40) | 0x10));
     assert_eq!(to_vm(0x10, 3, false), Some(0x10));
     assert_eq!(to_vm(1 << 40, 3, true), None);
@@ -468,7 +482,7 @@ fn compile_units_from_dwarf() {
         "dwarf5-aarch64_be-linux-gnu",
     ] {
         let data = fixture(f);
-        let elf = ElfFile::parse(&data).unwrap();
+        let elf = Elf::parse(&data).unwrap();
         let maps = maps(&data, f, &[Source::CompileUnits]).unwrap();
         let unit_of = |addr: u64| {
             maps.sources[0]
@@ -533,9 +547,9 @@ fn compile_units_from_dwarf() {
 fn compile_units_from_a_debug_file() {
     let data = fixture("program-split");
     let debug = fixture("program-split.debug");
-    let elf = ElfFile::parse(&debug).unwrap();
+    let elf = Elf::parse(&debug).unwrap();
     assert!(
-        ElfFile::parse(&data).unwrap().all_symbols().is_empty(),
+        Elf::parse(&data).unwrap().all_symbols().is_empty(),
         "stripped"
     );
     let maps = maps_with_debug(&data, "s", &[Source::CompileUnits], Some(&debug)).unwrap();
@@ -562,7 +576,7 @@ fn compile_units_from_a_debug_file() {
 #[test]
 fn symbols_from_a_debug_file_or_mini_debug_info() {
     let full = fixture("program-x86_64-linux-gnu");
-    let elf = ElfFile::parse(&full).unwrap();
+    let elf = Elf::parse(&full).unwrap();
     let mini = fixture("program-minidebug");
     assert!(mini_debug_info(&mini).is_some());
     assert!(mini_debug_info(&full).is_none());
@@ -593,13 +607,16 @@ fn symbols_from_a_debug_file_or_mini_debug_info() {
 fn inlines_from_line_tables() {
     for f in ["dwarf4-x86_64-linux-gnu", "dwarf5-aarch64_be-linux-gnu"] {
         let data = fixture(f);
-        let elf = ElfFile::parse(&data).unwrap();
+        let elf = Elf::parse(&data).unwrap();
         let maps = maps(&data, f, &[Source::Inlines]).unwrap();
         let (vm, _) = totals(&maps, 0);
         // Code, by line (data the code refers to is charged to lines too).
         let map = &maps.sources[0].1;
         let mut lines = 0;
-        for sec in elf.sections().filter(|s| s.flags & SHF_EXECINSTR != 0) {
+        for sec in elf
+            .sections()
+            .filter(|s| s.flags & section_flags::EXECINSTR != 0)
+        {
             for e in map.vm.overlapping(sec.addr, sec.addr + sec.size) {
                 if !maps.labels.name(e.label).starts_with('[') {
                     lines += e.end.min(sec.addr + sec.size) - e.start.max(sec.addr);
@@ -669,7 +686,7 @@ fn compressed_debug_sections() {
     assert!(want_lines.len() > 10);
     for v in ["zlib", "zstd", "zdebug"] {
         let data = fixture(&format!("dwarf5-x86_64-linux-gnu.{v}"));
-        let elf = ElfFile::parse(&data).unwrap();
+        let elf = Elf::parse(&data).unwrap();
         let input = crate::decompress::elf_dwarf_sections(&elf, Some(0));
         assert!(
             input.iter().all(|(_, _, at)| at.is_none()),
@@ -695,9 +712,12 @@ fn referenced_data_goes_to_the_first_referrer() {
         let data = fixture(&name);
         let listing = String::from_utf8(fixture(&format!("{name}.objdump.txt"))).unwrap();
         let oracle = crate::disasm::oracle::objdump_references(&listing);
-        let elf = ElfFile::parse(&data).unwrap();
+        let elf = Elf::parse(&data).unwrap();
         let sections: Vec<_> = elf.sections().collect();
-        let symtab = sections.iter().find(|s| s.kind == SHT_SYMTAB).unwrap();
+        let symtab = sections
+            .iter()
+            .find(|s| s.kind == SectionType::SYMTAB)
+            .unwrap();
         let syms = elf.symbols(symtab);
         let arch = if t == "x86_64" {
             crate::disasm::Arch::X64
@@ -709,7 +729,10 @@ fn referenced_data_goes_to_the_first_referrer() {
                 .any(|s| s.size > 0 && a >= s.value && a - s.value < s.size)
         };
         let mut first: Vec<(u64, String)> = Vec::new();
-        for s in syms.iter().filter(|s| s.kind == STT_FUNC && s.size > 0) {
+        for s in syms
+            .iter()
+            .filter(|s| s.kind == SymbolType::FUNC && s.size > 0)
+        {
             let fname = String::from_utf8_lossy(s.name).into_owned();
             let want = &oracle.iter().find(|(n, _)| *n == fname).unwrap().1;
             // Our references are llvm-objdump's.
@@ -787,10 +810,10 @@ fn structural_recommendations() {
     use crate::recommend::{relr_size, structural};
     let rela = fixture("relr-rela.so");
     let relr = fixture("relr.so");
-    let packed = ElfFile::parse(&relr).unwrap();
+    let packed = Elf::parse(&relr).unwrap();
     let table = packed
         .sections()
-        .find(|s| s.kind == turbonop_elf::consts::SHT_RELR)
+        .find(|s| s.kind == turbonop_elf::SectionType::RELR)
         .unwrap();
     let image = turbonop_image::Image::parse(&rela).unwrap();
     let recs = structural(&image);
@@ -799,12 +822,12 @@ fn structural_recommendations() {
         .find(|r| r.advice.contains("pack-relative-relocs"));
     // (A small fixture: its saving may be under the minimum; the table's
     // size is what is checked.)
-    let elf = ElfFile::parse(&rela).unwrap();
+    let elf = Elf::parse(&rela).unwrap();
     let mut offsets: Vec<u64> = elf
         .sections()
-        .filter(|s| s.kind == turbonop_elf::consts::SHT_RELA)
+        .filter(|s| s.kind == turbonop_elf::SectionType::RELA)
         .flat_map(|s| elf.relocations(&s))
-        .filter(|r| r.kind == 8)
+        .filter(|r| r.kind == turbonop_elf::relocation::x86_64::R_X86_64_RELATIVE)
         .map(|r| r.offset)
         .collect();
     offsets.sort_unstable();
@@ -828,10 +851,10 @@ fn structural_recommendations() {
     // Both hash tables.
     let both = fixture("libversions.so");
     let image = turbonop_image::Image::parse(&both).unwrap();
-    let hash = ElfFile::parse(&both)
+    let hash = Elf::parse(&both)
         .unwrap()
         .sections()
-        .find(|s| s.kind == turbonop_elf::consts::SHT_HASH)
+        .find(|s| s.kind == turbonop_elf::SectionType::HASH)
         .unwrap();
     let recs = structural(&image);
     let h = recs.iter().find(|r| r.advice.contains("--hash-style=gnu"));

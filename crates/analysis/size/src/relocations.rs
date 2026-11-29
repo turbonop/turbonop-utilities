@@ -12,6 +12,7 @@
 //! storing offsets instead would save.
 
 use rustc_hash::FxHashMap;
+use turbonop_elf::{Machine, SectionType, section_index};
 
 /// One relocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,10 +101,9 @@ pub fn relocations(image: &turbonop_image::Image<'_>) -> Relocations {
 }
 
 fn elf_relocations(
-    elf: &turbonop_elf::ElfFile<'_>,
+    elf: &turbonop_elf::Elf<'_>,
     slots: &FxHashMap<u64, Option<u64>>,
 ) -> Relocations {
-    use turbonop_elf::consts::*;
     let word: u8 = if elf.class() == turbonop_elf::Class::Elf64 {
         8
     } else {
@@ -121,13 +121,13 @@ fn elf_relocations(
     let sections: Vec<_> = elf.sections().collect();
     let dynsym = sections
         .iter()
-        .find(|s| s.kind == SHT_DYNSYM)
+        .find(|s| s.kind == SectionType::DYNSYM)
         .map(|s| elf.symbols(s))
         .unwrap_or_default();
     for s in sections.iter().filter(|s| s.is_alloc()) {
         let table = out.tables.len() as u32;
         let mut entries = 0u64;
-        if s.kind == SHT_RELA || s.kind == SHT_REL {
+        if s.kind == SectionType::RELA || s.kind == SectionType::REL {
             for r in elf.relocations(s) {
                 let kind = turbonop_elf::relocation_name(machine, r.kind)
                     .unwrap_or_else(|| format!("type {}", r.kind));
@@ -136,7 +136,7 @@ fn elf_relocations(
                     .flatten();
                 let is_relative = Some(r.kind) == relative || r.symbol == 0;
                 let target = slots.get(&r.offset).copied().flatten().or_else(|| {
-                    let s = sym.filter(|s| s.shndx != u32::from(SHN_UNDEF))?;
+                    let s = sym.filter(|s| s.shndx != section_index::UNDEF)?;
                     Some(s.value.wrapping_add_signed(r.addend.unwrap_or(0)))
                 });
                 out.list.push(Relocation {
@@ -151,8 +151,11 @@ fn elf_relocations(
                 });
                 entries += 1;
             }
-        } else if s.kind == SHT_RELR || s.kind == SHT_ANDROID_RELR {
-            for at in elf.relr(s) {
+        } else if s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR {
+            for at in turbonop_elf_image::ImageFile::new(*elf)
+                .map(|i| i.relr(s))
+                .unwrap_or_default()
+            {
                 out.list.push(Relocation {
                     addr: at,
                     kind: "RELR".into(),
@@ -175,15 +178,16 @@ fn elf_relocations(
     out
 }
 
-/// The relative relocation type of `machine`.
-fn relative_type(machine: u16) -> Option<u32> {
-    use turbonop_elf::consts::*;
+/// The relative relocation type of `machine` (those it is counted for).
+pub(crate) fn relative_type(machine: Machine) -> Option<u32> {
+    use turbonop_elf::relocation::*;
     Some(match machine {
-        EM_X86_64 | EM_386 => 8,
-        EM_AARCH64 => 1027,
-        EM_ARM => 23,
-        EM_RISCV => 3,
-        EM_PPC64 => 22,
+        Machine::X86_64 => x86_64::R_X86_64_RELATIVE,
+        Machine::I386 => i386::R_386_RELATIVE,
+        Machine::AARCH64 => aarch64::R_AARCH64_RELATIVE,
+        Machine::ARM => arm::R_ARM_RELATIVE,
+        Machine::RISCV => riscv::R_RISCV_RELATIVE,
+        Machine::PPC64 => ppc64::R_PPC64_RELATIVE,
         _ => return None,
     })
 }

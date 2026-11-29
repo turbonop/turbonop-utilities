@@ -30,8 +30,8 @@
 use turbonop_archive::{Archive, MemberKind};
 use turbonop_coff::Coff;
 use turbonop_coff_object::ObjectFile;
-use turbonop_elf::ElfFile;
-use turbonop_elf::consts::*;
+use turbonop_elf::Elf;
+use turbonop_elf::{FileKind, SectionType, SymbolType, section_flags};
 use turbonop_macho::MachO;
 use turbonop_macho::consts::{MH_EXECUTE, MH_OBJECT, N_EXT, N_TYPE, N_UNDF, S_ATTR_DEBUG};
 use turbonop_pe_image::ImageFile;
@@ -65,12 +65,12 @@ pub fn ranges(data: &[u8]) -> Vec<(u64, u64)> {
         if Archive::is_archive(data) {
             if let Ok(ar) = Archive::parse(data) {
                 for m in ar.files() {
-                    if let Ok(e) = ElfFile::parse(m.data) {
+                    if let Ok(e) = Elf::parse(m.data) {
                         elf(&e, m.data_offset, &mut out);
                     }
                 }
             }
-        } else if let Ok(e) = ElfFile::parse(data) {
+        } else if let Ok(e) = Elf::parse(data) {
             elf(&e, 0, &mut out);
         }
     } else if Archive::is_archive(data) {
@@ -155,15 +155,16 @@ fn elf_debug_name(name: &[u8]) -> bool {
 }
 
 /// What stripping removes of the ELF file `e`, at `offset` in the input.
-fn elf(e: &ElfFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
+fn elf(e: &Elf<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
     let sections: Vec<_> = e.sections().collect();
-    let object = e.header().kind == ET_REL;
+    let object = e.header().kind == FileKind::Relocatable;
     let shstrndx = e.header().shstrndx as usize;
     let kept_anyway =
-        |s: &turbonop_elf::Section<'_>| s.flags & SHF_ALLOC != 0 || !s.has_file_data();
+        |s: &turbonop_elf::Section<'_>| s.flags & section_flags::ALLOC != 0 || !s.has_file_data();
     let mut gone = vec![false; sections.len()];
     for s in &sections {
-        if !kept_anyway(s) && (elf_debug_name(s.name) || (!object && s.kind == SHT_SYMTAB)) {
+        if !kept_anyway(s) && (elf_debug_name(s.name) || (!object && s.kind == SectionType::SYMTAB))
+        {
             gone[s.index] = true;
         }
     }
@@ -171,7 +172,7 @@ fn elf(e: &ElfFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
     // then relocations of what is removed, or against its symbols.
     let tables: Vec<usize> = sections
         .iter()
-        .filter(|s| gone[s.index] && s.kind == SHT_SYMTAB)
+        .filter(|s| gone[s.index] && s.kind == SectionType::SYMTAB)
         .map(|s| s.link as usize)
         .collect();
     for t in tables {
@@ -181,7 +182,7 @@ fn elf(e: &ElfFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
         if t != shstrndx
             && !used
             && let Some(s) = sections.get(t)
-            && s.kind == SHT_STRTAB
+            && s.kind == SectionType::STRTAB
             && !kept_anyway(s)
         {
             gone[t] = true;
@@ -189,7 +190,7 @@ fn elf(e: &ElfFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
     }
     for s in &sections {
         let on_gone = |i: u32| gone.get(i as usize).copied().unwrap_or(false);
-        if matches!(s.kind, SHT_REL | SHT_RELA)
+        if matches!(s.kind, SectionType::REL | SectionType::RELA)
             && !kept_anyway(s)
             && (on_gone(s.info) || on_gone(s.link))
         {
@@ -213,7 +214,7 @@ fn elf(e: &ElfFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
     // removed.
     for t in sections
         .iter()
-        .filter(|s| s.kind == SHT_SYMTAB && !gone[s.index])
+        .filter(|s| s.kind == SectionType::SYMTAB && !gone[s.index])
     {
         let stride = match (t.entsize, e.class()) {
             (0, turbonop_elf::Class::Elf32) => 16,
@@ -221,7 +222,9 @@ fn elf(e: &ElfFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
             (n, _) => n,
         };
         for sym in e.symbols(t) {
-            if sym.kind == STT_SECTION && gone.get(sym.shndx as usize).copied().unwrap_or(false) {
+            if sym.kind == SymbolType::SECTION
+                && gone.get(sym.shndx as usize).copied().unwrap_or(false)
+            {
                 out.push(clamped(
                     offset,
                     len,

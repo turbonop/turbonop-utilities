@@ -20,6 +20,7 @@ turbonop-coff.workspace = true
 turbonop-coff-object.workspace = true
 turbonop-dwarf.workspace = true
 turbonop-elf.workspace = true
+turbonop-elf-object.workspace = true
 turbonop-macho.workspace = true
 turbonop-wasm.workspace = true
 miniz_oxide.workspace = true

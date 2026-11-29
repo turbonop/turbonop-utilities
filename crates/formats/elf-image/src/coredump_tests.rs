@@ -3,9 +3,11 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use turbonop_core::Endian;
+use turbonop_elf::{FileKind, Machine, SegmentType};
+
 use super::*;
-use crate::ElfFile;
-use crate::consts::ET_CORE;
+use crate::ImageFile;
 
 /// A note's bytes (name and description padded to 4).
 fn note(name: &[u8], kind: u32, desc: &[u8]) -> Vec<u8> {
@@ -26,7 +28,7 @@ fn note(name: &[u8], kind: u32, desc: &[u8]) -> Vec<u8> {
 }
 
 /// A little-endian core file: its notes, and one loaded segment.
-fn core(wide: bool, machine: u16, notes: &[u8], load: (u64, &[u8])) -> Vec<u8> {
+fn core(wide: bool, machine: Machine, notes: &[u8], load: (u64, &[u8])) -> Vec<u8> {
     let (eh, ph) = if wide { (64, 56) } else { (52, 32) };
     let notes_at = eh + 2 * ph;
     let load_at = notes_at + notes.len();
@@ -35,8 +37,8 @@ fn core(wide: bool, machine: u16, notes: &[u8], load: (u64, &[u8])) -> Vec<u8> {
     b[4] = if wide { 2 } else { 1 };
     b[5] = 1;
     b[6] = 1;
-    b[16..18].copy_from_slice(&ET_CORE.to_le_bytes());
-    b[18..20].copy_from_slice(&machine.to_le_bytes());
+    b[16..18].copy_from_slice(&FileKind::Core.file_type().to_le_bytes());
+    b[18..20].copy_from_slice(&machine.0.to_le_bytes());
     b[20..24].copy_from_slice(&1u32.to_le_bytes());
     let w = |b: &mut Vec<u8>, at: usize, v: u64| {
         if wide {
@@ -56,9 +58,9 @@ fn core(wide: bool, machine: u16, notes: &[u8], load: (u64, &[u8])) -> Vec<u8> {
         b[42..44].copy_from_slice(&u16::try_from(ph).unwrap().to_le_bytes());
         b[44..46].copy_from_slice(&2u16.to_le_bytes());
     }
-    let phdr = |b: &mut Vec<u8>, kind: u32, offset: usize, vaddr: u64, size: usize| {
+    let phdr = |b: &mut Vec<u8>, kind: SegmentType, offset: usize, vaddr: u64, size: usize| {
         let mut p = vec![0u8; ph];
-        p[..4].copy_from_slice(&kind.to_le_bytes());
+        p[..4].copy_from_slice(&kind.0.to_le_bytes());
         let put = |p: &mut Vec<u8>, at: usize, v: u64| {
             if wide {
                 p[at..at + 8].copy_from_slice(&v.to_le_bytes());
@@ -79,8 +81,8 @@ fn core(wide: bool, machine: u16, notes: &[u8], load: (u64, &[u8])) -> Vec<u8> {
         }
         b.extend(p);
     };
-    phdr(&mut b, PT_NOTE, notes_at, 0, notes.len());
-    phdr(&mut b, PT_LOAD, load_at, load.0, load.1.len());
+    phdr(&mut b, SegmentType::NOTE, notes_at, 0, notes.len());
+    phdr(&mut b, SegmentType::LOAD, load_at, load.0, load.1.len());
     b.extend(notes);
     b.extend(load.1);
     b
@@ -124,39 +126,47 @@ fn words(wide: bool, values: &[u64]) -> Vec<u8> {
 #[test]
 fn aarch64() {
     let regs: Vec<u64> = (0..34).map(|i| 0x1000 + i).collect();
-    let mut notes = note(b"CORE", NT_PRSTATUS, &prstatus(true, 77, &regs, 8));
+    let mut notes = note(
+        b"CORE",
+        turbonop_elf::note_type::PRSTATUS,
+        &prstatus(true, 77, &regs, 8),
+    );
     let mut fp = vec![0u8; 528];
     fp[16..32].copy_from_slice(&7u128.to_le_bytes()); // V1
     fp[512..516].copy_from_slice(&0x10u32.to_le_bytes()); // FPSR
-    notes.extend(note(b"CORE", NT_PRFPREG, &fp));
+    notes.extend(note(b"CORE", turbonop_elf::note_type::PRFPREG, &fp));
     let mut pac = 0x007F_0000_0000_0000u64.to_le_bytes().to_vec();
     pac.extend(0x007F_8000_0000_0000u64.to_le_bytes());
-    notes.extend(note(b"LINUX", NT_ARM_PAC_MASK, &pac));
+    notes.extend(note(b"LINUX", turbonop_elf::note_type::ARM_PAC_MASK, &pac));
     // A second thread.
-    notes.extend(note(b"CORE", NT_PRSTATUS, &prstatus(true, 78, &regs, 8)));
+    notes.extend(note(
+        b"CORE",
+        turbonop_elf::note_type::PRSTATUS,
+        &prstatus(true, 78, &regs, 8),
+    ));
     // NT_FILE: two entries, page size 0x1000.
     let mut file = words(true, &[2, 0x1000, 0x4000, 0x5000, 0, 0x5000, 0x6000, 3]);
     file.extend(b"/bin/a\0/lib/b.so\0");
-    notes.extend(note(b"CORE", NT_FILE, &file));
+    notes.extend(note(b"CORE", turbonop_elf::note_type::FILE, &file));
     notes.extend(note(
         b"CORE",
-        NT_AUXV,
+        turbonop_elf::note_type::AUXV,
         &words(true, &[6, 0x1000, 25, 0x7000, 0, 0]),
     ));
     let mut si = vec![0u8; 128];
     si[0..4].copy_from_slice(&11i32.to_le_bytes());
     si[8..12].copy_from_slice(&2i32.to_le_bytes());
     si[16..24].copy_from_slice(&0xBADu64.to_le_bytes());
-    notes.extend(note(b"CORE", NT_SIGINFO, &si));
+    notes.extend(note(b"CORE", turbonop_elf::note_type::SIGINFO, &si));
     let mut ps = vec![0u8; 136];
     ps[1] = b'R';
     ps[16..20].copy_from_slice(&1000u32.to_le_bytes());
     ps[24..28].copy_from_slice(&77i32.to_le_bytes());
     ps[40..45].copy_from_slice(b"crash");
     ps[56..64].copy_from_slice(b"./crash ");
-    notes.extend(note(b"CORE", NT_PRPSINFO, &ps));
-    let data = core(true, EM_AARCH64, &notes, (0x4000, &[0xAB; 16]));
-    let c = CoreFile::new(ElfFile::parse(&data).unwrap()).unwrap();
+    notes.extend(note(b"CORE", turbonop_elf::note_type::PRPSINFO, &ps));
+    let data = core(true, Machine::AARCH64, &notes, (0x4000, &[0xAB; 16]));
+    let c = CoreFile::new(ImageFile::parse(&data).unwrap()).unwrap();
     let threads = c.threads();
     assert_eq!(threads.len(), 2);
     let t = &threads[0];
@@ -175,7 +185,11 @@ fn aarch64() {
     );
     // The FP note, and (named LINUX) the PAC masks, are the first thread's.
     assert_eq!(t.notes.len(), 2);
-    let (v, fpsr, _) = arm64_fp_registers(t.note(NT_PRFPREG).unwrap(), Endian::Little).unwrap();
+    let (v, fpsr, _) = arm64_fp_registers(
+        t.note(turbonop_elf::note_type::PRFPREG).unwrap(),
+        Endian::Little,
+    )
+    .unwrap();
     assert_eq!((v[1], fpsr), (7, 0x10));
     assert_eq!(threads[1].status.pid, 78);
     assert!(threads[1].notes.is_empty());
@@ -211,46 +225,53 @@ fn aarch64() {
 
 #[test]
 fn i386_and_arm() {
-    for (machine, n) in [(EM_386, 17usize), (EM_ARM, 18)] {
+    for (machine, n) in [(Machine::I386, 17usize), (Machine::ARM, 18)] {
         let regs: Vec<u64> = (0..n as u64).map(|i| 0x100 + i).collect();
-        let mut notes = note(b"CORE", NT_PRSTATUS, &prstatus(false, 5, &regs, 4));
+        let mut notes = note(
+            b"CORE",
+            turbonop_elf::note_type::PRSTATUS,
+            &prstatus(false, 5, &regs, 4),
+        );
         let mut si = vec![0u8; 128];
         si[0..4].copy_from_slice(&7i32.to_le_bytes()); // SIGBUS
         si[12..16].copy_from_slice(&0x1234u32.to_le_bytes());
-        notes.extend(note(b"CORE", NT_SIGINFO, &si));
+        notes.extend(note(b"CORE", turbonop_elf::note_type::SIGINFO, &si));
         let mut ps = vec![0u8; 124];
         ps[8..10].copy_from_slice(&500u16.to_le_bytes());
         ps[12..16].copy_from_slice(&5i32.to_le_bytes());
         ps[28..31].copy_from_slice(b"app");
-        notes.extend(note(b"CORE", NT_PRPSINFO, &ps));
+        notes.extend(note(b"CORE", turbonop_elf::note_type::PRPSINFO, &ps));
         let mut file = words(false, &[1, 0x1000, 0x8000, 0x9000, 2]);
         file.extend(b"/x\0");
-        notes.extend(note(b"CORE", NT_FILE, &file));
-        if machine == EM_ARM {
+        notes.extend(note(b"CORE", turbonop_elf::note_type::FILE, &file));
+        if machine == Machine::ARM {
             let mut vfp = vec![0u8; 260];
             vfp[8..16].copy_from_slice(&9u64.to_le_bytes()); // D1
             vfp[256..260].copy_from_slice(&0x3u32.to_le_bytes());
-            notes.extend(note(b"LINUX", NT_ARM_VFP, &vfp));
+            notes.extend(note(b"LINUX", turbonop_elf::note_type::ARM_VFP, &vfp));
         }
         let data = core(false, machine, &notes, (0x8000, &[1, 2, 3]));
-        let c = CoreFile::new(ElfFile::parse(&data).unwrap()).unwrap();
+        let c = CoreFile::new(ImageFile::parse(&data).unwrap()).unwrap();
         let threads = c.threads();
-        assert_eq!(threads.len(), 1, "{machine}");
+        assert_eq!(threads.len(), 1, "{machine:?}");
         let t = &threads[0];
         assert_eq!(t.status.pid, 5);
         match t.status.registers {
             GeneralRegisters::X86(g) => {
-                assert_eq!(machine, EM_386);
+                assert_eq!(machine, Machine::I386);
                 assert_eq!(
                     (g[x86::EBX], g[x86::EIP], g[x86::SS]),
                     (0x100, 0x10C, 0x110)
                 );
             }
             GeneralRegisters::Arm(g) => {
-                assert_eq!(machine, EM_ARM);
+                assert_eq!(machine, Machine::ARM);
                 assert_eq!((g[0], g[15], g[16]), (0x100, 0x10F, 0x110));
-                let (d, fpscr) =
-                    arm_vfp_registers(t.note(NT_ARM_VFP).unwrap(), Endian::Little).unwrap();
+                let (d, fpscr) = arm_vfp_registers(
+                    t.note(turbonop_elf::note_type::ARM_VFP).unwrap(),
+                    Endian::Little,
+                )
+                .unwrap();
                 assert_eq!((d[1], fpscr), (9, 3));
             }
             other => panic!("{other:?}"),
@@ -266,11 +287,11 @@ fn i386_and_arm() {
 
 #[test]
 fn not_a_core_file() {
-    let data = core(true, EM_X86_64, &[], (0, &[]));
+    let data = core(true, Machine::X86_64, &[], (0, &[]));
     let mut exec = data.clone();
     exec[16] = 2; // ET_EXEC
-    assert!(CoreFile::new(ElfFile::parse(&exec).unwrap()).is_none());
-    let c = CoreFile::new(ElfFile::parse(&data).unwrap()).unwrap();
+    assert!(CoreFile::new(ImageFile::parse(&exec).unwrap()).is_none());
+    let c = CoreFile::new(ImageFile::parse(&data).unwrap()).unwrap();
     assert!(c.threads().is_empty());
     assert!(c.files().is_empty());
     assert!(c.auxv().is_empty());
@@ -286,8 +307,13 @@ fn signals_without_addresses() {
     let mut si = vec![0u8; 128];
     si[0..4].copy_from_slice(&6i32.to_le_bytes()); // SIGABRT
     si[16..24].copy_from_slice(&0x55u64.to_le_bytes());
-    let data = core(true, EM_X86_64, &note(b"CORE", NT_SIGINFO, &si), (0, &[]));
-    let c = CoreFile::new(ElfFile::parse(&data).unwrap()).unwrap();
+    let data = core(
+        true,
+        Machine::X86_64,
+        &note(b"CORE", turbonop_elf::note_type::SIGINFO, &si),
+        (0, &[]),
+    );
+    let c = CoreFile::new(ImageFile::parse(&data).unwrap()).unwrap();
     assert_eq!(c.siginfo().unwrap().addr, None);
 }
 

@@ -6,10 +6,13 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use turbonop_elf::{SectionType, section_index};
+
 use crate::read::sizes;
-use crate::{
-    Class, Data, Endian, Object, SHN_LORESERVE, SHN_XINDEX, Section, Symbol, WriteError, sht,
-};
+use crate::{Class, Data, Endian, Object, Section, Symbol, WriteError};
+
+/// `SHN_XINDEX` as the 16-bit fields hold it (`st_shndx`, `e_shstrndx`).
+const XINDEX: u16 = section_index::XINDEX as u16;
 
 /// Appends fields in the object's class and byte order.
 struct Out {
@@ -217,7 +220,7 @@ fn encode<'s>(
                 let names = &strings.symbol_names[&i];
                 for (s, &name) in symbols.iter().zip(names) {
                     let shndx = if s.xindex {
-                        SHN_XINDEX
+                        XINDEX
                     } else {
                         u16::try_from(s.shndx)
                             .map_err(|_| WriteError::TooLarge("a symbol's section index"))?
@@ -242,7 +245,7 @@ fn encode<'s>(
                     }
                 }
             }
-            Data::Relocations(rs) if s.kind == sht::CREL => {
+            Data::Relocations(rs) if s.kind == SectionType::CREL => {
                 if let Some(b) = rs.crel_bytes() {
                     out.push(Cow::Borrowed(b));
                     continue;
@@ -271,7 +274,7 @@ fn encode<'s>(
                 continue;
             }
             Data::Relocations(rs) => {
-                let rela = s.kind == sht::RELA;
+                let rela = s.kind == SectionType::RELA;
                 // Still the file's entries in this form: written as they are.
                 if let Some(b) = rs.bytes_as(o.relocation_form(rela)) {
                     out.push(Cow::Borrowed(b));
@@ -333,7 +336,7 @@ fn fits(o: &Object<'_>, bytes: &[Cow<'_, [u8]>]) -> bool {
             .zip(&orig.sections)
             .enumerate()
             .all(|(i, ((s, b), &(_, size)))| {
-                i == 0 || s.kind == sht::NOBITS || b.len() as u64 == size
+                i == 0 || s.kind == SectionType::NOBITS || b.len() as u64 == size
             })
 }
 
@@ -355,7 +358,10 @@ fn check_xindex(o: &Object<'_>) -> Result<(), WriteError> {
     for s in &o.sections {
         if let Data::Symbols(symbols) = &s.data
             && needs_xindex(symbols)
-            && !o.sections.iter().any(|t| t.kind == sht::SYMTAB_SHNDX)
+            && !o
+                .sections
+                .iter()
+                .any(|t| t.kind == SectionType::SYMTAB_SHNDX)
         {
             return Err(WriteError::BadReference(
                 "SHN_XINDEX without SHT_SYMTAB_SHNDX",
@@ -384,7 +390,7 @@ fn place(o: &Object<'_>, bytes: &[Cow<'_, [u8]>]) -> Placement {
                 let align = s.addralign.max(1);
                 at = at.div_ceil(align) * align;
                 offsets[i] = at;
-                if s.kind != sht::NOBITS {
+                if s.kind != SectionType::NOBITS {
                     at += bytes[i].len() as u64;
                 }
             }
@@ -410,14 +416,14 @@ fn header_bytes(o: &Object<'_>, p: &Placement) -> Result<Vec<u8>, WriteError> {
     let (ehsize, shentsize, ..) = sizes(class);
     let n = o.sections.len();
     let keep = p.keep;
-    let extended = n >= SHN_LORESERVE as usize;
-    let shstrndx_ext = o.shstrndx >= SHN_LORESERVE;
+    let extended = n >= section_index::LORESERVE as usize;
+    let shstrndx_ext = o.shstrndx >= section_index::LORESERVE;
     let (shnum_field, shstrndx_field) = match (&o.original, keep) {
         (Some(orig), true) => (orig.shnum, orig.shstrndx),
         _ => (
             if extended { 0 } else { n as u16 },
             if shstrndx_ext {
-                SHN_XINDEX
+                XINDEX
             } else {
                 o.shstrndx as u16
             },
@@ -429,8 +435,8 @@ fn header_bytes(o: &Object<'_>, p: &Placement) -> Result<Vec<u8>, WriteError> {
         endian,
     };
     h.bytes.extend_from_slice(&o.header.ident);
-    h.u16(o.header.kind);
-    h.u16(o.header.machine);
+    h.u16(o.header.kind.file_type());
+    h.u16(o.header.machine.0);
     h.u32(o.header.version);
     h.word(o.header.entry, "the entry point")?;
     let (phoff, phentsize) = match (&o.original, keep) {
@@ -461,8 +467,8 @@ fn section_headers(
     let (_, shentsize, ..) = sizes(class);
     let n = o.sections.len();
     let keep = p.keep;
-    let extended = n >= SHN_LORESERVE as usize;
-    let shstrndx_ext = o.shstrndx >= SHN_LORESERVE;
+    let extended = n >= section_index::LORESERVE as usize;
+    let shstrndx_ext = o.shstrndx >= section_index::LORESERVE;
     let mut sh = Out {
         bytes: Vec::with_capacity(n * shentsize as usize),
         class,
@@ -481,7 +487,7 @@ fn section_headers(
                 s.link
             };
             (size, link)
-        } else if s.kind == sht::NOBITS {
+        } else if s.kind == SectionType::NOBITS {
             (s.nobits_size, s.link)
         } else {
             (bytes[i].len() as u64, s.link)
@@ -492,7 +498,7 @@ fn section_headers(
             _ => p.offsets[i],
         };
         sh.u32(strings.section_names[i]);
-        sh.u32(s.kind);
+        sh.u32(s.kind.0);
         sh.word(s.flags, "a section's flags")?;
         sh.word(s.addr, "a section's address")?;
         sh.word(offset, "a section's offset")?;
@@ -519,7 +525,7 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
     file[..h.len()].copy_from_slice(&h);
     // The sections.
     for (i, b) in bytes.iter().enumerate() {
-        if i == 0 || o.sections[i].kind == sht::NOBITS || b.is_empty() {
+        if i == 0 || o.sections[i].kind == SectionType::NOBITS || b.is_empty() {
             continue;
         }
         let at = usize::try_from(p.offsets[i]).map_err(|_| WriteError::TooLarge("an offset"))?;
@@ -578,7 +584,7 @@ pub(crate) fn write_parts<'s>(o: &'s Object<'_>) -> Result<Parts<'s>, WriteError
     let mut at = h.len() as u64;
     parts.push(Cow::Owned(h));
     for (i, b) in bytes.into_iter().enumerate() {
-        if i == 0 || o.sections[i].kind == sht::NOBITS || b.is_empty() {
+        if i == 0 || o.sections[i].kind == SectionType::NOBITS || b.is_empty() {
             continue;
         }
         let off = p.offsets[i];

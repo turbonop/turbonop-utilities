@@ -1388,7 +1388,7 @@ impl<'data> DwarfInfo<'data> {
     /// `-frecord-command-line`), each split; none if it's not ELF or has
     /// none.
     fn recorded_command_lines(&self) -> Vec<Vec<String>> {
-        let Ok(elf) = turbonop_elf::ElfFile::parse(self.data) else {
+        let Ok(elf) = turbonop_elf::Elf::parse(self.data) else {
             return Vec::new();
         };
         let Some(s) = elf.section_by_name(b".GCC.command.line") else {

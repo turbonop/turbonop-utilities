@@ -5,6 +5,7 @@
 use alloc::vec::Vec;
 
 use crate::Image;
+use turbonop_elf::{SectionType, section_index};
 
 /// What an [`ImportSlot`] holds the address of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -57,8 +58,8 @@ impl<'data> Image<'data> {
     pub fn import_slots(&self) -> Vec<ImportSlot<'data>> {
         let mut out = match self {
             Image::Pe(pe) => pe_slots(pe),
-            Image::CoffObject(_) => Vec::new(),
-            Image::Elf(elf) => elf_slots(elf),
+            Image::CoffObject(_) | Image::ElfObject(_) => Vec::new(),
+            Image::Elf(image) => elf_slots(image),
             Image::MachO(m) => macho_slots(m),
             // (A module's imports are functions and globals by index, not
             // slots in its memory.)
@@ -103,12 +104,9 @@ fn pe_slots<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<ImportSlot<'
     out
 }
 
-fn elf_slots<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImportSlot<'data>> {
-    use turbonop_elf::consts::{SHN_UNDEF, SHT_REL, SHT_RELA};
+fn elf_slots<'data>(image: &turbonop_elf_image::ImageFile<'data>) -> Vec<ImportSlot<'data>> {
     let mut out = Vec::new();
-    if elf.is_object() {
-        return out;
-    }
+    let elf = image.elf();
     let width = match elf.class() {
         turbonop_elf::Class::Elf32 => 4,
         turbonop_elf::Class::Elf64 => 8,
@@ -117,7 +115,7 @@ fn elf_slots<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImportSlot<'data>
     let sections: Vec<_> = elf.sections().collect();
     for s in sections
         .iter()
-        .filter(|s| s.is_alloc() && (s.kind == SHT_REL || s.kind == SHT_RELA))
+        .filter(|s| s.is_alloc() && (s.kind == SectionType::REL || s.kind == SectionType::RELA))
     {
         let symbols = sections
             .get(s.link as usize)
@@ -131,7 +129,7 @@ fn elf_slots<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImportSlot<'data>
             }
             if let Some(sym) = symbols
                 .get(r.symbol as usize)
-                .filter(|sym| sym.shndx == u32::from(SHN_UNDEF) && !sym.name.is_empty())
+                .filter(|sym| sym.shndx == section_index::UNDEF && !sym.name.is_empty())
             {
                 out.push(ImportSlot {
                     addr: r.offset,

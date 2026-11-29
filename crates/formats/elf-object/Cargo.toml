@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-elf-object"
-description = "An editable ELF relocatable-object model that reads objects and writes them back byte-identically, of either class and byte order"
+description = "ELF relocatable objects: a zero-copy reader (with the layout a linker would give their sections), and an editable model that reads objects and writes them back byte-identically, of either class and byte order"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

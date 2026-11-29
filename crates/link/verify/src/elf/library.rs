@@ -53,18 +53,20 @@
 //!   `--pull=relaxed` lists those sent elsewhere as expected.
 
 use std::collections::{BTreeMap, BTreeSet};
+use turbonop_elf::{
+    FileKind, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility, group_flags,
+    section_flags, section_index,
+};
 
 use turbonop_archive::Archive;
 use turbonop_archive::unix::Archiver;
 use turbonop_archive::unix::symbols::member_symbols;
-use turbonop_elf_object::{Data, Endian, Object, Relocation, SHN_ABS, SHN_UNDEF, Symbol, shf, sht};
+use turbonop_elf_object::{Data, Endian, Object, Relocation, Symbol};
 
 use super::tables::ANCHOR;
 use crate::hash::H128;
 use crate::library::{Options, Pull};
 use crate::report::{Report, show};
-
-const GRP_COMDAT: u32 = 1;
 
 /// Whether `data` is a GNU or BSD archive whose first object is ELF.
 pub fn is_elf_archive(data: &[u8]) -> bool {
@@ -114,7 +116,7 @@ struct Member<'a> {
     /// Definitions: name, (binding, type), unit.
     defs: Vec<Definition>,
     /// Undefined names: name, (binding, type).
-    undefs: BTreeMap<Vec<u8>, (u8, u8)>,
+    undefs: BTreeMap<Vec<u8>, (SymbolBinding, SymbolType)>,
     /// The anchor it defines (a synthesized member).
     anchor: Option<Vec<u8>>,
     /// Each section's relocation sections.
@@ -124,7 +126,7 @@ struct Member<'a> {
 }
 
 /// A definition: its name, (binding, type), and unit.
-type Definition = (Vec<u8>, (u8, u8), Option<usize>);
+type Definition = (Vec<u8>, (SymbolBinding, SymbolType), Option<usize>);
 
 fn is_debug(name: &[u8]) -> bool {
     name.starts_with(b".debug_")
@@ -181,7 +183,7 @@ fn target_key(
         h.u64(0);
         return;
     }
-    if s.bind() != 0 || s.shndx == SHN_UNDEF {
+    if s.bind() != SymbolBinding::LOCAL || s.shndx == section_index::UNDEF {
         h.u64(1);
         h.bytes(&s.name);
         return;
@@ -200,7 +202,7 @@ fn target_key(
             h.u64(2);
             h.u64(place.map_or(u64::MAX, |p| p as u64));
             h.u64(s.value);
-            h.u64(u64::from(s.kind()));
+            h.u64(u64::from(s.kind().0));
         }
         _ => {
             h.u64(3);
@@ -219,14 +221,14 @@ fn environment(obj: &Object<'_>) -> u128 {
     let mut h = H128::new();
     h.bytes(&obj.header.ident[4..7]);
     h.u64(u64::from(obj.header.ident[8]));
-    h.u64(u64::from(obj.header.machine));
+    h.u64(u64::from(obj.header.machine.0));
     h.u64(u64::from(obj.header.flags));
     for name in ENV_SECTIONS {
         match obj.sections.iter().find(|s| &*s.name == name) {
             Some(s) => {
                 h.u64(1);
                 h.u64(s.flags);
-                h.u64(u64::from(s.kind));
+                h.u64(u64::from(s.kind.0));
                 h.bytes(bytes(&s.data));
             }
             None => h.u64(0),
@@ -235,19 +237,21 @@ fn environment(obj: &Object<'_>) -> u128 {
     h.finish()
 }
 
-fn has_side_effects(name: &[u8], kind: u32, flags: u64) -> bool {
-    let registration = matches!(kind, sht::INIT_ARRAY | sht::FINI_ARRAY | sht::PREINIT_ARRAY)
-        || [
-            &b".init_array"[..],
-            b".fini_array",
-            b".preinit_array",
-            b".ctors",
-            b".dtors",
-            b".gnu.warning",
-        ]
-        .iter()
-        .any(|p| name.starts_with(p));
-    registration || is_c_identifier(name) || flags & shf::GNU_RETAIN != 0
+fn has_side_effects(name: &[u8], kind: SectionType, flags: u64) -> bool {
+    let registration = matches!(
+        kind,
+        SectionType::INIT_ARRAY | SectionType::FINI_ARRAY | SectionType::PREINIT_ARRAY
+    ) || [
+        &b".init_array"[..],
+        b".fini_array",
+        b".preinit_array",
+        b".ctors",
+        b".dtors",
+        b".gnu.warning",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p));
+    registration || is_c_identifier(name) || flags & section_flags::GNU_RETAIN != 0
 }
 
 fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a> {
@@ -279,7 +283,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
             return m;
         }
     };
-    if obj.header.kind != 1 {
+    if obj.header.kind != FileKind::Relocatable {
         m.unread = Some("not a relocatable object".into());
         return m;
     }
@@ -295,7 +299,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
     let mut owner: Vec<Option<usize>> = vec![None; n];
     for (i, s) in obj.sections.iter().enumerate() {
         if let Data::Group(g) = &s.data
-            && g.flags & GRP_COMDAT != 0
+            && g.flags & group_flags::COMDAT != 0
             && Some(s.link as usize) == symtab
         {
             let u = m.units.len();
@@ -335,14 +339,17 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
     // Symbols.
     for s in obj.symbols().iter().skip(1) {
         let class = (s.bind(), s.kind());
-        if s.bind() == 0 {
+        if s.bind() == SymbolBinding::LOCAL {
             continue;
         }
-        if s.shndx == SHN_UNDEF {
+        if s.shndx == section_index::UNDEF {
             m.undefs.insert(s.name.to_vec(), class);
             continue;
         }
-        if s.name.starts_with(ANCHOR) && s.shndx == SHN_ABS && s.bind() == 2 && s.visibility() == 2
+        if s.name.starts_with(ANCHOR)
+            && s.shndx == section_index::ABS
+            && s.bind() == SymbolBinding::WEAK
+            && s.visibility() == SymbolVisibility::HIDDEN
         {
             m.anchor = Some(s.name.to_vec());
         }
@@ -377,7 +384,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
         for &sec in &unit.sections {
             let s = &obj.sections[sec];
             h.bytes(&s.name);
-            h.u64(u64::from(s.kind));
+            h.u64(u64::from(s.kind.0));
             h.u64(s.flags);
             h.u64(s.addralign);
             h.u64(s.entsize);
@@ -484,7 +491,7 @@ fn read_eh_frame(m: &mut Member<'_>, obj: &Object<'_>) {
         {
             let s = symbols.get(obj.reloc_symbol(r) as usize);
             unit = s
-                .filter(|s| s.bind() == 0 && s.in_section())
+                .filter(|s| s.bind() == SymbolBinding::LOCAL && s.in_section())
                 .and_then(|s| m.owner.get(s.shndx as usize).copied().flatten());
         }
         let mut h = H128::new();
@@ -555,11 +562,15 @@ fn tombstone(section: &[u8]) -> u64 {
 }
 
 /// The size of a debug section's absolute relocation.
-fn debug_reloc_size(machine: u16, kind: u32) -> Option<usize> {
+fn debug_reloc_size(machine: Machine, kind: u32) -> Option<usize> {
+    use turbonop_elf::relocation::{aarch64::*, i386::*, x86_64::*};
     match (machine, kind) {
-        (62, 1 | 17) | (183, 257) => Some(8),
-        (62, 10 | 11 | 21) | (183, 258) | (3, 1 | 32) => Some(4),
-        (183, 259) => Some(2),
+        (Machine::X86_64, R_X86_64_64 | R_X86_64_DTPOFF64)
+        | (Machine::AARCH64, R_AARCH64_ABS64) => Some(8),
+        (Machine::X86_64, R_X86_64_32 | R_X86_64_32S | R_X86_64_DTPOFF32)
+        | (Machine::AARCH64, R_AARCH64_ABS32)
+        | (Machine::I386, R_386_32 | R_386_TLS_LDO_32) => Some(4),
+        (Machine::AARCH64, R_AARCH64_ABS16) => Some(2),
         _ => None,
     }
 }
@@ -618,9 +629,12 @@ fn own_section(m: &Member<'_>, obj: &Object<'_>, i: usize) -> bool {
         && !s.is_relocations()
         && !matches!(
             s.kind,
-            sht::SYMTAB | sht::SYMTAB_SHNDX | sht::GROUP | sht::LLVM_ADDRSIG
+            SectionType::SYMTAB
+                | SectionType::SYMTAB_SHNDX
+                | SectionType::GROUP
+                | SectionType::LLVM_ADDRSIG
         )
-        && !(s.kind == sht::STRTAB && i as u32 == obj.shstrndx)
+        && !(s.kind == SectionType::STRTAB && i as u32 == obj.shstrndx)
         && m.strtab != Some(i)
 }
 
@@ -711,7 +725,7 @@ fn compare_member(o: &Member<'_>, n: &Member<'_>, rep: &mut Report) -> Vec<(u128
             }
             continue;
         }
-        if is_debug(&si.name) && si.flags & shf::ALLOC == 0 {
+        if is_debug(&si.name) && si.flags & section_flags::ALLOC == 0 {
             compare_debug(o, oo, i, n, no, j, &lost_set, rep, &name);
             continue;
         }
@@ -731,13 +745,13 @@ fn compare_member(o: &Member<'_>, n: &Member<'_>, rep: &mut Report) -> Vec<(u128
         }
     }
     // Definitions.
-    let ndefs: BTreeMap<&[u8], (u8, u8)> =
+    let ndefs: BTreeMap<&[u8], (SymbolBinding, SymbolType)> =
         n.defs.iter().map(|(x, c, _)| (x.as_slice(), *c)).collect();
     for (d, class, u) in &o.defs {
         rep.checked("definitions", 1);
         if u.is_some_and(|u| lost_set.contains(&u)) {
             match n.undefs.get(d.as_slice()) {
-                Some(&(bind, kind)) if bind == 2 && kind == class.1 => {}
+                Some(&(bind, kind)) if bind == SymbolBinding::WEAK && kind == class.1 => {}
                 Some(_) => rep.fail(
                     "moved definitions that aren't weak references of their type",
                     || format!("{name}: {}", show(d)),
@@ -800,7 +814,7 @@ fn compare_debug(
         let k = oo.reloc_symbol(r) as usize;
         let to_lost = symbols.get(k).is_some_and(|s| {
             k != 0
-                && s.bind() == 0
+                && s.bind() == SymbolBinding::LOCAL
                 && s.in_section()
                 && o.owner
                     .get(s.shndx as usize)
@@ -871,7 +885,10 @@ fn synthesized_sections(m: &Member<'_>, rep: &mut Report) {
         let ok = ENV_SECTIONS.contains(&&*s.name)
             || &*s.name == b".eh_frame"
             || (s.is_relocations() && target.is_some_and(|t| &*t.name == b".eh_frame"))
-            || matches!(s.kind, sht::SYMTAB | sht::STRTAB | sht::SYMTAB_SHNDX);
+            || matches!(
+                s.kind,
+                SectionType::SYMTAB | SectionType::STRTAB | SectionType::SYMTAB_SHNDX
+            );
         if !ok {
             rep.fail("synthesized members' sections outside their units", || {
                 format!("{}: {}", show(&m.name), show(&s.name))
@@ -984,7 +1001,7 @@ pub fn verify(a: &[u8], b: &[u8], options: &Options) -> Result<Report, String> {
         let mine: BTreeSet<usize> = n
             .undefs
             .iter()
-            .filter(|(x, cl)| x.starts_with(ANCHOR) && cl.0 == 1)
+            .filter(|(x, cl)| x.starts_with(ANCHOR) && cl.0 == SymbolBinding::GLOBAL)
             .filter_map(|(x, _)| anchors.get(x.as_slice()).copied())
             .collect();
         if n.undefs

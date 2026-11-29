@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 turbonop-core.workspace = true
 turbonop-elf.workspace = true
+turbonop-elf-image.workspace = true
 turbonop-image.workspace = true
 turbonop-macho.workspace = true
 turbonop-wasm.workspace = true

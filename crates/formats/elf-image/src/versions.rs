@@ -7,8 +7,9 @@
 
 use alloc::vec::Vec;
 
-use crate::consts::*;
-use crate::{Class, ElfFile, Section, Symbol, read_u16, read_u32};
+use turbonop_elf::{Class, Section, SectionType, Symbol};
+
+use crate::{ImageFile, read_u16, read_u32};
 
 /// The most entries of a version list read.
 const MAX: usize = 1 << 16;
@@ -78,8 +79,8 @@ pub fn gnu_hash(name: &[u8]) -> u32 {
     })
 }
 
-impl<'data> ElfFile<'data> {
-    fn find_kind(&self, kind: u32) -> Option<Section<'data>> {
+impl<'data> ImageFile<'data> {
+    fn find_kind(&self, kind: SectionType) -> Option<Section<'data>> {
         self.sections()
             .find(|s| s.kind == kind && s.has_file_data())
     }
@@ -98,7 +99,7 @@ impl<'data> ElfFile<'data> {
     /// The versions the file defines.
     pub fn version_definitions(&self) -> Vec<VersionDefinition<'data>> {
         let mut out = Vec::new();
-        let Some(s) = self.find_kind(SHT_GNU_VERDEF) else {
+        let Some(s) = self.find_kind(SectionType::GNU_VERDEF) else {
             return out;
         };
         let data = self.section_data(&s);
@@ -157,7 +158,7 @@ impl<'data> ElfFile<'data> {
     /// The versions the file needs of others.
     pub fn version_needs(&self) -> Vec<VersionNeed<'data>> {
         let mut out = Vec::new();
-        let Some(s) = self.find_kind(SHT_GNU_VERNEED) else {
+        let Some(s) = self.find_kind(SectionType::GNU_VERNEED) else {
             return out;
         };
         let data = self.section_data(&s);
@@ -211,7 +212,7 @@ impl<'data> ElfFile<'data> {
     /// Each dynamic symbol's version (by its index in `.dynsym`): none
     /// for local and global (unversioned) symbols.
     pub fn symbol_versions(&self) -> Vec<Option<SymbolVersion<'data>>> {
-        let Some(s) = self.find_kind(SHT_GNU_VERSYM) else {
+        let Some(s) = self.find_kind(SectionType::GNU_VERSYM) else {
             return Vec::new();
         };
         let defs = self.version_definitions();
@@ -249,7 +250,7 @@ impl<'data> ElfFile<'data> {
     /// The `.dynsym` index of the symbol named `name`, found as the loader
     /// finds it: through `.gnu.hash` if there is one, else `.hash`.
     pub fn lookup(&self, name: &[u8]) -> Option<usize> {
-        if self.find_kind(SHT_GNU_HASH).is_some() {
+        if self.find_kind(SectionType::GNU_HASH).is_some() {
             self.gnu_lookup(name)
         } else {
             self.sysv_lookup(name)
@@ -258,12 +259,12 @@ impl<'data> ElfFile<'data> {
 
     /// `name`'s `.dynsym` index, through `.gnu.hash`.
     pub fn gnu_lookup(&self, name: &[u8]) -> Option<usize> {
-        let dynsym = self.find_kind(SHT_DYNSYM)?;
+        let dynsym = self.find_kind(SectionType::DYNSYM)?;
         let symbols = self.symbols(&dynsym);
         let named = |i: usize| symbols.get(i).is_some_and(|s: &Symbol<'_>| s.name == name);
         let e = self.endian();
         {
-            let s = self.find_kind(SHT_GNU_HASH)?;
+            let s = self.find_kind(SectionType::GNU_HASH)?;
             let d = self.section_data(&s);
             let (nbuckets, symoffset, bloom_size, shift) = (
                 read_u32(d, 0, e)?,
@@ -312,11 +313,11 @@ impl<'data> ElfFile<'data> {
 
     /// `name`'s `.dynsym` index, through `.hash`.
     pub fn sysv_lookup(&self, name: &[u8]) -> Option<usize> {
-        let dynsym = self.find_kind(SHT_DYNSYM)?;
+        let dynsym = self.find_kind(SectionType::DYNSYM)?;
         let symbols = self.symbols(&dynsym);
         let named = |i: usize| symbols.get(i).is_some_and(|s: &Symbol<'_>| s.name == name);
         let e = self.endian();
-        let s = self.find_kind(SHT_HASH)?;
+        let s = self.find_kind(SectionType::HASH)?;
         let d = self.section_data(&s);
         let (nbucket, nchain) = (read_u32(d, 0, e)?, read_u32(d, 4, e)?);
         if nbucket == 0 {

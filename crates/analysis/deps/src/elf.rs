@@ -5,8 +5,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use turbonop_elf::ElfFile;
-use turbonop_elf::consts::*;
+use turbonop_elf::Elf;
+use turbonop_elf::{
+    DynamicTag, FileKind, SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index,
+};
+use turbonop_elf_image::ImageFile;
 
 use crate::search::Reject;
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted};
@@ -23,12 +26,14 @@ struct Dynamic {
     interp: Option<String>,
 }
 
-fn dynamic(elf: &ElfFile<'_>) -> Dynamic {
-    let entries = elf.dynamic();
+fn dynamic(elf: &Elf<'_>) -> Dynamic {
+    // (A relocatable object has no dynamic section or segments.)
+    let image = ImageFile::new(*elf).ok();
+    let entries = image.map(|i| i.dynamic()).unwrap_or_default();
     let strtab = entries
         .iter()
-        .find(|d| d.tag == DT_STRTAB)
-        .and_then(|d| elf.vaddr_to_offset(d.value))
+        .find(|d| d.tag == DynamicTag::STRTAB)
+        .and_then(|d| image?.vaddr_to_offset(d.value))
         .and_then(|o| usize::try_from(o).ok());
     let string = |offset: u64| -> String {
         let bytes = strtab
@@ -37,7 +42,7 @@ fn dynamic(elf: &ElfFile<'_>) -> Dynamic {
             .unwrap_or_default();
         String::from_utf8_lossy(bytes.split(|&b| b == 0).next().unwrap_or_default()).into_owned()
     };
-    let list = |tag: u64| -> Vec<String> {
+    let list = |tag: DynamicTag| -> Vec<String> {
         entries
             .iter()
             .filter(|d| d.tag == tag)
@@ -51,36 +56,42 @@ fn dynamic(elf: &ElfFile<'_>) -> Dynamic {
             .take(MAX_DIRS)
             .collect()
     };
-    let interp = elf.segments().find(|s| s.kind == PT_INTERP).and_then(|s| {
-        let start = usize::try_from(s.offset).ok()?;
-        let end = start.checked_add(usize::try_from(s.filesz).ok()?)?;
-        let bytes = elf.data().get(start..end)?;
-        let path = bytes.split(|&b| b == 0).next()?;
-        (!path.is_empty()).then(|| String::from_utf8_lossy(path).into_owned())
-    });
+    let interp = image
+        .iter()
+        .flat_map(ImageFile::segments)
+        .find(|s| s.kind == SegmentType::INTERP)
+        .and_then(|s| {
+            let start = usize::try_from(s.offset).ok()?;
+            let end = start.checked_add(usize::try_from(s.filesz).ok()?)?;
+            let bytes = elf.data().get(start..end)?;
+            let path = bytes.split(|&b| b == 0).next()?;
+            (!path.is_empty()).then(|| String::from_utf8_lossy(path).into_owned())
+        });
     Dynamic {
         needed: entries
             .iter()
-            .filter(|d| d.tag == DT_NEEDED)
+            .filter(|d| d.tag == DynamicTag::NEEDED)
             .map(|d| string(d.value))
             .filter(|s| !s.is_empty())
             .take(1 << 12)
             .collect(),
-        rpath: list(DT_RPATH),
-        runpath: list(DT_RUNPATH),
+        rpath: list(DynamicTag::RPATH),
+        runpath: list(DynamicTag::RUNPATH),
         interp,
     }
 }
 
-fn parsed<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<ElfFile<'c>> {
-    ElfFile::parse(ctx.loaded.get(m)?.as_ref()?.data()).ok()
+fn parsed<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<Elf<'c>> {
+    Elf::parse(ctx.loaded.get(m)?.as_ref()?.data()).ok()
 }
 
 /// Whether module `m` is an executable (not a shared library).
 pub(crate) fn is_executable(ctx: &Ctx<'_>, m: usize) -> bool {
     match ctx.format {
         crate::Format::Elf => parsed(ctx, m).is_some_and(|e| {
-            e.header().kind == ET_EXEC || e.segments().any(|s| s.kind == PT_INTERP)
+            e.header().kind == FileKind::Executable
+                || ImageFile::new(e)
+                    .is_ok_and(|i| i.segments().any(|s| s.kind == SegmentType::INTERP))
         }),
         crate::Format::MachO => crate::macho::is_executable(ctx, m),
         crate::Format::Pe => true,
@@ -389,30 +400,35 @@ struct Symbols {
     undefined: Vec<(String, Option<String>, bool)>,
 }
 
-fn symbols(elf: &ElfFile<'_>) -> Symbols {
+fn symbols(elf: &Elf<'_>) -> Symbols {
     let mut s = Symbols {
         defined: HashMap::new(),
         undefined: Vec::new(),
     };
-    let Some(table) = elf.sections().find(|t| t.kind == SHT_DYNSYM) else {
+    let Some(table) = elf.sections().find(|t| t.kind == SectionType::DYNSYM) else {
         return s;
     };
-    let versions = elf.symbol_versions();
+    let versions = ImageFile::new(*elf)
+        .map(|i| i.symbol_versions())
+        .unwrap_or_default();
     for sym in elf.symbols(&table).into_iter().take(MAX_SYMBOLS) {
-        if sym.name.is_empty() || sym.bind == STB_LOCAL {
+        if sym.name.is_empty() || sym.bind == SymbolBinding::LOCAL {
             continue;
         }
         let name = String::from_utf8_lossy(sym.name).into_owned();
         let v = versions.get(sym.index).copied().flatten();
-        if sym.shndx == u32::from(SHN_UNDEF) {
+        if sym.shndx == section_index::UNDEF {
             s.undefined.push((
                 name,
                 v.map(|v| String::from_utf8_lossy(v.name).into_owned()),
-                sym.bind == STB_WEAK,
+                sym.bind == SymbolBinding::WEAK,
             ));
         } else {
             // (Hidden ones aren't exported: `STV_HIDDEN`, `STV_INTERNAL`.)
-            if matches!(sym.visibility, 1 | 2) {
+            if matches!(
+                sym.visibility,
+                SymbolVisibility::INTERNAL | SymbolVisibility::HIDDEN
+            ) {
                 continue;
             }
             s.defined.entry(name).or_default().push((

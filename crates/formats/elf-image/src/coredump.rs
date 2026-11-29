@@ -23,21 +23,9 @@ use alloc::vec::Vec;
 
 use turbonop_core::Endian;
 
-use crate::consts::{EM_386, EM_AARCH64, EM_ARM, EM_X86_64, PT_LOAD, PT_NOTE};
-use crate::{Class, ElfFile, Note};
+use turbonop_elf::{Class, FileKind, Machine, Note, SegmentType, note_type};
 
-pub const NT_PRSTATUS: u32 = 1;
-pub const NT_PRFPREG: u32 = 2;
-pub const NT_PRPSINFO: u32 = 3;
-pub const NT_TASKSTRUCT: u32 = 4;
-pub const NT_AUXV: u32 = 6;
-pub const NT_SIGINFO: u32 = 0x5349_4749;
-pub const NT_FILE: u32 = 0x4649_4C45;
-pub const NT_PRXFPREG: u32 = 0x46E6_2B7F;
-pub const NT_X86_XSTATE: u32 = 0x202;
-pub const NT_ARM_VFP: u32 = 0x400;
-pub const NT_ARM_TLS: u32 = 0x401;
-pub const NT_ARM_PAC_MASK: u32 = 0x406;
+use crate::ImageFile;
 
 /// A thread's general registers, as its architecture's `elf_gregset_t`
 /// holds them.
@@ -191,35 +179,36 @@ pub struct MappedFile<'d> {
 /// A core file.
 #[derive(Clone, Debug)]
 pub struct CoreFile<'d> {
-    elf: ElfFile<'d>,
+    image: ImageFile<'d>,
     notes: Vec<Note<'d>>,
 }
 
 impl<'d> CoreFile<'d> {
-    /// The core file `elf` is, if it is one.
-    pub fn new(elf: ElfFile<'d>) -> Option<CoreFile<'d>> {
-        if elf.header().kind != crate::consts::ET_CORE {
+    /// The core file `image` is, if it is one.
+    pub fn new(image: ImageFile<'d>) -> Option<CoreFile<'d>> {
+        if image.header().kind != FileKind::Core {
             return None;
         }
         let mut notes = Vec::new();
-        for s in elf.segments().filter(|s| s.kind == PT_NOTE) {
+        for s in image.segments().filter(|s| s.kind == SegmentType::NOTE) {
             let (Ok(start), Ok(len)) = (usize::try_from(s.offset), usize::try_from(s.filesz))
             else {
                 continue;
             };
             let Some(data) = start
                 .checked_add(len)
-                .and_then(|end| elf.data().get(start..end))
+                .and_then(|end| image.data().get(start..end))
             else {
                 continue;
             };
-            notes.extend(elf.notes(data));
+            notes.extend(image.notes(data));
         }
-        Some(CoreFile { elf, notes })
+        Some(CoreFile { image, notes })
     }
 
-    pub fn elf(&self) -> &ElfFile<'d> {
-        &self.elf
+    /// The image the core file is.
+    pub fn image(&self) -> &ImageFile<'d> {
+        &self.image
     }
 
     /// Every note, in order.
@@ -237,13 +226,13 @@ impl<'d> CoreFile<'d> {
     /// kernel didn't dump them), by address.
     pub fn memory(&self) -> Vec<(u64, &'d [u8])> {
         let mut out: Vec<(u64, &'d [u8])> = self
-            .elf
+            .image
             .segments()
-            .filter(|s| s.kind == PT_LOAD && s.filesz > 0)
+            .filter(|s| s.kind == SegmentType::LOAD && s.filesz > 0)
             .filter_map(|s| {
                 let start = usize::try_from(s.offset).ok()?;
                 let len = usize::try_from(s.filesz.min(s.memsz)).ok()?;
-                let data = self.elf.data().get(start..start.checked_add(len)?)?;
+                let data = self.image.data().get(start..start.checked_add(len)?)?;
                 Some((s.vaddr, data))
             })
             .collect();
@@ -255,7 +244,7 @@ impl<'d> CoreFile<'d> {
     pub fn threads(&self) -> Vec<CoreThread<'d>> {
         let mut out: Vec<CoreThread<'d>> = Vec::new();
         for n in &self.notes {
-            if n.kind == NT_PRSTATUS && n.name == b"CORE" {
+            if n.kind == note_type::PRSTATUS && n.name == b"CORE" {
                 if let Some(status) = self.prstatus(n.desc) {
                     out.push(CoreThread {
                         status,
@@ -273,9 +262,9 @@ impl<'d> CoreFile<'d> {
 
     /// The process's information.
     pub fn process_info(&self) -> Option<ProcessInfo<'d>> {
-        let d = self.note(NT_PRPSINFO)?;
+        let d = self.note(note_type::PRPSINFO)?;
         let r = self.reader(d);
-        let wide = self.elf.class() == Class::Elf64;
+        let wide = self.image.class() == Class::Elf64;
         // (32-bit kernels' uid and gid are 16 bits, ARM's and i386's.)
         let (flag, uid, gid, ids, fname) = if wide {
             (r.u64(8)?, r.u32(16)?, r.u32(20)?, 24, 40)
@@ -311,7 +300,7 @@ impl<'d> CoreFile<'d> {
 
     /// The signal that ended the process.
     pub fn siginfo(&self) -> Option<SigInfo> {
-        let d = self.note(NT_SIGINFO)?;
+        let d = self.note(note_type::SIGINFO)?;
         let r = self.reader(d);
         let signo = r.i32(0)?;
         // SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGSEGV: a fault address, after
@@ -319,7 +308,7 @@ impl<'d> CoreFile<'d> {
         let faults = matches!(signo, 4 | 5 | 7 | 8 | 11);
         let addr = if !faults {
             None
-        } else if self.elf.class() == Class::Elf64 {
+        } else if self.image.class() == Class::Elf64 {
             r.u64(16)
         } else {
             r.u32(12).map(u64::from)
@@ -334,7 +323,7 @@ impl<'d> CoreFile<'d> {
 
     /// The auxiliary vector: its (type, value) pairs, to `AT_NULL`.
     pub fn auxv(&self) -> Vec<(u64, u64)> {
-        let Some(d) = self.note(NT_AUXV) else {
+        let Some(d) = self.note(note_type::AUXV) else {
             return Vec::new();
         };
         let r = self.reader(d);
@@ -353,7 +342,7 @@ impl<'d> CoreFile<'d> {
 
     /// The files mapped (`NT_FILE`), in its order.
     pub fn files(&self) -> Vec<MappedFile<'d>> {
-        let Some(d) = self.note(NT_FILE) else {
+        let Some(d) = self.note(note_type::FILE) else {
             return Vec::new();
         };
         let r = self.reader(d);
@@ -394,15 +383,15 @@ impl<'d> CoreFile<'d> {
     /// ARM64's pointer authentication masks (`NT_ARM_PAC_MASK`): the bits
     /// of a data address, and of a code address, that hold its code.
     pub fn pac_masks(&self) -> Option<(u64, u64)> {
-        let r = self.reader(self.note(NT_ARM_PAC_MASK)?);
+        let r = self.reader(self.note(note_type::ARM_PAC_MASK)?);
         Some((r.u64(0)?, r.u64(8)?))
     }
 
     /// A thread's status note (`NT_PRSTATUS`), by the file's architecture.
     pub fn prstatus(&self, d: &[u8]) -> Option<PrStatus> {
         let r = self.reader(d);
-        let machine = self.elf.header().machine;
-        let wide = self.elf.class() == Class::Elf64;
+        let machine = self.image.header().machine;
+        let wide = self.image.class() == Class::Elf64;
         // The header: pr_info (3 ints), pr_cursig (a short, padded), the
         // signal sets (longs), four IDs (ints), four timevals (two longs
         // each), then the registers.
@@ -412,28 +401,28 @@ impl<'d> CoreFile<'d> {
             (u64::from(r.u32(16)?), u64::from(r.u32(20)?), 24, 72)
         };
         let (registers, size) = match machine {
-            EM_X86_64 => {
+            Machine::X86_64 => {
                 let mut g = [0u64; 27];
                 for (i, v) in g.iter_mut().enumerate() {
                     *v = r.u64(regs + 8 * i)?;
                 }
                 (GeneralRegisters::X64(g), 27 * 8)
             }
-            EM_AARCH64 => {
+            Machine::AARCH64 => {
                 let mut g = [0u64; 34];
                 for (i, v) in g.iter_mut().enumerate() {
                     *v = r.u64(regs + 8 * i)?;
                 }
                 (GeneralRegisters::Arm64(g), 34 * 8)
             }
-            EM_386 => {
+            Machine::I386 => {
                 let mut g = [0u32; 17];
                 for (i, v) in g.iter_mut().enumerate() {
                     *v = r.u32(regs + 4 * i)?;
                 }
                 (GeneralRegisters::X86(g), 17 * 4)
             }
-            EM_ARM => {
+            Machine::ARM => {
                 let mut g = [0u32; 18];
                 for (i, v) in g.iter_mut().enumerate() {
                     *v = r.u32(regs + 4 * i)?;
@@ -461,8 +450,8 @@ impl<'d> CoreFile<'d> {
     fn reader<'a>(&self, d: &'a [u8]) -> Reader<'a> {
         Reader {
             d,
-            endian: self.elf.endian(),
-            wide: self.elf.class() == Class::Elf64,
+            endian: self.image.endian(),
+            wide: self.image.class() == Class::Elf64,
         }
     }
 }
@@ -514,7 +503,10 @@ pub fn arm_vfp_registers(d: &[u8], endian: Endian) -> Option<([u64; 32], u32)> {
 /// Whether a note is one of a thread's (following its `NT_PRSTATUS`).
 fn is_thread_note(n: &Note<'_>) -> bool {
     match n.name {
-        b"CORE" => matches!(n.kind, NT_PRFPREG | NT_TASKSTRUCT) || n.kind == NT_PRXFPREG,
+        b"CORE" => {
+            matches!(n.kind, note_type::PRFPREG | note_type::TASKSTRUCT)
+                || n.kind == note_type::PRXFPREG
+        }
         b"LINUX" => true,
         _ => false,
     }

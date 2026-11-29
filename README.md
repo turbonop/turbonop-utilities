@@ -40,7 +40,9 @@ Each tool is released on its own, with tags named for it
 | `crates/formats/archive` (`turbonop-archive`) | `ar` archives (`.lib`, `.a`) in their GNU, Microsoft, and BSD forms, and thin archives: members, long names, symbol tables |
 | `crates/formats/coff` (`turbonop-coff`) | COFF's definitions (machines, flags, storage classes, COMDAT selections, relocation types) and what PE images and COFF objects share: file header, section table, symbol and string tables, relocations; which kind of COFF file a file is |
 | `crates/formats/coff-object` (`turbonop-coff-object`) | COFF objects, regular and big-obj: read in place, and an editable model written back byte for byte; short import objects; Visual C++ LTCG (`/GL`) objects' IL |
-| `crates/formats/elf` (`turbonop-elf`) | ELF files of either class and byte order: headers (extended numbering), segments, sections, symbols, notes and build IDs, relocations, `.eh_frame`/`.eh_frame_hdr` |
+| `crates/formats/elf` (`turbonop-elf`) | ELF's definitions (machines, file kinds, section and segment types, symbol bindings and types, dynamic tags, flags, each machine's relocation types) and what every kind of ELF file shares, of either class and byte order: header (extended numbering), sections, symbols, notes and build IDs, relocations, groups, `.eh_frame`; which kind of ELF file a file is |
+| `crates/formats/elf-image` (`turbonop-elf-image`) | ELF images (executables, shared objects, core files): segments, the dynamic section, virtual address mapping, RELR, symbol versions and hash lookups, and core files' threads, registers, memory, and mapped files |
+| `crates/formats/elf-object` (`turbonop-elf-object`) | ELF relocatable objects: read in place (with the layout a linker would give their sections), and an editable model written back byte for byte, of either class and byte order (CREL included) |
 | `crates/formats/etl` (`turbonop-etl`) | Reader for Windows event trace log (ETL) files |
 | `crates/formats/image` (`turbonop-image`) | A format-independent view of executables and objects: architecture, sections, debug identity |
 | `crates/formats/linkerlog` (`turbonop-linkerlog`) | The MSVC linker's `/VERBOSE` output: why each library member was linked, what `/OPT:REF` discarded and `/OPT:ICF` folded |
@@ -215,7 +217,8 @@ catch-all fallbacks, table entries charged to the symbols they describe),
 with its bugs classified and not copied (see `crates/analysis/size/src/elf.rs`).
 `testdata/elf` holds clang/ld.lld output for x86-64, i386, AArch64 (both
 byte orders), and big-endian ARM, built by `tools/elf/build.cmd` with the
-`llvm-readobj` dumps that `turbonop-elf` is checked against field by field.
+`llvm-readobj` dumps that `turbonop-elf` and `turbonop-elf-image` are
+checked against field by field.
 
 ## License
 

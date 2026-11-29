@@ -51,10 +51,13 @@
 //! the name of `$SG12345` and its place in the section don't count, its
 //! bytes do.
 
+use turbonop_coff::relocation::{amd64, i386};
+use turbonop_coff::{Machine, StorageClass};
+
 use super::Unfoldable;
 use super::units::{Facts, Unit, is_debug, weak_default};
 use crate::hash::H128;
-use turbonop_coff_object::{Aux, Object, SectionId, SectionNumber, SymbolId, storage_class};
+use turbonop_coff_object::{Aux, Object, SectionId, SectionNumber, SymbolId};
 use turbonop_hash::Map as HashMap;
 
 /// A relocation that refers to a local: its section, offset, and type.
@@ -136,9 +139,6 @@ const IMAGE_SCN_LNK_REMOVE: u32 = 0x0000_0800;
 const IMAGE_SCN_LNK_COMDAT: u32 = 0x0000_1000;
 const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 
-const AMD64: u16 = 0x8664;
-const I386: u16 = 0x014C;
-
 /// Sections whose entries each run, or are each a thing: never copied.
 const REGISTRATIONS: &[&[u8]] = &[b".CRT$", b".rtc$", b".tls", b".00cfg"];
 
@@ -148,14 +148,11 @@ fn show(b: &[u8]) -> String {
 
 /// The width and in-place addend of a relocation of `kind` at `at` in
 /// `data`, for the machines whose relocations are read: x64 and x86.
-fn addend(machine: u16, kind: u16, data: &[u8], at: usize) -> Option<(usize, i64)> {
+fn addend(machine: Machine, kind: u16, data: &[u8], at: usize) -> Option<(usize, i64)> {
     let width = match (machine, kind) {
-        // ADDR64.
-        (AMD64, 1) => 8,
-        // ADDR32, ADDR32NB, REL32 to REL32_5, SECREL.
-        (AMD64, 2..=9 | 0xB) => 4,
-        // DIR32, DIR32NB, SECREL, REL32.
-        (I386, 6 | 7 | 0xB | 0x14) => 4,
+        (Machine::AMD64, amd64::ADDR64) => 8,
+        (Machine::AMD64, amd64::ADDR32..=amd64::REL32_5 | amd64::SECREL) => 4,
+        (Machine::I386, i386::DIR32 | i386::DIR32NB | i386::SECREL | i386::REL32) => 4,
         _ => return None,
     };
     let b = data.get(at..at + width)?;
@@ -203,7 +200,7 @@ pub(super) fn analyze(
     let is_local = |s: SymbolId| {
         object
             .symbol(s)
-            .is_some_and(|t| !t.is_external() && t.storage_class != storage_class::WEAK_EXTERNAL)
+            .is_some_and(|t| !t.is_external() && t.storage_class != StorageClass::WEAK_EXTERNAL)
     };
     let name_of = |s: SymbolId| {
         object
@@ -703,7 +700,7 @@ impl<'o, 'd> Pieces<'o, 'd> {
                 format!(
                     "refers to {} by a relocation of type {kind:#x} (machine {:#x})",
                     show(label),
-                    object.machine
+                    object.machine.0
                 ),
             ));
         };
@@ -836,7 +833,7 @@ pub(super) fn references(object: &Object<'_>, facts: &Facts, k: usize) -> u128 {
     let mut names: Vec<&[u8]> = Vec::new();
     let mut add = |s: SymbolId| {
         if let Some(t) = object.symbol(s)
-            && (t.is_external() || t.storage_class == storage_class::WEAK_EXTERNAL)
+            && (t.is_external() || t.storage_class == StorageClass::WEAK_EXTERNAL)
         {
             names.push(t.name.as_bytes());
         }

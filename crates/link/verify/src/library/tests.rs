@@ -3,11 +3,11 @@
 //! folds would (correctly, and broken in each way the checks look for),
 //! and archived again by a small Microsoft-dialect writer here.
 
+use turbonop_coff::{Machine, StorageClass, weak_search};
+
 use super::*;
 use std::borrow::Cow;
-use turbonop_coff_object::{
-    Aux, Object, SectionNumber, Symbol, SymbolId, storage_class, weak_search,
-};
+use turbonop_coff_object::{Aux, Object, SectionNumber, Symbol, SymbolId};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -174,7 +174,7 @@ fn anchoring(data: &[u8], anchor: &[u8]) -> Vec<u8> {
         0,
         SectionNumber::Undefined,
         0,
-        storage_class::EXTERNAL,
+        StorageClass::EXTERNAL,
     ));
     o.write().unwrap()
 }
@@ -194,7 +194,7 @@ fn unit_sections(o: &Object<'_>, leader: &[u8]) -> Vec<usize> {
         let before = out.len();
         for sym in &o.symbols {
             if let (Some(id), Some(d)) = (sym.section.id(), sym.section_definition())
-                && d.selection == turbonop_coff_object::comdat_select::ASSOCIATIVE
+                && d.selection == turbonop_coff::ComdatSelection::ASSOCIATIVE
                 && d.number.is_some_and(|n| out.contains(&n.index()))
                 && !out.contains(&id.index())
             {
@@ -251,12 +251,12 @@ fn without(data: &[u8], leaders: &[&[u8]], weak: bool, anchor: Option<&[u8]>) ->
                 0,
                 SectionNumber::Undefined,
                 0,
-                storage_class::EXTERNAL,
+                StorageClass::EXTERNAL,
             ));
             let s = &mut o.symbols[i];
             s.section = SectionNumber::Undefined;
             s.value = 0;
-            s.storage_class = storage_class::WEAK_EXTERNAL;
+            s.storage_class = StorageClass::WEAK_EXTERNAL;
             s.aux = Aux::WeakExternal(turbonop_coff_object::WeakExternal {
                 tag: alt,
                 search: weak_search::NOLIBRARY,
@@ -278,7 +278,7 @@ fn without(data: &[u8], leaders: &[&[u8]], weak: bool, anchor: Option<&[u8]>) ->
             0,
             SectionNumber::Undefined,
             0,
-            storage_class::EXTERNAL,
+            StorageClass::EXTERNAL,
         ));
     }
     o.write().unwrap()
@@ -338,7 +338,7 @@ fn synthesized(data: &[u8], leaders: &[&[u8]], rename: bool, anchor: &[u8]) -> V
         0,
         SectionNumber::Absolute,
         0,
-        storage_class::EXTERNAL,
+        StorageClass::EXTERNAL,
     ));
     o.write().unwrap()
 }
@@ -612,8 +612,8 @@ fn another_selection_is_caught() {
         .iter_mut()
         .filter_map(|s| s.section_definition_mut())
     {
-        if d.selection == turbonop_coff_object::comdat_select::ANY {
-            d.selection = turbonop_coff_object::comdat_select::LARGEST;
+        if d.selection == turbonop_coff::ComdatSelection::ANY {
+            d.selection = turbonop_coff::ComdatSelection::LARGEST;
         }
     }
     m[s].1 = o.write().unwrap();
@@ -735,7 +735,7 @@ fn changes_to_an_original_members_other_parts_are_caught() {
         0,
         SectionNumber::Undefined,
         0,
-        storage_class::EXTERNAL,
+        StorageClass::EXTERNAL,
     ));
     let drectve = o
         .sections
@@ -803,11 +803,11 @@ fn aliased(data: &[u8], leaders: &[&[u8]], default: &[u8], anchor: &[u8]) -> Vec
         0,
         SectionNumber::Undefined,
         0,
-        storage_class::EXTERNAL,
+        StorageClass::EXTERNAL,
     ));
     for l in leaders {
         let s = o.symbols.iter_mut().find(|s| s.name == *l).unwrap();
-        s.storage_class = storage_class::WEAK_EXTERNAL;
+        s.storage_class = StorageClass::WEAK_EXTERNAL;
         s.aux = Aux::WeakExternal(turbonop_coff_object::WeakExternal {
             tag,
             search: weak_search::ALIAS,
@@ -818,7 +818,7 @@ fn aliased(data: &[u8], leaders: &[&[u8]], default: &[u8], anchor: &[u8]) -> Vec
             0,
             SectionNumber::Undefined,
             0x20,
-            storage_class::EXTERNAL,
+            StorageClass::EXTERNAL,
         ));
     }
     renumber_tables(&mut o, &before, None);
@@ -834,7 +834,7 @@ fn with_legacy_alias_default(data: &[u8]) -> Vec<u8> {
         0,
         SectionNumber::Absolute,
         0,
-        storage_class::EXTERNAL,
+        StorageClass::EXTERNAL,
     ));
     o.write().unwrap()
 }
@@ -909,7 +909,7 @@ fn renewed(data: &[u8]) -> Vec<u8> {
     let mut o = o.into_owned();
     for s in &mut o.symbols {
         if s.is_external() && s.name == LEGACY_ALIAS_DEFAULT {
-            s.name = alias_default(0x8664).to_vec().into();
+            s.name = alias_default(Machine::AMD64).to_vec().into();
             s.section = SectionNumber::Undefined;
         }
     }
@@ -918,14 +918,20 @@ fn renewed(data: &[u8]) -> Vec<u8> {
 
 #[test]
 fn the_alias_default_is_the_engines() {
-    for machine in [0x14C, 0x8664, 0xAA64, 0xA641, 0x1C4] {
+    for machine in [
+        Machine::I386,
+        Machine::AMD64,
+        Machine::ARM64,
+        Machine::ARM64EC,
+        Machine::ARMNT,
+    ] {
         assert_eq!(
             alias_default(machine),
             turbonop_fold::rewrite::alias_default(machine)
         );
     }
-    assert_eq!(alias_default(0x14C), b"___ImageBase");
-    assert_eq!(alias_default(0x8664), b"__ImageBase");
+    assert_eq!(alias_default(Machine::I386), b"___ImageBase");
+    assert_eq!(alias_default(Machine::AMD64), b"__ImageBase");
     assert_eq!(
         LEGACY_ALIAS_DEFAULT,
         turbonop_fold::rewrite::LEGACY_ALIAS_DEFAULT
@@ -935,7 +941,7 @@ fn the_alias_default_is_the_engines() {
 #[test]
 fn the_engines_alias_fold_passes_preserve_exactly() {
     let lib = fixture("verify.lib");
-    let m = folded_with_aliases(alias_default(0x8664));
+    let m = folded_with_aliases(alias_default(Machine::AMD64));
     let r = verify_with(&lib, &archive(&m, Some(engine_index(&m))), Pull::Preserve);
     fails(&r, &[]);
     assert_eq!(r.checked_count("COMDATs moved out of original members"), 5);
@@ -973,7 +979,7 @@ fn the_old_form_and_its_renewal_pass() {
 #[test]
 fn aliases_of_both_defaults_are_caught() {
     let lib = fixture("verify.lib");
-    let mut m = folded_with_aliases(alias_default(0x8664));
+    let mut m = folded_with_aliases(alias_default(Machine::AMD64));
     let c = find(&m, b"c.obj");
     let orig = members();
     let c0 = find(&orig, b"c.obj");
@@ -999,7 +1005,7 @@ fn an_alias_with_another_default_is_caught() {
 #[test]
 fn an_alias_no_anchored_member_defines_is_caught() {
     let lib = fixture("verify.lib");
-    let mut m = folded_with_aliases(alias_default(0x8664));
+    let mut m = folded_with_aliases(alias_default(Machine::AMD64));
     // a.obj keeps its aliases but anchors no member that defines them.
     let a = find(&m, b"a.obj");
     let orig = members();
@@ -1007,7 +1013,7 @@ fn an_alias_no_anchored_member_defines_is_caught() {
     m[a].1 = aliased(
         &orig[a0].1,
         &[SHARED_ADD, TWICE],
-        alias_default(0x8664),
+        alias_default(Machine::AMD64),
         b"__turbolib$anchor$9",
     );
     let r = verify_with(&lib, &archive(&m, Some(engine_index(&m))), Pull::Preserve);

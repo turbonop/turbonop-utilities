@@ -129,3 +129,22 @@ pub mod weak_search {
     /// is defined, and the symbol doesn't pull a member in.
     pub const ANTI_DEPENDENCY: u32 = 4;
 }
+
+/// Hexadecimal formatting shows the value (`{:#x}`), as of the number.
+macro_rules! hex {
+    ($($t:ty),*) => {$(
+        impl core::fmt::LowerHex for $t {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                core::fmt::LowerHex::fmt(&self.0, f)
+            }
+        }
+
+        impl core::fmt::UpperHex for $t {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                core::fmt::UpperHex::fmt(&self.0, f)
+            }
+        }
+    )*};
+}
+
+hex!(StorageClass, ComdatSelection, crate::Machine);

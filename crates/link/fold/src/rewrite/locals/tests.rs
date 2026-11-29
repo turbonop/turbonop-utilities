@@ -1,11 +1,13 @@
 //! `--locals=copy`'s analysis on objects made here: what a unit reaches,
 //! what can be copied, and the structural identity.
 
+use turbonop_coff::{ComdatSelection, Machine};
+
 use super::super::units::{self, Mode, find_with};
 use super::*;
 use std::borrow::Cow;
 use turbonop_coff_object::{
-    File, Name, Relocation, Section, SectionData, SectionDefinition, Symbol, comdat_select,
+    File, Name, Relocation, Section, SectionData, SectionDefinition, Symbol,
 };
 
 const COPY: Mode = Mode {
@@ -44,17 +46,17 @@ pub(crate) fn comdat(
         0,
         SectionNumber::Section(id),
         0,
-        storage_class::STATIC,
+        StorageClass::STATIC,
     );
     s.aux = Aux::Section(SectionDefinition {
-        selection: comdat_select::ANY,
+        selection: ComdatSelection::ANY,
         ..Default::default()
     });
     o.push_symbol(s);
     let class = if external {
-        storage_class::EXTERNAL
+        StorageClass::EXTERNAL
     } else {
-        storage_class::STATIC
+        StorageClass::STATIC
     };
     let f = o.push_symbol(Symbol::new(
         Name::new(name.to_vec()),
@@ -93,7 +95,7 @@ pub(crate) fn data(
         0,
         SectionNumber::Section(id),
         0,
-        storage_class::STATIC,
+        StorageClass::STATIC,
     );
     s.aux = Aux::Section(SectionDefinition::default());
     o.push_symbol(s);
@@ -103,7 +105,7 @@ pub(crate) fn data(
             0,
             SectionNumber::Section(id),
             0,
-            storage_class::STATIC,
+            StorageClass::STATIC,
         ));
     }
     let sym = o.push_symbol(Symbol::new(
@@ -111,14 +113,14 @@ pub(crate) fn data(
         at,
         SectionNumber::Section(id),
         0,
-        storage_class::STATIC,
+        StorageClass::STATIC,
     ));
     o.push_symbol(Symbol::new(
         Name::new(b"$after".to_vec()),
         end,
         SectionNumber::Section(id),
         0,
-        storage_class::STATIC,
+        StorageClass::STATIC,
     ));
     sym
 }
@@ -132,10 +134,10 @@ pub(crate) fn reloc(o: &mut Object<'_>, section: SectionId, offset: u32, symbol:
 }
 
 pub(crate) fn build(f: impl FnOnce(&mut Object<'static>)) -> Vec<u8> {
-    build_for(0x8664, f)
+    build_for(Machine::AMD64, f)
 }
 
-fn build_for(machine: u16, f: impl FnOnce(&mut Object<'static>)) -> Vec<u8> {
+fn build_for(machine: Machine, f: impl FnOnce(&mut Object<'static>)) -> Vec<u8> {
     let mut o = Object::new(turbonop_coff_object::Format::Regular, machine);
     f(&mut o);
     o.sync_section_definitions();
@@ -257,7 +259,7 @@ fn code_and_section_symbols_outside_comdats_are_never_copied() {
 
 #[test]
 fn other_machines_relocations_are_not_read() {
-    let d = build_for(0xAA64, |o| {
+    let d = build_for(Machine::ARM64, |o| {
         let (text, _) = comdat(o, b"f", true, vec![0; 8]);
         let s = data(o, b".rdata", RDATA, b"$SG1", 0, b"x\0", 0);
         // ARM64's PAGEBASE_REL21.
@@ -345,10 +347,10 @@ fn registration_sections_are_never_copied() {
             0,
             SectionNumber::Section(id),
             0,
-            storage_class::STATIC,
+            StorageClass::STATIC,
         );
         s.aux = Aux::Section(SectionDefinition {
-            selection: comdat_select::ANY,
+            selection: ComdatSelection::ANY,
             ..Default::default()
         });
         o.push_symbol(s);
@@ -357,7 +359,7 @@ fn registration_sections_are_never_copied() {
             0,
             SectionNumber::Section(id),
             0,
-            storage_class::STATIC,
+            StorageClass::STATIC,
         ));
         reloc(o, text, 3, r);
     });
@@ -386,10 +388,10 @@ fn debug_information_that_names_a_local_outside_holds_a_unit_back() {
             0,
             SectionNumber::Section(debug),
             0,
-            storage_class::STATIC,
+            StorageClass::STATIC,
         );
         ds.aux = Aux::Section(SectionDefinition {
-            selection: comdat_select::ASSOCIATIVE,
+            selection: ComdatSelection::ASSOCIATIVE,
             number: Some(text),
             ..Default::default()
         });
@@ -414,7 +416,7 @@ fn a_local_of_a_unit_with_external_symbols_is_never_copied() {
             1,
             SectionNumber::Section(gtext),
             0,
-            storage_class::LABEL,
+            StorageClass::LABEL,
         ));
         reloc(o, text, 1, label);
     });
@@ -439,7 +441,7 @@ fn references_name_what_a_copy_needs_resolved() {
                 0,
                 SectionNumber::Undefined,
                 0x20,
-                storage_class::EXTERNAL,
+                StorageClass::EXTERNAL,
             ));
             reloc(o, text, 1, x);
             let (htext, h) = comdat(o, b"h", false, vec![0xE8, 0, 0, 0, 0]);
@@ -450,7 +452,7 @@ fn references_name_what_a_copy_needs_resolved() {
                     0,
                     SectionNumber::Undefined,
                     0x20,
-                    storage_class::EXTERNAL,
+                    StorageClass::EXTERNAL,
                 ));
                 reloc(o, htext, 1, y);
             }

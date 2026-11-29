@@ -19,14 +19,14 @@
 //! what it reaches: [`locals`](super::locals) says which, and its identity
 //! is then of its code with what it reaches, by content.
 
+use turbonop_coff::{ComdatSelection, StorageClass};
+
 use super::Unfoldable;
 use super::locals::{self, Edge, Piece};
 use super::tables::{self, Tables};
 use crate::hash::H128;
 use std::borrow::Cow;
-use turbonop_coff_object::{
-    Aux, Object, SectionData, SectionId, SectionNumber, SymbolId, comdat_select, storage_class,
-};
+use turbonop_coff_object::{Aux, Object, SectionData, SectionId, SectionNumber, SymbolId};
 
 /// One fold unit of a member (`'a`: the member's bytes, whose names it
 /// borrows).
@@ -42,7 +42,7 @@ pub struct Unit<'a> {
     /// The external symbols among them, by name.
     pub externals: Vec<Cow<'a, [u8]>>,
     /// The leader's selection.
-    pub selection: u8,
+    pub selection: ComdatSelection,
     /// The bytes of its sections (data, relocations, and line numbers),
     /// as the object stores them.
     pub size: u64,
@@ -362,11 +362,11 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
     let mut facts = Facts::default();
 
     // Each section's definition: its section symbol's auxiliary record.
-    let mut selection = vec![0u8; n];
+    let mut selection = vec![ComdatSelection(0); n];
     let mut associated: Vec<Option<SectionId>> = vec![None; n];
     let mut checksum = vec![0u32; n];
     for s in &object.symbols {
-        if s.storage_class == storage_class::STATIC
+        if s.storage_class == StorageClass::STATIC
             && let (SectionNumber::Section(id), Aux::Section(d)) = (s.section, &s.aux)
             && id.index() < n
             && object.sections[id.index()].characteristics & IMAGE_SCN_LNK_COMDAT != 0
@@ -425,7 +425,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
             match s.name.as_bytes() {
                 b"@feat.00" => facts.feat00 = Some(s.value),
                 b"@comp.id" => facts.comp_id = Some(s.value),
-                name if name.starts_with(b"@") && s.storage_class == storage_class::STATIC => {
+                name if name.starts_with(b"@") && s.storage_class == StorageClass::STATIC => {
                     facts.markers.push((name.to_vec(), s.value));
                 }
                 _ => {}
@@ -433,7 +433,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
         }
     }
     let mut env = H128::new();
-    env.u64(u64::from(object.machine));
+    env.u64(u64::from(object.machine.0));
     env.u64(facts.feat00.map_or(u64::MAX, u64::from));
     for (name, value) in &facts.markers {
         env.u64(name.len() as u64);
@@ -469,11 +469,11 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
         let mut at = id;
         for _ in 0..=n {
             match selection[at] {
-                comdat_select::ANY
-                | comdat_select::SAME_SIZE
-                | comdat_select::EXACT_MATCH
-                | comdat_select::LARGEST => return Some(at),
-                comdat_select::ASSOCIATIVE => at = associated[at]?.index(),
+                ComdatSelection::ANY
+                | ComdatSelection::SAME_SIZE
+                | ComdatSelection::EXACT_MATCH
+                | ComdatSelection::LARGEST => return Some(at),
+                ComdatSelection::ASSOCIATIVE => at = associated[at]?.index(),
                 _ => return None,
             }
             if at >= n {
@@ -605,7 +605,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
                 && (here.is_some() || there.is_some())
                 && !(here.is_some() && here == there)
                 && !target.is_external()
-                && target.storage_class != storage_class::WEAK_EXTERNAL
+                && target.storage_class != StorageClass::WEAK_EXTERNAL
             {
                 local_refs.push((i as u32, ri as u32));
             }
@@ -614,7 +614,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
                     "{} refers to {} (storage class {}, in {})",
                     show(sec.name.as_bytes()),
                     show(target.name.as_bytes()),
-                    target.storage_class,
+                    target.storage_class.0,
                     target
                         .section
                         .id()
@@ -626,12 +626,12 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
                 (Some(a), Some(b)) if a == b => {}
                 (Some(a), _) => {
                     // Out of the unit: only by an external's name.
-                    if target.storage_class == storage_class::WEAK_EXTERNAL
+                    if target.storage_class == StorageClass::WEAK_EXTERNAL
                         && weak_default(object, target).is_none()
                     {
                         reasons.hard(a, Unfoldable::WeakExternalReference, what);
                     } else if !target.is_external()
-                        && target.storage_class != storage_class::WEAK_EXTERNAL
+                        && target.storage_class != StorageClass::WEAK_EXTERNAL
                     {
                         reasons.local(a, Unfoldable::LocalReference, what);
                     }
@@ -723,7 +723,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
             let mut names: Vec<&[u8]> = u.externals.iter().map(AsRef::as_ref).collect();
             names.sort_unstable();
             let mut h = H128::new();
-            h.u64(u64::from(u.selection));
+            h.u64(u64::from(u.selection.0));
             for n in names {
                 h.u64(n.len() as u64);
                 h.bytes(n);
@@ -844,7 +844,7 @@ pub fn weak_default<'o>(
     object: &'o Object<'_>,
     symbol: &turbonop_coff_object::Symbol<'_>,
 ) -> Option<(u32, &'o [u8])> {
-    if symbol.storage_class != storage_class::WEAK_EXTERNAL {
+    if symbol.storage_class != StorageClass::WEAK_EXTERNAL {
         return None;
     }
     let Aux::WeakExternal(w) = &symbol.aux else {
@@ -878,7 +878,7 @@ fn code(
     places: Option<&[Edge]>,
 ) -> u128 {
     let mut h = H128::new();
-    h.u64(u64::from(unit.selection));
+    h.u64(u64::from(unit.selection.0));
     h.u64(u64::from(checksum[unit.leader.index()]));
     let position = |id: SymbolId| unit.symbols.binary_search(&id).ok();
     let section_position = |id: SectionId| unit.sections.iter().position(|&s| s == id);
@@ -931,7 +931,7 @@ fn code(
                 .and_then(section_position)
                 .map_or(u64::MAX, |p| p as u64),
         );
-        h.u64(u64::from(s.storage_class) | u64::from(s.kind) << 8);
+        h.u64(u64::from(s.storage_class.0) | u64::from(s.kind) << 8);
         if s.is_external() {
             let name = s.name.as_bytes();
             h.u64(name.len() as u64);

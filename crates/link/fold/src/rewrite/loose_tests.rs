@@ -140,7 +140,7 @@ fn select_any_under_preserve_keeps_copies_that_refer_to_other_names() {
 
 /// An object with one COMDAT `f` of `selection` holding `code`, with
 /// `checksum` in its definition.
-fn selected(selection: u8, code: Vec<u8>, checksum: u32) -> Vec<u8> {
+fn selected(selection: ComdatSelection, code: Vec<u8>, checksum: u32) -> Vec<u8> {
     build(|o| {
         let (text, _) = comdat(o, b"f", true, code);
         for s in &mut o.symbols {
@@ -175,8 +175,8 @@ fn each_selection_by_its_rule() {
     let relaxed = |fold| options(fold, Locals::Keep, Pull::Relaxed);
     // ANY: the first, or the largest.
     let any = pair(
-        selected(comdat_select::ANY, vec![0x90, 0xC3], 0),
-        selected(comdat_select::ANY, vec![0x90, 0x90, 0x90, 0xC3], 0),
+        selected(ComdatSelection::ANY, vec![0x90, 0xC3], 0),
+        selected(ComdatSelection::ANY, vec![0x90, 0x90, 0x90, 0xC3], 0),
     );
     let out = run(&any, relaxed(SELECT_ANY));
     assert_eq!(out.report.groups, 1);
@@ -188,22 +188,22 @@ fn each_selection_by_its_rule() {
     assert_eq!(run(&any, relaxed(Fold::Identical)).report.groups, 0);
     // LARGEST: the largest, whatever the pick.
     let largest = pair(
-        selected(comdat_select::LARGEST, vec![0x90, 0xC3], 0),
-        selected(comdat_select::LARGEST, vec![0x90, 0x90, 0x90, 0xC3], 0),
+        selected(ComdatSelection::LARGEST, vec![0x90, 0xC3], 0),
+        selected(ComdatSelection::LARGEST, vec![0x90, 0x90, 0x90, 0xC3], 0),
     );
     let out = run(&largest, relaxed(SELECT_ANY));
     assert_eq!(out.report.groups, 1);
     assert_eq!(kept_size(&out), 4);
     // SAME_SIZE: folded when the sizes agree, else left and reported.
     let same = pair(
-        selected(comdat_select::SAME_SIZE, vec![0x90, 0xC3], 0),
-        selected(comdat_select::SAME_SIZE, vec![0xCC, 0xC3], 0),
+        selected(ComdatSelection::SAME_SIZE, vec![0x90, 0xC3], 0),
+        selected(ComdatSelection::SAME_SIZE, vec![0xCC, 0xC3], 0),
     );
     let out = run(&same, relaxed(SELECT_ANY));
     assert_eq!((out.report.groups, out.report.mismatches.len()), (1, 0));
     let other = pair(
-        selected(comdat_select::SAME_SIZE, vec![0x90, 0xC3], 0),
-        selected(comdat_select::SAME_SIZE, vec![0x90, 0x90, 0xC3], 0),
+        selected(ComdatSelection::SAME_SIZE, vec![0x90, 0xC3], 0),
+        selected(ComdatSelection::SAME_SIZE, vec![0x90, 0x90, 0xC3], 0),
     );
     let out = run(&other, relaxed(SELECT_ANY));
     assert_eq!((out.report.groups, out.report.mismatches.len()), (0, 1));
@@ -211,13 +211,13 @@ fn each_selection_by_its_rule() {
     assert_eq!(out.report.mismatches[0].names, [b"f".to_vec()]);
     // EXACT_MATCH: folded when the checksums (and sizes) agree.
     let exact = pair(
-        selected(comdat_select::EXACT_MATCH, vec![0x90, 0xC3], 7),
-        selected(comdat_select::EXACT_MATCH, vec![0xCC, 0xC3], 7),
+        selected(ComdatSelection::EXACT_MATCH, vec![0x90, 0xC3], 7),
+        selected(ComdatSelection::EXACT_MATCH, vec![0xCC, 0xC3], 7),
     );
     assert_eq!(run(&exact, relaxed(SELECT_ANY)).report.groups, 1);
     let differ = pair(
-        selected(comdat_select::EXACT_MATCH, vec![0x90, 0xC3], 7),
-        selected(comdat_select::EXACT_MATCH, vec![0xCC, 0xC3], 8),
+        selected(ComdatSelection::EXACT_MATCH, vec![0x90, 0xC3], 7),
+        selected(ComdatSelection::EXACT_MATCH, vec![0xCC, 0xC3], 8),
     );
     let out = run(&differ, relaxed(SELECT_ANY));
     assert_eq!((out.report.groups, out.report.mismatches.len()), (0, 1));
@@ -225,15 +225,15 @@ fn each_selection_by_its_rule() {
     let mut three = other.clone();
     three.push((
         b"z.obj".to_vec(),
-        selected(comdat_select::SAME_SIZE, vec![0x90, 0xC3], 0),
+        selected(ComdatSelection::SAME_SIZE, vec![0x90, 0xC3], 0),
     ));
     let out = run(&three, relaxed(SELECT_ANY));
     assert_eq!((out.report.groups, out.report.mismatches.len()), (1, 1));
     assert_eq!(definers(&out, b"f").len(), 2, "y's, and x's and z's one");
     // Other selections don't fold together.
     let mixed = pair(
-        selected(comdat_select::ANY, vec![0x90, 0xC3], 0),
-        selected(comdat_select::LARGEST, vec![0x90, 0x90, 0xC3], 0),
+        selected(ComdatSelection::ANY, vec![0x90, 0xC3], 0),
+        selected(ComdatSelection::LARGEST, vec![0x90, 0x90, 0xC3], 0),
     );
     assert_eq!(run(&mixed, relaxed(SELECT_ANY)).report.groups, 0);
     // Under preserve, a name defined elsewhere by something other than a

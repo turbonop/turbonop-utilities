@@ -35,15 +35,15 @@ pub enum FileKind {
 
 /// What kind of COFF file `data` is, from its headers' signatures alone
 /// (nothing else is read or checked), or `None` if it is too short to
-/// have a header, or is an MZ file that isn't a PE image (an MS-DOS, NE,
-/// LE, or LX executable).
+/// have a header.
 ///
 /// A regular object has no magic number: anything at least a file
-/// header long that is none of the others is [`FileKind::Object`].
+/// header long that is none of the others is [`FileKind::Object`] (an
+/// MZ file whose new header isn't `PE\0\0` too: an MS-DOS, NE, LE, or LX
+/// executable).
 pub fn file_kind(data: &[u8]) -> Option<FileKind> {
-    if data.starts_with(b"MZ") {
-        let at = usize::try_from(turbonop_core::u32_le_at(data, 0x3C)?).ok()?;
-        return (data.get(at..at.checked_add(4)?)? == b"PE\0\0").then_some(FileKind::Image);
+    if is_pe_image(data) {
+        return Some(FileKind::Image);
     }
     if data.len() < 20 {
         return None;
@@ -70,6 +70,15 @@ pub fn file_kind(data: &[u8]) -> Option<FileKind> {
             FileKind::Anonymous
         },
     )
+}
+
+/// Whether `data` starts with an MZ stub whose new header is `PE\0\0`.
+fn is_pe_image(data: &[u8]) -> bool {
+    data.starts_with(b"MZ")
+        && turbonop_core::u32_le_at(data, 0x3C)
+            .and_then(|at| usize::try_from(at).ok())
+            .and_then(|at| data.get(at..at.checked_add(4)?))
+            == Some(b"PE\0\0")
 }
 
 #[cfg(test)]
@@ -126,9 +135,10 @@ mod tests {
         image[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
         image[0x80..0x84].copy_from_slice(b"PE\0\0");
         assert_eq!(file_kind(&image), Some(FileKind::Image));
+        // Other MZ files have no more of a magic number than an object.
+        assert_eq!(file_kind(&image[..0x82]), Some(FileKind::Object));
         image[0x80..0x84].copy_from_slice(b"NE\0\0");
-        assert_eq!(file_kind(&image), None);
-        assert_eq!(file_kind(&image[..0x82]), None);
+        assert_eq!(file_kind(&image), Some(FileKind::Object));
         assert_eq!(file_kind(b"MZ"), None);
     }
 }

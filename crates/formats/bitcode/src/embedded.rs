@@ -8,10 +8,12 @@
 //! A linked image's section can hold several modules' bitcode back to
 //! back: each is found.
 
+use turbonop_coff::FileKind;
+
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use turbonop_coff_object::{Kind, Object, SectionData};
+use turbonop_coff_object::{Object, SectionData};
 use turbonop_core::{u16_le_at, u32_le_at};
 use turbonop_elf::ElfFile;
 use turbonop_macho::MachO;
@@ -333,9 +335,9 @@ impl<'d> Finder<'d> {
             }
             return;
         }
-        let coff = match turbonop_coff_object::kind(data) {
-            Some(Kind::BigObj) => true,
-            Some(Kind::Regular) => {
+        let coff = match turbonop_coff::file_kind(data) {
+            Some(FileKind::BigObj) => true,
+            Some(FileKind::Object) => {
                 u16_le_at(data, 0).is_some_and(|m| COFF_MACHINES.contains(&m))
                     && u16_le_at(data, 16) == Some(0)
             }

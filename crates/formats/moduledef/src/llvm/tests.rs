@@ -142,6 +142,9 @@ fn weak_externals() {
     let parsed = turbonop_coff_object::Object::parse(&o).unwrap();
     assert_eq!(parsed.symbols.len(), 4);
     assert_eq!(parsed.symbols[3].name.as_bytes(), b"__imp_a");
-    assert_eq!(parsed.symbols[3].storage_class, 105);
+    assert_eq!(
+        parsed.symbols[3].storage_class,
+        turbonop_coff::StorageClass::WEAK_EXTERNAL
+    );
     assert_eq!(parsed.write().unwrap(), o);
 }

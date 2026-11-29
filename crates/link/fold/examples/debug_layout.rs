@@ -90,7 +90,7 @@ fn object(o: &Object<'_>) -> (&'static str, Counts) {
                     && let SectionNumber::Section(id) = t.section
                     && o.sections[id.index()].characteristics & COMDAT != 0
                 {
-                    *c.to_comdat.entry(t.storage_class).or_default() += 1;
+                    *c.to_comdat.entry(t.storage_class.0).or_default() += 1;
                 }
             }
         }

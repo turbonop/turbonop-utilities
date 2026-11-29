@@ -10,6 +10,8 @@
 //! first four bytes, little-endian, with the top two bits set
 //! (`| 0xC000_0000`).
 
+use turbonop_coff::{Machine, StorageClass};
+
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -18,7 +20,7 @@ use turbonop_archive::write::Tool;
 use turbonop_coff_object::{
     Format, Object, Relocation, Section, SectionData, SectionNumber, Symbol,
 };
-use turbonop_coff_object::{SectionId, SymbolId, storage_class};
+use turbonop_coff_object::{SectionId, SymbolId};
 use turbonop_pe::consts::machine;
 
 /// A member's time stamp.
@@ -154,7 +156,7 @@ impl Descriptors<'_> {
     }
 
     fn object(&self) -> Object<'static> {
-        let mut o = Object::new(Format::Regular, self.object_machine());
+        let mut o = Object::new(Format::Regular, Machine(self.object_machine()));
         if self.is_x86() {
             o.characteristics = turbonop_pe::consts::file_characteristics::MACHINE_32BIT;
         }
@@ -179,7 +181,7 @@ impl Descriptors<'_> {
                 COMP_ID,
                 SectionNumber::Absolute,
                 0,
-                storage_class::STATIC,
+                StorageClass::STATIC,
             ));
         }
     }
@@ -226,42 +228,36 @@ impl Descriptors<'_> {
         let section_value = if lib { SECTION_SYMBOL_VALUE } else { 0 };
         let defined = |id| SectionNumber::Section(section(id));
         o.symbols.extend([
-            Symbol::new(descriptor, 0, defined(1), 0, storage_class::EXTERNAL),
+            Symbol::new(descriptor, 0, defined(1), 0, StorageClass::EXTERNAL),
             Symbol::new(
                 &b".idata$2"[..],
                 section_value,
                 defined(1),
                 0,
-                storage_class::SECTION,
+                StorageClass::SECTION,
             ),
-            Symbol::new(&b".idata$6"[..], 0, defined(2), 0, storage_class::STATIC),
+            Symbol::new(&b".idata$6"[..], 0, defined(2), 0, StorageClass::STATIC),
             Symbol::new(
                 &b".idata$4"[..],
                 section_value,
                 SectionNumber::Undefined,
                 0,
-                storage_class::SECTION,
+                StorageClass::SECTION,
             ),
             Symbol::new(
                 &b".idata$5"[..],
                 section_value,
                 SectionNumber::Undefined,
                 0,
-                storage_class::SECTION,
+                StorageClass::SECTION,
             ),
-            Symbol::new(
-                null,
-                0,
-                SectionNumber::Undefined,
-                0,
-                storage_class::EXTERNAL,
-            ),
+            Symbol::new(null, 0, SectionNumber::Undefined, 0, StorageClass::EXTERNAL),
             Symbol::new(
                 thunk,
                 0,
                 SectionNumber::Undefined,
                 0,
-                storage_class::EXTERNAL,
+                StorageClass::EXTERNAL,
             ),
         ]);
         let mut bytes = write(&o);
@@ -294,7 +290,7 @@ impl Descriptors<'_> {
             0,
             SectionNumber::Section(id),
             0,
-            storage_class::EXTERNAL,
+            StorageClass::EXTERNAL,
         ));
         self.stamped(write(&o), stamp)
     }
@@ -323,7 +319,7 @@ impl Descriptors<'_> {
             0,
             SectionNumber::Section(id),
             0,
-            storage_class::EXTERNAL,
+            StorageClass::EXTERNAL,
         ));
         self.stamped(write(&o), stamp)
     }

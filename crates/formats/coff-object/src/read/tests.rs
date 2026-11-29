@@ -1,12 +1,14 @@
 extern crate std;
 
+use turbonop_coff::{ComdatSelection, FileKind, Machine, StorageClass, file_kind, weak_search};
+
 use alloc::vec::Vec;
 
 use turbonop_pe::PeFile;
 
 use super::*;
-use crate::kind::File;
-use crate::object::{Aux, comdat_select, storage_class, weak_search};
+use crate::file::File;
+use crate::object::Aux;
 use crate::testutil::{same_content, testdata};
 
 /// Checks that `data` is read and written back as it was, and that the
@@ -29,11 +31,11 @@ fn check_round_trip(data: &[u8]) -> Object<'_> {
         assert_eq!(index as usize, p.index);
         assert_eq!(s.name.as_bytes(), table.name(p).unwrap());
         assert_eq!(s.value, p.value);
-        assert_eq!(s.storage_class, p.storage_class);
+        assert_eq!(s.storage_class.0, p.storage_class);
         assert_eq!(s.section.raw(), p.section);
         if let (Some(d), Some(e)) = (s.section_definition(), p.section_definition()) {
             assert_eq!(d.length, e.length);
-            assert_eq!(d.selection, e.selection);
+            assert_eq!(d.selection.0, e.selection);
             assert_eq!(d.number.map_or(0, SectionId::number), e.number);
         }
     }
@@ -65,7 +67,7 @@ fn bigobj_round_trips() {
     regular.format = Format::Regular;
     regular.forget_layout();
     let bytes = regular.write().unwrap();
-    assert_eq!(kind(&bytes), Some(Kind::Regular));
+    assert_eq!(file_kind(&bytes), Some(FileKind::Object));
     let mut back = Object::parse(&bytes).unwrap();
     back.format = Format::BigObj;
     assert!(same_content(&back, &object));
@@ -82,7 +84,7 @@ fn comdats_and_associative_sections_are_typed() {
         if let Aux::Section(d) = &s.aux {
             let id = s.section.id().unwrap();
             assert_eq!(d.length, object.sections[id.index()].size());
-            if d.selection == comdat_select::ASSOCIATIVE {
+            if d.selection == ComdatSelection::ASSOCIATIVE {
                 let leader = d.number.unwrap();
                 assert!(leader < id, "MSVC numbers a leader before its associates");
                 associative += 1;
@@ -97,7 +99,7 @@ fn comdats_and_associative_sections_are_typed() {
             continue;
         };
         let section = &object.sections[id.index()];
-        if d.selection != 0 && section.relocations.is_empty() && d.checksum != 0 {
+        if d.selection != ComdatSelection(0) && section.relocations.is_empty() && d.checksum != 0 {
             assert_eq!(d.checksum, crate::checksum(section.bytes()), "{s:?}");
         }
     }
@@ -114,13 +116,18 @@ fn library_members_round_trip_or_pass_through() {
             let file = File::parse(member.data).unwrap();
             assert_eq!(file.write().unwrap(), member.data);
             kinds.push(match file {
-                File::Object(o) if o.format == Format::BigObj => Kind::BigObj,
-                File::Object(_) => Kind::Regular,
+                File::Object(o) if o.format == Format::BigObj => FileKind::BigObj,
+                File::Object(_) => FileKind::Object,
                 File::Opaque { kind, .. } => kind,
             });
         }
     }
-    for kind in [Kind::Regular, Kind::BigObj, Kind::Import, Kind::Ltcg] {
+    for kind in [
+        FileKind::Object,
+        FileKind::BigObj,
+        FileKind::Import,
+        FileKind::Ltcg,
+    ] {
         assert!(kinds.contains(&kind), "{kind:?} in {kinds:?}");
     }
 }
@@ -129,7 +136,7 @@ fn library_members_round_trip_or_pass_through() {
 fn anonymous_objects_are_not_coff_objects() {
     for name in ["ltcg.obj", "ltcg-x86.obj"] {
         let data = testdata(name);
-        assert_eq!(kind(&data), Some(Kind::Ltcg));
+        assert_eq!(file_kind(&data), Some(FileKind::Ltcg));
         assert_eq!(
             Object::parse(&data).unwrap_err().kind,
             ErrorKind::Unsupported
@@ -137,7 +144,7 @@ fn anonymous_objects_are_not_coff_objects() {
         assert_eq!(
             File::parse(&data).unwrap(),
             File::Opaque {
-                kind: Kind::Ltcg,
+                kind: FileKind::Ltcg,
                 data: &data
             }
         );
@@ -145,7 +152,7 @@ fn anonymous_objects_are_not_coff_objects() {
     // An import object, and an anonymous header of another class.
     let mut import = alloc::vec![0, 0, 0xFF, 0xFF, 0, 0, 0x64, 0x86];
     import.resize(32, 0);
-    assert_eq!(kind(&import), Some(Kind::Import));
+    assert_eq!(file_kind(&import), Some(FileKind::Import));
     assert_eq!(
         Object::parse(&import).unwrap_err().kind,
         ErrorKind::Unsupported
@@ -153,17 +160,17 @@ fn anonymous_objects_are_not_coff_objects() {
     let mut other = import.clone();
     other[4] = 2;
     other[12] = 1;
-    assert_eq!(kind(&other), Some(Kind::Anonymous));
+    assert_eq!(file_kind(&other), Some(FileKind::Anonymous));
     // A version-1 header with the big-obj class is not big-obj.
     let mut v1 = alloc::vec![0, 0, 0xFF, 0xFF, 1, 0, 0x64, 0x86, 0, 0, 0, 0];
-    v1.extend_from_slice(&crate::BIGOBJ_CLASS_ID);
+    v1.extend_from_slice(&turbonop_coff::BIGOBJ_CLASS_ID);
     v1.resize(56, 0);
-    assert_eq!(kind(&v1), Some(Kind::Anonymous));
+    assert_eq!(file_kind(&v1), Some(FileKind::Anonymous));
     v1[4] = 2;
-    assert_eq!(kind(&v1), Some(Kind::BigObj));
-    assert_eq!(kind(&v1[..40]), Some(Kind::Anonymous));
-    assert_eq!(kind(&[0; 19]), None);
-    assert_eq!(kind(&[0; 20]), Some(Kind::Regular));
+    assert_eq!(file_kind(&v1), Some(FileKind::BigObj));
+    assert_eq!(file_kind(&v1[..40]), Some(FileKind::Anonymous));
+    assert_eq!(file_kind(&[0; 19]), None);
+    assert_eq!(file_kind(&[0; 20]), Some(FileKind::Object));
 }
 
 #[test]
@@ -326,8 +333,8 @@ impl Model {
         v
     }
 
-    fn selections(&self) -> Vec<u8> {
-        let mut v: Vec<u8> = self
+    fn selections(&self) -> Vec<ComdatSelection> {
+        let mut v: Vec<ComdatSelection> = self
             .object
             .symbols
             .iter()
@@ -358,10 +365,10 @@ impl Model {
 #[test]
 fn msvc_compiler_objects() {
     for (name, machine) in [
-        ("msvc-x64.obj", 0x8664),
-        ("msvc-x86.obj", 0x014C),
-        ("msvc-arm64ec.obj", 0xA641),
-        ("msvc-clr.obj", 0x8664),
+        ("msvc-x64.obj", Machine::AMD64),
+        ("msvc-x86.obj", Machine::I386),
+        ("msvc-arm64ec.obj", Machine::ARM64EC),
+        ("msvc-clr.obj", Machine::AMD64),
     ] {
         let m = Model::read(name);
         assert_eq!(m.object.machine, machine, "{name}");
@@ -373,9 +380,9 @@ fn msvc_compiler_objects() {
     let x64 = Model::read("msvc-x64.obj");
     let selections = x64.selections();
     for s in [
-        comdat_select::NODUPLICATES,
-        comdat_select::ANY,
-        comdat_select::ASSOCIATIVE,
+        ComdatSelection::NODUPLICATES,
+        ComdatSelection::ANY,
+        ComdatSelection::ASSOCIATIVE,
     ] {
         assert!(selections.contains(&s), "{selections:?}");
     }
@@ -412,7 +419,7 @@ fn llvm_objects() {
     // llvm-mc, from model.s: every selection, aliases and
     // anti-dependencies, long names, a common symbol.
     let mc = Model::read("mc-x64.obj");
-    assert_eq!(mc.selections(), [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(mc.selections(), [0, 1, 2, 3, 4, 5, 6].map(ComdatSelection));
     assert_eq!(
         mc.weak_searches(),
         [weak_search::ALIAS, weak_search::ANTI_DEPENDENCY]
@@ -424,7 +431,7 @@ fn llvm_objects() {
     // LLVM writes each section's own number in its definition.
     for s in &mc.object.symbols {
         if let (Some(d), Some(id)) = (s.section_definition(), s.section.id())
-            && d.selection != comdat_select::ASSOCIATIVE
+            && d.selection != ComdatSelection::ASSOCIATIVE
         {
             assert_eq!(d.number, Some(id));
         }
@@ -447,7 +454,7 @@ fn assembler_objects() {
         .object
         .symbols
         .iter()
-        .filter(|s| s.storage_class == storage_class::FUNCTION)
+        .filter(|s| s.storage_class == StorageClass::FUNCTION)
         .count();
     assert_eq!(begin, 2);
 }

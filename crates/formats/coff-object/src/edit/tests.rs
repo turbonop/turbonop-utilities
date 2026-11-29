@@ -1,10 +1,12 @@
 extern crate std;
 
+use turbonop_coff::{ComdatSelection, StorageClass};
+
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::object::{Format, SectionData, comdat_select, storage_class};
+use crate::object::{Format, SectionData};
 use crate::testutil::{ids, round_trip, sample, testdata};
 
 /// Each relocation's target, by name, section by section.
@@ -158,7 +160,7 @@ fn inserting_a_symbol_renumbers_those_after_it() {
             0x11,
             SectionNumber::Absolute,
             0,
-            storage_class::STATIC,
+            StorageClass::STATIC,
         ),
     );
     assert_eq!(at, SymbolId(2));
@@ -180,7 +182,7 @@ fn inserting_a_symbol_renumbers_those_after_it() {
             0,
             SectionNumber::Undefined,
             0,
-            storage_class::EXTERNAL,
+            StorageClass::EXTERNAL,
         ),
     );
     assert_eq!(end, SymbolId(o.symbols.len() as u32 - 1));
@@ -221,7 +223,15 @@ fn inserting_a_section_renumbers_those_after_it() {
 fn structural_edits_forget_the_layout() {
     let data = testdata("objects.obj");
     let section = || crate::Section::new(".x", 0, SectionData::Uninitialized(4));
-    let symbol = || Symbol::new(b"anchor", 0, SectionNumber::Undefined, 0, 2);
+    let symbol = || {
+        Symbol::new(
+            b"anchor",
+            0,
+            SectionNumber::Undefined,
+            0,
+            StorageClass::EXTERNAL,
+        )
+    };
     let edits: [&dyn Fn(&mut Object<'_>); 5] = [
         &|o| {
             o.push_section(section());
@@ -296,7 +306,7 @@ fn syncing_section_definitions() {
     assert_eq!(d(&o, 0).line_numbers, 3);
     assert_eq!(d(&o, 2).length, 0x400);
     // What else they hold stays.
-    assert_eq!(d(&o, 5).selection, comdat_select::ASSOCIATIVE);
+    assert_eq!(d(&o, 5).selection, ComdatSelection::ASSOCIATIVE);
     assert_eq!(d(&o, 5).number, Some(SectionId(4)));
     // An object's own definitions already agree.
     let data = testdata("objects.obj");
@@ -317,7 +327,7 @@ fn folding_every_any_comdat_of_a_real_object() {
     let mut leaders = Vec::new();
     for s in &o.symbols {
         if let (Some(d), Some(id)) = (s.section_definition(), s.section.id())
-            && d.selection == comdat_select::ANY
+            && d.selection == ComdatSelection::ANY
         {
             gone[id.index()] = true;
             leaders.push(id);
@@ -329,7 +339,7 @@ fn folding_every_any_comdat_of_a_real_object() {
         let mut more = false;
         for s in &o.symbols {
             if let (Some(d), Some(id)) = (s.section_definition(), s.section.id())
-                && d.selection == comdat_select::ASSOCIATIVE
+                && d.selection == ComdatSelection::ASSOCIATIVE
                 && d.number.is_some_and(|n| gone[n.index()])
                 && !gone[id.index()]
             {

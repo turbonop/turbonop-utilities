@@ -40,7 +40,7 @@ extern crate alloc;
 mod auxiliary;
 mod checksum;
 pub mod edit;
-mod kind;
+mod file;
 mod layout;
 mod object;
 mod read;
@@ -51,10 +51,10 @@ mod write;
 
 pub use checksum::checksum;
 pub use edit::{EditError, Renumbering};
-pub use kind::{BIGOBJ_CLASS_ID, File, Kind, kind};
+pub use file::File;
 pub use object::{
     Aux, BeginEnd, BigObjHeader, ClrToken, Format, FunctionDefinition, LineNumber, LineNumberRef,
     Name, Object, Relocation, Section, SectionData, SectionDefinition, SectionId, SectionNumber,
-    Style, Symbol, SymbolId, WeakExternal, comdat_select, storage_class, symbol_type, weak_search,
+    Style, Symbol, SymbolId, WeakExternal,
 };
 pub use write::{Skeleton, parts as skeleton_parts};

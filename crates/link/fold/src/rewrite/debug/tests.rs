@@ -274,7 +274,7 @@ pub(crate) fn unit_sections<'o>(o: &'o Object<'o>) -> Vec<(Vec<u8>, &'o Section<
     for s in &o.symbols {
         if let (SectionNumber::Section(id), Aux::Section(d)) = (s.section, &s.aux)
             && let Some(n) = d.number
-            && d.selection == turbonop_coff_object::comdat_select::ASSOCIATIVE
+            && d.selection == turbonop_coff::ComdatSelection::ASSOCIATIVE
         {
             assoc.insert(id.0, n.0);
         }

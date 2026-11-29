@@ -1,11 +1,13 @@
 extern crate std;
 
+use turbonop_coff::{ComdatSelection, Machine, StorageClass};
+
 use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::object::{Relocation, Section, Symbol, comdat_select, storage_class};
+use crate::object::{Relocation, Section, Symbol};
 use crate::testutil::{ids, round_trip, same_content, sample, testdata};
 
 /// The little-endian `u16` at `b[o..]`, which the caller has checked is
@@ -132,7 +134,7 @@ fn a_fresh_llvm_layout() {
 }
 
 fn with_relocations(format: Format, count: usize) -> Object<'static> {
-    let mut o = Object::new(format, 0x8664);
+    let mut o = Object::new(format, Machine::AMD64);
     let mut s = Section::new(
         ".data",
         0xC050_0040,
@@ -151,7 +153,7 @@ fn with_relocations(format: Format, count: usize) -> Object<'static> {
         0,
         SectionNumber::Undefined,
         0,
-        storage_class::EXTERNAL,
+        StorageClass::EXTERNAL,
     ));
     o
 }
@@ -259,7 +261,7 @@ fn converting_between_formats() {
 fn more_sections_than_a_regular_object_holds() {
     // 70,000 sections, each with its symbol; the last associative to
     // section 66,000, which only big-obj's high number can name.
-    let mut o = Object::new(Format::BigObj, 0x8664);
+    let mut o = Object::new(Format::BigObj, Machine::AMD64);
     for i in 0..70_000u32 {
         o.sections.push(Section::new(
             ".text$mn",
@@ -271,11 +273,11 @@ fn more_sections_than_a_regular_object_holds() {
             0,
             SectionNumber::Section(SectionId(i)),
             0,
-            storage_class::STATIC,
+            StorageClass::STATIC,
         );
         s.aux = Aux::Section(crate::object::SectionDefinition {
             length: 4,
-            selection: comdat_select::ASSOCIATIVE,
+            selection: ComdatSelection::ASSOCIATIVE,
             number: Some(SectionId(65_999)),
             ..Default::default()
         });

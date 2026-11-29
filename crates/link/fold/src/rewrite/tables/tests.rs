@@ -1,6 +1,7 @@
 use super::super::{Input, Options, Pull, gathered as rewrite, units};
 use super::*;
 use std::collections::BTreeSet;
+use turbonop_coff::ComdatSelection;
 use turbonop_coff_object::{Aux, File, SectionNumber};
 
 /// The configurations `tools/coff/tables.cmd` builds, each as
@@ -595,7 +596,7 @@ fn a_table_of_code_that_stays_keeps_a_unit_s_label_from_folding() {
         .find(|s| s.section == SectionNumber::Section(SectionId(table as u32)))
         .and_then(|s| s.section_definition_mut())
         .unwrap();
-    def.selection = 0;
+    def.selection = ComdatSelection(0);
     def.number = None;
     assert_eq!(jumps(&o.write().unwrap()), None);
 }

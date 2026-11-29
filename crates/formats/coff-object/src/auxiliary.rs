@@ -22,8 +22,9 @@ use alloc::borrow::Cow;
 
 use crate::object::{
     Aux, BeginEnd, ClrToken, Format, FunctionDefinition, LineNumberRef, SectionDefinition,
-    SectionId, SectionNumber, SymbolId, WeakExternal, storage_class, symbol_type,
+    SectionId, SectionNumber, SymbolId, WeakExternal,
 };
+use turbonop_coff::{ComdatSelection, StorageClass, symbol_type};
 
 /// The little-endian `u16` at `b[o..]`, which the caller has checked is
 /// there.
@@ -47,7 +48,7 @@ pub(crate) struct Primary {
     pub value: u32,
     pub section: SectionNumber,
     pub kind: u16,
-    pub storage_class: u8,
+    pub storage_class: StorageClass,
 }
 
 /// How the reader turns the file's references into the model's.
@@ -82,9 +83,8 @@ fn decode_typed<'data>(
     format: Format,
     resolve: &impl Resolve,
 ) -> Option<Aux<'data>> {
-    use storage_class as sc;
     let stride = format.record_size();
-    if p.storage_class == sc::FILE {
+    if p.storage_class == StorageClass::FILE {
         let len = aux.iter().position(|&b| b == 0).unwrap_or(aux.len());
         let name = &aux[..len];
         let extra_records = u8::try_from(count - len.div_ceil(stride)).ok()?;
@@ -103,7 +103,7 @@ fn decode_typed<'data>(
         i => resolve.symbol(i).map(Some),
     };
     match p.storage_class {
-        sc::FUNCTION => {
+        StorageClass::FUNCTION => {
             let ok = zero(&a[..4]) && zero(&a[6..12]) && tail_zero;
             ok.then_some(())?;
             Some(Aux::BeginEnd(BeginEnd {
@@ -111,7 +111,7 @@ fn decode_typed<'data>(
                 next: optional(u32_at(a, 12))?,
             }))
         }
-        sc::CLR_TOKEN => {
+        StorageClass::CLR_TOKEN => {
             (a[1] == 0 && zero(&a[6..])).then_some(())?;
             Some(Aux::ClrToken(ClrToken {
                 aux_type: a[0],
@@ -153,7 +153,7 @@ fn decode_typed<'data>(
                 line_numbers: u16_at(a, 6),
                 checksum: u32_at(a, 8),
                 number,
-                selection: a[14],
+                selection: ComdatSelection(a[14]),
                 unused,
             }))
         }
@@ -165,8 +165,8 @@ fn decode_typed<'data>(
 /// specification gives) an undefined external of value 0 with an
 /// auxiliary record.
 fn is_weak_external(p: &Primary) -> bool {
-    p.storage_class == storage_class::WEAK_EXTERNAL
-        || (p.storage_class == storage_class::EXTERNAL
+    p.storage_class == StorageClass::WEAK_EXTERNAL
+        || (p.storage_class == StorageClass::EXTERNAL
             && p.section == SectionNumber::Undefined
             && p.value == 0)
 }
@@ -176,7 +176,7 @@ fn is_weak_external(p: &Primary) -> bool {
 fn is_function_definition(p: &Primary) -> bool {
     matches!(
         p.storage_class,
-        storage_class::EXTERNAL | storage_class::LABEL
+        StorageClass::EXTERNAL | StorageClass::LABEL
     ) && p.kind & symbol_type::COMPLEX_MASK == symbol_type::FUNCTION
         && matches!(p.section, SectionNumber::Section(_))
 }
@@ -184,8 +184,8 @@ fn is_function_definition(p: &Primary) -> bool {
 /// A section definition: a static symbol with an auxiliary record, or (as
 /// C++/CLI writes for an appdomain global) an absolute external.
 fn is_section_definition(p: &Primary) -> bool {
-    p.storage_class == storage_class::STATIC
-        || (p.storage_class == storage_class::EXTERNAL && p.section == SectionNumber::Absolute)
+    p.storage_class == StorageClass::STATIC
+        || (p.storage_class == StorageClass::EXTERNAL && p.section == SectionNumber::Absolute)
 }
 
 /// How the writer turns the model's references into the file's.
@@ -226,7 +226,7 @@ pub(crate) fn encode(aux: &Aux<'_>, format: Format, place: &impl Place, out: &mu
             put32(out, 8, s.checksum);
             // The writer has checked that the number fits the format.
             put16(out, 12, (number & 0xFFFF) as u16);
-            out[14] = s.selection;
+            out[14] = s.selection.0;
             out[15] = s.unused[0];
             match format {
                 Format::Regular => out[16..18].copy_from_slice(&s.unused[1..]),

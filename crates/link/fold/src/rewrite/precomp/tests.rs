@@ -405,7 +405,7 @@ fn synthesized_members_use_the_shared_types() {
 /// A COFF object of `.debug$T` (these records) and a `.debug$S` of
 /// `S_OBJNAME` and one `S_UDT` naming `udt`.
 fn types_object(records: &[u8], udt: u32) -> Vec<u8> {
-    let mut o = Object::new(Format::Regular, 0x8664);
+    let mut o = Object::new(Format::Regular, Machine::AMD64);
     let mut symbols = Vec::new();
     write::obj_name(0, b"x.obj")
         .write_symbol(&mut symbols, 4)

@@ -3,11 +3,11 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
+use turbonop_coff::section_characteristics as scn;
+use turbonop_coff::{FileKind, Machine, StorageClass, file_kind};
 use turbonop_core::{Error, ErrorKind, Result};
-use turbonop_pe::consts::section_characteristics as scn;
 
 use crate::auxiliary::{self, Primary, Resolve};
-use crate::kind::{Kind, kind};
 use crate::layout::{Layout, Placement};
 use crate::object::{
     BigObjHeader, Format, LineNumber, LineNumberRef, Name, Object, Relocation, Section,
@@ -56,7 +56,7 @@ fn range(
 /// The fields of either header.
 struct Header {
     format: Format,
-    machine: u16,
+    machine: Machine,
     time_date_stamp: u32,
     characteristics: u16,
     optional_header: core::ops::Range<usize>,
@@ -69,13 +69,13 @@ struct Header {
 }
 
 fn header(data: &[u8]) -> Result<Header> {
-    match kind(data) {
-        Some(Kind::Regular) => {
+    match file_kind(data) {
+        Some(FileKind::Object) => {
             let optional = usize::from(u16_at(data, 16));
             let optional_header = range(data, 20, optional as u64, "optional header")?;
             Ok(Header {
                 format: Format::Regular,
-                machine: u16_at(data, 0),
+                machine: Machine(u16_at(data, 0)),
                 time_date_stamp: u32_at(data, 4),
                 characteristics: u16_at(data, 18),
                 optional_header,
@@ -86,9 +86,9 @@ fn header(data: &[u8]) -> Result<Header> {
                 section_table: 20 + optional,
             })
         }
-        Some(Kind::BigObj) => Ok(Header {
+        Some(FileKind::BigObj) => Ok(Header {
             format: Format::BigObj,
-            machine: u16_at(data, 6),
+            machine: Machine(u16_at(data, 6)),
             time_date_stamp: u32_at(data, 8),
             characteristics: 0,
             optional_header: 0..0,
@@ -104,12 +104,17 @@ fn header(data: &[u8]) -> Result<Header> {
             symbols: u32_at(data, 52),
             section_table: 56,
         }),
-        Some(Kind::Import) => Err(Error::new(
+        Some(FileKind::Image) => Err(Error::new(
+            ErrorKind::Unsupported,
+            0,
+            "a PE image, not a COFF object",
+        )),
+        Some(FileKind::Import) => Err(Error::new(
             ErrorKind::Unsupported,
             0,
             "an import object, not a COFF object",
         )),
-        Some(Kind::Ltcg | Kind::Anonymous) => Err(Error::new(
+        Some(FileKind::Ltcg | FileKind::Anonymous) => Err(Error::new(
             ErrorKind::Unsupported,
             0,
             "an anonymous object that is not big-obj",
@@ -445,7 +450,7 @@ impl<'data> Object<'data> {
                 value: u32_at(r, 8),
                 section,
                 kind: u16_at(r, stride - 4),
-                storage_class: r[stride - 2],
+                storage_class: StorageClass(r[stride - 2]),
             };
             let aux_count = usize::from(aux_count);
             let aux_bytes = &data[at + stride..at + stride * (1 + aux_count)];

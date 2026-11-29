@@ -51,6 +51,8 @@
 //! A table turbolib can't read makes its member pass through
 //! ([`Unfoldable::SideTables`]).
 
+use turbonop_coff::StorageClass;
+
 use super::locals::{self, Edge};
 use super::units::{Reasons, Unit, weak_default};
 use super::{Parsed, Placed, Unfoldable, section_symbol};
@@ -58,7 +60,6 @@ use crate::hash::H128;
 use std::borrow::Cow;
 use turbonop_coff_object::{
     Object, Relocation, Renumbering, Section, SectionData, SectionDefinition, SectionId, SymbolId,
-    storage_class,
 };
 use turbonop_core::{leb128, u32_le_at};
 use turbonop_hash::{Map as HashMap, Set as HashSet};
@@ -409,7 +410,7 @@ impl Tables {
                         match here {
                             Some(a) if there == Some(a) => {}
                             Some(a) => {
-                                if sym.storage_class == storage_class::WEAK_EXTERNAL {
+                                if sym.storage_class == StorageClass::WEAK_EXTERNAL {
                                     if weak_default(object, sym).is_none() {
                                         flag(a, Unfoldable::WeakExternalReference, false, &what);
                                     }
@@ -435,7 +436,7 @@ impl Tables {
                                 }
                                 if t.kind.is_set()
                                     && (sym.is_external()
-                                        || sym.storage_class == storage_class::WEAK_EXTERNAL)
+                                        || sym.storage_class == StorageClass::WEAK_EXTERNAL)
                                 {
                                     let name = sym.name.as_bytes().to_vec();
                                     self.by_name.entry(name).or_default().push(key);
@@ -483,7 +484,7 @@ impl Tables {
                     let Some(t) = object.symbol(r.symbol) else {
                         continue;
                     };
-                    if !t.is_external() && t.storage_class != storage_class::WEAK_EXTERNAL {
+                    if !t.is_external() && t.storage_class != StorageClass::WEAK_EXTERNAL {
                         continue;
                     }
                     let name = t.name.as_bytes();

@@ -447,7 +447,7 @@ fn identical_copies_fold_into_one_synthesized_member() {
         assert!(undefined(&m.data).contains(&anchor));
     }
     for m in &out.members {
-        assert_eq!(object(&m.data).machine, 0x8664);
+        assert_eq!(object(&m.data).machine, Machine::AMD64);
     }
 }
 
@@ -462,7 +462,7 @@ fn anchors_come_before_every_other_external_record() {
         let o = object(&m.data);
         let is_anchor = |s: &Symbol<'_>| s.name.as_bytes().starts_with(b"__turbolib$anchor$");
         let external =
-            |s: &Symbol<'_>| s.is_external() || s.storage_class == storage_class::WEAK_EXTERNAL;
+            |s: &Symbol<'_>| s.is_external() || s.storage_class == StorageClass::WEAK_EXTERNAL;
         let anchors: Vec<usize> = (0..o.symbols.len())
             .filter(|&i| is_anchor(&o.symbols[i]))
             .collect();

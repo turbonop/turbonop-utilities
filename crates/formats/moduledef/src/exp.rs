@@ -47,6 +47,8 @@
 //! The time stamps (the file header's and the directory's) are the time
 //! `lib.exe` ran, or `0xFFFFFFFF` with `/Brepro`.
 
+use turbonop_coff::{Machine, StorageClass};
+
 use alloc::borrow::Cow;
 use alloc::format;
 use alloc::vec;
@@ -55,7 +57,6 @@ use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
 use turbonop_coff_object::{
     Format, Object, Relocation, Section, SectionData, SectionId, SectionNumber, Symbol, SymbolId,
-    storage_class,
 };
 use turbonop_pe::consts::machine;
 
@@ -339,7 +340,7 @@ impl ExportFile<'_> {
         }
 
         // Symbols.
-        let mut o = Object::new(Format::Regular, self.machine);
+        let mut o = Object::new(Format::Regular, Machine(self.machine));
         if self.machine == machine::I386 {
             o.characteristics = turbonop_pe::consts::file_characteristics::MACHINE_32BIT;
         }
@@ -352,7 +353,7 @@ impl ExportFile<'_> {
                 value,
                 section,
                 0,
-                storage_class::STATIC,
+                StorageClass::STATIC,
             )
         };
         o.symbols.push(stat(
@@ -412,7 +413,7 @@ impl ExportFile<'_> {
                     0,
                     SectionNumber::Undefined,
                     0,
-                    storage_class::EXTERNAL,
+                    StorageClass::EXTERNAL,
                 ),
             });
         }
@@ -430,8 +431,8 @@ impl ExportFile<'_> {
                 name,
                 16 * count(i),
                 thunk_section,
-                turbonop_coff_object::symbol_type::FUNCTION,
-                storage_class::EXTERNAL,
+                turbonop_coff::symbol_type::FUNCTION,
+                StorageClass::EXTERNAL,
             ));
         }
 

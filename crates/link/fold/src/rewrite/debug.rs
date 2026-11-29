@@ -65,6 +65,8 @@
 //! [`Builder`] can't fail. A unit whose debug information can't be carried
 //! doesn't fold ([`Unfoldable::DebugInfo`]).
 
+use turbonop_coff::StorageClass;
+
 use super::{Parsed, Unfoldable, precomp, units};
 use crate::hash::h64;
 use std::borrow::Cow;
@@ -80,7 +82,7 @@ use turbonop_codeview::write;
 use turbonop_coff_object::{
     Aux, Object, Section, SectionData, SectionDefinition, SectionId, SectionNumber,
 };
-use turbonop_coff_object::{Name, Symbol, storage_class};
+use turbonop_coff_object::{Name, Symbol};
 use turbonop_hash::{Map as HashMap, Set as HashSet};
 
 /// The first index that isn't a built-in type.
@@ -1215,7 +1217,7 @@ impl<'p, 'a> Builder<'p, 'a> {
                         0,
                         SectionNumber::Undefined,
                         0,
-                        storage_class::EXTERNAL,
+                        StorageClass::EXTERNAL,
                     ));
                 }
                 t.append(&mut self.types);
@@ -1241,7 +1243,7 @@ fn push(o: &mut Object<'_>, name: &[u8], characteristics: u32, data: Vec<u8>) ->
         0,
         SectionNumber::Section(id),
         0,
-        storage_class::STATIC,
+        StorageClass::STATIC,
     );
     s.aux = Aux::Section(SectionDefinition::default());
     o.push_symbol(s);

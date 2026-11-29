@@ -4,11 +4,11 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
+use turbonop_coff::BIGOBJ_CLASS_ID;
+use turbonop_coff::section_characteristics as scn;
 use turbonop_core::{Error, ErrorKind, Result};
-use turbonop_pe::consts::section_characteristics as scn;
 
 use crate::auxiliary::{self, Place};
-use crate::kind::BIGOBJ_CLASS_ID;
 use crate::layout::{Layout, Placement};
 use crate::object::{
     Aux, Format, LineNumber, LineNumberRef, Name, Object, SectionData, SectionId, SectionNumber,
@@ -389,7 +389,7 @@ impl<'data> Object<'data> {
                 Format::BigObj => put32(r, 12, s.section.raw() as u32),
             }
             put16(r, stride - 4, s.kind);
-            r[stride - 2] = s.storage_class;
+            r[stride - 2] = s.storage_class.0;
             let count = s.aux.count(stride);
             r[stride - 1] = count as u8;
             at += stride;
@@ -496,7 +496,7 @@ impl<'data> Object<'data> {
         let sections = self.sections.len() as u32;
         match self.format {
             Format::Regular => {
-                put16(file, 0, self.machine);
+                put16(file, 0, self.machine.0);
                 put16(file, 2, sections as u16);
                 put32(file, 4, self.time_date_stamp);
                 put32(file, 8, plan.symbol_table);
@@ -509,7 +509,7 @@ impl<'data> Object<'data> {
                 put16(file, 0, 0);
                 put16(file, 2, 0xFFFF);
                 put16(file, 4, self.bigobj.version);
-                put16(file, 6, self.machine);
+                put16(file, 6, self.machine.0);
                 put32(file, 8, self.time_date_stamp);
                 file[12..28].copy_from_slice(&BIGOBJ_CLASS_ID);
                 put32(file, 28, self.bigobj.size_of_data);

@@ -2,7 +2,8 @@
 //! for experiments with how linkers treat them: `unalias <in> <out>
 //! [--keep-alias]`. With `--keep-alias`, each also gets a second record of
 //! the same name: the alias, which relocations don't name.
-use turbonop_coff_object::{Aux, File, Symbol, storage_class, weak_search};
+use turbonop_coff::{StorageClass, weak_search};
+use turbonop_coff_object::{Aux, File, Symbol};
 use turbonop_global_alloc as _;
 
 fn main() {
@@ -20,7 +21,7 @@ fn main() {
             && w.search == weak_search::ALIAS
         {
             aliases.push(s.clone());
-            s.storage_class = storage_class::EXTERNAL;
+            s.storage_class = StorageClass::EXTERNAL;
             s.aux = Aux::None;
         }
     }

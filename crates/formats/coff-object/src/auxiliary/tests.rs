@@ -1,8 +1,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
+use turbonop_coff::{ComdatSelection, StorageClass, weak_search};
 
 use super::*;
-use crate::object::{comdat_select, weak_search};
 
 /// Table indices are ids times 2 (each symbol has one auxiliary record);
 /// sections 1..=0x1000 and 0x1_0001 exist; line numbers are at 1000 + 6 × index in
@@ -34,7 +34,7 @@ impl Place for Fixed {
     }
 }
 
-fn primary(storage_class: u8, section: SectionNumber, kind: u16, value: u32) -> Primary {
+fn primary(storage_class: StorageClass, section: SectionNumber, kind: u16, value: u32) -> Primary {
     Primary {
         value,
         section,
@@ -71,7 +71,7 @@ const FORMATS: [Format; 2] = [Format::Regular, Format::BigObj];
 #[test]
 fn function_definitions() {
     for f in FORMATS {
-        let p = primary(storage_class::EXTERNAL, IN_SECTION, 0x20, 16);
+        let p = primary(StorageClass::EXTERNAL, IN_SECTION, 0x20, 16);
         let r = record(
             f,
             &[
@@ -113,13 +113,13 @@ fn function_definitions() {
             assert!(matches!(decoded(&p, &r, f), Aux::Raw(_)), "{r:?}");
         }
         // A label of function type (as armasm64 writes some).
-        let label = primary(storage_class::LABEL, IN_SECTION, 0x20, 0);
+        let label = primary(StorageClass::LABEL, IN_SECTION, 0x20, 0);
         assert!(matches!(decoded(&label, &r, f), Aux::Function(_)));
         // Not a function: an undefined one, a static one, a data symbol.
         let r = record(f, &[(4, &7u32.to_le_bytes())]);
         for p in [
-            primary(storage_class::EXTERNAL, SectionNumber::Undefined, 0x20, 16),
-            primary(storage_class::EXTERNAL, IN_SECTION, 0, 16),
+            primary(StorageClass::EXTERNAL, SectionNumber::Undefined, 0x20, 16),
+            primary(StorageClass::EXTERNAL, IN_SECTION, 0, 16),
         ] {
             assert!(matches!(decoded(&p, &r, f), Aux::Raw(_)));
         }
@@ -129,7 +129,7 @@ fn function_definitions() {
 #[test]
 fn begin_and_end_of_function() {
     for f in FORMATS {
-        let p = primary(storage_class::FUNCTION, IN_SECTION, 0, 0);
+        let p = primary(StorageClass::FUNCTION, IN_SECTION, 0, 0);
         let r = record(f, &[(4, &42u16.to_le_bytes()), (12, &6u32.to_le_bytes())]);
         assert_eq!(
             decoded(&p, &r, f),
@@ -168,13 +168,13 @@ fn weak_externals() {
                 tag: SymbolId(0),
                 search,
             });
-            let p = primary(storage_class::WEAK_EXTERNAL, SectionNumber::Undefined, 0, 0);
+            let p = primary(StorageClass::WEAK_EXTERNAL, SectionNumber::Undefined, 0, 0);
             assert_eq!(decoded(&p, &r, f), weak);
             // The PE specification's form: an undefined external of value 0.
-            let p = primary(storage_class::EXTERNAL, SectionNumber::Undefined, 0, 0);
+            let p = primary(StorageClass::EXTERNAL, SectionNumber::Undefined, 0, 0);
             assert_eq!(decoded(&p, &r, f), weak);
         }
-        let p = primary(storage_class::WEAK_EXTERNAL, SectionNumber::Undefined, 0, 0);
+        let p = primary(StorageClass::WEAK_EXTERNAL, SectionNumber::Undefined, 0, 0);
         for r in [
             record(f, &[(0, &1u32.to_le_bytes())]),
             record(f, &[(8, &[1])]),
@@ -186,7 +186,7 @@ fn weak_externals() {
 
 #[test]
 fn file_names() {
-    let p = primary(storage_class::FILE, SectionNumber::Debug, 0, 0);
+    let p = primary(StorageClass::FILE, SectionNumber::Debug, 0, 0);
     let file = |name: &[u8], extra_records| Aux::File {
         name: name.to_vec().into(),
         extra_records,
@@ -223,7 +223,7 @@ fn file_names() {
 #[test]
 fn section_definitions() {
     for f in FORMATS {
-        let p = primary(storage_class::STATIC, IN_SECTION, 0, 0);
+        let p = primary(StorageClass::STATIC, IN_SECTION, 0, 0);
         let r = record(
             f,
             &[
@@ -232,7 +232,7 @@ fn section_definitions() {
                 (6, &6u16.to_le_bytes()),
                 (8, &0xDEAD_BEEFu32.to_le_bytes()),
                 (12, &7u16.to_le_bytes()),
-                (14, &[comdat_select::ASSOCIATIVE]),
+                (14, &[ComdatSelection::ASSOCIATIVE.0]),
             ],
         );
         assert_eq!(
@@ -243,7 +243,7 @@ fn section_definitions() {
                 line_numbers: 6,
                 checksum: 0xDEAD_BEEF,
                 number: Some(SectionId(6)),
-                selection: comdat_select::ASSOCIATIVE,
+                selection: ComdatSelection::ASSOCIATIVE,
                 unused: [0; 3],
             })
         );
@@ -262,11 +262,11 @@ fn section_definitions() {
         };
         assert_eq!(d.unused, [9, 0, 0]);
         // C++/CLI's appdomain globals: absolute externals.
-        let p = primary(storage_class::EXTERNAL, SectionNumber::Absolute, 0, 0);
+        let p = primary(StorageClass::EXTERNAL, SectionNumber::Absolute, 0, 0);
         assert!(matches!(decoded(&p, &record(f, &[]), f), Aux::Section(_)));
     }
     // Big-obj's high 16 bits of the number.
-    let p = primary(storage_class::STATIC, IN_SECTION, 0, 0);
+    let p = primary(StorageClass::STATIC, IN_SECTION, 0, 0);
     let r = record(
         Format::BigObj,
         &[
@@ -284,7 +284,7 @@ fn section_definitions() {
         Format::Regular,
         &[
             (12, &0x0005u16.to_le_bytes()),
-            (14, &[comdat_select::ANY]),
+            (14, &[ComdatSelection::ANY.0]),
             (16, &[3, 1]),
         ],
     );
@@ -307,7 +307,7 @@ fn section_definitions() {
 fn clr_tokens() {
     for f in FORMATS {
         let p = primary(
-            storage_class::CLR_TOKEN,
+            StorageClass::CLR_TOKEN,
             SectionNumber::Absolute,
             0,
             0x0600_0001,
@@ -340,19 +340,19 @@ fn other_records_are_raw() {
         let mut two = one.clone();
         two.extend_from_slice(&one);
         for (p, r) in [
-            (primary(storage_class::LABEL, IN_SECTION, 0, 0), &one),
-            (primary(storage_class::STATIC, IN_SECTION, 0, 0), &two),
+            (primary(StorageClass::LABEL, IN_SECTION, 0, 0), &one),
+            (primary(StorageClass::STATIC, IN_SECTION, 0, 0), &two),
             (
-                primary(storage_class::WEAK_EXTERNAL, SectionNumber::Undefined, 0, 0),
+                primary(StorageClass::WEAK_EXTERNAL, SectionNumber::Undefined, 0, 0),
                 &two,
             ),
-            (primary(storage_class::SECTION, IN_SECTION, 0, 0), &one),
+            (primary(StorageClass::SECTION, IN_SECTION, 0, 0), &one),
         ] {
             let aux = decoded(&p, r, f);
             assert_eq!(aux, Aux::Raw(r.clone().into()));
             assert_eq!(aux.count(stride), r.len() / stride);
         }
-        let p = primary(storage_class::STATIC, IN_SECTION, 0, 0);
+        let p = primary(StorageClass::STATIC, IN_SECTION, 0, 0);
         assert_eq!(decode(&p, &[], 0, f, &Fixed), Aux::None);
     }
 }

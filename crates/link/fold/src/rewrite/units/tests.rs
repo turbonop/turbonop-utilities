@@ -1,6 +1,7 @@
 use super::*;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use turbonop_coff::Machine;
 use turbonop_coff_object::{File, Name, Section, Symbol};
 
 fn fixture(rel: &str) -> Vec<u8> {
@@ -38,10 +39,10 @@ fn units_of_a_gy_object() {
         assert_eq!(u.sections[0], u.leader, "the leader first");
         assert!(matches!(
             u.selection,
-            comdat_select::ANY
-                | comdat_select::SAME_SIZE
-                | comdat_select::EXACT_MATCH
-                | comdat_select::LARGEST
+            ComdatSelection::ANY
+                | ComdatSelection::SAME_SIZE
+                | ComdatSelection::EXACT_MATCH
+                | ComdatSelection::LARGEST
         ));
         for s in &u.sections {
             assert!(!seen[s.index()], "a section in two units");
@@ -67,7 +68,7 @@ fn units_of_a_gy_object() {
     // /Gy functions with external linkage are NODUPLICATES: never units.
     for (i, s) in o.symbols.iter().enumerate() {
         if let Aux::Section(d) = &s.aux
-            && d.selection == comdat_select::NODUPLICATES
+            && d.selection == ComdatSelection::NODUPLICATES
         {
             let id = s.section.id().unwrap();
             assert!(
@@ -119,7 +120,7 @@ const CODE: u32 = 0x6050_0020;
 /// An object with a COMDAT function `f` (selection `ANY`) and whatever
 /// `extra` adds.
 fn with_comdat(extra: impl FnOnce(&mut Object<'static>, SectionId, SymbolId)) -> Vec<u8> {
-    let mut o = Object::new(turbonop_coff_object::Format::Regular, 0x8664);
+    let mut o = Object::new(turbonop_coff_object::Format::Regular, Machine::AMD64);
     let text = o.push_section(Section::new(
         Name::new(b".text$mn".to_vec()),
         CODE | COMDAT,
@@ -130,10 +131,10 @@ fn with_comdat(extra: impl FnOnce(&mut Object<'static>, SectionId, SymbolId)) ->
         0,
         SectionNumber::Section(text),
         0,
-        storage_class::STATIC,
+        StorageClass::STATIC,
     );
     ss.aux = Aux::Section(turbonop_coff_object::SectionDefinition {
-        selection: comdat_select::ANY,
+        selection: ComdatSelection::ANY,
         ..Default::default()
     });
     o.push_symbol(ss);
@@ -142,7 +143,7 @@ fn with_comdat(extra: impl FnOnce(&mut Object<'static>, SectionId, SymbolId)) ->
         0,
         SectionNumber::Section(text),
         0x20,
-        storage_class::EXTERNAL,
+        StorageClass::EXTERNAL,
     ));
     extra(&mut o, text, f);
     o.sync_section_definitions();
@@ -157,7 +158,7 @@ fn a_local_symbol_referred_to_from_outside_holds_a_unit_back() {
             4,
             SectionNumber::Section(text),
             0,
-            storage_class::LABEL,
+            StorageClass::LABEL,
         ));
         let mut data = Section::new(
             Name::new(b".data".to_vec()),
@@ -190,7 +191,7 @@ fn a_reference_to_a_local_outside_holds_a_unit_back() {
             0,
             SectionNumber::Section(rdata),
             0,
-            storage_class::STATIC,
+            StorageClass::STATIC,
         ));
         o.sections[text.index()]
             .relocations
@@ -207,7 +208,7 @@ fn a_reference_to_a_local_outside_holds_a_unit_back() {
 #[test]
 fn a_local_comdat_is_internal_linkage() {
     let data = with_comdat(|o, _, f| {
-        o.symbols[f.index()].storage_class = storage_class::STATIC;
+        o.symbols[f.index()].storage_class = StorageClass::STATIC;
     });
     let f = find(&object(&data)).unwrap();
     assert_eq!(f.units[0].unfoldable, Some(Unfoldable::InternalLinkage));
@@ -237,7 +238,7 @@ fn identity_ignores_local_names_but_not_code() {
                 4,
                 SectionNumber::Section(text),
                 0,
-                storage_class::LABEL,
+                StorageClass::LABEL,
             ));
         }
     };
@@ -303,10 +304,10 @@ fn a_unit_with_an_initializer_entry_stays() {
             0,
             SectionNumber::Section(crt),
             0,
-            storage_class::STATIC,
+            StorageClass::STATIC,
         );
         ss.aux = Aux::Section(turbonop_coff_object::SectionDefinition {
-            selection: comdat_select::ASSOCIATIVE,
+            selection: ComdatSelection::ASSOCIATIVE,
             number: Some(text),
             ..Default::default()
         });

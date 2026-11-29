@@ -16,14 +16,16 @@
 // Offsets in a mapped file fit in a usize.
 #![allow(clippy::cast_possible_truncation)]
 
+use turbonop_coff::ComdatSelection;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use turbonop_coff_object::{Aux, File, Format, Object, SectionNumber, comdat_select};
+use turbonop_coff::section_characteristics as scn;
+use turbonop_coff_object::{Aux, File, Format, Object, SectionNumber};
 use turbonop_global_alloc as _;
-use turbonop_pe::consts::section_characteristics as scn;
 
 fn walk(path: &Path, out: &mut Vec<PathBuf>) {
     if path.is_dir() {
@@ -305,7 +307,7 @@ fn check(data: &[u8], name: &str, t: &mut Tally) {
             Aux::ClrToken(_) => "CLR token",
             Aux::Raw(_) => {
                 t.add(
-                    format!("aux: kept raw, storage class {}", s.storage_class),
+                    format!("aux: kept raw, storage class {}", s.storage_class.0),
                     name,
                 );
                 continue;
@@ -397,8 +399,8 @@ fn check(data: &[u8], name: &str, t: &mut Tally) {
         }
         let section = &object.sections[id.index()];
         let what = match x.selection {
-            0 => "non-COMDAT",
-            comdat_select::ASSOCIATIVE => "associative COMDAT",
+            ComdatSelection(0) => "non-COMDAT",
+            ComdatSelection::ASSOCIATIVE => "associative COMDAT",
             _ => "COMDAT",
         };
         let relocations = if section.relocations.is_empty() {

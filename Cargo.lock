@@ -851,6 +851,7 @@ dependencies = [
 name = "turbonop-bitcode"
 version = "0.0.7"
 dependencies = [
+ "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
  "turbonop-elf",
@@ -911,6 +912,7 @@ version = "0.0.7"
 dependencies = [
  "memchr",
  "turbonop-archive",
+ "turbonop-coff",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-mmap",
@@ -1058,6 +1060,7 @@ dependencies = [
  "serde",
  "turbonop-archive",
  "turbonop-codeview",
+ "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
  "turbonop-dwarf",
@@ -1290,6 +1293,7 @@ version = "0.0.7"
 dependencies = [
  "sha2",
  "turbonop-archive",
+ "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-global-alloc",
  "turbonop-pe",
@@ -1559,6 +1563,7 @@ dependencies = [
  "serde",
  "serde_json",
  "turbonop-archive",
+ "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
  "turbonop-demangle",
@@ -1617,6 +1622,7 @@ dependencies = [
  "turbonop-archive",
  "turbonop-arm64",
  "turbonop-codeview",
+ "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
  "turbonop-dwarf",

@@ -3,17 +3,18 @@
 
 extern crate std;
 
+use turbonop_coff::{ComdatSelection, Machine, StorageClass, weak_search};
+
 use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use turbonop_pe::consts::machine;
-use turbonop_pe::consts::section_characteristics as scn;
+use turbonop_coff::section_characteristics as scn;
 
 use crate::object::{
     Aux, BeginEnd, ClrToken, Format, FunctionDefinition, LineNumber, LineNumberRef, Object,
     Relocation, Section, SectionData, SectionDefinition, SectionId, SectionNumber, Symbol,
-    SymbolId, WeakExternal, comdat_select, storage_class as sc, weak_search,
+    SymbolId, WeakExternal,
 };
 
 /// A file of `testdata/coff`.
@@ -96,7 +97,7 @@ fn sym(
     value: u32,
     section: SectionNumber,
     kind: u16,
-    class: u8,
+    class: StorageClass,
 ) -> Symbol<'static> {
     Symbol::new(name, value, section, kind, class)
 }
@@ -105,7 +106,11 @@ fn in_section(n: u32) -> SectionNumber {
     SectionNumber::Section(SectionId(n))
 }
 
-fn definition(section: &Section<'_>, selection: u8, number: Option<u32>) -> Aux<'static> {
+fn definition(
+    section: &Section<'_>,
+    selection: ComdatSelection,
+    number: Option<u32>,
+) -> Aux<'static> {
     Aux::Section(SectionDefinition {
         length: section.size(),
         relocations: section.relocations.len() as u16,
@@ -153,7 +158,7 @@ pub(crate) mod ids {
 /// 8-byte name), 22 the empty name, 23 a common symbol, 24 a label in
 /// `.xdata`.
 pub(crate) fn sample(format: Format) -> Object<'static> {
-    let mut o = Object::new(format, machine::AMD64);
+    let mut o = Object::new(format, Machine::AMD64);
     o.time_date_stamp = 0x1234_5678;
     let code = scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ | (5 << 20);
     let data = scn::CNT_INITIALIZED_DATA | scn::MEM_READ | scn::MEM_WRITE | (4 << 20);
@@ -228,7 +233,7 @@ pub(crate) fn sample(format: Format) -> Object<'static> {
         SectionData::Bytes(Cow::Borrowed(&[])),
     ));
 
-    let mut file = sym(b".file", 0, SectionNumber::Debug, 0, sc::FILE);
+    let mut file = sym(b".file", 0, SectionNumber::Debug, 0, StorageClass::FILE);
     file.aux = Aux::file(&b"C:\\a\\path\\long\\enough\\for\\three\\recs.cpp"[..]);
     o.symbols.push(file);
     o.symbols.push(sym(
@@ -236,16 +241,16 @@ pub(crate) fn sample(format: Format) -> Object<'static> {
         0x0101_9F5E,
         SectionNumber::Absolute,
         0,
-        sc::STATIC,
+        StorageClass::STATIC,
     ));
     let selections = [
-        (0, 0, None),
-        (1, 0, None),
-        (2, 0, None),
-        (3, 0, None),
-        (4, comdat_select::ANY, None),
-        (5, comdat_select::ASSOCIATIVE, Some(4)),
-        (6, 0, None),
+        (0, ComdatSelection(0), None),
+        (1, ComdatSelection(0), None),
+        (2, ComdatSelection(0), None),
+        (3, ComdatSelection(0), None),
+        (4, ComdatSelection::ANY, None),
+        (5, ComdatSelection::ASSOCIATIVE, Some(4)),
+        (6, ComdatSelection(0), None),
     ];
     for (i, selection, number) in selections {
         let name: &'static [u8] = match i {
@@ -256,11 +261,11 @@ pub(crate) fn sample(format: Format) -> Object<'static> {
             5 => b".xdata",
             _ => b".drectve",
         };
-        let mut s = sym(name, 0, in_section(i), 0, sc::STATIC);
+        let mut s = sym(name, 0, in_section(i), 0, StorageClass::STATIC);
         s.aux = definition(&o.sections[i as usize], selection, number);
         o.symbols.push(s);
     }
-    let mut main = sym(b"main", 0, in_section(0), 0x20, sc::EXTERNAL);
+    let mut main = sym(b"main", 0, in_section(0), 0x20, StorageClass::EXTERNAL);
     main.aux = Aux::Function(FunctionDefinition {
         tag: Some(ids::BF),
         total_size: 32,
@@ -271,28 +276,33 @@ pub(crate) fn sample(format: Format) -> Object<'static> {
         next: None,
     });
     o.symbols.push(main);
-    let mut bf = sym(b".bf", 0, in_section(0), 0, sc::FUNCTION);
+    let mut bf = sym(b".bf", 0, in_section(0), 0, StorageClass::FUNCTION);
     bf.aux = Aux::BeginEnd(BeginEnd {
         line: 10,
         next: Some(ids::LEADER),
     });
     o.symbols.push(bf);
     o.symbols
-        .push(sym(b".lf", 3, in_section(0), 0, sc::FUNCTION));
-    let mut ef = sym(b".ef", 32, in_section(0), 0, sc::FUNCTION);
+        .push(sym(b".lf", 3, in_section(0), 0, StorageClass::FUNCTION));
+    let mut ef = sym(b".ef", 32, in_section(0), 0, StorageClass::FUNCTION);
     ef.aux = Aux::BeginEnd(BeginEnd {
         line: 12,
         next: None,
     });
     o.symbols.push(ef);
-    o.symbols
-        .push(sym(b"comdat_leader", 0, in_section(4), 0x20, sc::EXTERNAL));
+    o.symbols.push(sym(
+        b"comdat_leader",
+        0,
+        in_section(4),
+        0x20,
+        StorageClass::EXTERNAL,
+    ));
     o.symbols.push(sym(
         b"undefined_function_name",
         0,
         SectionNumber::Undefined,
         0x20,
-        sc::EXTERNAL,
+        StorageClass::EXTERNAL,
     ));
     for (name, search) in [
         (&b"weak_nolibrary"[..], weak_search::NOLIBRARY),
@@ -300,7 +310,13 @@ pub(crate) fn sample(format: Format) -> Object<'static> {
         (b"weak_alias", weak_search::ALIAS),
         (b"#weak_anti_dependency", weak_search::ANTI_DEPENDENCY),
     ] {
-        let mut w = sym(name, 0, SectionNumber::Undefined, 0, sc::WEAK_EXTERNAL);
+        let mut w = sym(
+            name,
+            0,
+            SectionNumber::Undefined,
+            0,
+            StorageClass::WEAK_EXTERNAL,
+        );
         w.aux = Aux::WeakExternal(WeakExternal {
             tag: ids::MAIN,
             search,
@@ -312,7 +328,7 @@ pub(crate) fn sample(format: Format) -> Object<'static> {
         0x0600_0001,
         SectionNumber::Absolute,
         0,
-        sc::CLR_TOKEN,
+        StorageClass::CLR_TOKEN,
     );
     token.aux = Aux::ClrToken(ClrToken {
         aux_type: 1,
@@ -320,20 +336,31 @@ pub(crate) fn sample(format: Format) -> Object<'static> {
     });
     o.symbols.push(token);
     let stride = format.record_size();
-    let mut raw = sym(b"raw_aux", 8, in_section(1), 0, sc::EXTERNAL);
+    let mut raw = sym(b"raw_aux", 8, in_section(1), 0, StorageClass::EXTERNAL);
     raw.aux = Aux::Raw(Cow::Owned((1..=(2 * stride) as u8).collect()));
     o.symbols.push(raw);
+    o.symbols.push(sym(
+        b"exactly8",
+        0,
+        in_section(1),
+        0,
+        StorageClass::EXTERNAL,
+    ));
     o.symbols
-        .push(sym(b"exactly8", 0, in_section(1), 0, sc::EXTERNAL));
-    o.symbols.push(sym(b"", 4, in_section(1), 0, sc::STATIC));
+        .push(sym(b"", 4, in_section(1), 0, StorageClass::STATIC));
     o.symbols.push(sym(
         b"common_symbol_name",
         64,
         SectionNumber::Undefined,
         0,
-        sc::EXTERNAL,
+        StorageClass::EXTERNAL,
     ));
-    o.symbols
-        .push(sym(b"$unwind$leader", 0, in_section(5), 0, sc::STATIC));
+    o.symbols.push(sym(
+        b"$unwind$leader",
+        0,
+        in_section(5),
+        0,
+        StorageClass::STATIC,
+    ));
     o
 }

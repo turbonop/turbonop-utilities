@@ -5,6 +5,8 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt;
 
+use turbonop_coff::{ComdatSelection, Machine, StorageClass};
+
 use crate::layout::Layout;
 
 /// Which header an object has, which also sets the size of its symbol
@@ -111,8 +113,8 @@ impl Default for BigObjHeader {
 pub struct Object<'data> {
     /// Which header the object has.
     pub format: Format,
-    /// `IMAGE_FILE_MACHINE_*`.
-    pub machine: u16,
+    /// The machine it is for.
+    pub machine: Machine,
     /// `TimeDateStamp` (0, or a hash, under `/Brepro`).
     pub time_date_stamp: u32,
     /// A regular header's `Characteristics` (`IMAGE_FILE_*`). A big-obj
@@ -138,13 +140,13 @@ pub struct Object<'data> {
 
 impl Default for Object<'_> {
     fn default() -> Self {
-        Self::new(Format::Regular, 0)
+        Self::new(Format::Regular, Machine::UNKNOWN)
     }
 }
 
 impl<'data> Object<'data> {
     /// An empty object for `machine`.
-    pub fn new(format: Format, machine: u16) -> Self {
+    pub fn new(format: Format, machine: Machine) -> Self {
         Self {
             format,
             machine,
@@ -597,73 +599,6 @@ impl SectionNumber {
     }
 }
 
-/// `IMAGE_SYM_CLASS_*` storage classes.
-pub mod storage_class {
-    pub const END_OF_FUNCTION: u8 = 0xFF;
-    pub const NULL: u8 = 0;
-    pub const AUTOMATIC: u8 = 1;
-    pub const EXTERNAL: u8 = 2;
-    pub const STATIC: u8 = 3;
-    pub const REGISTER: u8 = 4;
-    pub const EXTERNAL_DEF: u8 = 5;
-    pub const LABEL: u8 = 6;
-    pub const UNDEFINED_LABEL: u8 = 7;
-    pub const MEMBER_OF_STRUCT: u8 = 8;
-    pub const ARGUMENT: u8 = 9;
-    pub const STRUCT_TAG: u8 = 10;
-    pub const MEMBER_OF_UNION: u8 = 11;
-    pub const UNION_TAG: u8 = 12;
-    pub const TYPE_DEFINITION: u8 = 13;
-    pub const UNDEFINED_STATIC: u8 = 14;
-    pub const ENUM_TAG: u8 = 15;
-    pub const MEMBER_OF_ENUM: u8 = 16;
-    pub const REGISTER_PARAM: u8 = 17;
-    pub const BIT_FIELD: u8 = 18;
-    pub const BLOCK: u8 = 100;
-    /// `.bf`, `.ef`, and `.lf`.
-    pub const FUNCTION: u8 = 101;
-    pub const END_OF_STRUCT: u8 = 102;
-    /// `.file`.
-    pub const FILE: u8 = 103;
-    pub const SECTION: u8 = 104;
-    pub const WEAK_EXTERNAL: u8 = 105;
-    pub const CLR_TOKEN: u8 = 107;
-}
-
-/// The `Type` field's complex type for a function (`IMAGE_SYM_DTYPE_FUNCTION
-/// << 4`), and its mask.
-pub mod symbol_type {
-    /// A function: `0x20`, as MSVC and LLVM write for every function.
-    pub const FUNCTION: u16 = 0x20;
-    /// The complex type's bits.
-    pub const COMPLEX_MASK: u16 = 0x30;
-}
-
-/// `IMAGE_COMDAT_SELECT_*` values.
-pub mod comdat_select {
-    pub const NODUPLICATES: u8 = 1;
-    pub const ANY: u8 = 2;
-    pub const SAME_SIZE: u8 = 3;
-    pub const EXACT_MATCH: u8 = 4;
-    pub const ASSOCIATIVE: u8 = 5;
-    pub const LARGEST: u8 = 6;
-    pub const NEWEST: u8 = 7;
-}
-
-/// `IMAGE_WEAK_EXTERN_SEARCH_*`: how a weak external's default is used.
-pub mod weak_search {
-    /// No library search for the symbol: the default is used if no object
-    /// defines it.
-    pub const NOLIBRARY: u32 = 1;
-    /// Libraries are searched for the symbol before the default is used.
-    pub const LIBRARY: u32 = 2;
-    /// The symbol is an alias of the default.
-    pub const ALIAS: u32 = 3;
-    /// An anti-dependency (ARM64EC): the default is used unless the symbol
-    /// is defined, and the symbol doesn't pull a member in.
-    pub const ANTI_DEPENDENCY: u32 = 4;
-}
-
 /// One symbol: a primary record and its auxiliary records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Symbol<'data> {
@@ -676,8 +611,8 @@ pub struct Symbol<'data> {
     pub section: SectionNumber,
     /// `Type` (`0x20` for a function, otherwise usually 0).
     pub kind: u16,
-    /// `StorageClass` (see [`storage_class`]).
-    pub storage_class: u8,
+    /// `StorageClass`.
+    pub storage_class: StorageClass,
     /// The auxiliary records.
     pub aux: Aux<'data>,
 }
@@ -689,7 +624,7 @@ impl<'data> Symbol<'data> {
         value: u32,
         section: SectionNumber,
         kind: u16,
-        storage_class: u8,
+        storage_class: StorageClass,
     ) -> Self {
         Self {
             name: name.into(),
@@ -719,7 +654,7 @@ impl<'data> Symbol<'data> {
 
     /// Whether this is an external symbol (defined or not).
     pub fn is_external(&self) -> bool {
-        self.storage_class == storage_class::EXTERNAL
+        self.storage_class == StorageClass::EXTERNAL
     }
 
     /// The symbol with what it borrows copied.
@@ -859,7 +794,7 @@ pub struct BeginEnd {
 pub struct WeakExternal {
     /// `TagIndex`: the default symbol.
     pub tag: SymbolId,
-    /// `Characteristics` (see [`weak_search`]).
+    /// `Characteristics` (see [`turbonop_coff::weak_search`]).
     pub search: u32,
 }
 
@@ -879,9 +814,8 @@ pub struct SectionDefinition {
     /// the section it is associated with. LLVM also writes each
     /// non-associative section's own number here; MSVC writes 0.
     pub number: Option<SectionId>,
-    /// `Selection` (see [`comdat_select`]): for a COMDAT, how the linker
-    /// chooses among copies.
-    pub selection: u8,
+    /// `Selection`: for a COMDAT, how the linker chooses among copies.
+    pub selection: ComdatSelection,
     /// The record's unused bytes, as read: `bReserved`, and the 2 bytes
     /// after `HighNumber` in big-obj or in its place in a regular object.
     /// MSVC and LLVM write zeros; `armasm64` has been seen to leave other

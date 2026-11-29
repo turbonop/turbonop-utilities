@@ -1533,7 +1533,7 @@ fn odr_lines(r: &rewrite::Report) -> Vec<String> {
                 "turbolib: odr:   {}: {} bytes, selection {}: {}",
                 i + 1,
                 v.size,
-                v.selection,
+                v.selection.0,
                 members.join(", ")
             ));
         }
@@ -1634,7 +1634,7 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
             out.push(format!(
                 "turbolib: select-any: {} (selection {}): {}",
                 x.names.first().map_or_else(String::new, |n| text(n)),
-                x.selection,
+                x.selection.0,
                 copies.join(", ")
             ));
         }

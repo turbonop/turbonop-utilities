@@ -93,7 +93,7 @@ fn exp_values(b: &[u8]) -> String {
             sym.value,
             sym.section,
             sym.kind,
-            sym.storage_class
+            sym.storage_class.0
         );
     }
     s

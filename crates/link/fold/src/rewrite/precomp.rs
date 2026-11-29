@@ -40,6 +40,8 @@
 //! Synthesized members (2.4) name the same PCH and use its records where
 //! theirs are shared ([`Plan::shared`]).
 
+use turbonop_coff::{Machine, StorageClass};
+
 use super::Parsed;
 use super::debug::{self, FIRST, Types, le32};
 use crate::hash::H128;
@@ -52,7 +54,7 @@ use turbonop_codeview::types::leaf;
 use turbonop_codeview::write;
 use turbonop_coff_object::{
     Aux, Format, Name, Object, Section, SectionData, SectionDefinition, SectionId, SectionNumber,
-    Skeleton, Symbol, storage_class,
+    Skeleton, Symbol,
 };
 use turbonop_hash::Map as HashMap;
 
@@ -131,7 +133,7 @@ pub(super) struct Plan {
 /// One precompiled-types member.
 #[derive(Clone, Debug)]
 pub(super) struct Pch {
-    pub machine: u16,
+    pub machine: Machine,
     pub group: u32,
     /// Its records (from index `FIRST`).
     pub count: u32,
@@ -371,7 +373,7 @@ fn hash_member(parsed: &[Parsed<'_>], m: usize, role: Role, pch: Option<&Member>
         refs.clear();
         type_refs::refs(kind, body, &mut refs).expect("records checked when read");
         let mut h = H128::new();
-        h.u64(u64::from(machine));
+        h.u64(u64::from(machine.0));
         h.u64(u64::from(kind));
         let mut from = 0;
         let mut depth = 0;
@@ -562,7 +564,7 @@ pub(super) struct Clustering<'d> {
 /// One machine's grouping, for reports.
 #[derive(Clone, Debug)]
 pub struct Clusters {
-    pub machine: u16,
+    pub machine: Machine,
     /// Its sharers, the groups chosen, and the members out of every group.
     pub members: u64,
     pub groups: u32,
@@ -592,7 +594,7 @@ pub(super) fn plan(parsed: &[Parsed<'_>], min: u32, clustering: Option<&Clusteri
     // library would grow; and what the other members would share among
     // themselves would be another member, made of records the first fold
     // didn't share, again and again with each fold.
-    let ours: Vec<u16> = parsed
+    let ours: Vec<Machine> = parsed
         .iter()
         .filter(|p| p.scan.ours)
         .map(|p| p.machine)
@@ -799,12 +801,12 @@ pub(super) fn plan(parsed: &[Parsed<'_>], min: u32, clustering: Option<&Clusteri
 /// records at least `min` of its members hold.
 struct Grouped {
     group_of: Vec<Option<u32>>,
-    group_machine: Vec<u16>,
+    group_machine: Vec<Machine>,
     clusters: Vec<Clusters>,
     candidates: Vec<Candidate>,
 }
 
-fn machine_of(parsed: &[Parsed<'_>], m: usize) -> u16 {
+fn machine_of(parsed: &[Parsed<'_>], m: usize) -> Machine {
     parsed[m].machine
 }
 
@@ -816,7 +818,7 @@ fn by_machine(
     lists: &[(Vec<Held>, Vec<u32>)],
     min: u32,
 ) -> Grouped {
-    let mut machines: Vec<u16> = sharers.iter().map(|&m| machine_of(parsed, m)).collect();
+    let mut machines: Vec<Machine> = sharers.iter().map(|&m| machine_of(parsed, m)).collect();
     machines.sort_unstable();
     machines.dedup();
     let group_of: Vec<Option<u32>> = sharers
@@ -890,7 +892,7 @@ fn clustered(
     clustering: &Clustering<'_>,
 ) -> Grouped {
     // Each machine's sharers, and each sharer's machine and position.
-    let mut machines: Vec<u16> = sharers.iter().map(|&m| machine_of(parsed, m)).collect();
+    let mut machines: Vec<Machine> = sharers.iter().map(|&m| machine_of(parsed, m)).collect();
     machines.sort_unstable();
     machines.dedup();
     let mut positions: Vec<Vec<usize>> = vec![Vec::new(); machines.len()];
@@ -1043,7 +1045,7 @@ fn clustered(
     // Each machine's choice, its groups numbered after the earlier
     // machines'.
     let mut group_of = vec![None; sharers.len()];
-    let mut group_machine: Vec<u16> = Vec::new();
+    let mut group_machine: Vec<Machine> = Vec::new();
     let mut clusters = Vec::new();
     for (i, &machine) in machines.iter().enumerate() {
         let seeds: Vec<Vec<u32>> = positions[i].iter().map(|&k| closures[k].clone()).collect();
@@ -1124,13 +1126,13 @@ fn base_of(parsed: &[Parsed<'_>], c: &Candidate) -> u32 {
 fn pch(
     parsed: &[Parsed<'_>],
     members: &[Member],
-    machine: u16,
+    machine: Machine,
     group: u32,
     count: u32,
     records: Vec<u8>,
 ) -> Pch {
     let mut h = H128::new();
-    h.u64(u64::from(machine));
+    h.u64(u64::from(machine.0));
     h.u64(u64::from(count));
     h.bytes(&records);
     let hash = h.finish();
@@ -1197,7 +1199,7 @@ impl Plan {
     /// its machine's, whether or not they share.
     pub(super) fn pch_for_units(
         &self,
-        machine: u16,
+        machine: Machine,
         members: impl Iterator<Item = usize>,
     ) -> Option<&Pch> {
         if !self.clustered {
@@ -1351,7 +1353,7 @@ impl Plan {
                 v,
                 SectionNumber::Absolute,
                 0,
-                storage_class::STATIC,
+                StorageClass::STATIC,
             ));
         }
         let mut symbols = Vec::new();
@@ -1379,7 +1381,7 @@ impl Plan {
             0,
             SectionNumber::Absolute,
             0,
-            storage_class::EXTERNAL,
+            StorageClass::EXTERNAL,
         ));
         o.sync_section_definitions();
         o.write_skeleton(usize::MAX)
@@ -1425,7 +1427,7 @@ fn push(o: &mut Object<'_>, name: &[u8], characteristics: u32, data: Vec<u8>) ->
         0,
         SectionNumber::Section(id),
         0,
-        storage_class::STATIC,
+        StorageClass::STATIC,
     );
     s.aux = Aux::Section(SectionDefinition::default());
     o.push_symbol(s);

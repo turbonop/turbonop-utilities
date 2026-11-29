@@ -270,6 +270,14 @@ const MAPPED_MIN: u64 = 4 << 20;
 #[cfg(windows)]
 const VIEW: usize = 8 << 20;
 
+/// The most threads that fill the output's views (Windows). Measured on a
+/// 16-core Threadripper 1950X writing clangSema.lib (984 MiB) this way:
+/// 0.44 s on 32 threads with 4.9 s of CPU (most of it waiting on the
+/// kernel's page list lock), 0.49 s on 8 with 2.5 s, 0.60 s on 4 with
+/// 1.7 s.
+#[cfg(windows)]
+const WRITERS: usize = 8;
+
 /// The smallest piece read from its input file into the output's view
 /// rather than copied from the input's mapping (Windows).
 #[cfg(windows)]
@@ -321,7 +329,9 @@ fn write_mapped(
         Ok(())
     };
     let views = out.views(VIEW)?;
-    let threads = turbonop_par::threads().min(views.len());
+    // (More threads than WRITERS fill no faster: their page faults and
+    // unmappings wait on the kernel's locks.)
+    let threads = turbonop_par::threads().min(WRITERS).min(views.len());
     if threads < 2 {
         for mut v in views {
             fill(&mut v)?;

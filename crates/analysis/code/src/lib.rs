@@ -18,6 +18,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 pub use turbonop_core::Arch;
+use turbonop_isa_any::{AnyIsa, Capabilities, Config, Visit};
 
 /// How control leaves an instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -140,158 +141,68 @@ pub fn decode(arch: Arch, bytes: &[u8], address: u64) -> Option<Insn> {
 
 /// [`decode`], its code read as `mode` says.
 pub fn decode_in(arch: Arch, mode: Mode, bytes: &[u8], address: u64) -> Option<Insn> {
-    let big = mode.big;
-    match arch {
-        Arch::X86 | Arch::X64 => {
-            let mode = if arch == Arch::X86 {
-                turbonop_x86::Mode::Bits32
-            } else {
-                turbonop_x86::Mode::Bits64
-            };
-            let i = turbonop_x86::decode(bytes, mode).ok()?;
-            let f = i.flow(address);
-            Some(Insn {
-                address,
-                len: u8::try_from(i.len()).ok()?,
-                flow: Flow::of(f),
-                target: f.direct_target(),
-            })
-        }
-        Arch::Arm64 => {
-            let word = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
-            let f = turbonop_arm64::decode(word).ok()?.flow(address);
-            Some(Insn {
-                address,
-                len: 4,
-                flow: Flow::of(f),
-                target: f.direct_target(),
-            })
-        }
-        Arch::Arm => {
-            let thumb = address & 1 == 1;
-            decode_arm32(bytes, address & !1, thumb)
-        }
-        Arch::RiscV32 | Arch::RiscV64 => {
-            let features = turbonop_riscv::Features::standard(arch == Arch::RiscV64);
-            decode_riscv(bytes, address, &features)
-        }
-        Arch::LoongArch32 | Arch::LoongArch64 => {
-            let features = if arch == Arch::LoongArch64 {
-                turbonop_loongarch::Features::la64()
-            } else {
-                turbonop_loongarch::Features::la32()
-            };
-            decode_loongarch(bytes, address, &features)
-        }
-        Arch::PowerPc | Arch::PowerPc64 => {
-            let features = turbonop_powerpc::Features::standard(arch == Arch::PowerPc64);
-            decode_powerpc(bytes, big, address, &features)
-        }
-        Arch::Mips | Arch::Mips64 => {
-            let features = mips_features_in(arch, mode);
-            decode_mips(bytes, big, address, &features).map(|(i, _)| i)
-        }
-        _ => None,
+    if arch == Arch::Arm {
+        let thumb = address & 1 == 1;
+        return decode_arm32(bytes, address & !1, thumb);
+    }
+    isa(arch, mode)?
+        .visit(First { bytes, address })
+        .map(|(i, _)| i)
+}
+
+/// The decoder `mode` says `arch`'s code is read with (but 32-bit ARM's:
+/// see [`decode_arm32`]).
+pub fn isa(arch: Arch, mode: Mode) -> Option<AnyIsa> {
+    AnyIsa::new(
+        arch,
+        &Config {
+            big_endian: mode.big,
+            mips_flags: mode.mips_flags,
+            riscv_features: None,
+        },
+    )
+}
+
+/// The first instruction of `bytes` (at `address`), and whether it has a
+/// delay slot.
+struct First<'a> {
+    bytes: &'a [u8],
+    address: u64,
+}
+
+impl Visit for First<'_> {
+    type Output = Option<(Insn, bool)>;
+    fn visit<I: Capabilities>(self, isa: &I) -> Self::Output {
+        let cx = isa.context(self.bytes, self.address);
+        insn(isa, &cx, self.bytes, self.address)
     }
 }
 
-/// The RISC-V instruction at the start of `bytes`, which is at `address`,
-/// with `features` on, or `None` if it doesn't decode. ([`decode`] takes
-/// every standard extension to be on; an image's attributes may say
-/// which.)
-pub fn decode_riscv(
+/// The instruction at the start of `bytes` (at `address`) as `isa` reads
+/// it, and whether it has a delay slot.
+fn insn<I: Capabilities>(
+    isa: &I,
+    cx: &I::Context,
     bytes: &[u8],
     address: u64,
-    features: &turbonop_riscv::Features,
-) -> Option<Insn> {
-    let i = turbonop_riscv::decode(bytes, features).ok()?;
-    let f = i.flow(address, features);
-    Some(Insn {
-        address,
-        len: i.size,
-        flow: Flow::of(f),
-        target: f.direct_target(),
-    })
-}
-
-/// The LoongArch instruction at the start of `bytes`, which is at
-/// `address`, with `features` on (LA32's or LA64's), or `None` if it
-/// doesn't decode.
-pub fn decode_loongarch(
-    bytes: &[u8],
-    address: u64,
-    features: &turbonop_loongarch::Features,
-) -> Option<Insn> {
-    let f = turbonop_loongarch::decode(bytes, features)
-        .ok()?
-        .flow(address);
-    Some(Insn {
-        address,
-        len: 4,
-        flow: Flow::of(f),
-        target: f.direct_target(),
-    })
-}
-
-/// The PowerPC instruction at the start of `bytes`, which is at
-/// `address`, its words big-endian (`big`) or little-endian, with
-/// `features` on, or `None` if it doesn't decode.
-pub fn decode_powerpc(
-    bytes: &[u8],
-    big: bool,
-    address: u64,
-    features: &turbonop_powerpc::Features,
-) -> Option<Insn> {
-    let i = turbonop_powerpc::decode(bytes, big, features).ok()?;
-    let f = i.flow(address, features);
-    Some(Insn {
-        address,
-        len: i.size,
-        flow: Flow::of(f),
-        target: f.direct_target(),
-    })
-}
-
-/// The MIPS features code read as `mode` has: as llvm-objdump takes them
-/// from its image's flags; not knowing them, Release 2's (MIPS32R2's, or
-/// MIPS64R2's), the commonest, and a superset of the earlier levels'
-/// (Release 6's encodings differ).
-pub fn mips_features_in(arch: Arch, mode: Mode) -> turbonop_mips::Features {
-    // (EF_MIPS_ARCH_32R2, EF_MIPS_ARCH_64R2.)
-    let flags = mode.mips_flags.unwrap_or(if arch == Arch::Mips64 {
-        0x8000_0000
-    } else {
-        0x7000_0000
-    });
-    turbonop_mips::Features::from_elf(flags, arch == Arch::Mips64)
-}
-
-/// [`mips_features_in`], not knowing the image's flags.
-pub fn mips_features(arch: Arch) -> turbonop_mips::Features {
-    mips_features_in(arch, Mode::default())
-}
-
-/// The MIPS instruction at the start of `bytes`, which is at `address`,
-/// its word big-endian (`big`) or little-endian, with `features` on, and
-/// whether it has a delay slot; `None` if it doesn't decode. (Its flow is
-/// its own: see [`delay_slots`].)
-pub fn decode_mips(
-    bytes: &[u8],
-    big: bool,
-    address: u64,
-    features: &turbonop_mips::Features,
 ) -> Option<(Insn, bool)> {
-    let i = turbonop_mips::decode(bytes, big, features).ok()?;
-    let f = i.flow(address);
+    let i = isa.decode(cx, bytes, address).ok()?;
+    let f = isa.flow(cx, &i, address);
     Some((
         Insn {
             address,
-            len: u8::try_from(turbonop_mips::size(&i)).unwrap_or(4),
+            len: u8::try_from(I::len(&i)).ok()?,
             flow: Flow::of(f),
             target: f.direct_target(),
         },
         f.delay != turbonop_isa::Delay::None,
     ))
+}
+
+/// The MIPS features code read as `mode` has (see
+/// [`turbonop_isa_any::mips_features`]).
+pub fn mips_features_in(arch: Arch, mode: Mode) -> turbonop_mips::Features {
+    turbonop_isa_any::mips_features(arch, mode.mips_flags)
 }
 
 /// Moves each delayed branch's flow to its delay slot (`delayed[k]`: the
@@ -424,28 +335,13 @@ pub fn sweep(arch: Arch, code: &[u8], address: u64) -> (Vec<Insn>, Option<u64>) 
     sweep_in(arch, Mode::default(), code, address)
 }
 
-/// [`sweep`], its code read as `mode` says (as [`decode_in`]); MIPS's
-/// delayed branches' flow at their delay slots (see [`delay_slots`]).
+/// [`sweep`], its code read as `mode` says (as [`decode_in`]); a delayed
+/// branch's flow (MIPS's) at its delay slot (see [`delay_slots`]).
 pub fn sweep_in(arch: Arch, mode: Mode, code: &[u8], address: u64) -> (Vec<Insn>, Option<u64>) {
-    let big = mode.big;
-    if matches!(arch, Arch::Mips | Arch::Mips64) {
-        let features = mips_features_in(arch, mode);
-        let mut out = Vec::new();
-        let mut delayed = Vec::new();
-        let mut at = 0usize;
-        let mut stop = None;
-        while at < code.len() {
-            let pc = address.wrapping_add(at as u64);
-            let Some((i, d)) = decode_mips(&code[at..], big, pc, &features) else {
-                stop = Some(pc);
-                break;
-            };
-            at += usize::from(i.len.max(1));
-            out.push(i);
-            delayed.push(d);
-        }
-        delay_slots(&mut out, &delayed);
-        return (out, stop);
+    if arch != Arch::Arm
+        && let Some(isa) = isa(arch, mode)
+    {
+        return isa.visit(Sweep { code, address });
     }
     let mut out = Vec::new();
     let mut at = 0usize;
@@ -458,6 +354,37 @@ pub fn sweep_in(arch: Arch, mode: Mode, code: &[u8], address: u64) -> (Vec<Insn>
         out.push(i);
     }
     (out, None)
+}
+
+/// [`sweep_in`]'s, as one instruction set reads it.
+struct Sweep<'a> {
+    code: &'a [u8],
+    address: u64,
+}
+
+impl Visit for Sweep<'_> {
+    type Output = (Vec<Insn>, Option<u64>);
+    fn visit<I: Capabilities>(self, isa: &I) -> Self::Output {
+        let cx = isa.context(self.code, self.address);
+        let mut out = Vec::new();
+        let mut delayed = Vec::new();
+        let mut at = 0usize;
+        let mut stop = None;
+        while at < self.code.len() {
+            let pc = self.address.wrapping_add(at as u64);
+            let Some((i, d)) = insn(isa, &cx, &self.code[at..], pc) else {
+                stop = Some(pc);
+                break;
+            };
+            at += usize::from(i.len.max(1));
+            out.push(i);
+            delayed.push(d);
+        }
+        if delayed.contains(&true) {
+            delay_slots(&mut out, &delayed);
+        }
+        (out, stop)
+    }
 }
 
 /// How control goes from one block to another.

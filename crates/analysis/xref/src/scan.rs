@@ -159,210 +159,14 @@ pub fn scan_with(
     memory: &Memory<'_>,
     out: &mut Vec<CodeRef>,
 ) {
-    if crate::generic::scan(arch, mode, code, address, image_base, bias, memory, out) {
+    if crate::generic::scan(
+        arch, mode, code, address, image_base, bias, memory, out, None,
+    ) {
         return;
     }
     // (32-bit ARM's, until it's on `turbonop_isa`'s interface.)
     if arch == Arch::Arm {
         thumb(code, address & !1, bias, out);
-    }
-}
-
-/// The x86 sweep of [`scan_image`] an instruction at a time, for a caller
-/// that decodes the code itself (and would otherwise decode it twice):
-/// each instruction's references, given in order from the code's start
-/// until one doesn't decode.
-pub struct X86Sweep {
-    image_base: Option<u64>,
-    /// The registers holding the image's address, by number; and what
-    /// they are at the targets of jumps ahead, where the sweep merges them
-    /// in (a register holds it there if it does on any path seen).
-    based: u32,
-    /// Those that held it anywhere so far.
-    ever: u32,
-    ahead: Vec<(u64, u32)>,
-    /// x86-64's absolute addresses are references (see the module's
-    /// documentation), less this, into the nodes' address space.
-    absolute: Option<u64>,
-}
-
-impl X86Sweep {
-    /// A sweep of x86 code; `image_base`, x64's (see [`scan_image`]).
-    pub fn new(image_base: Option<u64>) -> Self {
-        Self {
-            image_base,
-            based: 0,
-            ever: 0,
-            ahead: Vec::new(),
-            absolute: None,
-        }
-    }
-
-    /// The sweep, with x86-64's absolute addresses (a memory operand's
-    /// displacement with no base register, an address moved into a
-    /// register) as references, less `bias`: non-PIE code's. (Below
-    /// 64 KiB, they are taken for offsets and constants.)
-    pub fn absolute(mut self, bias: u64) -> Self {
-        self.absolute = Some(bias);
-        self
-    }
-
-    /// The references of `inst`, at `pc`, pushed to `out`.
-    pub fn step(&mut self, inst: &turbonop_x86::Instruction, pc: u64, out: &mut Vec<CodeRef>) {
-        use turbonop_isa::FlowKind;
-        use turbonop_x86::{Mnemonic, Operand, Register, RegisterClass};
-        let flow = inst.flow(pc);
-        let gpr = |r: Register| {
-            matches!(
-                r.class(),
-                RegisterClass::Gpr8
-                    | RegisterClass::Gpr8High
-                    | RegisterClass::Gpr16
-                    | RegisterClass::Gpr32
-                    | RegisterClass::Gpr64
-            )
-            .then(|| r.full().index())
-            .filter(|&i| i < 32)
-        };
-        let holds_base = |based: u32, r: Option<Register>| {
-            r.and_then(gpr).is_some_and(|i| based & (1 << i) != 0)
-        };
-        if !self.ahead.is_empty() {
-            let based = &mut self.based;
-            self.ahead.retain(|&(target, regs)| {
-                if target == pc {
-                    *based |= regs;
-                }
-                target > pc
-            });
-        }
-        if self.based != 0
-            && flow.kind == FlowKind::Jump
-            && let Some(target) = flow.direct_target()
-            && target > pc
-        {
-            self.ahead.push((target, self.based));
-        }
-        let branch = matches!(flow.kind, FlowKind::Call | FlowKind::Jump);
-        let ops = inst.operands();
-        let access = if inst.mnemonic() == Mnemonic::Lea {
-            Via::AddressOf
-        } else {
-            Via::Address
-        };
-        if let Some(base) = self.image_base {
-            for op in ops {
-                // [base + index*scale + table], or [index*scale + table]
-                // with the image's address added after (`lea rax,
-                // [rax*4 + table]` then `add rax, rdx`): a register holds
-                // it, and no base register makes the displacement absolute.
-                // A register that held it anywhere in the function counts
-                // too with an offset past the image's first page (a jump
-                // table's cases run in an order the sweep can't see, so a
-                // write in one case doesn't end it in the next; a field's
-                // offset is rarely that large).
-                let Operand::Memory(m) = op else {
-                    continue;
-                };
-                let sticky = m.displacement >= 0x1000;
-                let held = |r| holds_base(self.based, r) || (sticky && holds_base(self.ever, r));
-                if !m.is_rip_relative()
-                    && m.displacement > 0
-                    && (held(m.base)
-                        || (m.scale <= 1 && held(m.index))
-                        || (m.base.is_none() && m.index.is_some() && (self.based | self.ever) != 0))
-                {
-                    out.push(CodeRef {
-                        from: pc,
-                        to: base.wrapping_add(m.displacement as u64),
-                        via: access,
-                    });
-                }
-            }
-            // What the instruction writes no longer holds the image's
-            // address, unless it is a lea of it.
-            let lea_of_base = match ops {
-                [Operand::Register(r), Operand::Memory(m)]
-                    if inst.mnemonic() == Mnemonic::Lea && m.is_rip_relative() =>
-                {
-                    (inst.next_address(pc).wrapping_add_signed(m.displacement) == base)
-                        .then(|| gpr(*r))
-                        .flatten()
-                }
-                _ => None,
-            };
-            if let Some(Operand::Register(r)) = ops.first()
-                && let Some(i) = gpr(*r)
-            {
-                self.based &= !(1 << i);
-            }
-            if let Some(i) = lea_of_base {
-                self.based |= 1 << i;
-                self.ever |= 1 << i;
-            }
-        }
-        for op in ops {
-            match op {
-                Operand::Relative(_) | Operand::Absolute(_) if branch => {
-                    if let Some(to) = flow.direct_target() {
-                        out.push(CodeRef {
-                            from: pc,
-                            to,
-                            via: if flow.kind == FlowKind::Call {
-                                Via::Call
-                            } else {
-                                Via::Jump
-                            },
-                        });
-                    }
-                }
-                Operand::Memory(m)
-                    if m.is_rip_relative() && m.segment.is_none() && m.index.is_none() =>
-                {
-                    let to = inst.next_address(pc).wrapping_add_signed(m.displacement);
-                    if to != 0 {
-                        out.push(CodeRef {
-                            from: pc,
-                            to,
-                            via: access,
-                        });
-                    }
-                }
-                // Non-PIE code's absolute addresses, a table's indexed by
-                // registers too (`[rax + table]`: not a segment's offsets,
-                // `fs:[...]` being thread-local storage; nor an image's
-                // offsets from a register holding its address, below its
-                // base).
-                Operand::Memory(m)
-                    if !m.is_rip_relative()
-                        && m.segment.is_none()
-                        && m.displacement >= 0x1_0000
-                        && self.absolute.is_some_and(|b| m.displacement as u64 >= b) =>
-                {
-                    if let Some(bias) = self.absolute {
-                        out.push(CodeRef {
-                            from: pc,
-                            to: (m.displacement as u64).wrapping_sub(bias),
-                            via: access,
-                        });
-                    }
-                }
-                Operand::Immediate(i)
-                    if inst.mnemonic() == Mnemonic::Mov
-                        && matches!(ops.first(), Some(Operand::Register(r)) if gpr(*r).is_some())
-                        && i.value >= 0x1_0000 =>
-                {
-                    if let Some(bias) = self.absolute {
-                        out.push(CodeRef {
-                            from: pc,
-                            to: i.value.wrapping_sub(bias),
-                            via: Via::AddressOf,
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
     }
 }
 
@@ -491,4 +295,51 @@ fn thumb(code: &[u8], address: u64, bias: u64, out: &mut Vec<CodeRef>) {
             }
         }
     }
+}
+
+/// One instruction whose bits hold (part of) an address a reference is to
+/// (see [`scan_parts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Part {
+    /// The instruction's address.
+    pub instruction: u64,
+    /// The address the reference is to.
+    pub to: u64,
+    /// Whether the address is from the PC or the function's own address
+    /// (it depends on where the code is), not from constants alone (an
+    /// absolute one's: perhaps a constant only).
+    pub relative: bool,
+}
+
+/// [`scan_with`], and the instructions whose bits hold (part of) an
+/// address a reference is to, into `parts` (sorted, by instruction): an
+/// upper part's
+/// (`adrp`, `auipc`, `lui`, `addis`), its completion's, a GOT entry's load,
+/// a PC-relative instruction's. A fingerprint leaves their addresses out
+/// (they depend on where the code and what it refers to are). `false`
+/// (nothing found) for an instruction set the generic sweep doesn't read
+/// (32-bit ARM: see [`scan_with`]).
+#[allow(clippy::too_many_arguments)]
+pub fn scan_parts(
+    arch: Arch,
+    mode: Mode,
+    code: &[u8],
+    address: u64,
+    image_base: Option<u64>,
+    bias: u64,
+    memory: &Memory<'_>,
+    out: &mut Vec<CodeRef>,
+    parts: &mut Vec<Part>,
+) -> bool {
+    crate::generic::scan(
+        arch,
+        mode,
+        code,
+        address,
+        image_base,
+        bias,
+        memory,
+        out,
+        Some(parts),
+    )
 }

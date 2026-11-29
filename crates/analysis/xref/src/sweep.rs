@@ -34,7 +34,7 @@ use turbonop_isa::{
     Register, RegisterSet, Term, Value,
 };
 
-use crate::scan::{CodeRef, Via};
+use crate::scan::{CodeRef, Part, Via};
 
 /// What a register holds, as far as the sweep knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,9 +86,37 @@ impl Known {
 struct Pending {
     from: u64,
     to: u64,
+    /// The instructions that built it (see [`Parts`]).
+    parts: Parts,
     /// Loaded from a GOT entry (perhaps one of MIPS's pages): what's built
     /// on it is the reference, not it.
     weak: bool,
+}
+
+/// The instructions that built a value: the first (an upper part's, a
+/// PC-relative address's, a GOT entry's load) and the last (the addition
+/// that completed it); 0, none; and whether it's from the PC or the
+/// function's address (position-relative), or from constants alone. Their
+/// bits hold the address's parts: a fingerprint leaves them out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Parts {
+    first: u64,
+    last: u64,
+    relative: bool,
+}
+
+impl Parts {
+    /// Its instructions' parts, of a reference to `to`.
+    fn of(self, to: u64) -> impl Iterator<Item = Part> {
+        [self.first, self.last]
+            .into_iter()
+            .filter(|&x| x != 0)
+            .map(move |instruction| Part {
+                instruction,
+                to,
+                relative: self.relative,
+            })
+    }
 }
 
 /// How a sweep reads its code: the platform's facts about it.
@@ -135,6 +163,9 @@ struct State {
     known: Vec<Option<Known>>,
     pending: Vec<Option<Pending>>,
     held_base: Vec<bool>,
+    parts: Vec<Parts>,
+    /// The parts of the references reported.
+    found_parts: Vec<Part>,
 }
 
 impl State {
@@ -146,6 +177,7 @@ impl State {
                 to: p.to,
                 via: Via::AddressOf,
             });
+            self.found_parts.extend(p.parts.of(p.to));
         }
     }
 
@@ -182,7 +214,7 @@ fn storage<R: Register>(r: R, count: usize) -> Option<usize> {
 
 /// A register an instruction sets: its value, and the address it holds
 /// unreported.
-type Set<R> = (R, Option<Known>, Option<Pending>);
+type Set<R> = (R, Option<Known>, Option<Pending>, Parts);
 
 /// How an assignment's value uses the registers it reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -201,6 +233,7 @@ pub(crate) fn sweep<I: Assignments>(
     address: u64,
     options: &Options<'_, I::Register>,
     out: &mut Vec<CodeRef>,
+    parts_out: Option<&mut Vec<Part>>,
 ) {
     let first = out.len();
     let count = usize::from(I::Register::STORAGE_COUNT);
@@ -208,6 +241,8 @@ pub(crate) fn sweep<I: Assignments>(
         known: vec![None; count],
         pending: vec![None; count],
         held_base: vec![false; count],
+        parts: vec![Parts::default(); count],
+        found_parts: Vec::new(),
     };
     let wrap = |v: u64| v & options.mask;
     let base_value = options.image_base.map(wrap);
@@ -236,6 +271,12 @@ pub(crate) fn sweep<I: Assignments>(
                 kind: Kind::Base,
             }),
         );
+    }
+    // (The function's address, where it starts: position-relative.)
+    for &(r, _) in options.initial {
+        if let Some(s) = storage(r, count) {
+            state.parts[s].relative = true;
+        }
     }
     // (The storages a call clobbers, once.)
     let clobbered: Vec<usize> = (0..count)
@@ -363,9 +404,6 @@ pub(crate) fn sweep<I: Assignments>(
                 bases.insert(r);
                 // (The address its base holds unreported, itself (a jump
                 // table's entries, by an index): that address's
-                // reference is the one.)
-                // (The address its base holds unreported, itself (a jump
-                // table's entries, by an index): that address's
                 // reference is the one; and an object's one instruction
                 // named, its fields and slots: the object's.)
                 let same = storage(r, count)
@@ -387,6 +425,12 @@ pub(crate) fn sweep<I: Assignments>(
             // is followed, and refers where it's used.)
             if !(m.access.reads() && (options.got)(wrap(to)).is_some()) {
                 found_push(to, Via::Address);
+                if let Base::Register(r) = m.base
+                    && let Some(s) = storage(r, count)
+                {
+                    let p = state.parts[s];
+                    state.found_parts.extend(p.of(wrap(to)));
+                }
             }
         }
 
@@ -421,6 +465,39 @@ pub(crate) fn sweep<I: Assignments>(
         {
             let mut used = I::RegisterSet::default();
             let mut how = Use::Extends;
+            // (What it's built from: its first register's or base's parts;
+            // a copy keeps them, anything else completes them here.)
+            let from_register = |r: I::Register| storage(r, count).map(|s| state.parts[s]);
+            let built_from = match value {
+                Value::Term(Term::Register(r)) => from_register(r),
+                Value::Binary(_, Term::Register(r), _) | Value::Binary(_, _, Term::Register(r)) => {
+                    from_register(r)
+                }
+                Value::AddressOf(m) | Value::Load(m) => match m.base {
+                    Base::Register(r) => from_register(r),
+                    _ => None,
+                },
+                _ => None,
+            };
+            // (From the PC, or a register that is: position-relative.)
+            let relative = match value {
+                Value::Term(Term::Address(_) | Term::UpperPart(_)) => true,
+                Value::AddressOf(m) | Value::Load(m) if m.base == Base::Pc => true,
+                _ => built_from.is_some_and(|p| p.relative),
+            };
+            let parts = match (value, built_from) {
+                (Value::Term(Term::Register(_)), Some(p)) => p,
+                (_, Some(p)) if p.first != 0 => Parts {
+                    first: p.first,
+                    last: pc,
+                    relative,
+                },
+                _ => Parts {
+                    first: pc,
+                    last: 0,
+                    relative,
+                },
+            };
             // (Its value, and whether it's an address to report, weak if
             // a GOT entry's.)
             let mut report = None::<bool>;
@@ -614,17 +691,22 @@ pub(crate) fn sweep<I: Assignments>(
                         (!holds_base(Some(k)) && to != 0 && !again).then_some(Pending {
                             from: pc,
                             to,
+                            parts,
                             weak,
                         })
                     });
                     if n < assigned.len() {
-                        assigned[n] = Some((r, v, pending));
+                        assigned[n] = Some((r, v, pending, parts));
                         n += 1;
                     }
                 }
                 Destination::Pc => {
                     if let Some(k) = v.filter(|k| k.kind == Kind::Address || k.completes()) {
                         found_push(k.value, via_flow);
+                        let to = wrap(k.value);
+                        state
+                            .found_parts
+                            .extend(parts.of(to).filter(|p| p.instruction != pc));
                     }
                     // (A jump through a register: the jump's the
                     // reference.)
@@ -668,7 +750,7 @@ pub(crate) fn sweep<I: Assignments>(
                 state.known[k] = None;
             }
         }
-        for (r, v, pending) in assigned.into_iter().flatten() {
+        for (r, v, pending, parts) in assigned.into_iter().flatten() {
             let base = options.bases.iter().any(|b| b.storage() == r.storage());
             let v = v.map(|k| {
                 if base {
@@ -683,6 +765,7 @@ pub(crate) fn sweep<I: Assignments>(
             set(&mut state, r, v);
             if let Some(s) = storage(r, count) {
                 state.pending[s] = pending;
+                state.parts[s] = parts;
             }
         }
         // (Pinned registers are what they are, whatever set them.)
@@ -770,4 +853,9 @@ pub(crate) fn sweep<I: Assignments>(
     // (In address order, as each was made: an address reported when it's
     // used is its computing instruction's.)
     out[first..].sort_by_key(|r| r.from);
+    if let Some(parts) = parts_out {
+        parts.append(&mut state.found_parts);
+        parts.sort_unstable_by_key(|p| (p.instruction, p.to, p.relative));
+        parts.dedup();
+    }
 }

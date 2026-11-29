@@ -815,8 +815,13 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
     };
     let needs = Needs::of(&options);
     let mode = needs.mode;
-    let mut parsed: Vec<Parsed<'a>> =
-        turbonop_par::map_balanced(inputs, 4, |i: &Input<'a>| parse(i, needs));
+    // Largest first, a member a thread: one member can be a hundred
+    // times another, and the largest, met last, held the others idle.
+    let mut parsed: Vec<Parsed<'a>> = turbonop_par::map_costed(
+        inputs.len(),
+        |m| inputs[m].data.len() as u64,
+        |m| parse(&inputs[m], needs),
+    );
     // PCH users' PCH objects (their units' types are there).
     let library = !matches!(options.precomp, Precomp::None);
     debug::resolve(&mut parsed, library);

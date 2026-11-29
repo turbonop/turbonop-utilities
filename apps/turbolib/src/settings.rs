@@ -22,7 +22,7 @@
 //! | `extract-whole` | `/EXTRACT` re-inlines folded units |
 //! | `verify` | `full` (or `on`, or no value), `links`, `off`: check the folded library before it replaces the output, in full or its names and links alone |
 //! | `strict` | a fold that fails is an error, not the unfolded library (for testing) |
-//! | `max-members` | `auto` (by profitability: see `turbonop_fold::rewrite::budget::Auto`; `auto,min=<bytes>,rel=<p>%,cap=<p>%,knee` change its rule), `<p>%` (of the library's members), `<p>%:<floor>` (and at least `<floor>`), `<p>%:<floor>:<cap>` (and at most `<cap>`), `<n>`, `none`: at most so many COFF synthesized members, the groups of the others folded partially or not at all (`none`, the default: one member for each set of members) |
+//! | `max-members` | `auto` (members that save at least 256 KiB each, at most half the library's member count), `auto,min=<bytes>[k|m],cap=<p>%|none` (either knob alone too), `none` (one COFF synthesized member for each set of members) |
 //! | `size-guard` | `on`, `off`: write the unfolded library if the folded one wouldn't be smaller (on by default, but for Mach-O without `compact`) |
 //! | `inject-failure` | `panic`, `verify`, `layout`: make folding fail, to test the fallback |
 //!
@@ -148,8 +148,9 @@ pub struct Settings {
     /// `min-saving=<bytes>`: a COFF synthesized member is made only if it
     /// saves at least this many bytes (`turbonop_fold::rewrite::Options`).
     pub min_saving: u64,
-    /// `max-members=<p>%[:<floor>[:<cap>]]|<n>|none`: at most so many COFF synthesized
-    /// members (`turbonop_fold::rewrite::budget`); `None` by default.
+    /// `max-members=auto[,min=..][,cap=..]|none`: fewer COFF synthesized
+    /// members (`turbonop_fold::rewrite::budget`); `None` (one for each
+    /// set of members) unless named or `compact` implies it.
     pub max_members: Option<turbonop_fold::rewrite::budget::MaxMembers>,
     /// Check the folded library (`turbonop_verify`) before it is put in
     /// place, and write the unfolded one if the check fails.
@@ -172,9 +173,8 @@ pub struct Settings {
 
 /// The member budget `compact` implies for COFF (see
 /// [`Settings::compact_for`]): none yet, so `compact` makes one
-/// synthesized member for each set of members, as before. Setting it
-/// (`Some(MaxMembers::Percent { .. })`) makes `compact` fold to that budget
-/// wherever no `max-members` is named.
+/// synthesized member for each set of members. Setting it makes `compact`
+/// fold to that budget wherever no `max-members` is named.
 pub const COMPACT_MAX_MEMBERS: Option<turbonop_fold::rewrite::budget::MaxMembers> = None;
 
 /// What `compact` sets, for one format ([`Settings::compact_for`]).
@@ -291,33 +291,10 @@ impl Settings {
                 self.max_members = None;
                 self.named_max_members = true;
             }
-            ("max-members", Some(v)) if v == "auto" || v.starts_with("auto,") => {
+            ("max-members", Some(v)) => {
                 self.named_max_members = true;
                 let rule = parse_auto(v).ok_or_else(bad)?;
                 self.max_members = Some(turbonop_fold::rewrite::budget::MaxMembers::Auto(rule));
-            }
-            ("max-members", Some(v)) => {
-                self.named_max_members = true;
-                use turbonop_fold::rewrite::budget::MaxMembers;
-                let mut parts = v.split(':');
-                let first = parts.next().unwrap_or_default();
-                let number = |w: Option<&str>| -> Result<Option<u64>, String> {
-                    w.map(|w| w.parse().map_err(|_| bad())).transpose()
-                };
-                let floor = number(parts.next())?;
-                let cap = number(parts.next())?;
-                if parts.next().is_some() {
-                    return Err(bad());
-                }
-                self.max_members = Some(match first.strip_suffix('%') {
-                    Some(p) => MaxMembers::Percent {
-                        percent: p.parse().map_err(|_| bad())?,
-                        floor: floor.unwrap_or(0),
-                        cap,
-                    },
-                    None if floor.is_none() => MaxMembers::Count(first.parse().map_err(|_| bad())?),
-                    None => return Err(bad()),
-                });
             }
             ("verify", None | Some("on" | "full")) => self.verify = Verify::Full,
             ("verify", Some("links")) => self.verify = Verify::Links,
@@ -408,10 +385,9 @@ impl Settings {
     }
 }
 
-/// `auto[,min=<bytes>][,rel=<percent>%][,cap=<percent>%|cap=none][,knee]`
-/// (lowercase): `auto`'s default rule, with what is named changed.
-/// `<bytes>` may end in `k` or `m` (KiB, MiB); `rel`'s percentage has at
-/// most two decimals (basis points).
+/// `auto[,min=<bytes>][,cap=<percent>%|cap=none]` (lowercase): `auto`'s
+/// default rule ([`turbonop_fold::rewrite::budget::Auto::DEFAULT`]), with
+/// what is named changed. `<bytes>` may end in `k` or `m` (KiB, MiB).
 fn parse_auto(v: &str) -> Option<turbonop_fold::rewrite::budget::Auto> {
     let mut rule = turbonop_fold::rewrite::budget::Auto::DEFAULT;
     let mut words = v.split(',');
@@ -419,38 +395,18 @@ fn parse_auto(v: &str) -> Option<turbonop_fold::rewrite::budget::Auto> {
         return None;
     }
     for w in words {
-        if w == "knee" {
-            rule.knee = true;
-        } else if let Some(b) = w.strip_prefix("min=") {
+        if let Some(b) = w.strip_prefix("min=") {
             let (n, unit) = match b.as_bytes().last()? {
                 b'k' => (&b[..b.len() - 1], 1024),
                 b'm' => (&b[..b.len() - 1], 1024 * 1024),
                 _ => (b, 1),
             };
             rule.min_bytes = n.parse::<u64>().ok()?.checked_mul(unit)?;
-        } else if let Some(r) = w.strip_prefix("rel=") {
-            let r = r.strip_suffix('%')?;
-            let (whole, frac) = r.split_once('.').unwrap_or((r, ""));
-            if frac.len() > 2 || (whole.is_empty() && frac.is_empty()) {
-                return None;
-            }
-            let whole: u64 = if whole.is_empty() {
-                0
-            } else {
-                whole.parse().ok()?
-            };
-            let frac: u64 = if frac.is_empty() {
-                0
-            } else {
-                format!("{frac:0<2}").parse().ok()?
-            };
-            rule.basis_points = whole.checked_mul(100)?.checked_add(frac)?;
         } else if w == "cap=none" {
             rule.cap_percent = None;
-        } else if let Some(c) = w.strip_prefix("cap=") {
-            rule.cap_percent = Some(c.strip_suffix('%')?.parse().ok()?);
         } else {
-            return None;
+            let c = w.strip_prefix("cap=")?;
+            rule.cap_percent = Some(c.strip_suffix('%')?.parse().ok()?);
         }
     }
     Some(rule)

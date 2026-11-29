@@ -42,121 +42,68 @@ use turbonop_hash::Map as HashMap;
 /// How many synthesized members a library may have (`--max-members`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaxMembers {
-    /// At most this many.
-    Count(u64),
-    /// At most `percent` per hundred of the library's members (rounded
-    /// up), but never fewer than `floor`, nor more than `cap` (when
-    /// given; the cap wins over the floor).
-    Percent {
-        percent: u64,
-        floor: u64,
-        cap: Option<u64>,
-    },
-    /// By profitability ([`Auto`]): members are chosen in order of what
-    /// each saves next, while it saves enough.
+    /// By profitability ([`Auto`]): `--max-members=auto`.
     Auto(Auto),
+    /// At most this many (for tests and tools: `--max-members` has no
+    /// spelling for it).
+    Count(u64),
 }
 
 /// `--max-members=auto`'s rule: the greedy choice (members in order of
 /// their estimated net saving next, which only falls) stops at the first
-/// member that would save less than `min_bytes`, or less than `basis_points`
-/// per ten thousand of what every member the choice would make saves in
-/// all (the library's achievable saving, by the estimate), or at the knee
-/// of the cumulative saving (`knee`: the farthest point from the chord
-/// from nothing to everything, after the other two cuts), or after
-/// `cap_percent` per hundred of the library's members; whichever comes
+/// member that would save less than `min_bytes`, or after `cap_percent`
+/// per hundred of the library's members (rounded up), whichever comes
 /// first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Auto {
     pub min_bytes: u64,
-    pub basis_points: u64,
-    pub knee: bool,
     pub cap_percent: Option<u64>,
 }
 
 impl Auto {
-    /// The default rule (`--max-members=auto`).
+    /// The default rule (`--max-members=auto`, and what `compact`
+    /// implies): members that save at least 256 KiB each (by the
+    /// estimate), and no more of them than half the library's members.
+    /// Measured on `build-z7` (the plan's 2.9): an absolute minimum keeps
+    /// more of the saving for its members than a minimum relative to the
+    /// library's saving (which starves a library whose first member saves
+    /// half of it) or the curve's knee (which moves with `--min-saving`);
+    /// the cap holds the largest libraries' added members to half their
+    /// own count for about 2 points of the saving.
     pub const DEFAULT: Auto = Auto {
-        min_bytes: 64 * 1024,
-        basis_points: 50,
-        knee: false,
-        cap_percent: Some(100),
+        min_bytes: 256 * 1024,
+        cap_percent: Some(50),
     };
+
+    /// The cap for a library of `members` members.
+    pub fn cap(&self, members: usize) -> usize {
+        match self.cap_percent {
+            Some(p) => {
+                let n = (members as u128 * u128::from(p)).div_ceil(100);
+                usize::try_from(n).unwrap_or(usize::MAX)
+            }
+            None => usize::MAX,
+        }
+    }
 
     /// How many of the chosen members, whose gains (in order) are `gains`,
     /// to keep, in a library of `members` members.
     pub fn cut(&self, gains: &[i64], members: usize) -> usize {
-        let total: i128 = gains.iter().map(|&g| i128::from(g.max(0))).sum();
-        let relative = total * i128::from(self.basis_points) / 10_000;
-        let least = relative.max(i128::from(self.min_bytes));
-        let mut k = gains
+        let least = i128::from(self.min_bytes);
+        gains
             .iter()
             .take_while(|&&g| i128::from(g) >= least)
-            .count();
-        if let Some(p) = self.cap_percent {
-            k = k.min(
-                MaxMembers::Percent {
-                    percent: p,
-                    floor: 0,
-                    cap: None,
-                }
-                .limit(members),
-            );
-        }
-        if self.knee {
-            k = k.min(knee(&gains[..k]));
-        }
-        k
+            .count()
+            .min(self.cap(members))
     }
-}
-
-/// The knee of the cumulative sum of `gains` (each positive, falling): the
-/// count k farthest above the chord from (0, 0) to (n, sum), in units
-/// normalized to it (Kneedle); the first such k.
-pub fn knee(gains: &[i64]) -> usize {
-    let n = gains.len();
-    let total: i128 = gains.iter().map(|&g| i128::from(g.max(0))).sum();
-    if n < 2 || total == 0 {
-        return n;
-    }
-    // (y_k / total - k / n), compared as y_k * n - k * total, exactly.
-    let (mut best, mut at, mut y) = (0i128, n, 0i128);
-    for (k, &g) in gains.iter().enumerate() {
-        y += i128::from(g.max(0));
-        let d = y * n as i128 - (k as i128 + 1) * total;
-        if d > best {
-            best = d;
-            at = k + 1;
-        }
-    }
-    at
 }
 
 impl MaxMembers {
-    /// The limit for a library of `members` members.
+    /// The most members a library of `members` members may have.
     pub fn limit(self, members: usize) -> usize {
         match self {
             MaxMembers::Count(n) => usize::try_from(n).unwrap_or(usize::MAX),
-            MaxMembers::Percent {
-                percent,
-                floor,
-                cap,
-            } => {
-                let n = (members as u128 * u128::from(percent))
-                    .div_ceil(100)
-                    .max(u128::from(floor))
-                    .min(cap.map_or(u128::MAX, u128::from));
-                usize::try_from(n).unwrap_or(usize::MAX)
-            }
-            MaxMembers::Auto(a) => match a.cap_percent {
-                Some(p) => MaxMembers::Percent {
-                    percent: p,
-                    floor: 0,
-                    cap: None,
-                }
-                .limit(members),
-                None => usize::MAX,
-            },
+            MaxMembers::Auto(a) => a.cap(members),
         }
     }
 }

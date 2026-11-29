@@ -731,19 +731,19 @@ fn max_members_folds_only_within_the_givers() {
     assert!(partial > 0, "no fixture folded partially");
 }
 
-/// `--max-members`'s percentage form on the fixtures: 0% folds nothing
-/// (the members are the inputs); a cap above the library's candidate sets
-/// leaves room unused (no more members than sets, none made twice); and
-/// each setting gives the same bytes on one thread and on all of them.
+/// `--max-members=auto` on the fixtures: a cap of 0% folds nothing (the
+/// members are the inputs); a minimum above anything a member saves makes
+/// nothing; a cap above the library's candidate sets leaves room unused
+/// (no more members than sets); and each setting gives the same bytes on
+/// one thread and on all of them.
 #[test]
-fn max_members_by_percentage() {
-    use super::budget::MaxMembers;
-    let pct = |percent, floor, cap| {
-        Some(MaxMembers::Percent {
-            percent,
-            floor,
-            cap,
-        })
+fn max_members_auto() {
+    use super::budget::{Auto, MaxMembers};
+    let auto = |min_bytes, cap_percent| {
+        Some(MaxMembers::Auto(Auto {
+            min_bytes,
+            cap_percent,
+        }))
     };
     let mut roomy = 0;
     for set in fixture_sets() {
@@ -758,16 +758,16 @@ fn max_members_by_percentage() {
                     },
                 )
             };
-            // 0%: nothing.
-            let none = with(pct(0, 0, None));
+            // A cap of 0%: nothing.
+            let none = with(auto(0, Some(0)));
             assert_eq!(none.report.synthesized, 0);
             assert_eq!(none.report.copies_removed, 0);
             for (o, x) in none.members.iter().zip(&i) {
                 assert_eq!(&*o.file(), x.data);
             }
-            // Far more room than sets: every member chosen is a set's,
-            // and there are no more of them than sets.
-            let big = with(pct(10_000, 0, None));
+            assert_eq!(with(auto(1 << 40, None)).report.synthesized, 0);
+            // Far more room than sets: no more members than sets.
+            let big = with(auto(0, Some(10_000)));
             let b = big.report.budget.unwrap();
             assert!(b.limit > b.before);
             assert!(b.chosen <= b.before.max(b.candidates));
@@ -775,30 +775,18 @@ fn max_members_by_percentage() {
             if b.before > 0 {
                 roomy += 1;
             }
-            // The same bytes on one thread as on all.
-            // `auto`: one that asks more than anything saves makes nothing;
-            // a knee's members are a prefix of the unlimited choice's.
-            let auto = |min_bytes, basis_points, knee| {
-                Some(MaxMembers::Auto(super::budget::Auto {
-                    min_bytes,
-                    basis_points,
-                    knee,
-                    cap_percent: None,
-                }))
-            };
-            assert_eq!(with(auto(1 << 40, 0, false)).report.synthesized, 0);
-            let unlimited = with(auto(0, 0, false)).report.budget.unwrap();
-            let some = with(auto(0, 0, true)).report.budget.unwrap();
+            // Every cut is a prefix of one curve.
+            let unlimited = with(auto(0, None)).report.budget.unwrap();
+            let some = with(auto(0, Some(20))).report.budget.unwrap();
             assert_eq!(unlimited.curve, some.curve);
             assert!(some.chosen <= unlimited.chosen);
+            // The same bytes on one thread as on all.
             for m in [
-                pct(5, 0, None),
-                pct(5, 1, None),
-                pct(50, 2, Some(1)),
-                pct(200, 4, None),
-                Some(MaxMembers::Auto(super::budget::Auto::DEFAULT)),
-                auto(0, 0, true),
-                auto(1024, 100, false),
+                auto(0, Some(5)),
+                auto(0, Some(30)),
+                auto(1024, Some(50)),
+                auto(0, None),
+                Some(MaxMembers::Auto(Auto::DEFAULT)),
             ] {
                 turbonop_par::set_limit(1);
                 let one = with(m);

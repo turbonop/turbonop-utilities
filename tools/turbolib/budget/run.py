@@ -8,7 +8,9 @@ functions are held by nested sets of members, each calling a function of
 its own in i1.cpp to i5.cpp, which have the initializers, and y.cpp in a
 second library): for each compiler set (cl /Od, clang-cl /Od; /Gy /Z7),
 the ten objects are archived by lib.exe and folded by turbolib with --min-saving=0
---strict at --max-members=0, 1, 2, 3, 20%, 50%:2 and none. Each fold must
+--strict at --max-members=auto,min=0 with caps of 0, 10, 20, and 30% (0
+to 3 members) and none, at auto (nothing here saves 256 KiB), and with
+no budget. Each fold must
 pass `turbolib verify` against lib.exe's library. Seven programs (main.cpp
 with WHICH=1..7: each of f1 to f5 alone, f4 then fy from the second
 library, all five) are linked against each library with link.exe and
@@ -50,7 +52,10 @@ SETS = {
     "msvc-od": ("cl", ["/Od", "/Ob0"]),
     "clang-od": ("clang-cl", ["/Od", "-fno-addrsig"]),
 }
-BUDGETS = ["0", "1", "2", "3", "20%", "50%:2", "none"]
+# (min=0: the fixtures' members are small; the caps of the ten members
+# give 0, 1, 2, and 3 synthesized members.)
+BUDGETS = ["auto,min=0,cap=0%", "auto,min=0,cap=10%", "auto,min=0,cap=20%",
+           "auto,min=0,cap=30%", "auto,min=0,cap=none", "auto", "none"]
 PROGRAMS = range(1, 8)
 
 
@@ -161,7 +166,7 @@ def main():
         second = os.path.join(d, "y.lib")
         r.must([tools["lib"], "/nologo", "/Brepro", f"/out:{second}", objs["y"]])
         for budget in BUDGETS:
-            tag = budget.replace("%", "pct").replace(":", "f")
+            tag = re.sub(r"[^a-z0-9]", "_", budget)
             folded = os.path.join(d, f"fold-{tag}.lib")
             options = "--fold=identical --min-saving=0 --strict --stats"
             if budget != "none":

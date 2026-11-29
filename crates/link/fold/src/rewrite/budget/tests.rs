@@ -12,30 +12,22 @@ fn sets() {
 
 #[test]
 fn limits() {
-    let pct = |percent, floor, cap| MaxMembers::Percent {
-        percent,
-        floor,
-        cap,
+    let cap = |p| Auto {
+        min_bytes: 0,
+        cap_percent: p,
     };
     assert_eq!(MaxMembers::Count(50).limit(1000), 50);
     // Rounded up: 5% of 17 is 0.85, so 1; 25% of 88 is 22 exactly.
-    assert_eq!(pct(5, 0, None).limit(17), 1);
-    assert_eq!(pct(5, 0, None).limit(88), 5);
-    assert_eq!(pct(25, 0, None).limit(88), 22);
-    assert_eq!(pct(10, 0, None).limit(1), 1);
-    assert_eq!(pct(200, 0, None).limit(3), 6);
-    // 0% is nothing, unless a floor says otherwise.
-    assert_eq!(pct(0, 0, None).limit(1000), 0);
-    assert_eq!(pct(0, 16, None).limit(1000), 16);
-    // The floor, for small libraries.
-    assert_eq!(pct(25, 16, None).limit(17), 16);
-    assert_eq!(pct(25, 16, None).limit(88), 22);
-    assert_eq!(pct(5, 4, None).limit(17), 4);
-    // The cap, for large ones; it wins over the floor.
-    assert_eq!(pct(50, 16, Some(100)).limit(1000), 100);
-    assert_eq!(pct(50, 16, Some(100)).limit(88), 44);
-    assert_eq!(pct(50, 16, Some(8)).limit(10), 8);
-    assert_eq!(pct(u64::MAX, 0, None).limit(usize::MAX), usize::MAX);
+    assert_eq!(cap(Some(5)).cap(17), 1);
+    assert_eq!(cap(Some(5)).cap(88), 5);
+    assert_eq!(cap(Some(25)).cap(88), 22);
+    assert_eq!(cap(Some(50)).cap(17), 9);
+    assert_eq!(cap(Some(200)).cap(3), 6);
+    // 0% is nothing; no cap is everything.
+    assert_eq!(cap(Some(0)).cap(1000), 0);
+    assert_eq!(cap(None).cap(1000), usize::MAX);
+    assert_eq!(MaxMembers::Auto(cap(Some(50))).limit(88), 44);
+    assert_eq!(cap(Some(u64::MAX)).cap(usize::MAX), usize::MAX);
 }
 
 /// The greedy choice's candidates, without their gains.
@@ -143,39 +135,32 @@ fn a_node_gets_only_a_subset() {
     assert!(c[3].supersets.is_empty());
 }
 
-/// `auto`'s cuts: the absolute and relative minimums, the cap, and the
-/// knee, on a falling curve.
+/// `auto`'s cut: the minimum, then the cap, on a falling curve.
 #[test]
 fn auto_cuts() {
     let gains = [
         1_000_000, 500_000, 200_000, 100_000, 50_000, 20_000, 5_000, 1_000,
     ];
-    let total: i64 = gains.iter().sum(); // 1,876,000
-    let rule = |min_bytes, basis_points, knee, cap_percent| Auto {
+    let rule = |min_bytes, cap_percent| Auto {
         min_bytes,
-        basis_points,
-        knee,
         cap_percent,
     };
     // Nothing asked: all.
-    assert_eq!(rule(0, 0, false, None).cut(&gains, 100), 8);
-    // Absolute: 64 KiB keeps the first four.
-    assert_eq!(rule(65_536, 0, false, None).cut(&gains, 100), 4);
-    // Relative: 1% of the total is 18,760: the first six.
-    assert_eq!(total * 100 / 10_000, 18_760);
-    assert_eq!(rule(0, 100, false, None).cut(&gains, 100), 6);
-    // Both: the larger wins.
-    assert_eq!(rule(65_536, 100, false, None).cut(&gains, 100), 4);
-    // The cap: 50% of 4 members is 2.
-    assert_eq!(rule(0, 0, false, Some(50)).cut(&gains, 4), 2);
-    // The knee: the farthest point above the chord.
-    assert_eq!(knee(&gains), 2);
-    assert_eq!(rule(0, 0, true, None).cut(&gains, 100), 2);
-    // A flat curve has no knee: all of it.
-    assert_eq!(knee(&[5, 5, 5, 5]), 4);
-    assert_eq!(knee(&[]), 0);
-    assert_eq!(knee(&[7]), 1);
+    assert_eq!(rule(0, None).cut(&gains, 100), 8);
+    // 64 KiB keeps the first four, 256 KiB the first two; exactly the
+    // minimum is kept.
+    assert_eq!(rule(65_536, None).cut(&gains, 100), 4);
+    assert_eq!(rule(262_144, None).cut(&gains, 100), 2);
+    assert_eq!(rule(200_000, None).cut(&gains, 100), 3);
+    assert_eq!(rule(200_001, None).cut(&gains, 100), 2);
+    // The cap: 50% of 4 members is 2, of 3 members 2 (rounded up).
+    assert_eq!(rule(0, Some(50)).cut(&gains, 4), 2);
+    assert_eq!(rule(0, Some(50)).cut(&gains, 3), 2);
+    assert_eq!(rule(65_536, Some(50)).cut(&gains, 100), 4);
+    // The default: 256 KiB and half the members.
+    assert_eq!(Auto::DEFAULT.cut(&gains, 100), 2);
+    assert_eq!(Auto::DEFAULT.cut(&gains, 2), 1);
     // Nothing that saves: nothing.
-    assert_eq!(rule(1, 0, false, None).cut(&[0, -5], 100), 0);
+    assert_eq!(rule(1, None).cut(&[0, -5], 100), 0);
     assert_eq!(Auto::DEFAULT.cut(&[], 10), 0);
 }

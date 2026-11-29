@@ -627,15 +627,18 @@ fn build(
                 }
             })
             .collect();
-        let strong: Vec<Vec<&[u8]>> =
-            turbonop_par::map(&members, 16, |m| library::strong_definitions(m.data, None))
-                .into_iter()
-                .zip(&imports)
-                .map(|(mut s, i)| {
-                    s.extend(i.iter().map(Vec::as_slice));
-                    s
-                })
-                .collect();
+        let strong: Vec<Vec<&[u8]>> = turbonop_par::map_costed(
+            members.len(),
+            |i| members[i].data.len() as u64,
+            |i| library::strong_definitions(members[i].data, None),
+        )
+        .into_iter()
+        .zip(&imports)
+        .map(|(mut s, i)| {
+            s.extend(i.iter().map(Vec::as_slice));
+            s
+        })
+        .collect();
         let places: Vec<String> = members.iter().map(|m| m.place.clone()).collect();
         library::duplicate_warnings(&strong, &places)
     } else {
@@ -1202,9 +1205,15 @@ fn member_symbol_lists<'d>(
     ec: bool,
     finals: &[Final<'d>],
 ) -> Result<Vec<MemberSymbols<'d>>, Diag> {
-    turbonop_par::map(finals, 16, |m| member_symbol_list(flavor, ec, m))
-        .into_iter()
-        .collect()
+    // (Largest first, a member a thread: a library's members differ a
+    // thousandfold in size.)
+    turbonop_par::map_costed(
+        finals.len(),
+        |i| finals[i].data.len() as u64,
+        |i| member_symbol_list(flavor, ec, &finals[i]),
+    )
+    .into_iter()
+    .collect()
 }
 
 /// A member's symbols for the index.
@@ -1256,11 +1265,14 @@ fn unfolded_symbols<'d>(
         }
         k += 1;
     }
-    let indices: Vec<usize> = (0..unfolded.len()).collect();
-    turbonop_par::map(&indices, 16, |&i| match known[i] {
-        Some(s) => Ok(s.clone()),
-        None => member_symbol_list(flavor, ec, &unfolded[i]),
-    })
+    turbonop_par::map_costed(
+        unfolded.len(),
+        |i| known[i].map_or(unfolded[i].data.len() as u64, |_| 0),
+        |i| match known[i] {
+            Some(s) => Ok(s.clone()),
+            None => member_symbol_list(flavor, ec, &unfolded[i]),
+        },
+    )
     .into_iter()
     .collect()
 }

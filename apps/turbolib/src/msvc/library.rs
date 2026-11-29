@@ -341,17 +341,22 @@ fn one_of_each(members: &mut [MemberSymbols<'_>], lib_exe: bool) {
     // Each name's shard: from its hash's middle bits (the maps use the
     // low bits for buckets and the top ones for tags).
     let state = turbonop_hash::State::default();
-    let hashes: Vec<Vec<u32>> = turbonop_par::map(members, 1, |m| {
-        m.symbols
-            .iter()
-            .map(|s| {
-                use std::hash::BuildHasher;
-                let middle = (state.hash_one(&*s.name) >> 24) & 0xFFFF_FFFF;
-                // (Below `shards`, which is a thread count.)
-                ((middle * shards as u64) >> 32) as u32
-            })
-            .collect()
-    });
+    let hashes: Vec<Vec<u32>> = turbonop_par::map_costed(
+        members.len(),
+        |i| members[i].symbols.len() as u64,
+        |i| {
+            members[i]
+                .symbols
+                .iter()
+                .map(|s| {
+                    use std::hash::BuildHasher;
+                    let middle = (state.hash_one(&*s.name) >> 24) & 0xFFFF_FFFF;
+                    // (Below `shards`, which is a thread count.)
+                    ((middle * shards as u64) >> 32) as u32
+                })
+                .collect()
+        },
+    );
     let winners: Vec<Vec<(u32, u32)>> = {
         let members = &*members;
         let hashes = &hashes;

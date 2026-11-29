@@ -123,15 +123,20 @@ fn pe_machine(machine: u16) -> String {
 }
 
 fn describe_elf(data: &[u8]) -> String {
-    let class = match data.get(4) {
-        Some(1) => "ELF32",
-        Some(2) => "ELF64",
-        _ => return "ELF (bad class)".to_string(),
+    use turbonop_elf::identification::{EI_CLASS, EI_DATA};
+    let class = match data
+        .get(EI_CLASS)
+        .and_then(|&b| turbonop_elf::Class::from_identification(b))
+    {
+        Some(turbonop_elf::Class::Elf32) => "ELF32",
+        Some(turbonop_elf::Class::Elf64) => "ELF64",
+        None => return "ELF (bad class)".to_string(),
     };
-    let endian = match data.get(5) {
-        Some(1) => Endian::Little,
-        Some(2) => Endian::Big,
-        _ => return format!("{class} (bad byte order)"),
+    let Some(endian) = data
+        .get(EI_DATA)
+        .and_then(|&b| turbonop_elf::endian_from_identification(b))
+    else {
+        return format!("{class} (bad byte order)");
     };
     let order = match endian {
         Endian::Little => "little-endian",
@@ -140,13 +145,13 @@ fn describe_elf(data: &[u8]) -> String {
     let Ok(machine) = read_at::<U16E>(data, 18) else {
         return format!("{class} {order} (truncated)");
     };
-    let machine = match machine.get(endian) {
-        3 => "x86".to_string(),
-        40 => "ARM".to_string(),
-        62 => "x86-64".to_string(),
-        183 => "AArch64".to_string(),
-        243 => "RISC-V".to_string(),
-        other => format!("machine {other}"),
+    let machine = match turbonop_elf::Machine(machine.get(endian)) {
+        turbonop_elf::Machine::I386 => "x86".to_string(),
+        turbonop_elf::Machine::ARM => "ARM".to_string(),
+        turbonop_elf::Machine::X86_64 => "x86-64".to_string(),
+        turbonop_elf::Machine::AARCH64 => "AArch64".to_string(),
+        turbonop_elf::Machine::RISCV => "RISC-V".to_string(),
+        other => format!("machine {}", other.0),
     };
     format!("{class} {order}, {machine}")
 }

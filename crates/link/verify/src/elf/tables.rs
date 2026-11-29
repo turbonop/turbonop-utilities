@@ -357,7 +357,7 @@ pub(crate) fn notes(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
                         .map(|b| format!("{b:02x}"))
                         .collect::<String>()
                 );
-                if n.name == b"GNU" && n.kind == 3 {
+                if n.name == b"GNU" && n.kind == turbonop_elf::note_type::GNU_BUILD_ID {
                     ids.push(text);
                 } else {
                     out.push(text);

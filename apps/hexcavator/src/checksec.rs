@@ -858,7 +858,9 @@ fn gnu_properties(elf: &turbonop_elf::Elf<'_>) -> (u32, u32) {
         .filter(|s| s.kind == turbonop_elf::SectionType::NOTE)
     {
         for n in elf.notes(elf.section_data(&s)) {
-            if n.kind != 5 || n.name != b"GNU\0" && n.name != b"GNU" {
+            if n.kind != turbonop_elf::note_type::GNU_PROPERTY_TYPE_0
+                || n.name != b"GNU\0" && n.name != b"GNU"
+            {
                 continue;
             }
             let d = n.desc;

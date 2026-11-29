@@ -13,12 +13,13 @@ use std::borrow::Cow;
 
 use turbonop_archive::Archive;
 use turbonop_archive::unix::symbols::{
-    EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, ElfSymbol, Format, MemberSymbols, elf_symbols,
-    format_of, gnu_lists, llvm_default_dialect, llvm_lists, member_symbols,
+    ElfSymbol, Format, MemberSymbols, elf_symbols, format_of, gnu_lists, llvm_default_dialect,
+    llvm_lists, member_symbols,
 };
 use turbonop_archive::unix::{
     Archiver, Contents, Dialect, Entry, Fields, IndexSymbol, NewMember, Options, layout, write,
 };
+use turbonop_elf::{Machine, SymbolBinding, SymbolType, section_index};
 
 const GNU: Archiver = Archiver::GnuAr;
 const LLVM: Archiver = Archiver::LlvmAr;
@@ -42,7 +43,7 @@ type SectionHeader = (u32, u32, u64, usize, usize, u32, u32, u64, u64);
 
 /// An ELF relocatable object of `symbols` (locals moved first), as the
 /// experiments' `elf_obj` writes it.
-fn elf_obj(symbols: &[Sym<'_>], machine: u16, wide: bool, little: bool) -> Vec<u8> {
+fn elf_obj(symbols: &[Sym<'_>], machine: Machine, wide: bool, little: bool) -> Vec<u8> {
     let mut sy: Vec<Sym<'_>> = symbols.iter().copied().filter(|s| s.1 == 0).collect();
     sy.extend(symbols.iter().copied().filter(|s| s.1 != 0));
     let mut strtab = vec![0u8];
@@ -189,7 +190,7 @@ fn elf_obj(symbols: &[Sym<'_>], machine: u16, wide: bool, little: bool) -> Vec<u
     eh.extend_from_slice(&[if wide { 2 } else { 1 }, if little { 1 } else { 2 }, 1, 0]);
     eh.extend_from_slice(&[0; 8]);
     eh.extend_from_slice(&u16b(1));
-    eh.extend_from_slice(&u16b(machine));
+    eh.extend_from_slice(&u16b(machine.0));
     eh.extend_from_slice(&u32b(1));
     if wide {
         eh.extend_from_slice(&u64b(0));
@@ -215,7 +216,7 @@ fn elf_obj(symbols: &[Sym<'_>], machine: u16, wide: bool, little: bool) -> Vec<u
 /// An x86-64 object defining global functions `names`.
 fn simple(names: &[&str]) -> Vec<u8> {
     let s: Vec<Sym<'_>> = names.iter().map(|n| (*n, 1, 2, 1, 0)).collect();
-    elf_obj(&s, EM_X86_64, true, true)
+    elf_obj(&s, Machine::X86_64, true, true)
 }
 
 /// A Mach-O object of `symbols` (name, `n_type`, `n_sect`, `n_desc`,
@@ -453,13 +454,13 @@ fn f20_f21_index_layout() {
             ("dup", 1, 2, 1, 0),
             ("dup", 1, 2, 1, 0),
         ],
-        EM_X86_64,
+        Machine::X86_64,
         true,
         true,
     );
     let m2 = elf_obj(
         &[("dup", 1, 2, 1, 0), ("b", 1, 1, 0xFFF2, 0)],
-        EM_X86_64,
+        Machine::X86_64,
         true,
         true,
     );
@@ -488,7 +489,7 @@ fn f20_f21_index_layout() {
 fn f22_f28_empty_index() {
     let noglob = elf_obj(
         &[("l1", 0, 2, 1, 0), ("u", 1, 0, 0, 0)],
-        EM_X86_64,
+        Machine::X86_64,
         true,
         true,
     );
@@ -518,7 +519,7 @@ fn f30_f31_elf_rules() {
             for &s in &sections {
                 for v in [0u8, 2] {
                     let name = format!("s{cases}");
-                    let o = elf_obj(&[(&name, b, t, s, v)], EM_X86_64, true, true);
+                    let o = elf_obj(&[(&name, b, t, s, v)], Machine::X86_64, true, true);
                     let want_gnu = s == 0xFFF2 || (s != 0 && matches!(b, 1 | 2 | 10));
                     let want_llvm = b != 0 && t != 3 && t != 4 && s != 0;
                     for (archiver, want) in [(GNU, want_gnu), (LLVM, want_llvm)] {
@@ -553,7 +554,7 @@ fn f30_f32_f34_elf_edges() {
     ] {
         let o = elf_obj(
             &[("l", 0, 1, sh, 0), ("g", 1, 1, sh, 0)],
-            EM_X86_64,
+            Machine::X86_64,
             true,
             true,
         );
@@ -562,7 +563,7 @@ fn f30_f32_f34_elf_edges() {
     }
     let o = elf_obj(
         &[("l", 0, 1, 0xFF02, 0), ("g", 1, 1, 0xFF02, 0)],
-        EM_X86_64,
+        Machine::X86_64,
         true,
         true,
     );
@@ -570,7 +571,7 @@ fn f30_f32_f34_elf_edges() {
     assert_eq!(names(&o, LLVM), ["g"]);
     let o = elf_obj(
         &[("l", 0, 1, 0xFF02, 0), ("g", 1, 1, 0xFF02, 0)],
-        EM_386,
+        Machine::I386,
         false,
         true,
     );
@@ -584,7 +585,7 @@ fn f30_f32_f34_elf_edges() {
             ("u", 1, 0, 0, 0),
             ("beta", 1, 1, 0xFFF1, 0),
         ],
-        EM_X86_64,
+        Machine::X86_64,
         true,
         true,
     );
@@ -592,12 +593,17 @@ fn f30_f32_f34_elf_edges() {
     assert_eq!(names(&o, LLVM), ["zeta", "alpha", "mid", "beta"]);
     let o = elf_obj(
         &[("", 1, 2, 1, 0), ("x", 1, 2, 1, 0)],
-        EM_X86_64,
+        Machine::X86_64,
         true,
         true,
     );
     assert_eq!(names(&o, GNU), ["", "x"]);
-    let o = elf_obj(&[("a", 1, 2, 1, 0), ("b", 2, 1, 2, 0)], 21, true, false);
+    let o = elf_obj(
+        &[("a", 1, 2, 1, 0), ("b", 2, 1, 2, 0)],
+        Machine::PPC64,
+        true,
+        false,
+    );
     assert_eq!(names(&o, GNU), ["a", "b"]);
     assert_eq!(names(&o, LLVM), ["a", "b"]);
 }
@@ -608,10 +614,10 @@ fn f31_mapping_symbols() {
         "$x", "$d", "$a", "$t", "$x.foo", "$d.1", "$a.b", "$t.c", ".L0 ", "$xyz", "$m", "", "plain",
     ];
     for (machine, wide) in [
-        (EM_X86_64, true),
-        (EM_AARCH64, true),
-        (EM_ARM, false),
-        (EM_RISCV, true),
+        (Machine::X86_64, true),
+        (Machine::AARCH64, true),
+        (Machine::ARM, false),
+        (Machine::RISCV, true),
     ] {
         let syms: Vec<Sym<'_>> = names.iter().map(|n| (*n, 1, 0, 1, 0)).collect();
         let o = elf_obj(&syms, machine, wide, true);
@@ -620,9 +626,11 @@ fn f31_mapping_symbols() {
             .iter()
             .copied()
             .filter(|n| match machine {
-                EM_AARCH64 => !n.starts_with("$d") && !n.starts_with("$x"),
-                EM_ARM => !n.is_empty() && !["$d", "$t", "$a"].iter().any(|p| n.starts_with(p)),
-                EM_RISCV => *n != ".L0 " && !n.starts_with("$d") && !n.starts_with("$x"),
+                Machine::AARCH64 => !n.starts_with("$d") && !n.starts_with("$x"),
+                Machine::ARM => {
+                    !n.is_empty() && !["$d", "$t", "$a"].iter().any(|p| n.starts_with(p))
+                }
+                Machine::RISCV => *n != ".L0 " && !n.starts_with("$d") && !n.starts_with("$x"),
                 _ => true,
             })
             .collect();
@@ -631,7 +639,7 @@ fn f31_mapping_symbols() {
             .iter()
             .map(|n| String::from_utf8_lossy(n).into_owned())
             .collect();
-        assert_eq!(got, want, "machine {machine}");
+        assert_eq!(got, want, "machine {machine:?}");
         assert_eq!(member_symbols(&o, GNU).unwrap().symbols.len(), names.len());
     }
 }
@@ -640,14 +648,14 @@ fn f31_mapping_symbols() {
 fn elf_symbols_agrees_with_member_symbols() {
     let s = [ElfSymbol {
         name: b"x",
-        bind: 0,
-        kind: 1,
-        shndx: 0xFFF2,
+        bind: SymbolBinding::LOCAL,
+        kind: SymbolType::OBJECT,
+        shndx: section_index::COMMON,
         extended: false,
     }];
-    assert!(gnu_lists(EM_X86_64, &s[0]));
-    assert!(!llvm_lists(EM_X86_64, &s[0]));
-    let got = elf_symbols(GNU, EM_X86_64, false, s).unwrap();
+    assert!(gnu_lists(Machine::X86_64, &s[0]));
+    assert!(!llvm_lists(Machine::X86_64, &s[0]));
+    let got = elf_symbols(GNU, Machine::X86_64, false, s).unwrap();
     assert_eq!(
         got,
         MemberSymbols {
@@ -655,15 +663,15 @@ fn elf_symbols_agrees_with_member_symbols() {
             symbols: vec![Cow::Borrowed(&b"x"[..])]
         }
     );
-    assert!(elf_symbols(GNU, EM_X86_64, true, []).is_err());
+    assert!(elf_symbols(GNU, Machine::X86_64, true, []).is_err());
     let extended = ElfSymbol {
         name: b"y",
-        bind: 1,
-        kind: 1,
+        bind: SymbolBinding::GLOBAL,
+        kind: SymbolType::OBJECT,
         shndx: 0,
         extended: true,
     };
-    assert!(gnu_lists(EM_X86_64, &extended) && llvm_lists(EM_X86_64, &extended));
+    assert!(gnu_lists(Machine::X86_64, &extended) && llvm_lists(Machine::X86_64, &extended));
 }
 
 const N_EXT: u8 = 1;
@@ -1072,7 +1080,7 @@ fn e28_gcc_lto_symbol_table() {
     let names = b"\0.gnu.lto_.symtab.b1ccbfd4bb471452\0.shstrtab\0";
     let mut o = elf_obj(
         &[("__gnu_lto_slim", 1, 0, 0xFFF2, 0)],
-        EM_X86_64,
+        Machine::X86_64,
         true,
         true,
     );

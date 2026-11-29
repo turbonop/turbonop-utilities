@@ -54,8 +54,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use turbonop_elf::{
-    FileKind, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility, section_flags,
-    section_index,
+    FileKind, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility, group_flags,
+    section_flags, section_index,
 };
 
 use turbonop_archive::Archive;
@@ -67,8 +67,6 @@ use super::tables::ANCHOR;
 use crate::hash::H128;
 use crate::library::{Options, Pull};
 use crate::report::{Report, show};
-
-const GRP_COMDAT: u32 = 1;
 
 /// Whether `data` is a GNU or BSD archive whose first object is ELF.
 pub fn is_elf_archive(data: &[u8]) -> bool {
@@ -301,7 +299,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
     let mut owner: Vec<Option<usize>> = vec![None; n];
     for (i, s) in obj.sections.iter().enumerate() {
         if let Data::Group(g) = &s.data
-            && g.flags & GRP_COMDAT != 0
+            && g.flags & group_flags::COMDAT != 0
             && Some(s.link as usize) == symtab
         {
             let u = m.units.len();

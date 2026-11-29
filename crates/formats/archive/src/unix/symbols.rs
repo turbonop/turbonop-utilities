@@ -41,6 +41,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use turbonop_coff::Machine;
+use turbonop_elf::{SectionType, SymbolBinding, SymbolType, section_index};
 
 use super::{Archiver, Dialect};
 
@@ -74,35 +75,15 @@ impl fmt::Display for SymbolError {
 
 impl core::error::Error for SymbolError {}
 
-/// `EM_386`.
-pub const EM_386: u16 = 3;
-/// `EM_ARM`.
-pub const EM_ARM: u16 = 40;
-/// `EM_X86_64`.
-pub const EM_X86_64: u16 = 62;
-/// `EM_AARCH64`.
-pub const EM_AARCH64: u16 = 183;
-/// `EM_RISCV`.
-pub const EM_RISCV: u16 = 243;
-/// `EM_CSKY`.
-pub const EM_CSKY: u16 = 252;
-
-/// `SHN_COMMON`.
-const SHN_COMMON: u32 = 0xFFF2;
-/// `SHN_X86_64_LCOMMON`.
-const SHN_X86_64_LCOMMON: u32 = 0xFF02;
-/// `SHN_XINDEX`.
-const SHN_XINDEX: u16 = 0xFFFF;
-
 /// An ELF symbol, as the rules read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ElfSymbol<'a> {
     /// Its name.
     pub name: &'a [u8],
-    /// `STB_*`.
-    pub bind: u8,
-    /// `STT_*`.
-    pub kind: u8,
+    /// Its binding.
+    pub bind: SymbolBinding,
+    /// Its type.
+    pub kind: SymbolType,
     /// Its section index: `st_shndx`, or with `extended`, the index
     /// `SHT_SYMTAB_SHNDX` holds for it.
     pub shndx: u32,
@@ -114,27 +95,33 @@ pub struct ElfSymbol<'a> {
 /// Whether GNU `ar` lists an ELF symbol (F30): a common one (`SHN_COMMON`,
 /// or on x86-64 `SHN_X86_64_LCOMMON`), whatever its binding; else a
 /// defined one that is global, weak, or `STB_GNU_UNIQUE`.
-pub fn gnu_lists(machine: u16, s: &ElfSymbol<'_>) -> bool {
+pub fn gnu_lists(machine: turbonop_elf::Machine, s: &ElfSymbol<'_>) -> bool {
     if !s.extended
-        && (s.shndx == SHN_COMMON || (machine == EM_X86_64 && s.shndx == SHN_X86_64_LCOMMON))
+        && (s.shndx == section_index::COMMON
+            || (machine == turbonop_elf::Machine::X86_64
+                && s.shndx == section_index::X86_64_LCOMMON))
     {
         return true;
     }
-    if !s.extended && s.shndx == 0 {
+    if !s.extended && s.shndx == section_index::UNDEF {
         return false;
     }
-    matches!(s.bind, 1 | 2 | 10)
+    matches!(
+        s.bind,
+        SymbolBinding::GLOBAL | SymbolBinding::WEAK | SymbolBinding::GNU_UNIQUE
+    )
 }
 
 /// Whether a name is one `llvm-ar` takes for a mapping or other
 /// format-specific symbol on `machine` (F31).
-fn format_specific(machine: u16, name: &[u8]) -> bool {
+fn format_specific(machine: turbonop_elf::Machine, name: &[u8]) -> bool {
+    use turbonop_elf::Machine;
     let starts = |prefixes: &[&[u8]]| prefixes.iter().any(|p| name.starts_with(p));
     match machine {
-        EM_AARCH64 => starts(&[b"$d", b"$x"]),
-        EM_ARM => name.is_empty() || starts(&[b"$d", b"$t", b"$a"]),
-        EM_CSKY => starts(&[b"$d", b"$t"]),
-        EM_RISCV => name == b".L0 " || starts(&[b"$d", b"$x"]),
+        Machine::AARCH64 => starts(&[b"$d", b"$x"]),
+        Machine::ARM => name.is_empty() || starts(&[b"$d", b"$t", b"$a"]),
+        Machine::CSKY => starts(&[b"$d", b"$t"]),
+        Machine::RISCV => name == b".L0 " || starts(&[b"$d", b"$x"]),
         _ => false,
     }
 }
@@ -142,11 +129,11 @@ fn format_specific(machine: u16, name: &[u8]) -> bool {
 /// Whether `llvm-ar` lists an ELF symbol (F31): not local, not a section's
 /// or a file's, defined (common and absolute count), and not a mapping
 /// symbol of the machine's.
-pub fn llvm_lists(machine: u16, s: &ElfSymbol<'_>) -> bool {
-    s.bind != 0
-        && s.kind != 3
-        && s.kind != 4
-        && (s.extended || s.shndx != 0)
+pub fn llvm_lists(machine: turbonop_elf::Machine, s: &ElfSymbol<'_>) -> bool {
+    s.bind != SymbolBinding::LOCAL
+        && s.kind != SymbolType::SECTION
+        && s.kind != SymbolType::FILE
+        && (s.extended || s.shndx != section_index::UNDEF)
         && !format_specific(machine, s.name)
 }
 
@@ -156,7 +143,7 @@ pub fn llvm_lists(machine: u16, s: &ElfSymbol<'_>) -> bool {
 /// [`member_symbols`]).
 pub fn elf_symbols<'a>(
     archiver: Archiver,
-    machine: u16,
+    machine: turbonop_elf::Machine,
     lto: bool,
     symbols: impl IntoIterator<Item = ElfSymbol<'a>>,
 ) -> Result<MemberSymbols<'a>, SymbolError> {
@@ -405,7 +392,7 @@ struct RawElf<'a> {
     data: &'a [u8],
     wide: bool,
     big: bool,
-    machine: u16,
+    machine: turbonop_elf::Machine,
     shoff: u64,
     shentsize: u64,
     shnum: u64,
@@ -416,15 +403,12 @@ struct RawElf<'a> {
 #[derive(Clone, Copy)]
 struct RawSection {
     name: u32,
-    kind: u32,
+    kind: SectionType,
     offset: u64,
     size: u64,
     link: u32,
     entsize: u64,
 }
-
-const SHT_SYMTAB: u32 = 2;
-const SHT_SYMTAB_SHNDX: u32 = 18;
 
 impl<'a> RawElf<'a> {
     fn bytes(&self, at: u64, n: u64) -> Option<&'a [u8]> {
@@ -466,26 +450,26 @@ impl<'a> RawElf<'a> {
             data,
             wide,
             big,
-            machine: 0,
+            machine: turbonop_elf::Machine::NONE,
             shoff: 0,
             shentsize: 0,
             shnum: 0,
             shstrndx: 0,
         };
         let w = if wide { 8 } else { 4 };
-        e.machine = u16::try_from(e.uint(0x12, 2)?).ok()?;
+        e.machine = turbonop_elf::Machine(u16::try_from(e.uint(0x12, 2)?).ok()?);
         e.shoff = e.word(0x18 + 2 * w)?;
         let rest = 0x18 + 3 * w;
         e.shentsize = e.uint(rest + 10, 2)?;
         e.shnum = e.uint(rest + 12, 2)?;
         e.shstrndx = e.uint(rest + 14, 2)?;
-        if e.shoff != 0 && (e.shnum == 0 || e.shstrndx == u64::from(SHN_XINDEX)) {
+        if e.shoff != 0 && (e.shnum == 0 || e.shstrndx == u64::from(section_index::XINDEX)) {
             // Extended numbering, in section 0.
             let s0 = e.section(0)?;
             if e.shnum == 0 {
                 e.shnum = s0.size;
             }
-            if e.shstrndx == u64::from(SHN_XINDEX) {
+            if e.shstrndx == u64::from(section_index::XINDEX) {
                 e.shstrndx = u64::from(s0.link);
             }
         }
@@ -504,7 +488,7 @@ impl<'a> RawElf<'a> {
         Some(if self.wide {
             RawSection {
                 name: self.u32_at(at)?,
-                kind: self.u32_at(at + 4)?,
+                kind: SectionType(self.u32_at(at + 4)?),
                 offset: self.uint(at + 24, 8)?,
                 size: self.uint(at + 32, 8)?,
                 link: self.u32_at(at + 40)?,
@@ -513,7 +497,7 @@ impl<'a> RawElf<'a> {
         } else {
             RawSection {
                 name: self.u32_at(at)?,
-                kind: self.u32_at(at + 4)?,
+                kind: SectionType(self.u32_at(at + 4)?),
                 offset: self.uint(at + 16, 4)?,
                 size: self.uint(at + 20, 4)?,
                 link: self.u32_at(at + 24)?,
@@ -575,7 +559,8 @@ impl<'a> RawElf<'a> {
 
     /// `.symtab`'s entries (the first `SHT_SYMTAB`), entry 0 left out.
     fn symbols(&self) -> Result<Vec<ElfSymbol<'a>>, SymbolError> {
-        let Some((index, table)) = self.sections().find(|(_, s)| s.kind == SHT_SYMTAB) else {
+        let Some((index, table)) = self.sections().find(|(_, s)| s.kind == SectionType::SYMTAB)
+        else {
             return Ok(Vec::new());
         };
         let size: u64 = if self.wide { 24 } else { 16 };
@@ -591,7 +576,7 @@ impl<'a> RawElf<'a> {
             .unwrap_or(&[]);
         let extended = self
             .sections()
-            .find(|(_, s)| s.kind == SHT_SYMTAB_SHNDX && u64::from(s.link) == index)
+            .find(|(_, s)| s.kind == SectionType::SYMTAB_SHNDX && u64::from(s.link) == index)
             .and_then(|(_, s)| self.data_of(&s));
         let count = bytes.len() as u64 / size;
         let mut out = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
@@ -606,7 +591,7 @@ impl<'a> RawElf<'a> {
             };
             let info = u8::try_from(info.ok_or(bad)?).unwrap_or(0);
             let raw = u16::try_from(shndx.ok_or(bad)?).unwrap_or(0);
-            let (shndx, is_extended) = if raw == SHN_XINDEX {
+            let (shndx, is_extended) = if u32::from(raw) == section_index::XINDEX {
                 let x = extended
                     .and_then(|x| x.get(usize::try_from(i * 4).ok()?..)?.get(..4))
                     .map_or(0, |b| {
@@ -623,8 +608,8 @@ impl<'a> RawElf<'a> {
             };
             out.push(ElfSymbol {
                 name: cstr(strings, name),
-                bind: info >> 4,
-                kind: info & 0xF,
+                bind: SymbolBinding::of(info),
+                kind: SymbolType::of(info),
                 shndx,
                 extended: is_extended,
             });

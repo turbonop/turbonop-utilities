@@ -77,7 +77,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use turbonop_elf::{
-    Machine, SectionType, SymbolBinding, SymbolType, section_flags, section_index, symbol_info,
+    Machine, SectionType, SymbolBinding, SymbolType, group_flags, section_flags, section_index,
+    symbol_info,
 };
 
 use turbonop_elf_object::{
@@ -181,7 +182,7 @@ impl Written {
 /// read back would give (`turbonop_elf::Elf`'s view).
 #[derive(Clone, Debug, Default)]
 pub struct Index {
-    pub machine: u16,
+    pub machine: Machine,
     /// Whether a section's name starts `.gnu.lto_` (GCC's LTO objects).
     pub lto: bool,
     /// The symbols, in order, but those neither archiver lists (undefined
@@ -193,8 +194,8 @@ pub struct Index {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexSymbol {
     pub name: Vec<u8>,
-    pub bind: u8,
-    pub kind: u8,
+    pub bind: SymbolBinding,
+    pub kind: SymbolType,
     /// Its section index (an extended one resolved).
     pub shndx: u32,
     /// Whether its index is in `SHT_SYMTAB_SHNDX` (and not 0 there).
@@ -262,8 +263,6 @@ fn tombstone(section: &[u8]) -> u64 {
         _ => 0,
     }
 }
-
-const GRP_COMDAT: u32 = 1;
 
 /// A unit of one member.
 #[derive(Clone, Debug)]
@@ -669,7 +668,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
     let mut units: Vec<Unit<'a>> = Vec::new();
     for (i, s) in obj.sections.iter().enumerate() {
         if let Data::Group(g) = &s.data
-            && g.flags & GRP_COMDAT != 0
+            && g.flags & group_flags::COMDAT != 0
             && s.link as usize == symtab
         {
             let u = units.len();
@@ -1194,7 +1193,7 @@ fn rewrite(
             matches!(obj.sections[t].entsize, 0) || obj.sections[t].entsize == standard
         });
     let index = readable.then(|| Index {
-        machine: obj.header.machine.0,
+        machine: obj.header.machine,
         lto: obj
             .sections
             .iter()
@@ -1213,8 +1212,8 @@ fn rewrite(
                 (s.shndx != section_index::UNDEF && (s.bind() != SymbolBinding::LOCAL || common))
                     .then(|| IndexSymbol {
                         name: s.name.to_vec(),
-                        bind: s.bind().0,
-                        kind: s.kind().0,
+                        bind: s.bind(),
+                        kind: s.kind(),
                         shndx: s.shndx,
                         extended,
                     })

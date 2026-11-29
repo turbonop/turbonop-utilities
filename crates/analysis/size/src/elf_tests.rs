@@ -827,7 +827,7 @@ fn structural_recommendations() {
         .sections()
         .filter(|s| s.kind == turbonop_elf::SectionType::RELA)
         .flat_map(|s| elf.relocations(&s))
-        .filter(|r| r.kind == 8)
+        .filter(|r| r.kind == turbonop_elf::relocation::x86_64::R_X86_64_RELATIVE)
         .map(|r| r.offset)
         .collect();
     offsets.sort_unstable();

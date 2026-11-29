@@ -1,5 +1,12 @@
-//! ELF relocatable objects as values: read an object into an editable
-//! model, change it, and write it back.
+//! ELF relocatable objects (`ET_REL`): read in place ([`ObjectFile`]),
+//! and as values ([`Object`]): read an object into an editable model,
+//! change it, and write it back.
+//!
+//! [`ObjectFile`] is what an object has beyond what every ELF file has
+//! (`turbonop_elf::Elf`, which it holds): where a linker would lay its
+//! sections out ([`ObjectFile::section_addresses`], from [`OBJECT_BASE`]),
+//! and so its symbols' addresses. Images are `turbonop-elf-image`'s
+//! (`ImageFile`); `turbonop_elf::file_kind` tells which a file is.
 //!
 //! [`Object`] holds an object's header and its [`Section`]s, each with its
 //! contents in a typed form where turbolib edits them ([`Data`]): symbol
@@ -47,6 +54,7 @@ use turbonop_global_alloc as _;
 
 extern crate alloc;
 
+mod object_file;
 mod read;
 mod relocs;
 mod write;
@@ -55,6 +63,7 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt;
 
+pub use object_file::{OBJECT_BASE, ObjectFile};
 pub use relocs::{
     CrelEntry, Form as RelocationForm, Iter as RelocationIter, Relocations, decode_crel,
     encode_crel,

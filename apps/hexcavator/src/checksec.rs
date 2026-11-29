@@ -192,7 +192,8 @@ fn check(path: &str, o: &Options) -> Result<Report, String> {
             "pe",
             vec![c("image", State::Info, "an object, not an image")],
         ),
-        turbonop_image::Image::Elf(elf) => ("elf", elf_checks(elf)),
+        turbonop_image::Image::Elf(elf) => ("elf", elf_checks(elf.elf(), Some(elf))),
+        turbonop_image::Image::ElfObject(o) => ("elf", elf_checks(o.file().elf(), None)),
         turbonop_image::Image::MachO(m) => ("macho", macho_checks(m)),
         turbonop_image::Image::Wasm(m) => ("wasm", wasm_checks(m)),
         _ => {
@@ -535,13 +536,20 @@ fn pe_checks(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<Check> {
 
 // -------------------------------------------------------------------- ELF
 
-fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
+/// An ELF file's checks: an image's (`image`), or an object's (`None`: it
+/// has no segments or dynamic section).
+fn elf_checks(
+    elf: &turbonop_elf::Elf<'_>,
+    image: Option<&turbonop_elf_image::ImageFile<'_>>,
+) -> Vec<Check> {
     let mut out = Vec::new();
     if elf.is_object() {
         out.push(c("image", State::Info, "a relocatable object, not linked"));
     }
-    let segs: Vec<_> = elf.segments().collect();
-    let dynamic = elf.dynamic();
+    let segs: Vec<_> = image.iter().flat_map(|i| i.segments()).collect();
+    let dynamic = image
+        .map(turbonop_elf_image::ImageFile::dynamic)
+        .unwrap_or_default();
     let has = |tag: DynamicTag| dynamic.iter().find(|d| d.tag == tag).map(|d| d.value);
     let flags = has(DynamicTag::FLAGS).unwrap_or(0);
     let flags1 = has(DynamicTag::FLAGS_1).unwrap_or(0);
@@ -773,7 +781,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             "none"
         },
     ));
-    let strtab = has(DynamicTag::STRTAB).and_then(|a| elf.vaddr_to_offset(a));
+    let strtab = has(DynamicTag::STRTAB).and_then(|a| image?.vaddr_to_offset(a));
     let dstr = |off: u64| -> String {
         let Some(base) = strtab else {
             return String::new();
@@ -829,7 +837,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
 }
 
 /// The image's GNU properties: x86's and AArch64's feature bits.
-fn gnu_properties(elf: &turbonop_elf::ElfFile<'_>) -> (u32, u32) {
+fn gnu_properties(elf: &turbonop_elf::Elf<'_>) -> (u32, u32) {
     let (mut x86, mut arm) = (0u32, 0u32);
     let word = if elf.class() == turbonop_elf::Class::Elf64 {
         8
@@ -1126,8 +1134,10 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 ),
             ));
         }
-        Image::Elf(e) => {
-            if let Some(s) = e.section_by_name(b".comment") {
+        Image::Elf(_) | Image::ElfObject(_) => {
+            if let Some(e) = image.elf()
+                && let Some(s) = e.section_by_name(b".comment")
+            {
                 let mut tools: Vec<String> = Vec::new();
                 for t in e.section_data(&s).split(|&b| b == 0).take(256) {
                     let t = String::from_utf8_lossy(t).trim().to_string();

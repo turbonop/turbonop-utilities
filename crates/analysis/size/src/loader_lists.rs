@@ -121,7 +121,7 @@ pub fn words(
     out
 }
 
-fn elf_lists(image: &Image<'_>, elf: &turbonop_elf::ElfFile<'_>) -> Vec<List> {
+fn elf_lists(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>) -> Vec<List> {
     let h = elf.header();
     let wide = h.class == turbonop_elf::Class::Elf64;
     let slots = image.pointer_slots();
@@ -133,8 +133,9 @@ fn elf_lists(image: &Image<'_>, elf: &turbonop_elf::ElfFile<'_>) -> Vec<List> {
         (DynamicTag::INIT, "DT_INIT", When::Init),
         (DynamicTag::FINI, "DT_FINI", When::Fini),
     ] {
-        let entries: Vec<(Option<u64>, u64)> = elf
-            .dynamic()
+        let entries: Vec<(Option<u64>, u64)> = turbonop_elf_image::ImageFile::new(*elf)
+            .map(|i| i.dynamic())
+            .unwrap_or_default()
             .iter()
             .filter(|d| d.tag == tag && d.value != 0)
             .map(|d| (None, code(d.value)))

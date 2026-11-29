@@ -5,8 +5,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use turbonop_elf::ElfFile;
 use turbonop_elf::{SegmentType, note_type};
+use turbonop_elf_image::ImageFile;
 
 use crate::Memory;
 use crate::model::read_exact;
@@ -46,7 +46,9 @@ pub fn elf_in_memory(memory: &dyn Memory, base: u64) -> ElfInMemory {
     if !page.starts_with(b"\x7fELF") {
         return ElfInMemory::NotElf;
     }
-    let Ok(elf) = ElfFile::parse(&page) else {
+    // (A relocatable object, never loaded, has no segments to find notes
+    // through.)
+    let Ok(elf) = ImageFile::parse(&page) else {
         return ElfInMemory::Elf { build_id: None };
     };
     // Where the file's first byte was linked to be: its lowest loaded

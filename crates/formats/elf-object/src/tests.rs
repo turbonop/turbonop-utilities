@@ -271,7 +271,7 @@ fn every_class_and_byte_order() {
 fn reader_agrees_with_turbonop_elf() {
     let o = object(Class::Elf64, Endian::Little, 62);
     let bytes = o.write().unwrap();
-    let elf = turbonop_elf::ElfFile::parse(&bytes).unwrap();
+    let elf = turbonop_elf::Elf::parse(&bytes).unwrap();
     let names: Vec<&[u8]> = elf.sections().map(|s| s.name).collect();
     assert_eq!(names[3], b".text._Z1fv");
     let symbols = elf.all_symbols();
@@ -406,7 +406,7 @@ fn extended_numbering() {
         (&b"far"[..], base - 1, true)
     );
     assert_eq!(back.write().unwrap(), bytes);
-    let elf = turbonop_elf::ElfFile::parse(&bytes).unwrap();
+    let elf = turbonop_elf::Elf::parse(&bytes).unwrap();
     assert_eq!(elf.all_symbols().last().unwrap().shndx, base - 1);
 }
 
@@ -599,4 +599,49 @@ fn crel_round_trips() {
             assert_eq!(decode_crel(&bytes[..bytes.len() - 1], class), None);
         }
     }
+}
+
+#[test]
+fn object_files_are_laid_out_and_images_refused() {
+    let mut o = object(Class::Elf64, Endian::Little, 62);
+    let bytes = o.write().unwrap();
+    let file = ObjectFile::parse(&bytes).unwrap();
+    assert_eq!(file.machine(), turbonop_elf::Machine::X86_64);
+    // Allocated sections from OBJECT_BASE in order, each at its
+    // alignment; the others at 0.
+    let addresses = file.section_addresses();
+    let mut next = OBJECT_BASE;
+    for s in file.sections() {
+        let want = if s.is_alloc() && s.kind != SectionType::NULL {
+            let at = next.next_multiple_of(s.addralign.max(1));
+            next = at + s.size;
+            at
+        } else {
+            0
+        };
+        assert_eq!(addresses[s.index], want, "{:?}", s.name);
+    }
+    // A symbol in a section is at its section's address plus its value;
+    // a special index's is its value.
+    let symbols = file.all_symbols();
+    let global = symbols.iter().find(|s| s.name == b"global").unwrap();
+    assert_eq!(
+        file.symbol_address(global, &addresses),
+        addresses[global.shndx as usize] + global.value
+    );
+    let common = symbols.iter().find(|s| s.name == b"common").unwrap();
+    assert_eq!(file.symbol_address(common, &addresses), common.value);
+    // An image is not an object.
+    o.header.kind = turbonop_elf::FileKind::Executable;
+    o.relayout();
+    let image = o.write().unwrap();
+    assert!(turbonop_elf::Elf::parse(&image).is_ok());
+    assert_eq!(
+        ObjectFile::parse(&image).unwrap_err().kind,
+        turbonop_core::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        turbonop_elf::file_kind(&image),
+        Some(turbonop_elf::FileKind::Executable)
+    );
 }

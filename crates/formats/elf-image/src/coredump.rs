@@ -23,7 +23,9 @@ use alloc::vec::Vec;
 
 use turbonop_core::Endian;
 
-use crate::{Class, ElfFile, Machine, Note, SegmentType, note_type};
+use turbonop_elf::{Class, FileKind, Machine, Note, SegmentType, note_type};
+
+use crate::ImageFile;
 
 /// A thread's general registers, as its architecture's `elf_gregset_t`
 /// holds them.
@@ -177,35 +179,36 @@ pub struct MappedFile<'d> {
 /// A core file.
 #[derive(Clone, Debug)]
 pub struct CoreFile<'d> {
-    elf: ElfFile<'d>,
+    image: ImageFile<'d>,
     notes: Vec<Note<'d>>,
 }
 
 impl<'d> CoreFile<'d> {
-    /// The core file `elf` is, if it is one.
-    pub fn new(elf: ElfFile<'d>) -> Option<CoreFile<'d>> {
-        if elf.header().kind != crate::FileKind::Core {
+    /// The core file `image` is, if it is one.
+    pub fn new(image: ImageFile<'d>) -> Option<CoreFile<'d>> {
+        if image.header().kind != FileKind::Core {
             return None;
         }
         let mut notes = Vec::new();
-        for s in elf.segments().filter(|s| s.kind == SegmentType::NOTE) {
+        for s in image.segments().filter(|s| s.kind == SegmentType::NOTE) {
             let (Ok(start), Ok(len)) = (usize::try_from(s.offset), usize::try_from(s.filesz))
             else {
                 continue;
             };
             let Some(data) = start
                 .checked_add(len)
-                .and_then(|end| elf.data().get(start..end))
+                .and_then(|end| image.data().get(start..end))
             else {
                 continue;
             };
-            notes.extend(elf.notes(data));
+            notes.extend(image.notes(data));
         }
-        Some(CoreFile { elf, notes })
+        Some(CoreFile { image, notes })
     }
 
-    pub fn elf(&self) -> &ElfFile<'d> {
-        &self.elf
+    /// The image the core file is.
+    pub fn image(&self) -> &ImageFile<'d> {
+        &self.image
     }
 
     /// Every note, in order.
@@ -223,13 +226,13 @@ impl<'d> CoreFile<'d> {
     /// kernel didn't dump them), by address.
     pub fn memory(&self) -> Vec<(u64, &'d [u8])> {
         let mut out: Vec<(u64, &'d [u8])> = self
-            .elf
+            .image
             .segments()
             .filter(|s| s.kind == SegmentType::LOAD && s.filesz > 0)
             .filter_map(|s| {
                 let start = usize::try_from(s.offset).ok()?;
                 let len = usize::try_from(s.filesz.min(s.memsz)).ok()?;
-                let data = self.elf.data().get(start..start.checked_add(len)?)?;
+                let data = self.image.data().get(start..start.checked_add(len)?)?;
                 Some((s.vaddr, data))
             })
             .collect();
@@ -261,7 +264,7 @@ impl<'d> CoreFile<'d> {
     pub fn process_info(&self) -> Option<ProcessInfo<'d>> {
         let d = self.note(note_type::PRPSINFO)?;
         let r = self.reader(d);
-        let wide = self.elf.class() == Class::Elf64;
+        let wide = self.image.class() == Class::Elf64;
         // (32-bit kernels' uid and gid are 16 bits, ARM's and i386's.)
         let (flag, uid, gid, ids, fname) = if wide {
             (r.u64(8)?, r.u32(16)?, r.u32(20)?, 24, 40)
@@ -305,7 +308,7 @@ impl<'d> CoreFile<'d> {
         let faults = matches!(signo, 4 | 5 | 7 | 8 | 11);
         let addr = if !faults {
             None
-        } else if self.elf.class() == Class::Elf64 {
+        } else if self.image.class() == Class::Elf64 {
             r.u64(16)
         } else {
             r.u32(12).map(u64::from)
@@ -387,8 +390,8 @@ impl<'d> CoreFile<'d> {
     /// A thread's status note (`NT_PRSTATUS`), by the file's architecture.
     pub fn prstatus(&self, d: &[u8]) -> Option<PrStatus> {
         let r = self.reader(d);
-        let machine = self.elf.header().machine;
-        let wide = self.elf.class() == Class::Elf64;
+        let machine = self.image.header().machine;
+        let wide = self.image.class() == Class::Elf64;
         // The header: pr_info (3 ints), pr_cursig (a short, padded), the
         // signal sets (longs), four IDs (ints), four timevals (two longs
         // each), then the registers.
@@ -447,8 +450,8 @@ impl<'d> CoreFile<'d> {
     fn reader<'a>(&self, d: &'a [u8]) -> Reader<'a> {
         Reader {
             d,
-            endian: self.elf.endian(),
-            wide: self.elf.class() == Class::Elf64,
+            endian: self.image.endian(),
+            wide: self.image.class() == Class::Elf64,
         }
     }
 }

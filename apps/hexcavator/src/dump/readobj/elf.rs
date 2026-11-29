@@ -3,16 +3,17 @@
 //! `--dyn-symbols`, `--notes`).
 
 use turbonop_elf::spelling;
-use turbonop_elf::{Class, ElfFile, Section};
+use turbonop_elf::{Class, Elf, Section};
 use turbonop_elf::{
     DynamicTag, FileKind, Machine, OsAbi, SectionType, SymbolBinding, SymbolType, note_type,
     section_index,
 };
+use turbonop_elf_image::ImageFile;
 
 use super::{Parts, Printer};
 
 /// llvm-readobj's `Format:`, `Arch:`, and `AddressSize:` for a file.
-fn identity(elf: &ElfFile<'_>) -> (String, &'static str, &'static str) {
+fn identity(elf: &Elf<'_>) -> (String, &'static str, &'static str) {
     let h = elf.header();
     let big = elf.endian() == turbonop_core::Endian::Big;
     let wide = elf.class() == Class::Elf64;
@@ -66,7 +67,11 @@ fn identity(elf: &ElfFile<'_>) -> (String, &'static str, &'static str) {
     )
 }
 
-pub fn dump(out: &mut String, file_name: &str, elf: &ElfFile<'_>, parts: &Parts) {
+pub fn dump(out: &mut String, file_name: &str, elf: &Elf<'_>, parts: &Parts) {
+    // (What it has as an image: a relocatable object has no segments,
+    // dynamic section, or versions.)
+    let image = ImageFile::new(*elf).ok();
+    let image = image.as_ref();
     let (format, arch, size) = identity(elf);
     let mut p = Printer::new(out);
     p.raw("");
@@ -74,7 +79,7 @@ pub fn dump(out: &mut String, file_name: &str, elf: &ElfFile<'_>, parts: &Parts)
     p.line("Format", format);
     p.line("Arch", arch);
     p.line("AddressSize", size);
-    let soname = dynamic_string(elf, DynamicTag::SONAME);
+    let soname = image.and_then(|i| dynamic_string(i, DynamicTag::SONAME));
     p.line("LoadName", soname.as_deref().unwrap_or("<Not found>"));
     if parts.file_headers {
         file_header(&mut p, elf);
@@ -83,26 +88,26 @@ pub fn dump(out: &mut String, file_name: &str, elf: &ElfFile<'_>, parts: &Parts)
         sections(&mut p, elf);
     }
     if parts.program_headers {
-        program_headers(&mut p, elf);
+        program_headers(&mut p, elf, image);
     }
     if parts.dynamic_table {
-        dynamic_table(&mut p, elf);
+        dynamic_table(&mut p, elf, image);
     }
     if parts.relocations {
-        relocations(&mut p, elf);
+        relocations(&mut p, elf, image);
     }
     if parts.symbols {
-        symbols(&mut p, elf, SectionType::SYMTAB, "Symbols");
+        symbols(&mut p, elf, image, SectionType::SYMTAB, "Symbols");
     }
     if parts.dyn_symbols {
-        symbols(&mut p, elf, SectionType::DYNSYM, "DynamicSymbols");
+        symbols(&mut p, elf, image, SectionType::DYNSYM, "DynamicSymbols");
     }
     if parts.notes {
         notes(&mut p, elf);
     }
 }
 
-fn file_header(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
+fn file_header(p: &mut Printer<'_>, elf: &Elf<'_>) {
     let h = elf.header();
     let data = elf.data();
     p.open("ElfHeader {");
@@ -196,7 +201,7 @@ fn file_type(v: FileKind) -> Option<&'static str> {
     })
 }
 
-fn sections(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
+fn sections(p: &mut Printer<'_>, elf: &Elf<'_>) {
     let machine = elf.header().machine;
     let flags = spelling::section_flags(machine.0);
     p.open("Sections [");
@@ -221,10 +226,10 @@ fn sections(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
     p.close("]");
 }
 
-fn program_headers(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
+fn program_headers(p: &mut Printer<'_>, elf: &Elf<'_>, image: Option<&ImageFile<'_>>) {
     let machine = elf.header().machine;
     p.open("ProgramHeaders [");
-    for s in elf.segments() {
+    for s in image.iter().flat_map(|i| i.segments()) {
         p.open("ProgramHeader {");
         p.enumerated("Type", s.kind.name(machine), u64::from(s.kind.0));
         p.line("Offset", format_args!("0x{:X}", s.offset));
@@ -245,32 +250,35 @@ fn program_headers(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
 
 /// A dynamic string (`DT_NEEDED`'s, `DT_SONAME`'s) at `off` in
 /// `DT_STRTAB`.
-fn dynamic_str(elf: &ElfFile<'_>, off: u64) -> Option<String> {
-    let strtab = elf
+fn dynamic_str(image: &ImageFile<'_>, off: u64) -> Option<String> {
+    let strtab = image
         .dynamic()
         .iter()
         .find(|d| d.tag == DynamicTag::STRTAB)?
         .value;
-    let base = elf.vaddr_to_offset(strtab)?;
+    let base = image.vaddr_to_offset(strtab)?;
     let start = usize::try_from(base.checked_add(off)?).ok()?;
-    let rest = elf.data().get(start..)?;
+    let rest = image.data().get(start..)?;
     let end = turbonop_core::find_nul(rest)?;
     Some(String::from_utf8_lossy(&rest[..end.min(4096)]).into_owned())
 }
 
-fn dynamic_string(elf: &ElfFile<'_>, tag: DynamicTag) -> Option<String> {
-    let v = elf.dynamic().iter().find(|d| d.tag == tag)?.value;
-    dynamic_str(elf, v)
+fn dynamic_string(image: &ImageFile<'_>, tag: DynamicTag) -> Option<String> {
+    let v = image.dynamic().iter().find(|d| d.tag == tag)?.value;
+    dynamic_str(image, v)
 }
 
-fn dynamic_table(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
+fn dynamic_table(p: &mut Printer<'_>, elf: &Elf<'_>, image: Option<&ImageFile<'_>>) {
     let machine = elf.header().machine;
-    let mut entries = elf.dynamic();
+    let Some(image) = image else {
+        return;
+    };
+    let mut entries = image.dynamic();
     if entries.is_empty() {
         return;
     }
     // (llvm-readobj lists the terminating DT_NULL too.)
-    entries.push(turbonop_elf::Dynamic {
+    entries.push(turbonop_elf_image::Dynamic {
         tag: DynamicTag::NULL,
         value: 0,
     });
@@ -286,14 +294,14 @@ fn dynamic_table(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
     p.open(&format!("DynamicSection [ ({} entries)", entries.len()));
     p.raw(format_args!("{:<18} {:<width$} Name/Value", "Tag", "Type"));
     for (d, name) in entries.iter().zip(&names) {
-        let value = dynamic_value(elf, d.tag, d.value);
+        let value = dynamic_value(image, d.tag, d.value);
         p.raw(format_args!("0x{:016X} {:<width$} {value}", d.tag.0, name));
     }
     p.close("]");
 }
 
-fn dynamic_value(elf: &ElfFile<'_>, tag: DynamicTag, v: u64) -> String {
-    let s = |what: &str| format!("{what}: [{}]", dynamic_str(elf, v).unwrap_or_default());
+fn dynamic_value(image: &ImageFile<'_>, tag: DynamicTag, v: u64) -> String {
+    let s = |what: &str| format!("{what}: [{}]", dynamic_str(image, v).unwrap_or_default());
     match tag {
         DynamicTag::NEEDED => s("Shared library"),
         DynamicTag::SONAME => s("Library soname"),
@@ -371,7 +379,7 @@ fn dynamic_value(elf: &ElfFile<'_>, tag: DynamicTag, v: u64) -> String {
     }
 }
 
-fn relocations(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
+fn relocations(p: &mut Printer<'_>, elf: &Elf<'_>, image: Option<&ImageFile<'_>>) {
     let machine = elf.header().machine;
     let sections: Vec<Section<'_>> = elf.sections().collect();
     let wide = elf.class() == Class::Elf64;
@@ -393,14 +401,14 @@ fn relocations(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
         ));
         if relr {
             let kind = relative_type(machine);
-            for addr in elf.relr(s) {
+            for addr in image.map(|i| i.relr(s)).unwrap_or_default() {
                 p.raw(format_args!("0x{addr:X} {kind} -"));
             }
         } else {
             let symtab = sections.get(s.link as usize);
             let syms = symtab.map(|t| elf.symbols(t)).unwrap_or_default();
             let versions = if symtab.is_some_and(|t| t.kind == SectionType::DYNSYM) {
-                elf.symbol_versions()
+                image.map(ImageFile::symbol_versions).unwrap_or_default()
             } else {
                 Vec::new()
             };
@@ -460,12 +468,18 @@ fn relative_type(machine: Machine) -> &'static str {
     }
 }
 
-fn symbols(p: &mut Printer<'_>, elf: &ElfFile<'_>, kind: SectionType, head: &str) {
+fn symbols(
+    p: &mut Printer<'_>,
+    elf: &Elf<'_>,
+    image: Option<&ImageFile<'_>>,
+    kind: SectionType,
+    head: &str,
+) {
     let sections: Vec<Section<'_>> = elf.sections().collect();
     // Dynamic symbols' versions: `name@version` (needed, or hidden), or
     // `name@@version` (defined, the default).
     let versions = if kind == SectionType::DYNSYM {
-        elf.symbol_versions()
+        image.map(ImageFile::symbol_versions).unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -524,7 +538,7 @@ fn symbols(p: &mut Printer<'_>, elf: &ElfFile<'_>, kind: SectionType, head: &str
 /// A dynamic symbol's version as llvm-readobj appends it: `@version` for
 /// one needed (or hidden), `@@version` for one defined, the default.
 fn version_suffix(
-    versions: &[Option<turbonop_elf::versions::SymbolVersion<'_>>],
+    versions: &[Option<turbonop_elf_image::versions::SymbolVersion<'_>>],
     i: usize,
     shndx: u32,
 ) -> String {
@@ -561,7 +575,7 @@ fn symbol_type(v: SymbolType) -> Option<&'static str> {
     })
 }
 
-fn notes(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
+fn notes(p: &mut Printer<'_>, elf: &Elf<'_>) {
     p.open("NoteSections [");
     let sections: Vec<Section<'_>> = elf
         .sections()

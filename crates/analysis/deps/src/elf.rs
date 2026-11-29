@@ -5,10 +5,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use turbonop_elf::ElfFile;
+use turbonop_elf::Elf;
 use turbonop_elf::{
     DynamicTag, FileKind, SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index,
 };
+use turbonop_elf_image::ImageFile;
 
 use crate::search::Reject;
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted};
@@ -25,12 +26,14 @@ struct Dynamic {
     interp: Option<String>,
 }
 
-fn dynamic(elf: &ElfFile<'_>) -> Dynamic {
-    let entries = elf.dynamic();
+fn dynamic(elf: &Elf<'_>) -> Dynamic {
+    // (A relocatable object has no dynamic section or segments.)
+    let image = ImageFile::new(*elf).ok();
+    let entries = image.map(|i| i.dynamic()).unwrap_or_default();
     let strtab = entries
         .iter()
         .find(|d| d.tag == DynamicTag::STRTAB)
-        .and_then(|d| elf.vaddr_to_offset(d.value))
+        .and_then(|d| image?.vaddr_to_offset(d.value))
         .and_then(|o| usize::try_from(o).ok());
     let string = |offset: u64| -> String {
         let bytes = strtab
@@ -53,8 +56,9 @@ fn dynamic(elf: &ElfFile<'_>) -> Dynamic {
             .take(MAX_DIRS)
             .collect()
     };
-    let interp = elf
-        .segments()
+    let interp = image
+        .iter()
+        .flat_map(ImageFile::segments)
         .find(|s| s.kind == SegmentType::INTERP)
         .and_then(|s| {
             let start = usize::try_from(s.offset).ok()?;
@@ -77,8 +81,8 @@ fn dynamic(elf: &ElfFile<'_>) -> Dynamic {
     }
 }
 
-fn parsed<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<ElfFile<'c>> {
-    ElfFile::parse(ctx.loaded.get(m)?.as_ref()?.data()).ok()
+fn parsed<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<Elf<'c>> {
+    Elf::parse(ctx.loaded.get(m)?.as_ref()?.data()).ok()
 }
 
 /// Whether module `m` is an executable (not a shared library).
@@ -86,7 +90,8 @@ pub(crate) fn is_executable(ctx: &Ctx<'_>, m: usize) -> bool {
     match ctx.format {
         crate::Format::Elf => parsed(ctx, m).is_some_and(|e| {
             e.header().kind == FileKind::Executable
-                || e.segments().any(|s| s.kind == SegmentType::INTERP)
+                || ImageFile::new(e)
+                    .is_ok_and(|i| i.segments().any(|s| s.kind == SegmentType::INTERP))
         }),
         crate::Format::MachO => crate::macho::is_executable(ctx, m),
         crate::Format::Pe => true,
@@ -395,7 +400,7 @@ struct Symbols {
     undefined: Vec<(String, Option<String>, bool)>,
 }
 
-fn symbols(elf: &ElfFile<'_>) -> Symbols {
+fn symbols(elf: &Elf<'_>) -> Symbols {
     let mut s = Symbols {
         defined: HashMap::new(),
         undefined: Vec::new(),
@@ -403,7 +408,9 @@ fn symbols(elf: &ElfFile<'_>) -> Symbols {
     let Some(table) = elf.sections().find(|t| t.kind == SectionType::DYNSYM) else {
         return s;
     };
-    let versions = elf.symbol_versions();
+    let versions = ImageFile::new(*elf)
+        .map(|i| i.symbol_versions())
+        .unwrap_or_default();
     for sym in elf.symbols(&table).into_iter().take(MAX_SYMBOLS) {
         if sym.name.is_empty() || sym.bind == SymbolBinding::LOCAL {
             continue;

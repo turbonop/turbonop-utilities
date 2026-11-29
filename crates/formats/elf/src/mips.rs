@@ -35,7 +35,7 @@ pub fn options_gp(data: &[u8], endian: Endian) -> Option<u64> {
     None
 }
 
-impl crate::ElfFile<'_> {
+impl crate::Elf<'_> {
     /// The value of `$gp` a MIPS image's code assumes, if it says: as its
     /// `.reginfo` or `.MIPS.options` records it, or its `_gp` symbol (none
     /// for another machine's image).

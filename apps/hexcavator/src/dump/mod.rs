@@ -334,8 +334,8 @@ fn readobj_bytes(
     parts: &readobj::Parts,
     depth: u32,
 ) -> Option<Result<(), String>> {
-    if turbonop_elf::ElfFile::is_elf(data) {
-        return Some(match turbonop_elf::ElfFile::parse(data) {
+    if turbonop_elf::Elf::is_elf(data) {
+        return Some(match turbonop_elf::Elf::parse(data) {
             Ok(elf) => {
                 readobj::elf::dump(out, name, &elf, parts);
                 Ok(())

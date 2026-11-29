@@ -1299,7 +1299,7 @@ pub fn near_identical(
     })
 }
 
-fn elf_relr(elf: &turbonop_elf::ElfFile<'_>, out: &mut Vec<Recommendation>) {
+fn elf_relr(elf: &turbonop_elf::Elf<'_>, out: &mut Vec<Recommendation>) {
     let Some(relative) = crate::relocations::relative_type(elf.header().machine) else {
         return;
     };
@@ -1386,7 +1386,7 @@ pub fn relr_size(offsets: &[u64], word: u64) -> u64 {
     entries * word
 }
 
-fn elf_hash(elf: &turbonop_elf::ElfFile<'_>, out: &mut Vec<Recommendation>) {
+fn elf_hash(elf: &turbonop_elf::Elf<'_>, out: &mut Vec<Recommendation>) {
     let sections: Vec<_> = elf.sections().collect();
     let (Some(hash), true) = (
         sections.iter().find(|s| s.kind == SectionType::HASH),

@@ -151,7 +151,7 @@ fn pe_exports<'d>(
     })
 }
 
-fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
+fn elf_exports<'d>(elf: &turbonop_elf::Elf<'d>) -> Option<Exports<'d>> {
     if elf.is_object() {
         return None;
     }
@@ -256,8 +256,11 @@ fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
             }
         })
         .collect();
-    let name = elf
-        .dynamic()
+    // (An object has no dynamic section.)
+    let dynamic = turbonop_elf_image::ImageFile::new(*elf)
+        .map(|i| i.dynamic())
+        .unwrap_or_default();
+    let name = dynamic
         .iter()
         .find(|d| d.tag == DynamicTag::SONAME)
         .and_then(|d| dynstr(elf, &sections, d.value));
@@ -270,7 +273,7 @@ fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
 
 /// The string at `offset` in the dynamic string table.
 fn dynstr<'d>(
-    elf: &turbonop_elf::ElfFile<'d>,
+    elf: &turbonop_elf::Elf<'d>,
     sections: &[turbonop_elf::Section<'d>],
     offset: u64,
 ) -> Option<&'d [u8]> {
@@ -369,8 +372,9 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
     if let Some(elf) = image.elf() {
         let sections: Vec<_> = elf.sections().collect();
         if let Some(want) = name {
-            let needed = elf
-                .dynamic()
+            let needed = turbonop_elf_image::ImageFile::new(*elf)
+                .map(|i| i.dynamic())
+                .unwrap_or_default()
                 .iter()
                 .filter(|d| d.tag == DynamicTag::NEEDED)
                 .filter_map(|d| dynstr(elf, &sections, d.value))

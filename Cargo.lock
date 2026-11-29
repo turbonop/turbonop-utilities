@@ -312,6 +312,7 @@ dependencies = [
  "turbonop-deps",
  "turbonop-dwarf",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",
@@ -945,6 +946,7 @@ dependencies = [
  "turbonop-core",
  "turbonop-dwarf",
  "turbonop-elf",
+ "turbonop-elf-object",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",
@@ -970,6 +972,7 @@ dependencies = [
  "turbonop-coff",
  "turbonop-core",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-macho",
@@ -992,6 +995,15 @@ name = "turbonop-elf"
 version = "0.0.7"
 dependencies = [
  "turbonop-core",
+ "turbonop-global-alloc",
+]
+
+[[package]]
+name = "turbonop-elf-image"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-elf",
  "turbonop-global-alloc",
 ]
 
@@ -1161,6 +1173,8 @@ dependencies = [
  "turbonop-coff-object",
  "turbonop-core",
  "turbonop-elf",
+ "turbonop-elf-image",
+ "turbonop-elf-object",
  "turbonop-global-alloc",
  "turbonop-macho",
  "turbonop-pe-image",
@@ -1467,6 +1481,7 @@ dependencies = [
  "turbonop-demangle",
  "turbonop-dwarf",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-fingerprint",
  "turbonop-global-alloc",
  "turbonop-hash",
@@ -1516,6 +1531,7 @@ dependencies = [
  "turbonop-abi",
  "turbonop-core",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-macho",
@@ -1615,6 +1631,7 @@ dependencies = [
  "turbonop-core",
  "turbonop-dwarf",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-macho",
@@ -1635,6 +1652,7 @@ dependencies = [
  "turbonop-core",
  "turbonop-dwarf",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-elf-object",
  "turbonop-fold",
  "turbonop-global-alloc",

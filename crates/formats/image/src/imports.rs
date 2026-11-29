@@ -58,8 +58,8 @@ impl<'data> Image<'data> {
     pub fn import_slots(&self) -> Vec<ImportSlot<'data>> {
         let mut out = match self {
             Image::Pe(pe) => pe_slots(pe),
-            Image::CoffObject(_) => Vec::new(),
-            Image::Elf(elf) => elf_slots(elf),
+            Image::CoffObject(_) | Image::ElfObject(_) => Vec::new(),
+            Image::Elf(image) => elf_slots(image),
             Image::MachO(m) => macho_slots(m),
             // (A module's imports are functions and globals by index, not
             // slots in its memory.)
@@ -104,11 +104,9 @@ fn pe_slots<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<ImportSlot<'
     out
 }
 
-fn elf_slots<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImportSlot<'data>> {
+fn elf_slots<'data>(image: &turbonop_elf_image::ImageFile<'data>) -> Vec<ImportSlot<'data>> {
     let mut out = Vec::new();
-    if elf.is_object() {
-        return out;
-    }
+    let elf = image.elf();
     let width = match elf.class() {
         turbonop_elf::Class::Elf32 => 4,
         turbonop_elf::Class::Elf64 => 8,

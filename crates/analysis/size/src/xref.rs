@@ -1397,7 +1397,12 @@ pub fn elf(
     loader_roots(&b, image, &mut roots);
     // Thread-local data: code reaches it by offsets from the thread's
     // block, which no relocation or address shows.
-    for p in file.segments().filter(|p| p.kind == SegmentType::TLS) {
+    for p in image
+        .elf_image()
+        .iter()
+        .flat_map(|i| i.segments())
+        .filter(|p| p.kind == SegmentType::TLS)
+    {
         for n in within(&b, p.vaddr, p.vaddr.saturating_add(p.memsz)) {
             roots.push((n, Root::LoaderData("thread-local data")));
         }

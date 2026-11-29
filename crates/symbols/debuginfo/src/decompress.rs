@@ -12,7 +12,7 @@
 use turbonop_coff_object::ObjectFile;
 use turbonop_core::{leb128, u32_le_at};
 use turbonop_elf::{CompressionType, Machine, SectionType, section_flags};
-use turbonop_elf::{ElfFile, Section};
+use turbonop_elf::{Elf, Section};
 
 /// A debug section: its name without its prefix (`info` for
 /// `.debug_info`), its contents (decompressed if they were compressed),
@@ -285,10 +285,7 @@ pub fn debug_name<'a>(name: &'a [u8], plain: &[u8], gnu: &[u8]) -> Option<(&'a [
 /// its name (prefix stripped), contents, and, if the contents are the
 /// file's own bytes, where they start in the input (`file_offset` plus
 /// the section's offset).
-pub fn elf_dwarf_sections<'d>(
-    elf: &ElfFile<'d>,
-    file_offset: Option<u64>,
-) -> Vec<DebugSection<'d>> {
+pub fn elf_dwarf_sections<'d>(elf: &Elf<'d>, file_offset: Option<u64>) -> Vec<DebugSection<'d>> {
     let mut out = Vec::new();
     for sec in elf.sections() {
         let Some((name, gnu)) = debug_name(sec.name, b".debug_", b".zdebug_") else {
@@ -309,14 +306,14 @@ pub fn elf_dwarf_sections<'d>(
         // An object's: with its relocations applied, as a linker would
         // (its string offsets and addresses are their addends, in RELA
         // objects).
-        if elf.is_object()
+        if let Ok(object) = turbonop_elf_object::ObjectFile::new(*elf)
             && elf.sections().any(|r| {
                 matches!(
                     r.kind,
                     turbonop_elf::SectionType::REL | turbonop_elf::SectionType::RELA
                 ) && r.info as usize == sec.index
             })
-            && relocate(elf, sec.index, section.1.to_mut())
+            && relocate(&object, sec.index, section.1.to_mut())
         {
             section.2 = None;
         }
@@ -329,25 +326,23 @@ pub fn elf_dwarf_sections<'d>(
 /// absolute value (an address, an offset into another section: its
 /// symbol's value and the addend) to `data`, its contents. Whether any
 /// were.
-fn relocate(elf: &ElfFile<'_>, index: usize, data: &mut [u8]) -> bool {
+fn relocate(object: &turbonop_elf_object::ObjectFile<'_>, index: usize, data: &mut [u8]) -> bool {
+    use turbonop_elf::relocation::{aarch64::*, arm::*, i386::*, ppc64::*, riscv::*, x86_64::*};
+    let elf = object.elf();
     let machine = elf.header().machine;
     // The width an absolute relocation writes, by machine and type.
     let width = |kind: u32| -> Option<usize> {
         Some(match (machine, kind) {
-            // R_X86_64_64, _DTPOFF64; R_X86_64_32, _32S, _DTPOFF32.
-            (Machine::X86_64, 1 | 17) => 8,
-            (Machine::X86_64, 10 | 11 | 21) => 4,
-            // R_AARCH64_ABS64, _ABS32.
-            (Machine::AARCH64, 257) => 8,
-            (Machine::AARCH64, 258) => 4,
-            // R_386_32, R_386_TLS_LDO_32; R_ARM_ABS32, R_ARM_TLS_LDO32.
-            (Machine::I386, 1 | 32) | (Machine::ARM, 2 | 106) => 4,
-            // R_RISCV_32, _64.
-            (Machine::RISCV, 1) => 4,
-            (Machine::RISCV, 2) => 8,
-            // R_PPC64_ADDR32, _ADDR64.
-            (Machine::PPC64, 1) => 4,
-            (Machine::PPC64, 38) => 8,
+            (Machine::X86_64, R_X86_64_64 | R_X86_64_DTPOFF64) => 8,
+            (Machine::X86_64, R_X86_64_32 | R_X86_64_32S | R_X86_64_DTPOFF32) => 4,
+            (Machine::AARCH64, R_AARCH64_ABS64) => 8,
+            (Machine::AARCH64, R_AARCH64_ABS32) => 4,
+            (Machine::I386, R_386_32 | R_386_TLS_LDO_32)
+            | (Machine::ARM, R_ARM_ABS32 | R_ARM_TLS_LDO32) => 4,
+            (Machine::RISCV, R_RISCV_32) => 4,
+            (Machine::RISCV, R_RISCV_64) => 8,
+            (Machine::PPC64, R_PPC64_ADDR32) => 4,
+            (Machine::PPC64, R_PPC64_ADDR64) => 8,
             _ => return None,
         })
     };
@@ -355,7 +350,7 @@ fn relocate(elf: &ElfFile<'_>, index: usize, data: &mut [u8]) -> bool {
     let sections: Vec<_> = elf.sections().collect();
     // (Where a linker would lay the sections out: so the object's
     // addresses don't overlap, as its image's sections don't.)
-    let addresses = elf.section_addresses();
+    let addresses = object.section_addresses();
     let mut any = false;
     for rel in sections.iter().filter(|s| {
         matches!(s.kind, SectionType::REL | SectionType::RELA) && s.info as usize == index
@@ -382,7 +377,7 @@ fn relocate(elf: &ElfFile<'_>, index: usize, data: &mut [u8]) -> bool {
             };
             // (REL: the addend is the bytes it patches.)
             let addend = r.addend.map_or_else(|| read(place), i64::cast_unsigned);
-            let value = elf.symbol_address(sym, &addresses).wrapping_add(addend);
+            let value = object.symbol_address(sym, &addresses).wrapping_add(addend);
             let bytes = if big {
                 value.to_be_bytes()
             } else {
@@ -476,7 +471,7 @@ pub fn coff_relocate(
     any
 }
 
-fn elf_compressed(elf: &ElfFile<'_>, sec: &Section<'_>, data: &[u8]) -> Option<Vec<u8>> {
+fn elf_compressed(elf: &Elf<'_>, sec: &Section<'_>, data: &[u8]) -> Option<Vec<u8>> {
     let c = elf.compression(sec)?;
     let body = data.get(usize::try_from(c.data_offset).ok()?..)?;
     match c.kind {

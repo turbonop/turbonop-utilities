@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 
 use turbonop_coff_object::{Object, SectionData};
 use turbonop_core::{u16_le_at, u32_le_at};
-use turbonop_elf::ElfFile;
+use turbonop_elf::Elf;
 use turbonop_macho::MachO;
 
 use crate::bitstream::{Stream, WRAPPER_MAGIC, idx, is_bitcode};
@@ -224,8 +224,8 @@ impl<'d> Finder<'d> {
             });
             return;
         }
-        if ElfFile::is_elf(data) {
-            let Ok(elf) = ElfFile::parse(data) else {
+        if Elf::is_elf(data) {
+            let Ok(elf) = Elf::parse(data) else {
                 return;
             };
             let cmd = elf

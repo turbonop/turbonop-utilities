@@ -1,14 +1,36 @@
-//! ELF files: executables, shared objects, and relocatable objects, of
-//! either class (32- or 64-bit) and either byte order.
+//! ELF, the format of Unix executables, shared objects, relocatable
+//! objects, and core files, of either class (32- or 64-bit) and either
+//! byte order: what every kind of ELF file shares.
 //!
-//! [`ElfFile`] is a borrowed view: parsing reads the file header; segments
-//! ([`ElfFile::segments`]), sections ([`ElfFile::sections`]), symbols, and
-//! notes are read on demand and normalized to 64-bit fields. Extended
-//! numbering (more than 0xFF00 sections, or 0xFFFF program headers) is
-//! followed through section 0, as the gABI says.
+//! - Its definitions, once each: the [`Machine`], the file's [`FileKind`]
+//!   and [`OsAbi`], the [`SectionType`], [`SegmentType`], symbols'
+//!   [`SymbolBinding`], [`SymbolType`], and [`SymbolVisibility`], the
+//!   [`DynamicTag`], [`CompressionType`], the flags
+//!   ([`section_flags`], [`segment_flags`], [`group_flags`]), the
+//!   [`section_index`]es, [`note_type`]s, and each machine's
+//!   [`relocation`] types (and their names, [`relocation_name`]), as the
+//!   System V gABI and the processor supplements define them; the names
+//!   llvm-readobj gives them ([`spelling`]).
+//! - Its on-disk structures ([`raw`]).
+//! - Zero-copy reading of what every kind has ([`Elf`]): the file header,
+//!   sections and the section-name string table, symbols, notes,
+//!   relocations, section groups, compressed sections' headers, debug
+//!   links, and the processors' sections (Arm's exception index, MIPS's
+//!   `$gp`, RISC-V's attributes); `.eh_frame`'s parser ([`eh_frame`]).
+//! - Which kind of file a file is ([`file_kind`]), from its header alone.
 //!
-//! Everything is bounds-checked: a damaged file gives errors or fewer
-//! entries, never a panic.
+//! Images (executables, shared objects, core files) are read by
+//! `turbonop-elf-image` (`ImageFile`: segments, the dynamic section,
+//! symbol versions, core files' notes), relocatable objects by
+//! `turbonop-elf-object` (`ObjectFile`, and the editable `Object`); both
+//! build on this crate.
+//!
+//! [`Elf`] is a borrowed view: parsing reads the file header; sections,
+//! symbols, and notes are read on demand and normalized to 64-bit fields.
+//! Extended numbering (more than 0xFF00 sections, or 0xFFFF program
+//! headers) is followed through section 0, as the gABI says. Everything
+//! is bounds-checked: a damaged file gives errors or fewer entries, never
+//! a panic.
 
 #![no_std]
 
@@ -23,7 +45,6 @@ use turbonop_core::{Endian, Error, ErrorKind, Result, bytes_at, cstr_at};
 
 pub mod arm;
 pub mod arm_exidx;
-pub mod coredump;
 mod definitions;
 pub mod eh_frame;
 mod machine;
@@ -33,7 +54,6 @@ pub mod relocation;
 pub mod riscv;
 #[allow(missing_docs, reason = "generated: each names a constant")]
 pub mod spelling;
-pub mod versions;
 
 pub use definitions::{
     Class, CompressionType, DynamicTag, FileKind, OsAbi, PN_XNUM, SectionType, SegmentType,
@@ -69,21 +89,6 @@ pub struct Header {
     pub shnum: u32,
     /// The section-name string table's index (from section 0 if extended).
     pub shstrndx: u32,
-}
-
-/// A program header (segment), normalized.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Segment {
-    pub index: usize,
-    pub kind: SegmentType,
-    /// `PF_*`.
-    pub flags: u32,
-    pub offset: u64,
-    pub vaddr: u64,
-    pub paddr: u64,
-    pub filesz: u64,
-    pub memsz: u64,
-    pub align: u64,
 }
 
 /// A section header, normalized.
@@ -246,13 +251,6 @@ pub const fn address_relocation(machine: Machine, kind: u32) -> Option<AddressRe
     })
 }
 
-/// A dynamic section entry (`Elf*_Dyn`): its tag (`DT_*`) and value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Dynamic {
-    pub tag: DynamicTag,
-    pub value: u64,
-}
-
 /// A compressed section's header (`Elf*_Chdr`), and where its compressed
 /// bytes start in the section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,15 +291,15 @@ pub struct AltLink<'data> {
     pub build_id: &'data [u8],
 }
 
-/// An ELF file.
+/// An ELF file of any kind, read in place: what every kind has.
 #[derive(Clone, Copy, Debug)]
-pub struct ElfFile<'data> {
+pub struct Elf<'data> {
     data: &'data [u8],
     header: Header,
 }
 
 /// At most this many entries are read from a table.
-const MAX_ENTRIES: u64 = 1 << 24;
+pub const MAX_ENTRIES: u64 = 1 << 24;
 /// The most entries a compressed table (Android's packed relocations) may
 /// expand to, per byte of it: real ones compress far less.
 const ENTRIES_PER_BYTE: u64 = 64;
@@ -327,12 +325,7 @@ fn read_word(data: &[u8], offset: u64, class: Class, endian: Endian) -> Option<u
     }
 }
 
-/// Where an object's first allocated section is laid out (see
-/// [`ElfFile::section_addresses`]): a page in, as a linker would put code,
-/// so that no symbol is at 0, which tools take for none.
-pub const OBJECT_BASE: u64 = 0x1000;
-
-impl<'data> ElfFile<'data> {
+impl<'data> Elf<'data> {
     /// Whether `data` starts with the ELF magic.
     pub fn is_elf(data: &[u8]) -> bool {
         data.starts_with(&identification::ELFMAG)
@@ -427,18 +420,25 @@ impl<'data> ElfFile<'data> {
         self.header.endian
     }
 
-    /// The `u32` at `base + offset` (`None` past the file, or on
-    /// overflow).
-    fn u32_at(&self, base: u64, offset: u64) -> Option<u32> {
+    /// The `u32` at file offset `base + offset`, in the file's byte order
+    /// (`None` past the file, or on overflow).
+    pub fn u32_at(&self, base: u64, offset: u64) -> Option<u32> {
         read_u32(self.data, base.checked_add(offset)?, self.header.endian)
     }
 
-    fn u16_at(&self, base: u64, offset: u64) -> Option<u16> {
+    /// The `u16` at file offset `base + offset` (see [`Elf::u32_at`]).
+    pub fn u16_at(&self, base: u64, offset: u64) -> Option<u16> {
         read_u16(self.data, base.checked_add(offset)?, self.header.endian)
     }
 
-    /// The class-sized word at `base + offset`.
-    fn word_at(&self, base: u64, offset: u64) -> Option<u64> {
+    /// The `u64` at file offset `base + offset` (see [`Elf::u32_at`]).
+    pub fn u64_at(&self, base: u64, offset: u64) -> Option<u64> {
+        read_u64(self.data, base.checked_add(offset)?, self.header.endian)
+    }
+
+    /// The class-sized word (`Elf32_Addr` or `Elf64_Addr`, `_Off`,
+    /// `_Xword`...) at file offset `base + offset` (see [`Elf::u32_at`]).
+    pub fn word_at(&self, base: u64, offset: u64) -> Option<u64> {
         read_word(
             self.data,
             base.checked_add(offset)?,
@@ -447,7 +447,8 @@ impl<'data> ElfFile<'data> {
         )
     }
 
-    fn byte_at(&self, base: u64, offset: u64) -> Option<u8> {
+    /// The byte at file offset `base + offset`.
+    pub fn byte_at(&self, base: u64, offset: u64) -> Option<u8> {
         let at = usize::try_from(base.checked_add(offset)?).ok()?;
         self.data.get(at).copied()
     }
@@ -455,49 +456,6 @@ impl<'data> ElfFile<'data> {
     /// Whether this is a relocatable object (`ET_REL`).
     pub fn is_object(&self) -> bool {
         self.header.kind == FileKind::Relocatable
-    }
-
-    /// Each section's address, by its index: a linked file's, as its
-    /// headers say; an object's, as a linker would lay its allocated
-    /// sections out (in order, from [`OBJECT_BASE`], each at its
-    /// alignment), its others at 0 (an object's sections all say 0, and
-    /// its symbols' values and DWARF's addresses are offsets in their
-    /// sections).
-    pub fn section_addresses(&self) -> Vec<u64> {
-        let object = self.is_object();
-        let mut next = OBJECT_BASE;
-        self.sections()
-            .map(|s| {
-                if !object {
-                    return s.addr;
-                }
-                if !s.is_alloc() || s.kind == SectionType::NULL {
-                    return 0;
-                }
-                let align = s.addralign.clamp(1, 1 << 32);
-                let at = next.checked_next_multiple_of(align).unwrap_or(next);
-                next = at.saturating_add(s.size);
-                at
-            })
-            .collect()
-    }
-
-    /// A symbol's address, its section's addresses (see
-    /// [`ElfFile::section_addresses`]) given: an object's, its value in its
-    /// section, from where its section is laid out; a linked file's, its
-    /// value.
-    pub fn symbol_address(&self, sym: &Symbol<'_>, sections: &[u64]) -> u64 {
-        if !self.is_object() {
-            return sym.value;
-        }
-        // (A special index, SHN_ABS or SHN_COMMON, is no section's, as
-        // where the file has fewer sections than they are.)
-        let special = sym.shndx >= section_index::LORESERVE
-            && u64::from(self.header.shnum) <= u64::from(section_index::LORESERVE);
-        match sections.get(sym.shndx as usize) {
-            Some(&base) if sym.shndx != 0 && !special => base.wrapping_add(sym.value),
-            _ => sym.value,
-        }
     }
 
     /// The file range of the file header.
@@ -514,7 +472,9 @@ impl<'data> ElfFile<'data> {
         )
     }
 
-    /// The file range of the program header table.
+    /// The file range of the program header table (which the file header
+    /// locates; its entries, segments, are an image's: see
+    /// `turbonop-elf-image`).
     pub fn program_headers_range(&self) -> (u64, u64) {
         let size = u64::from(self.header.phnum).saturating_mul(u64::from(self.header.phentsize));
         (
@@ -629,57 +589,6 @@ impl<'data> ElfFile<'data> {
         let start = s.offset.min(self.data.len() as u64);
         let len = s.size.min(self.data.len() as u64 - start);
         bytes_at(self.data, start, len).unwrap_or(&[])
-    }
-
-    /// The program header at `index`.
-    pub fn segment(&self, index: usize) -> Option<Segment> {
-        if index as u64 >= u64::from(self.header.phnum) || self.header.phoff == 0 {
-            return None;
-        }
-        let entsize = u64::from(self.header.phentsize);
-        let min = match self.header.class {
-            Class::Elf32 => 32,
-            Class::Elf64 => 56,
-        };
-        if entsize < min {
-            return None;
-        }
-        let at = self
-            .header
-            .phoff
-            .checked_add((index as u64).checked_mul(entsize)?)?;
-        let u32_at = |o: u64| self.u32_at(at, o);
-        let word_at = |o: u64| self.word_at(at, o);
-        Some(match self.header.class {
-            Class::Elf32 => Segment {
-                index,
-                kind: SegmentType(u32_at(0)?),
-                offset: word_at(4)?,
-                vaddr: word_at(8)?,
-                paddr: word_at(12)?,
-                filesz: word_at(16)?,
-                memsz: word_at(20)?,
-                flags: u32_at(24)?,
-                align: word_at(28)?,
-            },
-            Class::Elf64 => Segment {
-                index,
-                kind: SegmentType(u32_at(0)?),
-                flags: u32_at(4)?,
-                offset: word_at(8)?,
-                vaddr: word_at(16)?,
-                paddr: word_at(24)?,
-                filesz: word_at(32)?,
-                memsz: word_at(40)?,
-                align: word_at(48)?,
-            },
-        })
-    }
-
-    /// Every program header, in order.
-    pub fn segments(&self) -> impl Iterator<Item = Segment> + '_ {
-        let n = u64::from(self.header.phnum).min(MAX_ENTRIES) as usize;
-        (0..n).map_while(|i| self.segment(i))
     }
 
     /// The symbols of a symbol table section (`SHT_SYMTAB` or
@@ -804,23 +713,22 @@ impl<'data> ElfFile<'data> {
         out
     }
 
-    /// The GNU build ID (`NT_GNU_BUILD_ID`), from a note section or
-    /// segment.
+    /// The GNU build ID (`NT_GNU_BUILD_ID`) in `data`, notes' bytes (a
+    /// note section's or segment's).
+    pub fn build_id_in(&self, data: &'data [u8]) -> Option<&'data [u8]> {
+        self.notes(data)
+            .into_iter()
+            .find(|n| n.name == b"GNU" && n.kind == note_type::GNU_BUILD_ID)
+            .map(|n| n.desc)
+    }
+
+    /// The GNU build ID (`NT_GNU_BUILD_ID`), from a note section. (An
+    /// image's may be in a note segment only: see `turbonop-elf-image`'s
+    /// `ImageFile::build_id`.)
     pub fn build_id(&self) -> Option<&'data [u8]> {
-        let from = |data: &'data [u8]| {
-            self.notes(data)
-                .into_iter()
-                .find(|n| n.name == b"GNU" && n.kind == note_type::GNU_BUILD_ID)
-                .map(|n| n.desc)
-        };
         self.sections()
             .filter(|s| s.kind == SectionType::NOTE)
-            .find_map(|s| from(self.section_data(&s)))
-            .or_else(|| {
-                self.segments()
-                    .filter(|p| p.kind == SegmentType::NOTE)
-                    .find_map(|p| from(bytes_at(self.data, p.offset, p.filesz).ok()?))
-            })
+            .find_map(|s| self.build_id_in(self.section_data(&s)))
     }
 
     /// The section groups, in section order.
@@ -1063,117 +971,6 @@ impl<'data> ElfFile<'data> {
             }
         }
         out
-    }
-
-    /// The addresses a relative relocation section (`SHT_RELR`) patches:
-    /// each an address word the loader adds the load bias to. Bounded: at
-    /// most 2^24 entries are read.
-    pub fn relr(&self, s: &Section<'_>) -> Vec<u64> {
-        let mut out = Vec::new();
-        if s.kind != SectionType::RELR && s.kind != SectionType::ANDROID_RELR {
-            return out;
-        }
-        let w: u64 = match self.header.class {
-            Class::Elf32 => 4,
-            Class::Elf64 => 8,
-        };
-        let bits = w * 8;
-        let count = (s.size / w).min(MAX_ENTRIES);
-        let mut base = 0u64;
-        for i in 0..count {
-            let Some(entry) = self.word_at(s.offset, i * w) else {
-                break;
-            };
-            if entry & 1 == 0 {
-                // An address; the next bitmap starts after it.
-                out.push(entry);
-                base = entry.wrapping_add(w);
-            } else {
-                // A bitmap of the next (bits - 1) words.
-                for bit in 1..bits {
-                    if entry >> bit & 1 != 0 {
-                        out.push(base.wrapping_add((bit - 1) * w));
-                    }
-                }
-                base = base.wrapping_add((bits - 1) * w);
-            }
-            if out.len() as u64 > MAX_ENTRIES {
-                break;
-            }
-        }
-        out
-    }
-
-    /// The dynamic section's entries (`SHT_DYNAMIC`, else `PT_DYNAMIC`),
-    /// through the first `DT_NULL`.
-    pub fn dynamic(&self) -> Vec<Dynamic> {
-        let w: u64 = match self.header.class {
-            Class::Elf32 => 4,
-            Class::Elf64 => 8,
-        };
-        let (offset, size) = match self.sections().find(|s| s.kind == SectionType::DYNAMIC) {
-            Some(s) if s.has_file_data() => (s.offset, s.size),
-            _ => match self.segments().find(|p| p.kind == SegmentType::DYNAMIC) {
-                Some(p) => (p.offset, p.filesz),
-                None => return Vec::new(),
-            },
-        };
-        let mut out = Vec::new();
-        let count = (size / (2 * w)).min(MAX_ENTRIES);
-        for i in 0..count {
-            let (Some(tag), Some(value)) = (
-                self.word_at(offset, i * 2 * w),
-                self.word_at(offset, i * 2 * w + w),
-            ) else {
-                break;
-            };
-            let tag = DynamicTag(tag);
-            if tag == DynamicTag::NULL {
-                break;
-            }
-            out.push(Dynamic { tag, value });
-        }
-        out
-    }
-
-    /// The word at virtual address `addr` (for indirect pointers).
-    pub fn word_at_vaddr(&self, addr: u64) -> Option<u64> {
-        self.word_at(self.vaddr_to_offset(addr)?, 0)
-    }
-
-    /// The FDEs of `.eh_frame` (if `s` is it), with the functions they
-    /// describe.
-    pub fn eh_frame(&self, s: &Section<'_>) -> Vec<eh_frame::Entry> {
-        let deref = |a| self.word_at_vaddr(a);
-        eh_frame::fdes(
-            self.section_data(s),
-            s.addr,
-            self.header.class,
-            self.header.endian,
-            &deref,
-        )
-    }
-
-    /// The search table entries of `.eh_frame_hdr` (if `s` is it), with
-    /// the functions they index.
-    pub fn eh_frame_hdr(&self, s: &Section<'_>) -> Vec<eh_frame::Entry> {
-        let deref = |a| self.word_at_vaddr(a);
-        eh_frame::hdr_entries(
-            self.section_data(s),
-            s.addr,
-            self.header.class,
-            self.header.endian,
-            &deref,
-        )
-    }
-
-    /// The file offset of virtual address `addr`, through the `PT_LOAD`
-    /// segments.
-    pub fn vaddr_to_offset(&self, addr: u64) -> Option<u64> {
-        self.segments().find_map(|p| {
-            (p.kind == SegmentType::LOAD && addr >= p.vaddr && addr - p.vaddr < p.filesz)
-                .then(|| p.offset + (addr - p.vaddr))
-        })
     }
 }
 

@@ -119,7 +119,7 @@ pub fn attributes(data: &[u8], endian: Endian) -> Vec<Attribute<'_>> {
     out
 }
 
-impl<'data> crate::ElfFile<'data> {
+impl<'data> crate::Elf<'data> {
     /// A RISC-V file's build attributes (none for another machine's, or
     /// a file without them).
     pub fn riscv_attributes(&self) -> Vec<Attribute<'data>> {

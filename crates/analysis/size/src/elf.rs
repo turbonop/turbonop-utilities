@@ -46,11 +46,12 @@
 use turbonop_archive::{Archive, MemberKind};
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_demangle::itanium::Demangler;
-use turbonop_elf::{ElfFile, Section};
+use turbonop_elf::{Elf, Section};
 use turbonop_elf::{
     FileKind, Machine, SectionType, SegmentType, SymbolType, section_flags, section_index,
     segment_flags,
 };
+use turbonop_elf_image::ImageFile;
 
 use crate::rangemap::{DualMap, Label, Labels};
 use crate::sources::{Maps, Source, UNMAPPED};
@@ -65,19 +66,21 @@ pub const AR_NON_ELF: &str = "[AR Non-ELF Member File]";
 /// Whether `data` is an ELF file, or an archive whose first member file
 /// is one.
 pub fn is_elf_input(data: &[u8]) -> bool {
-    if ElfFile::is_elf(data) {
+    if Elf::is_elf(data) {
         return true;
     }
     Archive::is_archive(data)
         && Archive::parse(data)
             .ok()
             .and_then(|ar| ar.files().next())
-            .is_some_and(|m| ElfFile::is_elf(m.data))
+            .is_some_and(|m| Elf::is_elf(m.data))
 }
 
 /// One ELF file of the input: the whole input, or an archive member.
 struct Unit<'d> {
-    elf: ElfFile<'d>,
+    elf: Elf<'d>,
+    /// What it has as an image (its segments), unless it is an object.
+    image: Option<ImageFile<'d>>,
     /// Where its data starts in the input.
     offset: u64,
     /// Its member name (the input's name outside an archive).
@@ -177,7 +180,7 @@ const MAX_MINI_DEBUG: u64 = 1 << 28;
 /// An ELF image's MiniDebugInfo: the ELF file (a symbol table) its
 /// `.gnu_debugdata` section holds, xz-compressed, decompressed.
 pub fn mini_debug_info(data: &[u8]) -> Option<Vec<u8>> {
-    let elf = ElfFile::parse(data).ok()?;
+    let elf = Elf::parse(data).ok()?;
     let sec = elf.sections().find(|s| s.name == b".gnu_debugdata")?;
     turbonop_debuginfo::decompress::xz(elf.section_data(&sec), MAX_MINI_DEBUG)
 }
@@ -224,7 +227,12 @@ impl Builder<'_> {
 
     fn segments_into(&mut self, map: &mut DualMap, escaped: bool) {
         for u in &self.units {
-            for p in u.elf.segments().filter(|p| p.kind == SegmentType::LOAD) {
+            for p in u
+                .image
+                .iter()
+                .flat_map(ImageFile::segments)
+                .filter(|p| p.kind == SegmentType::LOAD)
+            {
                 let l = self
                     .labels
                     .intern(&segment_label(p.index, p.flags, escaped));
@@ -233,7 +241,12 @@ impl Builder<'_> {
             }
         }
         for u in &self.units {
-            for p in u.elf.segments().filter(|p| p.kind == SegmentType::TLS) {
+            for p in u
+                .image
+                .iter()
+                .flat_map(ImageFile::segments)
+                .filter(|p| p.kind == SegmentType::TLS)
+            {
                 let l = self.labels.intern("TLS");
                 let (fs, fe) = u.file_range(p.offset, p.filesz);
                 map.add_range(p.vaddr, p.memsz.min(u64::MAX - p.vaddr), fs, fe - fs, l);
@@ -325,7 +338,7 @@ impl Builder<'_> {
         map: &mut DualMap,
         base: &DualMap,
         source: Source,
-        debug: Option<&ElfFile<'_>>,
+        debug: Option<&Elf<'_>>,
     ) {
         let mut demangler = Demangler::new();
         let mut buf = String::new();
@@ -435,10 +448,11 @@ impl Builder<'_> {
                     }
                     _ => {}
                 }
-                if !object {
+                // (Not an object, so an image.)
+                if !object && let Some(image) = &u.image {
                     let entries = match s.name {
-                        b".eh_frame" => u.elf.eh_frame(s),
-                        b".eh_frame_hdr" => u.elf.eh_frame_hdr(s),
+                        b".eh_frame" => image.eh_frame(s),
+                        b".eh_frame_hdr" => image.eh_frame_hdr(s),
                         _ => Vec::new(),
                     };
                     for e in entries {
@@ -468,7 +482,7 @@ fn add_file(map: &mut DualMap, start: u64, end: u64, label: Label, base: Option<
 /// `in_input`: whether `elf` is (part of) the input, whose DWARF bytes
 /// are then charged too, or a separate debug file.
 fn elf_compile_units(
-    elf: &ElfFile<'_>,
+    elf: &Elf<'_>,
     file_offset: u64,
     file_len: u64,
     labels: &mut Labels,
@@ -498,7 +512,7 @@ fn elf_compile_units(
 
 /// `inlines` from an ELF file's DWARF line tables.
 fn elf_inlines(
-    elf: &ElfFile<'_>,
+    elf: &Elf<'_>,
     labels: &mut Labels,
     map: &mut DualMap,
     base: &DualMap,
@@ -553,7 +567,7 @@ pub fn function<'d>(
     if Archive::is_archive(data) {
         return Err("give one of the archive's objects to disassemble".into());
     }
-    let elf = ElfFile::parse(data).map_err(|e| e.to_string())?;
+    let elf = Elf::parse(data).map_err(|e| e.to_string())?;
     let isa: Arch = elf.header().machine.arch(elf.class());
     // (Big-endian ARM code is little-endian only when linked BE8.)
     const EF_ARM_BE8: u32 = 0x0080_0000;
@@ -689,10 +703,10 @@ pub fn maps_with_debug(
         None
     };
     let debug = debug.or(mini.as_deref());
-    let debug = debug.map(ElfFile::parse).transpose()?;
+    let debug = debug.map(Elf::parse).transpose()?;
     // A debug file for another build would misattribute everything.
     if let Some(d) = &debug
-        && let Ok(main) = ElfFile::parse(data)
+        && let Ok(main) = Elf::parse(data)
         && let (Some(a), Some(b)) = (main.build_id(), d.build_id())
         && a != b
     {
@@ -721,11 +735,12 @@ pub fn maps_with_debug(
                 MemberKind::LongNames => {
                     ar_ranges.push((m.data_offset, m.data.len() as u64, AR_HEADERS));
                 }
-                MemberKind::File => match ElfFile::parse(m.data) {
+                MemberKind::File => match Elf::parse(m.data) {
                     Ok(elf) => {
                         let n = u64::from(elf.header().shnum);
                         units.push(Unit {
                             elf,
+                            image: ImageFile::new(elf).ok(),
                             offset: m.data_offset,
                             name: String::from_utf8_lossy(&m.name).into_owned(),
                             index_base,
@@ -737,12 +752,13 @@ pub fn maps_with_debug(
             }
         }
     } else {
-        let elf = ElfFile::parse(data)?;
+        let elf = Elf::parse(data)?;
         if elf.header().kind == FileKind::Relocatable {
             object = true;
         }
         units.push(Unit {
             elf,
+            image: ImageFile::new(elf).ok(),
             offset: 0,
             name: file_name.to_string(),
             index_base: 0,

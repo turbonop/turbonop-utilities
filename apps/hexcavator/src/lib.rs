@@ -635,12 +635,19 @@ fn macho_details(m: &turbonop_macho::MachO<'_>) -> Vec<String> {
 
 /// What `hexcavator info` adds for an ELF file: its kind, interpreter, the
 /// libraries it needs and its own name, search paths, and debug links.
-fn elf_details(e: &turbonop_elf::ElfFile<'_>) -> Vec<String> {
+fn elf_details(e: &turbonop_elf::Elf<'_>) -> Vec<String> {
     let mut out = Vec::new();
+    // (What it has as an image: an object has no segments or dynamic
+    // section.)
+    let image = turbonop_elf_image::ImageFile::new(*e).ok();
+    let segments: Vec<_> = image
+        .iter()
+        .flat_map(turbonop_elf_image::ImageFile::segments)
+        .collect();
     let kind = match e.header().kind {
         FileKind::Relocatable => "relocatable object",
         FileKind::Executable => "executable",
-        FileKind::SharedObject if e.segments().any(|s| s.kind == SegmentType::INTERP) => {
+        FileKind::SharedObject if segments.iter().any(|s| s.kind == SegmentType::INTERP) => {
             "position-independent executable"
         }
         FileKind::SharedObject => "shared object",
@@ -651,7 +658,7 @@ fn elf_details(e: &turbonop_elf::ElfFile<'_>) -> Vec<String> {
         0 => out.push(kind.to_string()),
         entry => out.push(format!("{kind}, entry {entry:#x}")),
     }
-    if let Some(interp) = e.segments().find(|s| s.kind == SegmentType::INTERP) {
+    if let Some(interp) = segments.iter().find(|s| s.kind == SegmentType::INTERP) {
         let data = e.data();
         let path = usize::try_from(interp.offset)
             .ok()
@@ -660,12 +667,12 @@ fn elf_details(e: &turbonop_elf::ElfFile<'_>) -> Vec<String> {
         let path = path.split(|&b| b == 0).next().unwrap_or_default();
         out.push(format!("interpreter: {}", String::from_utf8_lossy(path)));
     }
-    let dynamic = e.dynamic();
+    let dynamic = image.map(|i| i.dynamic()).unwrap_or_default();
     // Dynamic strings: offsets into the table at DT_STRTAB.
     let strtab = dynamic
         .iter()
         .find(|d| d.tag == DynamicTag::STRTAB)
-        .and_then(|d| e.vaddr_to_offset(d.value))
+        .and_then(|d| image?.vaddr_to_offset(d.value))
         .and_then(|o| usize::try_from(o).ok());
     let string = |offset: u64| -> String {
         let bytes = strtab
@@ -834,7 +841,7 @@ fn info_json(path: &str) -> serde_json::Value {
     let format = match &image {
         _ if archive => "archive",
         Some(turbonop_image::Image::Pe(_) | turbonop_image::Image::CoffObject(_)) => "pe",
-        Some(turbonop_image::Image::Elf(_)) => "elf",
+        Some(turbonop_image::Image::Elf(_) | turbonop_image::Image::ElfObject(_)) => "elf",
         Some(turbonop_image::Image::MachO(_)) => "macho",
         Some(turbonop_image::Image::Wasm(_)) => "wasm",
         Some(_) => "other",
@@ -1048,7 +1055,7 @@ fn info(args: &[String]) -> ExitCode {
                     for line in macho_details(&m) {
                         let _ = writeln!(out, "  {line}");
                     }
-                } else if let Ok(e) = turbonop_elf::ElfFile::parse(&map) {
+                } else if let Ok(e) = turbonop_elf::Elf::parse(&map) {
                     for line in elf_details(&e) {
                         let _ = writeln!(out, "  {line}");
                     }

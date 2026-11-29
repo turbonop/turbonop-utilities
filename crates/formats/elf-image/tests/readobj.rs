@@ -8,8 +8,9 @@ use turbonop_global_alloc as _;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use turbonop_elf::{Class, ElfFile};
+use turbonop_elf::{Class, Elf};
 use turbonop_elf::{SectionType, SymbolBinding, SymbolType, group_flags};
+use turbonop_elf_image::ImageFile;
 
 fn testdata() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/elf")
@@ -99,7 +100,9 @@ fn check(file: &str) {
     let dump = parse_dump(
         &std::fs::read_to_string(testdata().join(format!("{file}.readobj.txt"))).unwrap(),
     );
-    let elf = ElfFile::parse(&data).unwrap();
+    let elf = Elf::parse(&data).unwrap();
+    // (An object has no program headers to read.)
+    let image = ImageFile::new(elf).ok();
     let h = elf.header();
     let class = match elf.class() {
         Class::Elf32 => "32-bit (0x1)",
@@ -167,7 +170,7 @@ fn check(file: &str) {
         assert_eq!(elf.section_by_name(s.name).unwrap().index, first, "{ctx}");
     }
 
-    let segments: Vec<_> = elf.segments().collect();
+    let segments: Vec<_> = image.iter().flat_map(ImageFile::segments).collect();
     let theirs = dump
         .arrays
         .get("ProgramHeaders")
@@ -255,7 +258,7 @@ fn fixtures_cover_classes_and_byte_orders() {
     let mut seen = std::collections::HashSet::new();
     for f in FILES {
         let data = std::fs::read(testdata().join(f)).unwrap();
-        let elf = ElfFile::parse(&data).unwrap();
+        let elf = Elf::parse(&data).unwrap();
         seen.insert((elf.class(), elf.endian(), elf.is_object()));
     }
     use turbonop_core::Endian::{Big, Little};
@@ -292,7 +295,7 @@ fn their_relocations(text: &str) -> HashMap<usize, Vec<u64>> {
     out
 }
 
-fn check_relocations(elf: &ElfFile<'_>, text: &str, file: &str) {
+fn check_relocations(elf: &Elf<'_>, text: &str, file: &str) {
     let theirs = their_relocations(text);
     let mut seen = 0;
     for s in elf.sections() {
@@ -320,7 +323,7 @@ fn check_relocations(elf: &ElfFile<'_>, text: &str, file: &str) {
 /// Each relocation's symbol and addend as llvm-readobj has them (a section
 /// symbol by its section's name), and its type: one number for each of the
 /// file's type names, and one name for each number.
-fn check_relocation_fields(elf: &ElfFile<'_>, text: &str, file: &str) {
+fn check_relocation_fields(elf: &Elf<'_>, text: &str, file: &str) {
     // Theirs, by section: (type name, symbol name, addend).
     let mut theirs: HashMap<usize, Vec<(String, String, Option<u64>)>> = HashMap::new();
     let mut section = None;
@@ -382,7 +385,8 @@ fn unwind_tables_and_relocations_match_llvm_readobj() {
     for t in ["x86_64-linux-gnu", "aarch64_be-linux-gnu", "i386-linux-gnu"] {
         let file = format!("unwind-{t}");
         let data = std::fs::read(testdata().join(&file)).unwrap();
-        let elf = ElfFile::parse(&data).unwrap();
+        let image = ImageFile::parse(&data).unwrap();
+        let elf = *image.elf();
         let text = std::fs::read_to_string(testdata().join(format!("{file}.unwind.txt"))).unwrap();
 
         // FDEs: `[0xADDR] FDE length=N`, then `initial_location: 0xPC`.
@@ -413,7 +417,7 @@ fn unwind_tables_and_relocations_match_llvm_readobj() {
             }
         }
         let frame = elf.section_by_name(b".eh_frame").unwrap();
-        let ours: Vec<(u64, u64, u64)> = elf
+        let ours: Vec<(u64, u64, u64)> = image
             .eh_frame(&frame)
             .iter()
             .map(|f| (frame.addr + f.offset, f.size, f.pc))
@@ -421,7 +425,7 @@ fn unwind_tables_and_relocations_match_llvm_readobj() {
         assert_eq!(ours, their_fdes, "{file}");
         assert_eq!(ours.len(), 3, "{file}");
         let hdr = elf.section_by_name(b".eh_frame_hdr").unwrap();
-        let table: Vec<u64> = elf.eh_frame_hdr(&hdr).iter().map(|e| e.pc).collect();
+        let table: Vec<u64> = image.eh_frame_hdr(&hdr).iter().map(|e| e.pc).collect();
         assert_eq!(table, their_table, "{file}");
         // Each FDE describes a function symbol.
         let funcs: Vec<u64> = elf
@@ -435,7 +439,7 @@ fn unwind_tables_and_relocations_match_llvm_readobj() {
         check_relocations(&elf, &text, &file);
         let object = format!("unwind-{t}.o");
         let data = std::fs::read(testdata().join(&object)).unwrap();
-        let elf = ElfFile::parse(&data).unwrap();
+        let elf = Elf::parse(&data).unwrap();
         let text =
             std::fs::read_to_string(testdata().join(format!("{object}.relocs.txt"))).unwrap();
         check_relocations(&elf, &text, &object);
@@ -445,7 +449,7 @@ fn unwind_tables_and_relocations_match_llvm_readobj() {
 #[test]
 fn reads_section_contents() {
     let data = std::fs::read(testdata().join("program-x86_64-linux-gnu")).unwrap();
-    let elf = ElfFile::parse(&data).unwrap();
+    let elf = ImageFile::parse(&data).unwrap();
     let rodata = elf.section_by_name(b".rodata").unwrap();
     let bytes = elf.section_data(&rodata);
     assert!(bytes.windows(15).any(|w| w == b"hello from rbat"));
@@ -481,7 +485,7 @@ fn reads_section_contents() {
 fn section_groups_match_llvm_readobj() {
     let data = std::fs::read(testdata().join("names.o")).unwrap();
     let text = std::fs::read_to_string(testdata().join("names.o.groups.txt")).unwrap();
-    let elf = ElfFile::parse(&data).unwrap();
+    let elf = Elf::parse(&data).unwrap();
     // Theirs: (index, flags, signature, member section indexes).
     let mut theirs: Vec<(usize, u32, String, Vec<u32>)> = Vec::new();
     let mut members = false;
@@ -529,10 +533,10 @@ fn section_groups_match_llvm_readobj() {
 /// llvm-readobj --version-info has them.
 #[test]
 fn symbol_versions_and_hash_lookups() {
-    use turbonop_elf::versions::VER_FLG_BASE;
+    use turbonop_elf_image::versions::VER_FLG_BASE;
     let read = |n: &str| std::fs::read(testdata().join(n)).unwrap();
     let lib = read("libversions.so");
-    let elf = ElfFile::parse(&lib).unwrap();
+    let elf = ImageFile::parse(&lib).unwrap();
     let defs = elf.version_definitions();
     let names: Vec<&[u8]> = defs.iter().map(|d| d.name).collect();
     assert_eq!(names, [&b"libversions.so"[..], b"VERS_1", b"VERS_2"]);
@@ -541,7 +545,7 @@ fn symbol_versions_and_hash_lookups() {
     assert!(defs.iter().all(|d| d.predecessors.is_empty()));
     // The hashes are the SysV hashes of the names.
     for d in &defs {
-        assert_eq!(d.hash, turbonop_elf::versions::sysv_hash(d.name));
+        assert_eq!(d.hash, turbonop_elf_image::versions::sysv_hash(d.name));
     }
     let text = std::fs::read_to_string(testdata().join("libversions.so.versions.txt")).unwrap();
     assert!(text.contains("Hash: 95058209") && text.contains("Name: VERS_1"));
@@ -569,7 +573,7 @@ fn symbol_versions_and_hash_lookups() {
 
     // The consumer needs VERS_1 and VERS_2 of libversions.so.
     let user = read("consumer.so");
-    let elf = ElfFile::parse(&user).unwrap();
+    let elf = ImageFile::parse(&user).unwrap();
     let needs = elf.version_needs();
     assert_eq!(needs.len(), 1);
     assert_eq!(needs[0].file, b"libversions.so");
@@ -596,7 +600,7 @@ fn symbol_versions_and_hash_lookups() {
     for at in (0..d.len()).step_by(5) {
         let was = d[at];
         d[at] = was ^ 0xFF;
-        if let Ok(e) = ElfFile::parse(&d) {
+        if let Ok(e) = ImageFile::parse(&d) {
             let _ = (
                 e.version_definitions(),
                 e.version_needs(),
@@ -614,7 +618,7 @@ fn symbol_versions_and_hash_lookups() {
 fn arm_exception_index() {
     use turbonop_elf::arm::ExidxUnwind;
     let data = std::fs::read(testdata().join("program-armeb-linux-gnueabi")).unwrap();
-    let elf = ElfFile::parse(&data).unwrap();
+    let elf = Elf::parse(&data).unwrap();
     let s = elf
         .sections()
         .find(|s| s.kind == SectionType::ARM_EXIDX)

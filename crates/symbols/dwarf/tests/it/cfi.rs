@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use turbonop_core::Endian;
 use turbonop_dwarf::Reader;
 use turbonop_dwarf::cfi::{self, CfaRule, Cfi, CfiKind, Entry, RegisterRule, UnwindRow};
-use turbonop_elf::{Class, ElfFile, Machine};
+use turbonop_elf::{Class, Elf, Machine};
 
 /// llvm-dwarfdump's register names.
 fn register(machine: Machine, n: u16) -> String {
@@ -190,7 +190,7 @@ fn theirs(text: &str) -> Tables {
 /// Ours, for the same file.
 fn ours(path: &Path) -> Tables {
     let data = std::fs::read(path).unwrap();
-    let elf = ElfFile::parse(&data).unwrap();
+    let elf = Elf::parse(&data).unwrap();
     let machine = elf.header().machine;
     let endian = elf.endian();
     let address_size = if elf.class() == Class::Elf64 { 8 } else { 4 };

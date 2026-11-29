@@ -146,7 +146,7 @@ fn elf_sections_are_readobjs() {
         // An object's sections where a linker would lay them out: its
         // allocated ones in order, from a page in, each at its alignment
         // (its listing's addresses all 0); others at 0.
-        let mut next = turbonop_elf::OBJECT_BASE;
+        let mut next = turbonop_elf_object::OBJECT_BASE;
         for (s, l) in sections.iter().zip(&listed) {
             let address = if !object {
                 l.address
@@ -541,7 +541,7 @@ fn elf_pointer_slots() {
             .collect();
         targets.push(pointed);
         // The dynamic table says where the RELR table is.
-        let dynamic = elf.dynamic();
+        let dynamic = image.elf_image().unwrap().dynamic();
         let relr = dynamic
             .iter()
             .any(|d| d.tag == turbonop_elf::DynamicTag::RELR);
@@ -679,7 +679,7 @@ fn android_packed_relocations() {
     }
     // Damaged: an APS2 stream cut anywhere, or overwritten.
     let (clean, _) = load("elf", "relr-android.so");
-    let elf = turbonop_elf::ElfFile::parse(&clean).unwrap();
+    let elf = turbonop_elf::Elf::parse(&clean).unwrap();
     let s = elf
         .sections()
         .find(|s| s.kind == turbonop_elf::SectionType::ANDROID_RELA)

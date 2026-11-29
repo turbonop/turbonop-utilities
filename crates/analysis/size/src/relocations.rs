@@ -101,7 +101,7 @@ pub fn relocations(image: &turbonop_image::Image<'_>) -> Relocations {
 }
 
 fn elf_relocations(
-    elf: &turbonop_elf::ElfFile<'_>,
+    elf: &turbonop_elf::Elf<'_>,
     slots: &FxHashMap<u64, Option<u64>>,
 ) -> Relocations {
     let word: u8 = if elf.class() == turbonop_elf::Class::Elf64 {
@@ -152,7 +152,10 @@ fn elf_relocations(
                 entries += 1;
             }
         } else if s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR {
-            for at in elf.relr(s) {
+            for at in turbonop_elf_image::ImageFile::new(*elf)
+                .map(|i| i.relr(s))
+                .unwrap_or_default()
+            {
                 out.list.push(Relocation {
                     addr: at,
                     kind: "RELR".into(),

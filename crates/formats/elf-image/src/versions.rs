@@ -7,8 +7,9 @@
 
 use alloc::vec::Vec;
 
-use crate::SectionType;
-use crate::{Class, ElfFile, Section, Symbol, read_u16, read_u32};
+use turbonop_elf::{Class, Section, SectionType, Symbol};
+
+use crate::{ImageFile, read_u16, read_u32};
 
 /// The most entries of a version list read.
 const MAX: usize = 1 << 16;
@@ -78,7 +79,7 @@ pub fn gnu_hash(name: &[u8]) -> u32 {
     })
 }
 
-impl<'data> ElfFile<'data> {
+impl<'data> ImageFile<'data> {
     fn find_kind(&self, kind: SectionType) -> Option<Section<'data>> {
         self.sections()
             .find(|s| s.kind == kind && s.has_file_data())

@@ -21,11 +21,12 @@
 
 use std::collections::BTreeMap;
 
-use turbonop_elf::{ElfFile, Machine, Section, Symbol};
+use turbonop_elf::{Machine, Section, Symbol};
 use turbonop_elf::{
     SectionType, SegmentType, SymbolBinding, SymbolType, SymbolVisibility, section_flags,
     section_index,
 };
+use turbonop_elf_image::ImageFile;
 
 /// The offset a content name is given, apart from any label's.
 pub(crate) const CONTENT: u32 = 0x8000_0000;
@@ -71,7 +72,7 @@ pub(crate) struct Region {
 }
 
 pub(crate) struct Program<'a> {
-    pub file: ElfFile<'a>,
+    pub file: ImageFile<'a>,
     pub sections: Vec<Section<'a>>,
     /// `.symtab`'s symbols, and each one's key (qualified name; `None`
     /// for section and file symbols and the null symbol).
@@ -131,7 +132,7 @@ pub(crate) fn is_relative(machine: Machine, kind: u32) -> bool {
 
 impl<'a> Program<'a> {
     pub fn read(data: &'a [u8], what: &str) -> Result<Self, String> {
-        let file = ElfFile::parse(data).map_err(|e| format!("{what}: {e}"))?;
+        let file = ImageFile::parse(data).map_err(|e| format!("{what}: {e}"))?;
         let sections: Vec<Section<'a>> = file.sections().collect();
         let symtab = sections.iter().find(|s| s.kind == SectionType::SYMTAB);
         let symbols = symtab.map(|t| file.symbols(t)).unwrap_or_default();

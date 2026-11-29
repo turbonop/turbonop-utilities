@@ -424,7 +424,7 @@ fn identical_copies_fold() {
                 .iter()
                 .all(|s| s.bind() != SymbolBinding::LOCAL)
         );
-        assert!(turbonop_elf::ElfFile::parse(bytes).is_ok());
+        assert!(turbonop_elf::Elf::parse(bytes).is_ok());
     }
     // The synthesized member: the group, the function, its FDE and CIE,
     // its relocation to `ext`, and the anchor.

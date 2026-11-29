@@ -6,9 +6,10 @@ use alloc::vec::Vec;
 
 use turbonop_abi::{Abi, Os, regs};
 use turbonop_core::{Arch, Error, ErrorKind, Result};
-use turbonop_elf::ElfFile;
-use turbonop_elf::coredump::{self, CoreFile, CoreThread, GeneralRegisters};
+use turbonop_elf::Elf;
 use turbonop_elf::{Machine, note_type};
+use turbonop_elf_image::ImageFile;
+use turbonop_elf_image::coredump::{self, CoreFile, CoreThread, GeneralRegisters};
 
 use crate::Registers;
 use crate::build_id::{ElfInMemory, elf_in_memory};
@@ -63,7 +64,7 @@ impl<'d> CoreTarget<'d> {
     ///
     /// If it isn't an ELF core file of an architecture read here.
     pub fn new(data: &'d [u8]) -> Result<CoreTarget<'d>> {
-        let elf = ElfFile::parse(data)?;
+        let elf = Elf::parse(data)?;
         let arch = match elf.header().machine {
             Machine::X86_64 => Arch::X64,
             Machine::I386 => Arch::X86,
@@ -78,8 +79,10 @@ impl<'d> CoreTarget<'d> {
             }
         };
         let endian = elf.endian();
-        let core =
-            CoreFile::new(elf).ok_or(Error::new(ErrorKind::Unsupported, 16, "not a core file"))?;
+        let core = ImageFile::new(elf)
+            .ok()
+            .and_then(CoreFile::new)
+            .ok_or(Error::new(ErrorKind::Unsupported, 16, "not a core file"))?;
         let memory = CoreMemory(core.memory());
         let threads: Vec<Thread> = core
             .threads()

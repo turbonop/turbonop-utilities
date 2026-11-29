@@ -538,7 +538,7 @@ fn macho_items<'d>(m: &turbonop_macho::MachO<'d>) -> Vec<Item<'d>> {
     out
 }
 
-fn elf_items<'d>(e: &turbonop_elf::ElfFile<'d>) -> Vec<Item<'d>> {
+fn elf_items<'d>(e: &turbonop_elf::Elf<'d>) -> Vec<Item<'d>> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for s in e.sections().filter(|s| s.kind == SectionType::NOTE) {

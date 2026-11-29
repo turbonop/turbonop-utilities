@@ -100,7 +100,7 @@ pub(crate) fn identify(data: &[u8], cputype: Option<u32>) -> Option<(Format, Ran
     if turbonop_pe_image::ImageFile::parse(data).is_ok() {
         return Some((Format::Pe, 0..data.len()));
     }
-    if turbonop_elf::ElfFile::parse(data).is_ok() {
+    if turbonop_elf::Elf::parse(data).is_ok() {
         return Some((Format::Elf, 0..data.len()));
     }
     if let Some(archs) = turbonop_macho::fat_archs(data) {
@@ -140,7 +140,7 @@ pub(crate) fn arch_of(format: Format, data: &[u8]) -> Option<Arch> {
             })
         }
         Format::Elf => {
-            let elf = turbonop_elf::ElfFile::parse(data).ok()?;
+            let elf = turbonop_elf::Elf::parse(data).ok()?;
             let h = elf.header();
             Some(Arch {
                 name: image.map_or_else(

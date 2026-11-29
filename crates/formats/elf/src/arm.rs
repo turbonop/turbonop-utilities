@@ -7,7 +7,7 @@
 use alloc::vec::Vec;
 
 use crate::SectionType;
-use crate::{ElfFile, Section, read_u32};
+use crate::{Elf, Section, read_u32};
 
 /// How an exception index entry's function unwinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +37,7 @@ fn prel31(place: u64, word: u32) -> u64 {
     place.wrapping_add(offset as u64)
 }
 
-impl ElfFile<'_> {
+impl Elf<'_> {
     /// The entries of `.ARM.exidx` (`s`, an `SHT_ARM_EXIDX` section), by
     /// function. (In an object, the function offsets are relocations'
     /// to fill: these are of linked images.)

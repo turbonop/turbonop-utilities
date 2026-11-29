@@ -30,7 +30,7 @@
 use turbonop_archive::{Archive, MemberKind};
 use turbonop_coff::Coff;
 use turbonop_coff_object::ObjectFile;
-use turbonop_elf::ElfFile;
+use turbonop_elf::Elf;
 use turbonop_elf::{FileKind, SectionType, SymbolType, section_flags};
 use turbonop_macho::MachO;
 use turbonop_macho::consts::{MH_EXECUTE, MH_OBJECT, N_EXT, N_TYPE, N_UNDF, S_ATTR_DEBUG};
@@ -65,12 +65,12 @@ pub fn ranges(data: &[u8]) -> Vec<(u64, u64)> {
         if Archive::is_archive(data) {
             if let Ok(ar) = Archive::parse(data) {
                 for m in ar.files() {
-                    if let Ok(e) = ElfFile::parse(m.data) {
+                    if let Ok(e) = Elf::parse(m.data) {
                         elf(&e, m.data_offset, &mut out);
                     }
                 }
             }
-        } else if let Ok(e) = ElfFile::parse(data) {
+        } else if let Ok(e) = Elf::parse(data) {
             elf(&e, 0, &mut out);
         }
     } else if Archive::is_archive(data) {
@@ -155,7 +155,7 @@ fn elf_debug_name(name: &[u8]) -> bool {
 }
 
 /// What stripping removes of the ELF file `e`, at `offset` in the input.
-fn elf(e: &ElfFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
+fn elf(e: &Elf<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
     let sections: Vec<_> = e.sections().collect();
     let object = e.header().kind == FileKind::Relocatable;
     let shstrndx = e.header().shstrndx as usize;

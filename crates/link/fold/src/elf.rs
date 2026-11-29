@@ -178,7 +178,7 @@ impl Written {
 }
 
 /// What an archive's index takes from a rewritten member: what the member
-/// read back would give (`turbonop_elf::ElfFile`'s view).
+/// read back would give (`turbonop_elf::Elf`'s view).
 #[derive(Clone, Debug, Default)]
 pub struct Index {
     pub machine: u16,
@@ -613,7 +613,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         Err(e) => {
             // Its definitions, as an index lists them, so that no name it
             // defines folds.
-            match turbonop_elf::ElfFile::parse(data) {
+            match turbonop_elf::Elf::parse(data) {
                 Ok(f) => {
                     for s in f.all_symbols().iter().skip(1) {
                         if s.bind != turbonop_elf::SymbolBinding::LOCAL

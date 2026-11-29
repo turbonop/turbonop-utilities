@@ -59,6 +59,7 @@ turbonop-deps.workspace = true
 turbonop-wasm.workspace = true
 turbonop-bitcode.workspace = true
 turbonop-elf.workspace = true
+turbonop-elf-image.workspace = true
 rustc-hash.workspace = true
 miniz_oxide.workspace = true
 turbonop-size.workspace = true

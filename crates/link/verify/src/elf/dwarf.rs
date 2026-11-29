@@ -1147,7 +1147,7 @@ fn read_split_unit<'d>(
     let Some((sk, id, _)) = skeleton(p, s, offset) else {
         return unread;
     };
-    let Ok(file) = turbonop_elf::ElfFile::parse(dwo) else {
+    let Ok(file) = turbonop_elf::Elf::parse(dwo) else {
         return unread;
     };
     let mut d = Sections::new(s.endian);

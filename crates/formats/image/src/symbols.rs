@@ -73,7 +73,8 @@ impl<'data> Image<'data> {
                 coff_symbols(o.file().coff(), &mut out);
                 out
             }
-            Image::Elf(elf) => elf_symbols(elf),
+            Image::Elf(image) => elf_symbols(image.elf()),
+            Image::ElfObject(o) => elf_symbols(o.file().elf()),
             Image::MachO(m) => macho_symbols(m),
             Image::Wasm(m) => wasm_symbols(m),
         };
@@ -153,15 +154,15 @@ impl<'data> Image<'data> {
         }
         match self {
             // (Handled above.)
-            Image::CoffObject(_) => None,
+            Image::CoffObject(_) | Image::ElfObject(_) => None,
             Image::Pe(pe) => {
                 let h = pe.optional_header();
                 let base = h.image_base().get();
                 Some((base, base.checked_add(u64::from(h.size_of_image()))?))
             }
-            Image::Elf(elf) => {
+            Image::Elf(image) => {
                 let mut range: Option<(u64, u64)> = None;
-                for s in elf
+                for s in image
                     .segments()
                     .filter(|s| s.kind == SegmentType::LOAD && s.memsz > 0)
                 {
@@ -283,7 +284,7 @@ fn coff_symbols<'data>(pe: &turbonop_coff::Coff<'data>, out: &mut Vec<ImageSymbo
     }
 }
 
-fn elf_symbols<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImageSymbol<'data>> {
+fn elf_symbols<'data>(elf: &turbonop_elf::Elf<'data>) -> Vec<ImageSymbol<'data>> {
     let mut out = Vec::new();
     for table in elf
         .sections()

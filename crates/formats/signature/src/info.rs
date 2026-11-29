@@ -4,14 +4,14 @@
 //! embedded Info.plist (bundle identifier, name, versions, copyright).
 
 use turbonop_macho::MachO;
-use turbonop_pe::PeFile;
-use turbonop_pe::version::dotted;
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::version::dotted;
 
 /// Labeled details, in the order shown.
 pub type Details = Vec<(String, String)>;
 
 /// A PE image's details, from its version resource.
-pub fn pe(pe: &PeFile<'_>) -> Details {
+pub fn pe(pe: &ImageFile<'_>) -> Details {
     let mut out: Details = Vec::new();
     let Some(v) = pe.version_info() else {
         return out;

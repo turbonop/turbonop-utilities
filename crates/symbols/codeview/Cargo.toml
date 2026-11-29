@@ -21,4 +21,5 @@ turbonop-global-alloc.workspace = true
 turbonop-dwarf.workspace = true
 turbonop-archive.workspace = true
 turbonop-mmap.workspace = true
-turbonop-pe.workspace = true
+turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true

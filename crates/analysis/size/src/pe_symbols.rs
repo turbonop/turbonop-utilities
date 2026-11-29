@@ -18,9 +18,9 @@
 use turbonop_hash::Set as HashSet;
 
 use turbonop_core::{Rva, Va, cstr_at};
-use turbonop_pe::PeFile;
-use turbonop_pe::consts::directory;
-use turbonop_pe::load_config::field;
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::consts::directory;
+use turbonop_pe_image::load_config::field;
 
 use crate::Size;
 use crate::symbols::{Symbol, SymbolKind};
@@ -29,7 +29,7 @@ use crate::symbols::{Symbol, SymbolKind};
 const MAX_ENTRIES: u32 = 0x10_0000;
 
 struct Builder<'a, 'data> {
-    pe: &'a PeFile<'data>,
+    pe: &'a ImageFile<'data>,
     /// Symbol addresses so far: the first symbol at an address wins.
     seen: HashSet<u64>,
     out: Vec<Symbol>,
@@ -206,10 +206,7 @@ impl Builder<'_, '_> {
         if size == 0 {
             return;
         }
-        let base = self
-            .pe
-            .optional_header()
-            .map_or(0, |h| h.image_base().get());
+        let base = self.pe.optional_header().image_base().get();
         let end = start.saturating_add(size);
         let mut at = start;
         while at < end {
@@ -373,11 +370,8 @@ pub fn debug_type_name(kind: u32) -> String {
 
 /// The symbols for `pe`'s imports, directories, debug data, and guard
 /// tables, sorted by address.
-pub fn symbols(pe: &PeFile<'_>) -> Vec<Symbol> {
-    let word = match pe.optional_header() {
-        Some(h) if h.is_64() => 8,
-        _ => 4,
-    };
+pub fn symbols(pe: &ImageFile<'_>) -> Vec<Symbol> {
+    let word = if pe.optional_header().is_64() { 8 } else { 4 };
     let mut b = Builder {
         pe,
         seen: HashSet::default(),

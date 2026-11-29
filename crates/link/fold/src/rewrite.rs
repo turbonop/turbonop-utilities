@@ -53,13 +53,14 @@ pub mod precomp;
 pub mod tables;
 pub mod units;
 
+use turbonop_coff::{ComdatSelection, Machine, StorageClass, weak_search};
+
 use crate::hash::H128;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use turbonop_coff::{
+use turbonop_coff_object::{
     Aux, File, Format, Name, Object, Relocation, Renumbering, Section, SectionData,
     SectionDefinition, SectionId, SectionNumber, Skeleton, Symbol, SymbolId, WeakExternal,
-    comdat_select, storage_class, weak_search,
 };
 use turbonop_hash::Map as HashMap;
 use units::{Facts, is_debug};
@@ -331,12 +332,12 @@ pub struct OutputMember<'a> {
     /// Its bytes, but for the holes'.
     pub data: Cow<'a, [u8]>,
     /// The pieces of the member that `data` leaves out (see
-    /// [`turbonop_coff::Skeleton`]): each offset in the member, and the
+    /// [`turbonop_coff_object::Skeleton`]): each offset in the member, and the
     /// bytes to put there, in order. Only section contents are left out:
     /// the headers are where the member has them.
     pub holes: Vec<(usize, &'a [u8])>,
     /// Where `data` has the symbol table (and the string table after it),
-    /// for a member with holes (see [`turbonop_coff::Skeleton`]).
+    /// for a member with holes (see [`turbonop_coff_object::Skeleton`]).
     pub symbol_table: Option<u32>,
     /// Made by turbolib.
     pub synthesized: bool,
@@ -363,7 +364,7 @@ impl OutputMember<'_> {
         if self.holes.is_empty() {
             Cow::Borrowed(&self.data)
         } else {
-            Cow::Owned(turbonop_coff::skeleton_parts(&self.data, &self.holes).concat())
+            Cow::Owned(turbonop_coff_object::skeleton_parts(&self.data, &self.holes).concat())
         }
     }
 }
@@ -426,7 +427,7 @@ pub struct Report {
 #[derive(Clone, Debug)]
 pub struct Mismatch {
     pub names: Vec<Vec<u8>>,
-    pub selection: u8,
+    pub selection: ComdatSelection,
     /// Each copy's member, COMDAT section size, and checksum.
     pub copies: Vec<(usize, u32, u32)>,
 }
@@ -462,7 +463,7 @@ pub struct OdrVariant {
     pub code: u128,
     /// Its unit's bytes and selection.
     pub size: u64,
-    pub selection: u8,
+    pub selection: ComdatSelection,
     /// The members holding it, and their environments.
     pub members: Vec<Vec<u8>>,
     pub environments: Vec<u128>,
@@ -519,8 +520,8 @@ struct Parsed<'a> {
     object: Option<Object<'a>>,
     /// Whether the member is a COFF object.
     is_object: bool,
-    /// The object's machine (0 if it isn't one).
-    machine: u16,
+    /// The object's machine (unknown if it isn't one).
+    machine: Machine,
     facts: Facts<'a>,
     passed: Option<Unfoldable>,
     debug: debug::Facts,
@@ -612,7 +613,7 @@ fn parse<'a>(input: &Input<'a>, needs: Needs) -> Parsed<'a> {
     let pass = |why| Parsed {
         object: None,
         is_object: false,
-        machine: 0,
+        machine: Machine::UNKNOWN,
         facts: Facts::default(),
         passed: Some(why),
         debug: debug::Facts::default(),
@@ -681,8 +682,8 @@ fn parse<'a>(input: &Input<'a>, needs: Needs) -> Parsed<'a> {
             },
         },
         Ok(File::Opaque { kind, .. }) => pass(match kind {
-            turbonop_coff::Kind::Import => Unfoldable::Import,
-            turbonop_coff::Kind::Ltcg => Unfoldable::Ltcg,
+            turbonop_coff::FileKind::Import => Unfoldable::Import,
+            turbonop_coff::FileKind::Ltcg => Unfoldable::Ltcg,
             _ => Unfoldable::Anonymous,
         }),
         Err(_) => pass(Unfoldable::Unreadable),
@@ -712,7 +713,7 @@ fn definitions<'a>(input: &Input<'a>, parsed: &Parsed<'a>) -> Vec<Cow<'a, [u8]>>
             .collect();
     }
     if parsed.passed == Some(Unfoldable::Import)
-        && let Ok(i) = turbonop_pe::import_object::ImportObject::parse(input.data)
+        && let Ok(i) = turbonop_coff_object::import_object::ImportObject::parse(input.data)
     {
         let mut imp = b"__imp_".to_vec();
         imp.extend_from_slice(i.symbol);
@@ -1550,10 +1551,10 @@ impl<'a> Decider<'_, '_, 'a> {
         // SAME_SIZE and EXACT_MATCH copies that disagree would fail a link
         // that has two of them: they stay, and only identical ones fold.
         let agree = match selection {
-            comdat_select::SAME_SIZE => c
+            ComdatSelection::SAME_SIZE => c
                 .iter()
                 .all(|&x| self.unit(x).leader_size == self.unit(first).leader_size),
-            comdat_select::EXACT_MATCH => c.iter().all(|&x| {
+            ComdatSelection::EXACT_MATCH => c.iter().all(|&x| {
                 self.unit(x).checksum == self.unit(first).checksum
                     && self.unit(x).leader_size == self.unit(first).leader_size
             }),
@@ -1597,7 +1598,7 @@ impl<'a> Decider<'_, '_, 'a> {
             return;
         }
         // The survivor: the first, or the largest (as LARGEST keeps it).
-        let pick_largest = selection == comdat_select::LARGEST
+        let pick_largest = selection == ComdatSelection::LARGEST
             || matches!(self.options.fold, Fold::SelectAny(Pick::Largest));
         let survivor = if pick_largest {
             let mut best = first;
@@ -1953,9 +1954,8 @@ fn anchor_name(n: usize, s: &Synth, inputs: &[Input<'_>], parsed: &[Parsed<'_>])
 /// ([`LEGACY_ALIAS_DEFAULT`]) made it do whenever it combined folded
 /// libraries. No relocation names the default, so nothing refers to the
 /// image base that didn't.
-pub fn alias_default(machine: u16) -> &'static [u8] {
-    const IMAGE_FILE_MACHINE_I386: u16 = 0x014C;
-    if machine == IMAGE_FILE_MACHINE_I386 {
+pub fn alias_default(machine: Machine) -> &'static [u8] {
+    if machine == Machine::I386 {
         b"___ImageBase"
     } else {
         b"__ImageBase"
@@ -2081,7 +2081,7 @@ fn strip<'a>(
                 0,
                 SectionNumber::Undefined,
                 kind,
-                storage_class::EXTERNAL,
+                StorageClass::EXTERNAL,
             ))
         });
         if search == weak_search::ALIAS {
@@ -2100,12 +2100,12 @@ fn strip<'a>(
                 0,
                 SectionNumber::Undefined,
                 s.kind,
-                storage_class::EXTERNAL,
+                StorageClass::EXTERNAL,
             );
             retarget.push((id, object.push_symbol(plain)));
         }
         let s = &mut object.symbols[id.index()];
-        s.storage_class = storage_class::WEAK_EXTERNAL;
+        s.storage_class = StorageClass::WEAK_EXTERNAL;
         s.aux = Aux::WeakExternal(WeakExternal { tag, search });
     }
     if !retarget.is_empty() {
@@ -2135,7 +2135,7 @@ fn strip<'a>(
                 0,
                 SectionNumber::Undefined,
                 0,
-                storage_class::EXTERNAL,
+                StorageClass::EXTERNAL,
             )
         })
         .collect();
@@ -2171,7 +2171,7 @@ fn strip<'a>(
             0,
             SectionNumber::Undefined,
             0,
-            storage_class::EXTERNAL,
+            StorageClass::EXTERNAL,
         ));
     }
     checksums(&as_read, &mut object, &renumbering);
@@ -2381,7 +2381,7 @@ fn anchors_first(object: &Object<'_>) -> usize {
     object
         .symbols
         .iter()
-        .position(|s| s.is_external() || s.storage_class == storage_class::WEAK_EXTERNAL)
+        .position(|s| s.is_external() || s.storage_class == StorageClass::WEAK_EXTERNAL)
         .unwrap_or(object.symbols.len())
 }
 
@@ -2504,7 +2504,7 @@ fn synthesize<'a>(
             v,
             SectionNumber::Absolute,
             0,
-            storage_class::STATIC,
+            StorageClass::STATIC,
         ));
     }
     if let Some(v) = facts0.feat00 {
@@ -2513,7 +2513,7 @@ fn synthesize<'a>(
             v,
             SectionNumber::Absolute,
             0,
-            storage_class::STATIC,
+            StorageClass::STATIC,
         ));
     }
     for (name, v) in &facts0.markers {
@@ -2522,7 +2522,7 @@ fn synthesize<'a>(
             *v,
             SectionNumber::Absolute,
             0,
-            storage_class::STATIC,
+            StorageClass::STATIC,
         ));
     }
 
@@ -2588,7 +2588,7 @@ fn synthesize<'a>(
             copy.aux = match &sym.aux {
                 Aux::Section(d) => {
                     let mut d = *d;
-                    d.number = if d.selection == comdat_select::ASSOCIATIVE {
+                    d.number = if d.selection == ComdatSelection::ASSOCIATIVE {
                         d.number.and_then(|n| p.sections.get(&n.0).copied())
                     } else {
                         None
@@ -2656,7 +2656,7 @@ fn synthesize<'a>(
             0,
             SectionNumber::Section(id),
             label.kind,
-            storage_class::STATIC,
+            StorageClass::STATIC,
         ));
         copy_at[i] = pieces.len();
         pieces.push((i, id, symbol));
@@ -2755,7 +2755,7 @@ fn synthesize<'a>(
         0,
         SectionNumber::Absolute,
         0,
-        storage_class::EXTERNAL,
+        StorageClass::EXTERNAL,
     ));
     if o.sections.len() > MAX_REGULAR_SECTIONS {
         o.set_format(Format::BigObj)
@@ -2854,7 +2854,7 @@ impl Names {
                 0,
                 SectionNumber::Undefined,
                 kind,
-                storage_class::EXTERNAL,
+                StorageClass::EXTERNAL,
             ))
         })
     }
@@ -2887,7 +2887,7 @@ impl Names {
             0,
             SectionNumber::Undefined,
             target.kind,
-            storage_class::WEAK_EXTERNAL,
+            StorageClass::WEAK_EXTERNAL,
         );
         w.aux = Aux::WeakExternal(WeakExternal { tag, search });
         let id = o.push_symbol(w);
@@ -2902,7 +2902,7 @@ fn section_symbol(name: &[u8], id: SectionId, def: SectionDefinition) -> Symbol<
         0,
         SectionNumber::Section(id),
         0,
-        storage_class::STATIC,
+        StorageClass::STATIC,
     );
     s.aux = Aux::Section(def);
     s

@@ -1227,7 +1227,7 @@ fn pe_listing(
     pdb: Option<&Path>,
     style: Style,
 ) -> Result<String, String> {
-    use turbonop_pe::consts::machine;
+    use turbonop_coff::Machine;
     use turbonop_size::disasm::{Arch, Function};
     use turbonop_size::symbols::SymbolKind;
     let image = Image::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1235,10 +1235,10 @@ fn pe_listing(
         .pe()
         .ok_or_else(|| format!("{}: not a PE image", path.display()))?;
     let isa = match file.machine() {
-        machine::AMD64 => Arch::X64,
-        machine::I386 | machine::CHPE_X86 => Arch::X86,
-        machine::ARM64 | machine::ARM64EC | machine::ARM64X => Arch::Arm64,
-        machine::ARMNT | machine::THUMB => Arch::Arm,
+        Machine::AMD64 => Arch::X64,
+        Machine::I386 | Machine::CHPE_X86 => Arch::X86,
+        Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X => Arch::Arm64,
+        Machine::ARMNT | Machine::THUMB => Arch::Arm,
         m => {
             return Err(format!(
                 "{}: no disassembler for machine {m:#06x}",
@@ -1725,8 +1725,10 @@ pub(crate) fn is_object_input(data: &[u8]) -> bool {
         || turbonop_size::macho::is_macho_input(data)
         || turbonop_size::wasm::is_wasm_input(data);
     turbonop_archive::Archive::is_archive(data)
-        || turbonop_pe::import_object::ImportObject::is_import_object(data)
-        || (!other && !data.starts_with(b"MZ") && turbonop_pe::PeFile::parse_object(data).is_ok())
+        || turbonop_coff_object::import_object::ImportObject::is_import_object(data)
+        || (!other
+            && !data.starts_with(b"MZ")
+            && turbonop_coff_object::ObjectFile::parse(data).is_ok())
 }
 
 /// The format of the image at `path` (none for an archive, a universal
@@ -2118,7 +2120,7 @@ fn default_program(
         }
         return Ok(None);
     }
-    let pe = Image::parse(&map).is_ok_and(|i| i.pe().is_some());
+    let pe = Image::parse(&map).is_ok_and(|i| i.coff().is_some());
     if options.map.is_some() {
         // (A PE image's map is a model; a Unix linker's labels the data
         // sources.)

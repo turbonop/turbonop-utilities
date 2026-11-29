@@ -2,10 +2,11 @@
 
 use std::io::{self, Write};
 
-use turbonop_pe::consts::{machine, magic, section_characteristics as scn, subsystem};
-use turbonop_pe::{FileKind, OptionalHeader, PeFile};
+use turbonop_coff::{Machine, section_characteristics as scn};
+use turbonop_pe_image::consts::{magic, subsystem};
+use turbonop_pe_image::{ImageFile, OptionalHeader};
 
-use super::{Options, Summary};
+use super::{Dumped, Options, Summary};
 use crate::time::asctime_utc;
 
 const UNKNOWN_FLAG: &str = "RESERVED - UNKNOWN";
@@ -14,40 +15,43 @@ pub fn dump(
     out: &mut dyn Write,
     options: &Options,
     path: &str,
-    file: &PeFile<'_>,
+    file: Dumped<'_, '_>,
     summary: &mut Summary,
 ) -> io::Result<()> {
-    let file_type = match file.kind() {
-        FileKind::Object if file.is_bigobj() => "EXTENDED COFF OBJECT",
-        FileKind::Object => "COFF OBJECT",
-        FileKind::Image if file.is_dll() => "DLL",
-        FileKind::Image => "EXECUTABLE IMAGE",
+    let file_type = match file {
+        Dumped::Object(o) if o.is_bigobj() => "EXTENDED COFF OBJECT",
+        Dumped::Object(_) => "COFF OBJECT",
+        Dumped::Image(i) if i.is_dll() => "DLL",
+        Dumped::Image(_) => "EXECUTABLE IMAGE",
     };
-    if options.headers && file.kind() == FileKind::Image {
+    let image = file.image();
+    let coff = file.coff();
+    if options.headers && image.is_some() {
         writeln!(out, "PE signature found\n")?;
     }
     writeln!(out, "File Type: {file_type}")?;
 
     if options.headers {
         file_header(out, file)?;
-        if let Some(optional) = file.optional_header() {
-            optional_header(out, file, optional)?;
+        if let Some(image) = image {
+            optional_header(out, image, image.optional_header())?;
         }
     }
 
     // Like dumpbin, list each directory after the section that holds it,
     // in a fixed order within the section.
-    use turbonop_pe::consts::directory as dir;
+    use turbonop_pe_image::consts::directory as dir;
     // Symbols from the PDB, for naming functions and addresses.
     let wants_symbols = options.disasm || options.pdata || options.unwindinfo;
-    let symbols = (wants_symbols && !options.nopdb && file.kind() == FileKind::Image)
-        .then(|| crate::symbols::SymbolMap::for_image(file, std::path::Path::new(path)))
-        .flatten();
+    let symbols = image
+        .filter(|_| wants_symbols && !options.nopdb)
+        .and_then(|i| crate::symbols::SymbolMap::for_image(i, std::path::Path::new(path)));
     let pdata =
-        |out: &mut dyn Write, f: &PeFile<'_>| super::unwind::pdata(out, f, symbols.as_ref());
-    let unwind_info =
-        |out: &mut dyn Write, f: &PeFile<'_>| super::unwind::unwind_info(out, f, symbols.as_ref());
-    type Part<'p> = &'p dyn Fn(&mut dyn Write, &PeFile<'_>) -> io::Result<()>;
+        |out: &mut dyn Write, f: &ImageFile<'_>| super::unwind::pdata(out, f, symbols.as_ref());
+    let unwind_info = |out: &mut dyn Write, f: &ImageFile<'_>| {
+        super::unwind::unwind_info(out, f, symbols.as_ref())
+    };
+    type Part<'p> = &'p dyn Fn(&mut dyn Write, &ImageFile<'_>) -> io::Result<()>;
     let parts: [(bool, usize, Part<'_>); 9] = [
         (options.headers, dir::DEBUG, &super::debug::directories),
         (options.exports, dir::EXPORT, &super::imports::exports),
@@ -78,14 +82,14 @@ pub fn dump(
     let homes: Vec<Option<usize>> = parts
         .iter()
         .map(|&(_, d, _)| {
-            let rva = file.data_directory(d)?.virtual_address.get();
+            let rva = image?.data_directory(d)?.virtual_address.get();
             section_of(file, rva)
         })
         .collect();
     if options.disasm {
         super::disasm::check_machine(out, file)?;
     }
-    for index in 0..file.sections().len() {
+    for index in 0..coff.sections().len() {
         if options.headers {
             section_header(out, file, index)?;
         }
@@ -93,48 +97,52 @@ pub fn dump(
             super::disasm::disassemble_section(
                 out,
                 file,
-                &file.sections()[index],
+                &coff.sections()[index],
                 symbols.as_ref(),
             )?;
         }
-        if (options.pdata || options.unwindinfo) && file.kind() == FileKind::Object {
-            super::unwind::object_pdata(out, file, index)?;
+        if let Dumped::Object(o) = file {
+            if options.pdata || options.unwindinfo {
+                super::unwind::object_pdata(out, o, index)?;
+            }
+            if options.relocations {
+                super::imports::object_relocations(out, o, index)?;
+            }
         }
-        if options.relocations && file.kind() == FileKind::Object {
-            super::imports::object_relocations(out, file, index)?;
-        }
-        for (&(enabled, _, part), home) in parts.iter().zip(&homes) {
-            if enabled && *home == Some(index) {
-                part(out, file)?;
+        if let Some(image) = image {
+            for (&(enabled, _, part), home) in parts.iter().zip(&homes) {
+                if enabled && *home == Some(index) {
+                    part(out, image)?;
+                }
             }
         }
     }
     // Directories outside every section (such as in the headers).
-    for ((enabled, d, part), home) in parts.iter().zip(&homes) {
-        if *enabled && home.is_none() && file.data_directory(*d).is_some() {
-            part(out, file)?;
+    if let Some(image) = image {
+        for ((enabled, d, part), home) in parts.iter().zip(&homes) {
+            if *enabled && home.is_none() && image.data_directory(*d).is_some() {
+                part(out, image)?;
+            }
         }
     }
     if options.symbols {
-        super::coff_symbols::dump(out, file)?;
+        super::coff_symbols::dump(out, coff)?;
     }
-    if options.coffgroups && file.kind() == FileKind::Image {
-        super::debug::coff_groups(out, file)?;
+    if let Some(image) = image.filter(|_| options.coffgroups) {
+        super::debug::coff_groups(out, image)?;
     }
 
-    let alignment = file
-        .optional_header()
-        .map_or(0, turbonop_pe::OptionalHeader::section_alignment);
-    for section in file.sections() {
-        let size = match file.kind() {
-            FileKind::Object => section.size_of_raw_data.get(),
-            FileKind::Image => match section.virtual_size.get() {
+    let alignment = image.map_or(0, |i| i.optional_header().section_alignment());
+    for section in coff.sections() {
+        let size = match file {
+            Dumped::Object(_) => section.size_of_raw_data.get(),
+            Dumped::Image(_) => match section.virtual_size.get() {
                 0 => section.size_of_raw_data.get(),
                 size => size,
             },
         };
         let size = align_up(u64::from(size), u64::from(alignment));
-        let name = file.section_name(section);
+        let name = coff.section_name(section);
         // Linker-only bits (alignment, COMDAT) do not distinguish sections.
         let flags = section.characteristics.get() & !(scn::ALIGN_MASK | scn::LNK_COMDAT);
         let key = (name.to_vec(), flags);
@@ -182,7 +190,7 @@ fn flag_lines(
     Ok(())
 }
 
-fn file_header(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
+fn file_header(out: &mut dyn Write, file: Dumped<'_, '_>) -> io::Result<()> {
     const CHARACTERISTICS: &[(u32, &str)] = &[
         (0x0001, "Relocations stripped"),
         (0x0002, "Executable"),
@@ -201,14 +209,18 @@ fn file_header(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
         (0x8000, "Bytes reversed"),
     ];
 
-    let h = file.file_header();
-    let m = h.machine.get();
+    let h = file.coff().file_header();
+    let m = file.coff().machine();
     let machine_name = match m {
-        machine::CHPE_X86 => "HYBRID_x86_ARM64) (CHPE",
-        machine::ARM64X => "ARM64X) (ARM64X",
-        _ => machine::name(m).unwrap_or("Unknown"),
+        Machine::CHPE_X86 => "HYBRID_x86_ARM64) (CHPE",
+        Machine::ARM64X => "ARM64X) (ARM64X",
+        _ => m.name().unwrap_or("Unknown"),
     };
-    let hybrid = if file.is_arm64ec() { " (ARM64X)" } else { "" };
+    let hybrid = if file.image().is_some_and(ImageFile::is_arm64ec) {
+        " (ARM64X)"
+    } else {
+        ""
+    };
     let stamp = h.time_date_stamp.get();
     let date = stamp_date(file, stamp);
 
@@ -234,7 +246,7 @@ fn file_header(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
 
 fn optional_header(
     out: &mut dyn Write,
-    file: &PeFile<'_>,
+    file: &ImageFile<'_>,
     h: &OptionalHeader<'_>,
 ) -> io::Result<()> {
     const DLL_CHARACTERISTICS: &[(u32, &str)] = &[
@@ -384,7 +396,7 @@ fn subsystem_name(value: u16) -> &'static str {
     }
 }
 
-fn section_header(out: &mut dyn Write, file: &PeFile<'_>, index: usize) -> io::Result<()> {
+fn section_header(out: &mut dyn Write, file: Dumped<'_, '_>, index: usize) -> io::Result<()> {
     // Bits shown before the alignment/access lines, in bit order. The
     // alignment field and the access bits are handled separately.
     const FLAGS: &[(u32, &str)] = &[
@@ -409,22 +421,26 @@ fn section_header(out: &mut dyn Write, file: &PeFile<'_>, index: usize) -> io::R
     ];
     const ACCESS: u32 = scn::MEM_EXECUTE | scn::MEM_READ | scn::MEM_WRITE;
 
-    let is_object = file.kind() == FileKind::Object;
-    let width = match file.optional_header() {
-        Some(h) if h.is_64() => 16,
-        _ => 8,
+    let is_object = file.image().is_none();
+    let coff = file.coff();
+    let width = if file.image().is_some_and(|i| i.optional_header().is_64()) {
+        16
+    } else {
+        8
     };
-    let base = file.optional_header().map_or(0, |h| h.image_base().get());
+    let base = file
+        .image()
+        .map_or(0, |i| i.optional_header().image_base().get());
     let symbols = if is_object {
-        file.symbols().ok().flatten()
+        coff.symbols().ok().flatten()
     } else {
         None
     };
 
     {
-        let section = &file.sections()[index];
+        let section = &coff.sections()[index];
         let number = index + 1;
-        let name = String::from_utf8_lossy(file.section_name(section));
+        let name = String::from_utf8_lossy(coff.section_name(section));
         let vsize = section.virtual_size.get();
         let va = section.virtual_address.get();
         let raw = section.size_of_raw_data.get();
@@ -538,8 +554,8 @@ fn section_header(out: &mut dyn Write, file: &PeFile<'_>, index: usize) -> io::R
 /// The date dumpbin shows after a time stamp: none for reproducible builds
 /// (whose stamps are hashes) or for values a signed 32-bit `time_t` cannot
 /// represent.
-pub fn stamp_date(file: &PeFile<'_>, stamp: u32) -> String {
-    if stamp == 0 || stamp > 0x7FFF_FFFF || file.is_reproducible() {
+pub fn stamp_date(file: Dumped<'_, '_>, stamp: u32) -> String {
+    if stamp == 0 || stamp > 0x7FFF_FFFF || file.image().is_some_and(ImageFile::is_reproducible) {
         String::new()
     } else {
         format!(" {} UTC", asctime_utc(stamp.into()))
@@ -547,11 +563,9 @@ pub fn stamp_date(file: &PeFile<'_>, stamp: u32) -> String {
 }
 
 /// The index of the image section that holds `rva`.
-pub fn section_of(file: &PeFile<'_>, rva: u32) -> Option<usize> {
-    if file.kind() == FileKind::Object {
-        return None;
-    }
-    file.sections().iter().position(|s| {
+pub fn section_of(file: Dumped<'_, '_>, rva: u32) -> Option<usize> {
+    let image = file.image()?;
+    image.sections().iter().position(|s| {
         let start = s.virtual_address.get();
         let extent = match s.virtual_size.get() {
             0 => s.size_of_raw_data.get(),

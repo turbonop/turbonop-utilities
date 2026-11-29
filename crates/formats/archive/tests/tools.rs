@@ -90,7 +90,7 @@ fn libraries_read_as_lib_and_dumpbin_say() {
 
 #[test]
 fn import_library_members_name_their_dll() {
-    use turbonop_pe::import_object::ImportObject;
+    use turbonop_coff_object::import_object::ImportObject;
     let data = std::fs::read(coff("imports.lib")).unwrap();
     let ar = Archive::parse(&data).unwrap();
     let mut imports = 0;
@@ -106,7 +106,7 @@ fn import_library_members_name_their_dll() {
             imports += 1;
         } else {
             // (The import descriptor and thunk-data members are objects.)
-            turbonop_pe::PeFile::parse(m.data).unwrap();
+            turbonop_coff_object::ObjectFile::parse(m.data).unwrap();
         }
     }
     // ByName, ByOrdinal, Renamed, Decorated, Data.

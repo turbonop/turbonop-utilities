@@ -85,7 +85,7 @@ fn links_passes_what_full_passes() {
     );
     // The engine's aliases, of the new default and of the old (a library
     // folded before), and the old renewed.
-    for default in [alias_default(0x8664), LEGACY_ALIAS_DEFAULT] {
+    for default in [alias_default(Machine::AMD64), LEGACY_ALIAS_DEFAULT] {
         let m = folded_with_aliases(default);
         both(
             &lib,
@@ -250,8 +250,8 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
         .iter_mut()
         .filter_map(|s| s.section_definition_mut())
     {
-        if d.selection == turbonop_coff::comdat_select::ANY {
-            d.selection = turbonop_coff::comdat_select::LARGEST;
+        if d.selection == turbonop_coff::ComdatSelection::ANY {
+            d.selection = turbonop_coff::ComdatSelection::LARGEST;
         }
     }
     m[s].1 = o.write().unwrap();
@@ -291,7 +291,7 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
         &["alias weak externals whose default isn't __ImageBase (or the old __turbolib$alias)"],
     );
     // Aliases of both defaults in one library (link.exe's LNK1227).
-    let mut m = folded_with_aliases(alias_default(0x8664));
+    let mut m = folded_with_aliases(alias_default(Machine::AMD64));
     let c = find(&m, b"c.obj");
     let orig = members();
     let c0 = find(&orig, b"c.obj");
@@ -303,13 +303,13 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
         &["aliases of both defaults, __turbolib$alias and __ImageBase (LNK1227)"],
     );
     // Aliases no anchored synthesized member defines.
-    let mut m = folded_with_aliases(alias_default(0x8664));
+    let mut m = folded_with_aliases(alias_default(Machine::AMD64));
     let a = find(&m, b"a.obj");
     let a0 = find(&orig, b"a.obj");
     m[a].1 = aliased(
         &orig[a0].1,
         &[SHARED_ADD, TWICE],
-        alias_default(0x8664),
+        alias_default(Machine::AMD64),
         b"__turbolib$anchor$9",
     );
     let rewritten = archive(&m, Some(engine_index(&m)));
@@ -351,20 +351,21 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
         0,
         SectionNumber::Undefined,
         0,
-        storage_class::EXTERNAL,
+        StorageClass::EXTERNAL,
     ));
     let drectve = o
         .sections
         .iter_mut()
         .find(|s| s.name == b".drectve")
         .unwrap();
-    drectve.data = turbonop_coff::SectionData::Bytes(Cow::Owned(b"/DEFAULTLIB:other ".to_vec()));
+    drectve.data =
+        turbonop_coff_object::SectionData::Bytes(Cow::Owned(b"/DEFAULTLIB:other ".to_vec()));
     let data = o
         .sections
         .iter_mut()
         .find(|s| {
             (s.name == b".bss" || s.name == b".data")
-                && s.characteristics & turbonop_pe::consts::section_characteristics::LNK_COMDAT == 0
+                && s.characteristics & turbonop_coff::section_characteristics::LNK_COMDAT == 0
         })
         .unwrap();
     data.characteristics ^= 0x0040_0000;
@@ -383,19 +384,22 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
 
 /// `section`'s first byte (of the first section `pick` accepts) flipped,
 /// its size and checksum field left as they were.
-fn flip_first_byte(data: &[u8], pick: impl Fn(&turbonop_coff::Section<'_>) -> bool) -> Vec<u8> {
+fn flip_first_byte(
+    data: &[u8],
+    pick: impl Fn(&turbonop_coff_object::Section<'_>) -> bool,
+) -> Vec<u8> {
     let mut o = Object::parse(data).unwrap().into_owned();
     let s = o.sections.iter_mut().find(|s| pick(s)).unwrap();
     let mut bytes = s.bytes().to_vec();
     bytes[0] ^= 0xFF;
-    s.data = turbonop_coff::SectionData::Bytes(Cow::Owned(bytes));
+    s.data = turbonop_coff_object::SectionData::Bytes(Cow::Owned(bytes));
     o.write().unwrap()
 }
 
 #[test]
 fn full_catches_other_bytes_that_links_leaves_out() {
     let lib = fixture("verify.lib");
-    let comdat = turbonop_pe::consts::section_characteristics::LNK_COMDAT;
+    let comdat = turbonop_coff::section_characteristics::LNK_COMDAT;
     // A moved COMDAT whose synthesized copy has other bytes, of the same
     // size and with the same recorded checksum.
     let mut m = folded();
@@ -463,7 +467,7 @@ fn full_catches_other_bytes_that_links_leaves_out() {
         .unwrap();
     let mut bytes = text.bytes().to_vec();
     bytes.push(0xCC);
-    text.data = turbonop_coff::SectionData::Bytes(Cow::Owned(bytes));
+    text.data = turbonop_coff_object::SectionData::Bytes(Cow::Owned(bytes));
     m[s].1 = o.write().unwrap();
     both(
         &lib,
@@ -483,7 +487,7 @@ fn full_catches_other_bytes_that_links_leaves_out() {
         .symbols
         .iter_mut()
         .filter_map(|s| s.section_definition_mut())
-        .find(|d| d.selection == turbonop_coff::comdat_select::ANY)
+        .find(|d| d.selection == turbonop_coff::ComdatSelection::ANY)
         .unwrap();
     d.checksum ^= 1;
     m[s].1 = o.write().unwrap();

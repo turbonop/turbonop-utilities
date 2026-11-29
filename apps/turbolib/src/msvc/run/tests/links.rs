@@ -85,7 +85,7 @@ fn debug_t_at(lib: &[u8], name: &str) -> usize {
         .files()
         .find(|m| text(&m.name).eq_ignore_ascii_case(name))
         .unwrap();
-    let o = turbonop_coff::Object::parse(m.data).unwrap();
+    let o = turbonop_coff_object::Object::parse(m.data).unwrap();
     let t = o
         .sections
         .iter()

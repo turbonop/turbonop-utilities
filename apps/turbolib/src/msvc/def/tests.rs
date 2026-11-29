@@ -23,7 +23,7 @@ fn masked(lib: &[u8]) -> Vec<Vec<u8>> {
         let mut d = m.data.to_vec();
         let ec_by_name = d.len() > 20
             && d[..4] == [0, 0, 0xFF, 0xFF]
-            && u16::from_le_bytes([d[6], d[7]]) == inputs::ARM64EC
+            && u16::from_le_bytes([d[6], d[7]]) == turbonop_coff::Machine::ARM64EC.0
             && (u16::from_le_bytes([d[18], d[19]]) >> 2) & 7 != 0;
         if ec_by_name {
             d[8..12].fill(0);
@@ -68,7 +68,7 @@ fn codeview(data: &[u8]) -> Vec<(u32, Vec<u8>)> {
 
 /// An export file as values, but for what [`codeview`] leaves out.
 fn exp_values(b: &[u8]) -> String {
-    let o = turbonop_coff::Object::parse(b).unwrap();
+    let o = turbonop_coff_object::Object::parse(b).unwrap();
     let mut s = format!(
         "{:x} {:x} {:x}\n",
         o.machine, o.time_date_stamp, o.characteristics
@@ -93,7 +93,7 @@ fn exp_values(b: &[u8]) -> String {
             sym.value,
             sym.section,
             sym.kind,
-            sym.storage_class
+            sym.storage_class.0
         );
     }
     s

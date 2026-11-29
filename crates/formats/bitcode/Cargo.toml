@@ -14,6 +14,7 @@ turbonop-par.workspace = true
 turbonop-elf.workspace = true
 turbonop-macho.workspace = true
 turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
 turbonop-wasm.workspace = true
 
 [lints]

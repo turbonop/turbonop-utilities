@@ -10,8 +10,8 @@ use std::io::{self, Write};
 const MAX_ROWS: u32 = 0x1_0000;
 
 use turbonop_core::Rva;
-use turbonop_pe::PeFile;
-use turbonop_pe::exception::{Arm64PackedUnwind, Arm64UnwindCode as Code, Arm64Xdata};
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::exception::{Arm64PackedUnwind, Arm64UnwindCode as Code, Arm64Xdata};
 
 /// What dumpbin shows for one unwind code.
 struct Op {
@@ -374,7 +374,7 @@ fn ops(codes: &[(usize, Code)], epilog: bool) -> Vec<(Op, Option<String>)> {
 }
 
 struct Listing<'a, 'data> {
-    file: &'a PeFile<'data>,
+    file: &'a ImageFile<'data>,
     begin: u32,
     base: u64,
     symbols: Option<&'a crate::symbols::SymbolMap>,
@@ -477,12 +477,12 @@ fn sequence(codes: &[u8], index: usize) -> Vec<(usize, Code, usize)> {
 
 pub fn unwind(
     out: &mut dyn Write,
-    file: &PeFile<'_>,
+    file: &ImageFile<'_>,
     begin: Rva,
     word: u32,
     symbols: Option<&crate::symbols::SymbolMap>,
 ) -> io::Result<()> {
-    let base = file.optional_header().map_or(0, |h| h.image_base().get());
+    let base = file.optional_header().image_base().get();
     // dumpbin shows the low 32 bits of these VAs.
     let va = |rva: u32| base.wrapping_add(u64::from(rva)) & 0xFFFF_FFFF;
     let listing = Listing {
@@ -626,7 +626,7 @@ pub fn unwind(
     Ok(())
 }
 
-fn raw_xdata(out: &mut dyn Write, file: &PeFile<'_>, rva: u32, size: u32) -> io::Result<()> {
+fn raw_xdata(out: &mut dyn Write, file: &ImageFile<'_>, rva: u32, size: u32) -> io::Result<()> {
     let words: Vec<String> = file
         .bytes_at_rva(Rva(rva), size)
         .unwrap_or(&[])
@@ -649,7 +649,7 @@ fn raw_xdata(out: &mut dyn Write, file: &PeFile<'_>, rva: u32, size: u32) -> io:
 /// Reads handler data as dumpbin does: a word at a time, noting reads
 /// outside every section (which give 0).
 struct EhReader<'a, 'data> {
-    file: &'a PeFile<'data>,
+    file: &'a ImageFile<'data>,
 }
 
 impl EhReader<'_, '_> {
@@ -680,7 +680,7 @@ impl EhReader<'_, '_> {
 /// table, and an aligned value may be the RVA of C++ EH tables.
 fn handler_data(
     out: &mut dyn Write,
-    file: &PeFile<'_>,
+    file: &ImageFile<'_>,
     rva: Rva,
     va: &dyn Fn(u32) -> u64,
 ) -> io::Result<()> {
@@ -752,7 +752,7 @@ fn cxx_eh(
     va: &dyn Fn(u32) -> u64,
 ) -> io::Result<bool> {
     let magic = r.word(out, rva)?;
-    if magic & 0x1FFF_FFFF != turbonop_pe::eh::magic::VC8 {
+    if magic & 0x1FFF_FFFF != turbonop_pe_image::eh::magic::VC8 {
         return Ok(false);
     }
     let mut f = [0u32; 10];

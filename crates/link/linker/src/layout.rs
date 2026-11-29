@@ -4,8 +4,8 @@
 //! `$` suffixes sorted, `/MERGE`s applied, as `link.exe` orders them), and
 //! every section's address.
 
+use turbonop_coff_object::import_object::ImportObject;
 use turbonop_hash::Map;
-use turbonop_pe::import_object::ImportObject;
 
 use crate::config::Config;
 use crate::object::{Selection, SymbolKind, scn};

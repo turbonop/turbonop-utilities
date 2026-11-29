@@ -30,8 +30,8 @@ pub(crate) mod tables;
 
 use bytes::{Fields, Isa, Side};
 use program::{Contribution, Linked, priority};
+use turbonop_coff::section_characteristics as scn;
 use turbonop_hash::Map;
-use turbonop_pe::consts::section_characteristics as scn;
 
 use crate::report::{Report, show};
 
@@ -85,7 +85,12 @@ fn headers(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
             });
         }
     };
-    field(rep, "Machine", u64::from(a.machine), u64::from(b.machine));
+    field(
+        rep,
+        "Machine",
+        u64::from(a.machine.0),
+        u64::from(b.machine.0),
+    );
     field(
         rep,
         "Characteristics",
@@ -93,7 +98,7 @@ fn headers(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
         u64::from(b.pe.file_header().characteristics.get()),
     );
     let (ha, hb) = (a.pe.optional_header(), b.pe.optional_header());
-    if let (Some(ha), Some(hb)) = (ha, hb) {
+    {
         field(
             rep,
             "Subsystem",
@@ -107,7 +112,7 @@ fn headers(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
             u64::from(hb.dll_characteristics()),
         );
         field(rep, "ImageBase", a.image_base, b.image_base);
-        let entry = |p: &Linked<'_>, h: &turbonop_pe::OptionalHeader<'_>| {
+        let entry = |p: &Linked<'_>, h: &turbonop_pe_image::OptionalHeader<'_>| {
             p.name(h.address_of_entry_point())
                 .map(|(n, o)| (n.to_vec(), o))
         };
@@ -159,7 +164,7 @@ fn headers(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
     let own = |p: &Linked<'_>| {
         let info = p.pdb.info();
         p.pe.codeview().is_some_and(|cv| match cv {
-            turbonop_pe::CodeView::Rsds { guid, age, .. } => {
+            turbonop_pe_image::CodeView::Rsds { guid, age, .. } => {
                 guid == info.guid() && age <= info.age()
             }
             _ => false,
@@ -194,8 +199,8 @@ fn isa(p: &Linked<'_>, c: &Contribution) -> Isa {
         return Isa::Data;
     }
     match p.machine {
-        turbonop_pe::consts::machine::AMD64 => Isa::X64,
-        turbonop_pe::consts::machine::ARM64 => Isa::Arm64,
+        turbonop_coff::Machine::AMD64 => Isa::X64,
+        turbonop_coff::Machine::ARM64 => Isa::Arm64,
         _ => Isa::Data,
     }
 }

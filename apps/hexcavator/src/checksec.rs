@@ -187,6 +187,10 @@ fn check(path: &str, o: &Options) -> Result<Report, String> {
     let image = turbonop_image::Image::parse(&map).map_err(|e| format!("{path}: {e}"))?;
     let (format, checks) = match &image {
         turbonop_image::Image::Pe(pe) => ("pe", pe_checks(pe)),
+        turbonop_image::Image::CoffObject(_) => (
+            "pe",
+            vec![c("image", State::Info, "an object, not an image")],
+        ),
         turbonop_image::Image::Elf(elf) => ("elf", elf_checks(elf)),
         turbonop_image::Image::MachO(m) => ("macho", macho_checks(m)),
         turbonop_image::Image::Wasm(m) => ("wasm", wasm_checks(m)),
@@ -323,20 +327,17 @@ fn on_off(b: bool) -> State {
 
 // --------------------------------------------------------------------- PE
 
-fn pe_checks(pe: &turbonop_pe::PeFile<'_>) -> Vec<Check> {
-    use turbonop_pe::consts::dll_characteristics as dc;
-    use turbonop_pe::consts::file_characteristics as fc;
-    use turbonop_pe::load_config::{field, guard_flags as gf};
+fn pe_checks(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<Check> {
+    use turbonop_coff::file_characteristics as fc;
+    use turbonop_pe_image::consts::dll_characteristics as dc;
+    use turbonop_pe_image::load_config::{field, guard_flags as gf};
     let mut out = Vec::new();
-    let Some(h) = pe.optional_header() else {
-        out.push(c("image", State::Info, "an object, not an image"));
-        return out;
-    };
+    let h = pe.optional_header();
     let dll = h.dll_characteristics();
     let file = pe.file_header().characteristics.get();
     let is64 = h.is_64();
     let machine = pe.machine();
-    let x86 = machine == turbonop_pe::consts::machine::I386;
+    let x86 = machine == turbonop_coff::Machine::I386;
     let relocs = pe.data_directory(5).is_some_and(|d| d.size.get() != 0);
     let dynamic = dll & dc::DYNAMIC_BASE != 0;
     out.push(
@@ -375,7 +376,7 @@ fn pe_checks(pe: &turbonop_pe::PeFile<'_>) -> Vec<Check> {
     let lc = pe.load_config();
     let flags = lc
         .as_ref()
-        .map_or(0, turbonop_pe::load_config::LoadConfig::guard_flags);
+        .map_or(0, turbonop_pe_image::load_config::LoadConfig::guard_flags);
     let cfg = dll & dc::GUARD_CF != 0 && flags & gf::CF_INSTRUMENTED != 0;
     out.push(c(
         "Control Flow Guard",
@@ -1104,16 +1105,15 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
     let mut out = Vec::new();
     match image {
         Image::Pe(pe) => {
-            if let Some(h) = pe.optional_header() {
-                out.push((
-                    "linker version".into(),
-                    format!(
-                        "{}.{:02}",
-                        h.major_linker_version(),
-                        h.minor_linker_version()
-                    ),
-                ));
-            }
+            let h = pe.optional_header();
+            out.push((
+                "linker version".into(),
+                format!(
+                    "{}.{:02}",
+                    h.major_linker_version(),
+                    h.minor_linker_version()
+                ),
+            ));
         }
         Image::Elf(e) => {
             if let Some(s) = e.section_by_name(b".comment") {

@@ -70,7 +70,7 @@ impl ImageKey {
             } => {
                 let pe = image.pe()?;
                 let stamp = pe.file_header().time_date_stamp.get();
-                let size = pe.optional_header()?.size_of_image();
+                let size = pe.optional_header().size_of_image();
                 (stamp == *time_date_stamp && size == *size_of_image).then_some(all)
             }
             ImageKey::BuildId { build_id, .. } => {

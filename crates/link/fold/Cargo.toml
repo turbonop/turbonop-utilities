@@ -12,6 +12,7 @@ repository.workspace = true
 memchr.workspace = true
 turbonop-codeview.workspace = true
 turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
 turbonop-elf.workspace = true
 turbonop-elf-object = { workspace = true, features = ["parallel"] }
 turbonop-macho-object.workspace = true
@@ -19,7 +20,6 @@ turbonop-core.workspace = true
 turbonop-dwarf.workspace = true
 turbonop-hash.workspace = true
 turbonop-par.workspace = true
-turbonop-pe.workspace = true
 serde.workspace = true
 
 [lints]

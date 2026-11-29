@@ -20,12 +20,13 @@
 use crate::hash::{H128, h64};
 use turbonop_codeview::type_refs;
 use turbonop_codeview::types::leaf;
-use turbonop_pe::consts::section_characteristics as scn;
-use turbonop_pe::consts::storage_class;
-use turbonop_pe::import_object::ImportObject;
-use turbonop_pe::ltcg::LtcgObject;
-use turbonop_pe::raw::SectionHeader;
-use turbonop_pe::{PeFile, SectionDefinition, comdat_select};
+use turbonop_coff::raw::SectionHeader;
+use turbonop_coff::section_characteristics as scn;
+use turbonop_coff::{ComdatSelection, SectionDefinition};
+use turbonop_coff::{Machine, StorageClass};
+use turbonop_coff_object::ObjectFile;
+use turbonop_coff_object::import_object::ImportObject;
+use turbonop_coff_object::ltcg::LtcgObject;
 
 /// What bytes are, by the sections that hold them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
@@ -129,8 +130,8 @@ pub struct Unit {
     pub leader: Vec<u8>,
     /// A hash of the leader's name, for sharding.
     pub leader_hash: u64,
-    /// `IMAGE_COMDAT_SELECT_*`.
-    pub selection: u8,
+    /// How the linker chooses among its copies.
+    pub selection: ComdatSelection,
     /// What the linker would keep of it (see the module's documentation).
     pub identity: u128,
     /// The leader section's size and checksum (for `SAME_SIZE` and
@@ -195,7 +196,7 @@ pub enum Kind {
 pub struct Member {
     pub kind: Kind,
     pub size: u64,
-    pub machine: u16,
+    pub machine: Machine,
     /// The environment key: machine, `@feat.00`, `/FAILIFMISMATCH`.
     pub environment: u64,
     /// The whole member's bytes by category.
@@ -216,7 +217,7 @@ impl Member {
         Member {
             kind,
             size,
-            machine: 0,
+            machine: Machine::UNKNOWN,
             environment: 0,
             bytes,
             units: Vec::new(),
@@ -260,7 +261,6 @@ fn known(name: &[u8]) -> bool {
     KNOWN_SECTIONS.iter().any(|p| name.starts_with(p))
 }
 
-const WEAK_EXTERNAL: u8 = 105;
 /// CodeView's signature at the start of `.debug$S` and `.debug$T`.
 const CV_SIGNATURE_C13: u32 = 4;
 
@@ -273,13 +273,13 @@ pub fn read(data: &[u8]) -> Member {
     if LtcgObject::is_ltcg(data) {
         return Member::other(Kind::Ltcg, size);
     }
-    match PeFile::parse_object(data) {
+    match ObjectFile::parse(data) {
         Ok(pe) => coff(&pe, size),
         Err(e) => Member::other(Kind::Unrecognized(e.to_string()), size),
     }
 }
 
-fn section_data<'d>(pe: &PeFile<'d>, s: &SectionHeader) -> &'d [u8] {
+fn section_data<'d>(pe: &ObjectFile<'d>, s: &SectionHeader) -> &'d [u8] {
     if s.characteristics.get() & scn::CNT_UNINITIALIZED_DATA != 0 {
         return &[];
     }
@@ -290,7 +290,7 @@ fn section_data<'d>(pe: &PeFile<'d>, s: &SectionHeader) -> &'d [u8] {
         .unwrap_or(&[])
 }
 
-fn coff(pe: &PeFile<'_>, size: u64) -> Member {
+fn coff(pe: &ObjectFile<'_>, size: u64) -> Member {
     let sections = pe.sections();
     let n = sections.len();
     let names: Vec<&[u8]> = sections.iter().map(|s| pe.section_name(s)).collect();
@@ -301,7 +301,7 @@ fn coff(pe: &PeFile<'_>, size: u64) -> Member {
 
     let symbols = match pe.symbols() {
         Ok(Some(t)) => t,
-        Ok(None) => turbonop_pe::SymbolTable::default(),
+        Ok(None) => turbonop_coff::SymbolTable::default(),
         Err(e) => return Member::other(Kind::Unrecognized(e.to_string()), size),
     };
     let stride = symbols.record_size() as u64;
@@ -337,7 +337,7 @@ fn coff(pe: &PeFile<'_>, size: u64) -> Member {
         let mut steps = 0;
         let found = loop {
             let Some(d) = definitions[at] else { break None };
-            if d.selection != comdat_select::ASSOCIATIVE {
+            if d.selection != ComdatSelection::ASSOCIATIVE {
                 break Some(at);
             }
             let next = d.number as usize;
@@ -452,7 +452,7 @@ fn coff(pe: &PeFile<'_>, size: u64) -> Member {
     }
     mismatches.sort_unstable();
     let mut env = H128::new();
-    env.u64(u64::from(member.machine));
+    env.u64(u64::from(member.machine.0));
     env.u64(feat00.map_or(u64::MAX, u64::from));
     for m in &mismatches {
         env.bytes(m);
@@ -462,7 +462,7 @@ fn coff(pe: &PeFile<'_>, size: u64) -> Member {
     // Each unit's identity.
     // Each unit's symbols: (section position, value, storage class, name
     // if external).
-    type Defined<'d> = (u32, u32, u8, Option<&'d [u8]>);
+    type Defined<'d> = (u32, u32, StorageClass, Option<&'d [u8]>);
     let mut defined: Vec<Vec<Defined<'_>>> = vec![Vec::new(); unit_sections.len()];
     for sym in symbols.iter() {
         let Ok(s) = usize::try_from(sym.section) else {
@@ -472,7 +472,7 @@ fn coff(pe: &PeFile<'_>, size: u64) -> Member {
             continue;
         }
         if let Some(u) = unit_of[s] {
-            let name = (sym.storage_class == storage_class::EXTERNAL)
+            let name = (sym.storage_class == StorageClass::EXTERNAL)
                 .then(|| symbols.name(&sym))
                 .flatten();
             defined[u].push((position[s], sym.value, sym.storage_class, name));
@@ -488,11 +488,11 @@ fn coff(pe: &PeFile<'_>, size: u64) -> Member {
             line_numbers: 0,
             checksum: 0,
             number: 0,
-            selection: 0,
+            selection: ComdatSelection(0),
         });
         let mut h = H128::new();
         let mut reaches_locals = false;
-        h.u64(u64::from(d.selection));
+        h.u64(u64::from(d.selection.0));
         for &s in list {
             let name = names[s - 1];
             if name.starts_with(b".debug$") {
@@ -518,9 +518,9 @@ fn coff(pe: &PeFile<'_>, size: u64) -> Member {
                             h.u64(1);
                             h.u64(u64::from(position[ts]));
                             h.u64(u64::from(t.value));
-                            h.u64(u64::from(t.storage_class));
-                        } else if t.storage_class == storage_class::EXTERNAL
-                            || t.storage_class == WEAK_EXTERNAL
+                            h.u64(u64::from(t.storage_class.0));
+                        } else if t.storage_class == StorageClass::EXTERNAL
+                            || t.storage_class == StorageClass::WEAK_EXTERNAL
                         {
                             h.u64(2);
                             h.bytes(symbols.name(&t).unwrap_or(&[]));
@@ -537,7 +537,7 @@ fn coff(pe: &PeFile<'_>, size: u64) -> Member {
         for &(p, value, class, name) in &defined[u] {
             h.u64(u64::from(p));
             h.u64(u64::from(value));
-            h.u64(u64::from(class));
+            h.u64(u64::from(class.0));
             if let Some(name) = name {
                 h.bytes(name);
             }

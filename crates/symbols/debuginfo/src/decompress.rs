@@ -9,10 +9,10 @@
 //! Also xz ([`xz`]), for ELF's MiniDebugInfo (`.gnu_debugdata`): the
 //! container is read here, its LZMA2 data by `lzma-rust2`.
 
+use turbonop_coff_object::ObjectFile;
 use turbonop_core::{leb128, u32_le_at};
 use turbonop_elf::consts::{ELFCOMPRESS_ZLIB, ELFCOMPRESS_ZSTD, SHF_COMPRESSED};
 use turbonop_elf::{ElfFile, Section};
-use turbonop_pe::PeFile;
 
 /// A debug section: its name without its prefix (`info` for
 /// `.debug_info`), its contents (decompressed if they were compressed),
@@ -403,39 +403,41 @@ fn relocate(elf: &ElfFile<'_>, index: usize, data: &mut [u8]) -> bool {
 /// Applies the relocations of a COFF object's section `index` (0-based)
 /// that write an absolute value to `data`, its contents: an address
 /// (`ADDR64`, `ADDR32`, `ADDR32NB`: its symbol's, as the object's sections
-/// are laid out, see [`PeFile::section_addresses`]), an offset in a
-/// section (`SECREL`), or a section's number (`SECTION`); each address
-/// and offset plus the bytes it patches (COFF's addend). Whether any were.
-pub fn coff_relocate(pe: &PeFile<'_>, index: usize, data: &mut [u8]) -> bool {
-    use turbonop_pe::consts::machine as m;
+/// are laid out, `addresses`: see [`ObjectFile::section_addresses`]), an
+/// offset in a section (`SECREL`), or a section's number (`SECTION`); each
+/// address and offset plus the bytes it patches (COFF's addend). Whether
+/// any were.
+pub fn coff_relocate(
+    pe: &ObjectFile<'_>,
+    addresses: &[u64],
+    index: usize,
+    data: &mut [u8],
+) -> bool {
+    use turbonop_coff::relocation::{Types, amd64, arm, arm64, i386};
     #[derive(Clone, Copy)]
     enum Write {
         Address(usize),
         SectionOffset,
         Section,
     }
-    let machine = pe.machine();
+    let Some(types) = Types::of(pe.machine()) else {
+        return false;
+    };
     let write = |kind: u16| -> Option<Write> {
-        Some(match (machine, kind) {
-            (m::AMD64, 1) | (m::ARM64 | m::ARM64EC | m::ARM64X, 0x0E) => Write::Address(8),
-            (m::AMD64, 2 | 3)
-            | (m::I386, 6 | 7)
-            | (m::ARM64 | m::ARM64EC | m::ARM64X | m::ARM | m::ARMNT | m::THUMB, 1 | 2) => {
-                Write::Address(4)
-            }
-            (m::AMD64 | m::I386, 0x0B)
-            | (m::ARM64 | m::ARM64EC | m::ARM64X, 0x08)
-            | (m::ARM | m::ARMNT | m::THUMB, 0x0F) => Write::SectionOffset,
-            (m::AMD64 | m::I386, 0x0A)
-            | (m::ARM64 | m::ARM64EC | m::ARM64X, 0x0D)
-            | (m::ARM | m::ARMNT | m::THUMB, 0x0E) => Write::Section,
+        Some(match (types, kind) {
+            (Types::Amd64, amd64::ADDR64) | (Types::Arm64, arm64::ADDR64) => Write::Address(8),
+            (Types::Amd64, amd64::ADDR32 | amd64::ADDR32NB)
+            | (Types::I386, i386::DIR32 | i386::DIR32NB)
+            | (Types::Arm64, arm64::ADDR32 | arm64::ADDR32NB)
+            | (Types::Arm, arm::ADDR32 | arm::ADDR32NB) => Write::Address(4),
+            _ if kind == types.secrel() => Write::SectionOffset,
+            _ if kind == types.section() => Write::Section,
             _ => return None,
         })
     };
     let (Some(header), Ok(Some(symbols))) = (pe.sections().get(index), pe.symbols()) else {
         return false;
     };
-    let addresses = pe.section_addresses();
     let mut any = false;
     for r in pe.section_relocations(header) {
         let Some(w) = write(r.kind.get()) else {

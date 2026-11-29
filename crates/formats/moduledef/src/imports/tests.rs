@@ -15,7 +15,7 @@ fn s(b: &[u8]) -> String {
 /// An import: its symbol, type, name type, ordinal or hint, and third name.
 type Row = (String, ImportType, ImportNameType, u16, Option<String>);
 
-fn plan(m: u16) -> Vec<Row> {
+fn plan(m: Machine) -> Vec<Row> {
     let def = parse(DEF.as_bytes()).unwrap();
     ImportLibrary::lib_exe(&def, m, b"unused")
         .imports
@@ -43,7 +43,7 @@ fn x64() {
     // Named, sorted by the names exported: ?f@@YAXXZ, Alpha, aaa (as), c,
     // private, zeta.
     assert_eq!(
-        plan(machine::AMD64),
+        plan(Machine::AMD64),
         [
             i("zeta", Code, Name, 5, None),
             i("Alpha", Code, Ordinal, 3, None),
@@ -53,7 +53,7 @@ fn x64() {
             i("c", Const, Name, 3, None),
         ]
     );
-    assert_eq!(plan(machine::ARM64), plan(machine::AMD64));
+    assert_eq!(plan(Machine::ARM64), plan(Machine::AMD64));
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn x86() {
     use ImportNameType::*;
     use ImportType::*;
     assert_eq!(
-        plan(machine::I386),
+        plan(Machine::I386),
         [
             i("_zeta", Code, NoPrefix, 5, None),
             i("_Alpha", Code, Ordinal, 3, None),
@@ -78,7 +78,7 @@ fn arm64ec() {
     use ImportNameType::*;
     use ImportType::*;
     assert_eq!(
-        plan(machine::ARM64EC),
+        plan(Machine::ARM64EC),
         [
             i("#zeta", Code, ExportAs, 0, Some("zeta")),
             i("#Alpha", Code, Ordinal, 3, Some("Alpha")),
@@ -93,7 +93,7 @@ fn arm64ec() {
 #[test]
 fn the_library() {
     let def = parse(DEF.as_bytes()).unwrap();
-    let lib = ImportLibrary::lib_exe(&def, machine::AMD64, b"unused");
+    let lib = ImportLibrary::lib_exe(&def, Machine::AMD64, b"unused");
     assert_eq!(lib.dll, b"lib.dll");
     assert_eq!(lib.stem(), b"lib");
     let [a, b, c] = lib.descriptor_symbols();
@@ -113,7 +113,7 @@ fn the_library() {
         .collect();
     assert_eq!(order, ["?f@@YAXXZ", "Alpha", "as", "c", "hidden", "zeta"]);
     // Each one's short import object.
-    let o = lib.imports[3].object(machine::AMD64, &lib.dll, 7);
+    let o = lib.imports[3].object(Machine::AMD64, &lib.dll, 7);
     assert_eq!(
         (o.symbol, o.dll, o.export_name, o.time_date_stamp),
         (&b"as"[..], &b"lib.dll"[..], Some(&b"aaa"[..]), 7)
@@ -121,6 +121,6 @@ fn the_library() {
     assert_eq!(o.to_vec().unwrap()[20..], *b"as\0lib.dll\0aaa\0");
     // Without a name, the .def file's.
     let def = parse(b"EXPORTS\n  A\n").unwrap();
-    let lib = ImportLibrary::lib_exe(&def, machine::AMD64, b"file");
+    let lib = ImportLibrary::lib_exe(&def, Machine::AMD64, b"file");
     assert_eq!((&lib.dll[..], lib.stem()), (&b"file.dll"[..], &b"file"[..]));
 }

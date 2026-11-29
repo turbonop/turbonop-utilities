@@ -153,7 +153,7 @@ pub fn unwind(
         // A PE image's code that no `.pdata` entry covers is a leaf; so is
         // RISC-V, LoongArch, PowerPC, and MIPS code without CFI (its
         // return address in `ra`, or the link register).
-        None if (image.pe().is_some() && matches!(arch, Arch::X64 | Arch::Arm64 | Arch::Arm))
+        None if (image.coff().is_some() && matches!(arch, Arch::X64 | Arch::Arm64 | Arch::Arm))
             || matches!(
                 arch,
                 Arch::RiscV32
@@ -255,13 +255,13 @@ const X64_DWARF: [u16; 16] = [0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 
 /// The frame by the `.pdata` entry covering `rva`, if one does.
 fn pdata(
     image: &Image<'_>,
-    pe: &turbonop_pe::PeFile<'_>,
+    pe: &turbonop_pe_image::ImageFile<'_>,
     bias: u64,
     rva: u64,
     registers: &mut Registers,
     memory: &dyn Memory,
 ) -> Result<Option<Unwound>> {
-    use turbonop_pe::consts::directory::EXCEPTION;
+    use turbonop_pe_image::consts::directory::EXCEPTION;
     let Some(dir) = pe.data_directory(EXCEPTION) else {
         return Ok(None);
     };

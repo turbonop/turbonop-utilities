@@ -270,7 +270,8 @@ fn tree(g: &Graph, a: &Args, m: usize, depth: usize, shown: &mut [bool], out: &m
     for d in &module.deps {
         let t = &g.modules[d.module];
         // An API set whose host was found: with the others of that host.
-        let api_set = turbonop_pe::apiset::is_api_set_name(&d.name) && t.status.path().is_some();
+        let api_set =
+            turbonop_pe_image::apiset::is_api_set_name(&d.name) && t.status.path().is_some();
         if api_set && !a.apisets {
             match grouped.iter_mut().find(|(h, _)| *h == d.module) {
                 Some((_, names)) => names.push(&d.name),

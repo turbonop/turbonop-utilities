@@ -19,7 +19,7 @@ fn pe_key(path: &Path) -> ImageKey {
     ImageKey::Pe {
         name: path.file_name().unwrap().to_string_lossy().into_owned(),
         time_date_stamp: pe.file_header().time_date_stamp.get(),
-        size_of_image: pe.optional_header().unwrap().size_of_image(),
+        size_of_image: pe.optional_header().size_of_image(),
     }
 }
 

@@ -87,8 +87,9 @@ pub fn relocations(image: &turbonop_image::Image<'_>) -> Relocations {
         .collect();
     let mut out = if let Some(elf) = image.elf() {
         elf_relocations(elf, &slots)
-    } else if let Some(pe) = image.pe() {
-        pe_relocations(pe, image.image_base(), &slots)
+    } else if image.coff().is_some() {
+        // (An object's: none, as an image's without base relocations.)
+        pe_relocations(image.pe(), image.image_base(), &slots)
     } else if let Some(m) = image.macho() {
         macho_relocations(m)
     } else {
@@ -188,15 +189,12 @@ fn relative_type(machine: u16) -> Option<u32> {
 }
 
 fn pe_relocations(
-    pe: &turbonop_pe::PeFile<'_>,
+    pe: Option<&turbonop_pe_image::ImageFile<'_>>,
     base: u64,
     slots: &FxHashMap<u64, Option<u64>>,
 ) -> Relocations {
-    use turbonop_pe::reloc::base_reloc as kind;
-    let word: u8 = if pe
-        .optional_header()
-        .is_some_and(turbonop_pe::OptionalHeader::is_64)
-    {
+    use turbonop_pe_image::reloc::base_reloc as kind;
+    let word: u8 = if pe.is_some_and(|pe| pe.optional_header().is_64()) {
         8
     } else {
         4
@@ -207,9 +205,12 @@ fn pe_relocations(
     };
     // (The directory's bytes, padding and block headers among them.)
     let size = pe
-        .data_directory(turbonop_pe::consts::directory::BASERELOC)
+        .and_then(|pe| pe.data_directory(turbonop_pe_image::consts::directory::BASERELOC))
         .map_or(0, |d| u64::from(d.size.get()));
-    for r in pe.base_relocs() {
+    for r in pe
+        .into_iter()
+        .flat_map(turbonop_pe_image::ImageFile::base_relocs)
+    {
         let name = match r.kind {
             // (Padding: in the table's bytes, not a relocation.)
             kind::ABSOLUTE => continue,

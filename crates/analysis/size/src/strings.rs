@@ -16,7 +16,7 @@ use rustc_hash::FxHashMap;
 /// `/GF`), Mach-O's `__cstring` and `__const`.
 fn read_only<'d>(image: &turbonop_image::Image<'d>) -> Vec<(u64, &'d [u8])> {
     use turbonop_image::SectionFlags;
-    let pe = image.pe().is_some();
+    let pe = image.coff().is_some();
     image
         .sections()
         .into_iter()

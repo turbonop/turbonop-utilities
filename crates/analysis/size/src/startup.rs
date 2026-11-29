@@ -65,8 +65,9 @@ const MAX_ENTRIES: u64 = 1 << 16;
 
 /// What runs when `image` (whose graph is `x`) is loaded.
 pub fn startup(image: &Image<'_>, x: &Xref, model: &Model) -> Startup {
-    let mut s = if let Some(pe) = image.pe() {
-        pe_startup(image, pe, x, model)
+    let mut s = if let Some(coff) = image.coff() {
+        // (An object's: what its CRT lists hold.)
+        pe_startup(image, coff, image.pe(), x, model)
     } else if let Some(elf) = image.elf() {
         elf_startup(image, elf, x)
     } else if let Some(m) = image.macho() {
@@ -121,15 +122,21 @@ fn named(x: &Xref, names: &[&str]) -> Option<u32> {
     })
 }
 
-fn pe_startup(image: &Image<'_>, pe: &turbonop_pe::PeFile<'_>, x: &Xref, model: &Model) -> Startup {
+fn pe_startup(
+    image: &Image<'_>,
+    coff: &turbonop_coff::Coff<'_>,
+    pe: Option<&turbonop_pe_image::ImageFile<'_>>,
+    x: &Xref,
+    model: &Model,
+) -> Startup {
     let base = image.image_base();
-    let wide = pe
-        .optional_header()
-        .is_some_and(turbonop_pe::OptionalHeader::is_64);
-    let library = pe.is_dll();
+    let wide = pe.is_some_and(|pe| pe.optional_header().is_64());
+    let library =
+        coff.file_header().characteristics.get() & turbonop_coff::file_characteristics::DLL != 0;
     let mut phases = Vec::new();
     let tls: Vec<Entry> = pe
-        .tls_callbacks()
+        .into_iter()
+        .flat_map(turbonop_pe_image::ImageFile::tls_callbacks)
         .take(MAX_ENTRIES as usize)
         .filter_map(|va| va.get().checked_sub(base))
         .map(|rva| entry(x, rva, None))
@@ -139,9 +146,9 @@ fn pe_startup(image: &Image<'_>, pe: &turbonop_pe::PeFile<'_>, x: &Xref, model: 
         detail: "the loader calls each before the entry point (and again as each thread starts and ends)",
         entries: tls,
     });
-    let start = pe
-        .optional_header()
-        .map_or(0, |h| u64::from(h.address_of_entry_point()));
+    let start = pe.map_or(0, |pe| {
+        u64::from(pe.optional_header().address_of_entry_point())
+    });
     if start != 0 {
         phases.push(Phase {
             name: "the entry point".into(),
@@ -410,7 +417,7 @@ pub fn callees(image: &Image<'_>, x: &Xref, node: u32) -> Vec<(u32, Edge)> {
                 x.mode,
                 code,
                 n.start,
-                image.pe().map(|_| 0),
+                image.coff().map(|_| 0),
                 &mut refs,
             );
         }

@@ -200,7 +200,7 @@ fn il(id: u8) -> Vec<u8> {
     let mut d = vec![0u8; 32];
     d[0..4].copy_from_slice(&[0, 0, 0xFF, 0xFF]);
     d[4] = 1;
-    d[12..28].copy_from_slice(&turbonop_pe::ltcg::CLASS_ID);
+    d[12..28].copy_from_slice(&turbonop_coff::LTCG_CLASS_ID);
     d.push(id);
     d
 }

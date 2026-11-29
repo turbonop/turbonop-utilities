@@ -28,7 +28,7 @@ use turbonop_archive::write::{
     Contents, Index, IndexSymbol, MemberSymbol, MemberSymbols, SizeLimit, Style,
 };
 use turbonop_archive::{Archive, Member, MemberKind};
-use turbonop_pe::import_object::ImportObject;
+use turbonop_coff_object::import_object::ImportObject;
 
 fn find(path: &Path, out: &mut Vec<PathBuf>) {
     if path.is_dir() {

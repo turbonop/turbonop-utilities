@@ -28,7 +28,7 @@
 use crate::member::{self, Bytes, Category, Hashed, Kind, Member, Types, Unit};
 use serde::Serialize;
 use serde::ser::SerializeMap;
-use turbonop_pe::comdat_select;
+use turbonop_coff::ComdatSelection;
 
 impl Serialize for Bytes {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -357,7 +357,7 @@ fn group(copies: &[Copy<'_>], c: &mut Comdats) {
     let (_, first_member, first_unit) = copies[0];
     // A strong definition (`/Gy` puts every function in a COMDAT): its
     // copies are a duplicate-symbol error, which folding must keep.
-    if first_unit.selection == comdat_select::NODUPLICATES {
+    if first_unit.selection == ComdatSelection::NODUPLICATES {
         c.strong_duplicates += 1;
         return;
     }
@@ -408,8 +408,8 @@ fn group(copies: &[Copy<'_>], c: &mut Comdats) {
         .enumerate()
         .map(|(i, (_, m, u))| {
             let key = match selection {
-                comdat_select::SAME_SIZE => u64::from(u.size),
-                comdat_select::EXACT_MATCH => u64::from(u.checksum),
+                ComdatSelection::SAME_SIZE => u64::from(u.size),
+                ComdatSelection::EXACT_MATCH => u64::from(u.checksum),
                 _ => 0,
             };
             (m.environment, key, i)
@@ -417,7 +417,7 @@ fn group(copies: &[Copy<'_>], c: &mut Comdats) {
         .collect();
     by_env.sort_unstable();
     for run in by_env.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
-        let keep = if selection == comdat_select::LARGEST {
+        let keep = if selection == ComdatSelection::LARGEST {
             run.iter()
                 .max_by_key(|&&(_, _, i)| (copies[i].2.size, std::cmp::Reverse(i)))
                 .map_or(run[0].2, |x| x.2)

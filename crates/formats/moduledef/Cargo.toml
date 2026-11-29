@@ -12,7 +12,7 @@ repository.workspace = true
 sha2.workspace = true
 turbonop-archive.workspace = true
 turbonop-coff.workspace = true
-turbonop-pe.workspace = true
+turbonop-coff-object.workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true

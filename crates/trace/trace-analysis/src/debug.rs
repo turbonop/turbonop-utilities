@@ -327,9 +327,8 @@ impl DebugSymbolizer {
 /// memory, with its timestamp and checksum (a PE image's), and its debug
 /// identity, where the trace records them.
 fn is_same_image(image: &Image<'_>, seen: &turbonop_trace::Image) -> bool {
-    if let Some(pe) = image.pe()
-        && let Some(h) = pe.optional_header()
-    {
+    if let Some(pe) = image.pe() {
+        let h = pe.optional_header();
         if seen.size != 0 && u64::from(h.size_of_image()) != seen.size {
             return false;
         }

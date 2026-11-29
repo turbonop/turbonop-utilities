@@ -13,7 +13,7 @@
 //! signature match, whose `LF_ENDPRECOMP` signature matches too, and whose
 //! records before `LF_ENDPRECOMP` number what the user's `LF_PRECOMP` says.
 
-use turbonop_coff::{File, Object};
+use turbonop_coff_object::{File, Object};
 use turbonop_core::{u16_le_at, u32_le_at};
 
 /// The file names turbolib gives its precompiled-types members.
@@ -62,7 +62,7 @@ fn section<'o>(o: &'o Object<'_>, name: &[u8]) -> Option<&'o [u8]> {
     o.sections
         .iter()
         .find(|s| s.name.as_bytes() == name && s.characteristics & 0x1000 == 0)
-        .map(turbonop_coff::Section::bytes)
+        .map(turbonop_coff_object::Section::bytes)
 }
 
 /// The member's `LF_PRECOMP`, if its `.debug$T` begins with one.

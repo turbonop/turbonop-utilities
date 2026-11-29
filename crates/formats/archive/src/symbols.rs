@@ -53,10 +53,10 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt;
 
-use turbonop_pe::PeFile;
-use turbonop_pe::consts::{machine, storage_class};
-use turbonop_pe::import_object::{ImportObject, ImportType};
-use turbonop_pe::ltcg::LtcgObject;
+use turbonop_coff::{Machine, StorageClass};
+use turbonop_coff_object::ObjectFile;
+use turbonop_coff_object::import_object::{ImportObject, ImportType};
+use turbonop_coff_object::ltcg::LtcgObject;
 
 pub use crate::write::Tool;
 use crate::write::{MemberSymbol, MemberSymbols};
@@ -108,8 +108,8 @@ pub fn is_import_descriptor(name: &[u8]) -> bool {
 
 /// Whether a member of `machine` puts its symbols in `/<ECSYMBOLS>/` (in an
 /// ARM64EC or ARM64X archive).
-pub fn is_ec_machine(m: u16) -> bool {
-    m == machine::ARM64EC || m == machine::AMD64
+pub fn is_ec_machine(m: Machine) -> bool {
+    m == Machine::ARM64EC || m == Machine::AMD64
 }
 
 /// The symbols `tool` lists in the index for the member `data`, in the
@@ -127,13 +127,13 @@ pub fn member_symbols(
     if LtcgObject::is_ltcg(data) {
         return Err(SymbolsError::Ltcg);
     }
-    let file = PeFile::parse_object(data).map_err(|_| SymbolsError::NotAnObject)?;
+    let file = ObjectFile::parse(data).map_err(|_| SymbolsError::NotAnObject)?;
     object_symbols(&file, tool, ec_archive)
 }
 
 /// The symbols `tool` lists in the index for a COFF object whose bytes
 /// `data` holds but for its larger section data (as a
-/// `turbonop_coff::Skeleton` does), its symbol table at `symbol_table` in
+/// `turbonop_coff_object::Skeleton` does), its symbol table at `symbol_table` in
 /// `data`.
 pub fn skeleton_symbols(
     data: &[u8],
@@ -141,13 +141,12 @@ pub fn skeleton_symbols(
     tool: Tool,
     ec_archive: bool,
 ) -> Result<MemberSymbols<'_>, SymbolsError> {
-    let file =
-        PeFile::parse_object_at(data, symbol_table).map_err(|_| SymbolsError::NotAnObject)?;
+    let file = ObjectFile::parse_at(data, symbol_table).map_err(|_| SymbolsError::NotAnObject)?;
     object_symbols(&file, tool, ec_archive)
 }
 
 fn object_symbols<'a>(
-    file: &PeFile<'a>,
+    file: &ObjectFile<'a>,
     tool: Tool,
     ec_archive: bool,
 ) -> Result<MemberSymbols<'a>, SymbolsError> {
@@ -168,7 +167,7 @@ fn object_symbols<'a>(
 
 /// A COFF object's symbols that `tool` lists, in symbol-table order.
 pub fn coff_symbols<'a>(
-    file: &PeFile<'a>,
+    file: &ObjectFile<'a>,
     tool: Tool,
 ) -> Result<Vec<MemberSymbol<'a>>, SymbolsError> {
     let Some(table) = file.symbols().map_err(SymbolsError::Malformed)? else {
@@ -177,12 +176,12 @@ pub fn coff_symbols<'a>(
     let mut out = Vec::new();
     for s in table.iter() {
         let listed = match s.storage_class {
-            storage_class::EXTERNAL => match (s.section, tool) {
+            StorageClass::EXTERNAL => match (s.section, tool) {
                 (0, _) => s.value != 0,
                 (-2, Tool::LibExe) => return Err(SymbolsError::Refused { symbol: s.index }),
                 _ => true,
             },
-            storage_class::WEAK_EXTERNAL => {
+            StorageClass::WEAK_EXTERNAL => {
                 let kind = s
                     .aux()
                     .next()
@@ -208,7 +207,7 @@ pub fn coff_symbols<'a>(
             let name = table.name(&s).unwrap_or_default();
             out.push(MemberSymbol {
                 name: Cow::Borrowed(name),
-                common: s.storage_class == storage_class::EXTERNAL && s.section == 0,
+                common: s.storage_class == StorageClass::EXTERNAL && s.section == 0,
             });
         }
     }
@@ -270,7 +269,7 @@ pub fn import_symbols<'a>(
     ec_archive: bool,
 ) -> MemberSymbols<'a> {
     let s = import.symbol;
-    let ec = import.machine == machine::ARM64EC;
+    let ec = import.machine == Machine::ARM64EC;
     let symbols: Vec<Cow<'a, [u8]>> = if ec {
         let d = ec_demangle(s);
         match import.kind {

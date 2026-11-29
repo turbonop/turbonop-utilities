@@ -46,8 +46,8 @@ pub mod tables;
 mod testutil;
 
 use turbonop_core::{Error, ErrorKind, Result, Rva};
-use turbonop_pe::PeFile;
-use turbonop_pe::consts::directory;
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::consts::directory;
 
 pub use body::MethodBody;
 pub use header::{Cor20Header, Directory};
@@ -61,7 +61,7 @@ use tables::{ManifestResourceRow, MethodDefRow};
 /// A managed PE image: its CLI header and metadata.
 #[derive(Debug)]
 pub struct CliImage<'d> {
-    pe: PeFile<'d>,
+    pe: ImageFile<'d>,
     header: Cor20Header,
     metadata: Metadata<'d>,
 }
@@ -112,7 +112,7 @@ impl StrongNameSignature<'_> {
 impl<'d> CliImage<'d> {
     /// The CLI image `pe` is, or `None` if it has no CLI header (data
     /// directory 14 is empty).
-    pub fn parse(pe: &PeFile<'d>) -> Result<Option<Self>> {
+    pub fn parse(pe: &ImageFile<'d>) -> Result<Option<Self>> {
         let Some(dir) = pe.data_directory(directory::COM_DESCRIPTOR) else {
             return Ok(None);
         };
@@ -138,11 +138,11 @@ impl<'d> CliImage<'d> {
 
     /// Parses `data` as a PE image, and it as a CLI image.
     pub fn parse_bytes(data: &'d [u8]) -> Result<Option<Self>> {
-        Self::parse(&PeFile::parse_image(data)?)
+        Self::parse(&ImageFile::parse(data)?)
     }
 
     /// The PE image.
-    pub fn pe(&self) -> &PeFile<'d> {
+    pub fn pe(&self) -> &ImageFile<'d> {
         &self.pe
     }
 
@@ -181,9 +181,7 @@ impl<'d> CliImage<'d> {
                 rva >= start && rva - start < raw
             })
             .map_or(
-                self.pe
-                    .optional_header()
-                    .map_or(0, |o| u64::from(o.size_of_headers())),
+                u64::from(self.pe.optional_header().size_of_headers()),
                 |s| u64::from(s.pointer_to_raw_data.get()) + u64::from(s.size_of_raw_data.get()),
             )
             .min(data.len() as u64);

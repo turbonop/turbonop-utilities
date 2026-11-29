@@ -4,44 +4,17 @@
 //! its directives. Names and contents borrow from the input's bytes,
 //! which live as long as the link (`'static`: inputs are never unmapped).
 
+use turbonop_coff::raw::Relocation;
+use turbonop_coff::{ComdatSelection, StorageClass};
+use turbonop_coff_object::ObjectFile;
 use turbonop_core::read_slice_at;
-use turbonop_pe::raw::Relocation;
-use turbonop_pe::{PeFile, comdat_select};
 
 use crate::args::Arg;
 
-/// `IMAGE_SCN_*` characteristics the link looks at.
+/// `IMAGE_SCN_*` characteristics, and what the link makes of them.
 pub mod scn {
-    /// Code.
-    pub const CNT_CODE: u32 = 0x0000_0020;
-    /// Initialized data.
-    pub const CNT_INITIALIZED_DATA: u32 = 0x0000_0040;
-    /// Uninitialized data (`.bss`): no contents in the file.
-    pub const CNT_UNINITIALIZED_DATA: u32 = 0x0000_0080;
-    /// Comments or other information (`.drectve`, `.debug$S`).
-    pub const LNK_INFO: u32 = 0x0000_0200;
-    /// Not part of the image.
-    pub const LNK_REMOVE: u32 = 0x0000_0800;
-    /// A COMDAT.
-    pub const LNK_COMDAT: u32 = 0x0000_1000;
-    /// The alignment field's mask (`IMAGE_SCN_ALIGN_*`).
-    pub const ALIGN_MASK: u32 = 0x00F0_0000;
-    /// More relocations than 0xFFFF: the first one's address is the count.
-    pub const LNK_NRELOC_OVFL: u32 = 0x0100_0000;
-    /// Discardable.
-    pub const MEM_DISCARDABLE: u32 = 0x0200_0000;
-    /// Not cached.
-    pub const MEM_NOT_CACHED: u32 = 0x0400_0000;
-    /// Not paged.
-    pub const MEM_NOT_PAGED: u32 = 0x0800_0000;
-    /// Shared.
-    pub const MEM_SHARED: u32 = 0x1000_0000;
-    /// Executable.
-    pub const MEM_EXECUTE: u32 = 0x2000_0000;
-    /// Readable.
-    pub const MEM_READ: u32 = 0x4000_0000;
-    /// Writable.
-    pub const MEM_WRITE: u32 = 0x8000_0000;
+    pub use turbonop_coff::section_characteristics::*;
+
     /// What an image's section header keeps of a section's characteristics.
     pub const OUTPUT_MASK: u32 = CNT_CODE
         | CNT_INITIALIZED_DATA
@@ -53,24 +26,6 @@ pub mod scn {
         | MEM_EXECUTE
         | MEM_READ
         | MEM_WRITE;
-}
-
-/// `IMAGE_SYM_CLASS_*` storage classes the link looks at.
-pub mod class {
-    /// A function's end (`.ef`) or a label in old objects.
-    pub const END_OF_FUNCTION: u8 = 0xFF;
-    /// External: defined, common, or undefined.
-    pub const EXTERNAL: u8 = 2;
-    /// Static: section symbols, `static` functions and data, labels.
-    pub const STATIC: u8 = 3;
-    /// A label.
-    pub const LABEL: u8 = 6;
-    /// `.file`.
-    pub const FILE: u8 = 103;
-    /// A section (old objects).
-    pub const SECTION: u8 = 104;
-    /// A weak external.
-    pub const WEAK_EXTERNAL: u8 = 105;
 }
 
 /// A COMDAT section's selection.
@@ -175,8 +130,8 @@ pub struct Symbol {
     pub kind: SymbolKind,
     /// The `Type` field (0x20 for functions).
     pub ty: u16,
-    /// The storage class (2 external, 3 static, 6 label, ...).
-    pub class: u8,
+    /// The storage class.
+    pub class: StorageClass,
     /// How many auxiliary records follow it (a section's definition has
     /// one).
     pub aux: u8,
@@ -199,7 +154,7 @@ impl Symbol {
 #[derive(Debug)]
 pub struct Object {
     /// The machine.
-    pub machine: u16,
+    pub machine: turbonop_coff::Machine,
     /// The sections, in order (0-based; COFF numbers them from 1).
     pub sections: Vec<Section>,
     /// The symbols, one per symbol table record.
@@ -225,7 +180,7 @@ impl Object {
     /// Reads the object `data` (a regular or `/bigobj` COFF object).
     pub fn parse(data: &'static [u8]) -> Result<Object, BadObject> {
         let bad = |what: &str| BadObject(what.to_owned());
-        let file = PeFile::parse_object(data).map_err(|e| BadObject(e.to_string()))?;
+        let file = ObjectFile::parse(data).map_err(|e| BadObject(e.to_string()))?;
         let headers = file.sections();
         let mut sections = Vec::with_capacity(headers.len());
         let mut directives = Vec::new();
@@ -280,7 +235,7 @@ impl Object {
                 name: b"",
                 kind: SymbolKind::Aux,
                 ty: 0,
-                class: 0,
+                class: StorageClass::NULL,
                 aux: 0,
             };
             table.len()
@@ -298,7 +253,7 @@ impl Object {
             let name = table.name(&s).unwrap_or_default();
             let index = s.index;
             let kind = match s.storage_class {
-                class::EXTERNAL => match s.section {
+                StorageClass::EXTERNAL => match s.section {
                     0 if s.value == 0 => SymbolKind::Undefined,
                     0 => SymbolKind::Common(s.value),
                     -1 => SymbolKind::Absolute(s.value),
@@ -310,7 +265,7 @@ impl Object {
                         None => return Err(bad("a symbol in a section that isn't there")),
                     },
                 },
-                class::WEAK_EXTERNAL => {
+                StorageClass::WEAK_EXTERNAL => {
                     let aux = s
                         .aux()
                         .next()
@@ -322,7 +277,10 @@ impl Object {
                         search: u32_at(4),
                     }
                 }
-                class::STATIC | class::LABEL | class::SECTION | class::END_OF_FUNCTION => {
+                StorageClass::STATIC
+                | StorageClass::LABEL
+                | StorageClass::SECTION
+                | StorageClass::END_OF_FUNCTION => {
                     match s.section {
                         -1 => {
                             if name == b"@feat.00" {
@@ -337,7 +295,7 @@ impl Object {
                                 section,
                                 // A SECTION-class symbol's value is the
                                 // section's characteristics, not an offset.
-                                value: if s.storage_class == class::SECTION {
+                                value: if s.storage_class == StorageClass::SECTION {
                                     0
                                 } else {
                                     s.value
@@ -357,10 +315,10 @@ impl Object {
                 let i = i as usize;
                 if sections[i].characteristics & scn::LNK_COMDAT != 0 {
                     let selection = match def.selection {
-                        comdat_select::NODUPLICATES => Selection::NoDuplicates,
-                        comdat_select::SAME_SIZE => Selection::SameSize,
-                        comdat_select::EXACT_MATCH => Selection::ExactMatch,
-                        comdat_select::ASSOCIATIVE => {
+                        ComdatSelection::NODUPLICATES => Selection::NoDuplicates,
+                        ComdatSelection::SAME_SIZE => Selection::SameSize,
+                        ComdatSelection::EXACT_MATCH => Selection::ExactMatch,
+                        ComdatSelection::ASSOCIATIVE => {
                             match def
                                 .number
                                 .checked_sub(1)
@@ -370,7 +328,7 @@ impl Object {
                                 None => return Err(bad("an associative COMDAT of no section")),
                             }
                         }
-                        comdat_select::LARGEST => Selection::Largest,
+                        ComdatSelection::LARGEST => Selection::Largest,
                         // ANY, and the unknown (as link.exe, any).
                         _ => Selection::Any,
                     };

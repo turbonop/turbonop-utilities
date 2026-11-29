@@ -301,9 +301,7 @@ pub fn rtti_tables(image: &Image<'_>, slots: &[PointerSlot]) -> Vec<RttiTable> {
     let Some(pe) = image.pe() else {
         return Vec::new();
     };
-    let wide = pe
-        .optional_header()
-        .is_some_and(turbonop_pe::OptionalHeader::is_64);
+    let wide = pe.optional_header().is_64();
     let base = image.image_base();
     let mut demangler = turbonop_demangle::Demangler::new();
     let mut out = Vec::new();

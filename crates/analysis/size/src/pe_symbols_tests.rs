@@ -9,7 +9,7 @@ fn cstr(b: &mut Buf, at: usize, s: &str) {
 
 /// (offset in the section, size, kind, name).
 fn list(data: &[u8]) -> Vec<(u32, u64, SymbolKind, String)> {
-    let pe = PeFile::parse(data).unwrap();
+    let pe = ImageFile::parse(data).unwrap();
     symbols(&pe)
         .into_iter()
         .map(|s| (s.addr as u32 - R, s.size.file, s.kind, s.name))
@@ -243,7 +243,7 @@ fn tables_end_at_the_image_end() {
     cstr(&mut b, 0x100, "A.dll");
     b.u64(0x1F8, u64::from(R + 0x100));
     let data = image(true, &b.0, &[(directory::IMPORT, R, 0xFFFF_FFF0)]);
-    let pe = PeFile::parse(&data).unwrap();
+    let pe = ImageFile::parse(&data).unwrap();
     let s = symbols(&pe);
     assert!(s.iter().any(|s| s.name == "[import descriptor] A.dll"));
     // Exports with no size, and no directories at all.

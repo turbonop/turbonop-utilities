@@ -213,7 +213,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ============================================================================
-turbonop-archive, turbonop-arm64, turbonop-bitcode, turbonop-coff,
+turbonop-archive, turbonop-arm64, turbonop-bitcode, turbonop-coff-object,
 turbonop-core, turbonop-demangle, turbonop-dwarf, turbonop-elf,
 turbonop-elf-object, turbonop-macho, turbonop-macho-object,
 turbonop-moduledef, turbonop-turbolib, turbonop-x86: derived in part from

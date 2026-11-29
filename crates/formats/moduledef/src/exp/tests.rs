@@ -13,7 +13,7 @@ fn resolved(text: &[u8]) -> Vec<Resolved<'_>> {
         .into_iter()
         .map(|e| (e, Origin::Definition))
         .collect();
-    resolve(&given, machine::AMD64, None).unwrap()
+    resolve(&given, Machine::AMD64, None).unwrap()
 }
 
 /// The ordinals lib.exe gave (measured), in the exports' order.

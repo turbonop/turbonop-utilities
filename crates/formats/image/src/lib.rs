@@ -5,7 +5,8 @@
 //! need: the architecture, the sections and their file and memory extents,
 //! and the identity of the debug information that goes with the file.
 //! Format-specific details stay available through the wrapped reader (see
-//! [`Image::pe`], [`Image::elf`], [`Image::macho`], [`Image::wasm`]).
+//! [`Image::pe`], [`Image::coff_object`], [`Image::elf`], [`Image::macho`],
+//! [`Image::wasm`]; what PE images and COFF objects share, [`Image::coff`]).
 //!
 //! # Addresses
 //!
@@ -40,14 +41,16 @@ mod wasm;
 
 use alloc::vec::Vec;
 
+use turbonop_coff_object::ObjectFile;
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_elf::ElfFile;
 use turbonop_macho::MachO;
-use turbonop_pe::PeFile;
+use turbonop_pe_image::ImageFile;
 use turbonop_wasm::Module;
 
-pub use arch::{Arch, Hybrid, coff_machine_name, is_known_coff_machine};
+pub use arch::{Arch, Hybrid};
 pub use imports::{ImportSlot, Imported};
+pub use pe::CoffObject;
 /// A COFF section's characteristics, as [`SectionFlags`].
 pub use pe::flags as coff_section_flags;
 pub use section::{Section, SectionFlags};
@@ -152,8 +155,10 @@ pub struct PointerSlot {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum Image<'data> {
-    /// A PE image or COFF object.
-    Pe(PeFile<'data>),
+    /// A PE image.
+    Pe(ImageFile<'data>),
+    /// A COFF object.
+    CoffObject(CoffObject<'data>),
     /// An ELF file.
     Elf(ElfFile<'data>),
     /// A (thin) Mach-O file.
@@ -166,7 +171,7 @@ impl<'data> Image<'data> {
     /// Parses `data`, detecting its format.
     pub fn parse(data: &'data [u8]) -> Result<Self> {
         if data.starts_with(b"MZ") {
-            return PeFile::parse_image(data).map(Image::Pe);
+            return ImageFile::parse(data).map(Image::Pe);
         }
         if ElfFile::is_elf(data) {
             return ElfFile::parse(data).map(Image::Elf);
@@ -193,18 +198,36 @@ impl<'data> Image<'data> {
         // only machine types we know, so that arbitrary data is not taken
         // for an object.
         match data.get(..2) {
-            Some(&[lo, hi]) if arch::is_known_coff_machine(u16::from_le_bytes([lo, hi])) => {
-                PeFile::parse_object(data).map(Image::Pe)
+            Some(&[lo, hi]) if turbonop_coff::Machine(u16::from_le_bytes([lo, hi])).is_known() => {
+                ObjectFile::parse(data).map(|o| Image::CoffObject(CoffObject::new(o)))
             }
             Some(_) => Err(Error::new(ErrorKind::BadMagic, 0, "file format")),
             None => Err(Error::new(ErrorKind::Truncated, 0, "file format")),
         }
     }
 
-    /// The underlying PE/COFF reader, if this is a PE image or COFF object.
-    pub fn pe(&self) -> Option<&PeFile<'data>> {
+    /// The underlying PE reader, if this is a PE image.
+    pub fn pe(&self) -> Option<&ImageFile<'data>> {
         match self {
             Image::Pe(pe) => Some(pe),
+            _ => None,
+        }
+    }
+
+    /// The underlying COFF object reader, if this is a COFF object.
+    pub fn coff_object(&self) -> Option<&ObjectFile<'data>> {
+        match self {
+            Image::CoffObject(o) => Some(o.file()),
+            _ => None,
+        }
+    }
+
+    /// What it has of COFF (its headers, sections, and symbols), if it is
+    /// a PE image or a COFF object.
+    pub fn coff(&self) -> Option<&turbonop_coff::Coff<'data>> {
+        match self {
+            Image::Pe(pe) => Some(pe.coff()),
+            Image::CoffObject(o) => Some(o.file().coff()),
             _ => None,
         }
     }
@@ -237,6 +260,7 @@ impl<'data> Image<'data> {
     pub fn data(&self) -> &'data [u8] {
         match self {
             Image::Pe(pe) => pe.data(),
+            Image::CoffObject(o) => o.file().data(),
             Image::Elf(elf) => elf.data(),
             Image::MachO(m) => m.data(),
             Image::Wasm(m) => m.data(),
@@ -246,7 +270,8 @@ impl<'data> Image<'data> {
     /// Its container format.
     pub fn format(&self) -> Format {
         match self {
-            Image::Pe(pe) => pe::format(pe),
+            Image::Pe(_) => Format::Pe,
+            Image::CoffObject(_) => Format::Coff,
             Image::Elf(_) => Format::Elf,
             Image::MachO(_) => Format::MachO,
             Image::Wasm(_) => Format::Wasm,
@@ -256,11 +281,9 @@ impl<'data> Image<'data> {
     /// Whether it is linked, an object, a dump, or debug information only.
     pub fn kind(&self) -> Kind {
         match self {
-            Image::Pe(pe) => match pe.kind() {
-                turbonop_pe::FileKind::Image if pe::debug_only(pe) => Kind::Debug,
-                turbonop_pe::FileKind::Image => Kind::Linked,
-                turbonop_pe::FileKind::Object => Kind::Object,
-            },
+            Image::Pe(pe) if pe::debug_only(pe) => Kind::Debug,
+            Image::Pe(_) => Kind::Linked,
+            Image::CoffObject(_) => Kind::Object,
             Image::Elf(elf) => elf::kind(elf),
             Image::MachO(m) => macho::kind(m),
             Image::Wasm(m) => wasm::kind(m),
@@ -272,7 +295,7 @@ impl<'data> Image<'data> {
         match self {
             Image::Elf(elf) => elf.endian(),
             Image::MachO(m) => m.endian(),
-            Image::Pe(_) | Image::Wasm(_) => turbonop_core::Endian::Little,
+            Image::Pe(_) | Image::CoffObject(_) | Image::Wasm(_) => turbonop_core::Endian::Little,
         }
     }
 
@@ -280,7 +303,8 @@ impl<'data> Image<'data> {
     /// code: see [`Image::hybrid`]).
     pub fn arch(&self) -> Arch {
         match self {
-            Image::Pe(pe) => turbonop_pe::consts::machine::arch(pe.machine()),
+            Image::Pe(pe) => pe.machine().arch(),
+            Image::CoffObject(o) => o.file().machine().arch(),
             Image::Elf(elf) => turbonop_elf::arch(elf.header().machine, elf.class()),
             Image::MachO(m) => turbonop_macho::arch(m.header().cputype),
             Image::Wasm(m) if m.is_memory64() => Arch::Wasm64,
@@ -292,6 +316,7 @@ impl<'data> Image<'data> {
     pub fn hybrid(&self) -> Option<Hybrid> {
         match self {
             Image::Pe(pe) => Hybrid::from_coff_machine(pe.machine()),
+            Image::CoffObject(o) => Hybrid::from_coff_machine(o.file().machine()),
             _ => None,
         }
     }
@@ -303,7 +328,7 @@ impl<'data> Image<'data> {
     /// tools show.
     pub fn image_base(&self) -> u64 {
         match self {
-            Image::Pe(pe) => pe.optional_header().map_or(0, |h| h.image_base().get()),
+            Image::Pe(pe) => pe.optional_header().image_base().get(),
             _ => 0,
         }
     }
@@ -335,7 +360,8 @@ impl<'data> Image<'data> {
     /// The sections, in file order.
     pub fn sections(&self) -> Vec<Section<'data>> {
         match self {
-            Image::Pe(pe) => pe::sections(pe),
+            Image::Pe(pe) => pe::image_sections(pe),
+            Image::CoffObject(o) => pe::object_sections(o),
             Image::Elf(elf) => elf::sections(elf),
             Image::MachO(m) => macho::sections(m),
             Image::Wasm(m) => wasm::sections(m),
@@ -345,9 +371,7 @@ impl<'data> Image<'data> {
     /// The alignment of sections in memory, for linked images.
     pub fn section_alignment(&self) -> Option<u64> {
         match self {
-            Image::Pe(pe) => pe
-                .optional_header()
-                .map(|h| u64::from(h.section_alignment())),
+            Image::Pe(pe) => Some(u64::from(pe.optional_header().section_alignment())),
             _ => None,
         }
     }
@@ -355,7 +379,7 @@ impl<'data> Image<'data> {
     /// The alignment of section data in the file, for linked images.
     pub fn file_alignment(&self) -> Option<u64> {
         match self {
-            Image::Pe(pe) => pe.optional_header().map(|h| u64::from(h.file_alignment())),
+            Image::Pe(pe) => Some(u64::from(pe.optional_header().file_alignment())),
             _ => None,
         }
     }
@@ -365,6 +389,8 @@ impl<'data> Image<'data> {
     pub fn debug_ids(&self) -> Vec<DebugId<'data>> {
         match self {
             Image::Pe(pe) => pe::debug_ids(pe),
+            // (A `.gnu_debuglink` section, should an object have one.)
+            Image::CoffObject(o) => pe::gnu_debuglink(o.file().coff()).into_iter().collect(),
             Image::Elf(elf) => elf::debug_ids(elf),
             Image::MachO(m) => macho::debug_ids(m),
             Image::Wasm(m) => wasm::debug_ids(m),
@@ -383,7 +409,7 @@ impl<'data> Image<'data> {
             Image::Pe(pe) => pe::pointer_slots(pe),
             Image::Elf(elf) => elf::pointer_slots(elf),
             Image::MachO(m) => macho::pointer_slots(m),
-            Image::Wasm(_) => Vec::new(),
+            Image::CoffObject(_) | Image::Wasm(_) => Vec::new(),
         };
         // (A PE image's imports are bound without relocations: its import
         // address tables.)
@@ -409,7 +435,8 @@ impl<'data> Image<'data> {
             return None;
         }
         let at = match self {
-            Image::Pe(pe) => u64::from(pe.optional_header()?.address_of_entry_point()),
+            Image::Pe(pe) => u64::from(pe.optional_header().address_of_entry_point()),
+            Image::CoffObject(_) => return None,
             Image::Elf(elf) => elf.header().entry,
             Image::MachO(m) => m.entry()?,
             Image::Wasm(m) => {
@@ -437,7 +464,8 @@ impl<'data> Image<'data> {
     /// data, and objects have no addresses.
     pub fn bytes_at(&self, addr: u64, len: u64) -> Option<&'data [u8]> {
         match self {
-            Image::Pe(pe) => pe::bytes_at(pe, addr, len),
+            Image::Pe(pe) => pe::image_bytes_at(pe, addr, len),
+            Image::CoffObject(o) => pe::object_bytes_at(o, addr, len),
             Image::Elf(elf) => elf::bytes_at(elf, addr, len),
             Image::MachO(m) => macho::bytes_at(m, addr, len),
             Image::Wasm(m) => wasm::bytes_at(m, addr, len),

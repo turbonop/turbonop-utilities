@@ -35,14 +35,14 @@
 //! synthesized member's `.debug$S` refers to other type indices, and PDBs
 //! are compared by `compare-images`.
 
+use turbonop_coff::{ComdatSelection, Machine, StorageClass};
+
 use std::borrow::Cow;
 use std::cell::RefCell;
-use turbonop_coff::{
-    Aux, Name, Object, SectionId, SectionNumber, Symbol, comdat_select, storage_class,
-};
+use turbonop_coff::section_characteristics as scn;
+use turbonop_coff_object::import_object::{ImportObject, ImportType};
+use turbonop_coff_object::{Aux, Name, Object, SectionId, SectionNumber, Symbol};
 use turbonop_hash::Map;
-use turbonop_pe::consts::section_characteristics as scn;
-use turbonop_pe::import_object::{ImportObject, ImportType};
 
 use super::pch;
 use crate::hash::H128;
@@ -103,7 +103,7 @@ pub enum Class {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Kind {
     pub class: Class,
-    pub selection: u8,
+    pub selection: ComdatSelection,
 }
 
 impl Kind {
@@ -119,20 +119,20 @@ impl Kind {
             Class::Indexed => "an indexed symbol of a member not read",
         };
         match self.selection {
-            0 => class.to_string(),
-            comdat_select::NODUPLICATES => format!("{class}, COMDAT NODUPLICATES"),
-            comdat_select::ANY => format!("{class}, COMDAT ANY"),
-            comdat_select::SAME_SIZE => format!("{class}, COMDAT SAME_SIZE"),
-            comdat_select::EXACT_MATCH => format!("{class}, COMDAT EXACT_MATCH"),
-            comdat_select::LARGEST => format!("{class}, COMDAT LARGEST"),
-            s => format!("{class}, COMDAT selection {s}"),
+            ComdatSelection(0) => class.to_string(),
+            ComdatSelection::NODUPLICATES => format!("{class}, COMDAT NODUPLICATES"),
+            ComdatSelection::ANY => format!("{class}, COMDAT ANY"),
+            ComdatSelection::SAME_SIZE => format!("{class}, COMDAT SAME_SIZE"),
+            ComdatSelection::EXACT_MATCH => format!("{class}, COMDAT EXACT_MATCH"),
+            ComdatSelection::LARGEST => format!("{class}, COMDAT LARGEST"),
+            s => format!("{class}, COMDAT selection {}", s.0),
         }
     }
 
     /// Whether a definition of this kind may move to a synthesized member:
     /// a COMDAT that isn't `NODUPLICATES`.
     pub fn foldable(self) -> bool {
-        self.selection != 0 && self.selection != comdat_select::NODUPLICATES
+        self.selection != ComdatSelection(0) && self.selection != ComdatSelection::NODUPLICATES
     }
 }
 
@@ -160,7 +160,7 @@ pub struct Weak<'d> {
 pub struct Unit<'d> {
     /// The leader's name, as it is (a renamed copy keeps its prefix).
     pub leader: &'d [u8],
-    pub selection: u8,
+    pub selection: ComdatSelection,
     /// See the module's documentation.
     pub fingerprint: u128,
     /// Its leader is a static symbol (internal linkage).
@@ -208,7 +208,7 @@ pub type Entry<'d> = (&'d [u8], Cow<'d, [u8]>);
 /// A COFF member.
 #[derive(Clone, Debug, Default)]
 pub struct Coff<'d> {
-    pub machine: u16,
+    pub machine: Machine,
     /// The environment key: machine, `@feat.00`, and the sorted
     /// `/FAILIFMISMATCH` directives.
     pub environment: u128,
@@ -255,7 +255,7 @@ pub enum Body<'d> {
     Import(Vec<Box<[u8]>>),
     /// A `/GL` object.
     Ltcg,
-    /// Another anonymous object, or something turbonop-coff can't read
+    /// Another anonymous object, or something turbonop-coff-object can't read
     /// (and why).
     Other(String),
 }
@@ -317,8 +317,8 @@ pub struct Reading {
 
 /// Reads a member's data as `reading` says.
 pub fn read_as(data: &[u8], reading: Reading) -> Body<'_> {
-    match turbonop_coff::kind(data) {
-        Some(turbonop_coff::Kind::Import) => match ImportObject::parse(data) {
+    match turbonop_coff::file_kind(data) {
+        Some(turbonop_coff::FileKind::Import) => match ImportObject::parse(data) {
             Ok(i) => {
                 let mut names: Vec<Box<[u8]>> = vec![[b"__imp_", i.symbol].concat().into()];
                 if matches!(i.kind, ImportType::Code) {
@@ -328,8 +328,8 @@ pub fn read_as(data: &[u8], reading: Reading) -> Body<'_> {
             }
             Err(e) => Body::Other(format!("an import object: {e}")),
         },
-        Some(turbonop_coff::Kind::Ltcg) => Body::Ltcg,
-        Some(turbonop_coff::Kind::Anonymous) => Body::Other("an anonymous object".into()),
+        Some(turbonop_coff::FileKind::Ltcg) => Body::Ltcg,
+        Some(turbonop_coff::FileKind::Anonymous) => Body::Other("an anonymous object".into()),
         None => Body::Other("too short for an object".into()),
         // (Debug sections' relocations aren't read: nothing here looks
         // at them, and under /Z7 they are most of an object's.)
@@ -361,7 +361,7 @@ fn compiler_key(o: &Object<'_>) -> u128 {
     for s in &o.symbols {
         let name = s.name.as_bytes();
         if s.section == SectionNumber::Absolute
-            && s.storage_class == storage_class::STATIC
+            && s.storage_class == StorageClass::STATIC
             && name.starts_with(b"@")
             && name != b"@feat.00"
         {
@@ -496,7 +496,7 @@ fn borrowed<'d>(name: &Name<'d>) -> &'d [u8] {
 pub fn shape(
     o: &Object<'_>,
     s: usize,
-    definition: Option<turbonop_coff::SectionDefinition>,
+    definition: Option<turbonop_coff_object::SectionDefinition>,
 ) -> u128 {
     let sec = &o.sections[s];
     let mut h = H128::new();
@@ -554,7 +554,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
         let mut steps = 0;
         *slot = loop {
             let Some(d) = def(at) else { break None };
-            if d.selection != comdat_select::ASSOCIATIVE {
+            if d.selection != ComdatSelection::ASSOCIATIVE {
                 break Some(at);
             }
             steps += 1;
@@ -609,16 +609,18 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
     drop(next);
     let mut position = vec![0u32; n];
     // A section's selection, for its definitions' kinds.
-    let selection = |s: usize| -> u8 {
+    let selection = |s: usize| -> ComdatSelection {
         if !is_comdat(o.sections[s].characteristics) {
-            return 0;
+            return ComdatSelection(0);
         }
-        root[s].and_then(def).map_or(0, |d| d.selection)
+        root[s]
+            .and_then(def)
+            .map_or(ComdatSelection(0), |d| d.selection)
     };
 
     // Symbols: definitions, references, weak externals.
     for s in &o.symbols {
-        if s.storage_class == storage_class::WEAK_EXTERNAL
+        if s.storage_class == StorageClass::WEAK_EXTERNAL
             || (s.is_external() && matches!(s.aux, Aux::WeakExternal(_)))
         {
             if let Aux::WeakExternal(w) = s.aux {
@@ -650,7 +652,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
                 name: borrowed(&s.name),
                 kind: Kind {
                     class: Class::Absolute,
-                    selection: 0,
+                    selection: ComdatSelection(0),
                 },
                 unit: None,
             }),
@@ -658,7 +660,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
                 name: borrowed(&s.name),
                 kind: Kind {
                     class: Class::Common,
-                    selection: 0,
+                    selection: ComdatSelection(0),
                 },
                 unit: None,
             }),
@@ -724,7 +726,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
     c.side.dedup();
     mismatches.sort_unstable();
     let mut env = H128::new();
-    env.u64(u64::from(o.machine));
+    env.u64(u64::from(o.machine.0));
     env.u64(feat00.map_or(u64::MAX, u64::from));
     for m in &mismatches {
         env.bytes(m);
@@ -806,7 +808,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
     // The symbols each unit defines outside its debug sections, by unit
     // (each unit's sorted): (unit, position, value, storage class, name of
     // an external).
-    let mut defined: Vec<(u32, u32, u32, u8, &[u8])> = Vec::new();
+    let mut defined: Vec<(u32, u32, u32, StorageClass, &[u8])> = Vec::new();
     for s in &o.symbols {
         if let SectionNumber::Section(id) = s.section
             && id.index() < n
@@ -830,7 +832,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
         for u in 0..roots.len() {
             at[u + 1] += at[u];
         }
-        let mut sorted = vec![(0u32, 0u32, 0u32, 0u8, &[][..]); defined.len()];
+        let mut sorted = vec![(0u32, 0u32, 0u32, StorageClass(0), &[][..]); defined.len()];
         let mut next = at.clone();
         for d in defined {
             sorted[next[d.0 as usize]] = d;
@@ -858,8 +860,8 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
         let Some(l) = leader[r] else { continue };
         let d = def(r).unwrap_or_default();
         let mut h = H128::new();
-        h.u64(u64::from(d.selection));
-        if d.selection == comdat_select::EXACT_MATCH {
+        h.u64(u64::from(d.selection.0));
+        if d.selection == ComdatSelection::EXACT_MATCH {
             h.u64(u64::from(d.checksum));
         }
         let inside = |t: SectionId| t.index() < n && unit_of[t.index()] == Some(u as u32);
@@ -882,7 +884,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
         let mine = symbols.partition_point(|x| x.0 as usize == u);
         for &(_, p, value, class, name) in &symbols[..mine] {
             h.u64(u64::from(p) | u64::from(value) << 32);
-            h.u64(u64::from(class));
+            h.u64(u64::from(class.0));
             h.bytes(name);
         }
         symbols = &symbols[mine..];
@@ -953,7 +955,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
         let mut h = H128::new();
         // A COMDAT outside every unit (associated with a section that isn't
         // a COMDAT, or without a leader) keeps its selection.
-        h.u64(u64::from(def(s).map_or(0, |d| d.selection)));
+        h.u64(u64::from(def(s).map_or(0, |d| d.selection.0)));
         let form = Form {
             o,
             indices: &indices,
@@ -987,7 +989,7 @@ fn shapes<'d>(
 ) -> Vec<Option<usize>> {
     let mut piece_of: Vec<Option<usize>> = vec![None; o.sections.len()];
     // Each section's definition.
-    let definitions: Vec<Option<turbonop_coff::SectionDefinition>> = definition
+    let definitions: Vec<Option<turbonop_coff_object::SectionDefinition>> = definition
         .iter()
         .map(|d| d.and_then(|i| o.symbols[i].section_definition()).copied())
         .collect();
@@ -1006,7 +1008,7 @@ fn shapes<'d>(
             count += 1;
         }
         let mut h = H128::new();
-        h.u64(u64::from(d.selection));
+        h.u64(u64::from(d.selection.0));
         h.u64(count);
         h.u128(sum);
         c.units.push(Unit {
@@ -1026,7 +1028,7 @@ fn shapes<'d>(
             continue;
         }
         let mut h = H128::new();
-        h.u64(u64::from(definitions[s].map_or(0, |d| d.selection)));
+        h.u64(u64::from(definitions[s].map_or(0, |d| d.selection.0)));
         h.u128(shape(o, s, definitions[s]));
         piece_of[s] = Some(c.pieces.len());
         c.pieces.push(Piece {
@@ -1153,7 +1155,7 @@ impl Locals<'_> {
                     position.and_then(|p| p.get(s).copied()).unwrap_or(0),
                 ));
                 h.u64(u64::from(t.value));
-                h.u64(u64::from(t.storage_class));
+                h.u64(u64::from(t.storage_class.0));
                 (Local::Unit(v), h.finish() as u64)
             }
             None => {
@@ -1172,7 +1174,10 @@ impl Locals<'_> {
                             v.dedup();
                             v
                         });
-                        let size = o.sections.get(s).map_or(0, turbonop_coff::Section::size);
+                        let size = o
+                            .sections
+                            .get(s)
+                            .map_or(0, turbonop_coff_object::Section::size);
                         let end = bounds
                             .iter()
                             .copied()
@@ -1259,7 +1264,7 @@ impl Graph<'_> {
 /// name: copies of locals keep the names of the translation unit they
 /// were copied from).
 fn entry_name<'d>(s: &Symbol<'d>, structural: bool) -> Cow<'d, [u8]> {
-    if s.is_external() || s.storage_class == storage_class::WEAK_EXTERNAL {
+    if s.is_external() || s.storage_class == StorageClass::WEAK_EXTERNAL {
         Cow::Borrowed(canonical(borrowed(&s.name)))
     } else if structural {
         Cow::Borrowed(b"static")
@@ -1293,14 +1298,16 @@ impl<F: Fn(SectionId) -> bool> Form<'_, '_, F> {
         let o = self.o;
         let sec = &o.sections[s];
         let bytes = sec.bytes().get(start as usize..end as usize).unwrap_or(&[]);
-        let relocations: Vec<&turbonop_coff::Relocation> = sec
+        let relocations: Vec<&turbonop_coff_object::Relocation> = sec
             .relocations
             .iter()
             .filter(|r| r.offset >= start && r.offset < end)
             .collect();
         let mut used = bytes.iter().rposition(|&b| b != 0).map_or(0, |p| p + 1);
         for r in &relocations {
-            let width = if o.machine == 0x8664 && r.kind == 1 {
+            let width = if o.machine == Machine::AMD64
+                && r.kind == turbonop_coff::relocation::amd64::ADDR64
+            {
                 8
             } else {
                 4
@@ -1330,7 +1337,7 @@ impl<F: Fn(SectionId) -> bool> Form<'_, '_, F> {
         };
         match t.section {
             SectionNumber::Section(id) if (self.inside)(id) => {
-                h.u64(lead | 1 << 48 | u64::from(t.storage_class) << 56);
+                h.u64(lead | 1 << 48 | u64::from(t.storage_class.0) << 56);
                 match self.position {
                     Some(p) => h.u64(
                         u64::from(p.get(id.index()).copied().unwrap_or(0))
@@ -1342,7 +1349,7 @@ impl<F: Fn(SectionId) -> bool> Form<'_, '_, F> {
                     }
                 }
             }
-            _ if t.is_external() || t.storage_class == storage_class::WEAK_EXTERNAL => {
+            _ if t.is_external() || t.storage_class == StorageClass::WEAK_EXTERNAL => {
                 h.u64(lead | 2 << 48);
                 h.bytes(canonical(t.name.as_bytes()));
             }

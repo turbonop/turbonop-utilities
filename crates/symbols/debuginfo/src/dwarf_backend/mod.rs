@@ -353,7 +353,7 @@ fn debug_sections<'d>(image: &Image<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
         };
         // (A PE section's file size is padded to the file alignment: its
         // contents are its memory size's.)
-        let size = if image.pe().is_some() && s.vm_size > 0 {
+        let size = if image.coff().is_some() && s.vm_size > 0 {
             s.file_size.min(s.vm_size)
         } else {
             s.file_size
@@ -374,14 +374,18 @@ fn debug_sections<'d>(image: &Image<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
         };
         // A COFF object's (MinGW's): with its relocations applied, as a
         // linker would.
-        if let Some(pe) = image.pe()
-            && image.kind() == Kind::Object
-            && pe
+        if let Image::CoffObject(o) = image
+            && o.file()
                 .sections()
                 .get(s.index)
                 .is_some_and(|h| h.number_of_relocations.get() > 0)
         {
-            crate::decompress::coff_relocate(pe, s.index, data.to_mut());
+            crate::decompress::coff_relocate(
+                o.file(),
+                o.section_addresses(),
+                s.index,
+                data.to_mut(),
+            );
         }
         out.push((name, data));
     }

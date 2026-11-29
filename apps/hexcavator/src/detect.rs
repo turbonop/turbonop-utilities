@@ -69,15 +69,15 @@ fn describe_bitstream(data: &[u8]) -> Option<String> {
 
 /// A COFF object (or a /bigobj one, or an import object), if `data` is.
 fn describe_coff(data: &[u8]) -> Option<String> {
-    if let Ok(object) = turbonop_pe::PeFile::parse_object(data) {
+    if let Ok(object) = turbonop_coff_object::ObjectFile::parse(data) {
         let kind = if object.is_bigobj() {
             "COFF object (bigobj)"
         } else {
             "COFF object"
         };
-        return Some(format!("{kind}, {}", pe_machine(object.machine())));
+        return Some(format!("{kind}, {}", pe_machine(object.machine().0)));
     }
-    if turbonop_pe::ltcg::LtcgObject::is_ltcg(data) {
+    if turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data) {
         let machine = u16::from_le_bytes([data[6], data[7]]);
         return Some(format!(
             "Visual C++ LTCG object (/GL: the compiler's intermediate language), {}",
@@ -116,7 +116,7 @@ fn describe_mz(data: &[u8]) -> String {
 }
 
 fn pe_machine(machine: u16) -> String {
-    match turbonop_pe::consts::machine::name(machine) {
+    match turbonop_coff::Machine(machine).name() {
         Some(name) => name.to_string(),
         None => format!("machine {machine:#06x}"),
     }
@@ -188,7 +188,7 @@ mod tests {
         pe[..2].copy_from_slice(b"MZ");
         pe[0x3C] = 0x80;
         pe[0x80..0x84].copy_from_slice(b"PE\0\0");
-        pe[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        pe[0x84..0x86].copy_from_slice(&turbonop_coff::Machine::AMD64.0.to_le_bytes());
         pe[0x98..0x9A].copy_from_slice(&0x20Bu16.to_le_bytes());
         assert_eq!(describe(&pe), "PE32+ image, x64");
         assert_eq!(describe(&pe[..0x90]), "PE (no optional header) image, x64");

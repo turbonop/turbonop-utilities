@@ -1,23 +1,18 @@
 [package]
 name = "turbonop-coff"
-description = "An editable COFF object model that reads objects and writes them back byte-identically, regular and big-obj"
+description = "COFF's definitions (machines, flags, storage classes, COMDAT selections, relocation types), its on-disk structures, and zero-copy reading of what PE images and COFF objects share"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception"
+license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-memchr.workspace = true
 turbonop-core.workspace = true
-turbonop-pe.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true
-turbonop-archive.workspace = true
-turbonop-mmap.workspace = true
-turbonop-par.workspace = true

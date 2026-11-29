@@ -55,7 +55,7 @@ impl Report {
 /// universal file).
 pub fn of_file(data: &[u8]) -> Result<Report, String> {
     if data.starts_with(b"MZ") {
-        let pe = turbonop_pe::PeFile::parse_image(data).map_err(|e| e.to_string())?;
+        let pe = turbonop_pe_image::ImageFile::parse(data).map_err(|e| e.to_string())?;
         return Ok(Report {
             format: "pe",
             authenticode: authenticode::pe(&pe),

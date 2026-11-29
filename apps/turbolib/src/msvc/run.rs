@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use turbonop_archive::write::{
     Fields, Layout, MemberHeader, MemberSymbol, MemberSymbols, SizeLimit, Style, WriteError,
 };
+use turbonop_coff::Machine;
 use turbonop_fold::rewrite;
 
 /// The environment a run sees.
@@ -430,7 +431,7 @@ fn build(
     if sharing {
         crate::slots::share(&mut slots, total);
     }
-    let mut check = MachineCheck::new(opts.machine.map(options::Machine::number), flavor);
+    let mut check = MachineCheck::new(opts.machine.map(options::Machine::coff), flavor);
     let mut inputs = Vec::new();
     let mut kinds = Vec::new();
     for i in &read {
@@ -614,8 +615,8 @@ fn build(
         // in those, lib.exe warns about some of an import's names and not
         // others, which isn't modeled.)
         let ec_archive = matches!(
-            opts.machine.map(options::Machine::number),
-            Some(inputs::ARM64EC | inputs::ARM64X)
+            opts.machine.map(options::Machine::coff),
+            Some(turbonop_coff::Machine::ARM64EC | turbonop_coff::Machine::ARM64X)
         );
         let imports: Vec<Vec<Vec<u8>>> = members
             .iter()
@@ -711,13 +712,16 @@ fn build(
     let ec = match flavor {
         Flavor::Lib => {
             matches!(
-                opts.machine.map(options::Machine::number),
-                Some(inputs::ARM64EC | inputs::ARM64X)
+                opts.machine.map(options::Machine::coff),
+                Some(turbonop_coff::Machine::ARM64EC | turbonop_coff::Machine::ARM64X)
             ) || (lone
                 && turbonop_archive::Archive::parse(&read[0].data)
                     .is_ok_and(|a| a.ec_symbols().is_some()))
         }
-        Flavor::LlvmLib => matches!(check.machine, Some(inputs::ARM64EC | inputs::ARM64X)),
+        Flavor::LlvmLib => matches!(
+            check.machine,
+            Some(turbonop_coff::Machine::ARM64EC | turbonop_coff::Machine::ARM64X)
+        ),
     };
     let unfolded: Vec<Final<'_>> = members
         .iter()
@@ -1054,15 +1058,18 @@ fn build(
 /// - for x64, an ARM64 or ARM64EC member is LNK1392;
 /// - x86 and x64 members together are kept, and so is everything for
 ///   ARM64X, and for ARM64EC given by `/MACHINE`.
-fn members_for_machine(target: u16, explicit: bool, machine: Option<u16>) -> Result<bool, Diag> {
-    use inputs::{ARM64, ARM64EC, X64};
+fn members_for_machine(
+    target: Machine,
+    explicit: bool,
+    machine: Option<Machine>,
+) -> Result<bool, Diag> {
     let Some(m) = machine else {
         return Ok(true);
     };
     Ok(match target {
-        ARM64 => !matches!(m, ARM64EC | X64),
-        ARM64EC if !explicit => m != X64,
-        X64 if matches!(m, ARM64 | ARM64EC) => {
+        Machine::ARM64 => !matches!(m, Machine::ARM64EC | Machine::AMD64),
+        Machine::ARM64EC if !explicit => m != Machine::AMD64,
+        Machine::AMD64 if matches!(m, Machine::ARM64 | Machine::ARM64EC) => {
             return Err(Diag::fatal(
                 1392,
                 "Incompatible object type found. Did you mean /machine:arm64x or /machine:arm64ec?",
@@ -1533,7 +1540,7 @@ fn odr_lines(r: &rewrite::Report) -> Vec<String> {
                 "turbolib: odr:   {}: {} bytes, selection {}: {}",
                 i + 1,
                 v.size,
-                v.selection,
+                v.selection.0,
                 members.join(", ")
             ));
         }
@@ -1634,7 +1641,7 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
             out.push(format!(
                 "turbolib: select-any: {} (selection {}): {}",
                 x.names.first().map_or_else(String::new, |n| text(n)),
-                x.selection,
+                x.selection.0,
                 copies.join(", ")
             ));
         }

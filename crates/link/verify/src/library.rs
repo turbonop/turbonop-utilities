@@ -77,9 +77,8 @@ pub mod pch;
 /// in their original members (as `turbonop_fold::rewrite::alias_default`
 /// writes it): `__ImageBase` (`___ImageBase` for x86), which both linkers
 /// define in every image, so that no member defines it.
-pub fn alias_default(machine: u16) -> &'static [u8] {
-    const IMAGE_FILE_MACHINE_I386: u16 = 0x014C;
-    if machine == IMAGE_FILE_MACHINE_I386 {
+pub fn alias_default(machine: Machine) -> &'static [u8] {
+    if machine == Machine::I386 {
         b"___ImageBase"
     } else {
         b"__ImageBase"
@@ -92,14 +91,14 @@ pub fn alias_default(machine: u16) -> &'static [u8] {
 pub const LEGACY_ALIAS_DEFAULT: &[u8] = b"__turbolib$alias";
 
 /// Whether `name` is an alias default, of either form.
-fn is_alias_default(name: &[u8], machine: u16) -> bool {
+fn is_alias_default(name: &[u8], machine: Machine) -> bool {
     name == alias_default(machine) || name == LEGACY_ALIAS_DEFAULT
 }
 
 /// Whether the rewritten member's weak external `r` is the original's `o`:
 /// the same, or an alias of a library folded before whose default is now
 /// in the new form.
-fn same_weak(o: &member::Weak<'_>, r: &member::Weak<'_>, machine: u16) -> bool {
+fn same_weak(o: &member::Weak<'_>, r: &member::Weak<'_>, machine: Machine) -> bool {
     o == r
         || (o.name == r.name
             && o.search == r.search
@@ -112,6 +111,8 @@ fn same_weak(o: &member::Weak<'_>, r: &member::Weak<'_>, machine: u16) -> bool {
 /// which the members that share its types refer to as they do to anchors.
 pub const PCH_SYMBOL: &[u8] = b"__@@_PchSym_turbolib_";
 
+use turbonop_coff::{ComdatSelection, Machine};
+
 use std::borrow::Cow;
 
 use turbonop_archive::Archive;
@@ -122,7 +123,6 @@ use crate::report::{Report, show};
 use crate::shard::Sharded;
 use index::Index;
 use member::{Body, Class, Coff, Kind, RENAMED, canonical, starts_with_ignore_case};
-use turbonop_coff::comdat_select;
 
 /// What `--pull` promised about which members a link loads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -423,7 +423,7 @@ fn indexed<'s>(
                         Cow::Borrowed(&**n),
                         Kind {
                             class: Class::Import,
-                            selection: 0,
+                            selection: ComdatSelection(0),
                         },
                     )
                 })
@@ -437,7 +437,7 @@ fn indexed<'s>(
                                 Cow::Borrowed(*n),
                                 Kind {
                                     class: Class::Indexed,
-                                    selection: 0,
+                                    selection: ComdatSelection(0),
                                 },
                             )
                         })
@@ -453,7 +453,7 @@ fn indexed<'s>(
 fn name_key(u: &member::Unit, environment: u128) -> u128 {
     let mut h = H128::new();
     h.bytes(canonical(u.leader));
-    h.u64(u64::from(u.selection));
+    h.u64(u64::from(u.selection.0));
     h.u128(environment);
     h.finish()
 }
@@ -876,7 +876,7 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options) -> Report {
 fn index_names<'s>(lib: &'s Library<'_>, indexed: &'s [Indexed<'s>]) -> Definitions<'s> {
     let alias = Kind {
         class: Class::Indexed,
-        selection: 0,
+        selection: ComdatSelection(0),
     };
     Sharded::build(
         indexed,
@@ -1018,7 +1018,7 @@ fn check_member(
         }
         lost_leaders.insert(u.leader);
         rep.checked("COMDATs moved out of original members", 1);
-        if u.selection == turbonop_coff::comdat_select::NODUPLICATES {
+        if u.selection == turbonop_coff::ComdatSelection::NODUPLICATES {
             rep.fail("strong (NODUPLICATES) COMDATs moved", || {
                 format!("{}: {}", name(), show(u.leader))
             });
@@ -1030,9 +1030,11 @@ fn check_member(
                 let allowed = |&&(j, size, checksum): &&(usize, u32, u32)| {
                     synthesized.binary_search(&j).is_ok()
                         && match u.selection {
-                            comdat_select::SAME_SIZE => size == u.size,
-                            comdat_select::EXACT_MATCH => size == u.size && checksum == u.checksum,
-                            comdat_select::LARGEST => size >= u.size,
+                            ComdatSelection::SAME_SIZE => size == u.size,
+                            ComdatSelection::EXACT_MATCH => {
+                                size == u.size && checksum == u.checksum
+                            }
+                            ComdatSelection::LARGEST => size >= u.size,
                             _ => true,
                         }
                 };
@@ -1316,7 +1318,7 @@ impl<'n, 'd> Names<'n, 'd> {
 fn check_moved(
     d: &member::Definition<'_>,
     s: &NameState<'_, '_>,
-    machine: u16,
+    machine: Machine,
     synthesized: &[usize],
     lost_units: &[bool],
     facts: &Facts<'_>,

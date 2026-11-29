@@ -39,8 +39,8 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use turbonop_archive::symbols::{ec_demangle, ec_mangle};
-use turbonop_pe::consts::machine;
-use turbonop_pe::import_object::{ImportNameType, ImportType};
+use turbonop_coff::Machine;
+use turbonop_coff_object::import_object::{ImportNameType, ImportType};
 
 use crate::{Export, ExportKind};
 
@@ -220,7 +220,7 @@ fn exported_by(symbol: &[u8], name_type: ImportNameType) -> &[u8] {
 /// order, each symbol once.
 pub fn resolve<'a>(
     exports: &[(Export<'a>, Origin)],
-    machine: u16,
+    machine: Machine,
     objects: Option<&Definitions<'a>>,
 ) -> Result<Vec<Resolved<'a>>, Vec<Unresolved<'a>>> {
     resolve_with_holes(exports, machine, objects).map(|(r, _)| r)
@@ -231,13 +231,13 @@ pub fn resolve<'a>(
 /// `PRIVATE` exports not counted, the empty places counted).
 pub fn resolve_with_holes<'a>(
     exports: &[(Export<'a>, Origin)],
-    machine: u16,
+    machine: Machine,
     objects: Option<&Definitions<'a>>,
 ) -> Result<(Vec<Resolved<'a>>, Vec<usize>), Vec<Unresolved<'a>>> {
     let mut holes = Vec::new();
     let mut listed = 0;
-    let x86 = machine == machine::I386;
-    let ec = machine == machine::ARM64EC;
+    let x86 = machine == Machine::I386;
+    let ec = machine == Machine::ARM64EC;
     let mut out: Vec<Resolved<'a>> = Vec::with_capacity(exports.len());
     let mut errors = Vec::new();
     let mut seen_names: alloc::collections::BTreeSet<&[u8]> = alloc::collections::BTreeSet::new();

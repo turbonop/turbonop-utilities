@@ -307,7 +307,7 @@ fn command(args: &[String]) -> ExitCode {
 /// its Rich header names, its certificates, overlay, and bound imports.
 /// A COFF object's: its sections and symbols, and whether it has DWARF
 /// (clang's, or MinGW's) or CodeView.
-fn coff_details(o: &turbonop_pe::PeFile<'_>) -> Vec<String> {
+fn coff_details(o: &turbonop_coff_object::ObjectFile<'_>) -> Vec<String> {
     let names: Vec<&[u8]> = o.sections().iter().map(|s| o.section_name(s)).collect();
     let symbols = o.symbols().ok().flatten().map_or(0, |t| t.len());
     let mut out = vec![format!("{} sections, {symbols} symbols", names.len())];
@@ -436,7 +436,7 @@ fn embedded_bitcode(data: &[u8]) -> Vec<String> {
         .collect()
 }
 
-fn ltcg_details(o: &turbonop_pe::ltcg::LtcgObject<'_>) -> Vec<String> {
+fn ltcg_details(o: &turbonop_coff_object::ltcg::LtcgObject<'_>) -> Vec<String> {
     let mut out = Vec::new();
     if let Ok(g) = o.globals() {
         let defined = g
@@ -457,8 +457,8 @@ fn ltcg_details(o: &turbonop_pe::ltcg::LtcgObject<'_>) -> Vec<String> {
     out
 }
 
-fn pe_details(pe: &turbonop_pe::PeFile<'_>) -> Vec<String> {
-    use turbonop_pe::extras::{
+fn pe_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
+    use turbonop_pe_image::extras::{
         COMIMAGE_FLAGS_32BITREQUIRED, COMIMAGE_FLAGS_ILONLY, COMIMAGE_FLAGS_STRONGNAMESIGNED,
     };
     let mut out = Vec::new();
@@ -518,7 +518,7 @@ fn pe_details(pe: &turbonop_pe::PeFile<'_>) -> Vec<String> {
 /// What `hexcavator info` adds for a managed image: the assembly (or
 /// module), its references, its metadata tables' row counts, and a
 /// ReadyToRun header.
-fn clr_details(pe: &turbonop_pe::PeFile<'_>) -> Vec<String> {
+fn clr_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
     use turbonop_clr::TableId;
     let cli = match turbonop_clr::CliImage::parse(pe) {
         Ok(Some(c)) => c,
@@ -831,7 +831,7 @@ fn info_json(path: &str) -> serde_json::Value {
     let coff = image.is_none() && size::is_object_input(data);
     let format = match &image {
         _ if archive => "archive",
-        Some(turbonop_image::Image::Pe(_)) => "pe",
+        Some(turbonop_image::Image::Pe(_) | turbonop_image::Image::CoffObject(_)) => "pe",
         Some(turbonop_image::Image::Elf(_)) => "elf",
         Some(turbonop_image::Image::MachO(_)) => "macho",
         Some(turbonop_image::Image::Wasm(_)) => "wasm",
@@ -1038,7 +1038,7 @@ fn info(args: &[String]) -> ExitCode {
                     for line in bitcode_details(&map) {
                         let _ = writeln!(out, "  {line}");
                     }
-                } else if let Ok(pe) = turbonop_pe::PeFile::parse_image(&map) {
+                } else if let Ok(pe) = turbonop_pe_image::ImageFile::parse(&map) {
                     for line in pe_details(&pe) {
                         let _ = writeln!(out, "  {line}");
                     }
@@ -1054,11 +1054,11 @@ fn info(args: &[String]) -> ExitCode {
                     for line in wasm_details(&m) {
                         let _ = writeln!(out, "  {line}");
                     }
-                } else if let Ok(o) = turbonop_pe::ltcg::LtcgObject::parse(&map) {
+                } else if let Ok(o) = turbonop_coff_object::ltcg::LtcgObject::parse(&map) {
                     for line in ltcg_details(&o) {
                         let _ = writeln!(out, "  {line}");
                     }
-                } else if let Ok(o) = turbonop_pe::PeFile::parse_object(&map) {
+                } else if let Ok(o) = turbonop_coff_object::ObjectFile::parse(&map) {
                     for line in coff_details(&o) {
                         let _ = writeln!(out, "  {line}");
                     }

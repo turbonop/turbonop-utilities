@@ -1,4 +1,4 @@
-// Inputs for turbonop-coff's tests (see ..\model.cmd): COMDATs and their
+// Inputs for turbonop-coff-object's tests (see ..\model.cmd): COMDATs and their
 // associative sections, statics, uninitialized data, and a selectany
 // variable, in as few bytes as the compilers allow.
 

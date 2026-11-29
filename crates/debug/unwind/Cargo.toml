@@ -19,7 +19,7 @@ turbonop-dwarf.workspace = true
 turbonop-elf.workspace = true
 turbonop-image.workspace = true
 turbonop-macho.workspace = true
-turbonop-pe.workspace = true
+turbonop-pe-image.workspace = true
 
 [lints]
 workspace = true

@@ -58,7 +58,7 @@ fn is_coff_object(p: &Path, d: &[u8]) -> bool {
     p.extension().is_some_and(|e| e == "obj") && !starts(d, b"MZ")
 }
 fn is_ltcg(_: &Path, d: &[u8]) -> bool {
-    turbonop_pe::ltcg::LtcgObject::is_ltcg(d)
+    turbonop_coff_object::ltcg::LtcgObject::is_ltcg(d)
 }
 fn is_archive(_: &Path, d: &[u8]) -> bool {
     starts(d, b"!<arch>\n") || starts(d, b"!<thin>\n")
@@ -88,7 +88,7 @@ fn is_clr(_: &Path, d: &[u8]) -> bool {
     // Managed PE images (a CLI header) and portable PDBs.
     starts(d, b"BSJB")
         || (starts(d, b"MZ")
-            && turbonop_pe::PeFile::parse_image(d).is_ok_and(|pe| pe.clr().is_some()))
+            && turbonop_pe_image::ImageFile::parse(d).is_ok_and(|pe| pe.clr().is_some()))
 }
 fn is_wasm(_: &Path, d: &[u8]) -> bool {
     starts(d, b"\0asm")
@@ -229,7 +229,7 @@ fn coff(data: &[u8], s: &Scratch) {
 }
 
 fn ltcg(data: &[u8], s: &Scratch) {
-    if let Ok(o) = turbonop_pe::ltcg::LtcgObject::parse(data) {
+    if let Ok(o) = turbonop_coff_object::ltcg::LtcgObject::parse(data) {
         let _ = o.backend_args();
         let _ = o.compiler();
         let _ = o.globals();

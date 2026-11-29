@@ -20,9 +20,11 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
+use turbonop_coff::Coff;
+use turbonop_coff_object::ObjectFile;
 use turbonop_mmap::Mmap;
 use turbonop_mz::{MzFile, NewHeaderKind};
-use turbonop_pe::PeFile;
+use turbonop_pe_image::ImageFile;
 
 /// `name` undecorated as dumpbin shows it (without `__ptr64`), if it is a
 /// decorated C++ name (or the import thunk of one).
@@ -280,7 +282,7 @@ fn dump_files(out: &mut dyn Write, options: &Options, paths: &[&str]) -> io::Res
         || paths.iter().all(|p| {
             Mmap::open(p).is_ok_and(|m| {
                 readobj_file(options, p, &m).is_none()
-                    && !turbonop_pe::ltcg::LtcgObject::is_ltcg(&m)
+                    && !turbonop_coff_object::ltcg::LtcgObject::is_ltcg(&m)
             })
         })
     {
@@ -389,6 +391,31 @@ fn readobj_bytes(
     None
 }
 
+/// A file `dump` shows as dumpbin does: a PE image or a COFF object.
+#[derive(Clone, Copy)]
+pub enum Dumped<'a, 'data> {
+    Image(&'a ImageFile<'data>),
+    Object(&'a ObjectFile<'data>),
+}
+
+impl<'a, 'data> Dumped<'a, 'data> {
+    /// What both have: the headers, sections, and symbols.
+    pub fn coff(self) -> &'a Coff<'data> {
+        match self {
+            Dumped::Image(i) => i.coff(),
+            Dumped::Object(o) => o.coff(),
+        }
+    }
+
+    /// The image, if it is one.
+    pub fn image(self) -> Option<&'a ImageFile<'data>> {
+        match self {
+            Dumped::Image(i) => Some(i),
+            Dumped::Object(_) => None,
+        }
+    }
+}
+
 /// Dumps one file. The outer result is an output error; the inner one is a
 /// problem with the file.
 fn dump_file(
@@ -400,19 +427,19 @@ fn dump_file(
 ) -> io::Result<Result<(), String>> {
     if let Ok(mz) = MzFile::parse(data) {
         return match mz.new_header().map(|h| h.kind) {
-            Some(NewHeaderKind::Pe) => match PeFile::parse_image(data) {
-                Ok(file) => pe::dump(out, options, path, &file, summary).map(Ok),
+            Some(NewHeaderKind::Pe) => match ImageFile::parse(data) {
+                Ok(file) => pe::dump(out, options, path, Dumped::Image(&file), summary).map(Ok),
                 Err(e) => Ok(Err(e.to_string())),
             },
             _ => dos::dump(out, options, &mz).map(Ok),
         };
     }
-    if turbonop_pe::ltcg::LtcgObject::is_ltcg(data) {
+    if turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data) {
         return ltcg_header(out, options, data).map(Ok);
     }
-    match PeFile::parse_object(data) {
-        Ok(file) if turbonop_pe::consts::machine::name(file.machine()).is_some() => {
-            pe::dump(out, options, path, &file, summary).map(Ok)
+    match ObjectFile::parse(data) {
+        Ok(file) if file.machine().name().is_some() => {
+            pe::dump(out, options, path, Dumped::Object(&file), summary).map(Ok)
         }
         Ok(_) | Err(_) => Ok(Err("unrecognized file format".to_string())),
     }
@@ -445,7 +472,7 @@ ANON OBJECT HEADER VALUES"
     writeln!(
         out,
         "{machine:16X} machine ({})",
-        turbonop_pe::consts::machine::name(machine).unwrap_or("Unknown")
+        turbonop_coff::Machine(machine).name().unwrap_or("Unknown")
     )?;
     writeln!(out, "{stamp:16X} time date stamp{date}")?;
     writeln!(

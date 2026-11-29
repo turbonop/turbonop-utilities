@@ -57,6 +57,7 @@ impl<'data> Image<'data> {
     pub fn import_slots(&self) -> Vec<ImportSlot<'data>> {
         let mut out = match self {
             Image::Pe(pe) => pe_slots(pe),
+            Image::CoffObject(_) => Vec::new(),
             Image::Elf(elf) => elf_slots(elf),
             Image::MachO(m) => macho_slots(m),
             // (A module's imports are functions and globals by index, not
@@ -69,20 +70,10 @@ impl<'data> Image<'data> {
     }
 }
 
-fn pe_slots<'data>(pe: &turbonop_pe::PeFile<'data>) -> Vec<ImportSlot<'data>> {
-    use turbonop_pe::imports::ImportName;
+fn pe_slots<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<ImportSlot<'data>> {
+    use turbonop_pe_image::imports::ImportName;
     let mut out = Vec::new();
-    if pe.kind() == turbonop_pe::FileKind::Object {
-        return out;
-    }
-    let width = if pe
-        .optional_header()
-        .is_some_and(turbonop_pe::OptionalHeader::is_64)
-    {
-        8
-    } else {
-        4
-    };
+    let width = if pe.optional_header().is_64() { 8 } else { 4 };
     let imported = |i: ImportName<'data>| match i {
         ImportName::Name { name, .. } => Imported::Name(name),
         ImportName::Ordinal(o) => Imported::Ordinal(o),

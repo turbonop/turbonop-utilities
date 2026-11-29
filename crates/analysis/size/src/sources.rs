@@ -10,8 +10,8 @@
 //! label, with section names written `[section .text]`, as bloaty does.
 
 use turbonop_image::Image;
-use turbonop_pe::PeFile;
-use turbonop_pe::consts::directory;
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::consts::directory;
 
 use crate::Model;
 use crate::rangemap::{DualMap, Entry, Label, Labels, RangeMap};
@@ -377,7 +377,7 @@ pub struct Inputs<'a> {
 }
 
 /// The base map of a PE image.
-pub fn pe_base(pe: &PeFile<'_>, labels: &mut Labels) -> DualMap {
+pub fn pe_base(pe: &ImageFile<'_>, labels: &mut Labels) -> DualMap {
     let data = pe.data();
     let len = data.len() as u64;
     let clamp = |start: u64, size: u64| -> (u64, u64) {
@@ -386,9 +386,7 @@ pub fn pe_base(pe: &PeFile<'_>, labels: &mut Labels) -> DualMap {
     };
     let mut base = DualMap::default();
     // The headers are loaded at the image's base, byte for byte.
-    let headers = pe
-        .optional_header()
-        .map_or(0, |h| u64::from(h.size_of_headers()));
+    let headers = u64::from(pe.optional_header().size_of_headers());
     let table =
         pe.file_header_offset() + 20 + u64::from(pe.file_header().size_of_optional_header.get());
     let table_size = 40 * pe.sections().len() as u64;
@@ -454,7 +452,7 @@ pub fn pe_base(pe: &PeFile<'_>, labels: &mut Labels) -> DualMap {
 }
 
 /// Header structures, for the symbols source.
-fn pe_header_symbols(pe: &PeFile<'_>, labels: &mut Labels, out: &mut DualMap, base: &DualMap) {
+fn pe_header_symbols(pe: &ImageFile<'_>, labels: &mut Labels, out: &mut DualMap, base: &DualMap) {
     let data_len = pe.data().len() as u64;
     let nt = pe.file_header_offset().saturating_sub(4);
     let optional = pe.file_header_offset() + 20;
@@ -467,10 +465,8 @@ fn pe_header_symbols(pe: &PeFile<'_>, labels: &mut Labels, out: &mut DualMap, ba
             out.add_file(start, end, l, base);
         }
     };
-    if pe.mz().is_some() {
-        add(0, 64, "[DOS Header]");
-        add(64, nt, "[DOS Stub]");
-    }
+    add(0, 64, "[DOS Header]");
+    add(64, nt, "[DOS Stub]");
     add(nt, optional, "[PE File Header]");
     let dirs_start = (optional + optional_size).saturating_sub(directories);
     add(optional, dirs_start, "[PE Optional Header]");
@@ -547,7 +543,7 @@ fn fill(labels: &mut Labels, map: &mut DualMap, base: &DualMap) {
 /// literal loads) code; x86's references are absolute addresses, which
 /// the base relocations say better (as ELF's x86 is left).
 fn pe_references(
-    pe: &PeFile<'_>,
+    pe: &ImageFile<'_>,
     symbols: &[Symbol],
     model: Option<&Model>,
     map: &mut DualMap,
@@ -555,10 +551,10 @@ fn pe_references(
 ) {
     use crate::disasm::Arch;
     use crate::symbols::SymbolKind;
-    use turbonop_pe::consts::machine;
+    use turbonop_coff::Machine;
     let arch = match pe.machine() {
-        machine::AMD64 => Arch::X64,
-        machine::ARM64 => Arch::Arm64,
+        Machine::AMD64 => Arch::X64,
+        Machine::ARM64 => Arch::Arm64,
         _ => return,
     };
     let loaded: Vec<(u64, u64)> = pe

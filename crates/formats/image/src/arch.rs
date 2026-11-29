@@ -2,7 +2,7 @@
 //! `turbonop-core`), and how an image mixes code of several (Windows'
 //! hybrid images).
 
-use turbonop_pe::consts::machine;
+use turbonop_coff::Machine;
 
 pub use turbonop_core::Arch;
 
@@ -21,17 +21,18 @@ pub enum Hybrid {
 }
 
 impl Hybrid {
-    /// The hybrid a COFF machine value names, if any.
-    pub fn from_coff_machine(value: u16) -> Option<Self> {
-        match value {
-            machine::ARM64EC => Some(Hybrid::Arm64Ec),
-            machine::ARM64X => Some(Hybrid::Arm64X),
-            machine::CHPE_X86 => Some(Hybrid::Chpe),
+    /// The hybrid a COFF machine names, if any.
+    pub fn from_coff_machine(machine: Machine) -> Option<Self> {
+        match machine {
+            Machine::ARM64EC => Some(Hybrid::Arm64Ec),
+            Machine::ARM64X => Some(Hybrid::Arm64X),
+            Machine::CHPE_X86 => Some(Hybrid::Chpe),
             _ => None,
         }
     }
 
-    /// Its usual short name (`arm64ec`, `arm64x`, `chpe`).
+    /// Its usual short name (`arm64ec`, `arm64x`, `chpe`), as
+    /// [`Machine::short_name`] has it.
     pub fn name(self) -> &'static str {
         match self {
             Hybrid::Arm64Ec => "arm64ec",
@@ -41,65 +42,24 @@ impl Hybrid {
     }
 }
 
-/// A COFF machine value as a short name: the hybrid's (`arm64ec`), else
-/// the architecture's (`x64`), else the machine's own name (`R4000`), else
-/// `unknown`.
-pub fn coff_machine_name(value: u16) -> &'static str {
-    if let Some(h) = Hybrid::from_coff_machine(value) {
-        return h.name();
-    }
-    match machine::arch(value) {
-        Arch::Unknown => match machine::name(value) {
-            Some(name) if value != machine::UNKNOWN => name,
-            _ => "unknown",
-        },
-        arch => arch.name(),
-    }
-}
-
-/// Whether a COFF machine value is one we know (an object's only magic).
-pub fn is_known_coff_machine(value: u16) -> bool {
-    value != machine::UNKNOWN && machine::name(value).is_some()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn coff_machines() {
-        assert_eq!(machine::arch(machine::AMD64), Arch::X64);
-        assert_eq!(machine::arch(machine::I386), Arch::X86);
-        assert_eq!(machine::arch(machine::ARMNT), Arch::Arm);
-        assert_eq!(machine::arch(machine::THUMB), Arch::Arm);
-        assert_eq!(machine::arch(machine::ARM), Arch::Arm);
-        assert_eq!(machine::arch(machine::ARM64), Arch::Arm64);
-        assert_eq!(machine::arch(machine::ARM64EC), Arch::Arm64);
-        assert_eq!(machine::arch(machine::ARM64X), Arch::Arm64);
-        assert_eq!(machine::arch(machine::RISCV64), Arch::RiscV64);
-        assert_eq!(machine::arch(0x1234), Arch::Unknown);
+    fn hybrids() {
         assert_eq!(
-            Hybrid::from_coff_machine(machine::ARM64EC),
+            Hybrid::from_coff_machine(Machine::ARM64EC),
             Some(Hybrid::Arm64Ec)
         );
         assert_eq!(
-            Hybrid::from_coff_machine(machine::ARM64X),
+            Hybrid::from_coff_machine(Machine::ARM64X),
             Some(Hybrid::Arm64X)
         );
-        assert_eq!(Hybrid::from_coff_machine(machine::ARM64), None);
-    }
-
-    #[test]
-    fn names() {
-        assert_eq!(coff_machine_name(machine::AMD64), "x64");
-        assert_eq!(coff_machine_name(machine::ARM64EC), "arm64ec");
-        assert_eq!(coff_machine_name(machine::RISCV64), "riscv64");
-        assert_eq!(coff_machine_name(machine::R4000), "mips");
-        assert_eq!(coff_machine_name(machine::CEE), "CEE");
-        assert_eq!(coff_machine_name(machine::UNKNOWN), "unknown");
-        assert_eq!(coff_machine_name(0x1234), "unknown");
-        assert!(is_known_coff_machine(machine::RISCV64));
-        assert!(!is_known_coff_machine(machine::UNKNOWN));
-        assert!(!is_known_coff_machine(0x1234));
+        assert_eq!(Hybrid::from_coff_machine(Machine::ARM64), None);
+        for machine in [Machine::ARM64EC, Machine::ARM64X, Machine::CHPE_X86] {
+            let hybrid = Hybrid::from_coff_machine(machine).unwrap();
+            assert_eq!(hybrid.name(), machine.short_name());
+        }
     }
 }

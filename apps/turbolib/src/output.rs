@@ -26,7 +26,7 @@ use turbonop_archive::write::Layout;
 
 /// A member to write: its bytes, and the pieces those leave out (each one's
 /// offset in the member, and its bytes, in order; see
-/// `turbonop_coff::Skeleton`).
+/// `turbonop_coff_object::Skeleton`).
 #[derive(Clone, Copy, Debug)]
 pub struct Bytes<'a> {
     pub data: &'a [u8],
@@ -402,7 +402,7 @@ pub fn write_beside(
     for (i, m) in members.iter().enumerate() {
         misplaced |= at != layout.offset(i);
         pieces.push(&headers[i]);
-        pieces.extend(turbonop_coff::skeleton_parts(m.data, m.holes));
+        pieces.extend(turbonop_coff_object::skeleton_parts(m.data, m.holes));
         if m.len() & 1 == 1 {
             pieces.push(&pad);
         }

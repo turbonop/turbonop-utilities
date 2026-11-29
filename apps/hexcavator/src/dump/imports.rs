@@ -3,19 +3,17 @@
 use std::io::{self, Write};
 
 use turbonop_core::Rva;
-use turbonop_pe::PeFile;
-use turbonop_pe::exports::ExportTarget;
-use turbonop_pe::imports::ImportName;
-use turbonop_pe::reloc::base_reloc;
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::exports::ExportTarget;
+use turbonop_pe_image::imports::ImportName;
+use turbonop_pe_image::reloc::base_reloc;
 
 fn lossy(b: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(b)
 }
 
-pub fn static_imports(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
-    let Some(header) = file.optional_header() else {
-        return Ok(());
-    };
+pub fn static_imports(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> {
+    let header = file.optional_header();
     let is_64 = header.is_64();
     let base = header.image_base().get();
     let va = |rva: u32| {
@@ -66,10 +64,8 @@ pub fn static_imports(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> 
     Ok(())
 }
 
-pub fn delay_imports(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
-    let Some(header) = file.optional_header() else {
-        return Ok(());
-    };
+pub fn delay_imports(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> {
+    let header = file.optional_header();
     let is_64 = header.is_64();
     let base = header.image_base().get();
     let va = |rva: u32| {
@@ -149,7 +145,7 @@ pub fn delay_imports(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
     Ok(())
 }
 
-pub fn exports(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
+pub fn exports(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> {
     let Some(exports) = file.exports() else {
         return Ok(());
     };
@@ -161,7 +157,7 @@ pub fn exports(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
     )?;
     writeln!(out, "    {:08X} characteristics", d.characteristics.get())?;
     let stamp = d.time_date_stamp.get();
-    let date = super::pe::stamp_date(file, stamp);
+    let date = super::pe::stamp_date(super::Dumped::Image(file), stamp);
     writeln!(out, "    {stamp:8X} time date stamp{date}")?;
     let version = format!("{}.{:02}", d.major_version.get(), d.minor_version.get());
     writeln!(out, "    {version:>8} version")?;
@@ -209,8 +205,8 @@ fn reloc_name(kind: u8) -> Option<&'static str> {
     })
 }
 
-pub fn relocations(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
-    let Some(dir) = file.data_directory(turbonop_pe::consts::directory::BASERELOC) else {
+pub fn relocations(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> {
+    let Some(dir) = file.data_directory(turbonop_pe_image::consts::directory::BASERELOC) else {
         return Ok(());
     };
     let rva = dir.virtual_address.get();
@@ -273,7 +269,11 @@ pub fn relocations(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
 }
 
 /// An object section's COFF relocations.
-pub fn object_relocations(out: &mut dyn Write, file: &PeFile<'_>, index: usize) -> io::Result<()> {
+pub fn object_relocations(
+    out: &mut dyn Write,
+    file: &turbonop_coff_object::ObjectFile<'_>,
+    index: usize,
+) -> io::Result<()> {
     let section = &file.sections()[index];
     let relocs = file.section_relocations(section);
     if relocs.is_empty() {
@@ -305,9 +305,9 @@ pub fn object_relocations(out: &mut dyn Write, file: &PeFile<'_>, index: usize) 
     for r in relocs {
         let offset = r.virtual_address.get();
         let kind = r.kind.get();
-        let name = turbonop_pe::reloc::coff_reloc_name(machine, kind)
+        let name = turbonop_coff::relocation::name(machine, kind)
             .map_or_else(|| format!("{kind:X}"), str::to_string);
-        let size = turbonop_pe::reloc::coff_reloc_size(machine, kind);
+        let size = turbonop_coff::relocation::size(machine, kind);
         let at = offset as usize;
         let applied = match data.get(at..at + size) {
             Some(b) if size == 8 => {

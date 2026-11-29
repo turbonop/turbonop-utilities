@@ -24,17 +24,7 @@ enum Target {
     None,
 }
 
-/// x64 relocation types (`IMAGE_REL_AMD64_*`).
-mod amd64 {
-    pub const ABSOLUTE: u16 = 0;
-    pub const ADDR64: u16 = 1;
-    pub const ADDR32: u16 = 2;
-    pub const ADDR32NB: u16 = 3;
-    pub const REL32: u16 = 4;
-    pub const REL32_5: u16 = 9;
-    pub const SECTION: u16 = 0xA;
-    pub const SECREL: u16 = 0xB;
-}
+use turbonop_coff::relocation::amd64;
 
 /// What the writer needs to find targets.
 pub struct Image<'a> {
@@ -959,7 +949,7 @@ impl<'a> Image<'a> {
 
         // The file header.
         let sections = &self.l.sections;
-        w.u16(machine.number());
+        w.u16(machine.coff().0);
         w.u16(u16::try_from(sections.len()).unwrap_or(u16::MAX));
         w.u32(timestamp(c));
         w.u32(0);

@@ -558,7 +558,12 @@ mod imp {
             let token = Box::leak(vec![0u8; 4096].into_boxed_slice()).as_ptr() as u64;
             let mut file = std::ptr::null_mut();
             let mut flags = 0u32;
-            let machine: u16 = if self.files.is_empty() { 0 } else { 0x8664 };
+            let machine = if self.files.is_empty() {
+                turbonop_coff::Machine::UNKNOWN
+            } else {
+                turbonop_coff::Machine::AMD64
+            }
+            .0;
             // SAFETY: IObjFileForFile2 (slot 11): (WCHAR* path, WORD
             // machine, DWORD offset, DWORD size, ULONGLONG token, kind,
             // IObjFile2**, DWORD* flags), as link.exe calls it.
@@ -975,7 +980,7 @@ mod imp {
         let total = u32::try_from(strings.len()).unwrap_or(0);
         strings[..4].copy_from_slice(&total.to_le_bytes());
         let mut file = Vec::new();
-        file.extend_from_slice(&0x8664u16.to_le_bytes());
+        file.extend_from_slice(&turbonop_coff::Machine::AMD64.0.to_le_bytes());
         file.extend_from_slice(&u16::try_from(nsec).unwrap_or(0).to_le_bytes());
         file.extend_from_slice(&0u32.to_le_bytes());
         file.extend_from_slice(&u32::try_from(at).unwrap_or(0).to_le_bytes());

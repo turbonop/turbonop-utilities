@@ -8,7 +8,7 @@
 //! A linked image's section can hold several modules' bitcode back to
 //! back: each is found.
 
-use turbonop_coff::FileKind;
+use turbonop_coff::{FileKind, Machine};
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
@@ -61,8 +61,18 @@ const BITCODE_SECTIONS: &[&[u8]] = &[b".llvmbc", b".llvm.lto"];
 const COMMAND_SECTION: &[u8] = b".llvmcmd";
 
 /// COFF machines: objects of others aren't taken for COFF.
-const COFF_MACHINES: &[u16] = &[
-    0x014C, 0x8664, 0xAA64, 0x01C4, 0xA641, 0xA64E, 0x01C0, 0x0200, 0x5032, 0x5064, 0x5128,
+const COFF_MACHINES: &[Machine] = &[
+    Machine::I386,
+    Machine::AMD64,
+    Machine::ARM64,
+    Machine::ARMNT,
+    Machine::ARM64EC,
+    Machine::ARM64X,
+    Machine::ARM,
+    Machine::IA64,
+    Machine::RISCV32,
+    Machine::RISCV64,
+    Machine::RISCV128,
 ];
 
 /// A regular archive's files (its tables left out): each one's name (GNU's
@@ -338,7 +348,7 @@ impl<'d> Finder<'d> {
         let coff = match turbonop_coff::file_kind(data) {
             Some(FileKind::BigObj) => true,
             Some(FileKind::Object) => {
-                u16_le_at(data, 0).is_some_and(|m| COFF_MACHINES.contains(&m))
+                u16_le_at(data, 0).is_some_and(|m| COFF_MACHINES.contains(&Machine(m)))
                     && u16_le_at(data, 16) == Some(0)
             }
             _ => false,

@@ -1083,7 +1083,8 @@ pub fn build(
             .config
             .machine
             .unwrap_or(crate::config::Machine::X64)
-            .number(),
+            .coff()
+            .0,
         age: 1,
         signature: crate::write::timestamp(&r.config),
         merged,

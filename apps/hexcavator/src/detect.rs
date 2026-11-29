@@ -188,7 +188,7 @@ mod tests {
         pe[..2].copy_from_slice(b"MZ");
         pe[0x3C] = 0x80;
         pe[0x80..0x84].copy_from_slice(b"PE\0\0");
-        pe[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        pe[0x84..0x86].copy_from_slice(&turbonop_coff::Machine::AMD64.0.to_le_bytes());
         pe[0x98..0x9A].copy_from_slice(&0x20Bu16.to_le_bytes());
         assert_eq!(describe(&pe), "PE32+ image, x64");
         assert_eq!(describe(&pe[..0x90]), "PE (no optional header) image, x64");

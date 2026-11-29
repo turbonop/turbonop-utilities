@@ -40,10 +40,17 @@ pub(crate) fn image(is64: bool, contents: &[u8], directories: &[(usize, u32, u32
     let mut b = Buf::default();
     b.bytes(0, b"MZ").u32(0x3C, 0x80).bytes(0x80, b"PE\0\0");
     let optional_size: u16 = if is64 { 0xF0 } else { 0xE0 };
-    b.u16(0x84, if is64 { 0x8664 } else { 0x14C })
-        .u16(0x86, 1)
-        .u16(0x94, optional_size)
-        .u16(0x96, 0x2102);
+    b.u16(
+        0x84,
+        if is64 {
+            turbonop_coff::Machine::AMD64.0
+        } else {
+            turbonop_coff::Machine::I386.0
+        },
+    )
+    .u16(0x86, 1)
+    .u16(0x94, optional_size)
+    .u16(0x96, 0x2102);
     let o = 0x98;
     // Fields after the image base move by 4 in PE32 (no base of data,
     // 8-byte stack and heap sizes in PE32+).

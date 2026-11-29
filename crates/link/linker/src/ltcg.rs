@@ -449,7 +449,7 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
     let total = u32::try_from(strings.len()).unwrap_or(0);
     strings[..4].copy_from_slice(&total.to_le_bytes());
     let mut o = Vec::new();
-    o.extend_from_slice(&0x8664u16.to_le_bytes());
+    o.extend_from_slice(&turbonop_coff::Machine::AMD64.0.to_le_bytes());
     o.extend_from_slice(&u16::try_from(nsec).unwrap_or(0).to_le_bytes());
     o.extend_from_slice(&0u32.to_le_bytes());
     let symbols_at = headers_size + object.directives.len();

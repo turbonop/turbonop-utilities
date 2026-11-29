@@ -596,8 +596,10 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         let coff = data.len() >= 20
             && data[16..18] == [0, 0]
             && matches!(
-                u16::from_le_bytes([data[0], data[1]]),
-                0x014C | 0x8664 | 0xAA64
+                turbonop_coff::Machine(u16::from_le_bytes([data[0], data[1]])),
+                turbonop_coff::Machine::I386
+                    | turbonop_coff::Machine::AMD64
+                    | turbonop_coff::Machine::ARM64
             );
         p.opaque = data.starts_with(b"BC\xC0\xDE")
             || data.starts_with(b"\0asm")

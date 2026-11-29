@@ -102,7 +102,7 @@ fn check(file: &str) {
     );
     let elf = Elf::parse(&data).unwrap();
     // (An object has no program headers to read.)
-    let image = ImageFile::new(elf.clone()).ok();
+    let image = ImageFile::of(&elf);
     let h = elf.header();
     let class = match elf.class() {
         Class::Elf32 => "32-bit (0x1)",

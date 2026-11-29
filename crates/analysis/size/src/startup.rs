@@ -219,8 +219,8 @@ fn elf_startup(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>, x: &Xref) -> Star
     use crate::loader_lists::{List, When};
     let h = elf.header();
     let library = h.kind == FileKind::SharedObject
-        && !turbonop_elf_image::ImageFile::new(elf.clone())
-            .is_ok_and(|i| i.segments().iter().any(|s| s.kind == SegmentType::INTERP));
+        && !turbonop_elf_image::ImageFile::of(elf)
+            .is_some_and(|i| i.segments().iter().any(|s| s.kind == SegmentType::INTERP));
     // (Thumb functions' addresses have their low bit set.)
     let code = |v: u64| if h.machine == Machine::ARM { v & !1 } else { v };
     let lists = crate::loader_lists::lists(image);

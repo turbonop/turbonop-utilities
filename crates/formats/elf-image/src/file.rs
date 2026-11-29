@@ -60,6 +60,14 @@ impl<'data> ImageFile<'data> {
         Ok(Self { elf, segments })
     }
 
+    /// The image `elf` is (its section headers copied), unless it is a
+    /// relocatable object: for code that holds the shared view.
+    pub fn of(elf: &Elf<'data>) -> Option<Self> {
+        (elf.header().kind != FileKind::Relocatable)
+            .then(|| Self::new(elf.clone()).ok())
+            .flatten()
+    }
+
     /// What it shares with every ELF file: its header, sections, symbols,
     /// and notes.
     #[inline]

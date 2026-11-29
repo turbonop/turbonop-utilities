@@ -646,7 +646,7 @@ fn elf_details(e: &turbonop_elf::Elf<'_>) -> Vec<String> {
     let mut out = Vec::new();
     // (What it has as an image: an object has no segments or dynamic
     // section.)
-    let image = turbonop_elf_image::ImageFile::new(e.clone()).ok();
+    let image = turbonop_elf_image::ImageFile::of(e);
     let segments: Vec<_> = image
         .iter()
         .flat_map(turbonop_elf_image::ImageFile::segments)

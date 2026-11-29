@@ -133,7 +133,7 @@ fn elf_lists(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>) -> Vec<List> {
         (DynamicTag::INIT, "DT_INIT", When::Init),
         (DynamicTag::FINI, "DT_FINI", When::Fini),
     ] {
-        let entries: Vec<(Option<u64>, u64)> = turbonop_elf_image::ImageFile::new(elf.clone())
+        let entries: Vec<(Option<u64>, u64)> = turbonop_elf_image::ImageFile::of(elf)
             .map(|i| i.dynamic())
             .unwrap_or_default()
             .iter()

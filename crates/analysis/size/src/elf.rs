@@ -746,9 +746,7 @@ pub fn maps_with_debug(
                     Ok(elf) => {
                         let n = u64::from(elf.header().shnum);
                         units.push(Unit {
-                            image: (!elf.is_object())
-                                .then(|| ImageFile::new(elf.clone()).ok())
-                                .flatten(),
+                            image: ImageFile::of(&elf),
                             elf,
                             offset: m.data_offset,
                             name: String::from_utf8_lossy(&m.name).into_owned(),
@@ -766,9 +764,7 @@ pub fn maps_with_debug(
             object = true;
         }
         units.push(Unit {
-            image: (!elf.is_object())
-                .then(|| ImageFile::new(elf.clone()).ok())
-                .flatten(),
+            image: ImageFile::of(&elf),
             elf,
             offset: 0,
             name: file_name.to_string(),

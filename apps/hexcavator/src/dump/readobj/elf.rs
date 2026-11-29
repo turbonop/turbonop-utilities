@@ -70,7 +70,7 @@ fn identity(elf: &Elf<'_>) -> (String, &'static str, &'static str) {
 pub fn dump(out: &mut String, file_name: &str, elf: &Elf<'_>, parts: &Parts) {
     // (What it has as an image: a relocatable object has no segments,
     // dynamic section, or versions.)
-    let image = ImageFile::new(elf.clone()).ok();
+    let image = ImageFile::of(elf);
     let image = image.as_ref();
     let (format, arch, size) = identity(elf);
     let mut p = Printer::new(out);

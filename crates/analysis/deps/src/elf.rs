@@ -28,7 +28,7 @@ struct Dynamic {
 
 fn dynamic(elf: &Elf<'_>) -> Dynamic {
     // (A relocatable object has no dynamic section or segments.)
-    let image = ImageFile::new(elf.clone()).ok();
+    let image = ImageFile::of(elf);
     let entries = image.as_ref().map(|i| i.dynamic()).unwrap_or_default();
     let strtab = entries
         .iter()
@@ -412,7 +412,7 @@ fn symbols(elf: &Elf<'_>) -> Symbols {
     else {
         return s;
     };
-    let versions = ImageFile::new(elf.clone())
+    let versions = ImageFile::of(elf)
         .map(|i| i.symbol_versions())
         .unwrap_or_default();
     for sym in elf.symbols_in(&table).into_iter().take(MAX_SYMBOLS) {

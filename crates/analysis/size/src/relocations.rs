@@ -152,7 +152,7 @@ fn elf_relocations(
                 entries += 1;
             }
         } else if s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR {
-            for at in turbonop_elf_image::ImageFile::new(elf.clone())
+            for at in turbonop_elf_image::ImageFile::of(elf)
                 .map(|i| i.relr(s))
                 .unwrap_or_default()
             {

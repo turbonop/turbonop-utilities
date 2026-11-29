@@ -3916,13 +3916,25 @@ if measurements say it pays.
   largest pick, copies kept for side effects) reads them on its own.
   A rewritten or synthesized member is held as its bytes but its section
   data (holes, which are the inputs' bytes).
-- **Write:** in order, from one thread, while up to 11 others copy the
-  chunks ahead (4 MiB each, at most 12 in memory whatever the number of
-  threads): NTFS zero-fills a file written out of order.
+- **Write:** on Windows, through writable 8 MiB views of the new file
+  (its length set first), which up to 8 threads fill at once: a member
+  from a mapped input is read from its file into the view (`ReadFile`, the
+  kernel's copy from the file cache: the input's mapping is never faulted
+  in), the rest copied. (Written with `WriteFile` at offsets from many
+  threads, NTFS zero-fills ahead of each write; through a mapping it
+  doesn't.) Under 4 MiB, or where the file can't be mapped (a compressed
+  directory), in order from one thread while others copy 4 MiB chunks
+  ahead. On Linux, in order, large pieces copied file to file
+  (`copy_file_range`).
+- **End:** in a process that ends with the run, the output takes its
+  place first and the inputs' mappings and folding's results go with the
+  process, unless the output is one of the inputs.
 - **Many processes:** each `lib` run takes free slots (lock files, one per
-  core) and runs that many threads, so that a build running many
-  archivers at once doesn't run cores × cores threads; a library under
-  4 MiB runs on one thread.
+  core), at most 16, and runs that many threads, so that a build running
+  many archivers at once doesn't run cores × cores threads; a library under
+  4 MiB runs on one thread. (Past 16 threads, on a 32-thread machine, a
+  library was made no faster: the threads' page faults wait on the
+  kernel's locks.)
 - **Measured** with Stackrabbit (ETW): the goal is no idle core outside
   I/O waits, and the disk at its bandwidth during reads and writes.
 

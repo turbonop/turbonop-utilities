@@ -3,14 +3,16 @@
 //! the inputs') into the file, in order, with no copy of the whole library
 //! in memory.
 //!
-//! One thread writes, from the start to the end. A file whose length is set
-//! first, or that is written out of order, is zero-filled by NTFS up to each
-//! write (its valid data length), which made writing 1 GiB take 1.2 to 1.4 s
-//! against 0.3 s in order (measured on this PC's NVMe drive): in order, the
-//! write is the kernel's copy into the file cache, at memory speed. On
-//! Windows, the bytes are first copied into chunks on every thread (which
-//! faults the inputs' mappings in at once); elsewhere each large piece is
-//! written straight from its bytes.
+//! On Windows, a library of 4 MiB or more is written through writable views
+//! of the new file, which several threads fill at once, each member from a
+//! mapped input read from its file into the view (see `write_mapped`). A
+//! file written with `WriteFile` at offsets from many threads (its length
+//! set first, or written out of order) is zero-filled by NTFS up to each
+//! write (its valid data length): that made writing 1 GiB take 1.2 to
+//! 1.4 s against 0.3 s in order. A smaller library, or one that can't be
+//! mapped, is written in order by one thread, the bytes first copied into
+//! chunks on every thread; elsewhere each large piece is written straight
+//! from its bytes (or copied from its file by the kernel).
 //!
 //! The library is written to a file beside the output and renamed over it
 //! once it is complete, so the output is never half-written, and an input

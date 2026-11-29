@@ -53,6 +53,7 @@
 
 use alloc::vec::Vec;
 use turbonop_core::{Error, ErrorKind, Result};
+use turbonop_core::{u16_le_at, u32_le_at};
 
 /// The class ID of an LTCG object, `{0CB3FE38-D9A5-4DAB-AC9B-D6B6222653C2}`,
 /// as stored.
@@ -99,20 +100,12 @@ pub struct LtcgObject<'data> {
     symbols: Vec<CoffSymbol<'data>>,
 }
 
-fn u16_at(d: &[u8], o: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?))
-}
-
-fn u32_at(d: &[u8], o: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?))
-}
-
 impl<'data> LtcgObject<'data> {
     /// Whether `data` starts with an LTCG object's header.
     pub fn is_ltcg(data: &[u8]) -> bool {
         data.len() >= HEADER_SIZE
             && data[0..4] == [0, 0, 0xFF, 0xFF]
-            && u16_at(data, 4) == Some(1)
+            && u16_le_at(data, 4) == Some(1)
             && data[12..28] == CLASS_ID
     }
 
@@ -122,16 +115,17 @@ impl<'data> LtcgObject<'data> {
         }
         let truncated =
             |at: usize, what: &'static str| Error::new(ErrorKind::Truncated, at as u64, what);
-        let size_of_data = u32_at(data, 28).unwrap_or(0);
+        let size_of_data = u32_le_at(data, 28).unwrap_or(0);
         let end = HEADER_SIZE
             .saturating_add(usize::try_from(size_of_data).unwrap_or(usize::MAX))
             .min(data.len());
         let il = &data[HEADER_SIZE..end];
-        let il_version = u16_at(il, 0).ok_or(truncated(HEADER_SIZE, "IL object header"))?;
-        let count = usize::from(u16_at(il, 2).ok_or(truncated(HEADER_SIZE, "IL object header"))?);
-        let symtab = u32_at(il, 8).ok_or(truncated(HEADER_SIZE, "IL object header"))? as usize;
-        let nsyms = u32_at(il, 12).ok_or(truncated(HEADER_SIZE, "IL object header"))? as usize;
-        let optional = usize::from(u16_at(il, 16).unwrap_or(0));
+        let il_version = u16_le_at(il, 0).ok_or(truncated(HEADER_SIZE, "IL object header"))?;
+        let count =
+            usize::from(u16_le_at(il, 2).ok_or(truncated(HEADER_SIZE, "IL object header"))?);
+        let symtab = u32_le_at(il, 8).ok_or(truncated(HEADER_SIZE, "IL object header"))? as usize;
+        let nsyms = u32_le_at(il, 12).ok_or(truncated(HEADER_SIZE, "IL object header"))? as usize;
+        let optional = usize::from(u16_le_at(il, 16).unwrap_or(0));
         let strings_at = symtab.saturating_add(nsyms.saturating_mul(18));
         let string = |offset: usize| -> &'data [u8] {
             let s = il.get(strings_at.saturating_add(offset)..).unwrap_or(&[]);
@@ -160,8 +154,8 @@ impl<'data> LtcgObject<'data> {
             } else {
                 &raw_name[..raw_name.iter().position(|&b| b == 0).unwrap_or(8)]
             };
-            let size = u32_at(h, 16).unwrap_or(0) as usize;
-            let ptr = u32_at(h, 20).unwrap_or(0) as usize;
+            let size = u32_le_at(h, 16).unwrap_or(0) as usize;
+            let ptr = u32_le_at(h, 20).unwrap_or(0) as usize;
             let body = il
                 .get(ptr..ptr.saturating_add(size))
                 .ok_or(truncated(HEADER_SIZE + ptr, "IL section"))?;
@@ -178,16 +172,16 @@ impl<'data> LtcgObject<'data> {
             let Some(e) = il.get(at..at + 18) else { break };
             symbols.push(CoffSymbol {
                 name: short(&e[..8]),
-                value: u32_at(e, 8).unwrap_or(0),
-                section: u16_at(e, 12).unwrap_or(0) as i16,
+                value: u32_le_at(e, 8).unwrap_or(0),
+                section: u16_le_at(e, 12).unwrap_or(0) as i16,
                 storage_class: e[16],
             });
             i += 1 + usize::from(e[17]);
         }
         Ok(Self {
             version: 1,
-            machine: u16_at(data, 6).unwrap_or(0),
-            time_date_stamp: u32_at(data, 8).unwrap_or(0),
+            machine: u16_le_at(data, 6).unwrap_or(0),
+            time_date_stamp: u32_le_at(data, 8).unwrap_or(0),
             class_id: data[12..28].try_into().unwrap(),
             size_of_data,
             il_version,
@@ -244,7 +238,7 @@ impl<'data> LtcgObject<'data> {
         let Some(d) = self.stream(b".cil$fg") else {
             return Vec::new();
         };
-        let count = u32_at(d, 0).unwrap_or(0) as usize;
+        let count = u32_le_at(d, 0).unwrap_or(0) as usize;
         d.get(4..)
             .unwrap_or(&[])
             .split(|&b| b == 0)
@@ -489,13 +483,13 @@ impl<'a> Reader<'a> {
     }
 
     fn u16(&mut self) -> Option<u16> {
-        let v = u16_at(self.d, self.p)?;
+        let v = u16_le_at(self.d, self.p)?;
         self.p += 2;
         Some(v)
     }
 
     fn u32(&mut self) -> Option<u32> {
-        let v = u32_at(self.d, self.p)?;
+        let v = u32_le_at(self.d, self.p)?;
         self.p += 4;
         Some(v)
     }
@@ -785,7 +779,7 @@ impl<'data> Globals<'data> {
         let at = (p + 8..p + 24).find(|&q| {
             g.get(q) == Some(&0x80)
                 && matches!(
-                    (u32_at(g, q + 1), u32_at(g, q + 5)),
+                    (u32_le_at(g, q + 1), u32_le_at(g, q + 5)),
                     (Some(t), Some(i)) if t >= first && t < 0x0100_0000 && i > t && i < 0x0100_0000
                 )
         })?;

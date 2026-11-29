@@ -8,26 +8,12 @@
 
 use alloc::vec::Vec;
 
+use turbonop_core::{leb128, u16_le_at, u32_be_at, u32_le_at, u64_be_at};
+
 use crate::MachO;
 use crate::consts::*;
 
 const MAX: usize = 1 << 20;
-
-fn le32(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
-}
-
-fn le16(d: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(d.get(at..at + 2)?.try_into().ok()?))
-}
-
-fn be32(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
-}
-
-fn be64(d: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_be_bytes(d.get(at..at + 8)?.try_into().ok()?))
-}
 
 /// One function's compact unwind: where it starts (its address), its
 /// encoding (`UNWIND_*`), and its LSDA's address, if it has one.
@@ -125,22 +111,10 @@ impl<'d> MachO<'d> {
         let mut addr = self.text_base();
         let mut at = 0usize;
         while at < data.len() && out.len() < MAX {
-            let mut delta = 0u64;
-            let mut shift = 0;
-            loop {
-                let Some(&b) = data.get(at) else { return out };
-                at += 1;
-                if shift < 64 {
-                    delta |= u64::from(b & 0x7F) << shift;
-                }
-                shift += 7;
-                if b & 0x80 == 0 {
-                    break;
-                }
-                if shift > 70 {
-                    return out;
-                }
-            }
+            // (At most eleven bytes.)
+            let Ok(delta) = leb128::read_unsigned_bounded(data, &mut at, 11) else {
+                return out;
+            };
             if delta == 0 {
                 break;
             }
@@ -162,24 +136,28 @@ impl<'d> MachO<'d> {
             .get(start..start.checked_add(usize::try_from(s.size).ok()?)?)?;
         let base = self.text_base();
         let mut u = UnwindInfo {
-            version: le32(d, 0)?,
+            version: u32_le_at(d, 0)?,
             ..UnwindInfo::default()
         };
-        let (common_at, common_n) = (le32(d, 4)? as usize, le32(d, 8)? as usize);
-        let (pers_at, pers_n) = (le32(d, 12)? as usize, le32(d, 16)? as usize);
-        let (index_at, index_n) = (le32(d, 20)? as usize, le32(d, 24)? as usize);
+        let (common_at, common_n) = (u32_le_at(d, 4)? as usize, u32_le_at(d, 8)? as usize);
+        let (pers_at, pers_n) = (u32_le_at(d, 12)? as usize, u32_le_at(d, 16)? as usize);
+        let (index_at, index_n) = (u32_le_at(d, 20)? as usize, u32_le_at(d, 24)? as usize);
         for i in 0..common_n.min(MAX) {
-            u.common_encodings.push(le32(d, common_at + i * 4)?);
+            u.common_encodings.push(u32_le_at(d, common_at + i * 4)?);
         }
         for i in 0..pers_n.min(MAX) {
-            u.personalities.push(le32(d, pers_at + i * 4)?);
+            u.personalities.push(u32_le_at(d, pers_at + i * 4)?);
         }
         // Each index entry: (function offset, second-level page, LSDAs);
         // the last only bounds the one before.
         let index: Vec<(u32, u32, u32)> = (0..index_n.min(MAX))
             .map_while(|i| {
                 let at = index_at + i * 12;
-                Some((le32(d, at)?, le32(d, at + 4)?, le32(d, at + 8)?))
+                Some((
+                    u32_le_at(d, at)?,
+                    u32_le_at(d, at + 4)?,
+                    u32_le_at(d, at + 8)?,
+                ))
             })
             .collect();
         // The LSDAs: (function offset, LSDA offset), from the first index
@@ -188,7 +166,7 @@ impl<'d> MachO<'d> {
         if let (Some(first), Some(last)) = (index.first(), index.last()) {
             let mut at = first.2 as usize;
             while at + 8 <= last.2 as usize && lsdas.len() < MAX {
-                lsdas.push((le32(d, at)?, le32(d, at + 4)?));
+                lsdas.push((u32_le_at(d, at)?, u32_le_at(d, at + 4)?));
                 at += 8;
             }
         }
@@ -204,14 +182,16 @@ impl<'d> MachO<'d> {
                 continue;
             }
             let p = page as usize;
-            match le32(d, p)? {
+            match u32_le_at(d, p)? {
                 // A regular page: (function offset, encoding) pairs.
                 2 => {
-                    let (entries, count) =
-                        (usize::from(le16(d, p + 4)?), usize::from(le16(d, p + 6)?));
+                    let (entries, count) = (
+                        usize::from(u16_le_at(d, p + 4)?),
+                        usize::from(u16_le_at(d, p + 6)?),
+                    );
                     for i in 0..count {
                         let at = p + entries + i * 8;
-                        let (f, encoding) = (le32(d, at)?, le32(d, at + 4)?);
+                        let (f, encoding) = (u32_le_at(d, at)?, u32_le_at(d, at + 4)?);
                         u.entries.push(UnwindEntry {
                             function: base.wrapping_add(u64::from(f)),
                             encoding,
@@ -223,18 +203,22 @@ impl<'d> MachO<'d> {
                 // function, and 8-bit encoding indexes (the common ones,
                 // then the page's own).
                 3 => {
-                    let (entries, count) =
-                        (usize::from(le16(d, p + 4)?), usize::from(le16(d, p + 6)?));
-                    let (own_at, own_n) =
-                        (usize::from(le16(d, p + 8)?), usize::from(le16(d, p + 10)?));
+                    let (entries, count) = (
+                        usize::from(u16_le_at(d, p + 4)?),
+                        usize::from(u16_le_at(d, p + 6)?),
+                    );
+                    let (own_at, own_n) = (
+                        usize::from(u16_le_at(d, p + 8)?),
+                        usize::from(u16_le_at(d, p + 10)?),
+                    );
                     for i in 0..count {
-                        let e = le32(d, p + entries + i * 4)?;
+                        let e = u32_le_at(d, p + entries + i * 4)?;
                         let f = first.wrapping_add(e & 0x00FF_FFFF);
                         let k = (e >> 24) as usize;
                         let encoding = match u.common_encodings.get(k) {
                             Some(&c) => c,
                             None if k - common_n < own_n => {
-                                le32(d, p + own_at + (k - common_n) * 4)?
+                                u32_le_at(d, p + own_at + (k - common_n) * 4)?
                             }
                             None => 0,
                         };
@@ -257,20 +241,21 @@ impl<'d> MachO<'d> {
     /// The code signature, if there is one.
     pub fn code_signature(&self) -> Option<CodeSignature<'d>> {
         let d = self.linkedit(LC_CODE_SIGNATURE)?;
-        if be32(d, 0)? != CSMAGIC_EMBEDDED_SIGNATURE {
+        if u32_be_at(d, 0)? != CSMAGIC_EMBEDDED_SIGNATURE {
             return None;
         }
-        let count = be32(d, 8)? as usize;
+        let count = u32_be_at(d, 8)? as usize;
         let mut sig = CodeSignature {
             blobs: Vec::new(),
             directory: None,
         };
         for i in 0..count.min(256) {
-            let (Some(slot), Some(offset)) = (be32(d, 12 + i * 8), be32(d, 16 + i * 8)) else {
+            let (Some(slot), Some(offset)) = (u32_be_at(d, 12 + i * 8), u32_be_at(d, 16 + i * 8))
+            else {
                 break;
             };
             let at = offset as usize;
-            let (Some(magic), Some(length)) = (be32(d, at), be32(d, at + 4)) else {
+            let (Some(magic), Some(length)) = (u32_be_at(d, at), u32_be_at(d, at + 4)) else {
                 continue;
             };
             sig.blobs.push(SignatureBlob {
@@ -290,12 +275,12 @@ impl<'d> MachO<'d> {
 /// A code directory blob's contents.
 fn code_directory(b: &[u8]) -> Option<CodeDirectory<'_>> {
     let string = |off: u32| -> Option<&[u8]> { b.get(off as usize..)?.split(|&c| c == 0).next() };
-    let version = be32(b, 8)?;
+    let version = u32_be_at(b, 8)?;
     let page_log = *b.get(39)?;
     let mut cd = CodeDirectory {
         version,
-        flags: be32(b, 12)?,
-        identifier: string(be32(b, 20)?).unwrap_or(&[]),
+        flags: u32_be_at(b, 12)?,
+        identifier: string(u32_be_at(b, 20)?).unwrap_or(&[]),
         team: None,
         hash_type: *b.get(37)?,
         hash_size: *b.get(36)?,
@@ -304,21 +289,21 @@ fn code_directory(b: &[u8]) -> Option<CodeDirectory<'_>> {
         } else {
             1u64 << page_log
         },
-        special_slots: be32(b, 24)?,
-        code_slots: be32(b, 28)?,
-        code_limit: u64::from(be32(b, 32)?),
+        special_slots: u32_be_at(b, 24)?,
+        code_slots: u32_be_at(b, 28)?,
+        code_limit: u64::from(u32_be_at(b, 32)?),
         exec_segment: None,
     };
     if version >= 0x20200 {
-        cd.team = be32(b, 48).filter(|&o| o != 0).and_then(string);
+        cd.team = u32_be_at(b, 48).filter(|&o| o != 0).and_then(string);
     }
     if version >= 0x20300
-        && let Some(limit) = be64(b, 56).filter(|&l| l != 0)
+        && let Some(limit) = u64_be_at(b, 56).filter(|&l| l != 0)
     {
         cd.code_limit = limit;
     }
     if version >= 0x20400 {
-        cd.exec_segment = Some((be64(b, 64)?, be64(b, 72)?, be64(b, 80)?));
+        cd.exec_segment = Some((u64_be_at(b, 64)?, u64_be_at(b, 72)?, u64_be_at(b, 80)?));
     }
     Some(cd)
 }

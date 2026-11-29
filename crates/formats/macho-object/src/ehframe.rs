@@ -7,6 +7,8 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
+use turbonop_core::leb128;
+
 use crate::Endian;
 use crate::reloc::value_at;
 
@@ -54,22 +56,6 @@ fn size_of(encoding: u8, wide: bool) -> Option<u8> {
     }
 }
 
-fn uleb(data: &[u8], at: &mut usize) -> Option<u64> {
-    let mut v = 0u64;
-    let mut shift = 0;
-    loop {
-        let b = *data.get(*at)?;
-        *at += 1;
-        if shift < 64 {
-            v |= u64::from(b & 0x7F) << shift;
-        }
-        shift += 7;
-        if b & 0x80 == 0 {
-            return Some(v);
-        }
-    }
-}
-
 /// The pointers in the records of an `__eh_frame` section's bytes (`None`
 /// if they don't decode: a 64-bit length, an augmentation it doesn't
 /// know, a variable-length pointer encoding).
@@ -103,16 +89,16 @@ pub fn pointers(data: &[u8], wide: bool, endian: Endian) -> Option<Vec<Pointer>>
             let aug_end = p + data.get(p..end)?.iter().position(|&b| b == 0)?;
             let aug = &data[p..aug_end];
             p = aug_end + 1;
-            uleb(data, &mut p)?; // Code alignment.
-            uleb(data, &mut p)?; // Data alignment (signed: only skipped).
+            leb128::read_unsigned(data, &mut p).ok()?; // Code alignment.
+            leb128::read_unsigned(data, &mut p).ok()?; // Data alignment (signed: only skipped).
             if version == 1 {
                 p += 1;
             } else {
-                uleb(data, &mut p)?;
+                leb128::read_unsigned(data, &mut p).ok()?;
             }
             let (mut fde, mut lsda, z) = (0u8, DW_EH_PE_OMIT, aug.first() == Some(&b'z'));
             if z {
-                uleb(data, &mut p)?;
+                leb128::read_unsigned(data, &mut p).ok()?;
                 for &c in &aug[1..] {
                     match c {
                         b'P' => {
@@ -157,7 +143,7 @@ pub fn pointers(data: &[u8], wide: bool, endian: Endian) -> Option<Vec<Pointer>>
             });
             p += 2 * usize::from(size);
             if z {
-                uleb(data, &mut p)?;
+                leb128::read_unsigned(data, &mut p).ok()?;
                 if lsda != DW_EH_PE_OMIT {
                     let size = size_of(lsda, wide)?;
                     out.push(Pointer {

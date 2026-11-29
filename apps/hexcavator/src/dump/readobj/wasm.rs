@@ -132,16 +132,12 @@ fn memories(m: &Module<'_>, s: &turbonop_wasm::Section<'_>) -> Vec<(u64, Option<
     };
     let mut at = 0usize;
     let mut uleb = || -> Option<u64> {
-        let mut v = 0u64;
-        for i in 0..10 {
-            let b = *bytes.get(at)?;
-            at += 1;
-            v |= u64::from(b & 0x7F) << (7 * i);
-            if b & 0x80 == 0 {
-                return Some(v);
-            }
-        }
-        None
+        turbonop_core::leb128::read_unsigned_bounded(
+            bytes,
+            &mut at,
+            turbonop_core::leb128::MAX_LEN_64,
+        )
+        .ok()
     };
     let mut out = Vec::new();
     let Some(count) = uleb() else { return out };

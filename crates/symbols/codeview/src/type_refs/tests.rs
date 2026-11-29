@@ -6,10 +6,6 @@ fn offsets(kind: u16, body: &[u8]) -> Result<Vec<(u32, bool)>, RefError> {
     Ok(v.into_iter().map(|r| (r.offset, r.id)).collect())
 }
 
-fn le32(v: u32) -> [u8; 4] {
-    v.to_le_bytes()
-}
-
 fn cat(parts: &[&[u8]]) -> Vec<u8> {
     parts.concat()
 }
@@ -22,13 +18,13 @@ fn modifier_and_bitfield() {
 
 #[test]
 fn pointers_name_their_class_only_for_members() {
-    let plain = cat(&[&le32(0x1000), &le32(0x1000C)]);
+    let plain = cat(&[&u32::to_le_bytes(0x1000), &u32::to_le_bytes(0x1000C)]);
     assert_eq!(offsets(leaf::LF_POINTER, &plain), Ok(vec![(0, false)]));
     // ptrmode 2 (pointer to data member) at bits 5-7.
     let member = cat(&[
-        &le32(0x1000),
-        &le32((2 << 5) | 0x1000C),
-        &le32(0x1001),
+        &u32::to_le_bytes(0x1000),
+        &u32::to_le_bytes((2 << 5) | 0x1000C),
+        &u32::to_le_bytes(0x1001),
         &[0, 0],
     ]);
     assert_eq!(
@@ -36,9 +32,9 @@ fn pointers_name_their_class_only_for_members() {
         Ok(vec![(0, false), (8, false)])
     );
     let function = cat(&[
-        &le32(0x1000),
-        &le32((3 << 5) | 0x1000C),
-        &le32(0x1001),
+        &u32::to_le_bytes(0x1000),
+        &u32::to_le_bytes((3 << 5) | 0x1000C),
+        &u32::to_le_bytes(0x1001),
         &[0, 0],
     ]);
     assert_eq!(
@@ -46,7 +42,7 @@ fn pointers_name_their_class_only_for_members() {
         Ok(vec![(0, false), (8, false)])
     );
     // A member pointer without its class is malformed.
-    let short = cat(&[&le32(0x1000), &le32(2 << 5)]);
+    let short = cat(&[&u32::to_le_bytes(0x1000), &u32::to_le_bytes(2 << 5)]);
     assert_eq!(
         offsets(leaf::LF_POINTER, &short),
         Err(RefError::Malformed(leaf::LF_POINTER))
@@ -67,18 +63,18 @@ fn procedures_and_member_functions() {
 
 #[test]
 fn argument_lists_by_count() {
-    let body = cat(&[&le32(3), &[0; 12]]);
+    let body = cat(&[&u32::to_le_bytes(3), &[0; 12]]);
     assert_eq!(
         offsets(leaf::LF_ARGLIST, &body),
         Ok(vec![(4, false), (8, false), (12, false)])
     );
-    let short = cat(&[&le32(3), &[0; 8]]);
+    let short = cat(&[&u32::to_le_bytes(3), &[0; 8]]);
     assert_eq!(
         offsets(leaf::LF_ARGLIST, &short),
         Err(RefError::Malformed(leaf::LF_ARGLIST))
     );
     // A count that overflows is malformed, not a panic.
-    let huge = cat(&[&le32(u32::MAX), &[0; 8]]);
+    let huge = cat(&[&u32::to_le_bytes(u32::MAX), &[0; 8]]);
     assert!(offsets(leaf::LF_ARGLIST, &huge).is_err());
 }
 
@@ -87,10 +83,10 @@ fn method_lists_skip_virtual_base_offsets() {
     // Vanilla (no offset), then introducing virtual (mprop 4: an offset).
     let body = cat(&[
         &[0, 0, 0, 0],
-        &le32(0x1000),
+        &u32::to_le_bytes(0x1000),
         &[4 << 2, 0, 0, 0],
-        &le32(0x1001),
-        &le32(8),
+        &u32::to_le_bytes(0x1001),
+        &u32::to_le_bytes(8),
     ]);
     assert_eq!(
         offsets(leaf::LF_METHODLIST, &body),
@@ -136,7 +132,7 @@ fn ids() {
         offsets(leaf::LF_BUILDINFO, &build),
         Ok(vec![(2, true), (6, true)])
     );
-    let list = cat(&[&le32(1), &[0; 4]]);
+    let list = cat(&[&u32::to_le_bytes(1), &[0; 4]]);
     assert_eq!(offsets(leaf::LF_SUBSTR_LIST, &list), Ok(vec![(4, true)]));
     assert_eq!(offsets(leaf::LF_STRING_ID, &[0; 5]), Ok(vec![(0, true)]));
     assert_eq!(
@@ -172,7 +168,7 @@ fn field_lists() {
     // LF_BCLASS: attributes, type, offset 0 (a short numeric).
     body.extend_from_slice(&leaf::LF_BCLASS.to_le_bytes());
     body.extend_from_slice(&[3, 0]);
-    body.extend_from_slice(&le32(0x1000));
+    body.extend_from_slice(&u32::to_le_bytes(0x1000));
     body.extend_from_slice(&[0, 0]);
     // 10 bytes so far; pad to 12.
     body.extend_from_slice(&[0xF2, 0xF1]);
@@ -180,9 +176,9 @@ fn field_lists() {
     let member_at = body.len();
     body.extend_from_slice(&leaf::LF_MEMBER.to_le_bytes());
     body.extend_from_slice(&[3, 0]);
-    body.extend_from_slice(&le32(0x1001));
+    body.extend_from_slice(&u32::to_le_bytes(0x1001));
     body.extend_from_slice(&leaf::LF_ULONG.to_le_bytes());
-    body.extend_from_slice(&le32(0x10000));
+    body.extend_from_slice(&u32::to_le_bytes(0x10000));
     body.extend_from_slice(b"x\0");
     // LF_ENUMERATE: no references.
     body.extend_from_slice(&leaf::LF_ENUMERATE.to_le_bytes());
@@ -192,21 +188,21 @@ fn field_lists() {
     let method_at = body.len();
     body.extend_from_slice(&leaf::LF_ONEMETHOD.to_le_bytes());
     body.extend_from_slice(&[4 << 2, 0]);
-    body.extend_from_slice(&le32(0x1002));
-    body.extend_from_slice(&le32(0));
+    body.extend_from_slice(&u32::to_le_bytes(0x1002));
+    body.extend_from_slice(&u32::to_le_bytes(0));
     body.extend_from_slice(b"f\0");
     // LF_VBCLASS: two references.
     let vb_at = body.len();
     body.extend_from_slice(&leaf::LF_VBCLASS.to_le_bytes());
     body.extend_from_slice(&[3, 0]);
-    body.extend_from_slice(&le32(0x1003));
-    body.extend_from_slice(&le32(0x1004));
+    body.extend_from_slice(&u32::to_le_bytes(0x1003));
+    body.extend_from_slice(&u32::to_le_bytes(0x1004));
     body.extend_from_slice(&[0, 0, 1, 0]);
     // LF_INDEX: a continuation.
     let index_at = body.len();
     body.extend_from_slice(&leaf::LF_INDEX.to_le_bytes());
     body.extend_from_slice(&[0, 0]);
-    body.extend_from_slice(&le32(0x1005));
+    body.extend_from_slice(&u32::to_le_bytes(0x1005));
 
     let at = |base: usize, plus: usize| ((base + plus) as u32, false);
     assert_eq!(
@@ -240,10 +236,10 @@ fn friend_classes_are_0x140a() {
     let body = cat(&[
         &0x140Au16.to_le_bytes(),
         &[0, 0],
-        &le32(0x1000),
+        &u32::to_le_bytes(0x1000),
         &leaf::LF_INDEX.to_le_bytes(),
         &[0, 0],
-        &le32(0x1001),
+        &u32::to_le_bytes(0x1001),
     ]);
     assert_eq!(
         offsets(leaf::LF_FIELDLIST, &body),
@@ -260,7 +256,7 @@ fn length_prefixed_member_names() {
     let mut body = cat(&[
         &0x1405u16.to_le_bytes(),
         &[3, 0],
-        &le32(0x1000),
+        &u32::to_le_bytes(0x1000),
         &[0, 0],
         &[3, b'a', 0, b'b'],
     ]);
@@ -268,14 +264,19 @@ fn length_prefixed_member_names() {
     let at = body.len();
     body.extend_from_slice(&0x140Bu16.to_le_bytes());
     body.extend_from_slice(&[0, 0]);
-    body.extend_from_slice(&le32(0x1001));
+    body.extend_from_slice(&u32::to_le_bytes(0x1001));
     body.extend_from_slice(&[1, b'f']);
     assert_eq!(
         offsets(leaf::LF_FIELDLIST, &body),
         Ok(vec![(4, false), ((at + 4) as u32, false)])
     );
     // A length past the end is malformed.
-    let short = cat(&[&0x1408u16.to_le_bytes(), &[0, 0], &le32(0x1000), &[9, b'x']]);
+    let short = cat(&[
+        &0x1408u16.to_le_bytes(),
+        &[0, 0],
+        &u32::to_le_bytes(0x1000),
+        &[9, b'x'],
+    ]);
     assert_eq!(
         offsets(leaf::LF_FIELDLIST, &short),
         Err(RefError::Malformed(0x1408))
@@ -284,7 +285,11 @@ fn length_prefixed_member_names() {
 
 #[test]
 fn rare_32_bit_kinds() {
-    let counted = cat(&[&le32(2), &le32(0x1000), &le32(0x1001)]);
+    let counted = cat(&[
+        &u32::to_le_bytes(2),
+        &u32::to_le_bytes(0x1000),
+        &u32::to_le_bytes(0x1001),
+    ]);
     // LF_VFTPATH, LF_DERIVED: a count and types.
     for k in [0x100D, 0x1204] {
         assert_eq!(offsets(k, &counted), Ok(vec![(4, false), (8, false)]));
@@ -298,7 +303,7 @@ fn rare_32_bit_kinds() {
         assert_eq!(offsets(k, &[0; 6]), Ok(vec![(0, false)]));
     }
     // LF_DIMVARU: rank 2, the index type, two bounds; LF_DIMVARLU: four.
-    let var = cat(&[&le32(2), &[0; 20]]);
+    let var = cat(&[&u32::to_le_bytes(2), &[0; 20]]);
     assert_eq!(
         offsets(0x1209, &var),
         Ok(vec![(4, false), (8, false), (12, false)])
@@ -315,7 +320,12 @@ fn rare_32_bit_kinds() {
     );
     assert!(offsets(0x120A, &var[..20]).is_err());
     // LF_OEM2: a GUID, a count, types.
-    let oem = cat(&[&[0; 16], &le32(1), &le32(0x1000), &[7, 7]]);
+    let oem = cat(&[
+        &[0; 16],
+        &u32::to_le_bytes(1),
+        &u32::to_le_bytes(0x1000),
+        &[7, 7],
+    ]);
     assert_eq!(offsets(0x1011, &oem), Ok(vec![(20, false)]));
     // The _ST forms of the UDTs, as their own.
     for k in [0x1004, 0x1005] {
@@ -340,8 +350,8 @@ fn referenced_symbols() {
     // S_REGREL32 (0x1111): offset, type 0x1234, register, name.
     let sym = cat(&[
         &0x1111u16.to_le_bytes(),
-        &le32(8),
-        &le32(0x1234),
+        &u32::to_le_bytes(8),
+        &u32::to_le_bytes(0x1234),
         &[0, 0],
         b"v\0",
     ]);

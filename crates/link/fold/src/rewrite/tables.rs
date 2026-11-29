@@ -60,6 +60,7 @@ use turbonop_coff::{
     Object, Relocation, Renumbering, Section, SectionData, SectionDefinition, SectionId, SymbolId,
     storage_class,
 };
+use turbonop_core::{leb128, u32_le_at};
 use turbonop_hash::{Map as HashMap, Set as HashSet};
 
 /// The side tables' section names.
@@ -168,11 +169,6 @@ pub struct Tables {
     by_name: HashMap<Vec<u8>, Vec<(u32, u32)>>,
 }
 
-fn u32_at(data: &[u8], at: usize) -> Option<u32> {
-    data.get(at..at + 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-}
-
 fn show(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
@@ -248,7 +244,7 @@ pub fn find(object: &Object<'_>) -> Result<Tables, String> {
                     return Err(what("not a whole number of indices"));
                 }
                 for at in (0..data.len()).step_by(4) {
-                    let index = u32_at(data, at).unwrap_or(u32::MAX);
+                    let index = u32_le_at(data, at).unwrap_or(u32::MAX);
                     let Some(t) = symbol(index) else {
                         return Err(what(&format!("index {index:#x} names no symbol")));
                     };
@@ -260,7 +256,7 @@ pub fn find(object: &Object<'_>) -> Result<Tables, String> {
                     return Err(what("not a whole number of words"));
                 }
                 let words: Vec<u32> = (0..data.len() / 4)
-                    .map(|w| u32_at(data, 4 * w).unwrap_or(0))
+                    .map(|w| u32_le_at(data, 4 * w).unwrap_or(0))
                     .collect();
                 let mut w = 0;
                 while w < words.len() {
@@ -285,11 +281,11 @@ pub fn find(object: &Object<'_>) -> Result<Tables, String> {
                 table.header = RETPOLINE_MAGIC.len() as u32;
                 let mut at = RETPOLINE_MAGIC.len();
                 while at < data.len() {
-                    let size = u32_at(data, at).unwrap_or(0) as usize;
+                    let size = u32_le_at(data, at).unwrap_or(0) as usize;
                     if size < 8 || !size.is_multiple_of(4) || at + size > data.len() {
                         return Err(what(&format!("a record of size {size:#x} at {at:#x}")));
                     }
-                    let number = u32_at(data, at + 4).unwrap_or(0);
+                    let number = u32_le_at(data, at + 4).unwrap_or(0);
                     let Some(s) = SectionId::from_number(number)
                         .filter(|s| s.index() < object.sections.len())
                     else {
@@ -305,22 +301,15 @@ pub fn find(object: &Object<'_>) -> Result<Tables, String> {
                 let mut at = 0;
                 while at < data.len() {
                     let start = at;
-                    let mut value = 0u64;
-                    let mut shift = 0;
-                    loop {
-                        let Some(&b) = data.get(at) else {
-                            return Err(what("a truncated ULEB128 index"));
-                        };
-                        at += 1;
-                        if shift > 28 {
+                    // At most five bytes (a sixth, if there is one, makes it
+                    // over 32 bits).
+                    let value = match leb128::read_unsigned_bounded(data, &mut at, 5) {
+                        Ok(v) => v,
+                        Err(leb128::DecodeError::TooLong) if at < data.len() => {
                             return Err(what("an index over 32 bits"));
                         }
-                        value |= u64::from(b & 0x7F) << shift;
-                        shift += 7;
-                        if b & 0x80 == 0 {
-                            break;
-                        }
-                    }
+                        Err(_) => return Err(what("a truncated ULEB128 index")),
+                    };
                     let Some(t) = u32::try_from(value).ok().and_then(symbol) else {
                         return Err(what(&format!("index {value:#x} names no symbol")));
                     };
@@ -609,16 +598,7 @@ impl Fields {
         for (s, values) in &self.uleb {
             let mut data = Vec::with_capacity(values.len() * 2);
             for &v in values {
-                let mut v = value(v);
-                loop {
-                    let b = (v & 0x7F) as u8;
-                    v >>= 7;
-                    if v == 0 {
-                        data.push(b);
-                        break;
-                    }
-                    data.push(b | 0x80);
-                }
+                leb128::write_unsigned(&mut data, u64::from(value(v)));
             }
             object.sections[section(*s).index()].data = SectionData::Bytes(Cow::Owned(data));
         }
@@ -694,7 +674,7 @@ fn stripped(original: &Object<'_>, tables: &Tables, removed: &[bool]) -> (Fields
                     fields.fields.push((t.section, at + f as u32, v));
                 }
                 (Some(f), Some(Target::Symbol(_))) => {
-                    let v = Value::OldIndex(u32_at(bytes, f).unwrap_or(0));
+                    let v = Value::OldIndex(u32_le_at(bytes, f).unwrap_or(0));
                     fields.fields.push((t.section, at + f as u32, v));
                 }
                 (None, Some(Target::Symbol(s))) => relocations.push(Relocation {

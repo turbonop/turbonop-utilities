@@ -72,12 +72,16 @@ impl Tally {
     }
 }
 
+/// The little-endian `u16` at `b[o..]`, which the caller has checked is
+/// there.
 fn u16_at(b: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([b[o], b[o + 1]])
+    turbonop_core::u16_le_at(b, o).expect("a u16 in bounds")
 }
 
+/// The little-endian `u32` at `b[o..]`, which the caller has checked is
+/// there.
 fn u32_at(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+    turbonop_core::u32_le_at(b, o).expect("a u32 in bounds")
 }
 
 /// What part of the file `data` (an object read without error) holds the

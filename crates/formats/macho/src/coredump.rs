@@ -9,7 +9,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use turbonop_core::Endian;
+use turbonop_core::{Endian, u32_at, u64_at};
 
 use crate::MachO;
 use crate::consts::{
@@ -88,22 +88,6 @@ impl<'d> CoreFile<'d> {
         self.macho.endian()
     }
 
-    fn u32_at(&self, d: &[u8], at: usize) -> Option<u32> {
-        let b: [u8; 4] = d.get(at..at + 4)?.try_into().ok()?;
-        Some(match self.endian() {
-            Endian::Little => u32::from_le_bytes(b),
-            Endian::Big => u32::from_be_bytes(b),
-        })
-    }
-
-    fn u64_at(&self, d: &[u8], at: usize) -> Option<u64> {
-        let b: [u8; 8] = d.get(at..at + 8)?.try_into().ok()?;
-        Some(match self.endian() {
-            Endian::Little => u64::from_le_bytes(b),
-            Endian::Big => u64::from_be_bytes(b),
-        })
-    }
-
     /// Its memory: each segment's address and the bytes the file holds for
     /// it, by address.
     pub fn memory(&self) -> Vec<(u64, &'d [u8])> {
@@ -115,10 +99,10 @@ impl<'d> CoreFile<'d> {
             .filter(|lc| lc.cmd == LC_SEGMENT_64)
             .filter_map(|lc| {
                 let d = lc.data;
-                let vmaddr = self.u64_at(d, 24)?;
-                let vmsize = self.u64_at(d, 32)?;
-                let fileoff = usize::try_from(self.u64_at(d, 40)?).ok()?;
-                let filesize = usize::try_from(self.u64_at(d, 48)?.min(vmsize)).ok()?;
+                let vmaddr = u64_at(d, 24, self.endian())?;
+                let vmsize = u64_at(d, 32, self.endian())?;
+                let fileoff = usize::try_from(u64_at(d, 40, self.endian())?).ok()?;
+                let filesize = usize::try_from(u64_at(d, 48, self.endian())?.min(vmsize)).ok()?;
                 if filesize == 0 {
                     return None;
                 }
@@ -144,7 +128,10 @@ impl<'d> CoreFile<'d> {
                 vectors: Vec::new(),
             };
             let mut at = 8;
-            while let (Some(flavor), Some(count)) = (self.u32_at(d, at), self.u32_at(d, at + 4)) {
+            while let (Some(flavor), Some(count)) = (
+                u32_at(d, at, self.endian()),
+                u32_at(d, at + 4, self.endian()),
+            ) {
                 let state_at = at + 8;
                 let Some(len) = usize::try_from(count).ok().and_then(|c| c.checked_mul(4)) else {
                     break;
@@ -164,11 +151,12 @@ impl<'d> CoreFile<'d> {
     }
 
     fn flavor(&self, cpu: u32, flavor: u32, s: &[u8], t: &mut CoreThread) {
-        let word = |i: usize| self.u64_at(s, 8 * i);
+        let word = |i: usize| u64_at(s, 8 * i, self.endian());
         match (cpu, flavor) {
             (CPU_TYPE_X86_64, X86_THREAD_STATE) => {
                 // (A header: the state's own flavor and count.)
-                if let (Some(f), Some(_)) = (self.u32_at(s, 0), self.u32_at(s, 4))
+                if let (Some(f), Some(_)) =
+                    (u32_at(s, 0, self.endian()), u32_at(s, 4, self.endian()))
                     && let Some(rest) = s.get(8..)
                 {
                     self.flavor(cpu, f, rest, t);
@@ -184,10 +172,12 @@ impl<'d> CoreFile<'d> {
             }
             (CPU_TYPE_X86_64, X86_EXCEPTION_STATE64) => {
                 // trapno (u16), cpu (u16), err (u32), faultvaddr (u64).
-                let trap = self.u32_at(s, 0).map(|v| v & 0xFFFF);
-                if let (Some(code), Some(err), Some(address)) =
-                    (trap, self.u32_at(s, 4), self.u64_at(s, 8))
-                {
+                let trap = u32_at(s, 0, self.endian()).map(|v| v & 0xFFFF);
+                if let (Some(code), Some(err), Some(address)) = (
+                    trap,
+                    u32_at(s, 4, self.endian()),
+                    u64_at(s, 8, self.endian()),
+                ) {
                     t.exception = Some(ExceptionState {
                         address,
                         code,
@@ -209,13 +199,15 @@ impl<'d> CoreFile<'d> {
                     let Some(w) = word(i) else { return };
                     *v = w;
                 }
-                let cpsr = self.u32_at(s, 33 * 8).unwrap_or(0);
+                let cpsr = u32_at(s, 33 * 8, self.endian()).unwrap_or(0);
                 t.state = Some(ThreadState::Arm64 { regs: r, cpsr });
             }
             (CPU_TYPE_ARM64, ARM_EXCEPTION_STATE64) => {
-                if let (Some(address), Some(esr), Some(exc)) =
-                    (self.u64_at(s, 0), self.u32_at(s, 8), self.u32_at(s, 12))
-                {
+                if let (Some(address), Some(esr), Some(exc)) = (
+                    u64_at(s, 0, self.endian()),
+                    u32_at(s, 8, self.endian()),
+                    u32_at(s, 12, self.endian()),
+                ) {
                     t.exception = Some(ExceptionState {
                         address,
                         code: esr,
@@ -248,8 +240,8 @@ impl<'d> CoreFile<'d> {
             .filter_map(|lc| {
                 let owner = lc.data.get(8..24)?;
                 let owner = &owner[..owner.iter().position(|&b| b == 0).unwrap_or(16)];
-                let offset = usize::try_from(self.u64_at(lc.data, 24)?).ok()?;
-                let size = usize::try_from(self.u64_at(lc.data, 32)?).ok()?;
+                let offset = usize::try_from(u64_at(lc.data, 24, self.endian())?).ok()?;
+                let size = usize::try_from(u64_at(lc.data, 32, self.endian())?).ok()?;
                 Some((owner, data.get(offset..offset.checked_add(size)?)?))
             })
             .collect()
@@ -266,13 +258,13 @@ impl<'d> CoreFile<'d> {
     /// version 3's for low, user addresses).
     pub fn addressable_bits(&self) -> Option<u8> {
         let d = self.note(b"addrable bits")?;
-        let version = self.u32_at(d, 0)?;
+        let version = u32_at(d, 0, self.endian())?;
         let bits = if version >= 3 {
-            self.u32_at(d, 8)
+            u32_at(d, 8, self.endian())
                 .filter(|&b| b != 0)
-                .or_else(|| self.u32_at(d, 4))?
+                .or_else(|| u32_at(d, 4, self.endian()))?
         } else {
-            self.u32_at(d, 4)?
+            u32_at(d, 4, self.endian())?
         };
         u8::try_from(bits).ok().filter(|b| (1..64).contains(b))
     }
@@ -283,9 +275,11 @@ impl<'d> CoreFile<'d> {
             return Vec::new();
         };
         let data = self.macho.data();
-        let (Some(count), Some(entries), Some(size)) =
-            (self.u32_at(d, 4), self.u64_at(d, 8), self.u32_at(d, 16))
-        else {
+        let (Some(count), Some(entries), Some(size)) = (
+            u32_at(d, 4, self.endian()),
+            u64_at(d, 8, self.endian()),
+            u32_at(d, 16, self.endian()),
+        ) else {
             return Vec::new();
         };
         let (Ok(mut at), Ok(size)) = (usize::try_from(entries), usize::try_from(size)) else {
@@ -296,7 +290,9 @@ impl<'d> CoreFile<'d> {
             let Some(e) = data.get(at..at.saturating_add(size)) else {
                 break;
             };
-            let (Some(path_at), Some(load)) = (self.u64_at(e, 0), self.u64_at(e, 24)) else {
+            let (Some(path_at), Some(load)) =
+                (u64_at(e, 0, self.endian()), u64_at(e, 24, self.endian()))
+            else {
                 break;
             };
             let Some(uuid) = e.get(8..24).and_then(|u| <[u8; 16]>::try_from(u).ok()) else {

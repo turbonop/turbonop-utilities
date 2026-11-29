@@ -10,6 +10,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
+use turbonop_core::leb128::{self, DecodeError};
 use turbonop_core::{Error, ErrorKind, Result};
 
 use crate::ops::{self, Kind, Op};
@@ -213,48 +214,42 @@ impl Reader<'_> {
         Ok(b)
     }
 
-    /// An unsigned LEB128 of at most `bits` bits.
+    /// A LEB128 decoder's failure, where this reader reports it: a number
+    /// that continues past its last allowed byte fails on the next byte (as
+    /// too large, or truncated if there is none).
+    #[cold]
+    fn leb128_error(&mut self, e: DecodeError) -> Error {
+        match e {
+            DecodeError::Truncated => self.err(ErrorKind::Truncated, "instruction"),
+            DecodeError::TooLong if self.pos >= self.data.len() => {
+                self.err(ErrorKind::Truncated, "instruction")
+            }
+            DecodeError::TooLong => {
+                self.pos += 1;
+                self.err(ErrorKind::Malformed, "LEB128 integer too large")
+            }
+            DecodeError::Overflow => self.err(ErrorKind::Malformed, "LEB128 integer too large"),
+        }
+    }
+
+    /// An unsigned LEB128 of at most `bits` bits, strictly (the last byte's
+    /// unused bits zero).
+    #[inline]
     fn uleb(&mut self, bits: u32) -> Result<u64> {
-        let mut v = 0u64;
-        let mut shift = 0u32;
-        loop {
-            let b = self.u8()?;
-            if shift >= bits || (bits - shift < 7 && u32::from(b & 0x7F) >> (bits - shift) != 0) {
-                return Err(self.err(ErrorKind::Malformed, "LEB128 integer too large"));
-            }
-            v |= u64::from(b & 0x7F) << shift;
-            shift += 7;
-            if b & 0x80 == 0 {
-                return Ok(v);
-            }
-        }
+        leb128::read_unsigned_bits(self.data, &mut self.pos, bits).map_err(|e| self.leb128_error(e))
     }
 
+    #[inline]
     fn u32(&mut self) -> Result<u32> {
-        let v = self.uleb(32)?;
-        u32::try_from(v).map_err(|_| self.err(ErrorKind::Malformed, "LEB128 integer too large"))
+        leb128::read_u32(self.data, &mut self.pos).map_err(|e| self.leb128_error(e))
     }
 
-    /// A signed LEB128 of at most `bits` bits.
+    /// A signed LEB128 of at most ⌈bits/7⌉ bytes (the last byte's unused
+    /// bits are not checked).
+    #[inline]
     fn sleb(&mut self, bits: u32) -> Result<i64> {
-        let mut v = 0i64;
-        let mut shift = 0u32;
-        loop {
-            let b = self.u8()?;
-            if shift >= bits {
-                return Err(self.err(ErrorKind::Malformed, "LEB128 integer too large"));
-            }
-            if shift < 64 {
-                v |= i64::from(b & 0x7F) << shift;
-            }
-            shift += 7;
-            if b & 0x80 == 0 {
-                if shift < 64 && b & 0x40 != 0 {
-                    v |= -1i64 << shift;
-                }
-                return Ok(v);
-            }
-        }
+        leb128::read_signed_bounded(self.data, &mut self.pos, bits.div_ceil(7) as usize)
+            .map_err(|e| self.leb128_error(e))
     }
 
     fn array<const N: usize>(&mut self) -> Result<[u8; N]> {

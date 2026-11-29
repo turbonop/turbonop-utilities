@@ -179,18 +179,7 @@ pub fn unwind(
                 pop_core(u16::from(mask), &mut vsp, registers)?;
             }
             0xB2 => {
-                let mut v = 0u64;
-                let mut shift = 0;
-                loop {
-                    let b = next(&mut i)?;
-                    if shift < 64 {
-                        v |= u64::from(b & 0x7F) << shift;
-                    }
-                    shift += 7;
-                    if b & 0x80 == 0 {
-                        break;
-                    }
-                }
+                let v = turbonop_core::leb128::read_unsigned(ops, &mut i).map_err(|_| bad)?;
                 vsp = vsp.wrapping_add(0x204).wrapping_add(v << 2);
             }
             0xB3 | 0xC8 | 0xC9 => {

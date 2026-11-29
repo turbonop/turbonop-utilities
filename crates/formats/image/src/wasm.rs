@@ -15,6 +15,7 @@
 
 use alloc::vec::Vec;
 
+use turbonop_core::leb128;
 use turbonop_wasm::{
     Init, Module, NAME_DATA_SEGMENT, SECTION_CODE, SECTION_CUSTOM, SECTION_DATA, SegmentOffset,
 };
@@ -269,37 +270,14 @@ impl InitCode<'_> {
         Some(b)
     }
 
+    /// A ULEB128 of at most ten bytes.
     fn uleb(&mut self) -> Option<u64> {
-        let mut v = 0u64;
-        for shift in (0..64).step_by(7) {
-            let b = self.byte()?;
-            v |= u64::from(b & 0x7F) << shift;
-            if b & 0x80 == 0 {
-                return Some(v);
-            }
-        }
-        None
+        leb128::read_unsigned_bounded(self.data, &mut self.at, leb128::MAX_LEN_64).ok()
     }
 
+    /// A SLEB128 of at most eleven bytes.
     fn sleb(&mut self) -> Option<i64> {
-        let mut v = 0i64;
-        let mut shift = 0;
-        loop {
-            let b = self.byte()?;
-            if shift < 64 {
-                v |= i64::from(b & 0x7F) << shift;
-            }
-            shift += 7;
-            if b & 0x80 == 0 {
-                if shift < 64 && b & 0x40 != 0 {
-                    v |= -1i64 << shift;
-                }
-                return Some(v);
-            }
-            if shift > 70 {
-                return None;
-            }
-        }
+        leb128::read_signed_bounded(self.data, &mut self.at, 11).ok()
     }
 }
 

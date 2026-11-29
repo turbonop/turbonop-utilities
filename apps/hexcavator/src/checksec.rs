@@ -294,16 +294,8 @@ fn target_features(m: &turbonop_wasm::Module<'_>) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let mut at = 0usize;
     let uleb = |at: &mut usize| -> Option<u64> {
-        let mut v = 0u64;
-        for shift in (0..64).step_by(7) {
-            let b = *data.get(*at)?;
-            *at += 1;
-            v |= u64::from(b & 0x7F) << shift;
-            if b & 0x80 == 0 {
-                return Some(v);
-            }
-        }
-        None
+        turbonop_core::leb128::read_unsigned_bounded(data, at, turbonop_core::leb128::MAX_LEN_64)
+            .ok()
     };
     let count = uleb(&mut at)?;
     for _ in 0..count.min(256) {

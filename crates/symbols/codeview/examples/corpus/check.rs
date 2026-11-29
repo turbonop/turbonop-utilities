@@ -113,7 +113,7 @@ fn is_id_kind(kind: u16) -> bool {
 }
 
 pub fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+    turbonop_core::u32_le_at(b, at).expect("a u32 in bounds")
 }
 
 pub fn section_bytes<'d>(pe: &PeFile<'d>, s: &turbonop_pe::raw::SectionHeader) -> Option<&'d [u8]> {

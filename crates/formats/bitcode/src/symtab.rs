@@ -109,8 +109,7 @@ impl<'d> Symtab<'d> {
     }
 
     fn word(&self, at: usize) -> Option<u32> {
-        let b = self.data.get(at..at.checked_add(4)?)?;
-        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        turbonop_core::u32_le_at(self.data, at)
     }
 
     fn string_at(&self, at: usize) -> &'d [u8] {

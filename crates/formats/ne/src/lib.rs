@@ -22,6 +22,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use turbonop_core::{Error, ErrorKind, Result};
+use turbonop_core::{u16_le_at, u32_le_at};
 use turbonop_mz::{MzFile, NewHeaderKind};
 
 /// `ne_flags`: the module is a library (DLL or driver).
@@ -295,13 +296,15 @@ impl<'d> Reader<'d> {
     }
 
     fn u16(&mut self) -> Option<u16> {
-        let b = self.bytes(2)?;
-        Some(u16::from_le_bytes([b[0], b[1]]))
+        let v = u16_le_at(self.data, self.pos)?;
+        self.pos += 2;
+        Some(v)
     }
 
     fn u32(&mut self) -> Option<u32> {
-        let b = self.bytes(4)?;
-        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        let v = u32_le_at(self.data, self.pos)?;
+        self.pos += 4;
+        Some(v)
     }
 
     /// A length-prefixed string (`None` at the 0 length that ends a table).

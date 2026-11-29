@@ -14,6 +14,7 @@
 //! records before `LF_ENDPRECOMP` number what the user's `LF_PRECOMP` says.
 
 use turbonop_coff::{File, Object};
+use turbonop_core::{u16_le_at, u32_le_at};
 
 /// The file names turbolib gives its precompiled-types members.
 const PREFIX: &[u8] = b"turbolib-types-";
@@ -41,14 +42,6 @@ pub struct Pch {
     /// `LF_ENDPRECOMP`'s signature, and how many records come before it.
     pub end_signature: u32,
     pub count: u32,
-}
-
-fn u16_at(b: &[u8], o: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(b.get(o..o + 2)?.try_into().ok()?))
-}
-
-fn u32_at(b: &[u8], o: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
 }
 
 /// The NUL-terminated string at `o`.
@@ -80,13 +73,13 @@ pub fn use_of(data: &[u8]) -> Option<Use> {
 /// [`use_of`], of an object read.
 pub fn use_in(o: &Object<'_>) -> Option<Use> {
     let t = section(o, b".debug$T")?;
-    if u32_at(t, 0)? != CV_SIGNATURE_C13 || u16_at(t, 6)? != LF_PRECOMP {
+    if u32_le_at(t, 0)? != CV_SIGNATURE_C13 || u16_le_at(t, 6)? != LF_PRECOMP {
         return None;
     }
     // length, kind, start index, count, signature, path.
     Some(Use {
-        count: u32_at(t, 12)?,
-        signature: u32_at(t, 16)?,
+        count: u32_le_at(t, 12)?,
+        signature: u32_le_at(t, 16)?,
         path: string_at(t, 20)?,
     })
 }
@@ -100,14 +93,14 @@ pub fn pch_of(data: &[u8]) -> Option<Pch> {
 /// [`pch_of`], of an object read.
 pub fn pch_in(o: &Object<'_>) -> Option<Pch> {
     let p = section(o, b".debug$P")?;
-    if u32_at(p, 0)? != CV_SIGNATURE_C13 {
+    if u32_le_at(p, 0)? != CV_SIGNATURE_C13 {
         return None;
     }
     let (mut at, mut count, mut end) = (4usize, 0u32, None);
     while at + 4 <= p.len() {
-        let len = usize::from(u16_at(p, at)?);
-        if u16_at(p, at + 2)? == LF_ENDPRECOMP {
-            end = Some(u32_at(p, at + 4)?);
+        let len = usize::from(u16_le_at(p, at)?);
+        if u16_le_at(p, at + 2)? == LF_ENDPRECOMP {
+            end = Some(u32_le_at(p, at + 4)?);
             break;
         }
         count += 1;
@@ -117,15 +110,15 @@ pub fn pch_in(o: &Object<'_>) -> Option<Pch> {
     let s = section(o, b".debug$S")?;
     let mut at = 4usize;
     while at + 8 <= s.len() {
-        let (kind, len) = (u32_at(s, at)?, u32_at(s, at + 4)? as usize);
+        let (kind, len) = (u32_le_at(s, at)?, u32_le_at(s, at + 4)? as usize);
         let body = s.get(at + 8..at + 8 + len)?;
         if kind == DEBUG_S_SYMBOLS {
             let mut r = 0usize;
             while r + 4 <= body.len() {
-                let rlen = usize::from(u16_at(body, r)?);
-                if u16_at(body, r + 2)? == S_OBJNAME {
+                let rlen = usize::from(u16_le_at(body, r)?);
+                if u16_le_at(body, r + 2)? == S_OBJNAME {
                     return Some(Pch {
-                        signature: u32_at(body, r + 4)?,
+                        signature: u32_le_at(body, r + 4)?,
                         path: string_at(body, r + 8)?,
                         end_signature,
                         count,

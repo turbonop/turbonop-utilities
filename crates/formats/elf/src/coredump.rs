@@ -527,40 +527,24 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    fn bytes<const N: usize>(&self, at: usize) -> Option<[u8; N]> {
-        self.d.get(at..at.checked_add(N)?)?.try_into().ok()
-    }
-
     fn u16(&self, at: usize) -> Option<u16> {
-        let b = self.bytes::<2>(at)?;
-        Some(match self.endian {
-            Endian::Little => u16::from_le_bytes(b),
-            Endian::Big => u16::from_be_bytes(b),
-        })
+        turbonop_core::u16_at(self.d, at, self.endian)
     }
 
     fn i16(&self, at: usize) -> Option<i16> {
-        self.u16(at).map(|v| i16::from_ne_bytes(v.to_ne_bytes()))
+        turbonop_core::i16_at(self.d, at, self.endian)
     }
 
     fn u32(&self, at: usize) -> Option<u32> {
-        let b = self.bytes::<4>(at)?;
-        Some(match self.endian {
-            Endian::Little => u32::from_le_bytes(b),
-            Endian::Big => u32::from_be_bytes(b),
-        })
+        turbonop_core::u32_at(self.d, at, self.endian)
     }
 
     fn i32(&self, at: usize) -> Option<i32> {
-        self.u32(at).map(|v| i32::from_ne_bytes(v.to_ne_bytes()))
+        turbonop_core::i32_at(self.d, at, self.endian)
     }
 
     fn u64(&self, at: usize) -> Option<u64> {
-        let b = self.bytes::<8>(at)?;
-        Some(match self.endian {
-            Endian::Little => u64::from_le_bytes(b),
-            Endian::Big => u64::from_be_bytes(b),
-        })
+        turbonop_core::u64_at(self.d, at, self.endian)
     }
 
     fn word_size(&self) -> usize {

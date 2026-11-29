@@ -10,7 +10,9 @@
 // (Register fields are named as the registers are.)
 #![allow(missing_docs)]
 
-use crate::{cpu, u16_at, u32_at, u64_at};
+use turbonop_core::{u16_le_at, u32_le_at, u64_le_at};
+
+use crate::cpu;
 
 /// `CONTEXT_i386` (and Breakpad's x86).
 pub const CONTEXT_X86: u32 = 0x0001_0000;
@@ -108,8 +110,8 @@ pub struct Arm64 {
 }
 
 fn u128_at(d: &[u8], o: usize) -> u128 {
-    let lo = u64_at(d, o).unwrap_or(0);
-    let hi = u64_at(d, o + 8).unwrap_or(0);
+    let lo = u64_le_at(d, o).unwrap_or(0);
+    let hi = u64_le_at(d, o + 8).unwrap_or(0);
     u128::from(hi) << 64 | u128::from(lo)
 }
 
@@ -117,8 +119,8 @@ impl Context {
     /// Decodes a raw context; `architecture` is the dump's
     /// `ProcessorArchitecture`, where it has system information.
     pub fn parse(raw: &[u8], architecture: Option<u16>) -> Context {
-        let flags = u32_at(raw, 0).unwrap_or(0);
-        let amd64_flags = u32_at(raw, 0x30).unwrap_or(0);
+        let flags = u32_le_at(raw, 0).unwrap_or(0);
+        let amd64_flags = u32_le_at(raw, 0x30).unwrap_or(0);
         let kind = match architecture {
             Some(cpu::X86) => Some(CONTEXT_X86),
             Some(cpu::AMD64) => Some(CONTEXT_AMD64),
@@ -138,22 +140,23 @@ impl Context {
         match kind {
             Some(CONTEXT_X86) if raw.len() >= 0xCC => Context::X86(X86 {
                 flags,
-                edi: u32_at(raw, 0x9C).unwrap_or(0),
-                esi: u32_at(raw, 0xA0).unwrap_or(0),
-                ebx: u32_at(raw, 0xA4).unwrap_or(0),
-                edx: u32_at(raw, 0xA8).unwrap_or(0),
-                ecx: u32_at(raw, 0xAC).unwrap_or(0),
-                eax: u32_at(raw, 0xB0).unwrap_or(0),
-                ebp: u32_at(raw, 0xB4).unwrap_or(0),
-                eip: u32_at(raw, 0xB8).unwrap_or(0),
-                eflags: u32_at(raw, 0xC0).unwrap_or(0),
-                esp: u32_at(raw, 0xC4).unwrap_or(0),
-                segments: [0x8C, 0x90, 0x94, 0x98, 0xBC, 0xC8].map(|o| u32_at(raw, o).unwrap_or(0)),
+                edi: u32_le_at(raw, 0x9C).unwrap_or(0),
+                esi: u32_le_at(raw, 0xA0).unwrap_or(0),
+                ebx: u32_le_at(raw, 0xA4).unwrap_or(0),
+                edx: u32_le_at(raw, 0xA8).unwrap_or(0),
+                ecx: u32_le_at(raw, 0xAC).unwrap_or(0),
+                eax: u32_le_at(raw, 0xB0).unwrap_or(0),
+                ebp: u32_le_at(raw, 0xB4).unwrap_or(0),
+                eip: u32_le_at(raw, 0xB8).unwrap_or(0),
+                eflags: u32_le_at(raw, 0xC0).unwrap_or(0),
+                esp: u32_le_at(raw, 0xC4).unwrap_or(0),
+                segments: [0x8C, 0x90, 0x94, 0x98, 0xBC, 0xC8]
+                    .map(|o| u32_le_at(raw, o).unwrap_or(0)),
             }),
             Some(CONTEXT_AMD64) if raw.len() >= 0x4D0 => {
                 let mut gpr = [0u64; 16];
                 for (i, g) in gpr.iter_mut().enumerate() {
-                    *g = u64_at(raw, 0x78 + 8 * i).unwrap_or(0);
+                    *g = u64_le_at(raw, 0x78 + 8 * i).unwrap_or(0);
                 }
                 let mut xmm = [0u128; 16];
                 for (i, x) in xmm.iter_mut().enumerate() {
@@ -161,28 +164,28 @@ impl Context {
                 }
                 Context::Amd64(Amd64 {
                     flags: amd64_flags,
-                    rip: u64_at(raw, 0xF8).unwrap_or(0),
+                    rip: u64_le_at(raw, 0xF8).unwrap_or(0),
                     rsp: gpr[4],
                     gpr,
-                    eflags: u32_at(raw, 0x44).unwrap_or(0),
-                    mxcsr: u32_at(raw, 0x34).unwrap_or(0),
+                    eflags: u32_le_at(raw, 0x44).unwrap_or(0),
+                    mxcsr: u32_le_at(raw, 0x34).unwrap_or(0),
                     segments: [0x38, 0x3A, 0x3C, 0x3E, 0x40, 0x42]
-                        .map(|o| u16_at(raw, o).unwrap_or(0)),
+                        .map(|o| u16_le_at(raw, o).unwrap_or(0)),
                     xmm,
                 })
             }
             Some(CONTEXT_ARM) if raw.len() >= 0x1A0 => {
                 let mut a = Arm {
                     flags,
-                    cpsr: u32_at(raw, 0x44).unwrap_or(0),
-                    fpscr: u64::from(u32_at(raw, 0x48).unwrap_or(0)),
+                    cpsr: u32_le_at(raw, 0x44).unwrap_or(0),
+                    fpscr: u64::from(u32_le_at(raw, 0x48).unwrap_or(0)),
                     ..Arm::default()
                 };
                 for (i, r) in a.r.iter_mut().enumerate() {
-                    *r = u32_at(raw, 4 + 4 * i).unwrap_or(0);
+                    *r = u32_le_at(raw, 4 + 4 * i).unwrap_or(0);
                 }
                 for (i, d) in a.d.iter_mut().enumerate() {
-                    *d = u64_at(raw, 0x50 + 8 * i).unwrap_or(0);
+                    *d = u64_le_at(raw, 0x50 + 8 * i).unwrap_or(0);
                 }
                 Context::Arm(a)
             }
@@ -191,30 +194,30 @@ impl Context {
                 // (u64), regs[32] (u64), extra[8].
                 let mut a = Arm {
                     flags,
-                    cpsr: u32_at(raw, 68).unwrap_or(0),
-                    fpscr: u64_at(raw, 72).unwrap_or(0),
+                    cpsr: u32_le_at(raw, 68).unwrap_or(0),
+                    fpscr: u64_le_at(raw, 72).unwrap_or(0),
                     ..Arm::default()
                 };
                 for (i, r) in a.r.iter_mut().enumerate() {
-                    *r = u32_at(raw, 4 + 4 * i).unwrap_or(0);
+                    *r = u32_le_at(raw, 4 + 4 * i).unwrap_or(0);
                 }
                 for (i, d) in a.d.iter_mut().enumerate() {
-                    *d = u64_at(raw, 80 + 8 * i).unwrap_or(0);
+                    *d = u64_le_at(raw, 80 + 8 * i).unwrap_or(0);
                 }
                 Context::Arm(a)
             }
             Some(CONTEXT_ARM64) if raw.len() >= 0x390 => {
                 let mut a = Arm64 {
                     flags,
-                    cpsr: u32_at(raw, 4).unwrap_or(0),
-                    sp: u64_at(raw, 0x100).unwrap_or(0),
-                    pc: u64_at(raw, 0x108).unwrap_or(0),
-                    fpcr: u32_at(raw, 0x310).unwrap_or(0),
-                    fpsr: u32_at(raw, 0x314).unwrap_or(0),
+                    cpsr: u32_le_at(raw, 4).unwrap_or(0),
+                    sp: u64_le_at(raw, 0x100).unwrap_or(0),
+                    pc: u64_le_at(raw, 0x108).unwrap_or(0),
+                    fpcr: u32_le_at(raw, 0x310).unwrap_or(0),
+                    fpsr: u32_le_at(raw, 0x314).unwrap_or(0),
                     ..Arm64::default()
                 };
                 for (i, x) in a.x.iter_mut().enumerate() {
-                    *x = u64_at(raw, 8 + 8 * i).unwrap_or(0);
+                    *x = u64_le_at(raw, 8 + 8 * i).unwrap_or(0);
                 }
                 for (i, v) in a.v.iter_mut().enumerate() {
                     *v = u128_at(raw, 0x110 + 16 * i);

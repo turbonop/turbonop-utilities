@@ -12,6 +12,8 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
+use turbonop_core::leb128;
+
 use crate::{Class, Endian, Relocation};
 
 /// How a relocation section's entries are encoded.
@@ -354,66 +356,6 @@ pub struct CrelEntry {
 /// `CREL_HDR_ADDEND`: the entries have addends.
 const CREL_HDR_ADDEND: u64 = 4;
 
-fn read_uleb(b: &[u8], at: &mut usize) -> Option<u64> {
-    let mut v = 0u64;
-    let mut shift = 0u32;
-    loop {
-        let x = *b.get(*at)?;
-        *at += 1;
-        if shift < 64 {
-            v |= u64::from(x & 0x7F) << shift;
-        }
-        shift += 7;
-        if x & 0x80 == 0 {
-            return Some(v);
-        }
-    }
-}
-
-fn read_sleb(b: &[u8], at: &mut usize) -> Option<i64> {
-    let mut v = 0i64;
-    let mut shift = 0u32;
-    loop {
-        let x = *b.get(*at)?;
-        *at += 1;
-        if shift < 64 {
-            v |= i64::from(x & 0x7F) << shift;
-        }
-        shift += 7;
-        if x & 0x80 == 0 {
-            if shift < 64 && x & 0x40 != 0 {
-                v |= -1i64 << shift;
-            }
-            return Some(v);
-        }
-    }
-}
-
-fn put_uleb(out: &mut Vec<u8>, mut v: u64) {
-    loop {
-        let b = (v & 0x7F) as u8;
-        v >>= 7;
-        if v == 0 {
-            out.push(b);
-            return;
-        }
-        out.push(b | 0x80);
-    }
-}
-
-fn put_sleb(out: &mut Vec<u8>, mut v: i64) {
-    loop {
-        let b = (v & 0x7F) as u8;
-        v >>= 7;
-        let done = (v == 0 && b & 0x40 == 0) || (v == -1 && b & 0x40 != 0);
-        if done {
-            out.push(b);
-            return;
-        }
-        out.push(b | 0x80);
-    }
-}
-
 /// The entries of a CREL section (`SHT_CREL`, LLVM's compact relocations),
 /// as LLVM's `decodeCrel` reads them, and whether they have addends;
 /// `None` if they don't decode or bytes follow them. Offsets and addends
@@ -424,7 +366,7 @@ pub fn decode_crel(b: &[u8], class: Class) -> Option<(Vec<CrelEntry>, bool)> {
         Class::Elf64 => u64::MAX,
     };
     let mut at = 0;
-    let hdr = read_uleb(b, &mut at)?;
+    let hdr = leb128::read_unsigned(b, &mut at).ok()?;
     let count = usize::try_from(hdr / 8).ok()?;
     let addends = hdr & CREL_HDR_ADDEND != 0;
     let flag_bits = if addends { 3 } else { 2 };
@@ -441,19 +383,19 @@ pub fn decode_crel(b: &[u8], class: Class) -> Option<(Vec<CrelEntry>, bool)> {
         at += 1;
         offset = offset.wrapping_add(u64::from(first >> flag_bits));
         if first >= 0x80 {
-            let more = read_uleb(b, &mut at)?;
+            let more = leb128::read_unsigned(b, &mut at).ok()?;
             offset = offset
                 .wrapping_add(more.wrapping_shl(7 - flag_bits))
                 .wrapping_sub(0x80 >> flag_bits);
         }
         if first & 1 != 0 {
-            symbol = symbol.wrapping_add(read_sleb(b, &mut at)? as u32);
+            symbol = symbol.wrapping_add(leb128::read_signed(b, &mut at).ok()? as u32);
         }
         if first & 2 != 0 {
-            kind = kind.wrapping_add(read_sleb(b, &mut at)? as u32);
+            kind = kind.wrapping_add(leb128::read_signed(b, &mut at).ok()? as u32);
         }
         if addends && first & 4 != 0 {
-            addend = addend.wrapping_add(read_sleb(b, &mut at)? as u64);
+            addend = addend.wrapping_add(leb128::read_signed(b, &mut at).ok()? as u64);
         }
         offset &= mask;
         addend &= mask;
@@ -486,7 +428,7 @@ pub fn encode_crel(entries: &[CrelEntry], class: Class, addends: bool) -> Vec<u8
     }
     let shift = u64::from(offset_mask.trailing_zeros());
     let mut out = Vec::with_capacity(entries.len() * 2 + 4);
-    put_uleb(
+    leb128::write_unsigned(
         &mut out,
         entries.len() as u64 * 8 + if addends { CREL_HDR_ADDEND } else { 0 } + shift,
     );
@@ -504,19 +446,19 @@ pub fn encode_crel(entries: &[CrelEntry], class: Class, addends: bool) -> Vec<u8
             out.push(b);
         } else {
             out.push(b | 0x80);
-            put_uleb(&mut out, delta >> (7 - flag_bits));
+            leb128::write_unsigned(&mut out, delta >> (7 - flag_bits));
         }
         if flags & 1 != 0 {
-            put_sleb(&mut out, i64::from(e.symbol.wrapping_sub(symbol) as i32));
+            leb128::write_signed(&mut out, i64::from(e.symbol.wrapping_sub(symbol) as i32));
             symbol = e.symbol;
         }
         if flags & 2 != 0 {
-            put_sleb(&mut out, i64::from(e.kind.wrapping_sub(kind) as i32));
+            leb128::write_signed(&mut out, i64::from(e.kind.wrapping_sub(kind) as i32));
             kind = e.kind;
         }
         if flags & 4 != 0 {
             let d = a.wrapping_sub(addend) & mask;
-            put_sleb(
+            leb128::write_signed(
                 &mut out,
                 match class {
                     Class::Elf32 => i64::from(d as u32 as i32),

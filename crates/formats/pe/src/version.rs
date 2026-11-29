@@ -8,6 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use turbonop_core::Rva;
+use turbonop_core::{u16_le_at, u32_le_at};
 
 use crate::PeFile;
 use crate::resources::{ResourceName, ResourceTarget, resource_type};
@@ -112,8 +113,8 @@ impl VersionInfo {
         }
         let mut out = VersionInfo::default();
         let v = root.value;
-        if v.len() >= 52 && u32_at(v, 0) == Some(0xFEEF_04BD) {
-            let w = |at: usize| u32_at(v, at).unwrap_or(0);
+        if v.len() >= 52 && u32_le_at(v, 0) == Some(0xFEEF_04BD) {
+            let w = |at: usize| u32_le_at(v, at).unwrap_or(0);
             // (Each u32 holds two of the four parts, high then low.)
             let halves = |x: u32| x.to_be_bytes();
             let pair = |hi: u32, lo: u32| {
@@ -168,18 +169,6 @@ impl VersionInfo {
     }
 }
 
-fn u16_at(d: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(
-        d.get(at..at.checked_add(2)?)?.try_into().ok()?,
-    ))
-}
-
-fn u32_at(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        d.get(at..at.checked_add(4)?)?.try_into().ok()?,
-    ))
-}
-
 /// A block of the version resource: `wLength`, `wValueLength`, `wType`,
 /// its key (UTF-16, NUL-terminated), its value, and its children, each
 /// aligned to 4 bytes.
@@ -195,9 +184,9 @@ struct Node<'a> {
 
 impl<'a> Node<'a> {
     fn read(data: &'a [u8], at: usize) -> Option<Self> {
-        let len = usize::from(u16_at(data, at)?);
-        let value_len = usize::from(u16_at(data, at + 2)?);
-        let kind = u16_at(data, at + 4)?;
+        let len = usize::from(u16_le_at(data, at)?);
+        let value_len = usize::from(u16_le_at(data, at + 2)?);
+        let kind = u16_le_at(data, at + 4)?;
         let end = at.checked_add(len)?.min(data.len());
         if len < 6 {
             return None;
@@ -206,7 +195,7 @@ impl<'a> Node<'a> {
         let mut p = at + 6;
         let mut units = Vec::new();
         loop {
-            let u = u16_at(data, p)?;
+            let u = u16_le_at(data, p)?;
             p += 2;
             if u == 0 || p > end {
                 break;
@@ -239,7 +228,7 @@ impl<'a> Node<'a> {
                 return None;
             }
             let node = Node::read(data, at)?;
-            let len = usize::from(u16_at(data, at)?);
+            let len = usize::from(u16_le_at(data, at)?);
             if len == 0 {
                 return None;
             }

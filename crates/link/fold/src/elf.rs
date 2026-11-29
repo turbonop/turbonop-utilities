@@ -82,6 +82,8 @@ use turbonop_elf_object::{
     shf, sht,
 };
 
+use turbonop_core::leb128;
+
 use crate::hash::H128;
 
 use crate::dwarf;
@@ -1166,10 +1168,11 @@ fn rewrite(
             let mut out = Vec::with_capacity(b.len());
             let mut at = 0;
             while at < b.len() {
-                let (v, n) = uleb(&b[at..]).ok_or("a malformed .llvm_addrsig")?;
-                at += n;
+                // (At most ten bytes.)
+                let v = leb128::read_unsigned_bounded(b, &mut at, leb128::MAX_LEN_64)
+                    .map_err(|_| "a malformed .llvm_addrsig")?;
                 if let Some(Some(new)) = map.get(v as usize) {
-                    put_uleb(&mut out, u64::from(*new));
+                    leb128::write_unsigned(&mut out, u64::from(*new));
                 }
             }
             s.data = Data::Bytes(Cow::Owned(out));
@@ -1367,29 +1370,6 @@ fn patched(
     w.made.push(patch);
     w.parts = out;
     w
-}
-
-fn uleb(b: &[u8]) -> Option<(u64, usize)> {
-    let mut v = 0u64;
-    for (i, &x) in b.iter().enumerate().take(10) {
-        v |= u64::from(x & 0x7F) << (7 * i);
-        if x & 0x80 == 0 {
-            return Some((v, i + 1));
-        }
-    }
-    None
-}
-
-pub(crate) fn put_uleb(out: &mut Vec<u8>, mut v: u64) {
-    loop {
-        let b = (v & 0x7F) as u8;
-        v >>= 7;
-        if v == 0 {
-            out.push(b);
-            break;
-        }
-        out.push(b | 0x80);
-    }
 }
 
 /// What a synthesized member's DWARF came to.

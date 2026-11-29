@@ -1551,6 +1551,7 @@ dependencies = [
  "serde_json",
  "turbonop-archive",
  "turbonop-coff",
+ "turbonop-core",
  "turbonop-demangle",
  "turbonop-elf",
  "turbonop-fold",

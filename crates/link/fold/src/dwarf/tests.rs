@@ -55,10 +55,6 @@ const S_LINE: u32 = 5;
 const R_64: u32 = 1;
 const R_32: u32 = 10;
 
-fn uleb(v: &mut Vec<u8>, x: u64) {
-    crate::elf::put_uleb(v, x);
-}
-
 /// The abbreviations, the unit, and its relocations: (offset, type,
 /// symbol, addend).
 #[allow(clippy::type_complexity)]
@@ -127,10 +123,10 @@ fn debug_line() -> (Vec<u8>, Vec<(u64, u32, u32, i64)>) {
     let mut h = vec![1, 1, 1, (-5i8) as u8, 14, 13];
     h.extend_from_slice(&[0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]);
     h.extend_from_slice(&[1, 1, 0x08]);
-    uleb(&mut h, 1);
+    turbonop_core::leb128::write_unsigned(&mut h, 1);
     h.extend_from_slice(b"/src\0");
     h.extend_from_slice(&[2, 1, 0x08, 2, 0x0f]);
-    uleb(&mut h, 1);
+    turbonop_core::leb128::write_unsigned(&mut h, 1);
     h.extend_from_slice(b"t.cpp\0");
     h.push(0);
     let mut d = vec![0, 0, 0, 0, 5, 0, 8, 0];

@@ -491,12 +491,8 @@ fn lsda_text(p: &Program<'_>, addr: u64, func: u64) -> Option<String> {
         *at += 1;
         Some(b)
     };
-    let uleb = |at: &mut usize| -> Option<u64> {
-        let mut r = turbonop_dwarf::Reader::new(data, *at, turbonop_core::Endian::Little);
-        let v = r.uleb()?;
-        *at = r.pos;
-        Some(v)
-    };
+    // (At most eleven bytes, as DWARF's reader takes them.)
+    let uleb = |at: &mut usize| turbonop_core::leb128::read_unsigned_bounded(data, at, 11).ok();
     let mut out = String::new();
     let lp_enc = get(&mut at)?;
     let lpstart = encoded(data, &mut at, lp_enc, base, word).unwrap_or(func);

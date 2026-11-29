@@ -28,6 +28,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use turbonop_core::{Error, ErrorKind, Result};
+use turbonop_core::{u16_le_at, u32_le_at, u64_le_at};
 
 /// Stream types (`MINIDUMP_STREAM_TYPE`, and Breakpad's and Crashpad's).
 pub mod stream {
@@ -112,24 +113,6 @@ fn err(kind: ErrorKind, offset: u64, what: &'static str) -> Error {
     Error::new(kind, offset, what)
 }
 
-fn u16_at(d: &[u8], o: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(
-        d.get(o..o.checked_add(2)?)?.try_into().ok()?,
-    ))
-}
-
-fn u32_at(d: &[u8], o: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        d.get(o..o.checked_add(4)?)?.try_into().ok()?,
-    ))
-}
-
-fn u64_at(d: &[u8], o: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(
-        d.get(o..o.checked_add(8)?)?.try_into().ok()?,
-    ))
-}
-
 /// The `count` fixed-size entries of a list stream, after a header of
 /// `header` bytes: as many as the stream's bytes hold.
 fn entries(data: &[u8], header: usize, size: usize, count: u64) -> impl Iterator<Item = &[u8]> {
@@ -155,8 +138,8 @@ pub struct Location {
 impl Location {
     fn at(d: &[u8], o: usize) -> Option<Self> {
         Some(Location {
-            size: u32_at(d, o)?,
-            rva: u32_at(d, o + 4)?,
+            size: u32_le_at(d, o)?,
+            rva: u32_le_at(d, o + 4)?,
         })
     }
 }
@@ -189,15 +172,15 @@ impl<'d> Minidump<'d> {
         let header = data
             .get(..32)
             .ok_or(err(ErrorKind::Truncated, 0, "minidump header"))?;
-        if u32_at(header, 0) != Some(SIGNATURE) {
+        if u32_le_at(header, 0) != Some(SIGNATURE) {
             return Err(err(ErrorKind::BadMagic, 0, "minidump signature"));
         }
-        let version = u32_at(header, 4).unwrap_or(0);
+        let version = u32_le_at(header, 4).unwrap_or(0);
         if version & 0xFFFF != u32::from(VERSION) {
             return Err(err(ErrorKind::Unsupported, 4, "minidump version"));
         }
-        let count = u32_at(header, 8).unwrap_or(0);
-        let rva = u32_at(header, 12).unwrap_or(0);
+        let count = u32_le_at(header, 8).unwrap_or(0);
+        let rva = u32_le_at(header, 12).unwrap_or(0);
         if count > MAX_STREAMS {
             return Err(err(ErrorKind::Malformed, 8, "minidump stream count"));
         }
@@ -215,9 +198,9 @@ impl<'d> Minidump<'d> {
             data,
             version,
             directory,
-            checksum: u32_at(header, 16).unwrap_or(0),
-            time_date_stamp: u32_at(header, 20).unwrap_or(0),
-            flags: u64_at(header, 24).unwrap_or(0),
+            checksum: u32_le_at(header, 16).unwrap_or(0),
+            time_date_stamp: u32_le_at(header, 20).unwrap_or(0),
+            flags: u64_le_at(header, 24).unwrap_or(0),
         })
     }
 
@@ -257,7 +240,7 @@ impl<'d> Minidump<'d> {
     /// entries).
     pub fn streams(&self) -> impl Iterator<Item = Stream<'d>> + '_ {
         self.directory.as_chunks::<12>().0.iter().map(|e| {
-            let kind = u32_at(e, 0).unwrap_or(0);
+            let kind = u32_le_at(e, 0).unwrap_or(0);
             let location = Location::at(e, 4).unwrap_or_default();
             Stream {
                 kind,
@@ -275,7 +258,7 @@ impl<'d> Minidump<'d> {
     /// A `MINIDUMP_STRING` (UTF-16, its length in bytes first) at an RVA.
     pub fn string_at(&self, rva: u32) -> Option<String> {
         let start = rva as usize;
-        let len = u32_at(self.data, start)? as usize;
+        let len = u32_le_at(self.data, start)? as usize;
         let bytes = self
             .data
             .get(start + 4..start.checked_add(4)?.checked_add(len)?)?;
@@ -294,7 +277,7 @@ impl<'d> Minidump<'d> {
     /// A UTF-8 string with its length first (Crashpad's), at an RVA.
     pub fn utf8_string_at(&self, rva: u32) -> Option<&'d [u8]> {
         let start = rva as usize;
-        let len = u32_at(self.data, start)? as usize;
+        let len = u32_le_at(self.data, start)? as usize;
         self.data
             .get(start + 4..start.checked_add(4)?.checked_add(len)?)
     }
@@ -312,7 +295,7 @@ impl<'d> Minidump<'d> {
                 None => return Ok(Vec::new()),
             },
         };
-        let count = u32_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, "thread list"))?;
+        let count = u32_le_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, "thread list"))?;
         // (Full-memory dumps' stacks are in the 64-bit memory list, indexed
         // once, when a thread needs it.)
         let mut runs: Option<Vec<Run>> = None;
@@ -320,7 +303,7 @@ impl<'d> Minidump<'d> {
             // (MINIDUMP_THREAD: ThreadId, SuspendCount, PriorityClass,
             // Priority, Teb at 16, Stack at 24, ThreadContext at 40.)
             .map(|e| {
-                let start = u64_at(e, 24).unwrap_or(0);
+                let start = u64_le_at(e, 24).unwrap_or(0);
                 let l = Location::at(e, 32).unwrap_or_default();
                 // (A full-memory dump's descriptors have RVA 0, the
                 // header's.)
@@ -331,11 +314,11 @@ impl<'d> Minidump<'d> {
                     self.location(l)
                 };
                 Thread {
-                    id: u32_at(e, 0).unwrap_or(0),
-                    suspend_count: u32_at(e, 4).unwrap_or(0),
-                    priority_class: u32_at(e, 8).unwrap_or(0),
-                    priority: u32_at(e, 12).unwrap_or(0),
-                    teb: u64_at(e, 16).unwrap_or(0),
+                    id: u32_le_at(e, 0).unwrap_or(0),
+                    suspend_count: u32_le_at(e, 4).unwrap_or(0),
+                    priority_class: u32_le_at(e, 8).unwrap_or(0),
+                    priority: u32_le_at(e, 12).unwrap_or(0),
+                    teb: u64_le_at(e, 16).unwrap_or(0),
                     stack: Memory {
                         start,
                         data: stack.unwrap_or(&[]),
@@ -356,12 +339,12 @@ impl<'d> Minidump<'d> {
         let Some(data) = self.list_stream(stream::MEMORY64_LIST) else {
             return runs;
         };
-        let (Some(count), Some(mut rva)) = (u64_at(data, 0), u64_at(data, 8)) else {
+        let (Some(count), Some(mut rva)) = (u64_le_at(data, 0), u64_le_at(data, 8)) else {
             return runs;
         };
         for e in entries(data, 16, 16, count) {
-            let start = u64_at(e, 0).unwrap_or(0);
-            let size = u64_at(e, 8).unwrap_or(0);
+            let start = u64_le_at(e, 0).unwrap_or(0);
+            let size = u64_le_at(e, 8).unwrap_or(0);
             let (Some(end), Some(next_rva)) = (start.checked_add(size), rva.checked_add(size))
             else {
                 break;
@@ -393,18 +376,18 @@ impl<'d> Minidump<'d> {
         let Some(data) = self.list_stream(stream::MODULE_LIST) else {
             return Ok(Vec::new());
         };
-        let count = u32_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, "module list"))?;
+        let count = u32_le_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, "module list"))?;
         Ok(entries(data, 4, 108, u64::from(count))
             .map(|e| {
                 let cv = Location::at(e, 76).unwrap_or_default();
                 let misc = Location::at(e, 84).unwrap_or_default();
                 Module {
-                    base: u64_at(e, 0).unwrap_or(0),
-                    size: u32_at(e, 8).unwrap_or(0),
-                    checksum: u32_at(e, 12).unwrap_or(0),
-                    time_date_stamp: u32_at(e, 16).unwrap_or(0),
+                    base: u64_le_at(e, 0).unwrap_or(0),
+                    size: u32_le_at(e, 8).unwrap_or(0),
+                    checksum: u32_le_at(e, 12).unwrap_or(0),
+                    time_date_stamp: u32_le_at(e, 16).unwrap_or(0),
                     name: self
-                        .string_at(u32_at(e, 20).unwrap_or(0))
+                        .string_at(u32_le_at(e, 20).unwrap_or(0))
                         .unwrap_or_default(),
                     version: FixedFileInfo::at(e, 24),
                     cv_record: self.location(cv).unwrap_or(&[]),
@@ -423,12 +406,12 @@ impl<'d> Minidump<'d> {
         Ok(entries(data, header, size, u64::from(count))
             .filter(|e| e.len() >= 24)
             .map(|e| UnloadedModule {
-                base: u64_at(e, 0).unwrap_or(0),
-                size: u32_at(e, 8).unwrap_or(0),
-                checksum: u32_at(e, 12).unwrap_or(0),
-                time_date_stamp: u32_at(e, 16).unwrap_or(0),
+                base: u64_le_at(e, 0).unwrap_or(0),
+                size: u32_le_at(e, 8).unwrap_or(0),
+                checksum: u32_le_at(e, 12).unwrap_or(0),
+                time_date_stamp: u32_le_at(e, 16).unwrap_or(0),
                 name: self
-                    .string_at(u32_at(e, 20).unwrap_or(0))
+                    .string_at(u32_le_at(e, 20).unwrap_or(0))
                     .unwrap_or_default(),
             })
             .collect())
@@ -439,20 +422,20 @@ impl<'d> Minidump<'d> {
     pub fn memory(&self) -> Result<MemoryMap<'d>> {
         let mut ranges = Vec::new();
         if let Some(data) = self.list_stream(stream::MEMORY_LIST) {
-            let count = u32_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, "memory list"))?;
+            let count = u32_le_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, "memory list"))?;
             for e in entries(data, 4, 16, u64::from(count)) {
-                let start = u64_at(e, 0).unwrap_or(0);
+                let start = u64_le_at(e, 0).unwrap_or(0);
                 if let Some(d) = self.location(Location::at(e, 8).unwrap_or_default()) {
                     ranges.push(Memory { start, data: d });
                 }
             }
         }
         if let Some(data) = self.list_stream(stream::MEMORY64_LIST) {
-            let count = u64_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, "memory64 list"))?;
-            let mut rva = u64_at(data, 8).unwrap_or(0);
+            let count = u64_le_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, "memory64 list"))?;
+            let mut rva = u64_le_at(data, 8).unwrap_or(0);
             for e in entries(data, 16, 16, count) {
-                let start = u64_at(e, 0).unwrap_or(0);
-                let size = u64_at(e, 8).unwrap_or(0);
+                let start = u64_le_at(e, 0).unwrap_or(0);
+                let size = u64_le_at(e, 8).unwrap_or(0);
                 let d = usize::try_from(rva).ok().and_then(|r| {
                     let end = r.checked_add(usize::try_from(size).ok()?)?;
                     self.data.get(r..end)
@@ -474,14 +457,16 @@ impl<'d> Minidump<'d> {
         if d.len() < 168 {
             return Err(err(ErrorKind::Truncated, 0, "exception stream"));
         }
-        let count = u32_at(d, 32).unwrap_or(0).min(15) as usize;
-        let parameters = (0..count).filter_map(|i| u64_at(d, 40 + 8 * i)).collect();
+        let count = u32_le_at(d, 32).unwrap_or(0).min(15) as usize;
+        let parameters = (0..count)
+            .filter_map(|i| u64_le_at(d, 40 + 8 * i))
+            .collect();
         Ok(Some(Exception {
-            thread_id: u32_at(d, 0).unwrap_or(0),
-            code: u32_at(d, 8).unwrap_or(0),
-            flags: u32_at(d, 12).unwrap_or(0),
-            record: u64_at(d, 16).unwrap_or(0),
-            address: u64_at(d, 24).unwrap_or(0),
+            thread_id: u32_le_at(d, 0).unwrap_or(0),
+            code: u32_le_at(d, 8).unwrap_or(0),
+            flags: u32_le_at(d, 12).unwrap_or(0),
+            record: u64_le_at(d, 16).unwrap_or(0),
+            address: u64_le_at(d, 24).unwrap_or(0),
             parameters,
             context: self
                 .location(Location::at(d, 160).unwrap_or_default())
@@ -501,19 +486,19 @@ impl<'d> Minidump<'d> {
         if let Some(c) = d.get(32..56) {
             cpu.copy_from_slice(c);
         }
-        let csd = u32_at(d, 24).unwrap_or(0);
+        let csd = u32_le_at(d, 24).unwrap_or(0);
         Ok(Some(SystemInfo {
-            processor_architecture: u16_at(d, 0).unwrap_or(0),
-            processor_level: u16_at(d, 2).unwrap_or(0),
-            processor_revision: u16_at(d, 4).unwrap_or(0),
+            processor_architecture: u16_le_at(d, 0).unwrap_or(0),
+            processor_level: u16_le_at(d, 2).unwrap_or(0),
+            processor_revision: u16_le_at(d, 4).unwrap_or(0),
             number_of_processors: d[6],
             product_type: d[7],
-            major_version: u32_at(d, 8).unwrap_or(0),
-            minor_version: u32_at(d, 12).unwrap_or(0),
-            build_number: u32_at(d, 16).unwrap_or(0),
-            platform_id: u32_at(d, 20).unwrap_or(0),
+            major_version: u32_le_at(d, 8).unwrap_or(0),
+            minor_version: u32_le_at(d, 12).unwrap_or(0),
+            build_number: u32_le_at(d, 16).unwrap_or(0),
+            platform_id: u32_le_at(d, 20).unwrap_or(0),
             csd_version: if csd == 0 { None } else { self.string_at(csd) },
-            suite_mask: u16_at(d, 28).unwrap_or(0),
+            suite_mask: u16_le_at(d, 28).unwrap_or(0),
             cpu,
         }))
     }
@@ -521,9 +506,9 @@ impl<'d> Minidump<'d> {
     /// Process information (`MINIDUMP_MISC_INFO` through `_5`).
     pub fn misc_info(&self) -> Option<MiscInfo<'d>> {
         let d = self.list_stream(stream::MISC_INFO)?;
-        let size = u32_at(d, 0)?;
-        let flags = u32_at(d, 4)?;
-        let get = |o| u32_at(d, o);
+        let size = u32_le_at(d, 0)?;
+        let flags = u32_le_at(d, 4)?;
+        let get = |o| u32_le_at(d, o);
         Some(MiscInfo {
             size,
             flags,
@@ -541,21 +526,21 @@ impl<'d> Minidump<'d> {
             return Ok(Vec::new());
         };
         let header =
-            u32_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, "memory info list"))? as usize;
-        let size = u32_at(data, 4).unwrap_or(0) as usize;
-        let count = u64_at(data, 8).unwrap_or(0);
+            u32_le_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, "memory info list"))? as usize;
+        let size = u32_le_at(data, 4).unwrap_or(0) as usize;
+        let count = u64_le_at(data, 8).unwrap_or(0);
         if header < 16 || size < 48 {
             return Err(err(ErrorKind::Malformed, 0, "memory info list header"));
         }
         Ok(entries(data, header, size, count)
             .map(|e| MemoryInfo {
-                base: u64_at(e, 0).unwrap_or(0),
-                allocation_base: u64_at(e, 8).unwrap_or(0),
-                allocation_protect: u32_at(e, 16).unwrap_or(0),
-                region_size: u64_at(e, 24).unwrap_or(0),
-                state: u32_at(e, 32).unwrap_or(0),
-                protect: u32_at(e, 36).unwrap_or(0),
-                kind: u32_at(e, 40).unwrap_or(0),
+                base: u64_le_at(e, 0).unwrap_or(0),
+                allocation_base: u64_le_at(e, 8).unwrap_or(0),
+                allocation_protect: u32_le_at(e, 16).unwrap_or(0),
+                region_size: u64_le_at(e, 24).unwrap_or(0),
+                state: u32_le_at(e, 32).unwrap_or(0),
+                protect: u32_le_at(e, 36).unwrap_or(0),
+                kind: u32_le_at(e, 40).unwrap_or(0),
             })
             .collect())
     }
@@ -571,16 +556,16 @@ impl<'d> Minidump<'d> {
         }
         Ok(entries(data, header, size, u64::from(count))
             .map(|e| ThreadInfo {
-                thread_id: u32_at(e, 0).unwrap_or(0),
-                dump_flags: u32_at(e, 4).unwrap_or(0),
-                dump_error: u32_at(e, 8).unwrap_or(0),
-                exit_status: u32_at(e, 12).unwrap_or(0),
-                create_time: u64_at(e, 16).unwrap_or(0),
-                exit_time: u64_at(e, 24).unwrap_or(0),
-                kernel_time: u64_at(e, 32).unwrap_or(0),
-                user_time: u64_at(e, 40).unwrap_or(0),
-                start_address: u64_at(e, 48).unwrap_or(0),
-                affinity: u64_at(e, 56).unwrap_or(0),
+                thread_id: u32_le_at(e, 0).unwrap_or(0),
+                dump_flags: u32_le_at(e, 4).unwrap_or(0),
+                dump_error: u32_le_at(e, 8).unwrap_or(0),
+                exit_status: u32_le_at(e, 12).unwrap_or(0),
+                create_time: u64_le_at(e, 16).unwrap_or(0),
+                exit_time: u64_le_at(e, 24).unwrap_or(0),
+                kernel_time: u64_le_at(e, 32).unwrap_or(0),
+                user_time: u64_le_at(e, 40).unwrap_or(0),
+                start_address: u64_le_at(e, 48).unwrap_or(0),
+                affinity: u64_le_at(e, 56).unwrap_or(0),
             })
             .collect())
     }
@@ -590,11 +575,11 @@ impl<'d> Minidump<'d> {
         let Some(data) = self.list_stream(stream::THREAD_NAMES) else {
             return Ok(Vec::new());
         };
-        let count = u32_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, "thread names"))?;
+        let count = u32_le_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, "thread names"))?;
         Ok(entries(data, 4, 12, u64::from(count))
             .filter_map(|e| {
-                let rva = u32::try_from(u64_at(e, 4)?).ok()?;
-                Some((u32_at(e, 0)?, self.string_at(rva)?))
+                let rva = u32::try_from(u64_le_at(e, 4)?).ok()?;
+                Some((u32_le_at(e, 0)?, self.string_at(rva)?))
             })
             .collect())
     }
@@ -611,13 +596,13 @@ impl<'d> Minidump<'d> {
         let name = |rva: u32| (rva != 0).then(|| self.string_at(rva)).flatten();
         Ok(entries(data, header, size, u64::from(count))
             .map(|e| Handle {
-                handle: u64_at(e, 0).unwrap_or(0),
-                type_name: name(u32_at(e, 8).unwrap_or(0)),
-                object_name: name(u32_at(e, 12).unwrap_or(0)),
-                attributes: u32_at(e, 16).unwrap_or(0),
-                granted_access: u32_at(e, 20).unwrap_or(0),
-                handle_count: u32_at(e, 24).unwrap_or(0),
-                pointer_count: u32_at(e, 28).unwrap_or(0),
+                handle: u64_le_at(e, 0).unwrap_or(0),
+                type_name: name(u32_le_at(e, 8).unwrap_or(0)),
+                object_name: name(u32_le_at(e, 12).unwrap_or(0)),
+                attributes: u32_le_at(e, 16).unwrap_or(0),
+                granted_access: u32_le_at(e, 20).unwrap_or(0),
+                handle_count: u32_le_at(e, 24).unwrap_or(0),
+                pointer_count: u32_le_at(e, 28).unwrap_or(0),
             })
             .collect())
     }
@@ -646,10 +631,10 @@ impl<'d> Minidump<'d> {
     /// each present per its validity flag.
     pub fn breakpad_info(&self) -> Option<(Option<u32>, Option<u32>)> {
         let d = self.list_stream(stream::BREAKPAD_INFO)?;
-        let validity = u32_at(d, 0)?;
+        let validity = u32_le_at(d, 0)?;
         Some((
-            (validity & 1 != 0).then(|| u32_at(d, 4)).flatten(),
-            (validity & 2 != 0).then(|| u32_at(d, 8)).flatten(),
+            (validity & 1 != 0).then(|| u32_le_at(d, 4)).flatten(),
+            (validity & 2 != 0).then(|| u32_le_at(d, 8)).flatten(),
         ))
     }
 
@@ -663,19 +648,19 @@ impl<'d> Minidump<'d> {
         let annotations = Location::at(d, 36)
             .and_then(|l| self.location(l))
             .map(|a| {
-                let count = u64::from(u32_at(a, 0).unwrap_or(0));
+                let count = u64::from(u32_le_at(a, 0).unwrap_or(0));
                 entries(a, 4, 8, count)
                     .filter_map(|e| {
                         Some((
-                            self.utf8_string_at(u32_at(e, 0)?)?,
-                            self.utf8_string_at(u32_at(e, 4)?)?,
+                            self.utf8_string_at(u32_le_at(e, 0)?)?,
+                            self.utf8_string_at(u32_le_at(e, 4)?)?,
                         ))
                     })
                     .collect()
             })
             .unwrap_or_default();
         Some(CrashpadInfo {
-            version: u32_at(d, 0)?,
+            version: u32_le_at(d, 0)?,
             report_id,
             client_id,
             simple_annotations: annotations,
@@ -686,9 +671,9 @@ impl<'d> Minidump<'d> {
 /// A list stream's three-word header (its size, the entries' size, their
 /// count).
 fn header3(data: &[u8], what: &'static str) -> Result<(usize, usize, u32)> {
-    let header = u32_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, what))? as usize;
-    let size = u32_at(data, 4).ok_or(err(ErrorKind::Truncated, 4, what))? as usize;
-    let count = u32_at(data, 8).ok_or(err(ErrorKind::Truncated, 8, what))?;
+    let header = u32_le_at(data, 0).ok_or(err(ErrorKind::Truncated, 0, what))? as usize;
+    let size = u32_le_at(data, 4).ok_or(err(ErrorKind::Truncated, 4, what))? as usize;
+    let count = u32_le_at(data, 8).ok_or(err(ErrorKind::Truncated, 8, what))?;
     if header < 12 {
         return Err(err(ErrorKind::Malformed, 0, what));
     }
@@ -750,7 +735,7 @@ pub struct FixedFileInfo {
 
 impl FixedFileInfo {
     fn at(e: &[u8], o: usize) -> Self {
-        let w = |k: usize| u32_at(e, o + 4 * k).unwrap_or(0);
+        let w = |k: usize| u32_le_at(e, o + 4 * k).unwrap_or(0);
         #[allow(clippy::cast_possible_truncation)] // (Halves.)
         let split = |ms: u32, ls: u32| [(ms >> 16) as u16, ms as u16, (ls >> 16) as u16, ls as u16];
         FixedFileInfo {
@@ -831,17 +816,17 @@ impl<'d> Module<'d> {
         Some(match r.get(..4)? {
             b"RSDS" => CodeView::Pdb70 {
                 guid: r.get(4..20)?.try_into().ok()?,
-                age: u32_at(r, 20)?,
+                age: u32_le_at(r, 20)?,
                 name: name(24),
             },
             b"NB10" => CodeView::Pdb20 {
-                signature: u32_at(r, 8)?,
-                age: u32_at(r, 12)?,
+                signature: u32_le_at(r, 8)?,
+                age: u32_le_at(r, 12)?,
                 name: name(16),
             },
             b"LEpB" => CodeView::Elf { build_id: &r[4..] },
             _ => CodeView::Other {
-                signature: u32_at(r, 0)?,
+                signature: u32_le_at(r, 0)?,
             },
         })
     }

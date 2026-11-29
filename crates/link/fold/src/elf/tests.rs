@@ -501,12 +501,6 @@ fn what_stops_folding() {
 
 #[test]
 fn helpers() {
-    let mut v = Vec::new();
-    for x in [0u64, 1, 127, 128, 300, u64::from(u32::MAX)] {
-        v.clear();
-        put_uleb(&mut v, x);
-        assert_eq!(uleb(&v), Some((x, v.len())));
-    }
     assert!(is_c_identifier(b"my_section"));
     assert!(!is_c_identifier(b".text"));
     assert!(!is_c_identifier(b"9lives"));

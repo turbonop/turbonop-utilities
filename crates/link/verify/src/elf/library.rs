@@ -162,15 +162,6 @@ fn relocations<'o>(data: &'o Data<'_>) -> impl Iterator<Item = Relocation> + Clo
     .flatten()
 }
 
-fn read_u32(b: &[u8], at: usize, big: bool) -> Option<u32> {
-    let x: [u8; 4] = b.get(at..at + 4)?.try_into().ok()?;
-    Some(if big {
-        u32::from_be_bytes(x)
-    } else {
-        u32::from_le_bytes(x)
-    })
-}
-
 /// A relocation's target, canonical: by name for globals and undefined
 /// symbols, by place and value inside the unit `unit`, else by its
 /// section's name and its name and value.
@@ -449,7 +440,7 @@ fn read_eh_frame(m: &mut Member<'_>, obj: &Object<'_>) {
     let Some(eh) = obj.sections.iter().position(|s| &*s.name == b".eh_frame") else {
         return;
     };
-    let big = obj.endian() == Endian::Big;
+    let endian = obj.endian();
     let data = bytes(&obj.sections[eh].data);
     let mut rels: Vec<Relocation> = obj
         .sections
@@ -460,12 +451,12 @@ fn read_eh_frame(m: &mut Member<'_>, obj: &Object<'_>) {
     rels.sort_by_key(|r| r.offset);
     let mut at = 0usize;
     let mut starts: BTreeMap<usize, usize> = BTreeMap::new();
-    while let Some(len) = read_u32(data, at, big) {
+    while let Some(len) = turbonop_core::u32_at(data, at, endian) {
         if len == 0 || len == u32::MAX {
             break;
         }
         let end = at + 4 + len as usize;
-        let Some(id) = read_u32(data, at + 4, big) else {
+        let Some(id) = turbonop_core::u32_at(data, at + 4, endian) else {
             break;
         };
         if end > data.len() {

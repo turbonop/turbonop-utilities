@@ -189,8 +189,10 @@ fn kept(parsed: &[Parsed<'_>], m: usize, v: u32) -> bool {
             .is_some_and(|p| v >= p.start && v - p.start < p.count)
 }
 
+/// The little-endian `u32` at `b[at..]`, which the caller has checked is
+/// there.
 pub(super) fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+    turbonop_core::u32_le_at(b, at).expect("a u32 in bounds")
 }
 
 fn is_comdat(s: &Section<'_>) -> bool {

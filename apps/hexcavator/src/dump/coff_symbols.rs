@@ -132,14 +132,14 @@ fn class_name(c: u8, name: &str) -> &'static str {
     }
 }
 
+/// The little-endian `u16` at `a[o..]`, or 0 past the end.
 fn u16_at(a: &[u8], o: usize) -> u16 {
-    a.get(o..o + 2)
-        .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
+    turbonop_core::u16_le_at(a, o).unwrap_or(0)
 }
 
+/// The little-endian `u32` at `a[o..]`, or 0 past the end.
 fn u32_at(a: &[u8], o: usize) -> u32 {
-    a.get(o..o + 4)
-        .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    turbonop_core::u32_le_at(a, o).unwrap_or(0)
 }
 
 /// The symbol's auxiliary records, as their kind is.

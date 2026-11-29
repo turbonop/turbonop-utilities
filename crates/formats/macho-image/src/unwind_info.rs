@@ -283,15 +283,8 @@ impl<'d> crate::ImageFile<'d> {
     /// The compact unwind information (`__TEXT,__unwind_info`), if the
     /// image has it (version 1).
     pub fn unwind_info(&self) -> Option<UnwindInfo<'d>> {
-        let s = self
-            .sections()
-            .iter()
-            .find(|s| s.segname == b"__TEXT" && s.sectname == b"__unwind_info")?;
-        let start = s.offset as usize;
-        let data = self
-            .data()
-            .get(start..start.checked_add(usize::try_from(s.size).ok()?)?)?;
-        UnwindInfo::parse(data, self.endian())
+        let s = self.section_by_name(b"__TEXT", b"__unwind_info")?;
+        UnwindInfo::parse(self.section_data(s), self.endian())
     }
 }
 

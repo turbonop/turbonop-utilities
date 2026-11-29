@@ -308,7 +308,7 @@ impl Builder<'_> {
                 .collect();
             refs.clear();
             for table in sections.iter().filter(|s| s.kind == SectionType::SYMTAB) {
-                for sym in u.elf.symbols(table) {
+                for sym in u.elf.symbols_in(table) {
                     if sym.kind != SymbolType::FUNC || sym.size == 0 {
                         continue;
                     }
@@ -351,7 +351,7 @@ impl Builder<'_> {
         if let Some(d) = debug.filter(|_| !self.object) {
             let sections = d.sections();
             for table in sections.iter().filter(|s| s.kind == SectionType::SYMTAB) {
-                for sym in d.symbols(table).iter().skip(1) {
+                for sym in d.symbols_in(table).iter().skip(1) {
                     if sym.kind == SymbolType::SECTION
                         || sym.shndx == section_index::UNDEF
                         || sym.shndx >= section_index::LORESERVE
@@ -372,7 +372,7 @@ impl Builder<'_> {
         for u in &self.units {
             let sections = u.elf.sections();
             for table in sections.iter().filter(|s| s.kind == SectionType::SYMTAB) {
-                for sym in u.elf.symbols(table).iter().skip(1) {
+                for sym in u.elf.symbols_in(table).iter().skip(1) {
                     if sym.kind == SymbolType::SECTION
                         || sym.shndx == section_index::UNDEF
                         || sym.size == 0
@@ -427,7 +427,7 @@ impl Builder<'_> {
                         let strings = sections
                             .get(s.link as usize)
                             .filter(|t| t.kind == SectionType::STRTAB);
-                        for sym in u.elf.symbols(s).iter().skip(1) {
+                        for sym in u.elf.symbols_in(s).iter().skip(1) {
                             if sym.kind == SymbolType::SECTION || sym.shndx == section_index::UNDEF
                             {
                                 continue;
@@ -444,7 +444,7 @@ impl Builder<'_> {
                         }
                     }
                     SectionType::RELA | SectionType::REL => {
-                        for r in u.elf.relocations(s) {
+                        for r in u.elf.relocations_in(s) {
                             let vm = to_vm(r.offset, u.index_base + u64::from(s.info), object);
                             charge(map, vm, r.file_offset, r.size);
                         }
@@ -507,7 +507,7 @@ fn elf_compile_units(
         .iter()
         .filter(|t| t.kind == SectionType::SYMTAB)
     {
-        for sym in elf.symbols(&table) {
+        for sym in elf.symbols_in(&table) {
             if sym.kind != SymbolType::SECTION && sym.shndx != section_index::UNDEF && sym.size > 0
             {
                 sizes.entry(sym.value).or_insert(sym.size);
@@ -599,7 +599,7 @@ pub fn function<'d>(
         .iter()
         .filter(|s| s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM)
     {
-        for sym in elf.symbols(table).iter().skip(1) {
+        for sym in elf.symbols_in(table).iter().skip(1) {
             if sym.name.is_empty()
                 || sym.shndx == section_index::UNDEF
                 || matches!(sym.kind, SymbolType::SECTION | SymbolType::FILE)

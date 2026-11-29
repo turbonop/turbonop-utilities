@@ -541,7 +541,7 @@ fn elf_items<'d>(e: &turbonop_elf::Elf<'d>) -> Vec<Item<'d>> {
     let mut seen = std::collections::HashSet::new();
     for s in e.sections().iter().filter(|s| s.kind == SectionType::NOTE) {
         let bytes = e.section_data(&s);
-        for (i, n) in e.notes(bytes).into_iter().enumerate() {
+        for (i, n) in e.notes_in(bytes).into_iter().enumerate() {
             let owner = String::from_utf8_lossy(n.name)
                 .trim_end_matches('\0')
                 .to_string();

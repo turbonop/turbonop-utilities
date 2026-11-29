@@ -56,7 +56,7 @@ impl crate::Elf<'_> {
             sections
                 .iter()
                 .filter(|s| s.kind == crate::SectionType::SYMTAB)
-                .flat_map(|s| self.symbols(s))
+                .flat_map(|s| self.symbols_in(s))
                 .find(|sym| sym.name == b"_gp")
                 .map(|sym| sym.value)
         })

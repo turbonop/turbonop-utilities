@@ -73,7 +73,7 @@ pub fn elf_in_memory(memory: &dyn Memory, base: u64) -> ElfInMemory {
             continue;
         }
         if let Some(n) = elf
-            .notes(&notes)
+            .notes_in(&notes)
             .into_iter()
             .find(|n| n.name == b"GNU" && n.kind == note_type::GNU_BUILD_ID)
         {

@@ -221,7 +221,7 @@ fn elf(e: &Elf<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
             (0, turbonop_elf::Class::Elf64) => 24,
             (n, _) => n,
         };
-        for sym in e.symbols(t) {
+        for sym in e.symbols_in(t) {
             if sym.kind == SymbolType::SECTION
                 && gone.get(sym.shndx as usize).copied().unwrap_or(false)
             {

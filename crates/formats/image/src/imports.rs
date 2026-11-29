@@ -119,9 +119,9 @@ fn elf_slots<'data>(image: &turbonop_elf_image::ImageFile<'data>) -> Vec<ImportS
     {
         let symbols = sections
             .get(s.link as usize)
-            .map(|t| elf.symbols(t))
+            .map(|t| elf.symbols_in(t))
             .unwrap_or_default();
-        for r in elf.relocations(s) {
+        for r in elf.relocations_in(s) {
             if turbonop_elf::address_relocation(machine, r.kind)
                 != Some(turbonop_elf::AddressRelocation::Symbol)
             {

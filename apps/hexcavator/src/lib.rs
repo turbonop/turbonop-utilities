@@ -672,7 +672,7 @@ fn elf_details(e: &turbonop_elf::Elf<'_>) -> Vec<String> {
     let strtab = dynamic
         .iter()
         .find(|d| d.tag == DynamicTag::STRTAB)
-        .and_then(|d| image.as_ref()?.vaddr_to_offset(d.value))
+        .and_then(|d| image.as_ref()?.address_to_offset(d.value))
         .and_then(|o| usize::try_from(o).ok());
     let string = |offset: u64| -> String {
         let bytes = strtab
@@ -710,7 +710,7 @@ fn elf_details(e: &turbonop_elf::Elf<'_>) -> Vec<String> {
         ));
     }
     let sections = e.sections().iter().count();
-    let symbols = e.all_symbols().len();
+    let symbols = e.symbols().len();
     out.push(format!("{sections} sections, {symbols} symbols"));
     out
 }

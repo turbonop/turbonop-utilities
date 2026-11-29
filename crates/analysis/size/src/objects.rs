@@ -166,7 +166,7 @@ fn relocation_bytes(pe: &ObjectFile<'_>, s: &turbonop_coff::raw::SectionHeader) 
     if s.pointer_to_relocations.get() == 0 {
         return 0;
     }
-    let n = pe.section_relocations(s).len() as u64;
+    let n = pe.relocations(s).len() as u64;
     let overflow = s.characteristics.get() & scn::LNK_NRELOC_OVFL != 0
         && s.number_of_relocations.get() == 0xFFFF;
     10 * (n + u64::from(overflow))
@@ -429,7 +429,7 @@ pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
                             }
                         }
                         // Relocations, charged to what they patch.
-                        let relocs = pe.section_relocations(s);
+                        let relocs = pe.relocations(s);
                         let table = u.offset + u64::from(s.pointer_to_relocations.get());
                         let first = table
                             + if relocs.len() as u64 * 10 < relocation_bytes(pe, s) {

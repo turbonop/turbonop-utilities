@@ -205,7 +205,7 @@ impl<'d> CoreFile<'d> {
             else {
                 continue;
             };
-            notes.extend(image.notes(data));
+            notes.extend(image.notes_in(data));
         }
         Some(CoreFile { image, notes })
     }

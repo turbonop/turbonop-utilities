@@ -462,7 +462,7 @@ fn mips_pointer_slots() {
         assert_eq!(relocations.len(), 9, "{name}");
         let elf = image.elf().unwrap();
         let named = |n: &[u8]| {
-            elf.all_symbols()
+            elf.symbols()
                 .into_iter()
                 .find(|s| s.name == n)
                 .unwrap()
@@ -528,7 +528,7 @@ fn elf_pointer_slots() {
         // Each points to a, b, c, or f (its symbols).
         let elf = image.elf().unwrap();
         let named = |n: &[u8]| {
-            elf.all_symbols()
+            elf.symbols()
                 .into_iter()
                 .find(|s| s.name == n)
                 .unwrap()
@@ -562,7 +562,7 @@ fn pointer_slots_of_other_files() {
     assert!(!slots.is_empty());
     let elf = image.elf().unwrap();
     let compute = elf
-        .all_symbols()
+        .symbols()
         .into_iter()
         .find(|s| s.name == b"compute")
         .unwrap()

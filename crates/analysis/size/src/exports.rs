@@ -158,7 +158,7 @@ fn elf_exports<'d>(elf: &turbonop_elf::Elf<'d>) -> Option<Exports<'d>> {
     }
     let sections = elf.sections();
     let dynsym = sections.iter().find(|s| s.kind == SectionType::DYNSYM)?;
-    let symbols = elf.symbols(dynsym);
+    let symbols = elf.symbols_in(dynsym);
     let word: u64 = if elf.class() == turbonop_elf::Class::Elf64 {
         8
     } else {
@@ -214,7 +214,7 @@ fn elf_exports<'d>(elf: &turbonop_elf::Elf<'d>) -> Option<Exports<'d>> {
             } else {
                 2 * word
             };
-            for r in elf.relocations(s) {
+            for r in elf.relocations_in(s) {
                 if r.kind == jump {
                     slots.push((r.symbol, rel));
                 }
@@ -379,7 +379,7 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
         }
         let dynsym = sections.iter().find(|s| s.kind == SectionType::DYNSYM)?;
         return Some(
-            elf.symbols(dynsym)
+            elf.symbols_in(dynsym)
                 .into_iter()
                 .filter(|s| s.shndx == section_index::UNDEF && !s.name.is_empty())
                 .map(|s| s.name.to_vec())

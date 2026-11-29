@@ -205,9 +205,9 @@ pub(crate) fn pointer_slots(image: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
         }
         let symbols = sections
             .get(s.link as usize)
-            .map(|t| elf.symbols(t))
+            .map(|t| elf.symbols_in(t))
             .unwrap_or_default();
-        for r in elf.relocations(s) {
+        for r in elf.relocations_in(s) {
             // MIPS's: the word it patches plus its symbol's value, or the
             // load address (without one).
             if machine == Machine::MIPS && r.kind & 0xFF == relocation::mips::R_MIPS_REL32 {
@@ -297,7 +297,7 @@ fn mips_got_slots(
         .sections()
         .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
-        .map(|t| elf.symbols(&t))
+        .map(|t| elf.symbols_in(&t))
         .unwrap_or_default();
     let globals = count.saturating_sub(first);
     if !fits(local.saturating_add(globals)) {

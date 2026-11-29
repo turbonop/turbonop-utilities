@@ -19,6 +19,18 @@
 //!   `$gp`, RISC-V's attributes); `.eh_frame`'s parser ([`eh_frame`]).
 //! - Which kind of file a file is ([`file_kind`]), from its header alone.
 //!
+//! The readers of the family share one shape (as the other families'
+//! do): `parse(data) -> Result<Self>` reads what every query needs and
+//! fails on structure it can't read; the section table (and the segments
+//! and load commands) is decoded once, at parse, and `sections()` is a
+//! slice; `section_by_name` and `section_data` find a section and its
+//! bytes; `symbols()` is the file's symbol table (ELF's `.symtab`, else
+//! `.dynsym`), and an ELF table section's entries are `symbols_in(table)`,
+//! `relocations_in(table)`, and `notes_in(data)`; an image's address maps
+//! to its file offset by `address_to_offset`. A lookup
+//! gives `Option` for what is absent; a table read on demand gives the
+//! entries before any damage.
+//!
 //! Images (executables, shared objects, core files) are read by
 //! `turbonop-elf-image` (`ImageFile`: segments, the dynamic section,
 //! symbol versions, core files' notes), relocatable objects by
@@ -683,7 +695,7 @@ impl<'data> Elf<'data> {
     /// The symbols of a symbol table section (`SHT_SYMTAB` or
     /// `SHT_DYNSYM`), names from its linked string table, `SHN_XINDEX`
     /// resolved through the table's `SHT_SYMTAB_SHNDX` section.
-    pub fn symbols(&self, table: &Section<'data>) -> Vec<Symbol<'data>> {
+    pub fn symbols_in(&self, table: &Section<'data>) -> Vec<Symbol<'data>> {
         let mut out = Vec::new();
         if table.kind != SectionType::SYMTAB && table.kind != SectionType::DYNSYM {
             return out;
@@ -760,7 +772,7 @@ impl<'data> Elf<'data> {
     }
 
     /// The symbols of `.symtab` (or, failing that, `.dynsym`).
-    pub fn all_symbols(&self) -> Vec<Symbol<'data>> {
+    pub fn symbols(&self) -> Vec<Symbol<'data>> {
         let table = self
             .sections()
             .iter()
@@ -770,12 +782,12 @@ impl<'data> Elf<'data> {
                     .iter()
                     .find(|s| s.kind == SectionType::DYNSYM)
             });
-        table.map(|t| self.symbols(&t)).unwrap_or_default()
+        table.map(|t| self.symbols_in(&t)).unwrap_or_default()
     }
 
     /// The notes in `data` (a note section's or segment's bytes), each
     /// field 4-byte aligned (as GNU tools write 64-bit notes, too).
-    pub fn notes(&self, data: &'data [u8]) -> Vec<Note<'data>> {
+    pub fn notes_in(&self, data: &'data [u8]) -> Vec<Note<'data>> {
         let mut out = Vec::new();
         let mut at = 0u64;
         let len = data.len() as u64;
@@ -811,7 +823,7 @@ impl<'data> Elf<'data> {
     /// The GNU build ID (`NT_GNU_BUILD_ID`) in `data`, notes' bytes (a
     /// note section's or segment's).
     pub fn build_id_in(&self, data: &'data [u8]) -> Option<&'data [u8]> {
-        self.notes(data)
+        self.notes_in(data)
             .into_iter()
             .find(|n| n.name == b"GNU" && n.kind == note_type::GNU_BUILD_ID)
             .map(|n| n.desc)
@@ -843,7 +855,7 @@ impl<'data> Elf<'data> {
             if !tables.iter().any(|(t, _)| *t == g.link) {
                 let symbols = self
                     .section(g.link as usize)
-                    .map(|t| self.symbols(&t))
+                    .map(|t| self.symbols_in(&t))
                     .unwrap_or_default();
                 tables.push((g.link, symbols));
             }
@@ -906,7 +918,7 @@ impl<'data> Elf<'data> {
 
     /// The entries of a relocation section (`SHT_REL` or `SHT_RELA`):
     /// where each lies in the file, and the offset it patches (`r_offset`).
-    pub fn relocations(&self, s: &Section<'_>) -> Vec<Relocation> {
+    pub fn relocations_in(&self, s: &Section<'_>) -> Vec<Relocation> {
         let mut out = Vec::new();
         let (w, min) = match self.header.class {
             Class::Elf32 => (4u64, 8u64),

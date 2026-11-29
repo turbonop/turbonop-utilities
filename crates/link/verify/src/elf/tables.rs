@@ -252,7 +252,7 @@ pub(crate) fn dynamic(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
         };
         let versions = p.file.symbol_versions();
         p.file
-            .symbols(t)
+            .symbols_in(t)
             .iter()
             .enumerate()
             .skip(1)
@@ -351,7 +351,7 @@ pub(crate) fn notes(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
         let mut out = Vec::new();
         let mut ids = Vec::new();
         for s in p.sections.iter().filter(|s| s.kind == SectionType::NOTE) {
-            for n in p.file.notes(p.file.section_data(s)) {
+            for n in p.file.notes_in(p.file.section_data(s)) {
                 let text = format!(
                     "{}: {} type {:#x}: {}",
                     show(s.name),

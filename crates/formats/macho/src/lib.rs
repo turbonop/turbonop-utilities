@@ -19,6 +19,17 @@
 //!   and their header ([`fat_layout`]).
 //! - Which kind of file a file is ([`file_kind`]).
 //!
+//! The readers of the family share one shape (as the other families'
+//! do): `parse(data) -> Result<Self>` reads what every query needs and
+//! fails on structure it can't read; the section table (and the segments
+//! and load commands) is decoded once, at parse, and `sections()` is a
+//! slice; `section_by_name` and `section_data` find a section and its
+//! bytes; `symbols()` is the file's symbol table, `relocations(section)` a
+//! section's relocations; an address maps to its file offset by
+//! `address_to_offset` (a PE image's RVA by `rva_to_offset`). A lookup
+//! gives `Option` for what is absent; a table read on demand gives the
+//! entries before any damage.
+//!
 //! Images (executables, dylibs, bundles, dSYMs, core files) are read by
 //! `turbonop-macho-image` (`ImageFile`: dylibs, fixups, exports, the code
 //! signature, unwind information, Objective-C metadata, core files),
@@ -792,6 +803,23 @@ impl<'d> MachO<'d> {
     /// Every section, numbered as symbols' `n_sect` counts (less one).
     pub fn sections(&self) -> &[Section<'d>] {
         &self.sections
+    }
+
+    /// The section `section` of segment `segment` (Mach-O names a section
+    /// by both), the first if several are.
+    pub fn section_by_name(&self, segment: &[u8], section: &[u8]) -> Option<&Section<'d>> {
+        self.sections
+            .iter()
+            .find(|s| s.segname == segment && s.sectname == section)
+    }
+
+    /// A section's bytes: empty for zero-fill, or if the file doesn't hold
+    /// them all.
+    pub fn section_data(&self, section: &Section<'_>) -> &'d [u8] {
+        if section.is_zerofill() {
+            return &[];
+        }
+        turbonop_core::bytes_at(self.data, u64::from(section.offset), section.size).unwrap_or(&[])
     }
 
     /// The first load command of type `cmd`.

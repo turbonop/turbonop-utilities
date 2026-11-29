@@ -19,7 +19,7 @@ struct Image<'a>(&'a ImageFile<'a>);
 
 impl Memory for Image<'_> {
     fn read(&self, address: u64, buf: &mut [u8]) -> bool {
-        let Some(offset) = self.0.vaddr_to_offset(address) else {
+        let Some(offset) = self.0.address_to_offset(address) else {
             return false;
         };
         let Some(bytes) = usize::try_from(offset)

@@ -100,22 +100,22 @@ impl<'data> ObjectFile<'data> {
         self.elf.section_data(s)
     }
 
-    /// The symbols of a symbol table section (see [`Elf::symbols`]).
+    /// The symbols of a symbol table section (see [`Elf::symbols_in`]).
     #[inline]
-    pub fn symbols(&self, table: &Section<'data>) -> Vec<Symbol<'data>> {
-        self.elf.symbols(table)
+    pub fn symbols_in(&self, table: &Section<'data>) -> Vec<Symbol<'data>> {
+        self.elf.symbols_in(table)
     }
 
-    /// The symbols of `.symtab` (see [`Elf::all_symbols`]).
+    /// The symbols of `.symtab` (see [`Elf::symbols`]).
     #[inline]
-    pub fn all_symbols(&self) -> Vec<Symbol<'data>> {
-        self.elf.all_symbols()
+    pub fn symbols(&self) -> Vec<Symbol<'data>> {
+        self.elf.symbols()
     }
 
-    /// The entries of a relocation section (see [`Elf::relocations`]).
+    /// The entries of a relocation section (see [`Elf::relocations_in`]).
     #[inline]
-    pub fn relocations(&self, s: &Section<'_>) -> Vec<Relocation> {
-        self.elf.relocations(s)
+    pub fn relocations_in(&self, s: &Section<'_>) -> Vec<Relocation> {
+        self.elf.relocations_in(s)
     }
 
     /// The section groups, in section order.

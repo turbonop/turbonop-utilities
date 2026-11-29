@@ -334,7 +334,7 @@ fn relocate(pe: &ObjectFile<'_>, index: usize, data: &mut [u8]) {
         return;
     };
     let (section, secrel) = (types.section(), types.secrel());
-    for r in pe.section_relocations(header) {
+    for r in pe.relocations(header) {
         let Some(sym) = symbols.get(r.symbol_table_index.get() as usize) else {
             continue;
         };

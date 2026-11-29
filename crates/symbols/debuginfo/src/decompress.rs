@@ -362,9 +362,9 @@ fn relocate(object: &turbonop_elf_object::ObjectFile<'_>, index: usize, data: &m
     }) {
         let symbols = sections
             .get(rel.link as usize)
-            .map(|t| elf.symbols(t))
+            .map(|t| elf.symbols_in(t))
             .unwrap_or_default();
-        for r in elf.relocations(rel) {
+        for r in elf.relocations_in(rel) {
             let Some(w) = width(r.kind) else { continue };
             let (Ok(at), Some(sym)) = (usize::try_from(r.offset), symbols.get(r.symbol as usize))
             else {
@@ -436,7 +436,7 @@ pub fn coff_relocate(
         return false;
     };
     let mut any = false;
-    for r in pe.section_relocations(header) {
+    for r in pe.relocations(header) {
         let Some(w) = write(r.kind.get()) else {
             continue;
         };

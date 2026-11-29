@@ -261,7 +261,7 @@ impl<'data> ImageFile<'data> {
     /// `name`'s `.dynsym` index, through `.gnu.hash`.
     pub fn gnu_lookup(&self, name: &[u8]) -> Option<usize> {
         let dynsym = self.find_kind(SectionType::DYNSYM)?;
-        let symbols = self.symbols(&dynsym);
+        let symbols = self.symbols_in(&dynsym);
         let named = |i: usize| symbols.get(i).is_some_and(|s: &Symbol<'_>| s.name == name);
         let e = self.endian();
         {
@@ -315,7 +315,7 @@ impl<'data> ImageFile<'data> {
     /// `name`'s `.dynsym` index, through `.hash`.
     pub fn sysv_lookup(&self, name: &[u8]) -> Option<usize> {
         let dynsym = self.find_kind(SectionType::DYNSYM)?;
-        let symbols = self.symbols(&dynsym);
+        let symbols = self.symbols_in(&dynsym);
         let named = |i: usize| symbols.get(i).is_some_and(|s: &Symbol<'_>| s.name == name);
         let e = self.endian();
         let s = self.find_kind(SectionType::HASH)?;

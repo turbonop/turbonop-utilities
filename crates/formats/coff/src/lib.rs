@@ -14,6 +14,17 @@
 //! - Which kind of file a file is ([`file_kind`]), from its signatures
 //!   alone, for code that takes either an image or an object.
 //!
+//! The readers of the family share one shape (as the other families'
+//! do): `parse(data) -> Result<Self>` reads what every query needs and
+//! fails on structure it can't read; the section table (and the segments
+//! and load commands) is decoded once, at parse, and `sections()` is a
+//! slice; `section_by_name` and `section_data` find a section and its
+//! bytes; `symbols()` is the file's symbol table, `relocations(section)` a
+//! section's relocations; an address maps to its file offset by
+//! `address_to_offset` (a PE image's RVA by `rva_to_offset`). A lookup
+//! gives `Option` for what is absent; a table read on demand gives the
+//! entries before any damage.
+//!
 //! Images are read by `turbonop-pe-image` (`ImageFile`), objects by
 //! `turbonop-coff-object` (`ObjectFile`, and the editable `Object`); both
 //! build on this crate.

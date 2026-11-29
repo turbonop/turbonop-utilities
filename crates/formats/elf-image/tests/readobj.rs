@@ -195,7 +195,7 @@ fn check(file: &str) {
         let ours = sections
             .iter()
             .find(|s| s.kind == kind)
-            .map(|t| elf.symbols(t))
+            .map(|t| elf.symbols_in(t))
             .unwrap_or_default();
         let theirs = dump.arrays.get(array).map_or(&[][..], Vec::as_slice);
         assert_eq!(ours.len(), theirs.len(), "{file} {array} count");
@@ -299,7 +299,7 @@ fn check_relocations(elf: &Elf<'_>, text: &str, file: &str) {
     let theirs = their_relocations(text);
     let mut seen = 0;
     for s in elf.sections() {
-        let ours: Vec<u64> = elf.relocations(&s).iter().map(|r| r.offset).collect();
+        let ours: Vec<u64> = elf.relocations_in(&s).iter().map(|r| r.offset).collect();
         if s.kind != SectionType::REL && s.kind != SectionType::RELA {
             assert!(ours.is_empty());
             continue;
@@ -311,7 +311,7 @@ fn check_relocations(elf: &Elf<'_>, text: &str, file: &str) {
             "{file} relocations of section {}",
             s.index
         );
-        for r in elf.relocations(&s) {
+        for r in elf.relocations_in(&s) {
             assert!(r.file_offset >= s.offset && r.file_offset + r.size <= s.offset + s.size);
         }
     }
@@ -353,9 +353,9 @@ fn check_relocation_fields(elf: &Elf<'_>, text: &str, file: &str) {
         };
         let symbols = sections
             .get(s.link as usize)
-            .map(|t| elf.symbols(t))
+            .map(|t| elf.symbols_in(t))
             .unwrap_or_default();
-        let ours = elf.relocations(s);
+        let ours = elf.relocations_in(s);
         assert_eq!(ours.len(), want.len(), "{file}");
         for (r, (kind, symbol, addend)) in ours.iter().zip(want) {
             let sym = symbols.get(r.symbol as usize);
@@ -429,7 +429,7 @@ fn unwind_tables_and_relocations_match_llvm_readobj() {
         assert_eq!(table, their_table, "{file}");
         // Each FDE describes a function symbol.
         let funcs: Vec<u64> = elf
-            .all_symbols()
+            .symbols()
             .iter()
             .filter(|s| s.kind == SymbolType::FUNC)
             .map(|s| s.value)
@@ -459,22 +459,22 @@ fn reads_section_contents() {
     assert_eq!(bss.file_size(), 0);
     assert!(bss.size >= 4096);
     // Addresses in `.rodata` map back to its file offset.
-    assert_eq!(elf.vaddr_to_offset(rodata.addr), Some(rodata.offset));
+    assert_eq!(elf.address_to_offset(rodata.addr), Some(rodata.offset));
     let sym = elf
-        .all_symbols()
+        .symbols()
         .into_iter()
         .find(|s| s.name == b"compute")
         .unwrap();
     assert_eq!(sym.kind, SymbolType::FUNC);
     assert_eq!(sym.bind, SymbolBinding::GLOBAL);
     let weak = elf
-        .all_symbols()
+        .symbols()
         .into_iter()
         .find(|s| s.name == b"optional_hook")
         .unwrap();
     assert_eq!(weak.bind, SymbolBinding::WEAK);
     let tls = elf
-        .all_symbols()
+        .symbols()
         .into_iter()
         .find(|s| s.name == b"per_thread")
         .unwrap();
@@ -554,7 +554,7 @@ fn symbol_versions_and_hash_lookups() {
         .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
         .unwrap();
-    let symbols = elf.symbols(&dynsym);
+    let symbols = elf.symbols_in(&dynsym);
     let versions = elf.symbol_versions();
     assert_eq!(versions.len(), symbols.len());
     let version_of = |name: &[u8]| {
@@ -589,7 +589,7 @@ fn symbol_versions_and_hash_lookups() {
         .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
         .unwrap();
-    let symbols = elf.symbols(&dynsym);
+    let symbols = elf.symbols_in(&dynsym);
     let versions = elf.symbol_versions();
     let i = symbols.iter().position(|s| s.name == b"table").unwrap();
     let v = versions[i].unwrap();
@@ -641,7 +641,7 @@ fn arm_exception_index() {
         .collect();
     assert!(entries.windows(2).all(|w| w[0].function < w[1].function));
     let functions: Vec<u64> = elf
-        .all_symbols()
+        .symbols()
         .iter()
         .filter(|s| s.kind == SymbolType::FUNC)
         // (Thumb functions' addresses have the low bit set.)

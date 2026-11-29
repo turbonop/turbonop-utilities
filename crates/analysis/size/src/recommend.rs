@@ -1332,7 +1332,7 @@ fn elf_relr(elf: &turbonop_elf::Elf<'_>, out: &mut Vec<Recommendation>) {
         } else {
             2 * word
         };
-        for r in elf.relocations(s) {
+        for r in elf.relocations_in(s) {
             // (Only word-aligned ones: RELR encodes words.)
             if r.kind == relative && r.offset % word == 0 {
                 offsets.push(r.offset);

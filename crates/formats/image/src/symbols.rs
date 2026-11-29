@@ -298,7 +298,7 @@ fn elf_symbols<'data>(elf: &turbonop_elf::Elf<'data>) -> Vec<ImageSymbol<'data>>
         } else {
             SymbolSource::Exported
         };
-        for s in elf.symbols(&table) {
+        for s in elf.symbols_in(&table) {
             // Defined in a section (not undefined, absolute, or common).
             // (Thread-local data is at an offset, not an address.)
             if s.shndx == section_index::UNDEF

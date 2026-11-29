@@ -119,29 +119,29 @@ impl<'data> ImageFile<'data> {
         self.elf.section_data(s)
     }
 
-    /// The symbols of a symbol table section (see [`Elf::symbols`]).
+    /// The symbols of a symbol table section (see [`Elf::symbols_in`]).
     #[inline]
-    pub fn symbols(&self, table: &Section<'data>) -> Vec<Symbol<'data>> {
-        self.elf.symbols(table)
+    pub fn symbols_in(&self, table: &Section<'data>) -> Vec<Symbol<'data>> {
+        self.elf.symbols_in(table)
     }
 
     /// The symbols of `.symtab`, or else `.dynsym` (see
-    /// [`Elf::all_symbols`]).
+    /// [`Elf::symbols`]).
     #[inline]
-    pub fn all_symbols(&self) -> Vec<Symbol<'data>> {
-        self.elf.all_symbols()
+    pub fn symbols(&self) -> Vec<Symbol<'data>> {
+        self.elf.symbols()
     }
 
-    /// The entries of a relocation section (see [`Elf::relocations`]).
+    /// The entries of a relocation section (see [`Elf::relocations_in`]).
     #[inline]
-    pub fn relocations(&self, s: &Section<'_>) -> Vec<Relocation> {
-        self.elf.relocations(s)
+    pub fn relocations_in(&self, s: &Section<'_>) -> Vec<Relocation> {
+        self.elf.relocations_in(s)
     }
 
-    /// The notes in `data` (see [`Elf::notes`]).
+    /// The notes in `data` (see [`Elf::notes_in`]).
     #[inline]
-    pub fn notes(&self, data: &'data [u8]) -> Vec<Note<'data>> {
-        self.elf.notes(data)
+    pub fn notes_in(&self, data: &'data [u8]) -> Vec<Note<'data>> {
+        self.elf.notes_in(data)
     }
 
     /// Each section's address, by its index: as its header says (an
@@ -251,14 +251,14 @@ impl<'data> ImageFile<'data> {
     }
 
     /// The word at virtual address `addr` (for indirect pointers).
-    pub fn word_at_vaddr(&self, addr: u64) -> Option<u64> {
-        self.elf.word_at(self.vaddr_to_offset(addr)?, 0)
+    pub fn word_at_address(&self, addr: u64) -> Option<u64> {
+        self.elf.word_at(self.address_to_offset(addr)?, 0)
     }
 
     /// The FDEs of `.eh_frame` (if `s` is it), with the functions they
     /// describe.
     pub fn eh_frame(&self, s: &Section<'_>) -> Vec<eh_frame::Entry> {
-        let deref = |a| self.word_at_vaddr(a);
+        let deref = |a| self.word_at_address(a);
         eh_frame::fdes(
             self.section_data(s),
             s.addr,
@@ -271,7 +271,7 @@ impl<'data> ImageFile<'data> {
     /// The search table entries of `.eh_frame_hdr` (if `s` is it), with
     /// the functions they index.
     pub fn eh_frame_hdr(&self, s: &Section<'_>) -> Vec<eh_frame::Entry> {
-        let deref = |a| self.word_at_vaddr(a);
+        let deref = |a| self.word_at_address(a);
         eh_frame::hdr_entries(
             self.section_data(s),
             s.addr,
@@ -283,7 +283,7 @@ impl<'data> ImageFile<'data> {
 
     /// The file offset of virtual address `addr`, through the `PT_LOAD`
     /// segments.
-    pub fn vaddr_to_offset(&self, addr: u64) -> Option<u64> {
+    pub fn address_to_offset(&self, addr: u64) -> Option<u64> {
         self.segments().iter().find_map(|p| {
             (p.kind == SegmentType::LOAD && addr >= p.vaddr && addr - p.vaddr < p.filesz)
                 .then(|| p.offset + (addr - p.vaddr))

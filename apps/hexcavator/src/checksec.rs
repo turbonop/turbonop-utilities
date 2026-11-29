@@ -644,7 +644,7 @@ fn elf_checks(
         )
     });
     // Symbols: the canary's and FORTIFY's (dynamic, and the symbol table's).
-    let names: Vec<&[u8]> = elf.all_symbols().iter().map(|s| s.name).collect();
+    let names: Vec<&[u8]> = elf.symbols().iter().map(|s| s.name).collect();
     let named = |n: &[u8]| names.contains(&n);
     let canary = named(b"__stack_chk_fail")
         || named(b"__stack_chk_guard")
@@ -782,7 +782,7 @@ fn elf_checks(
             "none"
         },
     ));
-    let strtab = has(DynamicTag::STRTAB).and_then(|a| image?.vaddr_to_offset(a));
+    let strtab = has(DynamicTag::STRTAB).and_then(|a| image?.address_to_offset(a));
     let dstr = |off: u64| -> String {
         let Some(base) = strtab else {
             return String::new();
@@ -859,7 +859,7 @@ fn gnu_properties(elf: &turbonop_elf::Elf<'_>) -> (u32, u32) {
         .iter()
         .filter(|s| s.kind == turbonop_elf::SectionType::NOTE)
     {
-        for n in elf.notes(elf.section_data(&s)) {
+        for n in elf.notes_in(elf.section_data(&s)) {
             if n.kind != turbonop_elf::note_type::GNU_PROPERTY_TYPE_0
                 || n.name != b"GNU\0" && n.name != b"GNU"
             {

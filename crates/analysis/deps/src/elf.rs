@@ -33,7 +33,7 @@ fn dynamic(elf: &Elf<'_>) -> Dynamic {
     let strtab = entries
         .iter()
         .find(|d| d.tag == DynamicTag::STRTAB)
-        .and_then(|d| image.as_ref()?.vaddr_to_offset(d.value))
+        .and_then(|d| image.as_ref()?.address_to_offset(d.value))
         .and_then(|o| usize::try_from(o).ok());
     let string = |offset: u64| -> String {
         let bytes = strtab
@@ -415,7 +415,7 @@ fn symbols(elf: &Elf<'_>) -> Symbols {
     let versions = ImageFile::new(elf.clone())
         .map(|i| i.symbol_versions())
         .unwrap_or_default();
-    for sym in elf.symbols(&table).into_iter().take(MAX_SYMBOLS) {
+    for sym in elf.symbols_in(&table).into_iter().take(MAX_SYMBOLS) {
         if sym.name.is_empty() || sym.bind == SymbolBinding::LOCAL {
             continue;
         }

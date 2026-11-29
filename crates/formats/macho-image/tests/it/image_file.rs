@@ -43,7 +43,7 @@ fn preferred_addresses_map_to_the_file() {
             .find(|s| s.name == b"__TEXT")
             .unwrap();
         assert_eq!(image.base_address(), text.vmaddr, "{name}");
-        assert_eq!(image.vmaddr_to_offset(text.vmaddr), Some(0), "{name}");
+        assert_eq!(image.address_to_offset(text.vmaddr), Some(0), "{name}");
         // Every section with bytes in the file: at its offset.
         for s in image
             .sections()
@@ -51,13 +51,13 @@ fn preferred_addresses_map_to_the_file() {
             .filter(|s| !s.is_zerofill() && s.size > 0)
         {
             assert_eq!(
-                image.vmaddr_to_offset(s.addr),
+                image.address_to_offset(s.addr),
                 Some(u64::from(s.offset)),
                 "{name}"
             );
             let at = s.offset as usize;
             assert_eq!(
-                image.bytes_at_vmaddr(s.addr, s.size),
+                image.bytes_at_address(s.addr, s.size),
                 Some(&data[at..at + usize::try_from(s.size).unwrap()]),
                 "{name}"
             );
@@ -65,7 +65,7 @@ fn preferred_addresses_map_to_the_file() {
         // `__PAGEZERO` (an executable's, at 0) maps nothing; past the end
         // neither.
         if image.segments().iter().any(|s| s.name == b"__PAGEZERO") {
-            assert_eq!(image.vmaddr_to_offset(0), None, "{name}");
+            assert_eq!(image.address_to_offset(0), None, "{name}");
         }
         let end = image
             .segments()
@@ -73,9 +73,9 @@ fn preferred_addresses_map_to_the_file() {
             .map(|s| s.vmaddr + s.vmsize)
             .max()
             .unwrap();
-        assert_eq!(image.vmaddr_to_offset(end), None, "{name}");
+        assert_eq!(image.address_to_offset(end), None, "{name}");
         assert_eq!(
-            image.bytes_at_vmaddr(text.vmaddr, text.filesize + 1),
+            image.bytes_at_address(text.vmaddr, text.filesize + 1),
             None,
             "{name}"
         );

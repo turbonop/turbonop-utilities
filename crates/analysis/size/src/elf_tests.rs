@@ -211,7 +211,7 @@ fn object_segments_are_section_flags() {
 /// range, as the file's tables say: (in memory, in the file). Entries in
 /// loaded sections (unwind tables) count in both.
 fn table_charges(elf: &ImageFile<'_>, name: &[u8]) -> (u64, u64) {
-    let syms = elf.all_symbols();
+    let syms = elf.symbols();
     let sym = syms.iter().find(|s| s.name == name).unwrap();
     let entry = if elf.class() == turbonop_elf::Class::Elf64 {
         24
@@ -237,7 +237,7 @@ fn table_charges(elf: &ImageFile<'_>, name: &[u8]) -> (u64, u64) {
         if s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM {
             // Every defined symbol pointing into it (mapping symbols such
             // as `$x` too), and its name.
-            for t in elf.symbols(&s).iter().skip(1) {
+            for t in elf.symbols_in(&s).iter().skip(1) {
                 if t.kind != SymbolType::SECTION && t.shndx != 0 && within(t.value) {
                     total += entry
                         + if t.name.is_empty() {
@@ -250,7 +250,7 @@ fn table_charges(elf: &ImageFile<'_>, name: &[u8]) -> (u64, u64) {
         }
         if s.kind == SectionType::RELA || s.kind == SectionType::REL {
             total += elf
-                .relocations(&s)
+                .relocations_in(&s)
                 .iter()
                 .filter(|r| within(r.offset))
                 .map(|r| r.size)
@@ -286,7 +286,7 @@ fn symbols_take_their_table_entries() {
         let (vm, file) = totals(&maps, 0);
         for name in ["compute", "_start", "buffer", "message", "counter"] {
             let sym = elf
-                .all_symbols()
+                .symbols()
                 .into_iter()
                 .find(|s| s.name == name.as_bytes())
                 .unwrap();
@@ -321,7 +321,7 @@ fn object_symbols() {
     let elf = Elf::parse(&data).unwrap();
     let maps = maps(&data, "x.o", &[Source::Symbols]).unwrap();
     let (vm, file) = totals(&maps, 0);
-    let syms = elf.all_symbols();
+    let syms = elf.symbols();
     let compute = syms.iter().find(|s| s.name == b"compute").unwrap();
     assert_eq!(get(&vm, "compute"), compute.size);
     // In an object, relocations patch offsets in their target section.
@@ -332,7 +332,7 @@ fn object_symbols() {
         .find(|s| s.kind == SectionType::RELA && s.info as usize == text.index)
         .unwrap();
     let relocs: u64 = elf
-        .relocations(&rela)
+        .relocations_in(&rela)
         .iter()
         .filter(|r| r.offset >= compute.value && r.offset < compute.value + compute.size)
         .map(|r| r.size)
@@ -504,7 +504,7 @@ fn compile_units_from_dwarf() {
             ("second_table", "second.c"),
         ] {
             let s = elf
-                .all_symbols()
+                .symbols()
                 .into_iter()
                 .find(|s| s.name == sym.as_bytes())
                 .unwrap();
@@ -551,14 +551,11 @@ fn compile_units_from_a_debug_file() {
     let data = fixture("program-split");
     let debug = fixture("program-split.debug");
     let elf = Elf::parse(&debug).unwrap();
-    assert!(
-        Elf::parse(&data).unwrap().all_symbols().is_empty(),
-        "stripped"
-    );
+    assert!(Elf::parse(&data).unwrap().symbols().is_empty(), "stripped");
     let maps = maps_with_debug(&data, "s", &[Source::CompileUnits], Some(&debug)).unwrap();
     for sym in ["compute", "_start", "buffer"] {
         let s = elf
-            .all_symbols()
+            .symbols()
             .into_iter()
             .find(|s| s.name == sym.as_bytes())
             .unwrap();
@@ -589,7 +586,7 @@ fn symbols_from_a_debug_file_or_mini_debug_info() {
         let maps = maps_with_debug(data, "s", &[Source::Symbols], debug).unwrap();
         for sym in ["compute", "_start", "buffer"] {
             let s = elf
-                .all_symbols()
+                .symbols()
                 .into_iter()
                 .find(|s| s.name == sym.as_bytes())
                 .unwrap();
@@ -660,7 +657,7 @@ fn inlines_from_line_tables() {
             "{f}: {vm:?}"
         );
         let compute = elf
-            .all_symbols()
+            .symbols()
             .into_iter()
             .find(|s| s.name == b"compute")
             .unwrap();
@@ -722,7 +719,7 @@ fn referenced_data_goes_to_the_first_referrer() {
             .iter()
             .find(|s| s.kind == SectionType::SYMTAB)
             .unwrap();
-        let syms = elf.symbols(symtab);
+        let syms = elf.symbols_in(symtab);
         let arch = if t == "x86_64" {
             crate::disasm::Arch::X64
         } else {
@@ -832,7 +829,7 @@ fn structural_recommendations() {
         .sections()
         .iter()
         .filter(|s| s.kind == turbonop_elf::SectionType::RELA)
-        .flat_map(|s| elf.relocations(&s))
+        .flat_map(|s| elf.relocations_in(&s))
         .filter(|r| r.kind == turbonop_elf::relocation::x86_64::R_X86_64_RELATIVE)
         .map(|r| r.offset)
         .collect();

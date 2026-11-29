@@ -274,7 +274,7 @@ fn reader_agrees_with_turbonop_elf() {
     let elf = turbonop_elf::Elf::parse(&bytes).unwrap();
     let names: Vec<&[u8]> = elf.sections().iter().map(|s| s.name).collect();
     assert_eq!(names[3], b".text._Z1fv");
-    let symbols = elf.all_symbols();
+    let symbols = elf.symbols();
     assert_eq!(symbols[4].name, b"global");
     assert_eq!(symbols[4].shndx, 5);
     assert_eq!(symbols[5].shndx, 0xFFF2);
@@ -407,7 +407,7 @@ fn extended_numbering() {
     );
     assert_eq!(back.write().unwrap(), bytes);
     let elf = turbonop_elf::Elf::parse(&bytes).unwrap();
-    assert_eq!(elf.all_symbols().last().unwrap().shndx, base - 1);
+    assert_eq!(elf.symbols().last().unwrap().shndx, base - 1);
 }
 
 #[test]
@@ -623,7 +623,7 @@ fn object_files_are_laid_out_and_images_refused() {
     }
     // A symbol in a section is at its section's address plus its value;
     // a special index's is its value.
-    let symbols = file.all_symbols();
+    let symbols = file.symbols();
     let global = symbols.iter().find(|s| s.name == b"global").unwrap();
     assert_eq!(
         file.symbol_address(global, &addresses),

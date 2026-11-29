@@ -9,6 +9,7 @@
 //! Also xz ([`xz`]), for ELF's MiniDebugInfo (`.gnu_debugdata`): the
 //! container is read here, its LZMA2 data by `lzma-rust2`.
 
+use turbonop_core::{leb128, u32_le_at};
 use turbonop_elf::consts::{ELFCOMPRESS_ZLIB, ELFCOMPRESS_ZSTD, SHF_COMPRESSED};
 use turbonop_elf::{ElfFile, Section};
 use turbonop_pe::PeFile;
@@ -74,15 +75,11 @@ pub fn xz(data: &[u8], limit: u64) -> Option<Vec<u8>> {
 
 const XZ_MAGIC: &[u8; 6] = b"\xFD7zXZ\0";
 
-fn le32(b: &[u8]) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(..4)?.try_into().ok()?))
-}
-
 /// One xz stream's blocks into `out`; what follows its footer.
 fn xz_stream<'d>(data: &'d [u8], limit: u64, out: &mut Vec<u8>) -> Option<&'d [u8]> {
     use crate::dwarf_backend::crc32;
     let header = data.get(..12)?;
-    if &header[..6] != XZ_MAGIC || header[6] != 0 || le32(&header[8..])? != crc32(&header[6..8]) {
+    if &header[..6] != XZ_MAGIC || header[6] != 0 || u32_le_at(header, 8)? != crc32(&header[6..8]) {
         return None;
     }
     let check = header[7] & 0x0F;
@@ -106,7 +103,7 @@ fn xz_stream<'d>(data: &'d [u8], limit: u64, out: &mut Vec<u8>) -> Option<&'d [u
         let header_size = (usize::from(size_byte) + 1) * 4;
         let bh = data.get(at..at + header_size)?;
         let (body, crc) = bh.split_at(header_size - 4);
-        if le32(crc)? != crc32(body) {
+        if u32_le_at(crc, 0)? != crc32(body) {
             return None;
         }
         let flags = body[1];
@@ -182,18 +179,18 @@ fn xz_stream<'d>(data: &'d [u8], limit: u64, out: &mut Vec<u8>) -> Option<&'d [u
         }
         p += 1;
     }
-    if le32(data.get(p..)?)? != crc32(&data[index_start..p]) {
+    if u32_le_at(data, p)? != crc32(&data[index_start..p]) {
         return None;
     }
     p += 4;
     let footer = data.get(p..p + 12)?;
     if &footer[10..12] != b"YZ"
         || footer[8..10] != header[6..8]
-        || le32(footer)? != crc32(&footer[4..10])
+        || u32_le_at(footer, 0)? != crc32(&footer[4..10])
     {
         return None;
     }
-    let backward = (u64::from(le32(&footer[4..])?) + 1) * 4;
+    let backward = (u64::from(u32_le_at(footer, 4)?) + 1) * 4;
     if backward != (p - index_start) as u64 {
         return None;
     }
@@ -203,16 +200,10 @@ fn xz_stream<'d>(data: &'d [u8], limit: u64, out: &mut Vec<u8>) -> Option<&'d [u
 /// An xz multibyte integer at `*p` (at most nine bytes, in its shortest
 /// form).
 fn varint(data: &[u8], p: &mut usize) -> Option<u64> {
-    let mut v = 0u64;
-    for i in 0..9 {
-        let b = *data.get(*p)?;
-        *p += 1;
-        v |= u64::from(b & 0x7F) << (7 * i);
-        if b & 0x80 == 0 {
-            return (i == 0 || b != 0).then_some(v);
-        }
-    }
-    None
+    let start = *p;
+    let v = leb128::read_unsigned_bounded(data, p, 9).ok()?;
+    // (A last byte of 0 after others is a longer form than needed.)
+    (*p - start == 1 || data[*p - 1] != 0).then_some(v)
 }
 
 /// LZMA2's dictionary size from its property byte (at most [`MAX_DICT`]).

@@ -66,6 +66,7 @@ type HashSet<K> = turbonop_hash::Set<K>;
 
 use crate::elf::Dwo;
 
+use turbonop_core::leb128;
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::ops::{self, Operand};
 use turbonop_dwarf::{Abbrev, Abbrevs, Attr, Reader, Sections, Unit, Value};
@@ -1999,7 +2000,7 @@ impl Piece {
     }
 
     fn uleb(&mut self, v: u64) {
-        crate::elf::put_uleb(&mut self.bytes, v);
+        leb128::write_unsigned(&mut self.bytes, v);
     }
 
     fn append(&mut self, other: Piece) {
@@ -3908,16 +3909,7 @@ pub(crate) fn build(
             ab.uleb(u64::from(name));
             ab.uleb(u64::from(form));
             if form == DW_FORM_IMPLICIT_CONST {
-                let mut v = implicit;
-                loop {
-                    let byte = (v & 0x7F) as u8;
-                    v >>= 7;
-                    let done = (v == 0 && byte & 0x40 == 0) || (v == -1 && byte & 0x40 != 0);
-                    ab.bytes.push(if done { byte } else { byte | 0x80 });
-                    if done {
-                        break;
-                    }
-                }
+                leb128::write_signed(&mut ab.bytes, implicit);
             }
         }
         ab.bytes.extend_from_slice(&[0, 0]);

@@ -328,26 +328,17 @@ const MAX_ENTRIES: u64 = 1 << 24;
 /// expand to, per byte of it: real ones compress far less.
 const ENTRIES_PER_BYTE: u64 = 64;
 
-fn read<const N: usize>(data: &[u8], offset: u64) -> Option<[u8; N]> {
-    bytes_at(data, offset, N as u64).ok()?.try_into().ok()
+// Reads at file offsets (`u64`s, which may not fit the host).
+fn read_u16(data: &[u8], offset: u64, endian: Endian) -> Option<u16> {
+    turbonop_core::u16_at(data, usize::try_from(offset).ok()?, endian)
 }
 
-macro_rules! readers {
-    ($($name:ident: $t:ty;)*) => {$(
-        fn $name(data: &[u8], offset: u64, endian: Endian) -> Option<$t> {
-            let b = read(data, offset)?;
-            Some(match endian {
-                Endian::Little => <$t>::from_le_bytes(b),
-                Endian::Big => <$t>::from_be_bytes(b),
-            })
-        }
-    )*};
+fn read_u32(data: &[u8], offset: u64, endian: Endian) -> Option<u32> {
+    turbonop_core::u32_at(data, usize::try_from(offset).ok()?, endian)
 }
 
-readers! {
-    read_u16: u16;
-    read_u32: u32;
-    read_u64: u64;
+fn read_u64(data: &[u8], offset: u64, endian: Endian) -> Option<u64> {
+    turbonop_core::u64_at(data, usize::try_from(offset).ok()?, endian)
 }
 
 /// A class-sized word (`Elf32_Addr`/`Elf64_Addr`, `_Off`, `_Xword`...).
@@ -483,7 +474,8 @@ impl<'data> ElfFile<'data> {
     }
 
     fn byte_at(&self, base: u64, offset: u64) -> Option<u8> {
-        read::<1>(self.data, base.checked_add(offset)?).map(|[b]| b)
+        let at = usize::try_from(base.checked_add(offset)?).ok()?;
+        self.data.get(at).copied()
     }
 
     /// Whether this is a relocatable object (`ET_REL`).
@@ -1020,27 +1012,8 @@ impl<'data> ElfFile<'data> {
             return out;
         };
         let mut at = 0usize;
-        let mut sleb = || -> Option<i64> {
-            let mut v = 0i64;
-            let mut shift = 0;
-            loop {
-                let b = *data.get(at)?;
-                at += 1;
-                if shift < 64 {
-                    v |= i64::from(b & 0x7F) << shift;
-                }
-                shift += 7;
-                if b & 0x80 == 0 {
-                    if shift < 64 && b & 0x40 != 0 {
-                        v |= -1i64 << shift;
-                    }
-                    return Some(v);
-                }
-                if shift > 70 {
-                    return None;
-                }
-            }
-        };
+        // (At most eleven bytes.)
+        let mut sleb = || turbonop_core::leb128::read_signed_bounded(data, &mut at, 11).ok();
         let rela = s.kind == SHT_ANDROID_RELA;
         let (Some(count), Some(first)) = (sleb(), sleb()) else {
             return out;

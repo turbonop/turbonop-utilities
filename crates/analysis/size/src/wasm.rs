@@ -552,18 +552,7 @@ mod tests {
     /// locals (a count, then (count, type) pairs).
     fn code_start(data: &[u8], body: u64) -> u64 {
         let mut at = body as usize;
-        let mut uleb = || {
-            let (mut v, mut shift) = (0u64, 0);
-            loop {
-                let b = data[at];
-                at += 1;
-                v |= u64::from(b & 0x7F) << shift;
-                shift += 7;
-                if b < 0x80 {
-                    return v;
-                }
-            }
-        };
+        let mut uleb = || turbonop_core::leb128::read_unsigned(data, &mut at).unwrap();
         uleb();
         let groups = uleb();
         for _ in 0..groups {

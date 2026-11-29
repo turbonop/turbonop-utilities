@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::{Value, json};
+use turbonop_core::leb128;
 use turbonop_mmap::Mmap;
 use turbonop_pe::resource_data::{self as rd, MenuItem, NameOrId};
 use turbonop_pe::resources::{ResourceName, ResourceTarget};
@@ -774,18 +775,9 @@ fn wasm_items<'d>(m: &turbonop_wasm::Module<'d>) -> Vec<Item<'d>> {
     out
 }
 
-/// A LEB128 number, and where the reader is after it.
+/// A LEB128 number of at most ten bytes, and where the reader is after it.
 fn leb(data: &[u8], at: &mut usize) -> Option<u64> {
-    let mut v = 0u64;
-    for shift in (0..64).step_by(7) {
-        let b = *data.get(*at)?;
-        *at += 1;
-        v |= u64::from(b & 0x7F) << shift;
-        if b & 0x80 == 0 {
-            return Some(v);
-        }
-    }
-    None
+    leb128::read_unsigned_bounded(data, at, leb128::MAX_LEN_64).ok()
 }
 
 fn wasm_name(data: &[u8], at: &mut usize) -> Option<String> {

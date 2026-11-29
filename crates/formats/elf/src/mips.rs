@@ -4,7 +4,7 @@
 //! (`SHT_MIPS_OPTIONS`, n64's and n32's: an `ODK_REGINFO` option, its
 //! `Elf64_RegInfo`) records it, or else the `_gp` symbol says.
 
-use turbonop_core::Endian;
+use turbonop_core::{Endian, u32_at, u64_at};
 
 /// `SHT_MIPS_REGINFO`.
 pub const SHT_MIPS_REGINFO: u32 = 0x7000_0006;
@@ -12,22 +12,6 @@ pub const SHT_MIPS_REGINFO: u32 = 0x7000_0006;
 pub const SHT_MIPS_OPTIONS: u32 = 0x7000_000D;
 /// `ODK_REGINFO`: an option of register information.
 pub const ODK_REGINFO: u8 = 1;
-
-fn u32_at(d: &[u8], at: usize, endian: Endian) -> Option<u32> {
-    let b: [u8; 4] = d.get(at..at.checked_add(4)?)?.try_into().ok()?;
-    Some(match endian {
-        Endian::Little => u32::from_le_bytes(b),
-        Endian::Big => u32::from_be_bytes(b),
-    })
-}
-
-fn u64_at(d: &[u8], at: usize, endian: Endian) -> Option<u64> {
-    let b: [u8; 8] = d.get(at..at.checked_add(8)?)?.try_into().ok()?;
-    Some(match endian {
-        Endian::Little => u64::from_le_bytes(b),
-        Endian::Big => u64::from_be_bytes(b),
-    })
-}
 
 /// `$gp`'s value in a `.reginfo` section's data: `Elf32_RegInfo`'s
 /// `ri_gp_value`, after its masks (`ri_gprmask`, `ri_cprmask[4]`).

@@ -2,6 +2,7 @@
 //! or BSD table), read as (name, member header offset) pairs.
 
 use turbonop_archive::{Archive, MemberKind};
+use turbonop_core::{u32_be_at, u32_le_at};
 
 /// The archive's index.
 #[derive(Clone, Debug, Default)]
@@ -24,14 +25,6 @@ impl<'a> Index<'a> {
     }
 }
 
-fn be32(b: &[u8; 4]) -> u64 {
-    u64::from(u32::from_be_bytes(*b))
-}
-
-fn le32(b: &[u8]) -> usize {
-    u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
-}
-
 /// The NUL-terminated names at the start of `data`, `count` of them.
 fn names(mut data: &[u8], count: usize) -> Option<Vec<&[u8]>> {
     let mut out = Vec::with_capacity(count.min(1 << 22));
@@ -46,13 +39,19 @@ fn names(mut data: &[u8], count: usize) -> Option<Vec<&[u8]>> {
 /// GNU's table and Microsoft's first linker member: a big-endian count,
 /// that many big-endian offsets, then the names.
 fn first(data: &[u8]) -> Option<Vec<(&[u8], u64)>> {
-    let count = usize::try_from(be32(data.first_chunk::<4>()?)).ok()?;
+    let count = usize::try_from(u32_be_at(data, 0)?).ok()?;
     let offsets = data.get(4..4 + count.checked_mul(4)?)?;
     let names = names(&data[4 + count * 4..], count)?;
     Some(
         names
             .into_iter()
-            .zip(offsets.as_chunks::<4>().0.iter().map(be32))
+            .zip(
+                offsets
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| u64::from(u32::from_be_bytes(*b))),
+            )
             .collect(),
     )
 }
@@ -61,10 +60,10 @@ fn first(data: &[u8]) -> Option<Vec<(&[u8], u64)>> {
 /// offsets, a symbol count, each symbol's 1-based member number (16
 /// bits), then the names.
 fn second(data: &[u8]) -> Option<Vec<(&[u8], u64)>> {
-    let members = le32(data.get(..4)?);
+    let members = u32_le_at(data, 0)? as usize;
     let offsets_end = 4usize.checked_add(members.checked_mul(4)?)?;
     let offsets = data.get(4..offsets_end)?;
-    let symbols = le32(data.get(offsets_end..offsets_end + 4)?);
+    let symbols = u32_le_at(data, offsets_end)? as usize;
     let numbers_start = offsets_end + 4;
     let numbers = data.get(numbers_start..numbers_start.checked_add(symbols.checked_mul(2)?)?)?;
     let names = names(&data[numbers_start + symbols * 2..], symbols)?;
@@ -72,7 +71,7 @@ fn second(data: &[u8]) -> Option<Vec<(&[u8], u64)>> {
     for (name, n) in names.into_iter().zip(numbers.as_chunks::<2>().0) {
         let number = usize::from(u16::from_le_bytes([n[0], n[1]]));
         let at = number.checked_sub(1)?.checked_mul(4)?;
-        let offset = offsets.get(at..at + 4).map(|b| le32(b) as u64)?;
+        let offset = u64::from(u32_le_at(offsets, at)?);
         out.push((name, offset));
     }
     Some(out)

@@ -6,6 +6,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::*;
+use crate::{
+    CpuSubtype, CpuType, FileType, LoadCommandType, SectionType, SymbolType, magic, nlist,
+};
 
 struct B {
     out: Vec<u8>,
@@ -46,19 +49,33 @@ fn sample(is64: bool, endian: Endian) -> Vec<u8> {
         out: Vec::new(),
         endian,
     };
-    let magic = if is64 { MH_MAGIC_64 } else { MH_MAGIC };
+    let magic = if is64 {
+        magic::MH_MAGIC_64
+    } else {
+        magic::MH_MAGIC
+    };
     b.u(u64::from(magic), 4)
-        .u(u64::from(CPU_TYPE_ARM64), 4)
+        .u(u64::from(CpuType::ARM64.0), 4)
         .u(0, 4)
-        .u(u64::from(MH_EXECUTE), 4);
+        .u(u64::from(FileType::EXECUTE.0), 4);
     b.u(3, 4).u(cmds as u64, 4).u(0, 4);
     if is64 {
         b.u(0, 4);
     }
     // The segment.
-    b.u(u64::from(if is64 { LC_SEGMENT_64 } else { LC_SEGMENT }), 4)
-        .u(seg_cmd as u64, 4)
-        .name(b"__TEXT");
+    b.u(
+        u64::from(
+            if is64 {
+                LoadCommandType::SEGMENT_64
+            } else {
+                LoadCommandType::SEGMENT
+            }
+            .0,
+        ),
+        4,
+    )
+    .u(seg_cmd as u64, 4)
+    .name(b"__TEXT");
     b.u(0x1000, w)
         .u(0x2000, w)
         .u(0, w)
@@ -72,7 +89,13 @@ fn sample(is64: bool, endian: Endian) -> Vec<u8> {
             text_off,
             0x8000_0400u32,
         ),
-        (b"__bss", 0x1800, 0x100, 0, S_ZEROFILL),
+        (
+            b"__bss",
+            0x1800,
+            0x100,
+            0,
+            u32::from(SectionType::ZEROFILL.0),
+        ),
     ] {
         b.name(sect).name(b"__TEXT").u(addr, w).u(size, w);
         b.u(off, 4)
@@ -86,9 +109,9 @@ fn sample(is64: bool, endian: Endian) -> Vec<u8> {
             b.u(0, 4);
         }
     }
-    b.u(u64::from(LC_UUID), 4).u(24, 4);
+    b.u(u64::from(LoadCommandType::UUID.0), 4).u(24, 4);
     b.out.extend_from_slice(&[7; 16]);
-    b.u(u64::from(LC_SYMTAB), 4)
+    b.u(u64::from(LoadCommandType::SYMTAB.0), 4)
         .u(24, 4)
         .u(symoff, 4)
         .u(2, 4)
@@ -98,7 +121,7 @@ fn sample(is64: bool, endian: Endian) -> Vec<u8> {
     b.out.extend_from_slice(&[0xAA; 16]);
     for (strx, value) in [(1u64, 0x1000 + text_off), (7, 0x1800)] {
         b.u(strx, 4)
-            .u(u64::from(N_SECT | N_EXT), 1)
+            .u(u64::from(SymbolType::SECT.0 | nlist::N_EXT), 1)
             .u(1, 1)
             .u(0, 2)
             .u(value, w);
@@ -117,7 +140,7 @@ fn parses_every_width_and_byte_order() {
             let ctx = (is64, endian);
             assert_eq!(m.header().is64, is64);
             assert_eq!(m.endian(), endian);
-            assert_eq!(m.header().filetype, MH_EXECUTE);
+            assert_eq!(m.header().filetype, FileType::EXECUTE);
             assert!(!m.is_object());
             assert_eq!(m.load_commands().len(), 3, "{ctx:?}");
             let segs = m.segments();
@@ -153,9 +176,9 @@ fn parses_every_width_and_byte_order() {
 fn universal_files() {
     let a = sample(true, Endian::Little);
     let mut fat = Vec::new();
-    fat.extend_from_slice(&FAT_MAGIC.to_be_bytes());
+    fat.extend_from_slice(&magic::FAT_MAGIC.to_be_bytes());
     fat.extend_from_slice(&1u32.to_be_bytes());
-    for v in [CPU_TYPE_ARM64, 0, 64, a.len() as u32, 6] {
+    for v in [CpuType::ARM64.0, 0, 64, a.len() as u32, 6] {
         fat.extend_from_slice(&v.to_be_bytes());
     }
     fat.resize(64, 0);
@@ -165,8 +188,8 @@ fn universal_files() {
     assert_eq!(
         archs,
         [FatArch {
-            cputype: CPU_TYPE_ARM64,
-            cpusubtype: 0,
+            cputype: CpuType::ARM64,
+            cpusubtype: CpuSubtype(0),
             offset: 64,
             size: a.len() as u64,
             align: 6
@@ -181,9 +204,9 @@ fn universal_files() {
     assert!(fat_archs(&java).is_none());
     // Truncated headers give fewer archs.
     assert!(fat_archs(&fat[..20]).unwrap().is_empty());
-    assert_eq!(arch_name(CPU_TYPE_X86_64, 3), "x86_64");
-    assert_eq!(arch_name(CPU_TYPE_ARM64, 0x8000_0002), "arm64e");
-    assert_eq!(arch_name(99, 0), "cpu_99");
+    assert_eq!(CpuType::X86_64.arch_name(CpuSubtype(3)), "x86_64");
+    assert_eq!(CpuType::ARM64.arch_name(CpuSubtype(0x8000_0002)), "arm64e");
+    assert_eq!(CpuType(99).arch_name(CpuSubtype(0)), "cpu_99");
 }
 
 #[test]
@@ -241,14 +264,14 @@ fn rejects_and_survives_damage() {
 #[test]
 fn cpu_types_name_architectures() {
     use turbonop_core::Arch;
-    assert_eq!(arch(CPU_TYPE_X86_64), Arch::X64);
-    assert_eq!(arch(CPU_TYPE_X86), Arch::X86);
-    assert_eq!(arch(CPU_TYPE_ARM64), Arch::Arm64);
-    assert_eq!(arch(CPU_TYPE_ARM64_32), Arch::Arm64);
-    assert_eq!(arch(CPU_TYPE_ARM), Arch::Arm);
-    assert_eq!(arch(CPU_TYPE_POWERPC64), Arch::PowerPc64);
-    assert_eq!(arch(CPU_TYPE_MC680X0), Arch::M68k);
-    assert_eq!(arch(CPU_TYPE_HPPA), Arch::Unknown);
+    assert_eq!(CpuType::X86_64.arch(), Arch::X64);
+    assert_eq!(CpuType::X86.arch(), Arch::X86);
+    assert_eq!(CpuType::ARM64.arch(), Arch::Arm64);
+    assert_eq!(CpuType::ARM64_32.arch(), Arch::Arm64);
+    assert_eq!(CpuType::ARM.arch(), Arch::Arm);
+    assert_eq!(CpuType::POWERPC64.arch(), Arch::PowerPc64);
+    assert_eq!(CpuType::MC680X0.arch(), Arch::M68k);
+    assert_eq!(CpuType::HPPA.arch(), Arch::Unknown);
 }
 
 /// Relocation entries, as LLVM reads them: a 32-bit target's scattered
@@ -366,10 +389,10 @@ fn arm64e_dylib(command: (u32, Vec<u8>), data: &[u8], linkedit: &[u8]) -> Vec<u8
         endian: Endian::Little,
     };
     let cmds = 3 * 72 + 8 + command.1.len();
-    b.u(u64::from(MH_MAGIC_64), 4)
-        .u(u64::from(CPU_TYPE_ARM64), 4)
-        .u(u64::from(CPU_SUBTYPE_ARM64E | CPU_SUBTYPE_PTRAUTH_ABI), 4)
-        .u(u64::from(MH_DYLIB), 4)
+    b.u(u64::from(magic::MH_MAGIC_64), 4)
+        .u(u64::from(CpuType::ARM64.0), 4)
+        .u(u64::from(CpuSubtype::ARM64E.0 | CpuSubtype::LIB64), 4)
+        .u(u64::from(FileType::DYLIB.0), 4)
         .u(4, 4)
         .u(cmds as u64, 4)
         .u(0, 4)
@@ -379,7 +402,9 @@ fn arm64e_dylib(command: (u32, Vec<u8>), data: &[u8], linkedit: &[u8]) -> Vec<u8
         (b"__DATA", 0x4000, 0x4000, 0x4000, 0x1000),
         (b"__LINKEDIT", 0x8000, 0x4000, 0x5000, linkedit.len() as u64),
     ] {
-        b.u(u64::from(LC_SEGMENT_64), 4).u(72, 4).name(name);
+        b.u(u64::from(LoadCommandType::SEGMENT_64.0), 4)
+            .u(72, 4)
+            .name(name);
         b.u(vm, 8).u(vmsize, 8).u(off, 8).u(size, 8);
         b.u(3, 4).u(3, 4).u(0, 4).u(0, 4);
     }
@@ -425,7 +450,7 @@ fn threaded_binds() {
     bind.extend_from_slice(&[0x71, 0]); // segment 1, offset 0
     bind.extend_from_slice(&[0xD1, 0x00]); // apply; done
     let info = le_u32s(&[0, 0, 0x5000, bind.len() as u32, 0, 0, 0, 0, 0, 0]);
-    let file = arm64e_dylib((LC_DYLD_INFO_ONLY, info), &data, &bind);
+    let file = arm64e_dylib((LoadCommandType::DYLD_INFO_ONLY.0, info), &data, &bind);
     let m = MachO::parse(&file).unwrap();
     let f = m.fixups();
     assert_eq!(f.len(), 4, "{f:#?}");
@@ -493,7 +518,7 @@ fn segmented_chained_fixups() {
     seg.extend_from_slice(&0u16.to_le_bytes());
     blob.extend_from_slice(&seg);
     let cmd = le_u32s(&[0x5000, blob.len() as u32]);
-    let file = arm64e_dylib((LC_DYLD_CHAINED_FIXUPS, cmd), &data, &blob);
+    let file = arm64e_dylib((LoadCommandType::DYLD_CHAINED_FIXUPS.0, cmd), &data, &blob);
     let m = MachO::parse(&file).unwrap();
     let f = m.fixups();
     assert_eq!(f.len(), 2, "{f:#?}");

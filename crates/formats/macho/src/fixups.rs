@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use turbonop_core::{Endian, leb128};
 
-use crate::consts::*;
+use crate::LoadCommandType;
 use crate::{MachO, Segment};
 
 /// The most fixups or exports read.
@@ -233,12 +233,12 @@ impl<'d> MachO<'d> {
         let mut out = Vec::new();
         for lc in self.load_commands() {
             match lc.cmd {
-                LC_DYLD_CHAINED_FIXUPS => {
+                LoadCommandType::DYLD_CHAINED_FIXUPS => {
                     if let Some((off, size)) = self.linkedit_data(&lc) {
                         self.chained(&segments, off, size, &mut out);
                     }
                 }
-                LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
+                LoadCommandType::DYLD_INFO | LoadCommandType::DYLD_INFO_ONLY => {
                     if let Some(info) = self.dyld_info(&lc) {
                         self.rebase_opcodes(&segments, info.rebase, &mut out);
                         for (table, lazy) in [
@@ -847,7 +847,7 @@ impl<'d> MachO<'d> {
         let lc = self
             .load_commands()
             .into_iter()
-            .find(|c| c.cmd == LC_MAIN)?;
+            .find(|c| c.cmd == LoadCommandType::MAIN)?;
         let off = crate::read(lc.data, 8, 8, self.endian())?;
         Some(Self::base_address(&self.segments()).wrapping_add(off))
     }
@@ -858,12 +858,12 @@ impl<'d> MachO<'d> {
         let mut trie: &[u8] = &[];
         for lc in self.load_commands() {
             match lc.cmd {
-                LC_DYLD_EXPORTS_TRIE => {
+                LoadCommandType::DYLD_EXPORTS_TRIE => {
                     if let Some(t) = self.linkedit_data(&lc) {
                         trie = self.table(t);
                     }
                 }
-                LC_DYLD_INFO | LC_DYLD_INFO_ONLY if trie.is_empty() => {
+                LoadCommandType::DYLD_INFO | LoadCommandType::DYLD_INFO_ONLY if trie.is_empty() => {
                     if let Some(info) = self.dyld_info(&lc) {
                         trie = self.table(info.export);
                     }

@@ -12,9 +12,7 @@ use alloc::vec::Vec;
 use turbonop_core::{Endian, u32_at, u64_at};
 
 use crate::MachO;
-use crate::consts::{
-    CPU_TYPE_ARM64, CPU_TYPE_X86_64, LC_NOTE, LC_SEGMENT_64, LC_THREAD, LC_UNIXTHREAD, MH_CORE,
-};
+use crate::{CpuType, FileType, LoadCommandType};
 
 /// `x86_THREAD_STATE64`: RAX, RBX, RCX, RDX, RDI, RSI, RBP, RSP, R8..R15,
 /// RIP, RFLAGS, CS, FS, GS (21 words).
@@ -77,7 +75,7 @@ pub struct CoreFile<'d> {
 impl<'d> CoreFile<'d> {
     /// The core file `macho` is, if it is one.
     pub fn new(macho: MachO<'d>) -> Option<CoreFile<'d>> {
-        (macho.header().filetype == MH_CORE).then_some(CoreFile { macho })
+        (macho.header().filetype == FileType::CORE).then_some(CoreFile { macho })
     }
 
     pub fn macho(&self) -> &MachO<'d> {
@@ -96,7 +94,7 @@ impl<'d> CoreFile<'d> {
             .macho
             .load_commands()
             .into_iter()
-            .filter(|lc| lc.cmd == LC_SEGMENT_64)
+            .filter(|lc| lc.cmd == LoadCommandType::SEGMENT_64)
             .filter_map(|lc| {
                 let d = lc.data;
                 let vmaddr = u64_at(d, 24, self.endian())?;
@@ -118,7 +116,7 @@ impl<'d> CoreFile<'d> {
         let cpu = self.macho.header().cputype;
         let mut out = Vec::new();
         for lc in self.macho.load_commands() {
-            if lc.cmd != LC_THREAD && lc.cmd != LC_UNIXTHREAD {
+            if lc.cmd != LoadCommandType::THREAD && lc.cmd != LoadCommandType::UNIXTHREAD {
                 continue;
             }
             let d = lc.data;
@@ -150,10 +148,10 @@ impl<'d> CoreFile<'d> {
         out
     }
 
-    fn flavor(&self, cpu: u32, flavor: u32, s: &[u8], t: &mut CoreThread) {
+    fn flavor(&self, cpu: CpuType, flavor: u32, s: &[u8], t: &mut CoreThread) {
         let word = |i: usize| u64_at(s, 8 * i, self.endian());
         match (cpu, flavor) {
-            (CPU_TYPE_X86_64, X86_THREAD_STATE) => {
+            (CpuType::X86_64, X86_THREAD_STATE) => {
                 // (A header: the state's own flavor and count.)
                 if let (Some(f), Some(_)) =
                     (u32_at(s, 0, self.endian()), u32_at(s, 4, self.endian()))
@@ -162,7 +160,7 @@ impl<'d> CoreFile<'d> {
                     self.flavor(cpu, f, rest, t);
                 }
             }
-            (CPU_TYPE_X86_64, X86_THREAD_STATE64) => {
+            (CpuType::X86_64, X86_THREAD_STATE64) => {
                 let mut r = [0u64; 21];
                 for (i, v) in r.iter_mut().enumerate() {
                     let Some(w) = word(i) else { return };
@@ -170,7 +168,7 @@ impl<'d> CoreFile<'d> {
                 }
                 t.state = Some(ThreadState::X64(r));
             }
-            (CPU_TYPE_X86_64, X86_EXCEPTION_STATE64) => {
+            (CpuType::X86_64, X86_EXCEPTION_STATE64) => {
                 // trapno (u16), cpu (u16), err (u32), faultvaddr (u64).
                 let trap = u32_at(s, 0, self.endian()).map(|v| v & 0xFFFF);
                 if let (Some(code), Some(err), Some(address)) = (
@@ -185,7 +183,7 @@ impl<'d> CoreFile<'d> {
                     });
                 }
             }
-            (CPU_TYPE_X86_64, X86_FLOAT_STATE64) => {
+            (CpuType::X86_64, X86_FLOAT_STATE64) => {
                 t.vectors = (0..16)
                     .filter_map(|i| {
                         let b: [u8; 16] = s.get(168 + 16 * i..184 + 16 * i)?.try_into().ok()?;
@@ -193,7 +191,7 @@ impl<'d> CoreFile<'d> {
                     })
                     .collect();
             }
-            (CPU_TYPE_ARM64, ARM_THREAD_STATE64) => {
+            (CpuType::ARM64, ARM_THREAD_STATE64) => {
                 let mut r = [0u64; 33];
                 for (i, v) in r.iter_mut().enumerate() {
                     let Some(w) = word(i) else { return };
@@ -202,7 +200,7 @@ impl<'d> CoreFile<'d> {
                 let cpsr = u32_at(s, 33 * 8, self.endian()).unwrap_or(0);
                 t.state = Some(ThreadState::Arm64 { regs: r, cpsr });
             }
-            (CPU_TYPE_ARM64, ARM_EXCEPTION_STATE64) => {
+            (CpuType::ARM64, ARM_EXCEPTION_STATE64) => {
                 if let (Some(address), Some(esr), Some(exc)) = (
                     u64_at(s, 0, self.endian()),
                     u32_at(s, 8, self.endian()),
@@ -215,7 +213,7 @@ impl<'d> CoreFile<'d> {
                     });
                 }
             }
-            (CPU_TYPE_ARM64, ARM_NEON_STATE64) => {
+            (CpuType::ARM64, ARM_NEON_STATE64) => {
                 t.vectors = (0..32)
                     .filter_map(|i| {
                         let b: [u8; 16] = s.get(16 * i..16 * i + 16)?.try_into().ok()?;
@@ -236,7 +234,7 @@ impl<'d> CoreFile<'d> {
         self.macho
             .load_commands()
             .into_iter()
-            .filter(|lc| lc.cmd == LC_NOTE)
+            .filter(|lc| lc.cmd == LoadCommandType::NOTE)
             .filter_map(|lc| {
                 let owner = lc.data.get(8..24)?;
                 let owner = &owner[..owner.iter().position(|&b| b == 0).unwrap_or(16)];

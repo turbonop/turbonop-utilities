@@ -339,7 +339,7 @@ impl<'data> Image<'data> {
             Image::CoffObject(o) => o.file().machine().arch(),
             Image::Elf(image) => image.machine().arch(image.class()),
             Image::ElfObject(o) => o.file().machine().arch(o.file().class()),
-            Image::MachO(m) => turbonop_macho::arch(m.header().cputype),
+            Image::MachO(m) => m.header().cputype.arch(),
             Image::Wasm(m) if m.is_memory64() => Arch::Wasm64,
             Image::Wasm(_) => Arch::Wasm32,
         }

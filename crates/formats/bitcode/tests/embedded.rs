@@ -199,7 +199,13 @@ fn universal_slices() {
     fat.extend_from_slice(&obj);
     let found = find(&fat);
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].slice, Some((0x0100_0007, 3)));
+    assert_eq!(
+        found[0].slice,
+        Some((
+            turbonop_macho::CpuType::X86_64,
+            turbonop_macho::CpuSubtype::X86_64_ALL
+        ))
+    );
     assert_eq!(found[0].container, Container::MachO);
     let inner = find(&obj);
     assert_eq!(found[0].offset, inner[0].offset + 4096);

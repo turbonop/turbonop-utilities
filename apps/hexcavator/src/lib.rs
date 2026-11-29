@@ -861,15 +861,13 @@ fn info_json(path: &str) -> serde_json::Value {
     let archs: Vec<String> = match (&fat, &image) {
         (Some(archs), _) => archs
             .iter()
-            .map(|a| turbonop_macho::arch_name(a.cputype, a.cpusubtype))
+            .map(|a| a.cputype.arch_name(a.cpusubtype))
             .collect(),
         (None, Some(i)) => vec![i.arch().name().to_string()],
         (None, None) => Vec::new(),
     };
     let arch = image.as_ref().map(|i| match i {
-        turbonop_image::Image::MachO(m) => {
-            turbonop_macho::arch_name(m.header().cputype, m.header().cpusubtype)
-        }
+        turbonop_image::Image::MachO(m) => m.header().cputype.arch_name(m.header().cpusubtype),
         other => other.arch().name().to_string(),
     });
     // Debug information: linked images only (objects' needs relocating).

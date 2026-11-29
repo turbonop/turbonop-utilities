@@ -119,15 +119,11 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
-use turbonop_macho_object::consts::{
-    LC_BUILD_VERSION, LC_LINKER_OPTION, LC_VERSION_MIN_IPHONEOS, LC_VERSION_MIN_MACOSX,
-    LC_VERSION_MIN_TVOS, LC_VERSION_MIN_WATCHOS, MH_OBJECT, N_ABS, N_EXT, N_PEXT, N_SECT, N_TYPE,
-    N_UNDF, S_ATTR_DEBUG, S_INIT_FUNC_OFFSETS, S_MOD_INIT_FUNC_POINTERS, S_MOD_TERM_FUNC_POINTERS,
-    S_THREAD_LOCAL_INIT_FUNCTION_POINTERS,
+use turbonop_macho::{
+    CpuType, FileType, LoadCommandType, SectionType, SymbolType, header_flags, nlist,
 };
 use turbonop_macho_object::{
-    Command, Contents, Header, MH_SUBSECTIONS_VIA_SYMBOLS, Object, Relocation, Section, Segment,
-    Symbol, name_field, reloc,
+    Command, Contents, Header, Object, Relocation, Section, Segment, Symbol, name_field, reloc,
 };
 
 use crate::hash::H128;
@@ -253,8 +249,8 @@ pub struct Report {
 
 /// Sections no unit is taken from.
 fn unit_section(s: &Section<'_>) -> bool {
-    use turbonop_macho_object::consts::{S_REGULAR, S_ZEROFILL};
-    if s.is_debug() || s.flags & S_ATTR_DEBUG != 0 {
+    use turbonop_macho::{SectionType, section_flags};
+    if s.is_debug() || s.flags & section_flags::S_ATTR_DEBUG != 0 {
         return false;
     }
     let name = s.name();
@@ -264,7 +260,7 @@ fn unit_section(s: &Section<'_>) -> bool {
     ) {
         return false;
     }
-    matches!(s.kind(), S_REGULAR | S_ZEROFILL)
+    matches!(s.kind(), SectionType::REGULAR | SectionType::ZEROFILL)
 }
 
 /// Sections the linkers give a meaning (others could be collected by
@@ -313,17 +309,17 @@ fn known_section(seg: &[u8], name: &[u8]) -> bool {
 /// A member's side effects of loading (`--pull=preserve`), if any.
 fn side_effects(o: &Object<'_>) -> Option<&'static str> {
     for c in &o.commands {
-        if c.cmd() == LC_LINKER_OPTION {
+        if c.cmd() == LoadCommandType::LINKER_OPTION {
             return Some("LC_LINKER_OPTION");
         }
     }
     for s in o.sections() {
         if matches!(
             s.kind(),
-            S_MOD_INIT_FUNC_POINTERS
-                | S_MOD_TERM_FUNC_POINTERS
-                | S_INIT_FUNC_OFFSETS
-                | S_THREAD_LOCAL_INIT_FUNCTION_POINTERS
+            SectionType::MOD_INIT_FUNC_POINTERS
+                | SectionType::MOD_TERM_FUNC_POINTERS
+                | SectionType::INIT_FUNC_OFFSETS
+                | SectionType::THREAD_LOCAL_INIT_FUNCTION_POINTERS
         ) {
             return Some("initializers");
         }
@@ -427,22 +423,22 @@ fn h128(h: &H128) -> u128 {
 /// The environment of `o`.
 fn environment(o: &Object<'_>) -> (u128, Vec<Command<'static>>) {
     let mut h = H128::new();
-    h.u64(u64::from(o.header.cputype));
-    h.u64(u64::from(o.header.cpusubtype));
+    h.u64(u64::from(o.header.cputype.0));
+    h.u64(u64::from(o.header.cpusubtype.0));
     h.u64(u64::from(o.header.flags));
     let mut keep = Vec::new();
     for c in &o.commands {
         if let Command::Other { cmd, body } = c
             && matches!(
                 *cmd,
-                LC_BUILD_VERSION
-                    | LC_VERSION_MIN_MACOSX
-                    | LC_VERSION_MIN_IPHONEOS
-                    | LC_VERSION_MIN_TVOS
-                    | LC_VERSION_MIN_WATCHOS
+                LoadCommandType::BUILD_VERSION
+                    | LoadCommandType::VERSION_MIN_MACOSX
+                    | LoadCommandType::VERSION_MIN_IPHONEOS
+                    | LoadCommandType::VERSION_MIN_TVOS
+                    | LoadCommandType::VERSION_MIN_WATCHOS
             )
         {
-            h.u64(u64::from(*cmd));
+            h.u64(u64::from(cmd.0));
             h.bytes(body);
             keep.push(Command::Other {
                 cmd: *cmd,
@@ -539,9 +535,11 @@ fn function_length(
     unwind: &[(u64, Option<(usize, u64)>)],
     unwind_bytes: &[u8],
 ) -> u64 {
-    use turbonop_macho_object::consts::{S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS};
+    use turbonop_macho::section_flags;
     let full = a.range.end - a.range.start;
-    if s.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) == 0 {
+    if s.flags & (section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS)
+        == 0
+    {
         return full;
     }
     let [(e, _)] = unwind else { return full };
@@ -579,28 +577,28 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         p.why_not = Some("not a Mach-O object turbolib reads".into());
         return p;
     };
-    if o.header.filetype != MH_OBJECT {
+    if o.header.filetype != FileType::OBJECT {
         p.why_not = Some("not an object (MH_OBJECT)".into());
         return p;
     }
     let cputype = o.header.cputype;
-    let arm64 = cputype == turbonop_macho_object::consts::CPU_TYPE_ARM64;
-    let x86_64 = cputype == turbonop_macho_object::consts::CPU_TYPE_X86_64;
-    let subsections = o.header.flags & MH_SUBSECTIONS_VIA_SYMBOLS != 0;
+    let arm64 = cputype == turbonop_macho::CpuType::ARM64;
+    let x86_64 = cputype == turbonop_macho::CpuType::X86_64;
+    let subsections = o.header.flags & header_flags::MH_SUBSECTIONS_VIA_SYMBOLS != 0;
     // Definitions (every member's: they decide what folds).
     let defs_of = |o: &Object<'_>| -> Vec<(Vec<u8>, Option<usize>)> {
         o.symbols
             .iter()
-            .filter(|y| {
-                y.is_external()
-                    && !y.is_undefined()
-                    && y.n_type & N_TYPE != turbonop_macho_object::N_INDR
-            })
+            .filter(|y| y.is_external() && !y.is_undefined() && y.symbol_type() != SymbolType::INDR)
             .map(|y| (y.name.to_vec(), None))
             .chain(
                 o.symbols
                     .iter()
-                    .filter(|y| y.is_external() && y.n_type & N_TYPE == N_UNDF && y.n_value != 0)
+                    .filter(|y| {
+                        y.is_external()
+                            && SymbolType::from_n_type(y.n_type) == SymbolType::UNDF
+                            && y.n_value != 0
+                    })
                     .map(|y| (y.name.to_vec(), None)),
             )
             .collect()
@@ -758,7 +756,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     }
                     continue;
                 }
-                if arm64 && r.kind == reloc::arm64::ADDEND {
+                if arm64 && r.kind == turbonop_macho::relocation::arm64::ARM64_RELOC_ADDEND {
                     continue;
                 }
                 if r.external {
@@ -1120,12 +1118,12 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
     for c in &o.commands {
         if let Command::LinkeditData { cmd, data } = c {
             let addrs: Vec<u64> = match *cmd {
-                turbonop_macho_object::consts::LC_DATA_IN_CODE => {
+                turbonop_macho::LoadCommandType::DATA_IN_CODE => {
                     turbonop_macho_object::linkedit::decode_data_in_code(data, endian)
                         .map(|v| v.iter().map(|e| u64::from(e.offset)).collect())
                         .unwrap_or_default()
                 }
-                turbonop_macho_object::consts::LC_LINKER_OPTIMIZATION_HINT => {
+                turbonop_macho::LoadCommandType::LINKER_OPTIMIZATION_HINT => {
                     turbonop_macho_object::linkedit::decode_hints(data)
                         .map(|v| v.iter().flat_map(|h| h.args.clone()).collect())
                         .unwrap_or_default()
@@ -1764,15 +1762,15 @@ fn put_u64(b: &mut [u8], at: usize, v: u64) {
 
 /// Pads `b` to `len` bytes: with NOPs in code (as LLVM pads it: x86-64's
 /// one-byte `nop`, arm64's `nop`), with zeros elsewhere.
-fn pad_to(b: &mut Vec<u8>, len: usize, flags: u32, cputype: u32) {
-    use turbonop_macho_object::consts::{
-        CPU_TYPE_ARM64, CPU_TYPE_X86_64, S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS,
-    };
-    let code = flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0;
+fn pad_to(b: &mut Vec<u8>, len: usize, flags: u32, cputype: CpuType) {
+    use turbonop_macho::{CpuType, section_flags};
+    let code = flags
+        & (section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS)
+        != 0;
     while b.len() < len {
         match cputype {
-            CPU_TYPE_X86_64 if code => b.push(0x90),
-            CPU_TYPE_ARM64 if code && b.len().is_multiple_of(4) && len - b.len() >= 4 => {
+            CpuType::X86_64 if code => b.push(0x90),
+            CpuType::ARM64 if code && b.len().is_multiple_of(4) && len - b.len() >= 4 => {
                 b.extend_from_slice(&[0x1f, 0x20, 0x03, 0xd5]);
             }
             _ => b.push(0),
@@ -1841,7 +1839,7 @@ fn build_synth(
         symbols.push(Symbol {
             name: Cow::Owned(n.to_vec()),
             name_offset: 0,
-            n_type: N_UNDF | N_EXT,
+            n_type: SymbolType::UNDF.0 | nlist::N_EXT,
             n_sect: 0,
             n_desc: if weak { N_WEAK_REF } else { 0 },
             n_value: 0,
@@ -1949,7 +1947,7 @@ fn build_synth(
         symbols.push(Symbol {
             name: Cow::Borrowed(PAD),
             name_offset: 0,
-            n_type: N_SECT,
+            n_type: SymbolType::SECT.0,
             n_sect: (si + 1) as u8,
             n_desc: 0,
             n_value: off,
@@ -2080,7 +2078,7 @@ fn build_synth(
     symbols.push(Symbol {
         name: Cow::Owned(s.anchor.clone()),
         name_offset: 0,
-        n_type: N_ABS | N_EXT | N_PEXT,
+        n_type: SymbolType::ABS.0 | nlist::N_EXT | nlist::N_PEXT,
         n_sect: 0,
         n_desc: 0,
         n_value: 0,
@@ -2210,7 +2208,7 @@ fn build_synth(
         new_of[k] = n;
     }
     for y in &mut symbols {
-        if y.n_type & N_TYPE == N_SECT {
+        if SymbolType::from_n_type(y.n_type) == SymbolType::SECT {
             y.n_sect = (new_of[usize::from(y.n_sect) - 1] + 1) as u8;
         }
     }
@@ -2246,7 +2244,7 @@ fn build_synth(
         addr += s.size();
     }
     for y in &mut symbols {
-        if y.n_type & N_TYPE == N_SECT {
+        if SymbolType::from_n_type(y.n_type) == SymbolType::SECT {
             y.n_value += sections[usize::from(y.n_sect) - 1].addr;
         }
     }
@@ -2578,7 +2576,7 @@ fn rewrite_giver(
             return Err("a symbol in a cut range outside the units".into());
         }
         if y.is_external() {
-            y.n_type = N_UNDF | N_EXT;
+            y.n_type = SymbolType::UNDF.0 | nlist::N_EXT;
             y.n_sect = 0;
             y.n_value = 0;
             y.n_desc = N_WEAK_REF;
@@ -2591,7 +2589,7 @@ fn rewrite_giver(
         o.symbols.push(Symbol {
             name: Cow::Owned(synth[a].anchor.clone()),
             name_offset: 0,
-            n_type: N_UNDF | N_EXT,
+            n_type: SymbolType::UNDF.0 | nlist::N_EXT,
             n_sect: 0,
             n_desc: 0,
             n_value: 0,

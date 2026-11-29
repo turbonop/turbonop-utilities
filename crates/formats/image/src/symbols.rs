@@ -338,7 +338,7 @@ fn elf_symbols<'data>(elf: &turbonop_elf::Elf<'data>) -> Vec<ImageSymbol<'data>>
 }
 
 fn macho_symbols<'data>(m: &turbonop_macho::MachO<'data>) -> Vec<ImageSymbol<'data>> {
-    use turbonop_macho::consts::N_EXT;
+    use turbonop_macho::nlist::N_EXT;
     let mut out = Vec::new();
     for s in m.symbols() {
         if !s.is_section_defined() || s.name.is_empty() {

@@ -74,7 +74,7 @@ pub fn of_file(data: &[u8]) -> Result<Report, String> {
             else {
                 continue;
             };
-            let name = turbonop_macho::arch_name(a.cputype, a.cpusubtype);
+            let name = a.cputype.arch_name(a.cpusubtype);
             if let Ok(m) = turbonop_macho::MachO::parse(slice) {
                 // (The first architecture's details: they're the same.)
                 details.get_or_insert_with(|| info::macho(&m));
@@ -92,7 +92,7 @@ pub fn of_file(data: &[u8]) -> Result<Report, String> {
     }
     if let Ok(m) = turbonop_macho::MachO::parse(data) {
         let h = m.header();
-        let name = turbonop_macho::arch_name(h.cputype, h.cpusubtype);
+        let name = h.cputype.arch_name(h.cpusubtype);
         return Ok(Report {
             format: "macho",
             authenticode: Vec::new(),

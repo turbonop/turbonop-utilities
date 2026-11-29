@@ -275,8 +275,7 @@ fn elf_startup(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>, x: &Xref) -> Star
 
 fn macho_startup(image: &Image<'_>, m: &turbonop_macho::MachO<'_>, x: &Xref) -> Startup {
     use crate::loader_lists::When;
-    const MH_EXECUTE: u32 = 2;
-    let library = m.header().filetype != MH_EXECUTE;
+    let library = m.header().filetype != turbonop_macho::FileType::EXECUTE;
     let mut entries = Vec::new();
     let mut names = Vec::new();
     for l in crate::loader_lists::lists(image)

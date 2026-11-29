@@ -92,7 +92,7 @@ impl Toolchain {
     ) -> Self {
         if let Some(m) = image.macho() {
             if m.linker()
-                .is_some_and(|t| t.tool == turbonop_macho::consts::TOOL_LD)
+                .is_some_and(|t| t.tool == turbonop_macho::Tool::LD)
             {
                 Toolchain::AppleLd
             } else {
@@ -726,18 +726,21 @@ pub fn unused_libraries(
 /// [`chained_fixups_size`]). Only for x86-64 and ARM64 images whose
 /// fixups are all word-aligned (a chain links words).
 fn macho_chained(m: &turbonop_macho::MachO<'_>, out: &mut Vec<Recommendation>) {
-    use turbonop_macho::consts::*;
+    use turbonop_macho::{CpuType, LoadCommandType};
     let cpu = m.header().cputype;
-    if m.is_object() || !(cpu == CPU_TYPE_ARM64 || cpu == CPU_TYPE_X86_64) {
+    if m.is_object() || !(cpu == CpuType::ARM64 || cpu == CpuType::X86_64) {
         return;
     }
     let commands = m.load_commands();
-    if commands.iter().any(|c| c.cmd == LC_DYLD_CHAINED_FIXUPS) {
+    if commands
+        .iter()
+        .any(|c| c.cmd == LoadCommandType::DYLD_CHAINED_FIXUPS)
+    {
         return;
     }
     let Some(info) = commands
         .iter()
-        .find(|c| c.cmd == LC_DYLD_INFO || c.cmd == LC_DYLD_INFO_ONLY)
+        .find(|c| c.cmd == LoadCommandType::DYLD_INFO || c.cmd == LoadCommandType::DYLD_INFO_ONLY)
         .and_then(|c| m.dyld_info(c))
     else {
         return;
@@ -754,7 +757,7 @@ fn macho_chained(m: &turbonop_macho::MachO<'_>, out: &mut Vec<Recommendation>) {
     {
         return;
     }
-    let page = if cpu == CPU_TYPE_ARM64 {
+    let page = if cpu == CpuType::ARM64 {
         0x4000
     } else {
         0x1000

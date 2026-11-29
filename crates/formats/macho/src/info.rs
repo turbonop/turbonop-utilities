@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 
 use turbonop_core::{leb128, u16_le_at, u32_be_at, u32_le_at, u64_be_at};
 
+use crate::LoadCommandType;
 use crate::MachO;
-use crate::consts::*;
 
 const MAX: usize = 1 << 20;
 
@@ -95,7 +95,7 @@ impl<'d> MachO<'d> {
             .map_or(0, |s| s.vmaddr)
     }
 
-    fn linkedit(&self, cmd: u32) -> Option<&'d [u8]> {
+    fn linkedit(&self, cmd: LoadCommandType) -> Option<&'d [u8]> {
         let lc = self.load_commands().into_iter().find(|c| c.cmd == cmd)?;
         let (off, size) = self.linkedit_data(&lc)?;
         self.data()
@@ -105,7 +105,7 @@ impl<'d> MachO<'d> {
     /// The functions' start addresses (`LC_FUNCTION_STARTS`), in order.
     pub fn function_starts(&self) -> Vec<u64> {
         let mut out = Vec::new();
-        let Some(data) = self.linkedit(LC_FUNCTION_STARTS) else {
+        let Some(data) = self.linkedit(LoadCommandType::FUNCTION_STARTS) else {
             return out;
         };
         let mut addr = self.text_base();
@@ -240,7 +240,7 @@ impl<'d> MachO<'d> {
 
     /// The code signature, if there is one.
     pub fn code_signature(&self) -> Option<CodeSignature<'d>> {
-        let d = self.linkedit(LC_CODE_SIGNATURE)?;
+        let d = self.linkedit(LoadCommandType::CODE_SIGNATURE)?;
         if u32_be_at(d, 0)? != CSMAGIC_EMBEDDED_SIGNATURE {
             return None;
         }

@@ -93,7 +93,7 @@ fn segments_sections_and_tables() {
         let (seg_vm, seg_file) = totals(&maps, 0);
         for s in m.segments() {
             let name = String::from_utf8_lossy(s.name).into_owned();
-            if s.maxprot == VM_PROT_NONE {
+            if s.maxprot == vm_protection::VM_PROT_NONE {
                 assert_eq!(get(&seg_vm, &name), 0, "{f} {name}");
                 continue;
             }
@@ -142,10 +142,10 @@ fn segments_sections_and_tables() {
         assert_eq!(get(&sec_file, MACHO_HEADERS), m.header().size + cmds, "{f}");
         for c in m.load_commands() {
             let name = match c.cmd {
-                LC_CODE_SIGNATURE => "Code Signature",
-                LC_FUNCTION_STARTS => "Function Start Addresses",
-                LC_DYLD_CHAINED_FIXUPS => "Chained Fixups",
-                LC_DYLD_EXPORTS_TRIE => "Exports Trie",
+                LoadCommandType::CODE_SIGNATURE => "Code Signature",
+                LoadCommandType::FUNCTION_STARTS => "Function Start Addresses",
+                LoadCommandType::DYLD_CHAINED_FIXUPS => "Chained Fixups",
+                LoadCommandType::DYLD_EXPORTS_TRIE => "Exports Trie",
                 _ => continue,
             };
             let (_, size) = m.linkedit_data(&c).unwrap();
@@ -292,7 +292,7 @@ fn universal_static_libraries() {
     let (_, file) = totals(&maps, 0);
     let mut names: Vec<String> = Vec::new();
     for a in &archs {
-        let name = turbonop_macho::arch_name(a.cputype, a.cpusubtype);
+        let name = a.cputype.arch_name(a.cpusubtype);
         assert_eq!(get(&file, &name), a.size, "{name}");
         names.push(name);
     }

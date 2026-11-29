@@ -290,7 +290,7 @@ fn ad_hoc_code_signatures() {
         let lc = m
             .load_commands()
             .into_iter()
-            .find(|c| c.cmd == turbonop_macho::consts::LC_CODE_SIGNATURE)
+            .find(|c| c.cmd == turbonop_macho::LoadCommandType::CODE_SIGNATURE)
             .unwrap();
         let (off, _) = m.linkedit_data(&lc).unwrap();
         assert_eq!(cd.code_limit, u64::from(off), "{name}");

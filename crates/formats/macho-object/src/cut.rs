@@ -8,9 +8,10 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Range;
 
-use crate::reloc::{self, AddressRule, arm64, generic, x86_64};
+use crate::reloc::{self, AddressRule};
 use crate::{Contents, Object, Relocation, Unadjusted, ehframe, write};
-use turbonop_macho::consts::{CPU_TYPE_ARM64, CPU_TYPE_ARM64_32, CPU_TYPE_X86, CPU_TYPE_X86_64};
+use turbonop_macho::CpuType;
+use turbonop_macho::relocation::{arm64, generic, x86_64};
 
 /// What [`Object::cut`] left for the caller.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -165,11 +166,11 @@ fn signed(v: u64, length: u8) -> i64 {
 
 /// Whether a relocation's `r_address` is a place in its section (not a
 /// 32-bit target's `PAIR`'s, which holds something else).
-fn has_place(cputype: u32, r: &Relocation) -> bool {
+fn has_place(cputype: CpuType, r: &Relocation) -> bool {
     matches!(
         cputype,
-        CPU_TYPE_X86_64 | CPU_TYPE_ARM64 | CPU_TYPE_ARM64_32
-    ) || r.kind != generic::PAIR
+        CpuType::X86_64 | CpuType::ARM64 | CpuType::ARM64_32
+    ) || r.kind != generic::GENERIC_RELOC_PAIR
 }
 
 /// The section a plain local relocation names (`None` for `R_ABS`).
@@ -249,12 +250,12 @@ pub(crate) fn remap(
             };
             let wide_pair = matches!(
                 cputype,
-                CPU_TYPE_X86_64 | CPU_TYPE_ARM64 | CPU_TYPE_ARM64_32
+                CpuType::X86_64 | CpuType::ARM64 | CpuType::ARM64_32
             );
-            let subtractor = if cputype == CPU_TYPE_X86_64 {
-                x86_64::SUBTRACTOR
+            let subtractor = if cputype == CpuType::X86_64 {
+                x86_64::X86_64_RELOC_SUBTRACTOR
             } else {
-                arm64::SUBTRACTOR
+                arm64::ARM64_RELOC_SUBTRACTOR
             };
             let result: Result<i64, Problem> = if wide_pair
                 && group.len() == 2
@@ -290,9 +291,12 @@ pub(crate) fn remap(
                     }
                     _ => Err(Problem::Unknown),
                 }
-            } else if cputype == CPU_TYPE_X86
+            } else if cputype == CpuType::X86
                 && group.len() == 2
-                && matches!(first.kind, generic::SECTDIFF | generic::LOCAL_SECTDIFF)
+                && matches!(
+                    first.kind,
+                    generic::GENERIC_RELOC_SECTDIFF | generic::GENERIC_RELOC_LOCAL_SECTDIFF
+                )
                 && first.value.is_some()
                 && group[1].value.is_some()
             {
@@ -310,7 +314,10 @@ pub(crate) fn remap(
             } else {
                 // One entry, or a pair whose first decides, or
                 // ARM64_RELOC_ADDEND then the entry it is the addend of.
-                let r = if first.value.is_none() && first.kind == arm64::ADDEND && wide_pair {
+                let r = if first.value.is_none()
+                    && first.kind == arm64::ARM64_RELOC_ADDEND
+                    && wide_pair
+                {
                     group[group.len() - 1]
                 } else {
                     first
@@ -324,11 +331,11 @@ pub(crate) fn remap(
                             if !pcrel {
                                 return v;
                             }
-                            let bias = if cputype == CPU_TYPE_X86_64 {
+                            let bias = if cputype == CpuType::X86_64 {
                                 match r.kind {
-                                    x86_64::SIGNED_1 => 5,
-                                    x86_64::SIGNED_2 => 6,
-                                    x86_64::SIGNED_4 => 8,
+                                    x86_64::X86_64_RELOC_SIGNED_1 => 5,
+                                    x86_64::X86_64_RELOC_SIGNED_2 => 6,
+                                    x86_64::X86_64_RELOC_SIGNED_4 => 8,
                                     _ => 4,
                                 }
                             } else {

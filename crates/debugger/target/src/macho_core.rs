@@ -12,8 +12,8 @@ use alloc::vec::Vec;
 use turbonop_abi::{Os, regs};
 use turbonop_core::{Arch, Error, ErrorKind, Result};
 use turbonop_macho::MachO;
-use turbonop_macho::consts::{CPU_TYPE_ARM64, CPU_TYPE_X86_64, MH_MAGIC_64};
 use turbonop_macho::coredump::{CoreFile, ThreadState};
+use turbonop_macho::{CpuType, magic};
 
 use crate::Registers;
 use crate::model::{
@@ -70,8 +70,8 @@ impl<'d> MachCoreTarget<'d> {
     pub fn new(data: &'d [u8]) -> Result<MachCoreTarget<'d>> {
         let macho = MachO::parse(data)?;
         let arch = match macho.header().cputype {
-            CPU_TYPE_X86_64 => Arch::X64,
-            CPU_TYPE_ARM64 => Arch::Arm64,
+            CpuType::X86_64 => Arch::X64,
+            CpuType::ARM64 => Arch::Arm64,
             _ => {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
@@ -156,7 +156,7 @@ impl<'d> MachCoreTarget<'d> {
             for &(start, d) in &memory.0 {
                 if d.get(..4)
                     .map(|m| u32::from_le_bytes([m[0], m[1], m[2], m[3]]))
-                    != Some(MH_MAGIC_64)
+                    != Some(magic::MH_MAGIC_64)
                 {
                     continue;
                 }

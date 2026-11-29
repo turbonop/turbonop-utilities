@@ -100,22 +100,10 @@ use core::fmt;
 
 pub use cut::{Cut, CutError};
 pub use turbonop_core::Endian;
-pub use turbonop_macho::consts;
-
-use consts::*;
-
-/// `INDIRECT_SYMBOL_LOCAL`: an indirect symbol entry for a local symbol
-/// (no index).
-pub const INDIRECT_SYMBOL_LOCAL: u32 = 0x8000_0000;
-/// `INDIRECT_SYMBOL_ABS`: an indirect symbol entry for an absolute symbol.
-pub const INDIRECT_SYMBOL_ABS: u32 = 0x4000_0000;
-/// `MH_SUBSECTIONS_VIA_SYMBOLS`: the sections can be split at symbols.
-pub const MH_SUBSECTIONS_VIA_SYMBOLS: u32 = 0x2000;
-/// `N_INDR`: a symbol that is another's alias (its value is the other's
-/// name's offset in the string table).
-pub const N_INDR: u8 = 0xA;
-/// `NO_SECT`: a symbol in no section.
-pub const NO_SECT: u8 = 0;
+use turbonop_macho::{
+    CpuSubtype, CpuType, FileType, LoadCommandType, SectionType, SymbolType, indirect_symbol,
+    magic, nlist, section_flags,
+};
 
 /// The file header's fields the model keeps (the command count and size
 /// are the layout's).
@@ -125,10 +113,10 @@ pub struct Header {
     pub magic: u32,
     /// The byte order.
     pub endian: Endian,
-    pub cputype: u32,
-    pub cpusubtype: u32,
+    pub cputype: CpuType,
+    pub cpusubtype: CpuSubtype,
     /// `MH_OBJECT`.
-    pub filetype: u32,
+    pub filetype: FileType,
     /// `MH_SUBSECTIONS_VIA_SYMBOLS` and the like.
     pub flags: u32,
     /// The 64-bit header's last word (0).
@@ -138,7 +126,7 @@ pub struct Header {
 impl Header {
     /// Whether it is a 64-bit object (`MH_MAGIC_64`).
     pub fn is_64(&self) -> bool {
-        self.magic == MH_MAGIC_64
+        self.magic == magic::MH_MAGIC_64
     }
 
     /// The header's size: 28 bytes, or 32 for a 64-bit object.
@@ -260,14 +248,14 @@ impl Section<'_> {
     }
 
     /// Its type (`S_*`, the low byte of its flags).
-    pub fn kind(&self) -> u32 {
-        self.flags & SECTION_TYPE
+    pub fn kind(&self) -> SectionType {
+        SectionType::from_flags(self.flags)
     }
 
     /// Whether its type is a zero-fill one (LLVM's virtual sections, laid
     /// out after the others).
     pub fn is_zerofill_kind(&self) -> bool {
-        is_zerofill(self.flags)
+        self.kind().is_zerofill()
     }
 
     /// Its size in memory.
@@ -289,16 +277,8 @@ impl Section<'_> {
     /// Whether it holds debug information (`S_ATTR_DEBUG`, the `__DWARF`
     /// segment's sections).
     pub fn is_debug(&self) -> bool {
-        self.flags & S_ATTR_DEBUG != 0
+        self.flags & section_flags::S_ATTR_DEBUG != 0
     }
-}
-
-/// Whether section flags give a zero-fill type.
-pub fn is_zerofill(flags: u32) -> bool {
-    matches!(
-        flags & SECTION_TYPE,
-        S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL
-    )
 }
 
 /// A segment (`LC_SEGMENT` or `LC_SEGMENT_64`, by the object's width) and
@@ -353,29 +333,34 @@ pub enum SymbolClass {
 impl Symbol<'_> {
     /// Whether it is a debugger (STABS) entry.
     pub fn is_stab(&self) -> bool {
-        self.n_type & N_STAB != 0
+        self.n_type & nlist::N_STAB != 0
+    }
+
+    /// Its type (`N_TYPE`'s bits; a debugger entry's mean nothing).
+    pub fn symbol_type(&self) -> SymbolType {
+        SymbolType::from_n_type(self.n_type)
     }
 
     /// Whether `N_EXT` is set (and it isn't a debugger entry).
     pub fn is_external(&self) -> bool {
-        !self.is_stab() && self.n_type & N_EXT != 0
+        !self.is_stab() && self.n_type & nlist::N_EXT != 0
     }
 
     /// Whether it is undefined (or common: `N_UNDF` with a size).
     pub fn is_undefined(&self) -> bool {
-        !self.is_stab() && self.n_type & N_TYPE == N_UNDF
+        !self.is_stab() && self.symbol_type() == SymbolType::UNDF
     }
 
     /// Whether it is defined in a section (`N_SECT`).
     pub fn in_section(&self) -> bool {
-        !self.is_stab() && self.n_type & N_TYPE == N_SECT
+        !self.is_stab() && self.symbol_type() == SymbolType::SECT
     }
 
     /// Where it goes in the dynamic symbol table's order.
     pub fn class(&self) -> SymbolClass {
         if !self.is_external() {
             SymbolClass::Local
-        } else if self.is_undefined() || self.n_type & N_TYPE == N_INDR {
+        } else if self.is_undefined() || self.symbol_type() == SymbolType::INDR {
             SymbolClass::Undefined
         } else {
             SymbolClass::External
@@ -410,18 +395,24 @@ pub enum Command<'a> {
     Dysymtab(Dysymtab),
     /// A `linkedit_data_command` (`LC_DATA_IN_CODE`,
     /// `LC_LINKER_OPTIMIZATION_HINT`, ...): the command and its data.
-    LinkeditData { cmd: u32, data: Cow<'a, [u8]> },
+    LinkeditData {
+        cmd: LoadCommandType,
+        data: Cow<'a, [u8]>,
+    },
     /// Any other command: its `cmd` and the bytes after `cmdsize`.
-    Other { cmd: u32, body: Cow<'a, [u8]> },
+    Other {
+        cmd: LoadCommandType,
+        body: Cow<'a, [u8]>,
+    },
 }
 
 impl Command<'_> {
     /// Its `cmd` (`LC_SEGMENT` for a segment whichever the width).
-    pub fn cmd(&self) -> u32 {
+    pub fn cmd(&self) -> LoadCommandType {
         match self {
-            Command::Segment(_) => LC_SEGMENT,
-            Command::Symtab => LC_SYMTAB,
-            Command::Dysymtab(_) => LC_DYSYMTAB,
+            Command::Segment(_) => LoadCommandType::SEGMENT,
+            Command::Symtab => LoadCommandType::SYMTAB,
+            Command::Dysymtab(_) => LoadCommandType::DYSYMTAB,
             Command::LinkeditData { cmd, .. } | Command::Other { cmd, .. } => *cmd,
         }
     }
@@ -616,7 +607,7 @@ impl<'a> Object<'a> {
     }
 
     /// The data of the first link-edit data command `cmd`, if any.
-    pub fn linkedit_data(&self, cmd: u32) -> Option<&[u8]> {
+    pub fn linkedit_data(&self, cmd: LoadCommandType) -> Option<&[u8]> {
         self.commands.iter().find_map(|c| match c {
             Command::LinkeditData { cmd: c, data } if *c == cmd => Some(&**data),
             _ => None,
@@ -693,8 +684,10 @@ impl<'a> Object<'a> {
             }
         }
         for i in &mut self.indirect_symbols {
-            if *i & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS) == 0 {
-                *i = renumber(*i).unwrap_or(INDIRECT_SYMBOL_LOCAL);
+            if *i & (indirect_symbol::INDIRECT_SYMBOL_LOCAL | indirect_symbol::INDIRECT_SYMBOL_ABS)
+                == 0
+            {
+                *i = renumber(*i).unwrap_or(indirect_symbol::INDIRECT_SYMBOL_LOCAL);
             }
         }
     }
@@ -816,13 +809,13 @@ impl<'a> Object<'a> {
             }
         }
         for sym in &mut self.symbols {
-            if sym.n_sect != NO_SECT && (sym.in_section() || sym.is_stab()) {
+            if sym.n_sect != nlist::NO_SECT && (sym.in_section() || sym.is_stab()) {
                 let n = renumber(u32::from(sym.n_sect));
                 if n == 0 && !sym.is_stab() {
-                    sym.n_type = (sym.n_type & !N_TYPE) | N_UNDF;
+                    sym.n_type = (sym.n_type & !nlist::N_TYPE) | SymbolType::UNDF.0;
                     sym.n_value = 0;
                 }
-                sym.n_sect = u8::try_from(n).unwrap_or(NO_SECT);
+                sym.n_sect = u8::try_from(n).unwrap_or(nlist::NO_SECT);
             }
         }
         if !removed.is_empty() {
@@ -846,7 +839,7 @@ impl<'a> Object<'a> {
                 continue;
             };
             match *cmd {
-                LC_DATA_IN_CODE => {
+                LoadCommandType::DATA_IN_CODE => {
                     let Some(entries) = linkedit::decode_data_in_code(data, endian) else {
                         continue;
                     };
@@ -863,7 +856,7 @@ impl<'a> Object<'a> {
                         changed = true;
                     }
                 }
-                LC_LINKER_OPTIMIZATION_HINT => {
+                LoadCommandType::LINKER_OPTIMIZATION_HINT => {
                     let Some(hints) = linkedit::decode_hints(data) else {
                         continue;
                     };

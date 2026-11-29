@@ -33,7 +33,7 @@ use turbonop_coff_object::ObjectFile;
 use turbonop_elf::Elf;
 use turbonop_elf::{FileKind, SectionType, SymbolType, section_flags};
 use turbonop_macho::MachO;
-use turbonop_macho::consts::{MH_EXECUTE, MH_OBJECT, N_EXT, N_TYPE, N_UNDF, S_ATTR_DEBUG};
+use turbonop_macho::{FileType, nlist};
 use turbonop_pe_image::ImageFile;
 
 /// `n_desc`'s `REFERENCED_DYNAMICALLY`: a symbol `strip` keeps in an
@@ -291,7 +291,8 @@ fn macho(m: &MachO<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
     let (command, header) = if m.header().is64 { (72, 80) } else { (56, 68) };
     for seg in m.segments() {
         for (j, s) in seg.sections.iter().enumerate() {
-            if s.segname == b"__DWARF" || s.flags & S_ATTR_DEBUG != 0 {
+            if s.segname == b"__DWARF" || s.flags & turbonop_macho::section_flags::S_ATTR_DEBUG != 0
+            {
                 if s.offset != 0 {
                     out.push(clamped(offset, len, u64::from(s.offset), s.size));
                 }
@@ -319,12 +320,14 @@ fn macho(m: &MachO<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
             return false;
         }
         match filetype {
-            MH_OBJECT => true,
-            MH_EXECUTE => {
-                (n.n_type & N_TYPE == N_UNDF && n.n_type & N_EXT != 0)
+            FileType::OBJECT => true,
+            FileType::EXECUTE => {
+                (turbonop_macho::SymbolType::from_n_type(n.n_type)
+                    == turbonop_macho::SymbolType::UNDF
+                    && n.n_type & nlist::N_EXT != 0)
                     || n.n_desc & REFERENCED_DYNAMICALLY != 0
             }
-            _ => n.n_type & N_EXT != 0,
+            _ => n.n_type & nlist::N_EXT != 0,
         }
     };
     let size = m.nlist_size();

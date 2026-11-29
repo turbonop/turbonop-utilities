@@ -43,7 +43,7 @@ pub struct Embedded<'d> {
     /// The archive member it's in (its name), if any.
     pub member: Option<Cow<'d, [u8]>>,
     /// The universal Mach-O slice it's in (CPU type and subtype), if any.
-    pub slice: Option<(u32, u32)>,
+    pub slice: Option<(turbonop_macho::CpuType, turbonop_macho::CpuSubtype)>,
     /// The section it's in, if any.
     pub section: Option<Cow<'d, [u8]>>,
     /// Where it starts in the file.
@@ -185,7 +185,7 @@ impl<'d> Finder<'d> {
         &mut self,
         container: Container,
         member: Option<&Cow<'d, [u8]>>,
-        slice: Option<(u32, u32)>,
+        slice: Option<(turbonop_macho::CpuType, turbonop_macho::CpuSubtype)>,
         name: Cow<'d, [u8]>,
         offset: u64,
         data: &'d [u8],
@@ -209,7 +209,7 @@ impl<'d> Finder<'d> {
         data: &'d [u8],
         base: u64,
         member: Option<Cow<'d, [u8]>>,
-        slice: Option<(u32, u32)>,
+        slice: Option<(turbonop_macho::CpuType, turbonop_macho::CpuSubtype)>,
         depth: u32,
     ) {
         if is_bitcode(data) {

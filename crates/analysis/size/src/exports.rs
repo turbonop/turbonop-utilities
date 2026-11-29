@@ -283,15 +283,15 @@ fn dynstr<'d>(
 }
 
 fn macho_exports<'d>(m: &turbonop_macho::MachO<'d>) -> Option<Exports<'d>> {
-    use turbonop_macho::consts::*;
     use turbonop_macho::fixups::EXPORT_SYMBOL_FLAGS_WEAK_DEFINITION;
+    use turbonop_macho::{FileType, LoadCommandType, nlist, section_flags};
     let trie = m.export_trie();
     if trie.is_empty() {
         return None;
     }
     let exporter = match m.header().filetype {
-        MH_EXECUTE => Exporter::MachOExecutable,
-        MH_DYLIB | MH_BUNDLE => Exporter::MachOLibrary,
+        FileType::EXECUTE => Exporter::MachOExecutable,
+        FileType::DYLIB | FileType::BUNDLE => Exporter::MachOLibrary,
         _ => return None,
     };
     let exports = m.exports();
@@ -299,13 +299,18 @@ fn macho_exports<'d>(m: &turbonop_macho::MachO<'d>) -> Option<Exports<'d>> {
     let names: rustc_hash::FxHashMap<&[u8], (&'d [u8], u8)> = m
         .symbols()
         .into_iter()
-        .filter(|s| s.is_section_defined() && s.n_type & N_EXT != 0)
+        .filter(|s| s.is_section_defined() && s.n_type & nlist::N_EXT != 0)
         .map(|s| (s.name, (s.name, s.n_sect)))
         .collect();
     let code: FxHashSet<u8> = m
         .sections()
         .iter()
-        .filter(|s| s.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0)
+        .filter(|s| {
+            s.flags
+                & (section_flags::S_ATTR_PURE_INSTRUCTIONS
+                    | section_flags::S_ATTR_SOME_INSTRUCTIONS)
+                != 0
+        })
         .filter_map(|s| u8::try_from(s.index + 1).ok())
         .collect();
     let share = trie.len() as u64 / exports.len().max(1) as u64;
@@ -330,7 +335,7 @@ fn macho_exports<'d>(m: &turbonop_macho::MachO<'d>) -> Option<Exports<'d>> {
     let name = m
         .load_commands()
         .iter()
-        .find(|c| c.cmd == LC_ID_DYLIB)
+        .find(|c| c.cmd == LoadCommandType::ID_DYLIB)
         .and_then(|c| {
             let off = usize::try_from(read32(m, c.data, 8)?).ok()?;
             let s = c.data.get(off..)?;
@@ -393,7 +398,7 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
         );
     }
     if let Some(m) = image.macho() {
-        use turbonop_macho::consts::*;
+        use turbonop_macho::{SymbolType, nlist};
         if let Some(want) = name {
             let loads = m
                 .dylibs()
@@ -406,7 +411,11 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
         return Some(
             m.symbols()
                 .into_iter()
-                .filter(|s| !s.is_stab() && s.n_type & N_TYPE == N_UNDF && s.n_type & N_EXT != 0)
+                .filter(|s| {
+                    !s.is_stab()
+                        && SymbolType::from_n_type(s.n_type) == SymbolType::UNDF
+                        && s.n_type & nlist::N_EXT != 0
+                })
                 .filter(|s| !s.name.is_empty())
                 .map(|s| s.name.to_vec())
                 .collect(),

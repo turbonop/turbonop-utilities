@@ -368,7 +368,7 @@ fn smoke(path: &Path) -> Report {
                     .zip(usize::try_from(a.size).ok())
                     .and_then(|(o, s)| data.get(o..o.checked_add(s)?));
                 if let Some(image) = image {
-                    let arch = turbonop_macho::arch_name(a.cputype, a.cpusubtype);
+                    let arch = a.cputype.arch_name(a.cpusubtype);
                     smoke_image(&format!("{name}[{arch}]"), image, &mut r);
                 }
             }

@@ -890,15 +890,15 @@ fn gnu_properties(elf: &turbonop_elf::Elf<'_>) -> (u32, u32) {
 // ----------------------------------------------------------------- Mach-O
 
 fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
-    use turbonop_macho::consts::*;
+    use turbonop_macho::{CpuSubtype, CpuType, FileType, LoadCommandType, header_flags};
     let mut out = Vec::new();
     let h = m.header();
-    let exec = h.filetype == MH_EXECUTE;
+    let exec = h.filetype == FileType::EXECUTE;
     out.push(if exec {
         c(
             "PIE",
-            on_off(h.flags & MH_PIE != 0),
-            if h.flags & MH_PIE != 0 {
+            on_off(h.flags & header_flags::MH_PIE != 0),
+            if h.flags & header_flags::MH_PIE != 0 {
                 "MH_PIE"
             } else {
                 "not MH_PIE: loaded at a fixed address"
@@ -910,8 +910,8 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
     out.push(if exec {
         c(
             "NX stack",
-            on_off(h.flags & MH_ALLOW_STACK_EXECUTION == 0),
-            if h.flags & MH_ALLOW_STACK_EXECUTION != 0 {
+            on_off(h.flags & header_flags::MH_ALLOW_STACK_EXECUTION == 0),
+            if h.flags & header_flags::MH_ALLOW_STACK_EXECUTION != 0 {
                 "MH_ALLOW_STACK_EXECUTION"
             } else {
                 "the stack is not executable"
@@ -920,7 +920,7 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
     } else {
         c("NX stack", State::NotApplicable, "not an executable")
     });
-    if exec && h.flags & MH_NO_HEAP_EXECUTION != 0 {
+    if exec && h.flags & header_flags::MH_NO_HEAP_EXECUTION != 0 {
         out.push(c("NX heap", State::On, "MH_NO_HEAP_EXECUTION"));
     }
     let syms = m.symbols();
@@ -948,9 +948,9 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
             },
         ));
     }
-    let arm64 = h.cputype == CPU_TYPE_ARM64;
+    let arm64 = h.cputype == CpuType::ARM64;
     out.push(if arm64 {
-        let e = h.cpusubtype & !CPU_SUBTYPE_MASK == CPU_SUBTYPE_ARM64E;
+        let e = h.cpusubtype.without_capabilities() == CpuSubtype::ARM64E;
         c(
             "Pointer authentication",
             on_off(e),
@@ -1013,10 +1013,9 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
         None => out.push(c("Code signature", State::Off, "unsigned")),
     }
     let lcs = m.load_commands();
-    if let Some(enc) = lcs
-        .iter()
-        .find(|l| l.cmd == LC_ENCRYPTION_INFO || l.cmd == LC_ENCRYPTION_INFO_64)
-    {
+    if let Some(enc) = lcs.iter().find(|l| {
+        l.cmd == LoadCommandType::ENCRYPTION_INFO || l.cmd == LoadCommandType::ENCRYPTION_INFO_64
+    }) {
         let id = enc
             .data
             .get(16..20)
@@ -1051,7 +1050,9 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
             "restricted: DYLD_ environment variables ignored",
         ));
     }
-    let chained = lcs.iter().any(|l| l.cmd == LC_DYLD_CHAINED_FIXUPS);
+    let chained = lcs
+        .iter()
+        .any(|l| l.cmd == LoadCommandType::DYLD_CHAINED_FIXUPS);
     out.push(c(
         "Chained fixups",
         State::Info,
@@ -1072,7 +1073,7 @@ fn entitlements(m: &turbonop_macho::MachO<'_>) -> String {
     let Some(lc) = m
         .load_commands()
         .into_iter()
-        .find(|l| l.cmd == turbonop_macho::consts::LC_CODE_SIGNATURE)
+        .find(|l| l.cmd == turbonop_macho::LoadCommandType::CODE_SIGNATURE)
     else {
         return String::new();
     };
@@ -1163,7 +1164,7 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 for t in b.tools.iter().take(64) {
                     let name = t
                         .name()
-                        .map_or_else(|| format!("tool {}", t.tool), str::to_string);
+                        .map_or_else(|| format!("tool {}", t.tool.0), str::to_string);
                     out.push((name, version_string(t.version)));
                 }
             }

@@ -110,7 +110,7 @@ pub fn macho(m: &MachO<'_>, arch: String) -> Option<CodeSignature> {
     let lc = m
         .load_commands()
         .into_iter()
-        .find(|c| c.cmd == turbonop_macho::consts::LC_CODE_SIGNATURE)?;
+        .find(|c| c.cmd == turbonop_macho::LoadCommandType::CODE_SIGNATURE)?;
     let (off, size) = m.linkedit_data(&lc)?;
     let image = m.data();
     let Some(sig) = image.get(off as usize..(off as usize).checked_add(size as usize)?) else {

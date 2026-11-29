@@ -49,6 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use turbonop_dwarf::Sections;
 use turbonop_macho::MachO;
 use turbonop_macho::fixups::FixupKind;
+use turbonop_macho::{CpuType, SectionType, indirect_symbol, nlist, section_flags};
 
 use crate::elf::dwarf::Addresses;
 use crate::elf::program::CONTENT;
@@ -56,19 +57,7 @@ use crate::image::bytes::{self, Fields, Isa, Names, Side};
 use crate::report::{Report, show};
 
 const ANCHOR: &[u8] = b"~turbolib.anchor.";
-const N_EXT: u8 = 0x01;
-const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
-const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x400;
-const S_NON_LAZY_SYMBOL_POINTERS: u32 = 0x6;
-const S_LAZY_SYMBOL_POINTERS: u32 = 0x7;
-const S_SYMBOL_STUBS: u32 = 0x8;
-const S_MOD_INIT_FUNC_POINTERS: u32 = 0x9;
-const S_THREAD_LOCAL_VARIABLE_POINTERS: u32 = 0x14;
-const CPU_TYPE_X86_64: u32 = 0x0100_0007;
-const CPU_TYPE_ARM64: u32 = 0x0100_000C;
 const UNWIND_MODE_MASK: u32 = 0x0F00_0000;
-const INDIRECT_SYMBOL_LOCAL: u32 = 0x8000_0000;
-const INDIRECT_SYMBOL_ABS: u32 = 0x4000_0000;
 /// How many bytes a name by contents holds at most.
 const CONTENT_BYTES: usize = 4096;
 
@@ -95,10 +84,12 @@ struct Sect<'a> {
 
 impl Sect<'_> {
     fn code(&self) -> bool {
-        self.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0
+        self.flags
+            & (section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS)
+            != 0
     }
-    fn kind(&self) -> u32 {
-        self.flags & 0xFF
+    fn kind(&self) -> SectionType {
+        SectionType::from_flags(self.flags)
     }
     fn full_name(&self) -> String {
         format!("{},{}", show(self.seg), show(self.name))
@@ -159,7 +150,7 @@ type Region = (Box<[u8]>, u64, u64, bool);
 /// One linked image, read for comparison.
 pub(crate) struct Image<'a> {
     mach: MachO<'a>,
-    cputype: u32,
+    cputype: CpuType,
     base: u64,
     sections: Vec<Sect<'a>>,
     labels: Vec<Label>,
@@ -253,7 +244,7 @@ impl<'a> Image<'a> {
             .collect();
         let mut local_count: BTreeMap<&[u8], usize> = BTreeMap::new();
         for y in &defined {
-            if y.n_type & N_EXT == 0 {
+            if y.n_type & nlist::N_EXT == 0 {
                 *local_count.entry(y.name).or_default() += 1;
             }
         }
@@ -325,7 +316,7 @@ impl<'a> Image<'a> {
         let mut pending_lsda: Vec<(usize, u64)> = Vec::new();
         for y in &defined {
             let si = usize::from(y.n_sect) - 1;
-            let external = y.n_type & N_EXT != 0;
+            let external = y.n_type & nlist::N_EXT != 0;
             let mut name: Vec<u8> = y.name.to_vec();
             if !external && let Some(&f) = lsda_of.get(&y.n_value) {
                 // (An LSDA, by its function, wherever it is.)
@@ -348,24 +339,30 @@ impl<'a> Image<'a> {
                 rank: if external { 0 } else { 1 },
                 region: !matches!(
                     sections[si].kind(),
-                    S_SYMBOL_STUBS | S_NON_LAZY_SYMBOL_POINTERS | S_LAZY_SYMBOL_POINTERS
+                    SectionType::SYMBOL_STUBS
+                        | SectionType::NON_LAZY_SYMBOL_POINTERS
+                        | SectionType::LAZY_SYMBOL_POINTERS
                 ) && !unnamed_lsda(&sections[si], external, y.n_value),
             });
         }
         // Stubs and the linker's pointers.
         for s in &sections {
             let (prefix, size): (&[u8], u64) = match s.kind() {
-                S_SYMBOL_STUBS => (b"stub:", u64::from(s.reserved2.max(1))),
-                S_NON_LAZY_SYMBOL_POINTERS => (b"got:", 8),
-                S_LAZY_SYMBOL_POINTERS => (b"lazy:", 8),
-                S_THREAD_LOCAL_VARIABLE_POINTERS => (b"tlvp:", 8),
+                SectionType::SYMBOL_STUBS => (b"stub:", u64::from(s.reserved2.max(1))),
+                SectionType::NON_LAZY_SYMBOL_POINTERS => (b"got:", 8),
+                SectionType::LAZY_SYMBOL_POINTERS => (b"lazy:", 8),
+                SectionType::THREAD_LOCAL_VARIABLE_POINTERS => (b"tlvp:", 8),
                 _ => continue,
             };
             for k in 0..s.size / size {
                 let Some(&i) = indirect.get(s.reserved1 as usize + k as usize) else {
                     break;
                 };
-                let target: &[u8] = if i & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS) != 0 {
+                let target: &[u8] = if i
+                    & (indirect_symbol::INDIRECT_SYMBOL_LOCAL
+                        | indirect_symbol::INDIRECT_SYMBOL_ABS)
+                    != 0
+                {
                     b"(local)"
                 } else {
                     symbols.get(i as usize).map_or(&b"?"[..], |y| y.name)
@@ -387,7 +384,9 @@ impl<'a> Image<'a> {
         for s in &sections {
             if !matches!(
                 s.kind(),
-                S_SYMBOL_STUBS | S_NON_LAZY_SYMBOL_POINTERS | S_LAZY_SYMBOL_POINTERS
+                SectionType::SYMBOL_STUBS
+                    | SectionType::NON_LAZY_SYMBOL_POINTERS
+                    | SectionType::LAZY_SYMBOL_POINTERS
             ) {
                 labels.push(Label {
                     addr: s.addr,
@@ -438,18 +437,21 @@ impl<'a> Image<'a> {
         // numbered by its object).
         for y in &defined {
             let si = usize::from(y.n_sect) - 1;
-            if unnamed_lsda(&img.sections[si], y.n_type & N_EXT != 0, y.n_value) {
+            if unnamed_lsda(&img.sections[si], y.n_type & nlist::N_EXT != 0, y.n_value) {
                 orphan_lsdas += 1;
                 continue;
             }
             let name: Box<[u8]> = match lsda_of.get(&y.n_value) {
-                Some(&f) if y.n_type & N_EXT == 0 => {
+                Some(&f) if y.n_type & nlist::N_EXT == 0 => {
                     format!("lsda:{}", img.render(f)).into_bytes().into()
                 }
                 _ => y.name.into(),
             };
-            img.symbols
-                .push((name, y.n_type & N_EXT != 0, img.sections[si].full_name()));
+            img.symbols.push((
+                name,
+                y.n_type & nlist::N_EXT != 0,
+                img.sections[si].full_name(),
+            ));
         }
         img.symbols.sort();
         img.orphan_lsdas = orphan_lsdas;
@@ -589,8 +591,8 @@ impl<'a> Image<'a> {
 
     fn isa(&self) -> Isa {
         match self.cputype {
-            CPU_TYPE_X86_64 => Isa::X64,
-            CPU_TYPE_ARM64 => Isa::Arm64,
+            CpuType::X86_64 => Isa::X64,
+            CpuType::ARM64 => Isa::Arm64,
             _ => Isa::Data,
         }
     }
@@ -853,7 +855,7 @@ fn pc_relative_words(
 fn initializers(img: &Image<'_>) -> Vec<String> {
     let mut out = Vec::new();
     for s in &img.sections {
-        if s.kind() != S_MOD_INIT_FUNC_POINTERS {
+        if s.kind() != SectionType::MOD_INIT_FUNC_POINTERS {
             continue;
         }
         for k in 0..s.size / 8 {
@@ -880,7 +882,7 @@ fn unwind(img: &Image<'_>) -> BTreeMap<String, String> {
         .iter()
         .find(|s| s.seg == b"__TEXT" && s.name == b"__eh_frame");
     let dwarf_mode = match img.cputype {
-        CPU_TYPE_X86_64 => 0x0400_0000,
+        CpuType::X86_64 => 0x0400_0000,
         _ => 0x0300_0000,
     };
     // Each function's: the entry at or below its start (entries are runs

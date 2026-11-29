@@ -457,7 +457,7 @@ fn macho_items<'d>(m: &turbonop_macho::MachO<'d>) -> Vec<Item<'d>> {
         let (off, size) = m
             .load_commands()
             .into_iter()
-            .find(|c| c.cmd == turbonop_macho::consts::LC_CODE_SIGNATURE)
+            .find(|c| c.cmd == turbonop_macho::LoadCommandType::CODE_SIGNATURE)
             .and_then(|lc| m.linkedit_data(&lc))
             .unwrap_or((0, 0));
         let blobs = data
@@ -479,7 +479,7 @@ fn macho_items<'d>(m: &turbonop_macho::MachO<'d>) -> Vec<Item<'d>> {
     }
     let mut pairs = Vec::new();
     for b in m.build_versions() {
-        let platform = match b.platform {
+        let platform = match b.platform.0 {
             1 => "macOS",
             2 => "iOS",
             3 => "tvOS",
@@ -504,7 +504,7 @@ fn macho_items<'d>(m: &turbonop_macho::MachO<'d>) -> Vec<Item<'d>> {
             .iter()
             .map(|t| match t.name() {
                 Some(n) => format!("{n} {}", v(t.version)),
-                None => format!("tool {} {}", t.tool, v(t.version)),
+                None => format!("tool {} {}", t.tool.0, v(t.version)),
             })
             .collect();
         if !tools.is_empty() {

@@ -15,6 +15,7 @@ turbonop-coff.workspace = true
 turbonop-coff-object.workspace = true
 turbonop-elf.workspace = true
 turbonop-elf-object = { workspace = true, features = ["parallel"] }
+turbonop-macho.workspace = true
 turbonop-macho-object.workspace = true
 turbonop-core.workspace = true
 turbonop-dwarf.workspace = true

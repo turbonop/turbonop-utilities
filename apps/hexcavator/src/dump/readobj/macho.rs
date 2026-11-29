@@ -5,7 +5,7 @@
 //! (`--dyld-info`).
 
 use turbonop_macho::MachO;
-use turbonop_macho::consts::*;
+use turbonop_macho::{CpuType, LoadCommandType, header_flags, magic};
 
 use super::{Parts, Printer};
 
@@ -18,13 +18,13 @@ pub fn dump(out: &mut String, file_name: &str, data: &[u8], parts: &Parts) -> Re
 fn identity(m: &MachO<'_>) -> (String, &'static str, &'static str) {
     let h = m.header();
     let (format, arch) = match h.cputype {
-        CPU_TYPE_X86_64 => ("Mach-O 64-bit x86-64", "x86_64"),
-        CPU_TYPE_X86 => ("Mach-O 32-bit i386", "i386"),
-        CPU_TYPE_ARM64 => ("Mach-O arm64", "aarch64"),
-        CPU_TYPE_ARM64_32 => ("Mach-O arm64 (ILP32)", "aarch64_32"),
-        CPU_TYPE_ARM => ("Mach-O arm", "arm"),
-        CPU_TYPE_POWERPC => ("Mach-O 32-bit ppc", "powerpc"),
-        CPU_TYPE_POWERPC64 => ("Mach-O 64-bit ppc64", "powerpc64"),
+        CpuType::X86_64 => ("Mach-O 64-bit x86-64", "x86_64"),
+        CpuType::X86 => ("Mach-O 32-bit i386", "i386"),
+        CpuType::ARM64 => ("Mach-O arm64", "aarch64"),
+        CpuType::ARM64_32 => ("Mach-O arm64 (ILP32)", "aarch64_32"),
+        CpuType::ARM => ("Mach-O arm", "arm"),
+        CpuType::POWERPC => ("Mach-O 32-bit ppc", "powerpc"),
+        CpuType::POWERPC64 => ("Mach-O 64-bit ppc64", "powerpc64"),
         _ => (
             if h.is64 {
                 "Mach-O 64-bit unknown"
@@ -212,10 +212,10 @@ fn header(p: &mut Printer<'_>, m: &MachO<'_>) {
         .get(..4)
         .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let magic_name = match magic {
-        MH_MAGIC => Some("Magic"),
-        MH_CIGAM => Some("Cigam"),
-        MH_MAGIC_64 => Some("Magic64"),
-        MH_CIGAM_64 => Some("Cigam64"),
+        magic::MH_MAGIC => Some("Magic"),
+        magic::MH_CIGAM => Some("Cigam"),
+        magic::MH_MAGIC_64 => Some("Magic64"),
+        magic::MH_CIGAM_64 => Some("Cigam64"),
         _ => None,
     };
     p.open("MachHeader {");
@@ -234,17 +234,17 @@ fn header(p: &mut Printer<'_>, m: &MachO<'_>) {
         }),
         u64::from(shown),
     );
-    p.enumerated("CpuType", cpu_type(h.cputype), u64::from(h.cputype));
-    let sub = h.cpusubtype & !CPU_SUBTYPE_MASK;
-    match cpu_subtype(h.cputype, sub) {
+    p.enumerated("CpuType", h.cputype.name(), u64::from(h.cputype.0));
+    let sub = h.cpusubtype.without_capabilities().0;
+    match h.cpusubtype.name(h.cputype) {
         Some(n) => p.enumerated("CpuSubType", Some(n), u64::from(sub)),
         None => p.line("CpuSubType", format_args!("0x{sub:X}")),
     }
     p.line(
         "CpuCapabilities",
-        format_args!("0x{:X}", (h.cpusubtype & CPU_SUBTYPE_MASK) >> 24),
+        format_args!("0x{:X}", h.cpusubtype.capabilities()),
     );
-    p.enumerated("FileType", file_type(h.filetype), u64::from(h.filetype));
+    p.enumerated("FileType", h.filetype.name(), u64::from(h.filetype.0));
     p.line("NumOfLoadCommands", h.ncmds);
     p.line("SizeOfLoadCommands", h.sizeofcmds);
     p.flags("Flags", u64::from(h.flags), HEADER_FLAGS);
@@ -258,93 +258,16 @@ fn header(p: &mut Printer<'_>, m: &MachO<'_>) {
     p.close("}");
 }
 
-const HEADER_FLAGS: &[(&str, u64)] = &[
-    ("MH_NOUNDEFS", 0x1),
-    ("MH_INCRLINK", 0x2),
-    ("MH_DYLDLINK", 0x4),
-    ("MH_BINDATLOAD", 0x8),
-    ("MH_PREBOUND", 0x10),
-    ("MH_SPLIT_SEGS", 0x20),
-    ("MH_LAZY_INIT", 0x40),
-    ("MH_TWOLEVEL", 0x80),
-    ("MH_FORCE_FLAT", 0x100),
-    ("MH_NOMULTIDEFS", 0x200),
-    ("MH_NOFIXPREBINDING", 0x400),
-    ("MH_PREBINDABLE", 0x800),
-    ("MH_ALLMODSBOUND", 0x1000),
-    ("MH_SUBSECTIONS_VIA_SYMBOLS", 0x2000),
-    ("MH_CANONICAL", 0x4000),
-    ("MH_WEAK_DEFINES", 0x8000),
-    ("MH_BINDS_TO_WEAK", 0x1_0000),
-    ("MH_ALLOW_STACK_EXECUTION", 0x2_0000),
-    ("MH_ROOT_SAFE", 0x4_0000),
-    ("MH_SETUID_SAFE", 0x8_0000),
-    ("MH_NO_REEXPORTED_DYLIBS", 0x10_0000),
-    ("MH_PIE", 0x20_0000),
-    ("MH_DEAD_STRIPPABLE_DYLIB", 0x40_0000),
-    ("MH_HAS_TLV_DESCRIPTORS", 0x80_0000),
-    ("MH_NO_HEAP_EXECUTION", 0x100_0000),
-    ("MH_APP_EXTENSION_SAFE", 0x200_0000),
-];
-
-fn cpu_type(t: u32) -> Option<&'static str> {
-    Some(match t {
-        0xFFFF_FFFF => "Any",
-        CPU_TYPE_X86 => "X86",
-        CPU_TYPE_X86_64 => "X86-64",
-        10 => "Mc98000",
-        CPU_TYPE_ARM => "Arm",
-        CPU_TYPE_ARM64 => "Arm64",
-        CPU_TYPE_ARM64_32 => "Arm64 (ILP32)",
-        14 => "Sparc",
-        CPU_TYPE_POWERPC => "PowerPC",
-        CPU_TYPE_POWERPC64 => "PowerPC64",
-        _ => return None,
-    })
-}
-
-fn cpu_subtype(t: u32, s: u32) -> Option<&'static str> {
-    Some(match (t, s) {
-        (CPU_TYPE_X86, 3) => "CPU_SUBTYPE_I386_ALL",
-        (CPU_TYPE_X86_64, 3) => "CPU_SUBTYPE_X86_64_ALL",
-        (CPU_TYPE_X86_64, 4) => "CPU_SUBTYPE_X86_ARCH1",
-        (CPU_TYPE_X86_64, 8) => "CPU_SUBTYPE_X86_64_H",
-        (CPU_TYPE_ARM64, 0) => "CPU_SUBTYPE_ARM64_ALL",
-        (CPU_TYPE_ARM64, 1) => "CPU_SUBTYPE_ARM64_V8",
-        (CPU_TYPE_ARM64, 2) => "CPU_SUBTYPE_ARM64E",
-        (CPU_TYPE_ARM64_32, 1) => "CPU_SUBTYPE_ARM64_32_V8",
-        (CPU_TYPE_ARM, 0) => "CPU_SUBTYPE_ARM_ALL",
-        (CPU_TYPE_ARM, 5) => "CPU_SUBTYPE_ARM_V4T",
-        (CPU_TYPE_ARM, 6) => "CPU_SUBTYPE_ARM_V6",
-        (CPU_TYPE_ARM, 7) => "CPU_SUBTYPE_ARM_V5",
-        (CPU_TYPE_ARM, 9) => "CPU_SUBTYPE_ARM_V7",
-        (CPU_TYPE_ARM, 11) => "CPU_SUBTYPE_ARM_V7S",
-        (CPU_TYPE_ARM, 12) => "CPU_SUBTYPE_ARM_V7K",
-        (CPU_TYPE_ARM, 14) => "CPU_SUBTYPE_ARM_V6M",
-        (CPU_TYPE_ARM, 15) => "CPU_SUBTYPE_ARM_V7M",
-        (CPU_TYPE_ARM, 16) => "CPU_SUBTYPE_ARM_V7EM",
-        (CPU_TYPE_POWERPC, 0) => "CPU_SUBTYPE_POWERPC_ALL",
-        (14, 0) => "CPU_SUBTYPE_SPARC_ALL",
-        _ => return None,
-    })
-}
-
-fn file_type(t: u32) -> Option<&'static str> {
-    Some(match t {
-        MH_OBJECT => "Relocatable",
-        MH_EXECUTE => "Executable",
-        MH_FVMLIB => "FixedVMLibrary",
-        MH_CORE => "Core",
-        MH_PRELOAD => "PreloadedExecutable",
-        MH_DYLIB => "DynamicLibrary",
-        MH_DYLINKER => "DynamicLinker",
-        MH_BUNDLE => "Bundle",
-        MH_DYLIB_STUB => "DynamicLibraryStub",
-        MH_DSYM => "DWARFSymbol",
-        MH_KEXT_BUNDLE => "KextBundle",
-        _ => return None,
-    })
-}
+/// The header's flags as llvm-readobj names them.
+const HEADER_FLAGS: &[(&str, u64)] = &{
+    let mut out = [("", 0u64); header_flags::NAMES.len()];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = (header_flags::NAMES[i].0, header_flags::NAMES[i].1 as u64);
+        i += 1;
+    }
+    out
+};
 
 /// A name as llvm-readobj's printBinary shows it: the text, then its 16
 /// bytes in hex.
@@ -356,31 +279,6 @@ fn binary(name: &[u8]) -> String {
     let hex: Vec<String> = raw.iter().map(|b| format!("{b:02X}")).collect();
     format!("{} ({})", String::from_utf8_lossy(name), hex.join(" "))
 }
-
-const SECTION_TYPES: &[&str] = &[
-    "Regular",
-    "ZeroFill",
-    "CStringLiterals",
-    "4ByteLiterals",
-    "8ByteLiterals",
-    "LiteralPointers",
-    "NonLazySymbolPointers",
-    "LazySymbolPointers",
-    "SymbolStubs",
-    "ModInitFuncPointers",
-    "ModTermFuncPointers",
-    "Coalesced",
-    "GBZeroFill",
-    "Interposing",
-    "16ByteLiterals",
-    "DTraceDOF",
-    "LazyDylibSymbolPointers",
-    "ThreadLocalRegular",
-    "ThreadLocalZerofill",
-    "ThreadLocalVariables",
-    "ThreadLocalVariablePointers",
-    "ThreadLocalInitFunctionPointers",
-];
 
 const SECTION_ATTRIBUTES: &[(&str, u64)] = &[
     ("LocReloc", 1 << 0),
@@ -409,12 +307,8 @@ fn sections(p: &mut Printer<'_>, m: &MachO<'_>) {
         p.line("Alignment", s.align);
         p.line("RelocationOffset", format_args!("0x{:X}", s.reloff));
         p.line("RelocationCount", s.nreloc);
-        let kind = s.flags & 0xFF;
-        p.enumerated(
-            "Type",
-            SECTION_TYPES.get(kind as usize).copied(),
-            u64::from(kind),
-        );
+        let kind = s.kind();
+        p.enumerated("Type", kind.name(), u64::from(kind.0));
         p.flags("Attributes", u64::from(s.flags >> 8), SECTION_ATTRIBUTES);
         p.line("Reserved1", format_args!("0x{:X}", s.reserved1));
         p.line("Reserved2", format_args!("0x{:X}", s.reserved2));
@@ -439,7 +333,8 @@ fn relocations(p: &mut Printer<'_>, m: &MachO<'_>) {
             String::from_utf8_lossy(s.sectname)
         ));
         for r in m.relocations(s) {
-            let kind = reloc_type(m.header().cputype, u32::from(r.kind));
+            let kind =
+                turbonop_macho::relocation_name(m.header().cputype, r.kind).unwrap_or("Unknown");
             let (pcrel, len) = (u8::from(r.pcrel), r.length);
             if let Some(value) = r.value {
                 p.raw(format_args!(
@@ -470,49 +365,6 @@ fn relocations(p: &mut Printer<'_>, m: &MachO<'_>) {
         p.close("}");
     }
     p.close("]");
-}
-
-fn reloc_type(cpu: u32, kind: u32) -> String {
-    let names: &[&str] = match cpu {
-        CPU_TYPE_X86_64 => &[
-            "X86_64_RELOC_UNSIGNED",
-            "X86_64_RELOC_SIGNED",
-            "X86_64_RELOC_BRANCH",
-            "X86_64_RELOC_GOT_LOAD",
-            "X86_64_RELOC_GOT",
-            "X86_64_RELOC_SUBTRACTOR",
-            "X86_64_RELOC_SIGNED_1",
-            "X86_64_RELOC_SIGNED_2",
-            "X86_64_RELOC_SIGNED_4",
-            "X86_64_RELOC_TLV",
-        ],
-        CPU_TYPE_ARM64 | CPU_TYPE_ARM64_32 => &[
-            "ARM64_RELOC_UNSIGNED",
-            "ARM64_RELOC_SUBTRACTOR",
-            "ARM64_RELOC_BRANCH26",
-            "ARM64_RELOC_PAGE21",
-            "ARM64_RELOC_PAGEOFF12",
-            "ARM64_RELOC_GOT_LOAD_PAGE21",
-            "ARM64_RELOC_GOT_LOAD_PAGEOFF12",
-            "ARM64_RELOC_POINTER_TO_GOT",
-            "ARM64_RELOC_TLVP_LOAD_PAGE21",
-            "ARM64_RELOC_TLVP_LOAD_PAGEOFF12",
-            "ARM64_RELOC_ADDEND",
-            "ARM64_RELOC_AUTHENTICATED_POINTER",
-        ],
-        CPU_TYPE_X86 => &[
-            "GENERIC_RELOC_VANILLA",
-            "GENERIC_RELOC_PAIR",
-            "GENERIC_RELOC_SECTDIFF",
-            "GENERIC_RELOC_PB_LA_PTR",
-            "GENERIC_RELOC_LOCAL_SECTDIFF",
-            "GENERIC_RELOC_TLV",
-        ],
-        _ => &[],
-    };
-    names
-        .get(kind as usize)
-        .map_or_else(|| "Unknown".to_string(), |s| (*s).to_string())
 }
 
 const SYMBOL_FLAGS: &[(&str, u64)] = &[
@@ -592,7 +444,11 @@ fn needed(p: &mut Printer<'_>, m: &MachO<'_>) {
     for lc in m.load_commands() {
         if !matches!(
             lc.cmd,
-            LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB | LC_REEXPORT_DYLIB | 0x20 | LC_LOAD_UPWARD_DYLIB
+            LoadCommandType::LOAD_DYLIB
+                | LoadCommandType::LOAD_WEAK_DYLIB
+                | LoadCommandType::REEXPORT_DYLIB
+                | LoadCommandType::LAZY_LOAD_DYLIB
+                | LoadCommandType::LOAD_UPWARD_DYLIB
         ) {
             continue;
         }
@@ -634,7 +490,7 @@ fn segments(p: &mut Printer<'_>, m: &MachO<'_>) {
         p.open("Segment {");
         p.line(
             "Cmd",
-            if lc.is_some_and(|l| l.cmd == LC_SEGMENT_64) {
+            if lc.is_some_and(|l| l.cmd == LoadCommandType::SEGMENT_64) {
                 "LC_SEGMENT_64"
             } else {
                 "LC_SEGMENT"
@@ -665,7 +521,7 @@ fn version(v: u32) -> String {
 }
 
 fn platform(v: u32) -> String {
-    turbonop_macho::platform_name(v)
+    turbonop_macho::Platform(v).to_string()
 }
 
 fn version_min(p: &mut Printer<'_>, m: &MachO<'_>) {
@@ -683,17 +539,17 @@ fn version_min(p: &mut Printer<'_>, m: &MachO<'_>) {
     };
     for lc in m.load_commands() {
         let name = match lc.cmd {
-            LC_VERSION_MIN_MACOSX => "LC_VERSION_MIN_MACOSX",
-            LC_VERSION_MIN_IPHONEOS => "LC_VERSION_MIN_IPHONEOS",
-            LC_VERSION_MIN_TVOS => "LC_VERSION_MIN_TVOS",
-            LC_VERSION_MIN_WATCHOS => "LC_VERSION_MIN_WATCHOS",
-            LC_BUILD_VERSION => "LC_BUILD_VERSION",
+            LoadCommandType::VERSION_MIN_MACOSX => "LC_VERSION_MIN_MACOSX",
+            LoadCommandType::VERSION_MIN_IPHONEOS => "LC_VERSION_MIN_IPHONEOS",
+            LoadCommandType::VERSION_MIN_TVOS => "LC_VERSION_MIN_TVOS",
+            LoadCommandType::VERSION_MIN_WATCHOS => "LC_VERSION_MIN_WATCHOS",
+            LoadCommandType::BUILD_VERSION => "LC_BUILD_VERSION",
             _ => continue,
         };
         p.open("MinVersion {");
         p.line("Cmd", name);
         p.line("Size", lc.size);
-        if lc.cmd == LC_BUILD_VERSION {
+        if lc.cmd == LoadCommandType::BUILD_VERSION {
             p.line("Platform", platform(word(lc.data, 8)));
             p.line("Version", version(word(lc.data, 12)));
             let sdk = word(lc.data, 16);

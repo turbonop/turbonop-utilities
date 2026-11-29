@@ -16,7 +16,7 @@ fn macho(name: &str) -> Vec<u8> {
 
 #[test]
 fn estimates_match_the_linkers() {
-    use turbonop_macho::consts::LC_DYLD_CHAINED_FIXUPS;
+    use turbonop_macho::LoadCommandType;
     for name in [
         "pointers-arm64",
         "pointers-x86_64",
@@ -27,7 +27,7 @@ fn estimates_match_the_linkers() {
     ] {
         let opcodes = macho(&format!("{name}-opcodes.dylib"));
         let m = turbonop_macho::MachO::parse(&opcodes).unwrap();
-        let page = if m.header().cputype == turbonop_macho::consts::CPU_TYPE_ARM64 {
+        let page = if m.header().cputype == turbonop_macho::CpuType::ARM64 {
             0x4000
         } else {
             0x1000
@@ -39,7 +39,7 @@ fn estimates_match_the_linkers() {
         let lc = c
             .load_commands()
             .into_iter()
-            .find(|l| l.cmd == LC_DYLD_CHAINED_FIXUPS)
+            .find(|l| l.cmd == LoadCommandType::DYLD_CHAINED_FIXUPS)
             .unwrap();
         let (_, size) = c.linkedit_data(&lc).unwrap();
         assert_eq!(estimate, u64::from(size), "{name}");

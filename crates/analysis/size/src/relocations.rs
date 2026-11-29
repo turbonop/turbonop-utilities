@@ -261,7 +261,7 @@ fn pe_relocations(
 
 fn macho_relocations(m: &turbonop_macho::MachO<'_>) -> Relocations {
     use turbonop_macho::FixupKind;
-    use turbonop_macho::consts::*;
+    use turbonop_macho::LoadCommandType;
     let mut out = Relocations {
         word: if m.header().is64 { 8 } else { 4 },
         ..Relocations::default()
@@ -275,8 +275,10 @@ fn macho_relocations(m: &turbonop_macho::MachO<'_>) -> Relocations {
     let mut opcodes = None;
     for lc in m.load_commands() {
         match lc.cmd {
-            LC_DYLD_CHAINED_FIXUPS => chained = m.linkedit_data(&lc).map(|(_, size)| size),
-            LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
+            LoadCommandType::DYLD_CHAINED_FIXUPS => {
+                chained = m.linkedit_data(&lc).map(|(_, size)| size);
+            }
+            LoadCommandType::DYLD_INFO | LoadCommandType::DYLD_INFO_ONLY => {
                 opcodes = m
                     .dyld_info(&lc)
                     .map(|i| (i.rebase.1, i.bind.1 + i.weak_bind.1 + i.lazy_bind.1));

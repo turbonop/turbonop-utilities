@@ -506,9 +506,9 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
     // The header.
     let mut h = Out::new(endian);
     h.u32(o.header.magic);
-    h.u32(o.header.cputype);
-    h.u32(o.header.cpusubtype);
-    h.u32(o.header.filetype);
+    h.u32(o.header.cputype.0);
+    h.u32(o.header.cpusubtype.0);
+    h.u32(o.header.filetype.0);
     put(&mut file, 0, &h.bytes, "the header")?;
     if let Some(sizeofcmds) = layout.sizeofcmds {
         let mut n = Out::new(endian);
@@ -540,9 +540,9 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
                 },
             ) => {
                 w.u32(if wide {
-                    crate::consts::LC_SEGMENT_64
+                    turbonop_macho::LoadCommandType::SEGMENT_64.0
                 } else {
-                    crate::consts::LC_SEGMENT
+                    turbonop_macho::LoadCommandType::SEGMENT.0
                 });
                 w.u32(size);
                 w.bytes.extend_from_slice(&seg.segname);
@@ -586,7 +586,7 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
                 }
             }
             (Command::Symtab, CmdLayout::Symtab { symoff, stroff }) => {
-                w.u32(crate::consts::LC_SYMTAB);
+                w.u32(turbonop_macho::LoadCommandType::SYMTAB.0);
                 w.u32(size);
                 w.u32(*symoff);
                 w.u32(fit32(o.symbols.len() as u64, "the symbol count")?);
@@ -608,7 +608,7 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
                 if words[13] == 0 && !keep {
                     words[12] = 0;
                 }
-                w.u32(crate::consts::LC_DYSYMTAB);
+                w.u32(turbonop_macho::LoadCommandType::DYSYMTAB.0);
                 w.u32(size);
                 for v in words {
                     w.u32(v);
@@ -616,14 +616,14 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
                 indirect_at = Some(words[12]);
             }
             (Command::LinkeditData { cmd, data }, CmdLayout::Linkedit { dataoff }) => {
-                w.u32(*cmd);
+                w.u32(cmd.0);
                 w.u32(size);
                 w.u32(*dataoff);
                 w.u32(fit32(data.len() as u64, "link-edit data")?);
                 put(&mut file, u64::from(*dataoff), data, "link-edit data")?;
             }
             (Command::Other { cmd, body }, CmdLayout::Other) => {
-                w.u32(*cmd);
+                w.u32(cmd.0);
                 w.u32(size);
                 w.bytes.extend_from_slice(body);
             }

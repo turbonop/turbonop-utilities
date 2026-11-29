@@ -29,17 +29,27 @@ use alloc::vec::Vec;
 
 use turbonop_core::{Endian, Error, ErrorKind, Result};
 
-pub mod consts;
 pub mod coredump;
+mod cpu;
 pub mod debugmap;
+mod definitions;
 pub mod fixups;
 pub mod info;
 pub mod objc;
+pub mod raw;
+pub mod relocation;
 pub mod unwind_info;
 
+pub use cpu::{CpuSubtype, CpuType};
+pub use definitions::{
+    FileKind, FileType, LoadCommandType, Platform, SectionType, StabType, SymbolType, Tool,
+    file_kind, header_flags, indirect_symbol, magic, nlist, section_flags, segment_flags,
+    vm_protection,
+};
 pub use fixups::{Export, Fixup, FixupKind, PtrAuth, PtrAuthKey};
+pub use relocation::relocation_name;
 
-use consts::*;
+use magic::{FAT_MAGIC, FAT_MAGIC_64, MH_CIGAM, MH_CIGAM_64, MH_MAGIC, MH_MAGIC_64};
 
 fn read(data: &[u8], at: u64, n: usize, endian: Endian) -> Option<u64> {
     let start = usize::try_from(at).ok()?;
@@ -73,8 +83,8 @@ fn name16(b: &[u8]) -> &[u8] {
 /// One image of a universal file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FatArch {
-    pub cputype: u32,
-    pub cpusubtype: u32,
+    pub cputype: CpuType,
+    pub cpusubtype: CpuSubtype,
     pub offset: u64,
     pub size: u64,
     pub align: u32,
@@ -106,16 +116,16 @@ pub fn fat_archs(data: &[u8]) -> Option<Vec<FatArch>> {
         let one = || -> Option<FatArch> {
             Some(if wide {
                 FatArch {
-                    cputype: be32(0)?,
-                    cpusubtype: be32(4)?,
+                    cputype: CpuType(be32(0)?),
+                    cpusubtype: CpuSubtype(be32(4)?),
                     offset: be(8, 8)?,
                     size: be(16, 8)?,
                     align: be32(24)?,
                 }
             } else {
                 FatArch {
-                    cputype: be32(0)?,
-                    cpusubtype: be32(4)?,
+                    cputype: CpuType(be32(0)?),
+                    cpusubtype: CpuSubtype(be32(4)?),
                     offset: be(8, 4)?,
                     size: be(12, 4)?,
                     align: be32(16)?,
@@ -129,22 +139,23 @@ pub fn fat_archs(data: &[u8]) -> Option<Vec<FatArch>> {
     Some(out)
 }
 
-/// The architectures [`arch_name`] names, for choosing one by name.
-const NAMED: &[(u32, u32)] = &[
-    (CPU_TYPE_X86_64, 3),
-    (CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_H),
-    (CPU_TYPE_ARM64, 0),
-    (CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64E),
-    (CPU_TYPE_ARM64_32, 1),
-    (CPU_TYPE_X86, 3),
-    (CPU_TYPE_ARM, 6),
-    (CPU_TYPE_ARM, 9),
-    (CPU_TYPE_ARM, 10),
-    (CPU_TYPE_ARM, 11),
-    (CPU_TYPE_ARM, 12),
-    (CPU_TYPE_ARM, 13),
-    (CPU_TYPE_POWERPC, 0),
-    (CPU_TYPE_POWERPC64, 0),
+/// The architectures [`CpuType::arch_name`] names, for choosing one by
+/// name.
+const NAMED: &[(CpuType, CpuSubtype)] = &[
+    (CpuType::X86_64, CpuSubtype::X86_64_ALL),
+    (CpuType::X86_64, CpuSubtype::X86_64_H),
+    (CpuType::ARM64, CpuSubtype::ARM64_ALL),
+    (CpuType::ARM64, CpuSubtype::ARM64E),
+    (CpuType::ARM64_32, CpuSubtype::ARM64_32_V8),
+    (CpuType::X86, CpuSubtype::I386_ALL),
+    (CpuType::ARM, CpuSubtype::ARM_V6),
+    (CpuType::ARM, CpuSubtype::ARM_V7),
+    (CpuType::ARM, CpuSubtype::ARM_V7F),
+    (CpuType::ARM, CpuSubtype::ARM_V7S),
+    (CpuType::ARM, CpuSubtype::ARM_V7K),
+    (CpuType::ARM, CpuSubtype::ARM_V8),
+    (CpuType::POWERPC, CpuSubtype::POWERPC_ALL),
+    (CpuType::POWERPC64, CpuSubtype::POWERPC_ALL),
 ];
 
 /// The architecture to use from universal files (see [`set_preferred_arch`]):
@@ -153,7 +164,7 @@ static PREFERRED_CPU: core::sync::atomic::AtomicU32 = core::sync::atomic::Atomic
 static PREFERRED_SUB: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Chooses the image of universal files that [`preferred_slice`] gives,
-/// by its name (`arm64`, `x86_64`, as [`arch_name`] names them; `None`:
+/// by its name (`arm64`, `x86_64`, as [`CpuType::arch_name`] names them; `None`:
 /// the host's architecture, else the first). False if no architecture
 /// has that name.
 pub fn set_preferred_arch(name: Option<&str>) -> bool {
@@ -162,10 +173,10 @@ pub fn set_preferred_arch(name: Option<&str>) -> bool {
         PREFERRED_CPU.store(0, Relaxed);
         return true;
     };
-    match NAMED.iter().find(|&&(c, s)| arch_name(c, s) == name) {
+    match NAMED.iter().find(|&&(c, s)| c.arch_name(s) == name) {
         Some(&(c, s)) => {
-            PREFERRED_CPU.store(c, Relaxed);
-            PREFERRED_SUB.store(s, Relaxed);
+            PREFERRED_CPU.store(c.0, Relaxed);
+            PREFERRED_SUB.store(s.0, Relaxed);
             true
         }
         None => false,
@@ -181,7 +192,7 @@ pub fn preferred_arch_key() -> u64 {
 
 /// The names [`set_preferred_arch`] knows.
 pub fn arch_names() -> impl Iterator<Item = alloc::string::String> {
-    NAMED.iter().map(|&(c, s)| arch_name(c, s))
+    NAMED.iter().map(|&(c, s)| c.arch_name(s))
 }
 
 /// The image of the universal file `data` to use: the architecture
@@ -200,21 +211,21 @@ pub fn preferred_slice(data: &[u8]) -> Option<(FatArch, &[u8])> {
         .into_iter()
         .filter_map(|a| Some((a, bytes(&a)?)))
         .collect();
-    let named = |c: u32, s: u32| {
-        let want = arch_name(c, s);
+    let named = |c: CpuType, s: CpuSubtype| {
+        let want = c.arch_name(s);
         present
             .iter()
-            .find(|(a, _)| arch_name(a.cputype, a.cpusubtype) == want)
+            .find(|(a, _)| a.cputype.arch_name(a.cpusubtype) == want)
             .copied()
     };
     let cpu = PREFERRED_CPU.load(Relaxed);
     if cpu != 0 {
-        return named(cpu, PREFERRED_SUB.load(Relaxed));
+        return named(CpuType(cpu), CpuSubtype(PREFERRED_SUB.load(Relaxed)));
     }
     let host = if cfg!(target_arch = "aarch64") {
-        Some((CPU_TYPE_ARM64, 0))
+        Some((CpuType::ARM64, CpuSubtype::ARM64_ALL))
     } else if cfg!(target_arch = "x86_64") {
-        Some((CPU_TYPE_X86_64, 3))
+        Some((CpuType::X86_64, CpuSubtype::X86_64_ALL))
     } else {
         None
     };
@@ -228,60 +239,14 @@ pub fn fat_header_size(data: &[u8]) -> u64 {
     8 + u64::from(u32_at(data, 4, Endian::Big).unwrap_or(0)) * if wide { 32 } else { 20 }
 }
 
-/// The instruction set of a CPU type.
-pub const fn arch(cputype: u32) -> turbonop_core::Arch {
-    use turbonop_core::Arch;
-    match cputype {
-        CPU_TYPE_X86 => Arch::X86,
-        CPU_TYPE_X86_64 => Arch::X64,
-        CPU_TYPE_ARM => Arch::Arm,
-        // arm64_32 (watchOS) is A64 code with 32-bit pointers.
-        CPU_TYPE_ARM64 | CPU_TYPE_ARM64_32 => Arch::Arm64,
-        CPU_TYPE_POWERPC => Arch::PowerPc,
-        CPU_TYPE_POWERPC64 => Arch::PowerPc64,
-        CPU_TYPE_MC680X0 => Arch::M68k,
-        CPU_TYPE_SPARC => Arch::Sparc,
-        CPU_TYPE_MIPS => Arch::Mips,
-        _ => Arch::Unknown,
-    }
-}
-
-/// The name Apple's tools give an architecture (`arm64`, `x86_64`, ...).
-pub fn arch_name(cputype: u32, cpusubtype: u32) -> alloc::string::String {
-    use alloc::string::ToString;
-    let sub = cpusubtype & !CPU_SUBTYPE_MASK;
-    match cputype {
-        CPU_TYPE_X86_64 if sub == CPU_SUBTYPE_X86_64_H => "x86_64h".to_string(),
-        CPU_TYPE_X86_64 => "x86_64".to_string(),
-        CPU_TYPE_ARM64 if sub == CPU_SUBTYPE_ARM64E => "arm64e".to_string(),
-        CPU_TYPE_ARM64 => "arm64".to_string(),
-        CPU_TYPE_ARM64_32 => "arm64_32".to_string(),
-        CPU_TYPE_X86 => "i386".to_string(),
-        CPU_TYPE_ARM => match sub {
-            6 => "armv6",
-            9 => "armv7",
-            10 => "armv7f",
-            11 => "armv7s",
-            12 => "armv7k",
-            13 => "armv8",
-            _ => "arm",
-        }
-        .to_string(),
-        CPU_TYPE_POWERPC => "ppc".to_string(),
-        CPU_TYPE_POWERPC64 => "ppc64".to_string(),
-        _ => alloc::format!("cpu_{cputype}"),
-    }
-}
-
 /// The Mach header, normalized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     pub is64: bool,
     pub endian: Endian,
-    pub cputype: u32,
-    pub cpusubtype: u32,
-    /// `MH_EXECUTE`, `MH_DYLIB`, `MH_OBJECT`, ...
-    pub filetype: u32,
+    pub cputype: CpuType,
+    pub cpusubtype: CpuSubtype,
+    pub filetype: FileType,
     pub ncmds: u32,
     pub sizeofcmds: u32,
     pub flags: u32,
@@ -293,7 +258,7 @@ pub struct Header {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadCommand<'d> {
     pub index: usize,
-    pub cmd: u32,
+    pub cmd: LoadCommandType,
     pub offset: u64,
     pub size: u32,
     pub data: &'d [u8],
@@ -303,7 +268,7 @@ pub struct LoadCommand<'d> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dylib<'d> {
     /// The load command (`LC_LOAD_DYLIB`, `LC_LOAD_WEAK_DYLIB`, ...).
-    pub cmd: u32,
+    pub cmd: LoadCommandType,
     /// Its install name.
     pub name: &'d [u8],
     pub current_version: u32,
@@ -429,17 +394,15 @@ pub struct Section<'d> {
 }
 
 impl Section<'_> {
-    /// `S_REGULAR`, `S_ZEROFILL`, ...
-    pub fn kind(&self) -> u32 {
-        self.flags & SECTION_TYPE
+    /// Its type (`S_REGULAR`, `S_ZEROFILL`, ...: the low byte of its
+    /// flags).
+    pub fn kind(&self) -> SectionType {
+        SectionType::from_flags(self.flags)
     }
 
     /// Whether the section occupies memory only (zero-fill).
     pub fn is_zerofill(&self) -> bool {
-        matches!(
-            self.kind(),
-            S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL
-        )
+        self.kind().is_zerofill()
     }
 
     /// The bytes it occupies in the file.
@@ -521,12 +484,22 @@ pub struct Nlist<'d> {
 impl Nlist<'_> {
     /// A debugger (STABS) entry.
     pub fn is_stab(&self) -> bool {
-        self.n_type & N_STAB != 0
+        self.n_type & nlist::N_STAB != 0
+    }
+
+    /// Its type (`N_TYPE`'s bits; a debugger entry's mean nothing).
+    pub fn symbol_type(&self) -> SymbolType {
+        SymbolType::from_n_type(self.n_type)
+    }
+
+    /// A debugger entry's type, or `None` for a symbol.
+    pub fn stab_type(&self) -> Option<StabType> {
+        self.is_stab().then_some(StabType(self.n_type))
     }
 
     /// Defined in a section.
     pub fn is_section_defined(&self) -> bool {
-        !self.is_stab() && self.n_type & N_TYPE == N_SECT
+        !self.is_stab() && self.symbol_type() == SymbolType::SECT
     }
 }
 
@@ -569,8 +542,8 @@ fn bits(v: u32) -> u8 {
 /// An `LC_BUILD_VERSION` command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildVersion {
-    /// `PLATFORM_MACOS` (1), `PLATFORM_IOS` (2), ...
-    pub platform: u32,
+    /// `PLATFORM_MACOS`, `PLATFORM_IOS`, ...
+    pub platform: Platform,
     /// The minimum OS version, as `xxxx.yy.zz` in nibbles (see
     /// [`version_string`]).
     pub minos: u32,
@@ -584,56 +557,24 @@ pub struct BuildVersion {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuildTool {
     /// `TOOL_CLANG`, `TOOL_SWIFT`, `TOOL_LD`, `TOOL_LLD`, ...
-    pub tool: u32,
+    pub tool: Tool,
     /// Its version, encoded as [`BuildVersion::minos`] is.
     pub version: u32,
 }
 
 impl BuildVersion {
-    /// The platform's name (see [`platform_name`]).
-    pub fn platform_name(&self) -> alloc::string::String {
-        platform_name(self.platform)
+    /// The platform's name, as `ld -platform_version` spells it
+    /// (`unknown(<n>)` for one it doesn't name; see [`Platform::name`]).
+    pub fn platform_name(&self) -> String {
+        use alloc::string::ToString;
+        self.platform.to_string()
     }
-}
-
-/// A platform's name (`LC_BUILD_VERSION`'s `PLATFORM_*`), as
-/// `ld -platform_version` spells it: `macos`, `ios`, `iossim`,
-/// `macCatalyst`, `xros`, ...
-pub fn platform_name(platform: u32) -> alloc::string::String {
-    alloc::string::String::from(match platform {
-        1 => "macos",
-        2 => "ios",
-        3 => "tvos",
-        4 => "watchos",
-        5 => "bridgeos",
-        6 => "macCatalyst",
-        7 => "iossim",
-        8 => "tvossim",
-        9 => "watchossim",
-        10 => "driverkit",
-        11 => "xros",
-        12 => "xrsimulator",
-        v => return alloc::format!("unknown({v})"),
-    })
 }
 
 impl BuildTool {
     /// The tool's name: `clang`, `swift`, `ld`, `lld`, ...
     pub fn name(&self) -> Option<&'static str> {
-        Some(match self.tool {
-            TOOL_CLANG => "clang",
-            TOOL_SWIFT => "swift",
-            TOOL_LD => "ld",
-            TOOL_LLD => "lld",
-            TOOL_METAL => "metal",
-            TOOL_AIRLLD => "airlld",
-            TOOL_AIRNT => "airnt",
-            TOOL_AIRNT_PLUGIN => "airnt-plugin",
-            TOOL_AIRPACK => "airpack",
-            TOOL_GPUARCHIVER => "gpuarchiver",
-            TOOL_METAL_FRAMEWORK => "metal-framework",
-            _ => return None,
-        })
+        self.tool.name()
     }
 }
 
@@ -659,9 +600,9 @@ pub struct MachO<'d> {
 /// size, and alignment as a power of 2), in their order, and where each
 /// slice goes, as LLVM 24's `writeUniversalBinaryToStream` writes it
 /// (`FAT_MAGIC`, 32-bit fields; the gaps are zeros).
-pub fn fat_layout(slices: &[(u32, u32, u64, u32)]) -> Option<(Vec<u8>, Vec<u64>)> {
+pub fn fat_layout(slices: &[(CpuType, CpuSubtype, u64, u32)]) -> Option<(Vec<u8>, Vec<u64>)> {
     let mut head = Vec::new();
-    head.extend_from_slice(&0xCAFE_BABE_u32.to_be_bytes());
+    head.extend_from_slice(&FAT_MAGIC.to_be_bytes());
     head.extend_from_slice(&u32::try_from(slices.len()).ok()?.to_be_bytes());
     let mut at = 8 + 20 * slices.len() as u64;
     let mut offsets = Vec::with_capacity(slices.len());
@@ -669,8 +610,8 @@ pub fn fat_layout(slices: &[(u32, u32, u64, u32)]) -> Option<(Vec<u8>, Vec<u64>)
         let a = 1u64 << align;
         at = at.div_ceil(a) * a;
         offsets.push(at);
-        head.extend_from_slice(&cputype.to_be_bytes());
-        head.extend_from_slice(&cpusubtype.to_be_bytes());
+        head.extend_from_slice(&cputype.0.to_be_bytes());
+        head.extend_from_slice(&cpusubtype.0.to_be_bytes());
         head.extend_from_slice(&u32::try_from(at).ok()?.to_be_bytes());
         head.extend_from_slice(&u32::try_from(size).ok()?.to_be_bytes());
         head.extend_from_slice(&align.to_be_bytes());
@@ -710,9 +651,9 @@ impl<'d> MachO<'d> {
         let header = Header {
             is64,
             endian,
-            cputype: f(4)?,
-            cpusubtype: f(8)?,
-            filetype: f(12)?,
+            cputype: CpuType(f(4)?),
+            cpusubtype: CpuSubtype(f(8)?),
+            filetype: FileType(f(12)?),
             ncmds: f(16)?,
             sizeofcmds: f(20)?,
             flags: f(24)?,
@@ -734,7 +675,7 @@ impl<'d> MachO<'d> {
     }
 
     pub fn is_object(&self) -> bool {
-        self.header.filetype == MH_OBJECT
+        self.header.filetype == FileType::OBJECT
     }
 
     fn u32(&self, at: u64) -> Option<u32> {
@@ -774,11 +715,11 @@ impl<'d> MachO<'d> {
             .filter(|lc| {
                 matches!(
                     lc.cmd,
-                    LC_LOAD_DYLIB
-                        | LC_LOAD_WEAK_DYLIB
-                        | LC_REEXPORT_DYLIB
-                        | LC_LAZY_LOAD_DYLIB
-                        | LC_LOAD_UPWARD_DYLIB
+                    LoadCommandType::LOAD_DYLIB
+                        | LoadCommandType::LOAD_WEAK_DYLIB
+                        | LoadCommandType::REEXPORT_DYLIB
+                        | LoadCommandType::LAZY_LOAD_DYLIB
+                        | LoadCommandType::LOAD_UPWARD_DYLIB
                 )
             })
             .map(|lc| Dylib {
@@ -796,7 +737,7 @@ impl<'d> MachO<'d> {
         let lc = self
             .load_commands()
             .into_iter()
-            .find(|lc| lc.cmd == LC_ID_DYLIB)?;
+            .find(|lc| lc.cmd == LoadCommandType::ID_DYLIB)?;
         self.lc_str(&lc, 8)
     }
 
@@ -804,7 +745,7 @@ impl<'d> MachO<'d> {
     pub fn rpaths(&self) -> Vec<&'d [u8]> {
         self.load_commands()
             .iter()
-            .filter(|lc| lc.cmd == LC_RPATH)
+            .filter(|lc| lc.cmd == LoadCommandType::RPATH)
             .filter_map(|lc| self.lc_str(lc, 8))
             .collect()
     }
@@ -826,7 +767,7 @@ impl<'d> MachO<'d> {
             };
             out.push(LoadCommand {
                 index,
-                cmd,
+                cmd: LoadCommandType(cmd),
                 offset: at,
                 size,
                 data: &self.data[start..start + size as usize],
@@ -842,8 +783,8 @@ impl<'d> MachO<'d> {
         let mut section_index = 0;
         for lc in self.load_commands() {
             let wide = match lc.cmd {
-                LC_SEGMENT_64 => true,
-                LC_SEGMENT => false,
+                LoadCommandType::SEGMENT_64 => true,
+                LoadCommandType::SEGMENT => false,
                 _ => continue,
             };
             let Some(s) = self.segment(&lc, wide, &mut section_index) else {
@@ -927,7 +868,7 @@ impl<'d> MachO<'d> {
             .collect()
     }
 
-    fn command(&self, cmd: u32) -> Option<LoadCommand<'d>> {
+    fn command(&self, cmd: LoadCommandType) -> Option<LoadCommand<'d>> {
         self.load_commands().into_iter().find(|c| c.cmd == cmd)
     }
 
@@ -943,7 +884,8 @@ impl<'d> MachO<'d> {
     }
 
     pub fn symtab(&self) -> Option<Symtab> {
-        let [symoff, nsyms, stroff, strsize] = self.fields(&self.command(LC_SYMTAB)?)?;
+        let [symoff, nsyms, stroff, strsize] =
+            self.fields(&self.command(LoadCommandType::SYMTAB)?)?;
         Some(Symtab {
             symoff,
             nsyms,
@@ -953,7 +895,7 @@ impl<'d> MachO<'d> {
     }
 
     pub fn dysymtab(&self) -> Option<Dysymtab> {
-        let f: [u32; 18] = self.fields(&self.command(LC_DYSYMTAB)?)?;
+        let f: [u32; 18] = self.fields(&self.command(LoadCommandType::DYSYMTAB)?)?;
         Some(Dysymtab {
             ilocalsym: f[0],
             nlocalsym: f[1],
@@ -999,7 +941,7 @@ impl<'d> MachO<'d> {
     pub fn build_versions(&self) -> Vec<BuildVersion> {
         let mut out = Vec::new();
         for lc in self.load_commands() {
-            if lc.cmd != LC_BUILD_VERSION {
+            if lc.cmd != LoadCommandType::BUILD_VERSION {
                 continue;
             }
             let at = lc.offset;
@@ -1017,13 +959,13 @@ impl<'d> MachO<'d> {
                 .map_while(|i| {
                     let t = at + 24 + 8 * i;
                     Some(BuildTool {
-                        tool: self.u32(t)?,
+                        tool: Tool(self.u32(t)?),
                         version: self.u32(t + 4)?,
                     })
                 })
                 .collect();
             out.push(BuildVersion {
-                platform,
+                platform: Platform(platform),
                 minos,
                 sdk,
                 tools,
@@ -1039,7 +981,7 @@ impl<'d> MachO<'d> {
         self.build_versions()
             .into_iter()
             .flat_map(|b| b.tools)
-            .find(|t| matches!(t.tool, TOOL_LD | TOOL_LLD))
+            .find(|t| matches!(t.tool, Tool::LD | Tool::LLD))
     }
 
     /// The relocation entries of `section` (an object's, normally), as
@@ -1051,14 +993,14 @@ impl<'d> MachO<'d> {
     pub fn relocations(&self, section: &Section<'_>) -> Vec<Relocation> {
         let mut out = Vec::new();
         let cpu = self.header.cputype;
-        let scatters = cpu != CPU_TYPE_X86_64 && cpu != CPU_TYPE_ARM64;
+        let scatters = cpu != CpuType::X86_64 && cpu != CpuType::ARM64;
         let big = self.header.endian == Endian::Big;
         for i in 0..u64::from(section.nreloc) {
             let at = u64::from(section.reloff) + i * 8;
             let (Some(a), Some(b)) = (self.u32(at), self.u32(at + 4)) else {
                 break;
             };
-            if scatters && a & 0x8000_0000 != 0 {
+            if scatters && a & relocation::R_SCATTERED != 0 {
                 out.push(Relocation {
                     address: a & 0x00FF_FFFF,
                     symbolnum: 0,
@@ -1096,7 +1038,7 @@ impl<'d> MachO<'d> {
 
     /// `LC_UUID`.
     pub fn uuid(&self) -> Option<[u8; 16]> {
-        let lc = self.command(LC_UUID)?;
+        let lc = self.command(LoadCommandType::UUID)?;
         lc.data.get(8..24)?.try_into().ok()
     }
 

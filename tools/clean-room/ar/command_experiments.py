@@ -8,7 +8,11 @@ specification states.  Exits non-zero on any mismatch.
 
 Run inside WSL (Ubuntu 26.04):
 
-    python3 command_experiments.py [--llvm-bin DIR] [-k SUBSTRING] [-v]
+    python3 command_experiments.py [--llvm-bin DIR] [--gnu-ar PATH] [--gnu-ranlib PATH]
+                                   [-k SUBSTRING] [-v]
+
+--gnu-ar and --gnu-ranlib (and --llvm-bin's llvm-ar) can name another
+implementation to run the same experiments against (compare.py does).
 
 Only the binaries are observed; no tool source is consulted.  Each
 experiment works in a fresh directory below a temporary directory that
@@ -1892,14 +1896,18 @@ def _(x, fam):
 # ==========================================================================
 
 def main():
-    global LLVM_BIN, VERBOSE
+    global LLVM_BIN, VERBOSE, GNU_AR, GNU_RANLIB
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--llvm-bin", default=os.environ.get("LLVM_BIN", LLVM_BIN))
+    ap.add_argument("--gnu-ar", default=GNU_AR, help="the program run as GNU ar")
+    ap.add_argument("--gnu-ranlib", default=GNU_RANLIB, help="the program run as GNU ranlib")
     ap.add_argument("-k", default="", help="run experiments whose ID contains this")
     ap.add_argument("-v", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep the temporary directory")
     a = ap.parse_args()
     LLVM_BIN = a.llvm_bin
+    GNU_AR = a.gnu_ar
+    GNU_RANLIB = a.gnu_ranlib
     VERBOSE = a.v
     if not os.path.exists(executable("llvm-ar")):
         sys.exit(f"llvm-ar not found in {LLVM_BIN}")

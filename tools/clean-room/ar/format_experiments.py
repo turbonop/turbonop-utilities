@@ -13,6 +13,8 @@ Usage (inside WSL):  python3 format_experiments.py [--large] [--keep] [IDS...]
   --keep    keep the temporary directory
   IDS       run only these experiment IDs (e.g. E05 E09)
 
+E28 needs g++.
+
 Environment: LLVM_BIN (dir with llvm-ar, llvm-ranlib, llvm-mc, clang; default
 /home/james/tlcorpus/build-clang/bin), GNU_AR, GNU_RANLIB, SYS_CLANG (clang
 whose bitcode the installed LLVMgold plugin reads; default /usr/bin/clang).
@@ -1350,6 +1352,81 @@ def e27(w):
         d = make(tool, "rc", "outer.a", ["inner.a", "b.o"], w)
         expect(tool + " nested archive: not indexed, not flattened", (names_of(d), index_of(d)[1]),
                (["/", "inner.a", "b.o"], [("fb", "b.o")]))
+
+
+# ---------------------------------------------------------------- E28
+
+LTO_CXX_SRC = ("inline int inl(int x) { return x + 1; }\nint use_inl(int y) { return inl(y); }\n"
+               "__attribute__((weak)) extern int wref(void);\nint callw(void) { return wref ? wref() : 0; }\n"
+               "__thread int tvar = 3;\nstatic int sdat = 7;\nint getsdat(void) { return sdat; }\nint ucommon[4];\n")
+
+
+def elf_sections(path):
+    """An ELF file's sections: (name, data) in order."""
+    d = read(path)
+    is64 = d[4] == 2
+    E = "<" if d[5] == 1 else ">"
+    if is64:
+        shoff = struct.unpack(E + "Q", d[0x28:0x30])[0]
+        shentsize, shnum, shstrndx = struct.unpack(E + "HHH", d[0x3A:0x40])
+    else:
+        shoff = struct.unpack(E + "I", d[0x20:0x24])[0]
+        shentsize, shnum, shstrndx = struct.unpack(E + "HHH", d[0x2E:0x34])
+    heads = []
+    for i in range(shnum):
+        o = shoff + i * shentsize
+        if is64:
+            nm, typ, fl, ad, off, size = struct.unpack(E + "IIQQQQ", d[o:o + 40])
+        else:
+            nm, typ, fl, ad, off, size = struct.unpack(E + "IIIIII", d[o:o + 24])
+        heads.append((nm, typ, off, size))
+    names = heads[shstrndx]
+    out = []
+    for nm, typ, off, size in heads:
+        s0 = names[2] + nm
+        name = d[s0:d.index(b"\0", s0)].decode("latin1")
+        out.append((name, d[off:off + size] if typ != 8 else b""))
+    return out
+
+
+def lto_entries(data):
+    """The entries of a .gnu.lto_.symtab section, as measured: name\\0, comdat\\0,
+    kind (1 byte), visibility (1 byte), size (8 bytes), slot (4 bytes)."""
+    out = []
+    p = 0
+    while p < len(data):
+        e = data.index(b"\0", p)
+        name = data[p:e].decode("latin1")
+        p = e + 1
+        e = data.index(b"\0", p)
+        comdat = data[p:e].decode("latin1")
+        p = e + 1
+        kind, vis = data[p], data[p + 1]
+        size = struct.unpack("<Q", data[p + 2:p + 10])[0]
+        p += 14
+        out.append((name, comdat, kind, vis, size))
+    return out
+
+
+@experiment("E28", "GCC LTO objects' symbol table (.gnu.lto_.symtab.*), and what GNU ar's index takes from it")
+def e28(w):
+    write(w + "/l.c", LTO_SRC)
+    run([GCC, "-flto", "-fcommon", "-c", "-o", w + "/slim.o", w + "/l.c"])
+    run([GCC, "-flto", "-ffat-lto-objects", "-fcommon", "-c", "-o", w + "/fat.o", w + "/l.c"])
+    write(w + "/m.cc", LTO_CXX_SRC)
+    run(["g++", "-flto", "-fcommon", "-c", "-o", w + "/m.o", w + "/m.cc"])
+    c_entries = [("lto_func", "", 0, 0), ("lto_weak", "", 1, 0), ("lto_hidden", "", 0, 0), ("lto_call", "", 0, 0),
+                 ("lto_common", "", 4, 4), ("lto_data", "", 0, 0), ("lto_ext", "", 2, 0)]
+    cxx_entries = [("_Z3inli", "_Z3inli", 1, 0), ("_Z7use_inli", "", 0, 0), ("_Z5callwv", "", 0, 0),
+                   ("_Z7getsdatv", "", 0, 0), ("ucommon", "", 0, 16), ("tvar", "", 0, 4), ("_Z4wrefv", "", 3, 0)]
+    for f, want in (("slim.o", c_entries), ("fat.o", c_entries), ("m.o", cxx_entries)):
+        tables = [d for n, d in elf_sections(w + "/" + f) if n.startswith(".gnu.lto_.symtab.")]
+        expect(f + ": one .gnu.lto_.symtab.<id> section", len(tables), 1)
+        ents = [e for d in tables for e in lto_entries(d)]
+        expect(f + ": entries (name, comdat, kind, size)", [(n, c, k, sz) for n, c, k, v, sz in ents], want)
+        got = syms("gnu", [f], w)[1]
+        expect(f + ": GNU index = the names of kinds 0, 1, 4, in order", got,
+               [n for n, c, k, v, sz in ents if k in (0, 1, 4)])
 
 
 # ==========================================================================

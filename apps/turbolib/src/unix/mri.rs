@@ -4,7 +4,8 @@
 //! case, `*` and `;` starting comments, a `+` ending a line continuing it,
 //! names separated by commas and spaces; quotes, tabs, and CRs echoed to
 //! standard output and otherwise ignored. Syntax errors are reported on
-//! standard output and the script goes on; other errors stop it with
+//! standard output and the script goes on; other errors (each naming its
+//! command's first line, in `llvm-ar`'s words where it has them) stop it with
 //! status 9 (unless standard input is a terminal, which is prompted with
 //! `AR >`). `OPEN` and `CREATE` work on a file `stXXXXXX` in the current
 //! directory, which `SAVE` renames over the archive (and which is left
@@ -301,6 +302,8 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
             return 0;
         };
         number += 1;
+        // (Errors name the line the command starts on.)
+        r.script_line = Some(number);
         let mut echo = Vec::new();
         let (mut tokens, mut continued) = words(&first, &mut echo);
         while continued {
@@ -318,9 +321,8 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
         }
         r.stdout.extend_from_slice(&echo);
         let syntax = |r: &mut Run<'_>, n: usize| {
-            r.stdout.extend_from_slice(
-                format!("Syntax error in archive script, line {n}\n").as_bytes(),
-            );
+            r.stdout
+                .extend_from_slice(format!("script line {n}: syntax error\n").as_bytes());
         };
         let Some((word, args)) = tokens.split_first() else {
             previous_error = false;
@@ -352,8 +354,7 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                     match archive_items(r, name) {
                         Some((_, items)) => items,
                         None => {
-                            if let Some(code) =
-                                failed(r, &format!("Can't open input archive {name}"))
+                            if let Some(code) = failed(r, &format!("could not open library {name}"))
                             {
                                 return code;
                             }
@@ -386,7 +387,8 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                 };
                 let (list, rest) = module_list(&args[1..]);
                 let Some((a, _)) = archive_items(r, lib) else {
-                    if let Some(code) = failed(r, &format!("{lib}: No such file or directory")) {
+                    let text = format!("could not open library {lib}: No such file or directory");
+                    if let Some(code) = failed(r, &text) {
                         return code;
                     }
                     continue;
@@ -420,7 +422,7 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                     if k == Keyword::Clear {
                         continue;
                     }
-                    if let Some(code) = failed(r, "no open output archive") {
+                    if let Some(code) = failed(r, "no output archive has been opened") {
                         return code;
                     }
                     continue;
@@ -432,7 +434,7 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                             match file_item(r, f) {
                                 Some(i) => added.push(i),
                                 None => {
-                                    if let Some(code) = failed(r, &format!("can't open file {f}")) {
+                                    if let Some(code) = failed(r, &format!("could not open {f}")) {
                                         return code;
                                     }
                                 }
@@ -447,9 +449,10 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                         };
                         let (list, _) = module_list(&args[1..]);
                         let Some((_, items)) = archive_items(r, lib) else {
-                            if let Some(code) =
-                                failed(r, &format!("{lib}: No such file or directory"))
-                            {
+                            if let Some(code) = failed(
+                                r,
+                                &format!("could not open library {lib}: No such file or directory"),
+                            ) {
                                 return code;
                             }
                             continue;
@@ -476,9 +479,7 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                                     cur.members.remove(i);
                                 }
                                 None => {
-                                    if let Some(code) =
-                                        failed(r, &format!("can't find module file {m}"))
-                                    {
+                                    if let Some(code) = failed(r, &format!("'{m}' was not found")) {
                                         return code;
                                     }
                                 }
@@ -489,7 +490,7 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                         for m in args {
                             let at = cur.members.iter().position(|i| i.name == run::base_name(m));
                             if at.is_none() {
-                                r.error(&format!("can't find module file {m}"));
+                                r.error(&format!("'{m}' was not found"));
                             }
                             match file_item(r, m) {
                                 Some(item) => match at {
@@ -497,7 +498,7 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                                     None => cur.members.push(item),
                                 },
                                 None => {
-                                    if let Some(code) = failed(r, &format!("can't open file {m}")) {
+                                    if let Some(code) = failed(r, &format!("could not open {m}")) {
                                         return code;
                                     }
                                 }
@@ -513,12 +514,12 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                                     }
                                     let _ = std::fs::write(r.env.path(&i.name), i.data());
                                 }
-                                None => r.error(&format!("can't find module file {m}")),
+                                None => r.error(&format!("'{m}' was not found")),
                             }
                         }
                     }
                     Keyword::List => {
-                        let mut text = format!("Current open archive is {}\n", cur.temp);
+                        let mut text = format!("open archive: {}\n", cur.temp);
                         for m in &cur.members {
                             text.push_str(&item_verbose_line(m, tz.as_deref()));
                         }

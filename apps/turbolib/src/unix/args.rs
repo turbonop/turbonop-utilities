@@ -302,11 +302,11 @@ fn long_option<'a>(text: &str, table: &'a [(&'a str, bool)]) -> Result<(&'a str,
         [] => Err(String::new()),
         [o] => Ok(**o),
         _ => {
-            let mut s = format!("option '--{text}' is ambiguous; possibilities:");
-            for (n, _) in found {
-                s.push_str(&format!(" '--{n}'"));
-            }
-            Err(s)
+            let names: Vec<String> = found.iter().map(|(n, _)| format!("--{n}")).collect();
+            Err(format!(
+                "ambiguous option --{text}: could be {}",
+                names.join(", ")
+            ))
         }
     }
 }
@@ -406,7 +406,7 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
     let usage = || texts::gnu_ar_usage(prog);
     let invalid = |c: char| {
         Parsed::Exit(Exit::err(
-            format!("{prog}: invalid option -- '{c}'\n{}", usage()),
+            format!("{prog}: error: unknown option {c}\n{}", usage()),
             1,
         ))
     };
@@ -416,7 +416,7 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
             Stop::Help => Parsed::Exit(Exit::out(usage() + texts::REPORT_BUGS)),
             Stop::Invalid(c) => invalid(c),
             Stop::TwoOperations => Parsed::Exit(Exit::err(
-                format!("{prog}: two different operation options specified\n"),
+                format!("{prog}: error: only one operation may be specified\n"),
                 1,
             )),
         }
@@ -488,11 +488,14 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
                 Ok(o) => o,
                 Err(e) => {
                     let text = if e.is_empty() {
-                        format!("unrecognized option '{a}'")
+                        format!("unknown option {a}")
                     } else {
                         e
                     };
-                    return Parsed::Exit(Exit::err(format!("{prog}: {text}\n{}", usage()), 1));
+                    return Parsed::Exit(Exit::err(
+                        format!("{prog}: error: {text}\n{}", usage()),
+                        1,
+                    ));
                 }
             };
             let value = if takes {
@@ -504,20 +507,14 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
                     }
                     None => {
                         return Parsed::Exit(Exit::err(
-                            format!(
-                                "{prog}: option '--{name}' requires an argument\n{}",
-                                usage()
-                            ),
+                            format!("{prog}: error: --{name} requires an argument\n{}", usage()),
                             1,
                         ));
                     }
                 }
             } else if value.is_some() {
                 return Parsed::Exit(Exit::err(
-                    format!(
-                        "{prog}: option '--{name}' doesn't allow an argument\n{}",
-                        usage()
-                    ),
+                    format!("{prog}: error: --{name} takes no value\n{}", usage()),
                     1,
                 ));
             } else {
@@ -550,11 +547,7 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
                     i += 1;
                 } else {
                     return Parsed::Exit(Exit::err(
-                        format!(
-                            "{prog}: option requires an argument -- 'l'
-{}",
-                            usage()
-                        ),
+                        format!("{prog}: error: expected text for 'l' modifier\n{}", usage()),
                         1,
                     ));
                 }
@@ -582,11 +575,7 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
             match st.letter(c, false) {
                 Err(Stop::Invalid(c)) => {
                     return Parsed::Exit(Exit::err(
-                        format!(
-                            "{before}: invalid option -- '{c}'
-{}",
-                            usage()
-                        ),
+                        format!("{before}: error: unknown option {c}\n{}", usage()),
                         1,
                     ));
                 }
@@ -607,7 +596,10 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
                 return Parsed::Exit(Exit::err(usage(), 1));
             }
             return Parsed::Exit(Exit::err(
-                format!("{prog}: no operation specified\n{}", usage()),
+                format!(
+                    "{prog}: error: you must specify at least one of the operations\n{}",
+                    usage()
+                ),
                 1,
             ));
         }
@@ -617,13 +609,15 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
     };
     if st.update && !op_is(&[Operation::Replace]) {
         return Parsed::Exit(Exit::err(
-            format!("{prog}: `u' is only meaningful with the `r' option.\n"),
+            format!("{prog}: error: the 'u' modifier is only applicable to the 'r' operation\n"),
             1,
         ));
     }
     if st.count && !matches!(op, Operation::Extract | Operation::Delete) {
         return Parsed::Exit(Exit::err(
-            format!("{prog}: `N' is only meaningful with the `x' and `d' options.\n"),
+            format!(
+                "{prog}: error: the 'N' modifier can only be specified with the 'x' or 'd' operations\n"
+            ),
             1,
         ));
     }
@@ -643,7 +637,7 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
         let n = atoi(&c);
         if n <= 0 {
             return Parsed::Exit(Exit::err(
-                format!("{prog}: Value for `N' must be positive.\n"),
+                format!("{prog}: error: value for [count] must be positive\n"),
                 1,
             ));
         }
@@ -658,12 +652,13 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
     if st.update && op_is(&[Operation::Replace]) {
         match st.deterministic {
             None => {
-                warning =
-                    format!("{prog}: `u' modifier ignored since `D' is the default (see `U')\n");
+                warning = format!(
+                    "{prog}: warning: the 'u' modifier has no effect with 'D', the default (see 'U')\n"
+                );
             }
             Some(true) => {
                 warning = format!(
-                    "{prog}: `u' is not meaningful with the `D' option - replacement will always happen.\n"
+                    "{prog}: warning: the 'u' modifier has no effect with 'D': every file replaces its member\n"
                 );
             }
             Some(false) => {}
@@ -754,18 +749,18 @@ pub fn gnu_ranlib(prog: &str, args: &[String], posixly_correct: bool) -> Result<
                             i += 1;
                         } else {
                             c.stderr.push_str(&format!(
-                                "{prog}: option '--plugin' requires an argument\n"
+                                "{prog}: warning: --plugin requires an argument\n"
                             ));
                         }
                     }
                 }
                 Err(e) => {
                     let text = if e.is_empty() {
-                        format!("unrecognized option '{a}'")
+                        format!("unknown option {a}")
                     } else {
                         e
                     };
-                    c.stderr.push_str(&format!("{prog}: {text}\n"));
+                    c.stderr.push_str(&format!("{prog}: warning: {text}\n"));
                 }
             }
             continue;
@@ -779,7 +774,7 @@ pub fn gnu_ranlib(prog: &str, args: &[String], posixly_correct: bool) -> Result<
                 'v' | 'V' => return Err(Exit::out(texts::version("ranlib"))),
                 _ => c
                     .stderr
-                    .push_str(&format!("{prog}: invalid option -- '{ch}'\n")),
+                    .push_str(&format!("{prog}: warning: unknown option {ch}\n")),
             }
         }
     }
@@ -1226,12 +1221,12 @@ mod tests {
         };
         assert!(
             e.stderr
-                .starts_with("ar: invalid option -- '.'\nUsage: ar ")
+                .starts_with("ar: error: unknown option .\nUsage: ar ")
         );
         let Parsed::Exit(e) = gnu_ar("ar", &w(&["rq", "t.a"]), false) else {
             panic!()
         };
-        assert_eq!(e.stderr, "ar: two different operation options specified\n");
+        assert_eq!(e.stderr, "ar: error: only one operation may be specified\n");
         assert_eq!(
             run(gnu_ar("ar", &w(&["xN", "1x", "t.a", "a"]), false)).count,
             Some(1)
@@ -1239,7 +1234,7 @@ mod tests {
         let Parsed::Exit(e) = gnu_ar("ar", &w(&["-X32_64", "t", "t.a"]), false) else {
             panic!()
         };
-        assert!(e.stderr.starts_with("ar: invalid option -- 'X'\n"));
+        assert!(e.stderr.starts_with("ar: error: unknown option X\n"));
         assert!(matches!(
             gnu_ar("ar", &w(&["-M", "x.a", "-v"]), false),
             Parsed::Mri { .. }
@@ -1250,11 +1245,67 @@ mod tests {
         };
         assert!(
             e.stderr
-                .starts_with("ar: unrecognized option '--format=gnu'\n")
+                .starts_with("ar: error: unknown option --format=gnu\n")
         );
         let r = gnu_ranlib("ranlib", &w(&["-X32_64", "a.a"]), false).unwrap();
         assert_eq!(r.stderr.lines().count(), 6);
+        assert!(r.stderr.starts_with("ranlib: warning: unknown option X\n"));
         assert_eq!(r.archives, ["a.a"]);
+        // GNU's diagnostics in turbolib's (`llvm-ar`'s) words.
+        let err = |args: &[&str]| match gnu_ar("ar", &w(args), false) {
+            Parsed::Exit(e) => e.stderr,
+            Parsed::Warned(w, _) => w,
+            p => panic!("{p:?}"),
+        };
+        let usage = texts::gnu_ar_usage("ar");
+        assert_eq!(
+            err(&["--t", "t.a"]),
+            format!("ar: error: ambiguous option --t: could be --target, --thin\n{usage}")
+        );
+        assert_eq!(
+            err(&["--thin=x", "t", "t.a"]),
+            format!("ar: error: --thin takes no value\n{usage}")
+        );
+        assert_eq!(
+            err(&["t", "t.a", "--plugin"]),
+            format!("ar: error: --plugin requires an argument\n{usage}")
+        );
+        assert_eq!(
+            err(&["-l"]),
+            format!("ar: error: expected text for 'l' modifier\n{usage}")
+        );
+        assert_eq!(
+            err(&["v", "t.a"]),
+            format!("-v: error: unknown option .\n{usage}")
+        );
+        assert_eq!(
+            err(&["--bogus", "t", "t.a"]),
+            format!("ar: error: unknown option --bogus\n{usage}")
+        );
+        assert_eq!(
+            err(&["qu", "t.a", "a"]),
+            "ar: error: the 'u' modifier is only applicable to the 'r' operation\n"
+        );
+        assert_eq!(
+            err(&["tN", "1", "t.a", "a"]),
+            "ar: error: the 'N' modifier can only be specified with the 'x' or 'd' operations\n"
+        );
+        assert_eq!(
+            err(&["xN", "0", "t.a", "a"]),
+            "ar: error: value for [count] must be positive\n"
+        );
+        assert_eq!(
+            err(&["ru", "t.a", "a"]),
+            "ar: warning: the 'u' modifier has no effect with 'D', the default (see 'U')\n"
+        );
+        assert_eq!(
+            err(&["ruD", "t.a", "a"]),
+            "ar: warning: the 'u' modifier has no effect with 'D': every file replaces its member\n"
+        );
+        let r = gnu_ranlib("ranlib", &w(&["--bogus", "--plugin"]), false).unwrap_err();
+        assert!(r.stderr.starts_with(
+            "ranlib: warning: unknown option --bogus\nranlib: warning: --plugin requires an argument\nUsage: ranlib "
+        ));
     }
 
     #[test]

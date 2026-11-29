@@ -75,8 +75,8 @@ pub fn gnu_words(text: &[u8]) -> Vec<String> {
 const GNU_LIMIT: usize = 1999;
 
 /// GNU's expansion of `args` (relative names against `cwd`); or the error
-/// that stops it (`@-file refers to a directory`, `too many @-files
-/// encountered`).
+/// that stops it (a response file that is a directory, too many
+/// response files).
 pub fn gnu_expand(args: &[String], cwd: &Path) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = args.to_vec();
     let mut read = 0usize;
@@ -92,7 +92,7 @@ pub fn gnu_expand(args: &[String], cwd: &Path) -> Result<Vec<String>, String> {
         }
         let path = cwd.join(name);
         match std::fs::metadata(&path) {
-            Ok(m) if m.is_dir() => return Err("@-file refers to a directory".into()),
+            Ok(m) if m.is_dir() => return Err("a response file is a directory".into()),
             Ok(_) => {}
             Err(_) => {
                 i += 1;
@@ -105,7 +105,7 @@ pub fn gnu_expand(args: &[String], cwd: &Path) -> Result<Vec<String>, String> {
         };
         read += 1;
         if read > GNU_LIMIT {
-            return Err("too many @-files encountered".into());
+            return Err("too many response files".into());
         }
         let words = gnu_words(&text);
         out.splice(i..=i, words);

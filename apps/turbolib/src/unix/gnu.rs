@@ -47,14 +47,17 @@ const TARGETS: &[&str] = &[
     "default",
 ];
 
+/// What a file that is neither an archive nor an object is (`llvm-ar`'s
+/// words).
+const NOT_RECOGNIZED: &str = "The file was not recognized as a valid object file";
+
 /// Expands `@file`s and takes turbolib's options: the arguments left, or
 /// the status the run stops with.
 fn prepare(r: &mut Run<'_>, args: &[String]) -> Result<Vec<String>, i32> {
     let mut args = match response_files::gnu_expand(args, &r.env.cwd) {
         Ok(a) => a,
         Err(e) => {
-            let line = format!("{}: error: {e}", r.prog);
-            r.line(&line);
+            r.error(&e);
             return Err(1);
         }
     };
@@ -121,7 +124,7 @@ fn open(r: &mut Run<'_>, name: &str) -> Result<Option<Archive>, Stop> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(r.fail(&format!("{name}: {}", run::io_text(&e)), 1)),
         Ok(m) if m.is_dir() => {
-            return Err(r.fail(&format!("{name}: file format not recognized"), 1));
+            return Err(r.fail(&format!("{name}: {NOT_RECOGNIZED}"), 1));
         }
         Ok(_) => {}
     }
@@ -129,7 +132,7 @@ fn open(r: &mut Run<'_>, name: &str) -> Result<Option<Archive>, Stop> {
     match read::gnu(map) {
         Ok(a) => Ok(Some(a)),
         Err(Refusal::NotArchive | Refusal::Malformed(_)) => {
-            Err(r.fail(&format!("{name}: file format not recognized"), 1))
+            Err(r.fail(&format!("{name}: {NOT_RECOGNIZED}"), 1))
         }
     }
 }
@@ -228,7 +231,7 @@ fn execute(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
     if let Some(t) = &c.target
         && !TARGETS.contains(&t.as_str())
     {
-        return Err(r.fail(&format!("{}: invalid bfd target", c.archive), 1));
+        return Err(r.fail(&format!("{}: unknown target", c.archive), 1));
     }
     match c.op {
         Operation::Table if c.s => index(r, c, &c.archive, false),
@@ -243,10 +246,13 @@ fn execute(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
 /// `t`, `p`, `x`.
 fn read_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
     let Some(a) = open(r, &c.archive)? else {
-        return Err(r.fail(&format!("{}: No such file or directory", c.archive), 9));
+        return Err(r.fail(
+            &format!("unable to load '{}': No such file or directory", c.archive),
+            9,
+        ));
     };
     if c.op == Operation::Extract && a.thin {
-        return Err(r.fail("`x' cannot be used on thin archives.", 1));
+        return Err(r.fail("extracting from a thin archive is not supported", 1));
     }
     let (chosen, missing) = select(c, &a, &c.members);
     let tz = r.env.var("TZ").map(str::to_string);
@@ -290,7 +296,7 @@ fn read_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
         }
     }
     for n in missing {
-        r.line(&format!("no entry {n} in archive"));
+        r.warning(&format!("'{n}' was not found"));
     }
     Ok(())
 }
@@ -311,8 +317,7 @@ fn extract(r: &mut Run<'_>, c: &Command, a: &Archive, m: &Member) -> Result<(), 
     if let Err(e) = written {
         // (A read-only file there is removed: measured.)
         let _ = std::fs::remove_file(&path);
-        r.line(&format!("{shown}: {}", run::io_text(&e)));
-        return Err(Stop(1));
+        return Err(r.fail(&format!("{shown}: {}", run::io_text(&e)), 1));
     }
     let mode = u32::from_str_radix(&m.mode, 8).unwrap_or(0o644) & 0o7777;
     set_mode(&path, mode);
@@ -378,10 +383,13 @@ fn old_items(r: &mut Run<'_>, archive: &str, a: &Archive) -> Result<Vec<Item>, S
 /// as they are (C71, F57); `touch` (`ranlib -t`) needs one there already.
 fn index(r: &mut Run<'_>, c: &Command, name: &str, touch: bool) -> Result<(), Stop> {
     let Some(a) = open(r, name)? else {
-        return Err(r.fail(&format!("'{name}': No such file"), 1));
+        return Err(r.fail(
+            &format!("unable to open '{name}': No such file or directory"),
+            1,
+        ));
     };
     if touch && !a.has_index {
-        return Err(r.fail(&format!("{name}: no archive map to update"), 1));
+        return Err(r.fail(&format!("{name}: no symbol index to update"), 1));
     }
     let members = old_items(r, name, &a)?;
     let plan = Plan {
@@ -410,7 +418,7 @@ fn input(
     let meta = std::fs::metadata(&path)
         .map_err(|e| r.fail(&format!("{file}: {}", run::io_text(&e)), 1))?;
     if meta.is_dir() {
-        return Err(r.fail(&format!("{file}: file format not recognized"), 1));
+        return Err(r.fail(&format!("{file}: {NOT_RECOGNIZED}"), 1));
     }
     let map = run::map(&path).map_err(|e| r.fail(&format!("{file}: {}", run::io_text(&e)), 1))?;
     Ok((map, meta))
@@ -444,7 +452,7 @@ fn new_items(r: &mut Run<'_>, c: &Command, file: &str, thin: bool) -> Result<Vec
         && (map.as_slice().starts_with(b"!<arch>\n") || map.as_slice().starts_with(b"!<thin>\n"))
     {
         let inner = read::gnu(Arc::clone(&map))
-            .map_err(|_| r.fail(&format!("{file}: file format not recognized"), 1))?;
+            .map_err(|_| r.fail(&format!("{file}: {NOT_RECOGNIZED}"), 1))?;
         let mut out = Vec::new();
         for m in &inner.members {
             let item = if inner.thin {
@@ -503,7 +511,7 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
         if a.thin && !c.thin {
             return Err(r.fail(
                 &format!(
-                    "Cannot convert existing thin library {} to normal format",
+                    "cannot convert the thin archive {} to a regular one",
                     c.archive
                 ),
                 1,
@@ -512,7 +520,7 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
         if !a.thin && c.thin {
             return Err(r.fail(
                 &format!(
-                    "Cannot convert existing library {} to thin format",
+                    "cannot convert the regular archive {} to a thin one",
                     c.archive
                 ),
                 1,
@@ -528,8 +536,7 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
             return Err(r.fail(&format!("{}: No such file or directory", c.archive), 1));
         }
         if !c.create {
-            let line = format!("{}: creating {}", r.prog, c.archive);
-            r.line(&line);
+            r.warning(&format!("creating {}", c.archive));
         }
     }
     let thin = c.thin || old.as_ref().is_some_and(|a| a.thin);
@@ -563,7 +570,7 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
                             verbose.push_str(&format!("d - {n}\n"));
                         }
                     }
-                    None if c.verbose => verbose.push_str(&format!("No member named `{n}'\n")),
+                    None if c.verbose => verbose.push_str(&format!("'{n}' was not found\n")),
                     None => {}
                 }
             }
@@ -583,7 +590,7 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
                     Some(i) => moved[i] = true,
                     None => {
                         r.stdout.extend_from_slice(verbose.as_bytes());
-                        return Err(r.fail(&format!("no entry {n} in archive {}!", c.archive), 1));
+                        return Err(r.fail(&format!("'{n}' was not found in {}", c.archive), 1));
                     }
                 }
                 if c.verbose {

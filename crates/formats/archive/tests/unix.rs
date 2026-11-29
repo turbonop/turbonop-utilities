@@ -4,6 +4,9 @@
 //! objects are built here, as the experiments build theirs
 //! (tools/clean-room/ar/format_experiments.py).
 
+// The fixtures are small: their offsets, sizes, and counts fit in 32 bits.
+#![allow(clippy::cast_possible_truncation)]
+
 use turbonop_global_alloc as _;
 
 use std::borrow::Cow;
@@ -32,6 +35,10 @@ fn det() -> Fields {
 
 /// A symbol: name, binding, type, section index, visibility.
 type Sym<'a> = (&'a str, u8, u8, u16, u8);
+
+/// A section header: name, type, flags, offset, size, link, info,
+/// alignment, entry size.
+type SectionHeader = (u32, u32, u64, usize, usize, u32, u32, u64, u64);
 
 /// An ELF relocatable object of `symbols` (locals moved first), as the
 /// experiments' `elf_obj` writes it.
@@ -112,7 +119,7 @@ fn elf_obj(symbols: &[Sym<'_>], machine: u16, wide: bool, little: bool) -> Vec<u
         off += 1;
     }
     let shoff = off;
-    let secs: [(u32, u32, u64, usize, usize, u32, u32, u64, u64); 8] = [
+    let secs: [SectionHeader; 8] = [
         (0, 0, 0, 0, 0, 0, 0, 0, 0),
         (sn(".text"), 1, 6, text_off, 16, 0, 0, 16, 0),
         (sn(".data"), 1, 3, data_off, 16, 0, 0, 8, 0),

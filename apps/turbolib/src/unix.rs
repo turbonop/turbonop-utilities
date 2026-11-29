@@ -25,7 +25,7 @@ mod llvm;
 mod localtime;
 mod mri;
 mod read;
-mod rsp;
+mod response_files;
 mod run;
 mod texts;
 

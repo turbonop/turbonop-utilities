@@ -194,7 +194,7 @@ fn temp_name(r: &Run<'_>) -> String {
 }
 
 /// A GNU `tv` line of an archive's member.
-fn tv(m: &read::Member, tz: Option<&str>) -> String {
+fn verbose_line(m: &read::Member, tz: Option<&str>) -> String {
     let mode = u32::from_str_radix(&m.mode, 8).unwrap_or(0);
     let date = listing::date(run::strtoll(&m.date), tz, Call::Localtime);
     let mut s = listing::line_start(
@@ -210,9 +210,9 @@ fn tv(m: &read::Member, tz: Option<&str>) -> String {
 }
 
 /// A GNU `tv` line of an item.
-fn item_tv(m: &Item, tz: Option<&str>) -> String {
+fn item_verbose_line(m: &Item, tz: Option<&str>) -> String {
     let f = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    tv(
+    verbose_line(
         &read::Member {
             name: m.name.clone(),
             header: 0,
@@ -394,7 +394,7 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                 let mut text = String::new();
                 for m in chosen {
                     if verbose {
-                        text.push_str(&tv(m, tz.as_deref()));
+                        text.push_str(&verbose_line(m, tz.as_deref()));
                     } else {
                         text.push_str(&m.name);
                         text.push('\n');
@@ -508,7 +508,7 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                     Keyword::List => {
                         let mut text = format!("Current open archive is {}\n", cur.temp);
                         for m in &cur.members {
-                            text.push_str(&item_tv(m, tz.as_deref()));
+                            text.push_str(&item_verbose_line(m, tz.as_deref()));
                         }
                         r.stdout.extend_from_slice(text.as_bytes());
                     }
@@ -642,7 +642,7 @@ pub fn llvm(r: &mut Run<'_>, thin: bool) -> i32 {
         return 1;
     }
     if saved {
-        c.op = super::args::Op::Replace;
+        c.op = super::args::Operation::Replace;
         if let Err(Stop(code)) = super::llvm::write_operation(r, &mut c, None, Some(members)) {
             return code;
         }

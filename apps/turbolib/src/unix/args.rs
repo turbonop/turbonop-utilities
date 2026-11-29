@@ -172,7 +172,7 @@ impl Exit {
 
 /// An operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Op {
+pub enum Operation {
     Delete,
     Move,
     Print,
@@ -184,16 +184,16 @@ pub enum Op {
     Index,
 }
 
-impl Op {
-    fn of(c: char) -> Option<Op> {
+impl Operation {
+    fn of(c: char) -> Option<Operation> {
         Some(match c {
-            'd' => Op::Delete,
-            'm' => Op::Move,
-            'p' => Op::Print,
-            'q' => Op::Quick,
-            'r' => Op::Replace,
-            't' => Op::Table,
-            'x' => Op::Extract,
+            'd' => Operation::Delete,
+            'm' => Operation::Move,
+            'p' => Operation::Print,
+            'q' => Operation::Quick,
+            'r' => Operation::Replace,
+            't' => Operation::Table,
+            'x' => Operation::Extract,
             _ => return None,
         })
     }
@@ -209,7 +209,7 @@ pub enum Place {
 /// What a command asks for, in either family.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
-    pub op: Op,
+    pub op: Operation,
     /// `s` given (with or without another operation).
     pub s: bool,
     /// The index: `s` or `S`, the last given (`None`: neither).
@@ -314,7 +314,7 @@ fn long_option<'a>(text: &str, table: &'a [(&'a str, bool)]) -> Result<(&'a str,
 /// The state of a GNU `ar` parse.
 #[derive(Default)]
 struct GnuState {
-    op: Option<Op>,
+    op: Option<Operation>,
     s: bool,
     index: Option<bool>,
     deterministic: Option<bool>,
@@ -346,8 +346,9 @@ enum Stop {
 impl GnuState {
     /// One key letter (from a bundle, or a dash option).
     fn letter(&mut self, c: char, dash: bool) -> Result<(), Stop> {
-        if let Some(op) = Op::of(c) {
-            if self.op.is_some_and(|o| o != op) {
+        if let Some(op) = Operation::of(c) {
+            // (Measured: `t -t` too.)
+            if self.op.is_some() {
                 return Err(Stop::TwoOperations);
             }
             self.op = Some(op);
@@ -425,6 +426,10 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
     }
     let mut st = GnuState::default();
     let mut rest: &[String] = args;
+    // The argument before the next one, as GNU `ar` names it when that one
+    // is a key with a bad letter (measured: a dash-less key's letters are
+    // each an option of their own, `vc` being `-v -c`).
+    let mut before = prog.to_string();
     // A first argument without a dash is the key, and its `l` takes the
     // next argument as it is.
     if let Some(first) = args.first()
@@ -436,6 +441,7 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
             if c == '-' {
                 continue;
             }
+            before = format!("-{c}");
             if c == 'l' {
                 libdeps = true;
             }
@@ -449,23 +455,30 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
         }
     }
     // getopt: options anywhere (but with POSIXLY_CORRECT), `--` ends them.
-    let mut positional: Vec<String> = Vec::new();
+    let mut positional: Vec<(String, String)> = Vec::new();
     let mut i = 0;
+    let rest_after = |positional: &mut Vec<(String, String)>, from: &[String], before: &str| {
+        let mut b = before.to_string();
+        for a in from {
+            positional.push((a.clone(), std::mem::replace(&mut b, a.clone())));
+        }
+    };
     while i < rest.len() {
         let a = &rest[i];
         i += 1;
         if a == "--" {
-            positional.extend(rest[i..].iter().cloned());
+            rest_after(&mut positional, &rest[i..], a);
             break;
         }
         if !a.starts_with('-') || a == "-" {
-            positional.push(a.clone());
+            positional.push((a.clone(), std::mem::replace(&mut before, a.clone())));
             if posixly_correct {
-                positional.extend(rest[i..].iter().cloned());
+                rest_after(&mut positional, &rest[i..], a);
                 break;
             }
             continue;
         }
+        before.clone_from(a);
         if let Some(long) = a.strip_prefix("--") {
             let (name, value) = match long.split_once('=') {
                 Some((n, v)) => (n, Some(v.to_string())),
@@ -530,7 +543,11 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
                     st.libdeps = Some(rest[i].clone());
                     i += 1;
                 } else {
-                    return invalid('l');
+                    return Parsed::Exit(Exit::err(
+                        format!("{prog}: option requires an argument -- 'l'
+{}", usage()),
+                        1,
+                    ));
                 }
                 st.letters = true;
                 break;
@@ -543,28 +560,36 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
     if st.mri {
         return Parsed::Mri { thin: false };
     }
-    // Without key letters yet, the next arguments are the key.
+    // Without an operation yet, the next arguments are the key.
     let mut positional = positional.into_iter().peekable();
-    while !st.letters {
-        let Some(key) = positional.next() else {
+    while st.op.is_none() && !st.s {
+        let Some((key, before)) = positional.next() else {
             break;
         };
         for c in key.chars() {
             if c == '-' {
                 continue;
             }
-            if let Err(s) = st.letter(c, false) {
-                return stop(s);
+            match st.letter(c, false) {
+                Err(Stop::Invalid(c)) => {
+                    return Parsed::Exit(Exit::err(
+                        format!("{before}: invalid option -- '{c}'
+{}", usage()),
+                        1,
+                    ));
+                }
+                Err(s) => return stop(s),
+                Ok(()) => {}
             }
         }
         if st.mri {
             return Parsed::Mri { thin: false };
         }
     }
-    let mut positional: Vec<String> = positional.collect();
+    let mut positional: Vec<String> = positional.map(|(p, _)| p).collect();
     let op = match st.op {
         Some(op) => op,
-        None if st.s => Op::Index,
+        None if st.s => Operation::Index,
         None => {
             if positional.is_empty() {
                 return Parsed::Exit(Exit::err(usage(), 1));
@@ -575,14 +600,14 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
             ));
         }
     };
-    let op_is = |ops: &[Op]| ops.contains(&op) || (op == Op::Quick && st.s && ops.contains(&Op::Replace));
-    if st.update && !op_is(&[Op::Replace]) {
+    let op_is = |ops: &[Operation]| ops.contains(&op) || (op == Operation::Quick && st.s && ops.contains(&Operation::Replace));
+    if st.update && !op_is(&[Operation::Replace]) {
         return Parsed::Exit(Exit::err(
             format!("{prog}: `u' is only meaningful with the `r' option.\n"),
             1,
         ));
     }
-    if st.count && !matches!(op, Op::Extract | Op::Delete) {
+    if st.count && !matches!(op, Operation::Extract | Operation::Delete) {
         return Parsed::Exit(Exit::err(
             format!("{prog}: `N' is only meaningful with the `x' and `d' options.\n"),
             1,
@@ -616,7 +641,7 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
         return Parsed::Exit(Exit::err(usage(), 1));
     };
     let mut warning = String::new();
-    if st.update && op_is(&[Op::Replace]) {
+    if st.update && op_is(&[Operation::Replace]) {
         match st.deterministic {
             None => warning = format!("{prog}: `u' modifier ignored since `D' is the default (see `U')\n"),
             Some(true) => {
@@ -782,18 +807,18 @@ fn flag_value(name: &str, args: &[String], i: &mut usize, prog: &str) -> Result<
 
 /// `getRspQuoting`: the response files' quoting, from the whole command
 /// line before expansion (`argv` with the program's name).
-pub fn llvm_rsp_quoting(prog: &str, args: &[String]) -> Result<super::rsp::Quoting, Exit> {
+pub fn llvm_rsp_quoting(prog: &str, args: &[String]) -> Result<super::response_files::Quoting, Exit> {
     let mut q = if cfg!(windows) {
-        super::rsp::Quoting::Windows
+        super::response_files::Quoting::Windows
     } else {
-        super::rsp::Quoting::Posix
+        super::response_files::Quoting::Posix
     };
     let mut i = 0;
     while i < args.len() {
         if let Some(v) = flag_value("rsp-quoting", args, &mut i, prog)? {
             q = match v.as_str() {
-                "posix" => super::rsp::Quoting::Posix,
-                "windows" => super::rsp::Quoting::Windows,
+                "posix" => super::response_files::Quoting::Posix,
+                "windows" => super::response_files::Quoting::Windows,
                 _ => {
                     return Err(llvm_fail(
                         prog,
@@ -903,7 +928,7 @@ pub fn llvm_ar(prog: &str, args: &[String]) -> Parsed {
         return Parsed::Mri { thin };
     }
     let mut ops = 0;
-    let mut op = Op::Table;
+    let mut op = Operation::Table;
     let mut places = 0;
     let mut c = Command {
         op,
@@ -936,7 +961,7 @@ pub fn llvm_ar(prog: &str, args: &[String]) -> Parsed {
         Ok(positional.remove(0))
     };
     for ch in options.chars() {
-        if let Some(o) = Op::of(ch) {
+        if let Some(o) = Operation::of(ch) {
             ops += 1;
             op = o;
             continue;
@@ -1003,7 +1028,7 @@ pub fn llvm_ar(prog: &str, args: &[String]) -> Parsed {
     c.members = positional;
     if ops == 0 && c.s {
         ops = 1;
-        op = Op::Index;
+        op = Operation::Index;
         if !c.members.is_empty() {
             return Parsed::Exit(bad_usage(
                 prog,
@@ -1017,30 +1042,30 @@ pub fn llvm_ar(prog: &str, args: &[String]) -> Parsed {
         (ops > 1, "only one operation may be specified"),
         (places > 1, "you may only specify one of 'a', 'b', and 'i' modifiers"),
         (
-            c.place.is_some() && !matches!(op, Op::Move | Op::Replace),
+            c.place.is_some() && !matches!(op, Operation::Move | Operation::Replace),
             "the 'a', 'b' and 'i' modifiers can only be specified with the 'm' or 'r' operations",
         ),
         (
-            c.count.is_some() && !matches!(op, Op::Extract | Op::Delete),
+            c.count.is_some() && !matches!(op, Operation::Extract | Operation::Delete),
             "the 'N' modifier can only be specified with the 'x' or 'd' operations",
         ),
         (
-            c.original_dates && op != Op::Extract,
+            c.original_dates && op != Operation::Extract,
             "the 'o' modifier is only applicable to the 'x' operation",
         ),
         (
-            c.update && op != Op::Replace,
+            c.update && op != Operation::Replace,
             "the 'u' modifier is only applicable to the 'r' operation",
         ),
         (
-            c.add_library && op != Op::Quick,
+            c.add_library && op != Operation::Quick,
             "the 'L' modifier is only applicable to the 'q' operation",
         ),
     ];
     if let Some((_, m)) = checks.iter().find(|(bad, _)| *bad) {
         return Parsed::Exit(bad_usage(prog, m));
     }
-    if output.is_some() && op != Op::Extract {
+    if output.is_some() && op != Operation::Extract {
         return Parsed::Exit(bad_usage(prog, "--output is only applicable to the 'x' operation"));
     }
     Parsed::Run(Box::new(c))

@@ -13,12 +13,12 @@ use std::sync::Arc;
 
 use turbonop_archive::unix::Dialect;
 
-use super::args::{self, Command, Op, Parsed, Place};
+use super::args::{self, Command, Operation, Parsed, Place};
 use super::listing;
 use super::localtime::Call;
 use super::read::{self, Archive, Member, Refusal};
 use super::run::{self, Bytes, Item, Plan, Run, Stop};
-use super::rsp;
+use super::response_files;
 
 /// The targets `--target` accepts (this build's).
 const TARGETS: &[&str] = &[
@@ -50,7 +50,7 @@ const TARGETS: &[&str] = &[
 /// Expands `@file`s and takes turbolib's options: the arguments left, or
 /// the status the run stops with.
 fn prepare(r: &mut Run<'_>, args: &[String]) -> Result<Vec<String>, i32> {
-    let mut args = match rsp::gnu_expand(args, &r.env.cwd) {
+    let mut args = match response_files::gnu_expand(args, &r.env.cwd) {
         Ok(a) => a,
         Err(e) => {
             let line = format!("{}: error: {e}", r.prog);
@@ -222,10 +222,10 @@ fn execute(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
         return Err(r.fail(&format!("{}: invalid bfd target", c.archive), 1));
     }
     match c.op {
-        Op::Table if c.s => index(r, c, &c.archive, false),
-        Op::Table | Op::Print | Op::Extract => read_operation(r, c),
-        Op::Index => index(r, c, &c.archive, false),
-        Op::Delete | Op::Move | Op::Quick | Op::Replace => write_operation(r, c),
+        Operation::Table if c.s => index(r, c, &c.archive, false),
+        Operation::Table | Operation::Print | Operation::Extract => read_operation(r, c),
+        Operation::Index => index(r, c, &c.archive, false),
+        Operation::Delete | Operation::Move | Operation::Quick | Operation::Replace => write_operation(r, c),
     }
 }
 
@@ -234,14 +234,14 @@ fn read_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
     let Some(a) = open(r, &c.archive)? else {
         return Err(r.fail(&format!("{}: No such file or directory", c.archive), 9));
     };
-    if c.op == Op::Extract && a.thin {
+    if c.op == Operation::Extract && a.thin {
         return Err(r.fail("`x' cannot be used on thin archives.", 1));
     }
     let (chosen, missing) = select(c, &a, &c.members);
     let tz = r.env.var("TZ").map(str::to_string);
     for m in chosen {
         match c.op {
-            Op::Table => {
+            Operation::Table => {
                 let mut line = String::new();
                 if c.verbose {
                     let mode = u32::from_str_radix(&m.mode, 8).unwrap_or(0);
@@ -261,7 +261,7 @@ fn read_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
                 line.push('\n');
                 r.stdout.extend_from_slice(line.as_bytes());
             }
-            Op::Print => {
+            Operation::Print => {
                 if c.verbose {
                     let name = shown_name(r, &c.archive, &a, m);
                     r.stdout.extend_from_slice(format!("\n<{name}>\n\n").as_bytes());
@@ -383,6 +383,9 @@ fn index(r: &mut Run<'_>, c: &Command, name: &str, touch: bool) -> Result<(), St
 
 /// A file named on the command line, checked and mapped (C41).
 fn input(r: &mut Run<'_>, file: &str) -> Result<(Arc<turbonop_mmap::Mmap>, std::fs::Metadata), Stop> {
+    if file.is_empty() {
+        return Err(r.fail(": No such file or directory", 1));
+    }
     let path = r.env.path(file);
     let meta = std::fs::metadata(&path).map_err(|e| r.fail(&format!("{file}: {}", run::io_text(&e)), 1))?;
     if meta.is_dir() {
@@ -497,15 +500,9 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
         Some(a) => old_items(r, &c.archive, a)?,
         None => Vec::new(),
     };
-    // (Rewritten, names lose their directories without `P`, C56.)
-    if !c.full_path && !thin {
-        for m in &mut list {
-            m.name = run::base_name(&m.name).to_string();
-        }
-    }
     let mut verbose = String::new();
     match c.op {
-        Op::Delete => {
+        Operation::Delete => {
             for n in &c.members {
                 let k = key(c, n);
                 let at = match c.count {
@@ -532,7 +529,7 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
                 return Ok(());
             }
         }
-        Op::Move => {
+        Operation::Move => {
             let mut moved = vec![false; list.len()];
             for n in &c.members {
                 let k = key(c, n);
@@ -563,7 +560,7 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
             let at = anchor(c, &list).unwrap_or(list.len());
             list.splice(at..at, go);
         }
-        Op::Quick if !c.s => {
+        Operation::Quick if !c.s => {
             let mut added = Vec::new();
             for f in &c.members {
                 added.extend(new_items(r, c, f, thin)?);
@@ -585,7 +582,10 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
                 } else {
                     key(c, f).to_string()
                 };
-                let at = list.iter().position(|m| m.name == k);
+                // (With `f`, names compare truncated, C57.)
+                let at = list
+                    .iter()
+                    .position(|m| m.name == k || (c.truncate && truncated(&m.name) == k));
                 if c.update
                     && let Some(i) = at
                     && mtime(r, f) <= run::strtoll(std::str::from_utf8(list[i].fields.date()).unwrap_or("0"))
@@ -624,6 +624,12 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
                 let at = anchor(c, &list).unwrap_or(list.len());
                 list.splice(at..at, placed);
             }
+        }
+    }
+    // (Rewritten, names lose their directories without `P`, C56.)
+    if !c.full_path && !thin {
+        for m in &mut list {
+            m.name = run::base_name(&m.name).to_string();
         }
     }
     if c.truncate {
@@ -688,7 +694,7 @@ pub fn ranlib(r: &mut Run<'_>, args: &[String]) -> i32 {
     };
     r.stderr.push_str(&c.stderr);
     let command = Command {
-        op: Op::Index,
+        op: Operation::Index,
         s: true,
         index: Some(true),
         deterministic: Some(c.deterministic),

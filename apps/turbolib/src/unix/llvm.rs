@@ -12,12 +12,12 @@ use std::sync::Arc;
 
 use turbonop_archive::unix::{Dialect, symbols};
 
-use super::args::{self, Command, Format, Op, Parsed, Place};
+use super::args::{self, Command, Format, Operation, Parsed, Place};
 use super::listing;
 use super::localtime::Call;
 use super::read::{self, Archive, Member, Refusal};
 use super::run::{self, Bytes, Item, Plan, Run, Stop};
-use super::rsp;
+use super::response_files;
 use super::texts;
 
 /// Prints a parse's `Exit` and returns its code.
@@ -33,7 +33,7 @@ pub fn ar(r: &mut Run<'_>, args: &[String]) -> i32 {
         Ok(q) => q,
         Err(e) => return exit(r, &e),
     };
-    let (mut args, printed) = rsp::llvm_expand(args, &r.env.cwd, quoting);
+    let (mut args, printed) = response_files::llvm_expand(args, &r.env.cwd, quoting);
     r.stderr.push_str(&printed);
     let options = match args::take_turbolib(&mut args) {
         Ok(o) => o,
@@ -86,7 +86,7 @@ pub fn ranlib(r: &mut Run<'_>, args: &[String]) -> i32 {
 /// `s` on `archive`.
 pub fn index_command(archive: &str, deterministic: bool) -> Command {
     Command {
-        op: Op::Index,
+        op: Operation::Index,
         s: true,
         index: Some(true),
         deterministic: Some(deterministic),
@@ -169,7 +169,7 @@ fn perform(r: &mut Run<'_>, c: &mut Command) -> Result<(), Stop> {
             operate(r, c, Some(a))
         }
         None => {
-            if !matches!(c.op, Op::Quick | Op::Replace) {
+            if !matches!(c.op, Operation::Quick | Operation::Replace) {
                 return Err(r.fail(
                     &format!("unable to load '{}': No such file or directory", c.archive),
                     1,
@@ -186,11 +186,11 @@ fn perform(r: &mut Run<'_>, c: &mut Command) -> Result<(), Stop> {
 
 fn operate(r: &mut Run<'_>, c: &mut Command, old: Option<Archive>) -> Result<(), Stop> {
     match c.op {
-        Op::Print | Op::Table | Op::Extract => {
+        Operation::Print | Operation::Table | Operation::Extract => {
             let a = old.ok_or(Stop(1))?;
             read_operation(r, c, &a)
         }
-        Op::Index => {
+        Operation::Index => {
             let a = old.ok_or(Stop(1))?;
             if a.has_index {
                 return Ok(());
@@ -232,7 +232,7 @@ fn full_name(archive: &str, name: &str) -> String {
 
 /// `performReadOperation`.
 fn read_operation(r: &mut Run<'_>, c: &Command, a: &Archive) -> Result<(), Stop> {
-    if c.op == Op::Extract && a.thin {
+    if c.op == Operation::Extract && a.thin {
         return Err(r.fail("extracting from a thin archive is not supported", 1));
     }
     let mut wanted: Vec<String> = c.members.clone();
@@ -255,7 +255,7 @@ fn read_operation(r: &mut Run<'_>, c: &Command, a: &Archive) -> Result<(), Stop>
             wanted.remove(i);
         }
         match c.op {
-            Op::Print => {
+            Operation::Print => {
                 if c.verbose {
                     r.stdout
                         .extend_from_slice(format!("Printing {}\n", m.name).as_bytes());
@@ -264,7 +264,7 @@ fn read_operation(r: &mut Run<'_>, c: &Command, a: &Archive) -> Result<(), Stop>
                     .map_err(|e| r.fail(&run::io_text(&e), 1))?;
                 r.stdout.extend_from_slice(b.slice());
             }
-            Op::Table => table_line(r, c, a, m, tz.as_deref())?,
+            Operation::Table => table_line(r, c, a, m, tz.as_deref())?,
             _ => extract(r, c, a, m)?,
         }
     }
@@ -384,6 +384,10 @@ fn extract(r: &mut Run<'_>, c: &Command, a: &Archive, m: &Member) -> Result<(), 
 /// A new member from a file (`getArchiveMember`): its base name (in a thin
 /// archive, its path from the archive's directory), and its fields.
 fn file_member(r: &mut Run<'_>, c: &Command, file: &str) -> Result<Item, Stop> {
+    if file.is_empty() {
+        // (No context to name: `failIfError`'s message alone, C4.)
+        return Err(r.fail("No such file or directory", 1));
+    }
     let path = r.env.path(file);
     let fail = |r: &mut Run<'_>, e: &std::io::Error| r.fail(&format!("{file}: {}", run::io_text(e)), 1);
     let meta = std::fs::metadata(&path).map_err(|e| fail(r, &e))?;
@@ -512,7 +516,7 @@ fn new_members(r: &mut Run<'_>, c: &Command, old: Option<&Archive>) -> Result<Ve
                 insert = Some(if c.place == Some(Place::Before) { pos } else { pos + 1 });
             }
             let mut at: Option<usize> = None;
-            let action = if c.op == Op::Quick || members.is_empty() {
+            let action = if c.op == Operation::Quick || members.is_empty() {
                 Action::AddOld
             } else {
                 let mut key = String::new();
@@ -533,7 +537,7 @@ fn new_members(r: &mut Run<'_>, c: &Command, old: Option<&Archive>) -> Result<Ve
                     Some(i) => {
                         at = Some(i);
                         match c.op {
-                            Op::Delete => {
+                            Operation::Delete => {
                                 let n = counts.entry(key).or_default();
                                 *n += 1;
                                 if c.count.is_some_and(|count| *n != count) {
@@ -542,7 +546,7 @@ fn new_members(r: &mut Run<'_>, c: &Command, old: Option<&Archive>) -> Result<Ve
                                     Action::Delete
                                 }
                             }
-                            Op::Move => Action::MoveOld,
+                            Operation::Move => Action::MoveOld,
                             _ if !c.update => {
                                 if relpos.is_empty() { Action::AddNew } else { Action::MoveNew }
                             }
@@ -589,7 +593,7 @@ fn new_members(r: &mut Run<'_>, c: &Command, old: Option<&Archive>) -> Result<Ve
             }
         }
     }
-    if c.op == Op::Delete {
+    if c.op == Operation::Delete {
         return Ok(ret);
     }
     if c.relpos.is_some() && insert.is_none() {

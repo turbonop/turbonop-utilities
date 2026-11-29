@@ -52,7 +52,6 @@ use alloc::vec::Vec;
 
 use turbonop_core::{Endian, Error, ErrorKind, Result, bytes_at, cstr_at, read_at};
 
-pub mod arm;
 pub mod arm_exidx;
 mod definitions;
 pub mod eh_frame;

@@ -618,7 +618,7 @@ fn symbol_versions_and_hash_lookups() {
 /// function symbol's address, in order; each unwinds one of the three ways.
 #[test]
 fn arm_exception_index() {
-    use turbonop_elf::arm::ExidxUnwind;
+    use turbonop_elf::arm_exidx::Model;
     let data = std::fs::read(testdata().join("program-armeb-linux-gnueabi")).unwrap();
     let elf = Elf::parse(&data).unwrap();
     let s = elf
@@ -626,8 +626,19 @@ fn arm_exception_index() {
         .iter()
         .find(|s| s.kind == SectionType::ARM_EXIDX)
         .unwrap();
-    let entries = elf.arm_exidx(&s);
-    assert_eq!(entries.len(), (s.size / 8) as usize);
+    let index = elf.arm_exidx(s).unwrap();
+    assert_eq!(index.len(), (s.size / 8) as usize);
+    // (Table entries' words, from `.ARM.extab`.)
+    let extab = elf.sections().iter().find(|s| s.name == b".ARM.extab");
+    let word = |at: u64| {
+        let t = extab?;
+        let o = usize::try_from(at.checked_sub(t.addr)?).ok()?;
+        let b: [u8; 4] = elf.section_data(t).get(o..o + 4)?.try_into().ok()?;
+        Some(u32::from_be_bytes(b))
+    };
+    let entries: Vec<_> = (0..index.len())
+        .map(|i| index.entry(i, &word).unwrap())
+        .collect();
     assert!(entries.windows(2).all(|w| w[0].function < w[1].function));
     let functions: Vec<u64> = elf
         .all_symbols()
@@ -637,27 +648,26 @@ fn arm_exception_index() {
         .map(|s| s.value & !1)
         .collect();
     let text = elf.sections().iter().find(|s| s.name == b".text").unwrap();
-    for e in &entries {
+    for (i, e) in entries.iter().enumerate() {
         // A function's, or the end of the code (the last entry, to bound
         // the one before).
         assert!(
             functions.contains(&e.function) || e.function == text.addr + text.size,
             "{e:?}"
         );
-        match e.unwind {
-            ExidxUnwind::CantUnwind => {}
-            ExidxUnwind::Inline(v) => assert_eq!(v >> 28, 8, "{e:?}"),
-            ExidxUnwind::Table(at) => {
-                let extab = elf
-                    .sections()
-                    .iter()
-                    .find(|s| s.name == b".ARM.extab")
-                    .unwrap();
-                assert!(at >= extab.addr && at < extab.addr + extab.size, "{e:?}");
+        assert_eq!(index.lookup(e.function), Some(i));
+        match e.model {
+            Model::CantUnwind => assert!(e.table.is_none()),
+            Model::Compact { inline: true, .. } => assert!(e.table.is_none(), "{e:?}"),
+            _ => {
+                let (Some(at), Some(t)) = (e.table, extab) else {
+                    panic!("{e:?}")
+                };
+                assert!(at >= t.addr && at < t.addr + t.size, "{e:?}");
             }
         }
     }
     // (Built with -fno-asynchronous-unwind-tables: none can unwind.)
     assert!(!entries.is_empty());
-    assert!(entries.iter().all(|e| e.unwind == ExidxUnwind::CantUnwind));
+    assert!(entries.iter().all(|e| e.model == Model::CantUnwind));
 }

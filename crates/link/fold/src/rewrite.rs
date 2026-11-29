@@ -730,56 +730,150 @@ fn definitions<'a>(input: &Input<'a>, parsed: &Parsed<'a>) -> Vec<Cow<'a, [u8]>>
 /// if every definition of it is a unit with that key; `None` if any
 /// differs, or isn't a unit's.
 type Definers<'p> = (
-    HashMap<&'p [u8], usize>,
-    HashMap<&'p [u8], Option<u128>>,
-    HashMap<&'p [u8], Option<u128>>,
+    NameMap<'p, usize>,
+    NameMap<'p, Option<u128>>,
+    NameMap<'p, Option<u128>>,
 );
+
+/// A map by name, split into shards by the names' hashes so that threads
+/// can build it at once, each its own shards.
+pub(crate) struct NameMap<'p, V> {
+    shards: Vec<HashMap<&'p [u8], V>>,
+    state: turbonop_hash::State,
+}
+
+impl<'p, V> NameMap<'p, V> {
+    /// The shard of a name, of `shards`: from its hash's middle bits (the
+    /// shards' maps use the low ones for buckets and the top ones for
+    /// tags).
+    #[allow(clippy::cast_possible_truncation)] // below `shards`, a thread count
+    fn shard_of(state: &turbonop_hash::State, shards: usize, name: &[u8]) -> u16 {
+        use std::hash::BuildHasher;
+        if shards < 2 {
+            return 0;
+        }
+        let middle = (state.hash_one(name) >> 24) & 0xFFFF_FFFF;
+        ((middle * shards as u64) >> 32) as u16
+    }
+
+    fn get(&self, name: &[u8]) -> Option<&V> {
+        self.shards[usize::from(Self::shard_of(&self.state, self.shards.len(), name))].get(name)
+    }
+}
+
+/// Each member's names' shards (see [`NameMap`]): its definitions', its
+/// units' external names' (in order, unit by unit), and its other
+/// definitions'.
+struct Shards {
+    definitions: Vec<u16>,
+    externals: Vec<u16>,
+    others: Vec<u16>,
+}
 
 fn definers<'p>(
     parsed: &'p [Parsed<'_>],
     defs: &'p [Vec<Cow<'_, [u8]>>],
     keys: bool,
 ) -> Definers<'p> {
-    let mut first_definer: HashMap<&[u8], usize> = HashMap::default();
-    for (m, d) in defs.iter().enumerate() {
-        for name in d {
-            first_definer.entry(name.as_ref()).or_insert(m);
-        }
-    }
-    let mut one_code: HashMap<&[u8], Option<u128>> = HashMap::default();
-    let mut one_key: HashMap<&[u8], Option<u128>> = HashMap::default();
-    for (p, d) in parsed.iter().zip(defs) {
-        if p.passed.is_some() {
-            for name in d {
-                one_code.insert(name.as_ref(), None);
-                if keys {
-                    one_key.insert(name.as_ref(), None);
-                }
+    // (At most 2^16 shards: a thread count.)
+    let shards = turbonop_par::threads().clamp(1, 1 << 12);
+    let state = turbonop_hash::State::default();
+    let of = |n: &[u8]| NameMap::<()>::shard_of(&state, shards, n);
+    let ids: Vec<Shards> = turbonop_par::map_costed(
+        parsed.len(),
+        |m| defs[m].len() as u64 + parsed[m].facts.units.len() as u64,
+        |m| Shards {
+            definitions: defs[m].iter().map(|n| of(n)).collect(),
+            externals: parsed[m]
+                .facts
+                .units
+                .iter()
+                .flat_map(|u| u.externals.iter().map(|n| of(n)))
+                .collect(),
+            others: parsed[m]
+                .facts
+                .other_definitions
+                .iter()
+                .map(|n| of(n))
+                .collect(),
+        },
+    );
+    // Each shard's maps, built by one thread from the members in order (so
+    // a name's first definer is its first): the results are those of one
+    // pass over every name.
+    let parts = turbonop_par::map_range(shards, 1, |shard| {
+        let shard = u16::try_from(shard).unwrap_or(u16::MAX);
+        let mut first_definer: HashMap<&[u8], usize> = HashMap::default();
+        let mut one_code: HashMap<&[u8], Option<u128>> = HashMap::default();
+        let mut one_key: HashMap<&[u8], Option<u128>> = HashMap::default();
+        for (m, d) in defs.iter().enumerate() {
+            for (name, _) in d.iter().zip(&ids[m].definitions).filter(|x| *x.1 == shard) {
+                first_definer.entry(name.as_ref()).or_insert(m);
             }
-            continue;
         }
-        for unit in &p.facts.units {
-            for n in &unit.externals {
-                let e = one_code.entry(n.as_ref()).or_insert(Some(unit.code));
-                if *e != Some(unit.code) {
-                    *e = None;
+        for ((p, d), ids) in parsed.iter().zip(defs).zip(&ids) {
+            if p.passed.is_some() {
+                for (name, _) in d.iter().zip(&ids.definitions).filter(|x| *x.1 == shard) {
+                    one_code.insert(name.as_ref(), None);
+                    if keys {
+                        one_key.insert(name.as_ref(), None);
+                    }
                 }
-                if keys {
-                    let e = one_key.entry(n.as_ref()).or_insert(Some(unit.name_key));
-                    if *e != Some(unit.name_key) {
+                continue;
+            }
+            let mut at = ids.externals.iter();
+            for unit in &p.facts.units {
+                for n in &unit.externals {
+                    if at.next() != Some(&shard) {
+                        continue;
+                    }
+                    let e = one_code.entry(n.as_ref()).or_insert(Some(unit.code));
+                    if *e != Some(unit.code) {
                         *e = None;
+                    }
+                    if keys {
+                        let e = one_key.entry(n.as_ref()).or_insert(Some(unit.name_key));
+                        if *e != Some(unit.name_key) {
+                            *e = None;
+                        }
                     }
                 }
             }
-        }
-        for n in &p.facts.other_definitions {
-            one_code.insert(n.as_ref(), None);
-            if keys {
-                one_key.insert(n.as_ref(), None);
+            for (n, _) in p
+                .facts
+                .other_definitions
+                .iter()
+                .zip(&ids.others)
+                .filter(|x| *x.1 == shard)
+            {
+                one_code.insert(n.as_ref(), None);
+                if keys {
+                    one_key.insert(n.as_ref(), None);
+                }
             }
         }
+        (first_definer, one_code, one_key)
+    });
+    let mut maps = (Vec::new(), Vec::new(), Vec::new());
+    for (a, b, c) in parts {
+        maps.0.push(a);
+        maps.1.push(b);
+        maps.2.push(c);
     }
-    (first_definer, one_code, one_key)
+    (
+        NameMap {
+            shards: maps.0,
+            state,
+        },
+        NameMap {
+            shards: maps.1,
+            state,
+        },
+        NameMap {
+            shards: maps.2,
+            state,
+        },
+    )
 }
 
 /// A synthesized member's contents: the surviving copies, and whether each
@@ -1328,9 +1422,9 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
 struct Decider<'d, 'p, 'a> {
     parsed: &'p [Parsed<'a>],
     options: Options,
-    first_definer: &'d HashMap<&'p [u8], usize>,
-    one_code: &'d HashMap<&'p [u8], Option<u128>>,
-    one_key: &'d HashMap<&'p [u8], Option<u128>>,
+    first_definer: &'d NameMap<'p, usize>,
+    one_code: &'d NameMap<'p, Option<u128>>,
+    one_key: &'d NameMap<'p, Option<u128>>,
     report: &'d mut Report,
     /// Each member's units that move, and how.
     removals: Vec<Vec<(usize, Removal)>>,

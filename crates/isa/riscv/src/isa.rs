@@ -191,6 +191,45 @@ impl Instruction {
     /// `ebreak` and `unimp` trap; the trap returns, and Zcmp's
     /// `cm.popret`, return.
     pub fn flow(&self, address: u64, features: &Features) -> ControlFlow {
+        use turbonop_tablegen::flag;
+        // (What its tables say transfers no control, and none below
+        // (`jal` and `jalr`, whose flags LLVM leaves to its pseudos; the
+        // system instructions): on, its full form not made.)
+        let control = flag::BRANCH
+            | flag::CALL
+            | flag::RETURN
+            | flag::INDIRECT
+            | flag::BARRIER
+            | flag::TERMINATOR
+            | flag::TRAP;
+        // (Nor an operand that's a branch's target: any PC-relative jump's.)
+        let kinds = self.target().kinds;
+        let targets = self
+            .inst()
+            .ops
+            .iter()
+            .any(|op| kinds.get(usize::from(op.kind)).is_some_and(|k| k.target));
+        if self.inst().flags & control == 0
+            && !targets
+            && !matches!(
+                self.opcode(),
+                op::JAL
+                    | op::JALR
+                    | op::ECALL
+                    | op::EBREAK
+                    | op::C_EBREAK
+                    | op::UNIMP
+                    | op::C_UNIMP
+                    | op::MRET
+                    | op::SRET
+                    | op::DRET
+                    | op::MNRET
+                    | op::CM_POPRET
+                    | op::CM_POPRETZ
+            )
+        {
+            return ControlFlow::NEXT;
+        }
         let full = crate::uncompress(self, features);
         let i = full.as_ref().unwrap_or(self);
         let reg = |n| i.operand(n).and_then(gpr_of);
@@ -230,7 +269,8 @@ impl Instruction {
     /// ones (LLVM's), floating-point arithmetic's FFLAGS (written) and,
     /// with a dynamic rounding mode, FRM (read), and a CSR instruction's
     /// CSR.
-    pub fn register_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
+    /// The accesses its tables don't list (see [`Instruction::register_accesses`]).
+    fn more_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         let implicit = |register, access| RegisterAccess {
             register,
             access,
@@ -254,11 +294,31 @@ impl Instruction {
                 });
             }
         }
-        // (x0 is no register an access is of: it reads as zero, and what
-        // it's written is gone.)
+        more.into_iter().flatten()
+    }
+
+    pub fn register_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         let accessed = |r| Register::of(r).filter(|&r| r != Register::X(0));
         turbonop_tablegen::isa::register_accesses(self, accessed, |_| OtherBits::Preserved)
-            .chain(more.into_iter().flatten())
+            .chain(self.more_accesses())
+    }
+
+    /// The registers it reads, and those it writes (as
+    /// [`Instruction::register_accesses`]'s, built directly).
+    pub fn register_sets(&self) -> (BitSet<Register, 2>, BitSet<Register, 2>) {
+        let (mut reads, mut writes): (BitSet<Register, 2>, BitSet<Register, 2>) =
+            turbonop_tablegen::isa::register_sets(self, |r| {
+                Register::of(r).filter(|&r| r != Register::X(0))
+            });
+        for a in self.more_accesses() {
+            if a.access.may_read() {
+                reads.insert(a.register);
+            }
+            if a.access.may_write() {
+                writes.insert(a.register);
+            }
+        }
+        (reads, writes)
     }
 
     /// Its accesses of memory, it at `address` (a PC-relative one's
@@ -408,6 +468,16 @@ impl Registers for Riscv {
         _: u64,
     ) -> impl Iterator<Item = RegisterAccess<Register>> {
         i.register_accesses()
+    }
+
+    #[inline]
+    fn register_sets(
+        &self,
+        _: &(),
+        i: &Instruction,
+        _: u64,
+    ) -> (Self::RegisterSet, Self::RegisterSet) {
+        i.register_sets()
     }
 }
 

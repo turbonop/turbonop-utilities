@@ -1352,7 +1352,12 @@ fn fits(v: i64, r: ImmRange) -> bool {
 
 /// A compressed instruction's full form, if it has one.
 pub fn uncompress(i: &Instruction, features: &Features) -> Option<Instruction> {
+    // (Only a 16-bit instruction is compressed.)
+    if i.size != 2 {
+        return None;
+    }
     let t = i.target;
+    // (The table's in its compressed instructions' order.)
     for u in t.uncompress.iter().filter(|u| u.from == i.index) {
         if !features.satisfies(t, u.pred) || !passes(t, i.operands(), u.checks) {
             continue;

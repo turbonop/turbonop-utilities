@@ -417,19 +417,9 @@ impl Registers for X86 {
     /// [`Instruction::read_registers`] and
     /// [`Instruction::written_registers`] have them (the x87 and MMX
     /// registers alias), with the flags.
+    #[inline]
     fn register_sets(&self, _: &(), i: &Instruction, _: u64) -> (RegisterSet, RegisterSet) {
-        let (mut reads, mut writes) = (i.read_registers(), i.written_registers());
-        for a in i.register_accesses() {
-            if a.register.class() == RegisterClass::Flag {
-                if a.access.may_read() {
-                    reads.insert(a.register);
-                }
-                if a.access.may_write() {
-                    writes.insert(a.register);
-                }
-            }
-        }
-        (reads, writes)
+        i.register_sets()
     }
 }
 

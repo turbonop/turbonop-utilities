@@ -225,7 +225,20 @@ fn every_instruction() {
                     continue;
                 };
                 checked += 1;
-                let (_, writes) = rv.register_sets(&(), &i, AT);
+                let (reads, writes) = rv.register_sets(&(), &i, AT);
+                // (The sets, built directly, are the accesses'.)
+                let (mut from_reads, mut from_writes) = (reads, writes);
+                from_reads = from_reads.difference(&reads);
+                from_writes = from_writes.difference(&writes);
+                for a in rv.register_accesses(&(), &i, AT) {
+                    if a.access.may_read() {
+                        from_reads.insert(a.register);
+                    }
+                    if a.access.may_write() {
+                        from_writes.insert(a.register);
+                    }
+                }
+                assert_eq!((from_reads, from_writes), (reads, writes), "{i:?}");
                 for a in rv.register_accesses(&(), &i, AT) {
                     if a.access.may_write() {
                         assert!(writes.contains(a.register), "{w:08x}: {a:?}");

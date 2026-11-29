@@ -231,7 +231,8 @@ impl Instruction {
     /// Every register it reads or writes: its operands' and its implicit
     /// ones (LLVM's: CTR, LR, XER's CA, ...), and floating-point
     /// arithmetic's FPSCR.
-    pub fn register_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
+    /// The accesses its tables don't list (see [`Instruction::register_accesses`]).
+    fn more_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         let fp = self
             .inst()
             .may_raise_fp_exception()
@@ -241,8 +242,28 @@ impl Instruction {
                 other_bits: OtherBits::Preserved,
                 implicit: true,
             });
+        fp.into_iter()
+    }
+
+    pub fn register_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         turbonop_tablegen::isa::register_accesses(self, Register::of, |_| OtherBits::Preserved)
-            .chain(fp)
+            .chain(self.more_accesses())
+    }
+
+    /// The registers it reads, and those it writes (as
+    /// [`Instruction::register_accesses`]'s, built directly).
+    pub fn register_sets(&self) -> (BitSet<Register, 3>, BitSet<Register, 3>) {
+        let (mut reads, mut writes): (BitSet<Register, 3>, BitSet<Register, 3>) =
+            turbonop_tablegen::isa::register_sets(self, Register::of);
+        for a in self.more_accesses() {
+            if a.access.may_read() {
+                reads.insert(a.register);
+            }
+            if a.access.may_write() {
+                writes.insert(a.register);
+            }
+        }
+        (reads, writes)
     }
 
     /// Its accesses of memory, it at `address` (a PC-relative one's
@@ -387,6 +408,16 @@ impl Registers for PowerPc {
         _: u64,
     ) -> impl Iterator<Item = RegisterAccess<Register>> {
         i.register_accesses()
+    }
+
+    #[inline]
+    fn register_sets(
+        &self,
+        _: &(),
+        i: &Instruction,
+        _: u64,
+    ) -> (Self::RegisterSet, Self::RegisterSet) {
+        i.register_sets()
     }
 }
 

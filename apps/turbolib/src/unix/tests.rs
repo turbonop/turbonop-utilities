@@ -57,7 +57,11 @@ impl Dir {
     fn check(&self, tool: &str, args: &[&str], out: &str, err: &str, code: i32) {
         let o = self.run(tool, args);
         assert_eq!(
-            (String::from_utf8_lossy(&o.stdout).as_ref(), o.stderr.as_str(), o.exit),
+            (
+                String::from_utf8_lossy(&o.stdout).as_ref(),
+                o.stderr.as_str(),
+                o.exit
+            ),
             (out, err, code),
             "{tool} {}",
             args.join(" ")
@@ -68,7 +72,9 @@ impl Dir {
     fn members(&self, archive: &str) -> String {
         let o = self.run("ar", &["t", archive]);
         assert_eq!(o.exit, 0, "{}", o.stderr);
-        String::from_utf8_lossy(&o.stdout).trim_end().replace('\n', ",")
+        String::from_utf8_lossy(&o.stdout)
+            .trim_end()
+            .replace('\n', ",")
     }
 }
 
@@ -94,8 +100,14 @@ fn abc(d: &Dir, tool: &str) {
 #[test]
 fn personalities() {
     assert_eq!(flavor("ar"), Some(Flavor::GnuAr));
-    assert_eq!(super::executable("ar"), Some(super::Executable::Gnu(Flavor::GnuAr)));
-    assert_eq!(super::executable("llvm-ranlib.exe"), Some(super::Executable::Llvm));
+    assert_eq!(
+        super::executable("ar"),
+        Some(super::Executable::Gnu(Flavor::GnuAr))
+    );
+    assert_eq!(
+        super::executable("llvm-ranlib.exe"),
+        Some(super::Executable::Llvm)
+    );
     assert_eq!(super::executable("turbolib"), None);
 }
 
@@ -107,14 +119,26 @@ fn tables() {
         abc(&d, tool);
         d.check(tool, &["t", "t.a"], "a\nb\nc\n", "", 0);
         d.check(tool, &["tO", "t.a"], "a 0x44\nb 0x82\nc 0xc0\n", "", 0);
-        d.check(tool, &["tv", "t.a", "c"], "rw-r--r-- 0/0      2 Jan  1 00:00 1970 c\n", "", 0);
+        d.check(
+            tool,
+            &["tv", "t.a", "c"],
+            "rw-r--r-- 0/0      2 Jan  1 00:00 1970 c\n",
+            "",
+            0,
+        );
         let bytes = d.read("t.a");
         assert_eq!(&bytes[..8], b"!<arch>\n");
         assert_eq!(bytes.len(), 8 + 3 * 62);
     }
     let d = Dir::new("table-names");
     abc(&d, "ar");
-    d.check("ar", &["t", "t.a", "c", "zz", "a"], "c\na\n", "no entry zz in archive\n", 0);
+    d.check(
+        "ar",
+        &["t", "t.a", "c", "zz", "a"],
+        "c\na\n",
+        "no entry zz in archive\n",
+        0,
+    );
     d.check(
         "llvm-ar",
         &["t", "t.a", "c", "zz", "a"],
@@ -130,9 +154,27 @@ fn creating_and_missing() {
     let d = Dir::new("create");
     d.write("a", b"a\n");
     d.check("ar", &["r", "n1.a", "a"], "", "ar: creating n1.a\n", 0);
-    d.check("ar", &["rv", "n2.a", "a"], "a - a\n", "ar: creating n2.a\n", 0);
-    d.check("llvm-ar", &["r", "n3.a", "a"], "", "llvm-ar: warning: creating n3.a\n", 0);
-    d.check("ar", &["t", "n7.a"], "", "ar: n7.a: No such file or directory\n", 9);
+    d.check(
+        "ar",
+        &["rv", "n2.a", "a"],
+        "a - a\n",
+        "ar: creating n2.a\n",
+        0,
+    );
+    d.check(
+        "llvm-ar",
+        &["r", "n3.a", "a"],
+        "",
+        "llvm-ar: warning: creating n3.a\n",
+        0,
+    );
+    d.check(
+        "ar",
+        &["t", "n7.a"],
+        "",
+        "ar: n7.a: No such file or directory\n",
+        9,
+    );
     d.check("ar", &["s", "n7.a"], "", "ar: 'n7.a': No such file\n", 1);
     d.check(
         "llvm-ar",
@@ -141,9 +183,21 @@ fn creating_and_missing() {
         "llvm-ar: error: unable to load 'n7.a': No such file or directory\n",
         1,
     );
-    d.check("ar", &["m", "n6.a", "a"], "", "ar: creating n6.a\nar: no entry a in archive n6.a!\n", 1);
+    d.check(
+        "ar",
+        &["m", "n6.a", "a"],
+        "",
+        "ar: creating n6.a\nar: no entry a in archive n6.a!\n",
+        1,
+    );
     d.write("junk", b"not an archive\n");
-    d.check("ar", &["t", "junk"], "", "ar: junk: file format not recognized\n", 1);
+    d.check(
+        "ar",
+        &["t", "junk"],
+        "",
+        "ar: junk: file format not recognized\n",
+        1,
+    );
     d.check(
         "llvm-ar",
         &["t", "junk"],
@@ -151,7 +205,13 @@ fn creating_and_missing() {
         "llvm-ar: error: unable to load 'junk': file too small to be an archive\n",
         1,
     );
-    d.check("ar", &["rc", "new.a", "a", "missing"], "", "ar: missing: No such file or directory\n", 1);
+    d.check(
+        "ar",
+        &["rc", "new.a", "a", "missing"],
+        "",
+        "ar: missing: No such file or directory\n",
+        1,
+    );
     assert!(!path_exists(&d, "new.a"));
     assert_eq!(d.members("n1.a"), "a");
 }
@@ -199,8 +259,20 @@ fn printing_and_extracting() {
     let d = Dir::new("print");
     abc(&d, "ar");
     d.check("ar", &["p", "t.a"], "a\nb\nc\n", "", 0);
-    d.check("ar", &["pv", "t.a", "a", "c"], "\n<a>\n\na\n\n<c>\n\nc\n", "", 0);
-    d.check("llvm-ar", &["pv", "t.a", "a", "c"], "Printing a\na\nPrinting c\nc\n", "", 0);
+    d.check(
+        "ar",
+        &["pv", "t.a", "a", "c"],
+        "\n<a>\n\na\n\n<c>\n\nc\n",
+        "",
+        0,
+    );
+    d.check(
+        "llvm-ar",
+        &["pv", "t.a", "a", "c"],
+        "Printing a\na\nPrinting c\nc\n",
+        "",
+        0,
+    );
     d.check("llvm-ar", &["p", "t.a", "c", "a"], "a\nc\n", "", 0);
     std::fs::remove_file(d.0.join("b")).unwrap();
     d.check("ar", &["xv", "t.a", "b"], "x - b\n", "", 0);
@@ -215,7 +287,10 @@ fn usage() {
     assert_eq!(o.exit, 1);
     assert!(o.stderr.starts_with("Usage: ar [emulation options]"));
     let o = d.run("ar", &["--help"]);
-    assert!(String::from_utf8_lossy(&o.stdout).ends_with("Report bugs to <https://sourceware.org/bugzilla/>\n"));
+    assert!(
+        String::from_utf8_lossy(&o.stdout)
+            .ends_with("Report bugs to <https://github.com/turbonop/turbonop-utilities/issues>\n")
+    );
     let o = d.run("llvm-ar", &["t"]);
     assert_eq!(
         (o.stderr.as_str(), o.exit),
@@ -224,8 +299,23 @@ fn usage() {
     assert!(String::from_utf8_lossy(&o.stdout).starts_with("OVERVIEW: LLVM Archiver"));
     let o = d.run("llvm-ranlib", &["-h"]);
     assert!(String::from_utf8_lossy(&o.stdout).starts_with("OVERVIEW: LLVM ranlib"));
-    let o = d.run("ar", &["--version"]);
-    assert!(String::from_utf8_lossy(&o.stdout).starts_with("GNU ar (GNU Binutils for Ubuntu) 2.46\n"));
+    // turbolib's own banner, never the real tools'.
+    let banner = |what: &str, tool: &str| {
+        format!(
+            "turbolib {} (TurboNOP), {what} compatible with {tool}\n",
+            env!("CARGO_PKG_VERSION")
+        )
+    };
+    let ar = banner("an archiver", "GNU ar");
+    let ranlib = banner("an archive indexer", "GNU ranlib");
+    let llvm_ar = banner("an archiver", "llvm-ar");
+    let llvm_ranlib = banner("an archive indexer", "llvm-ranlib");
+    d.check("ar", &["--version"], &ar, "", 0);
+    d.check("ar", &["tV", "x.a"], &ar, "", 0);
+    d.check("ranlib", &["-v"], &ranlib, "", 0);
+    d.check("llvm-ar", &["--version"], &llvm_ar, "", 0);
+    d.check("llvm-ar", &["V"], &llvm_ar, "", 0);
+    d.check("llvm-ranlib", &["-V"], &llvm_ranlib, "", 0);
 }
 
 /// E-RSP-SPECIAL, E-RSP-NEST.
@@ -252,17 +342,32 @@ fn mri_scripts() {
     for n in ["a", "b", "c", "d"] {
         d.write(n, format!("{n}\n").as_bytes());
     }
-    let o = d.run_in("ar", &["-M"], Some("create out.a\naddmod a\naddmod b\nsave\nend\n"));
+    let o = d.run_in(
+        "ar",
+        &["-M"],
+        Some("create out.a\naddmod a\naddmod b\nsave\nend\n"),
+    );
     assert_eq!((o.exit, o.stderr.as_str()), (0, ""));
     assert_eq!(d.members("out.a"), "b,a");
-    let o = d.run_in("ar", &["-M"], Some("create out.a\nfoo bar\naddmod a\nsave\n"));
+    let o = d.run_in(
+        "ar",
+        &["-M"],
+        Some("create out.a\nfoo bar\naddmod a\nsave\n"),
+    );
     assert_eq!(
         String::from_utf8_lossy(&o.stdout),
         "Syntax error in archive script, line 2\nSyntax error in archive script, line 2\n"
     );
     let o = d.run_in("ar", &["-M"], Some("addmod a\n"));
-    assert_eq!((o.stderr.as_str(), o.exit), ("ar: no open output archive\n", 9));
-    let o = d.run_in("llvm-ar", &["-M"], Some("create l.a\naddmod a\naddmod b\nsave\nend\n"));
+    assert_eq!(
+        (o.stderr.as_str(), o.exit),
+        ("ar: no open output archive\n", 9)
+    );
+    let o = d.run_in(
+        "llvm-ar",
+        &["-M"],
+        Some("create l.a\naddmod a\naddmod b\nsave\nend\n"),
+    );
     assert_eq!((o.exit, o.stderr.as_str()), (0, ""));
     assert_eq!(d.members("l.a"), "a,b");
     let o = d.run_in("llvm-ar", &["-M"], Some("\n\n* c\ncreate x.a\nbogus\n"));

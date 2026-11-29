@@ -115,6 +115,14 @@ Usage: {p} [emulation options] [-]{{dmpqrstx}}[abcDfilMNoOPsSTuvV] [--plugin <na
 
 GNU_REPORT_BUGS = "Report bugs to <https://sourceware.org/bugzilla/>\n"
 
+
+def report_bugs():
+    """The line after GNU's help: GNU's, or with --turbolib, the same line
+    naming turbolib's issues."""
+    if TURBOLIB:
+        return "Report bugs to <https://github.com/turbonop/turbonop-utilities/issues>\n"
+    return GNU_REPORT_BUGS
+
 GNU_RANLIB_USAGE = """\
 Usage: {p} [options] archive
  Generate an index to speed access to archives
@@ -140,6 +148,20 @@ def gnu_version(prog):
 LLVM_VERSION = ("LLVM (http://llvm.org/):\n"
                 "  LLVM version 24.0.0git\n"
                 "  Optimized build.\n")
+
+
+def version(tool):
+    """What `tool` (gnu-ar, gnu-ranlib, llvm-ar, llvm-ranlib) prints for its
+    version: the real tool's text (H-G3, H-L3), or with --turbolib,
+    turbolib's own banner, which it prints in their place."""
+    if TURBOLIB:
+        what = "an archive indexer" if tool.endswith("ranlib") else "an archiver"
+        name = {"gnu-ar": "GNU ar", "gnu-ranlib": "GNU ranlib"}.get(tool, tool)
+        return Regex(r"turbolib [0-9][0-9A-Za-z.+-]* \(TurboNOP\), "
+                     + what + " compatible with " + name + r"\n")
+    if tool.startswith("gnu-"):
+        return gnu_version(tool[4:])
+    return LLVM_VERSION
 
 LLVM_AR_HELP = """\
 OVERVIEW: LLVM Archiver
@@ -245,6 +267,7 @@ ANY = Regex(".*")
 FAILURES = []
 RESULTS = {}
 VERBOSE = False
+TURBOLIB = False
 
 
 class Mismatch(Exception):
@@ -403,33 +426,36 @@ def order(x, fam, archive="t.a"):
 @exp("E-VER")
 def _(x, fam):
     if fam == "gnu":
-        v = gnu_version("ar")
+        v = version("gnu-ar")
         x.check("gnu-ar", ["--version"], out=v)
         x.check("gnu-ar", ["-V"], out=v)
         x.check("gnu-ar", ["V"], out=v)
         x.check("gnu-ar", ["tV", "nonexistent.a"], out=v)
-        x.check("gnu-ranlib", ["--version"], out=gnu_version("ranlib"))
-        x.check("gnu-ranlib", ["-v"], out=gnu_version("ranlib"))
-        x.check("gnu-ranlib", ["-V"], out=gnu_version("ranlib"))
+        v = version("gnu-ranlib")
+        x.check("gnu-ranlib", ["--version"], out=v)
+        x.check("gnu-ranlib", ["-v"], out=v)
+        x.check("gnu-ranlib", ["-V"], out=v)
     else:
-        x.check("llvm-ar", ["--version"], out=LLVM_VERSION)
-        x.check("llvm-ar", ["-V"], out=LLVM_VERSION)
-        x.check("llvm-ar", ["V"], out=LLVM_VERSION)
-        x.check("llvm-ar", ["tV", "nonexistent.a"], out=LLVM_VERSION)
-        x.check("llvm-ar", ["t", "nonexistent.a", "--version"], out=LLVM_VERSION)
-        x.check("llvm-ranlib", ["--version"], out=LLVM_VERSION)
-        x.check("llvm-ranlib", ["-V"], out=LLVM_VERSION)
+        v = version("llvm-ar")
+        x.check("llvm-ar", ["--version"], out=v)
+        x.check("llvm-ar", ["-V"], out=v)
+        x.check("llvm-ar", ["V"], out=v)
+        x.check("llvm-ar", ["tV", "nonexistent.a"], out=v)
+        x.check("llvm-ar", ["t", "nonexistent.a", "--version"], out=v)
+        v = version("llvm-ranlib")
+        x.check("llvm-ranlib", ["--version"], out=v)
+        x.check("llvm-ranlib", ["-V"], out=v)
 
 
 @exp("E-HELP")
 def _(x, fam):
     if fam == "gnu":
-        x.check("gnu-ar", ["--help"], out=gnu_usage() + GNU_REPORT_BUGS)
-        x.check("gnu-ar", ["-h"], out=gnu_usage() + GNU_REPORT_BUGS)
-        x.check("gnu-ar", ["t", "x.a", "--help"], out=gnu_usage() + GNU_REPORT_BUGS)
-        x.check("gnu-ranlib", ["--help"], out=GNU_RANLIB_USAGE.format(p="ranlib") + GNU_REPORT_BUGS)
-        x.check("gnu-ranlib", ["-h"], out=GNU_RANLIB_USAGE.format(p="ranlib") + GNU_REPORT_BUGS)
-        x.check("gnu-ranlib", ["-H"], out=GNU_RANLIB_USAGE.format(p="ranlib") + GNU_REPORT_BUGS)
+        x.check("gnu-ar", ["--help"], out=gnu_usage() + report_bugs())
+        x.check("gnu-ar", ["-h"], out=gnu_usage() + report_bugs())
+        x.check("gnu-ar", ["t", "x.a", "--help"], out=gnu_usage() + report_bugs())
+        x.check("gnu-ranlib", ["--help"], out=GNU_RANLIB_USAGE.format(p="ranlib") + report_bugs())
+        x.check("gnu-ranlib", ["-h"], out=GNU_RANLIB_USAGE.format(p="ranlib") + report_bugs())
+        x.check("gnu-ranlib", ["-H"], out=GNU_RANLIB_USAGE.format(p="ranlib") + report_bugs())
     else:
         x.check("llvm-ar", ["--help"], out=llvm_help())
         x.check("llvm-ar", ["-h"], out=llvm_help())
@@ -1984,12 +2010,14 @@ def _(x, fam):
 # ==========================================================================
 
 def main():
-    global LLVM_BIN, VERBOSE, GNU_AR, GNU_RANLIB
+    global LLVM_BIN, VERBOSE, GNU_AR, GNU_RANLIB, TURBOLIB
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--llvm-bin", default=os.environ.get("LLVM_BIN", LLVM_BIN))
     ap.add_argument("--gnu-ar", default=GNU_AR, help="the program run as GNU ar")
     ap.add_argument("--gnu-ranlib", default=GNU_RANLIB, help="the program run as GNU ranlib")
     ap.add_argument("-k", default="", help="run experiments whose ID contains this")
+    ap.add_argument("--turbolib", action="store_true",
+                    help="the tools are turbolib's stand-ins: expect its own version banner")
     ap.add_argument("-v", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep the temporary directory")
     a = ap.parse_args()
@@ -1997,6 +2025,7 @@ def main():
     GNU_AR = a.gnu_ar
     GNU_RANLIB = a.gnu_ranlib
     VERBOSE = a.v
+    TURBOLIB = a.turbolib
     if not os.path.exists(executable("llvm-ar")):
         sys.exit(f"llvm-ar not found in {LLVM_BIN}")
     root = tempfile.mkdtemp(prefix="ar-cli-exp-")

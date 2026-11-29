@@ -1911,6 +1911,12 @@ files, and a rule-less string like `EST5EDT` taking `posixrules`'
 transitions, its end differing between `localtime` (GNU) and
 `localtime_r` without `tzset` (`llvm-ar`, C75).
 
+Two differences by design: the version (`--version`, `V`, ranlib's `-v`)
+is turbolib's own banner, such as `turbolib 0.0.1 (TurboNOP), an archiver
+compatible with GNU ar`, never the real tool's text; and GNU's help sends
+bug reports to turbolib's issues, not GNU's bugzilla. turbolib behaves
+like these tools but doesn't claim to be them.
+
 **turbolib's options** in these personalities are words before `--`:
 `--<name>[=<value>]` for `compact`, `fold`, `pick`, `pull`, `locals`,
 `precomp`, `debug-types`, `report`, `threads`, `diagnose`, `stats`, and

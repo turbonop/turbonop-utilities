@@ -1,6 +1,7 @@
-//! The texts each tool prints for help, usage errors, and its version,
-//! byte for byte as docs/clean-room/ar-commands.md gives them (H-G1, H-G2,
-//! H-G3, H-L1, H-L2, H-L3), `{prog}` and `{stem}` filled in.
+//! The texts each tool prints for help and usage errors, byte for byte as
+//! docs/clean-room/ar-commands.md gives them (H-G1, H-G2, H-L1, H-L2),
+//! `{prog}` and `{stem}` filled in; and turbolib's own version banner in
+//! place of the tools' (H-G3, H-L3).
 
 /// GNU `ar`'s targets, as this build of binutils lists them.
 const GNU_TARGETS: &str = "elf64-x86-64 elf32-i386 elf32-iamcu elf32-x86-64 pei-i386 pe-x86-64 pei-x86-64 elf64-little elf64-big elf32-little elf32-big pe-bigobj-x86-64 pe-i386 pe-bigobj-i386 pdb srec symbolsrec verilog tekhex binary ihex plugin";
@@ -62,8 +63,10 @@ const GNU_RANLIB_USAGE: &str = "Usage: @P@ [options] archive
   -v --version                 Print version information
 @P@: supported targets: ";
 
-/// What follows GNU's help (but not its usage errors).
-pub const GNU_REPORT_BUGS: &str = "Report bugs to <https://sourceware.org/bugzilla/>\n";
+/// What follows GNU's help (but not its usage errors): GNU's line, but
+/// naming turbolib's issues, not GNU's bugzilla.
+pub const REPORT_BUGS: &str =
+    "Report bugs to <https://github.com/turbonop/turbonop-utilities/issues>\n";
 
 /// H-G1 for `prog`.
 pub fn gnu_ar_usage(prog: &str) -> String {
@@ -78,19 +81,25 @@ pub fn gnu_ranlib_usage(prog: &str) -> String {
     format!("{}{GNU_TARGETS}\n", GNU_RANLIB_USAGE.replace("@P@", prog))
 }
 
-/// H-G3: GNU's version text, for `ar` or `ranlib`.
-pub fn gnu_version(name: &str) -> String {
+/// What `--version` prints for `tool` (`ar`, `ranlib`, `llvm-ar` or
+/// `llvm-ranlib`): turbolib's own banner, as its other personalities print
+/// theirs, in place of the real tool's text (H-G3, H-L3). turbolib behaves
+/// like those tools but doesn't claim to be one of them.
+pub fn version(tool: &str) -> String {
+    let what = if tool.ends_with("ranlib") {
+        "an archive indexer"
+    } else {
+        "an archiver"
+    };
+    let tool = match tool {
+        "ar" | "ranlib" => format!("GNU {tool}"),
+        _ => tool.to_owned(),
+    };
     format!(
-        "GNU {name} (GNU Binutils for Ubuntu) 2.46\n\
-         Copyright (C) 2026 Free Software Foundation, Inc.\n\
-         This program is free software; you may redistribute it under the terms of\n\
-         the GNU General Public License version 3 or (at your option) any later version.\n\
-         This program has absolutely no warranty.\n"
+        "turbolib {} (TurboNOP), {what} compatible with {tool}\n",
+        env!("CARGO_PKG_VERSION")
     )
 }
-
-/// H-L3: `llvm-ar`'s version text (this build's).
-pub const LLVM_VERSION: &str = "LLVM (http://llvm.org/):\n  LLVM version 24.0.0git\n  Optimized build.\n";
 
 /// H-L1 (`@S@` is the program's stem).
 const LLVM_AR_HELP: &str = "OVERVIEW: LLVM Archiver
@@ -202,7 +211,10 @@ mod tests {
         assert!(u.starts_with("Usage: ar [emulation options] [-]{dmpqrstx}"));
         assert!(u.contains(" emulation options: \n"));
         assert!(u.ends_with("ihex plugin\n"));
-        assert!(gnu_ranlib_usage("/usr/bin/ranlib").contains("Usage: /usr/bin/ranlib [options] archive\n"));
+        assert!(
+            gnu_ranlib_usage("/usr/bin/ranlib")
+                .contains("Usage: /usr/bin/ranlib [options] archive\n")
+        );
         assert_eq!(stem("/x/y/llvm-ar.exe"), "llvm-ar");
         assert_eq!(stem("llvm-ranlib"), "llvm-ranlib");
         assert!(llvm_help("llvm-ar").contains("USAGE: llvm-ar [options]"));

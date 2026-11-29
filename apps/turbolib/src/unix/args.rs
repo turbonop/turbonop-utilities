@@ -412,8 +412,8 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
     };
     let stop = |s: Stop| -> Parsed {
         match s {
-            Stop::Version => Parsed::Exit(Exit::out(texts::gnu_version("ar"))),
-            Stop::Help => Parsed::Exit(Exit::out(usage() + texts::GNU_REPORT_BUGS)),
+            Stop::Version => Parsed::Exit(Exit::out(texts::version("ar"))),
+            Stop::Help => Parsed::Exit(Exit::out(usage() + texts::REPORT_BUGS)),
             Stop::Invalid(c) => invalid(c),
             Stop::TwoOperations => Parsed::Exit(Exit::err(
                 format!("{prog}: two different operation options specified\n"),
@@ -504,14 +504,20 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
                     }
                     None => {
                         return Parsed::Exit(Exit::err(
-                            format!("{prog}: option '--{name}' requires an argument\n{}", usage()),
+                            format!(
+                                "{prog}: option '--{name}' requires an argument\n{}",
+                                usage()
+                            ),
                             1,
                         ));
                     }
                 }
             } else if value.is_some() {
                 return Parsed::Exit(Exit::err(
-                    format!("{prog}: option '--{name}' doesn't allow an argument\n{}", usage()),
+                    format!(
+                        "{prog}: option '--{name}' doesn't allow an argument\n{}",
+                        usage()
+                    ),
                     1,
                 ));
             } else {
@@ -544,8 +550,11 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
                     i += 1;
                 } else {
                     return Parsed::Exit(Exit::err(
-                        format!("{prog}: option requires an argument -- 'l'
-{}", usage()),
+                        format!(
+                            "{prog}: option requires an argument -- 'l'
+{}",
+                            usage()
+                        ),
                         1,
                     ));
                 }
@@ -573,8 +582,11 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
             match st.letter(c, false) {
                 Err(Stop::Invalid(c)) => {
                     return Parsed::Exit(Exit::err(
-                        format!("{before}: invalid option -- '{c}'
-{}", usage()),
+                        format!(
+                            "{before}: invalid option -- '{c}'
+{}",
+                            usage()
+                        ),
                         1,
                     ));
                 }
@@ -600,7 +612,9 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
             ));
         }
     };
-    let op_is = |ops: &[Operation]| ops.contains(&op) || (op == Operation::Quick && st.s && ops.contains(&Operation::Replace));
+    let op_is = |ops: &[Operation]| {
+        ops.contains(&op) || (op == Operation::Quick && st.s && ops.contains(&Operation::Replace))
+    };
     if st.update && !op_is(&[Operation::Replace]) {
         return Parsed::Exit(Exit::err(
             format!("{prog}: `u' is only meaningful with the `r' option.\n"),
@@ -643,7 +657,10 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
     let mut warning = String::new();
     if st.update && op_is(&[Operation::Replace]) {
         match st.deterministic {
-            None => warning = format!("{prog}: `u' modifier ignored since `D' is the default (see `U')\n"),
+            None => {
+                warning =
+                    format!("{prog}: `u' modifier ignored since `D' is the default (see `U')\n")
+            }
             Some(true) => {
                 warning = format!(
                     "{prog}: `u' is not meaningful with the `D' option - replacement will always happen.\n"
@@ -728,9 +745,9 @@ pub fn gnu_ranlib(prog: &str, args: &[String], posixly_correct: bool) -> Result<
             };
             match long_option(name, table) {
                 Ok(("help", _)) => {
-                    return Err(Exit::out(usage() + texts::GNU_REPORT_BUGS));
+                    return Err(Exit::out(usage() + texts::REPORT_BUGS));
                 }
-                Ok(("version", _)) => return Err(Exit::out(texts::gnu_version("ranlib"))),
+                Ok(("version", _)) => return Err(Exit::out(texts::version("ranlib"))),
                 Ok((_, _)) => {
                     if value.is_none() {
                         if i < args.len() {
@@ -758,9 +775,11 @@ pub fn gnu_ranlib(prog: &str, args: &[String], posixly_correct: bool) -> Result<
                 'D' => c.deterministic = true,
                 'U' => c.deterministic = false,
                 't' => c.touch = true,
-                'h' | 'H' => return Err(Exit::out(usage() + texts::GNU_REPORT_BUGS)),
-                'v' | 'V' => return Err(Exit::out(texts::gnu_version("ranlib"))),
-                _ => c.stderr.push_str(&format!("{prog}: invalid option -- '{ch}'\n")),
+                'h' | 'H' => return Err(Exit::out(usage() + texts::REPORT_BUGS)),
+                'v' | 'V' => return Err(Exit::out(texts::version("ranlib"))),
+                _ => c
+                    .stderr
+                    .push_str(&format!("{prog}: invalid option -- '{ch}'\n")),
             }
         }
     }
@@ -789,7 +808,12 @@ pub fn llvm_fail(prog: &str, message: &str) -> Exit {
 
 /// `matchFlagWithArg`: `--name=value` or `--name value` (also without the
 /// dashes); `None` if `args[*i]` isn't it. Its value missing is an error.
-fn flag_value(name: &str, args: &[String], i: &mut usize, prog: &str) -> Result<Option<String>, Exit> {
+fn flag_value(
+    name: &str,
+    args: &[String],
+    i: &mut usize,
+    prog: &str,
+) -> Result<Option<String>, Exit> {
     let a = &args[*i];
     let a = a.strip_prefix("--").unwrap_or(a);
     if a == name {
@@ -807,7 +831,10 @@ fn flag_value(name: &str, args: &[String], i: &mut usize, prog: &str) -> Result<
 
 /// `getRspQuoting`: the response files' quoting, from the whole command
 /// line before expansion (`argv` with the program's name).
-pub fn llvm_rsp_quoting(prog: &str, args: &[String]) -> Result<super::response_files::Quoting, Exit> {
+pub fn llvm_rsp_quoting(
+    prog: &str,
+    args: &[String],
+) -> Result<super::response_files::Quoting, Exit> {
     let mut q = if cfg!(windows) {
         super::response_files::Quoting::Windows
     } else {
@@ -848,7 +875,7 @@ pub fn llvm_ar(prog: &str, args: &[String]) -> Parsed {
             return Parsed::Exit(Exit::out(texts::llvm_help(texts::stem(prog))));
         }
         if a == "--version" {
-            return Parsed::Exit(Exit::out(texts::LLVM_VERSION.into()));
+            return Parsed::Exit(Exit::out(texts::version("llvm-ar")));
         }
         if a == "--" {
             positional.extend(args[i + 1..].iter().cloned());
@@ -916,7 +943,10 @@ pub fn llvm_ar(prog: &str, args: &[String]) -> Parsed {
             continue;
         }
         if a.starts_with("-X") {
-            return Parsed::Exit(llvm_fail(prog, &format!("{a} option not supported on non AIX OS")));
+            return Parsed::Exit(llvm_fail(
+                prog,
+                &format!("{a} option not supported on non AIX OS"),
+            ));
         }
         options.push_str(&a[1..]);
         i += 1;
@@ -956,7 +986,10 @@ pub fn llvm_ar(prog: &str, args: &[String]) -> Parsed {
     };
     let relpos = |positional: &mut Vec<String>| -> Result<String, Exit> {
         if positional.is_empty() {
-            return Err(llvm_fail(prog, "expected [relpos] for 'a', 'b', or 'i' modifier"));
+            return Err(llvm_fail(
+                prog,
+                "expected [relpos] for 'a', 'b', or 'i' modifier",
+            ));
         }
         Ok(positional.remove(0))
     };
@@ -984,7 +1017,11 @@ pub fn llvm_ar(prog: &str, args: &[String]) -> Parsed {
                     Ok(r) => c.relpos = Some(r),
                     Err(e) => return Parsed::Exit(e),
                 }
-                c.place = Some(if ch == 'a' { Place::After } else { Place::Before });
+                c.place = Some(if ch == 'a' {
+                    Place::After
+                } else {
+                    Place::Before
+                });
                 places += 1;
             }
             'D' => c.deterministic = Some(true),
@@ -1013,7 +1050,7 @@ pub fn llvm_ar(prog: &str, args: &[String]) -> Parsed {
             }
             'T' => c.thin = true,
             'L' => c.add_library = true,
-            'V' => return Parsed::Exit(Exit::out(texts::LLVM_VERSION.into())),
+            'V' => return Parsed::Exit(Exit::out(texts::version("llvm-ar"))),
             'h' => return Parsed::Exit(Exit::out(texts::llvm_help(texts::stem(prog)))),
             _ => return Parsed::Exit(bad_usage(prog, &format!("unknown option {ch}"))),
         }
@@ -1040,7 +1077,10 @@ pub fn llvm_ar(prog: &str, args: &[String]) -> Parsed {
     let checks: [(bool, &str); 8] = [
         (ops == 0, "you must specify at least one of the operations"),
         (ops > 1, "only one operation may be specified"),
-        (places > 1, "you may only specify one of 'a', 'b', and 'i' modifiers"),
+        (
+            places > 1,
+            "you may only specify one of 'a', 'b', and 'i' modifiers",
+        ),
         (
             c.place.is_some() && !matches!(op, Operation::Move | Operation::Replace),
             "the 'a', 'b' and 'i' modifiers can only be specified with the 'm' or 'r' operations",
@@ -1066,7 +1106,10 @@ pub fn llvm_ar(prog: &str, args: &[String]) -> Parsed {
         return Parsed::Exit(bad_usage(prog, m));
     }
     if output.is_some() && op != Operation::Extract {
-        return Parsed::Exit(bad_usage(prog, "--output is only applicable to the 'x' operation"));
+        return Parsed::Exit(bad_usage(
+            prog,
+            "--output is only applicable to the 'x' operation",
+        ));
     }
     Parsed::Run(Box::new(c))
 }
@@ -1080,7 +1123,7 @@ pub fn llvm_ranlib(prog: &str, args: &[String]) -> Result<(bool, Vec<String>), E
             return Err(Exit::out(texts::llvm_help(texts::stem(prog))));
         }
         if a == "--version" {
-            return Err(Exit::out(texts::LLVM_VERSION.into()));
+            return Err(Exit::out(texts::version("llvm-ranlib")));
         }
         let Some(mut rest) = a.strip_prefix('-') else {
             archives.push(a.clone());
@@ -1091,7 +1134,7 @@ pub fn llvm_ranlib(prog: &str, args: &[String]) -> Result<(bool, Vec<String>), E
                 'D' => deterministic = true,
                 'U' => deterministic = false,
                 'h' => return Err(Exit::out(texts::llvm_help(texts::stem(prog)))),
-                'V' => return Err(Exit::out(texts::LLVM_VERSION.into())),
+                'V' => return Err(Exit::out(texts::version("llvm-ranlib"))),
                 'X' => {
                     return Err(llvm_fail(
                         prog,
@@ -1117,7 +1160,10 @@ mod tests {
     #[test]
     fn personalities() {
         assert_eq!(flavor("ar"), Some(Flavor::GnuAr));
-        assert_eq!(flavor("/usr/bin/x86_64-linux-gnu-ranlib"), Some(Flavor::GnuRanlib));
+        assert_eq!(
+            flavor("/usr/bin/x86_64-linux-gnu-ranlib"),
+            Some(Flavor::GnuRanlib)
+        );
         assert_eq!(flavor("llvm-ar"), Some(Flavor::LlvmAr));
         assert_eq!(flavor("/x/y/llvm-ranlib.exe"), Some(Flavor::LlvmRanlib));
         assert_eq!(llvm_tool("arm-none-eabi-ranlib-7"), Some(LlvmTool::Ranlib));
@@ -1129,8 +1175,21 @@ mod tests {
 
     #[test]
     fn turbolib_options() {
-        let mut v = w(&["rc", "--fold=identical", "x.a", "-j", "4", "-j2", "--thin", "--", "--stats"]);
-        assert_eq!(take_turbolib(&mut v).unwrap(), ["fold=identical", "threads=4", "threads=2"]);
+        let mut v = w(&[
+            "rc",
+            "--fold=identical",
+            "x.a",
+            "-j",
+            "4",
+            "-j2",
+            "--thin",
+            "--",
+            "--stats",
+        ]);
+        assert_eq!(
+            take_turbolib(&mut v).unwrap(),
+            ["fold=identical", "threads=4", "threads=2"]
+        );
         assert_eq!(v, ["rc", "x.a", "--thin", "--", "--stats"]);
         assert_eq!(
             take_turbolib(&mut w(&["-j"])).unwrap_err(),
@@ -1158,19 +1217,41 @@ mod tests {
         let c = run(gnu_ar("ar", &w(&["rcl", "-lfoo -L/x", "l.a", "a"]), false));
         assert_eq!(c.libdeps.as_deref(), Some("-lfoo -L/x"));
         let c = run(gnu_ar("ar", &w(&["ta", "t.a", "a"]), false));
-        assert_eq!((c.relpos.as_deref(), c.archive.as_str()), (Some("t.a"), "a"));
-        let Parsed::Exit(e) = gnu_ar("ar", &w(&["", "t.a"]), false) else { panic!() };
-        assert!(e.stderr.starts_with("ar: invalid option -- '.'\nUsage: ar "));
-        let Parsed::Exit(e) = gnu_ar("ar", &w(&["rq", "t.a"]), false) else { panic!() };
-        assert_eq!(e.stderr, "ar: two different operation options specified\n");
-        assert_eq!(run(gnu_ar("ar", &w(&["xN", "1x", "t.a", "a"]), false)).count, Some(1));
-        let Parsed::Exit(e) = gnu_ar("ar", &w(&["-X32_64", "t", "t.a"]), false) else { panic!() };
-        assert!(e.stderr.starts_with("ar: invalid option -- 'X'\n"));
-        assert!(matches!(gnu_ar("ar", &w(&["-M", "x.a", "-v"]), false), Parsed::Mri { .. }));
-        let Parsed::Exit(e) = gnu_ar("ar", &w(&["--plu=x", "--format=gnu", "t", "t.a"]), false) else {
+        assert_eq!(
+            (c.relpos.as_deref(), c.archive.as_str()),
+            (Some("t.a"), "a")
+        );
+        let Parsed::Exit(e) = gnu_ar("ar", &w(&["", "t.a"]), false) else {
             panic!()
         };
-        assert!(e.stderr.starts_with("ar: unrecognized option '--format=gnu'\n"));
+        assert!(
+            e.stderr
+                .starts_with("ar: invalid option -- '.'\nUsage: ar ")
+        );
+        let Parsed::Exit(e) = gnu_ar("ar", &w(&["rq", "t.a"]), false) else {
+            panic!()
+        };
+        assert_eq!(e.stderr, "ar: two different operation options specified\n");
+        assert_eq!(
+            run(gnu_ar("ar", &w(&["xN", "1x", "t.a", "a"]), false)).count,
+            Some(1)
+        );
+        let Parsed::Exit(e) = gnu_ar("ar", &w(&["-X32_64", "t", "t.a"]), false) else {
+            panic!()
+        };
+        assert!(e.stderr.starts_with("ar: invalid option -- 'X'\n"));
+        assert!(matches!(
+            gnu_ar("ar", &w(&["-M", "x.a", "-v"]), false),
+            Parsed::Mri { .. }
+        ));
+        let Parsed::Exit(e) = gnu_ar("ar", &w(&["--plu=x", "--format=gnu", "t", "t.a"]), false)
+        else {
+            panic!()
+        };
+        assert!(
+            e.stderr
+                .starts_with("ar: unrecognized option '--format=gnu'\n")
+        );
         let r = gnu_ranlib("ranlib", &w(&["-X32_64", "a.a"]), false).unwrap();
         assert_eq!(r.stderr.lines().count(), 6);
         assert_eq!(r.archives, ["a.a"]);
@@ -1180,24 +1261,42 @@ mod tests {
     fn llvm_parsing() {
         let c = run(llvm_ar("llvm-ar", &w(&["t", "t.a", "-v"])));
         assert!(c.verbose && c.archive == "t.a");
-        let Parsed::Exit(e) = llvm_ar("llvm-ar", &w(&["tv-", "t.a"])) else { panic!() };
+        let Parsed::Exit(e) = llvm_ar("llvm-ar", &w(&["tv-", "t.a"])) else {
+            panic!()
+        };
         assert_eq!(e.stderr, "llvm-ar: error: unknown option -\n");
         assert!(e.stdout.starts_with("OVERVIEW: LLVM Archiver"));
-        let Parsed::Exit(e) = llvm_ar("llvm-ar", &w(&["ra"])) else { panic!() };
+        let Parsed::Exit(e) = llvm_ar("llvm-ar", &w(&["ra"])) else {
+            panic!()
+        };
         assert_eq!(
             (e.stdout.as_str(), e.stderr.as_str()),
-            ("", "llvm-ar: error: expected [relpos] for 'a', 'b', or 'i' modifier\n")
+            (
+                "",
+                "llvm-ar: error: expected [relpos] for 'a', 'b', or 'i' modifier\n"
+            )
         );
-        let Parsed::Exit(e) = llvm_ar("llvm-ar", &w(&["t", "t.a", "--format"])) else { panic!() };
+        let Parsed::Exit(e) = llvm_ar("llvm-ar", &w(&["t", "t.a", "--format"])) else {
+            panic!()
+        };
         assert_eq!(e.stderr, "llvm-ar: error: format requires an argument\n");
-        let Parsed::Exit(e) = llvm_ar("llvm-ar", &w(&["-M", "t.a"])) else { panic!() };
-        assert_eq!(e.stderr, "llvm-ar: error: cannot mix -M and other options\n");
+        let Parsed::Exit(e) = llvm_ar("llvm-ar", &w(&["-M", "t.a"])) else {
+            panic!()
+        };
         assert_eq!(
-            llvm_ranlib("llvm-ranlib", &w(&["-vD", "a.a"])).unwrap_err().stderr,
+            e.stderr,
+            "llvm-ar: error: cannot mix -M and other options\n"
+        );
+        assert_eq!(
+            llvm_ranlib("llvm-ranlib", &w(&["-vD", "a.a"]))
+                .unwrap_err()
+                .stderr,
             "llvm-ranlib: error: Invalid option: '-vD'\n"
         );
         assert_eq!(
-            llvm_ranlib("llvm-ranlib", &w(&["-Dx", "a.a"])).unwrap_err().stderr,
+            llvm_ranlib("llvm-ranlib", &w(&["-Dx", "a.a"]))
+                .unwrap_err()
+                .stderr,
             "llvm-ranlib: error: Invalid option: '-x'\n"
         );
     }

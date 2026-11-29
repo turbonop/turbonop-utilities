@@ -17,7 +17,10 @@ file compared byte for byte afterwards.
 
 Passing means: the turbolib runs fail no check, and every experiment's
 observed output is the real tools' (after masking what can't repeat: work
-directories, the current time, the tools' version lines).
+directories, the current time, the tools' version lines). The intended
+differences: turbolib prints its own version banner, not the real tools'
+(E-VER checks each run for its own), and its help sends bug reports to
+turbolib's issues, not GNU's bugzilla (E-HELP likewise).
 
 Usage (inside WSL):
     python3 compare.py --turbolib PATH [--large] [--keep] [-k SUBSTRING]
@@ -199,7 +202,7 @@ def main():
                                      {"GNU_AR": os.path.join(gnu, "ar"), "GNU_RANLIB": os.path.join(gnu, "ranlib"),
                                       "LLVM_BIN": llvm}),
             "command/real": start([sys.executable, COMMAND, "--llvm-bin", LLVM_COMMAND_BIN] + k),
-            "command/turbolib": start([sys.executable, COMMAND, "--llvm-bin", llvm,
+            "command/turbolib": start([sys.executable, COMMAND, "--turbolib", "--llvm-bin", llvm,
                                        "--gnu-ar", os.path.join(gnu, "ar"),
                                        "--gnu-ranlib", os.path.join(gnu, "ranlib")] + k),
         }

@@ -15,7 +15,8 @@
 //! 3. The members: `name/` or `/<offset into //>`, the fields, the size,
 //!    then the data and a `\n` after an odd size (F2, F3).
 //!
-//! A thin archive (F54) names every member through `//` (each time, by
+//! A thin archive (F54) names every member through `//` (GNU `ar` once for
+//! a name the member before has too, F54a; `llvm-ar` each time; by
 //! both tools), and holds no data: each header says its file's size, and
 //! headers follow one another. A member of a regular archive that GNU `ar`
 //! put in a thin one is named `/<offset>:<header offset>` (F56).
@@ -50,17 +51,26 @@ pub(super) fn layout(
     // (`llvm-ar` writes each long name once.)
     let mut seen: BTreeMap<&[u8], u64> = BTreeMap::new();
     let mut members = Vec::with_capacity(entries.len());
+    // The member before's long name, and its offset.
+    let mut previous: Option<(&[u8], u64)> = None;
     for (i, e) in entries.iter().enumerate() {
         let mut field = Vec::with_capacity(16);
         if is_short(e.name, thin, archiver) {
+            previous = None;
             field.extend_from_slice(e.name);
             field.push(b'/');
         } else {
             if e.name.contains(&b'\n') || e.name.contains(&0) {
                 return Err(WriteError::BadName { member: i });
             }
-            let at = match seen.get(e.name) {
-                Some(&at) if !thin && archiver == Archiver::LlvmAr => at,
+            // (GNU `ar`, thin: a name the member before has too is in `//`
+            // once, F54a.)
+            let repeated = previous
+                .filter(|(n, _)| thin && archiver == Archiver::GnuAr && *n == e.name)
+                .map(|(_, at)| at);
+            let at = match (repeated, seen.get(e.name)) {
+                (Some(at), _) => at,
+                (None, Some(&at)) if !thin && archiver == Archiver::LlvmAr => at,
                 _ => {
                     let at = long.len() as u64;
                     long.extend_from_slice(e.name);
@@ -71,6 +81,7 @@ pub(super) fn layout(
                     at
                 }
             };
+            previous = Some((e.name, at));
             field.push(b'/');
             decimal(&mut field, at);
             if let Some(o) = e.origin.filter(|_| thin) {

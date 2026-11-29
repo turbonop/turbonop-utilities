@@ -501,6 +501,7 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
         None => Vec::new(),
     };
     let mut verbose = String::new();
+    let mut first_named: Option<usize> = None;
     match c.op {
         Operation::Delete => {
             for n in &c.members {
@@ -560,22 +561,27 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
             let at = anchor(c, &list).unwrap_or(list.len());
             list.splice(at..at, go);
         }
-        Operation::Quick if !c.s => {
-            let mut added = Vec::new();
-            for f in &c.members {
-                added.extend(new_items(r, c, f, thin)?);
-                if c.verbose {
-                    verbose.push_str(&format!("a - {f}\n"));
-                }
-            }
-            let at = anchor(c, &list).unwrap_or(list.len());
-            list.splice(at..at, added);
-        }
         _ => {
-            // `r`, and `qs` (C50).
-            let mut placed: Vec<Item> = Vec::new();
+            // `q`, `r`, and `qs` (C50). Each file named is matched only
+            // against the archive's own members not replaced yet in this
+            // run (C107); one placed by `a`, `b`, or `i` goes right after
+            // or before the anchor as it then stands (C108).
+            let replace = c.op != Operation::Quick || c.s;
+            let mut matchable = vec![true; list.len()];
+            let mut named = vec![false; list.len()];
             let relpos = c.relpos.as_deref().map(|p| key(c, p).to_string());
             let anchored = relpos.is_some() && anchor(c, &list).is_some();
+            let place = |list: &mut Vec<Item>,
+                         matchable: &mut Vec<bool>,
+                         named: &mut Vec<bool>,
+                         items: Vec<Item>| {
+                for item in items {
+                    let at = anchor(c, list).unwrap_or(list.len());
+                    list.insert(at, item);
+                    matchable.insert(at, false);
+                    named.insert(at, true);
+                }
+            };
             for f in &c.members {
                 let k = if c.truncate {
                     truncated(key(c, f))
@@ -583,9 +589,13 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
                     key(c, f).to_string()
                 };
                 // (With `f`, names compare truncated, C57.)
-                let at = list
-                    .iter()
-                    .position(|m| m.name == k || (c.truncate && truncated(&m.name) == k));
+                let at = if replace {
+                    list.iter().enumerate().position(|(i, m)| {
+                        matchable[i] && (m.name == k || (c.truncate && truncated(&m.name) == k))
+                    })
+                } else {
+                    None
+                };
                 if c.update
                     && let Some(i) = at
                     && mtime(r, f) <= run::strtoll(std::str::from_utf8(list[i].fields.date()).unwrap_or("0"))
@@ -594,7 +604,7 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
                     input(r, f)?;
                     continue;
                 }
-                let mut items = new_items(r, c, f, thin)?;
+                let items = new_items(r, c, f, thin)?;
                 match at {
                     Some(i) => {
                         if c.verbose {
@@ -603,9 +613,14 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
                         let is_anchor = relpos.as_deref() == Some(list[i].name.as_str());
                         if anchored && !is_anchor {
                             list.remove(i);
-                            placed.append(&mut items);
+                            matchable.remove(i);
+                            named.remove(i);
+                            place(&mut list, &mut matchable, &mut named, items);
                         } else {
+                            let n = items.len();
                             list.splice(i..=i, items);
+                            matchable.splice(i..=i, std::iter::repeat_n(false, n));
+                            named.splice(i..=i, std::iter::repeat_n(true, n));
                         }
                     }
                     None => {
@@ -613,17 +628,17 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
                             verbose.push_str(&format!("a - {f}\n"));
                         }
                         if anchored {
-                            placed.append(&mut items);
+                            place(&mut list, &mut matchable, &mut named, items);
                         } else {
-                            list.append(&mut items);
+                            let n = items.len();
+                            list.extend(items);
+                            matchable.extend(std::iter::repeat_n(false, n));
+                            named.extend(std::iter::repeat_n(true, n));
                         }
                     }
                 }
             }
-            if anchored {
-                let at = anchor(c, &list).unwrap_or(list.len());
-                list.splice(at..at, placed);
-            }
+            first_named = named.iter().position(|&n| n);
         }
     }
     // (Rewritten, names lose their directories without `P`, C56.)
@@ -638,11 +653,18 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
         }
     }
     if let Some(text) = &c.libdeps {
-        list.retain(|m| m.name != "__.LIBDEP");
+        // (In place of one there; else after the first file named, C109.)
+        let at = match list.iter().position(|m| m.name == "__.LIBDEP") {
+            Some(i) => {
+                list.remove(i);
+                i
+            }
+            None => first_named.map_or(list.len(), |i| i + 1),
+        };
         let mut data = text.as_bytes().to_vec();
         data.push(0);
         let size = data.len() as u64;
-        list.push(Item {
+        list.insert(at, Item {
             name: "__.LIBDEP".into(),
             origin: None,
             fields: run::deterministic_fields(),

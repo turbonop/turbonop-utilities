@@ -775,6 +775,16 @@ fn f54_f55_thin() {
     assert_eq!(ms[3].header_offset - ms[2].header_offset, 60);
     assert_eq!(&bytes[ms[2].header_offset as usize..][..16], b"/0              ");
     assert_eq!(ar.symbols()[0].member, ms[2].header_offset);
+    // F54a: GNU ar writes a name the member before has once; llvm-ar each
+    // time.
+    let twice = [entries[0], entries[0]];
+    o.archiver = GNU;
+    let g = layout(&twice, None, &o).unwrap().to_vec(|_| &[]);
+    assert_eq!(&g[8 + 60..8 + 60 + 8], b"../a.o/\n");
+    assert_eq!(Archive::parse(&g).unwrap().members().count(), 3);
+    o.archiver = LLVM;
+    let l = layout(&twice, None, &o).unwrap().to_vec(|_| &[]);
+    assert_eq!(l.len(), g.len() + 8);
     // F56: a regular archive's member.
     let nested = [Entry {
         name: b"r.a",

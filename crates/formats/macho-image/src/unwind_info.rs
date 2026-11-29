@@ -7,7 +7,9 @@
 //! 24-bit offset from the page's first function and an 8-bit index into
 //! the common encodings or the page's own). Function offsets are from the
 //! image's base (its `__TEXT` segment). Malformed data gives `None` or
-//! fewer entries, never a panic.
+//! fewer entries, never a panic. The one parser of the table:
+//! [`ImageFile::unwind_info`](crate::ImageFile::unwind_info) gives an
+//! image's.
 
 use alloc::vec::Vec;
 
@@ -28,6 +30,17 @@ pub struct Entry {
     /// Its start, from the image base.
     pub function: u32,
     pub encoding: u32,
+}
+
+/// A function's entry at its address, with its LSDA's, if the index lists
+/// one (see [`UnwindInfo::functions`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FunctionEntry {
+    /// Its start's address.
+    pub address: u64,
+    pub encoding: u32,
+    /// Its LSDA's address.
+    pub lsda: Option<u64>,
 }
 
 /// The entry for an address, and where its function (as the index sees
@@ -189,6 +202,21 @@ impl<'d> UnwindInfo<'d> {
         out
     }
 
+    /// Every entry, in order, at its address (the image's base, `base`,
+    /// added), with its LSDA's.
+    pub fn functions(&self, base: u64) -> Vec<FunctionEntry> {
+        self.entries()
+            .into_iter()
+            .map(|e| FunctionEntry {
+                address: base.wrapping_add(u64::from(e.function)),
+                encoding: e.encoding,
+                lsda: self
+                    .lsda(e.function)
+                    .map(|l| base.wrapping_add(u64::from(l))),
+            })
+            .collect()
+    }
+
     /// The entry covering `function_offset` (from the image base).
     pub fn lookup(&self, function_offset: u32) -> Option<Found> {
         let pages = self.index.1.checked_sub(1)?;
@@ -248,6 +276,22 @@ impl<'d> UnwindInfo<'d> {
             }
         }
         None
+    }
+}
+
+impl<'d> crate::ImageFile<'d> {
+    /// The compact unwind information (`__TEXT,__unwind_info`), if the
+    /// image has it (version 1).
+    pub fn unwind_info(&self) -> Option<UnwindInfo<'d>> {
+        let s = self
+            .sections()
+            .iter()
+            .find(|s| s.segname == b"__TEXT" && s.sectname == b"__unwind_info")?;
+        let start = s.offset as usize;
+        let data = self
+            .data()
+            .get(start..start.checked_add(usize::try_from(s.size).ok()?)?)?;
+        UnwindInfo::parse(data, self.endian())
     }
 }
 

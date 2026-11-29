@@ -612,8 +612,8 @@ fn macho_details(m: &turbonop_macho_image::ImageFile<'_>) -> Vec<String> {
     if let Some(u) = m.unwind_info() {
         out.push(format!(
             "compact unwind: {} entries, {} personalities",
-            u.entries.len(),
-            u.personalities.len()
+            u.entries().len(),
+            u.personalities().count()
         ));
     }
     if let Some(sig) = m.code_signature() {

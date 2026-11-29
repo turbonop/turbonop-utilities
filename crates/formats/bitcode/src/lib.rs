@@ -52,7 +52,7 @@ pub use function::{Call, Callee, FunctionBody, Instruction, Opcode, Operand};
 pub use ir::{
     Alias, AliasKind, Attribute, AttributeGroup, Bitcode, Comdat, Constant, ConstantKind,
     DllStorage, Function, GlobalVar, Identification, Linkage, Module, ThreadLocal, UnnamedAddr,
-    ValueRef, Visibility,
+    ValueRef, Visibility, read_symtab,
 };
 pub use metadata::{CompileUnit, DiFile, Metadata, MetadataNode, MetadataView, Subprogram};
 pub use symtab::{Symtab, SymtabComdat, SymtabModule, SymtabSymbol};

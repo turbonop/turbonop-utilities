@@ -86,7 +86,7 @@ fn computed_index<'a>(
             Ok(s) => {
                 objects |= s.object;
                 out.extend(s.symbols.into_iter().map(|name| IndexSymbol {
-                    name: name.into(),
+                    name,
                     member: i as u32,
                 }));
             }

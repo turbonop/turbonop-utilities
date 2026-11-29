@@ -22,7 +22,9 @@
 //! fewer (or stranger) members, never a panic.
 //!
 //! [`write`] writes the Microsoft dialect as `lib.exe` and `llvm-lib` do,
-//! and [`symbols`] computes the symbols they index for each member.
+//! and [`symbols`] computes the symbols they index for each member;
+//! [`unix`] writes the GNU, BSD, and Darwin dialects (and `llvm-ar`'s
+//! COFF one) as GNU `ar` and `llvm-ar` do, and computes their indexes.
 
 #![no_std]
 #![warn(missing_docs)]

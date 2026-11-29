@@ -1,0 +1,18 @@
+[package]
+name = "turbonop-coff"
+description = "COFF's definitions (machines, flags, storage classes, COMDAT selections, relocation types), its on-disk structures, and zero-copy reading of what PE images and COFF objects share"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-core.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

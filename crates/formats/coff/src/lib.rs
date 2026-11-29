@@ -1,0 +1,47 @@
+//! COFF, the format of PE images and of COFF objects: what the two kinds
+//! of file share.
+//!
+//! - Its definitions, once each and complete: the [`Machine`], the
+//!   [`file_characteristics`] and [`section_characteristics`] flags, the
+//!   [`StorageClass`] of symbols, [`ComdatSelection`]s, [`symbol_type`],
+//!   [`weak_search`], and the [`relocation`] types of each machine.
+//! - Its on-disk structures ([`raw`]): the file header, the big-obj
+//!   header, section headers, symbol records, relocations, and line
+//!   numbers.
+//! - Zero-copy reading of the parts both kinds have ([`Coff`]): the
+//!   section table, the [`SymbolTable`] and [`StringTable`], and
+//!   relocations.
+//! - Which kind of file a file is ([`file_kind`]), from its signatures
+//!   alone, for code that takes either an image or an object.
+//!
+//! Images are read by `turbonop-pe-image` (`ImageFile`), objects by
+//! `turbonop-coff-object` (`ObjectFile`, and the editable `Object`); both
+//! build on this crate.
+//!
+//! The definitions are the PE format specification's (Microsoft's "PE
+//! Format"), with the values `winnt.h` adds; the relocation names are
+//! dumpbin's.
+
+#![no_std]
+
+#[cfg(test)]
+use turbonop_global_alloc as _;
+
+extern crate alloc;
+
+mod coff;
+mod definitions;
+mod kind;
+mod machine;
+pub mod raw;
+pub mod relocation;
+mod symbols;
+
+pub use coff::Coff;
+pub use definitions::{
+    ComdatSelection, StorageClass, file_characteristics, section_characteristics, symbol_type,
+    weak_search,
+};
+pub use kind::{BIGOBJ_CLASS_ID, FileKind, LTCG_CLASS_ID, file_kind};
+pub use machine::Machine;
+pub use symbols::{CoffSymbol, SectionDefinition, StringTable, SymbolTable};

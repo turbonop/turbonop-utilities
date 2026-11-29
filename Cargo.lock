@@ -898,6 +898,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-coff"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
+]
+
+[[package]]
 name = "turbonop-coff-object"
 version = "0.0.7"
 dependencies = [

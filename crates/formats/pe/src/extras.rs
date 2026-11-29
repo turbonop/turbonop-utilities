@@ -16,14 +16,13 @@ use crate::consts::directory;
 /// The most entries any of these lists has.
 const MAX_ENTRIES: usize = 1 << 16;
 
+// Reads at file offsets (`u64`s, which may not fit the host).
 fn u16_at(data: &[u8], at: u64) -> Option<u16> {
-    let b = bytes_at(data, at, 2).ok()?;
-    Some(u16::from_le_bytes([b[0], b[1]]))
+    turbonop_core::u16_le_at(data, usize::try_from(at).ok()?)
 }
 
 fn u32_at(data: &[u8], at: u64) -> Option<u32> {
-    let b = bytes_at(data, at, 4).ok()?;
-    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    turbonop_core::u32_le_at(data, usize::try_from(at).ok()?)
 }
 
 /// One tool's record in the Rich header: its product (`@comp.id`'s high

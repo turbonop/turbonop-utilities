@@ -230,50 +230,39 @@ pub fn write(trace: &Trace, source: Source) -> Vec<u8> {
     w.out
 }
 
-struct Reader<'a> {
-    data: &'a [u8],
-    pos: usize,
+/// The index's reader: turbonop-core's, with each read's error naming what
+/// it read.
+struct Reader<'a>(turbonop_core::Reader<'a>);
+
+/// `r`, its error naming `what`.
+fn named<T>(r: Result<T>, what: &'static str) -> Result<T> {
+    r.map_err(|e| Error { what, ..e })
 }
 
 impl<'a> Reader<'a> {
     fn err(&self, kind: ErrorKind, what: &'static str) -> Error {
-        Error::new(kind, self.pos as u64, what)
+        Error::new(kind, self.0.offset(), what)
     }
     fn bytes(&mut self, n: usize, what: &'static str) -> Result<&'a [u8]> {
-        let end = self
-            .pos
-            .checked_add(n)
-            .filter(|&e| e <= self.data.len())
-            .ok_or(self.err(ErrorKind::Truncated, what))?;
-        let b = &self.data[self.pos..end];
-        self.pos = end;
-        Ok(b)
+        named(self.0.bytes(n), what)
     }
     fn u8(&mut self) -> Result<u8> {
-        Ok(self.bytes(1, "u8")?[0])
+        named(self.0.u8(), "u8")
     }
     fn u16(&mut self) -> Result<u16> {
-        let b = self.bytes(2, "u16")?;
-        Ok(u16::from_le_bytes([b[0], b[1]]))
+        named(self.0.u16_le(), "u16")
     }
     fn u32(&mut self) -> Result<u32> {
-        let b = self.bytes(4, "u32")?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        named(self.0.u32_le(), "u32")
     }
     fn u64(&mut self) -> Result<u64> {
-        let b = self.bytes(8, "u64")?;
-        let mut a = [0u8; 8];
-        a.copy_from_slice(b);
-        Ok(u64::from_le_bytes(a))
+        named(self.0.u64_le(), "u64")
     }
     fn i64(&mut self) -> Result<i64> {
-        let b = self.bytes(8, "i64")?;
-        let mut a = [0u8; 8];
-        a.copy_from_slice(b);
-        Ok(i64::from_le_bytes(a))
+        named(self.0.i64_le(), "i64")
     }
     fn i8(&mut self) -> Result<i8> {
-        Ok(i8::from_le_bytes([self.u8()?]))
+        named(self.0.i8(), "u8")
     }
     /// A count of items at least `item` bytes each, which must fit in what
     /// is left (so a hostile count can't make us allocate).
@@ -281,7 +270,7 @@ impl<'a> Reader<'a> {
         let n = self.u64()?;
         let n = usize::try_from(n).map_err(|_| self.err(ErrorKind::Overflow, what))?;
         if n.checked_mul(item.max(1))
-            .is_none_or(|b| b > self.data.len() - self.pos)
+            .is_none_or(|b| b > self.0.remaining().len())
         {
             return Err(self.err(ErrorKind::Malformed, what));
         }
@@ -323,7 +312,7 @@ impl<'a> Reader<'a> {
 /// Reads an index, checking it was built from `source` (if given) and that
 /// it is consistent.
 pub fn read(data: &[u8], source: Option<Source>) -> Result<Trace> {
-    let mut r = Reader { data, pos: 0 };
+    let mut r = Reader(turbonop_core::Reader::new(data));
     if r.bytes(8, "magic")? != MAGIC {
         return Err(Error::new(ErrorKind::BadMagic, 0, "index magic"));
     }
@@ -521,7 +510,7 @@ pub fn read(data: &[u8], source: Option<Source>) -> Result<Trace> {
         }
         trace.buffers.push(b);
     }
-    if r.pos != data.len() {
+    if !r.0.is_empty() {
         return Err(r.err(ErrorKind::Malformed, "trailing data"));
     }
     trace.stacks = StackStore::from_nodes(parents, frames)

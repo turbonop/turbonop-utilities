@@ -62,11 +62,7 @@ const MAX_WORDS: u64 = 255;
 
 impl Exidx<'_> {
     fn word(&self, at: usize) -> Option<u32> {
-        let b: [u8; 4] = self.data.get(at..at.checked_add(4)?)?.try_into().ok()?;
-        Some(match self.endian {
-            Endian::Little => u32::from_le_bytes(b),
-            Endian::Big => u32::from_be_bytes(b),
-        })
+        turbonop_core::u32_at(self.data, at, self.endian)
     }
 
     pub fn len(&self) -> usize {

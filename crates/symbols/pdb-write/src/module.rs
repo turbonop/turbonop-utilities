@@ -41,8 +41,10 @@ fn has_next(kind: u16) -> bool {
     )
 }
 
+/// The little-endian `u16` at `b[o..]`, which the caller has checked is
+/// there.
 fn u16_at(b: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([b[o], b[o + 1]])
+    turbonop_core::u16_le_at(b, o).expect("a u16 in bounds")
 }
 
 fn put32(b: &mut [u8], o: usize, v: u32) {

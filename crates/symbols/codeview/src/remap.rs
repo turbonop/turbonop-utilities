@@ -124,8 +124,10 @@ impl From<c13::Error> for Error {
     }
 }
 
+/// The little-endian `u32` at `buf[at..]`, which the caller has checked is
+/// there.
 fn read(buf: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]])
+    turbonop_core::u32_le_at(buf, at).expect("a u32 in bounds")
 }
 
 fn write(buf: &mut [u8], at: usize, v: u32) {

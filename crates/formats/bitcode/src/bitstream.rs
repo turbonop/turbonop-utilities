@@ -17,7 +17,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use turbonop_core::{Error, ErrorKind, Result};
+use turbonop_core::{Error, ErrorKind, Result, u32_le_at};
 
 use crate::tables::{
     BLOCKINFO_BLOCK_ID, BLOCKINFO_CODE_BLOCKNAME, BLOCKINFO_CODE_SETBID,
@@ -762,14 +762,9 @@ pub struct Stream<'d> {
     pub kind: StreamKind,
 }
 
-fn le32(data: &[u8], at: usize) -> Option<u32> {
-    let b = data.get(at..at + 4)?;
-    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-}
-
 /// Whether `data` starts like LLVM IR bitcode (bare or wrapped).
 pub fn is_bitcode(data: &[u8]) -> bool {
-    data.starts_with(b"BC\xC0\xDE") || le32(data, 0) == Some(WRAPPER_MAGIC)
+    data.starts_with(b"BC\xC0\xDE") || u32_le_at(data, 0) == Some(WRAPPER_MAGIC)
 }
 
 impl<'d> Stream<'d> {
@@ -779,9 +774,10 @@ impl<'d> Stream<'d> {
         let mut wrapper = None;
         let mut bytes = data;
         let mut offset = 0u64;
-        if le32(data, 0) == Some(WRAPPER_MAGIC) {
-            let field =
-                |at| le32(data, at).ok_or(Error::new(ErrorKind::Truncated, 0, "bitcode wrapper"));
+        if u32_le_at(data, 0) == Some(WRAPPER_MAGIC) {
+            let field = |at| {
+                u32_le_at(data, at).ok_or(Error::new(ErrorKind::Truncated, 0, "bitcode wrapper"))
+            };
             let w = Wrapper {
                 magic: WRAPPER_MAGIC,
                 version: field(4)?,

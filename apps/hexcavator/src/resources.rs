@@ -607,7 +607,7 @@ fn note(
     endian: turbonop_core::Endian,
     class: turbonop_elf::Class,
 ) -> (String, Vec<(String, String)>) {
-    let w = |i: usize| word(desc, i, endian);
+    let w = |i: usize| turbonop_core::u32_at(desc, i, endian);
     match (owner, kind) {
         ("GNU", 3) => (
             "GNU build ID".into(),
@@ -663,14 +663,6 @@ fn note(
     }
 }
 
-fn word(data: &[u8], at: usize, endian: turbonop_core::Endian) -> Option<u32> {
-    let b: [u8; 4] = data.get(at..at.checked_add(4)?)?.try_into().ok()?;
-    Some(match endian {
-        turbonop_core::Endian::Little => u32::from_le_bytes(b),
-        turbonop_core::Endian::Big => u32::from_be_bytes(b),
-    })
-}
-
 /// A GNU property note's properties (each a type, a size, and its data,
 /// aligned to the class's word): the ones a hardened build sets, named.
 fn properties(
@@ -703,7 +695,10 @@ fn properties(
     let mut out = Vec::new();
     let mut at = 0usize;
     while out.len() < 64 {
-        let (Some(kind), Some(size)) = (word(desc, at, endian), word(desc, at + 4, endian)) else {
+        let (Some(kind), Some(size)) = (
+            turbonop_core::u32_at(desc, at, endian),
+            turbonop_core::u32_at(desc, at + 4, endian),
+        ) else {
             break;
         };
         let start = at + 8;
@@ -713,7 +708,7 @@ fn properties(
         else {
             break;
         };
-        let x = word(desc, start, endian).unwrap_or(0);
+        let x = turbonop_core::u32_at(desc, start, endian).unwrap_or(0);
         let entry = match kind {
             0xC000_0000 => (
                 "AArch64 features".to_string(),

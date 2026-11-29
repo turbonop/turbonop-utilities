@@ -13,6 +13,8 @@
 //! `llvm-ar` (`localtime_r` without `tzset`); past `posixrules`' last
 //! transition, that zone's own rule and offsets (C76).
 
+use turbonop_core::{i32_be_at, i64_be_at};
+
 /// Which C library call the dates are converted with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -71,7 +73,11 @@ struct Zone {
 
 /// Reads a TZif file.
 fn zone(b: &[u8]) -> Option<Zone> {
-    let count = |at: usize| be32(b, at).and_then(|v| usize::try_from(v).ok());
+    let count = |at: usize| {
+        i32_be_at(b, at)
+            .map(i64::from)
+            .and_then(|v| usize::try_from(v).ok())
+    };
     let header = |at: usize| -> Option<[usize; 6]> {
         Some([
             count(at + 20)?,
@@ -98,9 +104,9 @@ fn zone(b: &[u8]) -> Option<Zone> {
     let w = if wide { 8 } else { 4 };
     let at_time = |i: usize| {
         if wide {
-            be64(b, start + i * 8)
+            i64_be_at(b, start + i * 8)
         } else {
-            be32(b, start + i * 4)
+            i32_be_at(b, start + i * 4).map(i64::from)
         }
     };
     let index_at = start + times * w;
@@ -118,7 +124,7 @@ fn zone(b: &[u8]) -> Option<Zone> {
     }
     for k in 0..types {
         z.types.push((
-            be32(b, types_at + k * 6)?,
+            i32_be_at(b, types_at + k * 6).map(i64::from)?,
             *b.get(types_at + k * 6 + 4)? != 0,
         ));
     }
@@ -167,16 +173,6 @@ fn posixrules(b: &[u8], rule: &Rule, t: i64, call: Call) -> Option<i64> {
         }
     }
     Some(rule.std)
-}
-
-fn be32(b: &[u8], at: usize) -> Option<i64> {
-    Some(i64::from(i32::from_be_bytes(
-        b.get(at..at + 4)?.try_into().ok()?,
-    )))
-}
-
-fn be64(b: &[u8], at: usize) -> Option<i64> {
-    Some(i64::from_be_bytes(b.get(at..at + 8)?.try_into().ok()?))
 }
 
 /// A TZif file's offset at `t`.

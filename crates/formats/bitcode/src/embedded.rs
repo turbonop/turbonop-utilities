@@ -12,6 +12,7 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use turbonop_coff::{Kind, Object, SectionData};
+use turbonop_core::{u16_le_at, u32_le_at};
 use turbonop_elf::ElfFile;
 use turbonop_macho::MachO;
 
@@ -61,16 +62,6 @@ const COMMAND_SECTION: &[u8] = b".llvmcmd";
 const COFF_MACHINES: &[u16] = &[
     0x014C, 0x8664, 0xAA64, 0x01C4, 0xA641, 0xA64E, 0x01C0, 0x0200, 0x5032, 0x5064, 0x5128,
 ];
-
-fn le16(data: &[u8], at: usize) -> Option<u16> {
-    let b = data.get(at..at + 2)?;
-    Some(u16::from_le_bytes([b[0], b[1]]))
-}
-
-fn le32(data: &[u8], at: usize) -> Option<u32> {
-    let b = data.get(at..at + 4)?;
-    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-}
 
 /// A regular archive's files (its tables left out): each one's name (GNU's
 /// `name/`, `/<offset>` into `//`, or BSD's `#1/<length>`), where its data
@@ -150,9 +141,9 @@ pub fn split(data: &[u8]) -> Vec<(usize, &[u8])> {
         if !is_bitcode(rest) {
             break;
         }
-        let len = if le32(rest, 0) == Some(WRAPPER_MAGIC) {
+        let len = if u32_le_at(rest, 0) == Some(WRAPPER_MAGIC) {
             // A wrapper says where its bitcode ends.
-            match (le32(rest, 8), le32(rest, 12)) {
+            match (u32_le_at(rest, 8), u32_le_at(rest, 12)) {
                 (Some(o), Some(s)) => (o as usize).saturating_add(s as usize).min(rest.len()),
                 _ => rest.len(),
             }
@@ -345,8 +336,8 @@ impl<'d> Finder<'d> {
         let coff = match turbonop_coff::kind(data) {
             Some(Kind::BigObj) => true,
             Some(Kind::Regular) => {
-                le16(data, 0).is_some_and(|m| COFF_MACHINES.contains(&m))
-                    && le16(data, 16) == Some(0)
+                u16_le_at(data, 0).is_some_and(|m| COFF_MACHINES.contains(&m))
+                    && u16_le_at(data, 16) == Some(0)
             }
             _ => false,
         };

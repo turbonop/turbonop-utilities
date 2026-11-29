@@ -146,22 +146,15 @@ impl<'d> Side<'d> {
     }
 
     fn u16_at(&self, off: usize) -> Option<u16> {
-        self.data
-            .get(off..off + 2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        turbonop_core::u16_le_at(self.data, off)
     }
 
     fn u32_at(&self, off: usize) -> Option<u32> {
-        self.data
-            .get(off..off + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        turbonop_core::u32_le_at(self.data, off)
     }
 
     fn u64_at(&self, off: usize) -> Option<u64> {
-        self.data
-            .get(off..off + 8)
-            .and_then(|b| b.try_into().ok())
-            .map(u64::from_le_bytes)
+        turbonop_core::u64_le_at(self.data, off)
     }
 
     fn value(&self, off: usize, width: u8) -> Option<u64> {

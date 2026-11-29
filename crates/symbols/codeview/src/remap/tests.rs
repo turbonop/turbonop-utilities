@@ -20,7 +20,7 @@ impl Remap for Shift {
 }
 
 fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+    turbonop_core::u32_le_at(b, at).unwrap()
 }
 
 #[test]

@@ -27,27 +27,15 @@ impl Fields<'_> {
     }
 
     pub fn u16(&self, at: u64) -> Option<u16> {
-        let b = self.bytes(at)?;
-        Some(match self.endian {
-            Endian::Little => u16::from_le_bytes(b),
-            Endian::Big => u16::from_be_bytes(b),
-        })
+        turbonop_core::u16_at(self.data, usize::try_from(at).ok()?, self.endian)
     }
 
     pub fn u32(&self, at: u64) -> Option<u32> {
-        let b = self.bytes(at)?;
-        Some(match self.endian {
-            Endian::Little => u32::from_le_bytes(b),
-            Endian::Big => u32::from_be_bytes(b),
-        })
+        turbonop_core::u32_at(self.data, usize::try_from(at).ok()?, self.endian)
     }
 
     pub fn u64(&self, at: u64) -> Option<u64> {
-        let b = self.bytes(at)?;
-        Some(match self.endian {
-            Endian::Little => u64::from_le_bytes(b),
-            Endian::Big => u64::from_be_bytes(b),
-        })
+        turbonop_core::u64_at(self.data, usize::try_from(at).ok()?, self.endian)
     }
 
     /// A class-sized word.

@@ -327,9 +327,7 @@ pub struct VolatileMetadata<'data> {
 
 impl<'data> VolatileMetadata<'data> {
     fn u32_at(&self, offset: usize) -> u32 {
-        self.data
-            .get(offset..offset + 4)
-            .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
+        turbonop_core::u32_le_at(self.data, offset).unwrap_or(0)
     }
 
     pub fn size(&self) -> u32 {
@@ -623,9 +621,7 @@ pub struct EnclaveImport<'data> {
 
 impl<'data> EnclaveConfig<'data> {
     fn u32_at(&self, offset: usize) -> u32 {
-        self.data
-            .get(offset..offset + 4)
-            .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
+        turbonop_core::u32_le_at(self.data, offset).unwrap_or(0)
     }
 
     pub fn size(&self) -> u32 {

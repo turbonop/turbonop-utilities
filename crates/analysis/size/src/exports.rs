@@ -329,12 +329,7 @@ fn macho_exports<'d>(m: &turbonop_macho::MachO<'d>) -> Option<Exports<'d>> {
 }
 
 fn read32(m: &turbonop_macho::MachO<'_>, d: &[u8], at: usize) -> Option<u32> {
-    let b: [u8; 4] = d.get(at..at + 4)?.try_into().ok()?;
-    Some(if m.header().endian == turbonop_core::Endian::Big {
-        u32::from_be_bytes(b)
-    } else {
-        u32::from_le_bytes(b)
-    })
+    turbonop_core::u32_at(d, at, m.header().endian)
 }
 
 /// What importers import of an image: the names the executables and

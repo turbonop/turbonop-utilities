@@ -27,8 +27,17 @@
 //! input gives an error or less, never a panic: every read is
 //! bounds-checked. Function bodies are decoded on every core.
 //!
-//! The record codes and names come from LLVM's headers and
-//! llvm-bcanalyzer (see `tables` and LICENSE-LLVM).
+//! # Provenance
+//!
+//! The record codes, names, and attribute spellings are generated from
+//! LLVM's headers and sources (`tables`, by `tools/bitcode/tables.py`).
+//! The reader follows LLVM's: the bitstream as `BitstreamReader.cpp`
+//! reads it, linkages as `BitcodeReader.cpp`'s `getDecodedLinkage`
+//! decodes them, metadata numbered as `MetadataLoader.cpp` numbers it,
+//! names as `AsmWriter.cpp` writes them, and the symbol table as
+//! `IRSymtab.cpp` lays it out; and `dump` writes llvm-bcanalyzer's text.
+//! All as of LLVM 24 (llvm-project `c74b358f44c3`) (Apache License 2.0
+//! with LLVM Exceptions: see LICENSE-LLVM).
 
 #![warn(missing_docs)]
 

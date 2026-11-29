@@ -341,6 +341,77 @@ Then, and in parallel where they don't touch the same files:
   compile (a clean build's longest crate): a denser encoding (packed
   bytes, read by accessors) should be measured.
 
+## Formats alike
+
+Every format family read and edited the same way, so that tools are
+written once over any of them (the review of 2026-11-28; the checklist
+is docs/architecture-review.md). Each family is two crates: a **reader**
+(zero-copy, every kind of file the family has, and the spec's
+definitions) and a **model** (read, modify, write; objects and images),
+which takes its definitions from the reader. The families: COFF/PE
+(name to choose: `coff`, as LLVM's, or `pe`, as Microsoft's spec),
+ELF, Mach-O, and WebAssembly (a reader; a model later). In this order:
+
+1. **Provenance.** Every port of another project's code, every table
+   generated from its sources, and every copied file annotated (what,
+   from where, which version, which license), with the license file in
+   the crate and an entry in THIRD_PARTY_NOTICES.md: bitcode's tables
+   (no LLVM version, no notice), the three ports of LLVM's
+   `StringTableBuilder`, CREL, `MachObjectWriter`'s layout, moduledef's
+   LLVM dialect.
+2. **Base primitives** in `turbonop-core`: a field reader for either
+   byte order (eight crates have their own), LEB128 (15 copies), CRC-32
+   (three, byte at a time; slicing-by-8), and one tail-merged string
+   table builder (three, one of them parallel).
+3. **Families, two crates each.** The model crates renamed for their
+   family (`turbonop-coff` the COFF model today, `turbonop-elf-object`,
+   `turbonop-macho-object`), their definitions from their readers (the
+   COFF constants are in pe and coff both, and differ: pe's
+   `storage_class` has four values, `comdat_select` lacks `NEWEST`;
+   elf-object's `SHN_*` are `u32`, elf's `u16`). Typed machines (one
+   `Machine` per family with its name and `Arch`), replacing six
+   mappings above formats. Dialects and formats peers in every crate
+   (archive's MSVC dialect is its top level, the others `unix/`; fold's
+   and verify's COFF are their top level beside `elf/` and `macho/`).
+4. **Readers alike.** One shape: `parse`, sections as slices, tables
+   decoded once at parse (`Image::bytes_at` rebuilds every section
+   header per call, `MachO::command` all load commands), kinds as
+   enums, one error rule (`Result` for structure, `Option` for absent).
+   One parser per table (ELF's EXIDX and Mach-O's compact unwind have
+   two each; CodeView records three). A universal file's slice passed
+   in, not global state chosen by name (`set_preferred_arch`).
+   `Image` exhaustive, so that a new format is a compile error where
+   it's matched.
+5. **`turbonop-image` the whole common view.** What tools take from
+   `.pe()`/`.elf()`/`.macho()` for common concepts (about 45 sites):
+   section contents and sections by name, exports, imports and needed
+   libraries, initializers and TLS, unwind tables, relocations, load
+   layout, code identity, the symbol-name prefix (`macho().is_some()`
+   stands in for "names have a leading underscore" in five places);
+   `turbonop-deps` on `Image` (it has its own `Format` and detection,
+   and re-parses per call).
+6. **Models alike.** One edit rule (a removed section that a kept symbol
+   needs: COFF refuses, ELF makes the symbol undefined), one error
+   model, typed ids, an `Object` trait; then one fold driver over it
+   (fold's three are 10.3k, 2.7k, and 5.1k lines, with `Pull`,
+   `Input`, `Options` three times), and COFF's fold units found once.
+   Then images in the models.
+7. **Archives a container.** `turbonop-archive` reads and writes members
+   and each dialect's index (COFF, GNU, BSD/Darwin, peers) given the
+   index's symbols; a crate above the readers reads members' symbols.
+   ARM64EC's name mangling to the COFF family; bitcode's embedded-object
+   search above the object crates.
+8. **Names.** "Image" (three meanings), "kind" (five), `addr` and
+   `address`, `reloc` and `relocs`, `get_str`, abbreviations in public
+   fields; no aliases on re-export.
+9. **Evidence.** Fuzz targets for the models (parse, and the
+   read-write round trip), archive's writers, and moduledef; checked-in
+   golden fixtures for the ELF and Mach-O models (their oracle is the
+   private corpus); each crate's documentation naming its oracle and
+   what it leaves out.
+10. **Test layout.** No directory that holds only a `tests.rs`: public
+    API tests in `tests/`, private ones inline or in a sibling file.
+
 ## Managed and other non-native binaries
 
 Binary analysis and size analysis for code that runs on a virtual

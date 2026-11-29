@@ -67,14 +67,12 @@ pub fn type_server(data: &[u8]) -> Option<([u8; 16], u32, &[u8])> {
     let mut r = Reader::new(t.get(4..)?);
     let len = usize::from(r.u16_le().ok()?);
     let body = r.bytes(len).ok()?;
-    if u16::from_le_bytes([*body.first()?, *body.get(1)?]) != LF_TYPESERVER2 {
-        return None;
-    }
-    let guid: [u8; 16] = body.get(2..18)?.try_into().ok()?;
-    let age = u32::from_le_bytes(body.get(18..22)?.try_into().ok()?);
-    let name = body.get(22..)?;
-    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    Some((guid, age, &name[..end]))
+    let record = turbonop_codeview::TypeRecord {
+        kind: u16::from_le_bytes([*body.first()?, *body.get(1)?]),
+        data: &body[2..],
+    };
+    let server = record.type_server()?;
+    Some((server.guid, server.age, server.name))
 }
 
 /// [`pdb_of`], the types and ids of an object compiled with `/Zi` from

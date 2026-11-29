@@ -87,7 +87,9 @@ impl<'data> DebugEntry<'data> {
     }
 }
 
-/// A CodeView debug record, naming the PDB.
+/// A CodeView debug record (`IMAGE_DEBUG_TYPE_CODEVIEW`'s, or a
+/// minidump module's `CvRecord`), naming the PDB: the one parser of the
+/// record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodeView<'data> {
     /// PDB 7.0 (`RSDS`): a GUID and age.
@@ -103,6 +105,9 @@ pub enum CodeView<'data> {
         age: u32,
         path: &'data [u8],
     },
+    /// An ELF build ID (`LEpB`, Breakpad's and Crashpad's: a minidump's
+    /// module that is an ELF image).
+    Elf { build_id: &'data [u8] },
     /// Some other format, such as `NB09` (embedded CodeView 4).
     Other { signature: [u8; 4] },
 }
@@ -136,6 +141,9 @@ impl<'data> CodeView<'data> {
                     path: path(&mut r),
                 }
             }
+            b"LEpB" => CodeView::Elf {
+                build_id: r.remaining(),
+            },
             _ => CodeView::Other { signature },
         })
     }
@@ -144,7 +152,7 @@ impl<'data> CodeView<'data> {
     pub fn path(&self) -> Option<&'data [u8]> {
         match self {
             CodeView::Rsds { path, .. } | CodeView::Nb10 { path, .. } => Some(path),
-            CodeView::Other { .. } => None,
+            CodeView::Elf { .. } | CodeView::Other { .. } => None,
         }
     }
 }

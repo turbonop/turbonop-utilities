@@ -256,11 +256,11 @@ fn modules() {
     assert_eq!(m[0].version.file_version, [10, 0, 26100, 1]);
     assert_eq!(m[0].version.file_type, 1);
     assert_eq!(
-        m[0].code_view(),
-        Some(CodeView::Pdb70 {
+        m[0].codeview(),
+        Some(CodeView::Rsds {
             guid: [0x11; 16],
             age: 3,
-            name: b"app.pdb"
+            path: b"app.pdb"
         })
     );
     let u = d.unloaded_modules().unwrap();
@@ -375,7 +375,7 @@ fn breakpad_and_crashpad_streams() {
         b"processor : 0\n"
     );
     assert_eq!(
-        d.modules().unwrap()[0].code_view(),
+        d.modules().unwrap()[0].codeview(),
         Some(CodeView::Elf {
             build_id: &[1, 2, 3, 4]
         })
@@ -521,7 +521,7 @@ fn hostile_dumps_never_panic() {
             let _ = Context::parse(t.context, arch);
         }
         for m in d.modules().unwrap_or_default() {
-            let _ = m.code_view();
+            let _ = m.codeview();
         }
         if let Ok(mem) = d.memory() {
             let _ = mem.read(0x2000, &mut [0u8; 16]);

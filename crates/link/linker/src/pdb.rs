@@ -286,10 +286,12 @@ pub fn build(
             // LF_TYPESERVER2: GUID, age, name.
             Some(0x1515) => {
                 let rec = t[0];
-                let name = rec
-                    .get(24..)
-                    .map(|b| &b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())])
-                    .unwrap_or_default();
+                let name = turbonop_codeview::TypeRecord {
+                    kind: 0x1515,
+                    data: rec.get(4..).unwrap_or_default(),
+                }
+                .type_server()
+                .map_or(&[][..], |server| server.name);
                 let key = name.to_ascii_lowercase();
                 let s = match servers.get(&key) {
                     Some(&s) => Some(s),

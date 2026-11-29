@@ -29,6 +29,8 @@ use alloc::vec::Vec;
 
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_core::{u16_le_at, u32_le_at, u64_le_at};
+/// A module's CodeView record (`turbonop-pe-image`'s, the one parser of it).
+pub use turbonop_pe_image::CodeView;
 
 /// Stream types (`MINIDUMP_STREAM_TYPE`, and Breakpad's and Crashpad's).
 pub mod stream {
@@ -765,70 +767,17 @@ pub struct Module<'d> {
     /// Its version resource.
     pub version: FixedFileInfo,
     /// Its CodeView record: how to find its symbols (see
-    /// [`Module::code_view`]).
+    /// [`Module::codeview`]).
     pub cv_record: &'d [u8],
     /// Its miscellaneous debug record (`IMAGE_DEBUG_MISC`; old images).
     pub misc_record: &'d [u8],
 }
 
-/// What a module's CodeView record identifies its symbols by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CodeView<'d> {
-    /// PDB 7.0 (`RSDS`): a GUID, age, and PDB path. (Breakpad and
-    /// Crashpad give Mach-O modules' UUIDs this way, age 0.)
-    Pdb70 {
-        /// The PDB's GUID.
-        guid: [u8; 16],
-        /// Its age.
-        age: u32,
-        /// Its path.
-        name: &'d [u8],
-    },
-    /// PDB 2.0 (`NB10`): a time stamp, age, and path.
-    Pdb20 {
-        /// The PDB's signature (a time stamp).
-        signature: u32,
-        /// Its age.
-        age: u32,
-        /// Its path.
-        name: &'d [u8],
-    },
-    /// An ELF build ID (Breakpad's and Crashpad's `BpEL`).
-    Elf {
-        /// The build ID's bytes.
-        build_id: &'d [u8],
-    },
-    /// Some other signature.
-    Other {
-        /// The record's first four bytes.
-        signature: u32,
-    },
-}
-
 impl<'d> Module<'d> {
-    /// Its CodeView record, decoded.
-    pub fn code_view(&self) -> Option<CodeView<'d>> {
-        let r = self.cv_record;
-        let name = |from: usize| {
-            let rest = r.get(from..).unwrap_or(&[]);
-            &rest[..rest.iter().position(|&b| b == 0).unwrap_or(rest.len())]
-        };
-        Some(match r.get(..4)? {
-            b"RSDS" => CodeView::Pdb70 {
-                guid: r.get(4..20)?.try_into().ok()?,
-                age: u32_le_at(r, 20)?,
-                name: name(24),
-            },
-            b"NB10" => CodeView::Pdb20 {
-                signature: u32_le_at(r, 8)?,
-                age: u32_le_at(r, 12)?,
-                name: name(16),
-            },
-            b"LEpB" => CodeView::Elf { build_id: &r[4..] },
-            _ => CodeView::Other {
-                signature: u32_le_at(r, 0)?,
-            },
-        })
+    /// Its CodeView record, decoded (by `turbonop-pe-image`'s parser of
+    /// the record, with Breakpad's and Crashpad's `LEpB`).
+    pub fn codeview(&self) -> Option<CodeView<'d>> {
+        CodeView::parse(self.cv_record)
     }
 }
 

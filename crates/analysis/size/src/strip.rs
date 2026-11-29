@@ -36,9 +36,9 @@ use turbonop_macho::MachO;
 use turbonop_macho::{FileType, nlist};
 use turbonop_pe_image::ImageFile;
 
-/// `n_desc`'s `REFERENCED_DYNAMICALLY`: a symbol `strip` keeps in an
-/// executable (`__mh_execute_header`).
-const REFERENCED_DYNAMICALLY: u16 = 0x10;
+// (`n_desc`'s `REFERENCED_DYNAMICALLY`: a symbol `strip` keeps in an
+// executable, `__mh_execute_header`.)
+use turbonop_macho::nlist::REFERENCED_DYNAMICALLY;
 
 /// The file ranges, `[start, end)`, sorted and disjoint, that stripping the
 /// file (`data`) removes; empty if it is of a format with nothing to strip.

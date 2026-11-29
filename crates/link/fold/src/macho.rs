@@ -128,12 +128,7 @@ use turbonop_macho_object::{
 
 use crate::hash::H128;
 
-/// `N_WEAK_REF`: an undefined name that may stay undefined.
-pub const N_WEAK_REF: u16 = 0x40;
-/// `N_WEAK_DEF`: a definition the linker may coalesce.
-pub const N_WEAK_DEF: u16 = 0x80;
-/// `N_ALT_ENTRY`: a symbol that doesn't start an atom.
-pub const N_ALT_ENTRY: u16 = 0x200;
+use turbonop_macho::nlist::{N_ALT_ENTRY, N_WEAK_DEF, N_WEAK_REF};
 /// The prefix of anchors' names: `~` sorts after the names compilers make
 /// (`_`, letters, `l`, `L`), so a member's anchors come after its other
 /// undefined names in LLVM's order.

@@ -88,9 +88,7 @@ impl Canon {
 use crate::library::{Options, Pull};
 use crate::report::{Report, show};
 
-const N_WEAK_REF: u16 = 0x40;
-const N_WEAK_DEF: u16 = 0x80;
-const N_ALT_ENTRY: u16 = 0x200;
+use turbonop_macho::nlist::{N_ALT_ENTRY, N_WEAK_DEF, N_WEAK_REF};
 const ANCHOR: &[u8] = b"~turbolib.anchor.";
 
 /// Whether `data` is an archive whose first object is Mach-O.

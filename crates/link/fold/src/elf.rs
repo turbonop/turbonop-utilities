@@ -602,7 +602,14 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
             );
         p.opaque = data.starts_with(b"BC\xC0\xDE")
             || data.starts_with(b"\0asm")
-            || matches!(le(data), Some(0x0B17_C0DE | 0xFEED_FACE | 0xFEED_FACF))
+            || matches!(
+                le(data),
+                Some(
+                    0x0B17_C0DE
+                        | turbonop_macho::magic::MH_MAGIC
+                        | turbonop_macho::magic::MH_MAGIC_64
+                )
+            )
             || coff;
         p.why_not = Some("not ELF".into());
         return p;

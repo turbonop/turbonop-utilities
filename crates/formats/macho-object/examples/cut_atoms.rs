@@ -27,10 +27,9 @@ use std::path::{Path, PathBuf};
 use turbonop_archive::Archive;
 use turbonop_macho_object::{Object, ehframe, reloc};
 
-/// `N_ALT_ENTRY` (`n_desc`): a label inside the atom before it.
-const N_ALT_ENTRY: u16 = 0x0200;
-/// `N_WEAK_DEF` (`n_desc`): a weak definition.
-const N_WEAK_DEF: u16 = 0x0080;
+// (`n_desc`'s `N_ALT_ENTRY`: a label inside the atom before it;
+// `N_WEAK_DEF`: a weak definition.)
+use turbonop_macho::nlist::{N_ALT_ENTRY, N_WEAK_DEF};
 
 /// The ranges to cut for the atoms at `starts` (section index, offset):
 /// the atoms, their compact unwind entries, their FDEs.

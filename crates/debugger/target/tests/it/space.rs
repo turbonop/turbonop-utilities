@@ -118,7 +118,11 @@ fn macho_relocated() {
         let loaded = LoadedImage::new(&image, base).unwrap();
         let mut magic = [0u8; 4];
         assert_eq!(loaded.read_at(base, &mut magic), 4, "{name}");
-        assert_eq!(u32::from_le_bytes(magic), 0xFEED_FACF, "{name}");
+        assert_eq!(
+            u32::from_le_bytes(magic),
+            turbonop_macho::magic::MH_MAGIC_64,
+            "{name}"
+        );
         let (known, _) = check_slots(&image, &loaded);
         assert!(known > 0, "{name}");
     }

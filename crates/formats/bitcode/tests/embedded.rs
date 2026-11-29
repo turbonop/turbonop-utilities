@@ -98,7 +98,7 @@ fn wrapped_bitcode() {
     assert_eq!(w.magic, 0x0B17_C0DE);
     assert_eq!(w.offset, 20);
     // CPU_TYPE_X86_64.
-    assert_eq!(w.cpu_type, 0x0100_0007);
+    assert_eq!(w.cpu_type, turbonop_macho::CpuType::X86_64.0);
     assert_eq!(bc.stream_offset, 20);
     assert_eq!(bc.stream.len(), w.size as usize);
     assert!(defines(&bc, b"embedded_entry"));
@@ -185,10 +185,10 @@ fn universal_slices() {
     let obj = read("embed-macho.o");
     let mut fat = Vec::new();
     for v in [
-        0xCAFE_BABE_u32,
+        turbonop_macho::magic::FAT_MAGIC,
         1,
-        0x0100_0007,
-        3,
+        turbonop_macho::CpuType::X86_64.0,
+        turbonop_macho::CpuSubtype::X86_64_ALL.0,
         4096,
         u32::try_from(obj.len()).unwrap(),
         12,

@@ -4,6 +4,7 @@
 
 use turbonop_abi::{Os, regs};
 use turbonop_core::Arch;
+use turbonop_macho::{CpuSubtype, CpuType, FileType, LoadCommandType, magic};
 use turbonop_target::{DebugId, ImageId, MachCoreTarget, Target};
 
 fn u32s(v: &[u32]) -> Vec<u8> {
@@ -26,7 +27,7 @@ fn segment(name: &[u8], vmaddr: u64, vmsize: u64, fileoff: u64, filesize: u64) -
     body[..name.len()].copy_from_slice(name);
     body.extend(u64s(&[vmaddr, vmsize, fileoff, filesize]));
     body.extend(u32s(&[7, 5, 0, 0]));
-    command(0x19, &body)
+    command(LoadCommandType::SEGMENT_64.0, &body)
 }
 
 const UUID: [u8; 16] = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf];
@@ -35,15 +36,15 @@ const UUID: [u8; 16] = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0xa, 0xb, 0xc, 0xd, 0xe, 0
 /// install name.
 fn dylib() -> Vec<u8> {
     let mut cmds = segment(b"__TEXT", 0, 0x4000, 0, 0x1000);
-    cmds.extend(command(0x1B, &UUID));
+    cmds.extend(command(LoadCommandType::UUID.0, &UUID));
     let mut id = u32s(&[24, 0, 0, 0]);
     id.extend(b"/usr/lib/libfoo.dylib\0\0\0");
-    cmds.extend(command(0xD, &id));
+    cmds.extend(command(LoadCommandType::ID_DYLIB.0, &id));
     let mut b = u32s(&[
-        0xFEED_FACF,
-        0x0100_000C,
-        0,
-        6,
+        magic::MH_MAGIC_64,
+        CpuType::ARM64.0,
+        CpuSubtype::ARM64_ALL.0,
+        FileType::DYLIB.0,
         3,
         u32::try_from(cmds.len()).unwrap(),
         0,
@@ -84,17 +85,17 @@ fn arm64_core() {
         stack_at as u64,
         stack.len() as u64,
     ));
-    cmds.extend(command(4, &thread));
+    cmds.extend(command(LoadCommandType::THREAD.0, &thread));
     let mut note = vec![0u8; 16];
     note[..13].copy_from_slice(b"addrable bits");
     note.extend(u64s(&[note_at as u64, 8]));
-    cmds.extend(command(0x31, &note));
+    cmds.extend(command(LoadCommandType::NOTE.0, &note));
     assert_eq!(cmds.len(), cmds_len);
     let mut core = u32s(&[
-        0xFEED_FACF,
-        0x0100_000C,
-        0,
-        4,
+        magic::MH_MAGIC_64,
+        CpuType::ARM64.0,
+        CpuSubtype::ARM64_ALL.0,
+        FileType::CORE.0,
         n_cmds,
         u32::try_from(cmds_len).unwrap(),
         0,

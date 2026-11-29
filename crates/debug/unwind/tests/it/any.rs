@@ -243,7 +243,7 @@ fn pe_leaves() {
 /// encoding names.
 #[test]
 fn macho_compact_in_bodies() {
-    use turbonop_macho::unwind_info::UnwindInfo;
+    use turbonop_macho_image::unwind_info::UnwindInfo;
     for file in ["macho/unwind-arm64.dylib", "macho/unwind-x86_64.dylib"] {
         let data = testdata(file);
         let image = Image::parse(&data).unwrap();

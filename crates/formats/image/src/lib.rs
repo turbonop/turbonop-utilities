@@ -6,8 +6,9 @@
 //! and the identity of the debug information that goes with the file.
 //! Format-specific details stay available through the wrapped reader (see
 //! [`Image::pe`], [`Image::coff_object`], [`Image::elf_image`],
-//! [`Image::elf_object`], [`Image::macho`],
-//! [`Image::wasm`]; what PE images and COFF objects share, [`Image::coff`]).
+//! [`Image::elf_object`], [`Image::macho_image`], [`Image::macho_object`],
+//! [`Image::wasm`]; what PE images and COFF objects share, [`Image::coff`],
+//! and likewise [`Image::elf`] and [`Image::macho`]).
 //!
 //! # Addresses
 //!
@@ -164,8 +165,11 @@ pub enum Image<'data> {
     Elf(turbonop_elf_image::ImageFile<'data>),
     /// A relocatable ELF object.
     ElfObject(elf::ElfObject<'data>),
-    /// A (thin) Mach-O file.
-    MachO(MachO<'data>),
+    /// A (thin) Mach-O image: an executable, a dylib, a bundle, a dSYM, a
+    /// core file, ...
+    MachO(turbonop_macho_image::ImageFile<'data>),
+    /// A (thin) relocatable Mach-O object.
+    MachOObject(turbonop_macho_object::ObjectFile<'data>),
     /// A WebAssembly module.
     Wasm(Module<'data>),
 }
@@ -187,7 +191,7 @@ impl<'data> Image<'data> {
             });
         }
         if turbonop_macho::is_macho(data) {
-            return MachO::parse(data).map(Image::MachO);
+            return Self::macho_file(MachO::parse(data)?);
         }
         if turbonop_macho::is_fat(data) {
             // One of its images: the one chosen (see
@@ -199,7 +203,7 @@ impl<'data> Image<'data> {
                     "a universal file without the architecture asked for",
                 ));
             };
-            return MachO::parse(slice).map(Image::MachO);
+            return Self::macho_file(MachO::parse(slice)?);
         }
         if turbonop_wasm::is_wasm(data) {
             return Module::parse(data).map(Image::Wasm);
@@ -269,10 +273,37 @@ impl<'data> Image<'data> {
         }
     }
 
-    /// The underlying Mach-O reader, if this is a Mach-O file.
+    /// A thin Mach-O file: an object or an image, by its file type.
+    fn macho_file(m: MachO<'data>) -> Result<Self> {
+        Ok(if m.is_object() {
+            Image::MachOObject(turbonop_macho_object::ObjectFile::new(m)?)
+        } else {
+            Image::MachO(turbonop_macho_image::ImageFile::new(m)?)
+        })
+    }
+
+    /// What a Mach-O image or object shares (its header, load commands,
+    /// sections, symbols), if this is either.
     pub fn macho(&self) -> Option<&MachO<'data>> {
         match self {
-            Image::MachO(m) => Some(m),
+            Image::MachO(image) => Some(image.macho()),
+            Image::MachOObject(o) => Some(o.macho()),
+            _ => None,
+        }
+    }
+
+    /// The Mach-O image reader, if this is a Mach-O image.
+    pub fn macho_image(&self) -> Option<&turbonop_macho_image::ImageFile<'data>> {
+        match self {
+            Image::MachO(image) => Some(image),
+            _ => None,
+        }
+    }
+
+    /// The Mach-O object reader, if this is a relocatable Mach-O object.
+    pub fn macho_object(&self) -> Option<&turbonop_macho_object::ObjectFile<'data>> {
+        match self {
+            Image::MachOObject(o) => Some(o),
             _ => None,
         }
     }
@@ -292,7 +323,8 @@ impl<'data> Image<'data> {
             Image::CoffObject(o) => o.file().data(),
             Image::Elf(image) => image.data(),
             Image::ElfObject(o) => o.file().data(),
-            Image::MachO(m) => m.data(),
+            Image::MachO(image) => image.data(),
+            Image::MachOObject(o) => o.data(),
             Image::Wasm(m) => m.data(),
         }
     }
@@ -303,7 +335,7 @@ impl<'data> Image<'data> {
             Image::Pe(_) => Format::Pe,
             Image::CoffObject(_) => Format::Coff,
             Image::Elf(_) | Image::ElfObject(_) => Format::Elf,
-            Image::MachO(_) => Format::MachO,
+            Image::MachO(_) | Image::MachOObject(_) => Format::MachO,
             Image::Wasm(_) => Format::Wasm,
         }
     }
@@ -316,7 +348,8 @@ impl<'data> Image<'data> {
             Image::CoffObject(_) => Kind::Object,
             Image::Elf(image) => elf::kind(image.elf()),
             Image::ElfObject(_) => Kind::Object,
-            Image::MachO(m) => macho::kind(m),
+            Image::MachO(image) => macho::kind(image.macho()),
+            Image::MachOObject(_) => Kind::Object,
             Image::Wasm(m) => wasm::kind(m),
         }
     }
@@ -326,7 +359,8 @@ impl<'data> Image<'data> {
         match self {
             Image::Elf(image) => image.endian(),
             Image::ElfObject(o) => o.file().endian(),
-            Image::MachO(m) => m.endian(),
+            Image::MachO(image) => image.endian(),
+            Image::MachOObject(o) => o.endian(),
             Image::Pe(_) | Image::CoffObject(_) | Image::Wasm(_) => turbonop_core::Endian::Little,
         }
     }
@@ -339,7 +373,8 @@ impl<'data> Image<'data> {
             Image::CoffObject(o) => o.file().machine().arch(),
             Image::Elf(image) => image.machine().arch(image.class()),
             Image::ElfObject(o) => o.file().machine().arch(o.file().class()),
-            Image::MachO(m) => m.header().cputype.arch(),
+            Image::MachO(image) => image.header().cputype.arch(),
+            Image::MachOObject(o) => o.header().cputype.arch(),
             Image::Wasm(m) if m.is_memory64() => Arch::Wasm64,
             Image::Wasm(_) => Arch::Wasm32,
         }
@@ -397,7 +432,8 @@ impl<'data> Image<'data> {
             Image::CoffObject(o) => pe::object_sections(o),
             Image::Elf(image) => elf::sections(image.elf(), None),
             Image::ElfObject(o) => elf::sections(o.file().elf(), Some(o.section_addresses())),
-            Image::MachO(m) => macho::sections(m),
+            Image::MachO(image) => macho::sections(image.macho()),
+            Image::MachOObject(o) => macho::sections(o.macho()),
             Image::Wasm(m) => wasm::sections(m),
         }
     }
@@ -427,7 +463,8 @@ impl<'data> Image<'data> {
             Image::CoffObject(o) => pe::gnu_debuglink(o.file().coff()).into_iter().collect(),
             Image::Elf(image) => elf::debug_ids(image.elf(), image.build_id()),
             Image::ElfObject(o) => elf::debug_ids(o.file().elf(), o.file().elf().build_id()),
-            Image::MachO(m) => macho::debug_ids(m),
+            Image::MachO(image) => macho::debug_ids(image.macho()),
+            Image::MachOObject(o) => macho::debug_ids(o.macho()),
             Image::Wasm(m) => wasm::debug_ids(m),
         }
     }
@@ -443,8 +480,10 @@ impl<'data> Image<'data> {
         let mut out = match self {
             Image::Pe(pe) => pe::pointer_slots(pe),
             Image::Elf(image) => elf::pointer_slots(image),
-            Image::MachO(m) => macho::pointer_slots(m),
-            Image::CoffObject(_) | Image::ElfObject(_) | Image::Wasm(_) => Vec::new(),
+            Image::MachO(image) => macho::pointer_slots(image),
+            Image::CoffObject(_) | Image::ElfObject(_) | Image::MachOObject(_) | Image::Wasm(_) => {
+                Vec::new()
+            }
         };
         // (A PE image's imports are bound without relocations: its import
         // address tables.)
@@ -471,9 +510,9 @@ impl<'data> Image<'data> {
         }
         let at = match self {
             Image::Pe(pe) => u64::from(pe.optional_header().address_of_entry_point()),
-            Image::CoffObject(_) | Image::ElfObject(_) => return None,
+            Image::CoffObject(_) | Image::ElfObject(_) | Image::MachOObject(_) => return None,
             Image::Elf(image) => image.header().entry,
-            Image::MachO(m) => m.entry()?,
+            Image::MachO(image) => image.entry()?,
             Image::Wasm(m) => {
                 let index = m.start_function().or_else(|| {
                     m.exports()
@@ -505,7 +544,8 @@ impl<'data> Image<'data> {
             Image::ElfObject(o) => {
                 elf::bytes_at(o.file().elf(), Some(o.section_addresses()), addr, len)
             }
-            Image::MachO(m) => macho::bytes_at(m, addr, len),
+            Image::MachO(image) => macho::bytes_at(image.macho(), addr, len),
+            Image::MachOObject(o) => macho::bytes_at(o.macho(), addr, len),
             Image::Wasm(m) => wasm::bytes_at(m, addr, len),
         }
     }

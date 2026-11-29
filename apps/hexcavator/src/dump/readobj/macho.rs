@@ -6,12 +6,15 @@
 
 use turbonop_macho::MachO;
 use turbonop_macho::{CpuType, LoadCommandType, header_flags, magic};
+use turbonop_macho_image::ImageFile;
 
 use super::{Parts, Printer};
 
 pub fn dump(out: &mut String, file_name: &str, data: &[u8], parts: &Parts) -> Result<(), String> {
     let m = MachO::parse(data).map_err(|e| e.to_string())?;
-    one(out, file_name, &m, parts);
+    // (An object is no image: it has no fixups, and links no libraries.)
+    let image = ImageFile::new(m.clone()).ok();
+    one(out, file_name, &m, image.as_ref(), parts);
     Ok(())
 }
 
@@ -41,7 +44,13 @@ fn identity(m: &MachO<'_>) -> (String, &'static str, &'static str) {
     )
 }
 
-fn one(out: &mut String, file_name: &str, m: &MachO<'_>, parts: &Parts) {
+fn one(
+    out: &mut String,
+    file_name: &str,
+    m: &MachO<'_>,
+    image: Option<&ImageFile<'_>>,
+    parts: &Parts,
+) {
     let (format, arch, size) = identity(m);
     let mut p = Printer::new(out);
     p.raw("");
@@ -79,7 +88,7 @@ fn one(out: &mut String, file_name: &str, m: &MachO<'_>, parts: &Parts) {
         dysymtab(&mut p, m);
     }
     if parts.dyld_info {
-        dyld_info(&mut p, m);
+        dyld_info(&mut p, m, image);
     }
 }
 
@@ -89,13 +98,15 @@ fn one(out: &mut String, file_name: &str, m: &MachO<'_>, parts: &Parts) {
 /// pointer is signed (its diversity, whether its address is blended in,
 /// and its key). (llvm-objdump lists only chained fixups; the older
 /// opcodes' are listed so too.)
-fn dyld_info(p: &mut Printer<'_>, m: &MachO<'_>) {
-    use turbonop_macho::FixupKind;
-    use turbonop_macho::fixups::{DYLD_CHAINED_PTR_ARM64E, DYLD_CHAINED_PTR_ARM64E_USERLAND24};
-    let fixups = m.fixups();
+fn dyld_info(p: &mut Printer<'_>, m: &MachO<'_>, image: Option<&ImageFile<'_>>) {
+    use turbonop_macho_image::FixupKind;
+    use turbonop_macho_image::fixups::{
+        DYLD_CHAINED_PTR_ARM64E, DYLD_CHAINED_PTR_ARM64E_USERLAND24,
+    };
+    let fixups = image.map(ImageFile::fixups).unwrap_or_default();
     let segments = m.segments();
     let sections = m.sections();
-    let dylibs = m.dylibs();
+    let dylibs = image.map(ImageFile::dylibs).unwrap_or_default();
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     // (LLVM's HexLength: digits of the floor of the logarithm, rounded
     // up; 1 has none.)
@@ -324,7 +335,7 @@ fn relocations(p: &mut Printer<'_>, m: &MachO<'_>) {
     let syms = m.symbols();
     let sections = m.sections();
     p.open("Relocations [");
-    for s in &sections {
+    for s in sections {
         if s.nreloc == 0 {
             continue;
         }

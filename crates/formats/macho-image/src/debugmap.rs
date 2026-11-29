@@ -7,8 +7,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use crate::MachO;
-use crate::StabType;
+use turbonop_macho::StabType;
 
 /// An object file the debug map names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +33,7 @@ pub struct DebugMapSymbol<'d> {
     pub size: Option<u64>,
 }
 
-impl<'d> MachO<'d> {
+impl<'d> crate::ImageFile<'d> {
     /// The debug map's objects, in order (empty if there is none: a
     /// stripped image, say, or one with a dSYM's worth of DWARF of its
     /// own). Globals the map gives no address (ld64 writes 0) have the

@@ -106,7 +106,7 @@ fn segments_sections_and_tables() {
         // headers; __TEXT has the rest of its pages.
         let text = m
             .segments()
-            .into_iter()
+            .iter()
             .find(|s| s.name == b"__TEXT")
             .unwrap()
             .command;
@@ -148,7 +148,7 @@ fn segments_sections_and_tables() {
                 LoadCommandType::DYLD_EXPORTS_TRIE => "Exports Trie",
                 _ => continue,
             };
-            let (_, size) = m.linkedit_data(&c).unwrap();
+            let (_, size) = m.linkedit_data(c).unwrap();
             assert_eq!(get(&sec_file, name), u64::from(size), "{f} {name}");
         }
     }

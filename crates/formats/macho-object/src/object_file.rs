@@ -1,0 +1,99 @@
+//! Objects read in place: [`ObjectFile`].
+
+use alloc::vec::Vec;
+
+use turbonop_core::{Endian, Error, ErrorKind, Result};
+use turbonop_macho::{
+    FileType, Header, LoadCommand, LoadCommandType, MachO, Nlist, Relocation, Section, Segment,
+};
+
+/// A relocatable Mach-O object (`MH_OBJECT`), read in place: parsing reads
+/// its header, load commands, segment, and sections; symbols and
+/// relocations are read on demand. (The editable model is
+/// [`Object`](crate::Object).) An object's sections have their addresses
+/// already: their offsets in its one segment.
+#[derive(Clone, Debug)]
+pub struct ObjectFile<'data> {
+    macho: MachO<'data>,
+}
+
+impl<'data> ObjectFile<'data> {
+    /// Reads a relocatable object. Images (executables, dylibs, bundles,
+    /// dSYMs, core files, ...) are refused: they are
+    /// `turbonop-macho-image`'s `ImageFile`s.
+    pub fn parse(data: &'data [u8]) -> Result<Self> {
+        Self::new(MachO::parse(data)?)
+    }
+
+    /// The object `macho` is, if it is a relocatable object.
+    pub fn new(macho: MachO<'data>) -> Result<Self> {
+        if macho.header().filetype != FileType::OBJECT {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                12,
+                "a Mach-O image, not a relocatable object",
+            ));
+        }
+        Ok(Self { macho })
+    }
+
+    /// What it shares with every Mach-O file: its header, load commands,
+    /// segment and sections, symbols, and relocations.
+    #[inline]
+    pub fn macho(&self) -> &MachO<'data> {
+        &self.macho
+    }
+
+    /// The file's bytes.
+    #[inline]
+    pub fn data(&self) -> &'data [u8] {
+        self.macho.data()
+    }
+
+    /// The header (see [`MachO::header`]).
+    #[inline]
+    pub fn header(&self) -> &Header {
+        self.macho.header()
+    }
+
+    #[inline]
+    pub fn endian(&self) -> Endian {
+        self.macho.endian()
+    }
+
+    /// The load commands (see [`MachO::load_commands`]).
+    #[inline]
+    pub fn load_commands(&self) -> &[LoadCommand<'data>] {
+        self.macho.load_commands()
+    }
+
+    /// The first load command of type `cmd`.
+    #[inline]
+    pub fn command(&self, cmd: LoadCommandType) -> Option<&LoadCommand<'data>> {
+        self.macho.command(cmd)
+    }
+
+    /// The segment (an object has one) and its sections.
+    #[inline]
+    pub fn segments(&self) -> &[Segment<'data>] {
+        self.macho.segments()
+    }
+
+    /// Every section (see [`MachO::sections`]).
+    #[inline]
+    pub fn sections(&self) -> &[Section<'data>] {
+        self.macho.sections()
+    }
+
+    /// The symbol table's entries (see [`MachO::symbols`]).
+    #[inline]
+    pub fn symbols(&self) -> Vec<Nlist<'data>> {
+        self.macho.symbols()
+    }
+
+    /// A section's relocation entries (see [`MachO::relocations`]).
+    #[inline]
+    pub fn relocations(&self, section: &Section<'_>) -> Vec<Relocation> {
+        self.macho.relocations(section)
+    }
+}

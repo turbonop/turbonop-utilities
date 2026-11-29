@@ -409,7 +409,7 @@ fn compact(
     };
     let Some(info) = section(image, b"__unwind_info")
         .and_then(|s| section_bytes(image, &s))
-        .and_then(|d| turbonop_macho::unwind_info::UnwindInfo::parse(d, image.endian()))
+        .and_then(|d| turbonop_macho_image::unwind_info::UnwindInfo::parse(d, image.endian()))
     else {
         return Ok(None);
     };

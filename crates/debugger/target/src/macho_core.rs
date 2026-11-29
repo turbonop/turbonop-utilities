@@ -12,8 +12,9 @@ use alloc::vec::Vec;
 use turbonop_abi::{Os, regs};
 use turbonop_core::{Arch, Error, ErrorKind, Result};
 use turbonop_macho::MachO;
-use turbonop_macho::coredump::{CoreFile, ThreadState};
 use turbonop_macho::{CpuType, magic};
+use turbonop_macho_image::ImageFile;
+use turbonop_macho_image::coredump::{CoreFile, ThreadState};
 
 use crate::Registers;
 use crate::model::{
@@ -80,11 +81,10 @@ impl<'d> MachCoreTarget<'d> {
                 ));
             }
         };
-        let core = CoreFile::new(macho).ok_or(Error::new(
-            ErrorKind::Unsupported,
-            12,
-            "not a core file",
-        ))?;
+        let core = ImageFile::new(macho)
+            .ok()
+            .and_then(CoreFile::new)
+            .ok_or(Error::new(ErrorKind::Unsupported, 12, "not a core file"))?;
         let memory = MachCoreMemory(core.memory());
         let mut exception = None;
         let mut threads = Vec::new();
@@ -161,8 +161,10 @@ impl<'d> MachCoreTarget<'d> {
                     continue;
                 }
                 let Ok(m) = MachO::parse(d) else { continue };
-                let name = m
-                    .install_name()
+                // (An object has no install name.)
+                let name = ImageFile::new(m.clone())
+                    .ok()
+                    .and_then(|i| i.install_name())
                     .map(|n| String::from_utf8_lossy(n).into_owned());
                 modules.push(module(name.unwrap_or_default(), start, m.uuid(), &memory));
             }

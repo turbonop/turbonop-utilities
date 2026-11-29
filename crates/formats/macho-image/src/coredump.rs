@@ -11,8 +11,8 @@ use alloc::vec::Vec;
 
 use turbonop_core::{Endian, u32_at, u64_at};
 
-use crate::MachO;
-use crate::{CpuType, FileType, LoadCommandType};
+use crate::ImageFile;
+use turbonop_macho::{CpuType, FileType, LoadCommandType};
 
 /// `x86_THREAD_STATE64`: RAX, RBX, RCX, RDX, RDI, RSI, RBP, RSP, R8..R15,
 /// RIP, RFLAGS, CS, FS, GS (21 words).
@@ -69,31 +69,32 @@ pub struct ImageInfo {
 
 /// A Mach-O core file.
 pub struct CoreFile<'d> {
-    macho: MachO<'d>,
+    image: ImageFile<'d>,
 }
 
 impl<'d> CoreFile<'d> {
-    /// The core file `macho` is, if it is one.
-    pub fn new(macho: MachO<'d>) -> Option<CoreFile<'d>> {
-        (macho.header().filetype == FileType::CORE).then_some(CoreFile { macho })
+    /// The core file `image` is, if it is one (`MH_CORE`).
+    pub fn new(image: ImageFile<'d>) -> Option<CoreFile<'d>> {
+        (image.header().filetype == FileType::CORE).then_some(CoreFile { image })
     }
 
-    pub fn macho(&self) -> &MachO<'d> {
-        &self.macho
+    /// The image it is.
+    pub fn image(&self) -> &ImageFile<'d> {
+        &self.image
     }
 
     fn endian(&self) -> Endian {
-        self.macho.endian()
+        self.image.endian()
     }
 
     /// Its memory: each segment's address and the bytes the file holds for
     /// it, by address.
     pub fn memory(&self) -> Vec<(u64, &'d [u8])> {
-        let data = self.macho.data();
+        let data = self.image.data();
         let mut out: Vec<(u64, &'d [u8])> = self
-            .macho
+            .image
             .load_commands()
-            .into_iter()
+            .iter()
             .filter(|lc| lc.cmd == LoadCommandType::SEGMENT_64)
             .filter_map(|lc| {
                 let d = lc.data;
@@ -113,9 +114,9 @@ impl<'d> CoreFile<'d> {
 
     /// The threads, in the order written.
     pub fn threads(&self) -> Vec<CoreThread> {
-        let cpu = self.macho.header().cputype;
+        let cpu = self.image.header().cputype;
         let mut out = Vec::new();
-        for lc in self.macho.load_commands() {
+        for lc in self.image.load_commands() {
             if lc.cmd != LoadCommandType::THREAD && lc.cmd != LoadCommandType::UNIXTHREAD {
                 continue;
             }
@@ -230,10 +231,10 @@ impl<'d> CoreFile<'d> {
 
     /// The notes: (owner, data).
     pub fn notes(&self) -> Vec<(&'d [u8], &'d [u8])> {
-        let data = self.macho.data();
-        self.macho
+        let data = self.image.data();
+        self.image
             .load_commands()
-            .into_iter()
+            .iter()
             .filter(|lc| lc.cmd == LoadCommandType::NOTE)
             .filter_map(|lc| {
                 let owner = lc.data.get(8..24)?;
@@ -272,7 +273,7 @@ impl<'d> CoreFile<'d> {
         let Some(d) = self.note(b"all image infos") else {
             return Vec::new();
         };
-        let data = self.macho.data();
+        let data = self.image.data();
         let (Some(count), Some(entries), Some(size)) = (
             u32_at(d, 4, self.endian()),
             u64_at(d, 8, self.endian()),

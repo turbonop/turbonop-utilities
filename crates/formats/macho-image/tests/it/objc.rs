@@ -9,8 +9,8 @@
 
 use std::collections::BTreeSet;
 
-use turbonop_macho::MachO;
-use turbonop_macho::objc::{Method, Objc};
+use turbonop_macho_image::ImageFile;
+use turbonop_macho_image::objc::{Method, Objc};
 
 fn testdata(name: &str) -> Vec<u8> {
     let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -224,7 +224,7 @@ fn objc_metadata_matches_llvm_objdump() {
         let want = theirs(&text);
         assert!(want.len() > 30, "{want:#?}");
         let data = testdata(&name);
-        let o = MachO::parse(&data).unwrap().objc();
+        let o = ImageFile::parse(&data).unwrap().objc();
         assert!(!o.truncated);
         let got = ours(&o);
         let missing: Vec<_> = want.difference(&got).collect();
@@ -240,7 +240,7 @@ fn objc_metadata_matches_llvm_objdump() {
 #[test]
 fn protocols_categories_and_properties() {
     let data = testdata("objc-arm64.dylib");
-    let o = MachO::parse(&data).unwrap().objc();
+    let o = ImageFile::parse(&data).unwrap().objc();
     fn names(ms: &[Method]) -> Vec<&str> {
         ms.iter().map(|m| m.name.as_str()).collect()
     }
@@ -269,7 +269,7 @@ fn protocols_categories_and_properties() {
 }
 
 /// Each method's code, by the symbol table (`-[Shape(Grow) grow:]`).
-fn check_imps(m: &MachO<'_>, o: &Objc) {
+fn check_imps(m: &ImageFile<'_>, o: &Objc) {
     let symbols: std::collections::BTreeMap<String, u64> = m
         .symbols()
         .iter()
@@ -318,8 +318,8 @@ fn chained_builds_read_as_opcode_builds() {
         let chained = testdata(&format!("objc-{arch}.dylib"));
         let opcodes = testdata(&format!("objc-{arch}-opcodes.dylib"));
         let (ma, mb) = (
-            MachO::parse(&chained).unwrap(),
-            MachO::parse(&opcodes).unwrap(),
+            ImageFile::parse(&chained).unwrap(),
+            ImageFile::parse(&opcodes).unwrap(),
         );
         let (a, b) = (ma.objc(), mb.objc());
         check_imps(&ma, &a);
@@ -330,10 +330,12 @@ fn chained_builds_read_as_opcode_builds() {
 
 #[test]
 fn images_without_objc_have_none() {
-    for name in ["program-arm64", "program-arm64.o", "unwind-x86_64.dylib"] {
+    // (Objects aren't images: an ImageFile refuses them.)
+    assert!(ImageFile::parse(&testdata("program-arm64.o")).is_err());
+    for name in ["program-arm64", "unwind-x86_64.dylib"] {
         let data = testdata(name);
         assert_eq!(
-            MachO::parse(&data).unwrap().objc(),
+            ImageFile::parse(&data).unwrap().objc(),
             Objc::default(),
             "{name}"
         );
@@ -344,7 +346,7 @@ fn images_without_objc_have_none() {
 fn damaged_objc_metadata_does_not_panic() {
     for name in ["objc-arm64.dylib", "objc-x86_64-opcodes.dylib"] {
         let file = testdata(name);
-        let m = MachO::parse(&file).unwrap();
+        let m = ImageFile::parse(&file).unwrap();
         // The metadata's sections (and the fixups and load commands).
         let mut spots: Vec<usize> = (0..4096.min(file.len())).collect();
         for s in m.sections() {
@@ -358,7 +360,7 @@ fn damaged_objc_metadata_does_not_panic() {
             for x in [0x01, 0x80, 0xFF] {
                 let mut bad = file.clone();
                 bad[at] ^= x;
-                if let Ok(m) = MachO::parse(&bad) {
+                if let Ok(m) = ImageFile::parse(&bad) {
                     let _ = m.objc();
                 }
             }
@@ -371,7 +373,7 @@ fn damaged_objc_metadata_does_not_panic() {
 #[test]
 fn huge_counts_end_at_the_data() {
     let file = testdata("objc-x86_64-opcodes.dylib");
-    let o = MachO::parse(&file).unwrap().objc();
+    let o = ImageFile::parse(&file).unwrap().objc();
     let shape = o.classes.iter().find(|c| c.name == "Shape").unwrap();
     assert_eq!(shape.methods.len(), 5);
     // Shape's method list: entsize-and-flags, then its count (5), with the
@@ -381,7 +383,7 @@ fn huge_counts_end_at_the_data() {
     let mut bad = file.clone();
     bad[at + 4..at + 8].copy_from_slice(&u32::MAX.to_le_bytes());
     let start = std::time::Instant::now();
-    let o = MachO::parse(&bad).unwrap().objc();
+    let o = ImageFile::parse(&bad).unwrap().objc();
     assert!(start.elapsed() < std::time::Duration::from_secs(5));
     let shape = o.classes.iter().find(|c| c.name == "Shape").unwrap();
     assert!(shape.methods.len() > 5, "{}", shape.methods.len());
@@ -419,7 +421,10 @@ fn arm64e_reads_as_arm64() {
         o
     };
     let (e, plain) = (testdata("objc-arm64e.dylib"), testdata("objc-arm64.dylib"));
-    let (me, mp) = (MachO::parse(&e).unwrap(), MachO::parse(&plain).unwrap());
+    let (me, mp) = (
+        ImageFile::parse(&e).unwrap(),
+        ImageFile::parse(&plain).unwrap(),
+    );
     let (oe, op) = (me.objc(), mp.objc());
     assert!(!oe.truncated);
     check_imps(&me, &oe);

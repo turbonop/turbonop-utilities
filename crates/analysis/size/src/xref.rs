@@ -1066,7 +1066,11 @@ pub fn macho(
     attach_exception_data(&mut b, image);
 
     let mut roots: Vec<(u32, Root)> = Vec::new();
-    if let Some(n) = m.entry().and_then(|e| b.node_at(e)) {
+    let mi = image.macho_image();
+    if let Some(n) = mi
+        .and_then(turbonop_macho_image::ImageFile::entry)
+        .and_then(|e| b.node_at(e))
+    {
         roots.push((n, Root::EntryPoint));
     }
     // An executable exports its global symbols, but they aren't roots:
@@ -1074,7 +1078,10 @@ pub fn macho(
     // -export_dynamic, which the image doesn't record). A dylib's or a
     // bundle's are.
     if m.header().filetype != FileType::EXECUTE {
-        for e in m.exports() {
+        for e in mi
+            .map(turbonop_macho_image::ImageFile::exports)
+            .unwrap_or_default()
+        {
             if let Some(n) = e.address.and_then(|a| b.node_at(a)) {
                 roots.push((
                     n,

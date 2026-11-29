@@ -194,7 +194,8 @@ fn check(path: &str, o: &Options) -> Result<Report, String> {
         ),
         turbonop_image::Image::Elf(elf) => ("elf", elf_checks(elf.elf(), Some(elf))),
         turbonop_image::Image::ElfObject(o) => ("elf", elf_checks(o.file().elf(), None)),
-        turbonop_image::Image::MachO(m) => ("macho", macho_checks(m)),
+        turbonop_image::Image::MachO(image) => ("macho", macho_checks(image.macho(), Some(image))),
+        turbonop_image::Image::MachOObject(o) => ("macho", macho_checks(o.macho(), None)),
         turbonop_image::Image::Wasm(m) => ("wasm", wasm_checks(m)),
         _ => {
             return Err(format!(
@@ -889,7 +890,10 @@ fn gnu_properties(elf: &turbonop_elf::Elf<'_>) -> (u32, u32) {
 
 // ----------------------------------------------------------------- Mach-O
 
-fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
+fn macho_checks(
+    m: &turbonop_macho::MachO<'_>,
+    image: Option<&turbonop_macho_image::ImageFile<'_>>,
+) -> Vec<Check> {
     use turbonop_macho::{CpuSubtype, CpuType, FileType, LoadCommandType, header_flags};
     let mut out = Vec::new();
     let h = m.header();
@@ -959,7 +963,8 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
     } else {
         c("Pointer authentication", State::NotApplicable, "not ARM64")
     });
-    match m.code_signature() {
+    // (An object has no code signature.)
+    match image.and_then(turbonop_macho_image::ImageFile::code_signature) {
         Some(sig) => {
             let flags = sig.directory.as_ref().map_or(0, |d| d.flags);
             let adhoc = flags & 0x2 != 0;
@@ -991,7 +996,7 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
             if flags & 0x2000 != 0 {
                 out.push(c("Library validation", State::On, "CS_REQUIRE_LV"));
             }
-            let ents = entitlements(m);
+            let ents = image.map(entitlements).unwrap_or_default();
             if ents.contains("get-task-allow") {
                 out.push(c(
                     "No get-task-allow",
@@ -1066,18 +1071,18 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
 }
 
 /// The entitlements in a Mach-O image's code signature, as text.
-fn entitlements(m: &turbonop_macho::MachO<'_>) -> String {
+fn entitlements(m: &turbonop_macho_image::ImageFile<'_>) -> String {
     let Some(sig) = m.code_signature() else {
         return String::new();
     };
     let Some(lc) = m
         .load_commands()
-        .into_iter()
+        .iter()
         .find(|l| l.cmd == turbonop_macho::LoadCommandType::CODE_SIGNATURE)
     else {
         return String::new();
     };
-    let Some((off, size)) = m.linkedit_data(&lc) else {
+    let Some((off, size)) = m.linkedit_data(lc) else {
         return String::new();
     };
     let data = m.data();
@@ -1085,7 +1090,7 @@ fn entitlements(m: &turbonop_macho::MachO<'_>) -> String {
         return String::new();
     };
     for b in &sig.blobs {
-        if b.magic == turbonop_macho::info::CSMAGIC_EMBEDDED_ENTITLEMENTS {
+        if b.magic == turbonop_macho_image::info::CSMAGIC_EMBEDDED_ENTITLEMENTS {
             let s = b.offset as usize + 8;
             let e = (b.offset as usize)
                 .saturating_add(b.length as usize)
@@ -1153,9 +1158,13 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 }
             }
         }
-        Image::MachO(m) => {
+        Image::MachO(_) | Image::MachOObject(_) => {
             use turbonop_macho::version_string;
-            for b in m.build_versions().into_iter().take(16) {
+            let versions = image
+                .macho()
+                .map(turbonop_macho::MachO::build_versions)
+                .unwrap_or_default();
+            for b in versions.into_iter().take(16) {
                 let mut platform = format!("{} {}", b.platform_name(), version_string(b.minos));
                 if b.sdk != 0 {
                     let _ = write!(platform, " (SDK {})", version_string(b.sdk));

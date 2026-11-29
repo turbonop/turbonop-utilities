@@ -2,7 +2,7 @@
 //! the dependency test's images (tools/deps/build-unix.cmd).
 
 use turbonop_macho::LoadCommandType;
-use turbonop_macho::MachO;
+use turbonop_macho_image::ImageFile;
 
 fn read(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -16,7 +16,7 @@ fn read(name: &str) -> Vec<u8> {
 #[test]
 fn dylibs_rpaths_and_install_names() {
     let data = read("main");
-    let m = MachO::parse(&data).unwrap();
+    let m = ImageFile::parse(&data).unwrap();
     let libs: Vec<(LoadCommandType, &[u8])> = m.dylibs().iter().map(|d| (d.cmd, d.name)).collect();
     assert_eq!(
         libs,
@@ -29,7 +29,7 @@ fn dylibs_rpaths_and_install_names() {
     assert_eq!(m.rpaths(), [&b"@executable_path/lib"[..]]);
     assert_eq!(m.install_name(), None);
     let data = read("lib/liba.dylib");
-    let a = MachO::parse(&data).unwrap();
+    let a = ImageFile::parse(&data).unwrap();
     assert_eq!(a.install_name(), Some(&b"@rpath/liba.dylib"[..]));
     assert_eq!(a.rpaths(), [&b"@loader_path"[..]]);
     let re = a
@@ -40,7 +40,7 @@ fn dylibs_rpaths_and_install_names() {
     assert_eq!(re.name, b"@loader_path/libre.dylib");
     // Damage: cut short anywhere, they give what's there, never panic.
     for n in (0..data.len().min(4096)).step_by(7) {
-        if let Ok(m) = MachO::parse(&data[..n]) {
+        if let Ok(m) = ImageFile::parse(&data[..n]) {
             let _ = (m.dylibs(), m.rpaths(), m.install_name());
         }
     }

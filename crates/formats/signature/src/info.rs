@@ -123,11 +123,7 @@ pub fn macho(m: &MachO<'_>) -> Details {
         }
     }
     // The embedded Info.plist (__TEXT,__info_plist), if any.
-    if let Some(s) = m
-        .sections()
-        .into_iter()
-        .find(|s| s.sectname == b"__info_plist")
-    {
+    if let Some(s) = m.sections().iter().find(|s| s.sectname == b"__info_plist") {
         let start = s.offset as usize;
         let len = usize::try_from(s.size).unwrap_or(0).min(1 << 20);
         if let Some(text) = data.get(start..start.saturating_add(len)) {

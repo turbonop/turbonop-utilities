@@ -180,7 +180,7 @@ impl Builder<'_> {
                             }
                         }
                         LoadCommandType::DYLD_INFO | LoadCommandType::DYLD_INFO_ONLY => {
-                            if let Some(info) = m.dyld_info(&lc) {
+                            if let Some(info) = turbonop_macho_image::DyldInfo::read(m, lc) {
                                 for ((off, size), name) in [
                                     (info.rebase, "Rebase Info"),
                                     (info.bind, "Binding Info"),
@@ -260,7 +260,7 @@ impl Builder<'_> {
                                 _ => "",
                             };
                             if !name.is_empty()
-                                && let Some((off, size)) = m.linkedit_data(&lc)
+                                && let Some((off, size)) = m.linkedit_data(lc)
                             {
                                 let l = self.labels.intern(name);
                                 add_file(map, img.range(u64::from(off), u64::from(size)), l, base);
@@ -413,7 +413,7 @@ impl Builder<'_> {
                 base,
             );
             // Symbol table entries and names, to whoever has the address.
-            let m = img.m;
+            let m = &img.m;
             if let Some(st) = m.symtab() {
                 for s in m.symbols() {
                     if !is_defined(&s) {
@@ -489,9 +489,10 @@ impl<'d> Builder<'d> {
 /// debug file), or its own `__DWARF` sections, whose bytes are then the
 /// input's.
 fn dwarf_input<'d>(img: &Image<'d>, debug: Option<&'d [u8]>) -> DwarfInput<'d> {
-    let (dwarf_image, in_input) = match debug.and_then(|d| debug_image(d, &img.m, img.m.uuid())) {
+    let debug = debug.and_then(|d| debug_image(d, &img.m, img.m.uuid()));
+    let (dwarf_image, in_input) = match &debug {
         Some(d) => (d, false),
-        None => (img.m, true),
+        None => (&img.m, true),
     };
     let mut input = DwarfInput {
         endian: dwarf_image.endian(),

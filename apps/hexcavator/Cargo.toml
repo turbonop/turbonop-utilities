@@ -52,6 +52,7 @@ turbonop-dwarf.workspace = true
 turbonop-demangle.workspace = true
 turbonop-image.workspace = true
 turbonop-macho.workspace = true
+turbonop-macho-image.workspace = true
 turbonop-ne.workspace = true
 turbonop-lx.workspace = true
 turbonop-debuginfo.workspace = true

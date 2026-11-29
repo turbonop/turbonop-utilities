@@ -14,6 +14,7 @@ turbonop-elf.workspace = true
 turbonop-elf-image.workspace = true
 turbonop-image.workspace = true
 turbonop-macho.workspace = true
+turbonop-macho-image.workspace = true
 turbonop-wasm.workspace = true
 turbonop-mmap.workspace = true
 turbonop-coff.workspace = true

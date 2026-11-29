@@ -1,5 +1,7 @@
-//! Mach-O relocatable objects (`MH_OBJECT`) as values: read an object into
-//! an editable model, change it, and write it back.
+//! Mach-O relocatable objects (`MH_OBJECT`): read in place
+//! ([`ObjectFile`], over `turbonop_macho::MachO`; images are refused, they
+//! are `turbonop-macho-image`'s), and as values: read an object into an
+//! editable model, change it, and write it back.
 //!
 //! [`Object`] holds an object's [`Header`], its load commands in file order
 //! ([`Command`]), and the tables the commands locate: segments with their
@@ -90,6 +92,7 @@ extern crate alloc;
 mod cut;
 pub mod ehframe;
 pub mod linkedit;
+mod object_file;
 mod read;
 pub mod reloc;
 mod write;
@@ -99,6 +102,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 pub use cut::{Cut, CutError};
+pub use object_file::ObjectFile;
 pub use turbonop_core::Endian;
 use turbonop_macho::{
     CpuSubtype, CpuType, FileType, LoadCommandType, SectionType, SymbolType, indirect_symbol,

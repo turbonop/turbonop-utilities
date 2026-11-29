@@ -297,7 +297,7 @@ fn elf(data: &[u8], s: &Scratch) {
 }
 
 fn macho(data: &[u8], s: &Scratch) {
-    if let Ok(m) = turbonop_macho::MachO::parse(data) {
+    if let Ok(m) = turbonop_macho_image::ImageFile::parse(data) {
         let _ = (m.objc(), m.fixups(), m.exports());
         let _ = (m.function_starts(), m.unwind_info(), m.code_signature());
         let _ = m.debug_map();
@@ -522,7 +522,7 @@ fn debug_map_object(data: &[u8], _: &Scratch) {
         include_bytes!("../../../testdata/macho/oso/oso-x86_64"),
     ];
     for image in IMAGES {
-        let Ok(m) = turbonop_macho::MachO::parse(image) else {
+        let Ok(m) = turbonop_macho_image::ImageFile::parse(image) else {
             continue;
         };
         for o in m.debug_map() {

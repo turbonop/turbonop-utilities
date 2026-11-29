@@ -20,6 +20,7 @@ turbonop-elf.workspace = true
 turbonop-elf-image.workspace = true
 turbonop-elf-object.workspace = true
 turbonop-macho.workspace = true
+turbonop-macho-image.workspace = true
 turbonop-macho-object.workspace = true
 turbonop-hash.workspace = true
 turbonop-par.workspace = true

@@ -313,7 +313,7 @@ fn load_commands_match_llvm_objdump() {
     // Every link-edit table lies within __LINKEDIT.
     let le = m
         .segments()
-        .into_iter()
+        .iter()
         .find(|s| s.name == b"__LINKEDIT")
         .unwrap();
     for c in m.load_commands() {
@@ -325,7 +325,7 @@ fn load_commands_match_llvm_objdump() {
                 | LoadCommandType::DYLD_CHAINED_FIXUPS
                 | LoadCommandType::DYLD_EXPORTS_TRIE
         )
-        .then(|| m.linkedit_data(&c))
+        .then(|| m.linkedit_data(c))
         .flatten()
         {
             assert!(

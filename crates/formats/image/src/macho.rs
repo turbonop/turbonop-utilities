@@ -72,11 +72,11 @@ pub(crate) fn flags(segname: &[u8], prot: u32, flags: u32, object: bool) -> Sect
 pub(crate) fn sections<'data>(m: &MachO<'data>) -> Vec<Section<'data>> {
     let object = m.is_object();
     m.segments()
-        .into_iter()
+        .iter()
         .flat_map(|seg| {
             seg.sections
-                .into_iter()
-                .map(move |s| (seg.name, seg.initprot, s))
+                .iter()
+                .map(move |&s| (seg.name, seg.initprot, s))
         })
         .map(|(segname, prot, s)| {
             // A section's data can't be at offset 0 (the header is): a dSYM's
@@ -100,25 +100,22 @@ pub(crate) fn debug_ids<'data>(m: &MachO<'data>) -> Vec<DebugId<'data>> {
     m.uuid().map(DebugId::Uuid).into_iter().collect()
 }
 
-pub(crate) fn pointer_slots(m: &MachO<'_>) -> Vec<crate::PointerSlot> {
-    if m.is_object() {
-        return Vec::new();
-    }
+pub(crate) fn pointer_slots(m: &turbonop_macho_image::ImageFile<'_>) -> Vec<crate::PointerSlot> {
     m.fixups()
         .into_iter()
         .map(|f| crate::PointerSlot {
             addr: f.addr,
             width: f.width,
             target: match f.kind {
-                turbonop_macho::FixupKind::Rebase { target } => Some(target),
-                turbonop_macho::FixupKind::Bind { .. } => None,
+                turbonop_macho_image::FixupKind::Rebase { target } => Some(target),
+                turbonop_macho_image::FixupKind::Bind { .. } => None,
             },
         })
         .collect()
 }
 
 pub(crate) fn bytes_at<'data>(m: &MachO<'data>, addr: u64, len: u64) -> Option<&'data [u8]> {
-    let s = m.sections().into_iter().find(|s| {
+    let s = m.sections().iter().find(|s| {
         s.offset != 0
             && !s.is_zerofill()
             && addr >= s.addr

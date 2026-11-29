@@ -314,7 +314,7 @@ fn items(data: &[u8]) -> Result<Vec<Item<'_>>, String> {
     }
     if let Ok(image) = turbonop_image::Image::parse(data) {
         if let Some(m) = image.macho() {
-            return Ok(macho_items(m));
+            return Ok(macho_items(m, image.macho_image()));
         }
         if let Some(e) = image.elf() {
             return Ok(elf_items(e));
@@ -433,14 +433,13 @@ fn text_of(data: &[u8]) -> String {
     }
 }
 
-fn macho_items<'d>(m: &turbonop_macho::MachO<'d>) -> Vec<Item<'d>> {
+fn macho_items<'d>(
+    m: &turbonop_macho::MachO<'d>,
+    image: Option<&turbonop_macho_image::ImageFile<'d>>,
+) -> Vec<Item<'d>> {
     let mut out = Vec::new();
     let data = m.data();
-    if let Some(s) = m
-        .sections()
-        .into_iter()
-        .find(|s| s.sectname == b"__info_plist")
-    {
+    if let Some(s) = m.sections().iter().find(|s| s.sectname == b"__info_plist") {
         let start = s.offset as usize;
         let len = usize::try_from(s.size).unwrap_or(0);
         if let Some(bytes) = data.get(start..start.saturating_add(len)) {
@@ -453,12 +452,11 @@ fn macho_items<'d>(m: &turbonop_macho::MachO<'d>) -> Vec<Item<'d>> {
             ));
         }
     }
-    if let Some(sig) = m.code_signature() {
+    // (An object has no code signature.)
+    if let Some(sig) = image.and_then(turbonop_macho_image::ImageFile::code_signature) {
         let (off, size) = m
-            .load_commands()
-            .into_iter()
-            .find(|c| c.cmd == turbonop_macho::LoadCommandType::CODE_SIGNATURE)
-            .and_then(|lc| m.linkedit_data(&lc))
+            .command(turbonop_macho::LoadCommandType::CODE_SIGNATURE)
+            .and_then(|lc| m.linkedit_data(lc))
             .unwrap_or((0, 0));
         let blobs = data
             .get(off as usize..(off as usize).saturating_add(size as usize))

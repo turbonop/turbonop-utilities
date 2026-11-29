@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use turbonop_macho::MachO;
 use turbonop_macho::{FileType, LoadCommandType};
+use turbonop_macho_image::ImageFile;
 
 use crate::search::Reject;
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted};
@@ -16,8 +16,9 @@ use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted}
 const MAX_BINDS: usize = 1 << 20;
 const MAX_REEXPORT_DEPTH: usize = 8;
 
-fn parsed<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<MachO<'c>> {
-    MachO::parse(ctx.loaded.get(m)?.as_ref()?.data()).ok()
+/// Module `m`'s image (`None` for an object: it links nothing).
+fn parsed<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<ImageFile<'c>> {
+    ImageFile::parse(ctx.loaded.get(m)?.as_ref()?.data()).ok()
 }
 
 pub(crate) fn is_executable(ctx: &Ctx<'_>, m: usize) -> bool {
@@ -34,7 +35,7 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
     let mut seen: Vec<HashSet<Vec<u8>>> = vec![HashSet::new(); dylibs.len()];
     let mut flat = Vec::new();
     for f in image.fixups().into_iter().take(MAX_BINDS) {
-        let turbonop_macho::FixupKind::Bind {
+        let turbonop_macho_image::FixupKind::Bind {
             symbol,
             library,
             weak,

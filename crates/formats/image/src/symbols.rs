@@ -75,7 +75,8 @@ impl<'data> Image<'data> {
             }
             Image::Elf(image) => elf_symbols(image.elf()),
             Image::ElfObject(o) => elf_symbols(o.file().elf()),
-            Image::MachO(m) => macho_symbols(m),
+            Image::MachO(image) => macho_symbols(image.macho()),
+            Image::MachOObject(o) => macho_symbols(o.macho()),
             Image::Wasm(m) => wasm_symbols(m),
         };
         if self.kind() == crate::Kind::Linked {
@@ -154,7 +155,7 @@ impl<'data> Image<'data> {
         }
         match self {
             // (Handled above.)
-            Image::CoffObject(_) | Image::ElfObject(_) => None,
+            Image::CoffObject(_) | Image::ElfObject(_) | Image::MachOObject(_) => None,
             Image::Pe(pe) => {
                 let h = pe.optional_header();
                 let base = h.image_base().get();

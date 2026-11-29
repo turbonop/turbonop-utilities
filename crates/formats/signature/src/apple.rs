@@ -109,9 +109,9 @@ const EXEC_FLAGS: &[(u64, &str)] = &[
 pub fn macho(m: &MachO<'_>, arch: String) -> Option<CodeSignature> {
     let lc = m
         .load_commands()
-        .into_iter()
+        .iter()
         .find(|c| c.cmd == turbonop_macho::LoadCommandType::CODE_SIGNATURE)?;
-    let (off, size) = m.linkedit_data(&lc)?;
+    let (off, size) = m.linkedit_data(lc)?;
     let image = m.data();
     let Some(sig) = image.get(off as usize..(off as usize).checked_add(size as usize)?) else {
         return Some(broken(arch, "the signature lies past the end of the file"));

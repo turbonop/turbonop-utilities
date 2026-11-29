@@ -48,8 +48,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use turbonop_dwarf::Sections;
 use turbonop_macho::MachO;
-use turbonop_macho::fixups::FixupKind;
 use turbonop_macho::{CpuType, SectionType, indirect_symbol, nlist, section_flags};
+use turbonop_macho_image::{FixupKind, ImageFile};
 
 use crate::elf::dwarf::Addresses;
 use crate::elf::program::CONTENT;
@@ -149,7 +149,7 @@ type Region = (Box<[u8]>, u64, u64, bool);
 
 /// One linked image, read for comparison.
 pub(crate) struct Image<'a> {
-    mach: MachO<'a>,
+    mach: ImageFile<'a>,
     cputype: CpuType,
     base: u64,
     sections: Vec<Sect<'a>>,
@@ -186,6 +186,7 @@ impl<'a> Image<'a> {
         if !h.is64 || mach.is_object() {
             return Err(format!("{what}: not a 64-bit Mach-O image"));
         }
+        let mach = ImageFile::new(mach).map_err(|e| format!("{what}: {e:?}"))?;
         let cputype = h.cputype;
         let base = mach
             .segments()
@@ -194,7 +195,7 @@ impl<'a> Image<'a> {
             .map_or(0, |s| s.vmaddr);
         let sections: Vec<Sect<'a>> = mach
             .sections()
-            .into_iter()
+            .iter()
             .map(|s| {
                 let zerofill = s.is_zerofill();
                 let data = if zerofill {
@@ -220,6 +221,7 @@ impl<'a> Image<'a> {
         let symbols = mach.symbols();
         // The indirect symbol table: stubs' and pointers' imports.
         let indirect: Vec<u32> = mach
+            .macho()
             .dysymtab()
             .map(|d| {
                 (0..d.nindirectsyms)

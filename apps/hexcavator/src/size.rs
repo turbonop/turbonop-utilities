@@ -2169,9 +2169,9 @@ fn or_unknown(name: &str) -> &str {
 /// The image's architecture, as the header names it: a Mach-O image's by
 /// its CPU subtype too (`arm64e`), others' by the ISA.
 fn arch_label(image: &Image<'_>, model: &Model) -> String {
-    match image {
-        Image::MachO(m) => m.header().cputype.arch_name(m.header().cpusubtype),
-        _ => model.arch.map_or("unknown", |a| a.name()).to_string(),
+    match image.macho() {
+        Some(m) => m.header().cputype.arch_name(m.header().cpusubtype),
+        None => model.arch.map_or("unknown", |a| a.name()).to_string(),
     }
 }
 

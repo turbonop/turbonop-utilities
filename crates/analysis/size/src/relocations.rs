@@ -92,7 +92,7 @@ pub fn relocations(image: &turbonop_image::Image<'_>) -> Relocations {
         // (An object's: none, as an image's without base relocations.)
         pe_relocations(image.pe(), image.image_base(), &slots)
     } else if let Some(m) = image.macho() {
-        macho_relocations(m)
+        macho_relocations(m, image.macho_image())
     } else {
         Relocations::default()
     };
@@ -259,16 +259,20 @@ fn pe_relocations(
     out
 }
 
-fn macho_relocations(m: &turbonop_macho::MachO<'_>) -> Relocations {
-    use turbonop_macho::FixupKind;
+fn macho_relocations(
+    m: &turbonop_macho::MachO<'_>,
+    image: Option<&turbonop_macho_image::ImageFile<'_>>,
+) -> Relocations {
     use turbonop_macho::LoadCommandType;
+    use turbonop_macho_image::FixupKind;
     let mut out = Relocations {
         word: if m.header().is64 { 8 } else { 4 },
         ..Relocations::default()
     };
-    if m.is_object() {
+    // (An object's relocations are the linker's.)
+    let Some(image) = image else {
         return out;
-    }
+    };
     // The tables: chained fixups' (one), or the opcodes' (rebases', and
     // binds' of every kind).
     let mut chained = None;
@@ -276,11 +280,11 @@ fn macho_relocations(m: &turbonop_macho::MachO<'_>) -> Relocations {
     for lc in m.load_commands() {
         match lc.cmd {
             LoadCommandType::DYLD_CHAINED_FIXUPS => {
-                chained = m.linkedit_data(&lc).map(|(_, size)| size);
+                chained = m.linkedit_data(lc).map(|(_, size)| size);
             }
             LoadCommandType::DYLD_INFO | LoadCommandType::DYLD_INFO_ONLY => {
-                opcodes = m
-                    .dyld_info(&lc)
+                opcodes = image
+                    .dyld_info(lc)
                     .map(|i| (i.rebase.1, i.bind.1 + i.weak_bind.1 + i.lazy_bind.1));
             }
             _ => {}
@@ -310,7 +314,7 @@ fn macho_relocations(m: &turbonop_macho::MachO<'_>) -> Relocations {
         }
         (None, None) => return out,
     };
-    for f in m.fixups() {
+    for f in image.fixups() {
         let (kind, table, target, symbol, relative) = match f.kind {
             FixupKind::Rebase { target } => ("rebase", rebases, Some(target), None, true),
             FixupKind::Bind { symbol, .. } => (

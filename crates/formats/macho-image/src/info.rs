@@ -10,8 +10,7 @@ use alloc::vec::Vec;
 
 use turbonop_core::{leb128, u16_le_at, u32_be_at, u32_le_at, u64_be_at};
 
-use crate::LoadCommandType;
-use crate::MachO;
+use turbonop_macho::LoadCommandType;
 
 const MAX: usize = 1 << 20;
 
@@ -87,7 +86,7 @@ pub const CSSLOT_SIGNATURESLOT: u32 = 0x10000;
 pub const CS_HASHTYPE_SHA1: u8 = 1;
 pub const CS_HASHTYPE_SHA256: u8 = 2;
 
-impl<'d> MachO<'d> {
+impl<'d> crate::ImageFile<'d> {
     fn text_base(&self) -> u64 {
         self.segments()
             .iter()
@@ -96,8 +95,8 @@ impl<'d> MachO<'d> {
     }
 
     fn linkedit(&self, cmd: LoadCommandType) -> Option<&'d [u8]> {
-        let lc = self.load_commands().into_iter().find(|c| c.cmd == cmd)?;
-        let (off, size) = self.linkedit_data(&lc)?;
+        let lc = self.load_commands().iter().find(|c| c.cmd == cmd)?;
+        let (off, size) = self.linkedit_data(lc)?;
         self.data()
             .get(off as usize..(off as usize).checked_add(size as usize)?)
     }
@@ -128,7 +127,7 @@ impl<'d> MachO<'d> {
     pub fn unwind_info(&self) -> Option<UnwindInfo> {
         let s = self
             .sections()
-            .into_iter()
+            .iter()
             .find(|s| s.segname == b"__TEXT" && s.sectname == b"__unwind_info")?;
         let start = s.offset as usize;
         let d = self

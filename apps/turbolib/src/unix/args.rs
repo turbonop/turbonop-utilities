@@ -659,7 +659,7 @@ pub fn gnu_ar(prog: &str, args: &[String], posixly_correct: bool) -> Parsed {
         match st.deterministic {
             None => {
                 warning =
-                    format!("{prog}: `u' modifier ignored since `D' is the default (see `U')\n")
+                    format!("{prog}: `u' modifier ignored since `D' is the default (see `U')\n");
             }
             Some(true) => {
                 warning = format!(

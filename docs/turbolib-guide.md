@@ -112,6 +112,14 @@ or set `TURBOLIB_OPTIONS=--fold=none` to turn every library's
 line's win over `TURBOLIB_OPTIONS`'s (which is read first), and the last
 one given wins.
 
+**Compaction is deterministic.** With `/Brepro`, `compact`'s library
+depends only on the input bytes, the member names the command line gives
+them, and the options: not on the run, the thread count, the working
+directory, or where the inputs are (checked on eleven LLVM libraries up to
+858 MB: turbolib.md's requirements). That is what a remote cache such as
+Buck2's needs. Without `/Brepro` the members carry the time, as
+`lib.exe`'s do.
+
 Without `compact`, `fold`, or `precomp`, nothing is folded and the
 library is `lib.exe`'s, byte for byte apart from member dates: with
 `/Brepro`, byte for byte. This is tested on every change

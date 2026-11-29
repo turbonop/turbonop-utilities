@@ -377,10 +377,12 @@ In this order:
    crate and an entry in THIRD_PARTY_NOTICES.md. GNU's archive code was
    rewritten in a clean room (#127), and its texts and messages replaced
    by turbolib's own (#127, #129).
-2. **Base primitives** in `turbonop-core`: a field reader for either
-   byte order (eight crates have their own), LEB128 (15 copies), CRC-32
-   (three, byte at a time; slicing-by-8), and one tail-merged string
-   table builder (three, one of them parallel).
+2. **Base primitives** in `turbonop-core`. Done (2026-11-29): LEB128
+   (lenient, bounded, and WebAssembly's strict rules) and reads in either
+   byte order, replacing about 27 decoders and 20 helpers (#131); CRC-32,
+   sliced and parallel, replacing three; one tail-merged string-table
+   builder for COFF, ELF, and Mach-O, replacing three, byte-identical and
+   5-20x faster.
 3. **The family layout above.** Crates split and renamed (today
    `turbonop-coff` is the COFF model and `turbonop-pe` the zero-copy
    PE/COFF reader; `turbonop-elf` and `turbonop-macho` the readers), each

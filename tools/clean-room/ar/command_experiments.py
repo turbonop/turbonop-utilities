@@ -599,6 +599,60 @@ def _(x, fam):
     x.eq("ranlib -t (deterministic): same bytes", before, x.read("i.a"))
 
 
+@exp("E-REPLACE-ONCE", tools=("gnu",))
+def _(x, fam):
+    """r matches a file only against the archive's members not replaced yet
+    in the run (C107); members placed by a, b, i go right after or before
+    the anchor as it stands (C108)."""
+    for n in "abcd":
+        x.write(n, n + "\n")
+    x.write("sub/a", "S\n")
+    x.write("sub/b", "B\n")
+
+    def run(old, args):
+        if x.exists("t.a"):
+            os.unlink(x.path("t.a"))
+        if old:
+            x.check("gnu-ar", ["qc", "t.a"] + old)
+        x.check("gnu-ar", args)
+        return order(x, fam) + " | " + x.run("gnu-ar", ["p", "t.a"])[0].replace("\n", ",")
+    x.eq("new archive, rc a sub/a", "a,a | a,S,", run([], ["rc", "t.a", "a", "sub/a"]))
+    x.eq("old a, rc a sub/a", "a,a | a,S,", run(["a"], ["rc", "t.a", "a", "sub/a"]))
+    x.eq("old a, rc sub/a a", "a,a | S,a,", run(["a"], ["rc", "t.a", "sub/a", "a"]))
+    x.eq("old a,a, rc sub/a a", "a,a | S,a,", run(["a", "a"], ["rc", "t.a", "sub/a", "a"]))
+    x.eq("old a, rc b sub/b", "a,b,b | a,b,B,", run(["a"], ["rc", "t.a", "b", "sub/b"]))
+    x.eq("old b, rca b a sub/a", "b,a,a | b,S,a,", run(["b"], ["rca", "b", "t.a", "a", "sub/a"]))
+    x.eq("old a,b, rca a c d", "a,d,c,b | a,d,c,b,", run(["a", "b"], ["rca", "a", "t.a", "c", "d"]))
+    x.eq("old a,b, rcb b c d", "a,c,d,b | a,c,d,b,", run(["a", "b"], ["rcb", "b", "t.a", "c", "d"]))
+    x.eq("old a,b, qca a c d", "a,d,c,b | a,d,c,b,", run(["a", "b"], ["qca", "a", "t.a", "c", "d"]))
+
+
+@exp("E-LIBDEP-PLACE", tools=("gnu",))
+def _(x, fam):
+    """Where __.LIBDEP goes (C109): after the first file named, or in the
+    place of one already there."""
+    for n in "abcd":
+        x.write(n, n + "\n")
+
+    def run(old, args):
+        if x.exists("t.a"):
+            os.unlink(x.path("t.a"))
+        if old:
+            x.check("gnu-ar", ["qc", "t.a"] + old)
+        x.check("gnu-ar", args)
+        return order(x, fam)
+    x.eq("rc a b c", "a,__.LIBDEP,b,c", run([], ["rc", "--record-libdeps", "-lx", "t.a", "a", "b", "c"]))
+    x.eq("rc a", "a,__.LIBDEP", run([], ["rc", "--record-libdeps", "-lx", "t.a", "a"]))
+    x.eq("old a,b, rc c", "a,b,c,__.LIBDEP", run(["a", "b"], ["rc", "--record-libdeps", "-lx", "t.a", "c"]))
+    x.eq("old a,b, rc c d", "a,b,c,__.LIBDEP,d", run(["a", "b"], ["rc", "--record-libdeps", "-lx", "t.a", "c", "d"]))
+    x.eq("qc a b c", "a,__.LIBDEP,b,c", run([], ["qc", "--record-libdeps", "-lx", "t.a", "a", "b", "c"]))
+    x.eq("rcl a b c", "a,__.LIBDEP,b,c", run([], ["rcl", "-lx", "t.a", "a", "b", "c"]))
+    run([], ["rc", "--record-libdeps", "-lx", "t.a", "a", "b", "c"])
+    x.check("gnu-ar", ["rc", "--record-libdeps", "-ly", "t.a", "d"])
+    x.eq("again: in its place", "a,__.LIBDEP,b,c,d", order(x, fam))
+    x.check("gnu-ar", ["p", "t.a", "__.LIBDEP"], out="-ly\0")
+
+
 @exp("E-COMBO")
 def _(x, fam):
     abc(x, fam, "ab")

@@ -488,6 +488,20 @@ without a member are added. In deterministic mode member dates are 0, so
 replacement always happens (with the G warnings of C21). G `v` prints only
 for files actually inserted. [man ar "u"; E-UPDATE; L llvm-ar.cpp:computeInsertAction]
 
+**C107.** G `r` (and `qs`) matches each file named only against the
+members the archive had before the run that weren't replaced yet in it:
+files added by the run are never replaced by later files of the same name,
+and two files of one base name on a new archive's command line are two
+members (`rc t.a a sub/a` → `a,a`, holding `a` then `sub/a`; on an archive
+of one `a`, `rc t.a sub/a a` replaces it with `sub/a` and adds `a`).
+[E-REPLACE-ONCE]
+
+**C108.** G each member that `a`/`b`/`i` places goes right after (or before)
+the relpos member as it stands at that point: with `b` the files keep their
+command-line order, with `a` they end up in reverse (`rca a t.a c d` on
+`a,b` → `a,d,c,b`; `rcb b t.a c d` → `a,c,d,b`; `qca a t.a c d` → `a,d,c,b`).
+This refines C44 for `a`. [E-REPLACE-ONCE]
+
 ### q — quick append
 
 **C48.** Appends every named file at the end without checking for
@@ -790,7 +804,12 @@ are added instead. [llvm-ar.md "q"; E-ADDLIB-L]
 
 **C93.** G `l TEXT` (TEXT is the next positional argument; measured without
 relpos or count) and `--record-libdeps TEXT`/`=TEXT` add a member `__.LIBDEP`
-after the named files whose content is TEXT followed by one NUL byte.
+whose content is TEXT followed by one NUL byte (where: C109).
+
+**C109.** G `__.LIBDEP` goes right after the first file named on the
+command line (`rc t.a a b c` → `a,__.LIBDEP,b,c`; on an archive of `a,b`,
+`rc t.a c d` → `a,b,c,__.LIBDEP,d`), for `q` too; if the archive has one,
+the new one takes its place. [E-LIBDEP-PLACE]
 [man ar "l"; E-LIBDEPS]
 
 ## 14. MRI scripts
@@ -912,6 +931,8 @@ is allowed; `--thin -M` makes the CREATE archive thin. [E-MRI-LLVM; L llvm-ar.cp
 | E-LONGOPT | C15, C17, C18, C23, C25, C26 |
 | E-COMBO | C19–C22, C24, C25, C27 |
 | E-KEY | C105, C106 |
+| E-REPLACE-ONCE | C107, C108 |
+| E-LIBDEP-PLACE | C109 |
 | E-CREATE | C7, C38, C39, C41, C43 |
 | E-REPLACE | C43 |
 | E-POSITION | C44–C46 |

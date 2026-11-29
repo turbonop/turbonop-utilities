@@ -11,6 +11,10 @@ real llvm-ar is): bin/gnu/ar, bin/gnu/ranlib, bin/llvm/llvm-ar (and
 llvm-ranlib a symbolic link to it) in a scratch directory. The format
 experiments' llvm-mc and clang are the real ones, linked beside them.
 
+Then a few scenarios (SCENARIOS): command lines run by GNU ar and by
+turbolib's ar in two copies of one directory of gcc-built objects, every
+file compared byte for byte afterwards.
+
 Passing means: the turbolib runs fail no check, and every experiment's
 observed output is the real tools' (after masking what can't repeat: work
 directories, the current time, the tools' version lines).
@@ -107,6 +111,74 @@ def command_results(text):
     return out
 
 
+# Command lines run by GNU ar and turbolib's ar in two copies of one directory
+# of gcc-built objects, every file compared byte for byte afterwards (C107,
+# C109, F54a, F56).
+SCENARIOS = [
+    [["rc", "x.a", "c_long_name_object_file.o", "sub/c_long_name_object_file.o", "sub/a.o", "a.o"]],
+    [["qcT", "x.a", "a.o", "a.o"]],
+    [["rc", "lib/y.a", "a.o", "b.o"], ["rcT", "x.a", "lib/y.a", "d.o"]],
+    [["rc", "--record-libdeps", "-lfoo -lbar", "x.a", "a.o", "b.o"]],
+    [["rc", "x.a", "a.o", "b.o"], ["rca", "a.o", "x.a", "d.o", "sub/a.o"]],
+]
+
+
+def objects(d):
+    """A directory of objects: same-named ones in sub/, a long name, lib/."""
+    os.makedirs(os.path.join(d, "sub"))
+    os.makedirs(os.path.join(d, "lib"))
+    for i, name in enumerate(["a.o", "b.o", "d.o", "sub/a.o", "c_long_name_object_file.o",
+                              "sub/c_long_name_object_file.o"]):
+        src = os.path.join(d, "s.c")
+        with open(src, "w") as f:
+            f.write("int f%d(void){return %d;}\nint g%d = %d;\n" % (i, i, i, i))
+        subprocess.run(["gcc", "-c", "-o", os.path.join(d, name), src], check=True)
+        os.remove(src)
+
+
+def files(d):
+    out = {}
+    for dp, _, fs in os.walk(d):
+        for f in fs:
+            p = os.path.join(dp, f)
+            with open(p, "rb") as h:
+                out[os.path.relpath(p, d)] = h.read()
+    return out
+
+
+def scenarios(gnu_ar, root):
+    """The scenarios' differences, as lines."""
+    out = []
+    for n, commands in enumerate(SCENARIOS):
+        base = os.path.join(root, "scenario%d" % n)
+        dirs = {"real": base + "-real", "turbolib": base + "-turbolib"}
+        os.makedirs(dirs["real"])
+        objects(dirs["real"])
+        shutil.copytree(dirs["real"], dirs["turbolib"], symlinks=True)
+        results = {}
+        for who, d in dirs.items():
+            prog = "ar" if who == "real" else gnu_ar
+            printed = []
+            for c in commands:
+                p = subprocess.run([prog] + c, cwd=d, capture_output=True,
+                                   env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC"})
+                printed.append((p.returncode, p.stdout, p.stderr.replace(prog.encode(), b"ar")))
+            results[who] = (printed, files(d))
+        what = " ; ".join("ar " + " ".join(c) for c in commands)
+        if results["real"] == results["turbolib"]:
+            out.append("  same  %s" % what)
+            continue
+        out.append("  DIFF  %s" % what)
+        (pr, fr), (pt, ft) = results["real"], results["turbolib"]
+        if pr != pt:
+            out.append("        printed: real %r, turbolib %r" % (pr, pt))
+        for f in sorted(set(fr) | set(ft)):
+            if fr.get(f) != ft.get(f):
+                out.append("        %s: real %s bytes, turbolib %s bytes" %
+                           (f, len(fr.get(f, b"")) if f in fr else "no", len(ft.get(f, b"")) if f in ft else "no"))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--turbolib", required=True, help="the turbolib binary")
@@ -169,6 +241,12 @@ def main():
             print("  DIFF  %s: real %s, turbolib %s" % (eid, r[0], t[0]))
             for l in (t[1] or r[1])[:12]:
                 print("        " + l)
+        lines = scenarios(os.path.join(gnu, "ar"), root)
+        print("scenarios (%d):" % len(lines))
+        for l in lines:
+            print(l)
+            if l.startswith("  DIFF"):
+                problems += 1
         for name, (code, out) in outputs.items():
             if code != 0 and name.endswith("/real"):
                 print("note: the %s run exited %d" % (name, code))

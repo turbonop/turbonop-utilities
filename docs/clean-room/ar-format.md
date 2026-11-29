@@ -558,6 +558,20 @@ has:
 (E20; [ar-cmdline.html](https://sourceware.org/binutils/docs/binutils/ar-cmdline.html)
 `T`, `--thin`; `ArchiveWriter.cpp:useStringTable`, `computeMemberData`)
 
+**F54a.** In a thin archive GNU ar writes a member's `//` entry once when
+the member before it has the same name, and both name the same offset:
+`qcT x.a a.o a.o` gives `//` = `a.o/
+
+` and `/0`, `/0`, also when the
+second was added by a later run; a regular archive's members flattened in
+(F56) share their archive's one entry (`lib/y.a/
+` for `/0:86` and
+`/0:1354`). Names that aren't consecutive are written again (`a.o b.o a.o`:
+`/0`, `/5`, `/10`). llvm-ar writes every thin member's entry (`a.o/
+a.o/
+`).
+(E29)
+
 **F55.** Thin member names:
 
 - a relative input path becomes a relative path from the archive's

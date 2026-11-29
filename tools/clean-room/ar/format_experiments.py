@@ -1429,6 +1429,40 @@ def e28(w):
                [n for n, c, k, v, sz in ents if k in (0, 1, 4)])
 
 
+# ---------------------------------------------------------------- E29
+
+@experiment("E29", "GNU thin archives: a long name the member before has too is in // once")
+def e29(w):
+    os.makedirs(w + "/lib")
+    simple(w, "a.o", "fa")
+    simple(w, "b.o", "fb")
+    simple(w, "d.o", "fd")
+
+    def thin(args, setup=()):
+        p = w + "/x.a"
+        if os.path.exists(p):
+            os.remove(p)
+        for s in setup:
+            ar("gnu", s, w)
+        ar("gnu", args, w)
+        _, ms = parse_archive(read(p))
+        return ms[1].data, [dec(m.name_field) for m in ms[2:]]
+    expect("a.o a.o", thin(["qcT", "x.a", "a.o", "a.o"]), (b"a.o/\n\n", ["/0", "/0"]))
+    expect("a.o b.o a.o", thin(["qcT", "x.a", "a.o", "b.o", "a.o"]), (b"a.o/\nb.o/\na.o/\n\n", ["/0", "/5", "/10"]))
+    expect("a.o, then a.o again", thin(["qcT", "x.a", "a.o"], [["qcT", "x.a", "a.o"]]), (b"a.o/\n\n", ["/0", "/0"]))
+    if os.path.exists(w + "/lib/y.a"):
+        os.remove(w + "/lib/y.a")
+    data, names = thin(["rcT", "x.a", "lib/y.a", "d.o"], [["rc", "lib/y.a", "a.o", "b.o"]])
+    expect("a regular archive's members: its path once", (data, [n.split(":")[0] for n in names]),
+           (b"lib/y.a/\nd.o/\n", ["/0", "/0", "/9"]))
+    for tool in both_tools():
+        p = w + "/l.a"
+        if os.path.exists(p):
+            os.remove(p)
+        ar(tool, ["qcT", "l.a", "a.o", "a.o"], w)
+        note("%s qcT a.o a.o: // = %r" % (tool, parse_archive(read(p))[1][1].data))
+
+
 # ==========================================================================
 
 LARGE = False

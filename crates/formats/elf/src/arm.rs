@@ -6,7 +6,7 @@
 
 use alloc::vec::Vec;
 
-use crate::consts::*;
+use crate::SectionType;
 use crate::{ElfFile, Section, read_u32};
 
 /// How an exception index entry's function unwinds.
@@ -43,7 +43,7 @@ impl ElfFile<'_> {
     /// to fill: these are of linked images.)
     pub fn arm_exidx(&self, s: &Section<'_>) -> Vec<ExidxEntry> {
         let mut out = Vec::new();
-        if s.kind != SHT_ARM_EXIDX || !s.has_file_data() {
+        if s.kind != SectionType::ARM_EXIDX || !s.has_file_data() {
             return out;
         }
         let data = self.section_data(s);

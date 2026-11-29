@@ -21,13 +21,14 @@
 
 use std::collections::BTreeMap;
 
-use turbonop_elf::consts::*;
-use turbonop_elf::{ElfFile, Section, Symbol};
+use turbonop_elf::{ElfFile, Machine, Section, Symbol};
+use turbonop_elf::{
+    SectionType, SegmentType, SymbolBinding, SymbolType, SymbolVisibility, section_flags,
+    section_index,
+};
 
 /// The offset a content name is given, apart from any label's.
 pub(crate) const CONTENT: u32 = 0x8000_0000;
-
-const STT_GNU_IFUNC: u8 = 10;
 
 /// How many bytes a content name holds at most (a string to its NUL:
 /// strings that share a long prefix, as `__PRETTY_FUNCTION__`s do, must
@@ -100,26 +101,31 @@ pub(crate) struct Program<'a> {
 }
 
 /// The size of the place a dynamic relocation patches.
-fn reloc_size(machine: u16, kind: u32, word: u8) -> u8 {
+fn reloc_size(machine: Machine, kind: u32, word: u8) -> u8 {
+    use turbonop_elf::relocation::{aarch64::*, i386::*, x86_64::*};
     match (machine, kind) {
-        // R_X86_64_NONE, _COPY.
-        (62, 0 | 5) => 0,
-        // _PC32, _32, _32S, _DTPOFF32, _TPOFF32, _GOTPC32.
-        (62, 2 | 10 | 11 | 21 | 23 | 26) => 4,
-        (62, _) => 8,
-        // R_AARCH64_NONE, _COPY.
-        (183, 0 | 1024) => 0,
-        // R_386_NONE, _COPY.
-        (3, 0 | 5) => 0,
+        (Machine::X86_64, R_X86_64_NONE | R_X86_64_COPY) => 0,
+        (
+            Machine::X86_64,
+            R_X86_64_PC32 | R_X86_64_32 | R_X86_64_32S | R_X86_64_DTPOFF32 | R_X86_64_TPOFF32
+            | R_X86_64_GOTPC32,
+        ) => 4,
+        (Machine::X86_64, _) => 8,
+        (Machine::AARCH64, R_AARCH64_NONE | R_AARCH64_COPY) => 0,
+        (Machine::I386, R_386_NONE | R_386_COPY) => 0,
         _ => word,
     }
 }
 
 /// Whether a relocation's value is its addend alone (relative ones).
-pub(crate) fn is_relative(machine: u16, kind: u32) -> bool {
+pub(crate) fn is_relative(machine: Machine, kind: u32) -> bool {
+    use turbonop_elf::relocation::{aarch64::*, arm::*, i386::*, x86_64::*};
     matches!(
         (machine, kind),
-        (62, 8 | 37) | (183, 1027 | 1032) | (3, 8 | 42) | (40, 23 | 160)
+        (Machine::X86_64, R_X86_64_RELATIVE | R_X86_64_IRELATIVE)
+            | (Machine::AARCH64, R_AARCH64_RELATIVE | R_AARCH64_IRELATIVE)
+            | (Machine::I386, R_386_RELATIVE | R_386_IRELATIVE)
+            | (Machine::ARM, R_ARM_RELATIVE | R_ARM_IRELATIVE)
     )
 }
 
@@ -127,7 +133,7 @@ impl<'a> Program<'a> {
     pub fn read(data: &'a [u8], what: &str) -> Result<Self, String> {
         let file = ElfFile::parse(data).map_err(|e| format!("{what}: {e}"))?;
         let sections: Vec<Section<'a>> = file.sections().collect();
-        let symtab = sections.iter().find(|s| s.kind == SHT_SYMTAB);
+        let symtab = sections.iter().find(|s| s.kind == SectionType::SYMTAB);
         let symbols = symtab.map(|t| file.symbols(t)).unwrap_or_default();
         if sections
             .iter()
@@ -152,7 +158,7 @@ impl<'a> Program<'a> {
             tls_aligned: 0,
             referenced: std::sync::OnceLock::new(),
         };
-        if let Some(t) = p.file.segments().find(|s| s.kind == PT_TLS) {
+        if let Some(t) = p.file.segments().find(|s| s.kind == SegmentType::TLS) {
             p.tls_size = t.memsz;
             p.tls_aligned = t.memsz.next_multiple_of(t.align.max(1));
         }
@@ -160,7 +166,7 @@ impl<'a> Program<'a> {
             .sections
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.is_alloc() && s.size > 0 && s.flags & SHF_TLS == 0)
+            .filter(|(_, s)| s.is_alloc() && s.size > 0 && s.flags & section_flags::TLS == 0)
             .map(|(i, s)| (s.addr, s.addr + s.size, i))
             .collect();
         p.extents.sort_unstable();
@@ -172,7 +178,7 @@ impl<'a> Program<'a> {
         Ok(p)
     }
 
-    pub fn machine(&self) -> u16 {
+    pub fn machine(&self) -> Machine {
         self.file.header().machine
     }
 
@@ -191,25 +197,25 @@ impl<'a> Program<'a> {
         // the linker puts them after another object's file symbol).
         let mut uses: BTreeMap<&[u8], u32> = BTreeMap::new();
         for (i, s) in self.symbols.iter().enumerate() {
-            if i != 0 && s.kind != STT_SECTION && s.kind != STT_FILE {
+            if i != 0 && s.kind != SymbolType::SECTION && s.kind != SymbolType::FILE {
                 *uses.entry(s.name).or_default() += 1;
             }
         }
         let mut keys = Vec::with_capacity(self.symbols.len());
         for (i, s) in self.symbols.iter().enumerate() {
-            if i == 0 || s.kind == STT_SECTION {
+            if i == 0 || s.kind == SymbolType::SECTION {
                 keys.push(None);
                 continue;
             }
-            if s.kind == STT_FILE {
+            if s.kind == SymbolType::FILE {
                 file = s.name;
                 keys.push(None);
                 continue;
             }
             // A local with a visibility was a global of its object (the
             // linker made it local): its name is the program's alone.
-            let alone = s.visibility != STV_DEFAULT || uses.get(s.name) == Some(&1);
-            let key: Box<[u8]> = if s.bind == STB_LOCAL && !alone {
+            let alone = s.visibility != SymbolVisibility::DEFAULT || uses.get(s.name) == Some(&1);
+            let key: Box<[u8]> = if s.bind == SymbolBinding::LOCAL && !alone {
                 let n = seen.entry((file.to_vec(), s.name.to_vec())).or_insert(0);
                 *n += 1;
                 let mut k = s.name.to_vec();
@@ -219,7 +225,7 @@ impl<'a> Program<'a> {
                     k.extend_from_slice(format!("#{n}").as_bytes());
                 }
                 k.into()
-            } else if s.bind == STB_LOCAL {
+            } else if s.bind == SymbolBinding::LOCAL {
                 let n = seen.entry((Vec::new(), s.name.to_vec())).or_insert(0);
                 *n += 1;
                 let mut k = s.name.to_vec();
@@ -234,22 +240,26 @@ impl<'a> Program<'a> {
         }
         for (s, key) in self.symbols.iter().zip(&keys) {
             let Some(key) = key else { continue };
-            let defined = s.shndx != 0 && s.shndx < u32::from(SHN_LORESERVE);
+            let defined = s.shndx != 0 && s.shndx < section_index::LORESERVE;
             let Some(sec) = defined
                 .then(|| self.sections.get(s.shndx as usize))
                 .flatten()
             else {
                 continue;
             };
-            if s.kind == STT_TLS || sec.flags & SHF_TLS != 0 {
+            if s.kind == SymbolType::TLS || sec.flags & section_flags::TLS != 0 {
                 self.tls.push((s.value, key.clone()));
                 continue;
             }
             if !sec.is_alloc() {
                 continue;
             }
-            let global = s.bind != STB_LOCAL;
-            let sized = s.size > 0 && matches!(s.kind, STT_FUNC | STT_OBJECT | STT_GNU_IFUNC);
+            let global = s.bind != SymbolBinding::LOCAL;
+            let sized = s.size > 0
+                && matches!(
+                    s.kind,
+                    SymbolType::FUNC | SymbolType::OBJECT | SymbolType::GNU_IFUNC
+                );
             let rank = match (sized, global) {
                 (true, true) => 0,
                 (true, false) => 1,
@@ -263,8 +273,8 @@ impl<'a> Program<'a> {
                 rank,
             });
             if s.size > 0 && !is_linker_table(sec.name) {
-                let code = sec.flags & SHF_EXECINSTR != 0;
-                if code && matches!(s.kind, STT_FUNC | STT_GNU_IFUNC) {
+                let code = sec.flags & section_flags::EXECINSTR != 0;
+                if code && matches!(s.kind, SymbolType::FUNC | SymbolType::GNU_IFUNC) {
                     self.code.push((s.value, s.value + s.size));
                 }
                 self.regions.push(Region {
@@ -272,12 +282,12 @@ impl<'a> Program<'a> {
                     addr: s.value,
                     size: s.size,
                     code,
-                    nobits: sec.kind == SHT_NOBITS,
+                    nobits: sec.kind == SectionType::NOBITS,
                 });
             }
         }
         for (i, s) in self.sections.iter().enumerate() {
-            if s.is_alloc() && s.flags & SHF_TLS == 0 && i != 0 {
+            if s.is_alloc() && s.flags & section_flags::TLS == 0 && i != 0 {
                 let mut n = b"section:".to_vec();
                 n.extend_from_slice(s.name);
                 self.labels.push(Label {
@@ -344,11 +354,14 @@ impl<'a> Program<'a> {
                 continue;
             }
             match s.kind {
-                SHT_REL | SHT_RELA | SHT_ANDROID_REL | SHT_ANDROID_RELA => {
+                SectionType::REL
+                | SectionType::RELA
+                | SectionType::ANDROID_REL
+                | SectionType::ANDROID_RELA => {
                     let syms = self
                         .sections
                         .get(s.link as usize)
-                        .filter(|t| t.kind == SHT_DYNSYM || t.kind == SHT_SYMTAB)
+                        .filter(|t| t.kind == SectionType::DYNSYM || t.kind == SectionType::SYMTAB)
                         .map(|t| self.file.symbols(t))
                         .unwrap_or_default();
                     for r in self.file.relocations(s) {
@@ -371,7 +384,7 @@ impl<'a> Program<'a> {
                         });
                     }
                 }
-                SHT_RELR | SHT_ANDROID_RELR => {
+                SectionType::RELR | SectionType::ANDROID_RELR => {
                     for place in self.file.relr(s) {
                         let addend = self.read_word(place, word).unwrap_or(0) as i64;
                         out.push(DynReloc {
@@ -415,7 +428,7 @@ impl<'a> Program<'a> {
     pub fn bytes(&self, addr: u64, len: u64) -> Option<&'a [u8]> {
         let (_, end, i) = *self.extent(addr)?;
         let s = &self.sections[i];
-        if addr + len > end || s.kind == SHT_NOBITS {
+        if addr + len > end || s.kind == SectionType::NOBITS {
             return None;
         }
         let data = self.file.section_data(s);
@@ -440,7 +453,16 @@ impl<'a> Program<'a> {
         if r.relr || (r.symbol.is_empty() && is_relative(self.machine(), r.kind)) {
             return format!("&{}", self.render(r.addend as u64));
         }
-        if r.symbol.is_empty() && self.machine() == 62 && matches!(r.kind, 16..=18) {
+        use turbonop_elf::relocation::x86_64::{
+            R_X86_64_DTPMOD64, R_X86_64_DTPOFF64, R_X86_64_TPOFF64,
+        };
+        if r.symbol.is_empty()
+            && self.machine() == Machine::X86_64
+            && matches!(
+                r.kind,
+                R_X86_64_DTPMOD64 | R_X86_64_DTPOFF64 | R_X86_64_TPOFF64
+            )
+        {
             return format!("tls:{}", self.render_tls(r.addend as u64));
         }
         if r.symbol.is_empty() {
@@ -471,7 +493,7 @@ impl<'a> Program<'a> {
         }
         // GOT slots of no dynamic relocation: by the label of their value.
         for s in &self.sections {
-            if !(s.name == b".got" || s.name == b".got.plt") || s.kind == SHT_NOBITS {
+            if !(s.name == b".got" || s.name == b".got.plt") || s.kind == SectionType::NOBITS {
                 continue;
             }
             let w = u64::from(self.word());
@@ -498,9 +520,9 @@ impl<'a> Program<'a> {
         }
         // PLT entries: each 16-byte entry by the GOT slot its first
         // RIP-relative operand reads (x86-64).
-        if self.machine() == 62 {
+        if self.machine() == Machine::X86_64 {
             for s in &self.sections {
-                if !s.name.starts_with(b".plt") || s.flags & SHF_EXECINSTR == 0 {
+                if !s.name.starts_with(b".plt") || s.flags & section_flags::EXECINSTR == 0 {
                     continue;
                 }
                 let data = self.file.section_data(s);
@@ -566,7 +588,7 @@ impl<'a> Program<'a> {
     /// section with contents that isn't code.
     fn content_name(&self, addr: u64) -> Option<(&'a [u8], u32)> {
         let s = self.section_at(addr)?;
-        if s.flags & SHF_EXECINSTR != 0 || s.kind == SHT_NOBITS {
+        if s.flags & section_flags::EXECINSTR != 0 || s.kind == SectionType::NOBITS {
             return None;
         }
         let data = self.file.section_data(s);
@@ -602,7 +624,7 @@ impl<'a> Program<'a> {
                             let t = i.next_address(pc).wrapping_add(m.displacement as u64);
                             if self
                                 .section_at(t)
-                                .is_some_and(|s| s.flags & SHF_EXECINSTR == 0)
+                                .is_some_and(|s| s.flags & section_flags::EXECINSTR == 0)
                             {
                                 out.push(t);
                             }
@@ -629,7 +651,7 @@ impl<'a> Program<'a> {
     /// next address code names (another function's table: read from this
     /// one's start, its entries can land in this one's function too).
     pub fn jump_table(&self, addr: u64) -> Option<Vec<u64>> {
-        if self.machine() != 62 || !matches!(self.name(addr), Some((_, CONTENT))) {
+        if self.machine() != Machine::X86_64 || !matches!(self.name(addr), Some((_, CONTENT))) {
             return None;
         }
         let s = self.section_at(addr)?;
@@ -652,7 +674,7 @@ impl<'a> Program<'a> {
             let t = addr.wrapping_add(i64::from(e) as u64);
             if !self
                 .section_at(t)
-                .is_some_and(|x| x.flags & SHF_EXECINSTR != 0)
+                .is_some_and(|x| x.flags & section_flags::EXECINSTR != 0)
             {
                 break;
             }
@@ -742,7 +764,7 @@ impl<'a> Program<'a> {
             .collect();
         covered.sort_unstable();
         for &(start, end, i) in &self.extents {
-            if self.sections[i].kind == SHT_NOBITS {
+            if self.sections[i].kind == SectionType::NOBITS {
                 continue;
             }
             let mut at = start;
@@ -832,7 +854,7 @@ impl super::super::image::bytes::Names for Program<'_> {
     }
 
     fn tls(&self, tpoff: i64) -> Option<(&[u8], u32)> {
-        if self.machine() != 62 || self.tls_aligned == 0 {
+        if self.machine() != Machine::X86_64 || self.tls_aligned == 0 {
             return None;
         }
         let off = u64::try_from(tpoff.checked_add(i64::try_from(self.tls_aligned).ok()?)?).ok()?;
@@ -840,7 +862,7 @@ impl super::super::image::bytes::Names for Program<'_> {
     }
 
     fn tls_block(&self) -> Option<u64> {
-        (self.machine() == 62 && self.tls_aligned != 0).then_some(self.tls_aligned)
+        (self.machine() == Machine::X86_64 && self.tls_aligned != 0).then_some(self.tls_aligned)
     }
 
     fn content(&self, rva: u32, len: u32) -> Option<&[u8]> {

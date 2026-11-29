@@ -23,67 +23,38 @@ use turbonop_core::{Endian, Error, ErrorKind, Result, bytes_at, cstr_at};
 
 pub mod arm;
 pub mod arm_exidx;
-pub mod consts;
 pub mod coredump;
+mod definitions;
 pub mod eh_frame;
+mod machine;
 pub mod mips;
+pub mod raw;
+pub mod relocation;
 pub mod riscv;
 #[allow(missing_docs, reason = "generated: each names a constant")]
 pub mod spelling;
 pub mod versions;
 
-use consts::*;
+pub use definitions::{
+    Class, CompressionType, DynamicTag, FileKind, OsAbi, PN_XNUM, SectionType, SegmentType,
+    SymbolBinding, SymbolType, SymbolVisibility, endian_from_identification, file_kind,
+    group_flags, identification, note_type, section_flags, section_index, segment_flags,
+    symbol_info,
+};
+pub use machine::Machine;
 
-/// 32- or 64-bit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Class {
-    Elf32,
-    Elf64,
-}
-
-/// The instruction set of a machine (`e_machine`) in a file of `class`
-/// (some machines name an architecture of either width).
-pub const fn arch(machine: u16, class: Class) -> turbonop_core::Arch {
-    use turbonop_core::Arch;
-    let wide = matches!(class, Class::Elf64);
-    match machine {
-        EM_386 | EM_IAMCU => Arch::X86,
-        // (The x32 ABI is ELF32 on x86-64: the instructions are x64's.)
-        EM_X86_64 => Arch::X64,
-        EM_ARM => Arch::Arm,
-        EM_AARCH64 => Arch::Arm64,
-        EM_MIPS | EM_MIPS_RS3_LE if wide => Arch::Mips64,
-        EM_MIPS | EM_MIPS_RS3_LE => Arch::Mips,
-        EM_PPC => Arch::PowerPc,
-        EM_PPC64 => Arch::PowerPc64,
-        EM_RISCV if wide => Arch::RiscV64,
-        EM_RISCV => Arch::RiscV32,
-        EM_LOONGARCH if wide => Arch::LoongArch64,
-        EM_LOONGARCH => Arch::LoongArch32,
-        // 31-bit ESA/390 has no architecture of its own here.
-        EM_S390 if wide => Arch::S390x,
-        EM_SPARC | EM_SPARC32PLUS => Arch::Sparc,
-        EM_SPARCV9 => Arch::Sparc64,
-        EM_IA_64 => Arch::Ia64,
-        // Alpha under ELF is the 64-bit architecture.
-        EM_ALPHA | EM_ALPHA_UNOFFICIAL => Arch::Alpha64,
-        EM_SH => Arch::SuperH,
-        EM_68K => Arch::M68k,
-        _ => Arch::Unknown,
-    }
-}
+use section_flags as shf;
 
 /// The file header, normalized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     pub class: Class,
     pub endian: Endian,
-    pub os_abi: u8,
+    pub os_abi: OsAbi,
     pub abi_version: u8,
-    /// `ET_*`.
-    pub kind: u16,
-    /// `EM_*`.
-    pub machine: u16,
+    /// `e_type`.
+    pub kind: FileKind,
+    pub machine: Machine,
     pub version: u32,
     pub entry: u64,
     pub phoff: u64,
@@ -104,8 +75,7 @@ pub struct Header {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub index: usize,
-    /// `PT_*`.
-    pub kind: u32,
+    pub kind: SegmentType,
     /// `PF_*`.
     pub flags: u32,
     pub offset: u64,
@@ -124,8 +94,7 @@ pub struct Section<'data> {
     /// be).
     pub name: &'data [u8],
     pub name_offset: u32,
-    /// `SHT_*`.
-    pub kind: u32,
+    pub kind: SectionType,
     /// `SHF_*`.
     pub flags: u64,
     pub addr: u64,
@@ -141,12 +110,12 @@ impl Section<'_> {
     /// Whether the section occupies bytes in the file (`SHT_NOBITS`
     /// doesn't).
     pub fn has_file_data(&self) -> bool {
-        self.kind != SHT_NOBITS && self.kind != SHT_NULL
+        self.kind != SectionType::NOBITS && self.kind != SectionType::NULL
     }
 
     /// Whether the section is loaded into memory.
     pub fn is_alloc(&self) -> bool {
-        self.flags & SHF_ALLOC != 0
+        self.flags & shf::ALLOC != 0
     }
 
     /// The bytes the section occupies in the file: its size, or none.
@@ -165,12 +134,10 @@ pub struct Symbol<'data> {
     pub name_offset: u32,
     pub value: u64,
     pub size: u64,
-    /// `STB_*`.
-    pub bind: u8,
-    /// `STT_*`.
-    pub kind: u8,
-    /// `STV_*` (the low bits of `st_other`).
-    pub visibility: u8,
+    pub bind: SymbolBinding,
+    pub kind: SymbolType,
+    /// (The low bits of `st_other`.)
+    pub visibility: SymbolVisibility,
     /// The section index (`SHN_XINDEX` resolved through the extended
     /// index table), or a special index (`SHN_UNDEF`, `SHN_ABS`,
     /// `SHN_COMMON`).
@@ -204,6 +171,27 @@ pub struct Relocation {
     pub addend: Option<i64>,
 }
 
+/// The name of relocation type `kind` on `machine`, as llvm-readobj
+/// spells it: MIPS64's three packed types (see
+/// [`Relocation::kind`](crate::Relocation::kind)) each named, the first
+/// first (`R_MIPS_REL32/R_MIPS_64/R_MIPS_NONE`).
+pub fn relocation_name(machine: Machine, kind: u32) -> Option<alloc::string::String> {
+    if machine == Machine::MIPS && kind > 0xFF {
+        let mut out = alloc::string::String::new();
+        for (i, shift) in [0, 8, 16].into_iter().enumerate() {
+            if i > 0 {
+                out.push('/');
+            }
+            out.push_str(crate::spelling::relocation(
+                machine.0,
+                (kind >> shift) & 0xFF,
+            )?);
+        }
+        return Some(out);
+    }
+    crate::spelling::relocation(machine.0, kind).map(alloc::string::String::from)
+}
+
 /// How a relocation that writes an address word gets the address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AddressRelocation {
@@ -217,52 +205,43 @@ pub enum AddressRelocation {
     IndirectFunction,
 }
 
-/// The name of relocation type `kind` on `machine`, as llvm-readobj
-/// spells it: MIPS64's three packed types (see [`Relocation::kind`]) each
-/// named, the first first (`R_MIPS_REL32/R_MIPS_64/R_MIPS_NONE`).
-pub fn relocation_name(machine: u16, kind: u32) -> Option<alloc::string::String> {
-    if machine == consts::EM_MIPS && kind > 0xFF {
-        let mut out = alloc::string::String::new();
-        for (i, shift) in [0, 8, 16].into_iter().enumerate() {
-            if i > 0 {
-                out.push('/');
-            }
-            out.push_str(spelling::relocation(machine, (kind >> shift) & 0xFF)?);
-        }
-        return Some(out);
-    }
-    spelling::relocation(machine, kind).map(alloc::string::String::from)
-}
-
 /// Whether a relocation of `kind` for `machine` writes an address word, and
 /// how. (Relocations of code, and of words that hold offsets, don't.)
-pub const fn address_relocation(machine: u16, kind: u32) -> Option<AddressRelocation> {
+pub const fn address_relocation(machine: Machine, kind: u32) -> Option<AddressRelocation> {
     use AddressRelocation::*;
+    use relocation::aarch64::*;
+    use relocation::arm::*;
+    use relocation::i386::*;
+    use relocation::loongarch::*;
+    use relocation::ppc::*;
+    use relocation::ppc64::*;
+    use relocation::riscv::*;
+    use relocation::x86_64::*;
     Some(match (machine, kind) {
-        (EM_X86_64, R_X86_64_RELATIVE)
-        | (EM_386, R_386_RELATIVE)
-        | (EM_AARCH64, R_AARCH64_RELATIVE)
-        | (EM_ARM, R_ARM_RELATIVE)
-        | (EM_RISCV, R_RISCV_RELATIVE)
-        | (EM_LOONGARCH, R_LARCH_RELATIVE)
-        | (EM_PPC, R_PPC_RELATIVE)
-        | (EM_PPC64, R_PPC64_RELATIVE) => Relative,
-        (EM_X86_64, R_X86_64_64 | R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT)
-        | (EM_386, R_386_32 | R_386_GLOB_DAT | R_386_JMP_SLOT)
-        | (EM_AARCH64, R_AARCH64_ABS64 | R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT)
-        | (EM_ARM, R_ARM_ABS32 | R_ARM_GLOB_DAT | R_ARM_JUMP_SLOT)
-        | (EM_RISCV, R_RISCV_32 | R_RISCV_64 | R_RISCV_JUMP_SLOT)
-        | (EM_LOONGARCH, R_LARCH_32 | R_LARCH_64 | R_LARCH_JUMP_SLOT)
-        | (EM_PPC, R_PPC_ADDR32 | R_PPC_GLOB_DAT | R_PPC_JMP_SLOT)
-        | (EM_PPC64, R_PPC64_ADDR64 | R_PPC64_GLOB_DAT | R_PPC64_JMP_SLOT) => Symbol,
-        (EM_X86_64, R_X86_64_IRELATIVE)
-        | (EM_386, R_386_IRELATIVE)
-        | (EM_AARCH64, R_AARCH64_IRELATIVE)
-        | (EM_ARM, R_ARM_IRELATIVE)
-        | (EM_RISCV, R_RISCV_IRELATIVE)
-        | (EM_LOONGARCH, R_LARCH_IRELATIVE)
-        | (EM_PPC, R_PPC_IRELATIVE)
-        | (EM_PPC64, R_PPC64_IRELATIVE) => IndirectFunction,
+        (Machine::X86_64, R_X86_64_RELATIVE)
+        | (Machine::I386, R_386_RELATIVE)
+        | (Machine::AARCH64, R_AARCH64_RELATIVE)
+        | (Machine::ARM, R_ARM_RELATIVE)
+        | (Machine::RISCV, R_RISCV_RELATIVE)
+        | (Machine::LOONGARCH, R_LARCH_RELATIVE)
+        | (Machine::PPC, R_PPC_RELATIVE)
+        | (Machine::PPC64, R_PPC64_RELATIVE) => Relative,
+        (Machine::X86_64, R_X86_64_64 | R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT)
+        | (Machine::I386, R_386_32 | R_386_GLOB_DAT | R_386_JUMP_SLOT)
+        | (Machine::AARCH64, R_AARCH64_ABS64 | R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT)
+        | (Machine::ARM, R_ARM_ABS32 | R_ARM_GLOB_DAT | R_ARM_JUMP_SLOT)
+        | (Machine::RISCV, R_RISCV_32 | R_RISCV_64 | R_RISCV_JUMP_SLOT)
+        | (Machine::LOONGARCH, R_LARCH_32 | R_LARCH_64 | R_LARCH_JUMP_SLOT)
+        | (Machine::PPC, R_PPC_ADDR32 | R_PPC_GLOB_DAT | R_PPC_JMP_SLOT)
+        | (Machine::PPC64, R_PPC64_ADDR64 | R_PPC64_GLOB_DAT | R_PPC64_JMP_SLOT) => Symbol,
+        (Machine::X86_64, R_X86_64_IRELATIVE)
+        | (Machine::I386, R_386_IRELATIVE)
+        | (Machine::AARCH64, R_AARCH64_IRELATIVE)
+        | (Machine::ARM, R_ARM_IRELATIVE)
+        | (Machine::RISCV, R_RISCV_IRELATIVE)
+        | (Machine::LOONGARCH, R_LARCH_IRELATIVE)
+        | (Machine::PPC, R_PPC_IRELATIVE)
+        | (Machine::PPC64, R_PPC64_IRELATIVE) => IndirectFunction,
         _ => return None,
     })
 }
@@ -270,7 +249,7 @@ pub const fn address_relocation(machine: u16, kind: u32) -> Option<AddressReloca
 /// A dynamic section entry (`Elf*_Dyn`): its tag (`DT_*`) and value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dynamic {
-    pub tag: u64,
+    pub tag: DynamicTag,
     pub value: u64,
 }
 
@@ -278,8 +257,7 @@ pub struct Dynamic {
 /// bytes start in the section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Compression {
-    /// `ELFCOMPRESS_*`.
-    pub kind: u32,
+    pub kind: CompressionType,
     pub size: u64,
     pub align: u64,
     pub data_offset: u64,
@@ -357,7 +335,7 @@ pub const OBJECT_BASE: u64 = 0x1000;
 impl<'data> ElfFile<'data> {
     /// Whether `data` starts with the ELF magic.
     pub fn is_elf(data: &[u8]) -> bool {
-        data.starts_with(b"\x7fELF")
+        data.starts_with(&identification::ELFMAG)
     }
 
     pub fn parse(data: &'data [u8]) -> Result<Self> {
@@ -365,15 +343,11 @@ impl<'data> ElfFile<'data> {
             return Err(Error::new(ErrorKind::BadMagic, 0, "ELF magic"));
         }
         let ident = bytes_at(data, 0, 16)?;
-        let class = match ident[4] {
-            ELFCLASS32 => Class::Elf32,
-            ELFCLASS64 => Class::Elf64,
-            _ => return Err(Error::new(ErrorKind::Unsupported, 4, "ELF class")),
+        let Some(class) = Class::from_identification(ident[identification::EI_CLASS]) else {
+            return Err(Error::new(ErrorKind::Unsupported, 4, "ELF class"));
         };
-        let endian = match ident[5] {
-            ELFDATA2LSB => Endian::Little,
-            ELFDATA2MSB => Endian::Big,
-            _ => return Err(Error::new(ErrorKind::Unsupported, 5, "ELF data encoding")),
+        let Some(endian) = endian_from_identification(ident[identification::EI_DATA]) else {
+            return Err(Error::new(ErrorKind::Unsupported, 5, "ELF data encoding"));
         };
         let truncated = |o: u64| Error::new(ErrorKind::Truncated, o, "ELF header");
         let h16 = |o: u64| read_u16(data, o, endian).ok_or(truncated(o));
@@ -383,8 +357,8 @@ impl<'data> ElfFile<'data> {
             Class::Elf32 => 4,
             Class::Elf64 => 8,
         };
-        let kind = h16(0x10)?;
-        let machine = h16(0x12)?;
+        let kind = FileKind::from_type(h16(0x10)?);
+        let machine = Machine(h16(0x12)?);
         let version = h32(0x14)?;
         let entry = hw(0x18)?;
         let phoff = hw(0x18 + w)?;
@@ -400,8 +374,8 @@ impl<'data> ElfFile<'data> {
         let mut header = Header {
             class,
             endian,
-            os_abi: ident[7],
-            abi_version: ident[8],
+            os_abi: OsAbi(ident[identification::EI_OSABI]),
+            abi_version: ident[identification::EI_ABIVERSION],
             kind,
             machine,
             version,
@@ -419,13 +393,13 @@ impl<'data> ElfFile<'data> {
         let mut file = Self { data, header };
         // Extended numbering lives in section 0.
         if shoff != 0
-            && (shnum == 0 || shstrndx == u32::from(SHN_XINDEX) || phnum == u32::from(PN_XNUM))
+            && (shnum == 0 || shstrndx == section_index::XINDEX || phnum == u32::from(PN_XNUM))
         {
             if let Some(s0) = file.raw_section(0) {
                 if shnum == 0 {
                     header.shnum = u32::try_from(s0.size).unwrap_or(u32::MAX);
                 }
-                if shstrndx == u32::from(SHN_XINDEX) {
+                if shstrndx == section_index::XINDEX {
                     header.shstrndx = s0.link;
                 }
                 if phnum == u32::from(PN_XNUM) {
@@ -480,7 +454,7 @@ impl<'data> ElfFile<'data> {
 
     /// Whether this is a relocatable object (`ET_REL`).
     pub fn is_object(&self) -> bool {
-        self.header.kind == ET_REL
+        self.header.kind == FileKind::Relocatable
     }
 
     /// Each section's address, by its index: a linked file's, as its
@@ -497,7 +471,7 @@ impl<'data> ElfFile<'data> {
                 if !object {
                     return s.addr;
                 }
-                if !s.is_alloc() || s.kind == SHT_NULL {
+                if !s.is_alloc() || s.kind == SectionType::NULL {
                     return 0;
                 }
                 let align = s.addralign.clamp(1, 1 << 32);
@@ -518,8 +492,8 @@ impl<'data> ElfFile<'data> {
         }
         // (A special index, SHN_ABS or SHN_COMMON, is no section's, as
         // where the file has fewer sections than they are.)
-        let special = sym.shndx >= u32::from(SHN_LORESERVE)
-            && u64::from(self.header.shnum) <= u64::from(SHN_LORESERVE);
+        let special = sym.shndx >= section_index::LORESERVE
+            && u64::from(self.header.shnum) <= u64::from(section_index::LORESERVE);
         match sections.get(sym.shndx as usize) {
             Some(&base) if sym.shndx != 0 && !special => base.wrapping_add(sym.value),
             _ => sym.value,
@@ -597,7 +571,7 @@ impl<'data> ElfFile<'data> {
             index: usize::try_from(index).ok()?,
             name: &[],
             name_offset,
-            kind,
+            kind: SectionType(kind),
             flags,
             addr,
             offset,
@@ -619,7 +593,7 @@ impl<'data> ElfFile<'data> {
         if strtab != 0
             && u64::from(strtab) < u64::from(self.header.shnum)
             && let Some(names) = self.raw_section(u64::from(strtab))
-            && names.kind != SHT_NOBITS
+            && names.kind != SectionType::NOBITS
             && u64::from(s.name_offset) < names.size
         {
             s.name = cstr_at(
@@ -679,7 +653,7 @@ impl<'data> ElfFile<'data> {
         Some(match self.header.class {
             Class::Elf32 => Segment {
                 index,
-                kind: u32_at(0)?,
+                kind: SegmentType(u32_at(0)?),
                 offset: word_at(4)?,
                 vaddr: word_at(8)?,
                 paddr: word_at(12)?,
@@ -690,7 +664,7 @@ impl<'data> ElfFile<'data> {
             },
             Class::Elf64 => Segment {
                 index,
-                kind: u32_at(0)?,
+                kind: SegmentType(u32_at(0)?),
                 flags: u32_at(4)?,
                 offset: word_at(8)?,
                 vaddr: word_at(16)?,
@@ -713,7 +687,7 @@ impl<'data> ElfFile<'data> {
     /// resolved through the table's `SHT_SYMTAB_SHNDX` section.
     pub fn symbols(&self, table: &Section<'data>) -> Vec<Symbol<'data>> {
         let mut out = Vec::new();
-        if table.kind != SHT_SYMTAB && table.kind != SHT_DYNSYM {
+        if table.kind != SectionType::SYMTAB && table.kind != SectionType::DYNSYM {
             return out;
         }
         let entsize = match self.header.class {
@@ -731,7 +705,7 @@ impl<'data> ElfFile<'data> {
         let strings = self.section(table.link as usize);
         let extended = self
             .sections()
-            .find(|s| s.kind == SHT_SYMTAB_SHNDX && s.link as usize == table.index);
+            .find(|s| s.kind == SectionType::SYMTAB_SHNDX && s.link as usize == table.index);
         let count = (table.size / stride).min(MAX_ENTRIES);
         for i in 0..count {
             let at = table.offset.saturating_add(i * stride);
@@ -764,7 +738,7 @@ impl<'data> ElfFile<'data> {
                     cstr_at(self.data, s.offset.saturating_add(u64::from(name_offset))).ok()
                 })
                 .unwrap_or(&[]);
-            let shndx = if shndx == SHN_XINDEX {
+            let shndx = if u32::from(shndx) == section_index::XINDEX {
                 extended
                     .and_then(|x| self.u32_at(x.offset, i * 4))
                     .unwrap_or(0)
@@ -777,9 +751,9 @@ impl<'data> ElfFile<'data> {
                 name_offset,
                 value,
                 size,
-                bind: info >> 4,
-                kind: info & 0xF,
-                visibility: other & 3,
+                bind: SymbolBinding::of(info),
+                kind: SymbolType::of(info),
+                visibility: SymbolVisibility::of(other),
                 shndx,
             });
         }
@@ -790,8 +764,8 @@ impl<'data> ElfFile<'data> {
     pub fn all_symbols(&self) -> Vec<Symbol<'data>> {
         let table = self
             .sections()
-            .find(|s| s.kind == SHT_SYMTAB)
-            .or_else(|| self.sections().find(|s| s.kind == SHT_DYNSYM));
+            .find(|s| s.kind == SectionType::SYMTAB)
+            .or_else(|| self.sections().find(|s| s.kind == SectionType::DYNSYM));
         table.map(|t| self.symbols(&t)).unwrap_or_default()
     }
 
@@ -836,15 +810,15 @@ impl<'data> ElfFile<'data> {
         let from = |data: &'data [u8]| {
             self.notes(data)
                 .into_iter()
-                .find(|n| n.name == b"GNU" && n.kind == NT_GNU_BUILD_ID)
+                .find(|n| n.name == b"GNU" && n.kind == note_type::GNU_BUILD_ID)
                 .map(|n| n.desc)
         };
         self.sections()
-            .filter(|s| s.kind == SHT_NOTE)
+            .filter(|s| s.kind == SectionType::NOTE)
             .find_map(|s| from(self.section_data(&s)))
             .or_else(|| {
                 self.segments()
-                    .filter(|p| p.kind == PT_NOTE)
+                    .filter(|p| p.kind == SegmentType::NOTE)
                     .find_map(|p| from(bytes_at(self.data, p.offset, p.filesz).ok()?))
             })
     }
@@ -853,7 +827,7 @@ impl<'data> ElfFile<'data> {
     pub fn groups(&self) -> Vec<Group<'data>> {
         let mut out = Vec::new();
         let mut tables: Vec<(u32, Vec<Symbol<'data>>)> = Vec::new();
-        for g in self.sections().filter(|s| s.kind == SHT_GROUP) {
+        for g in self.sections().filter(|s| s.kind == SectionType::GROUP) {
             let data = self.section_data(&g);
             let word = |i: usize| read_u32(data, (i * 4) as u64, self.header.endian);
             let Some(flags) = word(0) else { continue };
@@ -902,19 +876,19 @@ impl<'data> ElfFile<'data> {
 
     /// A compressed section's header (`SHF_COMPRESSED`).
     pub fn compression(&self, s: &Section<'_>) -> Option<Compression> {
-        if s.flags & SHF_COMPRESSED == 0 || !s.has_file_data() {
+        if s.flags & shf::COMPRESSED == 0 || !s.has_file_data() {
             return None;
         }
         let o = s.offset;
         Some(match self.header.class {
             Class::Elf32 => Compression {
-                kind: self.u32_at(o, 0)?,
+                kind: CompressionType(self.u32_at(o, 0)?),
                 size: self.word_at(o, 4)?,
                 align: self.word_at(o, 8)?,
                 data_offset: 12,
             },
             Class::Elf64 => Compression {
-                kind: self.u32_at(o, 0)?,
+                kind: CompressionType(self.u32_at(o, 0)?),
                 size: self.word_at(o, 8)?,
                 align: self.word_at(o, 16)?,
                 data_offset: 24,
@@ -931,9 +905,11 @@ impl<'data> ElfFile<'data> {
             Class::Elf64 => (8, 16),
         };
         let natural = match s.kind {
-            SHT_REL => min,
-            SHT_RELA => min + w,
-            SHT_ANDROID_REL | SHT_ANDROID_RELA => return self.android_relocations(s),
+            SectionType::REL => min,
+            SectionType::RELA => min + w,
+            SectionType::ANDROID_REL | SectionType::ANDROID_RELA => {
+                return self.android_relocations(s);
+            }
             _ => return out,
         };
         let stride = if s.entsize == 0 { natural } else { s.entsize };
@@ -947,7 +923,7 @@ impl<'data> ElfFile<'data> {
                 break;
             };
             let (symbol, kind) = self.split_info(info);
-            let addend = (s.kind == SHT_RELA)
+            let addend = (s.kind == SectionType::RELA)
                 .then(|| self.word_at(at, 2 * w))
                 .flatten()
                 .map(|a| match self.header.class {
@@ -970,7 +946,7 @@ impl<'data> ElfFile<'data> {
 
     /// A relocation's `r_info` as (symbol, type).
     fn split_info(&self, info: u64) -> (u32, u32) {
-        let mips64 = self.header.machine == EM_MIPS && self.header.class == Class::Elf64;
+        let mips64 = self.header.machine == Machine::MIPS && self.header.class == Class::Elf64;
         match self.header.class {
             Class::Elf32 => (
                 u32::try_from(info >> 8).unwrap_or(0),
@@ -1014,7 +990,7 @@ impl<'data> ElfFile<'data> {
         let mut at = 0usize;
         // (At most eleven bytes.)
         let mut sleb = || turbonop_core::leb128::read_signed_bounded(data, &mut at, 11).ok();
-        let rela = s.kind == SHT_ANDROID_RELA;
+        let rela = s.kind == SectionType::ANDROID_RELA;
         let (Some(count), Some(first)) = (sleb(), sleb()) else {
             return out;
         };
@@ -1094,7 +1070,7 @@ impl<'data> ElfFile<'data> {
     /// most 2^24 entries are read.
     pub fn relr(&self, s: &Section<'_>) -> Vec<u64> {
         let mut out = Vec::new();
-        if s.kind != SHT_RELR && s.kind != SHT_ANDROID_RELR {
+        if s.kind != SectionType::RELR && s.kind != SectionType::ANDROID_RELR {
             return out;
         }
         let w: u64 = match self.header.class {
@@ -1135,9 +1111,9 @@ impl<'data> ElfFile<'data> {
             Class::Elf32 => 4,
             Class::Elf64 => 8,
         };
-        let (offset, size) = match self.sections().find(|s| s.kind == SHT_DYNAMIC) {
+        let (offset, size) = match self.sections().find(|s| s.kind == SectionType::DYNAMIC) {
             Some(s) if s.has_file_data() => (s.offset, s.size),
-            _ => match self.segments().find(|p| p.kind == PT_DYNAMIC) {
+            _ => match self.segments().find(|p| p.kind == SegmentType::DYNAMIC) {
                 Some(p) => (p.offset, p.filesz),
                 None => return Vec::new(),
             },
@@ -1151,7 +1127,8 @@ impl<'data> ElfFile<'data> {
             ) else {
                 break;
             };
-            if tag == DT_NULL {
+            let tag = DynamicTag(tag);
+            if tag == DynamicTag::NULL {
                 break;
             }
             out.push(Dynamic { tag, value });
@@ -1194,7 +1171,7 @@ impl<'data> ElfFile<'data> {
     /// segments.
     pub fn vaddr_to_offset(&self, addr: u64) -> Option<u64> {
         self.segments().find_map(|p| {
-            (p.kind == PT_LOAD && addr >= p.vaddr && addr - p.vaddr < p.filesz)
+            (p.kind == SegmentType::LOAD && addr >= p.vaddr && addr - p.vaddr < p.filesz)
                 .then(|| p.offset + (addr - p.vaddr))
         })
     }

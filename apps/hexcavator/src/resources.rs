@@ -12,6 +12,7 @@ use std::process::ExitCode;
 
 use serde_json::{Value, json};
 use turbonop_core::leb128;
+use turbonop_elf::SectionType;
 use turbonop_mmap::Mmap;
 use turbonop_pe_image::resources::{ResourceName, ResourceTarget};
 use turbonop_pe_image::{resource_data as rd, resource_data::MenuItem, resource_data::NameOrId};
@@ -538,10 +539,9 @@ fn macho_items<'d>(m: &turbonop_macho::MachO<'d>) -> Vec<Item<'d>> {
 }
 
 fn elf_items<'d>(e: &turbonop_elf::ElfFile<'d>) -> Vec<Item<'d>> {
-    use turbonop_elf::consts::*;
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for s in e.sections().filter(|s| s.kind == SHT_NOTE) {
+    for s in e.sections().filter(|s| s.kind == SectionType::NOTE) {
         let bytes = e.section_data(&s);
         for (i, n) in e.notes(bytes).into_iter().enumerate() {
             let owner = String::from_utf8_lossy(n.name)

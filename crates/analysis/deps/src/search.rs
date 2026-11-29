@@ -28,7 +28,7 @@ enum Key {
     },
     Elf {
         wide: bool,
-        machine: u16,
+        machine: turbonop_elf::Machine,
         big: bool,
     },
     MachO {
@@ -144,7 +144,7 @@ pub(crate) fn arch_of(format: Format, data: &[u8]) -> Option<Arch> {
             let h = elf.header();
             Some(Arch {
                 name: image.map_or_else(
-                    || format!("machine {}", h.machine),
+                    || format!("machine {}", h.machine.0),
                     |i| i.arch().name().to_string(),
                 ),
                 key: Key::Elf {

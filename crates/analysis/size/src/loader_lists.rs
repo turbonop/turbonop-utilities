@@ -18,6 +18,7 @@
 //! (A PE image's CRT groups, `.CRT$X*`, are the debug information's COFF
 //! groups: the model's, not the image's alone.)
 
+use turbonop_elf::{DynamicTag, Machine, SectionType};
 use turbonop_image::Image;
 
 /// The most entries read of one list (its size is what its header says,
@@ -121,17 +122,16 @@ pub fn words(
 }
 
 fn elf_lists(image: &Image<'_>, elf: &turbonop_elf::ElfFile<'_>) -> Vec<List> {
-    use turbonop_elf::consts::*;
     let h = elf.header();
     let wide = h.class == turbonop_elf::Class::Elf64;
     let slots = image.pointer_slots();
-    let thumb = h.machine == EM_ARM;
+    let thumb = h.machine == Machine::ARM;
     let code = |v: u64| if thumb { v & !1 } else { v };
     let all = if wide { u64::MAX } else { u64::from(u32::MAX) };
     let mut out = Vec::new();
     for (tag, name, when) in [
-        (DT_INIT, "DT_INIT", When::Init),
-        (DT_FINI, "DT_FINI", When::Fini),
+        (DynamicTag::INIT, "DT_INIT", When::Init),
+        (DynamicTag::FINI, "DT_FINI", When::Fini),
     ] {
         let entries: Vec<(Option<u64>, u64)> = elf
             .dynamic()
@@ -151,9 +151,9 @@ fn elf_lists(image: &Image<'_>, elf: &turbonop_elf::ElfFile<'_>) -> Vec<List> {
     }
     for s in elf.sections().filter(turbonop_elf::Section::is_alloc) {
         let (when, reverse) = match (s.kind, s.name) {
-            (SHT_PREINIT_ARRAY, _) => (When::PreInit, false),
-            (SHT_INIT_ARRAY, _) => (When::Init, false),
-            (SHT_FINI_ARRAY, _) => (When::Fini, false),
+            (SectionType::PREINIT_ARRAY, _) => (When::PreInit, false),
+            (SectionType::INIT_ARRAY, _) => (When::Init, false),
+            (SectionType::FINI_ARRAY, _) => (When::Fini, false),
             (_, b".ctors") => (When::Init, true),
             (_, b".dtors") => (When::Fini, false),
             _ => continue,

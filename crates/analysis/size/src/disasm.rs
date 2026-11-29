@@ -285,7 +285,7 @@ pub fn code_mode(image: &turbonop_image::Image<'_>) -> turbonop_code::Mode {
         big: image.endian() == turbonop_core::Endian::Big,
         mips_flags: image
             .elf()
-            .filter(|e| e.header().machine == turbonop_elf::consts::EM_MIPS)
+            .filter(|e| e.header().machine == turbonop_elf::Machine::MIPS)
             .map(|e| e.header().flags),
         mips_gp: image.elf().and_then(turbonop_elf::ElfFile::mips_gp),
     }

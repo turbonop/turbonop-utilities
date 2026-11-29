@@ -5,6 +5,7 @@
 use alloc::vec::Vec;
 
 use crate::Image;
+use turbonop_elf::{SectionType, SegmentType, SymbolBinding, SymbolType, section_index};
 
 /// What an [`ImageSymbol`] names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -159,9 +160,11 @@ impl<'data> Image<'data> {
                 Some((base, base.checked_add(u64::from(h.size_of_image()))?))
             }
             Image::Elf(elf) => {
-                use turbonop_elf::consts::PT_LOAD;
                 let mut range: Option<(u64, u64)> = None;
-                for s in elf.segments().filter(|s| s.kind == PT_LOAD && s.memsz > 0) {
+                for s in elf
+                    .segments()
+                    .filter(|s| s.kind == SegmentType::LOAD && s.memsz > 0)
+                {
                     // (The first page holds the headers: a load segment
                     // starts at its alignment.)
                     let align = if s.align.is_power_of_two() {
@@ -281,24 +284,24 @@ fn coff_symbols<'data>(pe: &turbonop_coff::Coff<'data>, out: &mut Vec<ImageSymbo
 }
 
 fn elf_symbols<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImageSymbol<'data>> {
-    use turbonop_elf::consts::{SHT_DYNSYM, SHT_SYMTAB, STB_LOCAL, STT_FUNC, STT_OBJECT};
-    /// `STT_GNU_IFUNC`: an indirect function (a resolver's).
-    const STT_GNU_IFUNC: u8 = 10;
-    /// `STT_TLS`: thread-local data, at an offset, not an address.
-    const STT_TLS: u8 = 6;
     let mut out = Vec::new();
     for table in elf
         .sections()
-        .filter(|s| s.kind == SHT_SYMTAB || s.kind == SHT_DYNSYM)
+        .filter(|s| s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM)
     {
-        let source = if table.kind == SHT_SYMTAB {
+        let source = if table.kind == SectionType::SYMTAB {
             SymbolSource::SymbolTable
         } else {
             SymbolSource::Exported
         };
         for s in elf.symbols(&table) {
             // Defined in a section (not undefined, absolute, or common).
-            if s.shndx == 0 || s.shndx >= 0xFF00 || s.name.is_empty() || s.kind == STT_TLS {
+            // (Thread-local data is at an offset, not an address.)
+            if s.shndx == section_index::UNDEF
+                || s.shndx >= section_index::LORESERVE
+                || s.name.is_empty()
+                || s.kind == SymbolType::TLS
+            {
                 continue;
             }
             // (ARM's mapping symbols mark code and data, naming nothing.)
@@ -306,15 +309,16 @@ fn elf_symbols<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImageSymbol<'da
                 continue;
             }
             let kind = match s.kind {
-                STT_FUNC | STT_GNU_IFUNC => SymbolKind::Function,
-                STT_OBJECT => SymbolKind::Data,
-                0 if s.bind != STB_LOCAL => SymbolKind::Other,
+                // (An indirect function's value is its resolver's.)
+                SymbolType::FUNC | SymbolType::GNU_IFUNC => SymbolKind::Function,
+                SymbolType::OBJECT => SymbolKind::Data,
+                SymbolType::NOTYPE if s.bind != SymbolBinding::LOCAL => SymbolKind::Other,
                 _ => continue,
             };
             out.push(ImageSymbol {
                 // (Thumb functions' addresses have their low bit set.)
                 addr: if kind == SymbolKind::Function
-                    && elf.header().machine == turbonop_elf::consts::EM_ARM
+                    && elf.header().machine == turbonop_elf::Machine::ARM
                 {
                     s.value & !1
                 } else {
@@ -325,7 +329,7 @@ fn elf_symbols<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImageSymbol<'da
                 name: s.name,
                 kind,
                 source,
-                global: s.bind != STB_LOCAL,
+                global: s.bind != SymbolBinding::LOCAL,
             });
         }
     }

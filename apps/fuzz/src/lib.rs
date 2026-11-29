@@ -659,7 +659,7 @@ fn core(data: &[u8], _: &Scratch) {
             c.pac_masks(),
         );
         for th in c.threads() {
-            let _ = th.note(turbonop_elf::coredump::NT_PRFPREG);
+            let _ = th.note(turbonop_elf::note_type::PRFPREG);
         }
     }
 }

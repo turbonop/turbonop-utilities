@@ -11,6 +11,7 @@
 use alloc::vec::Vec;
 
 use turbonop_core::Endian;
+use turbonop_elf::SegmentType;
 use turbonop_image::{Image, PointerSlot};
 
 /// A run of an image's file bytes: `len` bytes at image address `addr`
@@ -75,8 +76,10 @@ impl<'a> LoadedImage<'a> {
                 (base, u64::from(header.size_of_image()))
             }
             Image::Elf(elf) => {
-                use turbonop_elf::consts::PT_LOAD;
-                let loads: Vec<_> = elf.segments().filter(|s| s.kind == PT_LOAD).collect();
+                let loads: Vec<_> = elf
+                    .segments()
+                    .filter(|s| s.kind == SegmentType::LOAD)
+                    .collect();
                 // The address the file's first byte is linked at: its
                 // first loaded segment's, less that segment's offset.
                 let first = loads.iter().min_by_key(|s| s.vaddr)?;

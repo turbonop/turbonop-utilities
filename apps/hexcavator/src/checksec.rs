@@ -14,6 +14,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use serde_json::{Value as Json, json};
+use turbonop_elf::{DynamicTag, FileKind, Machine, SectionType, SegmentType, segment_flags};
 use turbonop_mmap::Mmap;
 
 const USAGE: &str = "\
@@ -535,24 +536,23 @@ fn pe_checks(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<Check> {
 // -------------------------------------------------------------------- ELF
 
 fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
-    use turbonop_elf::consts::*;
     let mut out = Vec::new();
     if elf.is_object() {
         out.push(c("image", State::Info, "a relocatable object, not linked"));
     }
     let segs: Vec<_> = elf.segments().collect();
     let dynamic = elf.dynamic();
-    let has = |tag: u64| dynamic.iter().find(|d| d.tag == tag).map(|d| d.value);
-    let flags = has(DT_FLAGS).unwrap_or(0);
-    let flags1 = has(DT_FLAGS_1).unwrap_or(0);
-    let interp = segs.iter().any(|s| s.kind == PT_INTERP);
-    let dyn_type = elf.header().kind == ET_DYN;
+    let has = |tag: DynamicTag| dynamic.iter().find(|d| d.tag == tag).map(|d| d.value);
+    let flags = has(DynamicTag::FLAGS).unwrap_or(0);
+    let flags1 = has(DynamicTag::FLAGS_1).unwrap_or(0);
+    let interp = segs.iter().any(|s| s.kind == SegmentType::INTERP);
+    let dyn_type = elf.header().kind == FileKind::SharedObject;
     // PIE: a shared object that is an executable (DF_1_PIE, or an
     // interpreter), or a library (always position-independent).
     out.push(if !dyn_type {
         c(
             "PIE",
-            if elf.header().kind == ET_EXEC {
+            if elf.header().kind == FileKind::Executable {
                 State::Off
             } else {
                 State::NotApplicable
@@ -568,8 +568,8 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             "a shared library (position-independent)",
         )
     });
-    let relro = segs.iter().any(|s| s.kind == PT_GNU_RELRO);
-    let now = flags & 0x8 != 0 || flags1 & 0x1 != 0 || has(DT_BIND_NOW).is_some();
+    let relro = segs.iter().any(|s| s.kind == SegmentType::GNU_RELRO);
+    let now = flags & 0x8 != 0 || flags1 & 0x1 != 0 || has(DynamicTag::BIND_NOW).is_some();
     out.push(match (relro, now || dynamic.is_empty()) {
         (true, true) if dynamic.is_empty() => c(
             "RELRO",
@@ -596,11 +596,11 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             "no PT_GNU_RELRO",
         ),
     });
-    match segs.iter().find(|s| s.kind == PT_GNU_STACK) {
+    match segs.iter().find(|s| s.kind == SegmentType::GNU_STACK) {
         Some(s) => out.push(c(
             "NX stack",
-            on_off(s.flags & PF_X == 0),
-            if s.flags & PF_X == 0 {
+            on_off(s.flags & segment_flags::X == 0),
+            if s.flags & segment_flags::X == 0 {
                 "PT_GNU_STACK not executable"
             } else {
                 "PT_GNU_STACK executable"
@@ -614,7 +614,11 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
     }
     let wx: Vec<String> = segs
         .iter()
-        .filter(|s| s.kind == PT_LOAD && s.flags & PF_W != 0 && s.flags & PF_X != 0)
+        .filter(|s| {
+            s.kind == SegmentType::LOAD
+                && s.flags & segment_flags::W != 0
+                && s.flags & segment_flags::X != 0
+        })
         .map(|s| format!("{:#x}", s.vaddr))
         .collect();
     out.push(if wx.is_empty() {
@@ -720,7 +724,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
     // GNU properties: x86's IBT and SHSTK, AArch64's BTI and PAC.
     let (x86, arm) = gnu_properties(elf);
     let machine = elf.header().machine;
-    if machine == EM_X86_64 || machine == EM_386 {
+    if machine == Machine::X86_64 || machine == Machine::I386 {
         out.push(c(
             "CET IBT",
             on_off(x86 & 1 != 0),
@@ -739,7 +743,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
                 "not marked SHSTK (every object must be)"
             },
         ));
-    } else if machine == EM_AARCH64 {
+    } else if machine == Machine::AARCH64 {
         out.push(c(
             "BTI",
             on_off(arm & 1 != 0),
@@ -759,7 +763,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             },
         ));
     }
-    let text_rel = has(DT_TEXTREL).is_some() || flags & 0x4 != 0;
+    let text_rel = has(DynamicTag::TEXTREL).is_some() || flags & 0x4 != 0;
     out.push(c(
         "No text relocations",
         on_off(!text_rel),
@@ -769,7 +773,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             "none"
         },
     ));
-    let strtab = has(DT_STRTAB).and_then(|a| elf.vaddr_to_offset(a));
+    let strtab = has(DynamicTag::STRTAB).and_then(|a| elf.vaddr_to_offset(a));
     let dstr = |off: u64| -> String {
         let Some(base) = strtab else {
             return String::new();
@@ -788,14 +792,21 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             .min(4096);
         String::from_utf8_lossy(&rest[..end]).into_owned()
     };
-    for (tag, name) in [(DT_RPATH, "RPATH"), (DT_RUNPATH, "RUNPATH")] {
+    for (tag, name) in [
+        (DynamicTag::RPATH, "RPATH"),
+        (DynamicTag::RUNPATH, "RUNPATH"),
+    ] {
         if let Some(v) = has(tag) {
             let p = dstr(v);
             let risky = p.split(':').any(|e| {
                 e.is_empty() || e == "." || !e.starts_with('/') && !e.starts_with("$ORIGIN")
             });
             out.push(c(
-                if tag == DT_RPATH { "RPATH" } else { "RUNPATH" },
+                if tag == DynamicTag::RPATH {
+                    "RPATH"
+                } else {
+                    "RUNPATH"
+                },
                 if risky { State::Off } else { State::Info },
                 format!(
                     "{name} {p}{}",
@@ -808,7 +819,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             ));
         }
     }
-    let stripped = !elf.sections().any(|s| s.kind == SHT_SYMTAB);
+    let stripped = !elf.sections().any(|s| s.kind == SectionType::SYMTAB);
     out.push(c(
         "Symbols",
         State::Info,
@@ -836,7 +847,7 @@ fn gnu_properties(elf: &turbonop_elf::ElfFile<'_>) -> (u32, u32) {
     };
     for s in elf
         .sections()
-        .filter(|s| s.kind == turbonop_elf::consts::SHT_NOTE)
+        .filter(|s| s.kind == turbonop_elf::SectionType::NOTE)
     {
         for n in elf.notes(elf.section_data(&s)) {
             if n.kind != 5 || n.name != b"GNU\0" && n.name != b"GNU" {

@@ -17,6 +17,9 @@
 use rustc_hash::FxHashSet;
 
 use crate::recommend::{MIN_SAVING, Recommendation};
+use turbonop_elf::{
+    DynamicTag, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility, section_index,
+};
 
 /// An exported symbol, and what it costs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,20 +66,18 @@ pub struct Exports<'d> {
 }
 
 /// The JUMP_SLOT relocation type of `machine`.
-fn jump_slot_type(machine: u16) -> Option<u32> {
-    use turbonop_elf::consts::*;
+fn jump_slot_type(machine: Machine) -> Option<u32> {
+    use turbonop_elf::relocation::*;
     Some(match machine {
-        EM_X86_64 | EM_386 => 7,
-        EM_AARCH64 => 1026,
-        EM_ARM => 22,
-        EM_RISCV => 5,
-        EM_PPC64 => 21,
+        Machine::X86_64 => x86_64::R_X86_64_JUMP_SLOT,
+        Machine::I386 => i386::R_386_JUMP_SLOT,
+        Machine::AARCH64 => aarch64::R_AARCH64_JUMP_SLOT,
+        Machine::ARM => arm::R_ARM_JUMP_SLOT,
+        Machine::RISCV => riscv::R_RISCV_JUMP_SLOT,
+        Machine::PPC64 => ppc64::R_PPC64_JMP_SLOT,
         _ => return None,
     })
 }
-
-/// `STB_GNU_UNIQUE`: a vague-linkage object every library shares.
-const STB_GNU_UNIQUE: u8 = 10;
 
 /// Symbols every ELF shared object defines that its linker makes, which
 /// hiding the rest leaves (or which aren't API either way).
@@ -151,12 +152,11 @@ fn pe_exports<'d>(
 }
 
 fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
-    use turbonop_elf::consts::*;
     if elf.is_object() {
         return None;
     }
     let sections: Vec<_> = elf.sections().collect();
-    let dynsym = sections.iter().find(|s| s.kind == SHT_DYNSYM)?;
+    let dynsym = sections.iter().find(|s| s.kind == SectionType::DYNSYM)?;
     let symbols = elf.symbols(dynsym);
     let word: u64 = if elf.class() == turbonop_elf::Class::Elf64 {
         8
@@ -170,19 +170,23 @@ fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
     };
     let defined = symbols
         .iter()
-        .filter(|s| s.shndx != u32::from(SHN_UNDEF))
+        .filter(|s| s.shndx != section_index::UNDEF)
         .count() as u64;
-    let size_of = |kind: u32| {
+    let size_of = |kind: SectionType| {
         sections
             .iter()
             .find(|s| s.kind == kind)
             .map_or(0, |s| s.size)
     };
-    let versym = if size_of(SHT_GNU_VERSYM) > 0 { 2 } else { 0 };
+    let versym = if size_of(SectionType::GNU_VERSYM) > 0 {
+        2
+    } else {
+        0
+    };
     // Each defined symbol's share of .gnu.hash (its chain word, and the
     // buckets and Bloom filter among them); each symbol's of .hash.
-    let gnu_hash = size_of(SHT_GNU_HASH);
-    let sysv_hash = size_of(SHT_HASH);
+    let gnu_hash = size_of(SectionType::GNU_HASH);
+    let sysv_hash = size_of(SectionType::HASH);
     let share = |total: u64, count: u64| total.checked_div(count).unwrap_or(0);
     let hash = share(gnu_hash, defined) + share(sysv_hash, symbols.len() as u64);
     // The library's calls to its own exported functions: JUMP_SLOT
@@ -192,17 +196,19 @@ fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
     if let Some(jump) = jump_slot_type(elf.header().machine) {
         let plt_size: u64 = sections
             .iter()
-            .filter(|s| s.kind == SHT_PROGBITS && (s.name == b".plt" || s.name == b".plt.sec"))
+            .filter(|s| {
+                s.kind == SectionType::PROGBITS && (s.name == b".plt" || s.name == b".plt.sec")
+            })
             .map(|s| s.size)
             .sum();
         let mut slots: Vec<(u32, u64)> = Vec::new();
         for s in sections
             .iter()
-            .filter(|s| (s.kind == SHT_RELA || s.kind == SHT_REL) && s.is_alloc())
+            .filter(|s| (s.kind == SectionType::RELA || s.kind == SectionType::REL) && s.is_alloc())
         {
             let rel = if s.entsize != 0 {
                 s.entsize
-            } else if s.kind == SHT_RELA {
+            } else if s.kind == SectionType::RELA {
                 3 * word
             } else {
                 2 * word
@@ -218,7 +224,7 @@ fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
             let Some(s) = symbols.get(sym as usize) else {
                 continue;
             };
-            if s.shndx != u32::from(SHN_UNDEF) && s.visibility == STV_DEFAULT {
+            if s.shndx != section_index::UNDEF && s.visibility == SymbolVisibility::DEFAULT {
                 *plt_of.entry(sym).or_default() += plt_share + word + rel;
             }
         }
@@ -226,28 +232,34 @@ fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
     let list = symbols
         .iter()
         .filter(|s| {
-            s.shndx != u32::from(SHN_UNDEF)
-                && matches!(s.bind, STB_GLOBAL | STB_WEAK | STB_GNU_UNIQUE)
-                && matches!(s.visibility, STV_DEFAULT | STV_PROTECTED)
+            s.shndx != section_index::UNDEF
+                && matches!(
+                    s.bind,
+                    SymbolBinding::GLOBAL | SymbolBinding::WEAK | SymbolBinding::GNU_UNIQUE
+                )
+                && matches!(
+                    s.visibility,
+                    SymbolVisibility::DEFAULT | SymbolVisibility::PROTECTED
+                )
                 && !s.name.is_empty()
                 && !linker_defined(s.name)
         })
         .map(|s| {
-            let function = matches!(s.kind, STT_FUNC | 10);
+            let function = matches!(s.kind, SymbolType::FUNC | SymbolType::GNU_IFUNC);
             Export {
                 name: s.name,
                 table: entry + s.name.len() as u64 + 1 + versym + hash,
                 plt: plt_of.get(&(s.index as u32)).copied().unwrap_or(0),
                 function,
                 ordinal: None,
-                vague: function && s.bind == STB_WEAK && s.name.starts_with(b"_Z"),
+                vague: function && s.bind == SymbolBinding::WEAK && s.name.starts_with(b"_Z"),
             }
         })
         .collect();
     let name = elf
         .dynamic()
         .iter()
-        .find(|d| d.tag == DT_SONAME)
+        .find(|d| d.tag == DynamicTag::SONAME)
         .and_then(|d| dynstr(elf, &sections, d.value));
     Some(Exports {
         exporter: Exporter::ElfShared,
@@ -355,24 +367,23 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
             .to_vec()
     };
     if let Some(elf) = image.elf() {
-        use turbonop_elf::consts::*;
         let sections: Vec<_> = elf.sections().collect();
         if let Some(want) = name {
             let needed = elf
                 .dynamic()
                 .iter()
-                .filter(|d| d.tag == DT_NEEDED)
+                .filter(|d| d.tag == DynamicTag::NEEDED)
                 .filter_map(|d| dynstr(elf, &sections, d.value))
                 .any(|n| n == want || base(n) == base(want));
             if !needed {
                 return None;
             }
         }
-        let dynsym = sections.iter().find(|s| s.kind == SHT_DYNSYM)?;
+        let dynsym = sections.iter().find(|s| s.kind == SectionType::DYNSYM)?;
         return Some(
             elf.symbols(dynsym)
                 .into_iter()
-                .filter(|s| s.shndx == u32::from(SHN_UNDEF) && !s.name.is_empty())
+                .filter(|s| s.shndx == section_index::UNDEF && !s.name.is_empty())
                 .map(|s| s.name.to_vec())
                 .collect(),
         );

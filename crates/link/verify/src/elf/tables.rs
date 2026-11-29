@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 
 use turbonop_dwarf::cfi::{Cfi, CfiKind, Entry};
-use turbonop_elf::consts::*;
+use turbonop_elf::{
+    DynamicTag, SectionType, SymbolBinding, SymbolType, section_flags, section_index,
+};
 
 use super::program::Program;
 use crate::report::{Report, show};
@@ -72,10 +74,10 @@ pub(crate) fn headers(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
     let fields = |p: &Program<'_>| {
         let h = p.file.header();
         vec![
-            format!("type {}", h.kind),
-            format!("machine {}", h.machine),
+            format!("type {}", h.kind.file_type()),
+            format!("machine {}", h.machine.0),
             format!("flags {:#x}", h.flags),
-            format!("OS ABI {}", h.os_abi),
+            format!("OS ABI {}", h.os_abi.0),
             format!("class {:?}", h.class),
             format!("entry {}", p.render(h.entry)),
         ]
@@ -85,7 +87,7 @@ pub(crate) fn headers(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
     let phdrs = |p: &Program<'_>| -> Vec<String> {
         p.file
             .segments()
-            .map(|s| format!("type {:#x} flags {:#x}", s.kind, s.flags))
+            .map(|s| format!("type {:#x} flags {:#x}", s.kind.0, s.flags))
             .collect()
     };
     lists(&phdrs(a), &phdrs(b), "program headers", rep);
@@ -98,14 +100,15 @@ pub(crate) fn headers(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
     // Debug sections apart: their contents are compared as DWARF, and a
     // folded program has some the original keeps in `.dwo` files (the
     // synthesized members' DWARF is unsplit).
-    let debug =
-        |s: &&turbonop_elf::Section<'_>| s.name.starts_with(b".debug_") && s.flags & SHF_ALLOC == 0;
+    let debug = |s: &&turbonop_elf::Section<'_>| {
+        s.name.starts_with(b".debug_") && s.flags & section_flags::ALLOC == 0
+    };
     let sections = |p: &Program<'_>| -> Vec<String> {
         p.sections
             .iter()
             .skip(1)
             .filter(|s| !debug(s))
-            .map(|s| format!("{} type {:#x} flags {:#x}", show(s.name), s.kind, s.flags))
+            .map(|s| format!("{} type {:#x} flags {:#x}", show(s.name), s.kind.0, s.flags))
             .collect()
     };
     lists(&sections(a), &sections(b), "sections", rep);
@@ -145,7 +148,11 @@ pub(crate) fn symbols(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
             let Some(k) = k else { continue };
             // mold writes an absolute local for each input's COMDAT group
             // signature, discarded copies' too: compared by name, as a set.
-            if s.bind == STB_LOCAL && s.shndx == u32::from(SHN_ABS) && s.value == 0 && s.size == 0 {
+            if s.bind == SymbolBinding::LOCAL
+                && s.shndx == section_index::ABS
+                && s.value == 0
+                && s.size == 0
+            {
                 let e = m.entry(s.name.to_vec()).or_default();
                 let d = "local absolute 0".to_string();
                 if !e.contains(&d) {
@@ -155,7 +162,7 @@ pub(crate) fn symbols(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
             }
             let section = match s.shndx {
                 0 => "undefined".to_string(),
-                x if x == u32::from(SHN_ABS) => "absolute".to_string(),
+                x if x == section_index::ABS => "absolute".to_string(),
                 x => p
                     .sections
                     .get(x as usize)
@@ -163,7 +170,7 @@ pub(crate) fn symbols(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
             };
             m.entry(k.to_vec()).or_default().push(format!(
                 "type {} binding {} visibility {} size {:#x} in {section}",
-                s.kind, s.bind, s.visibility, s.size
+                s.kind.0, s.bind.0, s.visibility.0, s.size
             ));
         }
         m
@@ -196,7 +203,7 @@ pub(crate) fn dynamic(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
         let dynstr = p
             .sections
             .iter()
-            .find(|s| s.kind == SHT_DYNAMIC)
+            .find(|s| s.kind == SectionType::DYNAMIC)
             .and_then(|d| p.sections.get(d.link as usize))
             .map_or(&[][..], |s| p.file.section_data(s));
         let string = |off: u64| -> String {
@@ -211,21 +218,31 @@ pub(crate) fn dynamic(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
             .dynamic()
             .iter()
             .map(|d| match d.tag {
-                DT_NEEDED | DT_SONAME | DT_RPATH | DT_RUNPATH => {
-                    format!("tag {:#x} {}", d.tag, string(d.value))
+                DynamicTag::NEEDED
+                | DynamicTag::SONAME
+                | DynamicTag::RPATH
+                | DynamicTag::RUNPATH => {
+                    format!("tag {:#x} {}", d.tag.0, string(d.value))
                 }
-                DT_FLAGS | DT_FLAGS_1 | DT_PLTREL | DT_BIND_NOW | DT_TEXTREL | DT_SYMBOLIC => {
-                    format!("tag {:#x} {:#x}", d.tag, d.value)
+                DynamicTag::FLAGS
+                | DynamicTag::FLAGS_1
+                | DynamicTag::PLTREL
+                | DynamicTag::BIND_NOW
+                | DynamicTag::TEXTREL
+                | DynamicTag::SYMBOLIC => {
+                    format!("tag {:#x} {:#x}", d.tag.0, d.value)
                 }
-                DT_INIT | DT_FINI => format!("tag {:#x} {}", d.tag, p.render(d.value)),
-                t => format!("tag {t:#x}"),
+                DynamicTag::INIT | DynamicTag::FINI => {
+                    format!("tag {:#x} {}", d.tag.0, p.render(d.value))
+                }
+                t => format!("tag {:#x}", t.0),
             })
             .collect()
     };
     lists(&entries(a), &entries(b), "dynamic section entries", rep);
 
     let dynsyms = |p: &Program<'_>| -> Vec<String> {
-        let Some(t) = p.sections.iter().find(|s| s.kind == SHT_DYNSYM) else {
+        let Some(t) = p.sections.iter().find(|s| s.kind == SectionType::DYNSYM) else {
             return Vec::new();
         };
         let versions = p.file.symbol_versions();
@@ -249,7 +266,7 @@ pub(crate) fn dynamic(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
                     });
                 let at = if s.shndx == 0 {
                     "undefined".to_string()
-                } else if s.kind == STT_TLS {
+                } else if s.kind == SymbolType::TLS {
                     format!("tls:{}", p.render_tls(s.value))
                 } else {
                     p.render(s.value)
@@ -257,9 +274,9 @@ pub(crate) fn dynamic(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
                 format!(
                     "{}{v} type {} binding {} visibility {} size {:#x} at {at}",
                     show(s.name),
-                    s.kind,
-                    s.bind,
-                    s.visibility,
+                    s.kind.0,
+                    s.bind.0,
+                    s.visibility.0,
                     s.size
                 )
             })
@@ -328,7 +345,7 @@ pub(crate) fn notes(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
     let notes = |p: &Program<'_>| -> (Vec<String>, Vec<String>) {
         let mut out = Vec::new();
         let mut ids = Vec::new();
-        for s in p.sections.iter().filter(|s| s.kind == SHT_NOTE) {
+        for s in p.sections.iter().filter(|s| s.kind == SectionType::NOTE) {
             for n in p.file.notes(p.file.section_data(s)) {
                 let text = format!(
                     "{}: {} type {:#x}: {}",

@@ -2,15 +2,18 @@
 
 use alloc::vec::Vec;
 
-use turbonop_elf::consts::*;
 use turbonop_elf::{AddressRelocation, Class, ElfFile};
+use turbonop_elf::{
+    DynamicTag, FileKind, Machine, SectionType, group_flags, relocation, section_flags,
+    section_index,
+};
 
 use crate::{DebugId, Kind, Section, SectionFlags};
 
 pub(crate) fn kind(elf: &ElfFile<'_>) -> Kind {
     match elf.header().kind {
-        ET_REL => Kind::Object,
-        ET_CORE => Kind::Dump,
+        FileKind::Relocatable => Kind::Object,
+        FileKind::Core => Kind::Dump,
         _ if debug_only(elf) => Kind::Debug,
         _ => Kind::Linked,
     }
@@ -23,8 +26,8 @@ fn debug_only(elf: &ElfFile<'_>) -> bool {
     let mut loaded = false;
     let mut dwarf = false;
     for s in elf.sections() {
-        if s.flags & SHF_ALLOC != 0 && s.size > 0 && s.kind != SHT_NOTE {
-            if s.kind != SHT_NOBITS {
+        if s.flags & section_flags::ALLOC != 0 && s.size > 0 && s.kind != SectionType::NOTE {
+            if s.kind != SectionType::NOBITS {
                 return false;
             }
             loaded = true;
@@ -35,22 +38,22 @@ fn debug_only(elf: &ElfFile<'_>) -> bool {
 }
 
 /// Translates a section's type and flags to [`SectionFlags`].
-pub(crate) fn flags(kind: u32, flags: u64, comdat: bool) -> SectionFlags {
-    let alloc = flags & SHF_ALLOC != 0;
-    let exec = flags & SHF_EXECINSTR != 0;
+pub(crate) fn flags(kind: SectionType, flags: u64, comdat: bool) -> SectionFlags {
+    let alloc = flags & section_flags::ALLOC != 0;
+    let exec = flags & section_flags::EXECINSTR != 0;
     let mut f = 0;
     if alloc {
         f |= SectionFlags::READ;
     } else {
         f |= SectionFlags::NOT_LOADED;
     }
-    if flags & SHF_WRITE != 0 {
+    if flags & section_flags::WRITE != 0 {
         f |= SectionFlags::WRITE;
     }
     if exec {
         f |= SectionFlags::EXECUTE | SectionFlags::CODE;
     }
-    if kind == SHT_NOBITS {
+    if kind == SectionType::NOBITS {
         f |= SectionFlags::ZERO_FILL;
     } else if alloc && !exec {
         f |= SectionFlags::DATA;
@@ -58,7 +61,7 @@ pub(crate) fn flags(kind: u32, flags: u64, comdat: bool) -> SectionFlags {
     if comdat {
         f |= SectionFlags::COMDAT;
     }
-    if flags & SHF_EXCLUDE != 0 {
+    if flags & section_flags::EXCLUDE != 0 {
         f |= SectionFlags::LINKER_INFO | SectionFlags::NOT_LOADED;
     }
     SectionFlags(f)
@@ -71,12 +74,12 @@ pub(crate) fn sections<'data>(elf: &ElfFile<'data>) -> Vec<Section<'data>> {
     let mut comdat: Vec<u32> = elf
         .groups()
         .into_iter()
-        .filter(|g| g.flags & GRP_COMDAT != 0)
+        .filter(|g| g.flags & group_flags::COMDAT != 0)
         .flat_map(|g| g.members)
         .collect();
     comdat.sort_unstable();
     elf.sections()
-        .filter(|s| s.kind != SHT_NULL)
+        .filter(|s| s.kind != SectionType::NULL)
         .enumerate()
         .map(|(index, s)| {
             let in_comdat = u32::try_from(s.index).is_ok_and(|i| comdat.binary_search(&i).is_ok());
@@ -146,7 +149,7 @@ pub(crate) fn pointer_slots(elf: &ElfFile<'_>) -> Vec<crate::PointerSlot> {
         if !s.is_alloc() {
             continue;
         }
-        if s.kind == SHT_RELR || s.kind == SHT_ANDROID_RELR {
+        if s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR {
             for addr in elf.relr(s) {
                 out.push(crate::PointerSlot {
                     addr,
@@ -158,7 +161,10 @@ pub(crate) fn pointer_slots(elf: &ElfFile<'_>) -> Vec<crate::PointerSlot> {
         }
         if !matches!(
             s.kind,
-            SHT_REL | SHT_RELA | SHT_ANDROID_REL | SHT_ANDROID_RELA
+            SectionType::REL
+                | SectionType::RELA
+                | SectionType::ANDROID_REL
+                | SectionType::ANDROID_RELA
         ) {
             continue;
         }
@@ -169,14 +175,14 @@ pub(crate) fn pointer_slots(elf: &ElfFile<'_>) -> Vec<crate::PointerSlot> {
         for r in elf.relocations(s) {
             // MIPS's: the word it patches plus its symbol's value, or the
             // load address (without one).
-            if machine == EM_MIPS && r.kind & 0xFF == R_MIPS_REL32 {
+            if machine == Machine::MIPS && r.kind & 0xFF == relocation::mips::R_MIPS_REL32 {
                 let addend = word(r.offset);
                 let target = if r.symbol == 0 {
                     addend
                 } else {
                     symbols
                         .get(r.symbol as usize)
-                        .filter(|sym| sym.shndx != u32::from(SHN_UNDEF))
+                        .filter(|sym| sym.shndx != section_index::UNDEF)
                         .and_then(|sym| Some(sym.value.wrapping_add(addend?)))
                 };
                 out.push(crate::PointerSlot {
@@ -194,7 +200,7 @@ pub(crate) fn pointer_slots(elf: &ElfFile<'_>) -> Vec<crate::PointerSlot> {
                 AddressRelocation::Relative | AddressRelocation::IndirectFunction => addend,
                 AddressRelocation::Symbol => symbols
                     .get(r.symbol as usize)
-                    .filter(|sym| sym.shndx != u32::from(SHN_UNDEF))
+                    .filter(|sym| sym.shndx != section_index::UNDEF)
                     .map(|sym| sym.value.wrapping_add(r.addend.map_or(0, |a| a as u64))),
             };
             out.push(crate::PointerSlot {
@@ -204,7 +210,7 @@ pub(crate) fn pointer_slots(elf: &ElfFile<'_>) -> Vec<crate::PointerSlot> {
             });
         }
     }
-    if machine == EM_MIPS {
+    if machine == Machine::MIPS {
         mips_got_slots(elf, width, &word, &mut out);
         out.sort_by_key(|s| s.addr);
     }
@@ -224,8 +230,9 @@ fn mips_got_slots(
     out: &mut Vec<crate::PointerSlot>,
 ) {
     let dynamic = elf.dynamic();
-    let tag = |t: u64| dynamic.iter().find(|d| d.tag == t).map(|d| d.value);
-    let (Some(got), Some(local)) = (tag(DT_PLTGOT), tag(DT_MIPS_LOCAL_GOTNO)) else {
+    let tag = |t: DynamicTag| dynamic.iter().find(|d| d.tag == t).map(|d| d.value);
+    let (Some(got), Some(local)) = (tag(DynamicTag::PLTGOT), tag(DynamicTag::MIPS_LOCAL_GOTNO))
+    else {
         return;
     };
     let w = u64::from(width);
@@ -246,12 +253,13 @@ fn mips_got_slots(
             target: value,
         });
     }
-    let (Some(first), Some(count)) = (tag(DT_MIPS_GOTSYM), tag(DT_MIPS_SYMTABNO)) else {
+    let (Some(first), Some(count)) = (tag(DynamicTag::MIPS_GOTSYM), tag(DynamicTag::MIPS_SYMTABNO))
+    else {
         return;
     };
     let symbols = elf
         .sections()
-        .find(|s| s.kind == SHT_DYNSYM)
+        .find(|s| s.kind == SectionType::DYNSYM)
         .map(|t| elf.symbols(&t))
         .unwrap_or_default();
     let globals = count.saturating_sub(first);
@@ -268,7 +276,7 @@ fn mips_got_slots(
         out.push(crate::PointerSlot {
             addr: got + index * w,
             width,
-            target: (sym.shndx != u32::from(SHN_UNDEF)).then_some(sym.value),
+            target: (sym.shndx != section_index::UNDEF).then_some(sym.value),
         });
     }
 }
@@ -297,7 +305,11 @@ mod tests {
 
     #[test]
     fn text_flags() {
-        let f = flags(SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, false);
+        let f = flags(
+            SectionType::PROGBITS,
+            section_flags::ALLOC | section_flags::EXECINSTR,
+            false,
+        );
         assert!(f.contains(SectionFlags::CODE | SectionFlags::EXECUTE | SectionFlags::READ));
         assert!(!f.contains(SectionFlags::WRITE));
         assert!(!f.contains(SectionFlags::DATA));
@@ -306,19 +318,29 @@ mod tests {
 
     #[test]
     fn data_and_bss_flags() {
-        let data = flags(SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, false);
+        let data = flags(
+            SectionType::PROGBITS,
+            section_flags::ALLOC | section_flags::WRITE,
+            false,
+        );
         assert!(data.contains(SectionFlags::DATA | SectionFlags::WRITE | SectionFlags::READ));
-        let bss = flags(SHT_NOBITS, SHF_ALLOC | SHF_WRITE, false);
+        let bss = flags(
+            SectionType::NOBITS,
+            section_flags::ALLOC | section_flags::WRITE,
+            false,
+        );
         assert!(bss.contains(SectionFlags::ZERO_FILL | SectionFlags::WRITE));
         assert!(!bss.contains(SectionFlags::DATA));
     }
 
     #[test]
     fn unloaded_comdat_and_excluded() {
-        assert!(flags(SHT_PROGBITS, 0, false).contains(SectionFlags::NOT_LOADED));
-        assert!(!flags(SHT_PROGBITS, 0, false).contains(SectionFlags::READ));
-        assert!(flags(SHT_PROGBITS, SHF_ALLOC, true).contains(SectionFlags::COMDAT));
-        let ex = flags(SHT_PROGBITS, SHF_EXCLUDE, false);
+        assert!(flags(SectionType::PROGBITS, 0, false).contains(SectionFlags::NOT_LOADED));
+        assert!(!flags(SectionType::PROGBITS, 0, false).contains(SectionFlags::READ));
+        assert!(
+            flags(SectionType::PROGBITS, section_flags::ALLOC, true).contains(SectionFlags::COMDAT)
+        );
+        let ex = flags(SectionType::PROGBITS, section_flags::EXCLUDE, false);
         assert!(ex.contains(SectionFlags::LINKER_INFO | SectionFlags::NOT_LOADED));
     }
 }

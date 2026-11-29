@@ -616,7 +616,9 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
             match turbonop_elf::ElfFile::parse(data) {
                 Ok(f) => {
                     for s in f.all_symbols().iter().skip(1) {
-                        if s.bind != 0 && s.shndx != 0 {
+                        if s.bind != turbonop_elf::SymbolBinding::LOCAL
+                            && s.shndx != turbonop_elf::section_index::UNDEF
+                        {
                             p.defs.push((Cow::Owned(s.name.to_vec()), None));
                         }
                     }

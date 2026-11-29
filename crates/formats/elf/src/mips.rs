@@ -6,10 +6,6 @@
 
 use turbonop_core::{Endian, u32_at, u64_at};
 
-/// `SHT_MIPS_REGINFO`.
-pub const SHT_MIPS_REGINFO: u32 = 0x7000_0006;
-/// `SHT_MIPS_OPTIONS`.
-pub const SHT_MIPS_OPTIONS: u32 = 0x7000_000D;
 /// `ODK_REGINFO`: an option of register information.
 pub const ODK_REGINFO: u8 = 1;
 
@@ -45,21 +41,21 @@ impl crate::ElfFile<'_> {
     /// for another machine's image).
     pub fn mips_gp(&self) -> Option<u64> {
         let machine = self.header().machine;
-        if machine != crate::consts::EM_MIPS && machine != crate::consts::EM_MIPS_RS3_LE {
+        if machine != crate::Machine::MIPS && machine != crate::Machine::MIPS_RS3_LE {
             return None;
         }
         let endian = self.endian();
         let sections: alloc::vec::Vec<_> = self.sections().collect();
         let recorded = sections.iter().find_map(|s| match s.kind {
-            SHT_MIPS_REGINFO => reginfo_gp(self.section_data(s), endian),
-            SHT_MIPS_OPTIONS => options_gp(self.section_data(s), endian),
+            crate::SectionType::MIPS_REGINFO => reginfo_gp(self.section_data(s), endian),
+            crate::SectionType::MIPS_OPTIONS => options_gp(self.section_data(s), endian),
             _ => None,
         });
         // (0: an object's, not yet linked.)
         recorded.filter(|&gp| gp != 0).or_else(|| {
             sections
                 .iter()
-                .filter(|s| s.kind == crate::consts::SHT_SYMTAB)
+                .filter(|s| s.kind == crate::SectionType::SYMTAB)
                 .flat_map(|s| self.symbols(s))
                 .find(|sym| sym.name == b"_gp")
                 .map(|sym| sym.value)

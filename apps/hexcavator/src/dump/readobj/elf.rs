@@ -2,9 +2,12 @@
 //! `--program-headers`, `--dynamic-table`, `--relocations`, `--symbols`,
 //! `--dyn-symbols`, `--notes`).
 
-use turbonop_elf::consts::*;
 use turbonop_elf::spelling;
 use turbonop_elf::{Class, ElfFile, Section};
+use turbonop_elf::{
+    DynamicTag, FileKind, Machine, OsAbi, SectionType, SymbolBinding, SymbolType, note_type,
+    section_index,
+};
 
 use super::{Parts, Printer};
 
@@ -14,27 +17,27 @@ fn identity(elf: &ElfFile<'_>) -> (String, &'static str, &'static str) {
     let big = elf.endian() == turbonop_core::Endian::Big;
     let wide = elf.class() == Class::Elf64;
     let (format, arch) = match h.machine {
-        EM_X86_64 => ("x86-64".to_string(), "x86_64"),
-        EM_386 => ("i386".to_string(), "i386"),
-        EM_AARCH64 => (
+        Machine::X86_64 => ("x86-64".to_string(), "x86_64"),
+        Machine::I386 => ("i386".to_string(), "i386"),
+        Machine::AARCH64 => (
             if big { "bigaarch64" } else { "littleaarch64" }.to_string(),
             if big { "aarch64_be" } else { "aarch64" },
         ),
-        EM_ARM => (
+        Machine::ARM => (
             if big { "bigarm" } else { "littlearm" }.to_string(),
             if big { "armeb" } else { "arm" },
         ),
-        EM_RISCV => (
+        Machine::RISCV => (
             "littleriscv".to_string(),
             if wide { "riscv64" } else { "riscv32" },
         ),
-        EM_PPC64 => (
+        Machine::PPC64 => (
             if big { "powerpc" } else { "powerpcle" }.to_string(),
             if big { "powerpc64" } else { "powerpc64le" },
         ),
-        EM_PPC => ("powerpc".to_string(), "powerpc"),
-        EM_S390 => ("s390".to_string(), "systemz"),
-        EM_MIPS => (
+        Machine::PPC => ("powerpc".to_string(), "powerpc"),
+        Machine::S390 => ("s390".to_string(), "systemz"),
+        Machine::MIPS => (
             if big { "mips" } else { "mipsel" }.to_string(),
             if big {
                 if wide { "mips64" } else { "mips" }
@@ -44,14 +47,18 @@ fn identity(elf: &ElfFile<'_>) -> (String, &'static str, &'static str) {
                 "mipsel"
             },
         ),
-        EM_LOONGARCH => (
+        Machine::LOONGARCH => (
             "loongarch".to_string(),
             if wide { "loongarch64" } else { "loongarch32" },
         ),
         _ => ("unknown".to_string(), "unknown"),
     };
     // (llvm-readobj names a big-endian ARM "arm": its triple's arch.)
-    let arch = if h.machine == EM_ARM { "arm" } else { arch };
+    let arch = if h.machine == Machine::ARM {
+        "arm"
+    } else {
+        arch
+    };
     (
         format!("elf{}-{format}", if wide { 64 } else { 32 }),
         arch,
@@ -67,7 +74,7 @@ pub fn dump(out: &mut String, file_name: &str, elf: &ElfFile<'_>, parts: &Parts)
     p.line("Format", format);
     p.line("Arch", arch);
     p.line("AddressSize", size);
-    let soname = dynamic_string(elf, DT_SONAME);
+    let soname = dynamic_string(elf, DynamicTag::SONAME);
     p.line("LoadName", soname.as_deref().unwrap_or("<Not found>"));
     if parts.file_headers {
         file_header(&mut p, elf);
@@ -85,10 +92,10 @@ pub fn dump(out: &mut String, file_name: &str, elf: &ElfFile<'_>, parts: &Parts)
         relocations(&mut p, elf);
     }
     if parts.symbols {
-        symbols(&mut p, elf, SHT_SYMTAB, "Symbols");
+        symbols(&mut p, elf, SectionType::SYMTAB, "Symbols");
     }
     if parts.dyn_symbols {
-        symbols(&mut p, elf, SHT_DYNSYM, "DynamicSymbols");
+        symbols(&mut p, elf, SectionType::DYNSYM, "DynamicSymbols");
     }
     if parts.notes {
         notes(&mut p, elf);
@@ -123,7 +130,7 @@ fn file_header(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
         u64::from(enc),
     );
     p.line("FileVersion", data.get(6).copied().unwrap_or(0));
-    p.enumerated("OS/ABI", os_abi(h.os_abi), u64::from(h.os_abi));
+    p.enumerated("OS/ABI", os_abi(h.os_abi), u64::from(h.os_abi.0));
     p.line("ABIVersion", h.abi_version);
     let unused: Vec<String> = data
         .iter()
@@ -133,12 +140,8 @@ fn file_header(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
         .collect();
     p.line("Unused", format_args!("({})", unused.join(" ")));
     p.close("}");
-    p.enumerated("Type", file_type(h.kind), u64::from(h.kind));
-    p.enumerated(
-        "Machine",
-        spelling::machine(u64::from(h.machine)),
-        u64::from(h.machine),
-    );
+    p.enumerated("Type", file_type(h.kind), u64::from(h.kind.file_type()));
+    p.enumerated("Machine", h.machine.name(), u64::from(h.machine.0));
     p.line("Version", h.version);
     p.line("Entry", format_args!("0x{:X}", h.entry));
     p.line("ProgramHeaderOffset", format_args!("0x{:X}", h.phoff));
@@ -155,9 +158,9 @@ fn file_header(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
 
 /// The header flags llvm-readobj names (it names the RISC-V and AArch64
 /// ones it knows; ARM's EABI flags it shows as numbers).
-fn header_flags(machine: u16) -> Vec<(&'static str, u64)> {
+fn header_flags(machine: Machine) -> Vec<(&'static str, u64)> {
     match machine {
-        EM_RISCV => vec![
+        Machine::RISCV => vec![
             ("EF_RISCV_RVC", 0x1),
             ("EF_RISCV_RVE", 0x8),
             ("EF_RISCV_TSO", 0x10),
@@ -166,36 +169,36 @@ fn header_flags(machine: u16) -> Vec<(&'static str, u64)> {
     }
 }
 
-fn os_abi(v: u8) -> Option<&'static str> {
+fn os_abi(v: OsAbi) -> Option<&'static str> {
     Some(match v {
-        0 => "SystemV",
-        1 => "HPUX",
-        2 => "NetBSD",
-        3 => "GNU/Linux",
-        6 => "Solaris",
-        9 => "FreeBSD",
-        12 => "OpenBSD",
-        64 => "AMDGPU_HSA",
-        97 => "ARM",
-        255 => "Standalone",
+        OsAbi::NONE => "SystemV",
+        OsAbi::HPUX => "HPUX",
+        OsAbi::NETBSD => "NetBSD",
+        OsAbi::GNU => "GNU/Linux",
+        OsAbi::SOLARIS => "Solaris",
+        OsAbi::FREEBSD => "FreeBSD",
+        OsAbi::OPENBSD => "OpenBSD",
+        OsAbi::AMDGPU_HSA => "AMDGPU_HSA",
+        OsAbi::ARM => "ARM",
+        OsAbi::STANDALONE => "Standalone",
         _ => return None,
     })
 }
 
-fn file_type(v: u16) -> Option<&'static str> {
+fn file_type(v: FileKind) -> Option<&'static str> {
     Some(match v {
-        0 => "None",
-        1 => "Relocatable",
-        2 => "Executable",
-        3 => "SharedObject",
-        4 => "Core",
-        _ => return None,
+        FileKind::Other(FileKind::ET_NONE) => "None",
+        FileKind::Relocatable => "Relocatable",
+        FileKind::Executable => "Executable",
+        FileKind::SharedObject => "SharedObject",
+        FileKind::Core => "Core",
+        FileKind::Other(_) => return None,
     })
 }
 
 fn sections(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
     let machine = elf.header().machine;
-    let flags = spelling::section_flags(machine);
+    let flags = spelling::section_flags(machine.0);
     p.open("Sections [");
     for s in elf.sections() {
         p.open("Section {");
@@ -204,11 +207,7 @@ fn sections(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
             "Name",
             format_args!("{} ({})", String::from_utf8_lossy(s.name), s.name_offset),
         );
-        p.enumerated(
-            "Type",
-            spelling::section_type(machine, u64::from(s.kind)),
-            u64::from(s.kind),
-        );
+        p.enumerated("Type", s.kind.name(machine), u64::from(s.kind.0));
         p.flags("Flags", s.flags, &flags);
         p.line("Address", format_args!("0x{:X}", s.addr));
         p.line("Offset", format_args!("0x{:X}", s.offset));
@@ -227,11 +226,7 @@ fn program_headers(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
     p.open("ProgramHeaders [");
     for s in elf.segments() {
         p.open("ProgramHeader {");
-        p.enumerated(
-            "Type",
-            spelling::segment_type(machine, u64::from(s.kind)),
-            u64::from(s.kind),
-        );
+        p.enumerated("Type", s.kind.name(machine), u64::from(s.kind.0));
         p.line("Offset", format_args!("0x{:X}", s.offset));
         p.line("VirtualAddress", format_args!("0x{:X}", s.vaddr));
         p.line("PhysicalAddress", format_args!("0x{:X}", s.paddr));
@@ -251,7 +246,11 @@ fn program_headers(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
 /// A dynamic string (`DT_NEEDED`'s, `DT_SONAME`'s) at `off` in
 /// `DT_STRTAB`.
 fn dynamic_str(elf: &ElfFile<'_>, off: u64) -> Option<String> {
-    let strtab = elf.dynamic().iter().find(|d| d.tag == DT_STRTAB)?.value;
+    let strtab = elf
+        .dynamic()
+        .iter()
+        .find(|d| d.tag == DynamicTag::STRTAB)?
+        .value;
     let base = elf.vaddr_to_offset(strtab)?;
     let start = usize::try_from(base.checked_add(off)?).ok()?;
     let rest = elf.data().get(start..)?;
@@ -259,7 +258,7 @@ fn dynamic_str(elf: &ElfFile<'_>, off: u64) -> Option<String> {
     Some(String::from_utf8_lossy(&rest[..end.min(4096)]).into_owned())
 }
 
-fn dynamic_string(elf: &ElfFile<'_>, tag: u64) -> Option<String> {
+fn dynamic_string(elf: &ElfFile<'_>, tag: DynamicTag) -> Option<String> {
     let v = elf.dynamic().iter().find(|d| d.tag == tag)?.value;
     dynamic_str(elf, v)
 }
@@ -272,14 +271,15 @@ fn dynamic_table(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
     }
     // (llvm-readobj lists the terminating DT_NULL too.)
     entries.push(turbonop_elf::Dynamic {
-        tag: DT_NULL,
+        tag: DynamicTag::NULL,
         value: 0,
     });
     let names: Vec<String> = entries
         .iter()
         .map(|d| {
-            spelling::dynamic_tag(machine, d.tag)
-                .map_or_else(|| format!("<unknown:>0x{:x}", d.tag), str::to_string)
+            d.tag
+                .name(machine)
+                .map_or_else(|| format!("<unknown:>0x{:x}", d.tag.0), str::to_string)
         })
         .collect();
     let width = names.iter().map(String::len).max().unwrap_or(4);
@@ -287,31 +287,41 @@ fn dynamic_table(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
     p.raw(format_args!("{:<18} {:<width$} Name/Value", "Tag", "Type"));
     for (d, name) in entries.iter().zip(&names) {
         let value = dynamic_value(elf, d.tag, d.value);
-        p.raw(format_args!("0x{:016X} {:<width$} {value}", d.tag, name));
+        p.raw(format_args!("0x{:016X} {:<width$} {value}", d.tag.0, name));
     }
     p.close("]");
 }
 
-fn dynamic_value(elf: &ElfFile<'_>, tag: u64, v: u64) -> String {
+fn dynamic_value(elf: &ElfFile<'_>, tag: DynamicTag, v: u64) -> String {
     let s = |what: &str| format!("{what}: [{}]", dynamic_str(elf, v).unwrap_or_default());
     match tag {
-        DT_NEEDED => s("Shared library"),
-        DT_SONAME => s("Library soname"),
-        DT_RPATH => s("Library rpath"),
-        DT_RUNPATH => s("Library runpath"),
-        DT_PLTRELSZ | DT_RELASZ | DT_RELAENT | DT_STRSZ | DT_SYMENT | DT_RELSZ | DT_RELENT
-        | DT_INIT_ARRAYSZ | DT_FINI_ARRAYSZ | 35 | 37 | 0x6FFF_FE00 | 0x6FFF_FE01 => {
+        DynamicTag::NEEDED => s("Shared library"),
+        DynamicTag::SONAME => s("Library soname"),
+        DynamicTag::RPATH => s("Library rpath"),
+        DynamicTag::RUNPATH => s("Library runpath"),
+        DynamicTag::PLTRELSZ
+        | DynamicTag::RELASZ
+        | DynamicTag::RELAENT
+        | DynamicTag::STRSZ
+        | DynamicTag::SYMENT
+        | DynamicTag::RELSZ
+        | DynamicTag::RELENT
+        | DynamicTag::INIT_ARRAYSZ
+        | DynamicTag::FINI_ARRAYSZ
+        | DynamicTag::RELRSZ
+        | DynamicTag::RELRENT
+        | DynamicTag(0x6FFF_FE00 | 0x6FFF_FE01) => {
             format!("{v} (bytes)")
         }
-        DT_PLTREL => (if v == 7 {
+        DynamicTag::PLTREL => (if v == DynamicTag::RELA.0 {
             "RELA"
-        } else if v == 17 {
+        } else if v == DynamicTag::REL.0 {
             "REL"
         } else {
             ""
         })
         .to_string(),
-        DT_FLAGS => {
+        DynamicTag::FLAGS => {
             let names = [
                 (1, "ORIGIN"),
                 (2, "SYMBOLIC"),
@@ -326,7 +336,7 @@ fn dynamic_value(elf: &ElfFile<'_>, tag: u64, v: u64) -> String {
                 .collect::<Vec<_>>()
                 .join(" ")
         }
-        DT_FLAGS_1 => {
+        DynamicTag::FLAGS_1 => {
             let names = [
                 (0x1, "NOW"),
                 (0x2, "GLOBAL"),
@@ -353,7 +363,10 @@ fn dynamic_value(elf: &ElfFile<'_>, tag: u64, v: u64) -> String {
                 .collect::<Vec<_>>()
                 .join(" ")
         }
-        DT_RELACOUNT | DT_RELCOUNT | 0x6FFF_FFFF | 0x6FFF_FFFD => format!("{v}"),
+        DynamicTag::RELACOUNT
+        | DynamicTag::RELCOUNT
+        | DynamicTag::VERNEEDNUM
+        | DynamicTag::VERDEFNUM => format!("{v}"),
         _ => format!("0x{v:X}"),
     }
 }
@@ -364,12 +377,12 @@ fn relocations(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
     let wide = elf.class() == Class::Elf64;
     p.open("Relocations [");
     for s in &sections {
-        let relr = s.kind == SHT_RELR || s.kind == 0x6FFF_FF00;
-        if s.kind != SHT_REL
-            && s.kind != SHT_RELA
+        let relr = s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR;
+        if s.kind != SectionType::REL
+            && s.kind != SectionType::RELA
             && !relr
-            && s.kind != 0x6000_0001
-            && s.kind != 0x6000_0002
+            && s.kind != SectionType::ANDROID_REL
+            && s.kind != SectionType::ANDROID_RELA
         {
             continue;
         }
@@ -386,7 +399,7 @@ fn relocations(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
         } else {
             let symtab = sections.get(s.link as usize);
             let syms = symtab.map(|t| elf.symbols(t)).unwrap_or_default();
-            let versions = if symtab.is_some_and(|t| t.kind == SHT_DYNSYM) {
+            let versions = if symtab.is_some_and(|t| t.kind == SectionType::DYNSYM) {
                 elf.symbol_versions()
             } else {
                 Vec::new()
@@ -399,7 +412,7 @@ fn relocations(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
                     |sym| {
                         if r.symbol == 0 {
                             "-".to_string()
-                        } else if sym.kind == STT_SECTION {
+                        } else if sym.kind == SymbolType::SECTION {
                             sections
                                 .get(sym.shndx as usize)
                                 .map_or_else(String::new, |t| {
@@ -435,23 +448,23 @@ fn relocations(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
 }
 
 /// The relative relocation type RELR stands for, by machine.
-fn relative_type(machine: u16) -> &'static str {
+fn relative_type(machine: Machine) -> &'static str {
     match machine {
-        EM_X86_64 => "R_X86_64_RELATIVE",
-        EM_386 => "R_386_RELATIVE",
-        EM_AARCH64 => "R_AARCH64_RELATIVE",
-        EM_ARM => "R_ARM_RELATIVE",
-        EM_RISCV => "R_RISCV_RELATIVE",
-        EM_PPC64 => "R_PPC64_RELATIVE",
+        Machine::X86_64 => "R_X86_64_RELATIVE",
+        Machine::I386 => "R_386_RELATIVE",
+        Machine::AARCH64 => "R_AARCH64_RELATIVE",
+        Machine::ARM => "R_ARM_RELATIVE",
+        Machine::RISCV => "R_RISCV_RELATIVE",
+        Machine::PPC64 => "R_PPC64_RELATIVE",
         _ => "R_RELATIVE",
     }
 }
 
-fn symbols(p: &mut Printer<'_>, elf: &ElfFile<'_>, kind: u32, head: &str) {
+fn symbols(p: &mut Printer<'_>, elf: &ElfFile<'_>, kind: SectionType, head: &str) {
     let sections: Vec<Section<'_>> = elf.sections().collect();
     // Dynamic symbols' versions: `name@version` (needed, or hidden), or
     // `name@@version` (defined, the default).
-    let versions = if kind == SHT_DYNSYM {
+    let versions = if kind == SectionType::DYNSYM {
         elf.symbol_versions()
     } else {
         Vec::new()
@@ -461,7 +474,7 @@ fn symbols(p: &mut Printer<'_>, elf: &ElfFile<'_>, kind: u32, head: &str) {
         for (i, sym) in elf.symbols(table).into_iter().enumerate() {
             p.open("Symbol {");
             // (A section symbol without a name is named by its section.)
-            let name = if sym.name.is_empty() && sym.kind == STT_SECTION {
+            let name = if sym.name.is_empty() && sym.kind == SymbolType::SECTION {
                 sections
                     .get(sym.shndx as usize)
                     .map_or(sym.name, |s| s.name)
@@ -479,22 +492,23 @@ fn symbols(p: &mut Printer<'_>, elf: &ElfFile<'_>, kind: u32, head: &str) {
             );
             p.line("Value", format_args!("0x{:X}", sym.value));
             p.line("Size", sym.size);
-            p.enumerated("Binding", binding(sym.bind), u64::from(sym.bind));
-            p.enumerated("Type", symbol_type(sym.kind), u64::from(sym.kind));
-            if sym.visibility == 0 {
+            p.enumerated("Binding", binding(sym.bind), u64::from(sym.bind.0));
+            p.enumerated("Type", symbol_type(sym.kind), u64::from(sym.kind.0));
+            let visibility = sym.visibility.0;
+            if visibility == 0 {
                 p.line("Other", 0);
             } else {
                 p.flags(
                     "Other",
-                    u64::from(sym.visibility),
+                    u64::from(visibility),
                     &[("STV_INTERNAL", 1), ("STV_HIDDEN", 2), ("STV_PROTECTED", 3)]
-                        [usize::from(sym.visibility) - 1..usize::from(sym.visibility)],
+                        [usize::from(visibility) - 1..usize::from(visibility)],
                 );
             }
             let section = match sym.shndx {
-                0 => "Undefined".to_string(),
-                0xFFF1 => "Absolute".to_string(),
-                0xFFF2 => "Common".to_string(),
+                section_index::UNDEF => "Undefined".to_string(),
+                section_index::ABS => "Absolute".to_string(),
+                section_index::COMMON => "Common".to_string(),
                 n => sections.get(n as usize).map_or_else(
                     || format!("<section {n}>"),
                     |s| String::from_utf8_lossy(s.name).into_owned(),
@@ -523,33 +537,36 @@ fn version_suffix(
     }
 }
 
-fn binding(v: u8) -> Option<&'static str> {
+fn binding(v: SymbolBinding) -> Option<&'static str> {
     Some(match v {
-        0 => "Local",
-        1 => "Global",
-        2 => "Weak",
-        10 => "Unique",
+        SymbolBinding::LOCAL => "Local",
+        SymbolBinding::GLOBAL => "Global",
+        SymbolBinding::WEAK => "Weak",
+        SymbolBinding::GNU_UNIQUE => "Unique",
         _ => return None,
     })
 }
 
-fn symbol_type(v: u8) -> Option<&'static str> {
+fn symbol_type(v: SymbolType) -> Option<&'static str> {
     Some(match v {
-        0 => "None",
-        1 => "Object",
-        2 => "Function",
-        3 => "Section",
-        4 => "File",
-        5 => "Common",
-        6 => "TLS",
-        10 => "GNU_IFunc",
+        SymbolType::NOTYPE => "None",
+        SymbolType::OBJECT => "Object",
+        SymbolType::FUNC => "Function",
+        SymbolType::SECTION => "Section",
+        SymbolType::FILE => "File",
+        SymbolType::COMMON => "Common",
+        SymbolType::TLS => "TLS",
+        SymbolType::GNU_IFUNC => "GNU_IFunc",
         _ => return None,
     })
 }
 
 fn notes(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
     p.open("NoteSections [");
-    let sections: Vec<Section<'_>> = elf.sections().filter(|s| s.kind == SHT_NOTE).collect();
+    let sections: Vec<Section<'_>> = elf
+        .sections()
+        .filter(|s| s.kind == SectionType::NOTE)
+        .collect();
     for s in &sections {
         p.open("NoteSection {");
         p.line("Name", String::from_utf8_lossy(s.name));
@@ -563,22 +580,22 @@ fn notes(p: &mut Printer<'_>, elf: &ElfFile<'_>) {
             p.line("Owner", &owner);
             p.line("Data size", format_args!("0x{:X}", n.desc.len()));
             match (owner.as_str(), n.kind) {
-                ("GNU", 3) => {
+                ("GNU", note_type::GNU_BUILD_ID) => {
                     p.line("Type", "NT_GNU_BUILD_ID (unique build ID bitstring)");
                     let id: String = n.desc.iter().map(|b| format!("{b:02x}")).collect();
                     p.line("Build ID", id);
                 }
-                ("GNU", 1) => {
+                ("GNU", note_type::GNU_ABI_TAG) => {
                     p.line("Type", "NT_GNU_ABI_TAG (ABI version tag)");
                 }
-                ("GNU", 4) => {
+                ("GNU", note_type::GNU_GOLD_VERSION) => {
                     p.line("Type", "NT_GNU_GOLD_VERSION (gold version)");
                     p.line(
                         "Version",
                         String::from_utf8_lossy(n.desc.split(|&b| b == 0).next().unwrap_or(&[])),
                     );
                 }
-                ("GNU", 5) => {
+                ("GNU", note_type::GNU_PROPERTY_TYPE_0) => {
                     p.line("Type", "NT_GNU_PROPERTY_TYPE_0 (property note)");
                 }
                 (_, k) => p.line("Type", format_args!("Unknown (0x{k:08x})")),

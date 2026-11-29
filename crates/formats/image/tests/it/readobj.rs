@@ -544,7 +544,7 @@ fn elf_pointer_slots() {
         let dynamic = elf.dynamic();
         let relr = dynamic
             .iter()
-            .any(|d| d.tag == turbonop_elf::consts::DT_RELR);
+            .any(|d| d.tag == turbonop_elf::DynamicTag::RELR);
         assert_eq!(relr, name == "relr.so");
     }
     // The same pointers, packed or not: table (a b c a _ b c), handlers
@@ -682,7 +682,7 @@ fn android_packed_relocations() {
     let elf = turbonop_elf::ElfFile::parse(&clean).unwrap();
     let s = elf
         .sections()
-        .find(|s| s.kind == turbonop_elf::consts::SHT_ANDROID_RELA)
+        .find(|s| s.kind == turbonop_elf::SectionType::ANDROID_RELA)
         .unwrap();
     let mut d = clean.clone();
     for at in s.offset as usize..(s.offset + s.size) as usize {

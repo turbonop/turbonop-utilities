@@ -42,6 +42,7 @@
 
 use crate::findings::DuplicateData;
 use crate::xref::{Kept, Xref};
+use turbonop_elf::SectionType;
 
 /// One recommendation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1298,29 +1299,15 @@ pub fn near_identical(
     })
 }
 
-/// The relative relocation type of `machine`.
-fn relative_type(machine: u16) -> Option<u32> {
-    use turbonop_elf::consts::*;
-    Some(match machine {
-        EM_X86_64 | EM_386 => 8,
-        EM_AARCH64 => 1027,
-        EM_ARM => 23,
-        EM_RISCV => 3,
-        EM_PPC64 => 22,
-        _ => return None,
-    })
-}
-
 fn elf_relr(elf: &turbonop_elf::ElfFile<'_>, out: &mut Vec<Recommendation>) {
-    use turbonop_elf::consts::*;
-    let Some(relative) = relative_type(elf.header().machine) else {
+    let Some(relative) = crate::relocations::relative_type(elf.header().machine) else {
         return;
     };
     let sections: Vec<_> = elf.sections().collect();
     if elf.is_object()
         || sections
             .iter()
-            .any(|s| s.kind == SHT_RELR || s.kind == 0x6FFF_FF00)
+            .any(|s| s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR)
     {
         return;
     }
@@ -1333,11 +1320,11 @@ fn elf_relr(elf: &turbonop_elf::ElfFile<'_>, out: &mut Vec<Recommendation>) {
     let mut bytes = 0u64;
     for s in sections
         .iter()
-        .filter(|s| (s.kind == SHT_RELA || s.kind == SHT_REL) && s.is_alloc())
+        .filter(|s| (s.kind == SectionType::RELA || s.kind == SectionType::REL) && s.is_alloc())
     {
         let entry = if s.entsize != 0 {
             s.entsize
-        } else if s.kind == SHT_RELA {
+        } else if s.kind == SectionType::RELA {
             3 * word
         } else {
             2 * word
@@ -1400,11 +1387,10 @@ pub fn relr_size(offsets: &[u64], word: u64) -> u64 {
 }
 
 fn elf_hash(elf: &turbonop_elf::ElfFile<'_>, out: &mut Vec<Recommendation>) {
-    use turbonop_elf::consts::*;
     let sections: Vec<_> = elf.sections().collect();
     let (Some(hash), true) = (
-        sections.iter().find(|s| s.kind == SHT_HASH),
-        sections.iter().any(|s| s.kind == SHT_GNU_HASH),
+        sections.iter().find(|s| s.kind == SectionType::HASH),
+        sections.iter().any(|s| s.kind == SectionType::GNU_HASH),
     ) else {
         return;
     };

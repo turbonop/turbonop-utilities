@@ -5,6 +5,7 @@
 use alloc::vec::Vec;
 
 use crate::Image;
+use turbonop_elf::{SectionType, section_index};
 
 /// What an [`ImportSlot`] holds the address of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -104,7 +105,6 @@ fn pe_slots<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<ImportSlot<'
 }
 
 fn elf_slots<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImportSlot<'data>> {
-    use turbonop_elf::consts::{SHN_UNDEF, SHT_REL, SHT_RELA};
     let mut out = Vec::new();
     if elf.is_object() {
         return out;
@@ -117,7 +117,7 @@ fn elf_slots<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImportSlot<'data>
     let sections: Vec<_> = elf.sections().collect();
     for s in sections
         .iter()
-        .filter(|s| s.is_alloc() && (s.kind == SHT_REL || s.kind == SHT_RELA))
+        .filter(|s| s.is_alloc() && (s.kind == SectionType::REL || s.kind == SectionType::RELA))
     {
         let symbols = sections
             .get(s.link as usize)
@@ -131,7 +131,7 @@ fn elf_slots<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImportSlot<'data>
             }
             if let Some(sym) = symbols
                 .get(r.symbol as usize)
-                .filter(|sym| sym.shndx == u32::from(SHN_UNDEF) && !sym.name.is_empty())
+                .filter(|sym| sym.shndx == section_index::UNDEF && !sym.name.is_empty())
             {
                 out.push(ImportSlot {
                     addr: r.offset,

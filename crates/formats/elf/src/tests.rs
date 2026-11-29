@@ -6,13 +6,18 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::*;
+use crate::{
+    CompressionType, FileKind, Machine, PN_XNUM, SectionType, SegmentType, SymbolBinding,
+    SymbolType, SymbolVisibility, identification, note_type, section_flags, section_index,
+    segment_flags, symbol_info,
+};
 
 /// A section to build: name, type, flags, address, bytes (or, for
 /// `SHT_NOBITS`, a size), link, info, entsize.
 #[derive(Clone)]
 struct S {
     name: &'static [u8],
-    kind: u32,
+    kind: SectionType,
     flags: u64,
     addr: u64,
     data: Vec<u8>,
@@ -22,7 +27,7 @@ struct S {
     entsize: u64,
 }
 
-fn sec(name: &'static [u8], kind: u32, data: Vec<u8>) -> S {
+fn sec(name: &'static [u8], kind: SectionType, data: Vec<u8>) -> S {
     S {
         name,
         kind,
@@ -39,10 +44,10 @@ fn sec(name: &'static [u8], kind: u32, data: Vec<u8>) -> S {
 struct Builder {
     class: Class,
     endian: Endian,
-    kind: u16,
+    kind: FileKind,
     sections: Vec<S>,
     /// (type, flags, offset, vaddr, filesz, memsz)
-    segments: Vec<(u32, u32, u64, u64, u64, u64)>,
+    segments: Vec<(SegmentType, u32, u64, u64, u64, u64)>,
 }
 
 impl Builder {
@@ -50,7 +55,7 @@ impl Builder {
         Self {
             class,
             endian,
-            kind: ET_EXEC,
+            kind: FileKind::Executable,
             sections: Vec::new(),
             segments: Vec::new(),
         }
@@ -72,7 +77,7 @@ impl Builder {
     /// The file, and the offset of its section header table. Section 0
     /// (null) and `.shstrtab` (last) are added.
     fn build(&self) -> Vec<u8> {
-        let mut sections = vec![sec(b"", SHT_NULL, Vec::new())];
+        let mut sections = vec![sec(b"", SectionType::NULL, Vec::new())];
         sections.extend(self.sections.iter().cloned());
         let mut names = vec![0u8];
         let mut name_offsets = Vec::new();
@@ -87,7 +92,7 @@ impl Builder {
         }
         name_offsets.push(names.len() as u32);
         names.extend_from_slice(b".shstrtab\0");
-        sections.push(sec(b".shstrtab", SHT_STRTAB, names));
+        sections.push(sec(b".shstrtab", SectionType::STRTAB, names));
 
         let w = self.w();
         let ehsize = if w == 8 { 64 } else { 52 };
@@ -105,15 +110,19 @@ impl Builder {
 
         let mut out = Vec::new();
         out.extend_from_slice(b"\x7fELF");
-        out.push(if w == 8 { ELFCLASS64 } else { ELFCLASS32 });
-        out.push(if self.endian == Endian::Little {
-            ELFDATA2LSB
+        out.push(if w == 8 {
+            identification::ELFCLASS64
         } else {
-            ELFDATA2MSB
+            identification::ELFCLASS32
+        });
+        out.push(if self.endian == Endian::Little {
+            identification::ELFDATA2LSB
+        } else {
+            identification::ELFDATA2MSB
         });
         out.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        self.put(&mut out, u64::from(self.kind), 2);
-        self.put(&mut out, u64::from(EM_X86_64), 2);
+        self.put(&mut out, u64::from(self.kind.file_type()), 2);
+        self.put(&mut out, u64::from(Machine::X86_64.0), 2);
         self.put(&mut out, 1, 4);
         self.put(&mut out, 0x1000, w);
         self.put(&mut out, phoff as u64, w);
@@ -127,7 +136,7 @@ impl Builder {
         self.put(&mut out, sections.len() as u64 - 1, 2);
         assert_eq!(out.len(), ehsize);
         for &(kind, flags, offset, vaddr, filesz, memsz) in &self.segments {
-            self.put(&mut out, u64::from(kind), 4);
+            self.put(&mut out, u64::from(kind.0), 4);
             if w == 8 {
                 self.put(&mut out, u64::from(flags), 4);
             }
@@ -146,13 +155,17 @@ impl Builder {
         out.resize(shoff, 0);
         for (i, s) in sections.iter().enumerate() {
             self.put(&mut out, u64::from(name_offsets[i]), 4);
-            self.put(&mut out, u64::from(s.kind), 4);
-            let size = if s.kind == SHT_NOBITS {
+            self.put(&mut out, u64::from(s.kind.0), 4);
+            let size = if s.kind == SectionType::NOBITS {
                 s.nobits_size
             } else {
                 s.data.len() as u64
             };
-            let offset = if s.kind == SHT_NULL { 0 } else { offsets[i] };
+            let offset = if s.kind == SectionType::NULL {
+                0
+            } else {
+                offsets[i]
+            };
             for v in [s.flags, s.addr, offset, size] {
                 self.put(&mut out, v, w);
             }
@@ -165,7 +178,7 @@ impl Builder {
     }
 
     /// A symbol entry: name offset, value, size, info, other, shndx.
-    fn sym(&self, name: u32, value: u64, size: u64, info: u8, other: u8, shndx: u16) -> Vec<u8> {
+    fn sym(&self, name: u32, value: u64, size: u64, info: u8, other: u8, shndx: u32) -> Vec<u8> {
         let mut out = Vec::new();
         self.put(&mut out, u64::from(name), 4);
         if self.class == Class::Elf64 {
@@ -209,42 +222,81 @@ const ALL: [(Class, Endian); 4] = [
 /// entry), a note, and two segments.
 fn sample(class: Class, endian: Endian) -> Vec<u8> {
     let mut b = Builder::new(class, endian);
-    let mut text = sec(b".text", SHT_PROGBITS, vec![0x90; 32]);
-    text.flags = SHF_ALLOC | SHF_EXECINSTR;
+    let mut text = sec(b".text", SectionType::PROGBITS, vec![0x90; 32]);
+    text.flags = section_flags::ALLOC | section_flags::EXECINSTR;
     text.addr = 0x1000;
-    let mut data = sec(b".data", SHT_PROGBITS, vec![1, 2, 3, 4]);
-    data.flags = SHF_ALLOC | SHF_WRITE;
+    let mut data = sec(b".data", SectionType::PROGBITS, vec![1, 2, 3, 4]);
+    data.flags = section_flags::ALLOC | section_flags::WRITE;
     data.addr = 0x2000;
-    let mut bss = sec(b".bss", SHT_NOBITS, Vec::new());
-    bss.flags = SHF_ALLOC | SHF_WRITE;
+    let mut bss = sec(b".bss", SectionType::NOBITS, Vec::new());
+    bss.flags = section_flags::ALLOC | section_flags::WRITE;
     bss.addr = 0x2004;
     bss.nobits_size = 0x100;
-    let strtab = sec(b".strtab", SHT_STRTAB, b"\0main\0counter\0far\0".to_vec());
+    let strtab = sec(
+        b".strtab",
+        SectionType::STRTAB,
+        b"\0main\0counter\0far\0".to_vec(),
+    );
     let mut syms = Vec::new();
     syms.extend(b.sym(0, 0, 0, 0, 0, 0));
-    syms.extend(b.sym(1, 0x1000, 32, (STB_GLOBAL << 4) | STT_FUNC, 0, 1));
-    syms.extend(b.sym(6, 0x2000, 4, (STB_LOCAL << 4) | STT_OBJECT, 2, 2));
-    syms.extend(b.sym(14, 0x2004, 8, (STB_WEAK << 4) | STT_OBJECT, 0, SHN_XINDEX));
-    let mut symtab = sec(b".symtab", SHT_SYMTAB, syms);
+    syms.extend(b.sym(
+        1,
+        0x1000,
+        32,
+        symbol_info(SymbolBinding::GLOBAL, SymbolType::FUNC),
+        0,
+        1,
+    ));
+    syms.extend(b.sym(
+        6,
+        0x2000,
+        4,
+        symbol_info(SymbolBinding::LOCAL, SymbolType::OBJECT),
+        2,
+        2,
+    ));
+    syms.extend(b.sym(
+        14,
+        0x2004,
+        8,
+        symbol_info(SymbolBinding::WEAK, SymbolType::OBJECT),
+        0,
+        section_index::XINDEX,
+    ));
+    let mut symtab = sec(b".symtab", SectionType::SYMTAB, syms);
     symtab.link = 4; // .strtab
     symtab.entsize = if class == Class::Elf64 { 24 } else { 16 };
     let mut xindex = Vec::new();
     for v in [0u64, 0, 0, 3] {
         b.put(&mut xindex, v, 4);
     }
-    let mut shndx = sec(b".symtab_shndx", SHT_SYMTAB_SHNDX, xindex);
+    let mut shndx = sec(b".symtab_shndx", SectionType::SYMTAB_SHNDX, xindex);
     shndx.link = 5; // .symtab
-    let mut note = b.note(b"GNU", NT_GNU_BUILD_ID, &[0xde, 0xad, 0xbe, 0xef]);
+    let mut note = b.note(b"GNU", note_type::GNU_BUILD_ID, &[0xde, 0xad, 0xbe, 0xef]);
     note.splice(0..0, b.note(b"Other", 1, b"xyz"));
-    let note = sec(b".note.gnu.build-id", SHT_NOTE, note);
+    let note = sec(b".note.gnu.build-id", SectionType::NOTE, note);
     b.sections = vec![text, data, bss, strtab, symtab, shndx, note];
     let built = b.build();
     let elf = ElfFile::parse(&built).unwrap();
     let text_off = elf.section(1).unwrap().offset;
     let data_off = elf.section(2).unwrap().offset;
     b.segments = vec![
-        (PT_LOAD, PF_R | PF_X, text_off, 0x1000, 32, 32),
-        (PT_LOAD, PF_R | PF_W, data_off, 0x2000, 4, 0x104),
+        (
+            SegmentType::LOAD,
+            segment_flags::R | segment_flags::X,
+            text_off,
+            0x1000,
+            32,
+            32,
+        ),
+        (
+            SegmentType::LOAD,
+            segment_flags::R | segment_flags::W,
+            data_off,
+            0x2000,
+            4,
+            0x104,
+        ),
     ];
     // Adding program headers moves everything; rebuild and fix the
     // segment offsets to match.
@@ -266,8 +318,8 @@ fn parses_every_class_and_byte_order() {
         assert_eq!(elf.class(), class);
         assert_eq!(elf.endian(), endian);
         let h = elf.header();
-        assert_eq!(h.kind, ET_EXEC, "{ctx:?}");
-        assert_eq!(h.machine, EM_X86_64);
+        assert_eq!(h.kind, FileKind::Executable, "{ctx:?}");
+        assert_eq!(h.machine, Machine::X86_64);
         assert_eq!(h.entry, 0x1000);
         assert_eq!(h.shnum, 9);
         assert_eq!(h.phnum, 2);
@@ -290,7 +342,7 @@ fn parses_every_class_and_byte_order() {
             "{ctx:?}"
         );
         let text = elf.section_by_name(b".text").unwrap();
-        assert_eq!(text.flags, SHF_ALLOC | SHF_EXECINSTR);
+        assert_eq!(text.flags, section_flags::ALLOC | section_flags::EXECINSTR);
         assert_eq!(text.addr, 0x1000);
         assert!(text.is_alloc());
         assert_eq!(elf.section_data(&text), &[0x90; 32][..]);
@@ -302,8 +354,8 @@ fn parses_every_class_and_byte_order() {
 
         let segs: Vec<_> = elf.segments().collect();
         assert_eq!(segs.len(), 2);
-        assert_eq!(segs[0].kind, PT_LOAD);
-        assert_eq!(segs[0].flags, PF_R | PF_X);
+        assert_eq!(segs[0].kind, SegmentType::LOAD);
+        assert_eq!(segs[0].flags, segment_flags::R | segment_flags::X);
         assert_eq!(segs[1].memsz, 0x104);
         assert_eq!(segs[1].align, 0x1000);
         assert_eq!(elf.vaddr_to_offset(0x1004), Some(text.offset + 4));
@@ -316,14 +368,14 @@ fn parses_every_class_and_byte_order() {
         assert_eq!(syms[1].name, b"main");
         assert_eq!(syms[1].value, 0x1000);
         assert_eq!(syms[1].size, 32);
-        assert_eq!(syms[1].bind, STB_GLOBAL);
-        assert_eq!(syms[1].kind, STT_FUNC);
+        assert_eq!(syms[1].bind, SymbolBinding::GLOBAL);
+        assert_eq!(syms[1].kind, SymbolType::FUNC);
         assert_eq!(syms[1].shndx, 1);
         assert_eq!(syms[2].name, b"counter");
-        assert_eq!(syms[2].visibility, 2);
-        assert_eq!(syms[2].bind, STB_LOCAL);
+        assert_eq!(syms[2].visibility, SymbolVisibility::HIDDEN);
+        assert_eq!(syms[2].bind, SymbolBinding::LOCAL);
         assert_eq!(syms[3].name, b"far");
-        assert_eq!(syms[3].bind, STB_WEAK);
+        assert_eq!(syms[3].bind, SymbolBinding::WEAK);
         assert_eq!(syms[3].shndx, 3, "SHN_XINDEX resolved");
 
         assert_eq!(elf.build_id(), Some(&[0xde, 0xad, 0xbe, 0xef][..]));
@@ -363,7 +415,7 @@ fn rejects_what_is_not_elf() {
         ElfFile::parse(&data).unwrap_err().kind,
         ErrorKind::Unsupported
     );
-    data[4] = ELFCLASS64;
+    data[4] = identification::ELFCLASS64;
     data[5] = 0;
     assert_eq!(
         ElfFile::parse(&data).unwrap_err().kind,
@@ -424,7 +476,7 @@ fn follows_extended_numbering() {
             &mut data,
             endian,
             field(class, "shstrndx"),
-            u64::from(SHN_XINDEX),
+            u64::from(section_index::XINDEX),
         );
         patch(&mut data, endian, field(class, "phnum"), u64::from(PN_XNUM));
         let elf = ElfFile::parse(&data).unwrap();
@@ -491,7 +543,7 @@ fn survives_damaged_tables() {
 #[test]
 fn clamps_names_and_data() {
     let mut b = Builder::new(Class::Elf64, Endian::Little);
-    b.sections = vec![sec(b".a", SHT_PROGBITS, vec![7; 16])];
+    b.sections = vec![sec(b".a", SectionType::PROGBITS, vec![7; 16])];
     let mut data = b.build();
     let elf = ElfFile::parse(&data).unwrap();
     let shoff = elf.header().shoff as usize;
@@ -527,16 +579,16 @@ fn clamps_names_and_data() {
 #[test]
 fn symbol_table_edge_cases() {
     let b = Builder::new(Class::Elf32, Endian::Big);
-    let mut strtab = sec(b".strtab", SHT_STRTAB, b"\0abc".to_vec()); // unterminated
+    let mut strtab = sec(b".strtab", SectionType::STRTAB, b"\0abc".to_vec()); // unterminated
     strtab.flags = 0;
     let mut syms = b.sym(0, 0, 0, 0, 0, 0);
-    syms.extend(b.sym(1, 5, 0, 0x12, 0, SHN_ABS));
-    syms.extend(b.sym(99, 6, 0, 0x11, 0, SHN_COMMON)); // name past the table
-    syms.extend(b.sym(0, 7, 0, 0x11, 0, SHN_XINDEX)); // no extended index table
+    syms.extend(b.sym(1, 5, 0, 0x12, 0, section_index::ABS));
+    syms.extend(b.sym(99, 6, 0, 0x11, 0, section_index::COMMON)); // name past the table
+    syms.extend(b.sym(0, 7, 0, 0x11, 0, section_index::XINDEX)); // no extended index table
     syms.extend([0; 7]); // a partial entry is ignored
-    let mut symtab = sec(b".symtab", SHT_SYMTAB, syms);
+    let mut symtab = sec(b".symtab", SectionType::SYMTAB, syms);
     symtab.link = 1;
-    let mut bad = sec(b".dynsym", SHT_DYNSYM, vec![0; 32]);
+    let mut bad = sec(b".dynsym", SectionType::DYNSYM, vec![0; 32]);
     bad.entsize = 4; // smaller than an entry
     let mut b = b;
     b.sections = vec![strtab, symtab, bad];
@@ -546,9 +598,9 @@ fn symbol_table_edge_cases() {
     let syms = elf.symbols(&symtab);
     assert_eq!(syms.len(), 4);
     assert_eq!(syms[1].name, b"abc", "stops at the end of the file");
-    assert_eq!(syms[1].shndx, u32::from(SHN_ABS));
+    assert_eq!(syms[1].shndx, section_index::ABS);
     assert!(syms[2].name.is_empty());
-    assert_eq!(syms[2].shndx, u32::from(SHN_COMMON));
+    assert_eq!(syms[2].shndx, section_index::COMMON);
     assert_eq!(syms[3].shndx, 0);
     assert!(elf.symbols(&elf.section(3).unwrap()).is_empty());
     // Not a symbol table.
@@ -562,7 +614,7 @@ fn notes_stop_at_damage() {
     let b = Builder::new(Class::Elf64, Endian::Little);
     let elf_bytes = sample(Class::Elf64, Endian::Little);
     let elf = ElfFile::parse(&elf_bytes).unwrap();
-    let mut n = b.note(b"GNU", NT_GNU_BUILD_ID, &[1, 2, 3]);
+    let mut n = b.note(b"GNU", note_type::GNU_BUILD_ID, &[1, 2, 3]);
     let good = n.clone();
     assert_eq!(elf.notes(&n).len(), 1);
     assert_eq!(elf.notes(&n)[0].desc, &[1, 2, 3]);
@@ -591,7 +643,7 @@ fn compressed_section_headers() {
     for (class, endian) in ALL {
         let b = Builder::new(class, endian);
         let mut chdr = Vec::new();
-        b.put(&mut chdr, u64::from(ELFCOMPRESS_ZSTD), 4);
+        b.put(&mut chdr, u64::from(CompressionType::ZSTD.0), 4);
         if class == Class::Elf64 {
             b.put(&mut chdr, 0, 4);
             b.put(&mut chdr, 1234, 8);
@@ -601,15 +653,15 @@ fn compressed_section_headers() {
             b.put(&mut chdr, 4, 4);
         }
         chdr.extend([0xAA; 5]);
-        let mut s = sec(b".debug_info", SHT_PROGBITS, chdr);
-        s.flags = SHF_COMPRESSED;
-        let plain = sec(b".debug_line", SHT_PROGBITS, vec![0; 4]);
+        let mut s = sec(b".debug_info", SectionType::PROGBITS, chdr);
+        s.flags = section_flags::COMPRESSED;
+        let plain = sec(b".debug_line", SectionType::PROGBITS, vec![0; 4]);
         let mut b = b;
         b.sections = vec![s, plain];
         let data = b.build();
         let elf = ElfFile::parse(&data).unwrap();
         let c = elf.compression(&elf.section(1).unwrap()).unwrap();
-        assert_eq!(c.kind, ELFCOMPRESS_ZSTD);
+        assert_eq!(c.kind, CompressionType::ZSTD);
         assert_eq!(c.size, 1234);
         assert_eq!(c.align, if class == Class::Elf64 { 8 } else { 4 });
         assert_eq!(c.data_offset, if class == Class::Elf64 { 24 } else { 12 });
@@ -629,7 +681,7 @@ fn hostile_inputs_never_panic() {
             let _ = elf.section_data(&s);
             let _ = elf.symbols(&s);
             let _ = elf.compression(&s);
-            if s.kind == SHT_NOTE {
+            if s.kind == SectionType::NOTE {
                 let _ = elf.notes(elf.section_data(&s));
             }
         }
@@ -660,22 +712,22 @@ fn hostile_inputs_never_panic() {
 #[test]
 fn machines_name_architectures() {
     use turbonop_core::Arch;
-    assert_eq!(arch(EM_X86_64, Class::Elf64), Arch::X64);
+    assert_eq!(Machine::X86_64.arch(Class::Elf64), Arch::X64);
     // x32: ELF32, x64 instructions.
-    assert_eq!(arch(EM_X86_64, Class::Elf32), Arch::X64);
-    assert_eq!(arch(EM_386, Class::Elf32), Arch::X86);
-    assert_eq!(arch(EM_AARCH64, Class::Elf64), Arch::Arm64);
-    assert_eq!(arch(EM_ARM, Class::Elf32), Arch::Arm);
-    assert_eq!(arch(EM_RISCV, Class::Elf32), Arch::RiscV32);
-    assert_eq!(arch(EM_RISCV, Class::Elf64), Arch::RiscV64);
-    assert_eq!(arch(EM_MIPS, Class::Elf64), Arch::Mips64);
-    assert_eq!(arch(EM_MIPS_RS3_LE, Class::Elf32), Arch::Mips);
-    assert_eq!(arch(EM_LOONGARCH, Class::Elf64), Arch::LoongArch64);
-    assert_eq!(arch(EM_S390, Class::Elf64), Arch::S390x);
-    assert_eq!(arch(EM_S390, Class::Elf32), Arch::Unknown);
-    assert_eq!(arch(EM_PPC64, Class::Elf64), Arch::PowerPc64);
-    assert_eq!(arch(EM_SPARCV9, Class::Elf64), Arch::Sparc64);
-    assert_eq!(arch(EM_ALPHA_UNOFFICIAL, Class::Elf64), Arch::Alpha64);
-    assert_eq!(arch(EM_BPF, Class::Elf64), Arch::Unknown);
-    assert_eq!(arch(EM_NONE, Class::Elf64), Arch::Unknown);
+    assert_eq!(Machine::X86_64.arch(Class::Elf32), Arch::X64);
+    assert_eq!(Machine::I386.arch(Class::Elf32), Arch::X86);
+    assert_eq!(Machine::AARCH64.arch(Class::Elf64), Arch::Arm64);
+    assert_eq!(Machine::ARM.arch(Class::Elf32), Arch::Arm);
+    assert_eq!(Machine::RISCV.arch(Class::Elf32), Arch::RiscV32);
+    assert_eq!(Machine::RISCV.arch(Class::Elf64), Arch::RiscV64);
+    assert_eq!(Machine::MIPS.arch(Class::Elf64), Arch::Mips64);
+    assert_eq!(Machine::MIPS_RS3_LE.arch(Class::Elf32), Arch::Mips);
+    assert_eq!(Machine::LOONGARCH.arch(Class::Elf64), Arch::LoongArch64);
+    assert_eq!(Machine::S390.arch(Class::Elf64), Arch::S390x);
+    assert_eq!(Machine::S390.arch(Class::Elf32), Arch::Unknown);
+    assert_eq!(Machine::PPC64.arch(Class::Elf64), Arch::PowerPc64);
+    assert_eq!(Machine::SPARCV9.arch(Class::Elf64), Arch::Sparc64);
+    assert_eq!(Machine::ALPHA_UNOFFICIAL.arch(Class::Elf64), Arch::Alpha64);
+    assert_eq!(Machine::BPF.arch(Class::Elf64), Arch::Unknown);
+    assert_eq!(Machine::NONE.arch(Class::Elf64), Arch::Unknown);
 }

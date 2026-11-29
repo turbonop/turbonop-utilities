@@ -11,7 +11,7 @@
 
 use turbonop_coff_object::ObjectFile;
 use turbonop_core::{leb128, u32_le_at};
-use turbonop_elf::consts::{ELFCOMPRESS_ZLIB, ELFCOMPRESS_ZSTD, SHF_COMPRESSED};
+use turbonop_elf::{CompressionType, Machine, SectionType, section_flags};
 use turbonop_elf::{ElfFile, Section};
 
 /// A debug section: its name without its prefix (`info` for
@@ -298,7 +298,7 @@ pub fn elf_dwarf_sections<'d>(
         let mut section: DebugSection<'d> = if gnu {
             let Some(d) = gnu_zdebug(data) else { continue };
             (name, d.into(), None)
-        } else if sec.flags & SHF_COMPRESSED != 0 {
+        } else if sec.flags & section_flags::COMPRESSED != 0 {
             let Some(d) = elf_compressed(elf, &sec, data) else {
                 continue;
             };
@@ -313,7 +313,7 @@ pub fn elf_dwarf_sections<'d>(
             && elf.sections().any(|r| {
                 matches!(
                     r.kind,
-                    turbonop_elf::consts::SHT_REL | turbonop_elf::consts::SHT_RELA
+                    turbonop_elf::SectionType::REL | turbonop_elf::SectionType::RELA
                 ) && r.info as usize == sec.index
             })
             && relocate(elf, sec.index, section.1.to_mut())
@@ -330,26 +330,24 @@ pub fn elf_dwarf_sections<'d>(
 /// symbol's value and the addend) to `data`, its contents. Whether any
 /// were.
 fn relocate(elf: &ElfFile<'_>, index: usize, data: &mut [u8]) -> bool {
-    use turbonop_elf::consts::{EM_386, EM_AARCH64, EM_ARM, EM_PPC64, EM_RISCV, EM_X86_64};
-    use turbonop_elf::consts::{SHT_REL, SHT_RELA};
     let machine = elf.header().machine;
     // The width an absolute relocation writes, by machine and type.
     let width = |kind: u32| -> Option<usize> {
         Some(match (machine, kind) {
             // R_X86_64_64, _DTPOFF64; R_X86_64_32, _32S, _DTPOFF32.
-            (EM_X86_64, 1 | 17) => 8,
-            (EM_X86_64, 10 | 11 | 21) => 4,
+            (Machine::X86_64, 1 | 17) => 8,
+            (Machine::X86_64, 10 | 11 | 21) => 4,
             // R_AARCH64_ABS64, _ABS32.
-            (EM_AARCH64, 257) => 8,
-            (EM_AARCH64, 258) => 4,
+            (Machine::AARCH64, 257) => 8,
+            (Machine::AARCH64, 258) => 4,
             // R_386_32, R_386_TLS_LDO_32; R_ARM_ABS32, R_ARM_TLS_LDO32.
-            (EM_386, 1 | 32) | (EM_ARM, 2 | 106) => 4,
+            (Machine::I386, 1 | 32) | (Machine::ARM, 2 | 106) => 4,
             // R_RISCV_32, _64.
-            (EM_RISCV, 1) => 4,
-            (EM_RISCV, 2) => 8,
+            (Machine::RISCV, 1) => 4,
+            (Machine::RISCV, 2) => 8,
             // R_PPC64_ADDR32, _ADDR64.
-            (EM_PPC64, 1) => 4,
-            (EM_PPC64, 38) => 8,
+            (Machine::PPC64, 1) => 4,
+            (Machine::PPC64, 38) => 8,
             _ => return None,
         })
     };
@@ -359,10 +357,9 @@ fn relocate(elf: &ElfFile<'_>, index: usize, data: &mut [u8]) -> bool {
     // addresses don't overlap, as its image's sections don't.)
     let addresses = elf.section_addresses();
     let mut any = false;
-    for rel in sections
-        .iter()
-        .filter(|s| matches!(s.kind, SHT_REL | SHT_RELA) && s.info as usize == index)
-    {
+    for rel in sections.iter().filter(|s| {
+        matches!(s.kind, SectionType::REL | SectionType::RELA) && s.info as usize == index
+    }) {
         let symbols = sections
             .get(rel.link as usize)
             .map(|t| elf.symbols(t))
@@ -483,8 +480,8 @@ fn elf_compressed(elf: &ElfFile<'_>, sec: &Section<'_>, data: &[u8]) -> Option<V
     let c = elf.compression(sec)?;
     let body = data.get(usize::try_from(c.data_offset).ok()?..)?;
     match c.kind {
-        ELFCOMPRESS_ZLIB => zlib(body, c.size),
-        ELFCOMPRESS_ZSTD => zstd(body, c.size),
+        CompressionType::ZLIB => zlib(body, c.size),
+        CompressionType::ZSTD => zstd(body, c.size),
         _ => None,
     }
 }

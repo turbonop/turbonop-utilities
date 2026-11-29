@@ -123,11 +123,11 @@ impl<'data> crate::ElfFile<'data> {
     /// A RISC-V file's build attributes (none for another machine's, or
     /// a file without them).
     pub fn riscv_attributes(&self) -> Vec<Attribute<'data>> {
-        if self.header().machine != crate::consts::EM_RISCV {
+        if self.header().machine != crate::Machine::RISCV {
             return Vec::new();
         }
         self.sections()
-            .find(|s| s.kind == crate::consts::SHT_ARM_ATTRIBUTES)
+            .find(|s| s.kind == crate::SectionType::ARM_ATTRIBUTES)
             .map(|s| attributes(self.section_data(&s), self.endian()))
             .unwrap_or_default()
     }

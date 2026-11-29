@@ -167,8 +167,8 @@ fn region(a: &Program<'_>, b: &Program<'_>, ra: &Region, rb: &Region, rep: &mut 
         return;
     }
     let isa = match (ra.code, a.machine()) {
-        (true, 62) => Isa::X64,
-        (true, 183) => Isa::Arm64,
+        (true, turbonop_elf::Machine::X86_64) => Isa::X64,
+        (true, turbonop_elf::Machine::AARCH64) => Isa::Arm64,
         _ => Isa::Data,
     };
     let sa = Side {

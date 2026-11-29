@@ -8,7 +8,8 @@ use turbonop_global_alloc as _;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use turbonop_elf::{Class, ElfFile, consts::*};
+use turbonop_elf::{Class, ElfFile};
+use turbonop_elf::{SectionType, SymbolBinding, SymbolType, group_flags};
 
 fn testdata() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/elf")
@@ -111,9 +112,13 @@ fn check(file: &str) {
         "{file} class"
     );
     let hd = &dump.header;
-    assert_eq!(u64::from(h.kind), num(get(hd, "Type")), "{file} type");
     assert_eq!(
-        u64::from(h.machine),
+        u64::from(h.kind.file_type()),
+        num(get(hd, "Type")),
+        "{file} type"
+    );
+    assert_eq!(
+        u64::from(h.machine.0),
         num(get(hd, "Machine")),
         "{file} machine"
     );
@@ -149,7 +154,7 @@ fn check(file: &str) {
             name(get(b, "Name")),
             "{ctx}"
         );
-        assert_eq!(u64::from(s.kind), num(get(b, "Type")), "{ctx}");
+        assert_eq!(u64::from(s.kind.0), num(get(b, "Type")), "{ctx}");
         assert_eq!(s.flags, num(get(b, "Flags")), "{ctx}");
         assert_eq!(s.addr, num(get(b, "Address")), "{ctx}");
         assert_eq!(s.offset, num(get(b, "Offset")), "{ctx}");
@@ -170,7 +175,7 @@ fn check(file: &str) {
     assert_eq!(segments.len(), theirs.len(), "{file} segment count");
     for (p, b) in segments.iter().zip(theirs) {
         let ctx = format!("{file} segment {}", p.index);
-        assert_eq!(u64::from(p.kind), num(get(b, "Type")), "{ctx}");
+        assert_eq!(u64::from(p.kind.0), num(get(b, "Type")), "{ctx}");
         assert_eq!(p.offset, num(get(b, "Offset")), "{ctx}");
         assert_eq!(p.vaddr, num(get(b, "VirtualAddress")), "{ctx}");
         assert_eq!(p.paddr, num(get(b, "PhysicalAddress")), "{ctx}");
@@ -180,7 +185,10 @@ fn check(file: &str) {
         assert_eq!(p.align, num(get(b, "Alignment")), "{ctx}");
     }
 
-    for (kind, array) in [(SHT_SYMTAB, "Symbols"), (SHT_DYNSYM, "DynamicSymbols")] {
+    for (kind, array) in [
+        (SectionType::SYMTAB, "Symbols"),
+        (SectionType::DYNSYM, "DynamicSymbols"),
+    ] {
         let ours = sections
             .iter()
             .find(|s| s.kind == kind)
@@ -192,13 +200,13 @@ fn check(file: &str) {
             let ctx = format!("{file} {array} {}", s.index);
             // Dynamic symbol names carry a version (`name@VER`).
             let their_name = name(get(b, "Name"));
-            let their_name = if kind == SHT_DYNSYM {
+            let their_name = if kind == SectionType::DYNSYM {
                 their_name.split('@').next().unwrap()
             } else {
                 their_name
             };
             // A section symbol with no name is shown with its section's.
-            let their_name = if s.kind == STT_SECTION && num(get(b, "Name")) == 0 {
+            let their_name = if s.kind == SymbolType::SECTION && num(get(b, "Name")) == 0 {
                 ""
             } else {
                 their_name
@@ -206,10 +214,10 @@ fn check(file: &str) {
             assert_eq!(String::from_utf8_lossy(s.name), their_name, "{ctx}");
             assert_eq!(s.value, num(get(b, "Value")), "{ctx}");
             assert_eq!(s.size, num(get(b, "Size")), "{ctx}");
-            assert_eq!(u64::from(s.bind), num(get(b, "Binding")), "{ctx}");
-            assert_eq!(u64::from(s.kind), num(get(b, "Type")), "{ctx}");
+            assert_eq!(u64::from(s.bind.0), num(get(b, "Binding")), "{ctx}");
+            assert_eq!(u64::from(s.kind.0), num(get(b, "Type")), "{ctx}");
             let other = b.get("Other").map_or(0, |v| num(v));
-            assert_eq!(u64::from(s.visibility), other & 3, "{ctx}");
+            assert_eq!(u64::from(s.visibility.0), other & 3, "{ctx}");
             assert_eq!(u64::from(s.shndx), num(get(b, "Section")), "{ctx}");
         }
     }
@@ -289,7 +297,7 @@ fn check_relocations(elf: &ElfFile<'_>, text: &str, file: &str) {
     let mut seen = 0;
     for s in elf.sections() {
         let ours: Vec<u64> = elf.relocations(&s).iter().map(|r| r.offset).collect();
-        if s.kind != SHT_REL && s.kind != SHT_RELA {
+        if s.kind != SectionType::REL && s.kind != SectionType::RELA {
             assert!(ours.is_empty());
             continue;
         }
@@ -349,7 +357,7 @@ fn check_relocation_fields(elf: &ElfFile<'_>, text: &str, file: &str) {
         for (r, (kind, symbol, addend)) in ours.iter().zip(want) {
             let sym = symbols.get(r.symbol as usize);
             let name = match sym {
-                Some(x) if x.kind == STT_SECTION => {
+                Some(x) if x.kind == SymbolType::SECTION => {
                     sections.get(x.shndx as usize).map_or(String::new(), |t| {
                         String::from_utf8_lossy(t.name).into_owned()
                     })
@@ -359,7 +367,7 @@ fn check_relocation_fields(elf: &ElfFile<'_>, text: &str, file: &str) {
             };
             assert_eq!(&name, symbol, "{file} {r:?}");
             assert_eq!(r.addend.map(|a| a as u64), *addend, "{file} {r:?}");
-            assert_eq!(r.addend.is_some(), s.kind == SHT_RELA, "{file}");
+            assert_eq!(r.addend.is_some(), s.kind == SectionType::RELA, "{file}");
             let n = names.entry(r.kind).or_insert_with(|| kind.clone());
             assert_eq!(n, kind, "{file}: type {} is two names", r.kind);
             let k = numbers.entry(kind.clone()).or_insert(r.kind);
@@ -419,7 +427,7 @@ fn unwind_tables_and_relocations_match_llvm_readobj() {
         let funcs: Vec<u64> = elf
             .all_symbols()
             .iter()
-            .filter(|s| s.kind == STT_FUNC)
+            .filter(|s| s.kind == SymbolType::FUNC)
             .map(|s| s.value)
             .collect();
         assert!(ours.iter().all(|f| funcs.contains(&f.2)), "{file}");
@@ -453,20 +461,20 @@ fn reads_section_contents() {
         .into_iter()
         .find(|s| s.name == b"compute")
         .unwrap();
-    assert_eq!(sym.kind, STT_FUNC);
-    assert_eq!(sym.bind, STB_GLOBAL);
+    assert_eq!(sym.kind, SymbolType::FUNC);
+    assert_eq!(sym.bind, SymbolBinding::GLOBAL);
     let weak = elf
         .all_symbols()
         .into_iter()
         .find(|s| s.name == b"optional_hook")
         .unwrap();
-    assert_eq!(weak.bind, STB_WEAK);
+    assert_eq!(weak.bind, SymbolBinding::WEAK);
     let tls = elf
         .all_symbols()
         .into_iter()
         .find(|s| s.name == b"per_thread")
         .unwrap();
-    assert_eq!(tls.kind, STT_TLS);
+    assert_eq!(tls.kind, SymbolType::TLS);
 }
 
 #[test]
@@ -513,7 +521,7 @@ fn section_groups_match_llvm_readobj() {
         })
         .collect();
     assert_eq!(ours, theirs);
-    assert!(ours.iter().all(|g| g.1 == GRP_COMDAT));
+    assert!(ours.iter().all(|g| g.1 == group_flags::COMDAT));
 }
 
 /// Symbol versions and hash lookups: a shared object versioned by a
@@ -537,7 +545,10 @@ fn symbol_versions_and_hash_lookups() {
     }
     let text = std::fs::read_to_string(testdata().join("libversions.so.versions.txt")).unwrap();
     assert!(text.contains("Hash: 95058209") && text.contains("Name: VERS_1"));
-    let dynsym = elf.sections().find(|s| s.kind == SHT_DYNSYM).unwrap();
+    let dynsym = elf
+        .sections()
+        .find(|s| s.kind == SectionType::DYNSYM)
+        .unwrap();
     let symbols = elf.symbols(&dynsym);
     let versions = elf.symbol_versions();
     assert_eq!(versions.len(), symbols.len());
@@ -568,7 +579,10 @@ fn symbol_versions_and_hash_lookups() {
         .map(|v| (v.name, v.index))
         .collect();
     assert_eq!(needed, [(&b"VERS_1"[..], 3), (&b"VERS_2"[..], 2)]);
-    let dynsym = elf.sections().find(|s| s.kind == SHT_DYNSYM).unwrap();
+    let dynsym = elf
+        .sections()
+        .find(|s| s.kind == SectionType::DYNSYM)
+        .unwrap();
     let symbols = elf.symbols(&dynsym);
     let versions = elf.symbol_versions();
     let i = symbols.iter().position(|s| s.name == b"table").unwrap();
@@ -601,14 +615,17 @@ fn arm_exception_index() {
     use turbonop_elf::arm::ExidxUnwind;
     let data = std::fs::read(testdata().join("program-armeb-linux-gnueabi")).unwrap();
     let elf = ElfFile::parse(&data).unwrap();
-    let s = elf.sections().find(|s| s.kind == SHT_ARM_EXIDX).unwrap();
+    let s = elf
+        .sections()
+        .find(|s| s.kind == SectionType::ARM_EXIDX)
+        .unwrap();
     let entries = elf.arm_exidx(&s);
     assert_eq!(entries.len(), (s.size / 8) as usize);
     assert!(entries.windows(2).all(|w| w[0].function < w[1].function));
     let functions: Vec<u64> = elf
         .all_symbols()
         .iter()
-        .filter(|s| s.kind == STT_FUNC)
+        .filter(|s| s.kind == SymbolType::FUNC)
         // (Thumb functions' addresses have the low bit set.)
         .map(|s| s.value & !1)
         .collect();

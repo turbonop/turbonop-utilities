@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use turbonop_elf::ElfFile;
-use turbonop_elf::consts::{NT_GNU_BUILD_ID, PT_LOAD, PT_NOTE};
+use turbonop_elf::{SegmentType, note_type};
 
 use crate::Memory;
 use crate::model::read_exact;
@@ -53,10 +53,10 @@ pub fn elf_in_memory(memory: &dyn Memory, base: u64) -> ElfInMemory {
     // segment's address less that segment's offset.
     let link = elf
         .segments()
-        .filter(|s| s.kind == PT_LOAD)
+        .filter(|s| s.kind == SegmentType::LOAD)
         .min_by_key(|s| s.vaddr)
         .map_or(0, |s| s.vaddr.wrapping_sub(s.offset));
-    for s in elf.segments().filter(|s| s.kind == PT_NOTE) {
+    for s in elf.segments().filter(|s| s.kind == SegmentType::NOTE) {
         let at = base.wrapping_add(s.vaddr.wrapping_sub(link));
         let Ok(len) = usize::try_from(s.filesz.min(NOTES)) else {
             continue;
@@ -68,7 +68,7 @@ pub fn elf_in_memory(memory: &dyn Memory, base: u64) -> ElfInMemory {
         if let Some(n) = elf
             .notes(&notes)
             .into_iter()
-            .find(|n| n.name == b"GNU" && n.kind == NT_GNU_BUILD_ID)
+            .find(|n| n.name == b"GNU" && n.kind == note_type::GNU_BUILD_ID)
         {
             return ElfInMemory::Elf {
                 build_id: Some(n.desc.to_vec()),

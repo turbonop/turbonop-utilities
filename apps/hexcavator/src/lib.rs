@@ -2,6 +2,7 @@
 //! (`hexcavator size ...` is `run(&["size", ...])`). The binary is a thin
 //! `main` around it; the fuzzer drives every command through it.
 
+use turbonop_elf::{DynamicTag, FileKind, SegmentType};
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
@@ -635,21 +636,22 @@ fn macho_details(m: &turbonop_macho::MachO<'_>) -> Vec<String> {
 /// What `hexcavator info` adds for an ELF file: its kind, interpreter, the
 /// libraries it needs and its own name, search paths, and debug links.
 fn elf_details(e: &turbonop_elf::ElfFile<'_>) -> Vec<String> {
-    use turbonop_elf::consts::*;
     let mut out = Vec::new();
     let kind = match e.header().kind {
-        ET_REL => "relocatable object",
-        ET_EXEC => "executable",
-        ET_DYN if e.segments().any(|s| s.kind == PT_INTERP) => "position-independent executable",
-        ET_DYN => "shared object",
-        ET_CORE => "core dump",
+        FileKind::Relocatable => "relocatable object",
+        FileKind::Executable => "executable",
+        FileKind::SharedObject if e.segments().any(|s| s.kind == SegmentType::INTERP) => {
+            "position-independent executable"
+        }
+        FileKind::SharedObject => "shared object",
+        FileKind::Core => "core dump",
         _ => "unknown kind",
     };
     match e.header().entry {
         0 => out.push(kind.to_string()),
         entry => out.push(format!("{kind}, entry {entry:#x}")),
     }
-    if let Some(interp) = e.segments().find(|s| s.kind == PT_INTERP) {
+    if let Some(interp) = e.segments().find(|s| s.kind == SegmentType::INTERP) {
         let data = e.data();
         let path = usize::try_from(interp.offset)
             .ok()
@@ -662,7 +664,7 @@ fn elf_details(e: &turbonop_elf::ElfFile<'_>) -> Vec<String> {
     // Dynamic strings: offsets into the table at DT_STRTAB.
     let strtab = dynamic
         .iter()
-        .find(|d| d.tag == DT_STRTAB)
+        .find(|d| d.tag == DynamicTag::STRTAB)
         .and_then(|d| e.vaddr_to_offset(d.value))
         .and_then(|o| usize::try_from(o).ok());
     let string = |offset: u64| -> String {
@@ -673,9 +675,9 @@ fn elf_details(e: &turbonop_elf::ElfFile<'_>) -> Vec<String> {
         String::from_utf8_lossy(bytes.split(|&b| b == 0).next().unwrap_or_default()).into_owned()
     };
     for (tag, label) in [
-        (DT_SONAME, "soname"),
-        (DT_RPATH, "rpath"),
-        (DT_RUNPATH, "runpath"),
+        (DynamicTag::SONAME, "soname"),
+        (DynamicTag::RPATH, "rpath"),
+        (DynamicTag::RUNPATH, "runpath"),
     ] {
         for d in dynamic.iter().filter(|d| d.tag == tag) {
             out.push(format!("{label}: {}", string(d.value)));
@@ -683,7 +685,7 @@ fn elf_details(e: &turbonop_elf::ElfFile<'_>) -> Vec<String> {
     }
     let needed: Vec<String> = dynamic
         .iter()
-        .filter(|d| d.tag == DT_NEEDED)
+        .filter(|d| d.tag == DynamicTag::NEEDED)
         .map(|d| string(d.value))
         .collect();
     if !needed.is_empty() {

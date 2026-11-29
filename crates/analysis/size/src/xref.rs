@@ -35,6 +35,7 @@ use turbonop_xref::{Arch, Builder, Edge, Graph, Node, Reach};
 
 use crate::Model;
 use crate::symbols::{Symbol, SymbolKind};
+use turbonop_elf::{SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index};
 
 /// Why a node is a root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1338,7 +1339,6 @@ pub fn elf(
     model: &Model,
     symbols: &[Symbol],
 ) -> Result<Xref, String> {
-    use turbonop_elf::consts::*;
     let file = image.elf().ok_or("not an ELF image")?;
     let arch = image.arch();
     if !matches!(
@@ -1373,12 +1373,15 @@ pub fn elf(
     }
     for sym in file
         .sections()
-        .filter(|s| s.kind == SHT_DYNSYM)
+        .filter(|s| s.kind == SectionType::DYNSYM)
         .flat_map(|t| file.symbols(&t))
     {
-        let exported = sym.shndx != u32::from(SHN_UNDEF)
-            && matches!(sym.bind, STB_GLOBAL | STB_WEAK)
-            && matches!(sym.visibility, 0 | 3);
+        let exported = sym.shndx != section_index::UNDEF
+            && matches!(sym.bind, SymbolBinding::GLOBAL | SymbolBinding::WEAK)
+            && matches!(
+                sym.visibility,
+                SymbolVisibility::DEFAULT | SymbolVisibility::PROTECTED
+            );
         if exported
             && !sym.name.is_empty()
             && let Some(n) = b.node_at(sym.value)
@@ -1394,7 +1397,7 @@ pub fn elf(
     loader_roots(&b, image, &mut roots);
     // Thread-local data: code reaches it by offsets from the thread's
     // block, which no relocation or address shows.
-    for p in file.segments().filter(|p| p.kind == PT_TLS) {
+    for p in file.segments().filter(|p| p.kind == SegmentType::TLS) {
         for n in within(&b, p.vaddr, p.vaddr.saturating_add(p.memsz)) {
             roots.push((n, Root::LoaderData("thread-local data")));
         }
@@ -1406,7 +1409,7 @@ pub fn elf(
     // whole output section, `.text` say, if one input section had it.)
     let starts_of: std::collections::HashSet<Vec<u8>> = file
         .sections()
-        .filter(|s| s.kind == SHT_SYMTAB || s.kind == SHT_DYNSYM)
+        .filter(|s| s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM)
         .flat_map(|t| file.symbols(&t))
         .filter_map(|s| s.name.strip_prefix(b"__start_").map(<[u8]>::to_vec))
         .collect();

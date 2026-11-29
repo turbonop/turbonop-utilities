@@ -7,10 +7,8 @@ use alloc::vec::Vec;
 use turbonop_abi::{Abi, Os, regs};
 use turbonop_core::{Arch, Error, ErrorKind, Result};
 use turbonop_elf::ElfFile;
-use turbonop_elf::consts::{EM_386, EM_AARCH64, EM_ARM, EM_X86_64};
-use turbonop_elf::coredump::{
-    self, CoreFile, CoreThread, GeneralRegisters, NT_ARM_TLS, NT_ARM_VFP, NT_PRFPREG,
-};
+use turbonop_elf::coredump::{self, CoreFile, CoreThread, GeneralRegisters};
+use turbonop_elf::{Machine, note_type};
 
 use crate::Registers;
 use crate::build_id::{ElfInMemory, elf_in_memory};
@@ -67,10 +65,10 @@ impl<'d> CoreTarget<'d> {
     pub fn new(data: &'d [u8]) -> Result<CoreTarget<'d>> {
         let elf = ElfFile::parse(data)?;
         let arch = match elf.header().machine {
-            EM_X86_64 => Arch::X64,
-            EM_386 => Arch::X86,
-            EM_AARCH64 => Arch::Arm64,
-            EM_ARM => Arch::Arm,
+            Machine::X86_64 => Arch::X64,
+            Machine::I386 => Arch::X86,
+            Machine::AARCH64 => Arch::Arm64,
+            Machine::ARM => Arch::Arm,
             _ => {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
@@ -208,7 +206,10 @@ fn thread(t: &CoreThread<'_>, endian: turbonop_core::Endian, memory: &CoreMemory
             ] {
                 set(n, u128::from(g[i]));
             }
-            if let Some((xmm, mxcsr)) = t.note(NT_PRFPREG).and_then(coredump::x64_fp_registers) {
+            if let Some((xmm, mxcsr)) = t
+                .note(note_type::PRFPREG)
+                .and_then(coredump::x64_fp_registers)
+            {
                 for (i, &v) in (0u16..).zip(&xmm) {
                     set(regs::x64::xmm(i), v);
                 }
@@ -247,14 +248,14 @@ fn thread(t: &CoreThread<'_>, endian: turbonop_core::Endian, memory: &CoreMemory
                 set(n, u128::from(v));
             }
             if let Some((v, _, _)) = t
-                .note(NT_PRFPREG)
+                .note(note_type::PRFPREG)
                 .and_then(|d| coredump::arm64_fp_registers(d, endian))
             {
                 for (i, &x) in (0u16..).zip(&v) {
                     set(regs::arm64::v(i), x);
                 }
             }
-            let tls = t.note(NT_ARM_TLS).and_then(|d| {
+            let tls = t.note(note_type::ARM_TLS).and_then(|d| {
                 let b: [u8; 8] = d.get(..8)?.try_into().ok()?;
                 Some(match endian {
                     turbonop_core::Endian::Little => u64::from_le_bytes(b),
@@ -268,7 +269,7 @@ fn thread(t: &CoreThread<'_>, endian: turbonop_core::Endian, memory: &CoreMemory
                 set(n, u128::from(v));
             }
             if let Some((d, _)) = t
-                .note(NT_ARM_VFP)
+                .note(note_type::ARM_VFP)
                 .and_then(|d| coredump::arm_vfp_registers(d, endian))
             {
                 for (i, &x) in (0u16..).zip(&d) {

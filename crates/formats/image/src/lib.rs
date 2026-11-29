@@ -305,7 +305,7 @@ impl<'data> Image<'data> {
         match self {
             Image::Pe(pe) => pe.machine().arch(),
             Image::CoffObject(o) => o.file().machine().arch(),
-            Image::Elf(elf) => turbonop_elf::arch(elf.header().machine, elf.class()),
+            Image::Elf(elf) => elf.header().machine.arch(elf.class()),
             Image::MachO(m) => turbonop_macho::arch(m.header().cputype),
             Image::Wasm(m) if m.is_memory64() => Arch::Wasm64,
             Image::Wasm(_) => Arch::Wasm32,

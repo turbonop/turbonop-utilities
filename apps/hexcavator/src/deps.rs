@@ -96,12 +96,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub fn run(args: &[String]) -> ExitCode {
-    let a = match parse(args) {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
+    let mut a = match parse(args) {
         Ok(a) if a.image.is_some() => a,
         Ok(_) => return usage("no image given"),
         Err(e) => return usage(&e),
     };
+    a.options.slice = slice;
     let image = a.image.as_deref().unwrap_or_default();
     let graph = match turbonop_deps::analyze(std::path::Path::new(image), &a.options) {
         Ok(g) => g,

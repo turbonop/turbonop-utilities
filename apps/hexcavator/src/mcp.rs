@@ -68,9 +68,13 @@ struct Loaded {
 }
 
 impl Loaded {
-    fn open(path: &Path, debug: Option<&Path>) -> Result<Self, String> {
+    fn open(
+        path: &Path,
+        debug: Option<&Path>,
+        slice: turbonop_macho::SliceChoice,
+    ) -> Result<Self, String> {
         let map = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let image = Image::parse(&map).ok();
+        let image = Image::parse_with(&map, slice).ok();
         let object = image
             .as_ref()
             .is_none_or(|i| i.kind() != turbonop_image::Kind::Linked);
@@ -91,7 +95,10 @@ impl Loaded {
     }
 
     /// The image and its debug information, of any format, opened once.
-    fn opened(&self) -> Result<&turbonop_program::Opened, String> {
+    fn opened(
+        &self,
+        slice: turbonop_macho::SliceChoice,
+    ) -> Result<&turbonop_program::Opened, String> {
         self.opened
             .get_or_init(|| {
                 if self.object {
@@ -100,7 +107,7 @@ impl Loaded {
                         self.path.display()
                     ));
                 }
-                turbonop_program::Opened::open(&self.path, self.debug_arg.as_deref())
+                turbonop_program::Opened::open_with(&self.path, self.debug_arg.as_deref(), slice)
                     .map_err(|e| match e {
                         turbonop_program::Error::NoDebug { .. } => format!(
                             "{e}; give the debug information (a PDB, a dSYM, or a DWARF file) with the `debug` argument"
@@ -113,40 +120,46 @@ impl Loaded {
     }
 
     /// Whether its debug information was found.
-    fn has_debug(&self) -> bool {
-        self.opened().is_ok()
+    fn has_debug(&self, slice: turbonop_macho::SliceChoice) -> bool {
+        self.opened(slice).is_ok()
     }
 
     /// The program: the image and its debug information, parsed.
-    fn program(&self) -> Result<turbonop_program::Program<'_>, String> {
-        self.opened()?.program().map_err(|e| e.to_string())
+    fn program(
+        &self,
+        slice: turbonop_macho::SliceChoice,
+    ) -> Result<turbonop_program::Program<'_>, String> {
+        self.opened(slice)?.program().map_err(|e| e.to_string())
     }
 
-    fn built(&self) -> Result<&Built, String> {
+    fn built(&self, slice: turbonop_macho::SliceChoice) -> Result<&Built, String> {
         self.built
-            .get_or_init(|| self.program()?.into_built().map_err(|e| e.to_string()))
+            .get_or_init(|| self.program(slice)?.into_built().map_err(|e| e.to_string()))
             .as_ref()
             .map_err(Clone::clone)
     }
 
-    fn model(&self) -> Result<&Model, String> {
-        Ok(&self.built()?.0)
+    fn model(&self, slice: turbonop_macho::SliceChoice) -> Result<&Model, String> {
+        Ok(&self.built(slice)?.0)
     }
 
-    fn symbols(&self) -> Result<&[Symbol], String> {
-        Ok(&self.built()?.1)
+    fn symbols(&self, slice: turbonop_macho::SliceChoice) -> Result<&[Symbol], String> {
+        Ok(&self.built(slice)?.1)
     }
 
     /// The cross-reference graph of the image, built once.
-    fn xref(&self) -> Result<&turbonop_size::xref::Xref, String> {
+    fn xref(
+        &self,
+        slice: turbonop_macho::SliceChoice,
+    ) -> Result<&turbonop_size::xref::Xref, String> {
         self.xref
             .get_or_init(|| {
-                let program = self.program()?;
+                let program = self.program(slice)?;
                 turbonop_size::xref::build(
                     &program.image,
                     &program.debug,
-                    self.model()?,
-                    self.symbols()?,
+                    self.model(slice)?,
+                    self.symbols(slice)?,
                 )
             })
             .as_ref()
@@ -154,7 +167,11 @@ impl Loaded {
     }
 
     /// The maps for `list` (as `hexcavator size` builds them), built once.
-    fn maps(&self, list: &[Source]) -> Result<Arc<Maps>, String> {
+    fn maps(
+        &self,
+        list: &[Source],
+        slice: turbonop_macho::SliceChoice,
+    ) -> Result<Arc<Maps>, String> {
         if let Some(m) = self.maps.borrow().get(list) {
             return Ok(Arc::clone(m));
         }
@@ -165,6 +182,7 @@ impl Loaded {
             None,
             list,
             false,
+            slice,
         )?;
         self.maps.borrow_mut().insert(list.to_vec(), Arc::clone(&m));
         Ok(m)
@@ -219,24 +237,33 @@ fn parse_address(v: &Value) -> Option<u64> {
 }
 
 impl Server {
-    fn load(&mut self, path: &Path, pdb: Option<&Path>) -> Result<Rc<Loaded>, String> {
+    fn load(
+        &mut self,
+        path: &Path,
+        pdb: Option<&Path>,
+        slice: turbonop_macho::SliceChoice,
+    ) -> Result<Rc<Loaded>, String> {
         let key = (path.to_path_buf(), pdb.map(Path::to_path_buf));
         if let Some(l) = self.cache.get(&key) {
             return Ok(Rc::clone(l));
         }
-        let l = Rc::new(Loaded::open(path, pdb)?);
+        let l = Rc::new(Loaded::open(path, pdb, slice)?);
         self.cache.insert(key, Rc::clone(&l));
         Ok(l)
     }
 
-    fn loaded_from(&mut self, args: &Value) -> Result<Rc<Loaded>, String> {
+    fn loaded_from(
+        &mut self,
+        args: &Value,
+        slice: turbonop_macho::SliceChoice,
+    ) -> Result<Rc<Loaded>, String> {
         let path = arg_path(args, "path").ok_or("`path` is required")?;
         let debug = arg_path(args, "debug").or_else(|| arg_path(args, "pdb"));
-        self.load(&path, debug.as_deref())
+        self.load(&path, debug.as_deref(), slice)
     }
 
-    fn size_report(&mut self, args: &Value) -> ToolResult {
-        let loaded = self.loaded_from(args)?;
+    fn size_report(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+        let loaded = self.loaded_from(args, slice)?;
         let list = arg_sources(args, &[Source::Sections])?;
         let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(20);
         let options = rollup::Options {
@@ -260,15 +287,15 @@ impl Server {
         let filter = arg_str(args, "source_filter")
             .map(|f| regex::Regex::new(f).map_err(|e| format!("source_filter: {e}")))
             .transpose()?;
-        let rollup = Rollup::filtered(&*loaded.maps(&list)?, filter.as_ref());
+        let rollup = Rollup::filtered(&*loaded.maps(&list, slice)?, filter.as_ref());
         let mut format = loaded.format;
         let base = match arg_path(args, "base") {
             Some(b) => {
                 let base_pdb = arg_path(args, "base_debug").or_else(|| arg_path(args, "base_pdb"));
-                let l = self.load(&b, base_pdb.as_deref())?;
+                let l = self.load(&b, base_pdb.as_deref(), slice)?;
                 // (Described only if both are of one format.)
                 format = format.filter(|f| l.format == Some(*f));
-                Some(Rollup::filtered(&*l.maps(&list)?, filter.as_ref()))
+                Some(Rollup::filtered(&*l.maps(&list, slice)?, filter.as_ref()))
             }
             None => None,
         };
@@ -280,8 +307,8 @@ impl Server {
         Ok((report.pretty(&options), structured))
     }
 
-    fn symbols(&mut self, args: &Value) -> ToolResult {
-        let loaded = self.loaded_from(args)?;
+    fn symbols(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+        let loaded = self.loaded_from(args, slice)?;
         let limit = args
             .get("limit")
             .and_then(Value::as_u64)
@@ -292,10 +319,10 @@ impl Server {
                 .as_ref()
                 .is_none_or(|q| name.to_lowercase().contains(q))
         };
-        if !loaded.has_debug() {
+        if !loaded.has_debug(slice) {
             // Objects, and images without debug information: the symbols
             // source's labels.
-            let maps = loaded.maps(&[Source::Symbols])?;
+            let maps = loaded.maps(&[Source::Symbols], slice)?;
             let rollup = Rollup::new(&maps);
             let mut rows: Vec<(&str, i64, i64)> = rollup
                 .children
@@ -330,8 +357,8 @@ impl Server {
                 ]),
             ));
         }
-        let all = loaded.symbols()?;
-        let model = loaded.model()?;
+        let all = loaded.symbols(slice)?;
+        let model = loaded.model(slice)?;
         let kind = arg_str(args, "kind").map(str::to_lowercase);
         let section = arg_str(args, "section");
         let folded = args
@@ -411,18 +438,18 @@ impl Server {
         ))
     }
 
-    fn why(&mut self, args: &Value) -> ToolResult {
+    fn why(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         let name = arg_str(args, "name")
             .ok_or("`name` is required")?
             .to_string();
-        let loaded = self.loaded_from(args)?;
-        let x = loaded.xref().map_err(|e| format!("why: {e}"))?;
+        let loaded = self.loaded_from(args, slice)?;
+        let x = loaded.xref(slice).map_err(|e| format!("why: {e}"))?;
         let n = crate::xref::lookup(x, &name)?;
         Ok((crate::xref::why_text(x, n), crate::xref::why_json(x, n)))
     }
 
-    fn recommend(&mut self, args: &Value) -> ToolResult {
-        let loaded = self.loaded_from(args)?;
+    fn recommend(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+        let loaded = self.loaded_from(args, slice)?;
         let importers: Vec<PathBuf> = match args.get("importers") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(a)) => a
@@ -432,41 +459,45 @@ impl Server {
             Some(Value::String(s)) => vec![PathBuf::from(s)],
             Some(_) => return Err("`importers` must be an array of paths".into()),
         };
-        let mut r = if loaded.has_debug() || loaded.debug_arg.is_some() {
-            let program = loaded.program().map_err(|e| format!("recommend: {e}"))?;
-            let x = loaded.xref()?;
+        let mut r = if loaded.has_debug(slice) || loaded.debug_arg.is_some() {
+            let program = loaded
+                .program(slice)
+                .map_err(|e| format!("recommend: {e}"))?;
+            let x = loaded.xref(slice)?;
             crate::recommend::recommendations(
                 &program.image,
                 &program.debug,
-                loaded.model()?,
+                loaded.model(slice)?,
                 x,
-                loaded.symbols()?,
+                loaded.symbols(slice)?,
+                slice,
             )
         } else {
             // Without debug information: what the image's structure shows,
             // as `hexcavator recommend` gives it.
-            let image = Image::parse(&loaded.map).map_err(|e| format!("recommend: {e}"))?;
+            let image =
+                Image::parse_with(&loaded.map, slice).map_err(|e| format!("recommend: {e}"))?;
             crate::recommend::structural_only(&image)
         };
-        let image = Image::parse(&loaded.map).map_err(|e| e.to_string())?;
+        let image = Image::parse_with(&loaded.map, slice).map_err(|e| e.to_string())?;
         crate::recommend::with_exports(&mut r, &image, &loaded.path, &importers);
-        crate::recommend::with_libraries(&mut r, &image, &loaded.path);
+        crate::recommend::with_libraries(&mut r, &image, &loaded.path, slice);
         let structured =
             serde_json::from_str(&crate::recommend::as_json(&r)).map_err(|e| e.to_string())?;
         Ok((crate::recommend::as_text(&r), structured))
     }
 
-    fn query(&mut self, args: &Value) -> ToolResult {
+    fn query(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         use turbonop_size::table::{COLUMNS, SymbolTable};
         let text = arg_str(args, "query").unwrap_or("");
         let mut query = turbonop_query::parse(text, &COLUMNS).map_err(|e| e.to_string())?;
         if query.limit.is_none() {
             query.limit = Some(50);
         }
-        let loaded = self.loaded_from(args)?;
-        let program = loaded.program().map_err(|e| format!("query: {e}"))?;
-        let syms = loaded.symbols()?;
-        let model = loaded.model()?;
+        let loaded = self.loaded_from(args, slice)?;
+        let program = loaded.program(slice).map_err(|e| format!("query: {e}"))?;
+        let syms = loaded.symbols(slice)?;
+        let model = loaded.model(slice)?;
         let modules = program.debug.compilands().map_err(|e| e.to_string())?;
         let lines = program.debug.source_lines().map_err(|e| e.to_string())?;
         let out = turbonop_query::run(
@@ -496,8 +527,8 @@ impl Server {
         ))
     }
 
-    fn lookup(&mut self, args: &Value) -> ToolResult {
-        let loaded = self.loaded_from(args)?;
+    fn lookup(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+        let loaded = self.loaded_from(args, slice)?;
         let addr = args
             .get("address")
             .and_then(parse_address)
@@ -507,7 +538,7 @@ impl Server {
         // others'.)
         let mut list = vec![Source::Sections];
         if loaded.pe {
-            if loaded.has_debug() {
+            if loaded.has_debug(slice) {
                 list.push(Source::Groups);
             }
         } else {
@@ -516,10 +547,10 @@ impl Server {
         list.push(Source::Symbols);
         if loaded.object {
             list.push(Source::ArMembers);
-        } else if loaded.has_debug() {
+        } else if loaded.has_debug(slice) {
             list.extend([Source::CompileUnits, Source::Libraries]);
         }
-        let maps = loaded.maps(&list)?;
+        let maps = loaded.maps(&list, slice)?;
         let mut by_source = Vec::new();
         let mut text = Vec::new();
         for (source, map) in &maps.sources {
@@ -544,8 +575,8 @@ impl Server {
         }
         // Every name at the symbol's address (folded ones too).
         let mut names = Vec::new();
-        if !file && loaded.has_debug() {
-            let all = loaded.symbols()?;
+        if !file && loaded.has_debug(slice) {
+            let all = loaded.symbols(slice)?;
             let i = all.partition_point(|s| s.addr <= addr);
             if let Some(start) = all[..i]
                 .iter()
@@ -584,17 +615,19 @@ impl Server {
         ))
     }
 
-    fn about(&mut self, args: &Value) -> ToolResult {
+    fn about(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         let path = arg_path(args, "path").ok_or("about: no path")?;
         let name = arg_str(args, "name").ok_or("about: no name")?;
         let pdb = arg_path(args, "debug").or_else(|| arg_path(args, "pdb"));
-        crate::about::report(&path, pdb.as_deref(), name)
+        crate::about::report(&path, pdb.as_deref(), name, slice)
     }
 
-    fn findings(&mut self, args: &Value) -> ToolResult {
-        let loaded = self.loaded_from(args)?;
-        let program = loaded.program().map_err(|e| format!("findings: {e}"))?;
-        let syms = loaded.symbols()?;
+    fn findings(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
+        let loaded = self.loaded_from(args, slice)?;
+        let program = loaded
+            .program(slice)
+            .map_err(|e| format!("findings: {e}"))?;
+        let syms = loaded.symbols(slice)?;
         let (image, debug) = (&program.image, &program.debug);
         let modules = debug.compilands().map_err(|e| e.to_string())?;
         let name = |c: u32| {
@@ -620,7 +653,7 @@ impl Server {
         Ok((text, structured))
     }
 
-    fn linker_log(&mut self, args: &Value) -> ToolResult {
+    fn linker_log(&mut self, args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
         let log = arg_path(args, "log").ok_or("`log` is required")?;
         let limit = args
             .get("limit")
@@ -635,33 +668,38 @@ impl Server {
             top: if limit == 0 { usize::MAX } else { limit },
             json,
         };
-        let text = crate::linkerlog::report(&options(false))?;
-        let json = crate::linkerlog::report(&options(true))?;
+        let text = crate::linkerlog::report(&options(false), slice)?;
+        let json = crate::linkerlog::report(&options(true), slice)?;
         let structured = serde_json::from_str::<Value>(&json).map_err(|e| e.to_string())?;
         Ok((text, structured))
     }
 
-    fn call(&mut self, name: &str, args: &Value) -> Option<ToolResult> {
+    fn call(
+        &mut self,
+        name: &str,
+        args: &Value,
+        slice: turbonop_macho::SliceChoice,
+    ) -> Option<ToolResult> {
         Some(match name {
-            "linker_log" => self.linker_log(args),
-            "findings" => self.findings(args),
-            "about" => self.about(args),
-            "size_report" => self.size_report(args),
-            "symbols" => self.symbols(args),
-            "lookup" => self.lookup(args),
-            "dependencies" => dependencies(args),
-            "initialization" => initialization(args),
-            "symbolize" => symbolize(args),
-            "resources" => resources(args),
-            "query" => self.query(args),
-            "why" => self.why(args),
-            "recommend" => self.recommend(args),
+            "linker_log" => self.linker_log(args, slice),
+            "findings" => self.findings(args, slice),
+            "about" => self.about(args, slice),
+            "size_report" => self.size_report(args, slice),
+            "symbols" => self.symbols(args, slice),
+            "lookup" => self.lookup(args, slice),
+            "dependencies" => dependencies(args, slice),
+            "initialization" => initialization(args, slice),
+            "symbolize" => symbolize(args, slice),
+            "resources" => resources(args, slice),
+            "query" => self.query(args, slice),
+            "why" => self.why(args, slice),
+            "recommend" => self.recommend(args, slice),
             _ => return None,
         })
     }
 
     /// The response to one message, if it needs one.
-    fn handle(&mut self, message: &Value) -> Option<Value> {
+    fn handle(&mut self, message: &Value, slice: turbonop_macho::SliceChoice) -> Option<Value> {
         let id = message.get("id").cloned();
         let method = message.get("method").and_then(Value::as_str);
         let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -701,7 +739,7 @@ impl Server {
                     .get("arguments")
                     .cloned()
                     .unwrap_or(object::<&str>([]));
-                match self.call(name, &args) {
+                match self.call(name, &args, slice) {
                     None => return Some(error(id, -32602, &format!("unknown tool '{name}'"))),
                     Some(Ok((text, structured))) => object([
                         (
@@ -771,7 +809,7 @@ fn prop(kind: &str, description: &str) -> Value {
 }
 
 /// The `dependencies` tool: what an image loads (`hexcavator deps -json`).
-fn dependencies(args: &Value) -> ToolResult {
+fn dependencies(args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
     let path = arg_str(args, "path").ok_or("`path` is required")?;
     let mut command = vec!["deps".to_string(), "-json".to_string()];
     if let Some(s) = arg_str(args, "sysroot") {
@@ -781,7 +819,7 @@ fn dependencies(args: &Value) -> ToolResult {
         command.push("-system".into());
     }
     command.push(path.to_string());
-    let (_, out) = crate::out::capture(|| crate::command(&command));
+    let (_, out) = crate::out::capture(|| crate::command(&command, slice));
     let json = String::from_utf8_lossy(&out.stdout).into_owned();
     if json.is_empty() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -789,7 +827,7 @@ fn dependencies(args: &Value) -> ToolResult {
     let structured: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
     let mut text = command.clone();
     text[1] = "-problems".into();
-    let (_, summary) = crate::out::capture(|| crate::command(&text));
+    let (_, summary) = crate::out::capture(|| crate::command(&text, slice));
     Ok((
         String::from_utf8_lossy(&summary.stdout).into_owned(),
         structured,
@@ -798,7 +836,7 @@ fn dependencies(args: &Value) -> ToolResult {
 
 /// The `symbolize` tool: the frames at addresses (as `hexcavator symbolize`
 /// gives them), or text with where each address in it is added.
-fn symbolize(args: &Value) -> ToolResult {
+fn symbolize(args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
     let mut images: Vec<String> = match args.get("images") {
         Some(Value::Array(a)) => a
             .iter()
@@ -814,7 +852,7 @@ fn symbolize(args: &Value) -> ToolResult {
         return Err("`path` (or `images`) is required".into());
     }
     if let Some(text) = arg_str(args, "text") {
-        let out = crate::symbolize::annotate_text(&images, text)?;
+        let out = crate::symbolize::annotate_text(&images, text, slice)?;
         let structured = object([("text", Value::from(out.clone()))]);
         return Ok((out, structured));
     }
@@ -847,7 +885,7 @@ fn symbolize(args: &Value) -> ToolResult {
         if json {
             c.insert(1, "-json".into());
         }
-        let (code, out) = crate::out::capture(|| crate::command(&c));
+        let (code, out) = crate::out::capture(|| crate::command(&c, slice));
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         if code != std::process::ExitCode::SUCCESS && stdout.is_empty() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -860,7 +898,7 @@ fn symbolize(args: &Value) -> ToolResult {
 }
 
 /// The `initialization` tool: what runs when an image loads (`hexcavator init`).
-fn initialization(args: &Value) -> ToolResult {
+fn initialization(args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
     let path = arg_str(args, "path").ok_or("`path` is required")?;
     let mut command = vec!["init".to_string()];
     if let Some(p) = arg_str(args, "debug").or_else(|| arg_str(args, "pdb")) {
@@ -872,13 +910,13 @@ fn initialization(args: &Value) -> ToolResult {
         .unwrap_or(2)
         .min(16);
     command.extend(["-depth".into(), depth.to_string(), path.to_string()]);
-    let (code, out) = crate::out::capture(|| crate::command(&command));
+    let (code, out) = crate::out::capture(|| crate::command(&command, slice));
     if code != std::process::ExitCode::SUCCESS {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     command.insert(1, "-json".into());
-    let (_, json) = crate::out::capture(|| crate::command(&command));
+    let (_, json) = crate::out::capture(|| crate::command(&command, slice));
     let structured =
         serde_json::from_str(&String::from_utf8_lossy(&json.stdout)).map_err(|e| e.to_string())?;
     Ok((text, structured))
@@ -886,20 +924,20 @@ fn initialization(args: &Value) -> ToolResult {
 
 /// The `resources` tool: a binary's resources and metadata, or one of
 /// them decoded (`hexcavator resources`).
-fn resources(args: &Value) -> ToolResult {
+fn resources(args: &Value, slice: turbonop_macho::SliceChoice) -> ToolResult {
     let path = arg_str(args, "path").ok_or("`path` is required")?;
     let mut command = vec!["resources".to_string()];
     if let Some(id) = arg_str(args, "id") {
         command.extend(["-show".into(), id.to_string()]);
     }
     command.push(path.to_string());
-    let (code, out) = crate::out::capture(|| crate::command(&command));
+    let (code, out) = crate::out::capture(|| crate::command(&command, slice));
     if code != std::process::ExitCode::SUCCESS {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     command.insert(1, "-json".into());
-    let (_, json) = crate::out::capture(|| crate::command(&command));
+    let (_, json) = crate::out::capture(|| crate::command(&command, slice));
     let mut structured: Value =
         serde_json::from_str(&String::from_utf8_lossy(&json.stdout)).map_err(|e| e.to_string())?;
     // (An image's bytes are no use to a model: what they are is.)
@@ -1332,7 +1370,11 @@ fn tools() -> Value {
 }
 
 /// Serves `input` until it ends, writing responses to `output`.
-pub fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+pub fn serve(
+    input: impl BufRead,
+    mut output: impl Write,
+    slice: turbonop_macho::SliceChoice,
+) -> io::Result<()> {
     let mut server = Server::default();
     for line in input.lines() {
         let line = line?;
@@ -1340,7 +1382,7 @@ pub fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
             continue;
         }
         let response = match serde_json::from_str::<Value>(&line) {
-            Ok(message) => server.handle(&message),
+            Ok(message) => server.handle(&message, slice),
             Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
         };
         if let Some(r) = response {
@@ -1351,14 +1393,14 @@ pub fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     Ok(())
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     if !args.is_empty() {
         ereport!("{USAGE}");
         return ExitCode::from(2);
     }
     let stdin = io::stdin().lock();
     let stdout = io::stdout().lock();
-    match serve(stdin, stdout) {
+    match serve(stdin, stdout, slice) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             ereport!("hexcavator mcp: {e}");
@@ -1371,10 +1413,10 @@ pub fn run(args: &[String]) -> ExitCode {
 mod tests {
     use super::*;
 
-    fn exchange(messages: &[&str]) -> Vec<Value> {
+    fn exchange(messages: &[&str], slice: turbonop_macho::SliceChoice) -> Vec<Value> {
         let input = messages.join("\n");
         let mut out = Vec::new();
-        serve(input.as_bytes(), &mut out).unwrap();
+        serve(input.as_bytes(), &mut out, slice).unwrap();
         String::from_utf8(out)
             .unwrap()
             .lines()
@@ -1384,16 +1426,20 @@ mod tests {
 
     #[test]
     fn protocol() {
-        let r = exchange(&[
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-            r#"{"jsonrpc":"2.0","id":"two","method":"tools/list"}"#,
-            r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
-            r#"{"jsonrpc":"2.0","id":4,"method":"bogus"}"#,
-            r"not json",
-            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope"}}"#,
-            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"size_report","arguments":{}}}"#,
-        ]);
+        let slice = turbonop_macho::SliceChoice::Host;
+        let r = exchange(
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                r#"{"jsonrpc":"2.0","id":"two","method":"tools/list"}"#,
+                r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+                r#"{"jsonrpc":"2.0","id":4,"method":"bogus"}"#,
+                r"not json",
+                r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope"}}"#,
+                r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"size_report","arguments":{}}}"#,
+            ],
+            slice,
+        );
         assert_eq!(r.len(), 7);
         let init = r[0].get("result").unwrap();
         assert_eq!(

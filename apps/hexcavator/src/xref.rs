@@ -109,7 +109,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     if args.is_empty() {
         ereport!("{USAGE}");
         return ExitCode::from(2);
@@ -121,7 +121,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match report(&o) {
+    match report(&o, slice) {
         Ok(text) => crate::out::print(text.as_bytes()),
         Err(e) => {
             ereport!("hexcavator xref: {e}");
@@ -136,9 +136,10 @@ fn build(
     path: &Path,
     pdb: Option<&Path>,
     mode: Option<turbonop_size::fingerprint::Mode>,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<(Xref, Fingerprints), String> {
     let show = |p: &Path| p.display().to_string();
-    let opened = turbonop_program::Opened::open(path, pdb)?;
+    let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
     let program = opened.program()?;
     let (image, debug) = (&program.image, &program.debug);
     let model = program.model()?;
@@ -176,7 +177,7 @@ pub(crate) fn lookup(x: &Xref, name: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("nothing named '{name}'"))
 }
 
-fn report(o: &Options) -> Result<String, String> {
+fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     use turbonop_size::fingerprint::Mode;
     let mode = if o.base.is_some() {
         Some(Mode::Same)
@@ -185,9 +186,9 @@ fn report(o: &Options) -> Result<String, String> {
     } else {
         None
     };
-    let (x, classes) = build(&o.image, o.pdb.as_deref(), mode)?;
+    let (x, classes) = build(&o.image, o.pdb.as_deref(), mode, slice)?;
     if let Some(base) = &o.base {
-        let (old, old_classes) = build(base, o.base_pdb.as_deref(), mode)?;
+        let (old, old_classes) = build(base, o.base_pdb.as_deref(), mode, slice)?;
         return Ok(compare(&old, &old_classes, &x, &classes, o.rows, o.json));
     }
     if o.identical {

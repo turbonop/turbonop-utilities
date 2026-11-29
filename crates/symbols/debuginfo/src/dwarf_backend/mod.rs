@@ -411,9 +411,15 @@ impl<'data> DwarfInfo<'data> {
         Some(p)
     }
 
-    /// Reads the DWARF of the ELF, Mach-O, or WebAssembly file `data`.
+    /// Reads the DWARF of the ELF, Mach-O, or WebAssembly file `data` (a
+    /// universal file's image: the host's architecture's, else the first).
     pub fn parse(data: &'data [u8]) -> Result<Self> {
-        let image = Image::parse(data)?;
+        Self::parse_with(data, turbonop_macho::SliceChoice::Host)
+    }
+
+    /// [`DwarfInfo::parse`], of a universal file the image `slice` chooses.
+    pub fn parse_with(data: &'data [u8], slice: turbonop_macho::SliceChoice) -> Result<Self> {
+        let image = Image::parse_with(data, slice)?;
         let sections = debug_sections(&image);
         if !sections.iter().any(|(n, _)| *n == b"info") {
             return Err(Error::new(ErrorKind::BadMagic, 0, "DWARF (no .debug_info)"));

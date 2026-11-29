@@ -95,10 +95,11 @@ impl Arch {
 }
 
 /// The format of the image in `data`, and where it is (a universal Mach-O
-/// file's slice: for `cputype`, or the preferred one).
+/// file's slice: for `cputype`, or the one `slice` chooses).
 pub(crate) fn identify(
     data: &[u8],
     cputype: Option<turbonop_macho::CpuType>,
+    slice: turbonop_macho::SliceChoice,
 ) -> Option<(Format, Range<usize>)> {
     if turbonop_pe_image::ImageFile::parse(data).is_ok() {
         return Some((Format::Pe, 0..data.len()));
@@ -109,7 +110,7 @@ pub(crate) fn identify(
     if let Some(archs) = turbonop_macho::fat_archs(data) {
         let pick = match cputype {
             Some(c) => archs.into_iter().find(|a| a.cputype == c)?,
-            None => turbonop_macho::preferred_slice(data)?.0,
+            None => turbonop_macho::fat_slice(data, slice)?.0,
         };
         let start = usize::try_from(pick.offset).ok()?;
         let end = start.checked_add(usize::try_from(pick.size).ok()?)?;
@@ -204,6 +205,9 @@ pub(crate) struct Search {
     format: Format,
     /// The root's architecture.
     pub arch: Option<Arch>,
+    /// A universal file's image to read, where the root's architecture
+    /// doesn't say (it isn't a Mach-O image).
+    pub slice: turbonop_macho::SliceChoice,
     /// Directories listed (for names whose case differs), by path: their
     /// entries by lower-case name.
     listings: HashMap<PathBuf, HashMap<String, String>>,
@@ -213,10 +217,11 @@ pub(crate) struct Search {
 const MAX_LISTED: usize = 1 << 16;
 
 impl Search {
-    pub fn new(format: Format, arch: Option<Arch>) -> Self {
+    pub fn new(format: Format, arch: Option<Arch>, slice: turbonop_macho::SliceChoice) -> Self {
         Self {
             format,
             arch,
+            slice,
             listings: HashMap::new(),
         }
     }
@@ -252,7 +257,7 @@ impl Search {
         }
         let map = Mmap::open_named(path).map_err(|e| Reject::Unreadable(e.to_string()))?;
         let cputype = self.arch.as_ref().and_then(Arch::cputype);
-        let Some((format, range)) = identify(&map, cputype) else {
+        let Some((format, range)) = identify(&map, cputype, self.slice) else {
             // (A universal file without the root's slice: another
             // architecture's.)
             if turbonop_macho::fat_archs(&map).is_some() {

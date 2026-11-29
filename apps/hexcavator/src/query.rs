@@ -32,7 +32,7 @@ options:
   -csv, -json   output format (default: a table)
   -columns      list the columns and what they hold";
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let mut pdb = None;
     let mut format = "table";
     let mut list_columns = false;
@@ -73,7 +73,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (model, syms, modules, lines) = match load(Path::new(image), pdb.as_deref()) {
+    let (model, syms, modules, lines) = match load(Path::new(image), pdb.as_deref(), slice) {
         Ok(x) => x,
         Err(e) => {
             ereport!("hexcavator query: {e}");
@@ -113,8 +113,12 @@ type Loaded = (
 );
 
 /// The model and symbols of the image at `path`.
-pub(crate) fn load(path: &Path, pdb: Option<&Path>) -> Result<Loaded, String> {
-    let opened = turbonop_program::Opened::open(path, pdb)?;
+pub(crate) fn load(
+    path: &Path,
+    pdb: Option<&Path>,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<Loaded, String> {
+    let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
     let program = opened.program()?;
     let show = opened.debug_path().display();
     // (The compilands and lines are read while the symbols are built.)

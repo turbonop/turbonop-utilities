@@ -90,7 +90,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
@@ -98,7 +98,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match report(&o) {
+    match report(&o, slice) {
         Ok(text) => crate::out::print(text.as_bytes()),
         Err(e) => {
             ereport!("hexcavator init: {e}");
@@ -138,14 +138,14 @@ impl Named<'_, '_> {
     }
 }
 
-fn report(o: &Options) -> Result<String, String> {
+fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     let path = Path::new(o.image.as_deref().unwrap_or_default());
-    let opened = turbonop_program::Opened::open(path, o.pdb.as_deref())?;
+    let opened = turbonop_program::Opened::open_with(path, o.pdb.as_deref(), slice)?;
     let program = opened.program()?;
     let model = program.model()?;
     let syms = program.symbols()?;
     // (Kept, for an editor's next question: what a function calls.)
-    let x = turbonop_program::cache::remember(&program.files(), "xref", || {
+    let x = turbonop_program::cache::remember(&program.files(), slice, "xref", || {
         turbonop_size::xref::build(&program.image, &program.debug, model, syms)
     })
     .map_err(|e| format!("{}: {e}", path.display()))?;

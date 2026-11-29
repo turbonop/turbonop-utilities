@@ -25,7 +25,7 @@ options:
   -top <n>    libraries and compilands per image (default 20; 0: all)
   -findings   include the findings' totals (slower: reads every symbol)";
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let mut recurse = false;
     let mut findings = false;
     let mut top = 20usize;
@@ -51,13 +51,13 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut images = Vec::new();
     for input in &inputs {
         if input.is_dir() {
-            collect(input, recurse, &mut images);
+            collect(input, recurse, &mut images, slice);
         } else {
             images.push(input.clone());
         }
     }
     images.sort();
-    let lines = summaries(&images, top, findings);
+    let lines = summaries(&images, top, findings, slice);
     let mut out = io::BufWriter::new(crate::out::stdout());
     let mut failed = false;
     for (path, line) in images.iter().zip(lines) {
@@ -89,7 +89,12 @@ fn usage(message: &str) -> ExitCode {
 
 /// Each image's summary, in order, read in parallel (each thread taking
 /// the next image as it finishes one).
-fn summaries(images: &[PathBuf], top: usize, findings: bool) -> Vec<Result<Value, String>> {
+fn summaries(
+    images: &[PathBuf],
+    top: usize,
+    findings: bool,
+    slice: turbonop_macho::SliceChoice,
+) -> Vec<Result<Value, String>> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
@@ -103,7 +108,7 @@ fn summaries(images: &[PathBuf], top: usize, findings: bool) -> Vec<Result<Value
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(path) = images.get(i) else { break };
-                        mine.push((i, summary(path, top, findings)));
+                        mine.push((i, summary(path, top, findings, slice)));
                     }
                     mine
                 })
@@ -120,7 +125,7 @@ fn summaries(images: &[PathBuf], top: usize, findings: bool) -> Vec<Result<Value
 
 /// The images in `dir` (and its subdirectories, if `recurse`): the files
 /// that are executables or shared libraries, of any format.
-fn collect(dir: &Path, recurse: bool, out: &mut Vec<PathBuf>) {
+fn collect(dir: &Path, recurse: bool, out: &mut Vec<PathBuf>, slice: turbonop_macho::SliceChoice) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -128,9 +133,9 @@ fn collect(dir: &Path, recurse: bool, out: &mut Vec<PathBuf>) {
         let path = e.path();
         if path.is_dir() {
             if recurse {
-                collect(&path, recurse, out);
+                collect(&path, recurse, out, slice);
             }
-        } else if is_image(&path) {
+        } else if is_image(&path, slice) {
             out.push(path);
         }
     }
@@ -138,16 +143,22 @@ fn collect(dir: &Path, recurse: bool, out: &mut Vec<PathBuf>) {
 
 /// Whether the file at `path` is a linked image (an executable or shared
 /// library, not an object, a dump, or a debug file).
-fn is_image(path: &Path) -> bool {
+fn is_image(path: &Path, slice: turbonop_macho::SliceChoice) -> bool {
     let Ok(map) = turbonop_mmap::Mmap::open(path) else {
         return false;
     };
-    turbonop_image::Image::parse(&map).is_ok_and(|i| i.kind() == turbonop_image::Kind::Linked)
+    turbonop_image::Image::parse_with(&map, slice)
+        .is_ok_and(|i| i.kind() == turbonop_image::Kind::Linked)
 }
 
 /// The summary of the image at `path`.
-fn summary(path: &Path, top: usize, findings: bool) -> Result<Value, String> {
-    let opened = turbonop_program::Opened::open(path, None)?;
+fn summary(
+    path: &Path,
+    top: usize,
+    findings: bool,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<Value, String> {
+    let opened = turbonop_program::Opened::open_with(path, None, slice)?;
     let program = opened.program()?;
     let (image, debug, data, debug_path) = (
         &program.image,

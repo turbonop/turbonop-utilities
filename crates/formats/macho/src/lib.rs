@@ -15,7 +15,8 @@
 //!   load commands, segments and sections (read once, at parse), the
 //!   symbol and string tables, relocations, the UUID, build versions, and
 //!   link-edit data's places.
-//! - Universal files: their images ([`fat_archs`], [`preferred_slice`]),
+//! - Universal files: their images ([`fat_archs`]; the one a
+//!   [`SliceChoice`] chooses, [`fat_slice`]),
 //!   and their header ([`fat_layout`]).
 //! - Which kind of file a file is ([`file_kind`]).
 //!
@@ -166,7 +167,7 @@ pub fn fat_archs(data: &[u8]) -> Option<Vec<FatArch>> {
 }
 
 /// The architectures [`CpuType::arch_name`] names, for choosing one by
-/// name.
+/// name ([`SliceChoice::named`]).
 const NAMED: &[(CpuType, CpuSubtype)] = &[
     (CpuType::X86_64, CpuSubtype::X86_64_ALL),
     (CpuType::X86_64, CpuSubtype::X86_64_H),
@@ -184,49 +185,48 @@ const NAMED: &[(CpuType, CpuSubtype)] = &[
     (CpuType::POWERPC64, CpuSubtype::POWERPC_ALL),
 ];
 
-/// The architecture to use from universal files (see [`set_preferred_arch`]):
-/// a CPU type and subtype, or 0 for the host's.
-static PREFERRED_CPU: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-static PREFERRED_SUB: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Which image of a universal file to read: passed to whatever reads one
+/// (`turbonop-image`'s `Image::parse_with`, and the tools above it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SliceChoice {
+    /// The host's architecture's (an `arm64` image on an ARM64 host,
+    /// `x86_64` on x64), else the first.
+    #[default]
+    Host,
+    /// The architecture of a CPU type and subtype (as
+    /// [`CpuType::arch_name`] names it): none, if the file hasn't it.
+    Architecture(CpuType, CpuSubtype),
+}
 
-/// Chooses the image of universal files that [`preferred_slice`] gives,
-/// by its name (`arm64`, `x86_64`, as [`CpuType::arch_name`] names them; `None`:
-/// the host's architecture, else the first). False if no architecture
-/// has that name.
-pub fn set_preferred_arch(name: Option<&str>) -> bool {
-    use core::sync::atomic::Ordering::Relaxed;
-    let Some(name) = name else {
-        PREFERRED_CPU.store(0, Relaxed);
-        return true;
-    };
-    match NAMED.iter().find(|&&(c, s)| c.arch_name(s) == name) {
-        Some(&(c, s)) => {
-            PREFERRED_CPU.store(c.0, Relaxed);
-            PREFERRED_SUB.store(s.0, Relaxed);
-            true
+impl SliceChoice {
+    /// The architecture named `name` (`arm64`, `x86_64`, as
+    /// [`CpuType::arch_name`] names them), if one is.
+    pub fn named(name: &str) -> Option<Self> {
+        NAMED
+            .iter()
+            .find(|&&(c, s)| c.arch_name(s) == name)
+            .map(|&(c, s)| SliceChoice::Architecture(c, s))
+    }
+
+    /// The names [`SliceChoice::named`] knows.
+    pub fn names() -> impl Iterator<Item = String> {
+        NAMED.iter().map(|&(c, s)| c.arch_name(s))
+    }
+
+    /// The choice as a number (0: the host's), for keeping what is built
+    /// from one image apart from another's.
+    pub fn key(self) -> u64 {
+        match self {
+            SliceChoice::Host => 0,
+            SliceChoice::Architecture(c, s) => u64::from(c.0) << 32 | u64::from(s.0),
         }
-        None => false,
     }
 }
 
-/// The choice [`set_preferred_arch`] made, as a number (0: the host's),
-/// for keeping what is built from one image apart from another's.
-pub fn preferred_arch_key() -> u64 {
-    use core::sync::atomic::Ordering::Relaxed;
-    u64::from(PREFERRED_CPU.load(Relaxed)) << 32 | u64::from(PREFERRED_SUB.load(Relaxed))
-}
-
-/// The names [`set_preferred_arch`] knows.
-pub fn arch_names() -> impl Iterator<Item = alloc::string::String> {
-    NAMED.iter().map(|&(c, s)| c.arch_name(s))
-}
-
-/// The image of the universal file `data` to use: the architecture
-/// [`set_preferred_arch`] chose; else the host's (an `arm64` image on an
-/// ARM64 host, `x86_64` on x64), else the first. `None` if `data` isn't a
-/// universal file or holds no image whose bytes are all there.
-pub fn preferred_slice(data: &[u8]) -> Option<(FatArch, &[u8])> {
-    use core::sync::atomic::Ordering::Relaxed;
+/// The image of the universal file `data` that `choice` chooses, and its
+/// bytes. `None` if `data` isn't a universal file, or holds no such image
+/// whose bytes are all there.
+pub fn fat_slice(data: &[u8], choice: SliceChoice) -> Option<(FatArch, &[u8])> {
     let archs = fat_archs(data)?;
     let bytes = |a: &FatArch| {
         let start = usize::try_from(a.offset).ok()?;
@@ -244,9 +244,8 @@ pub fn preferred_slice(data: &[u8]) -> Option<(FatArch, &[u8])> {
             .find(|(a, _)| a.cputype.arch_name(a.cpusubtype) == want)
             .copied()
     };
-    let cpu = PREFERRED_CPU.load(Relaxed);
-    if cpu != 0 {
-        return named(CpuType(cpu), CpuSubtype(PREFERRED_SUB.load(Relaxed)));
+    if let SliceChoice::Architecture(c, s) = choice {
+        return named(c, s);
     }
     let host = if cfg!(target_arch = "aarch64") {
         Some((CpuType::ARM64, CpuSubtype::ARM64_ALL))

@@ -40,6 +40,7 @@ mod xref;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
 
 const USAGE: &str = "\
@@ -118,8 +119,8 @@ where the linker ran; archive members too).";
 struct Global {
     /// `--cache <path>`: the last given.
     cache: Option<PathBuf>,
-    /// `--arch <name>`: the last given.
-    arch: Option<String>,
+    /// `--arch <name>`: the last given (a universal file's image to read).
+    slice: SliceChoice,
     /// `--symbol-server`, `--debuginfod`, `--symbol-cache`.
     servers: turbonop_program::server::Servers,
 }
@@ -154,6 +155,7 @@ fn server_option<'a>(
 fn global_options(args: &[String]) -> Result<(Vec<String>, Global), String> {
     let mut rest = Vec::with_capacity(args.len());
     let mut global = Global::default();
+    let mut arch = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--" {
@@ -174,10 +176,10 @@ fn global_options(args: &[String]) -> Result<(Vec<String>, Global), String> {
                 _ => s.cache = Some(PathBuf::from(value)),
             }
         } else if let Some(name) = a.strip_prefix("--arch=") {
-            global.arch = Some(name.to_string());
+            arch = Some(name.to_string());
         } else if a == "--arch" {
             let name = it.next().ok_or("--arch: expected an architecture's name")?;
-            global.arch = Some(name.clone());
+            arch = Some(name.clone());
         } else {
             rest.push(a.clone());
         }
@@ -189,16 +191,21 @@ fn global_options(args: &[String]) -> Result<(Vec<String>, Global), String> {
     {
         return Err("--cache: expected a file or directory".into());
     }
-    if let Some(name) = &global.arch
-        && !turbonop_macho::set_preferred_arch(Some(name))
-    {
-        let known: Vec<String> = turbonop_macho::arch_names().collect();
-        return Err(format!(
-            "--arch: no architecture named '{name}' (the names are {})",
-            known.join(", ")
-        ));
+    if let Some(name) = &arch {
+        global.slice = arch_option(name)?;
     }
     Ok((rest, global))
+}
+
+/// The universal files' image `--arch <name>` chooses.
+fn arch_option(name: &str) -> Result<SliceChoice, String> {
+    SliceChoice::named(name).ok_or_else(|| {
+        let known: Vec<String> = SliceChoice::names().collect();
+        format!(
+            "--arch: no architecture named '{name}' (the names are {})",
+            known.join(", ")
+        )
+    })
 }
 
 /// Runs the command `args` names (without the program's name), with
@@ -235,51 +242,51 @@ fn run_as(args: &[String], one_shot: bool) -> ExitCode {
     }
     turbonop_program::server::set_servers(servers);
     match args.first().map(String::as_str) {
-        Some("mcp") => mcp::run(&args[1..]),
-        Some("serve") => serve::run(&args[1..]),
+        Some("mcp") => mcp::run(&args[1..], global.slice),
+        Some("serve") => serve::run(&args[1..], global.slice),
         _ => {
             if one_shot {
                 out::one_shot();
             }
-            command(&args)
+            command(&args, global.slice)
         }
     }
 }
 
 /// Runs the command `args` names: one of those that answer once (not the
 /// servers).
-fn command(args: &[String]) -> ExitCode {
+fn command(args: &[String], slice: SliceChoice) -> ExitCode {
     let Some((command, rest)) = args.split_first() else {
         ereport!("{USAGE}");
         return ExitCode::from(2);
     };
     match command.as_str() {
-        "about" => about::run(rest),
-        "data" => data::run(rest),
-        "deps" => deps::run(rest),
-        "diff" => diff::run(rest),
+        "about" => about::run(rest, slice),
+        "data" => data::run(rest, slice),
+        "deps" => deps::run(rest, slice),
+        "diff" => diff::run(rest, slice),
         "dump" => dump::run(rest),
-        "pdb" => pdbdump::run(rest),
-        "dwarf" => dwarfdump::run(rest),
+        "pdb" => pdbdump::run(rest, slice),
+        "dwarf" => dwarfdump::run(rest, slice),
         "ltcg" => ltcg::run(rest),
-        "checksec" => checksec::run(rest),
+        "checksec" => checksec::run(rest, slice),
         "signature" => signature::run(rest),
-        "size" => size::run(rest),
-        "linkerlog" => linkerlog::run(rest),
-        "xref" => xref::run(rest),
-        "query" => query::run(rest),
-        "recommend" => recommend::run(rest),
-        "relocations" | "relocs" => relocations::run(rest),
-        "resources" => resources::run(rest),
-        "vtables" => vtables::run(rest),
-        "types" => types::run(rest),
-        "inlines" => lines::run_inlines(rest),
-        "sourcefiles" => lines::run_sourcefiles(rest),
-        "symbolize" => symbolize::run(rest),
-        "annotations" => lines::run_annotations(rest),
-        "batch" => batch::run(rest),
-        "info" => info(rest),
-        "init" => init::run(rest),
+        "size" => size::run(rest, slice),
+        "linkerlog" => linkerlog::run(rest, slice),
+        "xref" => xref::run(rest, slice),
+        "query" => query::run(rest, slice),
+        "recommend" => recommend::run(rest, slice),
+        "relocations" | "relocs" => relocations::run(rest, slice),
+        "resources" => resources::run(rest, slice),
+        "vtables" => vtables::run(rest, slice),
+        "types" => types::run(rest, slice),
+        "inlines" => lines::run_inlines(rest, slice),
+        "sourcefiles" => lines::run_sourcefiles(rest, slice),
+        "symbolize" => symbolize::run(rest, slice),
+        "annotations" => lines::run_annotations(rest, slice),
+        "batch" => batch::run(rest, slice),
+        "info" => info(rest, slice),
+        "init" => init::run(rest, slice),
         "licenses" => {
             // THIRD_PARTY_NOTICES.txt (generated by the licenses test from
             // the crates linked in), compressed by build.rs: 247 KB of
@@ -824,7 +831,7 @@ fn legacy_details(data: &[u8]) -> Vec<String> {
 /// (`linked`, `object`, `dump`, `debug`), its architectures, the debug
 /// information found for it (or why none was), and the tools that apply
 /// (see [`tools_for`]).
-fn info_json(path: &str) -> serde_json::Value {
+fn info_json(path: &str, slice: turbonop_macho::SliceChoice) -> serde_json::Value {
     use serde_json::json;
     let map = match Mmap::open(path) {
         Ok(m) => m,
@@ -834,7 +841,7 @@ fn info_json(path: &str) -> serde_json::Value {
     let description = detect::describe(data);
     let archive = turbonop_archive::Archive::is_archive(data);
     let fat = turbonop_macho::fat_archs(data);
-    let image = turbonop_image::Image::parse(data).ok();
+    let image = turbonop_image::Image::parse_with(data, slice).ok();
     // (A COFF object is a PE file of kind object, as an ELF or Mach-O
     // object is of its format.)
     let coff = image.is_none() && size::is_object_input(data);
@@ -873,9 +880,9 @@ fn info_json(path: &str) -> serde_json::Value {
     // Debug information: linked images only (objects' needs relocating).
     let (debug, debug_error) = match &image {
         Some(i) if kind == "linked" => {
-            match turbonop_program::find_debug(Path::new(path), i, None) {
+            match turbonop_program::find_debug(Path::new(path), i, None, slice) {
                 Ok((p, m)) => {
-                    let what = match turbonop_debuginfo::DebugInfo::parse(&m) {
+                    let what = match turbonop_debuginfo::DebugInfo::parse_with(&m, slice) {
                         Ok(turbonop_debuginfo::DebugInfo::Pdb(_)) => "pdb",
                         Ok(_) => "dwarf",
                         Err(_) => "unreadable",
@@ -886,7 +893,7 @@ fn info_json(path: &str) -> serde_json::Value {
                         None,
                     )
                 }
-                Err(e) => match turbonop_program::Opened::open(Path::new(path), None) {
+                Err(e) => match turbonop_program::Opened::open_with(Path::new(path), None, slice) {
                     // A Mach-O image's debug map: its objects' DWARF.
                     Ok(o) if o.is_debug_map() => (
                         Some(json!({
@@ -908,7 +915,8 @@ fn info_json(path: &str) -> serde_json::Value {
     let has_dwarf = debug
         .as_ref()
         .is_some_and(|d| d["kind"] == "dwarf" || d["kind"] == "debugmap")
-        || (kind != "linked" && turbonop_debuginfo::dwarf_backend::DwarfInfo::parse(data).is_ok());
+        || (kind != "linked"
+            && turbonop_debuginfo::dwarf_backend::DwarfInfo::parse_with(data, slice).is_ok());
     json!({
         "path": path,
         "description": description,
@@ -1011,7 +1019,7 @@ fn tools_for(
     t
 }
 
-fn info(args: &[String]) -> ExitCode {
+fn info(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let json = args.iter().any(|a| a == "-json" || a == "/json");
     let paths: Vec<&String> = args
         .iter()
@@ -1022,7 +1030,7 @@ fn info(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     if json {
-        let all: Vec<serde_json::Value> = paths.iter().map(|p| info_json(p)).collect();
+        let all: Vec<serde_json::Value> = paths.iter().map(|p| info_json(p, slice)).collect();
         return out::print(format!("{}\n", serde_json::Value::Array(all)).as_bytes());
     }
     let mut status = ExitCode::SUCCESS;

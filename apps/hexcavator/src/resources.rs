@@ -79,7 +79,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
@@ -95,7 +95,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let items = match items(&map) {
+    let items = match items(&map, slice) {
         Ok(i) => i,
         Err(e) => {
             ereport!("hexcavator resources: {path}: {e}");
@@ -308,11 +308,11 @@ fn name_text(n: Option<ResourceName<'_>>) -> (String, Option<u16>) {
 }
 
 /// What `data` holds.
-fn items(data: &[u8]) -> Result<Vec<Item<'_>>, String> {
+fn items(data: &[u8], slice: turbonop_macho::SliceChoice) -> Result<Vec<Item<'_>>, String> {
     if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
         return Ok(pe_items(&pe));
     }
-    if let Ok(image) = turbonop_image::Image::parse(data) {
+    if let Ok(image) = turbonop_image::Image::parse_with(data, slice) {
         if let Some(m) = image.macho() {
             return Ok(macho_items(m, image.macho_image()));
         }

@@ -90,7 +90,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     })
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let options = match parse_args(args) {
         Ok(o) => o,
         Err(e) => {
@@ -98,7 +98,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match report(&options) {
+    match report(&options, slice) {
         Ok(text) => crate::out::print(text.as_bytes()),
         Err(e) => {
             ereport!("hexcavator linkerlog: {e}");
@@ -272,7 +272,10 @@ fn diff(log: &LinkerLog, base: &LinkerLog, options: &Options) -> String {
     out
 }
 
-pub(crate) fn report(options: &Options) -> Result<String, String> {
+pub(crate) fn report(
+    options: &Options,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<String, String> {
     let log = read_log(&options.log)?;
     if let Some(base) = &options.base {
         let base = read_log(base)?;
@@ -299,7 +302,7 @@ pub(crate) fn report(options: &Options) -> Result<String, String> {
         return Ok(out);
     }
     if let Some(image_path) = &options.image {
-        return largest_members(&log, image_path, options.pdb.as_deref(), options);
+        return largest_members(&log, image_path, options.pdb.as_deref(), options, slice);
     }
     // A summary.
     let by_library = log.members_by_library();
@@ -455,10 +458,11 @@ fn largest_members(
     image_path: &Path,
     pdb: Option<&Path>,
     options: &Options,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<String, String> {
     // (Of any format, with its debug information, as every command opens
     // one.)
-    let opened = turbonop_program::Opened::open(image_path, pdb)?;
+    let opened = turbonop_program::Opened::open_with(image_path, pdb, slice)?;
     let program = opened.program()?;
     let model = program.model()?;
     let members = Members::of(log);

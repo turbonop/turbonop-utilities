@@ -485,7 +485,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
 
 /// `-budget`: checks the image (and its growth from the base) against a
 /// budget's rules.
-fn check_budget(options: &Options, path: &Path, out: &mut impl Write) -> Result<(), String> {
+fn check_budget(
+    options: &Options,
+    path: &Path,
+    out: &mut impl Write,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<(), String> {
     use turbonop_size::budget::{Budget, Totals, report};
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let budget = Budget::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -516,7 +521,7 @@ fn check_budget(options: &Options, path: &Path, out: &mut impl Write) -> Result<
         } else {
             list.clone()
         };
-        let maps = maps_of(image, pdb, map, debug, &sources, options.stripped)?;
+        let maps = maps_of(image, pdb, map, debug, &sources, options.stripped, slice)?;
         let whole = Rollup::of_sources(&maps, &[0]);
         let mut t = Totals {
             file: whole.file,
@@ -604,7 +609,7 @@ enum Style {
 /// file, base vm]`, every one (the unchanged too, whose base sizes its
 /// groups' need), and the totals' changes and base sizes (`"old_file"`,
 /// `"old_vm"`).
-fn size_table(options: &Options) -> Result<String, String> {
+fn size_table(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     let path = &options.image;
     let data = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let pe = data.starts_with(b"MZ") || is_object_input(&data);
@@ -632,7 +637,7 @@ fn size_table(options: &Options) -> Result<String, String> {
                    map: Option<&Path>,
                    debug: Option<&Path>|
      -> Result<Rows, String> {
-        let maps = maps_of(path, pdb, map, debug, &sources, options.stripped)?;
+        let maps = maps_of(path, pdb, map, debug, &sources, options.stripped, slice)?;
         Ok(turbonop_size::rollup::table(&maps)
             .into_iter()
             .map(|(labels, f, v)| {
@@ -782,13 +787,13 @@ fn size_table(options: &Options) -> Result<String, String> {
 /// For ELF, Mach-O, and WebAssembly, the `symbols` and `rawsymbols`
 /// sources' labels where they start together; for a PE image, the
 /// decorated public symbol at each function's or datum's address.
-fn mangled_names(options: &Options) -> Result<String, String> {
+fn mangled_names(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     use std::collections::HashMap;
     let path = &options.image;
     let data = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut pairs: Vec<(String, String)> = Vec::new();
     if data.starts_with(b"MZ") {
-        let opened = turbonop_program::Opened::open(path, options.pdb.as_deref())?;
+        let opened = turbonop_program::Opened::open_with(path, options.pdb.as_deref(), slice)?;
         let program = opened.program()?;
         let mut decorated: HashMap<u64, String> = HashMap::new();
         if let Ok(list) = program.debug.symbols() {
@@ -817,6 +822,7 @@ fn mangled_names(options: &Options) -> Result<String, String> {
             options.debug_file.as_deref(),
             &[Source::Symbols, Source::RawSymbols],
             false,
+            slice,
         )?;
         let shown = &maps.sources[0].1.vm;
         let raw = &maps.sources[1].1.vm;
@@ -850,9 +856,13 @@ fn mangled_names(options: &Options) -> Result<String, String> {
 /// name as the
 /// symbols give it, or without its parameters if just one has it; else, in
 /// an ELF or Mach-O image, as -disassemble finds it).
-fn definition(options: &Options, name: &str) -> Result<String, String> {
+fn definition(
+    options: &Options,
+    name: &str,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<String, String> {
     let path = &options.image;
-    let opened = turbonop_program::Opened::open(path, options.pdb.as_deref())?;
+    let opened = turbonop_program::Opened::open_with(path, options.pdb.as_deref(), slice)?;
     let program = opened.program()?;
     let syms = program.symbols()?;
     let live = || {
@@ -881,9 +891,10 @@ fn definition(options: &Options, name: &str) -> Result<String, String> {
     }
     let (addr, _) = addr.ok_or_else(|| format!("no function '{name}'"))?;
     let files = [path.as_path()];
-    let lines =
-        turbonop_program::cache::remember(&files, "source lines", || program.debug.source_lines())
-            .map_err(|e| e.to_string())?;
+    let lines = turbonop_program::cache::remember(&files, slice, "source lines", || {
+        program.debug.source_lines()
+    })
+    .map_err(|e| e.to_string())?;
     let i = lines.spans.partition_point(|s| s.addr <= addr);
     let span = i
         .checked_sub(1)
@@ -934,11 +945,16 @@ fn definition(options: &Options, name: &str) -> Result<String, String> {
 /// `-disassemble <a> -compare <b>`: the two functions' code, line by line,
 /// without their addresses: what is the same and what differs, and the
 /// share of lines alike.
-fn compare_functions(options: &Options, a: &str, b: &str) -> Result<String, String> {
+fn compare_functions(
+    options: &Options,
+    a: &str,
+    b: &str,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<String, String> {
     let pdb = options.pdb.as_deref();
     let (one, two) = (
-        disassemble(&options.image, a, pdb, Style::Bloaty)?,
-        disassemble(&options.image, b, pdb, Style::Bloaty)?,
+        disassemble(&options.image, a, pdb, Style::Bloaty, slice)?,
+        disassemble(&options.image, b, pdb, Style::Bloaty, slice)?,
     );
     // The name (the listing's first line), and the instructions without
     // their addresses (their labels kept: branches name them, not
@@ -1014,6 +1030,7 @@ fn disassemble(
     function: &str,
     pdb: Option<&Path>,
     style: Style,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<String, String> {
     let data = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if turbonop_size::wasm::is_wasm_input(&data) {
@@ -1039,7 +1056,7 @@ fn disassemble(
         });
     }
     if data.starts_with(b"MZ") {
-        return pe_listing(path, &data, function, pdb, style);
+        return pe_listing(path, &data, function, pdb, style, slice);
     }
     let f = if turbonop_size::macho::is_macho_input(&data) {
         turbonop_size::macho::function(&data, function)
@@ -1052,7 +1069,7 @@ fn disassemble(
     if style == Style::Json {
         // With its source lines and variables, as a PE image's, if its
         // debug information is found.
-        if let Ok(opened) = turbonop_program::Opened::open(path, pdb)
+        if let Ok(opened) = turbonop_program::Opened::open_with(path, pdb, slice)
             && let Ok(program) = opened.program()
         {
             let compiland = program.symbols().ok().and_then(|syms| {
@@ -1226,11 +1243,12 @@ fn pe_listing(
     function: &str,
     pdb: Option<&Path>,
     style: Style,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<String, String> {
     use turbonop_coff::Machine;
     use turbonop_size::disasm::{Arch, Function};
     use turbonop_size::symbols::SymbolKind;
-    let image = Image::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
+    let image = Image::parse_with(data, slice).map_err(|e| format!("{}: {e}", path.display()))?;
     let file = image
         .pe()
         .ok_or_else(|| format!("{}: not a PE image", path.display()))?;
@@ -1246,7 +1264,7 @@ fn pe_listing(
             ));
         }
     };
-    let opened = turbonop_program::Opened::open(path, pdb)?;
+    let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
     let program = opened.program()?;
     let syms = program.symbols()?;
     let code = |k: SymbolKind| {
@@ -1363,7 +1381,7 @@ fn variables_json(vars: &[turbonop_program::variables::Variable]) -> serde_json:
     )
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let options = match parse(args) {
         Ok(o) => o,
         Err(e) => {
@@ -1371,7 +1389,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match analyze(&options) {
+    match analyze(&options, slice) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             ereport!("hexcavator size: {e}");
@@ -1404,6 +1422,7 @@ fn rollup_of(
     map: Option<&Path>,
     debug_file: Option<&Path>,
     options: &Options,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<Rollup, String> {
     let maps = maps_of(
         path,
@@ -1412,6 +1431,7 @@ fn rollup_of(
         debug_file,
         &options.sources,
         options.stripped,
+        slice,
     )?;
     Ok(finish_rollup(
         maps,
@@ -1461,6 +1481,7 @@ pub(crate) fn maps_of(
     debug_file: Option<&Path>,
     sources: &[Source],
     stripped: bool,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<std::sync::Arc<turbonop_size::sources::Maps>, String> {
     let mut files = vec![path];
     files.extend(pdb);
@@ -1474,18 +1495,23 @@ pub(crate) fn maps_of(
     );
     if stripped {
         // (The whole file's maps, kept too, less what a strip removes.)
-        return turbonop_program::cache::remember(&files, &format!("{what} stripped"), || {
-            let whole = maps_of(path, pdb, map, debug_file, sources, false)?;
-            let data = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let mut maps = std::sync::Arc::unwrap_or_clone(whole);
-            maps.strip(&turbonop_size::strip::ranges(&data));
-            Ok(maps)
-        });
+        return turbonop_program::cache::remember(
+            &files,
+            slice,
+            &format!("{what} stripped"),
+            || {
+                let whole = maps_of(path, pdb, map, debug_file, sources, false, slice)?;
+                let data = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let mut maps = std::sync::Arc::unwrap_or_clone(whole);
+                maps.strip(&turbonop_size::strip::ranges(&data));
+                Ok(maps)
+            },
+        );
     }
-    turbonop_program::cache::remember(&files, &what, || {
+    turbonop_program::cache::remember(&files, slice, &what, || {
         // (Crates are full symbols, relabeled.)
         let built = turbonop_size::sources::built_as(sources);
-        let mut maps = build_maps(path, pdb, map, debug_file, &built)?;
+        let mut maps = build_maps(path, pdb, map, debug_file, &built, slice)?;
         turbonop_size::sources::label_crates(&mut maps, sources);
         Ok(maps)
     })
@@ -1497,6 +1523,7 @@ fn build_maps(
     map: Option<&Path>,
     debug_file: Option<&Path>,
     sources: &[Source],
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<turbonop_size::sources::Maps, String> {
     let show = |p: &Path| p.display().to_string();
     let image_map = Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
@@ -1530,7 +1557,7 @@ fn build_maps(
     if turbonop_size::macho::is_macho_input(&image_map) {
         let debug = match debug_file {
             Some(_) => debug_map(debug_file)?,
-            None => found_debug(path, &image_map),
+            None => found_debug(path, &image_map, slice),
         };
         let mut maps = turbonop_size::macho::maps_with_debug(
             &image_map,
@@ -1543,7 +1570,7 @@ fn build_maps(
         // libraries.)
         if map.is_none()
             && sources.contains(&Source::Libraries)
-            && let Ok(opened) = turbonop_program::Opened::open(path, debug_file)
+            && let Ok(opened) = turbonop_program::Opened::open_with(path, debug_file, slice)
             && opened.is_debug_map()
             && let Ok(program) = opened.program()
             && let Ok(model) = program.model()
@@ -1557,7 +1584,7 @@ fn build_maps(
     if turbonop_size::elf::is_elf_input(&image_map) {
         let debug = match debug_file {
             Some(_) => debug_map(debug_file)?,
-            None => found_debug(path, &image_map),
+            None => found_debug(path, &image_map, slice),
         };
         let mut maps =
             turbonop_size::elf::maps_with_debug(&image_map, &file_name, sources, debug.as_deref())
@@ -1571,7 +1598,7 @@ fn build_maps(
             .map_err(|e| format!("{}: {e}", show(path)))?;
         return Ok(maps);
     }
-    let image = Image::parse(&image_map).map_err(|e| format!("{}: {e}", show(path)))?;
+    let image = Image::parse_with(&image_map, slice).map_err(|e| format!("{}: {e}", show(path)))?;
     let maps = if let Some(map) = map {
         let (model, syms) = map_model(&image, map)?;
         let inputs = sources::Inputs {
@@ -1582,7 +1609,7 @@ fn build_maps(
         };
         sources::maps(&image, inputs, sources)
     } else if sources.iter().any(|s| s.needs_debug_info()) {
-        let opened = turbonop_program::Opened::open(path, pdb)?;
+        let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
         let program = opened.program()?;
         let model = program.model()?;
         let syms: &[symbols::Symbol] = if sources.iter().any(|s| s.is_symbols()) {
@@ -1711,9 +1738,9 @@ fn unix_map(maps: &mut turbonop_size::sources::Maps, map: Option<&Path>) -> Resu
 /// as every command finds it (see `turbonop_program::find_debug`): none
 /// if the image has its own DWARF, or none is found (its symbol table
 /// then serves).
-fn found_debug(path: &Path, data: &[u8]) -> Option<Mmap> {
-    let image = Image::parse(data).ok()?;
-    let (found, map) = turbonop_program::find_debug(path, &image, None).ok()?;
+fn found_debug(path: &Path, data: &[u8], slice: turbonop_macho::SliceChoice) -> Option<Mmap> {
+    let image = Image::parse_with(data, slice).ok()?;
+    let (found, map) = turbonop_program::find_debug(path, &image, None, slice).ok()?;
     (found != path).then_some(map)
 }
 
@@ -1733,12 +1760,16 @@ pub(crate) fn is_object_input(data: &[u8]) -> bool {
 
 /// The format of the image at `path` (none for an archive, a universal
 /// Mach-O file, or what isn't an image).
-fn image_format(path: &Path) -> Option<turbonop_image::Format> {
+fn image_format(path: &Path, slice: turbonop_macho::SliceChoice) -> Option<turbonop_image::Format> {
     let data = Mmap::open(path).ok()?;
-    Image::parse(&data).ok().map(|i| i.format())
+    Image::parse_with(&data, slice).ok().map(|i| i.format())
 }
 
-fn bloaty(options: &Options, out: &mut impl Write) -> Result<(), String> {
+fn bloaty(
+    options: &Options,
+    out: &mut impl Write,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<(), String> {
     let debug_file = options
         .debug_file
         .clone()
@@ -1749,10 +1780,11 @@ fn bloaty(options: &Options, out: &mut impl Write) -> Result<(), String> {
         options.map.as_deref(),
         debug_file.as_deref(),
         options,
+        slice,
     )?;
     // More images: summed (each finds its own debug information).
     for more in &options.more {
-        add_image(&mut rollup, more, options)?;
+        add_image(&mut rollup, more, options, slice)?;
     }
     let base = match &options.base {
         Some(b) => {
@@ -1766,9 +1798,10 @@ fn bloaty(options: &Options, out: &mut impl Write) -> Result<(), String> {
                     .or_else(|| source_map_option(b, &options.source_maps))
                     .as_deref(),
                 options,
+                slice,
             )?;
             for more in &options.more_bases {
-                add_image(&mut r, more, options)?;
+                add_image(&mut r, more, options, slice)?;
             }
             Some(r)
         }
@@ -1784,6 +1817,7 @@ fn bloaty(options: &Options, out: &mut impl Write) -> Result<(), String> {
             debug_file.as_deref(),
             &options.sources,
             options.stripped,
+            slice,
         )?;
         let mut text = String::new();
         explain(&maps, &options.source_names, options, &mut text);
@@ -1802,7 +1836,7 @@ fn bloaty(options: &Options, out: &mut impl Write) -> Result<(), String> {
     let formats: Vec<Option<turbonop_image::Format>> = std::iter::once(&options.image)
         .chain(&options.more)
         .chain(&options.base)
-        .map(|p| image_format(p))
+        .map(|p| image_format(p, slice))
         .collect();
     report.format = formats
         .first()
@@ -1883,7 +1917,12 @@ fn explain(
 
 /// Adds the image at `path` to `rollup` (one of several given), with its
 /// own debug information.
-fn add_image(rollup: &mut Rollup, path: &Path, options: &Options) -> Result<(), String> {
+fn add_image(
+    rollup: &mut Rollup,
+    path: &Path,
+    options: &Options,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<(), String> {
     let debug = source_map_option(path, &options.source_maps);
     let maps = maps_of(
         path,
@@ -1892,6 +1931,7 @@ fn add_image(rollup: &mut Rollup, path: &Path, options: &Options) -> Result<(), 
         debug.as_deref(),
         &options.sources,
         options.stripped,
+        slice,
     )?;
     let maps = customized(maps, &options.customs);
     rollup.add_maps_filtered(&maps, options.source_filter.as_ref());
@@ -1909,7 +1949,7 @@ fn finish(result: io::Result<()>) -> Result<(), String> {
     })
 }
 
-fn analyze(options: &Options) -> Result<(), String> {
+fn analyze(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<(), String> {
     if options.version {
         return finish(writeln!(
             crate::out::stdout(),
@@ -1927,22 +1967,22 @@ fn analyze(options: &Options) -> Result<(), String> {
     }
     if let Some(budget) = &options.budget {
         let mut out = crate::out::stdout();
-        return check_budget(options, budget, &mut out);
+        return check_budget(options, budget, &mut out, slice);
     }
     if options.table {
-        let text = size_table(options)?;
+        let text = size_table(options, slice)?;
         return finish(crate::out::stdout().write_all(text.as_bytes()));
     }
     if options.mangled {
-        let text = mangled_names(options)?;
+        let text = mangled_names(options, slice)?;
         return finish(crate::out::stdout().write_all(text.as_bytes()));
     }
     if let Some(name) = &options.definition {
-        let text = definition(options, name)?;
+        let text = definition(options, name, slice)?;
         return finish(crate::out::stdout().write_all(text.as_bytes()));
     }
     if let (Some(function), Some(other)) = (&options.disassemble, &options.compare) {
-        let text = compare_functions(options, function, other)?;
+        let text = compare_functions(options, function, other, slice)?;
         return finish(crate::out::stdout().write_all(text.as_bytes()));
     }
     if let Some(function) = &options.disassemble {
@@ -1953,7 +1993,13 @@ fn analyze(options: &Options) -> Result<(), String> {
         } else {
             Style::Bloaty
         };
-        let text = disassemble(&options.image, function, options.pdb.as_deref(), style)?;
+        let text = disassemble(
+            &options.image,
+            function,
+            options.pdb.as_deref(),
+            style,
+            slice,
+        )?;
         return finish(crate::out::stdout().write_all(text.as_bytes()));
     }
     // A linked image of any format is reported by its sections, COFF
@@ -1964,7 +2010,7 @@ fn analyze(options: &Options) -> Result<(), String> {
     let wants_model = options.sizebench || options.findings;
     let debug_option = options.pdb.as_deref().or(options.debug_file.as_deref());
     let opened = if options.sources.is_empty() {
-        default_program(options, debug_option, wants_model)?
+        default_program(options, debug_option, wants_model, slice)?
     } else {
         None
     };
@@ -1982,7 +2028,7 @@ fn analyze(options: &Options) -> Result<(), String> {
             options
         };
         let mut out = io::BufWriter::new(crate::out::stdout());
-        return match bloaty(options, &mut out) {
+        return match bloaty(options, &mut out, slice) {
             Ok(()) => finish(out.flush()),
             Err(e) if e.contains("Broken pipe") || e.contains("pipe is being closed") => Ok(()),
             Err(e) => Err(e),
@@ -1991,7 +2037,7 @@ fn analyze(options: &Options) -> Result<(), String> {
     let path = &options.image;
     let show = |p: &Path| p.display().to_string();
     let image_map = Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
-    let image = Image::parse(&image_map).map_err(|e| format!("{}: {e}", show(path)))?;
+    let image = Image::parse_with(&image_map, slice).map_err(|e| format!("{}: {e}", show(path)))?;
     if let Some(map_path) = &options.map {
         if options.findings {
             return Err("-findings needs the image's PDB, not its map".into());
@@ -2037,7 +2083,7 @@ fn analyze(options: &Options) -> Result<(), String> {
         };
         if let Some(base_path) = &options.base {
             let base_opened =
-                turbonop_program::Opened::open(base_path, options.base_pdb.as_deref())?;
+                turbonop_program::Opened::open_with(base_path, options.base_pdb.as_deref(), slice)?;
             let base = base_opened.program()?;
             let (base_image, base_debug) = (&base.image, &base.debug);
             let base_syms = base.symbols()?;
@@ -2105,12 +2151,13 @@ fn default_program(
     options: &Options,
     debug: Option<&Path>,
     wants_model: bool,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<Option<Option<turbonop_program::Opened>>, String> {
     let path = &options.image;
     let show = || path.display().to_string();
     let map = Mmap::open(path).map_err(|e| format!("{}: {e}", show()))?;
     let linked = !is_object_input(&map)
-        && Image::parse(&map).is_ok_and(|i| i.kind() == turbonop_image::Kind::Linked);
+        && Image::parse_with(&map, slice).is_ok_and(|i| i.kind() == turbonop_image::Kind::Linked);
     if !linked {
         if wants_model {
             return Err(format!(
@@ -2120,7 +2167,7 @@ fn default_program(
         }
         return Ok(None);
     }
-    let pe = Image::parse(&map).is_ok_and(|i| i.coff().is_some());
+    let pe = Image::parse_with(&map, slice).is_ok_and(|i| i.coff().is_some());
     if options.map.is_some() {
         // (A PE image's map is a model; a Unix linker's labels the data
         // sources.)
@@ -2134,7 +2181,7 @@ fn default_program(
         };
     }
     let wasm = turbonop_size::wasm::is_wasm_input(&map);
-    match turbonop_program::Opened::open(path, debug) {
+    match turbonop_program::Opened::open_with(path, debug, slice) {
         Ok(opened) => Ok(Some(Some(opened))),
         // Without debug information: its data sources, which its own
         // structures and symbols label.

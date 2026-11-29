@@ -46,7 +46,7 @@ struct Options {
     files: Vec<String>,
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let mut o = Options::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -75,7 +75,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut all = Vec::new();
     let mut text = String::new();
     for f in &o.files {
-        match check(f, &o) {
+        match check(f, &o, slice) {
             Ok(report) => {
                 if o.json {
                     all.push(report.json());
@@ -183,9 +183,10 @@ pub struct Report {
     pub audit_note: Option<String>,
 }
 
-fn check(path: &str, o: &Options) -> Result<Report, String> {
+fn check(path: &str, o: &Options, slice: turbonop_macho::SliceChoice) -> Result<Report, String> {
     let map = Mmap::open(path).map_err(|e| format!("{path}: {e}"))?;
-    let image = turbonop_image::Image::parse(&map).map_err(|e| format!("{path}: {e}"))?;
+    let image =
+        turbonop_image::Image::parse_with(&map, slice).map_err(|e| format!("{path}: {e}"))?;
     let (format, checks) = match &image {
         turbonop_image::Image::Pe(pe) => ("pe", pe_checks(pe)),
         turbonop_image::Image::CoffObject(_) => (
@@ -205,7 +206,7 @@ fn check(path: &str, o: &Options) -> Result<Report, String> {
     };
     let (builds, linker, audit_note) = if o.audit {
         let mut linker = image_record(&image);
-        match audit(path, o.pdb.as_deref()) {
+        match audit(path, o.pdb.as_deref(), slice) {
             Ok((b, l)) => {
                 linker.extend(l);
                 (Some(b), linker, None)
@@ -1110,8 +1111,12 @@ fn entitlements(m: &turbonop_macho_image::ImageFile<'_>) -> String {
 /// (a PDB's modules: S_COMPILE3, and the command line S_BUILDINFO names;
 /// DWARF's units, a dSYM's or a debug map's objects', split units'
 /// too), and a PDB's record of the link (`S_ENVBLOCK`).
-fn audit(path: &str, debug: Option<&str>) -> Result<(Vec<Build>, Environment), String> {
-    let opened = turbonop_program::Opened::open(Path::new(path), debug.map(Path::new))
+fn audit(
+    path: &str,
+    debug: Option<&str>,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<(Vec<Build>, Environment), String> {
+    let opened = turbonop_program::Opened::open_with(Path::new(path), debug.map(Path::new), slice)
         .map_err(|e| e.to_string())?;
     let info = opened.debug_info().map_err(|e| e.to_string())?;
     if let Some(p) = info.pdb() {

@@ -214,9 +214,10 @@ limitations under the License.
 
 ============================================================================
 hexcavator, turbonop-archive, turbonop-arm64, turbonop-bitcode,
-turbonop-demangle, turbonop-dwarf, turbonop-elf, turbonop-loongarch,
-turbonop-mips, turbonop-powerpc, turbonop-riscv, turbonop-x86: derived in
-part from the LLVM Project (Apache-2.0 WITH LLVM-exception)
+turbonop-coff, turbonop-demangle, turbonop-dwarf, turbonop-elf,
+turbonop-loongarch, turbonop-macho, turbonop-mips, turbonop-powerpc,
+turbonop-riscv, turbonop-x86: derived in part from the LLVM Project
+(Apache-2.0 WITH LLVM-exception)
 ============================================================================
 
 ==============================================================================

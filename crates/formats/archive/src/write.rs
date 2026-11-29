@@ -378,17 +378,30 @@ pub struct Index<'a> {
     pub member_list: Option<Vec<Option<u32>>>,
 }
 
+/// Sorts positions by a total order (a [`Layout::new_sorting`] caller's
+/// sort, which may split the work across threads: any sort gives the same
+/// result, as no two positions compare equal).
+pub type Sorter<'s> =
+    &'s dyn Fn(&mut Vec<u32>, &(dyn Fn(&u32, &u32) -> core::cmp::Ordering + Sync));
+
 /// The positions of `names` sorted by name, ties in their order.
-fn sorted_order<'n>(names: impl Iterator<Item = &'n [u8]>) -> Vec<u32> {
+fn sorted_order<'n>(names: impl Iterator<Item = &'n [u8]>, sort: Sorter<'_>) -> Vec<u32> {
     let names: Vec<&[u8]> = names.collect();
     // (Positions are below 2^32: a symbol table's count is 32-bit.)
     let mut order: Vec<u32> = (0..u32::try_from(names.len()).unwrap_or(u32::MAX)).collect();
-    order.sort_unstable_by(|&a, &b| {
+    sort(&mut order, &|&a, &b| {
         names[a as usize]
             .cmp(names[b as usize])
             .then_with(|| a.cmp(&b))
     });
     order
+}
+
+/// [`sorted_order`]'s sort on one thread. (A `Vec`, as a [`Sorter`]
+/// takes: a parallel sort splits and merges it.)
+#[allow(clippy::ptr_arg)]
+fn sort_here(v: &mut Vec<u32>, cmp: &(dyn Fn(&u32, &u32) -> core::cmp::Ordering + Sync)) {
+    v.sort_unstable_by(cmp);
 }
 
 /// A hash of a symbol's name, for [`one_of_each`]'s table: eight bytes at a
@@ -645,6 +658,19 @@ impl<'a> Layout<'a> {
         conventions: impl Into<Conventions>,
         limit: SizeLimit,
     ) -> Result<Self, WriteError> {
+        Self::new_sorting(members, index, conventions, limit, &sort_here)
+    }
+
+    /// [`Layout::new`], the index's names sorted (for the second linker
+    /// member and `/<ECSYMBOLS>/`) by `sort`: a caller with threads can
+    /// split the sort across them. The layout is the same.
+    pub fn new_sorting(
+        members: &[MemberHeader<'a>],
+        index: &Index<'_>,
+        conventions: impl Into<Conventions>,
+        limit: SizeLimit,
+        sort: Sorter<'_>,
+    ) -> Result<Self, WriteError> {
         let conventions = conventions.into();
         if members.len() > MAX_MEMBERS {
             return Err(WriteError::TooManyMembers {
@@ -797,7 +823,7 @@ impl<'a> Layout<'a> {
             body.extend_from_slice(&m.map_or(0, offset).to_le_bytes());
         }
         body.extend_from_slice(&u32_len(n).to_le_bytes());
-        let order = sorted_order(index.symbols.iter().map(|s| &*s.name));
+        let order = sorted_order(index.symbols.iter().map(|s| &*s.name), sort);
         for &i in &order {
             let number = numbers[index.symbols[i as usize].member as usize];
             body.extend_from_slice(&number.to_le_bytes());
@@ -820,7 +846,7 @@ impl<'a> Layout<'a> {
         if let Some(ec) = &index.ec_symbols {
             body.clear();
             body.extend_from_slice(&u32_len(ec.len()).to_le_bytes());
-            let order = sorted_order(ec.iter().map(|s| &*s.name));
+            let order = sorted_order(ec.iter().map(|s| &*s.name), sort);
             for &i in &order {
                 let number = numbers[ec[i as usize].member as usize];
                 body.extend_from_slice(&number.to_le_bytes());

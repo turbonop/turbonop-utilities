@@ -281,6 +281,7 @@ const READ_MIN: usize = 64 << 10;
 /// straight into the view (the kernel's copy from the file cache: the
 /// input's mapping is never faulted in); the rest are copied.
 #[cfg(windows)]
+#[allow(clippy::cast_possible_truncation)] // offsets within a view, which is in memory
 fn write_mapped(
     out: &mut turbonop_mmap::Output,
     pieces: &[&[u8]],

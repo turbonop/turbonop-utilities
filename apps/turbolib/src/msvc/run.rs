@@ -776,11 +776,18 @@ fn build(
             let symbols = member_symbol_lists(flavor, ec, &finals).map_err(|d| {
                 Attempt::Unusable(format!("the folded library can't be laid out: {}", d.text))
             })?;
-            let originals = (guard || settings.verify != Verify::Off).then(|| {
-                unfolded_symbols(flavor, ec, folded, &finals, &symbols, &unfolded)
-                    .map(|s| original_of(flavor, style, ec, &unfolded, s))
-            });
-            let layout = layout_of(flavor, style, ec, &finals, symbols).map_err(|d| {
+            let original_symbols = (guard || settings.verify != Verify::Off)
+                .then(|| unfolded_symbols(flavor, ec, folded, &finals, &symbols, &unfolded));
+            // The two layouts at once (each sorts its index on the threads
+            // the other leaves).
+            let (originals, layout) = turbonop_par::join(
+                || {
+                    original_symbols
+                        .map(|s| s.map(|s| original_of(flavor, style, ec, &unfolded, s)))
+                },
+                || layout_of(flavor, style, ec, &finals, symbols),
+            );
+            let layout = layout.map_err(|d| {
                 Attempt::Unusable(format!("the folded library can't be laid out: {}", d.text))
             })?;
             // (An unfolded library too large for its format can't be written:
@@ -1281,7 +1288,13 @@ fn original_of<'d>(
     symbols: Vec<MemberSymbols<'d>>,
 ) -> Original<'d> {
     let index = library::index(flavor, symbols, ec);
-    match Layout::new(&headers(finals), &index, style, SizeLimit::FourGiB) {
+    match Layout::new_sorting(
+        &headers(finals),
+        &index,
+        style,
+        SizeLimit::FourGiB,
+        &par_sort,
+    ) {
         Ok(l) => Original::LaidOut(l),
         Err(e) => {
             let size = match e {
@@ -1296,6 +1309,11 @@ fn original_of<'d>(
             }
         }
     }
+}
+
+/// The index's sort for the archive writer, on every thread.
+fn par_sort(v: &mut Vec<u32>, cmp: &(dyn Fn(&u32, &u32) -> std::cmp::Ordering + Sync)) {
+    turbonop_par::sort_by(v, cmp);
 }
 
 /// `finals`' archive headers.
@@ -1319,8 +1337,14 @@ fn layout_of<'d>(
     symbols: Vec<MemberSymbols<'d>>,
 ) -> Result<Layout<'d>, Diag> {
     let index = library::index(flavor, symbols, ec);
-    Layout::new(&headers(finals), &index, style, SizeLimit::FourGiB)
-        .map_err(|e| write_error(flavor, &e))
+    Layout::new_sorting(
+        &headers(finals),
+        &index,
+        style,
+        SizeLimit::FourGiB,
+        &par_sort,
+    )
+    .map_err(|e| write_error(flavor, &e))
 }
 
 /// The self-check's options: the modes folding used.

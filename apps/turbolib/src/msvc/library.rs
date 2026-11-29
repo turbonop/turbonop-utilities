@@ -302,13 +302,99 @@ pub fn duplicate_warnings(strong: &[Vec<&[u8]>], places: &[String]) -> Vec<Diag>
 }
 
 /// The index of `symbols` (each member's, in archive order).
-pub fn index<'d>(flavor: Flavor, symbols: Vec<MemberSymbols<'d>>, ec: bool) -> Index<'d> {
+pub fn index<'d>(flavor: Flavor, mut symbols: Vec<MemberSymbols<'d>>, ec: bool) -> Index<'d> {
+    // lib.exe's index lists each member's symbols sorted by name, which
+    // `Index::build` does member by member: sorted here first, on every
+    // thread (the same stable sort, so the same order; sorted already, its
+    // sort is a pass).
+    if tool(flavor) == Tool::LibExe {
+        turbonop_par::for_each_chunk_mut(&mut symbols, 1, |part| {
+            for s in part {
+                s.symbols.sort_by(|a, b| a.name.cmp(&b.name));
+            }
+        });
+    }
+    one_of_each(&mut symbols, tool(flavor) == Tool::LibExe);
     Index::build(
         // Member numbers fit: the writer refuses more than 65,535 members.
         (0u32..).zip(symbols),
         tool(flavor),
         ec,
     )
+}
+
+/// Leaves each name in the members' symbols (not their EC symbols) once,
+/// as `Index::build` would keep it: its first definition, or with
+/// `lib.exe`, the first that isn't a common symbol (a common symbol is
+/// superseded by any later definition: the last of them, if all are). The
+/// work split across the threads by the names' hashes; `Index::build` then
+/// meets each name once. (A library of many objects that each define the
+/// same inline functions lists millions of names for an index of some
+/// thousands: one thread took 0.13 s for clangSema.lib's.)
+#[allow(clippy::cast_possible_truncation)] // positions below 2^32; shards below the threads
+fn one_of_each(members: &mut [MemberSymbols<'_>], lib_exe: bool) {
+    let total: usize = members.iter().map(|m| m.symbols.len()).sum();
+    let shards = turbonop_par::threads();
+    if total < 1 << 16 || shards < 2 {
+        return;
+    }
+    // Each name's shard: from its hash's middle bits (the maps use the
+    // low bits for buckets and the top ones for tags).
+    let state = turbonop_hash::State::default();
+    let hashes: Vec<Vec<u32>> = turbonop_par::map(members, 1, |m| {
+        m.symbols
+            .iter()
+            .map(|s| {
+                use std::hash::BuildHasher;
+                let middle = (state.hash_one(&*s.name) >> 24) & 0xFFFF_FFFF;
+                // (Below `shards`, which is a thread count.)
+                ((middle * shards as u64) >> 32) as u32
+            })
+            .collect()
+    });
+    let winners: Vec<Vec<(u32, u32)>> = {
+        let members = &*members;
+        let hashes = &hashes;
+        turbonop_par::map_range(shards, 1, |shard| {
+            let mut first: turbonop_hash::Map<&[u8], (u32, u32, bool)> =
+                turbonop_hash::map_with_capacity(total / shards / 8);
+            for (m, (member, hs)) in members.iter().zip(hashes).enumerate() {
+                for (k, (s, &h)) in member.symbols.iter().zip(hs).enumerate() {
+                    if h as usize != shard {
+                        continue;
+                    }
+                    // (Members and their symbols number below 2^32.)
+                    let at = (m as u32, k as u32, s.common);
+                    first
+                        .entry(&s.name)
+                        .and_modify(|w| {
+                            if lib_exe && w.2 {
+                                *w = at;
+                            }
+                        })
+                        .or_insert(at);
+                }
+            }
+            first.into_values().map(|(m, k, _)| (m, k)).collect()
+        })
+    };
+    drop(hashes);
+    let mut keep: Vec<Vec<bool>> = members
+        .iter()
+        .map(|m| vec![false; m.symbols.len()])
+        .collect();
+    for (m, k) in winners.into_iter().flatten() {
+        keep[m as usize][k as usize] = true;
+    }
+    let mut pairs: Vec<(&mut MemberSymbols<'_>, Vec<bool>)> =
+        members.iter_mut().zip(keep).collect();
+    turbonop_par::for_each_chunk_mut(&mut pairs, 1, |part| {
+        for (m, keep) in part {
+            let mut flags = keep.iter();
+            m.symbols
+                .retain(|_| *flags.next().expect("a flag a symbol"));
+        }
+    });
 }
 
 #[cfg(test)]

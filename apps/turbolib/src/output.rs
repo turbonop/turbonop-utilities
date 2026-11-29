@@ -513,6 +513,16 @@ impl Temp {
             .expect("a Temp's path until it replaces")
     }
 
+    /// Puts the written library in `path`'s place, tried once: given back
+    /// if that fails (it is then still beside the output).
+    pub fn replace_once(mut self, path: &Path) -> Result<(), Temp> {
+        let from = self.path.take().expect("replaced once");
+        match std::fs::rename(&from, path) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(Temp { path: Some(from) }),
+        }
+    }
+
     /// Puts the written library in `path`'s place. Another process holding
     /// the output open (a virus scanner, a linker, an editor) makes the
     /// rename fail for a moment: it is tried again for up to `RETRY`.

@@ -142,6 +142,7 @@ fn the_fixtures() {
             lib_path: None,
             turbolib_options: None,
             cwd: dir.clone(),
+            ends_after: false,
         };
         let o = run(flavor, &words, &env);
         assert_eq!(o.exit, 0, "{name}: {}{}", o.stdout, o.stderr);

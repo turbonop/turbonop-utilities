@@ -41,6 +41,7 @@ fn env_in(cwd: &Path) -> Env {
         lib_path: None,
         turbolib_options: None,
         cwd: cwd.to_path_buf(),
+        ends_after: false,
     }
 }
 
@@ -655,6 +656,44 @@ fn long_and_non_ascii_paths_and_the_output_as_an_input() {
     assert!(names.iter().any(|n| n.starts_with("turbolib")), "{names:?}");
     assert!(temps_left(&deep).is_empty(), "{:?}", temps_left(&deep));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// In a process that ends with the run (`ends_after`), the output takes
+/// its place before the inputs are let go; an output that is one of the
+/// inputs (`lib x.lib c.obj`), after: both written, folded or not, and no
+/// file left beside them. (The inputs of the first kind stay mapped in
+/// this test process: its directory isn't removed.)
+#[test]
+fn a_run_that_ends_the_process_replaces_outputs_and_inputs() {
+    let dir = loose_dir("ends-after");
+    let env = |options: &str| {
+        let mut e = env_in(&dir);
+        e.turbolib_options = Some(options.to_string());
+        e.ends_after = true;
+        e
+    };
+    let folding = "--fold=identical --precomp=library --strict";
+    for options in ["--fold=none", folding] {
+        let o = run(
+            Flavor::Lib,
+            &w(&["/nologo", "/Brepro", "/OUT:x.lib", "a.obj", "b.obj"]),
+            &env(options),
+        );
+        assert_eq!(o.exit, 0, "{o:?}");
+        let o = run(
+            Flavor::Lib,
+            &w(&["/nologo", "/Brepro", "x.lib", "c.obj"]),
+            &env(options),
+        );
+        assert_eq!(o.exit, 0, "{o:?}");
+        let data = std::fs::read(dir.join("x.lib")).unwrap();
+        let archive = turbonop_archive::Archive::parse(&data).unwrap();
+        let names: Vec<String> = archive.files().map(|m| text(&m.name)).collect();
+        for m in ["a.obj", "b.obj", "c.obj"] {
+            assert!(names.iter().any(|n| n == m), "{options}: {names:?}");
+        }
+        assert!(temps_left(&dir).is_empty(), "{:?}", temps_left(&dir));
+    }
 }
 
 /// A library folded before, folded again with more members, and again

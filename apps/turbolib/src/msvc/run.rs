@@ -34,6 +34,10 @@ pub struct Env {
     pub turbolib_options: Option<String>,
     /// The current directory, against which relative paths are read.
     pub cwd: PathBuf,
+    /// Whether the process ends when the run does: what a run leaves
+    /// (the inputs' mappings, folding's results) is then let go by the
+    /// process's end rather than freed one by one.
+    pub ends_after: bool,
 }
 
 impl Env {
@@ -44,6 +48,7 @@ impl Env {
             lib_path: std::env::var("LIB").ok(),
             turbolib_options: std::env::var("TURBOLIB_OPTIONS").ok(),
             cwd: std::env::current_dir().unwrap_or_default(),
+            ends_after: true,
         }
     }
 }
@@ -388,9 +393,12 @@ fn build(
         return Ok(());
     }
     let mut clock = Clock::new();
-    let mut read = Vec::new();
-    for name in &opts.inputs {
-        match read_input(opts, env, name, flavor) {
+    // Opened and mapped on many threads (a library of hundreds of objects
+    // spends milliseconds in each open, the virus scanner's included); the
+    // first input in order that can't be is the one reported.
+    let mut read = Vec::with_capacity(opts.inputs.len());
+    for opened in turbonop_par::map(&opts.inputs, 8, |name| read_input(opts, env, name, flavor)) {
+        match opened {
             Ok(i) => read.push(i),
             Err(d) => return r.report(d),
         }
@@ -982,16 +990,39 @@ fn build(
         return Ok(());
     };
     // The inputs are mapped, and the output may be one of them (`lib
-    // x.lib a.obj` updates x.lib): let them go before the new file takes
-    // its place.
-    drop(unfolded);
-    drop(folded);
-    drop(members);
-    drop(members_of);
-    drop(archives);
-    drop(read);
-    if let Err(e) = temp.replace(&path) {
-        return cannot(r, &out, &e);
+    // x.lib a.obj` updates x.lib): then they are let go before the new
+    // file takes its place. Otherwise, in a process that ends now, the new
+    // file takes its place first, and what is left goes with the process
+    // (unmapping and freeing it one by one took 0.2 s for clangSema.lib).
+    // An output that is a mapped input can't be replaced (Windows refuses,
+    // at once), so one try says which it is.
+    let mut temp = Some(temp);
+    if env.ends_after
+        && let Some(t) = temp.take()
+        && let Err(t) = t.replace_once(&path)
+    {
+        temp = Some(t);
+    }
+    match temp {
+        None => {
+            std::mem::forget(unfolded);
+            std::mem::forget(folded);
+            std::mem::forget(members);
+            std::mem::forget(members_of);
+            std::mem::forget(archives);
+            std::mem::forget(read);
+        }
+        Some(temp) => {
+            drop(unfolded);
+            drop(folded);
+            drop(members);
+            drop(members_of);
+            drop(archives);
+            drop(read);
+            if let Err(e) = temp.replace(&path) {
+                return cannot(r, &out, &e);
+            }
+        }
     }
     clock.lap("write");
     if settings.stats {

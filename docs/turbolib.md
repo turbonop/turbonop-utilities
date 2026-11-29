@@ -1929,7 +1929,7 @@ folded.
 | Check | Result |
 |---|---|
 | `crates/formats/archive/tests/unix.rs`: the format specification's claims, with its stated bytes (headers, every dialect's tables and padding, the 1,344 ELF symbol cases, Mach-O's, GCC LTO's, COFF's, thin archives, `Contents::read` written back, damage) | 19 tests |
-| the personalities' own tests (`unix::tests` and each module's): parsing, response files, readers, listings, member order, MRI, thin archives | 37 tests |
+| the personalities' own tests (`unix::tests` and each module's): parsing, response files, readers, listings, member order, MRI, thin archives | 22 tests |
 | `tools/clean-room/ar/compare.py` (WSL): both evidence scripts run against the real tools and against turbolib (copies named `ar`, `ranlib`, `llvm-ar`), every observed value compared; then command lines run by GNU `ar` and turbolib in two copies of a directory of gcc-built objects, every file compared | 29 of 29 format experiments the same (E19, archives past 4 GiB, run apart with `--large`: the same), 89 of 89 command experiments passed by both, 5 of 5 scenarios the same |
 | the `defaults` tests (`src/defaults.rs`): the real tools' archives of `testdata/turbolib/defaults` remade without options | byte for byte |
 

@@ -61,59 +61,11 @@ pub use relocs::{
 };
 pub use turbonop_core::Endian;
 pub use turbonop_elf::Class;
+use turbonop_elf::{
+    FileKind, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility,
+    endian_from_identification, identification, section_flags, section_index,
+};
 pub use write::Parts;
-
-/// `SHN_XINDEX`: the symbol's section index is in `SHT_SYMTAB_SHNDX`.
-pub const SHN_XINDEX: u16 = 0xFFFF;
-/// The first reserved section index.
-pub const SHN_LORESERVE: u32 = 0xFF00;
-/// `SHN_UNDEF`.
-pub const SHN_UNDEF: u32 = 0;
-/// `SHN_ABS`.
-pub const SHN_ABS: u32 = 0xFFF1;
-/// `SHN_COMMON`.
-pub const SHN_COMMON: u32 = 0xFFF2;
-
-/// Section types (`SHT_*`) the model decodes.
-pub mod sht {
-    pub const NULL: u32 = 0;
-    pub const PROGBITS: u32 = 1;
-    pub const SYMTAB: u32 = 2;
-    pub const STRTAB: u32 = 3;
-    pub const RELA: u32 = 4;
-    pub const NOTE: u32 = 7;
-    pub const NOBITS: u32 = 8;
-    pub const REL: u32 = 9;
-    pub const INIT_ARRAY: u32 = 14;
-    pub const FINI_ARRAY: u32 = 15;
-    pub const PREINIT_ARRAY: u32 = 16;
-    pub const GROUP: u32 = 17;
-    pub const SYMTAB_SHNDX: u32 = 18;
-    pub const CREL: u32 = 0x4000_0014;
-    pub const LLVM_ADDRSIG: u32 = 0x6FFF_4C03;
-    pub const GNU_ATTRIBUTES: u32 = 0x6FFF_FFF5;
-    pub const ARM_EXIDX: u32 = 0x7000_0001;
-    pub const ARM_ATTRIBUTES: u32 = 0x7000_0003;
-    pub const RISCV_ATTRIBUTES: u32 = 0x7000_0003;
-    pub const MIPS_ABIFLAGS: u32 = 0x7000_002A;
-    pub const X86_64_UNWIND: u32 = 0x7000_0001;
-}
-
-/// Section flags (`SHF_*`).
-pub mod shf {
-    pub const WRITE: u64 = 0x1;
-    pub const ALLOC: u64 = 0x2;
-    pub const EXECINSTR: u64 = 0x4;
-    pub const MERGE: u64 = 0x10;
-    pub const STRINGS: u64 = 0x20;
-    pub const INFO_LINK: u64 = 0x40;
-    pub const LINK_ORDER: u64 = 0x80;
-    pub const GROUP: u64 = 0x200;
-    pub const TLS: u64 = 0x400;
-    pub const COMPRESSED: u64 = 0x800;
-    pub const GNU_RETAIN: u64 = 0x20_0000;
-    pub const EXCLUDE: u64 = 0x8000_0000;
-}
 
 /// The file header's fields the model keeps (the counts and offsets are
 /// the layout's).
@@ -122,10 +74,10 @@ pub struct Header {
     /// `e_ident`, all 16 bytes (class, byte order, version, OS ABI, ABI
     /// version, padding).
     pub ident: [u8; 16],
-    /// `e_type` (`ET_REL`, 1, for an object).
-    pub kind: u16,
+    /// `e_type` (`ET_REL`, for an object).
+    pub kind: FileKind,
     /// `e_machine`.
-    pub machine: u16,
+    pub machine: Machine,
     /// `e_version`.
     pub version: u32,
     /// `e_entry`.
@@ -137,20 +89,12 @@ pub struct Header {
 impl Header {
     /// The class `e_ident` gives.
     pub fn class(&self) -> Class {
-        if self.ident[4] == 1 {
-            Class::Elf32
-        } else {
-            Class::Elf64
-        }
+        Class::from_identification(self.ident[identification::EI_CLASS]).unwrap_or(Class::Elf64)
     }
 
     /// The byte order `e_ident` gives.
     pub fn endian(&self) -> Endian {
-        if self.ident[5] == 2 {
-            Endian::Big
-        } else {
-            Endian::Little
-        }
+        endian_from_identification(self.ident[identification::EI_DATA]).unwrap_or(Endian::Little)
     }
 }
 
@@ -177,32 +121,32 @@ pub struct Symbol<'a> {
 }
 
 impl Symbol<'_> {
-    /// `STB_*`.
-    pub fn bind(&self) -> u8 {
-        self.info >> 4
+    /// Its binding (`st_info`'s).
+    pub fn bind(&self) -> SymbolBinding {
+        SymbolBinding::of(self.info)
     }
 
-    /// `STT_*`.
-    pub fn kind(&self) -> u8 {
-        self.info & 0xF
+    /// Its type (`st_info`'s).
+    pub fn kind(&self) -> SymbolType {
+        SymbolType::of(self.info)
     }
 
-    /// `STV_*`.
-    pub fn visibility(&self) -> u8 {
-        self.other & 3
+    /// Its visibility (`st_other`'s).
+    pub fn visibility(&self) -> SymbolVisibility {
+        SymbolVisibility::of(self.other)
     }
 
     /// Whether `shndx` names a section (not undefined, absolute, common, or
     /// another special index).
     pub fn in_section(&self) -> bool {
-        self.shndx != SHN_UNDEF && (self.xindex || self.shndx < SHN_LORESERVE)
+        self.shndx != section_index::UNDEF && (self.xindex || self.shndx < section_index::LORESERVE)
     }
 
     /// Puts the symbol in section `index` (with `SHN_XINDEX` when the index
     /// is a reserved one's).
     pub fn set_section(&mut self, index: u32) {
         self.shndx = index;
-        self.xindex = index >= SHN_LORESERVE;
+        self.xindex = index >= section_index::LORESERVE;
     }
 
     /// Makes it a special index (`SHN_UNDEF`, `SHN_ABS`, `SHN_COMMON`).
@@ -259,7 +203,7 @@ pub struct Section<'a> {
     /// Where its name was in the section-name string table.
     pub name_offset: u32,
     /// `sh_type`.
-    pub kind: u32,
+    pub kind: SectionType,
     pub flags: u64,
     pub addr: u64,
     pub link: u32,
@@ -275,7 +219,7 @@ pub struct Section<'a> {
 impl Section<'_> {
     /// Whether it holds relocations (`SHT_REL`, `SHT_RELA`, or `SHT_CREL`).
     pub fn is_relocations(&self) -> bool {
-        matches!(self.kind, sht::REL | sht::RELA | sht::CREL)
+        self.kind.is_relocations()
     }
 }
 
@@ -379,7 +323,7 @@ impl<'a> Object<'a> {
     /// Whether `r_info` packs MIPS64's form (a 32-bit symbol, then `r_ssym`
     /// and three types).
     fn mips64(&self) -> bool {
-        self.header.machine == 8 && self.class() == Class::Elf64
+        self.header.machine == Machine::MIPS && self.class() == Class::Elf64
     }
 
     /// A relocation's symbol index (of a relocation or a reference to one).
@@ -447,7 +391,9 @@ impl<'a> Object<'a> {
 
     /// The symbol table's index (the first `SHT_SYMTAB`), if any.
     pub fn symtab(&self) -> Option<usize> {
-        self.sections.iter().position(|s| s.kind == sht::SYMTAB)
+        self.sections
+            .iter()
+            .position(|s| s.kind == SectionType::SYMTAB)
     }
 
     /// The symbols of the symbol table, if any.
@@ -518,7 +464,7 @@ impl<'a> Object<'a> {
             if s.link != 0 {
                 s.link = renumber(s.link).unwrap_or(0);
             }
-            let info_is_section = s.flags & shf::INFO_LINK != 0 || s.is_relocations();
+            let info_is_section = s.flags & section_flags::INFO_LINK != 0 || s.is_relocations();
             if info_is_section && s.info != 0 {
                 s.info = renumber(s.info).unwrap_or(0);
             }
@@ -531,7 +477,7 @@ impl<'a> Object<'a> {
                         if sym.in_section() {
                             match renumber(sym.shndx) {
                                 Some(n) => sym.set_section(n),
-                                None => sym.set_special(SHN_UNDEF),
+                                None => sym.set_special(section_index::UNDEF),
                             }
                         }
                     }
@@ -571,7 +517,7 @@ impl<'a> Object<'a> {
         }
         let first_global = kept
             .iter()
-            .position(|s| s.bind() != 0)
+            .position(|s| s.bind() != SymbolBinding::LOCAL)
             .unwrap_or(kept.len());
         *symbols = kept;
         self.sections[t].info = u32::try_from(first_global).unwrap_or(u32::MAX);

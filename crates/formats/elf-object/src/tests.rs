@@ -3,10 +3,11 @@ extern crate std;
 use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
+use turbonop_elf::{SectionType, section_flags, section_index};
 
 use super::*;
 
-fn section<'a>(name: &'a [u8], kind: u32, flags: u64, data: Data<'a>) -> Section<'a> {
+fn section<'a>(name: &'a [u8], kind: SectionType, flags: u64, data: Data<'a>) -> Section<'a> {
     Section {
         name: Cow::Borrowed(name),
         name_offset: 0,
@@ -52,17 +53,17 @@ fn object(class: Class, endian: Endian, machine: u16) -> Object<'static> {
     let mut sections = vec![
         Section {
             data: Data::NoBits,
-            ..section(b"", sht::NULL, 0, Data::NoBits)
+            ..section(b"", SectionType::NULL, 0, Data::NoBits)
         },
         section(
             b".text",
-            sht::PROGBITS,
-            shf::ALLOC | shf::EXECINSTR,
+            SectionType::PROGBITS,
+            section_flags::ALLOC | section_flags::EXECINSTR,
             Data::Bytes(Cow::Borrowed(b"\x90\x90\xc3")),
         ),
         section(
             b".group",
-            sht::GROUP,
+            SectionType::GROUP,
             0,
             Data::Group(Group {
                 flags: 1,
@@ -71,37 +72,42 @@ fn object(class: Class, endian: Endian, machine: u16) -> Object<'static> {
         ),
         section(
             b".text._Z1fv",
-            sht::PROGBITS,
-            shf::ALLOC | shf::EXECINSTR | shf::GROUP,
+            SectionType::PROGBITS,
+            section_flags::ALLOC | section_flags::EXECINSTR | section_flags::GROUP,
             Data::Bytes(Cow::Borrowed(b"\xe8\0\0\0\0\xc3")),
         ),
         section(
             b".rela.text._Z1fv",
-            sht::RELA,
-            shf::INFO_LINK | shf::GROUP,
+            SectionType::RELA,
+            section_flags::INFO_LINK | section_flags::GROUP,
             Data::Relocations(vec![].into()),
         ),
         section(
             b".data",
-            sht::PROGBITS,
-            shf::ALLOC | shf::WRITE,
+            SectionType::PROGBITS,
+            section_flags::ALLOC | section_flags::WRITE,
             Data::Bytes(Cow::Borrowed(b"\x01\x02\x03\x04\x05")),
         ),
         Section {
             nobits_size: 64,
             addralign: 16,
-            ..section(b".bss", sht::NOBITS, shf::ALLOC | shf::WRITE, Data::NoBits)
+            ..section(
+                b".bss",
+                SectionType::NOBITS,
+                section_flags::ALLOC | section_flags::WRITE,
+                Data::NoBits,
+            )
         },
-        section(b".symtab", sht::SYMTAB, 0, Data::Symbols(vec![])),
+        section(b".symtab", SectionType::SYMTAB, 0, Data::Symbols(vec![])),
         section(
             b".strtab",
-            sht::STRTAB,
+            SectionType::STRTAB,
             0,
             Data::Bytes(Cow::Borrowed(b"\0")),
         ),
         section(
             b".shstrtab",
-            sht::STRTAB,
+            SectionType::STRTAB,
             0,
             Data::Bytes(Cow::Borrowed(b"\0")),
         ),
@@ -121,18 +127,18 @@ fn object(class: Class, endian: Endian, machine: u16) -> Object<'static> {
     sections[7].entsize = symsize;
     sections[7].data = Data::Symbols(vec![
         sym(b"", 0, 0, 0),
-        sym(b"a.c", 4, SHN_ABS, 0),
+        sym(b"a.c", 4, section_index::ABS, 0),
         sym(b"", 3, 1, 0),
         sym(b"_Z1fv", (2 << 4) | 2, 3, 0),
         sym(b"global", (1 << 4) | 1, 5, 1),
-        sym(b"common", (1 << 4) | 1, SHN_COMMON, 8),
+        sym(b"common", (1 << 4) | 1, section_index::COMMON, 8),
         sym(b"undefined", 1 << 4, 0, 0),
     ]);
     let mut o = Object {
         header: Header {
             ident,
-            kind: 1,
-            machine,
+            kind: turbonop_elf::FileKind::Relocatable,
+            machine: turbonop_elf::Machine(machine),
             version: 1,
             entry: 0,
             flags: 0,
@@ -184,7 +190,7 @@ fn round_trip(o: &Object<'_>) {
                     );
                 }
             }
-            (Data::Bytes(_), Data::Bytes(_)) if a.kind == sht::STRTAB => {}
+            (Data::Bytes(_), Data::Bytes(_)) if a.kind == SectionType::STRTAB => {}
             (x, y) => assert_eq!(x, y),
         }
     }
@@ -230,7 +236,7 @@ fn parts_borrow_what_is_unchanged() {
         for (i, s) in edited.sections.iter().enumerate().skip(1) {
             if let Data::Bytes(b) = &s.data
                 && !b.is_empty()
-                && s.kind != sht::STRTAB
+                && s.kind != SectionType::STRTAB
             {
                 let at = p.offsets[i] as usize;
                 assert_eq!(&again[at..at + b.len()], &b[..]);
@@ -358,8 +364,8 @@ fn extended_numbering() {
             alloc::boxed::Box::leak(alloc::format!(".text.f{i}").into_bytes().into_boxed_slice());
         o.sections.push(section(
             name,
-            sht::PROGBITS,
-            shf::ALLOC | shf::EXECINSTR,
+            SectionType::PROGBITS,
+            section_flags::ALLOC | section_flags::EXECINSTR,
             Data::Bytes(Cow::Borrowed(b"\xc3")),
         ));
     }
@@ -373,7 +379,12 @@ fn extended_numbering() {
         s.push(last);
     }
     o.sections.push(symtab);
-    let mut shndx = section(b".symtab_shndx", sht::SYMTAB_SHNDX, 0, Data::SymtabShndx);
+    let mut shndx = section(
+        b".symtab_shndx",
+        SectionType::SYMTAB_SHNDX,
+        0,
+        Data::SymtabShndx,
+    );
     shndx.link = base;
     shndx.entsize = 4;
     shndx.addralign = 4;
@@ -414,10 +425,10 @@ fn retain_sections_renumbers() {
     assert_eq!(back.shstrndx, 6);
     assert_eq!(back.sections[4].link, 5);
     let s = back.symbols();
-    assert_eq!(s[3].shndx, SHN_UNDEF);
+    assert_eq!(s[3].shndx, section_index::UNDEF);
     assert_eq!(s[4].shndx, 2);
     assert_eq!(s[2].shndx, 1);
-    assert_eq!(s[5].shndx, SHN_COMMON);
+    assert_eq!(s[5].shndx, section_index::COMMON);
     // Then the symbol that was in the group.
     let mut keep = vec![true; s.len()];
     keep[3] = false;

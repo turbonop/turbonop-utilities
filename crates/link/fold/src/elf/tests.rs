@@ -1,7 +1,8 @@
 use super::*;
-use turbonop_elf_object::{Relocation, SHN_COMMON};
+use turbonop_elf::{SectionType, SymbolBinding, section_flags, section_index};
+use turbonop_elf_object::Relocation;
 
-fn sec<'a>(name: &'a [u8], kind: u32, flags: u64, data: Data<'a>) -> Section<'a> {
+fn sec<'a>(name: &'a [u8], kind: SectionType, flags: u64, data: Data<'a>) -> Section<'a> {
     Section {
         name: Cow::Borrowed(name),
         name_offset: 0,
@@ -69,8 +70,8 @@ fn member(own: &'static [u8], other: bool, side_effects: bool) -> Vec<u8> {
     ident[6] = 1;
     let header = Header {
         ident,
-        kind: 1,
-        machine: 62,
+        kind: turbonop_elf::FileKind::Relocatable,
+        machine: turbonop_elf::Machine::X86_64,
         version: 1,
         entry: 0,
         flags: 0,
@@ -80,24 +81,24 @@ fn member(own: &'static [u8], other: bool, side_effects: bool) -> Vec<u8> {
     } else {
         b"\xe8\0\0\0\0\xc3"
     };
-    let text_flags = shf::ALLOC | shf::EXECINSTR;
+    let text_flags = section_flags::ALLOC | section_flags::EXECINSTR;
     let mut sections = vec![
-        sec(b"", 0, 0, Data::NoBits),
+        sec(b"", SectionType::NULL, 0, Data::NoBits),
         sec(
             b".text",
-            sht::PROGBITS,
+            SectionType::PROGBITS,
             text_flags,
             Data::Bytes(Cow::Borrowed(b"\xe8\0\0\0\0\xc3")),
         ),
         sec(
             b".rela.text",
-            sht::RELA,
-            shf::INFO_LINK,
+            SectionType::RELA,
+            section_flags::INFO_LINK,
             Data::Relocations(Vec::new().into()),
         ),
         sec(
             b".group",
-            sht::GROUP,
+            SectionType::GROUP,
             0,
             Data::Group(Group {
                 flags: 1,
@@ -106,56 +107,61 @@ fn member(own: &'static [u8], other: bool, side_effects: bool) -> Vec<u8> {
         ),
         sec(
             b".text._Z1fv",
-            sht::PROGBITS,
-            text_flags | shf::GROUP,
+            SectionType::PROGBITS,
+            text_flags | section_flags::GROUP,
             Data::Bytes(Cow::Borrowed(f_bytes)),
         ),
         sec(
             b".rela.text._Z1fv",
-            sht::RELA,
-            shf::INFO_LINK | shf::GROUP,
+            SectionType::RELA,
+            section_flags::INFO_LINK | section_flags::GROUP,
             Data::Relocations(Vec::new().into()),
         ),
         sec(
             b".eh_frame",
-            sht::X86_64_UNWIND,
-            shf::ALLOC,
+            SectionType::X86_64_UNWIND,
+            section_flags::ALLOC,
             Data::Bytes(Cow::Owned(eh_frame(2))),
         ),
         sec(
             b".rela.eh_frame",
-            sht::RELA,
-            shf::INFO_LINK,
+            SectionType::RELA,
+            section_flags::INFO_LINK,
             Data::Relocations(Vec::new().into()),
         ),
         sec(
             b".debug_info",
-            sht::PROGBITS,
+            SectionType::PROGBITS,
             0,
             Data::Bytes(Cow::Owned(vec![0xAA; 32])),
         ),
         sec(
             b".rela.debug_info",
-            sht::RELA,
-            shf::INFO_LINK,
+            SectionType::RELA,
+            section_flags::INFO_LINK,
             Data::Relocations(Vec::new().into()),
         ),
         sec(
             b".note.GNU-stack",
-            sht::PROGBITS,
+            SectionType::PROGBITS,
             0,
             Data::Bytes(Cow::Borrowed(b"")),
         ),
-        sec(b".symtab", sht::SYMTAB, 0, Data::Symbols(Vec::new())),
+        sec(
+            b".symtab",
+            SectionType::SYMTAB,
+            0,
+            Data::Symbols(Vec::new()),
+        ),
         sec(
             b".strtab",
-            sht::STRTAB,
+            SectionType::STRTAB,
             0,
             Data::Bytes(Cow::Borrowed(b"\0")),
         ),
         sec(
             b".shstrtab",
-            sht::STRTAB,
+            SectionType::STRTAB,
             0,
             Data::Bytes(Cow::Borrowed(b"\0")),
         ),
@@ -165,17 +171,20 @@ fn member(own: &'static [u8], other: bool, side_effects: bool) -> Vec<u8> {
             11,
             sec(
                 b".init_array",
-                sht::INIT_ARRAY,
-                shf::ALLOC | shf::WRITE,
+                SectionType::INIT_ARRAY,
+                section_flags::ALLOC | section_flags::WRITE,
                 Data::Bytes(Cow::Borrowed(&[0; 8])),
             ),
         );
     }
-    let symtab = sections.iter().position(|s| s.kind == sht::SYMTAB).unwrap() as u32;
+    let symtab = sections
+        .iter()
+        .position(|s| s.kind == SectionType::SYMTAB)
+        .unwrap() as u32;
     for s in &mut sections {
-        if s.is_relocations() || s.kind == sht::GROUP {
+        if s.is_relocations() || s.kind == SectionType::GROUP {
             s.link = symtab;
-            s.entsize = if s.kind == sht::GROUP { 4 } else { 24 };
+            s.entsize = if s.kind == SectionType::GROUP { 4 } else { 24 };
             s.addralign = 8;
         }
     }
@@ -199,11 +208,11 @@ fn member(own: &'static [u8], other: bool, side_effects: bool) -> Vec<u8> {
             ..sym(b"_Z1fv", (2 << 4) | 2, 2, 4)
         },
         sym(own, (1 << 4) | 2, 0, 1),
-        sym(b"ext", 1 << 4, 0, SHN_UNDEF),
+        sym(b"ext", 1 << 4, 0, section_index::UNDEF),
         Symbol {
             size: 4,
             value: 4,
-            ..sym(b"common_thing", (1 << 4) | 1, 0, SHN_COMMON)
+            ..sym(b"common_thing", (1 << 4) | 1, 0, section_index::COMMON)
         },
     ]);
     let mut o = Object::new(header, sections);
@@ -373,15 +382,21 @@ fn identical_copies_fold() {
         assert!(
             obj.sections
                 .iter()
-                .all(|s| s.kind != sht::GROUP && &*s.name != b".text._Z1fv")
+                .all(|s| s.kind != SectionType::GROUP && &*s.name != b".text._Z1fv")
         );
         let f = obj.symbols().iter().find(|s| &*s.name == b"_Z1fv").unwrap();
-        assert_eq!((f.shndx, f.bind(), f.visibility()), (SHN_UNDEF, 2, 2));
+        assert_eq!(
+            (f.shndx, f.bind().0, f.visibility().0),
+            (section_index::UNDEF, 2, 2)
+        );
         // The anchor: a strong reference, the first global.
         let t = obj.symtab().unwrap();
         let a = &obj.symbols()[obj.sections[t].info as usize];
         assert!(a.name.starts_with(b"__turbolib.anchor."));
-        assert_eq!((a.shndx, a.bind(), a.visibility()), (SHN_UNDEF, 1, 2));
+        assert_eq!(
+            (a.shndx, a.bind().0, a.visibility().0),
+            (section_index::UNDEF, 1, 2)
+        );
         assert_eq!(anchor_of(&obj), anchor, "member {i}");
         // One FDE left, for .text; its relocation moved with it.
         let (eh, b) = bytes_of(&obj, b".eh_frame");
@@ -399,8 +414,16 @@ fn identical_copies_fold() {
         // The symbol table is consistent: locals first.
         let t = obj.symtab().unwrap();
         let first_global = obj.sections[t].info as usize;
-        assert!(obj.symbols()[..first_global].iter().all(|s| s.bind() == 0));
-        assert!(obj.symbols()[first_global..].iter().all(|s| s.bind() != 0));
+        assert!(
+            obj.symbols()[..first_global]
+                .iter()
+                .all(|s| s.bind() == SymbolBinding::LOCAL)
+        );
+        assert!(
+            obj.symbols()[first_global..]
+                .iter()
+                .all(|s| s.bind() != SymbolBinding::LOCAL)
+        );
         assert!(turbonop_elf::ElfFile::parse(bytes).is_ok());
     }
     // The synthesized member: the group, the function, its FDE and CIE,
@@ -408,7 +431,7 @@ fn identical_copies_fold() {
     let g = synth
         .sections
         .iter()
-        .find(|s| s.kind == sht::GROUP)
+        .find(|s| s.kind == SectionType::GROUP)
         .unwrap();
     let Data::Group(grp) = &g.data else {
         panic!("a group")
@@ -420,14 +443,20 @@ fn identical_copies_fold() {
         .iter()
         .find(|s| &*s.name == b"_Z1fv")
         .unwrap();
-    assert_eq!((f.bind(), f.kind(), f.visibility(), f.size), (2, 2, 2, 6));
+    assert_eq!(
+        (f.bind().0, f.kind().0, f.visibility().0, f.size),
+        (2, 2, 2, 6)
+    );
     assert!(f.in_section());
     let a = synth
         .symbols()
         .iter()
         .find(|s| s.name.starts_with(b"__turbolib.anchor."))
         .unwrap();
-    assert_eq!((a.bind(), a.visibility(), a.shndx), (2, 2, SHN_ABS));
+    assert_eq!(
+        (a.bind().0, a.visibility().0, a.shndx),
+        (2, 2, section_index::ABS)
+    );
     let ext = synth
         .symbols()
         .iter()
@@ -443,7 +472,7 @@ fn identical_copies_fold() {
     let rs = relocations_for(&synth, eh);
     assert_eq!(rs.len(), 1);
     let target = &synth.symbols()[synth.reloc_symbol(rs[0]) as usize];
-    assert_eq!((target.kind(), target.shndx as usize), (3, text));
+    assert_eq!((target.kind().0, target.shndx as usize), (3, text));
     assert!(
         synth
             .sections
@@ -523,18 +552,18 @@ fn member_fg(with_f: bool, g: &'static [u8]) -> Vec<u8> {
     ident[6] = 1;
     let header = Header {
         ident,
-        kind: 1,
-        machine: 62,
+        kind: turbonop_elf::FileKind::Relocatable,
+        machine: turbonop_elf::Machine::X86_64,
         version: 1,
         entry: 0,
         flags: 0,
     };
-    let text = shf::ALLOC | shf::EXECINSTR | shf::GROUP;
+    let text = section_flags::ALLOC | section_flags::EXECINSTR | section_flags::GROUP;
     let mut sections = vec![
-        sec(b"", 0, 0, Data::NoBits),
+        sec(b"", SectionType::NULL, 0, Data::NoBits),
         sec(
             b".group",
-            sht::GROUP,
+            SectionType::GROUP,
             0,
             Data::Group(Group {
                 flags: 1,
@@ -543,7 +572,7 @@ fn member_fg(with_f: bool, g: &'static [u8]) -> Vec<u8> {
         ),
         sec(
             b".text._Z1gv",
-            sht::PROGBITS,
+            SectionType::PROGBITS,
             text,
             Data::Bytes(Cow::Borrowed(g)),
         ),
@@ -551,7 +580,7 @@ fn member_fg(with_f: bool, g: &'static [u8]) -> Vec<u8> {
     if with_f {
         sections.push(sec(
             b".group",
-            sht::GROUP,
+            SectionType::GROUP,
             0,
             Data::Group(Group {
                 flags: 1,
@@ -560,34 +589,39 @@ fn member_fg(with_f: bool, g: &'static [u8]) -> Vec<u8> {
         ));
         sections.push(sec(
             b".text._Z1fv",
-            sht::PROGBITS,
+            SectionType::PROGBITS,
             text,
             Data::Bytes(Cow::Borrowed(b"\xe8\0\0\0\0\xc3")),
         ));
         sections.push(sec(
             b".rela.text._Z1fv",
-            sht::RELA,
-            shf::INFO_LINK | shf::GROUP,
+            SectionType::RELA,
+            section_flags::INFO_LINK | section_flags::GROUP,
             Data::Relocations(Vec::new().into()),
         ));
     }
     sections.push(sec(
         b".note.GNU-stack",
-        sht::PROGBITS,
+        SectionType::PROGBITS,
         0,
         Data::Bytes(Cow::Borrowed(b"")),
     ));
     let symtab = sections.len() as u32;
-    sections.push(sec(b".symtab", sht::SYMTAB, 0, Data::Symbols(Vec::new())));
+    sections.push(sec(
+        b".symtab",
+        SectionType::SYMTAB,
+        0,
+        Data::Symbols(Vec::new()),
+    ));
     sections.push(sec(
         b".strtab",
-        sht::STRTAB,
+        SectionType::STRTAB,
         0,
         Data::Bytes(Cow::Borrowed(b"\0")),
     ));
     sections.push(sec(
         b".shstrtab",
-        sht::STRTAB,
+        SectionType::STRTAB,
         0,
         Data::Bytes(Cow::Borrowed(b"\0")),
     ));
@@ -599,9 +633,9 @@ fn member_fg(with_f: bool, g: &'static [u8]) -> Vec<u8> {
         sections[5].info = 4;
     }
     for s in &mut sections {
-        if s.is_relocations() || s.kind == sht::GROUP {
+        if s.is_relocations() || s.kind == SectionType::GROUP {
             s.link = symtab;
-            s.entsize = if s.kind == sht::GROUP { 4 } else { 24 };
+            s.entsize = if s.kind == SectionType::GROUP { 4 } else { 24 };
         }
     }
     let t = symtab as usize;
@@ -646,11 +680,11 @@ fn synthesized_members_refer_to_each_other_through_anchors() {
         .iter()
         .find(|x| &*x.name == b"_Z1gv")
         .unwrap();
-    assert_eq!((g.shndx, g.bind()), (SHN_UNDEF, 2));
+    assert_eq!((g.shndx, g.bind().0), (section_index::UNDEF, 2));
     let t = with_f.symtab().unwrap();
     let first = &with_f.symbols()[with_f.sections[t].info as usize];
     assert_eq!(first.name, anchor_of(with_g));
-    assert_eq!((first.shndx, first.bind()), (SHN_UNDEF, 1));
+    assert_eq!((first.shndx, first.bind().0), (section_index::UNDEF, 1));
     // m2 gave only g: one anchor; m0 two.
     let anchors = |o: &Output| {
         Object::parse(o.data.as_ref().unwrap())
@@ -683,7 +717,11 @@ fn a_unit_calling_what_stays_stays() {
 
 /// `member`, with an initializer entry in `_Z1fv`'s group (as clang writes
 /// an inline variable's): an `.init_array` section `name` of `kind`.
-fn member_with_grouped_initializer(own: &'static [u8], name: &'static [u8], kind: u32) -> Vec<u8> {
+fn member_with_grouped_initializer(
+    own: &'static [u8],
+    name: &'static [u8],
+    kind: SectionType,
+) -> Vec<u8> {
     let bytes = member(own, false, false);
     let mut o = Object::parse(&bytes).unwrap();
     let at = o.sections.len() as u32;
@@ -692,14 +730,14 @@ fn member_with_grouped_initializer(own: &'static [u8], name: &'static [u8], kind
         ..sec(
             name,
             kind,
-            shf::ALLOC | shf::WRITE | shf::GROUP,
+            section_flags::ALLOC | section_flags::WRITE | section_flags::GROUP,
             Data::Bytes(Cow::Borrowed(&[0; 8])),
         )
     });
     let group = o
         .sections
         .iter()
-        .position(|s| s.kind == sht::GROUP)
+        .position(|s| s.kind == SectionType::GROUP)
         .unwrap();
     if let Data::Group(g) = &mut o.sections[group].data {
         g.members.push(at);
@@ -710,14 +748,14 @@ fn member_with_grouped_initializer(own: &'static [u8], name: &'static [u8], kind
 #[test]
 fn initializer_entries_in_a_group_stay() {
     for (name, kind) in [
-        (&b".init_array"[..], sht::INIT_ARRAY),
-        (b".init_array.00200", sht::INIT_ARRAY),
-        (b".fini_array", sht::FINI_ARRAY),
-        (b".preinit_array", sht::PREINIT_ARRAY),
-        (b".ctors", sht::PROGBITS),
-        (b".dtors.65435", sht::PROGBITS),
+        (&b".init_array"[..], SectionType::INIT_ARRAY),
+        (b".init_array.00200", SectionType::INIT_ARRAY),
+        (b".fini_array", SectionType::FINI_ARRAY),
+        (b".preinit_array", SectionType::PREINIT_ARRAY),
+        (b".ctors", SectionType::PROGBITS),
+        (b".dtors.65435", SectionType::PROGBITS),
         // By type alone.
-        (b".data.rel.ro.x", sht::INIT_ARRAY),
+        (b".data.rel.ro.x", SectionType::INIT_ARRAY),
     ] {
         let members = [
             member_with_grouped_initializer(b"a", name, kind),
@@ -751,7 +789,7 @@ fn an_initializer_entry_in_a_group_is_a_side_effect() {
         addralign: 4,
         ..sec(
             b".group",
-            sht::GROUP,
+            SectionType::GROUP,
             0,
             Data::Group(Group {
                 flags: 1,
@@ -764,8 +802,8 @@ fn an_initializer_entry_in_a_group_is_a_side_effect() {
         addralign: 8,
         ..sec(
             b".init_array",
-            sht::INIT_ARRAY,
-            shf::ALLOC | shf::WRITE | shf::GROUP,
+            SectionType::INIT_ARRAY,
+            section_flags::ALLOC | section_flags::WRITE | section_flags::GROUP,
             Data::Bytes(Cow::Borrowed(&[0; 8])),
         )
     });

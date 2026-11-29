@@ -86,10 +86,9 @@ impl Archive {
 /// Why a tool can't read a file as an archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// Not an archive (GNU: "file format not recognized"; `llvm-ar`: "file
-    /// too small to be an archive").
+    /// Not an archive (`llvm-ar`: "file too small to be an archive").
     NotArchive,
-    /// Damaged (GNU: "file format not recognized", or `llvm-ar`'s message).
+    /// Damaged (`llvm-ar`'s message).
     Malformed(String),
 }
 

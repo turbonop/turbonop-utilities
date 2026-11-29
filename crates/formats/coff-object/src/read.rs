@@ -3,9 +3,10 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
+use turbonop_coff::raw::{self, BigObjHeader as RawBigObjHeader, FileHeader, SectionHeader};
 use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{FileKind, Machine, StorageClass, file_kind};
-use turbonop_core::{Error, ErrorKind, Result};
+use turbonop_core::{Error, ErrorKind, Result, from_bytes, slice_from_bytes};
 
 use crate::auxiliary::{self, Primary, Resolve};
 use crate::layout::{Layout, Placement};
@@ -16,11 +17,11 @@ use crate::object::{
 use crate::strings;
 
 /// The size of a section header.
-pub(crate) const SECTION_HEADER_SIZE: usize = 40;
+pub(crate) const SECTION_HEADER_SIZE: usize = size_of::<SectionHeader>();
 /// The size of a relocation.
-pub(crate) const RELOCATION_SIZE: usize = 10;
+pub(crate) const RELOCATION_SIZE: usize = size_of::<raw::Relocation>();
 /// The size of a line number record.
-pub(crate) const LINE_NUMBER_SIZE: usize = 6;
+pub(crate) const LINE_NUMBER_SIZE: usize = size_of::<raw::LineNumber>();
 /// The largest section number a regular object's 16-bit field holds:
 /// numbers above it are negative (special) numbers.
 pub(crate) const MAX_REGULAR_SECTIONS: u32 = 0xFEFF;
@@ -69,41 +70,51 @@ struct Header {
 }
 
 fn header(data: &[u8]) -> Result<Header> {
+    let truncated = || Error::new(ErrorKind::Truncated, 0, "COFF header");
     match file_kind(data) {
         Some(FileKind::Object) => {
-            let optional = usize::from(u16_at(data, 16));
-            let optional_header = range(data, 20, optional as u64, "optional header")?;
+            let h: &FileHeader = from_bytes(data).ok_or_else(truncated)?;
+            let optional = usize::from(h.size_of_optional_header.get());
+            let optional_header = range(
+                data,
+                size_of::<FileHeader>() as u64,
+                optional as u64,
+                "optional header",
+            )?;
             Ok(Header {
                 format: Format::Regular,
-                machine: Machine(u16_at(data, 0)),
-                time_date_stamp: u32_at(data, 4),
-                characteristics: u16_at(data, 18),
+                machine: Machine(h.machine.get()),
+                time_date_stamp: h.time_date_stamp.get(),
+                characteristics: h.characteristics.get(),
                 optional_header,
                 bigobj: BigObjHeader::default(),
-                sections: u32::from(u16_at(data, 2)),
-                symbol_table: u32_at(data, 8),
-                symbols: u32_at(data, 12),
-                section_table: 20 + optional,
+                sections: u32::from(h.number_of_sections.get()),
+                symbol_table: h.pointer_to_symbol_table.get(),
+                symbols: h.number_of_symbols.get(),
+                section_table: size_of::<FileHeader>() + optional,
             })
         }
-        Some(FileKind::BigObj) => Ok(Header {
-            format: Format::BigObj,
-            machine: Machine(u16_at(data, 6)),
-            time_date_stamp: u32_at(data, 8),
-            characteristics: 0,
-            optional_header: 0..0,
-            bigobj: BigObjHeader {
-                version: u16_at(data, 4),
-                size_of_data: u32_at(data, 28),
-                flags: u32_at(data, 32),
-                meta_data_size: u32_at(data, 36),
-                meta_data_offset: u32_at(data, 40),
-            },
-            sections: u32_at(data, 44),
-            symbol_table: u32_at(data, 48),
-            symbols: u32_at(data, 52),
-            section_table: 56,
-        }),
+        Some(FileKind::BigObj) => {
+            let h: &RawBigObjHeader = from_bytes(data).ok_or_else(truncated)?;
+            Ok(Header {
+                format: Format::BigObj,
+                machine: Machine(h.machine.get()),
+                time_date_stamp: h.time_date_stamp.get(),
+                characteristics: 0,
+                optional_header: 0..0,
+                bigobj: BigObjHeader {
+                    version: h.version.get(),
+                    size_of_data: h.size_of_data.get(),
+                    flags: h.flags.get(),
+                    meta_data_size: h.meta_data_size.get(),
+                    meta_data_offset: h.meta_data_offset.get(),
+                },
+                sections: h.number_of_sections.get(),
+                symbol_table: h.pointer_to_symbol_table.get(),
+                symbols: h.number_of_symbols.get(),
+                section_table: size_of::<RawBigObjHeader>(),
+            })
+        }
         Some(FileKind::Image) => Err(Error::new(
             ErrorKind::Unsupported,
             0,
@@ -119,40 +130,7 @@ fn header(data: &[u8]) -> Result<Header> {
             0,
             "an anonymous object that is not big-obj",
         )),
-        None => Err(Error::new(ErrorKind::Truncated, 0, "COFF header")),
-    }
-}
-
-/// A section header's fields.
-struct RawSection {
-    name: [u8; 8],
-    virtual_size: u32,
-    virtual_address: u32,
-    size: u32,
-    data: u32,
-    relocations: u32,
-    line_numbers: u32,
-    relocation_count: u16,
-    line_count: u16,
-    characteristics: u32,
-}
-
-impl RawSection {
-    fn parse(h: &[u8]) -> Self {
-        let mut name = [0u8; 8];
-        name.copy_from_slice(&h[..8]);
-        Self {
-            name,
-            virtual_size: u32_at(h, 8),
-            virtual_address: u32_at(h, 12),
-            size: u32_at(h, 16),
-            data: u32_at(h, 20),
-            relocations: u32_at(h, 24),
-            line_numbers: u32_at(h, 28),
-            relocation_count: u16_at(h, 32),
-            line_count: u16_at(h, 34),
-            characteristics: u32_at(h, 36),
-        }
+        None => Err(truncated()),
     }
 }
 
@@ -261,12 +239,8 @@ impl<'data> Object<'data> {
             count as u64 * SECTION_HEADER_SIZE as u64,
             "section table",
         )?;
-        let raw: Vec<RawSection> = data[table.clone()]
-            .as_chunks::<SECTION_HEADER_SIZE>()
-            .0
-            .iter()
-            .map(|h| RawSection::parse(h))
-            .collect();
+        let raw: &[SectionHeader] =
+            slice_from_bytes(&data[table.clone()], count).expect("the section table's range");
 
         // The symbol table, and the string table after it.
         if h.symbol_table == 0 && h.symbols != 0 {
@@ -304,6 +278,13 @@ impl<'data> Object<'data> {
         let mut placements = Vec::with_capacity(count);
         let mut lines = Vec::new();
         for (i, r) in raw.iter().enumerate() {
+            let (size, at_data) = (r.size_of_raw_data.get(), r.pointer_to_raw_data.get());
+            let characteristics = r.characteristics.get();
+            let (line_numbers, line_count) = (
+                r.pointer_to_linenumbers.get(),
+                r.number_of_linenumbers.get(),
+            );
+            let relocations_at = r.pointer_to_relocations.get();
             let name = match section_name(&r.name, strings) {
                 Some(long) => {
                     if let Some(o) = strings::section_name_offset(&r.name) {
@@ -316,65 +297,68 @@ impl<'data> Object<'data> {
                     Name::stored(inline_name(&data[at..at + 8]), r.name)
                 }
             };
-            let uninitialized = r.size > 0 && r.data == 0;
+            let uninitialized = size > 0 && at_data == 0;
             let section_data = if uninitialized {
-                SectionData::Uninitialized(r.size)
-            } else if r.size == 0 {
-                if r.data != 0 && r.characteristics & scn::CNT_UNINITIALIZED_DATA == 0 {
+                SectionData::Uninitialized(size)
+            } else if size == 0 {
+                if at_data != 0 && characteristics & scn::CNT_UNINITIALIZED_DATA == 0 {
                     style.llvm = true;
                 }
                 SectionData::Bytes(Cow::Borrowed(&[]))
             } else {
-                let at = range(data, u64::from(r.data), u64::from(r.size), "section data")?;
+                let at = range(data, u64::from(at_data), u64::from(size), "section data")?;
                 SectionData::Bytes(Cow::Borrowed(&data[at]))
             };
-            if r.line_count > 0 {
+            if line_count > 0 {
                 range(
                     data,
-                    u64::from(r.line_numbers),
-                    u64::from(r.line_count) * LINE_NUMBER_SIZE as u64,
+                    u64::from(line_numbers),
+                    u64::from(line_count) * LINE_NUMBER_SIZE as u64,
                     "line numbers",
                 )?;
-                lines.push((r.line_numbers, u32::from(r.line_count), i as u32));
+                lines.push((line_numbers, u32::from(line_count), i as u32));
             }
-            let extended =
-                r.characteristics & scn::LNK_NRELOC_OVFL != 0 && r.relocation_count == 0xFFFF;
+            let extended = characteristics & scn::LNK_NRELOC_OVFL != 0
+                && r.number_of_relocations.get() == 0xFFFF;
             let (relocation_count, extended) = if extended {
                 let at = range(
                     data,
-                    u64::from(r.relocations),
+                    u64::from(relocations_at),
                     RELOCATION_SIZE as u64,
                     "relocations",
                 )?;
-                let first = &data[at];
-                let total = u32_at(first, 0);
+                let first: &raw::Relocation = from_bytes(&data[at]).expect("a relocation");
+                let total = first.virtual_address.get();
                 let count = total.checked_sub(1).ok_or(Error::new(
                     ErrorKind::Malformed,
-                    u64::from(r.relocations),
+                    u64::from(relocations_at),
                     "extended relocation count",
                 ))?;
-                (count, Some((u32_at(first, 4), u16_at(first, 8))))
+                (
+                    count,
+                    Some((first.symbol_table_index.get(), first.kind.get())),
+                )
             } else {
-                (u32::from(r.relocation_count), None)
+                (u32::from(r.number_of_relocations.get()), None)
             };
             placements.push(Placement {
-                data: r.data,
-                relocations: r.relocations,
-                line_numbers: r.line_numbers,
-                size: r.size,
+                data: at_data,
+                relocations: relocations_at,
+                line_numbers,
+                size,
                 uninitialized,
                 relocation_count,
-                line_count: u32::from(r.line_count),
+                line_count: u32::from(line_count),
                 extended,
             });
             sections.push(Section {
                 name,
-                virtual_size: r.virtual_size,
-                virtual_address: r.virtual_address,
-                characteristics: r.characteristics,
+                virtual_size: r.virtual_size.get(),
+                virtual_address: r.virtual_address.get(),
+                characteristics,
                 data: section_data,
                 relocations: Vec::new(),
-                line_numbers: Vec::with_capacity(usize::from(r.line_count)),
+                line_numbers: Vec::with_capacity(usize::from(line_count)),
             });
         }
         lines.sort_unstable();
@@ -472,7 +456,7 @@ impl<'data> Object<'data> {
                 read_line_numbers(section, r, data, &resolver);
                 continue;
             }
-            let first = u64::from(r.relocations)
+            let first = u64::from(r.pointer_to_relocations.get())
                 + if p.extended.is_some() {
                     RELOCATION_SIZE as u64
                 } else {
@@ -492,21 +476,21 @@ impl<'data> Object<'data> {
             section
                 .relocations
                 .reserve_exact(p.relocation_count as usize);
-            for (k, rel) in data[at.clone()]
-                .as_chunks::<RELOCATION_SIZE>()
-                .0
-                .iter()
-                .enumerate()
-            {
-                let symbol = resolver.symbol(u32_at(rel, 4)).ok_or(Error::new(
-                    ErrorKind::Malformed,
-                    (at.start + k * RELOCATION_SIZE) as u64,
-                    "relocation's symbol index",
-                ))?;
+            let records: &[raw::Relocation] =
+                slice_from_bytes(&data[at.clone()], p.relocation_count as usize)
+                    .expect("the relocations' range");
+            for (k, rel) in records.iter().enumerate() {
+                let symbol = resolver
+                    .symbol(rel.symbol_table_index.get())
+                    .ok_or(Error::new(
+                        ErrorKind::Malformed,
+                        (at.start + k * RELOCATION_SIZE) as u64,
+                        "relocation's symbol index",
+                    ))?;
                 section.relocations.push(Relocation {
-                    offset: u32_at(rel, 0),
+                    offset: rel.virtual_address.get(),
                     symbol,
-                    kind: u16_at(rel, 8),
+                    kind: rel.kind.get(),
                 });
             }
             read_line_numbers(section, r, data, &resolver);
@@ -557,21 +541,21 @@ impl<'data> Object<'data> {
 /// Reads a section's line numbers (whose range has been checked).
 fn read_line_numbers(
     section: &mut Section<'_>,
-    r: &RawSection,
+    r: &SectionHeader,
     data: &[u8],
     resolver: &Resolver<'_>,
 ) {
-    let at = r.line_numbers as usize;
-    let count = usize::from(r.line_count);
+    let at = r.pointer_to_linenumbers.get() as usize;
+    let count = usize::from(r.number_of_linenumbers.get());
     if count == 0 {
         return;
     }
-    for rec in data[at..at + count * LINE_NUMBER_SIZE]
-        .as_chunks::<LINE_NUMBER_SIZE>()
-        .0
-    {
-        let first = u32_at(rec, 0);
-        let number = u16_at(rec, 4);
+    let records: &[raw::LineNumber] =
+        slice_from_bytes(&data[at..at + count * LINE_NUMBER_SIZE], count)
+            .expect("the line numbers' range");
+    for rec in records {
+        let first = rec.symbol_or_address.get();
+        let number = rec.line.get();
         section
             .line_numbers
             .push(match (number, resolver.symbol(first)) {

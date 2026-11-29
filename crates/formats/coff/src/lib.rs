@@ -23,8 +23,8 @@
 //!
 //! A string table laid out afresh is in the order LLVM's
 //! `StringTableBuilder` gives COFF's (`llvm/lib/MC/StringTableBuilder.cpp`:
-//! names that share a suffix adjacent, longest first, and tail-merged),
-//! as of LLVM 24 (llvm-project `c74b358f44c3`) (Apache License 2.0 with
+//! names that share a suffix adjacent, longest first, and tail-merged;
+//! built by turbonop-core's `string_table`), as of LLVM 24 (llvm-project `c74b358f44c3`) (Apache License 2.0 with
 //! LLVM Exceptions: see LICENSE-LLVM).
 
 #![no_std]

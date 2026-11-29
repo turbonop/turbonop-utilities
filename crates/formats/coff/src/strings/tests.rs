@@ -112,17 +112,6 @@ fn llvm_sorts_by_reversed_bytes_and_merges_tails() {
 }
 
 #[test]
-fn reversed_order_matches_llvm_multikey_sort() {
-    // A suffix of a string sorts after it; bytes compare unsigned.
-    assert_eq!(reversed_descending(b"abc", b"bc"), Ordering::Less);
-    assert_eq!(reversed_descending(b"bc", b"abc"), Ordering::Greater);
-    assert_eq!(reversed_descending(b"ab", b"ac"), Ordering::Greater);
-    assert_eq!(reversed_descending(b"a\xFF", b"a\x01"), Ordering::Less);
-    assert_eq!(reversed_descending(b"same", b"same"), Ordering::Equal);
-    assert_eq!(reversed_descending(b"", b"x"), Ordering::Greater);
-}
-
-#[test]
 fn a_recorded_table_is_kept_as_it_was() {
     // Quirks of real tables: a duplicate entry (MSVC), a string nothing
     // uses, a name used from another's middle (LLVM), and a size field of

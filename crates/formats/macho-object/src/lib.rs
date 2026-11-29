@@ -70,7 +70,8 @@
 //! A fresh layout follows LLVM's `MachObjectWriter`
 //! (`llvm/lib/MC/MachObjectWriter.cpp`): its order of parts and of
 //! symbols, and its section addresses; the string table is
-//! `StringTableBuilder`'s (`llvm/lib/MC/StringTableBuilder.cpp`), and
+//! `StringTableBuilder`'s (`llvm/lib/MC/StringTableBuilder.cpp`, built by
+//! turbonop-core's `string_table`), and
 //! x86's relocations are `X86MachObjectWriter`'s
 //! (`llvm/lib/Target/X86/MCTargetDesc/X86MachObjectWriter.cpp`); all as
 //! of LLVM 24 (llvm-project `c74b358f44c3`) (Apache License 2.0 with
@@ -100,7 +101,6 @@ use core::fmt;
 pub use cut::{Cut, CutError};
 pub use turbonop_core::Endian;
 pub use turbonop_macho::consts;
-pub use write::llvm_string_table;
 
 use consts::*;
 

@@ -246,29 +246,6 @@ fn lays_out_as_llvm() {
 }
 
 #[test]
-fn string_table_is_llvms() {
-    let names: [&[u8]; 5] = [b"_foo", b"_barfoo", b"_x", b"foo", b"_x"];
-    let (table, at) = llvm_string_table(names.iter().copied(), true);
-    assert_eq!(&table[..], b"\0_x\0_barfoo\0_foo\0\0\0\0\0\0\0\0");
-    assert_eq!(table.len(), 24);
-    assert_eq!(
-        (
-            at[&b"_x"[..]],
-            at[&b"_barfoo"[..]],
-            at[&b"_foo"[..]],
-            at[&b"foo"[..]]
-        ),
-        (1, 4, 12, 13)
-    );
-    let (table, _) = llvm_string_table(names.iter().copied(), false);
-    assert_eq!(table.len(), 20);
-    // A name that is a suffix of the one before it shares its bytes.
-    let (table, at) = llvm_string_table([&b"_ab"[..], b"ab", b"b"].into_iter(), false);
-    assert_eq!(&table[..], b"\0_ab\0\0\0\0");
-    assert_eq!((at[&b"ab"[..]], at[&b"b"[..]]), (2, 3));
-}
-
-#[test]
 fn keeps_the_string_table_while_names_are_found() {
     let mut o = object(CPU_TYPE_X86_64, true, Endian::Little);
     // A table of its own order, with a name no symbol has.

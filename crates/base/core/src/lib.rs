@@ -26,6 +26,7 @@ mod pod;
 mod reader;
 mod source;
 pub mod stack;
+pub mod string_table;
 
 pub use addr::{FileOffset, Rva, Va};
 pub use arch::Arch;

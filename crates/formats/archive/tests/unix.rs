@@ -54,9 +54,27 @@ fn elf_obj(symbols: &[Sym<'_>], machine: u16, wide: bool, little: bool) -> Vec<u
             strtab.push(0);
         }
     }
-    let u16b = |v: u16| if little { v.to_le_bytes() } else { v.to_be_bytes() };
-    let u32b = |v: u32| if little { v.to_le_bytes() } else { v.to_be_bytes() };
-    let u64b = |v: u64| if little { v.to_le_bytes() } else { v.to_be_bytes() };
+    let u16b = |v: u16| {
+        if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        }
+    };
+    let u32b = |v: u32| {
+        if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        }
+    };
+    let u64b = |v: u64| {
+        if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        }
+    };
     let entsize = if wide { 24 } else { 16 };
     let mut symbin = vec![0u8; entsize];
     for s in &sy {
@@ -125,7 +143,17 @@ fn elf_obj(symbols: &[Sym<'_>], machine: u16, wide: bool, little: bool) -> Vec<u
         (sn(".data"), 1, 3, data_off, 16, 0, 0, 8, 0),
         (sn(".bss"), 8, 3, data_off + 16, 16, 0, 0, 8, 0),
         (sn(".tbss"), 8, 0x403, data_off + 16, 16, 0, 0, 8, 0),
-        (sn(".symtab"), 2, 0, sym_off, symbin.len(), 6, first_global, 8, entsize as u64),
+        (
+            sn(".symtab"),
+            2,
+            0,
+            sym_off,
+            symbin.len(),
+            6,
+            first_global,
+            8,
+            entsize as u64,
+        ),
         (sn(".strtab"), 3, 0, str_off, strtab.len(), 0, 0, 1, 0),
         (sn(".shstrtab"), 3, 0, shs_off, shstr.len(), 0, 0, 1, 0),
     ];
@@ -143,7 +171,16 @@ fn elf_obj(symbols: &[Sym<'_>], machine: u16, wide: bool, little: bool) -> Vec<u
             sh.extend_from_slice(&u64b(align));
             sh.extend_from_slice(&u64b(es));
         } else {
-            for v in [flags as u32, 0, o as u32, size as u32, link, info, align as u32, es as u32] {
+            for v in [
+                flags as u32,
+                0,
+                o as u32,
+                size as u32,
+                link,
+                info,
+                align as u32,
+                es as u32,
+            ] {
                 sh.extend_from_slice(&u32b(v));
             }
         }
@@ -236,7 +273,7 @@ fn macho_obj(symbols: &[(&str, u8, u8, u16, u64)], wide: bool) -> Vec<u8> {
     for v in [7u32, 7, 1, 0] {
         w32(&mut out, v);
     }
-    let name16 =|o: &mut Vec<u8>, s: &[u8]| {
+    let name16 = |o: &mut Vec<u8>, s: &[u8]| {
         let mut b = [0u8; 16];
         b[..s.len()].copy_from_slice(s);
         o.extend_from_slice(&b);
@@ -350,7 +387,10 @@ fn f1_f3_f15_f17_headers_names_and_order() {
         ]
     );
     let at = |i: usize| ms[i].0 as usize;
-    assert_eq!(&g[at(2)..at(2) + 60], &hdr("a.o/", "0", "0", "0", "644", a.len())[..]);
+    assert_eq!(
+        &g[at(2)..at(2) + 60],
+        &hdr("a.o/", "0", "0", "0", "644", a.len())[..]
+    );
     assert_eq!(&g[at(4)..at(4) + 16], b"abcdefghijklmno/");
     assert_eq!(&g[at(5)..at(5) + 16], b"/0              ");
     assert_eq!(&g[at(6)..at(6) + 16], b"/18             ");
@@ -389,12 +429,18 @@ fn f12_f16_f18_long_names() {
         b"longname_abcdefgh.o/\nlongname_abcdefgh.o/\noddname_abcdefghi/\n\n"
     );
     assert_eq!(&g[8..8 + 60], &hdr("//", "", "", "", "", ms[0].2.len())[..]);
-    let fields: Vec<&[u8]> = ms[1..].iter().map(|m| &g[m.0 as usize..m.0 as usize + 4]).collect();
+    let fields: Vec<&[u8]> = ms[1..]
+        .iter()
+        .map(|m| &g[m.0 as usize..m.0 as usize + 4])
+        .collect();
     assert_eq!(fields, [&b"/0  "[..], b"/21 ", b"s.o/", b"/42 "]);
     let l = gnu(&objects, LLVM);
     let ms = members(&l);
     assert_eq!(ms[0].2, b"longname_abcdefgh.o/\noddname_abcdefghi/\n");
-    let fields: Vec<&[u8]> = ms[1..].iter().map(|m| &l[m.0 as usize..m.0 as usize + 4]).collect();
+    let fields: Vec<&[u8]> = ms[1..]
+        .iter()
+        .map(|m| &l[m.0 as usize..m.0 as usize + 4])
+        .collect();
     assert_eq!(fields, [&b"/0  "[..], b"/0  ", b"s.o/", b"/21 "]);
 }
 
@@ -411,9 +457,17 @@ fn f20_f21_index_layout() {
         true,
         true,
     );
-    let m2 = elf_obj(&[("dup", 1, 2, 1, 0), ("b", 1, 1, 0xFFF2, 0)], EM_X86_64, true, true);
-    let objects: [(&[u8], &[u8]); 3] =
-        [(b"m1.o", &m1), (b"t.txt", b"abc"), (b"m2_with_long_name.o", &m2)];
+    let m2 = elf_obj(
+        &[("dup", 1, 2, 1, 0), ("b", 1, 1, 0xFFF2, 0)],
+        EM_X86_64,
+        true,
+        true,
+    );
+    let objects: [(&[u8], &[u8]); 3] = [
+        (b"m1.o", &m1),
+        (b"t.txt", b"abc"),
+        (b"m2_with_long_name.o", &m2),
+    ];
     let g = gnu(&objects, GNU);
     assert_eq!(g, gnu(&objects, LLVM));
     let ms = members(&g);
@@ -432,7 +486,12 @@ fn f20_f21_index_layout() {
 
 #[test]
 fn f22_f28_empty_index() {
-    let noglob = elf_obj(&[("l1", 0, 2, 1, 0), ("u", 1, 0, 0, 0)], EM_X86_64, true, true);
+    let noglob = elf_obj(
+        &[("l1", 0, 2, 1, 0), ("u", 1, 0, 0, 0)],
+        EM_X86_64,
+        true,
+        true,
+    );
     let objects: [(&[u8], &[u8]); 2] = [(b"t.txt", b"x"), (b"noglob.o", &noglob)];
     assert_eq!(members(&gnu(&objects, GNU))[0].2, [0; 4]);
     assert_eq!(members(&gnu(&objects, LLVM))[0].2, [0; 8]);
@@ -489,15 +548,32 @@ fn f30_f32_f34_elf_edges() {
             .map(|n| String::from_utf8_lossy(n).into_owned())
             .collect()
     };
-    for sh in [0xFF00u16, 0xFF1F, 0xFF20, 0xFF3F, 0xFFF0, 0xFFF3, 0xFFFE, 99] {
-        let o = elf_obj(&[("l", 0, 1, sh, 0), ("g", 1, 1, sh, 0)], EM_X86_64, true, true);
+    for sh in [
+        0xFF00u16, 0xFF1F, 0xFF20, 0xFF3F, 0xFFF0, 0xFFF3, 0xFFFE, 99,
+    ] {
+        let o = elf_obj(
+            &[("l", 0, 1, sh, 0), ("g", 1, 1, sh, 0)],
+            EM_X86_64,
+            true,
+            true,
+        );
         assert_eq!(names(&o, GNU), ["g"]);
         assert_eq!(names(&o, LLVM), ["g"]);
     }
-    let o = elf_obj(&[("l", 0, 1, 0xFF02, 0), ("g", 1, 1, 0xFF02, 0)], EM_X86_64, true, true);
+    let o = elf_obj(
+        &[("l", 0, 1, 0xFF02, 0), ("g", 1, 1, 0xFF02, 0)],
+        EM_X86_64,
+        true,
+        true,
+    );
     assert_eq!(names(&o, GNU), ["l", "g"]);
     assert_eq!(names(&o, LLVM), ["g"]);
-    let o = elf_obj(&[("l", 0, 1, 0xFF02, 0), ("g", 1, 1, 0xFF02, 0)], EM_386, false, true);
+    let o = elf_obj(
+        &[("l", 0, 1, 0xFF02, 0), ("g", 1, 1, 0xFF02, 0)],
+        EM_386,
+        false,
+        true,
+    );
     assert_eq!(names(&o, GNU), ["g"]);
     let o = elf_obj(
         &[
@@ -514,7 +590,12 @@ fn f30_f32_f34_elf_edges() {
     );
     assert_eq!(names(&o, GNU), ["loc", "zeta", "alpha", "mid", "beta"]);
     assert_eq!(names(&o, LLVM), ["zeta", "alpha", "mid", "beta"]);
-    let o = elf_obj(&[("", 1, 2, 1, 0), ("x", 1, 2, 1, 0)], EM_X86_64, true, true);
+    let o = elf_obj(
+        &[("", 1, 2, 1, 0), ("x", 1, 2, 1, 0)],
+        EM_X86_64,
+        true,
+        true,
+    );
     assert_eq!(names(&o, GNU), ["", "x"]);
     let o = elf_obj(&[("a", 1, 2, 1, 0), ("b", 2, 1, 2, 0)], 21, true, false);
     assert_eq!(names(&o, GNU), ["a", "b"]);
@@ -523,8 +604,15 @@ fn f30_f32_f34_elf_edges() {
 
 #[test]
 fn f31_mapping_symbols() {
-    let names = ["$x", "$d", "$a", "$t", "$x.foo", "$d.1", "$a.b", "$t.c", ".L0 ", "$xyz", "$m", "", "plain"];
-    for (machine, wide) in [(EM_X86_64, true), (EM_AARCH64, true), (EM_ARM, false), (EM_RISCV, true)] {
+    let names = [
+        "$x", "$d", "$a", "$t", "$x.foo", "$d.1", "$a.b", "$t.c", ".L0 ", "$xyz", "$m", "", "plain",
+    ];
+    for (machine, wide) in [
+        (EM_X86_64, true),
+        (EM_AARCH64, true),
+        (EM_ARM, false),
+        (EM_RISCV, true),
+    ] {
         let syms: Vec<Sym<'_>> = names.iter().map(|n| (*n, 1, 0, 1, 0)).collect();
         let o = elf_obj(&syms, machine, wide, true);
         let s = member_symbols(&o, LLVM).unwrap();
@@ -538,7 +626,11 @@ fn f31_mapping_symbols() {
                 _ => true,
             })
             .collect();
-        let got: Vec<String> = s.symbols.iter().map(|n| String::from_utf8_lossy(n).into_owned()).collect();
+        let got: Vec<String> = s
+            .symbols
+            .iter()
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .collect();
         assert_eq!(got, want, "machine {machine}");
         assert_eq!(member_symbols(&o, GNU).unwrap().symbols.len(), names.len());
     }
@@ -643,21 +735,42 @@ fn f43_f44_f46_bsd_and_darwin() {
         let names: Vec<&[u8]> = ms.iter().map(|m| m.1.as_slice()).collect();
         assert_eq!(
             names,
-            [&b"__.SYMDEF"[..], b"a.o", b"odd.txt", b"long_member_name_here.txt", b"a.o"]
+            [
+                &b"__.SYMDEF"[..],
+                b"a.o",
+                b"odd.txt",
+                b"long_member_name_here.txt",
+                b"a.o"
+            ]
         );
         for m in &ms {
             let at = m.0 as usize;
             let n = m.1.len();
             let pad = (8 - (at + 60 + n) % 8) % 8;
-            assert_eq!(&data[at..at + 16], format!("{:<16}", format!("#1/{}", n + pad)).as_bytes());
+            assert_eq!(
+                &data[at..at + 16],
+                format!("{:<16}", format!("#1/{}", n + pad)).as_bytes()
+            );
             assert_eq!(&data[at + 60..at + 60 + n], &m.1[..]);
             assert!(data[at + 60 + n..at + 60 + n + pad].iter().all(|&b| b == 0));
         }
-        assert_eq!(&data[8..8 + 60], &hdr("#1/12", "0", "0", "0", "0", 12 + 56)[..]);
+        assert_eq!(
+            &data[8..8 + 60],
+            &hdr("#1/12", "0", "0", "0", "0", 12 + 56)[..]
+        );
         let body = &ms[0].2;
-        let a_offs: Vec<u32> = ms.iter().filter(|m| m.1 == b"a.o").map(|m| m.0 as u32).collect();
+        let a_offs: Vec<u32> = ms
+            .iter()
+            .filter(|m| m.1 == b"a.o")
+            .map(|m| m.0 as u32)
+            .collect();
         let mut want = 32u32.to_le_bytes().to_vec();
-        for (x, o) in [(0, a_offs[0]), (3, a_offs[0]), (6, a_offs[1]), (9, a_offs[1])] {
+        for (x, o) in [
+            (0, a_offs[0]),
+            (3, a_offs[0]),
+            (6, a_offs[1]),
+            (9, a_offs[1]),
+        ] {
             want.extend_from_slice(&u32::to_le_bytes(x));
             want.extend_from_slice(&u32::to_le_bytes(o));
         }
@@ -701,8 +814,18 @@ fn f14_f44_darwin_dates_and_empty_index() {
     let ms = members(&text);
     assert_eq!(ms[1].2, b"x\n\n\n\n\n\n\n");
     // BSD: no index without objects, and nothing at all without members.
-    assert_eq!(archive(&[], &Options::new(LLVM, Dialect::Bsd)), b"!<arch>\n");
-    assert_eq!(members(&archive(&[(b"t.txt", b"x")], &Options::new(LLVM, Dialect::Bsd))).len(), 1);
+    assert_eq!(
+        archive(&[], &Options::new(LLVM, Dialect::Bsd)),
+        b"!<arch>\n"
+    );
+    assert_eq!(
+        members(&archive(
+            &[(b"t.txt", b"x")],
+            &Options::new(LLVM, Dialect::Bsd)
+        ))
+        .len(),
+        1
+    );
 }
 
 #[test]
@@ -766,14 +889,22 @@ fn f54_f55_thin() {
     let g = layout(&entries, Some(&symbols), &o).unwrap();
     let bytes = g.to_vec(|_| &[]);
     o.archiver = LLVM;
-    assert_eq!(bytes, layout(&entries, Some(&symbols), &o).unwrap().to_vec(|_| &[]));
+    assert_eq!(
+        bytes,
+        layout(&entries, Some(&symbols), &o)
+            .unwrap()
+            .to_vec(|_| &[])
+    );
     assert!(bytes.starts_with(b"!<thin>\n"));
     let ar = Archive::parse(&bytes).unwrap();
     let ms: Vec<_> = ar.members().collect();
     assert_eq!(&*ms[1].name, b"//");
     assert_eq!(ms[1].data, b"../a.o/\n../t.txt/\n");
     assert_eq!(ms[3].header_offset - ms[2].header_offset, 60);
-    assert_eq!(&bytes[ms[2].header_offset as usize..][..16], b"/0              ");
+    assert_eq!(
+        &bytes[ms[2].header_offset as usize..][..16],
+        b"/0              "
+    );
     assert_eq!(ar.symbols()[0].member, ms[2].header_offset);
     // F54a: GNU ar writes a name the member before has once; llvm-ar each
     // time.
@@ -843,10 +974,19 @@ fn f50_f51_f52_coff() {
     let ar = Archive::parse(&data).unwrap();
     let ms: Vec<_> = ar.members().collect();
     let names: Vec<&[u8]> = ms.iter().map(|m| &*m.name).collect();
-    assert_eq!(names, [&b"/"[..], b"/", b"//", b"c1.o", b"c2_long_name_member.o"]);
+    assert_eq!(
+        names,
+        [&b"/"[..], b"/", b"//", b"c1.o", b"c2_long_name_member.o"]
+    );
     assert_eq!(ms[2].data, b"c2_long_name_member.o\0");
     let (o1, o2) = (ms[3].header_offset as u32, ms[4].header_offset as u32);
-    let order = [("zfunc", o1), ("afunc", o1), ("mfunc", o2), ("afunc2", o2), ("ccomm", o2)];
+    let order = [
+        ("zfunc", o1),
+        ("afunc", o1),
+        ("mfunc", o2),
+        ("afunc2", o2),
+        ("ccomm", o2),
+    ];
     let mut first = 5u32.to_be_bytes().to_vec();
     for (_, o) in order {
         first.extend_from_slice(&o.to_be_bytes());
@@ -878,8 +1018,16 @@ fn f50_f51_f52_coff() {
     assert_eq!(ms[1].data, second);
     // GNU ar: the ordinary layout, external definitions and commons.
     let g = gnu(&objects, GNU);
-    let names: Vec<Vec<u8>> = Archive::parse(&g).unwrap().symbols().iter().map(|s| s.name.to_vec()).collect();
-    assert_eq!(names, [&b"zfunc"[..], b"afunc", b"mfunc", b"afunc2", b"ccomm"]);
+    let names: Vec<Vec<u8>> = Archive::parse(&g)
+        .unwrap()
+        .symbols()
+        .iter()
+        .map(|s| s.name.to_vec())
+        .collect();
+    assert_eq!(
+        names,
+        [&b"zfunc"[..], b"afunc", b"mfunc", b"afunc2", b"ccomm"]
+    );
     // S: llvm-ar writes the GNU dialect.
     let mut o = Options::new(LLVM, Dialect::Coff);
     o.index = false;
@@ -894,7 +1042,10 @@ fn f62_libdep_member() {
     let data = gnu(&objects, GNU);
     let ms = members(&data);
     let at = ms[2].0 as usize;
-    assert_eq!(&data[at..at + 60], &hdr("__.LIBDEP/", "0", "0", "0", "644", 15)[..]);
+    assert_eq!(
+        &data[at..at + 60],
+        &hdr("__.LIBDEP/", "0", "0", "0", "644", 15)[..]
+    );
     assert_eq!(data[at + 75], b'\n');
 }
 
@@ -919,7 +1070,12 @@ fn e28_gcc_lto_symbol_table() {
     }
     // An object whose only section past the null one is the table.
     let names = b"\0.gnu.lto_.symtab.b1ccbfd4bb471452\0.shstrtab\0";
-    let mut o = elf_obj(&[("__gnu_lto_slim", 1, 0, 0xFFF2, 0)], EM_X86_64, true, true);
+    let mut o = elf_obj(
+        &[("__gnu_lto_slim", 1, 0, 0xFFF2, 0)],
+        EM_X86_64,
+        true,
+        true,
+    );
     let shoff = u64::from_le_bytes(o[0x28..0x30].try_into().unwrap()) as usize;
     let table_at = o.len();
     o.extend_from_slice(&table);
@@ -939,7 +1095,14 @@ fn e28_gcc_lto_symbol_table() {
     let got: Vec<&[u8]> = g.symbols.iter().map(|n| &**n).collect();
     assert_eq!(
         got,
-        [&b"lto_func"[..], b"lto_weak", b"lto_hidden", b"lto_call", b"lto_common", b"lto_data"]
+        [
+            &b"lto_func"[..],
+            b"lto_weak",
+            b"lto_hidden",
+            b"lto_call",
+            b"lto_common",
+            b"lto_data"
+        ]
     );
     // llvm-ar: as ELF (its .symtab).
     let l = member_symbols(&o, LLVM).unwrap();

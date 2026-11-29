@@ -89,7 +89,10 @@ pub(super) fn layout(
         Err(e) => return Err(WriteError::Coff(e)),
     };
     let head = l.head().len() as u64;
-    let last = entries.len().checked_sub(1).map_or(0, |i| l.offset(i) - head);
+    let last = entries
+        .len()
+        .checked_sub(1)
+        .map_or(0, |i| l.offset(i) - head);
     if head + last >= threshold {
         return as_gnu(Some(0));
     }

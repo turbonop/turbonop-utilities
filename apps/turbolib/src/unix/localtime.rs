@@ -117,8 +117,10 @@ fn zone(b: &[u8]) -> Option<Zone> {
         z.kinds.push(usize::from(*b.get(index_at + i)?));
     }
     for k in 0..types {
-        z.types
-            .push((be32(b, types_at + k * 6)?, *b.get(types_at + k * 6 + 4)? != 0));
+        z.types.push((
+            be32(b, types_at + k * 6)?,
+            *b.get(types_at + k * 6 + 4)? != 0,
+        ));
     }
     if wide {
         z.footer = b

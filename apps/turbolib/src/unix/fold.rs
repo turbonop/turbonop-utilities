@@ -59,7 +59,12 @@ fn fold_elf(r: &Run<'_>, plan: &Plan) -> (Vec<Item>, String) {
                         }),
                     )
                     .ok()
-                    .map(|s| s.symbols.into_iter().map(std::borrow::Cow::into_owned).collect())
+                    .map(|s| {
+                        s.symbols
+                            .into_iter()
+                            .map(std::borrow::Cow::into_owned)
+                            .collect()
+                    })
                 });
                 let pieces = w
                     .parts
@@ -180,7 +185,8 @@ fn verify_options(s: &settings::Settings) -> turbonop_verify::library::Options {
 /// `plan`'s archive in memory.
 fn bytes(r: &mut Run<'_>, output: &str, plan: &Plan) -> Result<Vec<u8>, String> {
     let l = run::lay_out_as_is(r, output, plan).map_err(|Fatal(t)| t)?;
-    let gathered: Vec<std::borrow::Cow<'_, [u8]>> = plan.members.iter().map(Item::gathered).collect();
+    let gathered: Vec<std::borrow::Cow<'_, [u8]>> =
+        plan.members.iter().map(Item::gathered).collect();
     Ok(l.to_vec(|i| &gathered[i]))
 }
 
@@ -191,11 +197,14 @@ pub fn fold(r: &mut Run<'_>, output: &str, plan: Plan) -> Result<Plan, Fatal> {
     if s.fold == Fold::None || plan.thin || plan.members.is_empty() {
         return Ok(plan);
     }
-    let (elf, macho) = plan.members.iter().fold((0, 0), |(e, m), i| match symbols::format_of(i.data()) {
-        Format::Elf => (e + 1, m),
-        Format::MachO => (e, m + 1),
-        _ => (e, m),
-    });
+    let (elf, macho) =
+        plan.members
+            .iter()
+            .fold((0, 0), |(e, m), i| match symbols::format_of(i.data()) {
+                Format::Elf => (e + 1, m),
+                Format::MachO => (e, m + 1),
+                _ => (e, m),
+            });
     if elf == 0 && macho == 0 {
         return Ok(plan);
     }
@@ -241,7 +250,10 @@ pub fn fold(r: &mut Run<'_>, output: &str, plan: Plan) -> Result<Plan, Fatal> {
     let result = attempt(r);
     let fall_back = |r: &mut Run<'_>, why: String, plan: Plan| -> Result<Plan, Fatal> {
         if s.strict {
-            return Err(Fatal(format!("{}: turbolib: folding failed: {why}", r.prog)));
+            return Err(Fatal(format!(
+                "{}: turbolib: folding failed: {why}",
+                r.prog
+            )));
         }
         r.line(&format!(
             "turbolib: warning: folding {output} failed, so it was written unfolded: {why}"
@@ -264,7 +276,13 @@ pub fn fold(r: &mut Run<'_>, output: &str, plan: Plan) -> Result<Plan, Fatal> {
         };
         let new = match bytes(r, output, &folded) {
             Ok(b) => b,
-            Err(why) => return fall_back(r, format!("the folded archive can't be laid out: {why}"), plan),
+            Err(why) => {
+                return fall_back(
+                    r,
+                    format!("the folded archive can't be laid out: {why}"),
+                    plan,
+                );
+            }
         };
         if guard && new.len() >= original.len() {
             if s.stats {
@@ -279,7 +297,9 @@ pub fn fold(r: &mut Run<'_>, output: &str, plan: Plan) -> Result<Plan, Fatal> {
         if s.verify != Verify::Off {
             let options = verify_options(&s);
             let checked = match format {
-                settings::Format::MachO => turbonop_verify::macho::verify(&original, &new, &options),
+                settings::Format::MachO => {
+                    turbonop_verify::macho::verify(&original, &new, &options)
+                }
                 _ => turbonop_verify::elf::library::verify(&original, &new, &options),
             };
             let failure = match checked {
@@ -290,7 +310,8 @@ pub fn fold(r: &mut Run<'_>, output: &str, plan: Plan) -> Result<Plan, Fatal> {
                     .map(|(_, c, f)| format!("{c} ({})", f.count)),
                 Ok(_) => None,
             };
-            let failure = failure.or_else(|| (s.inject == Some(Inject::Verify)).then(|| "injected failure".into()));
+            let failure = failure
+                .or_else(|| (s.inject == Some(Inject::Verify)).then(|| "injected failure".into()));
             if let Some(why) = failure {
                 return fall_back(r, format!("the self-check failed: {why}"), plan);
             }

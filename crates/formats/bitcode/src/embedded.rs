@@ -91,9 +91,13 @@ fn archive_files(data: &[u8]) -> Vec<(&[u8], u64, &[u8])> {
         if &h[58..60] != b"`\n" {
             break;
         }
-        let Some(size) = decimal(&h[48..58]) else { break };
+        let Some(size) = decimal(&h[48..58]) else {
+            break;
+        };
         let start = at + 60;
-        let Some(body) = data.get(start..start.saturating_add(size)) else { break };
+        let Some(body) = data.get(start..start.saturating_add(size)) else {
+            break;
+        };
         let field = &h[..16];
         let field = &field[..field.iter().rposition(|&c| c != b' ').map_or(0, |p| p + 1)];
         match field {
@@ -118,7 +122,11 @@ fn archive_files(data: &[u8]) -> Vec<(&[u8], u64, &[u8])> {
                 let name = &rest[..end];
                 out.push((name.strip_suffix(b"/").unwrap_or(name), start as u64, body));
             }
-            _ => out.push((field.strip_suffix(b"/").unwrap_or(field), start as u64, body)),
+            _ => out.push((
+                field.strip_suffix(b"/").unwrap_or(field),
+                start as u64,
+                body,
+            )),
         }
         at = start + size + (size & 1);
     }
@@ -316,13 +324,21 @@ impl<'d> Finder<'d> {
             }
             return;
         }
-        if data.starts_with(b"!<arch>
-") {
+        if data.starts_with(
+            b"!<arch>
+",
+        ) {
             if depth > 0 {
                 return;
             }
             for (name, offset, bytes) in archive_files(data) {
-                self.file(bytes, base + offset, Some(Cow::Borrowed(name)), slice, depth + 1);
+                self.file(
+                    bytes,
+                    base + offset,
+                    Some(Cow::Borrowed(name)),
+                    slice,
+                    depth + 1,
+                );
             }
             return;
         }

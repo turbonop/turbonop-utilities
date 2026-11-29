@@ -94,7 +94,9 @@ impl<'a> Contents<'a> {
                 return Err(ReadError::Truncated { offset: end });
             }
             let in_file = archive.is_thin() && m.kind == MemberKind::File;
-            if !in_file && (m.data_offset - m.header_offset - HEADER_SIZE) + m.data.len() as u64 != m.size {
+            if !in_file
+                && (m.data_offset - m.header_offset - HEADER_SIZE) + m.data.len() as u64 != m.size
+            {
                 return Err(ReadError::Truncated {
                     offset: m.header_offset,
                 });

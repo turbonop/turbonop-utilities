@@ -294,9 +294,7 @@ pub fn member_symbols(data: &[u8], archiver: Archiver) -> Result<MemberSymbols<'
         (Format::Coff | Format::CoffImport, Archiver::LlvmAr) => {
             let s = crate::symbols::member_symbols(data, crate::write::Tool::LlvmLib, false)
                 .map_err(|e| match e {
-                    crate::symbols::SymbolsError::Ltcg => {
-                        SymbolError::Unmodeled("an LTCG object")
-                    }
+                    crate::symbols::SymbolsError::Ltcg => SymbolError::Unmodeled("an LTCG object"),
                     _ => SymbolError::Malformed("COFF object"),
                 })?;
             Ok(MemberSymbols {

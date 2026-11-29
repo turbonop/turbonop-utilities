@@ -32,9 +32,7 @@ use super::{
 /// Whether a name is stored in the header itself (`name/`) rather than in
 /// `//` (F15, F54, F60).
 pub fn is_short(name: &[u8], thin: bool, archiver: Archiver) -> bool {
-    !thin
-        && name.len() <= 15
-        && (archiver == Archiver::GnuAr || !name.contains(&b'/'))
+    !thin && name.len() <= 15 && (archiver == Archiver::GnuAr || !name.contains(&b'/'))
 }
 
 /// The 2^32 threshold of the 64-bit index.
@@ -111,7 +109,11 @@ pub(super) fn layout(
         (HEADER_LEN + long.len()) as u64
     };
     let (relative, last) = relative_offsets(&members);
-    let magic: &[u8] = if thin { crate::THIN_MAGIC } else { crate::MAGIC };
+    let magic: &[u8] = if thin {
+        crate::THIN_MAGIC
+    } else {
+        crate::MAGIC
+    };
     let mut head = Vec::new();
     head.extend_from_slice(magic);
     if options.index
@@ -127,9 +129,7 @@ pub(super) fn layout(
                 .iter()
                 .any(|s| headers32 + relative[s.member as usize] >= FOUR_GIB),
             // The last member's (F24).
-            Archiver::LlvmAr => {
-                headers32 + last >= options.sym64_threshold.unwrap_or(FOUR_GIB)
-            }
+            Archiver::LlvmAr => headers32 + last >= options.sym64_threshold.unwrap_or(FOUR_GIB),
         };
         let w: u64 = if wide { 8 } else { 4 };
         let unpadded = w + w * n + names.len() as u64;
@@ -153,7 +153,10 @@ pub(super) fn layout(
             put(&mut head, base + relative[s.member as usize]);
         }
         head.extend_from_slice(&names);
-        head.resize(head.len() + usize::try_from(table - unpadded).unwrap_or(0), 0);
+        head.resize(
+            head.len() + usize::try_from(table - unpadded).unwrap_or(0),
+            0,
+        );
     }
     if !long.is_empty() {
         header(&mut head, b"//", &Fields::BLANK, long.len() as u64);

@@ -16,8 +16,8 @@ use super::args::{self, Command, Format, Operation, Parsed, Place};
 use super::listing;
 use super::localtime::Call;
 use super::read::{self, Archive, Member, Refusal};
-use super::run::{self, Bytes, Item, Plan, Run, Stop};
 use super::response_files;
+use super::run::{self, Bytes, Item, Plan, Run, Stop};
 use super::texts;
 
 /// Prints a parse's `Exit` and returns its code.
@@ -113,7 +113,11 @@ pub fn index_command(archive: &str, deterministic: bool) -> Command {
 
 /// `normalizePath`.
 fn normalize<'a>(c: &Command, path: &'a str) -> &'a str {
-    if c.full_path { path } else { run::base_name(path) }
+    if c.full_path {
+        path
+    } else {
+        run::base_name(path)
+    }
 }
 
 /// `comparePaths`.
@@ -145,7 +149,10 @@ fn perform(r: &mut Run<'_>, c: &mut Command) -> Result<(), Stop> {
     let map = match map {
         Some(m) if path.is_dir() => {
             drop(m);
-            return Err(r.fail(&format!("unable to open '{}': Is a directory", c.archive), 1));
+            return Err(r.fail(
+                &format!("unable to open '{}': Is a directory", c.archive),
+                1,
+            ));
         }
         m => m,
     };
@@ -155,7 +162,10 @@ fn perform(r: &mut Run<'_>, c: &mut Command) -> Result<(), Stop> {
                 Ok(a) => a,
                 Err(Refusal::NotArchive) => {
                     return Err(r.fail(
-                        &format!("unable to load '{}': file too small to be an archive", c.archive),
+                        &format!(
+                            "unable to load '{}': file too small to be an archive",
+                            c.archive
+                        ),
                         1,
                     ));
                 }
@@ -224,7 +234,10 @@ fn full_name(archive: &str, name: &str) -> String {
     if Path::new(name).is_absolute() {
         return name.to_string();
     }
-    match Path::new(archive).parent().map(|p| p.to_string_lossy().into_owned()) {
+    match Path::new(archive)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+    {
         Some(p) if !p.is_empty() => format!("{p}/{name}"),
         _ => name.to_string(),
     }
@@ -260,8 +273,7 @@ fn read_operation(r: &mut Run<'_>, c: &Command, a: &Archive) -> Result<(), Stop>
                     r.stdout
                         .extend_from_slice(format!("Printing {}\n", m.name).as_bytes());
                 }
-                let b = member_data(r, c, a, m)
-                    .map_err(|e| r.fail(&run::io_text(&e), 1))?;
+                let b = member_data(r, c, a, m).map_err(|e| r.fail(&run::io_text(&e), 1))?;
                 r.stdout.extend_from_slice(b.slice());
             }
             Operation::Table => table_line(r, c, a, m, tz.as_deref())?,
@@ -299,13 +311,19 @@ fn field_error(what: &str, kind: &str, field: &str, at: u64) -> String {
 
 /// `doDisplayTable`: what's known of the line is printed before a field
 /// that can't be read stops the run (C65).
-fn table_line(r: &mut Run<'_>, c: &Command, a: &Archive, m: &Member, tz: Option<&str>) -> Result<(), Stop> {
+fn table_line(
+    r: &mut Run<'_>,
+    c: &Command,
+    a: &Archive,
+    m: &Member,
+    tz: Option<&str>,
+) -> Result<(), Stop> {
     if c.verbose {
-        let mode = number(&m.mode, 8).ok_or_else(|| {
-            r.fail(&field_error("AccessMode", "octal", &m.mode, m.header), 1)
-        })?;
+        let mode = number(&m.mode, 8)
+            .ok_or_else(|| r.fail(&field_error("AccessMode", "octal", &m.mode, m.header), 1))?;
         let mode = u32::try_from(mode & 0o777).unwrap_or(0);
-        r.stdout.extend_from_slice(listing::llvm_mode(mode).as_bytes());
+        r.stdout
+            .extend_from_slice(listing::llvm_mode(mode).as_bytes());
         let id = |r: &mut Run<'_>, f: &str, what: &str| -> Result<u64, Stop> {
             if f.is_empty() {
                 return Ok(0);
@@ -316,9 +334,13 @@ fn table_line(r: &mut Run<'_>, c: &Command, a: &Archive, m: &Member, tz: Option<
         r.stdout.extend_from_slice(format!(" {uid}").as_bytes());
         let gid = id(r, &m.gid, "GID")?;
         r.stdout.extend_from_slice(format!("/{gid}").as_bytes());
-        r.stdout.extend_from_slice(format!(" {:>6}", m.size).as_bytes());
+        r.stdout
+            .extend_from_slice(format!(" {:>6}", m.size).as_bytes());
         let date = number(&m.date, 10).ok_or_else(|| {
-            r.fail(&field_error("LastModified", "decimal", &m.date, m.header), 1)
+            r.fail(
+                &field_error("LastModified", "decimal", &m.date, m.header),
+                1,
+            )
         })?;
         let date = i64::try_from(date).unwrap_or(i64::MAX);
         let shown = listing::date(date, tz, Call::LocaltimeR);
@@ -355,7 +377,8 @@ fn extract(r: &mut Run<'_>, c: &Command, a: &Archive, m: &Member) -> Result<(), 
         Some(d) => format!("{d}/{file}"),
     };
     if c.verbose {
-        r.stdout.extend_from_slice(format!("x - {shown}\n").as_bytes());
+        r.stdout
+            .extend_from_slice(format!("x - {shown}\n").as_bytes());
     }
     let path = r.env.path(&shown);
     let mut o = std::fs::OpenOptions::new();
@@ -373,8 +396,12 @@ fn extract(r: &mut Run<'_>, c: &Command, a: &Archive, m: &Member) -> Result<(), 
         .map_err(|e| r.fail(&format!("{}: {}", m.name, run::io_text(&e)), 1))?;
     drop(f);
     if c.original_dates {
-        let t = number(&m.date, 10)
-            .ok_or_else(|| r.fail(&field_error("LastModified", "decimal", &m.date, m.header), 1))?;
+        let t = number(&m.date, 10).ok_or_else(|| {
+            r.fail(
+                &field_error("LastModified", "decimal", &m.date, m.header),
+                1,
+            )
+        })?;
         super::gnu::set_mtime(&path, i64::try_from(t).unwrap_or(i64::MAX));
     }
     let _ = mode;
@@ -389,7 +416,8 @@ fn file_member(r: &mut Run<'_>, c: &Command, file: &str) -> Result<Item, Stop> {
         return Err(r.fail("No such file or directory", 1));
     }
     let path = r.env.path(file);
-    let fail = |r: &mut Run<'_>, e: &std::io::Error| r.fail(&format!("{file}: {}", run::io_text(e)), 1);
+    let fail =
+        |r: &mut Run<'_>, e: &std::io::Error| r.fail(&format!("{file}: {}", run::io_text(e)), 1);
     let meta = std::fs::metadata(&path).map_err(|e| fail(r, &e))?;
     if meta.is_dir() {
         return Err(r.fail(&format!("{file}: Is a directory"), 1));
@@ -414,8 +442,12 @@ fn file_member(r: &mut Run<'_>, c: &Command, file: &str) -> Result<Item, Stop> {
 
 /// Reads a library (`readLibrary`).
 fn library(r: &mut Run<'_>, file: &str) -> Result<Archive, Stop> {
-    let map = run::map(&r.env.path(file))
-        .map_err(|e| r.fail(&format!("could not open library {file}: {}", run::io_text(&e)), 1))?;
+    let map = run::map(&r.env.path(file)).map_err(|e| {
+        r.fail(
+            &format!("could not open library {file}: {}", run::io_text(&e)),
+            1,
+        )
+    })?;
     read::llvm(map).map_err(|e| {
         let m = match e {
             Refusal::NotArchive => "The file was not recognized as a valid object file".to_string(),
@@ -427,7 +459,14 @@ fn library(r: &mut Run<'_>, file: &str) -> Result<Archive, Stop> {
 
 /// An old member to keep (`getOldMember`, and `addChildMember`'s renaming
 /// in a thin archive): deterministic mode resets its fields (C79).
-fn child_item(r: &mut Run<'_>, c: &Command, lib: &str, a: &Archive, m: &Member, flatten: bool) -> Result<Item, Stop> {
+fn child_item(
+    r: &mut Run<'_>,
+    c: &Command,
+    lib: &str,
+    a: &Archive,
+    m: &Member,
+    flatten: bool,
+) -> Result<Item, Stop> {
     let bytes = member_data(r, c, a, m).ok();
     let fields = if c.is_deterministic() {
         run::deterministic_fields()
@@ -435,7 +474,12 @@ fn child_item(r: &mut Run<'_>, c: &Command, lib: &str, a: &Archive, m: &Member, 
         // (Read back as numbers, written as they would be.)
         let n = |f: &str| f.parse::<u64>().unwrap_or(0);
         let mode = u64::from_str_radix(&m.mode, 8).unwrap_or(0o644);
-        run::fields(&m.date, &(n(&m.uid) % 1_000_000).to_string(), &(n(&m.gid) % 1_000_000).to_string(), &format!("{mode:o}"))
+        run::fields(
+            &m.date,
+            &(n(&m.uid) % 1_000_000).to_string(),
+            &(n(&m.gid) % 1_000_000).to_string(),
+            &format!("{mode:o}"),
+        )
     };
     let mut name = m.name.clone();
     if c.thin && flatten {
@@ -459,9 +503,19 @@ fn child_item(r: &mut Run<'_>, c: &Command, lib: &str, a: &Archive, m: &Member, 
 
 /// `addChildMember`: an archive's member kept, or (flattening) a member
 /// that is itself an archive's members.
-fn add_child(r: &mut Run<'_>, c: &Command, out: &mut Vec<Item>, lib: &str, a: &Archive, m: &Member, flatten: bool) -> Result<(), Stop> {
+fn add_child(
+    r: &mut Run<'_>,
+    c: &Command,
+    out: &mut Vec<Item>,
+    lib: &str,
+    a: &Archive,
+    m: &Member,
+    flatten: bool,
+) -> Result<(), Stop> {
     let item = child_item(r, c, lib, a, m, flatten)?;
-    if flatten && item.data().starts_with(b"!<arch>\n") || flatten && item.data().starts_with(b"!<thin>\n") {
+    if flatten && item.data().starts_with(b"!<arch>\n")
+        || flatten && item.data().starts_with(b"!<thin>\n")
+    {
         let full = full_name(lib, &m.name);
         let inner = library(r, &full)?;
         if !c.thin || inner.thin {
@@ -476,7 +530,13 @@ fn add_child(r: &mut Run<'_>, c: &Command, out: &mut Vec<Item>, lib: &str, a: &A
 }
 
 /// `addMember`: a file, or (flattening) an archive's members.
-fn add_file(r: &mut Run<'_>, c: &Command, out: &mut Vec<Item>, file: &str, flatten: bool) -> Result<(), Stop> {
+fn add_file(
+    r: &mut Run<'_>,
+    c: &Command,
+    out: &mut Vec<Item>,
+    file: &str,
+    flatten: bool,
+) -> Result<(), Stop> {
     let item = file_member(r, c, file)?;
     let d = item.data();
     if flatten && (d.starts_with(b"!<arch>\n") || d.starts_with(b"!<thin>\n")) {
@@ -513,7 +573,11 @@ fn new_members(r: &mut Run<'_>, c: &Command, old: Option<&Archive>) -> Result<Ve
         for m in &a.members {
             let pos = ret.len();
             if same(c, &m.name, &relpos) && c.relpos.is_some() {
-                insert = Some(if c.place == Some(Place::Before) { pos } else { pos + 1 });
+                insert = Some(if c.place == Some(Place::Before) {
+                    pos
+                } else {
+                    pos + 1
+                });
             }
             let mut at: Option<usize> = None;
             let action = if c.op == Operation::Quick || members.is_empty() {
@@ -548,17 +612,26 @@ fn new_members(r: &mut Run<'_>, c: &Command, old: Option<&Archive>) -> Result<Ve
                             }
                             Operation::Move => Action::MoveOld,
                             _ if !c.update => {
-                                if relpos.is_empty() { Action::AddNew } else { Action::MoveNew }
+                                if relpos.is_empty() {
+                                    Action::AddNew
+                                } else {
+                                    Action::MoveNew
+                                }
                             }
                             _ => {
                                 let file = &members[i];
-                                let meta = std::fs::metadata(r.env.path(file))
-                                    .map_err(|e| r.fail(&format!("{file}: {}", run::io_text(&e)), 1))?;
+                                let meta = std::fs::metadata(r.env.path(file)).map_err(|e| {
+                                    r.fail(&format!("{file}: {}", run::io_text(&e)), 1)
+                                })?;
                                 let file_time = run::Stat::of(&meta).mtime;
                                 let member_time = number(&m.date, 10).ok_or_else(|| {
-                                    r.fail(&field_error("LastModified", "decimal", &m.date, m.header), 1)
+                                    r.fail(
+                                        &field_error("LastModified", "decimal", &m.date, m.header),
+                                        1,
+                                    )
                                 })?;
-                                let older = file_time < i64::try_from(member_time).unwrap_or(i64::MAX);
+                                let older =
+                                    file_time < i64::try_from(member_time).unwrap_or(i64::MAX);
                                 match (older, relpos.is_empty()) {
                                     (true, true) => Action::AddOld,
                                     (true, false) => Action::MoveOld,
@@ -622,7 +695,12 @@ fn detect(item: &Item) -> Dialect {
 }
 
 /// `performWriteOperation`.
-pub fn write_operation(r: &mut Run<'_>, c: &mut Command, old: Option<Archive>, given: Option<Vec<Item>>) -> Result<(), Stop> {
+pub fn write_operation(
+    r: &mut Run<'_>,
+    c: &mut Command,
+    old: Option<Archive>,
+    given: Option<Vec<Item>>,
+) -> Result<(), Stop> {
     if let Some(a) = &old {
         if c.thin && !a.thin {
             return Err(r.fail("cannot convert a regular archive to a thin one", 1));
@@ -680,15 +758,28 @@ pub fn write_operation(r: &mut Run<'_>, c: &mut Command, old: Option<Archive>, g
 }
 
 /// `addMember` for MRI (`ADDMOD`): the file, with `ADDMOD`'s errors.
-pub fn mri_add_file(r: &mut Run<'_>, c: &Command, out: &mut Vec<Item>, file: &str) -> Result<(), Stop> {
+pub fn mri_add_file(
+    r: &mut Run<'_>,
+    c: &Command,
+    out: &mut Vec<Item>,
+    file: &str,
+) -> Result<(), Stop> {
     add_file(r, c, out, file, false)
 }
 
 /// MRI's `ADDLIB`: a library's members (`addChildMember`).
-pub fn mri_add_library(r: &mut Run<'_>, c: &Command, out: &mut Vec<Item>, file: &str) -> Result<(), Stop> {
+pub fn mri_add_library(
+    r: &mut Run<'_>,
+    c: &Command,
+    out: &mut Vec<Item>,
+    file: &str,
+) -> Result<(), Stop> {
     let lib = library(r, file)?;
     if c.thin && !lib.thin {
-        return Err(r.fail("cannot add a regular archive's contents to a thin archive", 1));
+        return Err(r.fail(
+            "cannot add a regular archive's contents to a thin archive",
+            1,
+        ));
     }
     for m in &lib.members {
         add_child(r, c, out, file, &lib, m, c.thin)?;

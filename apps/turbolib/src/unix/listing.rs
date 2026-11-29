@@ -93,9 +93,18 @@ mod tests {
     #[test]
     fn dates() {
         assert_eq!(date(0, Some("UTC0"), Call::Localtime), "Jan  1 00:00 1970");
-        assert_eq!(date(-100, Some("UTC0"), Call::Localtime), "Dec 31 23:58 1969");
-        assert_eq!(date(1_000_000_000, Some("UTC0"), Call::Localtime), "Sep  9 01:46 2001");
-        assert_eq!(date(1_783_168_496, Some("JST-9"), Call::Localtime), "Jul  4 21:34 2026");
+        assert_eq!(
+            date(-100, Some("UTC0"), Call::Localtime),
+            "Dec 31 23:58 1969"
+        );
+        assert_eq!(
+            date(1_000_000_000, Some("UTC0"), Call::Localtime),
+            "Sep  9 01:46 2001"
+        );
+        assert_eq!(
+            date(1_783_168_496, Some("JST-9"), Call::Localtime),
+            "Jul  4 21:34 2026"
+        );
         assert_eq!(
             line_start("rw-r--r--", 0, 0, 4, "Jan  1 00:00 1970"),
             "rw-r--r-- 0/0      4 Jan  1 00:00 1970 "

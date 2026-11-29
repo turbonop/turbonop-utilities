@@ -17,8 +17,8 @@ use super::args::{self, Command, Operation, Parsed, Place};
 use super::listing;
 use super::localtime::Call;
 use super::read::{self, Archive, Member, Refusal};
-use super::run::{self, Bytes, Item, Plan, Run, Stop};
 use super::response_files;
+use super::run::{self, Bytes, Item, Plan, Run, Stop};
 
 /// The targets `--target` accepts (this build's).
 const TARGETS: &[&str] = &[
@@ -98,7 +98,11 @@ pub fn ar(r: &mut Run<'_>, args: &[String]) -> i32 {
 /// The name a command-line argument is matched by: its last component
 /// (its whole path with `P`).
 fn key<'a>(c: &Command, arg: &'a str) -> &'a str {
-    if c.full_path { arg } else { run::base_name(arg) }
+    if c.full_path {
+        arg
+    } else {
+        run::base_name(arg)
+    }
 }
 
 /// The first 15 bytes of a name (`f`), on a character's boundary.
@@ -164,7 +168,8 @@ fn member_bytes(r: &Run<'_>, archive: &str, a: &Archive, m: &Member) -> std::io:
     let path = run::thin_member_path(archive, &m.name);
     let map = run::map(&r.env.path(&path))?;
     if let Some(origin) = m.origin {
-        let inner = read::gnu(Arc::clone(&map)).map_err(|_| std::io::Error::other("not an archive"))?;
+        let inner =
+            read::gnu(Arc::clone(&map)).map_err(|_| std::io::Error::other("not an archive"))?;
         let n = inner
             .members
             .iter()
@@ -194,7 +199,11 @@ fn select<'a>(c: &Command, a: &'a Archive, names: &[String]) -> (Vec<&'a Member>
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| m.name == k)
-                .nth(usize::try_from(count).unwrap_or(usize::MAX).saturating_sub(1))
+                .nth(
+                    usize::try_from(count)
+                        .unwrap_or(usize::MAX)
+                        .saturating_sub(1),
+                )
                 .map(|(i, _)| i)
                 .filter(|&i| !taken[i]),
             None => a
@@ -225,7 +234,9 @@ fn execute(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
         Operation::Table if c.s => index(r, c, &c.archive, false),
         Operation::Table | Operation::Print | Operation::Extract => read_operation(r, c),
         Operation::Index => index(r, c, &c.archive, false),
-        Operation::Delete | Operation::Move | Operation::Quick | Operation::Replace => write_operation(r, c),
+        Operation::Delete | Operation::Move | Operation::Quick | Operation::Replace => {
+            write_operation(r, c)
+        }
     }
 }
 
@@ -264,7 +275,8 @@ fn read_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
             Operation::Print => {
                 if c.verbose {
                     let name = shown_name(r, &c.archive, &a, m);
-                    r.stdout.extend_from_slice(format!("\n<{name}>\n\n").as_bytes());
+                    r.stdout
+                        .extend_from_slice(format!("\n<{name}>\n\n").as_bytes());
                 }
                 match member_bytes(r, &c.archive, &a, m) {
                     Ok(b) => r.stdout.extend_from_slice(b.slice()),
@@ -290,7 +302,8 @@ fn extract(r: &mut Run<'_>, c: &Command, a: &Archive, m: &Member) -> Result<(), 
         None => m.name.clone(),
     };
     if c.verbose {
-        r.stdout.extend_from_slice(format!("x - {shown}\n").as_bytes());
+        r.stdout
+            .extend_from_slice(format!("x - {shown}\n").as_bytes());
     }
     let path = r.env.path(&shown);
     let data = a.data(m);
@@ -331,7 +344,11 @@ pub fn set_mtime(path: &std::path::Path, t: i64) {
         std::time::UNIX_EPOCH - std::time::Duration::from_secs(t.unsigned_abs())
     };
     if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
-        let _ = f.set_times(std::fs::FileTimes::new().set_modified(time).set_accessed(time));
+        let _ = f.set_times(
+            std::fs::FileTimes::new()
+                .set_modified(time)
+                .set_accessed(time),
+        );
     }
 }
 
@@ -382,12 +399,16 @@ fn index(r: &mut Run<'_>, c: &Command, name: &str, touch: bool) -> Result<(), St
 }
 
 /// A file named on the command line, checked and mapped (C41).
-fn input(r: &mut Run<'_>, file: &str) -> Result<(Arc<turbonop_mmap::Mmap>, std::fs::Metadata), Stop> {
+fn input(
+    r: &mut Run<'_>,
+    file: &str,
+) -> Result<(Arc<turbonop_mmap::Mmap>, std::fs::Metadata), Stop> {
     if file.is_empty() {
         return Err(r.fail(": No such file or directory", 1));
     }
     let path = r.env.path(file);
-    let meta = std::fs::metadata(&path).map_err(|e| r.fail(&format!("{file}: {}", run::io_text(&e)), 1))?;
+    let meta = std::fs::metadata(&path)
+        .map_err(|e| r.fail(&format!("{file}: {}", run::io_text(&e)), 1))?;
     if meta.is_dir() {
         return Err(r.fail(&format!("{file}: file format not recognized"), 1));
     }
@@ -408,10 +429,20 @@ fn new_items(r: &mut Run<'_>, c: &Command, file: &str, thin: bool) -> Result<Vec
             run::relative_to_archive(&r.env.cwd, &c.archive, file)
         }
     } else {
-        let n = if c.full_path { file } else { run::base_name(file) };
-        if c.truncate { truncated(n) } else { n.to_string() }
+        let n = if c.full_path {
+            file
+        } else {
+            run::base_name(file)
+        };
+        if c.truncate {
+            truncated(n)
+        } else {
+            n.to_string()
+        }
     };
-    if thin && (map.as_slice().starts_with(b"!<arch>\n") || map.as_slice().starts_with(b"!<thin>\n")) {
+    if thin
+        && (map.as_slice().starts_with(b"!<arch>\n") || map.as_slice().starts_with(b"!<thin>\n"))
+    {
         let inner = read::gnu(Arc::clone(&map))
             .map_err(|_| r.fail(&format!("{file}: file format not recognized"), 1))?;
         let mut out = Vec::new();
@@ -471,13 +502,19 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
     if let Some(a) = &old {
         if a.thin && !c.thin {
             return Err(r.fail(
-                &format!("Cannot convert existing thin library {} to normal format", c.archive),
+                &format!(
+                    "Cannot convert existing thin library {} to normal format",
+                    c.archive
+                ),
                 1,
             ));
         }
         if !a.thin && c.thin {
             return Err(r.fail(
-                &format!("Cannot convert existing library {} to thin format", c.archive),
+                &format!(
+                    "Cannot convert existing library {} to thin format",
+                    c.archive
+                ),
                 1,
             ));
         }
@@ -511,7 +548,11 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
                         .iter()
                         .enumerate()
                         .filter(|(_, m)| m.name == k)
-                        .nth(usize::try_from(count).unwrap_or(usize::MAX).saturating_sub(1))
+                        .nth(
+                            usize::try_from(count)
+                                .unwrap_or(usize::MAX)
+                                .saturating_sub(1),
+                        )
                         .map(|(i, _)| i),
                     None => list.iter().position(|m| m.name == k),
                 };
@@ -534,7 +575,11 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
             let mut moved = vec![false; list.len()];
             for n in &c.members {
                 let k = key(c, n);
-                match list.iter().enumerate().position(|(i, m)| !moved[i] && m.name == k) {
+                match list
+                    .iter()
+                    .enumerate()
+                    .position(|(i, m)| !moved[i] && m.name == k)
+                {
                     Some(i) => moved[i] = true,
                     None => {
                         r.stdout.extend_from_slice(verbose.as_bytes());
@@ -598,7 +643,8 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
                 };
                 if c.update
                     && let Some(i) = at
-                    && mtime(r, f) <= run::strtoll(std::str::from_utf8(list[i].fields.date()).unwrap_or("0"))
+                    && mtime(r, f)
+                        <= run::strtoll(std::str::from_utf8(list[i].fields.date()).unwrap_or("0"))
                 {
                     // Not newer: checked and kept.
                     input(r, f)?;
@@ -664,14 +710,17 @@ fn write_operation(r: &mut Run<'_>, c: &Command) -> Result<(), Stop> {
         let mut data = text.as_bytes().to_vec();
         data.push(0);
         let size = data.len() as u64;
-        list.insert(at, Item {
-            name: "__.LIBDEP".into(),
-            origin: None,
-            fields: run::deterministic_fields(),
-            size,
-            bytes: Some(Bytes::all(Arc::new(turbonop_mmap::Mmap::from(data)))),
-            folded: None,
-        });
+        list.insert(
+            at,
+            Item {
+                name: "__.LIBDEP".into(),
+                origin: None,
+                fields: run::deterministic_fields(),
+                size,
+                bytes: Some(Bytes::all(Arc::new(turbonop_mmap::Mmap::from(data)))),
+                folded: None,
+            },
+        );
     }
     r.stdout.extend_from_slice(verbose.as_bytes());
     let plan = Plan {

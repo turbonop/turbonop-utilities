@@ -65,7 +65,9 @@ impl Archive {
             return &[];
         }
         let d = self.map.as_slice();
-        let s = usize::try_from(m.data_offset).unwrap_or(usize::MAX).min(d.len());
+        let s = usize::try_from(m.data_offset)
+            .unwrap_or(usize::MAX)
+            .min(d.len());
         let e = usize::try_from(m.data_offset.saturating_add(m.size))
             .unwrap_or(usize::MAX)
             .min(d.len());
@@ -110,7 +112,9 @@ fn decimal(b: &[u8]) -> Option<u64> {
 fn leading(b: &[u8]) -> u64 {
     b.iter()
         .take_while(|c| c.is_ascii_digit())
-        .fold(0u64, |a, &c| a.saturating_mul(10).saturating_add(u64::from(c - b'0')))
+        .fold(0u64, |a, &c| {
+            a.saturating_mul(10).saturating_add(u64::from(c - b'0'))
+        })
 }
 
 /// Reads `map` as GNU `ar` does.
@@ -182,7 +186,10 @@ pub fn gnu(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                     return Err(bad());
                 }
                 let entry = &long[at..];
-                let entry = &entry[..entry.iter().position(|&c| c == b'\n').unwrap_or(entry.len())];
+                let entry = &entry[..entry
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .unwrap_or(entry.len())];
                 entry.strip_suffix(b"/").unwrap_or(entry).to_vec()
             }
             _ => {
@@ -357,13 +364,16 @@ impl Reader<'_> {
             return Ok(None);
         }
         if next > self.data.len() as u64 {
-            let name = self.name(c).unwrap_or_else(|_| format!("at offset {}", c.header));
+            let name = self
+                .name(c)
+                .unwrap_or_else(|_| format!("at offset {}", c.header));
             return Err(malformed(&format!(
                 "offset to next archive member (0x{next:X}) past the end of the archive (size 0x{:X}) after member {name}",
                 self.data.len()
             )));
         }
-        self.child(usize::try_from(next).unwrap_or(usize::MAX)).map(Some)
+        self.child(usize::try_from(next).unwrap_or(usize::MAX))
+            .map(Some)
     }
 
     /// A child's name (`Child::getName`).
@@ -372,7 +382,8 @@ impl Reader<'_> {
         let h = &self.data[at..at + 60];
         let raw = self.raw_name(h, at)?;
         if raw[0] == b'/' {
-            if raw.len() == 1 || raw == b"//" || raw == b"/<XFGHASHMAP>/" || raw == b"/<ECSYMBOLS>/" {
+            if raw.len() == 1 || raw == b"//" || raw == b"/<XFGHASHMAP>/" || raw == b"/<ECSYMBOLS>/"
+            {
                 return Ok(text(&raw));
             }
             let digits = trim_spaces(&raw[1..]);
@@ -401,7 +412,9 @@ impl Reader<'_> {
                 };
             }
             let rest = &self.strings[offset..];
-            return Ok(text(&rest[..rest.iter().position(|&b| b == 0).unwrap_or(rest.len())]));
+            return Ok(text(
+                &rest[..rest.iter().position(|&b| b == 0).unwrap_or(rest.len())],
+            ));
         }
         if let Some(digits) = raw.strip_prefix(b"#1/") {
             let n = decimal(trim_spaces(digits)).unwrap_or(0);
@@ -484,7 +497,9 @@ pub fn llvm(map: Arc<Mmap>) -> Result<Archive, Refusal> {
                 wide = raw == b"/SYM64/";
                 match step(&r, &c).map_err(refuse)? {
                     Some(n) => {
-                        raw = r.raw_name(&d[n.header..n.header + 60], n.header).map_err(refuse)?;
+                        raw = r
+                            .raw_name(&d[n.header..n.header + 60], n.header)
+                            .map_err(refuse)?;
                         c = n;
                     }
                     None => have = None,
@@ -625,7 +640,10 @@ mod tests {
         let g = gnu(archive(&b)).unwrap();
         assert_eq!(names(&g), ["t.txt", "a_long_member_name.txt"]);
         let l = llvm(archive(&b)).unwrap();
-        assert_eq!((names(&l), l.error.is_none()), (vec!["t.txt", "a_long_member_name.txt"], true));
+        assert_eq!(
+            (names(&l), l.error.is_none()),
+            (vec!["t.txt", "a_long_member_name.txt"], true)
+        );
         // Trailing garbage.
         let mut t = b.clone();
         t.extend_from_slice(b"garbage");
@@ -641,7 +659,10 @@ mod tests {
         // A long name offset that isn't decimal: GNU reads its digits.
         let mut x = b.clone();
         x[lm..lm + 16].copy_from_slice(b"/9x9            ");
-        assert_eq!(names(&gnu(archive(&x)).unwrap()), ["t.txt", "mber_name.txt"]);
+        assert_eq!(
+            names(&gnu(archive(&x)).unwrap()),
+            ["t.txt", "mber_name.txt"]
+        );
         assert!(llvm(archive(&x)).unwrap().error.is_some());
         assert_eq!(gnu(archive(b"junk")).unwrap_err(), Refusal::NotArchive);
         assert!(gnu(archive(b"!<arch>\n")).unwrap().members.is_empty());

@@ -427,7 +427,11 @@ fn by_member<'s, 'a>(symbols: &'s [IndexSymbol<'a>], members: usize) -> Vec<&'s 
     let mut at = 0;
     while at < symbols.len() {
         let m = symbols[at].member as usize;
-        let end = at + symbols[at..].iter().take_while(|s| s.member as usize == m).count();
+        let end = at
+            + symbols[at..]
+                .iter()
+                .take_while(|s| s.member as usize == m)
+                .count();
         out[m] = &symbols[at..end];
         at = end;
     }

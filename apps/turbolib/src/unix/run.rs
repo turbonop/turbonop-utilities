@@ -10,7 +10,9 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use turbonop_archive::unix::{self, Archiver, Dialect, Entry, Fields, IndexSymbol, Layout, Options};
+use turbonop_archive::unix::{
+    self, Archiver, Dialect, Entry, Fields, IndexSymbol, Layout, Options,
+};
 use turbonop_mmap::Mmap;
 
 use super::args::Flavor;
@@ -48,7 +50,12 @@ pub struct Env {
 }
 
 /// The variables [`Env::vars`] holds.
-const VARS: &[&str] = &["TZ", "POSIXLY_CORRECT", "SOURCE_DATE_EPOCH", "SYM64_THRESHOLD"];
+const VARS: &[&str] = &[
+    "TZ",
+    "POSIXLY_CORRECT",
+    "SOURCE_DATE_EPOCH",
+    "SYM64_THRESHOLD",
+];
 
 impl Env {
     /// The process's environment; with `stdin`, its standard input too
@@ -216,7 +223,8 @@ pub fn run(flavor: Flavor, argv0: &str, args: &[String], env: &Env) -> Outcome {
 pub fn apply_settings(r: &mut Run<'_>, options: &[String]) -> Result<(), String> {
     let mut s = Settings::default();
     if let Some(text) = &r.env.turbolib_options {
-        s.apply_env(text).map_err(|e| format!("TURBOLIB_OPTIONS: {e}"))?;
+        s.apply_env(text)
+            .map_err(|e| format!("TURBOLIB_OPTIONS: {e}"))?;
     }
     for o in options {
         s.apply(o)?;
@@ -302,7 +310,11 @@ impl Item {
                     .iter()
                     .map(|&(buffer, start, len)| match buffer {
                         None => input.get(start..start + len).unwrap_or(&[]),
-                        Some(k) => f.made.get(k).and_then(|m| m.get(start..start + len)).unwrap_or(&[]),
+                        Some(k) => f
+                            .made
+                            .get(k)
+                            .and_then(|m| m.get(start..start + len))
+                            .unwrap_or(&[]),
                     })
                     .collect()
             }
@@ -421,8 +433,13 @@ impl Stat {
 
 /// Header fields from texts.
 pub fn fields(date: &str, uid: &str, gid: &str, mode: &str) -> Fields {
-    Fields::new(date.as_bytes(), uid.as_bytes(), gid.as_bytes(), mode.as_bytes())
-        .unwrap_or(Fields::BLANK)
+    Fields::new(
+        date.as_bytes(),
+        uid.as_bytes(),
+        gid.as_bytes(),
+        mode.as_bytes(),
+    )
+    .unwrap_or(Fields::BLANK)
 }
 
 /// Deterministic mode's fields: 0, 0, 0, 644 (F7).
@@ -469,10 +486,9 @@ pub fn strtoll(s: &str) -> i64 {
         Some(b'+') => (false, &t[1..]),
         _ => (false, t),
     };
-    let n = t
-        .bytes()
-        .take_while(u8::is_ascii_digit)
-        .fold(0i64, |a, b| a.saturating_mul(10).saturating_add(i64::from(b - b'0')));
+    let n = t.bytes().take_while(u8::is_ascii_digit).fold(0i64, |a, b| {
+        a.saturating_mul(10).saturating_add(i64::from(b - b'0'))
+    });
     if neg { -n } else { n }
 }
 
@@ -503,7 +519,10 @@ fn index(r: &Run<'_>, items: &[Item]) -> Result<Option<Vec<IndexSymbol<'static>>
         match unix::symbols::member_symbols(&data, archiver) {
             Ok(s) => Ok((
                 s.object,
-                s.symbols.into_iter().map(std::borrow::Cow::into_owned).collect(),
+                s.symbols
+                    .into_iter()
+                    .map(std::borrow::Cow::into_owned)
+                    .collect(),
             )),
             Err(e) => Err(format!("{}: {e}", m.name)),
         }
@@ -580,7 +599,12 @@ pub fn write_plan(r: &mut Run<'_>, output: &str, plan: Plan) -> Result<(), Fatal
 }
 
 /// Writes an archive laid out, from its members' bytes.
-pub fn write_laid_out(r: &mut Run<'_>, output: &str, layout: &Layout, members: Vec<Item>) -> Result<(), Fatal> {
+pub fn write_laid_out(
+    r: &mut Run<'_>,
+    output: &str,
+    layout: &Layout,
+    members: Vec<Item>,
+) -> Result<(), Fatal> {
     let path = r.env.path(output);
     let parts: Vec<Vec<&[u8]>> = members.iter().map(Item::parts).collect();
     let mut pieces = Vec::new();
@@ -588,8 +612,9 @@ pub fn write_laid_out(r: &mut Run<'_>, output: &str, layout: &Layout, members: V
     crate::output::unix_pieces(layout, &parts, &mut pieces).map_err(|e| io(r, e))?;
     let mut maps = Vec::new();
     sources(&members, &mut maps);
-    let temp = crate::output::write_pieces_from_beside(&path, &pieces, crate::output::Sources::new(&maps))
-        .map_err(|e| io(r, e))?;
+    let temp =
+        crate::output::write_pieces_from_beside(&path, &pieces, crate::output::Sources::new(&maps))
+            .map_err(|e| io(r, e))?;
     r.stage("writing");
     drop(maps);
     drop(pieces);

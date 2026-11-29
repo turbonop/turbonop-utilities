@@ -133,7 +133,11 @@ fn keyword(w: &str) -> Option<Keyword> {
 /// whether a `+` at its end continues it.
 fn words(line: &str, echo: &mut Vec<u8>) -> (Vec<String>, bool) {
     let continued = line.ends_with('+');
-    let line = if continued { &line[..line.len() - 1] } else { line };
+    let line = if continued {
+        &line[..line.len() - 1]
+    } else {
+        line
+    };
     let line = &line[..line.find(['*', ';']).unwrap_or(line.len())];
     let mut out = Vec::new();
     let mut w = String::new();
@@ -177,7 +181,8 @@ fn temp_name(r: &Run<'_>) -> String {
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let mut x = u64::try_from(seed % u128::from(u64::MAX)).unwrap_or(1) ^ u64::from(std::process::id());
+    let mut x =
+        u64::try_from(seed % u128::from(u64::MAX)).unwrap_or(1) ^ u64::from(std::process::id());
     for _ in 0..8 {
         let mut s = String::from("st");
         for _ in 0..6 {
@@ -313,8 +318,9 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
         }
         r.stdout.extend_from_slice(&echo);
         let syntax = |r: &mut Run<'_>, n: usize| {
-            r.stdout
-                .extend_from_slice(format!("Syntax error in archive script, line {n}\n").as_bytes());
+            r.stdout.extend_from_slice(
+                format!("Syntax error in archive script, line {n}\n").as_bytes(),
+            );
         };
         let Some((word, args)) = tokens.split_first() else {
             previous_error = false;
@@ -346,7 +352,9 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                     match archive_items(r, name) {
                         Some((_, items)) => items,
                         None => {
-                            if let Some(code) = failed(r, &format!("Can't open input archive {name}")) {
+                            if let Some(code) =
+                                failed(r, &format!("Can't open input archive {name}"))
+                            {
                                 return code;
                             }
                             continue;
@@ -439,7 +447,9 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                         };
                         let (list, _) = module_list(&args[1..]);
                         let Some((_, items)) = archive_items(r, lib) else {
-                            if let Some(code) = failed(r, &format!("{lib}: No such file or directory")) {
+                            if let Some(code) =
+                                failed(r, &format!("{lib}: No such file or directory"))
+                            {
                                 return code;
                             }
                             continue;
@@ -466,7 +476,9 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                                     cur.members.remove(i);
                                 }
                                 None => {
-                                    if let Some(code) = failed(r, &format!("can't find module file {m}")) {
+                                    if let Some(code) =
+                                        failed(r, &format!("can't find module file {m}"))
+                                    {
                                         return code;
                                     }
                                 }
@@ -534,7 +546,9 @@ pub fn gnu(r: &mut Run<'_>) -> i32 {
                         let from: PathBuf = r.env.path(&cur.temp);
                         if let Err(e) = std::fs::rename(&from, r.env.path(&cur.output)) {
                             let _ = std::fs::remove_file(&from);
-                            if let Some(code) = failed(r, &format!("{}: {}", cur.output, run::io_text(&e))) {
+                            if let Some(code) =
+                                failed(r, &format!("{}: {}", cur.output, run::io_text(&e)))
+                            {
                                 return code;
                             }
                         }
@@ -586,7 +600,9 @@ pub fn llvm(r: &mut Run<'_>, thin: bool) -> i32 {
         let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
         let mut rest = rest.trim();
         if rest.starts_with('"') && rest.ends_with('"') && !rest.is_empty() {
-            rest = rest.get(1..rest.len().saturating_sub(1).max(1)).unwrap_or("");
+            rest = rest
+                .get(1..rest.len().saturating_sub(1).max(1))
+                .unwrap_or("");
         }
         let result = match command.to_ascii_lowercase().as_str() {
             "addlib" => {

@@ -354,9 +354,11 @@ pub fn llvm_expand(args: &[String], cwd: &Path, quoting: Quoting) -> (Vec<String
         };
         let _ = meta;
         let here = std::fs::canonicalize(&path).ok();
-        if let Some(f) = stack.iter().skip(1).find(|f| {
-            here.is_some() && std::fs::canonicalize(&f.0).ok() == here
-        }) {
+        if let Some(f) = stack
+            .iter()
+            .skip(1)
+            .find(|f| here.is_some() && std::fs::canonicalize(&f.0).ok() == here)
+        {
             stderr.push_str(&format!(
                 "recursive expansion of: '{}'\n",
                 f.0.to_string_lossy()

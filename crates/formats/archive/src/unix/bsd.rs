@@ -20,9 +20,8 @@
 use alloc::vec::Vec;
 
 use super::{
-    Archiver, Dialect, Entry, Fields, HEADER_LEN, IndexSymbol, Layout, Options, Placed,
-    WriteError, align_up, darwin, decimal, finish, header, index_names, relative_offsets,
-    table_fields,
+    Archiver, Dialect, Entry, Fields, HEADER_LEN, IndexSymbol, Layout, Options, Placed, WriteError,
+    align_up, darwin, decimal, finish, header, index_names, relative_offsets, table_fields,
 };
 
 /// The 2^32 threshold of the 64-bit index.
@@ -114,7 +113,10 @@ pub(super) fn layout(
                 head.extend_from_slice(&(base + relative[s.member as usize]).to_be_bytes());
             }
             head.extend_from_slice(&names);
-            head.resize(head.len() + usize::try_from(table - unpadded).unwrap_or(0), 0);
+            head.resize(
+                head.len() + usize::try_from(table - unpadded).unwrap_or(0),
+                0,
+            );
         } else {
             let w: u64 = if wide { 8 } else { 4 };
             let name: &[u8] = if wide { b"__.SYMDEF_64" } else { b"__.SYMDEF" };
@@ -137,7 +139,10 @@ pub(super) fn layout(
             }
             put(&mut head, names.len() as u64);
             head.extend_from_slice(&names);
-            head.resize(head.len() + usize::try_from(table - unpadded).unwrap_or(0), 0);
+            head.resize(
+                head.len() + usize::try_from(table - unpadded).unwrap_or(0),
+                0,
+            );
         }
     }
     Ok(finish(head, members))

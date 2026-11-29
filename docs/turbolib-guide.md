@@ -40,8 +40,17 @@ turbolib picks its personality by its file name:
 | `llvm-lib.exe` | `llvm-lib` (messages on standard error, exit code 1) |
 | anything else | `turbolib lib ...` or `turbolib llvm-lib ...` selects one |
 
-Build it with `cargo build --release -p turbonop-turbolib`; the binary is
-`target\release\turbolib.exe` and needs nothing beside it.
+**Get it** from the repository's
+[releases](https://github.com/turbonop/turbonop-utilities/releases): each
+`turbolib-v<version>` release has a zip for Windows x64
+(`turbolib-<version>-x86_64-pc-windows-msvc.zip`) and one for ARM64
+(`aarch64-pc-windows-msvc`), each holding a signed `turbolib.exe`, its
+license and notices, and this guide; its symbols (`turbolib.pdb`) are in
+the `-symbols.zip` beside it, and `SHA256SUMS` has every file's SHA-256
+(`certutil -hashfile <zip> SHA256`, or `Get-FileHash`, to check one).
+`turbolib.exe` needs nothing beside it (the C runtime is linked in).
+Or build it with `cargo build --release -p turbonop-turbolib`; the binary
+is `target\release\turbolib.exe`.
 
 - **Buck2.** Point the `cxx_toolchain`'s archiver at a copy of turbolib
   named `lib.exe` (the toolchain's `archiver` attribute, or the tool the
@@ -102,6 +111,14 @@ or set `TURBOLIB_OPTIONS=--fold=none` to turn every library's
 `/TURBOLIB:compact` off for a build. Between options that are named, the command
 line's win over `TURBOLIB_OPTIONS`'s (which is read first), and the last
 one given wins.
+
+**Compaction is deterministic.** With `/Brepro`, `compact`'s library
+depends only on the input bytes, the member names the command line gives
+them, and the options: not on the run, the thread count, the working
+directory, or where the inputs are (checked on eleven LLVM libraries up to
+858 MB: turbolib.md's requirements). That is what a remote cache such as
+Buck2's needs. Without `/Brepro` the members carry the time, as
+`lib.exe`'s do.
 
 Without `compact`, `fold`, or `precomp`, nothing is folded and the
 library is `lib.exe`'s, byte for byte apart from member dates: with

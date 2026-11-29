@@ -3322,6 +3322,20 @@ core); not profiled.
 | Crates | Writers go into the format crates that already read these formats (`turbonop-archive`, `turbonop-pe` or a new `turbonop-coff`, and `turbonop-codeview`). The folding engine is a new layer, `crates/link` (`turbonop-fold`, `turbonop-precomp`), at rank 3, which `layers.rs` learns about. The app is `apps/turbolib`. |
 | Test data | Small fixtures are synthesized by our own writer or built by a script from sources we write. They are committed. The large corpus is built by a script from open-source C++ (LLVM, abseil, Boost, fmt) and is not committed. Libraries from work are measured at work, and their numbers stay there. |
 
+**Determinism, measured (0.0.1, `/TURBOLIB:compact /Brepro`).** Eleven
+libraries of LLVM's Debug `/Z7` build (`clangSema`, 858 MB compacted;
+`clangStaticAnalyzerCheckers`, `LLVMCodeGen`, `clangAST`, `clangCodeGen`,
+`LLVMAnalysis`, `LLVMCore`, `LLVMRemarks`, `LLVMBinaryFormat`,
+`LLVMDemangle`, `LLVMBitstreamReader`, 1.4 MB) gave the same SHA-256 in
+three runs; with `threads=1`, `j=4`, `threads=16`, and `threads=64`; with
+the inputs copied to another absolute path (the same relative command
+line); and, given by absolute paths, from another working directory.
+Compact's output depends only on the input bytes, the member names the
+command line gives, and the options. (Without `/Brepro` the members are
+dated, as `lib.exe`'s are, so builds that cache archives pass it.) The
+plain path, checked the same way on `LLVMCore`, is `lib.exe /Brepro`'s
+byte for byte from either place.
+
 ## What exists, and what's missing
 
 **Existing pieces (readers):**

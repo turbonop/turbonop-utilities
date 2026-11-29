@@ -13,7 +13,7 @@ const AT: u64 = 0x1000;
 fn mips(names: &[&str]) -> Mips {
     Mips {
         features: Features::of(names),
-        big: true,
+        big_endian: true,
     }
 }
 
@@ -39,7 +39,10 @@ fn decoding() {
         Err(DecodeError::Truncated { needed: 4 })
     );
     assert_eq!(m.decode(&(), &[0xff; 4], AT), Err(DecodeError::Undefined));
-    let le = Mips { big: false, ..r2() };
+    let le = Mips {
+        big_endian: false,
+        ..r2()
+    };
     let w = 0x27bd_ffe0u32;
     assert_eq!(
         Mips::bytes(&le.decode(&(), &w.to_le_bytes(), AT).unwrap()),
@@ -151,7 +154,7 @@ fn operands() {
 fn micromips() {
     let m = Mips {
         features: Features::from_elf(0x7000_0000 | 0x0200_0000, false),
-        big: true,
+        big_endian: true,
     };
     // jrc $ra (16 bits): returns, no delay slot.
     let i = m.decode(&(), &[0x45, 0xbf], AT).unwrap();
@@ -169,7 +172,7 @@ fn a_sweep() {
         mips(&["mips64", "mips64r6", "msa", "crc", "ginv"]),
         Mips {
             features: Features::from_elf(0x7000_0000 | 0x0200_0000, false),
-            big: true,
+            big_endian: true,
         },
     ];
     let mut checked = 0;

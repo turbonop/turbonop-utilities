@@ -71,7 +71,7 @@ pub enum AnyIsa {
     /// byte order).
     Arm64(turbonop_arm64::Arm64),
     /// RISC-V, 32- and 64-bit.
-    RiscV(turbonop_riscv::Riscv),
+    RiscV(turbonop_riscv::RiscV),
     /// LoongArch, 32- and 64-bit.
     LoongArch(turbonop_loongarch::LoongArch),
     /// PowerPC, 32- and 64-bit.
@@ -106,7 +106,7 @@ impl AnyIsa {
                 },
             }),
             Arch::Arm64 => AnyIsa::Arm64(turbonop_arm64::Arm64),
-            Arch::RiscV32 | Arch::RiscV64 => AnyIsa::RiscV(turbonop_riscv::Riscv {
+            Arch::RiscV32 | Arch::RiscV64 => AnyIsa::RiscV(turbonop_riscv::RiscV {
                 features: config
                     .riscv_features
                     .clone()
@@ -115,19 +115,19 @@ impl AnyIsa {
             Arch::LoongArch32 | Arch::LoongArch64 => {
                 AnyIsa::LoongArch(turbonop_loongarch::LoongArch {
                     features: if arch == Arch::LoongArch64 {
-                        turbonop_loongarch::Features::la64()
+                        turbonop_loongarch::Features::standard(true)
                     } else {
-                        turbonop_loongarch::Features::la32()
+                        turbonop_loongarch::Features::standard(false)
                     },
                 })
             }
             Arch::PowerPc | Arch::PowerPc64 => AnyIsa::PowerPc(turbonop_powerpc::PowerPc {
                 features: turbonop_powerpc::Features::standard(arch == Arch::PowerPc64),
-                big: config.big_endian,
+                big_endian: config.big_endian,
             }),
             Arch::Mips | Arch::Mips64 => AnyIsa::Mips(turbonop_mips::Mips {
                 features: mips_features(arch, config.mips_flags),
-                big: config.big_endian,
+                big_endian: config.big_endian,
             }),
             _ => return None,
         })

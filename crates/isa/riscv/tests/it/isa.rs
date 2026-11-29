@@ -7,12 +7,12 @@ use turbonop_isa::{
     Destination, FlowKind, Format, Isa, Memory, MemoryAccess, Operand, Operands, Registers, Target,
     Term, Unresolved, Value,
 };
-use turbonop_riscv::{Features, Instruction, Register, Riscv, opcodes};
+use turbonop_riscv::{Features, Instruction, Register, RiscV, opcodes};
 
 const AT: u64 = 0x1000;
 
-fn rv64() -> Riscv {
-    Riscv {
+fn rv64() -> RiscV {
+    RiscV {
         features: Features::standard(true),
     }
 }
@@ -32,11 +32,11 @@ fn flow(word: u32) -> ControlFlow {
 #[test]
 fn decoding() {
     let i = insn(0x0015_0513); // addi a0, a0, 1
-    assert_eq!(Riscv::bytes(&i), &0x0015_0513u32.to_le_bytes());
-    assert_eq!(Riscv::opcode(&i), opcodes::ADDI);
+    assert_eq!(RiscV::bytes(&i), &0x0015_0513u32.to_le_bytes());
+    assert_eq!(RiscV::opcode(&i), opcodes::ADDI);
     assert_eq!(opcodes::ADDI.name(), "ADDI");
     assert_eq!(opcodes::ADDI.mnemonic(), "addi");
-    assert_eq!(Riscv::len(&insn(0x8082)), 2);
+    assert_eq!(RiscV::len(&insn(0x8082)), 2);
     let r = rv64();
     // (0x01: a 16-bit instruction's first byte; 0x13, a 32-bit one's.)
     assert_eq!(
@@ -211,7 +211,7 @@ fn every_instruction() {
     let mut checked = 0;
     for rv in [
         rv64(),
-        Riscv {
+        RiscV {
             features: Features::standard(false),
         },
     ] {

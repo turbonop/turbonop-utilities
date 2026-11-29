@@ -300,9 +300,9 @@ fn mips_features(f: &Function<'_>) -> turbonop_mips::Features {
 /// The LoongArch features a listing decodes with: LA64's or LA32's.
 fn loongarch_features(isa: Arch) -> turbonop_loongarch::Features {
     if isa == Arch::LoongArch64 {
-        turbonop_loongarch::Features::la64()
+        turbonop_loongarch::Features::standard(true)
     } else {
-        turbonop_loongarch::Features::la32()
+        turbonop_loongarch::Features::standard(false)
     }
 }
 

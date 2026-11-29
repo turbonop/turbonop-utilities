@@ -5,9 +5,9 @@ use turbonop_loongarch::{Features, branch_target, decode};
 
 fn text(w: u32, la64: bool) -> String {
     let f = if la64 {
-        Features::la64()
+        Features::standard(true)
     } else {
-        Features::la32()
+        Features::standard(false)
     };
     let i = decode(&w.to_le_bytes(), &f).unwrap_or_else(|e| panic!("{w:08x}: {e}"));
     format(&i, 0x1000, &f)
@@ -33,7 +33,7 @@ fn vectors_and_floats() {
 /// Branches: their offsets, as LLVM writes them, and where they go.
 #[test]
 fn branches() {
-    let f = Features::la64();
+    let f = Features::standard(true);
     // beq $a0, $a1, 16
     let i = decode(&0x5800_1085u32.to_le_bytes(), &f).unwrap();
     assert_eq!(format(&i, 4, &f), "beq\t$a0, $a1, 0x10");
@@ -57,13 +57,13 @@ fn ud_or_amswap() {
 fn la32() {
     // ld.d $a0, $a1, 8
     let w = 0x28c0_20a4u32;
-    assert!(decode(&w.to_le_bytes(), &Features::la32()).is_err());
+    assert!(decode(&w.to_le_bytes(), &Features::standard(false)).is_err());
     assert_eq!(text(w, true), "ld.d\t$a0, $a1, 0x8");
 }
 
 #[test]
 fn not_instructions() {
-    let f = Features::la64();
+    let f = Features::standard(true);
     assert!(decode(&[0xff; 4], &f).is_err());
     assert!(decode(&[0; 3], &f).is_err());
     assert!(decode(&0u32.to_le_bytes(), &f).is_err());

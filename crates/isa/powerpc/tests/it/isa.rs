@@ -13,7 +13,7 @@ const AT: u64 = 0x1000;
 fn ppc() -> PowerPc {
     PowerPc {
         features: Features::standard(true),
-        big: true,
+        big_endian: true,
     }
 }
 
@@ -36,7 +36,7 @@ fn decoding() {
     assert_eq!(ppc().decode(&(), &[0; 4], AT), Err(DecodeError::Undefined));
     // Little-endian words too.
     let le = PowerPc {
-        big: false,
+        big_endian: false,
         ..ppc()
     };
     assert_eq!(

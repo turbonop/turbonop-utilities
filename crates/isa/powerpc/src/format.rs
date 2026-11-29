@@ -148,7 +148,7 @@ fn by_hand(out: &mut String, i: &Instruction, features: &Features) -> bool {
                 out.push('t');
             }
             out.push(' ');
-            let booke = features.contains("booke");
+            let booke = features.has(crate::feature_ids::BOOKE);
             if booke && th != 0 && th != 16 {
                 let _ = write!(out, "{th}, ");
             }

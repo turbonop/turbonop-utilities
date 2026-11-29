@@ -49,7 +49,7 @@ fn features_from_arch() {
     for n in ["m", "a", "f", "d", "c", "zicsr", "zifencei", "zcf", "zcd"] {
         assert!(g.contains(n), "{n}");
     }
-    assert!(!g.rv64());
+    assert!(!g.is_64_bit());
     // sh1add a0, a1, a2 (Zba): not rv64gc's.
     let sh1add = 0x20C5_A533u32.to_le_bytes();
     assert!(decode(&sh1add, &f).is_err());

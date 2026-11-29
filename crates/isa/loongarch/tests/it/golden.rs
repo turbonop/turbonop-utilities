@@ -9,8 +9,8 @@ use turbonop_loongarch::{Features, decode};
 #[test]
 fn llvm_text() {
     let golden = include_str!("../data/golden.txt");
-    let la32 = Features::la32();
-    let la64 = Features::la64();
+    let la32 = Features::standard(false);
+    let la64 = Features::standard(true);
     let mut wrong = Vec::new();
     let mut count = 0;
     for line in golden

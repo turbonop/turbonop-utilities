@@ -22,7 +22,7 @@ mod tables;
 pub mod format;
 mod isa;
 
-pub use isa::{Register, Riscv, Syntax};
+pub use isa::{Register, RiscV, Syntax};
 pub use tables::{feature_ids, opcodes, operand_names};
 pub use turbonop_isa::DecodeError;
 pub use turbonop_tablegen::{Inst, Op, Operand, Reg};
@@ -296,7 +296,7 @@ impl Features {
     fn complete(&mut self) {
         use feature_ids as f;
         let c = self.has(f::C);
-        let rv64 = self.rv64();
+        let rv64 = self.is_64_bit();
         if c && self.has(f::F) && !rv64 {
             self.0.add_named(&tables::TARGET, "zcf");
         }
@@ -319,7 +319,7 @@ impl Features {
 
     /// Whether the code is RV64's.
     #[inline]
-    pub fn rv64(&self) -> bool {
+    pub fn is_64_bit(&self) -> bool {
         self.has(feature_ids::_64BIT)
     }
 
@@ -363,7 +363,7 @@ pub fn decode(bytes: &[u8], features: &Features) -> Result<Instruction, DecodeEr
         u64::from(w),
         size,
         &features.0,
-        features.rv64(),
+        features.is_64_bit(),
         features.rve(),
     )
     .map(Instruction::new)

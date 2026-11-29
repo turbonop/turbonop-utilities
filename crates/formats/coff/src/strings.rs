@@ -214,56 +214,16 @@ fn per_use(requests: &[Request<'_>]) -> (Vec<u8>, Vec<u32>) {
     (out, offsets)
 }
 
-/// Orders `a` and `b` by their bytes from the last, a string before every
-/// string it ends (LLVM's `multikeySort`, which sorts so that strings
-/// sharing a suffix are adjacent, longest first).
-fn reversed_descending(a: &[u8], b: &[u8]) -> Ordering {
-    let (mut i, mut j) = (a.len(), b.len());
-    loop {
-        match (i, j) {
-            (0, 0) => return Ordering::Equal,
-            (0, _) => return Ordering::Greater,
-            (_, 0) => return Ordering::Less,
-            _ => {}
-        }
-        i -= 1;
-        j -= 1;
-        match b[j].cmp(&a[i]) {
-            Ordering::Equal => {}
-            other => return other,
-        }
-    }
-}
-
 /// LLVM's table (`StringTableBuilder::finalize` for COFF): each distinct
 /// name once, sorted so that a name that ends the one before it is stored
-/// as a pointer into it.
+/// as a pointer into it (turbonop-core's [`string_table`] of the COFF
+/// kind).
+///
+/// [`string_table`]: turbonop_core::string_table
 fn tail_merged(requests: &[Request<'_>]) -> (Vec<u8>, Vec<u32>) {
-    let mut order: Vec<u32> = (0..requests.len() as u32).collect();
-    order.sort_by(|&a, &b| {
-        reversed_descending(requests[a as usize].name, requests[b as usize].name)
-    });
-    let mut out = alloc::vec![0u8; 4];
-    let mut offsets = alloc::vec![0u32; requests.len()];
-    let mut previous: &[u8] = &[];
-    let mut previous_at = 0u32;
-    for &i in &order {
-        let name = requests[i as usize].name;
-        offsets[i as usize] = if !out[4..].is_empty() && previous.ends_with(name) {
-            // The previous string's end, less this one's length.
-            previous_at + (previous.len() - name.len()) as u32
-        } else {
-            let at = u32::try_from(out.len()).unwrap_or(u32::MAX);
-            out.extend_from_slice(name);
-            out.push(0);
-            previous = name;
-            previous_at = at;
-            at
-        };
-    }
-    let size = u32::try_from(out.len()).unwrap_or(u32::MAX);
-    out[..4].copy_from_slice(&size.to_le_bytes());
-    (out, offsets)
+    let names: Vec<&[u8]> = requests.iter().map(|r| r.name).collect();
+    let table = turbonop_core::string_table::build(turbonop_core::string_table::Kind::Coff, &names);
+    (table.bytes, table.offsets)
 }
 
 #[cfg(test)]

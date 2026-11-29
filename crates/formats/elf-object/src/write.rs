@@ -63,115 +63,16 @@ fn found<'n>(table: &[u8], mut names: impl Iterator<Item = (&'n [u8], u32)>) -> 
     })
 }
 
-/// `a` and `b` compared read backwards (from their last bytes), eight
-/// bytes at a time: C++ names share long tails, and a string table can
-/// hold hundreds of megabytes of them (`CIRGenStmtOpenMP.cpp.o`'s, 266 MB).
-pub(crate) fn backwards(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
-    let (mut i, mut j) = (a.len(), b.len());
-    while i >= 8 && j >= 8 {
-        // The last of the eight bytes is the most significant: it comes
-        // first read backwards.
-        let x = u64::from_le_bytes(a[i - 8..i].try_into().expect("eight bytes"));
-        let y = u64::from_le_bytes(b[j - 8..j].try_into().expect("eight bytes"));
-        if x != y {
-            return x.cmp(&y);
-        }
-        i -= 8;
-        j -= 8;
-    }
-    a[..i].iter().rev().cmp(b[..j].iter().rev())
-}
-
 /// A string table of `names` after a NUL, each once, a name that ends
 /// another sharing its tail (as LLVM's tables share `.rela.text.f`,
 /// `.text.f`, and `f`, and GNU `as`'s a symbol's tail with another's);
-/// and each name's offset. Laid out in the order of the names read
-/// backwards, longest first within a shared tail, so the bytes depend
-/// only on the set of names.
-pub(crate) fn build<'n>(names: impl Iterator<Item = &'n [u8]>) -> (Vec<u8>, Vec<u32>) {
-    let names: Vec<&[u8]> = names.collect();
-    let mut order: Vec<usize> = (0..names.len()).filter(|&i| !names[i].is_empty()).collect();
-    // (A total order: sorted on every core or not, the same.)
-    let cmp = |&a: &usize, &b: &usize| backwards(names[b], names[a]).then(a.cmp(&b));
-    #[cfg(feature = "parallel")]
-    turbonop_par::sort_by(&mut order, cmp);
-    #[cfg(not(feature = "parallel"))]
-    order.sort_unstable_by(cmp);
-    // A name is a tail of the last one written whole exactly when it is a
-    // tail of the one before it in this order (the names with a tail in
-    // common are together, longer ones first), so each is written whole
-    // or not by the one before it alone.
-    let whole = |k: usize| k == 0 || !names[order[k - 1]].ends_with(names[order[k]]);
-    #[cfg(feature = "parallel")]
-    let whole: Vec<bool> = turbonop_par::map_range(order.len(), 64 * 1024, whole);
-    #[cfg(not(feature = "parallel"))]
-    let whole: Vec<bool> = (0..order.len()).map(whole).collect();
-    // Each name's place: a whole one's next, a tail's in the last whole
-    // one.
-    let mut offsets = vec![0u32; names.len()];
-    let mut places = vec![0usize; order.len()];
-    let mut at = 1;
-    let mut last = (0usize, 0usize);
-    for (k, &i) in order.iter().enumerate() {
-        let n = names[i].len();
-        let place = if whole[k] {
-            last = (at, n);
-            at += n + 1;
-            last.0
-        } else {
-            last.0 + last.1 - n
-        };
-        places[k] = place;
-        offsets[i] = place as u32;
-    }
-    // The whole names copied to their places (the NULs between them are
-    // the table's zeros): on every core for a large table, in stretches of
-    // names.
-    let mut table = vec![0u8; at];
-    let copy = |dst: &mut [u8], base: usize, ks: core::ops::Range<usize>| {
-        for k in ks {
-            if whole[k] {
-                let n = names[order[k]];
-                let p = places[k] - base;
-                dst[p..p + n.len()].copy_from_slice(n);
-            }
-        }
-    };
-    #[cfg(feature = "parallel")]
-    {
-        const STRETCH: usize = 1 << 20;
-        // (Stretches start at whole names: their bytes don't overlap.)
-        let mut jobs: Vec<(&mut [u8], usize, core::ops::Range<usize>)> = Vec::new();
-        let mut rest: &mut [u8] = &mut table;
-        let mut base = 0;
-        let mut first = 0;
-        for k in 0..=order.len() {
-            let start =
-                k == order.len() || (whole[k] && places[k] - places_at(&places, first) >= STRETCH);
-            if start && k > first {
-                let end = if k == order.len() { at } else { places[k] };
-                let (head, tail) = core::mem::take(&mut rest).split_at_mut(end - base);
-                jobs.push((head, base, first..k));
-                rest = tail;
-                base = end;
-                first = k;
-            }
-        }
-        turbonop_par::for_each_chunk_mut(&mut jobs, 1, |chunk| {
-            for (dst, base, ks) in chunk {
-                copy(dst, *base, ks.clone());
-            }
-        });
-    }
-    #[cfg(not(feature = "parallel"))]
-    copy(&mut table, 0, 0..order.len());
-    (table, offsets)
-}
-
-/// The place of the name at `k` in order (the table's start past the end).
-#[cfg(feature = "parallel")]
-fn places_at(places: &[usize], k: usize) -> usize {
-    places.get(k).copied().unwrap_or(0)
+/// and each name's offset: turbonop-core's [`string_table`] of the ELF
+/// kind.
+///
+/// [`string_table`]: turbonop_core::string_table
+fn build(names: &[&[u8]]) -> (Vec<u8>, Vec<u32>) {
+    let table = turbonop_core::string_table::build(turbonop_core::string_table::Kind::Elf, names);
+    (table.bytes, table.offsets)
 }
 
 /// The string tables to write: each section's name offset, each symbol
@@ -262,7 +163,7 @@ fn strings(o: &Object<'_>) -> Strings {
             .flatten()
             .chain(symbol_names)
             .collect();
-        let (bytes, offsets) = build(all.iter().copied());
+        let (bytes, offsets) = build(&all);
         let mut at = offsets.into_iter();
         if names_here {
             for s in out.section_names.iter_mut().skip(1) {

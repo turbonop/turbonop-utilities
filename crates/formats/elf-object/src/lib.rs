@@ -33,8 +33,9 @@
 //! LLVM's `decodeCrel` (`llvm/Object/ELF.h`) and `encodeCrel`
 //! (`llvm/MC/MCELFExtras.h`), as of LLVM 24 (llvm-project
 //! `c74b358f44c3`) (Apache License 2.0 with LLVM Exceptions: see
-//! LICENSE-LLVM). The string tables are this crate's own, laid out as
-//! LLVM's assembler and GNU `as` lay theirs (measured).
+//! LICENSE-LLVM). String tables laid out afresh are turbonop-core's
+//! (`string_table`, of the ELF kind), as LLVM's assembler and GNU `as` lay
+//! theirs (measured).
 
 #![no_std]
 // ELF fields are unpacked by masks and shifts, and the writer checks that a

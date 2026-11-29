@@ -9,8 +9,6 @@ const V2_SEED: u32 = 0xB170_A1BF;
 /// multiplier and increment (Numerical Recipes').
 const V2_LCG_MULTIPLIER: u32 = 1_664_525;
 const V2_LCG_INCREMENT: u32 = 1_013_904_223;
-/// The CRC-32 polynomial, reflected (IEEE 802.3).
-const CRC32_POLYNOMIAL: u32 = 0xEDB8_8320;
 
 /// `LHashPbCb` / `hashStringV1`: used by the GSI, TPI name hashes, the named
 /// stream map, and version-1 string tables.
@@ -50,34 +48,10 @@ pub fn hash_v2(bytes: &[u8]) -> u32 {
         .wrapping_add(V2_LCG_INCREMENT)
 }
 
-const fn crc_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut c = i as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 != 0 {
-                CRC32_POLYNOMIAL ^ (c >> 1)
-            } else {
-                c >> 1
-            };
-            k += 1;
-        }
-        table[i] = c;
-        i += 1;
-    }
-    table
-}
-
-static CRC_TABLE: [u32; 256] = crc_table();
-
 /// The CRC-32 (zero initial value, no final inversion) that hashes type
 /// records which are not keyed by name.
 pub fn hash_record(bytes: &[u8]) -> u32 {
-    bytes.iter().fold(0u32, |crc, &b| {
-        CRC_TABLE[((crc ^ u32::from(b)) & 0xFF) as usize] ^ (crc >> 8)
-    })
+    turbonop_core::crc32::update(0, bytes)
 }
 
 #[cfg(test)]
@@ -85,15 +59,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn crc_matches_reference() {
-        // Standard CRC-32 of "123456789" is CBF43926 (init and final xor
-        // FFFFFFFF). With zero init and no final xor it is the CRC of the
-        // same bytes run through the same table from 0.
-        let standard = !b"123456789".iter().fold(!0u32, |c, &b| {
-            CRC_TABLE[((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8)
-        });
-        assert_eq!(standard, 0xCBF4_3926);
+    fn record_hash_is_the_bare_crc() {
+        // The register from 0, not inverted: 0 for nothing (the
+        // standard CRC-32 of "123456789" is CBF43926).
         assert_eq!(hash_record(b""), 0);
+        assert_eq!(hash_record(b"123456789"), 0x2DFD_2D88);
     }
 
     #[test]

@@ -18,6 +18,7 @@ extern crate alloc;
 
 mod addr;
 mod arch;
+pub mod crc32;
 mod endian;
 mod error;
 pub mod leb128;
@@ -25,6 +26,7 @@ mod pod;
 mod reader;
 mod source;
 pub mod stack;
+pub mod string_table;
 
 pub use addr::{FileOffset, Rva, Va};
 pub use arch::Arch;

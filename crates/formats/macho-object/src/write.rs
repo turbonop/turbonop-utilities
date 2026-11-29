@@ -2,9 +2,10 @@
 //! keeps its size, else laid out afresh as LLVM's `MachObjectWriter` lays
 //! an object out.
 
-use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
+
+use turbonop_core::string_table;
 
 use crate::{Command, Contents, Endian, Object, Placed, Relocation, WriteError};
 
@@ -58,39 +59,6 @@ fn fit32(v: u64, what: &'static str) -> Result<u32, WriteError> {
     u32::try_from(v).map_err(|_| WriteError::TooLarge(what))
 }
 
-/// LLVM's string table (`StringTableBuilder`, kinds `MachO` and
-/// `MachO64`) of `names`: a NUL, then the distinct names sorted by their
-/// bytes read from the end, larger first (so a name comes right after
-/// every name it is a suffix of), each name that is a suffix of the one
-/// written before it sharing that one's bytes, each other followed by a
-/// NUL; padded with NULs to 8 bytes (`wide`) or 4. Returns the table and
-/// each name's offset.
-pub fn llvm_string_table<'n>(
-    names: impl Iterator<Item = &'n [u8]>,
-    wide: bool,
-) -> (Vec<u8>, BTreeMap<&'n [u8], u32>) {
-    let mut sorted: Vec<&[u8]> = names.collect();
-    sorted.sort_unstable();
-    sorted.dedup();
-    sorted.sort_unstable_by(|a, b| b.iter().rev().cmp(a.iter().rev()));
-    let mut table = vec![0u8];
-    let mut offsets = BTreeMap::new();
-    let mut previous: &[u8] = &[];
-    for s in sorted {
-        if previous.ends_with(s) {
-            offsets.insert(s, (table.len() - s.len() - 1) as u32);
-            continue;
-        }
-        offsets.insert(s, table.len() as u32);
-        table.extend_from_slice(s);
-        table.push(0);
-        previous = s;
-    }
-    let align = if wide { 8 } else { 4 };
-    table.resize(table.len().div_ceil(align) * align, 0);
-    (table, offsets)
-}
-
 /// The string table to write, each symbol's name offset, and each
 /// alias's value (its target's name's offset).
 struct Strings<'t> {
@@ -130,21 +98,32 @@ fn strings<'t>(o: &'t Object<'_>) -> Strings<'t> {
             values: o.symbols.iter().map(|s| s.n_value).collect(),
         };
     }
-    let names = o
+    // LLVM's table (`StringTableBuilder`, kinds `MachO` and `MachO64`):
+    // each symbol's name, and after it its alias's target's.
+    let names: Vec<&[u8]> = o
         .symbols
         .iter()
-        .flat_map(|s| core::iter::once(&s.name[..]).chain(s.indirect.as_deref()));
-    let (table, at) = llvm_string_table(names, o.is_64());
-    let offsets = o.symbols.iter().map(|s| at[&s.name[..]]).collect();
-    let values = o
-        .symbols
-        .iter()
-        .map(|s| {
-            s.indirect
-                .as_ref()
-                .map_or(s.n_value, |t| u64::from(at[&t[..]]))
-        })
+        .flat_map(|s| core::iter::once(&s.name[..]).chain(s.indirect.as_deref()))
         .collect();
+    let kind = if o.is_64() {
+        string_table::Kind::MachO64
+    } else {
+        string_table::Kind::MachO32
+    };
+    let string_table::Table {
+        bytes: table,
+        offsets: at,
+    } = string_table::build(kind, &names);
+    let mut at = at.into_iter();
+    let mut offsets = Vec::with_capacity(o.symbols.len());
+    let mut values = Vec::with_capacity(o.symbols.len());
+    for s in &o.symbols {
+        offsets.push(at.next().unwrap_or(0));
+        values.push(match s.indirect {
+            Some(_) => u64::from(at.next().unwrap_or(0)),
+            None => s.n_value,
+        });
+    }
     Strings {
         table: alloc::borrow::Cow::Owned(table),
         offsets,

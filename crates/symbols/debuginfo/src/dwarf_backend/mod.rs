@@ -754,7 +754,9 @@ impl<'data> DwarfInfo<'data> {
             DebugId::Pdb { guid, age, .. } => self.ids.iter().any(
                 |i| matches!(i, DebugId::Pdb { guid: g, age: a, .. } if *g == guid && *a == age),
             ),
-            DebugId::DebugLink { crc: Some(crc), .. } => crc32(self.data) == crc,
+            DebugId::DebugLink { crc: Some(crc), .. } => {
+                turbonop_core::crc32::checksum(self.data) == crc
+            }
             // (WebAssembly's link names a file, and gives nothing to check.)
             DebugId::DebugLink { crc: None, .. } => true,
             _ => false,
@@ -2160,29 +2162,6 @@ fn wasm_based_address(u: &Unit<'_>, b: &[u8]) -> Option<u64> {
     (r.u8()? == DW_OP_PLUS && r.is_empty()).then_some(a)
 }
 
-/// The CRC-32 `.gnu_debuglink` checks (ISO 3309, as zlib's).
-pub(crate) fn crc32(data: &[u8]) -> u32 {
-    static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        let mut t = [0u32; 256];
-        for (i, e) in (0u32..).zip(t.iter_mut()) {
-            let mut c = i;
-            for _ in 0..8 {
-                c = if c & 1 != 0 {
-                    0xEDB8_8320 ^ (c >> 1)
-                } else {
-                    c >> 1
-                };
-            }
-            *e = c;
-        }
-        t
-    });
-    !data.iter().fold(!0u32, |crc, &b| {
-        table[((crc ^ u32::from(b)) & 0xFF) as usize] ^ (crc >> 8)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2209,16 +2188,6 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
         // Units with columns: bounded by the tables, which aren't there.
         assert!(package_rows(&index(1, 0xFFFF_FF7F), Endian::Little).is_none());
-    }
-
-    #[test]
-    fn crc32_is_zlibs() {
-        assert_eq!(crc32(b""), 0);
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-        assert_eq!(
-            crc32(b"The quick brown fox jumps over the lazy dog"),
-            0x414F_A339
-        );
     }
 
     #[test]

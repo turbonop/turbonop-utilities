@@ -214,10 +214,10 @@ limitations under the License.
 
 ============================================================================
 turbonop-archive, turbonop-arm64, turbonop-bitcode, turbonop-coff,
-turbonop-demangle, turbonop-dwarf, turbonop-elf, turbonop-elf-object,
-turbonop-macho, turbonop-macho-object, turbonop-moduledef,
-turbonop-turbolib, turbonop-x86: derived in part from the LLVM Project
-(Apache-2.0 WITH LLVM-exception)
+turbonop-core, turbonop-demangle, turbonop-dwarf, turbonop-elf,
+turbonop-elf-object, turbonop-macho, turbonop-macho-object,
+turbonop-moduledef, turbonop-turbolib, turbonop-x86: derived in part from
+the LLVM Project (Apache-2.0 WITH LLVM-exception)
 ============================================================================
 
 ==============================================================================

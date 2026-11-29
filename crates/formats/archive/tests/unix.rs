@@ -245,11 +245,19 @@ fn macho_obj(symbols: &[(&str, u8, u8, u16, u64)], wide: bool) -> Vec<u8> {
     let str_off = sym_off + nl * symbols.len();
     let mut out = Vec::new();
     let w32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
-    let cputype: u32 = if wide { 0x0100_0007 } else { 7 };
-    w32(&mut out, if wide { 0xFEED_FACF } else { 0xFEED_FACE });
+    use turbonop_macho::{CpuSubtype, CpuType, FileType, magic};
+    let cputype = if wide { CpuType::X86_64 } else { CpuType::X86 }.0;
+    w32(
+        &mut out,
+        if wide {
+            magic::MH_MAGIC_64
+        } else {
+            magic::MH_MAGIC
+        },
+    );
     w32(&mut out, cputype);
-    w32(&mut out, 3);
-    w32(&mut out, 1);
+    w32(&mut out, CpuSubtype::X86_ALL.0);
+    w32(&mut out, FileType::OBJECT.0);
     w32(&mut out, 2);
     w32(&mut out, sizeofcmds as u32);
     w32(&mut out, 0);
@@ -674,12 +682,14 @@ fn elf_symbols_agrees_with_member_symbols() {
     assert!(gnu_lists(Machine::X86_64, &extended) && llvm_lists(Machine::X86_64, &extended));
 }
 
-const N_EXT: u8 = 1;
-const N_PEXT: u8 = 0x10;
-const N_SECT: u8 = 0xE;
-const N_ABS: u8 = 2;
-const N_INDR: u8 = 0xA;
-const N_PBUD: u8 = 0xC;
+use turbonop_macho::StabType;
+use turbonop_macho::nlist::{N_EXT, N_PEXT, N_WEAK_DEF, N_WEAK_REF};
+
+// (Mach-O's symbol types, as `n_type` holds them.)
+const N_SECT: u8 = turbonop_macho::SymbolType::SECT.0;
+const N_ABS: u8 = turbonop_macho::SymbolType::ABS.0;
+const N_INDR: u8 = turbonop_macho::SymbolType::INDR.0;
+const N_PBUD: u8 = turbonop_macho::SymbolType::PBUD.0;
 
 #[test]
 fn f39_f40_macho() {
@@ -691,9 +701,9 @@ fn f39_f40_macho() {
         ("_comm", N_EXT, 0, 0, 8),
         ("_abs", N_ABS | N_EXT, 0, 0, 5),
         ("_indr", N_INDR | N_EXT, 0, 0, 1),
-        ("_stab", 0x24, 1, 0, 0),
-        ("_wdef", N_SECT | N_EXT, 1, 0x80, 0),
-        ("_wref", N_EXT, 0, 0x40, 0),
+        ("_stab", StabType::FUN.0, 1, 0, 0),
+        ("_wdef", N_SECT | N_EXT, 1, N_WEAK_DEF, 0),
+        ("_wref", N_EXT, 0, N_WEAK_REF, 0),
         ("_pbud", N_PBUD | N_EXT, 0, 0, 0),
         ("_pextcomm", N_EXT | N_PEXT, 0, 0, 8),
         ("_pextonly", N_SECT | N_PEXT, 1, 0, 0),

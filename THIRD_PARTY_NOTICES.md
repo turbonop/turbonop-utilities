@@ -27,6 +27,7 @@ which `hexcavator licenses` prints; a test keeps it current.
   [`crates/formats/elf-object`](crates/formats/elf-object/LICENSE-LLVM),
   [`crates/formats/coff-object`](crates/formats/coff-object/LICENSE-LLVM),
   [`crates/formats/macho`](crates/formats/macho/LICENSE-LLVM),
+  [`crates/formats/macho-image`](crates/formats/macho-image/LICENSE-LLVM),
   [`crates/formats/macho-object`](crates/formats/macho-object/LICENSE-LLVM),
   [`crates/formats/bitcode`](crates/formats/bitcode/LICENSE-LLVM),
   [`crates/formats/moduledef`](crates/formats/moduledef/LICENSE-LLVM),
@@ -56,7 +57,13 @@ which `hexcavator licenses` prints; a test keeps it current.
   (`crates/formats/elf/src/spelling.rs`) and each machine's relocation
   types (`crates/formats/elf/src/relocation/types.rs`) are generated from
   LLVM's `BinaryFormat/ELF.h`, `ELF.def`, `DynamicTags.def`, and
-  `ELFRelocs/*.def` (by `tools/elf/names.py`), and `hexcavator dump`'s ELF, Mach-O, and WebAssembly
+  `ELFRelocs/*.def` (by `tools/elf/names.py`); each CPU's Mach-O
+  relocation types (`crates/formats/macho/src/relocation/types.rs`) are
+  generated from LLVM's `BinaryFormat/MachO.h` (by `tools/macho/names.py`,
+  which checks the crate's other definitions against `MachO.h` and
+  `MachO.def`), with their names as `MachOObjectFile.cpp`'s
+  `getRelocationTypeName` gives them, and the Mach-O definitions' names
+  are `MachODumper.cpp`'s (`crates/formats/macho`); and `hexcavator dump`'s ELF, Mach-O, and WebAssembly
   output (`apps/hexcavator/src/dump/readobj`) follows llvm-readobj's
   (`ELFDumper.cpp`, `MachODumper.cpp`, `WasmDumper.cpp`). The x86 tables'
   AMD AVX512_BMM lines (`crates/isa/x86/tables/05-evex.txt`) come from
@@ -75,7 +82,7 @@ which `hexcavator licenses` prints; a test keeps it current.
   relocations `MachObjectWriter.cpp`'s and `X86MachObjectWriter.cpp`'s;
   ELF's CREL codec follows `decodeCrel` and `encodeCrel`
   (`crates/formats/elf-object`); Mach-O's library short names follow
-  `guessLibraryShortName` (`crates/formats/macho`); the bitcode reader
+  `guessLibraryShortName` (`crates/formats/macho-image`); the bitcode reader
   follows `BitstreamReader.cpp`, `BitcodeReader.cpp`,
   `MetadataLoader.cpp`, `AsmWriter.cpp`'s names, and `IRSymtab.cpp`, and
   its record tables are generated from LLVM's headers by

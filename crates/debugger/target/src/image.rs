@@ -97,12 +97,12 @@ impl<'a> LoadedImage<'a> {
                 }
                 (base.wrapping_sub(link), end - link)
             }
-            Image::MachO(m) => {
-                let segments = m.segments();
+            Image::MachO(_) | Image::MachOObject(_) => {
+                let segments = image.macho()?.segments();
                 let text = segments.iter().find(|s| s.fileoff == 0 && s.filesize > 0)?;
                 let link = text.vmaddr;
                 let mut end = link;
-                for s in &segments {
+                for s in segments {
                     if s.filesize > 0 {
                         pieces.push(Piece {
                             addr: s.vmaddr,

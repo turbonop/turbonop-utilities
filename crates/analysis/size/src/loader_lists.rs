@@ -180,7 +180,7 @@ fn elf_lists(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>) -> Vec<List> {
 }
 
 fn macho_lists(image: &Image<'_>, m: &turbonop_macho::MachO<'_>) -> Vec<List> {
-    use turbonop_macho::consts::*;
+    use turbonop_macho::SectionType;
     let wide = m.header().is64;
     let slots = image.pointer_slots();
     let base = m
@@ -192,8 +192,8 @@ fn macho_lists(image: &Image<'_>, m: &turbonop_macho::MachO<'_>) -> Vec<List> {
     for s in m.sections() {
         let (start, end) = (s.addr, s.addr.saturating_add(s.size));
         let (when, entries): (When, Vec<(Option<u64>, u64)>) = match s.kind() {
-            S_MOD_INIT_FUNC_POINTERS | S_MOD_TERM_FUNC_POINTERS => (
-                if s.kind() == S_MOD_INIT_FUNC_POINTERS {
+            SectionType::MOD_INIT_FUNC_POINTERS | SectionType::MOD_TERM_FUNC_POINTERS => (
+                if s.kind() == SectionType::MOD_INIT_FUNC_POINTERS {
                     When::Init
                 } else {
                     When::Fini
@@ -204,7 +204,7 @@ fn macho_lists(image: &Image<'_>, m: &turbonop_macho::MachO<'_>) -> Vec<List> {
                     .map(|(slot, v)| (Some(slot), v))
                     .collect(),
             ),
-            S_INIT_FUNC_OFFSETS => {
+            SectionType::INIT_FUNC_OFFSETS => {
                 let bytes = image.bytes_at(start, s.size).unwrap_or_default();
                 let entries = bytes
                     .as_chunks::<4>()

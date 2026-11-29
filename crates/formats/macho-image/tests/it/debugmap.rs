@@ -2,7 +2,7 @@
 //! tools/macho/build.cmd): each object, and its functions' and variables'
 //! addresses and sizes as llvm-nm -ap shows the STABS entries.
 
-use turbonop_macho::MachO;
+use turbonop_macho_image::ImageFile;
 
 fn testdata(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -13,7 +13,7 @@ fn testdata(name: &str) -> std::path::PathBuf {
 #[test]
 fn objects_functions_and_variables() {
     let data = std::fs::read(testdata("oso-arm64")).unwrap();
-    let m = MachO::parse(&data).unwrap();
+    let m = ImageFile::parse(&data).unwrap();
     let map = m.debug_map();
     let paths: Vec<&[u8]> = map.iter().map(|o| o.path).collect();
     assert_eq!(
@@ -49,9 +49,9 @@ fn objects_functions_and_variables() {
 fn images_without_a_debug_map() {
     // A dSYM-less image of no STABS (a dylib linked without -g objects).
     let data = std::fs::read(testdata("../pointers-arm64.dylib")).unwrap();
-    assert!(MachO::parse(&data).unwrap().debug_map().is_empty());
+    assert!(ImageFile::parse(&data).unwrap().debug_map().is_empty());
     // (The other image's, for comparison.)
     let data = std::fs::read(testdata("oso-x86_64")).unwrap();
-    let m = MachO::parse(&data).unwrap();
+    let m = ImageFile::parse(&data).unwrap();
     assert_eq!(m.debug_map().len(), 2);
 }

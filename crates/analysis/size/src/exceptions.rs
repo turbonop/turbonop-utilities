@@ -150,7 +150,7 @@ fn macho_costs(
     x: &Xref,
     costs: &mut FxHashMap<u32, (u64, u64)>,
 ) {
-    use turbonop_macho::unwind_info::UnwindInfo;
+    use turbonop_macho_image::unwind_info::UnwindInfo;
     let sections = image.sections();
     let base = m
         .segments()

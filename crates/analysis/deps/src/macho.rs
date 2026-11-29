@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use turbonop_macho::MachO;
-use turbonop_macho::consts::*;
+use turbonop_macho::{FileType, LoadCommandType};
+use turbonop_macho_image::ImageFile;
 
 use crate::search::Reject;
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted};
@@ -15,15 +15,14 @@ use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted}
 /// The most binds read, and re-exports followed deep.
 const MAX_BINDS: usize = 1 << 20;
 const MAX_REEXPORT_DEPTH: usize = 8;
-/// `MH_EXECUTE`.
-const MH_EXECUTE: u32 = 2;
 
-fn parsed<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<MachO<'c>> {
-    MachO::parse(ctx.loaded.get(m)?.as_ref()?.data()).ok()
+/// Module `m`'s image (`None` for an object: it links nothing).
+fn parsed<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<ImageFile<'c>> {
+    ImageFile::parse(ctx.loaded.get(m)?.as_ref()?.data()).ok()
 }
 
 pub(crate) fn is_executable(ctx: &Ctx<'_>, m: usize) -> bool {
-    parsed(ctx, m).is_some_and(|i| i.header().filetype == MH_EXECUTE)
+    parsed(ctx, m).is_some_and(|i| i.header().filetype == FileType::EXECUTE)
 }
 
 /// What module `m` links: its dylibs, each with the symbols bound from it.
@@ -36,7 +35,7 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
     let mut seen: Vec<HashSet<Vec<u8>>> = vec![HashSet::new(); dylibs.len()];
     let mut flat = Vec::new();
     for f in image.fixups().into_iter().take(MAX_BINDS) {
-        let turbonop_macho::FixupKind::Bind {
+        let turbonop_macho_image::FixupKind::Bind {
             symbol,
             library,
             weak,
@@ -69,10 +68,10 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
         .map(|(d, imports)| Wanted {
             name: String::from_utf8_lossy(d.name).into_owned(),
             kind: match d.cmd {
-                LC_LOAD_WEAK_DYLIB => DepKind::WeakDylib,
-                LC_REEXPORT_DYLIB => DepKind::ReexportDylib,
-                LC_LAZY_LOAD_DYLIB => DepKind::LazyDylib,
-                LC_LOAD_UPWARD_DYLIB => DepKind::UpwardDylib,
+                LoadCommandType::LOAD_WEAK_DYLIB => DepKind::WeakDylib,
+                LoadCommandType::REEXPORT_DYLIB => DepKind::ReexportDylib,
+                LoadCommandType::LAZY_LOAD_DYLIB => DepKind::LazyDylib,
+                LoadCommandType::LOAD_UPWARD_DYLIB => DepKind::UpwardDylib,
                 _ => DepKind::Dylib,
             },
             imports,

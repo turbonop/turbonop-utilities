@@ -7,8 +7,8 @@
 
 use std::path::PathBuf;
 
-use turbonop_macho::MachO;
-use turbonop_macho::unwind_info::{Entry, UnwindInfo};
+use turbonop_macho_image::ImageFile;
+use turbonop_macho_image::unwind_info::{Entry, UnwindInfo};
 
 fn theirs(text: &str) -> Vec<Entry> {
     let mut out = Vec::new();
@@ -45,10 +45,10 @@ fn theirs(text: &str) -> Vec<Entry> {
 
 /// Compares one image; returns its entry count.
 fn compare(name: &str, data: &[u8], text: &str) -> usize {
-    let macho = MachO::parse(data).unwrap();
+    let macho = ImageFile::parse(data).unwrap();
     let section = macho
         .sections()
-        .into_iter()
+        .iter()
         .find(|s| s.sectname == b"__unwind_info")
         .unwrap();
     let bytes = &data[section.offset as usize..][..section.size as usize];

@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-macho"
-description = "Mach-O files (thin and universal; 32- and 64-bit, either byte order): load commands, segments, sections, symbols, link-edit tables"
+description = "Mach-O's definitions (CPU types, file types, load commands, section and symbol types, flags, relocation types) and zero-copy reading of what every kind of Mach-O file shares (thin and universal; 32- and 64-bit, either byte order): header, load commands, segments, sections, symbols, relocations"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

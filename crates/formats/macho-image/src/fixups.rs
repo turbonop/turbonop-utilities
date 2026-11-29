@@ -12,8 +12,8 @@ use alloc::vec::Vec;
 
 use turbonop_core::{Endian, leb128};
 
-use crate::consts::*;
-use crate::{MachO, Segment};
+use turbonop_macho::LoadCommandType;
+use turbonop_macho::Segment;
 
 /// The most fixups or exports read.
 const MAX_ENTRIES: usize = 1 << 24;
@@ -194,24 +194,7 @@ struct Import<'d> {
     weak: bool,
 }
 
-impl<'d> MachO<'d> {
-    /// The preferred address of the image's start (its `__TEXT`), which
-    /// offset-based fixups are relative to.
-    fn base_address(segments: &[Segment<'_>]) -> u64 {
-        segments
-            .iter()
-            .find(|s| s.fileoff == 0 && s.filesize > 0)
-            .map_or(0, |s| s.vmaddr)
-    }
-
-    /// The file offset of the preferred address `addr`.
-    fn file_offset(segments: &[Segment<'_>], addr: u64) -> Option<u64> {
-        let s = segments
-            .iter()
-            .find(|s| addr >= s.vmaddr && addr - s.vmaddr < s.filesize)?;
-        s.fileoff.checked_add(addr - s.vmaddr)
-    }
-
+impl<'d> crate::ImageFile<'d> {
     fn read_at(&self, offset: u64, width: u8) -> Option<u64> {
         let start = usize::try_from(offset).ok()?;
         let b = self
@@ -233,20 +216,20 @@ impl<'d> MachO<'d> {
         let mut out = Vec::new();
         for lc in self.load_commands() {
             match lc.cmd {
-                LC_DYLD_CHAINED_FIXUPS => {
-                    if let Some((off, size)) = self.linkedit_data(&lc) {
-                        self.chained(&segments, off, size, &mut out);
+                LoadCommandType::DYLD_CHAINED_FIXUPS => {
+                    if let Some((off, size)) = self.linkedit_data(lc) {
+                        self.chained(segments, off, size, &mut out);
                     }
                 }
-                LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
-                    if let Some(info) = self.dyld_info(&lc) {
-                        self.rebase_opcodes(&segments, info.rebase, &mut out);
+                LoadCommandType::DYLD_INFO | LoadCommandType::DYLD_INFO_ONLY => {
+                    if let Some(info) = self.dyld_info(lc) {
+                        self.rebase_opcodes(segments, info.rebase, &mut out);
                         for (table, lazy) in [
                             (info.bind, false),
                             (info.weak_bind, false),
                             (info.lazy_bind, true),
                         ] {
-                            self.bind_opcodes(&segments, table, lazy, &mut out);
+                            self.bind_opcodes(segments, table, lazy, &mut out);
                         }
                     }
                 }
@@ -322,7 +305,7 @@ impl<'d> MachO<'d> {
             imports.push(import);
         }
         // The starts of each segment's chains.
-        let base = Self::base_address(segments);
+        let base = crate::file::base_address(segments);
         let starts = starts as usize;
         let Some(seg_count) = u32_at(starts) else {
             return;
@@ -450,7 +433,8 @@ impl<'d> MachO<'d> {
         let sign = |v: u64, n: u32| -> i64 { ((v << (64 - n)) as i64) >> (64 - n) };
         while offset < page_size {
             let addr = page.wrapping_add(offset);
-            let Some(v) = Self::file_offset(segments, addr).and_then(|o| self.read_at(o, width))
+            let Some(v) =
+                crate::file::vmaddr_to_offset(segments, addr).and_then(|o| self.read_at(o, width))
             else {
                 return;
             };
@@ -600,7 +584,7 @@ impl<'d> MachO<'d> {
             };
             let addr = s.vmaddr.wrapping_add(offset);
             let width = if kind == 1 { self.pointer_width() } else { 4 };
-            let target = Self::file_offset(segments, addr)
+            let target = crate::file::vmaddr_to_offset(segments, addr)
                 .and_then(|o| self.read_at(o, width))
                 .unwrap_or(0);
             out.push(Fixup {
@@ -709,7 +693,7 @@ impl<'d> MachO<'d> {
             };
             let addr = s.vmaddr.wrapping_add(offset);
             let width = self.pointer_width();
-            let value = Self::file_offset(segments, addr)
+            let value = crate::file::vmaddr_to_offset(segments, addr)
                 .and_then(|o| self.read_at(o, width))
                 .unwrap_or(0);
             out.push(Fixup {
@@ -819,7 +803,7 @@ impl<'d> MachO<'d> {
                             return;
                         };
                         let start = s.vmaddr.wrapping_add(offset);
-                        let base = Self::base_address(segments);
+                        let base = crate::file::base_address(segments);
                         self.chain(
                             segments,
                             table,
@@ -846,10 +830,10 @@ impl<'d> MachO<'d> {
     pub fn entry(&self) -> Option<u64> {
         let lc = self
             .load_commands()
-            .into_iter()
-            .find(|c| c.cmd == LC_MAIN)?;
+            .iter()
+            .find(|c| c.cmd == LoadCommandType::MAIN)?;
         let off = crate::read(lc.data, 8, 8, self.endian())?;
-        Some(Self::base_address(&self.segments()).wrapping_add(off))
+        Some(crate::file::base_address(self.segments()).wrapping_add(off))
     }
 
     /// The exports trie's bytes (`LC_DYLD_EXPORTS_TRIE`'s, or else
@@ -858,13 +842,13 @@ impl<'d> MachO<'d> {
         let mut trie: &[u8] = &[];
         for lc in self.load_commands() {
             match lc.cmd {
-                LC_DYLD_EXPORTS_TRIE => {
-                    if let Some(t) = self.linkedit_data(&lc) {
+                LoadCommandType::DYLD_EXPORTS_TRIE => {
+                    if let Some(t) = self.linkedit_data(lc) {
                         trie = self.table(t);
                     }
                 }
-                LC_DYLD_INFO | LC_DYLD_INFO_ONLY if trie.is_empty() => {
-                    if let Some(info) = self.dyld_info(&lc) {
+                LoadCommandType::DYLD_INFO | LoadCommandType::DYLD_INFO_ONLY if trie.is_empty() => {
+                    if let Some(info) = self.dyld_info(lc) {
                         trie = self.table(info.export);
                     }
                 }
@@ -877,7 +861,7 @@ impl<'d> MachO<'d> {
     /// The exported symbols, from the exports trie.
     pub fn exports(&self) -> Vec<Export> {
         let trie = self.export_trie();
-        let base = Self::base_address(&self.segments());
+        let base = crate::file::base_address(self.segments());
         let mut out = Vec::new();
         let mut seen = alloc::collections::BTreeSet::new();
         // The bytes of names made so far, bounded: each node's name is all

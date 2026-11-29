@@ -1,8 +1,8 @@
 use super::*;
-use turbonop_macho_object::Endian;
-use turbonop_macho_object::consts::{
-    CPU_TYPE_ARM64, MH_MAGIC_64, S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS,
+use turbonop_macho::{
+    CpuSubtype, CpuType, FileType, SymbolType, header_flags, magic, nlist, section_flags,
 };
+use turbonop_macho_object::Endian;
 
 const RET: [u8; 4] = [0xC0, 0x03, 0x5F, 0xD6];
 const BL: [u8; 4] = [0x00, 0x00, 0x00, 0x94];
@@ -40,7 +40,7 @@ fn object(strong: &str, inl: &[u8]) -> Vec<u8> {
         segname: name_field(b"__TEXT"),
         addr: 0,
         align: 2,
-        flags: S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS,
+        flags: section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS,
         reserved1: 0,
         reserved2: 0,
         reserved3: 0,
@@ -52,7 +52,7 @@ fn object(strong: &str, inl: &[u8]) -> Vec<u8> {
             pcrel: true,
             length: 2,
             external: true,
-            kind: reloc::arm64::BRANCH26,
+            kind: turbonop_macho::relocation::arm64::ARM64_RELOC_BRANCH26,
             value: None,
         }],
     };
@@ -61,7 +61,7 @@ fn object(strong: &str, inl: &[u8]) -> Vec<u8> {
         segname: name_field(b"__LD"),
         addr: 0,
         align: 3,
-        flags: S_ATTR_DEBUG,
+        flags: section_flags::S_ATTR_DEBUG,
         reserved1: 0,
         reserved2: 0,
         reserved3: 0,
@@ -72,12 +72,12 @@ fn object(strong: &str, inl: &[u8]) -> Vec<u8> {
         ],
     };
     let header = Header {
-        magic: MH_MAGIC_64,
+        magic: magic::MH_MAGIC_64,
         endian: Endian::Little,
-        cputype: CPU_TYPE_ARM64,
-        cpusubtype: 0,
-        filetype: MH_OBJECT,
-        flags: MH_SUBSECTIONS_VIA_SYMBOLS,
+        cputype: CpuType::ARM64,
+        cpusubtype: CpuSubtype(0),
+        filetype: FileType::OBJECT,
+        flags: header_flags::MH_SUBSECTIONS_VIA_SYMBOLS,
         reserved: 0,
     };
     let seg = Segment {
@@ -97,8 +97,14 @@ fn object(strong: &str, inl: &[u8]) -> Vec<u8> {
         ],
     );
     o.symbols = vec![
-        sym(strong, N_SECT | N_EXT, 1, 0, 0),
-        sym("_inl", N_SECT | N_EXT | N_PEXT, 1, N_WEAK_DEF, inl_at),
+        sym(strong, SymbolType::SECT.0 | nlist::N_EXT, 1, 0, 0),
+        sym(
+            "_inl",
+            SymbolType::SECT.0 | nlist::N_EXT | nlist::N_PEXT,
+            1,
+            N_WEAK_DEF,
+            inl_at,
+        ),
     ];
     assert!(o.assign_addresses().is_empty());
     o.update_dysymtab();
@@ -142,7 +148,10 @@ fn folds_identical_weak_definitions() {
         .iter()
         .find(|y| y.name.starts_with(ANCHOR_PREFIX))
         .unwrap();
-    assert_eq!(anchor.n_type, N_ABS | N_EXT | N_PEXT);
+    assert_eq!(
+        anchor.n_type,
+        SymbolType::ABS.0 | nlist::N_EXT | nlist::N_PEXT
+    );
     assert_eq!(s.section(0).unwrap().size(), 8);
     // Its unwind entry, at its function.
     let cu = s

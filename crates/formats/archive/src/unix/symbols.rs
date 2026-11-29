@@ -336,9 +336,7 @@ fn gnu_coff_symbols(data: &[u8]) -> Option<MemberSymbols<'_>> {
 /// `N_EXT`, without `N_STAB`, and not undefined (`N_UNDF` with a value is
 /// common, and listed), in order.
 fn macho_symbols(data: &[u8]) -> Result<MemberSymbols<'_>, SymbolError> {
-    const N_STAB: u8 = 0xE0;
-    const N_TYPE: u8 = 0x0E;
-    const N_EXT: u8 = 0x01;
+    use turbonop_macho::nlist::{N_EXT, N_STAB, N_TYPE};
     let o = turbonop_macho::MachO::parse(data).map_err(|_| SymbolError::Malformed("Mach-O"))?;
     let symbols = o
         .symbols()

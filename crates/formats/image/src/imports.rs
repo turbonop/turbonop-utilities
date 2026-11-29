@@ -58,7 +58,7 @@ impl<'data> Image<'data> {
     pub fn import_slots(&self) -> Vec<ImportSlot<'data>> {
         let mut out = match self {
             Image::Pe(pe) => pe_slots(pe),
-            Image::CoffObject(_) | Image::ElfObject(_) => Vec::new(),
+            Image::CoffObject(_) | Image::ElfObject(_) | Image::MachOObject(_) => Vec::new(),
             Image::Elf(image) => elf_slots(image),
             Image::MachO(m) => macho_slots(m),
             // (A module's imports are functions and globals by index, not
@@ -144,14 +144,11 @@ fn elf_slots<'data>(image: &turbonop_elf_image::ImageFile<'data>) -> Vec<ImportS
     out
 }
 
-fn macho_slots<'data>(m: &turbonop_macho::MachO<'data>) -> Vec<ImportSlot<'data>> {
+fn macho_slots<'data>(m: &turbonop_macho_image::ImageFile<'data>) -> Vec<ImportSlot<'data>> {
     let mut out = Vec::new();
-    if m.is_object() {
-        return out;
-    }
     let dylibs = m.dylibs();
     for f in m.fixups() {
-        let turbonop_macho::FixupKind::Bind {
+        let turbonop_macho_image::FixupKind::Bind {
             symbol, library, ..
         } = f.kind
         else {

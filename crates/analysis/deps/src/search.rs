@@ -32,7 +32,7 @@ enum Key {
         big: bool,
     },
     MachO {
-        cputype: u32,
+        cputype: turbonop_macho::CpuType,
     },
     /// WebAssembly: 64-bit memory or 32-bit.
     Wasm {
@@ -86,7 +86,7 @@ impl Arch {
     }
 
     /// The Mach-O CPU type.
-    pub fn cputype(&self) -> Option<u32> {
+    pub fn cputype(&self) -> Option<turbonop_macho::CpuType> {
         match self.key {
             Key::MachO { cputype } => Some(cputype),
             _ => None,
@@ -96,7 +96,10 @@ impl Arch {
 
 /// The format of the image in `data`, and where it is (a universal Mach-O
 /// file's slice: for `cputype`, or the preferred one).
-pub(crate) fn identify(data: &[u8], cputype: Option<u32>) -> Option<(Format, Range<usize>)> {
+pub(crate) fn identify(
+    data: &[u8],
+    cputype: Option<turbonop_macho::CpuType>,
+) -> Option<(Format, Range<usize>)> {
     if turbonop_pe_image::ImageFile::parse(data).is_ok() {
         return Some((Format::Pe, 0..data.len()));
     }
@@ -158,7 +161,7 @@ pub(crate) fn arch_of(format: Format, data: &[u8]) -> Option<Arch> {
             let m = turbonop_macho::MachO::parse(data).ok()?;
             let h = m.header();
             Some(Arch {
-                name: turbonop_macho::arch_name(h.cputype, h.cpusubtype),
+                name: h.cputype.arch_name(h.cpusubtype),
                 key: Key::MachO { cputype: h.cputype },
             })
         }

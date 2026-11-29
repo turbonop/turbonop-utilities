@@ -194,7 +194,8 @@ fn check(path: &str, o: &Options) -> Result<Report, String> {
         ),
         turbonop_image::Image::Elf(elf) => ("elf", elf_checks(elf.elf(), Some(elf))),
         turbonop_image::Image::ElfObject(o) => ("elf", elf_checks(o.file().elf(), None)),
-        turbonop_image::Image::MachO(m) => ("macho", macho_checks(m)),
+        turbonop_image::Image::MachO(image) => ("macho", macho_checks(image.macho(), Some(image))),
+        turbonop_image::Image::MachOObject(o) => ("macho", macho_checks(o.macho(), None)),
         turbonop_image::Image::Wasm(m) => ("wasm", wasm_checks(m)),
         _ => {
             return Err(format!(
@@ -889,16 +890,19 @@ fn gnu_properties(elf: &turbonop_elf::Elf<'_>) -> (u32, u32) {
 
 // ----------------------------------------------------------------- Mach-O
 
-fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
-    use turbonop_macho::consts::*;
+fn macho_checks(
+    m: &turbonop_macho::MachO<'_>,
+    image: Option<&turbonop_macho_image::ImageFile<'_>>,
+) -> Vec<Check> {
+    use turbonop_macho::{CpuSubtype, CpuType, FileType, LoadCommandType, header_flags};
     let mut out = Vec::new();
     let h = m.header();
-    let exec = h.filetype == MH_EXECUTE;
+    let exec = h.filetype == FileType::EXECUTE;
     out.push(if exec {
         c(
             "PIE",
-            on_off(h.flags & MH_PIE != 0),
-            if h.flags & MH_PIE != 0 {
+            on_off(h.flags & header_flags::MH_PIE != 0),
+            if h.flags & header_flags::MH_PIE != 0 {
                 "MH_PIE"
             } else {
                 "not MH_PIE: loaded at a fixed address"
@@ -910,8 +914,8 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
     out.push(if exec {
         c(
             "NX stack",
-            on_off(h.flags & MH_ALLOW_STACK_EXECUTION == 0),
-            if h.flags & MH_ALLOW_STACK_EXECUTION != 0 {
+            on_off(h.flags & header_flags::MH_ALLOW_STACK_EXECUTION == 0),
+            if h.flags & header_flags::MH_ALLOW_STACK_EXECUTION != 0 {
                 "MH_ALLOW_STACK_EXECUTION"
             } else {
                 "the stack is not executable"
@@ -920,7 +924,7 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
     } else {
         c("NX stack", State::NotApplicable, "not an executable")
     });
-    if exec && h.flags & MH_NO_HEAP_EXECUTION != 0 {
+    if exec && h.flags & header_flags::MH_NO_HEAP_EXECUTION != 0 {
         out.push(c("NX heap", State::On, "MH_NO_HEAP_EXECUTION"));
     }
     let syms = m.symbols();
@@ -948,9 +952,9 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
             },
         ));
     }
-    let arm64 = h.cputype == CPU_TYPE_ARM64;
+    let arm64 = h.cputype == CpuType::ARM64;
     out.push(if arm64 {
-        let e = h.cpusubtype & !CPU_SUBTYPE_MASK == CPU_SUBTYPE_ARM64E;
+        let e = h.cpusubtype.without_capabilities() == CpuSubtype::ARM64E;
         c(
             "Pointer authentication",
             on_off(e),
@@ -959,7 +963,8 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
     } else {
         c("Pointer authentication", State::NotApplicable, "not ARM64")
     });
-    match m.code_signature() {
+    // (An object has no code signature.)
+    match image.and_then(turbonop_macho_image::ImageFile::code_signature) {
         Some(sig) => {
             let flags = sig.directory.as_ref().map_or(0, |d| d.flags);
             let adhoc = flags & 0x2 != 0;
@@ -991,7 +996,7 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
             if flags & 0x2000 != 0 {
                 out.push(c("Library validation", State::On, "CS_REQUIRE_LV"));
             }
-            let ents = entitlements(m);
+            let ents = image.map(entitlements).unwrap_or_default();
             if ents.contains("get-task-allow") {
                 out.push(c(
                     "No get-task-allow",
@@ -1013,10 +1018,9 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
         None => out.push(c("Code signature", State::Off, "unsigned")),
     }
     let lcs = m.load_commands();
-    if let Some(enc) = lcs
-        .iter()
-        .find(|l| l.cmd == LC_ENCRYPTION_INFO || l.cmd == LC_ENCRYPTION_INFO_64)
-    {
+    if let Some(enc) = lcs.iter().find(|l| {
+        l.cmd == LoadCommandType::ENCRYPTION_INFO || l.cmd == LoadCommandType::ENCRYPTION_INFO_64
+    }) {
         let id = enc
             .data
             .get(16..20)
@@ -1051,7 +1055,9 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
             "restricted: DYLD_ environment variables ignored",
         ));
     }
-    let chained = lcs.iter().any(|l| l.cmd == LC_DYLD_CHAINED_FIXUPS);
+    let chained = lcs
+        .iter()
+        .any(|l| l.cmd == LoadCommandType::DYLD_CHAINED_FIXUPS);
     out.push(c(
         "Chained fixups",
         State::Info,
@@ -1065,18 +1071,18 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
 }
 
 /// The entitlements in a Mach-O image's code signature, as text.
-fn entitlements(m: &turbonop_macho::MachO<'_>) -> String {
+fn entitlements(m: &turbonop_macho_image::ImageFile<'_>) -> String {
     let Some(sig) = m.code_signature() else {
         return String::new();
     };
     let Some(lc) = m
         .load_commands()
-        .into_iter()
-        .find(|l| l.cmd == turbonop_macho::consts::LC_CODE_SIGNATURE)
+        .iter()
+        .find(|l| l.cmd == turbonop_macho::LoadCommandType::CODE_SIGNATURE)
     else {
         return String::new();
     };
-    let Some((off, size)) = m.linkedit_data(&lc) else {
+    let Some((off, size)) = m.linkedit_data(lc) else {
         return String::new();
     };
     let data = m.data();
@@ -1084,7 +1090,7 @@ fn entitlements(m: &turbonop_macho::MachO<'_>) -> String {
         return String::new();
     };
     for b in &sig.blobs {
-        if b.magic == turbonop_macho::info::CSMAGIC_EMBEDDED_ENTITLEMENTS {
+        if b.magic == turbonop_macho_image::info::CSMAGIC_EMBEDDED_ENTITLEMENTS {
             let s = b.offset as usize + 8;
             let e = (b.offset as usize)
                 .saturating_add(b.length as usize)
@@ -1152,9 +1158,13 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 }
             }
         }
-        Image::MachO(m) => {
+        Image::MachO(_) | Image::MachOObject(_) => {
             use turbonop_macho::version_string;
-            for b in m.build_versions().into_iter().take(16) {
+            let versions = image
+                .macho()
+                .map(turbonop_macho::MachO::build_versions)
+                .unwrap_or_default();
+            for b in versions.into_iter().take(16) {
                 let mut platform = format!("{} {}", b.platform_name(), version_string(b.minos));
                 if b.sdk != 0 {
                     let _ = write!(platform, " (SDK {})", version_string(b.sdk));
@@ -1163,7 +1173,7 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 for t in b.tools.iter().take(64) {
                     let name = t
                         .name()
-                        .map_or_else(|| format!("tool {}", t.tool), str::to_string);
+                        .map_or_else(|| format!("tool {}", t.tool.0), str::to_string);
                     out.push((name, version_string(t.version)));
                 }
             }

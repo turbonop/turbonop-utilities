@@ -375,7 +375,8 @@ fn path_of_bytes(bytes: &[u8]) -> PathBuf {
 
 /// Opens the object files `image`'s debug map names (those found).
 fn open_debug_map(image_path: &Path, image: &Image<'_>) -> Vec<MapObject> {
-    let Some(macho) = image.macho() else {
+    // (An object has no debug map: a linker leaves it.)
+    let Some(macho) = image.macho_image() else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -507,8 +508,8 @@ impl Opened {
         };
         let mut d = DwarfInfo::from_debug_map(image_data).map_err(Error::format(&self.path))?;
         let map = image
-            .macho()
-            .map(turbonop_macho::MachO::debug_map)
+            .macho_image()
+            .map(turbonop_macho_image::ImageFile::debug_map)
             .unwrap_or_default();
         for o in &self.objects {
             let Some(entry) = map.get(o.entry) else {

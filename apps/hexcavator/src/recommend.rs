@@ -167,10 +167,11 @@ pub(crate) fn with_libraries(r: &mut Recommended, image: &turbonop_image::Image<
                 unused.push((d.name.clone(), entry + d.name.len() as u64 + 1));
             }
         }
-    } else if let Some(m) = image.macho()
-        && root.unresolved.is_empty()
-    {
-        let dylibs = m.dylibs();
+    } else if image.macho().is_some() && root.unresolved.is_empty() {
+        let dylibs = image
+            .macho_image()
+            .map(turbonop_macho_image::ImageFile::dylibs)
+            .unwrap_or_default();
         for d in &root.deps {
             let kind = matches!(
                 d.kind,

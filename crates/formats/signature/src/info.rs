@@ -87,7 +87,7 @@ pub fn macho(m: &MachO<'_>) -> Details {
     let version = |v: u32| format!("{}.{}.{}", v >> 16, (v >> 8) & 0xFF, v & 0xFF);
     for lc in m.load_commands() {
         match lc.cmd {
-            turbonop_macho::consts::LC_ID_DYLIB if lc.size >= 24 => {
+            turbonop_macho::LoadCommandType::ID_DYLIB if lc.size >= 24 => {
                 // (0.0.0, as many write, says nothing.)
                 for (at, label) in [(16, "Current version"), (20, "Compatibility version")] {
                     if let Some(v) = u32_at(lc.offset + at).filter(|&v| v != 0) {
@@ -95,7 +95,7 @@ pub fn macho(m: &MachO<'_>) -> Details {
                     }
                 }
             }
-            turbonop_macho::consts::LC_SOURCE_VERSION if lc.size >= 16 => {
+            turbonop_macho::LoadCommandType::SOURCE_VERSION if lc.size >= 16 => {
                 if let Some(v) = u64_at(lc.offset + 8).filter(|&v| v != 0) {
                     // (Packed a.b.c.d.e in 24.10.10.10.10 bits.)
                     let parts = [
@@ -123,11 +123,7 @@ pub fn macho(m: &MachO<'_>) -> Details {
         }
     }
     // The embedded Info.plist (__TEXT,__info_plist), if any.
-    if let Some(s) = m
-        .sections()
-        .into_iter()
-        .find(|s| s.sectname == b"__info_plist")
-    {
+    if let Some(s) = m.sections().iter().find(|s| s.sectname == b"__info_plist") {
         let start = s.offset as usize;
         let len = usize::try_from(s.size).unwrap_or(0).min(1 << 20);
         if let Some(text) = data.get(start..start.saturating_add(len)) {

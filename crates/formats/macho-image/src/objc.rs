@@ -6,7 +6,7 @@
 //! For linked images (executables, dylibs, bundles): pointers are read
 //! through the image's fixups (chained, or the older opcodes), so a
 //! superclass or category's class in another image is named by its import.
-//! Objects (whose pointers are relocations) give nothing.
+//! Objects, whose pointers are relocations, aren't read (they aren't images).
 //!
 //! Bounded: lists' entries are no smaller than their structures, and at
 //! most [`MAX_ENTRIES`] entries and [`MAX_STRING_BYTES`] bytes of names in
@@ -17,7 +17,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{FixupKind, MachO, Segment};
+use crate::FixupKind;
+use turbonop_macho::{MachO, Segment};
 
 /// How many list entries (methods, variables, properties, protocols,
 /// classes) are read at most, in all.
@@ -161,7 +162,7 @@ impl Ptr<'_> {
 
 struct Reader<'a, 'd> {
     macho: &'a MachO<'d>,
-    segments: Vec<Segment<'d>>,
+    segments: &'a [Segment<'d>],
     fixups: BTreeMap<u64, FixupKind<'d>>,
     /// The pointer width.
     w: u64,
@@ -537,16 +538,12 @@ impl<'d> Reader<'_, 'd> {
     }
 }
 
-impl MachO<'_> {
-    /// The image's Objective-C metadata (empty for an object, or an image
-    /// without any).
+impl crate::ImageFile<'_> {
+    /// The image's Objective-C metadata (empty for an image without any).
     pub fn objc(&self) -> Objc {
         let mut out = Objc::default();
-        if self.is_object() {
-            return out;
-        }
         let mut r = Reader {
-            macho: self,
+            macho: self.macho(),
             segments: self.segments(),
             fixups: self
                 .fixups()

@@ -1056,7 +1056,7 @@ pub fn macho(
     model: &Model,
     symbols: &[Symbol],
 ) -> Result<Xref, String> {
-    use turbonop_macho::consts::*;
+    use turbonop_macho::{FileType, SectionType};
     let m = image.macho().ok_or("not a Mach-O image")?;
     let arch = image.arch();
     if !matches!(arch, Arch::X64 | Arch::X86 | Arch::Arm64 | Arch::Arm) {
@@ -1066,15 +1066,22 @@ pub fn macho(
     attach_exception_data(&mut b, image);
 
     let mut roots: Vec<(u32, Root)> = Vec::new();
-    if let Some(n) = m.entry().and_then(|e| b.node_at(e)) {
+    let mi = image.macho_image();
+    if let Some(n) = mi
+        .and_then(turbonop_macho_image::ImageFile::entry)
+        .and_then(|e| b.node_at(e))
+    {
         roots.push((n, Root::EntryPoint));
     }
     // An executable exports its global symbols, but they aren't roots:
     // -dead_strip drops what nothing reaches of them (unless linked with
     // -export_dynamic, which the image doesn't record). A dylib's or a
     // bundle's are.
-    if m.header().filetype != MH_EXECUTE {
-        for e in m.exports() {
+    if m.header().filetype != FileType::EXECUTE {
+        for e in mi
+            .map(turbonop_macho_image::ImageFile::exports)
+            .unwrap_or_default()
+        {
             if let Some(n) = e.address.and_then(|a| b.node_at(a)) {
                 roots.push((
                     n,
@@ -1121,10 +1128,10 @@ pub fn macho(
             continue;
         }
         match s.kind() {
-            S_THREAD_LOCAL_REGULAR
-            | S_THREAD_LOCAL_ZEROFILL
-            | S_THREAD_LOCAL_VARIABLES
-            | S_THREAD_LOCAL_VARIABLE_POINTERS => {
+            SectionType::THREAD_LOCAL_REGULAR
+            | SectionType::THREAD_LOCAL_ZEROFILL
+            | SectionType::THREAD_LOCAL_VARIABLES
+            | SectionType::THREAD_LOCAL_VARIABLE_POINTERS => {
                 for n in within(&b, start, end) {
                     roots.push((n, Root::LoaderData("thread-local data")));
                 }
@@ -1147,7 +1154,7 @@ pub fn macho(
 /// it (its classes, categories, and protocols), or Swift's (its types,
 /// protocols, conformances, and dynamic replacements).
 fn macho_kept(sectname: &[u8], flags: u32) -> Option<&'static str> {
-    use turbonop_macho::consts::S_ATTR_NO_DEAD_STRIP;
+    use turbonop_macho::section_flags::S_ATTR_NO_DEAD_STRIP;
     let kept = match sectname {
         b"__objc_classlist" | b"__objc_nlclslist" => {
             Some("an Objective-C class, which the runtime registers from its list")

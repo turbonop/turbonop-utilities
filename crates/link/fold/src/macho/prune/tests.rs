@@ -2,12 +2,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use super::*;
-use turbonop_macho_object::consts::{
-    CPU_TYPE_ARM64, MH_MAGIC_64, MH_OBJECT, S_ATTR_DEBUG, S_ATTR_PURE_INSTRUCTIONS,
-};
-use turbonop_macho_object::{
-    Command, Endian, Header, MH_SUBSECTIONS_VIA_SYMBOLS, Relocation, Section, Segment, name_field,
-};
+use turbonop_macho::{CpuSubtype, CpuType, FileType, header_flags, magic, section_flags};
+use turbonop_macho_object::{Command, Endian, Header, Relocation, Section, Segment, name_field};
 
 /// An attribute value of a test DIE.
 #[derive(Clone, Copy)]
@@ -291,12 +287,12 @@ fn section(
 
 fn object(sections: Vec<Section<'static>>) -> Object<'static> {
     let header = Header {
-        magic: MH_MAGIC_64,
+        magic: magic::MH_MAGIC_64,
         endian: Endian::Little,
-        cputype: CPU_TYPE_ARM64,
-        cpusubtype: 0,
-        filetype: MH_OBJECT,
-        flags: MH_SUBSECTIONS_VIA_SYMBOLS,
+        cputype: CpuType::ARM64,
+        cpusubtype: CpuSubtype(0),
+        filetype: FileType::OBJECT,
+        flags: header_flags::MH_SUBSECTIONS_VIA_SYMBOLS,
         reserved: 0,
     };
     let seg = Segment {
@@ -466,29 +462,35 @@ fn removes_dead_code_and_what_only_it_names() {
         section(
             b"__TEXT",
             b"__text",
-            S_ATTR_PURE_INSTRUCTIONS,
+            section_flags::S_ATTR_PURE_INSTRUCTIONS,
             vec![0; 0x40],
             Vec::new(),
         ),
         section(
             b"__DWARF",
             b"__debug_abbrev",
-            S_ATTR_DEBUG,
+            section_flags::S_ATTR_DEBUG,
             abbrev_bytes(&ab),
             Vec::new(),
         ),
         section(
             b"__DWARF",
             b"__debug_info",
-            S_ATTR_DEBUG,
+            section_flags::S_ATTR_DEBUG,
             full.info.clone(),
             rels,
         ),
-        section(b"__DWARF", b"__debug_str", S_ATTR_DEBUG, strs, Vec::new()),
+        section(
+            b"__DWARF",
+            b"__debug_str",
+            section_flags::S_ATTR_DEBUG,
+            strs,
+            Vec::new(),
+        ),
         section(
             b"__DWARF",
             b"__apple_names",
-            S_ATTR_DEBUG,
+            section_flags::S_ATTR_DEBUG,
             table,
             Vec::new(),
         ),
@@ -567,25 +569,31 @@ fn nothing_dead_changes_nothing() {
         section(
             b"__TEXT",
             b"__text",
-            S_ATTR_PURE_INSTRUCTIONS,
+            section_flags::S_ATTR_PURE_INSTRUCTIONS,
             vec![0; 0x40],
             Vec::new(),
         ),
         section(
             b"__DWARF",
             b"__debug_abbrev",
-            S_ATTR_DEBUG,
+            section_flags::S_ATTR_DEBUG,
             abbrev_bytes(&ab),
             Vec::new(),
         ),
         section(
             b"__DWARF",
             b"__debug_info",
-            S_ATTR_DEBUG,
+            section_flags::S_ATTR_DEBUG,
             full.info.clone(),
             rels,
         ),
-        section(b"__DWARF", b"__debug_str", S_ATTR_DEBUG, strs, Vec::new()),
+        section(
+            b"__DWARF",
+            b"__debug_str",
+            section_flags::S_ATTR_DEBUG,
+            strs,
+            Vec::new(),
+        ),
     ]);
     // (No place named lost code: nothing is dead.)
     assert_eq!(prune(&mut o, &BTreeSet::new(), &BTreeSet::new()), Ok(None));
@@ -748,19 +756,31 @@ fn reach_follows_dsymutils_rules() {
         section(
             b"__TEXT",
             b"__text",
-            S_ATTR_PURE_INSTRUCTIONS,
+            section_flags::S_ATTR_PURE_INSTRUCTIONS,
             vec![0; 0x40],
             Vec::new(),
         ),
         section(
             b"__DWARF",
             b"__debug_abbrev",
-            S_ATTR_DEBUG,
+            section_flags::S_ATTR_DEBUG,
             abbrev_bytes(&ab),
             Vec::new(),
         ),
-        section(b"__DWARF", b"__debug_info", S_ATTR_DEBUG, full.info, rels),
-        section(b"__DWARF", b"__debug_str", S_ATTR_DEBUG, strs, Vec::new()),
+        section(
+            b"__DWARF",
+            b"__debug_info",
+            section_flags::S_ATTR_DEBUG,
+            full.info,
+            rels,
+        ),
+        section(
+            b"__DWARF",
+            b"__debug_str",
+            section_flags::S_ATTR_DEBUG,
+            strs,
+            Vec::new(),
+        ),
     ]);
     let got = super::super::reach::reach(&o, &BTreeSet::new())
         .unwrap()

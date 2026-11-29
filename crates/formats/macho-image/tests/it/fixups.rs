@@ -4,7 +4,7 @@
 //! pointers signed), against llvm-objdump's decoding of each
 //! (`*.fixups.txt`).
 
-use turbonop_macho::{FixupKind, MachO, PtrAuth};
+use turbonop_macho_image::{FixupKind, ImageFile, PtrAuth};
 
 fn testdata(name: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -97,7 +97,7 @@ fn opcodes(text: &str) -> Vec<Listed> {
     out
 }
 
-fn ours(m: &MachO<'_>, targets: bool) -> Vec<Listed> {
+fn ours(m: &ImageFile<'_>, targets: bool) -> Vec<Listed> {
     let mut v: Vec<Listed> = m
         .fixups()
         .into_iter()
@@ -118,7 +118,7 @@ fn chained_fixups_and_opcodes_match_llvm_objdump() {
         let name = format!("pointers-{arch}.dylib");
         let data = std::fs::read(testdata(&name)).unwrap();
         let text = std::fs::read_to_string(testdata(&format!("{name}.fixups.txt"))).unwrap();
-        let m = MachO::parse(&data).unwrap();
+        let m = ImageFile::parse(&data).unwrap();
         let mut want = chained(&text);
         want.sort();
         assert_eq!(want.len(), 10, "{name}");
@@ -127,7 +127,7 @@ fn chained_fixups_and_opcodes_match_llvm_objdump() {
         let name = format!("pointers-{arch}-opcodes.dylib");
         let data = std::fs::read(testdata(&name)).unwrap();
         let text = std::fs::read_to_string(testdata(&format!("{name}.fixups.txt"))).unwrap();
-        let m = MachO::parse(&data).unwrap();
+        let m = ImageFile::parse(&data).unwrap();
         let mut want = opcodes(&text);
         want.sort();
         assert_eq!(want.len(), 10, "{name}");
@@ -145,7 +145,7 @@ fn exports_of_the_dylibs() {
         "program-arm64",
     ] {
         let data = std::fs::read(testdata(name)).unwrap();
-        let m = MachO::parse(&data).unwrap();
+        let m = ImageFile::parse(&data).unwrap();
         let exports = m.exports();
         let names: Vec<String> = exports
             .iter()
@@ -188,7 +188,7 @@ fn damaged_fixups_do_not_panic() {
             let was = d[at];
             for v in [0x00, 0xFF, was ^ 0x80] {
                 d[at] = v;
-                if let Ok(m) = MachO::parse(&d) {
+                if let Ok(m) = ImageFile::parse(&d) {
                     let _ = (m.fixups(), m.exports(), m.function_starts());
                     let _ = (m.unwind_info(), m.code_signature(), m.entry());
                 }
@@ -220,7 +220,7 @@ fn function_starts_and_unwind_info() {
     ] {
         let data = std::fs::read(testdata(name)).unwrap();
         let text = std::fs::read_to_string(testdata(&format!("{name}.unwind.txt"))).unwrap();
-        let m = MachO::parse(&data).unwrap();
+        let m = ImageFile::parse(&data).unwrap();
         assert_eq!(m.function_starts(), hex_lines(&text), "{name}");
         // `[i]: function offset=0x..., encoding[k]=0x...` under the
         // second level indices.
@@ -259,7 +259,7 @@ fn function_starts_and_unwind_info() {
 /// directory for the file up to the signature, page by page.
 #[test]
 fn ad_hoc_code_signatures() {
-    use turbonop_macho::info::{CS_HASHTYPE_SHA256, CSMAGIC_CODEDIRECTORY};
+    use turbonop_macho_image::info::{CS_HASHTYPE_SHA256, CSMAGIC_CODEDIRECTORY};
     // (A dylib is identified by its install name's leaf.)
     for (name, identifier) in [
         ("program-arm64", "program-arm64"),
@@ -267,7 +267,7 @@ fn ad_hoc_code_signatures() {
         ("unwind-arm64.dylib", "libunwind-test.dylib"),
     ] {
         let data = std::fs::read(testdata(name)).unwrap();
-        let m = MachO::parse(&data).unwrap();
+        let m = ImageFile::parse(&data).unwrap();
         let sig = m.code_signature().expect(name);
         assert!(
             sig.blobs.iter().any(|b| b.magic == CSMAGIC_CODEDIRECTORY),
@@ -289,15 +289,15 @@ fn ad_hoc_code_signatures() {
         // The pages signed are the file's, up to the signature.
         let lc = m
             .load_commands()
-            .into_iter()
-            .find(|c| c.cmd == turbonop_macho::consts::LC_CODE_SIGNATURE)
+            .iter()
+            .find(|c| c.cmd == turbonop_macho::LoadCommandType::CODE_SIGNATURE)
             .unwrap();
-        let (off, _) = m.linkedit_data(&lc).unwrap();
+        let (off, _) = m.linkedit_data(lc).unwrap();
         assert_eq!(cd.code_limit, u64::from(off), "{name}");
     }
     // x86-64's aren't signed.
     let data = std::fs::read(testdata("program-x86_64")).unwrap();
-    assert!(MachO::parse(&data).unwrap().code_signature().is_none());
+    assert!(ImageFile::parse(&data).unwrap().code_signature().is_none());
 }
 
 /// arm64e: chained fixups of the userland24 format, function pointers
@@ -308,7 +308,7 @@ fn arm64e_fixups_and_their_signing_match_llvm_objdump() {
     let name = "pointers-arm64e.dylib";
     let data = std::fs::read(testdata(name)).unwrap();
     let text = std::fs::read_to_string(testdata(&format!("{name}.fixups.txt"))).unwrap();
-    let m = MachO::parse(&data).unwrap();
+    let m = ImageFile::parse(&data).unwrap();
     let mut want = chained_signed(&text);
     want.sort();
     assert_eq!(want.len(), 10);
@@ -340,6 +340,6 @@ fn arm64e_fixups_and_their_signing_match_llvm_objdump() {
     assert_eq!(got, want);
     // (And arm64's build of the same source: the same fixups, unsigned.)
     let plain = std::fs::read(testdata("pointers-arm64.dylib")).unwrap();
-    let plain = MachO::parse(&plain).unwrap();
+    let plain = ImageFile::parse(&plain).unwrap();
     assert!(plain.fixups().iter().all(|f| f.auth.is_none()));
 }

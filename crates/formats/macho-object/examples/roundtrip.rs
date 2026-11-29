@@ -113,7 +113,7 @@ fn part(o: &Object<'_>, data: &[u8], at: usize) -> String {
                 .get(p + 4..p + 8)
                 .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
             if at < p + size {
-                return format!("command {:#x} at +{}", c.cmd(), at - p);
+                return format!("command {:#x} at +{}", c.cmd().0, at - p);
             }
             p += size;
         }
@@ -133,7 +133,7 @@ fn same_model(a: &Object<'_>, b: &Object<'_>) -> Result<(), String> {
     }
     for (i, (x, y)) in a.commands.iter().zip(&b.commands).enumerate() {
         if x != y {
-            return Err(format!("command {i} ({:#x})", x.cmd()));
+            return Err(format!("command {i} ({:#x})", x.cmd().0));
         }
     }
     if a.symbols.len() != b.symbols.len() {
@@ -253,7 +253,7 @@ fn features(o: &Object<'_>, r: &mut Report) {
     let mut f: Vec<String> = Vec::new();
     f.push(format!(
         "{} {}",
-        turbonop_macho::arch_name(o.header.cputype, o.header.cpusubtype),
+        o.header.cputype.arch_name(o.header.cpusubtype),
         if o.is_64() { "64-bit" } else { "32-bit" }
     ));
     if o.endian() == Endian::Big {
@@ -261,8 +261,8 @@ fn features(o: &Object<'_>, r: &mut Report) {
     }
     for c in &o.commands {
         match c {
-            Command::LinkeditData { cmd, .. } => f.push(format!("link-edit data {cmd:#x}")),
-            Command::Other { cmd, .. } => f.push(format!("command {cmd:#x}")),
+            Command::LinkeditData { cmd, .. } => f.push(format!("link-edit data {:#x}", cmd.0)),
+            Command::Other { cmd, .. } => f.push(format!("command {:#x}", cmd.0)),
             _ => {}
         }
     }
@@ -293,7 +293,7 @@ fn features(o: &Object<'_>, r: &mut Report) {
     }
     if o.symbols
         .iter()
-        .any(|s| !s.is_stab() && s.n_type & turbonop_macho::consts::N_TYPE == 0xA)
+        .any(|s| !s.is_stab() && s.n_type & turbonop_macho::nlist::N_TYPE == 0xA)
     {
         f.push("N_INDR symbols".into());
     }
@@ -448,7 +448,7 @@ fn check(path: &Path) -> Report {
                     .ok()
                     .zip(usize::try_from(a.size).ok())
                     .and_then(|(o, s)| data.get(o..o.checked_add(s)?));
-                let arch = turbonop_macho::arch_name(a.cputype, a.cpusubtype);
+                let arch = a.cputype.arch_name(a.cpusubtype);
                 match image {
                     Some(image) => check_image(&format!("{name}[{arch}]"), image, &mut r),
                     None => r

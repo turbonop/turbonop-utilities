@@ -22,6 +22,7 @@ turbonop-elf.workspace = true
 turbonop-elf-image.workspace = true
 turbonop-dwarf.workspace = true
 turbonop-macho.workspace = true
+turbonop-macho-image.workspace = true
 turbonop-wasm.workspace = true
 turbonop-wasm-isa.workspace = true
 turbonop-demangle.workspace = true

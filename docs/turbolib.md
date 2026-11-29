@@ -3361,9 +3361,10 @@ byte for byte from either place.
   checksums and the string table read. That is most of what remapping
   needs to understand.
 - `turbonop-elf` (and `turbonop-elf-image`, `turbonop-elf-object`),
-  `turbonop-macho`, and `turbonop-dwarf` read the other
-  formats, including split DWARF (`program/tests/it/split_dwarf.rs`) and
-  Darwin debug maps (`macho/src/debugmap.rs`).
+  `turbonop-macho` (and `turbonop-macho-image`, `turbonop-macho-object`),
+  and `turbonop-dwarf` read the other formats, including split DWARF
+  (`program/tests/it/split_dwarf.rs`) and Darwin debug maps
+  (`macho-image/src/debugmap.rs`).
 
 **Missing pieces (writers, and everything that decides what to write):**
 

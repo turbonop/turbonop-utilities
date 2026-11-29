@@ -586,7 +586,7 @@ impl<'data> DwarfInfo<'data> {
 
     /// Adds an object file of the image's debug map, whose functions and
     /// variables the image has at `symbols` (see
-    /// [`turbonop_macho::MachO::debug_map`]), from the archive `library`
+    /// [`turbonop_macho_image::ImageFile::debug_map`]), from the archive `library`
     /// (empty if none): its units, their addresses moved to the image's.
     ///
     /// # Errors
@@ -596,7 +596,7 @@ impl<'data> DwarfInfo<'data> {
     pub fn add_object(
         &mut self,
         data: &'data [u8],
-        symbols: &[turbonop_macho::debugmap::DebugMapSymbol<'_>],
+        symbols: &[turbonop_macho_image::debugmap::DebugMapSymbol<'_>],
         library: &str,
         object_name: &str,
     ) -> Result<()> {

@@ -8,7 +8,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::reloc::{arm64, x86_64};
+use turbonop_macho::relocation::{arm64, x86_64};
+use turbonop_macho::{
+    CpuType, FileType, LoadCommandType, SectionType, SymbolType, header_flags, indirect_symbol,
+    magic, nlist, section_flags,
+};
 
 fn section<'a>(
     sect: &[u8],
@@ -43,14 +47,18 @@ fn sym<'a>(name: &'a [u8], n_type: u8, n_sect: u8, n_value: u64) -> Symbol<'a> {
     }
 }
 
-fn header(cputype: u32, wide: bool, endian: Endian) -> Header {
+fn header(cputype: CpuType, wide: bool, endian: Endian) -> Header {
     Header {
-        magic: if wide { MH_MAGIC_64 } else { MH_MAGIC },
+        magic: if wide {
+            magic::MH_MAGIC_64
+        } else {
+            magic::MH_MAGIC
+        },
         endian,
         cputype,
-        cpusubtype: 3,
-        filetype: MH_OBJECT,
-        flags: MH_SUBSECTIONS_VIA_SYMBOLS,
+        cpusubtype: CpuSubtype(3),
+        filetype: FileType::OBJECT,
+        flags: header_flags::MH_SUBSECTIONS_VIA_SYMBOLS,
         reserved: 0,
     }
 }
@@ -60,25 +68,31 @@ fn header(cputype: u32, wide: bool, endian: Endian) -> Header {
 /// a SUBTRACTOR pair), a zero-fill __bss between them in file order,
 /// __cstring, a build version, data in code, and a symbol table of
 /// locals, external definitions and undefined symbols.
-fn object(cputype: u32, wide: bool, endian: Endian) -> Object<'static> {
+fn object(cputype: CpuType, wide: bool, endian: Endian) -> Object<'static> {
     let mut text = section(
         b"__text",
         b"__TEXT",
-        S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS,
+        section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS,
         4,
         Contents::Bytes(Cow::Owned(vec![0x90; 21])),
     );
     text.relocations = vec![
         Relocation {
             pcrel: true,
-            ..Relocation::plain(1, 4, true, x86_64::BRANCH, 2)
+            ..Relocation::plain(1, 4, true, x86_64::X86_64_RELOC_BRANCH, 2)
         },
         Relocation {
             pcrel: true,
-            ..Relocation::plain(8, 3, false, x86_64::SIGNED, 2)
+            ..Relocation::plain(8, 3, false, x86_64::X86_64_RELOC_SIGNED, 2)
         },
     ];
-    let bss = section(b"__bss", b"__DATA", S_ZEROFILL, 3, Contents::Zerofill(40));
+    let bss = section(
+        b"__bss",
+        b"__DATA",
+        u32::from(SectionType::ZEROFILL.0),
+        3,
+        Contents::Zerofill(40),
+    );
     let mut data = section(
         b"__data",
         b"__DATA",
@@ -87,14 +101,14 @@ fn object(cputype: u32, wide: bool, endian: Endian) -> Object<'static> {
         Contents::Bytes(Cow::Owned(vec![0; 24])),
     );
     data.relocations = vec![
-        Relocation::plain(0, 1, false, x86_64::UNSIGNED, 3),
-        Relocation::plain(8, 0, true, x86_64::SUBTRACTOR, 3),
-        Relocation::plain(8, 1, true, x86_64::UNSIGNED, 3),
+        Relocation::plain(0, 1, false, x86_64::X86_64_RELOC_UNSIGNED, 3),
+        Relocation::plain(8, 0, true, x86_64::X86_64_RELOC_SUBTRACTOR, 3),
+        Relocation::plain(8, 1, true, x86_64::X86_64_RELOC_UNSIGNED, 3),
     ];
     let cstring = section(
         b"__cstring",
         b"__TEXT",
-        S_CSTRING_LITERALS,
+        u32::from(SectionType::CSTRING_LITERALS.0),
         0,
         Contents::Bytes(Cow::Borrowed(b"hi\0there\0")),
     );
@@ -126,11 +140,11 @@ fn object(cputype: u32, wide: bool, endian: Endian) -> Object<'static> {
         vec![
             Command::Segment(segment),
             Command::Other {
-                cmd: LC_BUILD_VERSION,
+                cmd: LoadCommandType::BUILD_VERSION,
                 body: Cow::Owned(build),
             },
             Command::LinkeditData {
-                cmd: LC_DATA_IN_CODE,
+                cmd: LoadCommandType::DATA_IN_CODE,
                 data: Cow::Owned(dic),
             },
             Command::Symtab,
@@ -138,11 +152,11 @@ fn object(cputype: u32, wide: bool, endian: Endian) -> Object<'static> {
         ],
     );
     o.symbols = vec![
-        sym(b"ltmp0", N_SECT, 1, 0),
-        sym(b"l_.str", N_SECT, 4, 0),
-        sym(b"_f", N_SECT | N_EXT, 1, 0),
-        sym(b"_g", N_SECT | N_EXT, 3, 0),
-        sym(b"_undef", N_UNDF | N_EXT, 0, 0),
+        sym(b"ltmp0", SymbolType::SECT.0, 1, 0),
+        sym(b"l_.str", SymbolType::SECT.0, 4, 0),
+        sym(b"_f", SymbolType::SECT.0 | nlist::N_EXT, 1, 0),
+        sym(b"_g", SymbolType::SECT.0 | nlist::N_EXT, 3, 0),
+        sym(b"_undef", SymbolType::UNDF.0 | nlist::N_EXT, 0, 0),
     ];
     let addresses = o.llvm_addresses();
     for (s, a) in o.sections_mut().zip(addresses) {
@@ -198,10 +212,10 @@ fn same(a: &Object<'_>, b: &Object<'_>) {
 #[test]
 fn writes_and_reads_back() {
     for (cputype, wide, endian) in [
-        (CPU_TYPE_X86_64, true, Endian::Little),
-        (CPU_TYPE_X86, false, Endian::Little),
-        (CPU_TYPE_POWERPC, false, Endian::Big),
-        (CPU_TYPE_POWERPC64, true, Endian::Big),
+        (CpuType::X86_64, true, Endian::Little),
+        (CpuType::X86, false, Endian::Little),
+        (CpuType::POWERPC, false, Endian::Big),
+        (CpuType::POWERPC64, true, Endian::Big),
     ] {
         let o = object(cputype, wide, endian);
         let bytes = o.write().unwrap();
@@ -219,7 +233,7 @@ fn writes_and_reads_back() {
 
 #[test]
 fn lays_out_as_llvm() {
-    let o = object(CPU_TYPE_X86_64, true, Endian::Little);
+    let o = object(CpuType::X86_64, true, Endian::Little);
     // __text at 0 (21 bytes), __data at 24 (align 8), __cstring at 48,
     // then the zero-fill __bss after everything, aligned: 57 -> 64.
     let addresses: Vec<u64> = o.sections().map(|s| s.addr).collect();
@@ -247,7 +261,7 @@ fn lays_out_as_llvm() {
 
 #[test]
 fn keeps_the_string_table_while_names_are_found() {
-    let mut o = object(CPU_TYPE_X86_64, true, Endian::Little);
+    let mut o = object(CpuType::X86_64, true, Endian::Little);
     // A table of its own order, with a name no symbol has.
     let table = b"\0junk\0_undef\0_g\0_f\0l_.str\0ltmp0\0".to_vec();
     for s in &mut o.symbols {
@@ -272,7 +286,7 @@ fn keeps_the_string_table_while_names_are_found() {
 
 #[test]
 fn in_place_edits_keep_the_layout() {
-    let o = object(CPU_TYPE_X86_64, true, Endian::Little);
+    let o = object(CpuType::X86_64, true, Endian::Little);
     let bytes = o.write().unwrap();
     let mut back = Object::parse(&bytes).unwrap();
     let Some(Command::Segment(seg)) = back.commands.first_mut() else {
@@ -333,7 +347,7 @@ fn relocations_encode_both_ways() {
 
 #[test]
 fn sorts_symbols_as_llvm() {
-    let mut o = object(CPU_TYPE_X86_64, true, Endian::Little);
+    let mut o = object(CpuType::X86_64, true, Endian::Little);
     // Undefined first, then a definition, then the locals.
     o.symbols.rotate_left(4);
     o.symbols.swap(1, 2);
@@ -366,12 +380,15 @@ fn sorts_symbols_as_llvm() {
 
 #[test]
 fn retains_symbols() {
-    let mut o = object(CPU_TYPE_X86_64, true, Endian::Little);
-    o.indirect_symbols = vec![4, INDIRECT_SYMBOL_LOCAL, 2];
+    let mut o = object(CpuType::X86_64, true, Endian::Little);
+    o.indirect_symbols = vec![4, indirect_symbol::INDIRECT_SYMBOL_LOCAL, 2];
     let map = o.retain_symbols(&[true, false, true, false, true]);
     assert_eq!(map, [Some(0), None, Some(1), None, Some(2)]);
     assert_eq!(o.section(0).unwrap().relocations[0].symbolnum, 2);
-    assert_eq!(o.indirect_symbols, [2, INDIRECT_SYMBOL_LOCAL, 1]);
+    assert_eq!(
+        o.indirect_symbols,
+        [2, indirect_symbol::INDIRECT_SYMBOL_LOCAL, 1]
+    );
     assert_eq!(o.dysymtab().unwrap().nlocalsym, 1);
     assert_eq!(o.dysymtab().unwrap().iundefsym, 2);
     let bytes = o.write().unwrap();
@@ -382,7 +399,7 @@ fn retains_symbols() {
 
 #[test]
 fn retains_sections_and_moves_addresses() {
-    let mut o = object(CPU_TYPE_X86_64, true, Endian::Little);
+    let mut o = object(CpuType::X86_64, true, Endian::Little);
     // Data in code in __cstring, which goes, and in __text, which stays.
     for c in &mut o.commands {
         if let Command::LinkeditData { data, .. } = c {
@@ -411,9 +428,11 @@ fn retains_sections_and_moves_addresses() {
     assert_eq!(o.symbols[2].n_sect, 2);
     assert_eq!(o.section(0).unwrap().relocations[1].symbolnum, 2);
     assert_eq!(o.section(1).unwrap().relocations[0].symbolnum, 1);
-    let dic =
-        linkedit::decode_data_in_code(o.linkedit_data(LC_DATA_IN_CODE).unwrap(), Endian::Little)
-            .unwrap();
+    let dic = linkedit::decode_data_in_code(
+        o.linkedit_data(LoadCommandType::DATA_IN_CODE).unwrap(),
+        Endian::Little,
+    )
+    .unwrap();
     assert_eq!(dic.len(), 1);
     // Move __data before __text by hand, then give both LLVM's addresses.
     let old_data = o.local_address(0, 1).unwrap();
@@ -431,9 +450,11 @@ fn retains_sections_and_moves_addresses() {
     assert_eq!(o.local_address(0, 1), Some(24 + 8));
     assert_eq!(o.local_address(1, 0), Some(4));
     assert_eq!(o.symbols[2].n_value, 24 + 8);
-    let dic =
-        linkedit::decode_data_in_code(o.linkedit_data(LC_DATA_IN_CODE).unwrap(), Endian::Little)
-            .unwrap();
+    let dic = linkedit::decode_data_in_code(
+        o.linkedit_data(LoadCommandType::DATA_IN_CODE).unwrap(),
+        Endian::Little,
+    )
+    .unwrap();
     assert_eq!(dic[0].offset, 16);
     let bytes = o.write().unwrap();
     same(&o, &Object::parse(&bytes).unwrap());
@@ -441,10 +462,10 @@ fn retains_sections_and_moves_addresses() {
 
 #[test]
 fn removed_sections_leave_undefined_symbols() {
-    let mut o = object(CPU_TYPE_X86_64, true, Endian::Little);
+    let mut o = object(CpuType::X86_64, true, Endian::Little);
     o.retain_sections(&[false]);
-    assert_eq!(o.symbols[0].n_type & N_TYPE, N_UNDF);
-    assert_eq!(o.symbols[0].n_sect, NO_SECT);
+    assert_eq!(o.symbols[0].symbol_type(), SymbolType::UNDF);
+    assert_eq!(o.symbols[0].n_sect, nlist::NO_SECT);
     assert_eq!(o.symbols[3].n_sect, 2);
     // The local pointer to __text names no section now.
     assert_eq!(o.section(1).unwrap().relocations[0].symbolnum, 0);
@@ -452,23 +473,23 @@ fn removed_sections_leave_undefined_symbols() {
 
 #[test]
 fn arm64_pairs_and_addends() {
-    let mut o = object(CPU_TYPE_ARM64, true, Endian::Little);
+    let mut o = object(CpuType::ARM64, true, Endian::Little);
     let Some(Command::Segment(seg)) = o.commands.first_mut() else {
         unreachable!()
     };
     // ADDEND 3 (in r_symbolnum) then PAGE21; a SUBTRACTOR pair; a local
     // pointer to __cstring.
     seg.sections[0].relocations = vec![
-        Relocation::plain(0, 3, false, arm64::ADDEND, 2),
+        Relocation::plain(0, 3, false, arm64::ARM64_RELOC_ADDEND, 2),
         Relocation {
             pcrel: true,
-            ..Relocation::plain(0, 2, true, arm64::PAGE21, 2)
+            ..Relocation::plain(0, 2, true, arm64::ARM64_RELOC_PAGE21, 2)
         },
-        Relocation::plain(4, 2, true, arm64::SUBTRACTOR, 3),
-        Relocation::plain(4, 3, true, arm64::UNSIGNED, 3),
-        Relocation::plain(12, 4, false, arm64::UNSIGNED, 3),
+        Relocation::plain(4, 2, true, arm64::ARM64_RELOC_SUBTRACTOR, 3),
+        Relocation::plain(4, 3, true, arm64::ARM64_RELOC_UNSIGNED, 3),
+        Relocation::plain(12, 4, false, arm64::ARM64_RELOC_UNSIGNED, 3),
     ];
-    let groups = reloc::fixups(CPU_TYPE_ARM64, &seg.sections[0].relocations);
+    let groups = reloc::fixups(CpuType::ARM64, &seg.sections[0].relocations);
     assert_eq!(groups, [0..2, 2..4, 4..5]);
     o.retain_sections(&[true, false]);
     let r = &o.section(0).unwrap().relocations;
@@ -476,21 +497,21 @@ fn arm64_pairs_and_addends() {
     assert_eq!(r[0].symbolnum, 3);
     assert_eq!(r[4].symbolnum, 3);
     assert_eq!(
-        reloc::fixups(CPU_TYPE_X86_64, &o.section(1).unwrap().relocations),
+        reloc::fixups(CpuType::X86_64, &o.section(1).unwrap().relocations),
         [0..1, 1..3]
     );
 }
 
 #[test]
 fn unknown_encodings_are_listed() {
-    let mut o = object(CPU_TYPE_ARM64, true, Endian::Little);
+    let mut o = object(CpuType::ARM64, true, Endian::Little);
     let Some(Command::Segment(seg)) = o.commands.first_mut() else {
         unreachable!()
     };
     // A local PAGE21 to __data: an instruction's immediate.
     seg.sections[0].relocations = vec![Relocation {
         pcrel: true,
-        ..Relocation::plain(0, 3, false, arm64::PAGE21, 2)
+        ..Relocation::plain(0, 3, false, arm64::ARM64_RELOC_PAGE21, 2)
     }];
     let unadjusted = o.move_sections(&[0, 64, 32, 48], &[(0, 21), (64, 40), (24, 24), (48, 9)]);
     assert_eq!(
@@ -566,7 +587,7 @@ fn eh_frame_pointers() {
     let mut text = section(
         b"__text",
         b"__TEXT",
-        S_ATTR_PURE_INSTRUCTIONS,
+        section_flags::S_ATTR_PURE_INSTRUCTIONS,
         4,
         Contents::Bytes(Cow::Owned(vec![0; 0x40])),
     );
@@ -574,13 +595,13 @@ fn eh_frame_pointers() {
     let mut eh = section(
         b"__eh_frame",
         b"__TEXT",
-        S_COALESCED,
+        u32::from(SectionType::COALESCED.0),
         3,
         Contents::Bytes(Cow::Owned(d.clone())),
     );
     eh.addr = 0x40;
     let mut o = Object::new(
-        header(CPU_TYPE_X86_64, true, Endian::Little),
+        header(CpuType::X86_64, true, Endian::Little),
         vec![Command::Segment(Segment {
             segname: [0; 16],
             vmaddr: 0,
@@ -607,17 +628,17 @@ fn eh_frame_pointers() {
 #[test]
 fn rejects_what_isnt_an_object() {
     assert_eq!(Object::parse(b"\x7fELF").unwrap_err(), ReadError::NotMachO);
-    let mut o = object(CPU_TYPE_X86_64, true, Endian::Little);
-    o.header.filetype = MH_EXECUTE;
+    let mut o = object(CpuType::X86_64, true, Endian::Little);
+    o.header.filetype = FileType::EXECUTE;
     let bytes = o.write().unwrap();
     assert!(matches!(
         Object::parse(&bytes),
         Err(ReadError::Unsupported(_))
     ));
-    let mut o = object(CPU_TYPE_X86, false, Endian::Little);
+    let mut o = object(CpuType::X86, false, Endian::Little);
     o.symbols[2].n_value = 1 << 40;
     assert!(matches!(o.write(), Err(WriteError::TooLarge(_))));
-    let o = object(CPU_TYPE_X86_64, true, Endian::Little);
+    let o = object(CpuType::X86_64, true, Endian::Little);
     let bytes = o.write().unwrap();
     for cut in [10, 40, bytes.len() - 1] {
         assert!(Object::parse(&bytes[..cut]).is_err());
@@ -627,8 +648,8 @@ fn rejects_what_isnt_an_object() {
 #[test]
 fn damage_gives_errors_not_panics() {
     for (cputype, wide, endian) in [
-        (CPU_TYPE_X86_64, true, Endian::Little),
-        (CPU_TYPE_POWERPC, false, Endian::Big),
+        (CpuType::X86_64, true, Endian::Little),
+        (CpuType::POWERPC, false, Endian::Big),
     ] {
         let bytes = object(cputype, wide, endian).write().unwrap();
         // Each byte flipped three ways, then runs of random damage (a
@@ -681,7 +702,7 @@ fn damage_gives_errors_not_panics() {
 
 #[test]
 fn cuts_inside_text() {
-    let mut o = object(CPU_TYPE_X86_64, true, Endian::Little);
+    let mut o = object(CpuType::X86_64, true, Endian::Little);
     // Remove __text's first 8 bytes: the call (at 1) and _f and ltmp0 (at
     // 0) go; the SIGNED reference (at 8) comes to 0; __data's pointer to
     // __text+4 dangles; the data-in-code entry (at 16) comes to 8.
@@ -704,9 +725,11 @@ fn cuts_inside_text() {
     assert_eq!(o.symbols[3].n_value, 16 + 8);
     // The orphans keep their old values.
     assert_eq!(o.symbols[2].n_value, 0);
-    let dic =
-        linkedit::decode_data_in_code(o.linkedit_data(LC_DATA_IN_CODE).unwrap(), Endian::Little)
-            .unwrap();
+    let dic = linkedit::decode_data_in_code(
+        o.linkedit_data(LoadCommandType::DATA_IN_CODE).unwrap(),
+        Endian::Little,
+    )
+    .unwrap();
     assert_eq!(dic[0].offset, 8);
     let mut keep: Vec<bool> = vec![true; o.symbols.len()];
     for &(k, _) in &cut.orphaned_symbols {
@@ -719,7 +742,7 @@ fn cuts_inside_text() {
 
 #[test]
 fn cuts_inside_data_and_zerofill() {
-    let mut o = object(CPU_TYPE_X86_64, true, Endian::Little);
+    let mut o = object(CpuType::X86_64, true, Endian::Little);
     // __data's first 8 bytes (the local pointer) and 8 of __bss's 40.
     let cut = o.cut(&[(2, vec![0..8]), (1, vec![32..40])]).unwrap();
     assert!(cut.dangling.is_empty() && cut.orphaned_symbols.is_empty());
@@ -745,7 +768,7 @@ fn cut_composes_with_moves() {
     // A cut in __text moves the sections after it, and a reference from
     // __text into __data (which only moves) and one from __data into
     // __text (after the cut) both follow.
-    let mut o = object(CPU_TYPE_X86_64, true, Endian::Little);
+    let mut o = object(CpuType::X86_64, true, Endian::Little);
     let cut = o.cut(&[(0, vec![12..20])]).unwrap();
     assert!(cut.unadjusted.is_empty());
     assert!(cut.dangling.is_empty());
@@ -757,7 +780,7 @@ fn cut_composes_with_moves() {
 
 #[test]
 fn bad_cuts_change_nothing() {
-    let mut o = object(CPU_TYPE_X86_64, true, Endian::Little);
+    let mut o = object(CpuType::X86_64, true, Endian::Little);
     let before = o.write().unwrap();
     assert_eq!(o.cut(&[(9, vec![0..1])]), Err(CutError::NoSection(9)));
     assert_eq!(o.cut(&[(0, vec![0..4, 2..6])]), Err(CutError::BadRanges(0)));
@@ -770,24 +793,24 @@ fn bad_cuts_change_nothing() {
 
 #[test]
 fn cut_drops_hints_and_pairs() {
-    let mut o = object(CPU_TYPE_ARM64, true, Endian::Little);
+    let mut o = object(CpuType::ARM64, true, Endian::Little);
     let Some(Command::Segment(seg)) = o.commands.first_mut() else {
         unreachable!()
     };
     // An ADDEND pair at 4 and a branch at 12.
     seg.sections[0].relocations = vec![
-        Relocation::plain(4, 8, false, arm64::ADDEND, 2),
+        Relocation::plain(4, 8, false, arm64::ARM64_RELOC_ADDEND, 2),
         Relocation {
             pcrel: true,
-            ..Relocation::plain(4, 4, true, arm64::PAGE21, 2)
+            ..Relocation::plain(4, 4, true, arm64::ARM64_RELOC_PAGE21, 2)
         },
         Relocation {
             pcrel: true,
-            ..Relocation::plain(12, 4, true, arm64::BRANCH26, 2)
+            ..Relocation::plain(12, 4, true, arm64::ARM64_RELOC_BRANCH26, 2)
         },
     ];
     o.commands.push(Command::LinkeditData {
-        cmd: LC_LINKER_OPTIMIZATION_HINT,
+        cmd: LoadCommandType::LINKER_OPTIMIZATION_HINT,
         data: Cow::Owned(linkedit::encode_hints(
             &[
                 linkedit::Hint {
@@ -805,10 +828,13 @@ fn cut_drops_hints_and_pairs() {
     let cut = o.cut(&[(0, vec![0..8])]).unwrap();
     let r = &o.section(0).unwrap().relocations;
     assert_eq!(r.len(), 1);
-    assert_eq!((r[0].kind, r[0].address), (arm64::BRANCH26, 4));
+    assert_eq!((r[0].kind, r[0].address), (arm64::ARM64_RELOC_BRANCH26, 4));
     assert!(cut.unadjusted.is_empty());
-    let hints =
-        linkedit::decode_hints(o.linkedit_data(LC_LINKER_OPTIMIZATION_HINT).unwrap()).unwrap();
+    let hints = linkedit::decode_hints(
+        o.linkedit_data(LoadCommandType::LINKER_OPTIMIZATION_HINT)
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         hints,
         [linkedit::Hint {

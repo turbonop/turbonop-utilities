@@ -573,7 +573,7 @@ fn clr_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
 
 /// What `hexcavator info` adds for a Mach-O image: its Objective-C metadata,
 /// function starts, compact unwind, and code signature.
-fn macho_details(m: &turbonop_macho::MachO<'_>) -> Vec<String> {
+fn macho_details(m: &turbonop_macho_image::ImageFile<'_>) -> Vec<String> {
     let mut out = Vec::new();
     let objc = m.objc();
     if !objc.classes.is_empty() || !objc.categories.is_empty() || !objc.protocols.is_empty() {
@@ -842,7 +842,7 @@ fn info_json(path: &str) -> serde_json::Value {
         _ if archive => "archive",
         Some(turbonop_image::Image::Pe(_) | turbonop_image::Image::CoffObject(_)) => "pe",
         Some(turbonop_image::Image::Elf(_) | turbonop_image::Image::ElfObject(_)) => "elf",
-        Some(turbonop_image::Image::MachO(_)) => "macho",
+        Some(turbonop_image::Image::MachO(_) | turbonop_image::Image::MachOObject(_)) => "macho",
         Some(turbonop_image::Image::Wasm(_)) => "wasm",
         Some(_) => "other",
         None if coff => "pe",
@@ -861,16 +861,14 @@ fn info_json(path: &str) -> serde_json::Value {
     let archs: Vec<String> = match (&fat, &image) {
         (Some(archs), _) => archs
             .iter()
-            .map(|a| turbonop_macho::arch_name(a.cputype, a.cpusubtype))
+            .map(|a| a.cputype.arch_name(a.cpusubtype))
             .collect(),
         (None, Some(i)) => vec![i.arch().name().to_string()],
         (None, None) => Vec::new(),
     };
-    let arch = image.as_ref().map(|i| match i {
-        turbonop_image::Image::MachO(m) => {
-            turbonop_macho::arch_name(m.header().cputype, m.header().cpusubtype)
-        }
-        other => other.arch().name().to_string(),
+    let arch = image.as_ref().map(|i| match i.macho() {
+        Some(m) => m.header().cputype.arch_name(m.header().cpusubtype),
+        None => i.arch().name().to_string(),
     });
     // Debug information: linked images only (objects' needs relocating).
     let (debug, debug_error) = match &image {
@@ -1052,8 +1050,11 @@ fn info(args: &[String]) -> ExitCode {
                         let _ = writeln!(out, "  {line}");
                     }
                 } else if let Ok(m) = turbonop_macho::MachO::parse(&map) {
-                    for line in macho_details(&m) {
-                        let _ = writeln!(out, "  {line}");
+                    // (An object has none of these.)
+                    if let Ok(image) = turbonop_macho_image::ImageFile::new(m) {
+                        for line in macho_details(&image) {
+                            let _ = writeln!(out, "  {line}");
+                        }
                     }
                 } else if let Ok(e) = turbonop_elf::Elf::parse(&map) {
                     for line in elf_details(&e) {

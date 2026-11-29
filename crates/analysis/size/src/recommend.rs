@@ -92,7 +92,7 @@ impl Toolchain {
     ) -> Self {
         if let Some(m) = image.macho() {
             if m.linker()
-                .is_some_and(|t| t.tool == turbonop_macho::consts::TOOL_LD)
+                .is_some_and(|t| t.tool == turbonop_macho::Tool::LD)
             {
                 Toolchain::AppleLd
             } else {
@@ -679,7 +679,7 @@ pub fn structural(image: &turbonop_image::Image<'_>) -> Vec<Recommendation> {
     if let Some(m) = image.wasm() {
         wasm_custom(m, &mut out);
     }
-    if let Some(m) = image.macho() {
+    if let Some(m) = image.macho_image() {
         macho_chained(m, &mut out);
     }
     out.retain(|r| r.saving >= MIN_SAVING);
@@ -725,19 +725,22 @@ pub fn unused_libraries(
 /// chained fixups don't), less the chained fixups' (see
 /// [`chained_fixups_size`]). Only for x86-64 and ARM64 images whose
 /// fixups are all word-aligned (a chain links words).
-fn macho_chained(m: &turbonop_macho::MachO<'_>, out: &mut Vec<Recommendation>) {
-    use turbonop_macho::consts::*;
+fn macho_chained(m: &turbonop_macho_image::ImageFile<'_>, out: &mut Vec<Recommendation>) {
+    use turbonop_macho::{CpuType, LoadCommandType};
     let cpu = m.header().cputype;
-    if m.is_object() || !(cpu == CPU_TYPE_ARM64 || cpu == CPU_TYPE_X86_64) {
+    if !(cpu == CpuType::ARM64 || cpu == CpuType::X86_64) {
         return;
     }
     let commands = m.load_commands();
-    if commands.iter().any(|c| c.cmd == LC_DYLD_CHAINED_FIXUPS) {
+    if commands
+        .iter()
+        .any(|c| c.cmd == LoadCommandType::DYLD_CHAINED_FIXUPS)
+    {
         return;
     }
     let Some(info) = commands
         .iter()
-        .find(|c| c.cmd == LC_DYLD_INFO || c.cmd == LC_DYLD_INFO_ONLY)
+        .find(|c| c.cmd == LoadCommandType::DYLD_INFO || c.cmd == LoadCommandType::DYLD_INFO_ONLY)
         .and_then(|c| m.dyld_info(c))
     else {
         return;
@@ -754,12 +757,12 @@ fn macho_chained(m: &turbonop_macho::MachO<'_>, out: &mut Vec<Recommendation>) {
     {
         return;
     }
-    let page = if cpu == CPU_TYPE_ARM64 {
+    let page = if cpu == CpuType::ARM64 {
         0x4000
     } else {
         0x1000
     };
-    let chained = chained_fixups_size(&m.segments(), &fixups, page);
+    let chained = chained_fixups_size(m.segments(), &fixups, page);
     let helper: u64 = if info.lazy_bind.1 > 0 {
         m.sections()
             .iter()
@@ -799,10 +802,10 @@ fn macho_chained(m: &turbonop_macho::MachO<'_>, out: &mut Vec<Recommendation>) {
 /// each symbol bound (by library, name, and weakness); and their names.
 pub fn chained_fixups_size(
     segments: &[turbonop_macho::Segment<'_>],
-    fixups: &[turbonop_macho::Fixup<'_>],
+    fixups: &[turbonop_macho_image::Fixup<'_>],
     page: u64,
 ) -> u64 {
-    use turbonop_macho::FixupKind;
+    use turbonop_macho_image::FixupKind;
     let align8 = |n: u64| n.next_multiple_of(8);
     let mut size = align8(28) + align8(4 + 4 * segments.len() as u64);
     for s in segments {

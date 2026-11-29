@@ -157,28 +157,30 @@ fn describe_elf(data: &[u8]) -> String {
 }
 
 fn describe_macho(data: &[u8]) -> Option<String> {
+    use turbonop_macho::CpuType;
+    use turbonop_macho::magic::{FAT_MAGIC, MH_CIGAM, MH_CIGAM_64, MH_MAGIC, MH_MAGIC_64};
     let raw = read_at::<U32E>(data, 0).ok()?;
     let (bits, endian) = match raw.get(Endian::Big) {
-        0xFEED_FACE => ("32-bit", Endian::Big),
-        0xFEED_FACF => ("64-bit", Endian::Big),
-        0xCEFA_EDFE => ("32-bit", Endian::Little),
-        0xCFFA_EDFE => ("64-bit", Endian::Little),
-        // 0xCAFEBABE is shared with Java class files; tell them apart by the
+        MH_MAGIC => ("32-bit", Endian::Big),
+        MH_MAGIC_64 => ("64-bit", Endian::Big),
+        MH_CIGAM => ("32-bit", Endian::Little),
+        MH_CIGAM_64 => ("64-bit", Endian::Little),
+        // FAT_MAGIC is shared with Java class files; tell them apart by the
         // architecture count, which is small for fat Mach-O.
-        0xCAFE_BABE => {
+        FAT_MAGIC => {
             let count = read_at::<U32E>(data, 4).ok()?.get(Endian::Big);
             return (count < 64).then(|| format!("Mach-O universal binary, {count} architectures"));
         }
         _ => return None,
     };
-    let cpu = read_at::<U32E>(data, 4).ok()?.get(endian);
+    let cpu = CpuType(read_at::<U32E>(data, 4).ok()?.get(endian));
     let cpu = match cpu {
-        7 => "x86".to_string(),
-        0x0100_0007 => "x86-64".to_string(),
-        12 => "ARM".to_string(),
-        0x0100_000C => "ARM64".to_string(),
-        0x0200_000C => "ARM64_32".to_string(),
-        other => format!("cpu type {other:#x}"),
+        CpuType::X86 => "x86".to_string(),
+        CpuType::X86_64 => "x86-64".to_string(),
+        CpuType::ARM => "ARM".to_string(),
+        CpuType::ARM64 => "ARM64".to_string(),
+        CpuType::ARM64_32 => "ARM64_32".to_string(),
+        CpuType(other) => format!("cpu type {other:#x}"),
     };
     Some(format!("Mach-O {bits}, {cpu}"))
 }
@@ -207,8 +209,8 @@ mod tests {
         assert_eq!(describe(&elf), "ELF64 big-endian, AArch64");
 
         let mut macho = vec![0u8; 32];
-        macho[..4].copy_from_slice(&0xFEED_FACFu32.to_le_bytes());
-        macho[4..8].copy_from_slice(&0x0100_000Cu32.to_le_bytes());
+        macho[..4].copy_from_slice(&turbonop_macho::magic::MH_MAGIC_64.to_le_bytes());
+        macho[4..8].copy_from_slice(&turbonop_macho::CpuType::ARM64.0.to_le_bytes());
         assert_eq!(describe(&macho), "Mach-O 64-bit, ARM64");
 
         assert_eq!(describe(MSF7_MAGIC), "PDB (MSF 7.00)");

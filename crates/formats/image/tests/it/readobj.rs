@@ -332,7 +332,7 @@ fn universal_files_parse_as_the_image_chosen() {
     .unwrap();
     let arch_of = |i: &Image<'_>| {
         let h = i.macho().unwrap().header();
-        turbonop_macho::arch_name(h.cputype, h.cpusubtype)
+        h.cputype.arch_name(h.cpusubtype)
     };
     // The default: the host's (both of the fixture's are x86_64 and arm64).
     let image = Image::parse(&data).unwrap();

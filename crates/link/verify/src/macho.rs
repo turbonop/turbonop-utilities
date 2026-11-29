@@ -41,10 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use turbonop_archive::Archive;
 use turbonop_archive::unix::Archiver;
 use turbonop_archive::unix::symbols::member_symbols;
-use turbonop_macho_object::consts::{
-    LC_LINKER_OPTION, N_ABS, N_EXT, N_PEXT, N_TYPE, N_UNDF, S_INIT_FUNC_OFFSETS,
-    S_MOD_INIT_FUNC_POINTERS, S_MOD_TERM_FUNC_POINTERS, S_THREAD_LOCAL_INIT_FUNCTION_POINTERS,
-};
+use turbonop_macho::{LoadCommandType, SectionType, SymbolType, nlist};
 use turbonop_macho_object::{Command, Object, Section, reloc};
 
 use crate::hash::H128;
@@ -91,9 +88,7 @@ impl Canon {
 use crate::library::{Options, Pull};
 use crate::report::{Report, show};
 
-const N_WEAK_REF: u16 = 0x40;
-const N_WEAK_DEF: u16 = 0x80;
-const N_ALT_ENTRY: u16 = 0x200;
+use turbonop_macho::nlist::{N_ALT_ENTRY, N_WEAK_DEF, N_WEAK_REF};
 const ANCHOR: &[u8] = b"~turbolib.anchor.";
 
 /// Whether `data` is an archive whose first object is Mach-O.
@@ -156,7 +151,7 @@ pub(crate) fn split(o: &Object<'_>) -> Vec<Vec<(core::ops::Range<u64>, Vec<usize
             .filter(|(_, y)| {
                 y.in_section()
                     && usize::from(y.n_sect) == si + 1
-                    && !(y.n_type & N_EXT == 0
+                    && !(y.n_type & nlist::N_EXT == 0
                         && y.name.starts_with(b"ltmp")
                         && y.name[4..].iter().all(u8::is_ascii_digit))
             })
@@ -229,14 +224,16 @@ pub(crate) fn atom_keys(
 }
 
 fn side_effects(o: &Object<'_>) -> bool {
-    o.commands.iter().any(|c| c.cmd() == LC_LINKER_OPTION)
+    o.commands
+        .iter()
+        .any(|c| c.cmd() == LoadCommandType::LINKER_OPTION)
         || o.sections().any(|s| {
             matches!(
                 s.kind(),
-                S_MOD_INIT_FUNC_POINTERS
-                    | S_MOD_TERM_FUNC_POINTERS
-                    | S_INIT_FUNC_OFFSETS
-                    | S_THREAD_LOCAL_INIT_FUNCTION_POINTERS
+                SectionType::MOD_INIT_FUNC_POINTERS
+                    | SectionType::MOD_TERM_FUNC_POINTERS
+                    | SectionType::INIT_FUNC_OFFSETS
+                    | SectionType::THREAD_LOCAL_INIT_FUNCTION_POINTERS
             ) || (s.name().starts_with(b"__objc_") && s.name() != b"__objc_imageinfo")
         })
 }
@@ -259,7 +256,11 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
     m.anchor = o
         .symbols
         .iter()
-        .find(|y| y.name.starts_with(ANCHOR) && y.n_type & N_TYPE == N_ABS && y.n_type & N_EXT != 0)
+        .find(|y| {
+            y.name.starts_with(ANCHOR)
+                && SymbolType::from_n_type(y.n_type) == SymbolType::ABS
+                && y.n_type & nlist::N_EXT != 0
+        })
         .map(|y| y.name.to_vec());
     let cputype = o.header.cputype;
     let endian = o.endian();
@@ -305,7 +306,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
         }
         if r.external {
             match o.symbols.get(r.symbolnum as usize) {
-                Some(y) if y.n_type & N_EXT != 0 || !y.in_section() => h.bytes(&y.name),
+                Some(y) if y.n_type & nlist::N_EXT != 0 || !y.in_section() => h.bytes(&y.name),
                 Some(y) => match locate(y.n_value, usize::from(y.n_sect).checked_sub(1)) {
                     Some((si, k, off)) => {
                         h.bytes(&keys[si][k]);
@@ -425,12 +426,12 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
             for &i in syms {
                 let y = &o.symbols[i];
                 // (An LSDA's local label is numbered by its object.)
-                if Some(si) != lsda || y.n_type & N_EXT != 0 {
+                if Some(si) != lsda || y.n_type & nlist::N_EXT != 0 {
                     h.bytes(&y.name);
                 }
                 h.u64(u64::from(y.n_type) | u64::from(y.n_desc) << 8);
                 h.u64(y.n_value.wrapping_sub(s.addr) - range.start);
-                if y.n_type & N_EXT != 0 {
+                if y.n_type & nlist::N_EXT != 0 {
                     ext += 1;
                     names.push(y.name.to_vec());
                     if y.n_desc & N_WEAK_DEF != 0 {
@@ -505,7 +506,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                     let r = s.relocations[ri];
                     let a = if r.external {
                         o.symbols.get(r.symbolnum as usize).and_then(|y| {
-                            (y.n_type & N_EXT == 0 && y.in_section()).then(|| {
+                            (y.n_type & nlist::N_EXT == 0 && y.in_section()).then(|| {
                                 (
                                     y.n_value.wrapping_add(u64::from_le_bytes(
                                         b[e as usize + 24..e as usize + 32]
@@ -707,7 +708,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
             let reached = if r.external {
                 o.symbols
                     .get(r.symbolnum as usize)
-                    .filter(|y| y.n_type & N_EXT == 0 && y.in_section())
+                    .filter(|y| y.n_type & nlist::N_EXT == 0 && y.in_section())
                     .map(|y| (y.n_value, usize::from(y.n_sect).checked_sub(1)))
             } else if reloc::names_section(cputype, r) {
                 reloc::local_address(cputype, endian, s, ri)
@@ -813,14 +814,21 @@ fn compare_member(o: &Member<'_>, n: &Member<'_>, rep: &mut Report) -> (Vec<Lost
     let defined = |obj: &Object<'_>| -> BTreeSet<Vec<u8>> {
         obj.symbols
             .iter()
-            .filter(|y| y.n_type & N_EXT != 0 && y.n_type & N_TYPE != N_UNDF)
+            .filter(|y| {
+                y.n_type & nlist::N_EXT != 0
+                    && SymbolType::from_n_type(y.n_type) != SymbolType::UNDF
+            })
             .map(|y| y.name.to_vec())
             .collect()
     };
     let undefined = |obj: &Object<'_>| -> BTreeMap<Vec<u8>, u16> {
         obj.symbols
             .iter()
-            .filter(|y| y.n_type & N_EXT != 0 && y.n_type & N_TYPE == N_UNDF && y.n_value == 0)
+            .filter(|y| {
+                y.n_type & nlist::N_EXT != 0
+                    && SymbolType::from_n_type(y.n_type) == SymbolType::UNDF
+                    && y.n_value == 0
+            })
             .map(|y| (y.name.to_vec(), y.n_desc))
             .collect()
     };
@@ -1108,6 +1116,6 @@ pub fn verify(a: &[u8], b: &[u8], options: &Options) -> Result<Report, String> {
         }
         rep.checked("names of the index sent where --pull=preserve allows", sent);
     }
-    let _ = N_PEXT;
+    let _ = nlist::N_PEXT;
     Ok(rep)
 }

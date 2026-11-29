@@ -7,8 +7,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use crate::MachO;
-use crate::consts::{N_FUN, N_GSYM, N_LCSYM, N_OSO, N_SO, N_STSYM};
+use turbonop_macho::StabType;
 
 /// An object file the debug map names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +33,7 @@ pub struct DebugMapSymbol<'d> {
     pub size: Option<u64>,
 }
 
-impl<'d> MachO<'d> {
+impl<'d> crate::ImageFile<'d> {
     /// The debug map's objects, in order (empty if there is none: a
     /// stripped image, say, or one with a dSYM's worth of DWARF of its
     /// own). Globals the map gives no address (ld64 writes 0) have the
@@ -50,8 +49,8 @@ impl<'d> MachO<'d> {
             if !s.is_stab() {
                 continue;
             }
-            match s.n_type {
-                N_OSO => {
+            match StabType(s.n_type) {
+                StabType::OSO => {
                     out.extend(current.take());
                     current = Some(DebugMapObject {
                         path: s.name,
@@ -60,11 +59,11 @@ impl<'d> MachO<'d> {
                     });
                     function = None;
                 }
-                N_SO if s.name.is_empty() => {
+                StabType::SO if s.name.is_empty() => {
                     out.extend(current.take());
                     function = None;
                 }
-                N_FUN => {
+                StabType::FUN => {
                     let Some(o) = current.as_mut() else { continue };
                     if s.name.is_empty() {
                         if let Some(f) = function.take().and_then(|i| o.symbols.get_mut(i)) {
@@ -79,13 +78,13 @@ impl<'d> MachO<'d> {
                         });
                     }
                 }
-                N_STSYM | N_LCSYM | N_GSYM => {
+                StabType::STSYM | StabType::LCSYM | StabType::GSYM => {
                     let Some(o) = current.as_mut() else { continue };
                     if s.name.is_empty() {
                         continue;
                     }
                     let mut addr = s.n_value;
-                    if addr == 0 && s.n_type == N_GSYM {
+                    if addr == 0 && StabType(s.n_type) == StabType::GSYM {
                         let g = globals.get_or_insert_with(|| {
                             symbols
                                 .iter()

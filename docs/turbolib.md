@@ -24,11 +24,25 @@ items leave TODO.md as they ship.
 | 0 Measurements and linker spikes | Mostly done (see [Phase 0 results](#phase-0-results)): `turbolib analyze`, both corpora's numbers, and the PCH, weak-external, size-limit, and `.chks64` spikes. Not yet: incremental linking and `.chks64`, sanitizers. |
 | 1 Writers, round trips, and `lib.exe` without folding | In progress (see [Phase 1 results](#phase-1-results)). Done: 1.1, `turbonop-coff`, which every corpus object round-trips through byte-identically; 1.2, the archive writer, import objects, and `.def` files, which every library tried writes back through byte for byte; 1.3, CodeView's fields, C13 subsections, and renumbering, clean on both corpora; 1.4, the `lib` and `llvm-lib` personalities, which remake all 245 libraries of each corpus build as the tool did. 1.2's `/DEF` too: import libraries and export files as `lib.exe` and `llvm-lib` write them. Not yet: thin libraries. |
 | 2 Identical folding (COFF) | In progress (see [Phase 2 results](#phase-2-results)). Done: 2.1 and 2.2, the engine (`turbonop_fold::rewrite`) in the `lib` personality (`/TURBOLIB:fold=identical`), the side tables (2.3), and `--pull=preserve` and `relaxed` with `--locals=keep` (2.5). 2.4, folded units' debug information (see [2.4](#debug-information-24)). Done too: the link-equivalence checks (2.6: `turbolib verify`, `compare-images`); `--min-saving` (2.7), counting the net saving, and the size guard (2.8): no library larger than the unfolded one unless asked. |
-| 3 Shared types: a synthesized precompiled-types object | In progress (see [Phase 3 results](#phase-3-results)): 3.1 to 3.4 done, as `--precomp=library` (opt-in; `none` stays the default until it is proven in more links); 3.5 done, as `--precomp=clustered[=<n>]` (opt-in; see [Phase 3.5 results](#phase-35-results-clustered)). |
+| 3 Shared types: a synthesized precompiled-types object | In progress (see [Phase 3 results](#phase-3-results)): 3.1 to 3.4 done, as `--precomp=library` (opt-in, as all compaction is: part of `compact`); 3.5 done, as `--precomp=clustered[=<n>]` (opt-in; see [Phase 3.5 results](#phase-35-results-clustered)). |
 | 4 Less conservative folding | Done (see [Phase 4 results](#phase-4-results)): `--fold=select-any` with `--pick`, `--locals=copy` and `merge`, `--report odr`, and `verify`'s modes for them; opt-in (the defaults are unchanged). On LLVM they save little more than `identical` (0.15% of `build-z7` under `preserve`). |
 | 5 Speed | In progress (see [Phase 5](#phase-5-speed)): on the 20 largest libraries, turbolib takes 0.50× `lib.exe`'s time without folding, about 1.0× with it, and 1.06× with folding and shared types (0.92× on `build-z7-nopch`). Memory (2026-11-27): folding clangSema.lib peaks at 1.69 GiB of commit, from 2.39; 8 libraries at once share the cores (slots). Round 2 (2026-11-28): every mode reads its objects one at a time; with shared types clangSema.lib peaks at 1.33 GiB, from 1.97 (836 MiB on one thread, from 1,581). |
 | 6 ELF, with split DWARF | **Experimental: a proof of concept, not profitable** (folding saves 1.0% on the gcc build, 2.4% on the clang build; DWARF isn't per function as CodeView is). In progress (see [Phase 6 results](#phase-6-results)). Done: 6.1, the GNU and BSD archive writers (every archive of the gcc corpus written back byte for byte) and the `ar`, `llvm-ar`, and `ranlib` personalities (60 of 60 command lines as GNU `ar` and `llvm-ar` behave; all 265 libraries of the gcc build remade by its own commands, in 0.27× GNU `ar`'s time); 6.2, `turbonop-elf-object`, which every corpus object round-trips through byte-identically; 6.3, `--fold=identical` for ELF (`llvm-nm` and `llvm-readobj` link to the same members, symbols, and outputs with GNU ld, gold, lld, and mold); 6.4, ELF `verify` and `compare-images`; 6.5, folded functions' DWARF in synthesized members (DWARF 4 and 5, split DWARF 5 described unsplit): all 265 libraries of the gcc build folded (1.0% smaller, every folded function with DWARF) and verified; in the relinked programs every function and table equivalent and every subprogram described, 7 to 22 per program by another unit's copy; gdb sessions in folded functions the same; GNU's split DWARF 4 too; initializer entries in groups kept from folding; the original members loaded in the original order by all four linkers; the clang corpus (relib byte for byte, folded 2.4% smaller, verified, relinked; see 6.6); every differing description proven another unit's copy; folding the 20 largest libraries in 0.34× GNU `ar`'s time, 1.88× a Release `llvm-ar`'s (6.8, from 3.46×; noisy measurements); `compare-images` reading the clang corpus's last differences; CREL objects read, written, and folded (6.7). Not yet: `select-any` and `--locals` for ELF. |
 | 7 Mach-O | **Experimental: a proof of concept, not profitable** (folding makes the archives 5.0% larger by default, 0.95% smaller with `--debug-types=shared`; DWARF isn't per function as CodeView is). By default Mach-O is archived plainly, as `llvm-ar` and `llvm-libtool-darwin` archive it (7.7). In progress (see [Phase 7 results](#phase-7-results)). Done: 7.1, Darwin archives (all 160 archives of the Mach-O corpus written back byte for byte and remade by their own commands; 41 of 41 command lines as `llvm-ar`, `llvm-ranlib`, and `llvm-libtool-darwin` behave) and the `libtool -static` personality (`llvm-libtool-darwin`'s; 0.70× the real tools' time); 7.2, `turbonop-macho-object` (all 5,732 corpus objects round-trip byte for byte, and laid out afresh reproduce LLVM's bytes); 7.3, a first `--fold=identical` for Mach-O, with `verify`; 7.4, x86-64's FDEs and LSDAs move with their units (x86-64 now folds as arm64 does: 36,348 units, 169,617 copies), givers' DWARF moves with their code, synthesized members carry their units' DWARF (every folded unit's), and `compare-images` for Mach-O (dSYMs' DWARF too); 7.5, givers' DWARF without the moved copies' DIEs (the folded links' dSYMs equivalent to 7.4's). Not yet: Apple's `libtool`/`ranlib`, linkers, and dsymutil (not available here); the size the DWARF costs (the folded archives are 5.9% larger; 7.4: 9.1%); speed (3.55× the real tools' time folding in 7.4, and pruning adds about a quarter more CPU). |
+
+**The defaults are the tool turbolib replaces, permanently.** With no
+options, turbolib's output is byte for byte what `lib.exe`, `llvm-lib`,
+`ar`, `llvm-ar`, `ranlib`, or `llvm-libtool-darwin` writes (with
+`/Brepro`, or in deterministic mode, where those need it), in every
+personality and for every format. Compaction is always opt-in; there is
+no plan to make folding the default. One option turns it on, in its
+complete, recommended mode: `compact` (`/TURBOLIB:compact`, or
+`--compact` in `TURBOLIB_OPTIONS` and on the `ar`, `ranlib`, and
+`libtool` command lines; see [Settings](#settings-compact-and-the-defaults)).
+The defaults test holds this (`apps/turbolib/src/defaults.rs`, against
+archives the real tools made of our own objects, for all three formats;
+and in CI, `tools/turbolib/defaults/archives.py` against the runner's own
+`lib.exe` and GNU `ar`).
 
 **COFF is the supported, recommended format.** ELF and Mach-O support is
 kept in full, and takes COFF's options with the same names and meanings
@@ -103,7 +117,7 @@ What each mode would save:
 | COMDATs, `identical, locals=copy` | 2.8 GiB | 20.7% |
 | COMDATs, `select-any, locals=copy` | 2.9 GiB | 20.9% |
 | Types, `precomp=library` | 3.1 GiB | 22.7% |
-| **The conservative default (`identical, pull=preserve` plus types)** | **5.8 GiB** | **42.5%** |
+| **The conservative mode, now `compact` (`identical, pull=preserve` plus types)** | **5.8 GiB** | **42.5%** |
 
 Single libraries save more: clangSema 66%, clangParse 77%,
 clangStaticAnalyzerCheckers 70%.
@@ -1218,7 +1232,7 @@ groups than the model's average.
 `turbonop_fold::rewrite` and `rewrite::locals`; what each folds, refuses,
 and gives up is in [Conservativeness](#conservativeness). The defaults
 are unchanged (`identical`, `locals=keep`; and the `lib` personality's
-default is still `--fold=none`). Choices and deviations from the plan:
+default is `--fold=none`, permanently: see [Settings](#settings-compact-and-the-defaults)). Choices and deviations from the plan:
 
 - **Copies of one name** under select-any are units with the same
   external names, selection, and environment key. Copies with internal
@@ -2670,9 +2684,10 @@ neither the personality nor the members' format. `fold` is `none` unless
 an option (`--fold=identical` on the command line, or in
 `TURBOLIB_OPTIONS`) asks for folding, in every personality (`lib`,
 `llvm-lib`, `ar`, `llvm-ar`, `ranlib`, `llvm-ranlib`, `libtool`) and for
-every member format; for Mach-O this is now a decision, not a default
-waiting for the build systems (the plan's eventual `identical` default is
-COFF's and ELF's). An explicit `--fold=identical` still folds a library
+every member format, as for COFF and ELF: the defaults are the tools
+turbolib replaces, permanently. An explicit `--fold=identical` (or
+`--compact`, which for Mach-O also turns the size guard on, off by
+default here) still folds a library
 with Mach-O members (any member Mach-O: the Mach-O engine), experimental
 and tested as before (7.3 to 7.6). Universal inputs to `libtool` are
 flattened into their architectures' members and written as a universal
@@ -2768,7 +2783,8 @@ core); not profiled.
 |---|---|
 | Order | Visual C++ COFF first (x64, then ARM64 and x86; ARM64EC later). ELF next, Mach-O last. |
 | Form | One binary for every object and archive format. It is a drop-in replacement for `lib.exe` and `llvm-lib`, for `ar` and `llvm-ar`, and later for `libtool -static` (see [Commands](#commands)). There is also a `compact` command that rewrites an existing library. |
-| Correctness | By default, the output links identically (see [Conservativeness](#conservativeness)). Every less conservative mode is opt-in and named for what it gives up. |
+| Defaults | Permanently the tool turbolib replaces: with no options, the output is byte for byte `lib.exe`'s, `llvm-lib`'s, `ar`'s, `llvm-ar`'s, or `llvm-libtool-darwin`'s (with `/Brepro` or deterministic mode where those need it). Compaction is always opt-in, with one option, `compact`, for its complete, recommended mode (see [Settings](#settings-compact-and-the-defaults)). |
+| Correctness | Compacted output links identically (see [Conservativeness](#conservativeness)). Every less conservative mode is opt-in and named for what it gives up. |
 | LTO | Out of scope for now. `/GL` objects, LLVM bitcode, and GCC LTO objects pass through untouched. The builds this is for are not LTO builds. |
 | Unrecognized input | A member with anything turbolib doesn't recognize passes through untouched. `--diagnose` (`/TURBOLIB:DIAGNOSE`) says, for each such member, what it didn't recognize. |
 | Statistics | `--stats` (`/TURBOLIB:STATS`) prints, when the library is written, what was folded and shared, the bytes saved by category, what was passed through and why, and the time each stage took. |
@@ -3088,17 +3104,50 @@ copies, and what it refuses:
   share one copy (it would also fold the local units only code that stays
   reaches). Copying alone needs no names no compiler made.
 
+## Settings: `compact` and the defaults
+
+With no options nothing is compacted, in every personality and for every
+format: the output is the replaced tool's, byte for byte (see
+[Decisions](#decisions)). That is permanent.
+
+`compact` turns compaction on in its complete, recommended mode for the
+library's format, with the safe defaults of everything else
+(`pull=preserve`, `locals=keep`, `min-saving=4096`, `size-guard=on`,
+`verify=full`):
+
+| Format | `compact` means |
+|---|---|
+| COFF (`lib`, `llvm-lib`) | `fold=identical precomp=library` |
+| ELF (`ar`, `llvm-ar`, `ranlib`, `llvm-ranlib`) | `fold=identical` (`precomp` is CodeView's) |
+| Mach-O (the same, and `libtool`) | `fold=identical`, with `size-guard=on` (off by default for Mach-O). Experimental, and not profitable (the Mach-O corpus's archives folded are 5.0% larger: [7.7](#plain-archiving-by-default-and-its-speed-77)); the size guard writes the plain archive whenever the folded one wouldn't be smaller |
+
+The other options tune it. **An option that is named wins over what
+`compact` implies**, whatever their order, and whether each is on the
+command line or in `TURBOLIB_OPTIONS`: `compact` fills in only what no
+option names. So `compact precomp=none` folds without shared types, and
+`compact fold=none` turns compaction off (nothing folds, and `compact`
+implies no `precomp` or `size-guard` either; a named `precomp` still
+applies). Between named options the settings precedence is as before:
+`TURBOLIB_OPTIONS` is read first and the command line after it, the last
+one given winning, so the command line wins. A build can set
+`TURBOLIB_OPTIONS=--compact` and turn one library off with
+`/TURBOLIB:fold=none`, or set `--fold=none` in the environment to keep a
+command line's `compact` from folding anything.
+
+(`apps/turbolib/src/settings.rs`: `Settings::finish` applies `compact`
+once every option is read; its tests and `defaults.rs` pin all of this.)
+
 ## Conservativeness
 
 Each axis is its own option, so a team can say exactly what it gives up.
-The defaults are the conservative choice on every axis.
+`compact` is the conservative choice on every axis.
 
 ### `--fold`: which copies count as the same
 
 | Mode | Folds |
 |---|---|
-| `none` | Nothing. turbolib is just `lib.exe` (phase 1). |
-| `identical` (default) | Units whose identity hashes are equal. |
+| `none` (the default) | Nothing. turbolib is just `lib.exe` (phase 1). |
+| `identical` (`compact`'s) | Units whose identity hashes are equal. |
 | `select-any` | Units that the linker could legally substitute for each other, by selection type. See the table below. |
 
 How `select-any` treats each selection type (as written in phase 4: the
@@ -3294,8 +3343,8 @@ Synthesized members are indexed for their anchors alone (under
 
 | Mode | Behavior |
 |---|---|
-| `none` | Each member keeps its own `.debug$T`. Synthesized members get merged types of their own. |
-| `library` (written; the default once it is proven in more links) | One precompiled-types member for the whole library (see [Phase 3 results](#phase-3-results)). |
+| `none` (the default) | Each member keeps its own `.debug$T`. Synthesized members get merged types of their own. |
+| `library` (written; `compact`'s, for COFF) | One precompiled-types member for the whole library (see [Phase 3 results](#phase-3-results)). |
 | `clustered`, `clustered=<n>` (written) | Up to *n* precompiled-types members (16 without *n*), each for a group of members, the groups chosen by a cost model of what links load (see [Phase 3.5 results](#phase-35-results-clustered)). |
 
 ### `--debug-types`: a Mach-O synthesized member's classes (7.6)
@@ -3459,7 +3508,8 @@ Within a personality, the format of the output follows the inputs (or
   `--record-libdeps`, `L`, `O`, `P`, `o`, `v`, `f`, and the `ranlib`s'
   `-D`, `-U`, and `-t`; turbolib's own options are `--<option>` words and
   `-j N` there.
-- **turbolib's own options.** These are `--fold`, `--pick`, `--pull`,
+- **turbolib's own options.** These are `--compact` (see
+  [Settings](#settings-compact-and-the-defaults)), `--fold`, `--pick`, `--pull`,
   `--locals`, `--precomp`, `--debug-types`, `--report odr`, `--diagnose`, `--stats`, and
   `-j`. A personality accepts
   them in its own spelling (`/TURBOLIB:<option>` for `lib`) or from the
@@ -4290,6 +4340,10 @@ quiet machine.
   unless synthesized `.dwo` files are chosen (phase 6). Smaller libraries
   also mean less traffic to and from the remote cache.
 - **CMake, MSBuild:** set `CMAKE_AR`, or `LibToolExe` and `LibToolPath`.
+- **Turning compaction on** is one flag in every build system:
+  `/TURBOLIB:compact` in the archiver's flags (Buck2's `archiver_flags`,
+  CMake's `CMAKE_STATIC_LINKER_FLAGS`, MSBuild's `<Lib><AdditionalOptions>`),
+  or `TURBOLIB_OPTIONS=--compact` (see the guide).
 
 ## Risks
 
@@ -4303,7 +4357,7 @@ quiet machine.
   record layouts, PDB comparisons on a large corpus, and fuzzing.
 - **The cost of precompiled types in small links.** It is measured and
   reported, and `clustered` bounds it. If it can't be bounded well enough,
-  `--precomp` stays opt-in.
+  `compact` leaves `precomp` out (it is opt-in either way).
 - **Unrecognized inputs.** Anything turbolib doesn't recognize passes
   through unfolded, with a report. The cost is a smaller saving, never a
   wrong link.

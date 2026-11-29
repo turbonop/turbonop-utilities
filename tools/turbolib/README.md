@@ -132,3 +132,21 @@ each of six combinations of `--fold=select-any`, `--pick`, `--locals`,
 `--pull`, and `--precomp`, with link.exe and lld-link, under `/OPT:REF` and
 `/OPT:NOREF`, runs both programs and compares what they print, and runs
 `turbolib verify` with the mode's options on each folded library.
+
+## `defaults`: with no options, the real tools' archives
+
+Not a spike: the sources of the defaults test (turbolib's promise that,
+with no options, it writes byte for byte what `lib.exe`, `llvm-lib`, GNU
+`ar` and `ranlib`, `llvm-ar`, `llvm-ranlib`, and `llvm-libtool-darwin`
+write). `build.sh` (in Linux, first) compiles `a.cpp`, `b.cpp`, and
+`c.cpp` (which share `shared.h`'s COMDATs) with g++ and clang++ for ELF;
+`build.cmd` compiles them with cl and clang-cl (`d.cpp`; and `gl.cpp`
+with `/GL`) for COFF and with clang++ for Mach-O. Each then runs
+`archives.py make`, which makes the archives of
+`testdata/turbolib/defaults/archives.txt` with the real tools.
+`archives.py check --turbolib <turbolib>` runs every command with
+turbolib and compares its archives with the committed ones and, where
+the real tool is here (lib.exe by vswhere, GNU `ar` on PATH, LLVM's tools
+from `LLVM_BIN`), with the tool's; CI's `turbolib-defaults` job runs it
+with the runner's lib.exe and GNU `ar`. `cargo test` compares with the
+committed archives alone (`apps/turbolib/src/defaults.rs`).

@@ -8,6 +8,7 @@
 //!
 //! | Option | Values |
 //! |---|---|
+//! | `compact` | compaction on, in its complete, recommended mode (see below) |
 //! | `fold` | `none`, `identical`, `select-any` |
 //! | `pick` | `first`, `largest` (with `select-any`) |
 //! | `pull` | `preserve`, `relaxed` |
@@ -21,7 +22,7 @@
 //! | `extract-whole` | `/EXTRACT` re-inlines folded units |
 //! | `verify` | `full` (or `on`, or no value), `links`, `off`: check the folded library before it replaces the output, in full or its names and links alone |
 //! | `strict` | a fold that fails is an error, not the unfolded library (for testing) |
-//! | `size-guard` | `on`, `off`: write the unfolded library if the folded one wouldn't be smaller (on by default, but for Mach-O) |
+//! | `size-guard` | `on`, `off`: write the unfolded library if the folded one wouldn't be smaller (on by default, but for Mach-O without `compact`) |
 //! | `inject-failure` | `panic`, `verify`, `layout`: make folding fail, to test the fallback |
 //!
 //! Folding never breaks a build: if it panics, if what it made can't be
@@ -29,14 +30,36 @@
 //! equivalent, the library is written unfolded, as `lib.exe` writes it,
 //! with one warning line saying why (`strict` makes that an error).
 //!
-//! The default folding is `none`, in every personality and for every
-//! member format: nothing folds unless `fold` asks. For COFF and ELF that
-//! may change (`identical` is the plan's default, once the build systems
-//! using turbolib choose it); for Mach-O it won't: folding doesn't make
-//! Mach-O archives smaller (the plan's 7.7), so they are archived as
-//! `llvm-ar` and `llvm-libtool-darwin` archive them, and `fold=identical`
-//! is experimental there. `pick` matters only
-//! with `select-any`, and `locals` only when something folds.
+//! **The defaults are the tool turbolib replaces, permanently.** With no
+//! options, in every personality and for every member format, nothing
+//! folds and the library is byte for byte what `lib.exe`, `llvm-lib`,
+//! `ar`, `llvm-ar`, `ranlib`, or `llvm-libtool-darwin` writes (with
+//! `/Brepro` or deterministic mode where those need it). Compaction is
+//! always opt-in; there is no plan to make any of it the default. `pick`
+//! matters only with `select-any`, and `locals`, `pull`, `min-saving`,
+//! `size-guard`, and `verify` only when something folds. The `defaults`
+//! tests (`src/defaults.rs`) hold this against archives the real tools
+//! made (testdata/turbolib/defaults).
+//!
+//! **`compact`** is the one option that turns compaction on, in its
+//! complete, recommended mode for the library's format
+//! ([`Settings::finish`]):
+//!
+//! | Format | `compact` means |
+//! |---|---|
+//! | COFF (`lib`, `llvm-lib`) | `fold=identical precomp=library` |
+//! | ELF (`ar`, `llvm-ar`, `ranlib`) | `fold=identical` (`precomp` is CodeView's) |
+//! | Mach-O (`ar`, `llvm-ar`, `ranlib`, `libtool`) | `fold=identical size-guard=on`: experimental, and not profitable (the plan's 7.7), so the guard writes the plain archive whenever folding wouldn't make it smaller |
+//!
+//! with the safe defaults of everything else (`pull=preserve`,
+//! `locals=keep`, `min-saving=4096`, `size-guard=on`, `verify=full`).
+//! An option that is named wins over what `compact` implies, wherever each
+//! is given (`TURBOLIB_OPTIONS` or the command line) and in whatever order:
+//! `compact` only fills in what no option names. So `compact precomp=none`
+//! folds without shared types, and `compact fold=none` turns compaction off
+//! (nothing folds, and `compact` implies no `precomp` either; a named
+//! `precomp` still applies). Among named options the usual rule holds: the
+//! last one wins, and the command line's come after `TURBOLIB_OPTIONS`'s.
 
 /// The size guard's default for Mach-O archives (see
 /// [`Settings::size_guard`]).
@@ -106,6 +129,9 @@ pub enum Precomp {
 /// turbolib's options.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
+    /// `compact`: compaction on, in its recommended mode, for what no
+    /// option names ([`Settings::finish`]).
+    pub compact: bool,
     pub fold: Fold,
     pub pick: Pick,
     pub pull: Pull,
@@ -132,6 +158,18 @@ pub struct Settings {
     pub size_guard: Option<bool>,
     /// A failure to make on purpose, to test the fallback.
     pub inject: Option<Inject>,
+    /// Whether an option named `fold` (which `compact` then leaves alone).
+    named_fold: bool,
+    /// Whether an option named `precomp`.
+    named_precomp: bool,
+}
+
+/// What `compact` sets, for one format ([`Settings::compact_for`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Compact {
+    pub fold: Fold,
+    pub precomp: Precomp,
+    pub size_guard: bool,
 }
 
 /// `verify`: how the folded library is checked before it is put in place
@@ -161,6 +199,7 @@ pub enum Inject {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
+            compact: false,
             fold: Fold::None,
             pick: Pick::First,
             pull: Pull::Preserve,
@@ -177,6 +216,8 @@ impl Default for Settings {
             strict: false,
             size_guard: None,
             inject: None,
+            named_fold: false,
+            named_precomp: false,
         }
     }
 }
@@ -190,6 +231,11 @@ impl Settings {
         };
         let lower = value.map(str::to_ascii_lowercase);
         let bad = || format!("{option}: not one of turbolib's options");
+        match name.to_ascii_lowercase().as_str() {
+            "fold" => self.named_fold = true,
+            "precomp" => self.named_precomp = true,
+            _ => {}
+        }
         match (name.to_ascii_lowercase().as_str(), lower.as_deref()) {
             ("fold", Some("none")) => self.fold = Fold::None,
             ("fold", Some("identical")) => self.fold = Fold::Identical,
@@ -218,6 +264,7 @@ impl Settings {
                 let n: usize = v.parse().ok().filter(|&n| n > 0).ok_or_else(bad)?;
                 self.threads = Some(n);
             }
+            ("compact", None) => self.compact = true,
             ("diagnose", None) => self.diagnose = true,
             ("stats", None) => self.stats = true,
             ("extract-whole", None) => self.extract_whole = true,
@@ -256,10 +303,10 @@ impl Settings {
         Ok(())
     }
 
-    /// Whether the size guard applies to a library of `format`: as asked,
-    /// or the format's default (on for COFF and ELF; off for Mach-O for
-    /// now, whose default `debug-types=complete` makes folded archives
-    /// larger on purpose: [`MACHO_SIZE_GUARD`]).
+    /// Whether the size guard applies to a library of `format`: as asked
+    /// (`compact` asks for it), or the format's default (on for COFF and
+    /// ELF; off for Mach-O, whose default `debug-types=complete` makes
+    /// folded archives larger on purpose: [`MACHO_SIZE_GUARD`]).
     pub fn size_guard(&self, format: Format) -> bool {
         self.size_guard.unwrap_or(match format {
             Format::Coff | Format::Elf => true,
@@ -267,9 +314,40 @@ impl Settings {
         })
     }
 
-    /// The modes asked for that turbolib can't do yet, as an error (none,
-    /// now).
-    pub fn check_supported(&self) -> Result<(), String> {
+    /// What `compact` means for a library of `format`: the complete,
+    /// recommended compaction (see the module's documentation).
+    pub fn compact_for(format: Format) -> Compact {
+        Compact {
+            fold: Fold::Identical,
+            precomp: match format {
+                Format::Coff => Precomp::Library,
+                // (CodeView's only: DWARF has no counterpart.)
+                Format::Elf | Format::MachO => Precomp::None,
+            },
+            size_guard: true,
+        }
+    }
+
+    /// Completes the settings once every option is applied (all of
+    /// `TURBOLIB_OPTIONS`'s and the command line's), for a personality
+    /// whose libraries are of `format` (`Format::Elf` for the `ar` and
+    /// `libtool` personalities: `compact` means the same for ELF and
+    /// Mach-O). `compact` sets what no option named: `fold`, then, if
+    /// something folds, `precomp` and `size-guard`. Then the modes asked
+    /// for that turbolib can't do yet are an error (none, now).
+    pub fn finish(&mut self, format: Format) -> Result<(), String> {
+        if self.compact {
+            let c = Settings::compact_for(format);
+            if !self.named_fold {
+                self.fold = c.fold;
+            }
+            if self.fold != Fold::None {
+                if !self.named_precomp {
+                    self.precomp = c.precomp;
+                }
+                self.size_guard.get_or_insert(c.size_guard);
+            }
+        }
         Ok(())
     }
 }

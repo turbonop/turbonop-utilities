@@ -64,7 +64,7 @@ fn settings(flavor: Flavor, opts: &Options, env: &Env) -> Result<Settings, Diag>
         s.apply(o)
             .map_err(|e| fail(format!("syntax error in option 'TURBOLIB:{o}' ({e})")))?;
     }
-    s.check_supported()
+    s.finish(crate::settings::Format::Coff)
         .map_err(|e| fail(format!("turbolib: {e}")))?;
     Ok(s)
 }

@@ -7,13 +7,18 @@ how to use it; [turbolib.md](turbolib.md) is the design and its results.
 
 ## In one paragraph
 
-Put `turbolib.exe` where the build looks for `lib.exe`, named `lib.exe`.
-With no options it does what `lib.exe` does, byte for byte apart from
-member dates (and the banner). Add `/TURBOLIB:fold=identical` and
-`/TURBOLIB:precomp=library` to the archiver's flags to fold. If folding
-ever fails, turbolib still writes the library, unfolded, exactly as
-`lib.exe` would have, and prints one line saying why: a build never breaks
-because of folding.
+**With no options, turbolib writes exactly what `lib.exe` or `ar` would.**
+That is permanent: its defaults are the tool it replaces (`lib.exe` and
+`llvm-lib` with `/Brepro`, `ar`, `llvm-ar`, `ranlib`, and
+`llvm-libtool-darwin` in deterministic mode, byte for byte; without
+`/Brepro`, only the members' dates can differ), and compaction is always
+opt-in.
+Put `turbolib.exe` where the build looks for `lib.exe`, named `lib.exe`,
+and add one flag, `/TURBOLIB:compact`, to the archiver's flags to compact
+the libraries: identical copies folded and shared types, the complete,
+recommended mode. If folding ever fails, turbolib still writes the
+library, unfolded, exactly as `lib.exe` would have, and prints one line
+saying why: a build never breaks because of folding.
 
 **Formats.** COFF (`lib.exe`, `llvm-lib`) is the supported, recommended
 format. ELF and Mach-O (the `ar`, `llvm-ar`, `ranlib`, and `libtool`
@@ -40,19 +45,18 @@ Build it with `cargo build --release -p turbonop-turbolib`; the binary is
 
 - **Buck2.** Point the `cxx_toolchain`'s archiver at a copy of turbolib
   named `lib.exe` (the toolchain's `archiver` attribute, or the tool the
-  toolchain rule wraps), and add the options to its archiver flags:
-  `archiver_flags = ["/TURBOLIB:fold=identical", "/TURBOLIB:precomp=library"]`.
+  toolchain rule wraps), and add the flag to its archiver flags:
+  `archiver_flags = ["/TURBOLIB:compact"]`.
   Prefer flags over the environment variable: remote execution doesn't
   pass the local environment, and flags are part of the action's key, so
-  turning folding on or off changes the cache key as it should.
+  turning compaction on or off changes the cache key as it should.
 - **CMake.** `-DCMAKE_AR=C:/path/to/lib.exe` (the copy), and
-  `-DCMAKE_STATIC_LINKER_FLAGS="/TURBOLIB:fold=identical /TURBOLIB:precomp=library"`.
+  `-DCMAKE_STATIC_LINKER_FLAGS=/TURBOLIB:compact`.
 - **MSBuild.** `/p:LibToolPath=C:\path\to\dir` (the directory holding the
   copy named `lib.exe`), and in the project or a `Directory.Build.props`:
-  `<Lib><AdditionalOptions>/TURBOLIB:fold=identical /TURBOLIB:precomp=library %(AdditionalOptions)</AdditionalOptions></Lib>`.
-- **Anything else.** Set `TURBOLIB_OPTIONS=--fold=identical --precomp=library`
-  in the environment the archiver runs in. It is read before the command
-  line, so `/TURBOLIB:` options on the command line win.
+  `<Lib><AdditionalOptions>/TURBOLIB:compact %(AdditionalOptions)</AdditionalOptions></Lib>`.
+- **Anything else.** Set `TURBOLIB_OPTIONS=--compact` in the environment
+  the archiver runs in.
 
 The real `lib.exe` warns about `/TURBOLIB:` options it doesn't know
 (LNK4044) and ignores them, so flags left in place while the real tool
@@ -64,12 +68,16 @@ is swapped back in cost a warning, not a failure (unless the build uses
 On the `lib.exe` command line, `/TURBOLIB:<option>` (one option each);
 in `TURBOLIB_OPTIONS`, `--<option>` words. Names and values are in any case.
 
+`compact` is the one to use; the others tune it, or are for testing and
+for the less conservative modes.
+
 | Option | Default | What it does |
 |---|---|---|
+| `compact` | off | compaction on, in its complete, recommended mode: `fold=identical precomp=library`, with the safe defaults of the rest (`pull=preserve`, `locals=keep`, `min-saving=4096`, `size-guard=on`, `verify=full`) |
 | `fold=none\|identical\|select-any` | `none` | `identical` keeps one copy of each COMDAT whose copies are identical; the library links as the original does. `select-any` is less conservative (see turbolib.md) |
 | `precomp=none\|library\|clustered[=n]` | `none` | `library` moves the type records two or more members share into one precompiled-types member, which the others refer to as `/Yu` objects refer to a PCH |
 | `min-saving=<bytes>` | `4096` | a synthesized member is made only if it saves at least this many bytes of the library, net: what it removes from the members that gave up copies, less everything it adds (its own bytes and headers, the records each giver gains, its index entries), counted so the saving is never overstated. The copies of one that would save less stay where they are. Each synthesized member a link loads is a module of the program's PDB, a stream of at least one 4 KiB block, so a smaller one costs every PDB more than it saves in the library. `0` makes every one, even one that makes the library larger |
-| `size-guard=on\|off` | `on` | after folding, if the folded library wouldn't be smaller than the unfolded one, write the unfolded one (`lib.exe`'s library) instead. Nothing is printed (`stats` says so), and it isn't a failure, under `strict` too. `off` writes the folded library whatever its size. COFF and ELF; off by default for Mach-O for now. The `ar`, `llvm-ar`, and `libtool` personalities take `--size-guard=` too, on the command line or in `TURBOLIB_OPTIONS` |
+| `size-guard=on\|off` | `on` | after folding, if the folded library wouldn't be smaller than the unfolded one, write the unfolded one (`lib.exe`'s library) instead. Nothing is printed (`stats` says so), and it isn't a failure, under `strict` too. `off` writes the folded library whatever its size. COFF and ELF; off by default for Mach-O, and on there under `compact`. The `ar`, `llvm-ar`, and `libtool` personalities take `--size-guard=` too, on the command line or in `TURBOLIB_OPTIONS` |
 | `verify=full\|links\|off` | `full` | after folding, check the written library against the unfolded one (`turbolib verify`'s checks, in the same process); if the check fails, write the unfolded library instead. `full` (also spelled `on`, or `verify` alone) is every check; `links` is lighter and proves less (see [Checking a library](#checking-a-library)); `off` checks nothing |
 | `strict` | off | a fold that fails is an error (`LNK1000`) and nothing is written, instead of the unfolded library: for testing turbolib, not for builds |
 | `stats` | off | print what was folded and shared, and how long each stage took |
@@ -77,9 +85,24 @@ in `TURBOLIB_OPTIONS`, `--<option>` words. Names and values are in any case.
 | `threads=N` | one per core | `N` threads; `1` creates none. The output is the same for every `N` |
 | `pull`, `locals`, `pick`, `report=odr`, `extract-whole` | | less conservative modes and reports: see turbolib.md |
 
-Without `fold` or `precomp`, nothing is folded and the library is
-`lib.exe`'s, byte for byte apart from member dates: with `/Brepro`, byte
-for byte.
+**Tuning `compact`.** An option that is named wins over what `compact`
+implies, before or after it, and whether each is on the command line or
+in `TURBOLIB_OPTIONS`: `compact` only fills in what no option names. So
+`/TURBOLIB:compact /TURBOLIB:precomp=none` folds without shared types,
+and `/TURBOLIB:compact /TURBOLIB:fold=none` turns compaction off (nothing
+folds, and `compact` implies no shared types either; a named `precomp`
+still shares them). That lets a build set `TURBOLIB_OPTIONS=--compact`
+everywhere and turn it off for one library with `/TURBOLIB:fold=none`,
+or set `TURBOLIB_OPTIONS=--fold=none` to turn every library's
+`/TURBOLIB:compact` off for a build. Between options that are named, the command
+line's win over `TURBOLIB_OPTIONS`'s (which is read first), and the last
+one given wins.
+
+Without `compact`, `fold`, or `precomp`, nothing is folded and the
+library is `lib.exe`'s, byte for byte apart from member dates: with
+`/Brepro`, byte for byte. This is tested on every change
+(`apps/turbolib/src/defaults.rs`, against archives the real tools made,
+and in CI against the runner's own `lib.exe` and GNU `ar`).
 
 ## What it prints
 
@@ -150,8 +173,8 @@ unwind, and the PDBs' contents).
 
 ## Turning it off
 
-- Drop the `fold` and `precomp` options (or set `/TURBOLIB:fold=none
-  /TURBOLIB:precomp=none`): turbolib then writes `lib.exe`'s library.
+- Drop `compact` (and any `fold` and `precomp` options), or add
+  `/TURBOLIB:fold=none`: turbolib then writes `lib.exe`'s library.
 - Or put the real `lib.exe` back. The libraries are ordinary libraries
   either way: nothing downstream needs turbolib.
 
@@ -166,11 +189,18 @@ gaps are listed in TODO.md's turbolib section).
 
 **Without options nothing is folded**, in every personality and for every
 member format: the archive is the one the tool it stands in for writes,
-byte for byte (`llvm-ar` and `llvm-ranlib`, GNU `ar` and `ranlib`, and
-`llvm-libtool-darwin`, universal files included; Apple's own `libtool`
-isn't emulated). For Mach-O this is the decision, not a default waiting to
-change: folding doesn't make Mach-O archives smaller. `--fold=identical`
-still folds (experimental for both formats).
+byte for byte (`llvm-ar` and `llvm-ranlib`, GNU `ar` and `ranlib` with
+`D`, and `llvm-libtool-darwin`, universal files included; Apple's own
+`libtool` isn't emulated). That is permanent, as for COFF.
+
+`--compact` means the recommended set for the archive's format, tuned by
+named options as for COFF (these personalities have no self-check yet,
+so `verify` doesn't apply):
+
+| Format | `--compact` means |
+|---|---|
+| ELF | `--fold=identical` (`precomp` is CodeView's), with the size guard on |
+| Mach-O | `--fold=identical`, with the size guard on (it is off by default for Mach-O). **Experimental, and not profitable**: on the Mach-O corpus folding made the archives 5.0% larger (turbolib.md's 7.7); wherever the folded archive wouldn't be smaller, the size guard writes the plain one |
 
 Plain archiving is faster than the tools it replaces: see turbolib.md's
 7.7 for the measurements against `llvm-ar` and `llvm-libtool-darwin`.

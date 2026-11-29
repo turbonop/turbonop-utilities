@@ -733,11 +733,21 @@ plainly by default (the plan's 7.7).
       debugger. The synthesized member could hold the first definer's
       copy where they differ, if that matches link.exe's pick often
       enough to matter (measure).
-  - The proof run's other parts, not yet done: the two turbolib builds
-    (fold, fold+precomp) and their test suites against the baseline's;
-    the baseline's `check-clang` (Debug clang ran 7.5 h without finishing:
-    AArch64 SVE CodeGen tests) and `check-lld`; the debugger sessions in
-    folded functions (`proof/debug.py`, checked on the baseline only).
+  - **Synthesized members and the PDB's module limit** (the plan's "The
+    proof run"): without `--min-saving` (before #111), 50,951 in a Debug
+    LLVM build, `clang.exe` loading 50,119 PDB modules, and link.exe's
+    `/INCREMENTAL` link failing with LNK1140 (seven programs). The default
+    `min-saving=4096` links them all. Left: link.exe's exact limits
+    (incremental and not) on a synthetic library, and a guard that keeps
+    a link's synthesized members well below them whatever the option.
+  - The proof run (the plan's "The proof run"): done on the laptop for
+    `check-llvm` and `check-lld` (the same tests in each outcome in all
+    three modes) and the debugger; on the 32-thread machine the three
+    builds, links and debugger are done. Left: `check-llvm`, `check-lld`
+    and the full `check-clang` for all three with the final turbolib
+    (`proof/run.ps1 -TurbolibFromMain ... -Build fold,fold-types -Fresh`),
+    compared; each library archived alone (`proof.py archive-times`) for
+    turbolib's time against lib.exe's on a quiet machine.
 - **Phase 2.4's open ends** (folded units' CodeView, done for x64 MSVC
   and clang-cl).
   - (Done: lld-link loaded members link.exe didn't, 2.8 MiB more code in

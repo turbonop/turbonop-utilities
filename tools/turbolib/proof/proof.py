@@ -49,6 +49,7 @@ the first results and not in the second.
 import argparse
 import ctypes
 import glob
+import hashlib
 import json
 import os
 import re
@@ -109,7 +110,15 @@ def turbolib_copy(build_dir, mode, source):
     d = os.path.join(os.path.dirname(os.path.abspath(build_dir)), "turbolib-bin", mode)
     os.makedirs(d, exist_ok=True)
     dst = os.path.join(d, "lib.exe")
-    if not os.path.exists(dst):
+    # (Copied again at each configure when the source differs: a new
+    # turbolib for a new build. A build in progress keeps its copy.)
+    with open(source, "rb") as f:
+        new = f.read()
+    old = None
+    if os.path.exists(dst):
+        with open(dst, "rb") as f:
+            old = f.read()
+    if old != new:
         shutil.copyfile(source, dst)
         pdb = os.path.splitext(source)[0] + ".pdb"
         if os.path.exists(pdb):
@@ -146,13 +155,27 @@ def configure(a):
             if new != text:
                 with open(d, "w", encoding="utf-8") as f:
                     f.write(new)
+    flags = "/machine:x64"
     if a.mode == "fold-types":
-        args.append("-DCMAKE_STATIC_LINKER_FLAGS=/machine:x64 /TURBOLIB:fold=identical "
-                    "/TURBOLIB:precomp=library")
+        flags += " " + a.types_flags
+        args.append("-DCMAKE_STATIC_LINKER_FLAGS=" + flags)
     if a.linker == "lld":
         args.append("-DCMAKE_LINKER=" + LLD)
     print(" ".join(args), flush=True)
     rc = subprocess.run(args, env=env).returncode
+    if rc == 0:
+        # What this build's archiver is and how it is told to fold.
+        archiver = turbolib_copy(a.build_dir, a.mode, a.turbolib) if a.mode != "base" else "lib.exe"
+        mode = {"mode": a.mode, "archiver": archiver,
+                "TURBOLIB_OPTIONS": env.get("TURBOLIB_OPTIONS"), "static_linker_flags": flags}
+        if a.mode != "base":
+            banner = subprocess.run([archiver, "/?"], capture_output=True, text=True,
+                                    errors="replace").stdout.splitlines()
+            mode["turbolib_banner"] = banner[0] if banner else None
+            with open(archiver, "rb") as f:
+                mode["turbolib_sha256"] = hashlib.sha256(f.read()).hexdigest()
+        with open(os.path.join(a.build_dir, "proof-mode.json"), "w") as f:
+            json.dump(mode, f, indent=1)
     mark = os.path.join(a.build_dir, CLONE_MARK)
     if rc == 0 and os.path.exists(mark):
         with open(mark) as f:
@@ -834,6 +857,8 @@ def main():
     c.add_argument("--linker", choices=["link", "lld"], default="link")
     c.add_argument("--turbolib", default=TURBOLIB)
     c.add_argument("--link-jobs", type=int, default=3)
+    c.add_argument("--types-flags", default="/TURBOLIB:fold=identical /TURBOLIB:precomp=library",
+                   help="fold-types' archiver flags (CMAKE_STATIC_LINKER_FLAGS after /machine:x64)")
     cl = sub.add_parser("clone")
     cl.add_argument("source")
     cl.add_argument("build_dir")

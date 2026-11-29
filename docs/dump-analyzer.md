@@ -516,7 +516,7 @@ unknown ones.**
 
 ### Phase 8: macOS and iOS (best effort, then the Mac VM)
 
-- **The dyld shared cache** (in `turbonop-macho`, or `crates/formats/dyld-cache`
+- **The dyld shared cache** (in `turbonop-macho-image`, or `crates/formats/dyld-cache`
   if it grows large):
   - the header and mappings
   - images, each read as a Mach-O

@@ -48,7 +48,9 @@ Each tool is released on its own, with tags named for it
 | `crates/formats/linkerlog` (`turbonop-linkerlog`) | The MSVC linker's `/VERBOSE` output: why each library member was linked, what `/OPT:REF` discarded and `/OPT:ICF` folded |
 | `crates/formats/linkmap` (`turbonop-linkmap`) | Linker maps (MSVC `/MAP` so far): COFF groups, and every symbol with its object and library |
 | `crates/formats/lx` (`turbonop-lx`) | LE and LX (linear executable) files: VxDs, DOS extenders, and 32-bit OS/2 modules |
-| `crates/formats/macho` (`turbonop-macho`) | Mach-O files of either width and byte order, and universal files: load commands, segments, sections, symbols, link-edit tables |
+| `crates/formats/macho` (`turbonop-macho`) | Mach-O's definitions (CPU types and subtypes, file types, load commands, section, symbol, and stab types, platforms and tools, flags, each CPU's relocation types) and what every kind of Mach-O file shares, of either width and byte order: header, load commands, segments and sections, symbols, relocations; universal files; which kind of Mach-O file a file is |
+| `crates/formats/macho-image` (`turbonop-macho-image`) | Mach-O images (executables, dylibs, bundles, dSYMs, core files): the dylibs they link and their run paths, fixups (chained, and dyld's opcodes), exports, the entry point, function starts, the code signature, compact unwind, the debug map, Objective-C metadata, address mapping, and core files' threads and memory |
+| `crates/formats/macho-object` (`turbonop-macho-object`) | Mach-O relocatable objects: read in place, and an editable model written back byte for byte, or laid out afresh as LLVM does |
 | `crates/formats/minidump` (`turbonop-minidump`) | Minidumps (MDMP): Windows, Breakpad, and Crashpad crash dumps (threads, modules, memory, exception, system information) |
 | `crates/formats/mz` (`turbonop-mz`) | MS-DOS MZ headers; dispatch to PE/NE/LE/LX new headers |
 | `crates/formats/ne` (`turbonop-ne`) | 16-bit NE (New Executable) files: Windows 1.x-3.x and OS/2 1.x modules and fonts |

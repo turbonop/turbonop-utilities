@@ -415,16 +415,47 @@ In this order:
    `Image` has `Elf` and `ElfObject` (its section layout made once at
    parse). The archive's, fold's, verify's, size's, the image crate's,
    and hexcavator's own copies of the constants and machine numbers are
-   `turbonop-elf`'s. Left:
-   - Mach-O likewise (`turbonop-macho` is its reader).
-   - The ELF flag sets (`section_flags`, `segment_flags`) are constants,
-     as COFF's are; `Relocation::kind` and note types stay numbers (their
-     meaning is the machine's, or the owner's).
-   - Readers of either ELF kind take the `Elf` and an optional `ImageFile`
-     (hexcavator's dump, checksec, and info, the size and deps analyses);
-     the common views (step 5) should take that over.
-   - The flag sets (`file_characteristics`, `section_characteristics`)
-     are typed bit sets nowhere yet: constants of `u16` and `u32`.
+   `turbonop-elf`'s.
+   Mach-O done (2026-11-29), and with it the family layout:
+   `turbonop-macho` holds Mach-O's definitions once (a typed `CpuType`
+   and `CpuSubtype` with readobj's names, `Arch`, and Apple's
+   architecture names; `FileType` and `file_kind`, `LoadCommandType`,
+   `SectionType`, `SymbolType`, `StabType`, `Platform`, `Tool`; the flags
+   and masks, `header_flags` LLVM's complete list; each CPU's relocation
+   types, generated from LLVM's `MachO.h` by tools/macho/names.py, which
+   checks the rest against `MachO.h` and `MachO.def`), the on-disk
+   structures, `MachO` (load commands, segments, and sections read once
+   at parse), and universal files; `turbonop-macho-object` the
+   zero-copy `ObjectFile` (images refused) and the model, on those
+   definitions; `turbonop-macho-image` the zero-copy `ImageFile` (objects
+   refused: dylibs, fixups, exports, the entry point, function starts,
+   the code signature, compact unwind, the debug map, Objective-C,
+   address mapping) and core files. `Image` has `MachO` and
+   `MachOObject`. Where copies disagreed, the complete one won:
+   hexcavator's readobj relocation names (x86, x86-64, and ARM64's only)
+   gave way to LLVM's `getRelocationTypeName` (ARM's and PowerPC's now
+   named, as llvm-readobj names them); `Tool` has LLVM's `TOOL_DSYMUTIL`;
+   turbolib's `-arch_only` table is TextAPI's (`armv8m.main` is
+   `CPU_SUBTYPE_ARM_V8M_BASE`, `arm64e.x1` `CPU_SUBTYPE_ARM64E_X1`, as
+   llvm-libtool-darwin has them). fold's, verify's, size's, deps',
+   archive's, hexcavator's, and turbolib's own copies of the constants
+   and CPU numbers are `turbonop-macho`'s. Left:
+   - A universal file's slice is still chosen by global state
+     (`set_preferred_arch`, `preferred_slice`): step 4, which passes the
+     choice to `Image::parse` and its callers.
+   - Readers of either kind take the shared view and an optional image
+     (`Elf` and `turbonop_elf_image::ImageFile`, `MachO` and
+     `turbonop_macho_image::ImageFile`: hexcavator's dump, checksec,
+     info, and resources, the size and deps analyses); the common views
+     (step 5) should take that over.
+   - Mach-O's two compact unwind parsers (`info::unwind_info` and
+     `unwind_info::UnwindInfo`) are in one crate now, still two (step 4).
+   - The flag sets are constants everywhere (COFF's
+     `file_characteristics` and `section_characteristics`, ELF's
+     `section_flags` and `segment_flags`, Mach-O's `header_flags`,
+     `section_flags`, `segment_flags`), typed bit sets nowhere;
+     relocation types and ELF's note types stay numbers (their meaning
+     is the machine's, or the owner's).
    - CodeView's CPU for each machine (`CV_CFL_*`) is mapped in moduledef
      and the linker (five places), which formats can't take from
      `turbonop-codeview`.

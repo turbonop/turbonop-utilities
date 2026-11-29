@@ -3,7 +3,7 @@
 Clean-room specification. Every claim below is numbered (F1, F2, ...) and cites
 its source:
 
-- **E01–E27**: an experiment in
+- **E01–E28**: an experiment in
   [`tools/clean-room/ar/format_experiments.py`](../../tools/clean-room/ar/format_experiments.py).
   The script builds its own inputs, runs both tools, parses their output with
   its own reader and checks it against the values stated here. It exits
@@ -366,6 +366,21 @@ is still written (F28). (E13; `ELFObjectFile.h:symbol_begin` iterates
 - **Windows-triple bitcode:** an empty `/` index (F22).
 
 (E14)
+
+**F36a.** A GCC LTO object (slim or fat) holds its symbol table in a
+section `.gnu.lto_.symtab.<id>`. Measured with gcc 15.2 (E28, which reads
+the section's bytes): a list of entries, each the symbol's name and its
+comdat's name (each NUL-terminated; the comdat's empty outside one), a kind
+byte (0 a definition, 1 a weak definition, 2 undefined, 3 weakly undefined,
+4 common), a visibility byte, an 8-byte little-endian size (a common
+symbol's; 0 otherwise), and a 4-byte slot. Statics have no entry. GNU ar's
+index lists the names of kinds 0, 1, and 4, in the section's order: for
+E14's source `lto_func, lto_weak, lto_hidden, lto_call, lto_common,
+lto_data` (F36), and for a C++ source with an inline function (kind 1, its
+comdat its own name), a weak reference (kind 3, not listed), and a TLS
+variable, `_Z3inli, _Z7use_inli, _Z5callwv, _Z7getsdatv, ucommon, tvar`.
+Inferred from these objects; multiple tables (one per partition) were not
+constructed. (E28)
 
 **F37.** llvm-ar treats a GCC LTO object as plain ELF and uses F31:
 

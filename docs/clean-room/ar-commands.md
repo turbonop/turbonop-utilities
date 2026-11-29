@@ -285,6 +285,26 @@ with `-` is taken by getopt as options (`-1` → `invalid option -- '1'` + H-G1)
 **C22.** G `M` (bundle `M`, `-M`, or `M` combined with other letters such as
 `Mt`) runs MRI mode reading stdin; all other arguments are ignored (§14). [E-COMBO, E-MRI-GNU-FILES]
 
+**C105.** G while no operation letter has been given (by the first
+argument's key or dash options), the next non-option argument is read as
+more key letters: `ar v t t.a` is `ar tv t.a`. A bad letter in such an
+argument is reported with the *argument before it* in place of `{prog}`,
+the first argument's dash-less key counting as one dash option per letter
+(`vc` as `-v -c`): `ar v t.a` and `ar vv t.a` and `ar -v t.a` print
+`-v: invalid option -- '.'`, `ar c t.a` prints `-c: …`, each followed by
+H-G1, exit 1; an empty first key leaves `{prog}` (`ar "" t.a`, C15). With
+no argument left, only H-G1 (`ar v`). A second operation letter, even the
+same one, is C16's error (`ar tt t.a`). [E-KEY]
+
+**C106.** G getopt's messages (each followed by H-G1 on stderr, exit 1): an
+ambiguous abbreviation `{prog}: option '--t' is ambiguous; possibilities: '--target' '--thin'`;
+a value given to `--thin` `{prog}: option '--thin' doesn't allow an argument`;
+`--plugin`, `--target`, `--output`, `--record-libdeps` at the end of the
+line `{prog}: option '--plugin' requires an argument`; `-l` at the end of
+the line `{prog}: option requires an argument -- 'l'`. G `ranlib -t` on an
+archive that has an index writes, by default, the bytes `ranlib` writes.
+[E-KEY]
+
 ## 5. llvm-ar argument parsing
 
 All of §5 follows [L llvm-ar.cpp:ar_main, parseCommandLine]; the cited
@@ -891,6 +911,7 @@ is allowed; `--thin -M` makes the CREATE archive thin. [E-MRI-LLVM; L llvm-ar.cp
 | E-DASH | C5, C7, C13–C16, C23, C25 |
 | E-LONGOPT | C15, C17, C18, C23, C25, C26 |
 | E-COMBO | C19–C22, C24, C25, C27 |
+| E-KEY | C105, C106 |
 | E-CREATE | C7, C38, C39, C41, C43 |
 | E-REPLACE | C43 |
 | E-POSITION | C44–C46 |

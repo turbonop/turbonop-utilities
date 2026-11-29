@@ -565,6 +565,40 @@ def _(x, fam):
         x.check(A, ["--plu=nothing.so", "t", "t.a"], out=H, err=llvm_err("unknown option -"), rc=1)
 
 
+@exp("E-KEY", tools=("gnu",))
+def _(x, fam):
+    """Arguments taken as the key until an operation is given (C105), and
+    getopt's messages for long options and a missing `l` text (C106)."""
+    abc(x, fam, "ab")
+    U = gnu_usage()
+    # A key without an operation: the next argument is key letters too,
+    # and a bad letter is reported after the argument before it (a
+    # dash-less key's letters count as separate dash options).
+    x.check("gnu-ar", ["v", "t.a"], err="-v: invalid option -- '.'\n" + U, rc=1)
+    x.check("gnu-ar", ["vv", "t.a"], err="-v: invalid option -- '.'\n" + U, rc=1)
+    x.check("gnu-ar", ["-v", "t.a"], err="-v: invalid option -- '.'\n" + U, rc=1)
+    x.check("gnu-ar", ["c", "t.a"], err="-c: invalid option -- '.'\n" + U, rc=1)
+    x.check("gnu-ar", ["v", "x.y", "t.a"], err="-v: invalid option -- '.'\n" + U, rc=1)
+    x.check("gnu-ar", ["v"], err=U, rc=1)
+    x.check("gnu-ar", ["v", "t", "t.a"], out=Regex(r"rw-r--r-- 0/0 +2 .* a\nrw-r--r-- 0/0 +2 .* b\n"))
+    x.check("gnu-ar", ["", "t", "t.a"], out="a\nb\n")
+    x.check("gnu-ar", ["tt", "t.a"], err="ar: two different operation options specified\n", rc=1)
+    # getopt's messages.
+    x.check("gnu-ar", ["--t", "t.a"],
+            err="ar: option '--t' is ambiguous; possibilities: '--target' '--thin'\n" + U, rc=1)
+    x.check("gnu-ar", ["--thin=x", "t", "t.a"], err="ar: option '--thin' doesn't allow an argument\n" + U, rc=1)
+    x.check("gnu-ar", ["t", "t.a", "--plugin"], err="ar: option '--plugin' requires an argument\n" + U, rc=1)
+    x.check("gnu-ar", ["rcv", "t.a", "--record-libdeps"],
+            err="ar: option '--record-libdeps' requires an argument\n" + U, rc=1)
+    x.check("gnu-ar", ["-l"], err="ar: option requires an argument -- 'l'\n" + U, rc=1)
+    # ranlib -t on an archive with an index: the bytes of `ranlib`'s.
+    x.obj("f.o", "int f(void){return 1;}\n")
+    x.check("gnu-ar", ["rc", "i.a", "f.o"])
+    before = x.read("i.a")
+    x.check("gnu-ranlib", ["-t", "i.a"])
+    x.eq("ranlib -t (deterministic): same bytes", before, x.read("i.a"))
+
+
 @exp("E-COMBO")
 def _(x, fam):
     abc(x, fam, "ab")

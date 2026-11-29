@@ -44,9 +44,15 @@ def stand_ins(turbolib, root):
     llvm = os.path.join(root, "llvm")
     os.makedirs(gnu)
     os.makedirs(llvm)
+    def place(to):
+        # (A hard link is the binary under another name; else a copy.)
+        try:
+            os.link(turbolib, to)
+        except OSError:
+            shutil.copy2(turbolib, to)
     for name in ("ar", "ranlib"):
-        shutil.copy2(turbolib, os.path.join(gnu, name))
-    shutil.copy2(turbolib, os.path.join(llvm, "llvm-ar"))
+        place(os.path.join(gnu, name))
+    place(os.path.join(llvm, "llvm-ar"))
     os.symlink("llvm-ar", os.path.join(llvm, "llvm-ranlib"))
     for name in ("llvm-mc", "clang"):
         os.symlink(os.path.join(LLVM_FORMAT_BIN, name), os.path.join(llvm, name))
@@ -108,7 +114,8 @@ def main():
     ap.add_argument("--keep", action="store_true", help="keep the stand-ins' directory")
     ap.add_argument("-k", default="", help="only command experiments whose id holds this")
     a = ap.parse_args()
-    root = tempfile.mkdtemp(prefix="ar-compare-")
+    scratch = os.path.join(HOME, "dev")
+    root = tempfile.mkdtemp(prefix="ar-compare-", dir=scratch if os.path.isdir(scratch) else None)
     try:
         gnu, llvm = stand_ins(os.path.abspath(a.turbolib), root)
         large = ["--large"] if a.large else []

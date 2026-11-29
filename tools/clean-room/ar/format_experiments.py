@@ -1418,7 +1418,7 @@ def e28(w):
     c_entries = [("lto_func", "", 0, 0), ("lto_weak", "", 1, 0), ("lto_hidden", "", 0, 0), ("lto_call", "", 0, 0),
                  ("lto_common", "", 4, 4), ("lto_data", "", 0, 0), ("lto_ext", "", 2, 0)]
     cxx_entries = [("_Z3inli", "_Z3inli", 1, 0), ("_Z7use_inli", "", 0, 0), ("_Z5callwv", "", 0, 0),
-                   ("_Z7getsdatv", "", 0, 0), ("ucommon", "", 0, 16), ("tvar", "", 0, 4), ("_Z4wrefv", "", 3, 0)]
+                   ("_Z7getsdatv", "", 0, 0), ("ucommon", "", 0, 0), ("tvar", "", 0, 0), ("_Z4wrefv", "", 3, 0)]
     for f, want in (("slim.o", c_entries), ("fat.o", c_entries), ("m.o", cxx_entries)):
         tables = [d for n, d in elf_sections(w + "/" + f) if n.startswith(".gnu.lto_.symtab.")]
         expect(f + ": one .gnu.lto_.symtab.<id> section", len(tables), 1)

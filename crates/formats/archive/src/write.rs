@@ -1,5 +1,5 @@
 //! Writing archives in Microsoft's dialect (`.lib`), byte for byte as
-//! `lib.exe` and `llvm-lib` write them.
+//! `lib.exe` (MSVC 14.52) and `llvm-lib` (LLVM 24) write them.
 //!
 //! An archive is `!<arch>\n`, then, in this order:
 //!

@@ -8,6 +8,14 @@
 //! signature, ...). [`fat_archs`] lists a universal file's images.
 //! Everything is bounds-checked: damage gives errors or fewer entries,
 //! never a panic.
+//!
+//! # Provenance
+//!
+//! [`library_short_name`] follows LLVM's
+//! `MachOObjectFile::guessLibraryShortName`
+//! (`llvm/lib/Object/MachOObjectFile.cpp`) step for step, as of LLVM 24
+//! (llvm-project `c74b358f44c3`) (Apache License 2.0 with LLVM
+//! Exceptions: see LICENSE-LLVM).
 
 #![no_std]
 
@@ -649,7 +657,7 @@ pub struct MachO<'d> {
 
 /// The universal file's header for `slices` (each: CPU type, subtype,
 /// size, and alignment as a power of 2), in their order, and where each
-/// slice goes, as LLVM's `writeUniversalBinaryToStream` writes it
+/// slice goes, as LLVM 24's `writeUniversalBinaryToStream` writes it
 /// (`FAT_MAGIC`, 32-bit fields; the gaps are zeros).
 pub fn fat_layout(slices: &[(u32, u32, u64, u32)]) -> Option<(Vec<u8>, Vec<u64>)> {
     let mut head = Vec::new();

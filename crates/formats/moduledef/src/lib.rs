@@ -81,6 +81,14 @@
 //! statements (`DESCRIPTION`, `STUB`, ...), `SECTIONS`, and keywords not
 //! in capitals, takes quotes as quoting in `EXPORTS`, and reads `A==B` as
 //! `A EXPORTAS B`. That grammar is not implemented here.
+//!
+//! # Provenance
+//!
+//! `llvm` ports LLVM's `COFFModuleDefinition.cpp` (the grammar),
+//! `COFFImportFile.cpp` (`writeImportLibrary`), and `Mangler.cpp` (the
+//! ARM64EC manglings), function by function, as of LLVM 24
+//! (llvm-project `c74b358f44c3`) (Apache License 2.0 with LLVM
+//! Exceptions: see LICENSE-LLVM).
 
 #![no_std]
 #![warn(missing_docs)]

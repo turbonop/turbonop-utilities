@@ -18,6 +18,14 @@
 //! Edits ([`Object::retain`], [`Object::insert_symbol`], ...) renumber
 //! every reference the model holds; see [`edit`] for what they don't
 //! see.
+//!
+//! # Provenance
+//!
+//! A string table laid out afresh is in the order LLVM's
+//! `StringTableBuilder` gives COFF's (`llvm/lib/MC/StringTableBuilder.cpp`:
+//! names that share a suffix adjacent, longest first, and tail-merged),
+//! as of LLVM 24 (llvm-project `c74b358f44c3`) (Apache License 2.0 with
+//! LLVM Exceptions: see LICENSE-LLVM).
 
 #![no_std]
 // COFF counts, sizes, and offsets are 32-bit, and the writer checks that

@@ -12,7 +12,7 @@
 //! The LLVM personalities follow LLVM 24 (llvm-project `c74b358f44c3`):
 //! `llvm/tools/llvm-ar/llvm-ar.cpp` (`llvm_ar_main`, `ar_main`,
 //! `parseCommandLine`, `ranlib_main`, the operations, `runMRIScript`, and
-//! the help texts), `llvm/lib/Support/CommandLine.cpp` (response files),
+//! the messages' wording), `llvm/lib/Support/CommandLine.cpp` (response files),
 //! and `llvm/lib/Object/Archive.cpp` (reading archives). See the
 //! repository's LICENSE-LLVM files.
 

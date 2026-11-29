@@ -14,6 +14,13 @@ Grown from the review of `crates/isa`; to become a skill.
 - Do the crates follow the same naming, file layout, test layout, and
   documentation structure?
 - How many crates does adding one more member touch? It should be one.
+- Are the members, and a member's dialects, peers: each named
+  (`coff/`, `elf/`, `macho/`; `msvc/`, `gnu/`), none the unnamed top
+  level with the others in a subdirectory?
+- Does each family split the same way (a format family: a reader of
+  every kind of file it has, and a model that reads, modifies, and
+  writes them), so that one member's crate is never in another layer
+  than its peers'?
 
 ## Names
 
@@ -60,6 +67,13 @@ a better interface.
   same way (count the places that build it)?
 - Is context the lower layer needs (names, tables) passed in through a
   trait the higher layer implements?
+- Does a container know its contents' formats? An archive is given its
+  members' symbols; it doesn't read the members.
+- Is the same primitive (a byte reader, LEB128, a CRC, a string table,
+  a spec's constants) implemented more than once? It belongs in the
+  lowest layer that needs it, once.
+- Is there global state (a static chosen at run time) that changes what
+  a function returns? Pass the choice in.
 
 ## Types
 
@@ -71,6 +85,10 @@ a better interface.
   where callers must match all?
 - Can every value the API returns also be built by hand and checked (for
   writers, encoders, assemblers)? Does it round-trip?
+- Is the common view exhaustive where callers match it (an enum over
+  formats), so that a new member is a compile error where it's handled?
+- Do edits mean the same thing across the family (a removed item that
+  something kept needs: refused everywhere, or rewritten everywhere)?
 
 ## Errors and robustness
 
@@ -91,6 +109,8 @@ a better interface.
 - Is the cheapest question the cheapest to answer (a read or write set
   costing less than the full list of accesses it summarizes)? Measure
   each query, per element.
+- Are a file's tables decoded once (at parse), not on every query (a
+  section index, the load commands)?
 - Does the work use every core (or saturate I/O)?
 - Did the change make the build slower? Generated code is checked in.
 
@@ -100,6 +120,9 @@ a better interface.
   golden test, and exhaustive coverage where the space allows?
 - Is completeness (of effects, of fields) tested, not just agreement on
   what's present?
+- Does every parser have a fuzz target that reaches its API directly,
+  and every writer a round-trip one (read, write, compare)?
+- Do the goldens run in CI, or only on a private corpus?
 
 ## Provenance
 
@@ -109,8 +132,21 @@ a better interface.
 - Can generated code be regenerated, and does it say from what and which
   version?
 - Are licenses and notices of sources present and consistent?
+- Is each borrowing told apart: code or an algorithm ported (license
+  file, notice, annotation naming the file and version), data generated
+  or copied (the same, and the generator records the version), a tool's
+  behaviour matched (its version, where it matters), or a spec's facts
+  (the spec named)?
+- Is anything taken from a copyleft or restrictive source (GPL, LGPL,
+  APSL)? Only behaviour may be matched, never code.
 
 ## Documentation
 
 - Does each crate say what it covers, what it deliberately doesn't, and
   which oracle it matches?
+
+## Layout
+
+- One test layout: tests of the public API in `tests/`, of private items
+  inline (`mod tests { ... }`) or, when long, in a sibling file; no
+  directory that holds only a `tests.rs`.

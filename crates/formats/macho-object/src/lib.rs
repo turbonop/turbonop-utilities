@@ -64,6 +64,17 @@
 //! targets unseen; and cut only moves bytes, it doesn't pad: what follows
 //! a range whose length isn't a multiple of its alignment is reported
 //! ([`Cut::misaligned`]).
+//!
+//! # Provenance
+//!
+//! A fresh layout follows LLVM's `MachObjectWriter`
+//! (`llvm/lib/MC/MachObjectWriter.cpp`): its order of parts and of
+//! symbols, and its section addresses; the string table is
+//! `StringTableBuilder`'s (`llvm/lib/MC/StringTableBuilder.cpp`), and
+//! x86's relocations are `X86MachObjectWriter`'s
+//! (`llvm/lib/Target/X86/MCTargetDesc/X86MachObjectWriter.cpp`); all as
+//! of LLVM 24 (llvm-project `c74b358f44c3`) (Apache License 2.0 with
+//! LLVM Exceptions: see LICENSE-LLVM).
 
 #![no_std]
 // Mach-O fields are unpacked by masks and shifts, and the writer checks

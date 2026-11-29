@@ -23,7 +23,15 @@ which `hexcavator licenses` prints; a test keeps it current.
   [`crates/isa/mips`](crates/isa/mips/LICENSE-LLVM),
   [`crates/debug/unwind`](crates/debug/unwind/LICENSE-LLVM),
   [`crates/symbols/dwarf`](crates/symbols/dwarf/LICENSE-LLVM),
-  [`crates/formats/elf`](crates/formats/elf/LICENSE-LLVM), and
+  [`crates/formats/elf`](crates/formats/elf/LICENSE-LLVM),
+  [`crates/formats/elf-object`](crates/formats/elf-object/LICENSE-LLVM),
+  [`crates/formats/coff`](crates/formats/coff/LICENSE-LLVM),
+  [`crates/formats/macho`](crates/formats/macho/LICENSE-LLVM),
+  [`crates/formats/macho-object`](crates/formats/macho-object/LICENSE-LLVM),
+  [`crates/formats/bitcode`](crates/formats/bitcode/LICENSE-LLVM),
+  [`crates/formats/moduledef`](crates/formats/moduledef/LICENSE-LLVM),
+  [`crates/formats/archive`](crates/formats/archive/LICENSE-LLVM),
+  [`apps/turbolib`](apps/turbolib/LICENSE-LLVM), and
   [`apps/hexcavator`](apps/hexcavator/LICENSE-LLVM))
 - Product code: the Itanium C++ demangler (`crates/symbols/demangle/src/itanium`)
   and the Rust demangler (`crates/symbols/demangle/src/rust/`) follow the grammar
@@ -59,7 +67,27 @@ which `hexcavator licenses` prints; a test keeps it current.
   `tools/<target>/extract.py`; each file's header names the LLVM version it
   was made from. Their decoders and formatters follow those targets'
   disassemblers and instruction printers (`*Disassembler.cpp`,
-  `*InstPrinter.cpp`). Under the LLVM Exceptions, binaries need not
+  `*InstPrinter.cpp`). The object formats follow LLVM where they write
+  or decode as LLVM does: COFF's and Mach-O's fresh string tables are
+  `StringTableBuilder`'s order (`crates/formats/coff`,
+  `crates/formats/macho-object`), and Mach-O's fresh layout and x86-64
+  relocations `MachObjectWriter.cpp`'s and `X86MachObjectWriter.cpp`'s;
+  ELF's CREL codec follows `decodeCrel` and `encodeCrel`
+  (`crates/formats/elf-object`); Mach-O's library short names follow
+  `guessLibraryShortName` (`crates/formats/macho`); the bitcode reader
+  follows `BitstreamReader.cpp`, `BitcodeReader.cpp`,
+  `MetadataLoader.cpp`, `AsmWriter.cpp`'s names, and `IRSymtab.cpp`, and
+  its record tables are generated from LLVM's headers by
+  `tools/bitcode/tables.py` (`crates/formats/bitcode`); `.def` files and
+  import libraries port `COFFModuleDefinition.cpp`, `COFFImportFile.cpp`,
+  and `Mangler.cpp`'s ARM64EC manglings (`crates/formats/moduledef`);
+  `llvm-ar`'s archives follow `ArchiveWriter.cpp`
+  (`crates/formats/archive`), and turbolib's `llvm-ar` and `llvm-ranlib`
+  personalities follow `llvm-ar.cpp`, `CommandLine.cpp`'s response files,
+  and `Archive.cpp`, and its `ar` and `ranlib` personalities word their
+  messages as `llvm-ar.cpp` does (`apps/turbolib/src/unix`). Each crate's
+  `Provenance` section names the files and the LLVM version (LLVM 24,
+  llvm-project `c74b358f44c3`). Under the LLVM Exceptions, binaries need not
   reproduce the notice; `hexcavator licenses` prints it anyway.
 - Test data: `crates/symbols/demangle/tests/data/itanium-cases.inc` is libc++abi's
   `DemangleTestCases.inc`, unmodified. `crates/symbols/demangle/tests/data/rust-v0.txt`

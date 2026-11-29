@@ -20,6 +20,7 @@ mod addr;
 mod arch;
 mod endian;
 mod error;
+pub mod leb128;
 mod pod;
 mod reader;
 mod source;
@@ -33,5 +34,9 @@ pub use endian::{
 };
 pub use error::{Error, ErrorKind, Result};
 pub use pod::{Pod, as_bytes, from_bytes, slice_from_bytes};
-pub use reader::{Reader, bytes_at, cstr_at, find_nul, read_at, read_slice_at, to_usize};
+pub use reader::{
+    Reader, bytes_at, cstr_at, find_nul, i16_at, i16_be_at, i16_le_at, i32_at, i32_be_at,
+    i32_le_at, i64_at, i64_be_at, i64_le_at, read_at, read_slice_at, to_usize, u16_at, u16_be_at,
+    u16_le_at, u32_at, u32_be_at, u32_le_at, u64_at, u64_be_at, u64_le_at,
+};
 pub use source::Source;

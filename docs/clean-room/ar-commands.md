@@ -130,85 +130,29 @@ llvm-ranlib: `--help`, `-h`, or `h` in a `-` bundle (e.g. `-hD`) prints H-L2.
 the stderr line. Which messages are usage errors is listed in C27.
 [L llvm-ar.cpp:badUsage; E-NOARGS, E-COMBO]
 
-### H-G1 — GNU ar usage (`{p}` = `{prog}`)
+### H-G1, H-G2, H-G3 — GNU texts
 
-The line ` emulation options: ` ends with one space. The final line lists the
-BFD targets of this build.
+GNU's help and version texts are GPL-licensed text, so they aren't
+reproduced here or in the experiments; the experiments identify each by the
+SHA-256 of what the tool printed (`GNU_TEXT_SHA256` in
+`tools/clean-room/ar/command_experiments.py`).
 
-```
-Usage: {p} [emulation options] [-]{dmpqrstx}[abcDfilMNoOPsSTuvV] [--plugin <name>] [member-name] [count] archive-file file...
-       {p} -M [<mri-script]
- commands:
-  d            - delete file(s) from the archive
-  m[ab]        - move file(s) in the archive
-  p            - print file(s) found in the archive
-  q[f]         - quick append file(s) to the archive
-  r[ab][f][u]  - replace existing or insert new file(s) into the archive
-  s            - act as ranlib
-  t[O][v]      - display contents of the archive
-  x[o]         - extract file(s) from the archive
- command specific modifiers:
-  [a]          - put file(s) after [member-name]
-  [b]          - put file(s) before [member-name] (same as [i])
-  [D]          - use zero for timestamps and uids/gids (default)
-  [U]          - use actual timestamps and uids/gids
-  [N]          - use instance [count] of name
-  [f]          - truncate inserted file names
-  [P]          - use full path names when matching
-  [o]          - preserve original dates
-  [O]          - display offsets of files in the archive
-  [u]          - only replace files that are newer than current archive contents
- generic modifiers:
-  [c]          - do not warn if the library had to be created
-  [s]          - create an archive index (cf. ranlib)
-  [l <text> ]  - specify the dependencies of this library
-  [S]          - do not build a symbol table
-  [T]          - deprecated, use --thin instead
-  [v]          - be verbose
-  [V]          - display the version number
-  @<file>      - read options from <file>
-  --target=BFDNAME - specify the target object format as BFDNAME
-  --output=DIRNAME - specify the output directory for extraction operations
-  --record-libdeps=<text> - specify the dependencies of this library
-  --thin       - make a thin archive
- optional:
-  --plugin <p> - load the specified plugin
- emulation options: 
-  No emulation specific options
-{p}: supported targets: elf64-x86-64 elf32-i386 elf32-iamcu elf32-x86-64 pei-i386 pe-x86-64 pei-x86-64 elf64-little elf64-big elf32-little elf32-big pe-bigobj-x86-64 pe-i386 pe-bigobj-i386 pdb srec symbolsrec verilog tekhex binary ihex plugin
-```
+* **H-G1**, `ar`'s usage: a `Usage: {p} …` line and a `-M` line, the
+  operations, modifiers, and options, and last a line
+  `{p}: supported targets: …` listing this build's BFD targets. It depends
+  on `{p}`.
+* **H-G2**, `ranlib`'s usage: likewise, for ranlib's options.
+* **H-G3**, the version: five lines naming the program (`{name}`), the
+  binutils release (2.46), its copyright, and its license.
 
-[E-HELP, E-NOARGS, E-NAME]
+turbolib prints its own texts in their places, which name it and describe
+the options it takes (apps/turbolib/src/unix/texts.rs), and its own help's
+last line names turbolib's issues. Its version is one line:
+`turbolib {version} (TurboNOP), an archiver compatible with GNU ar` (for
+ranlib, `an archive indexer compatible with GNU ranlib`). With `--turbolib`
+the experiments expect these instead.
 
-### H-G2 — GNU ranlib usage
-
-```
-Usage: {p} [options] archive
- Generate an index to speed access to archives
- The options are:
-  @<file>                      Read options from <file>
-  --plugin <name>              Load the specified plugin
-  -D                           Use zero for symbol map timestamp (default)
-  -U                           Use an actual symbol map timestamp
-  -t                           Update the archive's symbol map timestamp
-  -h --help                    Print this help message
-  -v --version                 Print version information
-{p}: supported targets: (same list as H-G1)
-```
-
-[E-HELP, E-NOARGS]
-
-### H-G3 — GNU version
-
-```
-GNU {name} (GNU Binutils for Ubuntu) 2.46
-Copyright (C) 2026 Free Software Foundation, Inc.
-This program is free software; you may redistribute it under the terms of
-the GNU General Public License version 3 or (at your option) any later version.
-This program has absolutely no warranty.
-```
-
-[E-VER]
+[E-HELP, E-NOARGS, E-NAME, E-VER]
 
 ### H-L1, H-L2, H-L3 — LLVM texts
 
@@ -218,7 +162,10 @@ H-L1 is the text of `printArHelp` in [L llvm-ar.cpp] with `ToolName` =
 `       {stem} -M [< mri-script]\n\n`, then the `OPTIONS:` … `[V] - display the version and exit\n`
 block verbatim. H-L2 is `printRanLibHelp` likewise (`OVERVIEW: LLVM ranlib\n\nGenerate an index for archives\n\nUSAGE: {stem} archive...\n\nOPTIONS:\n…`).
 Both are reproduced byte-for-byte in the experiment script (constants
-`LLVM_AR_HELP`, `LLVM_RANLIB_HELP`). H-L3 is
+`LLVM_AR_HELP`, `LLVM_RANLIB_HELP`). turbolib prints its own help and version in
+their places too (`turbolib {version} (TurboNOP), an archiver compatible
+with llvm-ar`; for llvm-ranlib, `an archive indexer compatible with
+llvm-ranlib`). H-L3 is
 `LLVM (http://llvm.org/):\n  LLVM version 24.0.0git\n  Optimized build.\n` for
 this build (the third line depends on the build). [E-HELP, E-VER]
 

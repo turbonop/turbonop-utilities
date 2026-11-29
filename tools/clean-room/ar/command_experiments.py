@@ -63,91 +63,111 @@ UID = os.getuid()
 GID = os.getgid()
 
 # --------------------------------------------------------------------------
-# Verbatim texts (cited by the specification)
+# The real tools' texts (cited by the specification). GNU's are GPL-licensed
+# text, so they're identified by the SHA-256 of what the tool printed, never
+# held here; LLVM's (Apache-2.0 with LLVM exception) are quoted.
 # --------------------------------------------------------------------------
 
-GNU_TARGETS = ("elf64-x86-64 elf32-i386 elf32-iamcu elf32-x86-64 pei-i386 "
-               "pe-x86-64 pei-x86-64 elf64-little elf64-big elf32-little "
-               "elf32-big pe-bigobj-x86-64 pe-i386 pe-bigobj-i386 pdb srec "
-               "symbolsrec verilog tekhex binary ihex plugin")
+import hashlib
 
-GNU_AR_USAGE = """\
-Usage: {p} [emulation options] [-]{{dmpqrstx}}[abcDfilMNoOPsSTuvV] [--plugin <name>] [member-name] [count] archive-file file...
-       {p} -M [<mri-script]
- commands:
-  d            - delete file(s) from the archive
-  m[ab]        - move file(s) in the archive
-  p            - print file(s) found in the archive
-  q[f]         - quick append file(s) to the archive
-  r[ab][f][u]  - replace existing or insert new file(s) into the archive
-  s            - act as ranlib
-  t[O][v]      - display contents of the archive
-  x[o]         - extract file(s) from the archive
- command specific modifiers:
-  [a]          - put file(s) after [member-name]
-  [b]          - put file(s) before [member-name] (same as [i])
-  [D]          - use zero for timestamps and uids/gids (default)
-  [U]          - use actual timestamps and uids/gids
-  [N]          - use instance [count] of name
-  [f]          - truncate inserted file names
-  [P]          - use full path names when matching
-  [o]          - preserve original dates
-  [O]          - display offsets of files in the archive
-  [u]          - only replace files that are newer than current archive contents
- generic modifiers:
-  [c]          - do not warn if the library had to be created
-  [s]          - create an archive index (cf. ranlib)
-  [l <text> ]  - specify the dependencies of this library
-  [S]          - do not build a symbol table
-  [T]          - deprecated, use --thin instead
-  [v]          - be verbose
-  [V]          - display the version number
-  @<file>      - read options from <file>
-  --target=BFDNAME - specify the target object format as BFDNAME
-  --output=DIRNAME - specify the output directory for extraction operations
-  --record-libdeps=<text> - specify the dependencies of this library
-  --thin       - make a thin archive
- optional:
-  --plugin <p> - load the specified plugin
- emulation options:<SP>
-  No emulation specific options
-{p}: supported targets: """.replace("<SP>", " ") + GNU_TARGETS + "\n"
+# GNU ar's and ranlib's help (without the "Report bugs" line) and version
+# texts, by program name as given (argv[0]).
+GNU_TEXT_SHA256 = {
+    ("ar-help", "ar"): "190d43873fa6e77a1fa6bf116fe129795fe438de6bb92b38ebcc7e858e6415ac",
+    ("ar-help", "/usr/bin/ar"): "205ad8d8d1ed5064430c1651df46df1d779dceef27ad13ec9e2f526374ed4cc2",
+    ("ranlib-help", "ranlib"): "207b972f55937324a4cb6c72b1927b0304c113d6def73a4375f93914b9a65671",
+    ("ar-version", "ar"): "43f5d0d9d22ba26ea2f3bf7843526d9397252213091aed88da1d21894008536e",
+    ("ranlib-version", "ranlib"): "0042fe86c94a733de9160925b6753855cf244855e0831d9be978e68ef287e7f0",
+}
 
 GNU_REPORT_BUGS = "Report bugs to <https://sourceware.org/bugzilla/>\n"
 
 
+class Text:
+    """An expected text: literal strings and named texts in a row, matched
+    in order. A named text (kind, prog) is GNU's, by hash, or with
+    --turbolib, turbolib's own, which begins with the prefix
+    turbolib_prefix(kind, prog) and ends with a newline (turbolib's tests
+    check its exact texts)."""
+
+    def __init__(self, parts):
+        self.parts = parts
+
+    def __add__(self, other):
+        return Text(self.parts + (other.parts if isinstance(other, Text) else [other]))
+
+    def __radd__(self, other):
+        return Text([other] + self.parts)
+
+    def matches(self, text):
+        return self._match(self.parts, text)
+
+    def _match(self, parts, text):
+        if not parts:
+            return text == ""
+        first, rest = parts[0], parts[1:]
+        if isinstance(first, str):
+            return text.startswith(first) and self._match(rest, text[len(first):])
+        # A named text: try each end that leaves the rest matching.
+        for end in range(len(text), 0, -1):
+            if text[end - 1] == "\n" and named_matches(first, text[:end]) and self._match(rest, text[end:]):
+                return True
+        return False
+
+    def __repr__(self):
+        return f"Text({self.parts!r})"
+
+
+def turbolib_prefix(kind, prog):
+    return {
+        "ar-help": f"Usage: {prog} [-]<operation>[modifiers] ",
+        "ranlib-help": f"Usage: {prog} [options] archive...\n",
+        "llvm-ar-help": f"Usage: {prog} [options] [-]<operation>[modifiers] ",
+        "llvm-ranlib-help": f"Usage: {prog} [options] archive...\n",
+    }[kind]
+
+
+def named_matches(named, text):
+    kind, prog = named
+    if TURBOLIB:
+        return text.startswith(turbolib_prefix(kind, prog))
+    return hashlib.sha256(text.encode()).hexdigest() == GNU_TEXT_SHA256[(kind, prog)]
+
+
 def report_bugs():
-    """The line after GNU's help: GNU's, or with --turbolib, the same line
-    naming turbolib's issues."""
+    """The line after GNU's help: GNU's, or with --turbolib, turbolib's,
+    naming its issues."""
     if TURBOLIB:
         return "Report bugs to <https://github.com/turbonop/turbonop-utilities/issues>\n"
     return GNU_REPORT_BUGS
 
-GNU_RANLIB_USAGE = """\
-Usage: {p} [options] archive
- Generate an index to speed access to archives
- The options are:
-  @<file>                      Read options from <file>
-  --plugin <name>              Load the specified plugin
-  -D                           Use zero for symbol map timestamp (default)
-  -U                           Use an actual symbol map timestamp
-  -t                           Update the archive's symbol map timestamp
-  -h --help                    Print this help message
-  -v --version                 Print version information
-{p}: supported targets: """ + GNU_TARGETS + "\n"
+
+def gnu_usage(p="ar"):
+    """GNU ar's help, which its usage errors print too (H-G1)."""
+    return Text([("ar-help", p)])
 
 
-def gnu_version(prog):
-    return (f"GNU {prog} (GNU Binutils for Ubuntu) 2.46\n"
-            "Copyright (C) 2026 Free Software Foundation, Inc.\n"
-            "This program is free software; you may redistribute it under the terms of\n"
-            "the GNU General Public License version 3 or (at your option) any later version.\n"
-            "This program has absolutely no warranty.\n")
+def gnu_ranlib_usage(p="ranlib"):
+    """GNU ranlib's help (H-G2)."""
+    return Text([("ranlib-help", p)])
 
 
 LLVM_VERSION = ("LLVM (http://llvm.org/):\n"
                 "  LLVM version 24.0.0git\n"
                 "  Optimized build.\n")
+
+
+class Hashed:
+    """An expected text known by its SHA-256."""
+
+    def __init__(self, sha256):
+        self.sha256 = sha256
+
+    def matches(self, text):
+        return hashlib.sha256(text.encode()).hexdigest() == self.sha256
+
+    def __repr__(self):
+        return f"Hashed({self.sha256[:12]}...)"
 
 
 def version(tool):
@@ -160,7 +180,7 @@ def version(tool):
         return Regex(r"turbolib [0-9][0-9A-Za-z.+-]* \(TurboNOP\), "
                      + what + " compatible with " + name + r"\n")
     if tool.startswith("gnu-"):
-        return gnu_version(tool[4:])
+        return Hashed(GNU_TEXT_SHA256[(tool[4:] + "-version", tool[4:])])
     return LLVM_VERSION
 
 LLVM_AR_HELP = """\
@@ -237,12 +257,18 @@ OPTIONS:
 """
 
 
-def gnu_usage(p="ar"):
-    return GNU_AR_USAGE.format(p=p)
-
-
 def llvm_help(s="llvm-ar"):
+    """llvm-ar's help (H-L1), or with --turbolib, turbolib's."""
+    if TURBOLIB:
+        return Text([("llvm-ar-help", s)])
     return LLVM_AR_HELP.format(s=s)
+
+
+def llvm_ranlib_help(s="llvm-ranlib"):
+    """llvm-ranlib's help (H-L2), or with --turbolib, turbolib's."""
+    if TURBOLIB:
+        return Text([("llvm-ranlib-help", s)])
+    return LLVM_RANLIB_HELP.format(s=s)
 
 
 # --------------------------------------------------------------------------
@@ -277,7 +303,7 @@ class Mismatch(Exception):
 def _cmp(what, expected, actual, ctx):
     if expected is None:
         return
-    ok = expected.matches(actual) if isinstance(expected, Regex) else expected == actual
+    ok = expected.matches(actual) if hasattr(expected, "matches") else expected == actual
     if not ok:
         if isinstance(expected, str) and isinstance(actual, str) and max(len(expected), len(actual)) > 300:
             i = next((k for k in range(min(len(expected), len(actual))) if expected[k] != actual[k]),
@@ -453,17 +479,17 @@ def _(x, fam):
         x.check("gnu-ar", ["--help"], out=gnu_usage() + report_bugs())
         x.check("gnu-ar", ["-h"], out=gnu_usage() + report_bugs())
         x.check("gnu-ar", ["t", "x.a", "--help"], out=gnu_usage() + report_bugs())
-        x.check("gnu-ranlib", ["--help"], out=GNU_RANLIB_USAGE.format(p="ranlib") + report_bugs())
-        x.check("gnu-ranlib", ["-h"], out=GNU_RANLIB_USAGE.format(p="ranlib") + report_bugs())
-        x.check("gnu-ranlib", ["-H"], out=GNU_RANLIB_USAGE.format(p="ranlib") + report_bugs())
+        x.check("gnu-ranlib", ["--help"], out=gnu_ranlib_usage() + report_bugs())
+        x.check("gnu-ranlib", ["-h"], out=gnu_ranlib_usage() + report_bugs())
+        x.check("gnu-ranlib", ["-H"], out=gnu_ranlib_usage() + report_bugs())
     else:
         x.check("llvm-ar", ["--help"], out=llvm_help())
         x.check("llvm-ar", ["-h"], out=llvm_help())
         x.check("llvm-ar", ["h"], out=llvm_help())
         x.check("llvm-ar", ["t", "x.a", "-h"], out=llvm_help())
-        x.check("llvm-ranlib", ["--help"], out=LLVM_RANLIB_HELP.format(s="llvm-ranlib"))
-        x.check("llvm-ranlib", ["-h"], out=LLVM_RANLIB_HELP.format(s="llvm-ranlib"))
-        x.check("llvm-ranlib", ["-hD"], out=LLVM_RANLIB_HELP.format(s="llvm-ranlib"))
+        x.check("llvm-ranlib", ["--help"], out=llvm_ranlib_help())
+        x.check("llvm-ranlib", ["-h"], out=llvm_ranlib_help())
+        x.check("llvm-ranlib", ["-hD"], out=llvm_ranlib_help())
 
 
 @exp("E-NOARGS")
@@ -473,11 +499,11 @@ def _(x, fam):
         x.check("gnu-ar", ["t"], err=gnu_usage(), rc=1)
         x.check("gnu-ar", ["-tv"], err=gnu_usage(), rc=1)
         x.check("gnu-ar", ["s"], err=gnu_usage(), rc=1)
-        x.check("gnu-ranlib", [], err=GNU_RANLIB_USAGE.format(p="ranlib"), rc=1)
+        x.check("gnu-ranlib", [], err=gnu_ranlib_usage(), rc=1)
     else:
         x.check("llvm-ar", [], out=llvm_help(), err=llvm_err("an archive name must be specified"), rc=1)
         x.check("llvm-ar", ["t"], out=llvm_help(), err=llvm_err("an archive name must be specified"), rc=1)
-        x.check("llvm-ranlib", [], out=LLVM_RANLIB_HELP.format(s="llvm-ranlib"),
+        x.check("llvm-ranlib", [], out=llvm_ranlib_help(),
                 err=llvm_err("an archive name must be specified", "llvm-ranlib"), rc=1)
 
 

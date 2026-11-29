@@ -285,7 +285,7 @@ fn usage() {
     let d = Dir::new("usage");
     let o = d.run("ar", &[]);
     assert_eq!(o.exit, 1);
-    assert!(o.stderr.starts_with("Usage: ar [emulation options]"));
+    assert!(o.stderr.starts_with("Usage: ar [-]<operation>"));
     let o = d.run("ar", &["--help"]);
     assert!(
         String::from_utf8_lossy(&o.stdout)
@@ -296,9 +296,9 @@ fn usage() {
         (o.stderr.as_str(), o.exit),
         ("llvm-ar: error: an archive name must be specified\n", 1)
     );
-    assert!(String::from_utf8_lossy(&o.stdout).starts_with("OVERVIEW: LLVM Archiver"));
+    assert!(String::from_utf8_lossy(&o.stdout).starts_with("Usage: llvm-ar "));
     let o = d.run("llvm-ranlib", &["-h"]);
-    assert!(String::from_utf8_lossy(&o.stdout).starts_with("OVERVIEW: LLVM ranlib"));
+    assert!(String::from_utf8_lossy(&o.stdout).starts_with("Usage: llvm-ranlib "));
     // turbolib's own banner, never the real tools'.
     let banner = |what: &str, tool: &str| {
         format!(

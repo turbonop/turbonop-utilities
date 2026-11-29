@@ -1265,7 +1265,7 @@ mod tests {
             panic!()
         };
         assert_eq!(e.stderr, "llvm-ar: error: unknown option -\n");
-        assert!(e.stdout.starts_with("OVERVIEW: LLVM Archiver"));
+        assert!(e.stdout.starts_with("Usage: llvm-ar "));
         let Parsed::Exit(e) = llvm_ar("llvm-ar", &w(&["ra"])) else {
             panic!()
         };

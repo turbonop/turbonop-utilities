@@ -251,7 +251,12 @@ def main():
             if l.startswith("  DIFF"):
                 problems += 1
         for name, (code, out) in outputs.items():
-            if code != 0 and name.endswith("/real"):
+            # A run that stopped early leaves its later experiments out of
+            # both lists, so it isn't a difference above: count it here.
+            if "Traceback (most recent call last)" in out:
+                problems += 1
+                print("CRASH  the %s run:\n%s" % (name, out[out.index("Traceback"):]))
+            elif code != 0 and name.endswith("/real"):
                 print("note: the %s run exited %d" % (name, code))
         print("\n%d difference(s)" % problems)
         sys.exit(1 if problems else 0)

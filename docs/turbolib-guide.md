@@ -73,11 +73,11 @@ for the less conservative modes.
 
 | Option | Default | What it does |
 |---|---|---|
-| `compact` | off | compaction on, in its complete, recommended mode: `fold=identical precomp=library`, with the safe defaults of the rest (`pull=preserve`, `locals=keep`, `min-saving=4096`, `size-guard=on`, `verify=full`) |
+| `compact` | off | compaction on, in its complete, recommended mode: `fold=identical precomp=library max-members=auto`, with the safe defaults of the rest (`pull=preserve`, `locals=keep`, `min-saving=4096`, `size-guard=on`, `verify=full`) |
 | `fold=none\|identical\|select-any` | `none` | `identical` keeps one copy of each COMDAT whose copies are identical; the library links as the original does. `select-any` is less conservative (see turbolib.md) |
 | `precomp=none\|library\|clustered[=n]` | `none` | `library` moves the type records two or more members share into one precompiled-types member, which the others refer to as `/Yu` objects refer to a PCH |
 | `min-saving=<bytes>` | `4096` | a synthesized member is made only if it saves at least this many bytes of the library, net: what it removes from the members that gave up copies, less everything it adds (its own bytes and headers, the records each giver gains, its index entries), counted so the saving is never overstated. The copies of one that would save less stay where they are. Each synthesized member a link loads is a module of the program's PDB, a stream of at least one 4 KiB block, so a smaller one costs every PDB more than it saves in the library. `0` makes every one, even one that makes the library larger |
-| `max-members=<p>%[:<floor>[:<cap>]]`, `max-members=<n>`, `none` | `none` | at most so many synthesized members in a library: `<p>` per hundred of its members (rounded up), at least `<floor>` and at most `<cap>`, or `<n>`. Each group of copies whose own set of members gets no member of its own folds into the member of a subset of that set, and the members outside it keep their copies (a partial fold), or doesn't fold: no link loads, defines, or keeps anything it didn't, and only the saving is smaller. Fewer members mean fewer modules (PDB streams) in each program that links the library. `none` makes one member for each set of members that share copies (see the plan's 2.9 for the measured trade) |
+| `max-members=auto[,min=<bytes>][,cap=<p>%]`, `none` | `none` (`auto` under `compact`) | fewer synthesized members, each worth making: `auto` makes only those that save at least 256 KiB each, and no more than half as many as the library has members. `min=` changes the minimum (`64k`, `1m`), `cap=` the cap (`100%`, `none`). A group of copies whose own set of members gets no member folds into the member of a subset of that set (the others keep their copies) or doesn't fold; no link loads, defines, or keeps anything it didn't. On LLVM's Debug build `auto` keeps about two thirds of folding's saving with a thirtieth of the members (the plan's 2.9). `none`: one member for each set of members that share copies |
 | `size-guard=on\|off` | `on` | after folding, if the folded library wouldn't be smaller than the unfolded one, write the unfolded one (`lib.exe`'s library) instead. Nothing is printed (`stats` says so), and it isn't a failure, under `strict` too. `off` writes the folded library whatever its size. COFF and ELF; off by default for Mach-O, and on there under `compact`. The `ar`, `llvm-ar`, and `libtool` personalities take `--size-guard=` too, on the command line or in `TURBOLIB_OPTIONS` |
 | `verify=full\|links\|off` | `full` | after folding, check the written library against the unfolded one (`turbolib verify`'s checks, in the same process); if the check fails, write the unfolded library instead. `full` (also spelled `on`, or `verify` alone) is every check; `links` is lighter and proves less (see [Checking a library](#checking-a-library)); `off` checks nothing |
 | `strict` | off | a fold that fails is an error (`LNK1000`) and nothing is written, instead of the unfolded library: for testing turbolib, not for builds |
@@ -92,7 +92,11 @@ in `TURBOLIB_OPTIONS`: `compact` only fills in what no option names. So
 `/TURBOLIB:compact /TURBOLIB:precomp=none` folds without shared types,
 and `/TURBOLIB:compact /TURBOLIB:fold=none` turns compaction off (nothing
 folds, and `compact` implies no shared types either; a named `precomp`
-still shares them). That lets a build set `TURBOLIB_OPTIONS=--compact`
+still shares them); `/TURBOLIB:compact /TURBOLIB:max-members=none`
+makes a synthesized member for each set of members that saves at least
+`min-saving`, as before the budget, and
+`/TURBOLIB:max-members=auto,min=64k` keeps more of the saving with more
+members. The budget and shared types are independent of each other. That lets a build set `TURBOLIB_OPTIONS=--compact`
 everywhere and turn it off for one library with `/TURBOLIB:fold=none`,
 or set `TURBOLIB_OPTIONS=--fold=none` to turn every library's
 `/TURBOLIB:compact` off for a build. Between options that are named, the command

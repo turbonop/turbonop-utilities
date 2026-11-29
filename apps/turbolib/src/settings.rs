@@ -22,7 +22,7 @@
 //! | `extract-whole` | `/EXTRACT` re-inlines folded units |
 //! | `verify` | `full` (or `on`, or no value), `links`, `off`: check the folded library before it replaces the output, in full or its names and links alone |
 //! | `strict` | a fold that fails is an error, not the unfolded library (for testing) |
-//! | `max-members` | `auto` (members that save at least 256 KiB each, at most half the library's member count), `auto,min=<bytes>[k|m],cap=<p>%|none` (either knob alone too), `none` (one COFF synthesized member for each set of members) |
+//! | `max-members` | `auto` (members that save at least 256 KiB each, at most half the library's member count; `compact` implies it), `auto,min=<bytes>[k|m],cap=<p>%|none` (either knob alone too), `none` (one COFF synthesized member for each set of members) |
 //! | `size-guard` | `on`, `off`: write the unfolded library if the folded one wouldn't be smaller (on by default, but for Mach-O without `compact`) |
 //! | `inject-failure` | `panic`, `verify`, `layout`: make folding fail, to test the fallback |
 //!
@@ -48,7 +48,7 @@
 //!
 //! | Format | `compact` means |
 //! |---|---|
-//! | COFF (`lib`, `llvm-lib`) | `fold=identical precomp=library` |
+//! | COFF (`lib`, `llvm-lib`) | `fold=identical precomp=library max-members=auto` |
 //! | ELF (`ar`, `llvm-ar`, `ranlib`) | `fold=identical` (`precomp` is CodeView's) |
 //! | Mach-O (`ar`, `llvm-ar`, `ranlib`, `libtool`) | `fold=identical size-guard=on`: experimental, and not profitable (the plan's 7.7), so the guard writes the plain archive whenever folding wouldn't make it smaller |
 //!
@@ -172,10 +172,13 @@ pub struct Settings {
 }
 
 /// The member budget `compact` implies for COFF (see
-/// [`Settings::compact_for`]): none yet, so `compact` makes one
-/// synthesized member for each set of members. Setting it makes `compact`
-/// fold to that budget wherever no `max-members` is named.
-pub const COMPACT_MAX_MEMBERS: Option<turbonop_fold::rewrite::budget::MaxMembers> = None;
+/// [`Settings::compact_for`]): `max-members=auto`, its default rule
+/// (members that save at least 256 KiB each, at most half the library's
+/// member count; the plan's 2.9). A named `max-members` wins, `none`
+/// included (one synthesized member for each set of members).
+pub const COMPACT_MAX_MEMBERS: Option<turbonop_fold::rewrite::budget::MaxMembers> = Some(
+    turbonop_fold::rewrite::budget::MaxMembers::Auto(turbonop_fold::rewrite::budget::Auto::DEFAULT),
+);
 
 /// What `compact` sets, for one format ([`Settings::compact_for`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

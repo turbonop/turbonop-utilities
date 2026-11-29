@@ -230,7 +230,7 @@ fn compact_changes_the_fixtures_and_fold_none_undoes_it() {
 
 /// On the command line too, a named option wins over `compact` from the
 /// environment: `/TURBOLIB:precomp=none` under `--compact` folds as
-/// `fold=identical` alone does, and `/TURBOLIB:fold=none` writes
+/// `fold=identical max-members=auto` does, and `/TURBOLIB:fold=none` writes
 /// `lib.exe`'s library.
 #[test]
 fn the_command_line_tunes_compact() {
@@ -250,17 +250,26 @@ fn the_command_line_tunes_compact() {
         make(&e, &format!("line{}", line.len()), options)
     };
     let golden = std::fs::read(data().join(archive)).unwrap();
-    let identical = with(&["/TURBOLIB:fold=identical"], None);
-    assert!(identical != golden);
+    assert!(with(&["/TURBOLIB:fold=identical"], None) != golden);
+    // (`compact` folds to `max-members=auto`'s budget: on these small
+    // objects no member saves its 256 KiB, so nothing folds.)
+    let identical = with(
+        &["/TURBOLIB:fold=identical", "/TURBOLIB:max-members=auto"],
+        None,
+    );
     assert!(with(&["/TURBOLIB:precomp=none"], Some("--compact")) == identical);
     assert!(with(&["/TURBOLIB:compact", "/TURBOLIB:precomp=none"], None) == identical);
     assert!(with(&["/TURBOLIB:fold=none"], Some("--compact")) == golden);
     let compact = with(&["/TURBOLIB:compact"], None);
     assert!(compact != identical);
     assert!(with(&[], Some("--compact")) == compact);
-    let both = ["/TURBOLIB:fold=identical", "/TURBOLIB:precomp=library"];
+    let all = [
+        "/TURBOLIB:fold=identical",
+        "/TURBOLIB:precomp=library",
+        "/TURBOLIB:max-members=auto",
+    ];
     assert!(
-        with(&both, None) == compact,
-        "compact is fold=identical precomp=library"
+        with(&all, None) == compact,
+        "compact is fold=identical precomp=library max-members=auto"
     );
 }

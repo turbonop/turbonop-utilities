@@ -789,26 +789,27 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     `clangSema.lib`): count them;
   - `--min-saving` for ELF (none yet; the size guard covers whole
     archives) and Mach-O;
-  - `--max-members` (the plan's 2.9, opt-in) folds to a budget of
-    synthesized members by partial folds (a group into the member of a
-    subset of its set; the rest keep their copies), exact: on `build-z7`,
-    `10%` adds 529 members for 49% of folding's saving, `25%` 1,054 for
-    61%, `100%` 3,614 for 80% (29,854 without); clang.exe's PDB goes from
-    28,918 streams to 3,144 (`10%`) or 5,554 (`100%`), lib.exe's 2,766.
-    Merging members of different sets is shown unsafe (both linkers: an
-    undefined reference, an extra member and its initializer, NOREF
-    keeping the code, a member that no longer loads). Open:
-    - choose the default (and `settings::COMPACT_MAX_MEMBERS`, what
-      `compact` implies): the user's decision;
+  - `--max-members=auto` (the plan's 2.9; `compact` implies it) folds to
+    a budget of synthesized members by partial folds (a group into the
+    member of a subset of its set; the rest keep their copies), exact: the
+    members that save at least 256 KiB each, at most half the library's
+    member count. On `build-z7` it adds 1,004 members (29,854 without a
+    budget) for 64.7% of folding's saving. Merging members of different
+    sets is shown unsafe (both linkers: an undefined reference, an extra
+    member and its initializer, NOREF keeping the code, a member that no
+    longer loads). Open:
+    - the cap costs the largest libraries a few points (`clangSema.lib`
+      75.0% kept with 44 members, 79.1% with 79 uncapped): revisit with
+      the user;
     - the choice is greedy over the groups' sets and the 256 heaviest
-      pairs' intersections; an exact or better bound (an LP relaxation)
-      would show what it leaves (doubling the candidates or the cost
-      estimate changed `clangSema.lib`'s savings by under 0.1%);
-    - weigh a set by how many links likely load it (its givers' count), as
-      the PDB cost is per loaded member, not per library;
+      pairs' intersections; a better bound (an LP relaxation) would show
+      what it leaves (doubling the candidates or the cost estimate changed
+      `clangSema.lib`'s savings by under 0.1%);
+    - weigh a member by how many links likely load it (its givers' count),
+      as the PDB cost is per loaded member, not per library;
     - ELF and Mach-O have no `--max-members` (nor `--min-saving`);
-    - the Threadripper's PCH build (289 libraries): the same sweep, and the
-      proof run's test suites against a budgeted fold;
+    - the Threadripper's PCH build (289 libraries): the same measurements,
+      and the proof run's test suites against `compact`'s fold;
   - anchors' publics (1.8 MB in lld.pdb): a shorter anchor name;
   - lld-link's import data differed (10 failures in `* Linker *`'s import
     pieces and `__imp_` slots) in the lld link with every member made

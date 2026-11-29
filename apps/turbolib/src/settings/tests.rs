@@ -347,13 +347,14 @@ fn named_options_win_over_compact() {
     assert_eq!((s.fold, s.precomp), (Fold::Identical, Precomp::Library));
 }
 
-/// `compact`'s member budget ([`COMPACT_MAX_MEMBERS`], none yet) for COFF,
-/// is what no `max-members` names: a named one wins, `none` included,
+/// `compact` implies `max-members=auto` ([`COMPACT_MAX_MEMBERS`]) for COFF,
+/// where no `max-members` is named: a named one wins, `none` included,
 /// wherever each is given.
 #[test]
 fn a_named_member_budget_wins_over_compact() {
     use turbonop_fold::rewrite::budget::{Auto, MaxMembers};
     let c = Format::Coff;
+    assert_eq!(COMPACT_MAX_MEMBERS, Some(MaxMembers::Auto(Auto::DEFAULT)));
     assert_eq!(read("", &["compact"], c).max_members, COMPACT_MAX_MEMBERS);
     for format in [Format::Elf, Format::MachO] {
         assert_eq!(read("", &["compact"], format).max_members, None);

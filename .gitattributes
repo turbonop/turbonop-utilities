@@ -17,3 +17,5 @@ tools/clr/*.txt -text
 # Generated decode tables (tools/isa-gen, tools/<isa>/extract.py): collapsed in
 # reviews and diffs on GitHub.
 crates/isa/*/src/generated/** linguist-generated=true
+# Compared byte for byte with what the real archivers wrote.
+testdata/turbolib/defaults/*/* -text

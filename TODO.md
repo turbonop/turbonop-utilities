@@ -568,8 +568,11 @@ x64. Where the 3.5 MB went:
 COFF is the supported, recommended format. ELF and Mach-O are kept in
 full but are **experimental: a proof of concept, not profitable** (ELF
 folding saves 1.0 to 2.4%; Mach-O folding makes archives 5.0% larger by
-default; DWARF isn't per function as CodeView is). Mach-O is archived
-plainly by default (the plan's 7.7).
+default; DWARF isn't per function as CodeView is). With no options,
+every personality writes the replaced tool's archive, byte for byte, for
+every format, permanently (the defaults test:
+`apps/turbolib/src/defaults.rs`, and CI's `turbolib-defaults` job);
+compaction is opt-in, with `compact` (the plan's "Settings").
 
 - **Option parity across formats.** Every option is accepted in every
   personality, with the same names, but in the `ar`, `ranlib`, and
@@ -582,7 +585,8 @@ plainly by default (the plan's 7.7).
     self-check in these personalities, so a failed fold isn't caught and
     written unfolded; `turbolib verify` checks by hand);
   - `report=odr`, `extract-whole`, `diagnose`: accepted and ignored;
-  - `debug-types` is Mach-O's only (ignored for COFF and ELF).
+  - `debug-types` is Mach-O's only (ignored for COFF and ELF);
+  - `compact` is `fold=identical` with the size guard on (no `precomp`).
 - **The rest of phase 0 of [the plan](docs/turbolib.md).**
   - Whether incremental linking uses `.chks64`: neither linker checks it
     in a full link.
@@ -809,10 +813,10 @@ plainly by default (the plan's 7.7).
     member's anchors one at a time, each renumbering the whole object;
     fixed in 863ae3d6, `clangSema`'s rewriting 11 to 15 s back to 0.3 s.
     Measure the 20 largest libraries again on a quiet machine.)
-  - Make `library` the default once it is proven in more links: the
-    test programs' own suites, clang-cl's PCHs, `/Zi` neighbors, ARM64
-    and x86 objects (all untested), and incremental linking with the
-    kept `.chks64` (0 for changed sections; untested).
+  - Prove `library` (part of `compact`) in more links: the test
+    programs' own suites, clang-cl's PCHs, `/Zi` neighbors, ARM64 and
+    x86 objects (all untested), and incremental linking with the kept
+    `.chks64` (0 for changed sections; untested).
   - The analyzer's projection for PCH builds: it counts users of a PCH in
     another library as sharing (3.1 GiB projected on `build-z7`, 1.16
     GiB made). Project what the engine does: through in-library PCH

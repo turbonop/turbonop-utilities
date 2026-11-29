@@ -26,6 +26,7 @@ fn options_in_any_case() {
     assert_eq!(
         s,
         Settings {
+            compact: false,
             fold: Fold::SelectAny,
             pick: Pick::Largest,
             pull: Pull::Relaxed,
@@ -42,6 +43,8 @@ fn options_in_any_case() {
             strict: true,
             size_guard: Some(false),
             inject: Some(Inject::Panic),
+            named_fold: true,
+            named_precomp: true,
         }
     );
     s.apply("verify").unwrap();
@@ -111,6 +114,8 @@ fn bad_options() {
         "strict=yes",
         "inject-failure",
         "inject-failure=disk",
+        "compact=on",
+        "compact=yes",
         "nope",
     ] {
         assert!(s.apply(o).is_err(), "{o}");
@@ -133,25 +138,25 @@ fn environment() {
 fn what_is_written_so_far() {
     let s = Settings::default();
     assert_eq!(s.fold, Fold::None);
-    assert!(s.check_supported().is_ok());
+    assert!(s.clone().finish(Format::Coff).is_ok());
     let mut s = Settings::default();
     s.apply("fold=identical").unwrap();
-    assert!(s.check_supported().is_ok());
+    assert!(s.clone().finish(Format::Coff).is_ok());
     s.apply("fold=select-any").unwrap();
-    assert!(s.check_supported().is_ok());
+    assert!(s.clone().finish(Format::Coff).is_ok());
     let mut s = Settings::default();
     s.apply("locals=copy").unwrap();
-    assert!(s.check_supported().is_ok());
+    assert!(s.clone().finish(Format::Coff).is_ok());
     s.apply("locals=merge").unwrap();
-    assert!(s.check_supported().is_ok());
+    assert!(s.clone().finish(Format::Coff).is_ok());
     // Shared types: one precompiled-types member, or clusters; none is
     // still the default.
     let mut s = Settings::default();
     assert_eq!(s.precomp, Precomp::None);
     s.apply("precomp=library").unwrap();
-    assert!(s.check_supported().is_ok());
+    assert!(s.clone().finish(Format::Coff).is_ok());
     s.apply("precomp=clustered=4").unwrap();
-    assert!(s.check_supported().is_ok());
+    assert!(s.clone().finish(Format::Coff).is_ok());
     assert_eq!(s.precomp, Precomp::Clustered(Some(4)));
     s.apply("precomp=clustered").unwrap();
     assert_eq!(s.precomp, Precomp::Clustered(None));
@@ -175,4 +180,137 @@ fn size_guard_by_format() {
     for bad in ["size-guard", "size-guard=yes"] {
         assert!(Settings::default().apply(bad).is_err(), "{bad}");
     }
+}
+
+/// The settings after `TURBOLIB_OPTIONS` (`env`) and then the command
+/// line's options, as each personality reads them, for `format`.
+fn read(env: &str, line: &[&str], format: Format) -> Settings {
+    let mut s = Settings::default();
+    s.apply_env(env).unwrap();
+    for o in line {
+        s.apply(o).unwrap();
+    }
+    s.finish(format).unwrap();
+    s
+}
+
+/// The defaults are the tool turbolib replaces: nothing folds, no types
+/// are shared, and nothing else that changes bytes applies, in every
+/// format, until an option asks.
+#[test]
+fn the_defaults_change_nothing() {
+    for format in [Format::Coff, Format::Elf, Format::MachO] {
+        let s = read("", &[], format);
+        assert_eq!(s.fold, Fold::None, "{format:?}");
+        assert_eq!(s.precomp, Precomp::None, "{format:?}");
+        assert!(!s.compact);
+        assert_eq!(s.locals, Locals::Keep);
+        assert_eq!(s.pull, Pull::Preserve);
+        assert!(!s.report_odr && !s.extract_whole && !s.strict);
+        assert_eq!(s.inject, None);
+        assert_eq!(s, Settings::default());
+    }
+}
+
+/// `compact`, per format: COFF folds identical copies and shares types;
+/// ELF and Mach-O fold identical copies (no `precomp`: CodeView's), with
+/// the size guard on (Mach-O's default is off). Everything else is the
+/// safe default.
+#[test]
+fn compact_per_format() {
+    assert_eq!(
+        Settings::compact_for(Format::Coff),
+        Compact {
+            fold: Fold::Identical,
+            precomp: Precomp::Library,
+            size_guard: true,
+        }
+    );
+    let unix = Compact {
+        fold: Fold::Identical,
+        precomp: Precomp::None,
+        size_guard: true,
+    };
+    assert_eq!(Settings::compact_for(Format::Elf), unix);
+    // (The `ar` and `libtool` personalities finish as ELF: the same.)
+    assert_eq!(Settings::compact_for(Format::MachO), unix);
+    for format in [Format::Coff, Format::Elf, Format::MachO] {
+        let s = read("", &["compact"], format);
+        let c = Settings::compact_for(format);
+        assert_eq!((s.fold, s.precomp), (c.fold, c.precomp), "{format:?}");
+        assert!(s.size_guard(format), "{format:?}");
+        assert_eq!(s.pull, Pull::Preserve);
+        assert_eq!(s.locals, Locals::Keep);
+        assert_eq!(s.pick, Pick::First);
+        assert_eq!(s.debug_types, DebugTypes::Complete);
+        assert_eq!(s.min_saving, 4096);
+        assert_eq!(s.verify, Verify::Full);
+        assert!(!s.strict && !s.report_odr && !s.extract_whole);
+        // In any case, and from the environment the same.
+        assert_eq!(read("", &["COMPACT"], format), s);
+        assert_eq!(read("--compact", &[], format), s);
+        assert_eq!(read("--Compact", &["compact"], format), s);
+    }
+}
+
+/// A named option wins over what `compact` implies, before or after it,
+/// in `TURBOLIB_OPTIONS` or on the command line.
+#[test]
+fn named_options_win_over_compact() {
+    let c = Format::Coff;
+    let orders: [(&str, &[&str]); 4] = [
+        ("", &["compact", "precomp=none"]),
+        ("", &["precomp=none", "compact"]),
+        ("--precomp=none", &["compact"]),
+        ("--compact", &["precomp=none"]),
+    ];
+    for (env, line) in orders {
+        let s = read(env, line, c);
+        assert_eq!(
+            (s.fold, s.precomp),
+            (Fold::Identical, Precomp::None),
+            "{env:?} {line:?}"
+        );
+    }
+    // `compact fold=none`: off, wherever each is.
+    let orders: [(&str, &[&str]); 4] = [
+        ("", &["compact", "fold=none"]),
+        ("", &["fold=none", "compact"]),
+        ("--fold=none", &["compact"]),
+        ("--compact", &["FOLD=None"]),
+    ];
+    for (env, line) in orders {
+        let s = read(env, line, c);
+        assert_eq!((s.fold, s.precomp), (Fold::None, Precomp::None), "{line:?}");
+        // The size guard is as without options too (it applies only to
+        // folding).
+        assert_eq!(s.size_guard, None);
+        for format in [Format::Elf, Format::MachO] {
+            assert_eq!(read(env, line, format).fold, Fold::None);
+        }
+    }
+    // ... but a named `precomp` still applies: shared types alone.
+    let s = read("", &["compact", "fold=none", "precomp=library"], c);
+    assert_eq!((s.fold, s.precomp), (Fold::None, Precomp::Library));
+    // Other values, and other options, kept as named.
+    let s = read("--compact --precomp=clustered=4", &["fold=select-any"], c);
+    assert_eq!(
+        (s.fold, s.precomp),
+        (Fold::SelectAny, Precomp::Clustered(Some(4)))
+    );
+    let s = read(
+        "",
+        &["compact", "size-guard=off", "verify=links"],
+        Format::MachO,
+    );
+    assert!(!s.size_guard(Format::MachO));
+    assert_eq!(s.verify, Verify::Links);
+    assert_eq!(s.fold, Fold::Identical);
+    let s = read("--size-guard=off", &["compact"], Format::MachO);
+    assert!(!s.size_guard(Format::MachO));
+    // Among named options the command line's still win.
+    let s = read("--compact --precomp=none", &["precomp=library"], c);
+    assert_eq!(s.precomp, Precomp::Library);
+    let s = read("--compact --fold=none", &["fold=identical"], c);
+    assert_eq!((s.fold, s.precomp), (Fold::Identical, Precomp::Library));
 }

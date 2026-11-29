@@ -148,6 +148,7 @@ pub struct Command {
 
 /// turbolib's own long options.
 const TURBOLIB: &[&str] = &[
+    "compact",
     "fold",
     "pick",
     "pull",

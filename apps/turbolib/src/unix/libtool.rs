@@ -562,7 +562,8 @@ fn run_inner(r: &mut Run<'_>, args: &[String]) -> Result<(), Fatal> {
     for o in &c.turbolib {
         settings.apply(o).map_err(err)?;
     }
-    settings.check_supported().map_err(err)?;
+    // (`compact` means the same for ELF and Mach-O.)
+    settings.finish(crate::settings::Format::Elf).map_err(err)?;
     if let Some(n) = settings.threads {
         turbonop_par::set_threads(n);
     }

@@ -8,6 +8,8 @@
 
 use turbonop_global_alloc as _;
 
+#[cfg(test)]
+mod defaults;
 mod guard;
 mod msvc;
 mod output;
@@ -264,7 +266,7 @@ fn print_summary(s: &Summary) {
     );
     println!();
     println!(
-        "Conservative default (identical, pull=preserve, locals=keep, precomp=library): saves {} of {} ({})",
+        "compact (identical, pull=preserve, locals=keep, precomp=library): saves {} of {} ({})",
         size(s.saved),
         size(s.size),
         percent(s.saved, s.size)

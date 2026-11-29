@@ -25,3 +25,11 @@ lld-link, from the sources beside it:
   constants; `link-retarget`: a relocation of shared_all sent to a
   function of the same code). `image::tests::equiv` changes the folded
   programs as faults could and checks that compare-images catches each.
+- `defaults/`, built by `tools/turbolib/defaults/build.sh` (g++ and
+  clang++ in Linux; GNU ar and ranlib 2.46) and `build.cmd` (cl 14.52,
+  clang-cl and clang++ of LLVM 24; lib.exe 14.52 `/Brepro`, llvm-lib,
+  llvm-ar, llvm-ranlib, llvm-libtool-darwin): objects of
+  `tools/turbolib/defaults`' sources for COFF (`coff/`), ELF (`elf/`),
+  and Mach-O (`macho/`), and the archives the real tools made of them, by
+  the commands of `archives.txt`. `defaults.rs` (the defaults test) makes
+  each again with turbolib, without options, and compares the bytes.

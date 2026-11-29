@@ -960,6 +960,46 @@ fn check_member(
         );
     }
     let synthesized = anchored(rc, facts);
+    // Each COMDAT of a synthesized member it anchors is one it had (by its
+    // key; under select-any, a copy of its name): a link that loads that
+    // member through this one gets no COMDAT this one didn't bring. (A
+    // partial fold, `--max-members`, leaves the copies of a group's other
+    // members where they were; a member holding two sets' groups would
+    // fail here.) Local units copied under `--locals` are the copies'
+    // own, checked with them.
+    {
+        let select_any = facts.options.fold == Fold::SelectAny;
+        let had: Set<u128> = oc
+            .units
+            .iter()
+            .flat_map(|u| {
+                [
+                    u.key,
+                    if select_any {
+                        name_key(u, oc.environment)
+                    } else {
+                        u.key
+                    },
+                ]
+            })
+            .collect();
+        for &s in &synthesized {
+            let Body::Coff(sc) = &r.members[s].body else {
+                continue;
+            };
+            for u in sc.units.iter().filter(|u| !u.local) {
+                rep.checked("synthesized members' COMDATs each anchoring member had", 1);
+                let ok = had.contains(&u.key)
+                    || (select_any && had.contains(&name_key(u, sc.environment)));
+                if !ok {
+                    rep.fail(
+                        "synthesized members' COMDATs a member anchoring them didn't have",
+                        || format!("{}: {} (in {})", name(), show(u.leader), r.name(s)),
+                    );
+                }
+            }
+        }
+    }
     // COMDATs kept and lost.
     let kept: Set<u128> = rc.units.iter().map(|u| u.id).collect();
     let had: Set<u128> = oc.units.iter().map(|u| u.id).collect();

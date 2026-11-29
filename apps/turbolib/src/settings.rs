@@ -22,6 +22,7 @@
 //! | `extract-whole` | `/EXTRACT` re-inlines folded units |
 //! | `verify` | `full` (or `on`, or no value), `links`, `off`: check the folded library before it replaces the output, in full or its names and links alone |
 //! | `strict` | a fold that fails is an error, not the unfolded library (for testing) |
+//! | `max-members` | `<p>%` (of the library's members), `<p>%:<floor>` (and at least `<floor>`), `<p>%:<floor>:<cap>` (and at most `<cap>`), `<n>`, `none`: at most so many COFF synthesized members, the groups of the others folded partially or not at all (`none`, the default: one member for each set of members) |
 //! | `size-guard` | `on`, `off`: write the unfolded library if the folded one wouldn't be smaller (on by default, but for Mach-O without `compact`) |
 //! | `inject-failure` | `panic`, `verify`, `layout`: make folding fail, to test the fallback |
 //!
@@ -147,6 +148,9 @@ pub struct Settings {
     /// `min-saving=<bytes>`: a COFF synthesized member is made only if it
     /// saves at least this many bytes (`turbonop_fold::rewrite::Options`).
     pub min_saving: u64,
+    /// `max-members=<p>%[:<floor>[:<cap>]]|<n>|none`: at most so many COFF synthesized
+    /// members (`turbonop_fold::rewrite::budget`); `None` by default.
+    pub max_members: Option<turbonop_fold::rewrite::budget::MaxMembers>,
     /// Check the folded library (`turbonop_verify`) before it is put in
     /// place, and write the unfolded one if the check fails.
     pub verify: Verify,
@@ -162,7 +166,16 @@ pub struct Settings {
     named_fold: bool,
     /// Whether an option named `precomp`.
     named_precomp: bool,
+    /// Whether an option named `max-members`.
+    named_max_members: bool,
 }
+
+/// The member budget `compact` implies for COFF (see
+/// [`Settings::compact_for`]): none yet, so `compact` makes one
+/// synthesized member for each set of members, as before. Setting it
+/// (`Some(MaxMembers::Percent { .. })`) makes `compact` fold to that budget
+/// wherever no `max-members` is named.
+pub const COMPACT_MAX_MEMBERS: Option<turbonop_fold::rewrite::budget::MaxMembers> = None;
 
 /// What `compact` sets, for one format ([`Settings::compact_for`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +183,8 @@ pub struct Compact {
     pub fold: Fold,
     pub precomp: Precomp,
     pub size_guard: bool,
+    /// `max-members` (COFF's only; [`COMPACT_MAX_MEMBERS`]).
+    pub max_members: Option<turbonop_fold::rewrite::budget::MaxMembers>,
 }
 
 /// `verify`: how the folded library is checked before it is put in place
@@ -212,12 +227,14 @@ impl Default for Settings {
             extract_whole: false,
             report_odr: false,
             min_saving: turbonop_fold::rewrite::MIN_SAVING,
+            max_members: None,
             verify: Verify::Full,
             strict: false,
             size_guard: None,
             inject: None,
             named_fold: false,
             named_precomp: false,
+            named_max_members: false,
         }
     }
 }
@@ -270,6 +287,33 @@ impl Settings {
             ("extract-whole", None) => self.extract_whole = true,
             ("report", Some("odr")) => self.report_odr = true,
             ("min-saving", Some(v)) => self.min_saving = v.parse().map_err(|_| bad())?,
+            ("max-members", Some("none")) => {
+                self.max_members = None;
+                self.named_max_members = true;
+            }
+            ("max-members", Some(v)) => {
+                self.named_max_members = true;
+                use turbonop_fold::rewrite::budget::MaxMembers;
+                let mut parts = v.split(':');
+                let first = parts.next().unwrap_or_default();
+                let number = |w: Option<&str>| -> Result<Option<u64>, String> {
+                    w.map(|w| w.parse().map_err(|_| bad())).transpose()
+                };
+                let floor = number(parts.next())?;
+                let cap = number(parts.next())?;
+                if parts.next().is_some() {
+                    return Err(bad());
+                }
+                self.max_members = Some(match first.strip_suffix('%') {
+                    Some(p) => MaxMembers::Percent {
+                        percent: p.parse().map_err(|_| bad())?,
+                        floor: floor.unwrap_or(0),
+                        cap,
+                    },
+                    None if floor.is_none() => MaxMembers::Count(first.parse().map_err(|_| bad())?),
+                    None => return Err(bad()),
+                });
+            }
             ("verify", None | Some("on" | "full")) => self.verify = Verify::Full,
             ("verify", Some("links")) => self.verify = Verify::Links,
             ("verify", Some("off")) => self.verify = Verify::Off,
@@ -325,6 +369,10 @@ impl Settings {
                 Format::Elf | Format::MachO => Precomp::None,
             },
             size_guard: true,
+            max_members: match format {
+                Format::Coff => COMPACT_MAX_MEMBERS,
+                Format::Elf | Format::MachO => None,
+            },
         }
     }
 
@@ -333,7 +381,7 @@ impl Settings {
     /// whose libraries are of `format` (`Format::Elf` for the `ar` and
     /// `libtool` personalities: `compact` means the same for ELF and
     /// Mach-O). `compact` sets what no option named: `fold`, then, if
-    /// something folds, `precomp` and `size-guard`. Then the modes asked
+    /// something folds, `precomp`, `size-guard`, and `max-members`. Then the modes asked
     /// for that turbolib can't do yet are an error (none, now).
     pub fn finish(&mut self, format: Format) -> Result<(), String> {
         if self.compact {
@@ -346,6 +394,9 @@ impl Settings {
                     self.precomp = c.precomp;
                 }
                 self.size_guard.get_or_insert(c.size_guard);
+                if !self.named_max_members {
+                    self.max_members = c.max_members;
+                }
             }
         }
         Ok(())

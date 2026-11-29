@@ -35,6 +35,7 @@ pub(crate) const RELAXED: Options = Options {
     pull: Pull::Relaxed,
     weak_externals: false,
     min_saving: 0,
+    max_members: None,
     fold: crate::rewrite::Fold::Identical,
     locals: crate::rewrite::Locals::Keep,
     odr: false,

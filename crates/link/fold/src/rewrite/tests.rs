@@ -56,6 +56,7 @@ const RELAXED: Options = Options {
     pull: Pull::Relaxed,
     weak_externals: false,
     min_saving: 0,
+    max_members: None,
     fold: crate::rewrite::Fold::Identical,
     locals: crate::rewrite::Locals::Keep,
     odr: false,
@@ -65,6 +66,7 @@ const PRESERVE: Options = Options {
     pull: Pull::Preserve,
     weak_externals: false,
     min_saving: 0,
+    max_members: None,
     fold: crate::rewrite::Fold::Identical,
     locals: crate::rewrite::Locals::Keep,
     odr: false,
@@ -623,4 +625,175 @@ fn passed_through_members_are_unchanged() {
     assert_eq!(&*out.members[0].data, import.data);
     assert_eq!(&*out.members[2].data, &ltcg[..]);
     assert!(out.report.groups > 0);
+}
+
+/// `--max-members`: on every fixture set, in both modes, at each limit,
+/// at most that many synthesized members are made; each holds only
+/// COMDATs that every member anchoring it defined before (so a link that
+/// loads it through any of them gets nothing that member didn't bring);
+/// every name is still defined; and a member that anchors no synthesized
+/// member defining a name it defined keeps its own copy. Some fixtures
+/// fold partially (some copies kept) at the small limits.
+#[test]
+fn max_members_folds_only_within_the_givers() {
+    use super::budget::MaxMembers;
+    const ANCHOR: &[u8] = b"__turbolib$anchor$";
+    let mut partial = 0;
+    let mut checked = 0;
+    for set in fixture_sets() {
+        let i = set_inputs(&set);
+        let datas: Vec<&[u8]> = i.iter().map(|x| x.data).collect();
+        let before = defined(&datas);
+        for options in [PRESERVE, RELAXED] {
+            let unlimited = rewrite(&i, options).report.synthesized;
+            for limit in [0, 1, 2, 3, 100] {
+                let out = rewrite(
+                    &i,
+                    Options {
+                        max_members: Some(MaxMembers::Count(limit)),
+                        ..options
+                    },
+                );
+                let name = String::from_utf8_lossy(&set[0].0).into_owned();
+                let synthesized: Vec<&OutputMember<'_>> =
+                    out.members.iter().filter(|m| m.synthesized).collect();
+                assert!(synthesized.len() as u64 <= limit, "{name} {limit}");
+                assert!(synthesized.len() as u64 <= unlimited.max(limit), "{name}");
+                let b = out.report.budget.expect("a budget's report");
+                partial += b.kept_copies;
+                // Each synthesized member's anchor and the names it defines.
+                let mut held: Vec<(Vec<u8>, Vec<Vec<u8>>)> = Vec::new();
+                for s in &synthesized {
+                    let file = s.file();
+                    let o = object(&file);
+                    let defs: Vec<&[u8]> = o
+                        .symbols
+                        .iter()
+                        .filter(|y| y.is_external() && y.section != SectionNumber::Undefined)
+                        .map(|y| y.name.as_bytes())
+                        .collect();
+                    let anchor = *defs.iter().find(|n| n.starts_with(ANCHOR)).unwrap();
+                    let mut anchored = 0;
+                    for m in out.members.iter().filter(|m| !m.synthesized) {
+                        if !undefined(&m.file()).contains(anchor) {
+                            continue;
+                        }
+                        anchored += 1;
+                        let k = i.iter().position(|x| x.name == &*m.name).unwrap();
+                        for d in defs.iter().filter(|n| !n.starts_with(b"__turbolib$")) {
+                            assert!(
+                                before.get(*d).is_some_and(|v| v.contains(&k)),
+                                "{name} {limit}: {} anchors a member defining {} it didn't",
+                                String::from_utf8_lossy(&m.name),
+                                String::from_utf8_lossy(d)
+                            );
+                        }
+                    }
+                    assert!(anchored >= 2, "{name} {limit}: {anchored} givers");
+                    held.push((anchor.to_vec(), defs.iter().map(|d| d.to_vec()).collect()));
+                }
+                // Each name a member defined: defined by it still, or by a
+                // synthesized member it anchors.
+                for m in out.members.iter().filter(|m| !m.synthesized) {
+                    let k = i.iter().position(|x| x.name == &*m.name).unwrap();
+                    let file = m.file();
+                    let own = defined(&[&file]);
+                    let refs = undefined(&file);
+                    for (n, v) in &before {
+                        if !v.contains(&k) || own.contains_key(n) {
+                            continue;
+                        }
+                        assert!(
+                            held.iter().any(|(a, d)| refs.contains(a) && d.contains(n)),
+                            "{name} {limit}: {} lost {}",
+                            String::from_utf8_lossy(&m.name),
+                            String::from_utf8_lossy(n)
+                        );
+                    }
+                }
+                let after = defined(
+                    &out.members
+                        .iter()
+                        .map(|m| m.file().into_owned())
+                        .collect::<Vec<_>>()
+                        .iter()
+                        .map(Vec::as_slice)
+                        .collect::<Vec<_>>(),
+                );
+                for n in before.keys() {
+                    assert!(after.contains_key(n), "{name} {limit}");
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 40, "{checked}");
+    assert!(partial > 0, "no fixture folded partially");
+}
+
+/// `--max-members`'s percentage form on the fixtures: 0% folds nothing
+/// (the members are the inputs); a cap above the library's candidate sets
+/// leaves room unused (no more members than sets, none made twice); and
+/// each setting gives the same bytes on one thread and on all of them.
+#[test]
+fn max_members_by_percentage() {
+    use super::budget::MaxMembers;
+    let pct = |percent, floor, cap| {
+        Some(MaxMembers::Percent {
+            percent,
+            floor,
+            cap,
+        })
+    };
+    let mut roomy = 0;
+    for set in fixture_sets() {
+        let i = set_inputs(&set);
+        for options in [PRESERVE, RELAXED] {
+            let with = |max_members| {
+                rewrite(
+                    &i,
+                    Options {
+                        max_members,
+                        ..options
+                    },
+                )
+            };
+            // 0%: nothing.
+            let none = with(pct(0, 0, None));
+            assert_eq!(none.report.synthesized, 0);
+            assert_eq!(none.report.copies_removed, 0);
+            for (o, x) in none.members.iter().zip(&i) {
+                assert_eq!(&*o.file(), x.data);
+            }
+            // Far more room than sets: every member chosen is a set's,
+            // and there are no more of them than sets.
+            let big = with(pct(10_000, 0, None));
+            let b = big.report.budget.unwrap();
+            assert!(b.limit > b.before);
+            assert!(b.chosen <= b.before.max(b.candidates));
+            assert!(big.report.synthesized <= b.limit);
+            if b.before > 0 {
+                roomy += 1;
+            }
+            // The same bytes on one thread as on all.
+            for m in [
+                pct(5, 0, None),
+                pct(5, 1, None),
+                pct(50, 2, Some(1)),
+                pct(200, 4, None),
+            ] {
+                turbonop_par::set_limit(1);
+                let one = with(m);
+                turbonop_par::set_limit(0);
+                let all = with(m);
+                assert_eq!(one.members.len(), all.members.len());
+                for (x, y) in one.members.iter().zip(&all.members) {
+                    assert_eq!(x.name, y.name);
+                    assert_eq!(x.file(), y.file());
+                }
+                assert!(all.report.synthesized <= m.unwrap().limit(i.len()) as u64);
+            }
+        }
+    }
+    assert!(roomy > 4, "{roomy}");
 }

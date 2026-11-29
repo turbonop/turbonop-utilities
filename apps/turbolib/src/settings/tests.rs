@@ -16,6 +16,7 @@ fn options_in_any_case() {
         "extract-whole",
         "report=ODR",
         "Min-Saving=1024",
+        "Max-Members=25%:16",
         "verify=OFF",
         "strict",
         "Size-Guard=OFF",
@@ -39,17 +40,64 @@ fn options_in_any_case() {
             extract_whole: true,
             report_odr: true,
             min_saving: 1024,
+            max_members: Some(turbonop_fold::rewrite::budget::MaxMembers::Percent {
+                percent: 25,
+                floor: 16,
+                cap: None,
+            }),
             verify: Verify::Off,
             strict: true,
             size_guard: Some(false),
             inject: Some(Inject::Panic),
             named_fold: true,
             named_precomp: true,
+            named_max_members: true,
         }
     );
     s.apply("verify").unwrap();
     assert_eq!(s.verify, Verify::Full);
     assert_eq!(Settings::default().verify, Verify::Full);
+}
+
+/// `max-members`: a count, a percentage of the library's members, or
+/// `none` (the default); anything else is refused.
+#[test]
+fn max_members() {
+    use turbonop_fold::rewrite::budget::MaxMembers;
+    let pct = |percent, floor, cap| MaxMembers::Percent {
+        percent,
+        floor,
+        cap,
+    };
+    assert_eq!(Settings::default().max_members, None);
+    let mut s = Settings::default();
+    for (o, want) in [
+        ("max-members=200", Some(MaxMembers::Count(200))),
+        ("max-members=0", Some(MaxMembers::Count(0))),
+        ("MAX-MEMBERS=50%", Some(pct(50, 0, None))),
+        ("max-members=50%:16", Some(pct(50, 16, None))),
+        ("max-members=5%:4:200", Some(pct(5, 4, Some(200)))),
+        ("max-members=0%", Some(pct(0, 0, None))),
+        ("max-members=None", None),
+    ] {
+        s.apply(o).unwrap();
+        assert_eq!(s.max_members, want, "{o}");
+    }
+    for o in [
+        "max-members",
+        "max-members=",
+        "max-members=x",
+        "max-members=-1",
+        "max-members=%",
+        "max-members=20:5",
+        "max-members=5%:x",
+        "max-members=5%:1:2:3",
+        "max-members=5%::3",
+    ] {
+        assert!(s.apply(o).is_err(), "{o}");
+    }
+    s.apply_env("--max-members=10% --max-members=7").unwrap();
+    assert_eq!(s.max_members, Some(MaxMembers::Count(7)));
 }
 
 /// `verify`'s spellings: the full check by default and under every name it
@@ -224,12 +272,14 @@ fn compact_per_format() {
             fold: Fold::Identical,
             precomp: Precomp::Library,
             size_guard: true,
+            max_members: COMPACT_MAX_MEMBERS,
         }
     );
     let unix = Compact {
         fold: Fold::Identical,
         precomp: Precomp::None,
         size_guard: true,
+        max_members: None,
     };
     assert_eq!(Settings::compact_for(Format::Elf), unix);
     // (The `ar` and `libtool` personalities finish as ELF: the same.)
@@ -244,6 +294,7 @@ fn compact_per_format() {
         assert_eq!(s.pick, Pick::First);
         assert_eq!(s.debug_types, DebugTypes::Complete);
         assert_eq!(s.min_saving, 4096);
+        assert_eq!(s.max_members, c.max_members, "{format:?}");
         assert_eq!(s.verify, Verify::Full);
         assert!(!s.strict && !s.report_odr && !s.extract_whole);
         // In any case, and from the environment the same.
@@ -313,4 +364,35 @@ fn named_options_win_over_compact() {
     assert_eq!(s.precomp, Precomp::Library);
     let s = read("--compact --fold=none", &["fold=identical"], c);
     assert_eq!((s.fold, s.precomp), (Fold::Identical, Precomp::Library));
+}
+
+/// `compact`'s member budget ([`COMPACT_MAX_MEMBERS`], none for now) is
+/// what no `max-members` names: a named one wins, `none` included,
+/// wherever each is given.
+#[test]
+fn a_named_member_budget_wins_over_compact() {
+    use turbonop_fold::rewrite::budget::MaxMembers;
+    let c = Format::Coff;
+    assert_eq!(read("", &["compact"], c).max_members, COMPACT_MAX_MEMBERS);
+    let pct = Some(MaxMembers::Percent {
+        percent: 50,
+        floor: 0,
+        cap: None,
+    });
+    for (env, line) in [
+        ("", &["compact", "max-members=50%"][..]),
+        ("", &["max-members=50%", "compact"]),
+        ("--max-members=50%", &["compact"]),
+        ("--compact", &["max-members=50%"]),
+    ] {
+        assert_eq!(read(env, line, c).max_members, pct, "{env:?} {line:?}");
+    }
+    let mut s = Settings::default();
+    s.apply("max-members=none").unwrap();
+    s.apply("compact").unwrap();
+    s.finish(c).unwrap();
+    assert_eq!(s.max_members, None);
+    assert!(s.named_max_members);
+    // Folding nothing, compact implies no budget either.
+    assert_eq!(read("", &["compact", "fold=none"], c).max_members, None);
 }

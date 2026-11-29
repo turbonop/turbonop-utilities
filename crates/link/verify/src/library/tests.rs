@@ -160,6 +160,22 @@ fn fails(report: &Report, want: &[&str]) {
 const SHARED_ADD: &[u8] = b"?shared_add@@YAHHH@Z";
 const TWICE: &[u8] = b"??$twice@H@@YAHH@Z";
 const ANCHOR: &[u8] = b"__turbolib$anchor$0";
+/// The anchor of the synthesized member for a.obj and b.obj alone (which
+/// alone hold `twice<int>`).
+const ANCHOR_AB: &[u8] = b"__turbolib$anchor$ab";
+
+/// `data` with one more undefined reference, to `anchor`.
+fn anchoring(data: &[u8], anchor: &[u8]) -> Vec<u8> {
+    let mut o = Object::parse(data).unwrap().into_owned();
+    o.push_symbol(Symbol::new(
+        anchor.to_vec(),
+        0,
+        SectionNumber::Undefined,
+        0,
+        storage_class::EXTERNAL,
+    ));
+    o.write().unwrap()
+}
 
 /// The sections of `leader`'s unit in `o`: its section, then its
 /// associative sections (transitively), in section order.
@@ -329,10 +345,33 @@ fn find(members: &[(Vec<u8>, Vec<u8>)], name: &[u8]) -> usize {
     members.iter().position(|(n, _)| n == name).unwrap()
 }
 
-/// The fixture's members with `shared_add` and `twice<int>` folded out of
-/// a.obj, b.obj, and c.obj into one synthesized member, every leader left
+/// The fixture's members with `shared_add` folded out of a.obj, b.obj,
+/// and c.obj into one synthesized member, and `twice<int>` out of a.obj
+/// and b.obj (which alone hold it) into another, every leader left
 /// undefined (`--pull=relaxed`'s rewriting).
 fn folded() -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut m = members();
+    let c = find(&m, b"c.obj");
+    let b = find(&m, b"b.obj");
+    let s = synthesized(&m[b].1, &[SHARED_ADD], false, ANCHOR);
+    let t = synthesized(&m[b].1, &[TWICE], false, ANCHOR_AB);
+    for name in [&b"a.obj"[..], b"b.obj"] {
+        let i = find(&m, name);
+        m[i].1 = anchoring(
+            &without(&m[i].1, &[SHARED_ADD, TWICE], false, Some(ANCHOR)),
+            ANCHOR_AB,
+        );
+    }
+    m[c].1 = without(&m[c].1, &[SHARED_ADD], false, Some(ANCHOR));
+    m.push((b"turbolib-0.obj".to_vec(), s));
+    m.push((b"turbolib-ab.obj".to_vec(), t));
+    m
+}
+
+/// The fold with both COMDATs in one synthesized member, which c.obj
+/// anchors though it never held `twice<int>`: a merge of two members'
+/// sets, which a link loading c.obj alone would get `twice<int>` from.
+fn merged() -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut m = members();
     let c = find(&m, b"c.obj");
     let b = find(&m, b"b.obj");
@@ -344,6 +383,46 @@ fn folded() -> Vec<(Vec<u8>, Vec<u8>)> {
     m[c].1 = without(&m[c].1, &[SHARED_ADD], false, Some(ANCHOR));
     m.push((b"turbolib-0.obj".to_vec(), s));
     m
+}
+
+/// A partial fold, as `--max-members` makes: `shared_add` folded out of
+/// a.obj and b.obj only, c.obj keeping its copy as it was.
+fn partially_folded() -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut m = members();
+    let b = find(&m, b"b.obj");
+    let s = synthesized(&m[b].1, &[SHARED_ADD, TWICE], false, ANCHOR);
+    for name in [&b"a.obj"[..], b"b.obj"] {
+        let i = find(&m, name);
+        m[i].1 = without(&m[i].1, &[SHARED_ADD, TWICE], false, Some(ANCHOR));
+    }
+    m.push((b"turbolib-0.obj".to_vec(), s));
+    m
+}
+
+#[test]
+fn a_merge_of_two_sets_is_caught_and_a_partial_fold_passes() {
+    let lib = fixture("verify.lib");
+    for pull in [Pull::Relaxed, Pull::Preserve] {
+        let r = verify_with(&lib, &archive(&merged(), None), pull);
+        fails(
+            &r,
+            &["synthesized members' COMDATs a member anchoring them didn't have"],
+        );
+        let f = r
+            .finding(
+                crate::report::Severity::Failure,
+                "synthesized members' COMDATs a member anchoring them didn't have",
+            )
+            .unwrap();
+        assert_eq!(f.count, 1, "{}", r.text());
+        let r = verify_with(&lib, &archive(&partially_folded(), None), pull);
+        fails(&r, &[]);
+        assert_eq!(r.checked_count("COMDATs moved out of original members"), 4);
+        assert_eq!(
+            r.checked_count("synthesized members' COMDATs each anchoring member had"),
+            4
+        );
+    }
 }
 
 /// The same fold under `--pull=preserve`: c.obj, the definer the index
@@ -380,7 +459,7 @@ fn a_correct_fold_passes_and_definers_without_side_effects_may_move() {
     let ours = archive(&folded(), None);
     let r = verify_with(&lib, &ours, Pull::Relaxed);
     fails(&r, &[]);
-    assert_eq!(r.checked_count("synthesized members"), 1);
+    assert_eq!(r.checked_count("synthesized members"), 2);
     assert_eq!(r.checked_count("COMDATs moved out of original members"), 5);
     assert!(
         r.finding(
@@ -470,6 +549,7 @@ fn a_changed_copy_is_caught() {
         &[
             "moved COMDATs that no synthesized member holds (in their environment)",
             "synthesized COMDATs that match no original copy (in their environment)",
+            "synthesized members' COMDATs a member anchoring them didn't have",
         ],
     );
 }
@@ -542,6 +622,7 @@ fn another_selection_is_caught() {
             "moved COMDATs that no synthesized member holds (in their environment)",
             "symbols no longer defined with their kind",
             "synthesized COMDATs that match no original copy (in their environment)",
+            "synthesized members' COMDATs a member anchoring them didn't have",
         ],
     );
 }
@@ -790,22 +871,28 @@ fn engine_index(members: &[(Vec<u8>, Vec<u8>)]) -> Vec<(Vec<u8>, usize)> {
     out
 }
 
-/// The engine's fold: `shared_add` and `twice<int>` out of a.obj, b.obj,
-/// and c.obj into one synthesized member, first in the archive, each
-/// leader left an alias of `default`.
+/// The engine's fold: `shared_add` out of a.obj, b.obj, and c.obj into one
+/// synthesized member, and `twice<int>` out of a.obj and b.obj into
+/// another, first in the archive, each leader left an alias of `default`.
 fn folded_with_aliases(default: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut m = members();
     let b = find(&m, b"b.obj");
     let c = find(&m, b"c.obj");
-    let mut s = synthesized(&m[b].1, &[SHARED_ADD, TWICE], false, ANCHOR);
+    let mut s = synthesized(&m[b].1, &[SHARED_ADD], false, ANCHOR);
+    let mut t = synthesized(&m[b].1, &[TWICE], false, ANCHOR_AB);
     if default == LEGACY_ALIAS_DEFAULT {
         s = with_legacy_alias_default(&s);
+        t = with_legacy_alias_default(&t);
     }
     for name in [&b"a.obj"[..], b"b.obj"] {
         let i = find(&m, name);
-        m[i].1 = aliased(&m[i].1, &[SHARED_ADD, TWICE], default, ANCHOR);
+        m[i].1 = anchoring(
+            &aliased(&m[i].1, &[SHARED_ADD, TWICE], default, ANCHOR),
+            ANCHOR_AB,
+        );
     }
     m[c].1 = aliased(&m[c].1, &[SHARED_ADD], default, ANCHOR);
+    m.insert(0, (b"turbolib-ab.obj".to_vec(), t));
     m.insert(0, (b"turbolib-0.obj".to_vec(), s));
     m
 }

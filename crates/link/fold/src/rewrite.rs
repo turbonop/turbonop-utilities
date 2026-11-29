@@ -45,6 +45,7 @@
 //! [`Locals::Copy`], units that reach internal-linkage symbols fold with
 //! copies of what they reach ([`locals`]).
 
+pub mod budget;
 mod cost;
 pub mod debug;
 pub mod locals;
@@ -181,6 +182,11 @@ pub struct Options {
     /// the library costs more in each program's PDB than it saves. 0 makes
     /// every one, even one that makes the library larger.
     pub min_saving: u64,
+    /// At most this many synthesized members (`--max-members`), each
+    /// group folded, where its own set's member isn't chosen, into the
+    /// member of a subset of its set ([`budget`]). `None`: one member for
+    /// each set.
+    pub max_members: Option<budget::MaxMembers>,
 }
 
 /// The default [`Options::min_saving`]: one PDB block.
@@ -259,6 +265,10 @@ pub enum Unfoldable {
     /// Its synthesized member would save less than `--min-saving` bytes
     /// (see [`Options::min_saving`]).
     SmallMember,
+    /// No synthesized member chosen under `--max-members` fits its copies'
+    /// members (see [`budget`]); or, for the copies a partial fold keeps,
+    /// its members aren't in the member chosen.
+    Budget,
 }
 
 impl Unfoldable {
@@ -303,6 +313,7 @@ impl Unfoldable {
             Unfoldable::SmallMember => {
                 "its synthesized member would save too little, net (--min-saving)"
             }
+            Unfoldable::Budget => "no synthesized member chosen holds it (--max-members)",
         }
     }
 }
@@ -407,6 +418,8 @@ pub struct Report {
     pub locals: LocalsReport,
     /// Names whose definitions differ (`--report odr`).
     pub odr: Vec<OdrFinding>,
+    /// What `--max-members` chose ([`budget`]).
+    pub budget: Option<budget::Stats>,
 }
 
 /// `SAME_SIZE` or `EXACT_MATCH` copies of one name that disagree.
@@ -553,7 +566,8 @@ impl Needs {
             clustered: matches!(options.precomp, Precomp::Clustered { .. }),
             references: matches!(options.fold, Fold::SelectAny(_))
                 && options.pull == Pull::Preserve,
-            accounting: options.min_saving > 0 && options.fold != Fold::None,
+            accounting: (options.min_saving > 0 || options.max_members.is_some())
+                && options.fold != Fold::None,
             keep: false,
         }
     }
@@ -935,6 +949,31 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
     // What deciding needed, let go before the members are made.
     drop((first_definer, one_code, one_key, groups, copies, named));
     drop(defs);
+    // --max-members: the members chosen, the groups in them (some
+    // partially), and the groups none fits, unfolded.
+    let mut pending = pending;
+    if let Some(max) = options.max_members
+        && options.fold != Fold::None
+    {
+        let limit = max.limit(inputs.len());
+        let min = i64::try_from(options.min_saving).unwrap_or(i64::MAX);
+        let (s, p, unfolded, stats) = budget::choose(&parsed, synths, pending, limit, min);
+        synths = s;
+        pending = p;
+        let unit = |(m, u): (usize, usize)| &parsed[m].facts.units[u];
+        for g in &unfolded {
+            let n = g.removed.len() as u64 + u64::from(g.renamed);
+            *report.not_folded.entry(Unfoldable::Budget).or_default() += n;
+            *report
+                .not_folded_bytes
+                .entry(Unfoldable::Budget)
+                .or_default() += unit(g.survivor).size * n.saturating_sub(1);
+        }
+        if stats.kept_copies > 0 {
+            *report.not_folded.entry(Unfoldable::Budget).or_default() += stats.kept_copies;
+        }
+        report.budget = Some(stats);
+    }
     for s in &mut synths {
         s.units.sort_unstable();
     }

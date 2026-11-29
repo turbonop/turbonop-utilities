@@ -52,7 +52,7 @@
 
 use super::tables::Kind;
 use super::units::{Facts, Unit};
-use super::{Parsed, Pending, Synth, alias_default, renamed};
+use super::{Parsed, Pending, Synth, alias_default, renamed as renamed_name};
 use turbonop_coff::{Object, Style};
 
 /// An archive member's header.
@@ -184,6 +184,41 @@ pub(super) fn member_most(len: u64, name: u64, long_names: bool) -> u64 {
     len + (len & 1) + ARCHIVE_HEADER + names + index
 }
 
+/// What removing member `m`'s copy `u` saves in its member, and adds to
+/// it (a renamed copy's default under `renamed`): the copy's part of
+/// [`Bounds`], without the giver's own costs or the member's.
+pub(super) fn copy(parsed: &[Parsed<'_>], m: usize, u: usize, renamed: bool) -> Bounds {
+    let mut b = Bounds::default();
+    let mb = &parsed[m].bytes;
+    let x = &parsed[m].facts.units[u];
+    let ub = &x.bytes;
+    let stride = mb.stride as i64;
+    let own = (ub.sections + ub.statics) as i64;
+    let chks = 8 * i64::from(ub.section_count);
+    b.saved_least +=
+        own + if mb.llvm { 0 } else { ub.long_names as i64 } + if mb.chks64 { chks } else { 0 };
+    b.saved_most += own + ub.long_names as i64 + chks;
+    // Each external stays, with one auxiliary record.
+    let externals = x.externals.len() as i64;
+    let aux = stride * (externals - i64::from(ub.external_aux));
+    b.givers_most += aux;
+    b.givers_least += aux;
+    for n in &x.externals {
+        if renamed {
+            // The renamed default's record and name.
+            let name = long(&renamed_name(n)) as i64;
+            b.givers_most += stride + name;
+            b.givers_least += stride + if mb.llvm { 0 } else { name };
+        } else {
+            // The plain undefined record, of the same name.
+            let name = long(n) as i64;
+            b.givers_most += stride + if mb.llvm { 0 } else { name };
+            b.givers_least += stride + if mb.llvm { 0 } else { name };
+        }
+    }
+    b
+}
+
 /// The bounds of synthesized member `s`, of the groups `pending`.
 pub(super) fn bounds<'p>(
     s: &Synth,
@@ -194,34 +229,11 @@ pub(super) fn bounds<'p>(
     let unit = |m: usize, u: usize| -> &Unit<'_> { &parsed[m].facts.units[u] };
     for p in pending {
         for &(m, u) in &p.removed {
-            let mb = &parsed[m].bytes;
-            let x = unit(m, u);
-            let ub = &x.bytes;
-            let stride = mb.stride as i64;
-            let own = (ub.sections + ub.statics) as i64;
-            let chks = 8 * i64::from(ub.section_count);
-            b.saved_least += own
-                + if mb.llvm { 0 } else { ub.long_names as i64 }
-                + if mb.chks64 { chks } else { 0 };
-            b.saved_most += own + ub.long_names as i64 + chks;
-            // Each external stays, with one auxiliary record.
-            let externals = x.externals.len() as i64;
-            let aux = stride * (externals - i64::from(ub.external_aux));
-            b.givers_most += aux;
-            b.givers_least += aux;
-            for n in &x.externals {
-                if p.renamed {
-                    // The renamed default's record and name.
-                    let name = long(&renamed(n)) as i64;
-                    b.givers_most += stride + name;
-                    b.givers_least += stride + if mb.llvm { 0 } else { name };
-                } else {
-                    // The plain undefined record, of the same name.
-                    let name = long(n) as i64;
-                    b.givers_most += stride + if mb.llvm { 0 } else { name };
-                    b.givers_least += stride + if mb.llvm { 0 } else { name };
-                }
-            }
+            let c = copy(parsed, m, u, p.renamed);
+            b.saved_least += c.saved_least;
+            b.saved_most += c.saved_most;
+            b.givers_most += c.givers_most;
+            b.givers_least += c.givers_least;
         }
     }
     for &g in &s.givers {

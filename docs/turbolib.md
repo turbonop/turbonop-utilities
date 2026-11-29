@@ -4720,8 +4720,267 @@ Profiling: without administrator rights, `tools/turbolib/sample.py`
 (suspends each thread, walks its stack with dbghelp, names frames from
 the PDB) worked, but on a machine at 100% CPU it got too few samples to
 rank functions (a few hundred per run); its leaf samples showed parsing
-(`Object::parse`), copying, and `NtWriteFile` on top. Profile again on a
-quiet machine.
+(`Object::parse`), copying, and `NtWriteFile` on top. The profile on a
+quiet machine follows.
+
+**Speed on a 16-core Threadripper (2026-11-28).** A quiet machine at
+last: a Threadripper 1950X (16 cores, 32 threads, 2017), 128 GB, NVMe,
+Windows with Defender's real-time scanning on (as for every tool), and
+nothing else running. Two Debug `/Z7` builds of LLVM, clang, and lld with
+`lib.exe`: `build-base`, with precompiled headers, and the same without
+them (`CMAKE_DISABLE_PRECOMPILE_HEADERS=ON`), each with 273 libraries. Each
+archiver ran on the build's own command lines (`perflib.py`, in job objects,
+so `lib.exe`'s `link.exe` counts), with the inputs in the file cache (read
+once first; a cold cache wasn't measured: on 128 GB nothing makes it cold
+reliably but a reboot). Medians of 3 interleaved rounds. "-j1" is a build
+running one archiver at a time; "32 at a time" is a build's `-j32`, largest
+first. "×" is `lib.exe`'s (or llvm-lib's) wall time over the row's.
+`compact` is `/TURBOLIB:compact` (`fold=identical precomp=library`, the
+self-check on); `verify=links` and `verify=off` were measured on the 10
+largest. The tools: `lib.exe` 14.52, llvm-lib (Release, LLVM 24), turbolib
+before (main at d2106dc) and after (this round's branch).
+
+`lib.exe` and llvm-lib, measured with the after rows (peak commit: the largest process's, or the job's for 32 at a time):
+
+| build | workload | tool | wall | CPU | peak commit |
+|---|---|---|---|---|---|
+| pch | one after another | lib.exe | 48.04 s | 38.4 s | 237 MiB |
+| pch | one after another | llvm-lib | 34.27 s | 29.2 s | 79 MiB |
+| pch | 32 at a time | lib.exe | 8.79 s | 126.2 s | 2,511 MiB |
+| pch | 32 at a time | llvm-lib | 8.91 s | 92.8 s | 846 MiB |
+| pch | 10 largest, summed | lib.exe | 12.66 s | 11.2 s | 237 MiB |
+| pch | 10 largest, summed | llvm-lib | 9.88 s | 9.2 s | 79 MiB |
+| nopch | one after another | lib.exe | 64.06 s | 51.4 s | 240 MiB |
+| nopch | one after another | llvm-lib | 45.45 s | 38.3 s | 67 MiB |
+| nopch | 32 at a time | lib.exe | 12.37 s | 190.5 s | 2,519 MiB |
+| nopch | 32 at a time | llvm-lib | 14.44 s | 145.2 s | 864 MiB |
+| nopch | 10 largest, summed | lib.exe | 20.91 s | 19.4 s | 240 MiB |
+| nopch | 10 largest, summed | llvm-lib | 15.86 s | 14.8 s | 67 MiB |
+
+The PCH build (14.33 GiB of libraries), before and after:
+
+*One after another*: `lib.exe` 47.91 s and llvm-lib 34.18 s with the before rows, 48.04 s and 34.27 s with the after rows (the after ratios are against these):
+
+| turbolib | wall before | after | faster by | after vs lib.exe | after vs llvm-lib | CPU before | after | peak commit before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| turbolib | 27.79 s | 17.88 s | 1.55x | 2.69x | 1.92x | 42.7 s | 56.0 s | 221 MiB | 189 MiB |
+| turbolib-j1 | 32.17 s | 27.94 s | 1.15x | 1.72x | 1.23x | 27.6 s | 24.2 s | 171 MiB | 110 MiB |
+| compact | 83.35 s | 64.00 s | 1.30x | 0.75x | 0.54x | 366.7 s | 314.0 s | 2,404 MiB | 1,779 MiB |
+| compact-j1 | 135.16 s | 134.49 s | 1.00x | 0.36x | 0.25x | 129.7 s | 130.1 s | 911 MiB | 879 MiB |
+
+*32 at a time*: `lib.exe` 9.85 s and llvm-lib 9.23 s with the before rows, 8.79 s and 8.91 s with the after rows (the after ratios are against these):
+
+| turbolib | wall before | after | faster by | after vs lib.exe | after vs llvm-lib | CPU before | after | peak commit before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| turbolib | 9.00 s | 7.45 s | 1.21x | 1.18x | 1.20x | 100.2 s | 101.0 s | 1,952 MiB | 1,838 MiB |
+| turbolib-j1 | 8.78 s | 7.15 s | 1.23x | 1.23x | 1.25x | 91.2 s | 81.3 s | 1,900 MiB | 1,674 MiB |
+| compact | 23.04 s | 24.04 s | 0.96x | 0.37x | 0.37x | 553.5 s | 578.7 s | 9,903 MiB | 9,347 MiB |
+| compact-j1 | 25.05 s | 25.90 s | 0.97x | 0.34x | 0.34x | 521.4 s | 528.6 s | 7,792 MiB | 7,962 MiB |
+
+*The 10 largest, summed*: `lib.exe` 12.78 s and llvm-lib 9.89 s with the before rows, 12.66 s and 9.88 s with the after rows (the after ratios are against these):
+
+| turbolib | wall before | after | faster by | after vs lib.exe | after vs llvm-lib | CPU before | after | peak commit before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| turbolib | 6.49 s | 3.38 s | 1.92x | 3.74x | 2.92x | 11.1 s | 18.4 s | 221 MiB | 190 MiB |
+| turbolib-j1 | 9.26 s | 8.23 s | 1.12x | 1.54x | 1.20x | 9.1 s | 8.1 s | 171 MiB | 110 MiB |
+| compact | 20.68 s | 15.77 s | 1.31x | 0.80x | 0.63x | 162.6 s | 124.4 s | 2,354 MiB | 1,774 MiB |
+| compact-j1 | 50.74 s | 51.28 s | 0.99x | 0.25x | 0.19x | 50.3 s | 51.0 s | 911 MiB | 879 MiB |
+| compact-links | 20.18 s | 15.36 s | 1.31x | 0.82x | 0.64x | 148.2 s | 116.9 s | 2,318 MiB | 1,796 MiB |
+| compact-off | 16.13 s | 11.73 s | 1.38x | 1.08x | 0.84x | 105.9 s | 85.7 s | 2,198 MiB | 1,749 MiB |
+
+The build without PCH (22.51 GiB), before and after:
+
+*One after another*: `lib.exe` 64.52 s and llvm-lib 45.49 s with the before rows, 64.06 s and 45.45 s with the after rows (the after ratios are against these):
+
+| turbolib | wall before | after | faster by | after vs lib.exe | after vs llvm-lib | CPU before | after | peak commit before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| turbolib | 36.35 s | 21.10 s | 1.72x | 3.04x | 2.15x | 58.1 s | 77.3 s | 223 MiB | 192 MiB |
+| turbolib-j1 | 44.65 s | 36.35 s | 1.23x | 1.76x | 1.25x | 38.4 s | 32.5 s | 172 MiB | 115 MiB |
+| compact | 95.86 s | 76.05 s | 1.26x | 0.84x | 0.60x | 491.0 s | 408.8 s | 3,003 MiB | 2,346 MiB |
+| compact-j1 | 198.21 s | 197.39 s | 1.00x | 0.32x | 0.23x | 192.4 s | 192.3 s | 1,443 MiB | 1,443 MiB |
+
+*32 at a time*: `lib.exe` 15.51 s and llvm-lib 14.25 s with the before rows, 12.37 s and 14.44 s with the after rows (the after ratios are against these):
+
+| turbolib | wall before | after | faster by | after vs lib.exe | after vs llvm-lib | CPU before | after | peak commit before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| turbolib | 15.52 s | 10.49 s | 1.48x | 1.18x | 1.38x | 151.9 s | 149.0 s | 1,961 MiB | 1,975 MiB |
+| turbolib-j1 | 14.96 s | 10.10 s | 1.48x | 1.22x | 1.43x | 138.5 s | 121.5 s | 1,913 MiB | 1,709 MiB |
+| compact | 29.67 s | 31.23 s | 0.95x | 0.40x | 0.46x | 695.0 s | 716.1 s | 14,523 MiB | 13,993 MiB |
+| compact-j1 | 32.36 s | 33.54 s | 0.96x | 0.37x | 0.43x | 654.9 s | 657.0 s | 12,220 MiB | 11,968 MiB |
+
+*The 10 largest, summed*: `lib.exe` 20.97 s and llvm-lib 15.74 s with the before rows, 20.91 s and 15.86 s with the after rows (the after ratios are against these):
+
+| turbolib | wall before | after | faster by | after vs lib.exe | after vs llvm-lib | CPU before | after | peak commit before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| turbolib | 10.55 s | 5.00 s | 2.11x | 4.18x | 3.17x | 18.5 s | 30.3 s | 223 MiB | 194 MiB |
+| turbolib-j1 | 15.77 s | 13.51 s | 1.17x | 1.55x | 1.17x | 15.7 s | 13.5 s | 172 MiB | 115 MiB |
+| compact | 23.55 s | 19.14 s | 1.23x | 1.09x | 0.83x | 227.3 s | 169.0 s | 3,009 MiB | 2,379 MiB |
+| compact-j1 | 80.17 s | 80.34 s | 1.00x | 0.26x | 0.20x | 79.6 s | 79.9 s | 1,441 MiB | 1,443 MiB |
+| compact-links | 23.00 s | 18.49 s | 1.24x | 1.13x | 0.86x | 215.6 s | 159.6 s | 3,025 MiB | 2,337 MiB |
+| compact-off | 19.10 s | 15.46 s | 1.24x | 1.35x | 1.03x | 173.5 s | 129.8 s | 2,974 MiB | 2,320 MiB |
+
+**Compaction with the member budget** (main's `compact` since #125:
+`--max-members=auto`, at least 256 KiB a synthesized member, at most half
+as many as the library's members), this branch rebased on it. Its
+libraries: 12.11 GiB for the PCH build (15.5% smaller than `lib.exe`'s
+14.33, against 19.3% without the budget) and 11.01 GiB without PCH (51.1%
+smaller than 22.51, against 53.7%). Its archiving rows, against main
+before the budget and before this branch ("before"):
+
+*PCH build:*
+
+One after another (`lib.exe` 48.10 s and llvm-lib 34.34 s, measured with these rows):
+
+| turbolib | wall before | after | faster by | after vs lib.exe | after vs llvm-lib | CPU before | after | peak commit before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| compact | 83.35 s | 63.00 s | 1.32x | 0.76x | 0.55x | 366.7 s | 308.1 s | 2,404 MiB | 1,678 MiB |
+| compact-j1 | 135.16 s | 131.43 s | 1.03x | 0.37x | 0.26x | 129.7 s | 126.8 s | 911 MiB | 901 MiB |
+
+32 at a time (`lib.exe` 9.06 s and llvm-lib 9.90 s, measured with these rows):
+
+| turbolib | wall before | after | faster by | after vs lib.exe | after vs llvm-lib | CPU before | after | peak commit before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| compact | 23.04 s | 23.89 s | 0.96x | 0.38x | 0.41x | 553.5 s | 566.9 s | 9,903 MiB | 9,711 MiB |
+| compact-j1 | 25.05 s | 25.76 s | 0.97x | 0.35x | 0.38x | 521.4 s | 520.5 s | 7,792 MiB | 8,207 MiB |
+
+The 10 largest, summed (`lib.exe` 12.54 s and llvm-lib 9.79 s, measured with these rows):
+
+| turbolib | wall before | after | faster by | after vs lib.exe | after vs llvm-lib | CPU before | after | peak commit before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| compact | 20.68 s | 15.67 s | 1.32x | 0.80x | 0.62x | 162.6 s | 127.5 s | 2,354 MiB | 1,678 MiB |
+| compact-j1 | 50.74 s | 51.29 s | 0.99x | 0.24x | 0.19x | 50.3 s | 51.1 s | 911 MiB | 901 MiB |
+| compact-links | 20.18 s | 15.08 s | 1.34x | 0.83x | 0.65x | 148.2 s | 117.8 s | 2,318 MiB | 1,662 MiB |
+| compact-off | 16.13 s | 11.85 s | 1.36x | 1.06x | 0.83x | 105.9 s | 82.2 s | 2,198 MiB | 1,588 MiB |
+
+*Without PCH:*
+
+One after another (`lib.exe` 64.09 s and llvm-lib 45.83 s, measured with these rows):
+
+| turbolib | wall before | after | faster by | after vs lib.exe | after vs llvm-lib | CPU before | after | peak commit before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| compact | 95.86 s | 75.79 s | 1.26x | 0.85x | 0.60x | 491.0 s | 404.4 s | 3,003 MiB | 2,382 MiB |
+| compact-j1 | 198.21 s | 196.24 s | 1.01x | 0.33x | 0.23x | 192.4 s | 191.2 s | 1,443 MiB | 1,489 MiB |
+
+32 at a time (`lib.exe` 15.87 s and llvm-lib 15.05 s, measured with these rows):
+
+| turbolib | wall before | after | faster by | after vs lib.exe | after vs llvm-lib | CPU before | after | peak commit before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| compact | 29.67 s | 31.13 s | 0.95x | 0.51x | 0.48x | 695.0 s | 715.1 s | 14,523 MiB | 14,264 MiB |
+| compact-j1 | 32.36 s | 34.00 s | 0.95x | 0.47x | 0.44x | 654.9 s | 651.8 s | 12,220 MiB | 12,374 MiB |
+
+The 10 largest, summed (`lib.exe` 20.84 s and llvm-lib 15.92 s, measured with these rows):
+
+| turbolib | wall before | after | faster by | after vs lib.exe | after vs llvm-lib | CPU before | after | peak commit before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| compact | 23.55 s | 19.20 s | 1.23x | 1.09x | 0.83x | 227.3 s | 169.4 s | 3,009 MiB | 2,340 MiB |
+| compact-j1 | 80.17 s | 80.98 s | 0.99x | 0.26x | 0.20x | 79.6 s | 80.5 s | 1,441 MiB | 1,490 MiB |
+| compact-links | 23.00 s | 18.64 s | 1.23x | 1.12x | 0.85x | 215.6 s | 159.1 s | 3,025 MiB | 2,350 MiB |
+| compact-off | 19.10 s | 15.44 s | 1.24x | 1.35x | 1.03x | 173.5 s | 127.4 s | 2,974 MiB | 2,294 MiB |
+
+**Linking against compact libraries** (link.exe 14.52 with the build's
+options, `/DEBUG /INCREMENTAL`, and with `/INCREMENTAL:NO`; Release
+lld-link with the same arguments, less the PCH object the command line
+names (`cmake_pch.cxx.obj`, which lld-link refuses on the command line
+and in a library at once); full links, the outputs deleted first, the
+inputs read first; medians of 3 interleaved rounds; peak commit of the
+linker's job). `opt.exe` wasn't linked in the build without PCH (stopped
+once its libraries were made), so `llc.exe` stands in. "No budget" is
+main's libraries before #125 (measured with the other `lib.exe` row, in
+the earlier run); "budget" and `lib.exe`'s were measured together, and
+"×" is `lib.exe`'s libraries' time over the budget's:
+
+*PCH build:*
+
+| program | linker | lib.exe's libraries: wall, commit, PDB | compact, no budget | compact, budget | budget's x |
+|---|---|---|---|---|---|
+| clang.exe | link.exe /INCREMENTAL | 50.8 s, 7.5 GiB, 2,131 MiB | 49.4 s, 6.7 GiB, 2,227 MiB | 37.8 s, 6.6 GiB, 2,031 MiB | 1.34x |
+| clang.exe | link.exe /INCREMENTAL:NO | 42.0 s, 10.0 GiB, 1,604 MiB | 44.7 s, 8.5 GiB, 1,701 MiB | 35.1 s, 8.8 GiB, 1,605 MiB | 1.20x |
+| clang.exe | lld-link | 28.0 s, 5.3 GiB, 1,663 MiB | 43.9 s, 20.0 GiB, 1,763 MiB | 26.4 s, 5.0 GiB, 1,666 MiB | 1.06x |
+| lld.exe | link.exe /INCREMENTAL | 16.4 s, 2.9 GiB, 962 MiB | 17.6 s, 2.6 GiB, 941 MiB | 15.8 s, 2.6 GiB, 850 MiB | 1.04x |
+| lld.exe | link.exe /INCREMENTAL:NO | 14.9 s, 4.1 GiB, 764 MiB | 16.2 s, 3.5 GiB, 809 MiB | 13.6 s, 3.6 GiB, 764 MiB | 1.10x |
+| lld.exe | lld-link | 12.0 s, 2.4 GiB, 792 MiB | 13.0 s, 5.6 GiB, 840 MiB | 10.8 s, 2.1 GiB, 794 MiB | 1.12x |
+| llc.exe | link.exe /INCREMENTAL | 15.0 s, 2.7 GiB, 844 MiB | 15.8 s, 2.4 GiB, 846 MiB | 13.9 s, 2.4 GiB, 763 MiB | 1.08x |
+| llc.exe | link.exe /INCREMENTAL:NO | 13.7 s, 3.8 GiB, 687 MiB | 14.7 s, 3.2 GiB, 728 MiB | 12.3 s, 3.3 GiB, 687 MiB | 1.12x |
+| llc.exe | lld-link | 10.5 s, 2.1 GiB, 713 MiB | 12.2 s, 5.1 GiB, 756 MiB | 9.6 s, 1.9 GiB, 715 MiB | 1.10x |
+| llvm-objdump.exe | link.exe /INCREMENTAL | 3.0 s, 0.8 GiB, 212 MiB | 3.4 s, 0.8 GiB, 216 MiB | 2.8 s, 0.8 GiB, 193 MiB | 1.09x |
+| llvm-objdump.exe | link.exe /INCREMENTAL:NO | 2.8 s, 1.1 GiB, 171 MiB | 3.0 s, 1.0 GiB, 183 MiB | 2.5 s, 1.0 GiB, 171 MiB | 1.10x |
+| llvm-objdump.exe | lld-link | 2.6 s, 0.5 GiB, 179 MiB | 3.0 s, 1.0 GiB, 191 MiB | 2.5 s, 0.5 GiB, 180 MiB | 1.04x |
+
+*Without PCH:*
+
+| program | linker | lib.exe's libraries: wall, commit, PDB | compact, no budget | compact, budget | budget's x |
+|---|---|---|---|---|---|
+| clang.exe | link.exe /INCREMENTAL | 80.9 s, 15.0 GiB, 3,143 MiB | 46.9 s, 6.2 GiB, 2,100 MiB | 37.0 s, 6.2 GiB, 1,897 MiB | 2.19x |
+| clang.exe | link.exe /INCREMENTAL:NO | 57.0 s, 17.4 GiB, 1,651 MiB | 43.5 s, 8.0 GiB, 1,751 MiB | 32.7 s, 8.2 GiB, 1,651 MiB | 1.74x |
+| clang.exe | lld-link | 41.4 s, 5.6 GiB, 1,697 MiB | 52.6 s, 26.1 GiB, 1,803 MiB | 28.3 s, 6.2 GiB, 1,701 MiB | 1.46x |
+| lld.exe | link.exe /INCREMENTAL | 22.8 s, 5.5 GiB, 1,365 MiB | 18.4 s, 2.9 GiB, 982 MiB | 16.5 s, 2.8 GiB, 891 MiB | 1.38x |
+| lld.exe | link.exe /INCREMENTAL:NO | 19.9 s, 6.7 GiB, 792 MiB | 17.2 s, 3.8 GiB, 837 MiB | 14.8 s, 3.8 GiB, 792 MiB | 1.34x |
+| lld.exe | lld-link | 16.8 s, 2.4 GiB, 818 MiB | 15.7 s, 8.0 GiB, 866 MiB | 12.6 s, 2.7 GiB, 820 MiB | 1.33x |
+| llc.exe | link.exe /INCREMENTAL | 19.6 s, 4.9 GiB, 1,226 MiB | 17.1 s, 2.6 GiB, 883 MiB | 14.7 s, 2.6 GiB, 800 MiB | 1.33x |
+| llc.exe | link.exe /INCREMENTAL:NO | 18.0 s, 6.0 GiB, 713 MiB | 15.8 s, 3.4 GiB, 754 MiB | 13.2 s, 3.5 GiB, 712 MiB | 1.37x |
+| llc.exe | lld-link | 15.1 s, 2.1 GiB, 736 MiB | 13.9 s, 7.3 GiB, 780 MiB | 11.4 s, 2.4 GiB, 738 MiB | 1.32x |
+| llvm-objdump.exe | link.exe /INCREMENTAL | 3.2 s, 0.9 GiB, 253 MiB | 3.5 s, 0.9 GiB, 223 MiB | 2.9 s, 0.8 GiB, 200 MiB | 1.11x |
+| llvm-objdump.exe | link.exe /INCREMENTAL:NO | 2.9 s, 1.1 GiB, 176 MiB | 3.2 s, 1.0 GiB, 187 MiB | 2.7 s, 1.0 GiB, 176 MiB | 1.10x |
+| llvm-objdump.exe | lld-link | 3.1 s, 0.5 GiB, 181 MiB | 3.3 s, 1.3 GiB, 194 MiB | 2.8 s, 0.5 GiB, 183 MiB | 1.12x |
+
+Without the budget, compact libraries linked slower on the PCH build
+(link.exe up to 9%, lld-link 0.64x on clang.exe with 4 times the commit:
+5.3 to 20.0 GiB, and 5.6 to 26.1 GiB without PCH). With it, every link
+of both builds is faster than against `lib.exe`'s libraries, and
+lld-link's commit is `lib.exe`'s libraries' again (clang.exe: 5.0 GiB
+against 5.3 with PCH, 6.2 against 5.6 without): the many small
+synthesized members were the cost.
+
+What the profile showed (ETW, Stackrabbit, `clangSema.lib`): on 32 threads
+the kernel's locks, not turbolib's code. Writing the plain library, 36% of
+the process's samples were `ExpWaitForSpinLockExclusiveAndAcquire`, from
+unmapping views and page faults on many threads at once; folding, 7% were
+there, and its user time on 32 threads was 2.7 times its user time on one
+for the same work (`compact` took 28 s of CPU on 32 threads against 9.3 s
+on one). Folding `clangSema.lib` on 32, 24, 16, 12, and 8 threads took
+3.07, 3.04, 2.82, 2.78, and 2.97 s, with 39, 34, 27, 22, and 17 s of CPU.
+
+What changed:
+
+- **The writer.** On Windows, a library of 4 MiB or more is written
+  through 8 MiB writable views of the new file (turbonop-mmap's `Output`:
+  created by turbolib and held without sharing, its one new `unsafe`), up to
+  8 threads filling them; a member from a mapped input is read from its
+  file into the view (`ReadFile`: the input's mapping is never faulted in,
+  so the peak working set falls by the inputs' size). Writing
+  `clangSema.lib`'s 984 MiB, 32 threads: 0.44 s and 4.9 s of CPU, 8
+  threads: 0.49 s and 2.5 s, the chunked writer before: 0.96 s and 2.1 s.
+- **The index.** Each member's symbols sorted, and each name kept once, on
+  every thread (by shards of its hash): `clangSema.lib`'s members list 2.6
+  million names for an index of 92,000, which one thread took 0.13 s to
+  sort out. The second linker member's sort on every thread
+  (`Layout::new_sorting`); the folded and unfolded layouts made at once.
+  A plain library's members' lists are made a window of members at a time,
+  so that they aren't all held (`clangSema.lib` on one thread: 113 MiB of
+  peak commit to 82), and the linker members are written into the head
+  without a second copy.
+- **Parallel steps.** Inputs opened on every thread; members' symbols read
+  largest first, one a thread (split 16 a thread, 88 members used 6
+  threads); folding parses members largest first; each name's first
+  definer and one code (fold's `definers`, 0.15 s on one thread) found by
+  shards.
+- **Slots.** A process takes at most 16 (threads past that only waited on
+  the kernel), which leaves the rest to the other archivers of a build.
+- **The end.** A run that ends the process puts the output in place first
+  and leaves the inputs' mappings and folding's results to the process's
+  end, rather than freeing them one by one (0.2 to 0.9 s before, for
+  `clangSema.lib`); an output that is one of the inputs (`lib x.lib c.obj`)
+  can't be replaced while it is mapped, and is then replaced after.
+
+Every library of both builds is the same, byte for byte, as before: with
+no options, as `lib.exe /Brepro` writes it, and compacted, as main's
+turbolib writes it (`perflib.py identical`, 273 + 273 libraries each).
+
+Rebased on the member budget, the branch's libraries without options are
+again `lib.exe /Brepro`'s on all 273 libraries of both builds.
+
+Left: see TODO.md (fewer fresh pages on many threads, a thread pool that
+keeps its heaps, the 32 MiB mimalloc commits before `main`).
 
 ### Phase 6: ELF, with split DWARF
 

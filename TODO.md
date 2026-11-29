@@ -1064,9 +1064,13 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     every step, and exited threads' memory isn't all reused), a smaller
     object model, the self-check reading the written library through the
     views it was written by rather than mapping it again.
-  - Linking against compact libraries is slower on the PCH build (link.exe
-    up to 9%, lld-link 0.64x on clang.exe with 4x the commit): find out
-    why, with the shared types (`precomp=library`) first.
+  - Done: links against compact libraries. Before the member budget
+    (#125) they were slower on the PCH build (link.exe up to 9%, lld-link
+    0.64x on clang.exe with 4 times the commit); with it, every link of
+    both builds is faster than against `lib.exe`'s libraries (1.04 to
+    1.34x with PCH, 1.10 to 2.19x without), lld-link's commit as
+    `lib.exe`'s libraries' (the plan's "Linking against compact
+    libraries").
   - mimalloc commits the main thread's first segment whole (32 MiB) during
     its own process start, before any initializer of turbolib's can turn
     eager commit off (tried `.CRT$XCU`, `XCB`, `XIAA`); only

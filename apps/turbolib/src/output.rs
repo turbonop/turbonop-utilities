@@ -261,14 +261,125 @@ fn write_chunked(file: &File, chunks: &[Vec<&[u8]>]) -> io::Result<()> {
     })
 }
 
+/// The smallest output written through mappings (Windows); a smaller one
+/// is written by one thread.
+#[cfg(windows)]
+const MAPPED_MIN: u64 = 4 << 20;
+
+/// The size of each view of the output that a thread fills (Windows).
+#[cfg(windows)]
+const VIEW: usize = 8 << 20;
+
+/// The smallest piece read from its input file into the output's view
+/// rather than copied from the input's mapping (Windows).
+#[cfg(windows)]
+const READ_MIN: usize = 64 << 10;
+
+/// Writes `pieces`, in order, into `out` (as long as they are), through
+/// views of it that every thread fills at once, each view let go as soon
+/// as it is full. A piece from `sources` is read from its input file
+/// straight into the view (the kernel's copy from the file cache: the
+/// input's mapping is never faulted in); the rest are copied.
+#[cfg(windows)]
+fn write_mapped(
+    out: &mut turbonop_mmap::Output,
+    pieces: &[&[u8]],
+    sources: Sources<'_>,
+) -> io::Result<()> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let mut starts = Vec::with_capacity(pieces.len() + 1);
+    let mut at = 0u64;
+    for p in pieces {
+        starts.push(at);
+        at += p.len() as u64;
+    }
+    starts.push(at);
+    if at != out.len() {
+        return Err(io::Error::other("the pieces aren't the output's length"));
+    }
+    let fill = |view: &mut turbonop_mmap::ViewMut<'_>| -> io::Result<()> {
+        let lo = view.offset();
+        let hi = lo + view.len() as u64;
+        let mut i = starts.partition_point(|&s| s <= lo).saturating_sub(1);
+        while i < pieces.len() && starts[i] < hi {
+            let (from, to) = (starts[i].max(lo), starts[i + 1].min(hi));
+            if from < to {
+                let piece = pieces[i];
+                let part = &piece[(from - starts[i]) as usize..(to - starts[i]) as usize];
+                let dst = &mut view[(from - lo) as usize..(to - lo) as usize];
+                match sources.find(part) {
+                    Some((file, offset)) if part.len() >= READ_MIN => {
+                        turbonop_mmap::read_exact_at(file, dst, offset)?;
+                    }
+                    _ => dst.copy_from_slice(part),
+                }
+            }
+            i += 1;
+        }
+        Ok(())
+    };
+    let views = out.views(VIEW)?;
+    let threads = turbonop_par::threads().min(views.len());
+    if threads < 2 {
+        for mut v in views {
+            fill(&mut v)?;
+        }
+        return Ok(());
+    }
+    let views: Vec<Mutex<Option<turbonop_mmap::ViewMut<'_>>>> =
+        views.into_iter().map(|v| Mutex::new(Some(v))).collect();
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let error: Mutex<Option<io::Error>> = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(slot) = views.get(i) else {
+                        return;
+                    };
+                    let view = slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    let Some(mut view) = view else {
+                        continue;
+                    };
+                    let result = fill(&mut view);
+                    // Unmapped now, on this thread.
+                    drop(view);
+                    if let Err(e) = result {
+                        stop.store(true, Ordering::Relaxed);
+                        error
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get_or_insert(e);
+                    }
+                }
+            });
+        }
+    });
+    match error
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 /// Writes the library `layout` describes, with each member's bytes from
 /// `members`, to a new file beside `path`, and returns that file's path.
-/// `padding` is the byte after an odd-sized member.
+/// `padding` is the byte after an odd-sized member. Pieces in `sources`
+/// are copied from their files where the system can.
 pub fn write_beside(
     path: &Path,
     layout: &Layout<'_>,
     members: &[Bytes<'_>],
     padding: u8,
+    sources: Sources<'_>,
 ) -> io::Result<Temp> {
     let headers: Vec<[u8; 60]> = (0..members.len()).map(|i| layout.header(i)).collect();
     let pad = [padding];
@@ -287,7 +398,7 @@ pub fn write_beside(
     if misplaced || at != layout.size() {
         return Err(io::Error::other("members not where the layout puts them"));
     }
-    write_pieces_beside(path, &pieces)
+    write_pieces_from_beside(path, &pieces, sources)
 }
 
 /// Writes the GNU or BSD archive `layout` describes, with each member's
@@ -357,6 +468,21 @@ pub fn write_pieces_from_beside(
     let temp = Temp {
         path: Some(path.with_file_name(name)),
     };
+    #[cfg(windows)]
+    {
+        let total: u64 = pieces.iter().map(|p| p.len() as u64).sum();
+        if total >= MAPPED_MIN {
+            // (A file of this name left by an earlier process of this id.)
+            let _ = std::fs::remove_file(temp.path());
+            // Where it can't be mapped (a compressed directory, a file
+            // system that can't), it is written as below.
+            if let Ok(mut out) = turbonop_mmap::Output::create_new(temp.path(), total) {
+                let result = write_mapped(&mut out, pieces, sources);
+                drop(out);
+                return result.map(|()| temp);
+            }
+        }
+    }
     let file = File::create(temp.path())?;
     #[cfg(unix)]
     let result = write_direct(&file, pieces, sources);

@@ -722,6 +722,14 @@ fn build(
         .collect();
     let out = output_path(opts, &read);
     let path = resolve(&env.cwd, &out);
+    // The inputs' files, for the writer to read members from (rather than
+    // faulting their mappings in).
+    let mut maps: Vec<(&[u8], &std::fs::File)> = read
+        .iter()
+        .filter_map(|i| i.data.file().map(|f| (&i.data[..], f)))
+        .collect();
+    output::Sources::sort(&mut maps);
+    let sources = output::Sources::new(&maps);
     // lib.exe's words, then the system's reason on a line of its own.
     let cannot = |r: &mut Reporter, out: &str, e: &io::Error| {
         let d = match flavor {
@@ -821,7 +829,15 @@ fn build(
                 .transpose()?;
             let options = verify_options(settings);
             let (written, read) = turbonop_par::join(
-                || output::write_beside(&path, &layout, &datas, style.conventions().padding),
+                || {
+                    output::write_beside(
+                        &path,
+                        &layout,
+                        &datas,
+                        style.conventions().padding,
+                        sources,
+                    )
+                },
                 || {
                     original.as_ref().map(|o| {
                         let read = match o {
@@ -956,7 +972,7 @@ fn build(
             return Ok(());
         }
         let datas: Vec<output::Bytes<'_>> = unfolded.iter().map(Final::bytes).collect();
-        match output::write_beside(&path, &layout, &datas, style.conventions().padding) {
+        match output::write_beside(&path, &layout, &datas, style.conventions().padding, sources) {
             Ok(t) => temp = Some(t),
             Err(e) => return cannot(r, &out, &e),
         }

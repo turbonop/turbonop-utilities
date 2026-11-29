@@ -550,8 +550,11 @@ def static_libraries(build_dir):
 def members(a):
     """Each library's members in two builds (lib.exe /LIST, the real
     lib.exe's): their counts, the other's synthesized members
-    (turbolib*.obj), and that count as a share of the base's members,
-    against --budget (a fraction). Exits 1 if any library is over it."""
+    (turbolib<n>-*.obj; the precompiled-types member, turbolib-types-*.obj,
+    counted apart), and their share of the base's members. --budget is
+    `--max-members`' cap as turbolib computes it (budget.rs: at most
+    ceil(members * cap) synthesized members, the types member not among
+    them); exits 1 if any library is over it."""
     env = vs_env()
     lib_exe = tool("lib.exe", env)
 
@@ -566,17 +569,21 @@ def members(a):
         if not (os.path.exists(b) and os.path.exists(o)):
             continue
         bm, om = listing(b), listing(o)
-        synth = sum(1 for m in om if os.path.basename(m).lower().startswith("turbolib"))
+        names = [os.path.basename(m).lower() for m in om]
+        types = sum(1 for m in names if m.startswith("turbolib-types"))
+        synth = sum(1 for m in names if m.startswith("turbolib") and not m.startswith("turbolib-types"))
         share = synth / len(bm) if bm else 0
+        cap = -(-len(bm) * round(a.budget * 100) // 100)
         r = {"library": lib, "base_members": len(bm), "other_members": len(om),
-             "synthesized": synth, "share": round(share, 4),
+             "synthesized": synth, "types_members": types, "cap": cap, "share": round(share, 4),
              "base_bytes": os.path.getsize(b), "other_bytes": os.path.getsize(o)}
         rows.append(r)
-        if share > a.budget:
+        if synth > cap:
             over.append(r)
     folded = [r for r in rows if r["synthesized"]]
     print(f"{len(rows)} libraries, {len(folded)} with synthesized members, "
-          f"{sum(r['synthesized'] for r in rows)} synthesized in all; base members "
+          f"{sum(r['synthesized'] for r in rows)} synthesized in all "
+          f"(and {sum(r['types_members'] for r in rows)} precompiled-types); base members "
           f"{sum(r['base_members'] for r in rows)}, other {sum(r['other_members'] for r in rows)}; "
           f"largest share {max((r['share'] for r in rows), default=0):.3f}; "
           f"{len(over)} over {a.budget}")

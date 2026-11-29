@@ -83,7 +83,7 @@ for the less conservative modes.
 | `strict` | off | a fold that fails is an error (`LNK1000`) and nothing is written, instead of the unfolded library: for testing turbolib, not for builds |
 | `stats` | off | print what was folded and shared, and how long each stage took |
 | `diagnose` | off | say what was passed through, and why |
-| `threads=N` | one per core | `N` threads; `1` creates none. The output is the same for every `N` |
+| `threads=N` | one per core, at most 16, shared with the other turbolib processes running | `N` threads; `1` creates none. The output is the same for every `N` |
 | `pull`, `locals`, `pick`, `report=odr`, `extract-whole` | | less conservative modes and reports: see turbolib.md |
 
 **Tuning `compact`.** An option that is named wins over what `compact`

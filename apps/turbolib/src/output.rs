@@ -3,14 +3,16 @@
 //! the inputs') into the file, in order, with no copy of the whole library
 //! in memory.
 //!
-//! One thread writes, from the start to the end. A file whose length is set
-//! first, or that is written out of order, is zero-filled by NTFS up to each
-//! write (its valid data length), which made writing 1 GiB take 1.2 to 1.4 s
-//! against 0.3 s in order (measured on this PC's NVMe drive): in order, the
-//! write is the kernel's copy into the file cache, at memory speed. On
-//! Windows, the bytes are first copied into chunks on every thread (which
-//! faults the inputs' mappings in at once); elsewhere each large piece is
-//! written straight from its bytes.
+//! On Windows, a library of 4 MiB or more is written through writable views
+//! of the new file, which several threads fill at once, each member from a
+//! mapped input read from its file into the view (see `write_mapped`). A
+//! file written with `WriteFile` at offsets from many threads (its length
+//! set first, or written out of order) is zero-filled by NTFS up to each
+//! write (its valid data length): that made writing 1 GiB take 1.2 to
+//! 1.4 s against 0.3 s in order. A smaller library, or one that can't be
+//! mapped, is written in order by one thread, the bytes first copied into
+//! chunks on every thread; elsewhere each large piece is written straight
+//! from its bytes (or copied from its file by the kernel).
 //!
 //! The library is written to a file beside the output and renamed over it
 //! once it is complete, so the output is never half-written, and an input
@@ -261,14 +263,136 @@ fn write_chunked(file: &File, chunks: &[Vec<&[u8]>]) -> io::Result<()> {
     })
 }
 
+/// The smallest output written through mappings (Windows); a smaller one
+/// is written by one thread.
+#[cfg(windows)]
+const MAPPED_MIN: u64 = 4 << 20;
+
+/// The size of each view of the output that a thread fills (Windows).
+#[cfg(windows)]
+const VIEW: usize = 8 << 20;
+
+/// The most threads that fill the output's views (Windows). Measured on a
+/// 16-core Threadripper 1950X writing clangSema.lib (984 MiB) this way:
+/// 0.44 s on 32 threads with 4.9 s of CPU (most of it waiting on the
+/// kernel's page list lock), 0.49 s on 8 with 2.5 s, 0.60 s on 4 with
+/// 1.7 s.
+#[cfg(windows)]
+const WRITERS: usize = 8;
+
+/// The smallest piece read from its input file into the output's view
+/// rather than copied from the input's mapping (Windows).
+#[cfg(windows)]
+const READ_MIN: usize = 64 << 10;
+
+/// Writes `pieces`, in order, into `out` (as long as they are), through
+/// views of it that every thread fills at once, each view let go as soon
+/// as it is full. A piece from `sources` is read from its input file
+/// straight into the view (the kernel's copy from the file cache: the
+/// input's mapping is never faulted in); the rest are copied.
+#[cfg(windows)]
+#[allow(clippy::cast_possible_truncation)] // offsets within a view, which is in memory
+fn write_mapped(
+    out: &mut turbonop_mmap::Output,
+    pieces: &[&[u8]],
+    sources: Sources<'_>,
+) -> io::Result<()> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let mut starts = Vec::with_capacity(pieces.len() + 1);
+    let mut at = 0u64;
+    for p in pieces {
+        starts.push(at);
+        at += p.len() as u64;
+    }
+    starts.push(at);
+    if at != out.len() {
+        return Err(io::Error::other("the pieces aren't the output's length"));
+    }
+    let fill = |view: &mut turbonop_mmap::ViewMut<'_>| -> io::Result<()> {
+        let lo = view.offset();
+        let hi = lo + view.len() as u64;
+        let mut i = starts.partition_point(|&s| s <= lo).saturating_sub(1);
+        while i < pieces.len() && starts[i] < hi {
+            let (from, to) = (starts[i].max(lo), starts[i + 1].min(hi));
+            if from < to {
+                let piece = pieces[i];
+                let part = &piece[(from - starts[i]) as usize..(to - starts[i]) as usize];
+                let dst = &mut view[(from - lo) as usize..(to - lo) as usize];
+                match sources.find(part) {
+                    Some((file, offset)) if part.len() >= READ_MIN => {
+                        turbonop_mmap::read_exact_at(file, dst, offset)?;
+                    }
+                    _ => dst.copy_from_slice(part),
+                }
+            }
+            i += 1;
+        }
+        Ok(())
+    };
+    let views = out.views(VIEW)?;
+    // (More threads than WRITERS fill no faster: their page faults and
+    // unmappings wait on the kernel's locks.)
+    let threads = turbonop_par::threads().min(WRITERS).min(views.len());
+    if threads < 2 {
+        for mut v in views {
+            fill(&mut v)?;
+        }
+        return Ok(());
+    }
+    let views: Vec<Mutex<Option<turbonop_mmap::ViewMut<'_>>>> =
+        views.into_iter().map(|v| Mutex::new(Some(v))).collect();
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let error: Mutex<Option<io::Error>> = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(slot) = views.get(i) else {
+                        return;
+                    };
+                    let view = slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    let Some(mut view) = view else {
+                        continue;
+                    };
+                    let result = fill(&mut view);
+                    // Unmapped now, on this thread.
+                    drop(view);
+                    if let Err(e) = result {
+                        stop.store(true, Ordering::Relaxed);
+                        error
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get_or_insert(e);
+                    }
+                }
+            });
+        }
+    });
+    match error
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 /// Writes the library `layout` describes, with each member's bytes from
 /// `members`, to a new file beside `path`, and returns that file's path.
-/// `padding` is the byte after an odd-sized member.
+/// `padding` is the byte after an odd-sized member. Pieces in `sources`
+/// are copied from their files where the system can.
 pub fn write_beside(
     path: &Path,
     layout: &Layout<'_>,
     members: &[Bytes<'_>],
     padding: u8,
+    sources: Sources<'_>,
 ) -> io::Result<Temp> {
     let headers: Vec<[u8; 60]> = (0..members.len()).map(|i| layout.header(i)).collect();
     let pad = [padding];
@@ -287,7 +411,7 @@ pub fn write_beside(
     if misplaced || at != layout.size() {
         return Err(io::Error::other("members not where the layout puts them"));
     }
-    write_pieces_beside(path, &pieces)
+    write_pieces_from_beside(path, &pieces, sources)
 }
 
 /// Writes the GNU or BSD archive `layout` describes, with each member's
@@ -357,6 +481,21 @@ pub fn write_pieces_from_beside(
     let temp = Temp {
         path: Some(path.with_file_name(name)),
     };
+    #[cfg(windows)]
+    {
+        let total: u64 = pieces.iter().map(|p| p.len() as u64).sum();
+        if total >= MAPPED_MIN {
+            // (A file of this name left by an earlier process of this id.)
+            let _ = std::fs::remove_file(temp.path());
+            // Where it can't be mapped (a compressed directory, a file
+            // system that can't), it is written as below.
+            if let Ok(mut out) = turbonop_mmap::Output::create_new(temp.path(), total) {
+                let result = write_mapped(&mut out, pieces, sources);
+                drop(out);
+                return result.map(|()| temp);
+            }
+        }
+    }
     let file = File::create(temp.path())?;
     #[cfg(unix)]
     let result = write_direct(&file, pieces, sources);
@@ -385,6 +524,16 @@ impl Temp {
         self.path
             .as_deref()
             .expect("a Temp's path until it replaces")
+    }
+
+    /// Puts the written library in `path`'s place, tried once: given back
+    /// if that fails (it is then still beside the output).
+    pub fn replace_once(mut self, path: &Path) -> Result<(), Temp> {
+        let from = self.path.take().expect("replaced once");
+        match std::fs::rename(&from, path) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(Temp { path: Some(from) }),
+        }
     }
 
     /// Puts the written library in `path`'s place. Another process holding

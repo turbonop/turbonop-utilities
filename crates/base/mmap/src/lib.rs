@@ -1,4 +1,5 @@
-//! Read-only memory mapping of files.
+//! Read-only memory mapping of files (and, on Windows, writable mappings
+//! of a new file: [`Output`]).
 //!
 //! On Windows and Unix the file is mapped (with the `memmap2` crate);
 //! elsewhere, such as WebAssembly, it is read into memory. Either way the
@@ -16,8 +17,9 @@
 //! a local process able to write the file, which could do worse; so we
 //! accept it.
 
-// The one `unsafe` call is `memmap2::MmapOptions::map`, unsafe only because
-// of the caveat above.
+// The `unsafe` calls are `memmap2::MmapOptions::map`, unsafe only because
+// of the caveat above, and `map_mut` for `Output` (a file this process
+// created and holds without sharing: see there).
 #![allow(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -352,6 +354,156 @@ pub fn evict_from_cache(path: &Path) -> io::Result<bool> {
         std::fs::metadata(path)?;
         Ok(false)
     }
+}
+
+/// A new file written through mappings of it, so that many threads can
+/// write it at once (Windows). Writing a file at offsets from many threads
+/// is slow there: NTFS zero-fills a file up to each write past its valid
+/// data length, which a write out of order is; through a mapping, the
+/// pages are the file cache's, written to the disk later, in any order.
+///
+/// The file is created here, held without sharing for as long as this
+/// lives (no other process can open it, to write it or to truncate it),
+/// and its length set before it is mapped; its views are disjoint, and
+/// each is lent out once.
+#[cfg(windows)]
+pub struct Output {
+    file: File,
+    len: u64,
+}
+
+/// A writable view of part of an [`Output`]: its bytes, and where they
+/// are in the file. Dropping it unmaps it (its pages stay in the file
+/// cache until the system writes them).
+#[cfg(windows)]
+pub struct ViewMut<'f> {
+    map: memmap2::MmapMut,
+    offset: u64,
+    _file: std::marker::PhantomData<&'f mut Output>,
+}
+
+#[cfg(windows)]
+impl Output {
+    /// Creates the file at `path`, which must not exist, `len` bytes long
+    /// (zeros until written). A file that would be compressed or sparse
+    /// (its directory's attributes) is refused, as writing a view of one
+    /// can fail on a full disk with no way to report it but a crash: the
+    /// file is removed again and an error returned.
+    pub fn create_new(path: &Path, len: u64) -> io::Result<Self> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+        const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x800;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(path)?;
+        let checked = file.metadata().and_then(|m| {
+            if m.file_attributes() & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED) != 0 {
+                return Err(io::Error::other("a compressed or sparse file"));
+            }
+            // (NTFS allocates the clusters here: a full disk is this
+            // error, not a failed write to a view.)
+            file.set_len(len)
+        });
+        if let Err(e) = checked {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
+        Ok(Self { file, len })
+    }
+
+    /// The file's length.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Whether the file is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The whole file as views of `size` bytes each (the last one
+    /// shorter), in order. `size` is rounded up to a multiple of 64 KiB
+    /// (where Windows lets a view start). None for an empty file.
+    pub fn views(&mut self, size: usize) -> io::Result<Vec<ViewMut<'_>>> {
+        const GRANULE: usize = 64 << 10;
+        let size = size.max(1).div_ceil(GRANULE) * GRANULE;
+        let mut out = Vec::new();
+        let mut offset = 0u64;
+        while offset < self.len {
+            let len = usize::try_from((self.len - offset).min(size as u64))
+                .map_err(|_| io::Error::other("a view too large"))?;
+            // SAFETY: the file is this process's alone (created here,
+            // without sharing: see the type), and stays this long while
+            // the views live (they borrow `self` mutably). The views don't
+            // overlap, and each is made once, so no two references reach
+            // the same bytes.
+            let map = unsafe {
+                memmap2::MmapOptions::new()
+                    .offset(offset)
+                    .len(len)
+                    .map_mut(&self.file)?
+            };
+            out.push(ViewMut {
+                map,
+                offset,
+                _file: std::marker::PhantomData,
+            });
+            offset += len as u64;
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(windows)]
+impl ViewMut<'_> {
+    /// Where the view starts in the file.
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+}
+
+#[cfg(windows)]
+impl Deref for ViewMut<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.map
+    }
+}
+
+#[cfg(windows)]
+impl std::ops::DerefMut for ViewMut<'_> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.map
+    }
+}
+
+#[cfg(windows)]
+impl fmt::Debug for Output {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Output").field("len", &self.len).finish()
+    }
+}
+
+#[cfg(windows)]
+impl fmt::Debug for ViewMut<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ViewMut")
+            .field("offset", &self.offset)
+            .field("len", &self.map.len())
+            .finish()
+    }
+}
+
+/// Reads exactly `buf.len()` bytes of `file` at `offset`, without moving
+/// a shared file position (so that threads can read one handle at once).
+#[cfg(any(windows, unix))]
+pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    read_at(file, buf, offset)
 }
 
 /// The local regular file at `path` (one a file names: see

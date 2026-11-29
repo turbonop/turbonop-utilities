@@ -378,17 +378,30 @@ pub struct Index<'a> {
     pub member_list: Option<Vec<Option<u32>>>,
 }
 
+/// Sorts positions by a total order (a [`Layout::new_sorting`] caller's
+/// sort, which may split the work across threads: any sort gives the same
+/// result, as no two positions compare equal).
+pub type Sorter<'s> =
+    &'s dyn Fn(&mut Vec<u32>, &(dyn Fn(&u32, &u32) -> core::cmp::Ordering + Sync));
+
 /// The positions of `names` sorted by name, ties in their order.
-fn sorted_order<'n>(names: impl Iterator<Item = &'n [u8]>) -> Vec<u32> {
+fn sorted_order<'n>(names: impl Iterator<Item = &'n [u8]>, sort: Sorter<'_>) -> Vec<u32> {
     let names: Vec<&[u8]> = names.collect();
     // (Positions are below 2^32: a symbol table's count is 32-bit.)
     let mut order: Vec<u32> = (0..u32::try_from(names.len()).unwrap_or(u32::MAX)).collect();
-    order.sort_unstable_by(|&a, &b| {
+    sort(&mut order, &|&a, &b| {
         names[a as usize]
             .cmp(names[b as usize])
             .then_with(|| a.cmp(&b))
     });
     order
+}
+
+/// [`sorted_order`]'s sort on one thread. (A `Vec`, as a [`Sorter`]
+/// takes: a parallel sort splits and merges it.)
+#[allow(clippy::ptr_arg)]
+fn sort_here(v: &mut Vec<u32>, cmp: &(dyn Fn(&u32, &u32) -> core::cmp::Ordering + Sync)) {
+    v.sort_unstable_by(cmp);
 }
 
 /// A hash of a symbol's name, for [`one_of_each`]'s table: eight bytes at a
@@ -626,10 +639,28 @@ enum Padding {
 
 /// Appends a table member: its header, `body`, and its padding.
 fn push_table(out: &mut Vec<u8>, name: &[u8], fields: &Fields, body: &[u8], pad: Padding) {
-    let odd = body.len() % 2 == 1;
-    let size = body.len() + usize::from(odd && matches!(pad, Padding::Inside(_)));
+    push_table_with(out, name, fields, body.len(), pad, |out| {
+        out.extend_from_slice(body);
+    });
+}
+
+/// Appends a table member of `len` bytes, which `fill` appends after its
+/// header (straight into `out`: an archive index is tens of megabytes,
+/// and a body made apart would be a second copy of it), and its padding.
+fn push_table_with(
+    out: &mut Vec<u8>,
+    name: &[u8],
+    fields: &Fields,
+    len: usize,
+    pad: Padding,
+    fill: impl FnOnce(&mut Vec<u8>),
+) {
+    let odd = len % 2 == 1;
+    let size = len + usize::from(odd && matches!(pad, Padding::Inside(_)));
     out.extend_from_slice(&header(name, fields, size as u64));
-    out.extend_from_slice(body);
+    let start = out.len();
+    fill(out);
+    debug_assert_eq!(out.len() - start, len);
     if odd {
         out.push(match pad {
             Padding::Inside(b) | Padding::After(b) => b,
@@ -644,6 +675,19 @@ impl<'a> Layout<'a> {
         index: &Index<'_>,
         conventions: impl Into<Conventions>,
         limit: SizeLimit,
+    ) -> Result<Self, WriteError> {
+        Self::new_sorting(members, index, conventions, limit, &sort_here)
+    }
+
+    /// [`Layout::new`], the index's names sorted (for the second linker
+    /// member and `/<ECSYMBOLS>/`) by `sort`: a caller with threads can
+    /// split the sort across them. The layout is the same.
+    pub fn new_sorting(
+        members: &[MemberHeader<'a>],
+        index: &Index<'_>,
+        conventions: impl Into<Conventions>,
+        limit: SizeLimit,
+        sort: Sorter<'_>,
     ) -> Result<Self, WriteError> {
         let conventions = conventions.into();
         if members.len() > MAX_MEMBERS {
@@ -780,33 +824,34 @@ impl<'a> Layout<'a> {
             Padding::After(conventions.padding)
         };
         // The first linker member.
-        let mut body = Vec::with_capacity(first_len);
-        body.extend_from_slice(&u32_len(n).to_be_bytes());
-        for s in &index.symbols {
-            body.extend_from_slice(&offset(s.member).to_be_bytes());
-        }
-        for s in &index.symbols {
-            body.extend_from_slice(&s.name);
-            body.push(0);
-        }
-        push_table(&mut head, b"/", &fields, &body, pad);
+        push_table_with(&mut head, b"/", &fields, first_len, pad, |body| {
+            body.extend_from_slice(&u32_len(n).to_be_bytes());
+            for s in &index.symbols {
+                body.extend_from_slice(&offset(s.member).to_be_bytes());
+            }
+            for s in &index.symbols {
+                body.extend_from_slice(&s.name);
+                body.push(0);
+            }
+        });
         // The second, sorted.
-        body.clear();
-        body.extend_from_slice(&u32_len(list.len()).to_le_bytes());
-        for m in &list {
-            body.extend_from_slice(&m.map_or(0, offset).to_le_bytes());
-        }
-        body.extend_from_slice(&u32_len(n).to_le_bytes());
-        let order = sorted_order(index.symbols.iter().map(|s| &*s.name));
-        for &i in &order {
-            let number = numbers[index.symbols[i as usize].member as usize];
-            body.extend_from_slice(&number.to_le_bytes());
-        }
-        for &i in &order {
-            body.extend_from_slice(&index.symbols[i as usize].name);
-            body.push(0);
-        }
-        push_table(&mut head, b"/", &fields, &body, pad);
+        let order = sorted_order(index.symbols.iter().map(|s| &*s.name), sort);
+        push_table_with(&mut head, b"/", &fields, second_len, pad, |body| {
+            body.extend_from_slice(&u32_len(list.len()).to_le_bytes());
+            for m in &list {
+                body.extend_from_slice(&m.map_or(0, offset).to_le_bytes());
+            }
+            body.extend_from_slice(&u32_len(n).to_le_bytes());
+            for &i in &order {
+                let number = numbers[index.symbols[i as usize].member as usize];
+                body.extend_from_slice(&number.to_le_bytes());
+            }
+            for &i in &order {
+                body.extend_from_slice(&index.symbols[i as usize].name);
+                body.push(0);
+            }
+        });
+        drop(order);
         if !long_names.is_empty() {
             let pad = if inside { Padding::Inside(b'\n') } else { pad };
             push_table(
@@ -817,19 +862,19 @@ impl<'a> Layout<'a> {
                 pad,
             );
         }
-        if let Some(ec) = &index.ec_symbols {
-            body.clear();
-            body.extend_from_slice(&u32_len(ec.len()).to_le_bytes());
-            let order = sorted_order(ec.iter().map(|s| &*s.name));
-            for &i in &order {
-                let number = numbers[ec[i as usize].member as usize];
-                body.extend_from_slice(&number.to_le_bytes());
-            }
-            for &i in &order {
-                body.extend_from_slice(&ec[i as usize].name);
-                body.push(0);
-            }
-            push_table(&mut head, b"/<ECSYMBOLS>/", &fields, &body, pad);
+        if let (Some(ec), Some(ec_len)) = (&index.ec_symbols, ec_len) {
+            let order = sorted_order(ec.iter().map(|s| &*s.name), sort);
+            push_table_with(&mut head, b"/<ECSYMBOLS>/", &fields, ec_len, pad, |body| {
+                body.extend_from_slice(&u32_len(ec.len()).to_le_bytes());
+                for &i in &order {
+                    let number = numbers[ec[i as usize].member as usize];
+                    body.extend_from_slice(&number.to_le_bytes());
+                }
+                for &i in &order {
+                    body.extend_from_slice(&ec[i as usize].name);
+                    body.push(0);
+                }
+            });
         }
         debug_assert_eq!(head.len(), head_len);
         Ok(Self {

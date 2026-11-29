@@ -68,17 +68,73 @@ fn the_same_bytes_as_the_in_memory_writer() {
         .map(|(b, h)| Bytes { data: b, holes: h })
         .collect();
     let out = dir.join("x.lib");
-    let temp = write_beside(&out, &layout, &members, style.conventions().padding).unwrap();
+    let temp = write_beside(
+        &out,
+        &layout,
+        &members,
+        style.conventions().padding,
+        Sources::NONE,
+    )
+    .unwrap();
     let at = temp.path().to_path_buf();
     temp.replace(&out).unwrap();
     assert_eq!(std::fs::read(&out).unwrap(), expected);
     assert!(!at.exists());
     // Dropped without replacing (an error, a panic): removed.
-    let temp = write_beside(&out, &layout, &members, style.conventions().padding).unwrap();
+    let temp = write_beside(
+        &out,
+        &layout,
+        &members,
+        style.conventions().padding,
+        Sources::NONE,
+    )
+    .unwrap();
     let at = temp.path().to_path_buf();
     assert!(at.exists());
     drop(temp);
     assert!(!at.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Pieces from a mapped input, read from its file (or copied, the small
+/// ones), and pieces from memory, crossing views and chunks: the bytes in
+/// order; small outputs too.
+#[test]
+fn pieces_from_sources() {
+    let dir = std::env::temp_dir().join(format!("turbolib-sources-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let input_bytes: Vec<u8> = (0..(21 << 20) + 4321)
+        .map(|i: usize| u8::try_from((i * 7 + i / 4093) % 253).unwrap())
+        .collect();
+    let input = dir.join("in.obj");
+    std::fs::write(&input, &input_bytes).unwrap();
+    let map = turbonop_mmap::Mmap::open(&input).unwrap();
+    let mut maps = vec![(&map[..], map.file().unwrap())];
+    Sources::sort(&mut maps);
+    let sources = Sources::new(&maps);
+    let memory: Vec<u8> = (0..(9 << 20) + 17)
+        .map(|i: usize| u8::try_from(i % 241).unwrap())
+        .collect();
+    let cuts = [
+        &map[..60],
+        &memory[..(3 << 20) + 5],
+        &map[100..(8 << 20) + 99],
+        &map[5..6],
+        &memory[(3 << 20) + 5..],
+        &map[(8 << 20) + 99..(8 << 20) + 99 + (64 << 10)],
+        &map[(9 << 20)..],
+        &[][..],
+        &map[1000..1000 + (64 << 10) - 1],
+    ];
+    for pieces in [&cuts[..], &cuts[..2], &cuts[3..4]] {
+        let out = dir.join("x.lib");
+        let temp = write_pieces_from_beside(&out, pieces, sources).unwrap();
+        temp.replace(&out).unwrap();
+        assert!(std::fs::read(&out).unwrap() == pieces.concat());
+    }
+    drop(maps);
+    drop(map);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

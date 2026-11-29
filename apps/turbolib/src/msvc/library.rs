@@ -302,13 +302,241 @@ pub fn duplicate_warnings(strong: &[Vec<&[u8]>], places: &[String]) -> Vec<Diag>
 }
 
 /// The index of `symbols` (each member's, in archive order).
-pub fn index<'d>(flavor: Flavor, symbols: Vec<MemberSymbols<'d>>, ec: bool) -> Index<'d> {
+pub fn index<'d>(flavor: Flavor, mut symbols: Vec<MemberSymbols<'d>>, ec: bool) -> Index<'d> {
+    // lib.exe's index lists each member's symbols sorted by name, which
+    // `Index::build` does member by member: sorted here first, on every
+    // thread (the same stable sort, so the same order; sorted already, its
+    // sort is a pass).
+    if tool(flavor) == Tool::LibExe {
+        turbonop_par::for_each_chunk_mut(&mut symbols, 1, |part| {
+            for s in part {
+                s.symbols.sort_by(|a, b| a.name.cmp(&b.name));
+            }
+        });
+    }
+    one_of_each(&mut symbols, tool(flavor) == Tool::LibExe);
     Index::build(
         // Member numbers fit: the writer refuses more than 65,535 members.
         (0u32..).zip(symbols),
         tool(flavor),
         ec,
     )
+}
+
+/// Leaves each name in the members' symbols (not their EC symbols) once,
+/// as `Index::build` would keep it: its first definition, or with
+/// `lib.exe`, the first that isn't a common symbol (a common symbol is
+/// superseded by any later definition: the last of them, if all are). The
+/// work split across the threads by the names' hashes; `Index::build` then
+/// meets each name once. (A library of many objects that each define the
+/// same inline functions lists millions of names for an index of some
+/// thousands: one thread took 0.13 s for clangSema.lib's.)
+#[allow(clippy::cast_possible_truncation)] // positions below 2^32; shards below the threads
+fn one_of_each(members: &mut [MemberSymbols<'_>], lib_exe: bool) {
+    let total: usize = members.iter().map(|m| m.symbols.len()).sum();
+    let shards = turbonop_par::threads();
+    if total < 1 << 16 || shards < 2 {
+        return;
+    }
+    // Each name's shard: from its hash's middle bits (the maps use the
+    // low bits for buckets and the top ones for tags).
+    let state = turbonop_hash::State::default();
+    let hashes: Vec<Vec<u32>> = turbonop_par::map_costed(
+        members.len(),
+        |i| members[i].symbols.len() as u64,
+        |i| {
+            members[i]
+                .symbols
+                .iter()
+                .map(|s| {
+                    use std::hash::BuildHasher;
+                    let middle = (state.hash_one(&*s.name) >> 24) & 0xFFFF_FFFF;
+                    // (Below `shards`, which is a thread count.)
+                    ((middle * shards as u64) >> 32) as u32
+                })
+                .collect()
+        },
+    );
+    let winners: Vec<Vec<(u32, u32)>> = {
+        let members = &*members;
+        let hashes = &hashes;
+        turbonop_par::map_range(shards, 1, |shard| {
+            let mut first: turbonop_hash::Map<&[u8], (u32, u32, bool)> =
+                turbonop_hash::map_with_capacity(total / shards / 8);
+            for (m, (member, hs)) in members.iter().zip(hashes).enumerate() {
+                for (k, (s, &h)) in member.symbols.iter().zip(hs).enumerate() {
+                    if h as usize != shard {
+                        continue;
+                    }
+                    // (Members and their symbols number below 2^32.)
+                    let at = (m as u32, k as u32, s.common);
+                    first
+                        .entry(&s.name)
+                        .and_modify(|w| {
+                            if lib_exe && w.2 {
+                                *w = at;
+                            }
+                        })
+                        .or_insert(at);
+                }
+            }
+            first.into_values().map(|(m, k, _)| (m, k)).collect()
+        })
+    };
+    drop(hashes);
+    let mut keep: Vec<Vec<bool>> = members
+        .iter()
+        .map(|m| vec![false; m.symbols.len()])
+        .collect();
+    for (m, k) in winners.into_iter().flatten() {
+        keep[m as usize][k as usize] = true;
+    }
+    let mut pairs: Vec<(&mut MemberSymbols<'_>, Vec<bool>)> =
+        members.iter_mut().zip(keep).collect();
+    turbonop_par::for_each_chunk_mut(&mut pairs, 1, |part| {
+        for (m, keep) in part {
+            let mut flags = keep.iter();
+            m.symbols
+                .retain(|_| *flags.next().expect("a flag a symbol"));
+        }
+    });
+}
+
+/// Each member's symbols for the index (`list` makes member `i`'s), each
+/// name left once as [`index`] would keep it ([`one_of_each`]), made a
+/// window of members at a time so that every member's list is never in
+/// memory at once: a library of objects that each define the same inline
+/// functions lists millions of names for an index of some thousands
+/// (clangSema.lib: 83 MiB of lists, held at once before; its peak commit
+/// on one thread went from 113 MiB to 82). Each window's members are
+/// listed on every thread and sorted (`lib.exe`), then their names checked
+/// against the ones kept so far by shards of their hashes, a shard a
+/// thread. With `lib.exe`, a common symbol kept is let go when a later
+/// member defines its name. The first error, in member order, is
+/// returned, as listing the members one by one would.
+#[allow(clippy::cast_possible_truncation)] // positions below 2^32; shards below 2^16
+pub fn unique_symbol_lists<'d, E: Send>(
+    flavor: Flavor,
+    count: usize,
+    cost: impl Fn(usize) -> u64 + Sync,
+    list: impl Fn(usize) -> Result<MemberSymbols<'d>, E> + Sync,
+) -> Result<Vec<MemberSymbols<'d>>, E> {
+    use std::hash::BuildHasher;
+    /// The names one thread checks: each kept so far (its member, its
+    /// position in that member's list as made, whether it is common), and
+    /// this window's kept and let go.
+    struct Shard {
+        number: u16,
+        kept: turbonop_hash::Map<Box<[u8]>, (u32, u32, bool)>,
+        taken: Vec<(u32, u32)>,
+        dropped: Vec<(u32, u32)>,
+    }
+    let lib_exe = tool(flavor) == Tool::LibExe;
+    let threads = turbonop_par::threads();
+    let window = (threads * 2).max(1);
+    let shards = threads.clamp(1, 1 << 12);
+    let state = turbonop_hash::State::default();
+    let shard_of = |name: &[u8]| -> u16 {
+        if shards < 2 {
+            return 0;
+        }
+        let middle = (state.hash_one(name) >> 24) & 0xFFFF_FFFF;
+        ((middle * shards as u64) >> 32) as u16
+    };
+    let mut seen: Vec<Shard> = (0..shards)
+        .map(|n| Shard {
+            number: n as u16,
+            kept: turbonop_hash::Map::default(),
+            taken: Vec::new(),
+            dropped: Vec::new(),
+        })
+        .collect();
+    let mut out: Vec<MemberSymbols<'d>> = Vec::with_capacity(count);
+    // Each member's kept symbols' positions in its list as made.
+    let mut positions: Vec<Vec<u32>> = Vec::with_capacity(count);
+    let mut dropped: Vec<(u32, u32)> = Vec::new();
+    for start in (0..count).step_by(window) {
+        let end = count.min(start + window);
+        let made = turbonop_par::map_costed(
+            end - start,
+            |i| cost(start + i),
+            |i| {
+                list(start + i).map(|mut s| {
+                    if lib_exe {
+                        s.symbols.sort_by(|a, b| a.name.cmp(&b.name));
+                    }
+                    let ids: Vec<u16> = s.symbols.iter().map(|x| shard_of(&x.name)).collect();
+                    (s, ids)
+                })
+            },
+        );
+        let mut lists = Vec::with_capacity(made.len());
+        for m in made {
+            lists.push(m?);
+        }
+        let shown = &lists;
+        turbonop_par::for_each_chunk_mut(&mut seen, 1, |part| {
+            for shard in part {
+                shard.taken.clear();
+                shard.dropped.clear();
+                for (i, (s, ids)) in shown.iter().enumerate() {
+                    let m = (start + i) as u32;
+                    for (k, (x, &id)) in s.symbols.iter().zip(ids).enumerate() {
+                        if id != shard.number {
+                            continue;
+                        }
+                        let at = (m, k as u32, x.common);
+                        match shard.kept.get_mut(&*x.name) {
+                            None => {
+                                shard.kept.insert(Box::from(&*x.name), at);
+                                shard.taken.push((at.0, at.1));
+                            }
+                            Some(w) if lib_exe && w.2 => {
+                                shard.dropped.push((w.0, w.1));
+                                *w = at;
+                                shard.taken.push((at.0, at.1));
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+            }
+        });
+        let mut keep: Vec<Vec<bool>> = lists
+            .iter()
+            .map(|(s, _)| vec![false; s.symbols.len()])
+            .collect();
+        for shard in &seen {
+            for &(m, k) in &shard.taken {
+                keep[m as usize - start][k as usize] = true;
+            }
+            dropped.extend_from_slice(&shard.dropped);
+        }
+        for ((mut s, _), keep) in lists.into_iter().zip(keep) {
+            positions.push(
+                (0..s.symbols.len() as u32)
+                    .zip(&keep)
+                    .filter_map(|(k, &kept)| kept.then_some(k))
+                    .collect(),
+            );
+            let mut flags = keep.iter();
+            s.symbols
+                .retain(|_| *flags.next().expect("a flag a symbol"));
+            out.push(s);
+        }
+    }
+    // The common symbols a later definition superseded (from the last, so
+    // that each member's earlier positions stay where they are).
+    dropped.sort_unstable();
+    dropped.dedup();
+    for (m, k) in dropped.into_iter().rev() {
+        let m = m as usize;
+        if let Ok(at) = positions[m].binary_search(&k) {
+            positions[m].remove(at);
+            out[m].symbols.remove(at);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

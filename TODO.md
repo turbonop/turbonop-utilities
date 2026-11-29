@@ -1049,9 +1049,37 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   processes").** Done: compact members, objects read one at a time when
   folding identical copies, a bounded writer, mimalloc's eager commit off,
   slots shared among turbolib processes. Left:
-  - Wall times on a quiet machine (this round's were taken with another
-    build running): the 20 largest libraries against `lib.exe`, 1 to 8
-    threads, and a profile with `tools/turbolib/sample.py`.
+  - Done (2026-11-28, the plan's "Speed on a 16-core Threadripper"): the
+    matrix on a quiet machine, both LLVM builds (PCH and not), against
+    `lib.exe` and llvm-lib, and links against compact libraries; an ETW
+    profile (Stackrabbit); mapped output written on 8 threads, members read
+    from their files; parallel open, index sorts and one-of-each, fold's
+    definers; balanced per-member maps; slots capped at 16; the end left to
+    the process.
+  - Left, from that profile: on 32 threads, page faults and unmappings
+    wait on the kernel's page-list and working-set locks (compaction uses
+    2 to 3 times the CPU on 32 threads that it does on one, and doesn't get
+    faster past 12 to 16). Fewer fresh pages would help most: a thread
+    pool that keeps its threads' heaps (turbonop-par makes new threads for
+    every step, and exited threads' memory isn't all reused), a smaller
+    object model, the self-check reading the written library through the
+    views it was written by rather than mapping it again.
+  - Done: links against compact libraries. Before the member budget
+    (#125) they were slower on the PCH build (link.exe up to 9%, lld-link
+    0.64x on clang.exe with 4 times the commit); with it, every link of
+    both builds is faster than against `lib.exe`'s libraries (1.04 to
+    1.34x with PCH, 1.10 to 2.19x without), lld-link's commit as
+    `lib.exe`'s libraries' (the plan's "Linking against compact
+    libraries").
+  - mimalloc commits the main thread's first segment whole (32 MiB) during
+    its own process start, before any initializer of turbolib's can turn
+    eager commit off (tried `.CRT$XCU`, `XCB`, `XIAA`); only
+    `MIMALLOC_EAGER_COMMIT=0` or building mimalloc with
+    `MI_DEFAULT_EAGER_COMMIT=0` (every binary of the workspace) avoids it.
+    llvm-lib's peak commit is 2 MiB on a small library, turbolib's 38.
+  - The output's old file is deleted when the new one replaces it (0.1 s
+    for a 1 GiB library, in a rebuild): could be renamed away first and
+    deleted while the library is made.
   - Done (2026-11-28, the plan's "Memory, round 2"): every mode reads
     its objects one at a time, shared types, select-any, `--locals`, and
     `--report odr` included; `strip` edits the object in place; unit facts
@@ -1065,8 +1093,6 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     Left: a smaller object model (96 bytes a symbol, 128 a section, in
     `turbonop-coff`), writing members as they are made rather than holding
     them all (222 + 58 MiB on clangSema.lib), maybe a scoped thread pool.
-  - mimalloc's 32 MiB committed at start of every run: accepted (a run
-    that does real work uses it).
   - Slots for the `ar` and `libtool` personalities (only `lib` takes them).
 - **The analyzer's speed.** It reads 13.7 GiB in 14.7 s on 8 threads, and
   scales 3.2× from 1 thread to 8 on this PC. Its shards now read only

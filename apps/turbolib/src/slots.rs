@@ -84,16 +84,24 @@ impl Slots {
 /// save).
 pub const SMALL: u64 = 4 << 20;
 
+/// The most slots one process takes: past this many threads, a library
+/// is made no faster, as their page faults wait on the kernel's locks
+/// (measured on a 16-core, 32-thread Threadripper 1950X, folding
+/// clangSema.lib: 3.07 s and 39 s of CPU on 32 threads, 2.82 s and 26.5 s
+/// on 16, 2.78 s and 21.7 s on 12). The rest stay free for the other
+/// archivers a build runs at once.
+pub const MOST: usize = 16;
+
 /// Sets the threads `turbonop_par` runs for a library of `input` bytes:
 /// one for a small one, otherwise one for each slot `slots` holds or
-/// takes now (at least one, at most the machine's).
+/// takes now (at least one, at most [`MOST`] and the machine's).
 pub fn share(slots: &mut Slots, input: u64) {
     if input < SMALL {
         turbonop_par::set_limit(1);
         return;
     }
     let cores = turbonop_par::configured();
-    let held = slots.take(cores, cores);
+    let held = slots.take(cores.min(MOST), cores);
     turbonop_par::set_limit(held.max(1));
 }
 

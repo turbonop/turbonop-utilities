@@ -1555,6 +1555,7 @@ dependencies = [
  "turbonop-elf",
  "turbonop-fold",
  "turbonop-global-alloc",
+ "turbonop-hash",
  "turbonop-macho",
  "turbonop-macho-object",
  "turbonop-mmap",

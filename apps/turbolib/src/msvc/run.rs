@@ -34,6 +34,10 @@ pub struct Env {
     pub turbolib_options: Option<String>,
     /// The current directory, against which relative paths are read.
     pub cwd: PathBuf,
+    /// Whether the process ends when the run does: what a run leaves
+    /// (the inputs' mappings, folding's results) is then let go by the
+    /// process's end rather than freed one by one.
+    pub ends_after: bool,
 }
 
 impl Env {
@@ -44,6 +48,7 @@ impl Env {
             lib_path: std::env::var("LIB").ok(),
             turbolib_options: std::env::var("TURBOLIB_OPTIONS").ok(),
             cwd: std::env::current_dir().unwrap_or_default(),
+            ends_after: true,
         }
     }
 }
@@ -388,9 +393,12 @@ fn build(
         return Ok(());
     }
     let mut clock = Clock::new();
-    let mut read = Vec::new();
-    for name in &opts.inputs {
-        match read_input(opts, env, name, flavor) {
+    // Opened and mapped on many threads (a library of hundreds of objects
+    // spends milliseconds in each open, the virus scanner's included); the
+    // first input in order that can't be is the one reported.
+    let mut read = Vec::with_capacity(opts.inputs.len());
+    for opened in turbonop_par::map(&opts.inputs, 8, |name| read_input(opts, env, name, flavor)) {
+        match opened {
             Ok(i) => read.push(i),
             Err(d) => return r.report(d),
         }
@@ -619,15 +627,18 @@ fn build(
                 }
             })
             .collect();
-        let strong: Vec<Vec<&[u8]>> =
-            turbonop_par::map(&members, 16, |m| library::strong_definitions(m.data, None))
-                .into_iter()
-                .zip(&imports)
-                .map(|(mut s, i)| {
-                    s.extend(i.iter().map(Vec::as_slice));
-                    s
-                })
-                .collect();
+        let strong: Vec<Vec<&[u8]>> = turbonop_par::map_costed(
+            members.len(),
+            |i| members[i].data.len() as u64,
+            |i| library::strong_definitions(members[i].data, None),
+        )
+        .into_iter()
+        .zip(&imports)
+        .map(|(mut s, i)| {
+            s.extend(i.iter().map(Vec::as_slice));
+            s
+        })
+        .collect();
         let places: Vec<String> = members.iter().map(|m| m.place.clone()).collect();
         library::duplicate_warnings(&strong, &places)
     } else {
@@ -722,6 +733,14 @@ fn build(
         .collect();
     let out = output_path(opts, &read);
     let path = resolve(&env.cwd, &out);
+    // The inputs' files, for the writer to read members from (rather than
+    // faulting their mappings in).
+    let mut maps: Vec<(&[u8], &std::fs::File)> = read
+        .iter()
+        .filter_map(|i| i.data.file().map(|f| (&i.data[..], f)))
+        .collect();
+    output::Sources::sort(&mut maps);
+    let sources = output::Sources::new(&maps);
     // lib.exe's words, then the system's reason on a line of its own.
     let cannot = |r: &mut Reporter, out: &str, e: &io::Error| {
         let d = match flavor {
@@ -760,11 +779,18 @@ fn build(
             let symbols = member_symbol_lists(flavor, ec, &finals).map_err(|d| {
                 Attempt::Unusable(format!("the folded library can't be laid out: {}", d.text))
             })?;
-            let originals = (guard || settings.verify != Verify::Off).then(|| {
-                unfolded_symbols(flavor, ec, folded, &finals, &symbols, &unfolded)
-                    .map(|s| original_of(flavor, style, ec, &unfolded, s))
-            });
-            let layout = layout_of(flavor, style, ec, &finals, symbols).map_err(|d| {
+            let original_symbols = (guard || settings.verify != Verify::Off)
+                .then(|| unfolded_symbols(flavor, ec, folded, &finals, &symbols, &unfolded));
+            // The two layouts at once (each sorts its index on the threads
+            // the other leaves).
+            let (originals, layout) = turbonop_par::join(
+                || {
+                    original_symbols
+                        .map(|s| s.map(|s| original_of(flavor, style, ec, &unfolded, s)))
+                },
+                || layout_of(flavor, style, ec, &finals, symbols),
+            );
+            let layout = layout.map_err(|d| {
                 Attempt::Unusable(format!("the folded library can't be laid out: {}", d.text))
             })?;
             // (An unfolded library too large for its format can't be written:
@@ -821,7 +847,15 @@ fn build(
                 .transpose()?;
             let options = verify_options(settings);
             let (written, read) = turbonop_par::join(
-                || output::write_beside(&path, &layout, &datas, style.conventions().padding),
+                || {
+                    output::write_beside(
+                        &path,
+                        &layout,
+                        &datas,
+                        style.conventions().padding,
+                        sources,
+                    )
+                },
                 || {
                     original.as_ref().map(|o| {
                         let read = match o {
@@ -956,7 +990,7 @@ fn build(
             return Ok(());
         }
         let datas: Vec<output::Bytes<'_>> = unfolded.iter().map(Final::bytes).collect();
-        match output::write_beside(&path, &layout, &datas, style.conventions().padding) {
+        match output::write_beside(&path, &layout, &datas, style.conventions().padding, sources) {
             Ok(t) => temp = Some(t),
             Err(e) => return cannot(r, &out, &e),
         }
@@ -966,16 +1000,39 @@ fn build(
         return Ok(());
     };
     // The inputs are mapped, and the output may be one of them (`lib
-    // x.lib a.obj` updates x.lib): let them go before the new file takes
-    // its place.
-    drop(unfolded);
-    drop(folded);
-    drop(members);
-    drop(members_of);
-    drop(archives);
-    drop(read);
-    if let Err(e) = temp.replace(&path) {
-        return cannot(r, &out, &e);
+    // x.lib a.obj` updates x.lib): then they are let go before the new
+    // file takes its place. Otherwise, in a process that ends now, the new
+    // file takes its place first, and what is left goes with the process
+    // (unmapping and freeing it one by one took 0.2 s for clangSema.lib).
+    // An output that is a mapped input can't be replaced (Windows refuses,
+    // at once), so one try says which it is.
+    let mut temp = Some(temp);
+    if env.ends_after
+        && let Some(t) = temp.take()
+        && let Err(t) = t.replace_once(&path)
+    {
+        temp = Some(t);
+    }
+    match temp {
+        None => {
+            std::mem::forget(unfolded);
+            std::mem::forget(folded);
+            std::mem::forget(members);
+            std::mem::forget(members_of);
+            std::mem::forget(archives);
+            std::mem::forget(read);
+        }
+        Some(temp) => {
+            drop(unfolded);
+            drop(folded);
+            drop(members);
+            drop(members_of);
+            drop(archives);
+            drop(read);
+            if let Err(e) = temp.replace(&path) {
+                return cannot(r, &out, &e);
+            }
+        }
     }
     clock.lap("write");
     if settings.stats {
@@ -1138,7 +1195,12 @@ fn lay_out<'d>(
     ec: bool,
     finals: &[Final<'d>],
 ) -> Result<Layout<'d>, Diag> {
-    let symbols = member_symbol_lists(flavor, ec, finals)?;
+    let symbols = library::unique_symbol_lists(
+        flavor,
+        finals.len(),
+        |i| finals[i].data.len() as u64,
+        |i| member_symbol_list(flavor, ec, &finals[i]),
+    )?;
     layout_of(flavor, style, ec, finals, symbols)
 }
 
@@ -1148,9 +1210,15 @@ fn member_symbol_lists<'d>(
     ec: bool,
     finals: &[Final<'d>],
 ) -> Result<Vec<MemberSymbols<'d>>, Diag> {
-    turbonop_par::map(finals, 16, |m| member_symbol_list(flavor, ec, m))
-        .into_iter()
-        .collect()
+    // (Largest first, a member a thread: a library's members differ a
+    // thousandfold in size.)
+    turbonop_par::map_costed(
+        finals.len(),
+        |i| finals[i].data.len() as u64,
+        |i| member_symbol_list(flavor, ec, &finals[i]),
+    )
+    .into_iter()
+    .collect()
 }
 
 /// A member's symbols for the index.
@@ -1202,11 +1270,14 @@ fn unfolded_symbols<'d>(
         }
         k += 1;
     }
-    let indices: Vec<usize> = (0..unfolded.len()).collect();
-    turbonop_par::map(&indices, 16, |&i| match known[i] {
-        Some(s) => Ok(s.clone()),
-        None => member_symbol_list(flavor, ec, &unfolded[i]),
-    })
+    turbonop_par::map_costed(
+        unfolded.len(),
+        |i| known[i].map_or(unfolded[i].data.len() as u64, |_| 0),
+        |i| match known[i] {
+            Some(s) => Ok(s.clone()),
+            None => member_symbol_list(flavor, ec, &unfolded[i]),
+        },
+    )
     .into_iter()
     .collect()
 }
@@ -1234,7 +1305,13 @@ fn original_of<'d>(
     symbols: Vec<MemberSymbols<'d>>,
 ) -> Original<'d> {
     let index = library::index(flavor, symbols, ec);
-    match Layout::new(&headers(finals), &index, style, SizeLimit::FourGiB) {
+    match Layout::new_sorting(
+        &headers(finals),
+        &index,
+        style,
+        SizeLimit::FourGiB,
+        &par_sort,
+    ) {
         Ok(l) => Original::LaidOut(l),
         Err(e) => {
             let size = match e {
@@ -1249,6 +1326,11 @@ fn original_of<'d>(
             }
         }
     }
+}
+
+/// The index's sort for the archive writer, on every thread.
+fn par_sort(v: &mut Vec<u32>, cmp: &(dyn Fn(&u32, &u32) -> std::cmp::Ordering + Sync)) {
+    turbonop_par::sort_by(v, cmp);
 }
 
 /// `finals`' archive headers.
@@ -1272,8 +1354,14 @@ fn layout_of<'d>(
     symbols: Vec<MemberSymbols<'d>>,
 ) -> Result<Layout<'d>, Diag> {
     let index = library::index(flavor, symbols, ec);
-    Layout::new(&headers(finals), &index, style, SizeLimit::FourGiB)
-        .map_err(|e| write_error(flavor, &e))
+    Layout::new_sorting(
+        &headers(finals),
+        &index,
+        style,
+        SizeLimit::FourGiB,
+        &par_sort,
+    )
+    .map_err(|e| write_error(flavor, &e))
 }
 
 /// The self-check's options: the modes folding used.

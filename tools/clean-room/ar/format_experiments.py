@@ -16,7 +16,7 @@ Usage (inside WSL):  python3 format_experiments.py [--large] [--keep] [IDS...]
 E28 needs g++.
 
 Environment: LLVM_BIN (dir with llvm-ar, llvm-ranlib, llvm-mc, clang; default
-/home/james/tlcorpus/build-clang/bin), GNU_AR, GNU_RANLIB, SYS_CLANG (clang
+~/tlcorpus/build-clang/bin), GNU_AR, GNU_RANLIB, SYS_CLANG (clang
 whose bitcode the installed LLVMgold plugin reads; default /usr/bin/clang).
 """
 import os
@@ -28,7 +28,7 @@ import sys
 import tempfile
 import time
 
-LLVM_BIN = os.environ.get("LLVM_BIN", "/home/james/tlcorpus/build-clang/bin")
+LLVM_BIN = os.environ.get("LLVM_BIN", os.path.expanduser("~/tlcorpus/build-clang/bin"))
 GNU_AR = os.environ.get("GNU_AR", "ar")
 GNU_RANLIB = os.environ.get("GNU_RANLIB", "ranlib")
 LLVM_AR = os.path.join(LLVM_BIN, "llvm-ar")

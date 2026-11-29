@@ -1827,41 +1827,7 @@ groups' code is 215 MiB, with 161 MiB of relocations.
 
 ### Archives and the `ar` personality (6.1)
 
-`turbonop_archive::unix` writes the GNU dialect (the `/` and `/SYM64/`
-symbol tables, `//`, thin archives, GNU `ar`'s `/<offset>:<origin>`
-members of nested archives) and `llvm-ar`'s BSD and Darwin dialects,
-each as GNU `ar` 2.46 and `llvm-ar` 24 write them; `unix::symbols` gives
-the symbols each indexes for an ELF member (they differ on mapping
-symbols, `STT_FILE`, other bindings than local, global, weak, and unique,
-and local commons). Where the writers differ (read in `bfd/archive.c` and
-`ArchiveWriter.cpp`, and measured): GNU `ar` writes a long name once per
-member that has it, `llvm-ar` once (and a name with `/` long);
-`llvm-ar` gives an empty symbol table three NULs; `/SYM64/` comes when a
-member with symbols passes 32 bits (GNU, padded to 8) or the last member's
-header reaches 2^32 (`llvm-ar`, padded to 2; `SYM64_THRESHOLD`).
-
-| Check | Result |
-|---|---|
-| `roundtrip_unix` on all 265 libraries of the gcc build (22.11 GiB, 3,777 members) | all written back byte for byte (264 by either writer's conventions, one by GNU `ar`'s only), every index computed from the members as the archive has it, 17.3 s |
-| the same on 26 archives each tool made from crafted members (long names twice, thin, nested, BSD, Darwin, no objects, commons, absolutes) | all 26 |
-| `arcompare.py`: 60 command lines run with GNU `ar`/`ranlib` and `llvm-ar`/`llvm-ranlib`, and with turbolib in their place | 60 of 60 the same: every file left, standard output, standard error, and exit status |
-| `relib.py`: every library of the gcc build remade by its own commands (`cmake -E rm`, `ar Dqc`, `ranlib`) with turbolib as `ar` and `ranlib` | 265 of 265 byte for byte (22.11 GiB) |
-| speed (`relib.py --time`: the 20 largest libraries, 13.79 GiB, each library's commands, best of 2, warm cache) | GNU `ar` 36.62 s, turbolib 9.78 s: 0.27Ã— |
-
-(Before an index fix, 261 of 265: a symbol whose section index comes
-from `SHT_SYMTAB_SHNDX` is in that section, even when the number is
-`SHN_COMMON`'s, 0xFFF2, which objects of more than 65,280 sections
-have.)
-
-The scenarios cover `r` (replacing, positions `a`/`b`, `P`, `u`), `q`,
-`d` (with `N`), `m`, `t` (`v`, `O`, thin), `p`, `x`, `s`, `S`, `T` and
-`--thin` (nested archives, the same file twice), `U` (dates compared as
-"a number"), `--record-libdeps`, `-M` scripts, `L`, `--format=bsd` and
-`darwin`, `SYM64_THRESHOLD`, a missing file, and creating messages. GNU
-`ar`'s `-M` puts each `ADDMOD`'s files first and an `ADDLIB`'s members
-one by one (backwards), as `arsup.c` does. `ar tv` prints dates in local
-time (`TZ`, else `/etc/localtime`, read as TZif with its footer's POSIX
-rule).
+Being rewritten in a clean room: see docs/clean-room/.
 
 ### The ELF object model (6.2)
 
@@ -3181,20 +3147,20 @@ millisecond: resident set (mapped input pages count) and private
 | | wall | CPU | peak RSS | peak private |
 |---|---|---|---|---|
 | 6 largest (1.40 GiB), `llvm` tools | 3.08 s | 3.06 s | 865 MiB | 454 MiB |
-| turbolib, default threads | 1.82 s (0.59×) | 2.01 s (0.66×) | 122 MiB | 76 MiB |
+| turbolib, default threads | 1.82 s (0.59Ã—) | 2.01 s (0.66Ã—) | 122 MiB | 76 MiB |
 | 6 largest, `llvm` tools (again) | 2.28 s | 2.25 s | 865 MiB | 454 MiB |
-| turbolib, `-j 1` | 1.40 s (0.62×) | 1.39 s (0.62×) | 88 MiB | 42 MiB |
+| turbolib, `-j 1` | 1.40 s (0.62Ã—) | 1.39 s (0.62Ã—) | 88 MiB | 42 MiB |
 | all 160, `llvm` tools | 5.37 s | 5.29 s | 865 MiB | 454 MiB |
-| turbolib, default threads | 4.05 s (0.75×) | 4.24 s (0.80×) | 126 MiB | 80 MiB |
+| turbolib, default threads | 4.05 s (0.75Ã—) | 4.24 s (0.80Ã—) | 126 MiB | 80 MiB |
 | all 160, `llvm` tools (again) | 4.51 s | 4.41 s | 865 MiB | 454 MiB |
-| turbolib, `-j 1` | 2.91 s (0.64×) | 2.81 s (0.64×) | 88 MiB | 42 MiB |
+| turbolib, `-j 1` | 2.91 s (0.64Ã—) | 2.81 s (0.64Ã—) | 88 MiB | 42 MiB |
 
 Per archive (the `-j 1` round): the universal `libLLVMCore.a` (425 MiB)
 0.39 s against 0.99 s (`llvm-libtool-darwin` builds both slices in memory:
 454 MiB private), `libLLVMMC.a`'s 0.085 s against 0.29 s; single
 architectures are close, either way: `libtool` arm64 `libLLVMCore.a`
 0.130 against 0.137 s, x86-64 0.25 against 0.38 s, and `llvm-ar qc` +
-`llvm-ranlib` arm64 0.27 against 0.15 s (slower: writing varies by 2×
+`llvm-ranlib` arm64 0.27 against 0.15 s (slower: writing varies by 2Ã—
 from run to run on this VHD; turbolib's `ranlib` only re-dates an archive
 that is already what it would write, where `llvm-ranlib` writes it
 again).
@@ -3215,9 +3181,9 @@ threads, every output byte for byte the real tool's):
 | | wall | CPU | peak RSS | peak private |
 |---|---|---|---|---|
 | gcc build (7.41 GiB), GNU `ar qc` + `ranlib` 2.46 | 42.4 s | 36.8 s | 790 MiB | 612 MiB |
-| turbolib | 8.5 s (0.20×) | 12.0 s (0.33×) | 674 MiB | 206 MiB |
+| turbolib | 8.5 s (0.20Ã—) | 12.0 s (0.33Ã—) | 674 MiB | 206 MiB |
 | clang build (2.07 GiB), Release `llvm-ar qc` + `llvm-ranlib` | 2.01 s | 1.99 s | 569 MiB | 91 MiB |
-| turbolib | 1.92 s (0.96×) | 3.47 s (1.74×) | 308 MiB | 156 MiB |
+| turbolib | 1.92 s (0.96Ã—) | 3.47 s (1.74Ã—) | 308 MiB | 156 MiB |
 
 Against `llvm-ar` on ELF turbolib is level in wall time but takes more
 CPU and private memory (the index reads every ELF symbol table on every

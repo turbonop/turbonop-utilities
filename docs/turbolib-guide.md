@@ -177,6 +177,23 @@ Plain archiving is faster than the tools it replaces: see turbolib.md's
 
 ## Known limitations
 
+- **`min-saving=0` breaks very large `/INCREMENTAL` links (`LNK1140`).**
+  Each synthesized member a link loads is a module in the PDB. Before
+  `min-saving` (every synthesized member made, as `min-saving=0` does
+  now), a Debug LLVM build's `clang.exe` loaded 50,119 modules (2,752 with
+  `lib.exe`'s libraries), and link.exe 14.52's incremental link failed
+  with `LNK1140: limit exceeded for program database` (`clang.exe`,
+  `libclang.dll`, `clang-repl.exe`, and four more; `lld.exe`, 24,640
+  modules, linked). The same links with `/INCREMENTAL:NO` succeeded
+  (47,571 streams), most likely because an incremental PDB takes about two
+  streams a module and stream numbers are 16 bits. With the default
+  `min-saving=4096` the same build links every program incrementally.
+  Keep the default for programs of that size.
+- **Switching an incremental build to turbolib**: the first incremental
+  relink of a program whose libraries' `/Yu` members changed can fail
+  with `LNK1236` (seen on 5 of 58 LLVM programs); link.exe has then
+  deleted the `.ilk`, and the next build links in full and succeeds.
+  Deleting the `.ilk` files (or the programs) when switching avoids it.
 - **COFF only for folding in this personality**; `/GL` (LTCG) objects,
   import objects, resources, and anything turbolib doesn't recognize pass
   through untouched (the library still links).

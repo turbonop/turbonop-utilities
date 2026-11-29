@@ -102,7 +102,7 @@ fn check(file: &str) {
     );
     let elf = Elf::parse(&data).unwrap();
     // (An object has no program headers to read.)
-    let image = ImageFile::new(elf).ok();
+    let image = ImageFile::new(elf.clone()).ok();
     let h = elf.header();
     let class = match elf.class() {
         Class::Elf32 => "32-bit (0x1)",
@@ -146,7 +146,7 @@ fn check(file: &str) {
         "{file}"
     );
 
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     let theirs = &dump.arrays["Sections"];
     assert_eq!(sections.len(), theirs.len(), "{file} section count");
     for (s, b) in sections.iter().zip(theirs) {
@@ -344,10 +344,10 @@ fn check_relocation_fields(elf: &Elf<'_>, text: &str, file: &str) {
             }
         }
     }
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     let mut names: HashMap<u32, String> = HashMap::new();
     let mut numbers: HashMap<String, u32> = HashMap::new();
-    for s in &sections {
+    for s in sections {
         let Some(want) = theirs.get(&s.index) else {
             continue;
         };
@@ -386,7 +386,7 @@ fn unwind_tables_and_relocations_match_llvm_readobj() {
         let file = format!("unwind-{t}");
         let data = std::fs::read(testdata().join(&file)).unwrap();
         let image = ImageFile::parse(&data).unwrap();
-        let elf = *image.elf();
+        let elf = image.elf();
         let text = std::fs::read_to_string(testdata().join(format!("{file}.unwind.txt"))).unwrap();
 
         // FDEs: `[0xADDR] FDE length=N`, then `initial_location: 0xPC`.
@@ -551,6 +551,7 @@ fn symbol_versions_and_hash_lookups() {
     assert!(text.contains("Hash: 95058209") && text.contains("Name: VERS_1"));
     let dynsym = elf
         .sections()
+        .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
         .unwrap();
     let symbols = elf.symbols(&dynsym);
@@ -585,6 +586,7 @@ fn symbol_versions_and_hash_lookups() {
     assert_eq!(needed, [(&b"VERS_1"[..], 3), (&b"VERS_2"[..], 2)]);
     let dynsym = elf
         .sections()
+        .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
         .unwrap();
     let symbols = elf.symbols(&dynsym);
@@ -621,6 +623,7 @@ fn arm_exception_index() {
     let elf = Elf::parse(&data).unwrap();
     let s = elf
         .sections()
+        .iter()
         .find(|s| s.kind == SectionType::ARM_EXIDX)
         .unwrap();
     let entries = elf.arm_exidx(&s);
@@ -633,7 +636,7 @@ fn arm_exception_index() {
         // (Thumb functions' addresses have the low bit set.)
         .map(|s| s.value & !1)
         .collect();
-    let text = elf.sections().find(|s| s.name == b".text").unwrap();
+    let text = elf.sections().iter().find(|s| s.name == b".text").unwrap();
     for e in &entries {
         // A function's, or the end of the code (the last entry, to bound
         // the one before).
@@ -645,7 +648,11 @@ fn arm_exception_index() {
             ExidxUnwind::CantUnwind => {}
             ExidxUnwind::Inline(v) => assert_eq!(v >> 28, 8, "{e:?}"),
             ExidxUnwind::Table(at) => {
-                let extab = elf.sections().find(|s| s.name == b".ARM.extab").unwrap();
+                let extab = elf
+                    .sections()
+                    .iter()
+                    .find(|s| s.name == b".ARM.extab")
+                    .unwrap();
                 assert!(at >= extab.addr && at < extab.addr + extab.size, "{e:?}");
             }
         }

@@ -1380,6 +1380,7 @@ pub fn elf(
     }
     for sym in file
         .sections()
+        .iter()
         .filter(|s| s.kind == SectionType::DYNSYM)
         .flat_map(|t| file.symbols(&t))
     {
@@ -1421,11 +1422,16 @@ pub fn elf(
     // whole output section, `.text` say, if one input section had it.)
     let starts_of: std::collections::HashSet<Vec<u8>> = file
         .sections()
+        .iter()
         .filter(|s| s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM)
         .flat_map(|t| file.symbols(&t))
         .filter_map(|s| s.name.strip_prefix(b"__start_").map(<[u8]>::to_vec))
         .collect();
-    for s in file.sections().filter(|s| s.is_alloc() && s.size > 0) {
+    for s in file
+        .sections()
+        .iter()
+        .filter(|s| s.is_alloc() && s.size > 0)
+    {
         let name = String::from_utf8_lossy(s.name).into_owned();
         if !starts_of.contains(s.name) {
             continue;

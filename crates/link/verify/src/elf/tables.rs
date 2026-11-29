@@ -87,12 +87,17 @@ pub(crate) fn headers(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
     let phdrs = |p: &Program<'_>| -> Vec<String> {
         p.file
             .segments()
+            .iter()
             .map(|s| format!("type {:#x} flags {:#x}", s.kind.0, s.flags))
             .collect()
     };
     lists(&phdrs(a), &phdrs(b), "program headers", rep);
     let sizes = |p: &Program<'_>| -> Vec<(u64, u64)> {
-        p.file.segments().map(|s| (s.filesz, s.memsz)).collect()
+        p.file
+            .segments()
+            .iter()
+            .map(|s| (s.filesz, s.memsz))
+            .collect()
     };
     if sizes(a) != sizes(b) {
         rep.expect("segments of other sizes", String::new);

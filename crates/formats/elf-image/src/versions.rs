@@ -80,8 +80,9 @@ pub fn gnu_hash(name: &[u8]) -> u32 {
 }
 
 impl<'data> ImageFile<'data> {
-    fn find_kind(&self, kind: SectionType) -> Option<Section<'data>> {
+    fn find_kind(&self, kind: SectionType) -> Option<&Section<'data>> {
         self.sections()
+            .iter()
             .find(|s| s.kind == kind && s.has_file_data())
     }
 

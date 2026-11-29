@@ -639,7 +639,7 @@ fn elf_details(e: &turbonop_elf::Elf<'_>) -> Vec<String> {
     let mut out = Vec::new();
     // (What it has as an image: an object has no segments or dynamic
     // section.)
-    let image = turbonop_elf_image::ImageFile::new(*e).ok();
+    let image = turbonop_elf_image::ImageFile::new(e.clone()).ok();
     let segments: Vec<_> = image
         .iter()
         .flat_map(turbonop_elf_image::ImageFile::segments)
@@ -667,12 +667,12 @@ fn elf_details(e: &turbonop_elf::Elf<'_>) -> Vec<String> {
         let path = path.split(|&b| b == 0).next().unwrap_or_default();
         out.push(format!("interpreter: {}", String::from_utf8_lossy(path)));
     }
-    let dynamic = image.map(|i| i.dynamic()).unwrap_or_default();
+    let dynamic = image.as_ref().map(|i| i.dynamic()).unwrap_or_default();
     // Dynamic strings: offsets into the table at DT_STRTAB.
     let strtab = dynamic
         .iter()
         .find(|d| d.tag == DynamicTag::STRTAB)
-        .and_then(|d| image?.vaddr_to_offset(d.value))
+        .and_then(|d| image.as_ref()?.vaddr_to_offset(d.value))
         .and_then(|o| usize::try_from(o).ok());
     let string = |offset: u64| -> String {
         let bytes = strtab
@@ -709,7 +709,7 @@ fn elf_details(e: &turbonop_elf::Elf<'_>) -> Vec<String> {
             link.crc
         ));
     }
-    let sections = e.sections().count();
+    let sections = e.sections().iter().count();
     let symbols = e.all_symbols().len();
     out.push(format!("{sections} sections, {symbols} symbols"));
     out

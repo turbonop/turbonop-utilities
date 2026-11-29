@@ -16,7 +16,7 @@ pub const OBJECT_BASE: u64 = 0x1000;
 /// A relocatable ELF object (`ET_REL`), read in place: parsing reads only
 /// its file header; everything else is read on demand. (The editable
 /// model is [`Object`](crate::Object).)
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ObjectFile<'data> {
     elf: Elf<'data>,
 }
@@ -78,19 +78,19 @@ impl<'data> ObjectFile<'data> {
 
     /// The section at `index` (see [`Elf::section`]).
     #[inline]
-    pub fn section(&self, index: usize) -> Option<Section<'data>> {
+    pub fn section(&self, index: usize) -> Option<&Section<'data>> {
         self.elf.section(index)
     }
 
     /// Every section, in order (see [`Elf::sections`]).
     #[inline]
-    pub fn sections(&self) -> impl Iterator<Item = Section<'data>> + '_ {
+    pub fn sections(&self) -> &[Section<'data>] {
         self.elf.sections()
     }
 
     /// The section named `name`.
     #[inline]
-    pub fn section_by_name(&self, name: &[u8]) -> Option<Section<'data>> {
+    pub fn section_by_name(&self, name: &[u8]) -> Option<&Section<'data>> {
         self.elf.section_by_name(name)
     }
 
@@ -132,6 +132,7 @@ impl<'data> ObjectFile<'data> {
     pub fn section_addresses(&self) -> Vec<u64> {
         let mut next = OBJECT_BASE;
         self.sections()
+            .iter()
             .map(|s| {
                 if !s.is_alloc() || s.kind == SectionType::NULL {
                     return 0;

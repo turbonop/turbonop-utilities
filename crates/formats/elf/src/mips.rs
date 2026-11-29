@@ -45,7 +45,7 @@ impl crate::Elf<'_> {
             return None;
         }
         let endian = self.endian();
-        let sections: alloc::vec::Vec<_> = self.sections().collect();
+        let sections = self.sections();
         let recorded = sections.iter().find_map(|s| match s.kind {
             crate::SectionType::MIPS_REGINFO => reginfo_gp(self.section_data(s), endian),
             crate::SectionType::MIPS_OPTIONS => options_gp(self.section_data(s), endian),

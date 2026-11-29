@@ -112,7 +112,7 @@ fn elf_slots<'data>(image: &turbonop_elf_image::ImageFile<'data>) -> Vec<ImportS
         turbonop_elf::Class::Elf64 => 8,
     };
     let machine = elf.header().machine;
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     for s in sections
         .iter()
         .filter(|s| s.is_alloc() && (s.kind == SectionType::REL || s.kind == SectionType::RELA))

@@ -272,7 +272,7 @@ fn reader_agrees_with_turbonop_elf() {
     let o = object(Class::Elf64, Endian::Little, 62);
     let bytes = o.write().unwrap();
     let elf = turbonop_elf::Elf::parse(&bytes).unwrap();
-    let names: Vec<&[u8]> = elf.sections().map(|s| s.name).collect();
+    let names: Vec<&[u8]> = elf.sections().iter().map(|s| s.name).collect();
     assert_eq!(names[3], b".text._Z1fv");
     let symbols = elf.all_symbols();
     assert_eq!(symbols[4].name, b"global");

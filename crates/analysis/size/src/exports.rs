@@ -156,7 +156,7 @@ fn elf_exports<'d>(elf: &turbonop_elf::Elf<'d>) -> Option<Exports<'d>> {
     if elf.is_object() {
         return None;
     }
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     let dynsym = sections.iter().find(|s| s.kind == SectionType::DYNSYM)?;
     let symbols = elf.symbols(dynsym);
     let word: u64 = if elf.class() == turbonop_elf::Class::Elf64 {
@@ -258,7 +258,7 @@ fn elf_exports<'d>(elf: &turbonop_elf::Elf<'d>) -> Option<Exports<'d>> {
         })
         .collect();
     // (An object has no dynamic section.)
-    let dynamic = turbonop_elf_image::ImageFile::new(*elf)
+    let dynamic = turbonop_elf_image::ImageFile::new(elf.clone())
         .map(|i| i.dynamic())
         .unwrap_or_default();
     let name = dynamic
@@ -364,9 +364,9 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
             .to_vec()
     };
     if let Some(elf) = image.elf() {
-        let sections: Vec<_> = elf.sections().collect();
+        let sections = elf.sections();
         if let Some(want) = name {
-            let needed = turbonop_elf_image::ImageFile::new(*elf)
+            let needed = turbonop_elf_image::ImageFile::new(elf.clone())
                 .map(|i| i.dynamic())
                 .unwrap_or_default()
                 .iter()

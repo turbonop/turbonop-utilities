@@ -539,7 +539,7 @@ fn macho_items<'d>(
 fn elf_items<'d>(e: &turbonop_elf::Elf<'d>) -> Vec<Item<'d>> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for s in e.sections().filter(|s| s.kind == SectionType::NOTE) {
+    for s in e.sections().iter().filter(|s| s.kind == SectionType::NOTE) {
         let bytes = e.section_data(&s);
         for (i, n) in e.notes(bytes).into_iter().enumerate() {
             let owner = String::from_utf8_lossy(n.name)

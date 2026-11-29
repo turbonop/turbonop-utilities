@@ -326,7 +326,7 @@ fn parses_every_class_and_byte_order() {
         assert_eq!(h.phnum, 2);
         assert!(!elf.elf().is_object());
 
-        let names: Vec<&[u8]> = elf.sections().map(|s| s.name).collect();
+        let names: Vec<&[u8]> = elf.sections().iter().map(|s| s.name).collect();
         assert_eq!(
             names,
             [
@@ -353,7 +353,7 @@ fn parses_every_class_and_byte_order() {
         assert!(elf.section_data(&bss).is_empty());
         assert!(elf.section_by_name(b".nope").is_none());
 
-        let segs: Vec<_> = elf.segments().collect();
+        let segs = elf.segments();
         assert_eq!(segs.len(), 2);
         assert_eq!(segs[0].kind, SegmentType::LOAD);
         assert_eq!(segs[0].flags, segment_flags::R | segment_flags::X);
@@ -484,9 +484,9 @@ fn follows_extended_numbering() {
         assert_eq!(elf.header().shnum, shnum, "{class:?} {endian:?}");
         assert_eq!(elf.header().shstrndx, shstrndx);
         assert_eq!(elf.header().phnum, phnum);
-        assert_eq!(elf.sections().count(), shnum as usize);
+        assert_eq!(elf.sections().iter().count(), shnum as usize);
         assert_eq!(elf.section(1).unwrap().name, b".text");
-        assert_eq!(elf.segments().count(), 2);
+        assert_eq!(elf.segments().iter().count(), 2);
     }
 }
 
@@ -500,7 +500,7 @@ fn survives_damaged_tables() {
         let mut data = clean.clone();
         patch(&mut data, endian, field(class, "shoff"), 0xFFFF_FFF0);
         let elf = ImageFile::parse(&data).unwrap();
-        assert_eq!(elf.sections().count(), 0, "{ctx:?}");
+        assert_eq!(elf.sections().iter().count(), 0, "{ctx:?}");
         assert!(elf.elf().all_symbols().is_empty());
         assert_eq!(elf.build_id(), None.or(elf.build_id()));
 
@@ -509,33 +509,33 @@ fn survives_damaged_tables() {
         patch(&mut data, endian, field(class, "shentsize"), 8);
         patch(&mut data, endian, field(class, "phentsize"), 8);
         let elf = ImageFile::parse(&data).unwrap();
-        assert_eq!(elf.sections().count(), 0);
-        assert_eq!(elf.segments().count(), 0);
+        assert_eq!(elf.sections().iter().count(), 0);
+        assert_eq!(elf.segments().iter().count(), 0);
 
         // A huge count stops at the end of the file.
         let mut data = clean.clone();
         patch(&mut data, endian, field(class, "shnum"), 0xFF00);
         patch(&mut data, endian, field(class, "phnum"), 0xFFFE);
         let elf = ImageFile::parse(&data).unwrap();
-        assert_eq!(elf.sections().count(), 9);
-        assert!(elf.segments().count() < 100);
+        assert_eq!(elf.sections().iter().count(), 9);
+        assert!(elf.segments().iter().count() < 100);
 
         // A bad string table index: sections without names.
         let mut data = clean.clone();
         patch(&mut data, endian, field(class, "shstrndx"), 200);
         let elf = ImageFile::parse(&data).unwrap();
-        assert!(elf.sections().all(|s| s.name.is_empty()));
+        assert!(elf.sections().iter().all(|s| s.name.is_empty()));
         // The string table index naming a NOBITS section: same.
         let mut data = clean.clone();
         patch(&mut data, endian, field(class, "shstrndx"), 3);
         let elf = ImageFile::parse(&data).unwrap();
-        assert!(elf.sections().all(|s| s.name.is_empty()));
+        assert!(elf.sections().iter().all(|s| s.name.is_empty()));
 
         // No program headers at all.
         let mut data = clean.clone();
         patch(&mut data, endian, field(class, "phoff"), 0);
         let elf = ImageFile::parse(&data).unwrap();
-        assert_eq!(elf.segments().count(), 0);
+        assert_eq!(elf.segments().iter().count(), 0);
         assert_eq!(elf.elf().program_headers_range().1, 0);
         assert_eq!(elf.vaddr_to_offset(0x1000), None);
     }

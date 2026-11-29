@@ -682,6 +682,7 @@ fn android_packed_relocations() {
     let elf = turbonop_elf::Elf::parse(&clean).unwrap();
     let s = elf
         .sections()
+        .iter()
         .find(|s| s.kind == turbonop_elf::SectionType::ANDROID_RELA)
         .unwrap();
     let mut d = clean.clone();

@@ -828,7 +828,7 @@ fn elf_checks(
             ));
         }
     }
-    let stripped = !elf.sections().any(|s| s.kind == SectionType::SYMTAB);
+    let stripped = !elf.sections().iter().any(|s| s.kind == SectionType::SYMTAB);
     out.push(c(
         "Symbols",
         State::Info,
@@ -856,6 +856,7 @@ fn gnu_properties(elf: &turbonop_elf::Elf<'_>) -> (u32, u32) {
     };
     for s in elf
         .sections()
+        .iter()
         .filter(|s| s.kind == turbonop_elf::SectionType::NOTE)
     {
         for n in elf.notes(elf.section_data(&s)) {

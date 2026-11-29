@@ -133,7 +133,7 @@ pub(crate) fn is_relative(machine: Machine, kind: u32) -> bool {
 impl<'a> Program<'a> {
     pub fn read(data: &'a [u8], what: &str) -> Result<Self, String> {
         let file = ImageFile::parse(data).map_err(|e| format!("{what}: {e}"))?;
-        let sections: Vec<Section<'a>> = file.sections().collect();
+        let sections = file.sections().to_vec();
         let symtab = sections.iter().find(|s| s.kind == SectionType::SYMTAB);
         let symbols = symtab.map(|t| file.symbols(t)).unwrap_or_default();
         if sections
@@ -159,7 +159,12 @@ impl<'a> Program<'a> {
             tls_aligned: 0,
             referenced: std::sync::OnceLock::new(),
         };
-        if let Some(t) = p.file.segments().find(|s| s.kind == SegmentType::TLS) {
+        if let Some(t) = p
+            .file
+            .segments()
+            .iter()
+            .find(|s| s.kind == SegmentType::TLS)
+        {
             p.tls_size = t.memsz;
             p.tls_aligned = t.memsz.next_multiple_of(t.align.max(1));
         }

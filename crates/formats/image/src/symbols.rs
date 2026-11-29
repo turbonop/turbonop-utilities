@@ -165,6 +165,7 @@ impl<'data> Image<'data> {
                 let mut range: Option<(u64, u64)> = None;
                 for s in image
                     .segments()
+                    .iter()
                     .filter(|s| s.kind == SegmentType::LOAD && s.memsz > 0)
                 {
                     // (The first page holds the headers: a load segment
@@ -289,6 +290,7 @@ fn elf_symbols<'data>(elf: &turbonop_elf::Elf<'data>) -> Vec<ImageSymbol<'data>>
     let mut out = Vec::new();
     for table in elf
         .sections()
+        .iter()
         .filter(|s| s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM)
     {
         let source = if table.kind == SectionType::SYMTAB {

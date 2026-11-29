@@ -136,6 +136,7 @@ fn segments_and_sections_of_an_executable() {
         // Load segments don't overlap: each gets its whole extent.
         let loads: Vec<_> = elf
             .segments()
+            .iter()
             .filter(|p| p.kind == SegmentType::LOAD)
             .collect();
         assert!(loads.len() >= 2, "{f}");
@@ -153,9 +154,9 @@ fn segments_and_sections_of_an_executable() {
         assert_eq!(get(&seg_file, ELF_HEADER), 0);
 
         let (sec_vm, sec_file) = totals(&maps, 1);
-        for s in elf.sections().skip(1) {
+        for s in elf.sections().iter().skip(1) {
             let name = String::from_utf8_lossy(s.name).into_owned();
-            if elf.sections().filter(|t| t.name == s.name).count() > 1 {
+            if elf.sections().iter().filter(|t| t.name == s.name).count() > 1 {
                 continue;
             }
             // `.tbss` overlaps the sections after it in memory.
@@ -184,7 +185,7 @@ fn object_segments_are_section_flags() {
     let (vm, file) = totals(&maps, 0);
     let mut want_vm: HashMap<String, u64> = HashMap::default();
     let mut want_file: HashMap<String, u64> = HashMap::default();
-    for s in elf.sections().skip(1) {
+    for s in elf.sections().iter().skip(1) {
         *want_file.entry(flags_label(s.flags)).or_default() += s.file_size();
         if s.is_alloc() {
             *want_vm.entry(flags_label(s.flags)).or_default() += s.size;
@@ -327,6 +328,7 @@ fn object_symbols() {
     let text = elf.section_by_name(b".text").unwrap();
     let rela = elf
         .sections()
+        .iter()
         .find(|s| s.kind == SectionType::RELA && s.info as usize == text.index)
         .unwrap();
     let relocs: u64 = elf
@@ -364,7 +366,8 @@ fn archives() {
                 let elf = Elf::parse(m.data).unwrap();
                 let alloc: u64 = elf
                     .sections()
-                    .filter(turbonop_elf::Section::is_alloc)
+                    .iter()
+                    .filter(|s| s.is_alloc())
                     .map(|s| s.size)
                     .sum();
                 assert_eq!(get(&vm, &name), alloc, "{name}");
@@ -615,6 +618,7 @@ fn inlines_from_line_tables() {
         let mut lines = 0;
         for sec in elf
             .sections()
+            .iter()
             .filter(|s| s.flags & section_flags::EXECINSTR != 0)
         {
             for e in map.vm.overlapping(sec.addr, sec.addr + sec.size) {
@@ -624,7 +628,7 @@ fn inlines_from_line_tables() {
             }
         }
         // The zero-filled buffer the code writes is charged to a line.
-        let bss = elf.sections().find(|s| s.name == b".bss").unwrap();
+        let bss = elf.sections().iter().find(|s| s.name == b".bss").unwrap();
         let owner = map.vm.get(bss.addr).map(|e| maps.labels.name(e.label));
         assert!(owner.is_some_and(|o| o.contains(".c:")), "{f}: {owner:?}");
         let mut s = turbonop_dwarf::Sections::new(elf.endian());
@@ -713,7 +717,7 @@ fn referenced_data_goes_to_the_first_referrer() {
         let listing = String::from_utf8(fixture(&format!("{name}.objdump.txt"))).unwrap();
         let oracle = crate::disasm::oracle::objdump_references(&listing);
         let elf = Elf::parse(&data).unwrap();
-        let sections: Vec<_> = elf.sections().collect();
+        let sections = elf.sections();
         let symtab = sections
             .iter()
             .find(|s| s.kind == SectionType::SYMTAB)
@@ -813,6 +817,7 @@ fn structural_recommendations() {
     let packed = Elf::parse(&relr).unwrap();
     let table = packed
         .sections()
+        .iter()
         .find(|s| s.kind == turbonop_elf::SectionType::RELR)
         .unwrap();
     let image = turbonop_image::Image::parse(&rela).unwrap();
@@ -825,6 +830,7 @@ fn structural_recommendations() {
     let elf = Elf::parse(&rela).unwrap();
     let mut offsets: Vec<u64> = elf
         .sections()
+        .iter()
         .filter(|s| s.kind == turbonop_elf::SectionType::RELA)
         .flat_map(|s| elf.relocations(&s))
         .filter(|r| r.kind == turbonop_elf::relocation::x86_64::R_X86_64_RELATIVE)
@@ -851,9 +857,10 @@ fn structural_recommendations() {
     // Both hash tables.
     let both = fixture("libversions.so");
     let image = turbonop_image::Image::parse(&both).unwrap();
-    let hash = Elf::parse(&both)
+    let hash = *Elf::parse(&both)
         .unwrap()
         .sections()
+        .iter()
         .find(|s| s.kind == turbonop_elf::SectionType::HASH)
         .unwrap();
     let recs = structural(&image);

@@ -118,7 +118,7 @@ fn elf_relocations(
     }
     let machine = elf.header().machine;
     let relative = relative_type(machine);
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     let dynsym = sections
         .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
@@ -152,7 +152,7 @@ fn elf_relocations(
                 entries += 1;
             }
         } else if s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR {
-            for at in turbonop_elf_image::ImageFile::new(*elf)
+            for at in turbonop_elf_image::ImageFile::new(elf.clone())
                 .map(|i| i.relr(s))
                 .unwrap_or_default()
             {

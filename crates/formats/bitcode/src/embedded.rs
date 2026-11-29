@@ -233,6 +233,7 @@ impl<'d> Finder<'d> {
                 .map(|s| elf.section_data(&s));
             for s in elf
                 .sections()
+                .iter()
                 .filter(|s| BITCODE_SECTIONS.contains(&s.name))
             {
                 let bytes = elf.section_data(&s);

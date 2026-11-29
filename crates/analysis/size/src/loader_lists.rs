@@ -133,7 +133,7 @@ fn elf_lists(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>) -> Vec<List> {
         (DynamicTag::INIT, "DT_INIT", When::Init),
         (DynamicTag::FINI, "DT_FINI", When::Fini),
     ] {
-        let entries: Vec<(Option<u64>, u64)> = turbonop_elf_image::ImageFile::new(*elf)
+        let entries: Vec<(Option<u64>, u64)> = turbonop_elf_image::ImageFile::new(elf.clone())
             .map(|i| i.dynamic())
             .unwrap_or_default()
             .iter()
@@ -150,7 +150,7 @@ fn elf_lists(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>) -> Vec<List> {
             });
         }
     }
-    for s in elf.sections().filter(turbonop_elf::Section::is_alloc) {
+    for s in elf.sections().iter().filter(|s| s.is_alloc()) {
         let (when, reverse) = match (s.kind, s.name) {
             (SectionType::PREINIT_ARRAY, _) => (When::PreInit, false),
             (SectionType::INIT_ARRAY, _) => (When::Init, false),

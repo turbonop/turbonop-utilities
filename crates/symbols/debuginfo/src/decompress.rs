@@ -287,6 +287,11 @@ pub fn debug_name<'a>(name: &'a [u8], plain: &[u8], gnu: &[u8]) -> Option<(&'a [
 /// the section's offset).
 pub fn elf_dwarf_sections<'d>(elf: &Elf<'d>, file_offset: Option<u64>) -> Vec<DebugSection<'d>> {
     let mut out = Vec::new();
+    // (An object's, to relocate its sections: made once.)
+    let object = elf
+        .is_object()
+        .then(|| turbonop_elf_object::ObjectFile::new(elf.clone()).ok())
+        .flatten();
     for sec in elf.sections() {
         let Some((name, gnu)) = debug_name(sec.name, b".debug_", b".zdebug_") else {
             continue;
@@ -306,14 +311,14 @@ pub fn elf_dwarf_sections<'d>(elf: &Elf<'d>, file_offset: Option<u64>) -> Vec<De
         // An object's: with its relocations applied, as a linker would
         // (its string offsets and addresses are their addends, in RELA
         // objects).
-        if let Ok(object) = turbonop_elf_object::ObjectFile::new(*elf)
-            && elf.sections().any(|r| {
+        if let Some(object) = &object
+            && elf.sections().iter().any(|r| {
                 matches!(
                     r.kind,
                     turbonop_elf::SectionType::REL | turbonop_elf::SectionType::RELA
                 ) && r.info as usize == sec.index
             })
-            && relocate(&object, sec.index, section.1.to_mut())
+            && relocate(object, sec.index, section.1.to_mut())
         {
             section.2 = None;
         }
@@ -347,7 +352,7 @@ fn relocate(object: &turbonop_elf_object::ObjectFile<'_>, index: usize, data: &m
         })
     };
     let big = elf.endian() == turbonop_core::Endian::Big;
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     // (Where a linker would lay the sections out: so the object's
     // addresses don't overlap, as its image's sections don't.)
     let addresses = object.section_addresses();

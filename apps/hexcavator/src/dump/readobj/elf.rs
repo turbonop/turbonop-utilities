@@ -70,7 +70,7 @@ fn identity(elf: &Elf<'_>) -> (String, &'static str, &'static str) {
 pub fn dump(out: &mut String, file_name: &str, elf: &Elf<'_>, parts: &Parts) {
     // (What it has as an image: a relocatable object has no segments,
     // dynamic section, or versions.)
-    let image = ImageFile::new(*elf).ok();
+    let image = ImageFile::new(elf.clone()).ok();
     let image = image.as_ref();
     let (format, arch, size) = identity(elf);
     let mut p = Printer::new(out);
@@ -381,10 +381,10 @@ fn dynamic_value(image: &ImageFile<'_>, tag: DynamicTag, v: u64) -> String {
 
 fn relocations(p: &mut Printer<'_>, elf: &Elf<'_>, image: Option<&ImageFile<'_>>) {
     let machine = elf.header().machine;
-    let sections: Vec<Section<'_>> = elf.sections().collect();
+    let sections = elf.sections();
     let wide = elf.class() == Class::Elf64;
     p.open("Relocations [");
-    for s in &sections {
+    for s in sections {
         let relr = s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR;
         if s.kind != SectionType::REL
             && s.kind != SectionType::RELA
@@ -475,7 +475,7 @@ fn symbols(
     kind: SectionType,
     head: &str,
 ) {
-    let sections: Vec<Section<'_>> = elf.sections().collect();
+    let sections = elf.sections();
     // Dynamic symbols' versions: `name@version` (needed, or hidden), or
     // `name@@version` (defined, the default).
     let versions = if kind == SectionType::DYNSYM {
@@ -577,8 +577,9 @@ fn symbol_type(v: SymbolType) -> Option<&'static str> {
 
 fn notes(p: &mut Printer<'_>, elf: &Elf<'_>) {
     p.open("NoteSections [");
-    let sections: Vec<Section<'_>> = elf
+    let sections: Vec<&Section<'_>> = elf
         .sections()
+        .iter()
         .filter(|s| s.kind == SectionType::NOTE)
         .collect();
     for s in &sections {

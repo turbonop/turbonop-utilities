@@ -28,12 +28,12 @@ struct Dynamic {
 
 fn dynamic(elf: &Elf<'_>) -> Dynamic {
     // (A relocatable object has no dynamic section or segments.)
-    let image = ImageFile::new(*elf).ok();
-    let entries = image.map(|i| i.dynamic()).unwrap_or_default();
+    let image = ImageFile::new(elf.clone()).ok();
+    let entries = image.as_ref().map(|i| i.dynamic()).unwrap_or_default();
     let strtab = entries
         .iter()
         .find(|d| d.tag == DynamicTag::STRTAB)
-        .and_then(|d| image?.vaddr_to_offset(d.value))
+        .and_then(|d| image.as_ref()?.vaddr_to_offset(d.value))
         .and_then(|o| usize::try_from(o).ok());
     let string = |offset: u64| -> String {
         let bytes = strtab
@@ -91,7 +91,7 @@ pub(crate) fn is_executable(ctx: &Ctx<'_>, m: usize) -> bool {
         crate::Format::Elf => parsed(ctx, m).is_some_and(|e| {
             e.header().kind == FileKind::Executable
                 || ImageFile::new(e)
-                    .is_ok_and(|i| i.segments().any(|s| s.kind == SegmentType::INTERP))
+                    .is_ok_and(|i| i.segments().iter().any(|s| s.kind == SegmentType::INTERP))
         }),
         crate::Format::MachO => crate::macho::is_executable(ctx, m),
         crate::Format::Pe => true,
@@ -405,10 +405,14 @@ fn symbols(elf: &Elf<'_>) -> Symbols {
         defined: HashMap::new(),
         undefined: Vec::new(),
     };
-    let Some(table) = elf.sections().find(|t| t.kind == SectionType::DYNSYM) else {
+    let Some(table) = elf
+        .sections()
+        .iter()
+        .find(|t| t.kind == SectionType::DYNSYM)
+    else {
         return s;
     };
-    let versions = ImageFile::new(*elf)
+    let versions = ImageFile::new(elf.clone())
         .map(|i| i.symbol_versions())
         .unwrap_or_default();
     for sym in elf.symbols(&table).into_iter().take(MAX_SYMBOLS) {

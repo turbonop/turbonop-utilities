@@ -1653,7 +1653,7 @@ def _(x, fam):
         x.check(R, ["-X32_64", "a.a"], err="".join(f"ranlib: invalid option -- '{c}'\n" for c in "X32_64"))
         x.eq("-X32_64: archive still processed", True, x.has_index("a.a"))
         x.check(AR(fam), ["rcS", "a.a", "f.o"])
-        x.check(R, ["-vD", "a.a"], out=gnu_version("ranlib"))
+        x.check(R, ["-vD", "a.a"], out=version("gnu-ranlib"))
         x.eq("-v exits first", False, x.has_index("a.a"))
         x.check(R, ["-D", "a.a"]); x.eq("-D", True, x.has_index("a.a"))
         x.check(R, ["-U", "a.a"])

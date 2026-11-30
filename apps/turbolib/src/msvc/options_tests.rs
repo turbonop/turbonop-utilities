@@ -121,6 +121,22 @@ fn lib_values() {
     assert_eq!(o.remove, ["x.obj"]);
     assert!(o.ltcg);
     assert_eq!(o.turbolib, ["fold=none"]);
+    // Values as given: a section's name keeps its case.
+    let (o, d) = lib(&[
+        "/turbolib:sections=.MyInit$*:initializers",
+        "-TURBOLIB:Sections=.D:data",
+    ]);
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(
+        o.turbolib,
+        ["sections=.MyInit$*:initializers", "Sections=.D:data"]
+    );
+    let (o, _) = parse(
+        Flavor::LlvmLib,
+        &w(&["/TURBOLIB:sections=.MyInit$*:initializers"]),
+    )
+    .unwrap();
+    assert_eq!(o.turbolib, ["sections=.MyInit$*:initializers"]);
     let (o, _) = lib(&["/WX", "/WX:NO"]);
     assert!(!o.warnings.all_errors);
 }

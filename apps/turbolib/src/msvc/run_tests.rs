@@ -1360,3 +1360,113 @@ fn the_size_guard_writes_the_unfolded_library_when_folding_would_grow_it() {
     assert!(o.stdout.lines().any(|l| l == want), "{want}\n{o:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The members of `library` holding a COMDAT section named `name`, by
+/// member name: (member, how many such sections).
+fn comdat_sections(library: &[u8], name: &[u8]) -> Vec<(String, usize)> {
+    let archive = turbonop_archive::Archive::parse(library).unwrap();
+    archive
+        .files()
+        .filter_map(|m| {
+            let Ok(turbonop_coff_object::File::Object(o)) =
+                turbonop_coff_object::File::parse(m.data)
+            else {
+                return None;
+            };
+            let n = o
+                .sections
+                .iter()
+                .filter(|s| s.name.as_bytes() == name && s.characteristics & 0x1000 != 0)
+                .count();
+            (n > 0).then(|| (String::from_utf8_lossy(&m.name).into_owned(), n))
+        })
+        .collect()
+}
+
+/// `sections=` on real objects (testdata/turbolib/sections, from
+/// tools/turbolib/sections: cl's and clang-cl's, each with an initializer
+/// vector in `.myinit$*` and a registry in `.myreg$*` of its own, their
+/// inline variables' entries in COMDATs associative to the variables).
+/// Undeclared, the sections keep every member from folding, and `stats`
+/// says which and how much. Declared, the members fold (and pass the
+/// self-check, under `strict`): the registry's COMDAT entries move with
+/// their variables into a synthesized member, the initializers' stay in
+/// their members, in their places. cl's inline variables' dynamic
+/// initializers are `static` functions in COMDATs of their own, which the
+/// entries name, so they move only under `locals=copy` (clang-cl's are in
+/// the variable's COMDAT); and cl writes an `/INCLUDE` of each such
+/// variable, which gives its member side effects, so under `preserve`
+/// they stay even so.
+#[test]
+fn declared_sections_on_real_objects() {
+    const DECLARED: &str = "--sections=.myinit$*:initializers,.myreg$*:data";
+    for compiler in ["cl", "clang"] {
+        let dir = scratch(&format!("sections-{compiler}"));
+        std::fs::copy(
+            testdata(&format!("turbolib/sections/{compiler}.lib")),
+            dir.join("in.lib"),
+        )
+        .unwrap();
+        let fold = |options: &str| {
+            let env = Env {
+                turbolib_options: Some(format!("--fold=identical --strict --stats {options}")),
+                ..env_in(&dir)
+            };
+            let o = run(
+                Flavor::Lib,
+                &w(&["/nologo", "/out:out.lib", "in.lib"]),
+                &env,
+            );
+            assert_eq!(o.exit, 0, "{compiler} {options}: {o:?}");
+            (o.stdout, std::fs::read(dir.join("out.lib")).unwrap())
+        };
+        let (stats, out) = fold("--pull=relaxed");
+        for line in [
+            "turbolib: 4 members passed through: a section of an unknown kind",
+            "turbolib: unknown sections: 2 names kept 4 members from folding",
+            "turbolib: unknown section .myinit$m: 2 members (2 with no other unknown section), ",
+            "turbolib: unknown section .myreg$m: 2 members (2 with no other unknown section), ",
+        ] {
+            assert!(stats.contains(line), "{compiler}: {line}\n{stats}");
+        }
+        assert!(
+            comdat_sections(&out, b".myreg$m")
+                .iter()
+                .all(|(m, _)| !m.starts_with("turbolib"))
+        );
+        for (pull, locals) in [
+            ("preserve", "keep"),
+            ("relaxed", "keep"),
+            ("preserve", "copy"),
+            ("relaxed", "copy"),
+        ] {
+            let (stats, out) = fold(&format!("--pull={pull} --locals={locals} {DECLARED}"));
+            let pull = format!("{pull} {locals}");
+            assert!(!stats.contains("unknown"), "{compiler} {pull}: {stats}");
+            assert!(
+                stats.contains("turbolib: 2 copies not folded: an initializer"),
+                "{compiler} {pull}: {stats}"
+            );
+            // The initializers' COMDAT entries stay, one in each member.
+            let init = comdat_sections(&out, b".myinit$m");
+            assert_eq!(init.len(), 2, "{compiler} {pull}: {init:?}");
+            assert!(
+                init.iter()
+                    .all(|(m, n)| !m.starts_with("turbolib") && *n == 1)
+            );
+            // The registry's moved, but cl's unless copying locals, and
+            // under preserve.
+            let reg = comdat_sections(&out, b".myreg$m");
+            let moved = reg
+                .iter()
+                .filter(|(m, _)| m.starts_with("turbolib"))
+                .count();
+            let stays = compiler == "cl" && pull != "relaxed copy";
+            assert_eq!(
+                (moved, reg.len()),
+                if stays { (0, 2) } else { (1, 1) },
+                "{compiler} {pull}: {reg:?}\n{stats}"
+            );
+        }
+    }
+}

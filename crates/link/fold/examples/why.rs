@@ -1,5 +1,7 @@
-//! Why units don't fold: `why [--locals] [--name SUBSTRING] <object>...`
-//! prints each refused unit's leader, reason, and detail. With `--locals`,
+//! Why units don't fold: `why [--locals] [--sections LIST] [--name
+//! SUBSTRING] <object>...` prints each refused unit's leader, reason, and
+//! detail. With `--sections`, the sections `sections=` declares (`.a$*:data`,
+//! comma-separated). With `--locals`,
 //! as `--locals=copy` finds them; with `--name`, every unit whose first
 //! external name contains SUBSTRING, with its structural code and what it
 //! reaches.
@@ -9,17 +11,25 @@ use turbonop_fold::coff::rewrite::locals::Node;
 use turbonop_fold::coff::rewrite::units::{self, Mode};
 
 fn main() {
-    let mut mode = Mode::default();
+    let mut copy_locals = false;
+    let mut declared = Vec::new();
     let mut name: Option<String> = None;
     let mut paths = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--locals" => mode.copy_locals = true,
+            "--locals" => copy_locals = true,
+            "--sections" => declared
+                .extend(turbonop_fold::sections::parse(&args.next().unwrap_or_default()).unwrap()),
             "--name" => name = args.next(),
             _ => paths.push(a),
         }
     }
+    let mode = Mode {
+        copy_locals,
+        sections: turbonop_fold::Sections::new(&declared),
+        ..Mode::default()
+    };
     for path in paths {
         let data = std::fs::read(&path).unwrap();
         let Ok(turbonop_coff_object::File::Object(o)) = turbonop_coff_object::File::parse(&data)

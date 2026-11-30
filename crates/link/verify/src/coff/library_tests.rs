@@ -1114,3 +1114,167 @@ fn an_original_never_laid_out_checks_as_its_archive_does() {
         }
     }
 }
+
+// ---- Declared sections (`--sections`).
+
+/// `testdata/coff`'s objects.obj and objects-big.obj (one source, both
+/// formats), each with a non-COMDAT `.mydata` and, on the unit of the
+/// first name the two fold, an associative `.mymeta$x` that points at it;
+/// and the engine's fold of the two with `declared`: the original and the
+/// folded library.
+fn declared_fold(declared: &str) -> (Vec<u8>, Vec<u8>) {
+    use turbonop_coff_object::{File, Name, Section, SectionData, SectionDefinition};
+    let coff = |name: &str| {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../testdata/coff")
+                .join(name),
+        )
+        .unwrap()
+    };
+    let with = |data: &[u8], leader: &[u8]| -> Vec<u8> {
+        let File::Object(o) = File::parse(data).unwrap() else {
+            panic!("not an object")
+        };
+        let mut o = o.into_owned();
+        o.push_section(Section::new(
+            Name::new(b".mydata".to_vec()),
+            0x4030_0040,
+            SectionData::Bytes(Cow::Owned(vec![1; 8])),
+        ));
+        let target = o
+            .symbols
+            .iter()
+            .position(|s| s.name.as_bytes() == leader && s.section.id().is_some())
+            .unwrap();
+        let text = o.symbols[target].section.id().unwrap();
+        let mut s = Section::new(
+            Name::new(b".mymeta$x".to_vec()),
+            0x4030_1040,
+            SectionData::Bytes(Cow::Owned(vec![2; 8])),
+        );
+        s.relocations.push(turbonop_coff_object::Relocation {
+            offset: 0,
+            symbol: SymbolId(target as u32),
+            kind: 1,
+        });
+        let id = o.push_section(s);
+        let mut ss = Symbol::new(
+            Name::new(b".mymeta$x".to_vec()),
+            0,
+            SectionNumber::Section(id),
+            0,
+            StorageClass::STATIC,
+        );
+        ss.aux = Aux::Section(SectionDefinition {
+            selection: ComdatSelection::ASSOCIATIVE,
+            number: Some(text),
+            ..Default::default()
+        });
+        o.push_symbol(ss);
+        o.sync_section_definitions();
+        o.write().unwrap()
+    };
+    let (a, b) = (coff("objects.obj"), coff("objects-big.obj"));
+    // A name both define in a unit that folds: a vftable, `??_7`.
+    let leader: Vec<u8> = match member::read(&a) {
+        Body::Coff(c) => c
+            .units
+            .iter()
+            .map(|u| u.leader.to_vec())
+            .find(|l| l.starts_with(b"??_7"))
+            .unwrap(),
+        _ => panic!("not COFF"),
+    };
+    let members = vec![
+        (b"a.obj".to_vec(), with(&a, &leader)),
+        (b"b.obj".to_vec(), with(&b, &leader)),
+    ];
+    let d = turbonop_fold::sections::parse(declared).unwrap();
+    let inputs: Vec<turbonop_fold::Input<'_>> = members
+        .iter()
+        .map(|(n, d)| turbonop_fold::Input { name: n, data: d })
+        .collect();
+    let out = turbonop_fold::coff::rewrite::rewrite(
+        &inputs,
+        turbonop_fold::Options {
+            min_saving: 0,
+            sections: turbonop_fold::Sections::new(&d),
+            ..turbonop_fold::Options::DEFAULT
+        },
+    );
+    assert!(out.report.groups > 0, "{:?}", out.report);
+    let folded: Vec<(Vec<u8>, Vec<u8>)> = out
+        .members
+        .iter()
+        .map(|m| (m.name.to_vec(), m.file().into_owned()))
+        .collect();
+    // Moved with its unit.
+    assert!(
+        folded
+            .iter()
+            .any(|(n, d)| n.starts_with(b"turbolib") && d.windows(9).any(|w| w == b".mymeta$x"))
+    );
+    (
+        archive(&members, None),
+        archive(&folded, Some(engine_index(&folded))),
+    )
+}
+
+#[test]
+fn declared_sections_are_checked_as_folding_took_them() {
+    let declared = ".mydata:data,.mymeta$*:data";
+    let (original, folded) = declared_fold(declared);
+    let check = |sections: &str| {
+        let d = turbonop_fold::sections::parse(sections).unwrap();
+        super::verify(
+            &original,
+            &folded,
+            &Options {
+                sections: turbonop_fold::Sections::new(&d),
+                ..Options::default()
+            },
+        )
+        .unwrap()
+    };
+    fails(&check(declared), &[]);
+    fails(&check(".my*:data"), &[]);
+    // Told nothing of them, the check finds COMDATs moved out of members
+    // folding would have passed through.
+    fails(
+        &verify_with(&original, &folded, Pull::Preserve),
+        &[
+            "COMDATs moved from members with sections of unknown kinds (not declared with sections=)",
+        ],
+    );
+    fails(
+        &check(".mymeta$*:data"),
+        &[
+            "COMDATs moved from members with sections of unknown kinds (not declared with sections=)",
+        ],
+    );
+    // Told the moved section holds initializers, it finds an entry that
+    // left its object's place in the order.
+    fails(
+        &check(".mydata:data,.mymeta$*:initializers"),
+        &["COMDATs holding initializers moved (.CRT$X*, or sections declared initializers)"],
+    );
+    // A non-COMDAT section declared initializers is a side effect.
+    let d = turbonop_fold::sections::parse(".mydata:initializers").unwrap();
+    let reading = member::Reading {
+        structural: false,
+        contents: true,
+        sections: turbonop_fold::Sections::new(&d),
+    };
+    let a = Archive::parse(&original).unwrap();
+    let first = a.files().next().unwrap();
+    let side = |r| match member::read_as(first.data, r) {
+        Body::Coff(c) => c.side_effects,
+        _ => panic!("not COFF"),
+    };
+    assert!(side(reading));
+    assert!(!side(member::Reading {
+        sections: turbonop_fold::Sections::NONE,
+        ..reading
+    }));
+}

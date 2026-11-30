@@ -1179,12 +1179,18 @@ mod tests {
             "4",
             "-j2",
             "--thin",
+            "--sections=.MyInit$*:initializers",
             "--",
             "--stats",
         ]);
         assert_eq!(
             take_turbolib(&mut v).unwrap(),
-            ["fold=identical", "threads=4", "threads=2"]
+            [
+                "fold=identical",
+                "threads=4",
+                "threads=2",
+                "sections=.MyInit$*:initializers"
+            ]
         );
         assert_eq!(v, ["rc", "x.a", "--thin", "--", "--stats"]);
         assert_eq!(

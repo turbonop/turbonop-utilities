@@ -66,6 +66,44 @@ pub const INDEX_TABLES: [&[u8]; 5] = [
     b".sxdata",
 ];
 
+/// clang-cl's table of the symbols whose address is significant (for
+/// lld-link's ICF): ULEB128 symbol table indices, split as
+/// [`INDEX_TABLES`]' entries are.
+pub const ADDRSIG_TABLE: &[u8] = b".llvm_addrsig";
+
+/// The symbol table indices of an index table's entries: 4 bytes each, or
+/// (`.llvm_addrsig`) ULEB128; `None` for another section. A truncated or
+/// oversized ULEB128 ends the list with `u32::MAX` (which names no symbol).
+fn table_indices(name: &[u8], data: &[u8]) -> Option<Vec<u32>> {
+    if INDEX_TABLES.contains(&name) {
+        return Some(
+            data.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|e| u32::from_le_bytes(*e))
+                .collect(),
+        );
+    }
+    if name != ADDRSIG_TABLE {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < data.len() {
+        match turbonop_core::leb128::read_unsigned_bounded(data, &mut at, 5)
+            .ok()
+            .and_then(|v| u32::try_from(v).ok())
+        {
+            Some(v) => out.push(v),
+            None => {
+                out.push(u32::MAX);
+                break;
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Sections whose entries are relocations (each entry moves with the
 /// section its relocation names).
 pub const RELOCATION_TABLES: [&[u8]; 1] = [b".voltbl"];
@@ -744,9 +782,8 @@ fn coff<'d>(o: &Object<'d>, reading: Reading<'_>) -> Coff<'d> {
         if name.starts_with(b".debug$") {
             c.debug = true;
         }
-        if INDEX_TABLES.contains(&name) {
-            for e in sec.bytes().as_chunks::<4>().0 {
-                let index = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+        if let Some(entries) = table_indices(name, sec.bytes()) {
+            for index in entries {
                 let entry = match indices.binary_search(&index) {
                     Ok(i) => entry_name(&o.symbols[i], structural),
                     Err(_) => Cow::Owned(format!("<symbol index {index}>").into_bytes()),
@@ -1148,6 +1185,7 @@ fn is_piece(name: &[u8]) -> bool {
         || name == b".drectve"
         || name == b".chks64"
         || INDEX_TABLES.contains(&name)
+        || name == ADDRSIG_TABLE
         || RELOCATION_TABLES.contains(&name)
         || name == RETPOLINE_TABLE)
 }

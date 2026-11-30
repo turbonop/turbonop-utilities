@@ -1,6 +1,5 @@
 //! The lists of functions an ELF or Mach-O image's loader calls (and its
-//! single functions): what [`crate::startup`] orders into phases, and what
-//! [`crate::xref`] roots its graph at, read once, the same way.
+//! single functions): [`ImageView::initializers`].
 //!
 //! - ELF: `.preinit_array`, `.init_array`, `.fini_array` (by their section
 //!   types), `.ctors` and `.dtors` (by their names: `.ctors` is called
@@ -11,73 +10,35 @@
 //!   the image's base.
 //!
 //! Each list's entries are read from the file, through the loader's
-//! relocations where it writes them (see
-//! [`turbonop_image::Image::pointer_slots`]); a Thumb function's address
-//! is without its low bit.
-//!
-//! (A PE image's CRT groups, `.CRT$X*`, are the debug information's COFF
-//! groups: the model's, not the image's alone.)
+//! relocations where it writes them (see [`ImageView::pointer_slots`]); a
+//! Thumb function's address is without its low bit.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 use turbonop_elf::{DynamicTag, Machine, SectionType};
-use turbonop_image::Image;
+
+use crate::view::{InitializerList, When};
+use crate::{ImageView, PointerSlot};
 
 /// The most entries read of one list (its size is what its header says,
 /// which a damaged file can make anything).
 pub const MAX_ENTRIES: u64 = 1 << 20;
 
-/// When the loader calls a list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum When {
-    /// Before any library's initializers (an ELF program's
-    /// `.preinit_array`).
-    PreInit,
-    /// When the image is loaded: `DT_INIT`, then `.ctors`, then
-    /// `.init_array`; Mach-O's initializers.
-    Init,
-    /// When it is unloaded (or the program exits).
-    Fini,
-}
-
-/// A list of functions the loader calls.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct List {
-    /// Its section's name (`.init_array`, `__mod_init_func`), or the
-    /// dynamic table's entry's (`DT_INIT`).
-    pub name: String,
-    /// Its name with its segment's, for a Mach-O section
-    /// (`__DATA,__mod_init_func`); else its name.
-    pub full_name: String,
-    pub when: When,
-    /// Its section's extent (none for a dynamic table's entry).
-    pub section: Option<(u64, u64)>,
-    /// Each function, in the order the loader calls them: where its
-    /// address is (a list's slot), and the address.
-    pub entries: Vec<(Option<u64>, u64)>,
-}
-
-/// The image's lists (none for formats without them here).
-pub fn lists(image: &Image<'_>) -> Vec<List> {
-    if let Some(elf) = image.elf() {
-        return elf_lists(image, elf);
-    }
-    if let Some(m) = image.macho() {
-        return macho_lists(image, m);
-    }
-    Vec::new()
-}
-
-/// The words of `[start, end)`, `wide` (8 bytes) or not, each with its
-/// value: as the loader relocates it (`slots`), else as it is in the
-/// file.
-pub fn words(
-    image: &Image<'_>,
+/// The words of `[start, end)` in `view`, `wide` (8 bytes) or not, each
+/// with its value: as the loader relocates it (`slots`, by address: its
+/// [`ImageView::pointer_slots`]), else as it is in the file. At most
+/// [`MAX_ENTRIES`].
+pub fn relocated_words<'data, V: ImageView<'data> + ?Sized>(
+    view: &V,
     start: u64,
     end: u64,
     wide: bool,
-    slots: &[turbonop_image::PointerSlot],
+    slots: &[PointerSlot],
 ) -> Vec<(u64, u64)> {
     let w: u64 = if wide { 8 } else { 4 };
-    let big = image.endian() == turbonop_core::Endian::Big;
+    let big = view.endian() == turbonop_core::Endian::Big;
     let mut out = Vec::new();
     let count = (end.saturating_sub(start) / w).min(MAX_ENTRIES);
     // The list's bytes in the file, read once: as many of its words as
@@ -87,13 +48,13 @@ pub fn words(
     let (mut lo, mut hi) = (0u64, count);
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
-        if image.bytes_at(start, mid * w).is_some() {
+        if view.bytes_at(start, mid * w).is_some() {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
-    let bytes = image.bytes_at(start, lo * w).unwrap_or_default();
+    let bytes = view.bytes_at(start, lo * w).unwrap_or_default();
     let width = usize::from(wide) * 4 + 4;
     for i in 0..count {
         let at = start + i * w;
@@ -121,27 +82,34 @@ pub fn words(
     out
 }
 
-fn elf_lists(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>) -> Vec<List> {
+/// An ELF file's lists (`image`: it as an image, if it is one).
+pub(crate) fn elf<'data, V: ImageView<'data>>(
+    view: &V,
+    elf: &turbonop_elf::Elf<'data>,
+    image: Option<&turbonop_elf_image::ImageFile<'data>>,
+) -> Vec<InitializerList> {
     let h = elf.header();
     let wide = h.class == turbonop_elf::Class::Elf64;
-    let slots = image.pointer_slots();
+    let slots = view.pointer_slots();
     let thumb = h.machine == Machine::ARM;
     let code = |v: u64| if thumb { v & !1 } else { v };
     let all = if wide { u64::MAX } else { u64::from(u32::MAX) };
     let mut out = Vec::new();
+    // (An object has no dynamic section.)
+    let dynamic = image
+        .map(turbonop_elf_image::ImageFile::dynamic)
+        .unwrap_or_default();
     for (tag, name, when) in [
         (DynamicTag::INIT, "DT_INIT", When::Init),
         (DynamicTag::FINI, "DT_FINI", When::Fini),
     ] {
-        let entries: Vec<(Option<u64>, u64)> = turbonop_elf_image::ImageFile::of(elf)
-            .map(|i| i.dynamic())
-            .unwrap_or_default()
+        let entries: Vec<(Option<u64>, u64)> = dynamic
             .iter()
             .filter(|d| d.tag == tag && d.value != 0)
             .map(|d| (None, code(d.value)))
             .collect();
         if !entries.is_empty() {
-            out.push(List {
+            out.push(InitializerList {
                 name: name.into(),
                 full_name: name.into(),
                 when,
@@ -159,12 +127,12 @@ fn elf_lists(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>) -> Vec<List> {
             (_, b".dtors") => (When::Fini, false),
             _ => continue,
         };
-        let mut w = words(image, s.addr, s.addr.saturating_add(s.size), wide, &slots);
+        let mut w = relocated_words(view, s.addr, s.addr.saturating_add(s.size), wide, &slots);
         if reverse {
             w.reverse();
         }
         let name = String::from_utf8_lossy(s.name).into_owned();
-        out.push(List {
+        out.push(InitializerList {
             full_name: name.clone(),
             name,
             when,
@@ -179,10 +147,14 @@ fn elf_lists(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>) -> Vec<List> {
     out
 }
 
-fn macho_lists(image: &Image<'_>, m: &turbonop_macho::MachO<'_>) -> Vec<List> {
+/// A Mach-O file's lists.
+pub(crate) fn macho<'data, V: ImageView<'data>>(
+    view: &V,
+    m: &turbonop_macho::MachO<'data>,
+) -> Vec<InitializerList> {
     use turbonop_macho::SectionType;
     let wide = m.header().is64;
-    let slots = image.pointer_slots();
+    let slots = view.pointer_slots();
     let base = m
         .segments()
         .iter()
@@ -198,20 +170,20 @@ fn macho_lists(image: &Image<'_>, m: &turbonop_macho::MachO<'_>) -> Vec<List> {
                 } else {
                     When::Fini
                 },
-                words(image, start, end, wide, &slots)
+                relocated_words(view, start, end, wide, &slots)
                     .into_iter()
                     .filter(|&(_, v)| v != 0)
                     .map(|(slot, v)| (Some(slot), v))
                     .collect(),
             ),
             SectionType::INIT_FUNC_OFFSETS => {
-                let bytes = image.bytes_at(start, s.size).unwrap_or_default();
+                let bytes = view.bytes_at(start, s.size).unwrap_or_default();
                 let entries = bytes
                     .as_chunks::<4>()
                     .0
                     .iter()
                     .enumerate()
-                    .take(MAX_ENTRIES as usize)
+                    .take(usize::try_from(MAX_ENTRIES).unwrap_or(usize::MAX))
                     .map(|(i, w)| {
                         let off = u64::from(u32::from_le_bytes(*w));
                         (Some(start + 4 * i as u64), base.wrapping_add(off))
@@ -221,7 +193,7 @@ fn macho_lists(image: &Image<'_>, m: &turbonop_macho::MachO<'_>) -> Vec<List> {
             }
             _ => continue,
         };
-        out.push(List {
+        out.push(InitializerList {
             name: String::from_utf8_lossy(s.sectname).into_owned(),
             full_name: format!(
                 "{},{}",

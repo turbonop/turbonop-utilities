@@ -57,6 +57,7 @@ extern crate alloc;
 mod object_file;
 mod read;
 mod relocs;
+mod view;
 mod write;
 
 use alloc::borrow::Cow;

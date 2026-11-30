@@ -188,21 +188,19 @@ fn check(path: &str, o: &Options, slice: turbonop_macho::SliceChoice) -> Result<
     let image =
         turbonop_image::Image::parse_with(&map, slice).map_err(|e| format!("{path}: {e}"))?;
     let (format, checks) = match &image {
-        turbonop_image::Image::Pe(pe) => ("pe", pe_checks(pe)),
+        turbonop_image::Image::Pe(pe) => ("pe", pe_checks(pe.file())),
         turbonop_image::Image::CoffObject(_) => (
             "pe",
             vec![c("image", State::Info, "an object, not an image")],
         ),
-        turbonop_image::Image::Elf(elf) => ("elf", elf_checks(elf.elf(), Some(elf))),
+        turbonop_image::Image::Elf(elf) => ("elf", elf_checks(elf.file().elf(), Some(elf.file()))),
         turbonop_image::Image::ElfObject(o) => ("elf", elf_checks(o.file().elf(), None)),
-        turbonop_image::Image::MachO(image) => ("macho", macho_checks(image.macho(), Some(image))),
-        turbonop_image::Image::MachOObject(o) => ("macho", macho_checks(o.macho(), None)),
-        turbonop_image::Image::Wasm(m) => ("wasm", wasm_checks(m)),
-        _ => {
-            return Err(format!(
-                "{path}: checksec reads PE, ELF, Mach-O, and WebAssembly images"
-            ));
-        }
+        turbonop_image::Image::MachO(image) => (
+            "macho",
+            macho_checks(image.file().macho(), Some(image.file())),
+        ),
+        turbonop_image::Image::MachOObject(o) => ("macho", macho_checks(o.file().macho(), None)),
+        turbonop_image::Image::Wasm(m) => ("wasm", wasm_checks(m.file())),
     };
     let (builds, linker, audit_note) = if o.audit {
         let mut linker = image_record(&image);
@@ -1138,7 +1136,7 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
     let mut out = Vec::new();
     match image {
         Image::Pe(pe) => {
-            let h = pe.optional_header();
+            let h = pe.file().optional_header();
             out.push((
                 "linker version".into(),
                 format!(
@@ -1185,6 +1183,7 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
             }
         }
         Image::Wasm(m) => {
+            let m = m.file();
             if let Some(s) = m.custom(b"producers") {
                 let data = m.data();
                 let start = usize::try_from(s.data_offset).unwrap_or(usize::MAX);
@@ -1194,7 +1193,8 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 ));
             }
         }
-        _ => {}
+        // (An object records no link.)
+        Image::CoffObject(_) => {}
     }
     out
 }

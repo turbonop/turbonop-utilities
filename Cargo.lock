@@ -922,6 +922,7 @@ dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-mmap",
+ "turbonop-object",
  "turbonop-par",
 ]
 
@@ -1019,6 +1020,7 @@ dependencies = [
  "turbonop-elf",
  "turbonop-global-alloc",
  "turbonop-mmap",
+ "turbonop-object",
  "turbonop-par",
 ]
 
@@ -1294,6 +1296,7 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-macho",
  "turbonop-mmap",
+ "turbonop-object",
  "turbonop-par",
 ]
 
@@ -1351,6 +1354,29 @@ dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-mz",
+]
+
+[[package]]
+name = "turbonop-object"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
+]
+
+[[package]]
+name = "turbonop-object-any"
+version = "0.0.7"
+dependencies = [
+ "turbonop-coff",
+ "turbonop-coff-object",
+ "turbonop-core",
+ "turbonop-elf",
+ "turbonop-elf-object",
+ "turbonop-global-alloc",
+ "turbonop-macho",
+ "turbonop-macho-object",
+ "turbonop-object",
 ]
 
 [[package]]

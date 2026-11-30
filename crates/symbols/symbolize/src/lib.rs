@@ -26,7 +26,7 @@ pub mod server;
 use turbonop_core::Result;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_demangle::Demangler;
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_pdb::Pdb;
 
 /// Where to look for symbol files.
@@ -326,17 +326,17 @@ impl FunctionTable {
 /// The image's own code symbols (exports, a COFF symbol table, ELF's,
 /// Mach-O's), undecorated, by address.
 fn image_functions(image: &Image<'_>, demangler: &mut Demangler) -> Vec<(u64, String)> {
-    let macho = image.macho().is_some();
+    let c_prefix = image.symbol_prefix();
     image
         .symbols()
         .into_iter()
         .filter(|s| s.kind == turbonop_image::SymbolKind::Function && !s.name.is_empty())
         .map(|s| {
             let raw = String::from_utf8_lossy(s.name);
-            let raw = match raw.strip_prefix('_') {
+            let raw = match raw.strip_prefix(c_prefix) {
                 // (Mach-O's C names have a `_` before them; its mangled
                 // names keep theirs for the demangler.)
-                Some(c) if macho && !c.starts_with('_') && !c.starts_with('$') => c,
+                Some(c) if !c_prefix.is_empty() && !c.starts_with('_') && !c.starts_with('$') => c,
                 _ => &raw,
             };
             (s.addr, undecorate(demangler, raw))

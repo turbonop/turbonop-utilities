@@ -684,7 +684,11 @@ fn parse<'a>(input: &Input<'a>, needs: Needs) -> Parsed<'a> {
         Ok(File::Opaque { kind, .. }) => pass(match kind {
             turbonop_coff::FileKind::Import => Unfoldable::Import,
             turbonop_coff::FileKind::Ltcg => Unfoldable::Ltcg,
-            _ => Unfoldable::Anonymous,
+            // (An opaque file is one of these three.)
+            turbonop_coff::FileKind::Anonymous
+            | turbonop_coff::FileKind::Image
+            | turbonop_coff::FileKind::Object
+            | turbonop_coff::FileKind::BigObj => Unfoldable::Anonymous,
         }),
         Err(_) => pass(Unfoldable::Unreadable),
     };

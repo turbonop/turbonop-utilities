@@ -27,6 +27,7 @@
 
 use turbonop_coff::Machine;
 use turbonop_core::Rva;
+use turbonop_image::ImageView;
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::consts::directory;
 use turbonop_pe_image::exception::RuntimeFunction;
@@ -852,7 +853,7 @@ fn common(
         if !executable(at) {
             return None;
         }
-        let w = file_bytes_in(image, &sections, at, width);
+        let w = file_bytes_in(image, sections, at, width);
         (w.len() as u64 == width).then(|| {
             if big {
                 w.iter().fold(0u64, |v, &x| (v << 8) | u64::from(x))
@@ -865,7 +866,7 @@ fn common(
         .filter(|&i| b.nodes()[i as usize].code)
         .map(|i| {
             let n = b.nodes()[i as usize];
-            (i, file_bytes_in(image, &sections, n.start, n.end - n.start))
+            (i, file_bytes_in(image, sections, n.start, n.end - n.start))
         })
         .collect();
     b.code_all(arch, &code, &literal);
@@ -920,7 +921,7 @@ fn got_entries(
 
 /// The file's bytes at an address: as many as its section has there.
 fn file_bytes<'d>(image: &turbonop_image::Image<'d>, start: u64, len: u64) -> &'d [u8] {
-    file_bytes_in(image, &image.sections(), start, len)
+    file_bytes_in(image, image.sections(), start, len)
 }
 
 /// [`file_bytes`], of `sections` (the image's, listed once: a
@@ -941,10 +942,11 @@ fn file_bytes_in<'d>(
     image.bytes_at(start, len).unwrap_or(&[])
 }
 
-/// The functions the loader calls (see [`crate::loader_lists`]): roots,
+/// The functions the loader calls (see
+/// [`turbonop_image::ImageView::initializers`]): roots,
 /// with what is in their lists' sections.
 fn loader_roots(b: &Builder, image: &turbonop_image::Image<'_>, roots: &mut Vec<(u32, Root)>) {
-    for l in crate::loader_lists::lists(image) {
+    for l in image.initializers() {
         for &(_, to) in &l.entries {
             if let Some(n) = b.node_at(to) {
                 roots.push((n, Root::Initializers(l.full_name.clone())));

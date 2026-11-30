@@ -27,6 +27,8 @@
 
 extern crate alloc;
 
+use turbonop_image::ImageView;
+
 pub mod any;
 pub mod apple_compact;
 pub mod arm_ehabi;

@@ -4,8 +4,8 @@
 
 use alloc::vec::Vec;
 
-use crate::Image;
-use turbonop_elf::{SectionType, SegmentType, SymbolBinding, SymbolType, section_index};
+use crate::ImageView;
+use turbonop_elf::{SectionType, SymbolBinding, SymbolType, section_index};
 
 /// What an [`ImageSymbol`] names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -54,156 +54,66 @@ pub struct ImageSymbol<'data> {
     pub global: bool,
 }
 
-impl<'data> Image<'data> {
-    /// The image's own symbols with addresses, sorted by address; at an
-    /// address named in more than one table, the full table's first. Files
-    /// and sections' names, and undefined and absolute symbols, are left
-    /// out.
-    ///
-    /// In a linked image every format's are alike: each symbol is code or
-    /// data by its section if its format doesn't say (a Mach-O symbol, a
-    /// PE export), has a size (to the next symbol in its section, if its
-    /// format records none), and a 32-bit ARM function's address is
-    /// without its Thumb bit.
-    pub fn symbols(&self) -> Vec<ImageSymbol<'data>> {
-        let mut out = match self {
-            Image::Pe(pe) => pe_symbols(pe),
-            Image::CoffObject(o) => {
-                let mut out = Vec::new();
-                coff_symbols(o.file().coff(), &mut out);
-                out
-            }
-            Image::Elf(image) => elf_symbols(image.elf()),
-            Image::ElfObject(o) => elf_symbols(o.file().elf()),
-            Image::MachO(image) => macho_symbols(image.macho()),
-            Image::MachOObject(o) => macho_symbols(o.macho()),
-            Image::Wasm(m) => wasm_symbols(m),
-        };
-        if self.kind() == crate::Kind::Linked {
-            self.complete(&mut out);
-        }
-        sort(&mut out);
-        out
+/// A kind's symbols (`symbols`, as its tables have them) made alike: in a
+/// linked image, completed by their sections; by address.
+pub(crate) fn finish<'data, V: ImageView<'data> + ?Sized>(
+    view: &V,
+    mut symbols: Vec<ImageSymbol<'data>>,
+) -> Vec<ImageSymbol<'data>> {
+    if view.kind() == crate::Kind::Linked {
+        complete(view, &mut symbols);
     }
+    sort(&mut symbols);
+    symbols
+}
 
-    /// `symbols`' kinds, Thumb bits, and sizes, by their sections.
-    fn complete(&self, symbols: &mut Vec<ImageSymbol<'data>>) {
-        use crate::section::SectionFlags as F;
-        let mut sections: Vec<crate::Section<'data>> = self
-            .sections()
-            .into_iter()
-            .filter(|s| s.vm_size > 0 && !s.flags.contains(F::NOT_LOADED))
-            .collect();
-        sections.sort_by_key(|s| s.addr);
-        let section_of = |addr: u64| {
-            let i = sections
-                .partition_point(|s| s.addr <= addr)
-                .checked_sub(1)?;
-            sections.get(i).filter(|s| s.contains(addr))
+/// `symbols`' kinds, Thumb bits, and sizes, by their sections.
+fn complete<'data, V: ImageView<'data> + ?Sized>(view: &V, symbols: &mut Vec<ImageSymbol<'data>>) {
+    use crate::section::SectionFlags as F;
+    let mut sections: Vec<&crate::Section<'data>> = view
+        .sections()
+        .iter()
+        .filter(|s| s.vm_size > 0 && !s.flags.contains(F::NOT_LOADED))
+        .collect();
+    sections.sort_by_key(|s| s.addr);
+    let section_of = |addr: u64| {
+        let i = sections
+            .partition_point(|s| s.addr <= addr)
+            .checked_sub(1)?;
+        sections.get(i).copied().filter(|s| s.contains(addr))
+    };
+    let thumb = view.arch() == crate::Arch::Arm;
+    for s in symbols.iter_mut() {
+        let Some(section) = section_of(s.addr) else {
+            continue;
         };
-        let thumb = self.arch() == crate::Arch::Arm;
-        for s in symbols.iter_mut() {
-            let Some(section) = section_of(s.addr) else {
-                continue;
+        if s.kind == SymbolKind::Other {
+            // (Code by what the section holds, not its mapping: a
+            // Mach-O image's `__TEXT,__const` is executable data.)
+            s.kind = if section.flags.contains(F::CODE) {
+                SymbolKind::Function
+            } else {
+                SymbolKind::Data
             };
-            if s.kind == SymbolKind::Other {
-                // (Code by what the section holds, not its mapping: a
-                // Mach-O image's `__TEXT,__const` is executable data.)
-                s.kind = if section.flags.contains(F::CODE) {
-                    SymbolKind::Function
-                } else {
-                    SymbolKind::Data
-                };
-            }
-            if thumb && s.kind == SymbolKind::Function {
-                s.addr &= !1;
-            }
         }
-        sort(symbols);
-        // Sizes: to the next address named in the same section, or its end.
-        let starts: Vec<u64> = symbols.iter().map(|s| s.addr).collect();
-        for s in symbols.iter_mut().filter(|s| s.size.is_none()) {
-            let Some(section) = section_of(s.addr) else {
-                continue;
-            };
-            let end = section.end().unwrap_or(u64::MAX);
-            let next = starts[starts.partition_point(|&a| a <= s.addr)..]
-                .first()
-                .copied()
-                .filter(|&n| n < end)
-                .unwrap_or(end);
-            s.size = Some(next - s.addr).filter(|&n| n > 0);
+        if thumb && s.kind == SymbolKind::Function {
+            s.addr &= !1;
         }
     }
-
-    /// The image's extent in memory, as `[start, end)` in the format's
-    /// tools' addresses (PE images with their preferred base added): where
-    /// its first loaded byte goes, and past its last. The start is what a
-    /// `module+offset` address counts from. An object's is from 0 to past
-    /// its last section, as its sections are laid out (see
-    /// [`Section::addr`](crate::Section)): its offsets are its addresses.
-    /// `None` for images that load nothing.
-    pub fn extent(&self) -> Option<(u64, u64)> {
-        if self.kind() == crate::Kind::Object {
-            let end = self
-                .sections()
-                .iter()
-                .filter(|s| s.addr != 0)
-                .filter_map(|s| s.addr.checked_add(s.vm_size))
-                .max()?;
-            return Some((0, end));
-        }
-        match self {
-            // (Handled above.)
-            Image::CoffObject(_) | Image::ElfObject(_) | Image::MachOObject(_) => None,
-            Image::Pe(pe) => {
-                let h = pe.optional_header();
-                let base = h.image_base().get();
-                Some((base, base.checked_add(u64::from(h.size_of_image()))?))
-            }
-            Image::Elf(image) => {
-                let mut range: Option<(u64, u64)> = None;
-                for s in image
-                    .segments()
-                    .iter()
-                    .filter(|s| s.kind == SegmentType::LOAD && s.memsz > 0)
-                {
-                    // (The first page holds the headers: a load segment
-                    // starts at its alignment.)
-                    let align = if s.align.is_power_of_two() {
-                        s.align
-                    } else {
-                        1
-                    };
-                    let start = s.vaddr & !(align - 1);
-                    let end = s.vaddr.checked_add(s.memsz)?;
-                    range = Some(match range {
-                        Some((a, b)) => (a.min(start), b.max(end)),
-                        None => (start, end),
-                    });
-                }
-                range
-            }
-            Image::MachO(m) => {
-                let mut range: Option<(u64, u64)> = None;
-                for s in m.segments() {
-                    // (`__PAGEZERO` maps no file and guards address 0.)
-                    if s.vmsize == 0 || (s.filesize == 0 && s.initprot == 0) {
-                        continue;
-                    }
-                    let end = s.vmaddr.checked_add(s.vmsize)?;
-                    range = Some(match range {
-                        Some((a, b)) => (a.min(s.vmaddr), b.max(end)),
-                        None => (s.vmaddr, end),
-                    });
-                }
-                range
-            }
-            Image::Wasm(_) => {
-                let code = self.sections().into_iter().find(|s| s.vm_size > 0)?;
-                Some((0, code.vm_size))
-            }
-        }
+    sort(symbols);
+    // Sizes: to the next address named in the same section, or its end.
+    let starts: Vec<u64> = symbols.iter().map(|s| s.addr).collect();
+    for s in symbols.iter_mut().filter(|s| s.size.is_none()) {
+        let Some(section) = section_of(s.addr) else {
+            continue;
+        };
+        let end = section.end().unwrap_or(u64::MAX);
+        let next = starts[starts.partition_point(|&a| a <= s.addr)..]
+            .first()
+            .copied()
+            .filter(|&n| n < end)
+            .unwrap_or(end);
+        s.size = Some(next - s.addr).filter(|&n| n > 0);
     }
 }
 
@@ -218,7 +128,9 @@ fn sort(symbols: &mut Vec<ImageSymbol<'_>>) {
     symbols.dedup_by(|a, b| a.addr == b.addr && a.name == b.name);
 }
 
-fn pe_symbols<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<ImageSymbol<'data>> {
+pub(crate) fn pe_symbols<'data>(
+    pe: &turbonop_pe_image::ImageFile<'data>,
+) -> Vec<ImageSymbol<'data>> {
     use turbonop_pe_image::exports::ExportTarget;
     let mut out = Vec::new();
     if let Some(exports) = pe.exports() {
@@ -243,7 +155,10 @@ fn pe_symbols<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<ImageSymbo
 
 /// The defined symbols of a COFF symbol table, at their section's address
 /// (an image's RVA; an object's, its header's, normally 0) and value.
-fn coff_symbols<'data>(pe: &turbonop_coff::Coff<'data>, out: &mut Vec<ImageSymbol<'data>>) {
+pub(crate) fn coff_symbols<'data>(
+    pe: &turbonop_coff::Coff<'data>,
+    out: &mut Vec<ImageSymbol<'data>>,
+) {
     if let Ok(Some(table)) = pe.symbols() {
         let sections = pe.sections();
         let mut i = 0;
@@ -286,7 +201,7 @@ fn coff_symbols<'data>(pe: &turbonop_coff::Coff<'data>, out: &mut Vec<ImageSymbo
     }
 }
 
-fn elf_symbols<'data>(elf: &turbonop_elf::Elf<'data>) -> Vec<ImageSymbol<'data>> {
+pub(crate) fn elf_symbols<'data>(elf: &turbonop_elf::Elf<'data>) -> Vec<ImageSymbol<'data>> {
     let mut out = Vec::new();
     for table in elf
         .sections()
@@ -340,7 +255,7 @@ fn elf_symbols<'data>(elf: &turbonop_elf::Elf<'data>) -> Vec<ImageSymbol<'data>>
     out
 }
 
-fn macho_symbols<'data>(m: &turbonop_macho::MachO<'data>) -> Vec<ImageSymbol<'data>> {
+pub(crate) fn macho_symbols<'data>(m: &turbonop_macho::MachO<'data>) -> Vec<ImageSymbol<'data>> {
     use turbonop_macho::nlist::N_EXT;
     let mut out = Vec::new();
     for s in m.symbols() {
@@ -362,7 +277,7 @@ fn macho_symbols<'data>(m: &turbonop_macho::MachO<'data>) -> Vec<ImageSymbol<'da
 
 /// A module's functions, at their bodies (as DWARF's addresses are: see
 /// `wasm::function_range`).
-fn wasm_symbols<'data>(m: &turbonop_wasm::Module<'data>) -> Vec<ImageSymbol<'data>> {
+pub(crate) fn wasm_symbols<'data>(m: &turbonop_wasm::Module<'data>) -> Vec<ImageSymbol<'data>> {
     let mut out = Vec::new();
     let functions = m.functions();
     let first = functions.first().map_or(0, |f| f.index);

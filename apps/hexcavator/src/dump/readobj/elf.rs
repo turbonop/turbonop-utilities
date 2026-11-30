@@ -67,11 +67,15 @@ fn identity(elf: &Elf<'_>) -> (String, &'static str, &'static str) {
     )
 }
 
-pub fn dump(out: &mut String, file_name: &str, elf: &Elf<'_>, parts: &Parts) {
-    // (What it has as an image: a relocatable object has no segments,
-    // dynamic section, or versions.)
-    let image = ImageFile::of(elf);
-    let image = image.as_ref();
+/// (`image`: what it has as an image, unless it is a relocatable object:
+/// its segments, dynamic section, and versions.)
+pub fn dump(
+    out: &mut String,
+    file_name: &str,
+    elf: &Elf<'_>,
+    image: Option<&ImageFile<'_>>,
+    parts: &Parts,
+) {
     let (format, arch, size) = identity(elf);
     let mut p = Printer::new(out);
     p.raw("");

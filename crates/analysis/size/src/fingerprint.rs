@@ -7,7 +7,7 @@
 //! class do the same thing and refer to things that are the same.
 
 use turbonop_fingerprint::{Item, Resolve, code, data, named, refine};
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_xref::Arch;
 
 use crate::Model;

@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-object.workspace = true
 memchr.workspace = true
 turbonop-core.workspace = true
 turbonop-coff.workspace = true

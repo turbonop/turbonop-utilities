@@ -43,6 +43,7 @@
 use crate::findings::DuplicateData;
 use crate::xref::{Kept, Xref};
 use turbonop_elf::SectionType;
+use turbonop_image::ImageView;
 
 /// One recommendation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -337,7 +338,9 @@ fn defined_functions(
 ) -> Option<rustc_hash::FxHashSet<Vec<u8>>> {
     use turbonop_image::{SymbolKind, SymbolSource};
     let of = |image: &turbonop_image::Image<'_>| -> Option<rustc_hash::FxHashSet<Vec<u8>>> {
-        let macho = image.macho().is_some();
+        // (A C name as its source has it: a Mach-O one less its `_`, and
+        // a Mach-O name without one isn't C's.)
+        let c_prefix = image.symbol_prefix().as_bytes();
         let names: rustc_hash::FxHashSet<Vec<u8>> = image
             .symbols()
             .into_iter()
@@ -345,13 +348,7 @@ fn defined_functions(
                 s.kind == SymbolKind::Function
                     && matches!(s.source, SymbolSource::SymbolTable | SymbolSource::Names)
             })
-            .filter_map(|s| {
-                if macho {
-                    s.name.strip_prefix(b"_")
-                } else {
-                    Some(s.name)
-                }
-            })
+            .filter_map(|s| s.name.strip_prefix(c_prefix))
             .filter(|n| !n.is_empty())
             .map(<[u8]>::to_vec)
             .collect();

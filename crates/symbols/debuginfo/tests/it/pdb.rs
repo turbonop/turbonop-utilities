@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 
 fn root() -> String {
     format!("{}/../../../testdata/sizebench", env!("CARGO_MANIFEST_DIR"))

@@ -26,7 +26,7 @@ use turbonop_hash::Map as HashMap;
 use turbonop_coff::section_characteristics as sc;
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_debuginfo::{Contribution, DebugInfo, Group as DebugGroup};
-use turbonop_image::{Arch, Image};
+use turbonop_image::{Arch, Image, ImageView};
 use turbonop_pe_image::consts::directory;
 use turbonop_pe_image::load_config::field;
 

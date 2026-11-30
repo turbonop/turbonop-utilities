@@ -20,6 +20,7 @@
 //! index names for it (in `__gcc_except_tab`).
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use turbonop_image::ImageView;
 
 use crate::symbols::{Symbol, SymbolKind};
 use crate::xref::Xref;

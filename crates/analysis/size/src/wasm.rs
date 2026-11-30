@@ -21,6 +21,7 @@
 //! lines).
 
 use turbonop_hash::Map as HashMap;
+use turbonop_image::ImageView;
 
 use turbonop_core::Result;
 use turbonop_demangle::itanium::Demangler;

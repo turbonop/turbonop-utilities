@@ -11,7 +11,7 @@ use turbonop_hash::Map as HashMap;
 
 use turbonop_core::Result;
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::{Image, Kind, SectionFlags};
+use turbonop_image::{Image, ImageView, Kind, SectionFlags};
 
 use crate::pe::Unsupported;
 use crate::range::Range;
@@ -54,24 +54,22 @@ pub fn check(image: &Image<'_>, debug: &DebugInfo<'_>) -> std::result::Result<()
 /// (`__TEXT,__text`, as bloaty and Apple's tools name them), others' as
 /// they are; duplicates numbered.
 fn section_names(image: &Image<'_>) -> Vec<String> {
-    let mut names: Vec<String> = match image.macho() {
-        Some(m) => m
-            .sections()
-            .iter()
-            .map(|s| {
+    let macho = image.format() == turbonop_image::Format::MachO;
+    let mut names: Vec<String> = image
+        .sections()
+        .iter()
+        .map(|s| {
+            if macho {
                 format!(
                     "{},{}",
-                    String::from_utf8_lossy(s.segname),
-                    String::from_utf8_lossy(s.sectname)
+                    String::from_utf8_lossy(s.segment),
+                    String::from_utf8_lossy(s.name)
                 )
-            })
-            .collect(),
-        None => image
-            .sections()
-            .iter()
-            .map(|s| String::from_utf8_lossy(s.name).into_owned())
-            .collect(),
-    };
+            } else {
+                String::from_utf8_lossy(s.name).into_owned()
+            }
+        })
+        .collect();
     let mut seen: HashMap<String, u32> = HashMap::default();
     for n in &mut names {
         let count = seen.entry(n.clone()).or_insert(0);

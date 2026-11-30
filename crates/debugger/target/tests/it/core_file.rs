@@ -3,7 +3,7 @@
 
 use turbonop_abi::{Os, regs::x64::*};
 use turbonop_core::Arch;
-use turbonop_image::{DebugId as ImageDebugId, Image};
+use turbonop_image::{DebugId as ImageDebugId, Image, ImageView};
 use turbonop_target::{
     AddressSpace, CoreTarget, DebugId, ImageId, LoadedImage, Provenance, Target,
 };

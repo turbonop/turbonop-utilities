@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use turbonop_image::ImageView;
 
 use serde_json::json;
 use turbonop_size::findings;
@@ -215,13 +216,13 @@ pub(crate) fn with_exports(
     let file_name = path.file_name().map(|n| n.as_encoded_bytes().to_vec());
     let name = ex.name.map(<[u8]>::to_vec).or(file_name);
     let imports = (!importers.is_empty()).then(|| scan_importers(importers, name.as_deref()));
-    let macho = image.macho().is_some();
+    let c_prefix = image.symbol_prefix();
     // (By whichever scheme mangled it; a Mach-O C name without its `_`.)
     let demangle = |n: &[u8]| -> String {
         turbonop_demangle::Demangler::new().source_name(
             &String::from_utf8_lossy(n),
             turbonop_demangle::msvc::flags::NO_PTR64,
-            macho,
+            c_prefix,
         )
     };
     r.recs

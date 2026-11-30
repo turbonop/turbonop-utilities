@@ -9,18 +9,29 @@
 
 use std::path::PathBuf;
 
+use turbonop_image::Image;
+
 use crate::search::Reject;
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted};
 
-fn parsed<'a>(ctx: &'a Ctx<'_>, m: usize) -> Option<turbonop_wasm::Module<'a>> {
-    let loaded = ctx.loaded.get(m)?.as_ref()?;
-    turbonop_wasm::Module::parse(loaded.data()).ok()
+/// Module `m`, as read.
+fn module<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<Image<'c>> {
+    ctx.loaded.get(m)?.as_ref()?.image()
+}
+
+/// Whether module `m` is a WASI command (by its `_start`).
+pub(crate) fn is_command(ctx: &Ctx<'_>, m: usize) -> bool {
+    module(ctx, m)
+        .as_ref()
+        .and_then(Image::wasm)
+        .is_some_and(|w| w.exports().iter().any(|e| e.name == b"_start"))
 }
 
 /// Module `m`'s imports' modules (each once, in the order first imported
 /// from, with what it imports), then its needed libraries.
 pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
-    let Some(module) = parsed(ctx, m) else {
+    let image = module(ctx, m);
+    let Some(module) = image.as_ref().and_then(Image::wasm) else {
         return Vec::new();
     };
     let mut out: Vec<Wanted> = Vec::new();

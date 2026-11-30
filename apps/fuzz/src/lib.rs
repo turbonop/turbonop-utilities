@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 use std::path::{Path, PathBuf};
+use turbonop_image::ImageView;
 
 /// One target: what it reads, where its seeds come from, and how to run
 /// an input.

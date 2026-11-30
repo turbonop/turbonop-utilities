@@ -2,6 +2,7 @@
 //! `ld.so.conf`, default directories), and undefined symbols against what
 //! the loaded objects define (versions too).
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -10,15 +11,19 @@ use turbonop_elf::{
     DynamicTag, FileKind, SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index,
 };
 use turbonop_elf_image::ImageFile;
+use turbonop_image::{Format, Image, ImageView};
 
 use crate::search::Reject;
-use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted};
+use crate::{
+    Ctx, DepKind, Found, Import, ImportStatus, Loaded, ModuleFile, Resolved, Status, Wanted,
+};
 
 /// The most rpath entries, `ld.so.conf` directories, and symbols read.
 const MAX_DIRS: usize = 256;
 const MAX_SYMBOLS: usize = 1 << 20;
 
 /// An object's dynamic strings: its needed libraries, rpath, runpath.
+#[derive(Default)]
 struct Dynamic {
     needed: Vec<String>,
     rpath: Vec<String>,
@@ -26,24 +31,52 @@ struct Dynamic {
     interp: Option<String>,
 }
 
-fn dynamic(elf: &Elf<'_>) -> Dynamic {
-    // (A relocatable object has no dynamic section or segments.)
-    let image = ImageFile::of(elf);
-    let entries = image
-        .as_ref()
-        .map(turbonop_elf_image::ImageFile::dynamic)
-        .unwrap_or_default();
-    let strtab = entries
-        .iter()
-        .find(|d| d.tag == DynamicTag::STRTAB)
-        .and_then(|d| image.as_ref()?.address_to_offset(d.value))
-        .and_then(|o| usize::try_from(o).ok());
+/// What the search reads of an ELF file, each when first asked for.
+#[derive(Default)]
+pub(crate) struct File {
+    links: OnceCell<Links>,
+    symbols: OnceCell<Symbols>,
+}
+
+/// What an ELF file loads, and how.
+#[derive(Default)]
+struct Links {
+    dynamic: Dynamic,
+    /// Whether it is an executable (not a shared library).
+    executable: bool,
+}
+
+impl Links {
+    fn read(image: Option<&Image<'_>>) -> Links {
+        let Some(image) = image else {
+            return Links::default();
+        };
+        let (Some(elf), elf_image) = (image.elf(), image.elf_image()) else {
+            return Links::default();
+        };
+        Links {
+            dynamic: dynamic(image, elf_image),
+            executable: elf.header().kind == FileKind::Executable
+                || elf_image
+                    .is_some_and(|i| i.segments().iter().any(|s| s.kind == SegmentType::INTERP)),
+        }
+    }
+}
+
+/// `image`'s dynamic strings (`elf_image`: it as an image, unless it is an
+/// object, which has no dynamic section or segments).
+fn dynamic(image: &Image<'_>, elf_image: Option<&ImageFile<'_>>) -> Dynamic {
+    let Some(elf_image) = elf_image else {
+        return Dynamic::default();
+    };
+    let entries = elf_image.dynamic();
     let string = |offset: u64| -> String {
-        let bytes = strtab
-            .and_then(|t| t.checked_add(usize::try_from(offset).ok()?))
-            .and_then(|o| elf.data().get(o..))
-            .unwrap_or_default();
-        String::from_utf8_lossy(bytes.split(|&b| b == 0).next().unwrap_or_default()).into_owned()
+        String::from_utf8_lossy(
+            elf_image
+                .dynamic_string(&entries, offset)
+                .unwrap_or_default(),
+        )
+        .into_owned()
     };
     let list = |tag: DynamicTag| -> Vec<String> {
         entries
@@ -59,23 +92,22 @@ fn dynamic(elf: &Elf<'_>) -> Dynamic {
             .take(MAX_DIRS)
             .collect()
     };
-    let interp = image
+    let interp = elf_image
+        .segments()
         .iter()
-        .flat_map(ImageFile::segments)
         .find(|s| s.kind == SegmentType::INTERP)
         .and_then(|s| {
             let start = usize::try_from(s.offset).ok()?;
             let end = start.checked_add(usize::try_from(s.filesz).ok()?)?;
-            let bytes = elf.data().get(start..end)?;
+            let bytes = elf_image.data().get(start..end)?;
             let path = bytes.split(|&b| b == 0).next()?;
             (!path.is_empty()).then(|| String::from_utf8_lossy(path).into_owned())
         });
     Dynamic {
-        needed: entries
-            .iter()
-            .filter(|d| d.tag == DynamicTag::NEEDED)
-            .map(|d| string(d.value))
-            .filter(|s| !s.is_empty())
+        needed: image
+            .libraries()
+            .into_iter()
+            .map(|l| String::from_utf8_lossy(l.name).into_owned())
             .take(1 << 12)
             .collect(),
         rpath: list(DynamicTag::RPATH),
@@ -84,47 +116,59 @@ fn dynamic(elf: &Elf<'_>) -> Dynamic {
     }
 }
 
-fn parsed<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<Elf<'c>> {
-    Elf::parse(ctx.loaded.get(m)?.as_ref()?.data()).ok()
+/// What module `m` loads, if it was read (read now, if it wasn't yet).
+fn file<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<&'c Links> {
+    let loaded = ctx.loaded.get(m)?.as_ref()?;
+    match &loaded.file {
+        ModuleFile::Elf(f) => Some(f.links.get_or_init(|| Links::read(loaded.image().as_ref()))),
+        ModuleFile::Pe | ModuleFile::MachO(_) | ModuleFile::Wasm => None,
+    }
+}
+
+/// A module's dynamic symbols (read now, if they weren't yet).
+fn symbols_of(loaded: &Loaded) -> Option<&Symbols> {
+    match &loaded.file {
+        ModuleFile::Elf(f) => Some(f.symbols.get_or_init(|| {
+            let image = loaded.image();
+            match image.as_ref().and_then(|i| Some((i.elf()?, i.elf_image()))) {
+                Some((elf, elf_image)) => symbols(elf, elf_image),
+                None => Symbols::default(),
+            }
+        })),
+        ModuleFile::Pe | ModuleFile::MachO(_) | ModuleFile::Wasm => None,
+    }
 }
 
 /// Whether module `m` is an executable (not a shared library).
 pub(crate) fn is_executable(ctx: &Ctx<'_>, m: usize) -> bool {
     match ctx.format {
-        crate::Format::Elf => parsed(ctx, m).is_some_and(|e| {
-            e.header().kind == FileKind::Executable
-                || ImageFile::new(e)
-                    .is_ok_and(|i| i.segments().iter().any(|s| s.kind == SegmentType::INTERP))
-        }),
-        crate::Format::MachO => crate::macho::is_executable(ctx, m),
-        crate::Format::Pe => true,
+        Format::Elf => file(ctx, m).is_some_and(|f| f.executable),
+        Format::MachO => crate::macho::is_executable(ctx, m),
+        Format::Pe => true,
         // (A WASI command, by its _start.)
-        crate::Format::Wasm => ctx
-            .loaded
-            .get(m)
-            .and_then(Option::as_ref)
-            .and_then(|l| turbonop_wasm::Module::parse(l.data()).ok())
-            .is_some_and(|w| w.exports().iter().any(|e| e.name == b"_start")),
+        Format::Wasm => crate::wasm::is_command(ctx, m),
+        // (Not loaded.)
+        Format::Coff => false,
     }
 }
 
 /// What module `m` loads: its interpreter (the root's), and its needed
 /// libraries.
 pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
-    let Some(elf) = parsed(ctx, m) else {
+    let Some(f) = file(ctx, m) else {
         return Vec::new();
     };
-    let d = dynamic(&elf);
+    let d = &f.dynamic;
     let mut out = Vec::new();
-    if let Some(i) = d.interp.filter(|_| m == 0) {
+    if let Some(i) = d.interp.clone().filter(|_| m == 0) {
         out.push(Wanted {
             name: i,
             kind: DepKind::Interpreter,
             imports: Vec::new(),
         });
     }
-    out.extend(d.needed.into_iter().map(|name| Wanted {
-        name,
+    out.extend(d.needed.iter().map(|name| Wanted {
+        name: name.clone(),
         kind: DepKind::Needed,
         imports: Vec::new(),
     }));
@@ -247,8 +291,8 @@ fn default_dirs(ctx: &Ctx<'_>) -> Vec<PathBuf> {
         .as_ref()
         .and_then(crate::search::Arch::elf_wide)
         == Some(true);
-    let android = parsed(ctx, 0)
-        .and_then(|e| dynamic(&e).interp)
+    let android = file(ctx, 0)
+        .and_then(|f| f.dynamic.interp.as_deref())
         .is_some_and(|i| i.contains("/system/bin/linker"));
     let mut dirs: Vec<String> = Vec::new();
     if android {
@@ -323,8 +367,8 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
         };
     }
     let mut dirs: Vec<(PathBuf, Found)> = Vec::new();
-    let runpath = parsed(ctx, loader)
-        .map(|e| dynamic(&e).runpath)
+    let runpath = file(ctx, loader)
+        .map(|f| f.dynamic.runpath.clone())
         .unwrap_or_default();
     // DT_RPATH: the loader's, then its loaders' (but none if the loader has
     // a DT_RUNPATH; and none of an object that has one).
@@ -332,13 +376,12 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
         let mut at = Some(loader);
         let mut steps = 0;
         while let Some(o) = at {
-            if let Some(e) = parsed(ctx, o) {
-                let d = dynamic(&e);
-                if d.runpath.is_empty() {
-                    for r in d.rpath {
-                        if let Some(dir) = expand(ctx, o, &r) {
-                            dirs.push((dir, Found::Rpath));
-                        }
+            if let Some(d) = file(ctx, o).map(|f| &f.dynamic)
+                && d.runpath.is_empty()
+            {
+                for r in &d.rpath {
+                    if let Some(dir) = expand(ctx, o, r) {
+                        dirs.push((dir, Found::Rpath));
                     }
                 }
             }
@@ -398,12 +441,13 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
 /// An object's dynamic symbols: those it defines (each with the versions
 /// it defines it at: `None` unversioned, and whether that's the default),
 /// and those it doesn't (with the version it needs, and whether weak).
+#[derive(Default)]
 struct Symbols {
     defined: HashMap<String, Vec<(Option<String>, bool)>>,
     undefined: Vec<(String, Option<String>, bool)>,
 }
 
-fn symbols(elf: &Elf<'_>) -> Symbols {
+fn symbols(elf: &Elf<'_>, image: Option<&ImageFile<'_>>) -> Symbols {
     let mut s = Symbols {
         defined: HashMap::new(),
         undefined: Vec::new(),
@@ -415,9 +459,8 @@ fn symbols(elf: &Elf<'_>) -> Symbols {
     else {
         return s;
     };
-    let versions = ImageFile::of(elf)
-        .map(|i| i.symbol_versions())
-        .unwrap_or_default();
+    // (An object has no version tables.)
+    let versions = image.map(ImageFile::symbol_versions).unwrap_or_default();
     for sym in elf.symbols_in(table).into_iter().take(MAX_SYMBOLS) {
         if sym.name.is_empty() || sym.bind == SymbolBinding::LOCAL {
             continue;
@@ -467,8 +510,11 @@ fn defines(s: &Symbols, name: &str, version: Option<&str>) -> bool {
 /// found or not.
 pub(crate) fn check(ctx: &mut Ctx<'_>) {
     let n = ctx.graph.modules.len();
-    let all: Vec<Option<Symbols>> = (0..n)
-        .map(|m| parsed(ctx, m).map(|e| symbols(&e)))
+    // (Of the modules read, not of the graph: the graph is changed.)
+    let all: Vec<Option<&Symbols>> = ctx
+        .loaded
+        .iter()
+        .map(|l| l.as_ref().and_then(symbols_of))
         .collect();
     for m in 0..n {
         let Some(own) = &all[m] else { continue };

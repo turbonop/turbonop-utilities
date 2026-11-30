@@ -70,6 +70,7 @@ mod read;
 mod strings;
 #[cfg(test)]
 mod testutil;
+mod view;
 mod write;
 
 pub use checksum::checksum;

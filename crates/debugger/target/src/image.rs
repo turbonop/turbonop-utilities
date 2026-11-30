@@ -11,8 +11,7 @@
 use alloc::vec::Vec;
 
 use turbonop_core::Endian;
-use turbonop_elf::SegmentType;
-use turbonop_image::{Image, PointerSlot};
+use turbonop_image::{Image, ImageView, PointerSlot};
 
 /// A run of an image's file bytes: `len` bytes at image address `addr`
 /// (see `turbonop_image`'s addresses: RVAs for PE), from file offset
@@ -47,79 +46,22 @@ impl<'a> LoadedImage<'a> {
     /// in memory). None for an object, a WebAssembly module, or an image
     /// with nothing to load.
     pub fn new(image: &Image<'a>, base: u64) -> Option<LoadedImage<'a>> {
-        let mut pieces = Vec::new();
-        let (bias, size) = match image {
-            Image::Pe(pe) => {
-                let header = pe.optional_header();
-                let headers = u64::from(header.size_of_headers());
-                pieces.push(Piece {
-                    addr: 0,
-                    len: headers,
-                    offset: 0,
-                });
-                for s in image.sections() {
-                    // (A PE section's file data may be padded past its
-                    // size in memory.)
-                    let len = if s.vm_size == 0 {
-                        s.file_size
-                    } else {
-                        s.file_size.min(s.vm_size)
-                    };
-                    if len > 0 {
-                        pieces.push(Piece {
-                            addr: s.addr,
-                            len,
-                            offset: s.file_offset,
-                        });
-                    }
-                }
-                (base, u64::from(header.size_of_image()))
-            }
-            Image::Elf(elf) => {
-                let loads: Vec<_> = elf
-                    .segments()
-                    .iter()
-                    .filter(|s| s.kind == SegmentType::LOAD)
-                    .collect();
-                // The address the file's first byte is linked at: its
-                // first loaded segment's, less that segment's offset.
-                let first = loads.iter().min_by_key(|s| s.vaddr)?;
-                let link = first.vaddr.wrapping_sub(first.offset);
-                let mut end = link;
-                for s in &loads {
-                    if s.filesz > 0 {
-                        pieces.push(Piece {
-                            addr: s.vaddr,
-                            len: s.filesz,
-                            offset: s.offset,
-                        });
-                    }
-                    end = end.max(s.vaddr.saturating_add(s.memsz));
-                }
-                (base.wrapping_sub(link), end - link)
-            }
-            Image::MachO(_) | Image::MachOObject(_) => {
-                let segments = image.macho()?.segments();
-                let text = segments.iter().find(|s| s.fileoff == 0 && s.filesize > 0)?;
-                let link = text.vmaddr;
-                let mut end = link;
-                for s in segments {
-                    if s.filesize > 0 {
-                        pieces.push(Piece {
-                            addr: s.vmaddr,
-                            len: s.filesize.min(s.vmsize),
-                            offset: s.fileoff,
-                        });
-                    }
-                    // (Not __PAGEZERO, below the image.)
-                    if s.vmaddr >= link {
-                        end = end.max(s.vmaddr.saturating_add(s.vmsize));
-                    }
-                }
-                (base.wrapping_sub(link), end - link)
-            }
-            _ => return None,
-        };
+        // What the loader maps (a PE image's headers and sections, an ELF
+        // image's loaded segments, a Mach-O image's segments), and where the
+        // file's first byte goes.
+        let mapping = image.mapping()?;
+        let bias = base.wrapping_sub(mapping.file_address);
+        let size = mapping.size;
+        let mut pieces: Vec<Piece> = image
+            .segments()
+            .iter()
+            .filter(|s| s.file_size > 0)
+            .map(|s| Piece {
+                addr: s.addr,
+                len: s.file_size,
+                offset: s.file_offset,
+            })
+            .collect();
         pieces.retain(|p| {
             p.offset
                 .checked_add(p.len)

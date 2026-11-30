@@ -2,7 +2,7 @@
 //! over synthetic and malformed input.
 
 use turbonop_core::ErrorKind;
-use turbonop_image::{Arch, DebugId, Format, Image, Kind, SectionFlags};
+use turbonop_image::{Arch, DebugId, Format, Image, ImageView, Kind, SectionFlags};
 
 fn testdata(name: &str) -> Vec<u8> {
     let path = format!(
@@ -230,11 +230,11 @@ fn truncated_inputs_are_errors_not_panics() {
     // Every prefix of the headers, and of a COFF object, fails cleanly or
     // parses; nothing panics.
     for len in 0..0x400 {
-        let _ = Image::parse(&data[..len]).map(|i| (i.sections(), i.debug_ids()));
+        let _ = Image::parse(&data[..len]).map(|i| (i.sections().len(), i.debug_ids()));
     }
     let obj = object(0x14C, &[0x90; 8], 0);
     for len in 0..obj.len() {
-        let _ = Image::parse(&obj[..len]).map(|i| i.sections());
+        let _ = Image::parse(&obj[..len]).map(|i| i.sections().len());
     }
     // A header that claims many sections, cut short.
     let mut short = obj.clone();
@@ -386,4 +386,18 @@ fn wasm_data_in_linear_memory() {
     assert_eq!(image.shown_address(WASM_MEMORY + 0x100bc), 0x100bc);
     assert_eq!(image.shown_address(0x40), 0x40);
     assert_eq!(0x100bc_u64.wrapping_sub(image.pointer_base()), counter.addr);
+}
+
+#[test]
+fn macho_object_sections_name_their_segments() {
+    use turbonop_image::ImageView;
+    let data = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../testdata/bitcode/embed-macho.o"),
+    )
+    .unwrap();
+    let image = Image::parse(&data).unwrap();
+    assert_eq!(image.kind(), Kind::Object);
+    // (An object's one segment is unnamed; its sections say theirs.)
+    assert!(image.sections().iter().all(|s| !s.segment.is_empty()));
 }

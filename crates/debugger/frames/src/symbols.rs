@@ -5,7 +5,7 @@
 use std::sync::{Mutex, OnceLock};
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_symbolize::FunctionTable;
 use turbonop_target::AddressSpace;
 use turbonop_target::load::Loaded;

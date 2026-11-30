@@ -5,7 +5,7 @@
 
 use turbonop_debuginfo::value::{self, Limits};
 use turbonop_debuginfo::{DebugInfo, TypeRef};
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 
 fn testdata(p: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

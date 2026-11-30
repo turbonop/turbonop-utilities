@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_mmap::Mmap;
 use turbonop_size::custom::{Config, CustomSource};
 use turbonop_size::rollup::{self, Domain, Report, Rollup, SortBy};

@@ -181,13 +181,14 @@ fn tag(kind: DepKind) -> &'static str {
         DepKind::LazyDylib => "  [lazy]",
         DepKind::UpwardDylib => "  [upward]",
         DepKind::Assembly => "  [assembly]",
-        _ => "",
+        // (How most are loaded: unmarked.)
+        DepKind::Import | DepKind::ApiSetHost | DepKind::Needed | DepKind::Dylib => "",
     }
 }
 
 /// Whether the graph is of PE images.
 fn is_pe(g: &Graph) -> bool {
-    g.modules.first().and_then(|m| m.format) == Some(turbonop_deps::Format::Pe)
+    g.modules.first().and_then(|m| m.format) == Some(turbonop_image::Format::Pe)
 }
 
 fn as_text(g: &Graph, a: &Args) -> String {
@@ -198,7 +199,7 @@ fn as_text(g: &Graph, a: &Args) -> String {
             out,
             "{}  {} {}  {}",
             root.name,
-            root.format.map_or("", turbonop_deps::Format::name),
+            root.format.map_or("", turbonop_image::Format::name),
             root.arch.as_deref().unwrap_or(""),
             root.status
                 .path()
@@ -379,7 +380,7 @@ fn as_json(g: &Graph) -> Value {
                 "path": path,
                 "how": how,
                 "detail": extra,
-                "format": m.format.map(turbonop_deps::Format::name),
+                "format": m.format.map(turbonop_image::Format::name),
                 "arch": m.arch,
                 "depth": m.depth,
                 "system": m.system,

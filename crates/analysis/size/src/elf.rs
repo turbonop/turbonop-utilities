@@ -78,9 +78,8 @@ pub fn is_elf_input(data: &[u8]) -> bool {
 
 /// One ELF file of the input: the whole input, or an archive member.
 struct Unit<'d> {
-    elf: Elf<'d>,
-    /// What it has as an image (its segments), unless it is an object.
-    image: Option<ImageFile<'d>>,
+    /// It as an image (its segments read), or, if it is an object, its ELF.
+    file: core::result::Result<ImageFile<'d>, Elf<'d>>,
     /// Where its data starts in the input.
     offset: u64,
     /// Its member name (the input's name outside an archive).
@@ -90,11 +89,24 @@ struct Unit<'d> {
     index_base: u64,
 }
 
-impl Unit<'_> {
+impl<'d> Unit<'d> {
+    /// What it shares with every ELF file.
+    fn elf(&self) -> &Elf<'d> {
+        match &self.file {
+            Ok(image) => image.elf(),
+            Err(object) => object,
+        }
+    }
+
+    /// What it has as an image (its segments), unless it is an object.
+    fn image(&self) -> Option<&ImageFile<'d>> {
+        self.file.as_ref().ok()
+    }
+
     /// `[offset, offset + size)` of the unit's data, clamped to it, as
     /// input file offsets.
     fn file_range(&self, offset: u64, size: u64) -> (u64, u64) {
-        let len = self.elf.data().len() as u64;
+        let len = self.elf().data().len() as u64;
         let start = offset.min(len);
         let end = start + size.min(len - start);
         (self.offset + start, self.offset + end)
@@ -207,7 +219,7 @@ impl Builder<'_> {
 
     fn sections_into(&mut self, map: &mut DualMap, by: SectionsBy) {
         for u in &self.units {
-            for s in u.elf.sections().iter().skip(1) {
+            for s in u.elf().sections().iter().skip(1) {
                 if s.name.is_empty() {
                     continue;
                 }
@@ -231,9 +243,9 @@ impl Builder<'_> {
     fn segments_into(&mut self, map: &mut DualMap, escaped: bool) {
         for u in &self.units {
             for p in u
-                .image
+                .image()
                 .iter()
-                .flat_map(ImageFile::segments)
+                .flat_map(|i| i.segments())
                 .filter(|p| p.kind == SegmentType::LOAD)
             {
                 let l = self
@@ -245,9 +257,9 @@ impl Builder<'_> {
         }
         for u in &self.units {
             for p in u
-                .image
+                .image()
                 .iter()
-                .flat_map(ImageFile::segments)
+                .flat_map(|i| i.segments())
                 .filter(|p| p.kind == SegmentType::TLS)
             {
                 let l = self.labels.intern("TLS");
@@ -259,9 +271,9 @@ impl Builder<'_> {
 
     fn headers_into(&mut self, map: &mut DualMap, base: Option<&DualMap>) {
         for u in &self.units {
-            let (hs, hn) = u.elf.header_range();
-            let (ss, sn) = u.elf.section_headers_range();
-            let (ps, pn) = u.elf.program_headers_range();
+            let (hs, hn) = u.elf().header_range();
+            let (ss, sn) = u.elf().section_headers_range();
+            let (ps, pn) = u.elf().program_headers_range();
             for (at, size, name) in [
                 (hs, hn, ELF_HEADER),
                 (ss, sn, ELF_SECTION_HEADERS),
@@ -296,11 +308,11 @@ impl Builder<'_> {
         for u in &self.units {
             // (x86's references are absolute addresses, which the
             // relocations say better.)
-            let arch = u.elf.header().machine.arch(u.elf.class());
+            let arch = u.elf().header().machine.arch(u.elf().class());
             if !matches!(arch, crate::disasm::Arch::X64 | crate::disasm::Arch::Arm64) {
                 continue;
             }
-            let sections = u.elf.sections();
+            let sections = u.elf().sections();
             let loaded: Vec<(u64, u64)> = sections
                 .iter()
                 .filter(|s| s.is_alloc())
@@ -308,7 +320,7 @@ impl Builder<'_> {
                 .collect();
             refs.clear();
             for table in sections.iter().filter(|s| s.kind == SectionType::SYMTAB) {
-                for sym in u.elf.symbols_in(table) {
+                for sym in u.elf().symbols_in(table) {
                     if sym.kind != SymbolType::FUNC || sym.size == 0 {
                         continue;
                     }
@@ -318,7 +330,7 @@ impl Builder<'_> {
                     if !s.is_alloc() || s.kind == SectionType::NOBITS || sym.value < s.addr {
                         continue;
                     }
-                    let data = u.elf.section_data(s);
+                    let data = u.elf().section_data(s);
                     let Ok(start) = usize::try_from(sym.value - s.addr) else {
                         continue;
                     };
@@ -370,9 +382,9 @@ impl Builder<'_> {
             return;
         }
         for u in &self.units {
-            let sections = u.elf.sections();
+            let sections = u.elf().sections();
             for table in sections.iter().filter(|s| s.kind == SectionType::SYMTAB) {
-                for sym in u.elf.symbols_in(table).iter().skip(1) {
+                for sym in u.elf().symbols_in(table).iter().skip(1) {
                     if sym.kind == SymbolType::SECTION
                         || sym.shndx == section_index::UNDEF
                         || sym.size == 0
@@ -406,7 +418,7 @@ impl Builder<'_> {
     fn tables_into(&mut self, map: &mut DualMap, base: &DualMap) {
         let object = self.object;
         for u in &self.units {
-            let sections = u.elf.sections();
+            let sections = u.elf().sections();
             let charge = |map: &mut DualMap, vm: Option<u64>, at: u64, size: u64| {
                 if let Some(vm) = vm
                     && let Some(e) = map.vm.get(vm)
@@ -418,7 +430,7 @@ impl Builder<'_> {
             for s in sections {
                 match s.kind {
                     SectionType::SYMTAB | SectionType::DYNSYM => {
-                        let entry = if u.elf.class() == turbonop_elf::Class::Elf64 {
+                        let entry = if u.elf().class() == turbonop_elf::Class::Elf64 {
                             24
                         } else {
                             16
@@ -427,7 +439,7 @@ impl Builder<'_> {
                         let strings = sections
                             .get(s.link as usize)
                             .filter(|t| t.kind == SectionType::STRTAB);
-                        for sym in u.elf.symbols_in(s).iter().skip(1) {
+                        for sym in u.elf().symbols_in(s).iter().skip(1) {
                             if sym.kind == SymbolType::SECTION || sym.shndx == section_index::UNDEF
                             {
                                 continue;
@@ -444,7 +456,7 @@ impl Builder<'_> {
                         }
                     }
                     SectionType::RELA | SectionType::REL => {
-                        for r in u.elf.relocations_in(s) {
+                        for r in u.elf().relocations_in(s) {
                             let vm = to_vm(r.offset, u.index_base + u64::from(s.info), object);
                             charge(map, vm, r.file_offset, r.size);
                         }
@@ -452,7 +464,7 @@ impl Builder<'_> {
                     _ => {}
                 }
                 // (Not an object, so an image.)
-                if !object && let Some(image) = &u.image {
+                if !object && let Some(image) = u.image() {
                     let entries = match s.name {
                         b".eh_frame" => image.eh_frame(s),
                         b".eh_frame_hdr" => image.eh_frame_hdr(s),
@@ -746,8 +758,7 @@ pub fn maps_with_debug(
                     Ok(elf) => {
                         let n = u64::from(elf.header().shnum);
                         units.push(Unit {
-                            image: ImageFile::of(&elf),
-                            elf,
+                            file: ImageFile::from_elf(elf),
                             offset: m.data_offset,
                             name: String::from_utf8_lossy(&m.name).into_owned(),
                             index_base,
@@ -764,8 +775,7 @@ pub fn maps_with_debug(
             object = true;
         }
         units.push(Unit {
-            image: ImageFile::of(&elf),
-            elf,
+            file: ImageFile::from_elf(elf),
             offset: 0,
             name: file_name.to_string(),
             index_base: 0,
@@ -818,7 +828,7 @@ pub fn maps_with_debug(
                 b.sections_into(&mut map, SectionsBy::Member);
                 for i in 0..b.units.len() {
                     let u = &b.units[i];
-                    let (s, e) = (u.offset, u.offset + u.elf.data().len() as u64);
+                    let (s, e) = (u.offset, u.offset + u.elf().data().len() as u64);
                     let l = b.labels.intern(&u.name.clone());
                     map.add_file(s, e, l, &base);
                 }
@@ -833,7 +843,7 @@ pub fn maps_with_debug(
             Source::Archs => {
                 let name = b.units.first().map_or_else(
                     || String::from("unknown"),
-                    |u| machine_name(u.elf.header().machine),
+                    |u| machine_name(u.elf().header().machine),
                 );
                 let l = b.labels.intern(&name);
                 map.fill_from(&base, |_| l);
@@ -859,7 +869,7 @@ pub fn maps_with_debug(
                     }
                     for u in &b.units {
                         elf_compile_units(
-                            &u.elf,
+                            u.elf(),
                             u.offset,
                             data.len() as u64,
                             &mut b.labels,
@@ -880,7 +890,7 @@ pub fn maps_with_debug(
                         Some(d) => elf_inlines(d, &mut b.labels, &mut map, &base, with_line),
                         None => {
                             for u in &b.units {
-                                elf_inlines(&u.elf, &mut b.labels, &mut map, &base, with_line);
+                                elf_inlines(u.elf(), &mut b.labels, &mut map, &base, with_line);
                             }
                         }
                     }

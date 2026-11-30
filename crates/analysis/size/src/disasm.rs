@@ -15,6 +15,7 @@
 //! (data in a function's range, such as a literal pool, can follow).
 
 use crate::rangemap::{DualMap, Label};
+use turbonop_image::ImageView;
 
 /// Charges what `refs` refer to, where `map` labels nothing yet, to whoever
 /// `map` gives the referring instruction: each referenced address to the

@@ -1,0 +1,23 @@
+[package]
+name = "turbonop-object"
+description = "The common view of relocatable objects (COFF, ELF, Mach-O): sections, symbols, relocations, COMDAT groups, and the machine, as traits each format's object reader implements"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-core.workspace = true
+
+# (No unit tests: their build of the crate would be wasted. The workspace's
+# tests check that a target marked so has none.)
+[lib]
+test = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use turbonop_image::ImageView;
 
 use serde_json::json;
 use turbonop_program::vtables::Vtable;

@@ -33,7 +33,7 @@ use turbonop_hash::Map as HashMap;
 use turbonop_core::{Arch, Endian, Error, ErrorKind, Result};
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{Abbrevs, Attr, Die, Sections, Unit, UnitSection, Value, line_program};
-use turbonop_image::{DebugId, Image, Kind};
+use turbonop_image::{DebugId, Image, ImageView, Kind};
 
 pub use debugmap::AddrMap;
 
@@ -343,7 +343,6 @@ fn debug_sections<'d>(image: &Image<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
             .map(|(n, d, _)| (n, d))
             .collect();
     }
-    let data = image.data();
     let mut out = Vec::new();
     for s in image.sections() {
         let Some((name, gnu)) = crate::decompress::debug_name(s.name, b"__debug_", b"__zdebug_")
@@ -351,17 +350,9 @@ fn debug_sections<'d>(image: &Image<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
         else {
             continue;
         };
-        // (A PE section's file size is padded to the file alignment: its
-        // contents are its memory size's.)
-        let size = if image.coff().is_some() && s.vm_size > 0 {
-            s.file_size.min(s.vm_size)
-        } else {
-            s.file_size
-        };
-        let (Ok(at), Ok(len)) = (usize::try_from(s.file_offset), usize::try_from(size)) else {
-            continue;
-        };
-        let Some(bytes) = data.get(at..at.saturating_add(len)) else {
+        // (Its contents: a PE section's but its padding to the file
+        // alignment.)
+        let Some(bytes) = image.section_data(s) else {
             continue;
         };
         let mut data = if gnu {

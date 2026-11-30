@@ -95,6 +95,7 @@ pub mod linkedit;
 mod object_file;
 mod read;
 pub mod reloc;
+mod view;
 mod write;
 
 use alloc::borrow::Cow;

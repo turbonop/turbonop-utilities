@@ -68,6 +68,10 @@ impl Isa for Cil {
 
     fn context(&self, code: &[u8], address: u64) -> Context {
         let mut switches = Vec::new();
+        // (Most methods have no switch: no byte of one, no scan.)
+        if !code.contains(&0x45) {
+            return Context { switches };
+        }
         for (offset, i) in instructions(code).flatten() {
             if i.opcode().operand() == OperandKind::Switch {
                 let at = address.wrapping_add(u64::from(offset));

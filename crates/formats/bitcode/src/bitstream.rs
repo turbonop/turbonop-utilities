@@ -34,16 +34,19 @@ pub const WRAPPER_MAGIC: u32 = 0x0B17_C0DE;
 
 /// `usize` of a record's value used as an index or a position (one too
 /// large to be one is `usize::MAX`, which indexes nothing).
+#[inline]
 pub fn to_usize(v: u64) -> usize {
     usize::try_from(v).unwrap_or(usize::MAX)
 }
 
 /// The low 32 bits of `v` (a record's value that holds a 32-bit one).
+#[inline]
 pub fn low32(v: u64) -> u32 {
     u32::try_from(v & 0xFFFF_FFFF).unwrap_or(u32::MAX)
 }
 
 /// The string of a record's characters (one per operand, its low byte).
+#[inline]
 pub fn chars(ops: &[u64]) -> Vec<u8> {
     ops.iter().map(|&v| v.to_le_bytes()[0]).collect()
 }
@@ -71,26 +74,31 @@ impl<'d> BitReader<'d> {
     }
 
     /// The bytes read.
+    #[inline]
     pub fn data(&self) -> &'d [u8] {
         self.data
     }
 
     /// The position, in bits from the start.
+    #[inline]
     pub fn position(&self) -> u64 {
         self.pos
     }
 
     /// The length, in bits.
+    #[inline]
     pub fn len_bits(&self) -> u64 {
         self.data.len() as u64 * 8
     }
 
     /// Whether every bit has been read.
+    #[inline]
     pub fn at_end(&self) -> bool {
         self.pos >= self.len_bits()
     }
 
     /// Moves to bit `bit` (at most the end).
+    #[inline]
     pub fn seek(&mut self, bit: u64) -> Result<()> {
         if bit > self.len_bits() {
             return Err(truncated(self.pos, "bitstream position"));
@@ -134,6 +142,7 @@ impl<'d> BitReader<'d> {
 
     /// Reads a variable-width integer of `n`-bit chunks (as LLVM's
     /// `ReadVBR64`: at most 64 bits of value).
+    #[inline]
     pub fn vbr(&mut self, n: u32) -> Result<u64> {
         if n == 0 || n > MAX_CHUNK {
             return Err(malformed(self.pos, "VBR width"));
@@ -160,6 +169,7 @@ impl<'d> BitReader<'d> {
 
     /// Reads a variable-width integer of at most 32 bits (as LLVM's
     /// `ReadVBR`).
+    #[inline]
     pub fn vbr32(&mut self, n: u32) -> Result<u32> {
         if n == 0 || n > MAX_CHUNK {
             return Err(malformed(self.pos, "VBR width"));
@@ -186,6 +196,7 @@ impl<'d> BitReader<'d> {
 
     /// Moves to the next 32-bit boundary (or the end, if that comes
     /// first).
+    #[inline]
     pub fn align32(&mut self) {
         self.pos = self
             .pos
@@ -214,6 +225,7 @@ pub enum AbbrevOp {
 }
 
 /// The character a 6-bit value encodes.
+#[inline]
 pub fn char6(v: u64) -> u8 {
     const TABLE: &[u8; 64] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._";
     TABLE[(v & 63) as usize]
@@ -290,6 +302,7 @@ pub struct BlockInfo {
 
 impl BlockInfo {
     /// What it says about block `id`.
+    #[inline]
     pub fn get(&self, id: u32) -> Option<&BlockInfoEntry> {
         self.blocks.iter().find(|b| b.id == id)
     }
@@ -420,46 +433,55 @@ impl<'d> Cursor<'d> {
     }
 
     /// The bit reader (for reading blobs' contents, or peeking).
+    #[inline]
     pub fn reader(&self) -> &BitReader<'d> {
         &self.r
     }
 
     /// The bytes.
+    #[inline]
     pub fn data(&self) -> &'d [u8] {
         self.r.data
     }
 
     /// The position, in bits.
+    #[inline]
     pub fn position(&self) -> u64 {
         self.r.pos
     }
 
     /// Moves to bit `bit`, keeping the block state.
+    #[inline]
     pub fn seek(&mut self, bit: u64) -> Result<()> {
         self.r.seek(bit)
     }
 
     /// Whether the stream has been read to its end.
+    #[inline]
     pub fn at_end(&self) -> bool {
         self.r.at_end()
     }
 
     /// The width of abbreviation IDs in the current block.
+    #[inline]
     pub fn abbrev_width(&self) -> u32 {
         self.width
     }
 
     /// How deep in blocks the cursor is (0 at the top level).
+    #[inline]
     pub fn depth(&self) -> usize {
         self.scopes.len()
     }
 
     /// The ID of the block the cursor is in.
+    #[inline]
     pub fn block_id(&self) -> Option<u32> {
         self.scopes.last().map(|s| s.id)
     }
 
     /// The `BLOCKINFO` in effect.
+    #[inline]
     pub fn block_info(&self) -> &Arc<BlockInfo> {
         &self.info
     }
@@ -470,11 +492,13 @@ impl<'d> Cursor<'d> {
     }
 
     /// The abbreviations of the current block.
+    #[inline]
     pub fn abbrevs(&self) -> &[Arc<Abbrev>] {
         &self.abbrevs
     }
 
     /// The abbreviation with ID `id` in the current block.
+    #[inline]
     pub fn abbrev(&self, id: u32) -> Result<&Arc<Abbrev>> {
         id.checked_sub(FIRST_APPLICATION_ABBREV)
             .and_then(|i| self.abbrevs.get(i as usize))
@@ -485,6 +509,7 @@ impl<'d> Cursor<'d> {
     /// read and installed on the way, unless `keep_abbrevs` is set: then
     /// they're given as `Record(DEFINE_ABBREV)`, to read with
     /// [`read_abbrev`](Self::read_abbrev).
+    #[inline]
     pub fn advance_with(&mut self, keep_abbrevs: bool) -> Result<Entry> {
         loop {
             if self.r.at_end() {
@@ -509,11 +534,13 @@ impl<'d> Cursor<'d> {
     }
 
     /// The next entry, abbreviations installed on the way.
+    #[inline]
     pub fn advance(&mut self) -> Result<Entry> {
         self.advance_with(false)
     }
 
     /// The next entry that isn't a sub-block (sub-blocks are skipped).
+    #[inline]
     pub fn advance_skipping_blocks(&mut self) -> Result<Entry> {
         loop {
             match self.advance()? {
@@ -588,6 +615,7 @@ impl<'d> Cursor<'d> {
     /// [`advance`](Self::advance)): its operands are appended to `ops`, and
     /// its code and blob (if any) returned. A blob's bytes aren't added to
     /// `ops`.
+    #[inline]
     pub fn read_record(&mut self, abbrev_id: u32, ops: &mut Vec<u64>) -> Result<RecordHead<'d>> {
         let at = self.r.pos;
         let len_bits = self.r.len_bits();

@@ -157,10 +157,6 @@ where
 }
 
 impl<'data> ObjectView<'data> for AnyObject<'data> {
-    fn data(&self) -> &'data [u8] {
-        dispatch!(self, o => ObjectView::data(o))
-    }
-
     fn format(&self) -> ObjectFormat {
         dispatch!(self, o => ObjectView::format(o))
     }

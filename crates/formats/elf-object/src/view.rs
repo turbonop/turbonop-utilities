@@ -1,11 +1,12 @@
 //! The common object view (`turbonop_object::ObjectView`) of a relocatable
-//! ELF object.
+//! ELF object: read in place ([`ObjectFile`]), and of the model (a
+//! `&`[`Object`]), which say the same of the same object.
 
 use alloc::vec::Vec;
 
 use turbonop_core::Endian;
 use turbonop_elf::{
-    Section, SectionType, SymbolBinding, SymbolType, SymbolVisibility, group_flags, section_flags,
+    SectionType, SymbolBinding, SymbolType, SymbolVisibility, group_flags, section_flags,
     section_index,
 };
 use turbonop_object::{
@@ -13,13 +14,9 @@ use turbonop_object::{
     ObjectSymbol, ObjectView, RelocationTarget, SectionIndex, SectionKind, Selection, SymbolKind,
 };
 
-use crate::ObjectFile;
+use crate::{Data, Object, ObjectFile, SymbolId};
 
 impl<'data> ObjectView<'data> for ObjectFile<'data> {
-    fn data(&self) -> &'data [u8] {
-        ObjectFile::data(self)
-    }
-
     fn format(&self) -> ObjectFormat {
         ObjectFormat::Elf
     }
@@ -42,56 +39,30 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
     }
 
     fn sections(&self) -> impl Iterator<Item = ObjectSection<'data>> {
-        ObjectFile::sections(self).iter().skip(1).map(section)
+        ObjectFile::sections(self)
+            .iter()
+            .skip(1)
+            .map(|s| self.view_section(s))
     }
 
     fn section(&self, index: SectionIndex) -> Option<ObjectSection<'data>> {
         let i = usize::try_from(index.0).ok().filter(|&i| i > 0)?;
-        ObjectFile::section(self, i).map(section)
+        ObjectFile::section(self, i).map(|s| self.view_section(s))
     }
 
     fn symbols(&self) -> impl Iterator<Item = ObjectSymbol<'data>> {
         // (The table's first entry is null.)
         ObjectFile::symbols(self).into_iter().skip(1).map(|s| {
-            let binding = match s.bind {
-                SymbolBinding::GLOBAL | SymbolBinding::GNU_UNIQUE => Binding::Global,
-                SymbolBinding::WEAK => Binding::Weak,
-                _ => Binding::Local,
-            };
-            let definition = match s.shndx {
-                section_index::UNDEF => Definition::Undefined,
-                section_index::ABS => Definition::Absolute,
-                // (A common symbol's value is its alignment.)
-                section_index::COMMON => Definition::Common {
-                    size: s.size,
-                    alignment: s.value,
-                },
-                n if n < section_index::LORESERVE => Definition::Section(SectionIndex(n)),
-                // (A processor's or an OS's own: absolute, as far as this
-                // view tells.)
-                _ => Definition::Absolute,
-            };
-            let kind = match s.kind {
-                SymbolType::FUNC | SymbolType::GNU_IFUNC => SymbolKind::Function,
-                SymbolType::OBJECT | SymbolType::COMMON => SymbolKind::Data,
-                SymbolType::SECTION => SymbolKind::Section,
-                SymbolType::FILE => SymbolKind::File,
-                SymbolType::TLS => SymbolKind::Tls,
-                _ => SymbolKind::Other,
-            };
-            ObjectSymbol {
-                index: s.index,
-                name: s.name,
-                binding,
-                definition,
-                kind,
-                value: s.value,
-                size: s.size,
-                hidden: matches!(
-                    s.visibility,
-                    SymbolVisibility::HIDDEN | SymbolVisibility::INTERNAL
-                ),
-            }
+            symbol(
+                s.index,
+                s.name,
+                s.bind,
+                s.kind,
+                s.shndx,
+                s.value,
+                s.size,
+                s.visibility,
+            )
         })
     }
 
@@ -110,13 +81,7 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
                     .into_iter()
                     .map(|r| ObjectRelocation {
                         offset: r.offset,
-                        target: if r.symbol == 0 {
-                            RelocationTarget::None
-                        } else {
-                            RelocationTarget::Symbol(
-                                usize::try_from(r.symbol).unwrap_or(usize::MAX),
-                            )
-                        },
+                        target: target(r.symbol),
                         kind: r.kind,
                         addend: r.addend,
                     }),
@@ -139,23 +104,228 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
     }
 }
 
-/// A section, as the view has it.
-fn section<'data>(s: &Section<'data>) -> ObjectSection<'data> {
-    let alloc = s.flags & section_flags::ALLOC != 0;
-    let kind = if s.kind == SectionType::NOBITS {
+impl<'data> ObjectFile<'data> {
+    /// Section `s` of the table, as the view has it.
+    fn view_section(&self, s: &turbonop_elf::Section<'data>) -> ObjectSection<'data> {
+        section(
+            s.index,
+            s.name,
+            s.kind,
+            s.flags,
+            s.size,
+            s.addralign,
+            s.has_file_data().then(|| self.section_data(s)),
+        )
+    }
+}
+
+impl<'m> ObjectView<'m> for &'m Object<'_> {
+    fn format(&self) -> ObjectFormat {
+        ObjectFormat::Elf
+    }
+
+    fn machine(&self) -> Machine {
+        Machine::Elf(self.header.machine.0)
+    }
+
+    fn arch(&self) -> Arch {
+        self.header.machine.arch(self.class())
+    }
+
+    fn endian(&self) -> Endian {
+        Object::endian(self)
+    }
+
+    fn section_count(&self) -> usize {
+        self.sections.len().saturating_sub(1)
+    }
+
+    fn sections(&self) -> impl Iterator<Item = ObjectSection<'m>> {
+        let o: &'m Object<'_> = self;
+        o.sections.iter().enumerate().skip(1).map(move |(i, s)| {
+            // (A table the model decodes has no bytes in it: its entries
+            // are the view's symbols, relocations, and groups.)
+            let contents = match &s.data {
+                Data::Bytes(b) => Some(&b[..]),
+                _ => None,
+            };
+            let size = table_size(o, s);
+            section(i, &s.name, s.kind, s.flags, size, s.addralign, contents)
+        })
+    }
+
+    fn section(&self, index: SectionIndex) -> Option<ObjectSection<'m>> {
+        let i = usize::try_from(index.0).ok().filter(|&i| i > 0)?;
+        self.sections().nth(i - 1)
+    }
+
+    fn symbols(&self) -> impl Iterator<Item = ObjectSymbol<'m>> {
+        let o: &'m Object<'_> = self;
+        o.symbols().iter().enumerate().skip(1).map(|(i, s)| {
+            symbol(
+                i,
+                &s.name,
+                s.bind(),
+                s.kind(),
+                s.shndx,
+                s.value,
+                s.size,
+                s.visibility(),
+            )
+        })
+    }
+
+    fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation> {
+        let mut out = Vec::new();
+        if section.0 == 0 {
+            return out;
+        }
+        for s in self.sections.iter().filter(|s| {
+            matches!(s.kind, SectionType::REL | SectionType::RELA) && s.info == section.0
+        }) {
+            let Data::Relocations(rs) = &s.data else {
+                continue;
+            };
+            let rela = s.kind == SectionType::RELA;
+            out.extend(rs.iter().map(|r| ObjectRelocation {
+                offset: r.offset,
+                target: target(self.reloc_symbol(r).0),
+                kind: self.reloc_type(r),
+                addend: rela.then_some(r.addend),
+            }));
+        }
+        out
+    }
+
+    fn groups(&self) -> Vec<Group<'m>> {
+        let o: &'m Object<'_> = self;
+        let symtab = o.symtab();
+        o.sections
+            .iter()
+            .filter_map(|s| match &s.data {
+                Data::Group(g) if g.flags & group_flags::COMDAT != 0 => Some((s, g)),
+                _ => None,
+            })
+            .map(|(s, g)| Group {
+                signature: if symtab.is_some_and(|t| t.0 == s.link) {
+                    o.symbol(SymbolId(s.info)).map_or(&[][..], |y| &y.name[..])
+                } else {
+                    &[]
+                },
+                members: g.members.iter().map(|m| SectionIndex(m.0)).collect(),
+                selection: Selection::Any,
+            })
+            .collect()
+    }
+}
+
+/// A model's section's size, as written (a decoded table's, its entries').
+fn table_size(o: &Object<'_>, s: &crate::Section<'_>) -> u64 {
+    let (_, _, symbol, rel, rela) = crate::read::sizes(o.class());
+    match &s.data {
+        Data::Bytes(b) => b.len() as u64,
+        Data::NoBits => s.nobits_size,
+        Data::Symbols(symbols) => symbols.len() as u64 * symbol,
+        Data::Relocations(rs) if s.kind == SectionType::RELA => rs.len() as u64 * rela,
+        Data::Relocations(rs) if s.kind == SectionType::REL => rs.len() as u64 * rel,
+        // (A CREL section's entries vary in size: as read, or encoded
+        // afresh when written.)
+        Data::Relocations(rs) => rs.crel_bytes().map_or(0, |b| b.len() as u64),
+        Data::Group(g) => 4 * (1 + g.members.len() as u64),
+        Data::SymtabShndx => match o.sections.get(s.link as usize).map(|t| &t.data) {
+            Some(Data::Symbols(symbols)) => 4 * symbols.len() as u64,
+            _ => 0,
+        },
+    }
+}
+
+/// What a relocation names, by its symbol index.
+fn target(symbol: u32) -> RelocationTarget {
+    if symbol == 0 {
+        RelocationTarget::None
+    } else {
+        RelocationTarget::Symbol(usize::try_from(symbol).unwrap_or(usize::MAX))
+    }
+}
+
+/// A symbol, as the view has it.
+#[expect(clippy::too_many_arguments, reason = "a symbol's fields")]
+fn symbol(
+    index: usize,
+    name: &[u8],
+    bind: SymbolBinding,
+    kind: SymbolType,
+    shndx: u32,
+    value: u64,
+    size: u64,
+    visibility: SymbolVisibility,
+) -> ObjectSymbol<'_> {
+    let binding = match bind {
+        SymbolBinding::GLOBAL | SymbolBinding::GNU_UNIQUE => Binding::Global,
+        SymbolBinding::WEAK => Binding::Weak,
+        _ => Binding::Local,
+    };
+    let definition = match shndx {
+        section_index::UNDEF => Definition::Undefined,
+        section_index::ABS => Definition::Absolute,
+        // (A common symbol's value is its alignment.)
+        section_index::COMMON => Definition::Common {
+            size,
+            alignment: value,
+        },
+        n if n < section_index::LORESERVE => Definition::Section(SectionIndex(n)),
+        // (A processor's or an OS's own: absolute, as far as this view
+        // tells.)
+        _ => Definition::Absolute,
+    };
+    let kind = match kind {
+        SymbolType::FUNC | SymbolType::GNU_IFUNC => SymbolKind::Function,
+        SymbolType::OBJECT | SymbolType::COMMON => SymbolKind::Data,
+        SymbolType::SECTION => SymbolKind::Section,
+        SymbolType::FILE => SymbolKind::File,
+        SymbolType::TLS => SymbolKind::Tls,
+        _ => SymbolKind::Other,
+    };
+    ObjectSymbol {
+        index,
+        name,
+        binding,
+        definition,
+        kind,
+        value,
+        size,
+        hidden: matches!(
+            visibility,
+            SymbolVisibility::HIDDEN | SymbolVisibility::INTERNAL
+        ),
+    }
+}
+
+/// Section `index`, as the view has it.
+fn section<'data>(
+    index: usize,
+    name: &'data [u8],
+    kind: SectionType,
+    flags: u64,
+    size: u64,
+    addralign: u64,
+    contents: Option<&'data [u8]>,
+) -> ObjectSection<'data> {
+    let alloc = flags & section_flags::ALLOC != 0;
+    let view_kind = if kind == SectionType::NOBITS {
         SectionKind::ZeroFill
-    } else if s.flags & section_flags::EXECINSTR != 0 {
+    } else if flags & section_flags::EXECINSTR != 0 {
         SectionKind::Code
-    } else if s.flags & section_flags::EXCLUDE != 0 {
+    } else if flags & section_flags::EXCLUDE != 0 {
         SectionKind::LinkerInfo
-    } else if alloc && s.flags & section_flags::WRITE != 0 {
+    } else if alloc && flags & section_flags::WRITE != 0 {
         SectionKind::Data
     } else if alloc {
         SectionKind::ReadOnlyData
-    } else if s.name.starts_with(b".debug_") || s.name.starts_with(b".zdebug_") {
+    } else if name.starts_with(b".debug_") || name.starts_with(b".zdebug_") {
         SectionKind::Debug
     } else if matches!(
-        s.kind,
+        kind,
         SectionType::SYMTAB
             | SectionType::STRTAB
             | SectionType::REL
@@ -169,13 +339,13 @@ fn section<'data>(s: &Section<'data>) -> ObjectSection<'data> {
         SectionKind::Other
     };
     ObjectSection {
-        index: SectionIndex(u32::try_from(s.index).unwrap_or(u32::MAX)),
-        name: s.name,
+        index: SectionIndex(u32::try_from(index).unwrap_or(u32::MAX)),
+        name,
         segment: b"",
-        size: s.size,
-        alignment: s.addralign.max(1),
-        file_range: s.has_file_data().then_some((s.offset, s.size)),
-        kind,
-        flags: s.flags,
+        size,
+        alignment: addralign.max(1),
+        contents,
+        kind: view_kind,
+        flags,
     }
 }

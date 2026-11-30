@@ -40,8 +40,9 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
     assert_eq!(sections.len(), object.section_count(), "{name}");
     for s in &sections {
         assert_eq!(object.section(s.index).as_ref(), Some(s), "{name}");
-        if let Some((at, len)) = s.file_range {
-            assert!(at + len <= data.len() as u64, "{name}: {:?}", s.name);
+        if let Some(contents) = s.contents {
+            assert!(contents.len() as u64 <= s.size, "{name}: {:?}", s.name);
+            assert!(data.as_ptr_range().contains(&contents.as_ptr()) || contents.is_empty());
         }
         assert!(s.alignment.is_power_of_two(), "{name}");
     }
@@ -227,4 +228,126 @@ fn not_objects() {
     if let Some(image) = image {
         assert!(AnyObject::parse(&image).is_err());
     }
+}
+
+/// The view of `a`, a model, says what the view of `b`, the object read in
+/// place, says: the same sections (the contents of those the model holds
+/// as bytes), symbols, relocations, and groups.
+fn same<'m, 'd>(
+    name: &str,
+    a: &impl ObjectView<'m>,
+    b: &impl ObjectView<'d>,
+    decoded: impl Fn(SectionIndex) -> bool,
+) {
+    assert_eq!(
+        (
+            a.format(),
+            a.machine(),
+            a.arch(),
+            a.endian(),
+            a.section_count()
+        ),
+        (
+            b.format(),
+            b.machine(),
+            b.arch(),
+            b.endian(),
+            b.section_count()
+        ),
+        "{name}"
+    );
+    for (x, y) in a.sections().zip(b.sections()) {
+        let fields = |s: &turbonop_object::ObjectSection<'_>| {
+            (
+                s.index,
+                s.name.to_vec(),
+                s.segment.to_vec(),
+                s.alignment,
+                s.kind,
+                s.flags,
+            )
+        };
+        assert_eq!(fields(&x), fields(&y), "{name}");
+        if !decoded(x.index) {
+            assert_eq!(x.size, y.size, "{name}: {:?}", x.name);
+            assert_eq!(
+                x.contents.unwrap_or_default(),
+                y.contents.unwrap_or_default(),
+                "{name}: {:?}",
+                x.name
+            );
+        }
+        assert_eq!(
+            a.relocations(x.index),
+            b.relocations(y.index),
+            "{name}: {:?}",
+            x.name
+        );
+    }
+    let symbols = |s: turbonop_object::ObjectSymbol<'_>| {
+        (
+            s.index,
+            s.name.to_vec(),
+            s.binding,
+            s.definition,
+            s.kind,
+            s.value,
+            s.size,
+            s.hidden,
+        )
+    };
+    assert!(
+        a.symbols().map(symbols).eq(b.symbols().map(symbols)),
+        "{name}: symbols"
+    );
+    let groups = |g: turbonop_object::Group<'_>| (g.signature.to_vec(), g.members, g.selection);
+    assert!(
+        a.groups()
+            .into_iter()
+            .map(groups)
+            .eq(b.groups().into_iter().map(groups)),
+        "{name}: groups"
+    );
+}
+
+#[test]
+fn models_say_what_their_files_say() {
+    let mut seen = [0usize; 3];
+    for path in objects() {
+        let data = std::fs::read(&path).unwrap();
+        let name = path.display().to_string();
+        match AnyObject::parse(&data) {
+            Ok(AnyObject::Coff(file)) => {
+                let Ok(model) = turbonop_coff_object::Object::parse(&data) else {
+                    continue;
+                };
+                same(&name, &&model, &file, |_| false);
+                seen[0] += 1;
+            }
+            Ok(AnyObject::Elf(file)) => {
+                let Ok(model) = turbonop_elf_object::Object::parse(&data) else {
+                    continue;
+                };
+                // (Its decoded tables' sizes are their entries' as written,
+                // and they hold no bytes.)
+                let decoded = |i: SectionIndex| {
+                    !matches!(
+                        model.sections[i.0 as usize].data,
+                        turbonop_elf_object::Data::Bytes(_) | turbonop_elf_object::Data::NoBits
+                    )
+                };
+                same(&name, &&model, &file, decoded);
+                seen[1] += 1;
+            }
+            Ok(AnyObject::MachO(file)) => {
+                let Ok(model) = turbonop_macho_object::Object::parse(&data) else {
+                    continue;
+                };
+                same(&name, &&model, &file, |_| false);
+                seen[2] += 1;
+            }
+            Err(_) => {}
+        }
+    }
+    assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
 }

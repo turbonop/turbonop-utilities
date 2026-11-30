@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use turbonop_hash::Map as HashMap;
 
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 
 use crate::Size;
 use crate::symbols::{Symbol, SymbolKind};

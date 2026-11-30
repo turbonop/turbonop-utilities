@@ -33,7 +33,7 @@ use turbonop_hash::Map as HashMap;
 use turbonop_core::{Arch, Endian, Error, ErrorKind, Result};
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{Abbrevs, Attr, Die, Sections, Unit, UnitSection, Value, line_program};
-use turbonop_image::{DebugId, Image, Kind};
+use turbonop_image::{DebugId, Image, ImageView, Kind};
 
 pub use debugmap::AddrMap;
 

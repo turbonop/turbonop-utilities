@@ -13,6 +13,7 @@
 
 use rustc_hash::FxHashMap;
 use turbonop_elf::{Machine, SectionType, section_index};
+use turbonop_image::ImageView;
 
 /// One relocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +88,7 @@ pub fn relocations(image: &turbonop_image::Image<'_>) -> Relocations {
         .map(|p| (p.addr, p.target))
         .collect();
     let mut out = if let Some(elf) = image.elf() {
-        elf_relocations(elf, &slots)
+        elf_relocations(elf, image.elf_image(), &slots)
     } else if image.coff().is_some() {
         // (An object's: none, as an image's without base relocations.)
         pe_relocations(image.pe(), image.image_base(), &slots)
@@ -102,6 +103,7 @@ pub fn relocations(image: &turbonop_image::Image<'_>) -> Relocations {
 
 fn elf_relocations(
     elf: &turbonop_elf::Elf<'_>,
+    image: Option<&turbonop_elf_image::ImageFile<'_>>,
     slots: &FxHashMap<u64, Option<u64>>,
 ) -> Relocations {
     let word: u8 = if elf.class() == turbonop_elf::Class::Elf64 {
@@ -152,10 +154,7 @@ fn elf_relocations(
                 entries += 1;
             }
         } else if s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR {
-            for at in turbonop_elf_image::ImageFile::of(elf)
-                .map(|i| i.relr(s))
-                .unwrap_or_default()
-            {
+            for at in image.map(|i| i.relr(s)).unwrap_or_default() {
                 out.list.push(Relocation {
                     addr: at,
                     kind: "RELR".into(),

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use turbonop_image::{DebugId, Image};
+use turbonop_image::{DebugId, Image, ImageView};
 use turbonop_program::locate::{ImageKey, find_images, find_local, local_candidates};
 
 fn testdata(path: &str) -> PathBuf {

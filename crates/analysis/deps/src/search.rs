@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use turbonop_coff::Machine;
+use turbonop_image::ImageView;
 
 use turbonop_mmap::Mmap;
 

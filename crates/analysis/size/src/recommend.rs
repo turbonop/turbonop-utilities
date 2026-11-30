@@ -43,6 +43,7 @@
 use crate::findings::DuplicateData;
 use crate::xref::{Kept, Xref};
 use turbonop_elf::SectionType;
+use turbonop_image::ImageView;
 
 /// One recommendation.
 #[derive(Clone, Debug, PartialEq, Eq)]

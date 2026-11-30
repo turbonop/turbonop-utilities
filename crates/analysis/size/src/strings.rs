@@ -8,6 +8,7 @@
 //! and not code (`.rodata`, `.rdata`, `__TEXT,__cstring`, `__const`).
 
 use rustc_hash::FxHashMap;
+use turbonop_image::ImageView;
 
 /// The data sections of an image that hold its string literals: (address,
 /// bytes). By name, as the loader's own tables (`.dynstr`, `.eh_frame`)
@@ -19,7 +20,7 @@ fn read_only<'d>(image: &turbonop_image::Image<'d>) -> Vec<(u64, &'d [u8])> {
     let pe = image.coff().is_some();
     image
         .sections()
-        .into_iter()
+        .iter()
         .filter(|s| {
             let n = s.name;
             let constants = n == b".rodata"

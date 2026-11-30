@@ -19,7 +19,7 @@
 //! groups) or the sections; their entries are read from the file, through
 //! the loader's relocations where it writes them.
 
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_xref::Edge;
 
 use crate::Model;
@@ -101,7 +101,7 @@ fn entry(x: &Xref, addr: u64, slot: Option<u64>) -> Entry {
     }
 }
 
-use crate::loader_lists::words;
+use turbonop_image::initializers::relocated_words;
 
 /// The code node named one of `names` (by its name without parameters),
 /// a global one first.
@@ -182,7 +182,7 @@ fn pe_startup(
     };
     groups.sort_by(|a, b| (rank(&a.name), &a.name).cmp(&(rank(&b.name), &b.name)));
     for g in groups {
-        let entries: Vec<Entry> = words(
+        let entries: Vec<Entry> = relocated_words(
             image,
             g.addr,
             g.addr.saturating_add(g.size.vm.max(g.size.file)),
@@ -216,15 +216,16 @@ fn pe_startup(
 }
 
 fn elf_startup(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>, x: &Xref) -> Startup {
-    use crate::loader_lists::{List, When};
+    use turbonop_image::{InitializerList, When};
     let h = elf.header();
     let library = h.kind == FileKind::SharedObject
-        && !turbonop_elf_image::ImageFile::of(elf)
+        && !image
+            .elf_image()
             .is_some_and(|i| i.segments().iter().any(|s| s.kind == SegmentType::INTERP));
     // (Thumb functions' addresses have their low bit set.)
     let code = |v: u64| if h.machine == Machine::ARM { v & !1 } else { v };
-    let lists = crate::loader_lists::lists(image);
-    let of = |pick: &dyn Fn(&List) -> bool| -> Vec<Entry> {
+    let lists = image.initializers();
+    let of = |pick: &dyn Fn(&InitializerList) -> bool| -> Vec<Entry> {
         lists
             .iter()
             .filter(|l| pick(l))
@@ -274,11 +275,12 @@ fn elf_startup(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>, x: &Xref) -> Star
 }
 
 fn macho_startup(image: &Image<'_>, m: &turbonop_macho::MachO<'_>, x: &Xref) -> Startup {
-    use crate::loader_lists::When;
+    use turbonop_image::When;
     let library = m.header().filetype != turbonop_macho::FileType::EXECUTE;
     let mut entries = Vec::new();
     let mut names = Vec::new();
-    for l in crate::loader_lists::lists(image)
+    for l in image
+        .initializers()
         .into_iter()
         .filter(|l| l.when == When::Init)
     {

@@ -15,6 +15,7 @@
 //! them ([`Imports`]).
 
 use rustc_hash::FxHashSet;
+use turbonop_image::ImageView;
 
 use crate::recommend::{MIN_SAVING, Recommendation};
 use turbonop_elf::{
@@ -97,8 +98,9 @@ fn linker_defined(name: &[u8]) -> bool {
 /// An image's exports, if it's an ELF shared object (or PIE) with a
 /// dynamic symbol table, or a Mach-O image with an exports trie.
 pub fn exports<'d>(image: &turbonop_image::Image<'d>) -> Option<Exports<'d>> {
-    if let Some(elf) = image.elf() {
-        return elf_exports(elf);
+    if image.elf().is_some() {
+        // (An object has no dynamic symbols to export.)
+        return image.elf_image().and_then(elf_exports);
     }
     if image.macho().is_some() {
         // (An object has no exports trie.)
@@ -152,10 +154,8 @@ fn pe_exports<'d>(
     })
 }
 
-fn elf_exports<'d>(elf: &turbonop_elf::Elf<'d>) -> Option<Exports<'d>> {
-    if elf.is_object() {
-        return None;
-    }
+fn elf_exports<'d>(image: &turbonop_elf_image::ImageFile<'d>) -> Option<Exports<'d>> {
+    let elf = image.elf();
     let sections = elf.sections();
     let dynsym = sections.iter().find(|s| s.kind == SectionType::DYNSYM)?;
     let symbols = elf.symbols_in(dynsym);
@@ -257,10 +257,7 @@ fn elf_exports<'d>(elf: &turbonop_elf::Elf<'d>) -> Option<Exports<'d>> {
             }
         })
         .collect();
-    // (An object has no dynamic section.)
-    let dynamic = turbonop_elf_image::ImageFile::of(elf)
-        .map(|i| i.dynamic())
-        .unwrap_or_default();
+    let dynamic = image.dynamic();
     let name = dynamic
         .iter()
         .find(|d| d.tag == DynamicTag::SONAME)
@@ -366,13 +363,11 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
     if let Some(elf) = image.elf() {
         let sections = elf.sections();
         if let Some(want) = name {
-            let needed = turbonop_elf_image::ImageFile::of(elf)
-                .map(|i| i.dynamic())
-                .unwrap_or_default()
+            // (An object needs none.)
+            let needed = image
+                .libraries()
                 .iter()
-                .filter(|d| d.tag == DynamicTag::NEEDED)
-                .filter_map(|d| dynstr(elf, sections, d.value))
-                .any(|n| n == want || base(n) == base(want));
+                .any(|l| l.name == want || base(l.name) == base(want));
             if !needed {
                 return None;
             }
@@ -390,11 +385,10 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
         use turbonop_macho::{SymbolType, nlist};
         if let Some(want) = name {
             // (An object links nothing.)
-            let loads = image.macho_image().is_some_and(|i| {
-                i.dylibs()
-                    .iter()
-                    .any(|d| d.name == want || base(d.name) == base(want))
-            });
+            let loads = image
+                .libraries()
+                .iter()
+                .any(|l| l.name == want || base(l.name) == base(want));
             if !loads {
                 return None;
             }

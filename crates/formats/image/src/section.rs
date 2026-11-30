@@ -45,6 +45,9 @@ pub struct Section<'data> {
     /// Its name (in a format's own encoding; for a Mach-O section, without
     /// its segment's).
     pub name: &'data [u8],
+    /// Its segment's name: a Mach-O section's (`__TEXT`); empty for every
+    /// other format's.
+    pub segment: &'data [u8],
     /// The section's address (see the crate documentation); 0 in objects.
     pub addr: u64,
     /// The section's size in memory; for objects, its size.
@@ -81,6 +84,7 @@ mod tests {
         Section {
             index: 0,
             name: b".text",
+            segment: b"",
             addr,
             vm_size,
             file_offset: 0,

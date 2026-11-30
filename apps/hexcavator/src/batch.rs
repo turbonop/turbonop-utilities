@@ -5,6 +5,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use turbonop_image::ImageView;
 
 use serde_json::{Value, json};
 

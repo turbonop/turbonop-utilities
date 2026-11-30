@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_size::{pe, symbols};
 
 fn root() -> String {

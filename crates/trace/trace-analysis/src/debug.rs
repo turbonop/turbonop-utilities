@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use rustc_hash::FxHashMap;
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_mmap::Mmap;
 use turbonop_symbolize::{FunctionTable, SymbolPath};
 use turbonop_trace::{ImageIx, Trace};

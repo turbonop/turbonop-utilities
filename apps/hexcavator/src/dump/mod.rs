@@ -337,7 +337,13 @@ fn readobj_bytes(
     if turbonop_elf::Elf::is_elf(data) {
         return Some(match turbonop_elf::Elf::parse(data) {
             Ok(elf) => {
-                readobj::elf::dump(out, name, &elf, parts);
+                // (A relocatable object has no program headers.)
+                let parsed = turbonop_elf_image::ImageFile::from_elf(elf);
+                let (elf, image) = match &parsed {
+                    Ok(image) => (image.elf(), Some(image)),
+                    Err(object) => (object, None),
+                };
+                readobj::elf::dump(out, name, elf, image, parts);
                 Ok(())
             }
             Err(e) => Err(e.to_string()),

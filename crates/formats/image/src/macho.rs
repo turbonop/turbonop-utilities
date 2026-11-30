@@ -1,11 +1,389 @@
-//! The Mach-O backend.
+//! The Mach-O backend: [`MachOImage`] and [`MachOObject`].
 
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
+use std::sync::OnceLock;
 
-use turbonop_macho::MachO;
-use turbonop_macho::{FileType, SectionType, section_flags, vm_protection};
+use turbonop_core::Endian;
+use turbonop_macho::{FileType, LoadCommandType, MachO, SectionType, section_flags, vm_protection};
+use turbonop_macho_image::ImageFile;
+use turbonop_macho_object::ObjectFile;
 
-use crate::{DebugId, Kind, Section, SectionFlags};
+use crate::view::{CodeId, Export, ExportTarget, InitializerList, Library, LibraryKind};
+use crate::view::{Mapping, Segment, UnwindKind, UnwindTable};
+use crate::{
+    Arch, DebugId, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, Kind, PointerSlot, Section,
+    SectionFlags,
+};
+
+/// A (thin) Mach-O image's view (an executable's, a dylib's, a bundle's, a
+/// dSYM's, a core file's: see [`ImageView`]): its reader, and what the view
+/// makes of it, once.
+#[derive(Clone, Debug)]
+pub struct MachOImage<'data> {
+    file: ImageFile<'data>,
+    sections: OnceLock<Vec<Section<'data>>>,
+    segments: OnceLock<Vec<Segment<'data>>>,
+    unwind: OnceLock<Vec<UnwindTable<'data>>>,
+}
+
+impl<'data> MachOImage<'data> {
+    pub(crate) fn new(file: ImageFile<'data>) -> Self {
+        Self {
+            file,
+            sections: OnceLock::new(),
+            segments: OnceLock::new(),
+            unwind: OnceLock::new(),
+        }
+    }
+
+    /// The image's reader.
+    pub fn file(&self) -> &ImageFile<'data> {
+        &self.file
+    }
+}
+
+/// A (thin) relocatable Mach-O object's view (see [`ImageView`]). Its
+/// sections are laid out in its one segment already.
+#[derive(Clone, Debug)]
+pub struct MachOObject<'data> {
+    file: ObjectFile<'data>,
+    sections: OnceLock<Vec<Section<'data>>>,
+    unwind: OnceLock<Vec<UnwindTable<'data>>>,
+}
+
+impl<'data> MachOObject<'data> {
+    pub(crate) fn new(file: ObjectFile<'data>) -> Self {
+        Self {
+            file,
+            sections: OnceLock::new(),
+            unwind: OnceLock::new(),
+        }
+    }
+
+    /// The object's reader.
+    pub fn file(&self) -> &ObjectFile<'data> {
+        &self.file
+    }
+}
+
+impl<'data> ImageView<'data> for MachOImage<'data> {
+    fn data(&self) -> &'data [u8] {
+        self.file.data()
+    }
+
+    fn format(&self) -> Format {
+        Format::MachO
+    }
+
+    fn kind(&self) -> Kind {
+        kind(self.file.macho())
+    }
+
+    fn arch(&self) -> Arch {
+        self.file.header().cputype.arch()
+    }
+
+    fn hybrid(&self) -> Option<Hybrid> {
+        None
+    }
+
+    fn endian(&self) -> Endian {
+        self.file.endian()
+    }
+
+    fn symbol_prefix(&self) -> &'static [u8] {
+        b"_"
+    }
+
+    fn sections(&self) -> &[Section<'data>] {
+        self.sections.get_or_init(|| sections(self.file.macho()))
+    }
+
+    fn section_alignment(&self) -> Option<u64> {
+        None
+    }
+
+    fn file_alignment(&self) -> Option<u64> {
+        None
+    }
+
+    fn image_base(&self) -> u64 {
+        0
+    }
+
+    fn bytes_at(&self, addr: u64, len: u64) -> Option<&'data [u8]> {
+        bytes_at(self.file.macho(), addr, len)
+    }
+
+    fn address_to_offset(&self, addr: u64) -> Option<u64> {
+        self.file.address_to_offset(addr)
+    }
+
+    fn entry(&self) -> Option<u64> {
+        if self.kind() != Kind::Linked {
+            return None;
+        }
+        crate::common::entry_point(self.file.entry()?, self.arch())
+    }
+
+    fn segments(&self) -> &[Segment<'data>] {
+        self.segments.get_or_init(|| {
+            self.file
+                .macho()
+                .segments()
+                .iter()
+                .map(|s| {
+                    let mut flags = 0;
+                    for (bit, flag) in [
+                        (vm_protection::VM_PROT_READ, SectionFlags::READ),
+                        (vm_protection::VM_PROT_WRITE, SectionFlags::WRITE),
+                        (vm_protection::VM_PROT_EXECUTE, SectionFlags::EXECUTE),
+                    ] {
+                        if s.initprot & bit != 0 {
+                            flags |= flag;
+                        }
+                    }
+                    Segment {
+                        name: s.name,
+                        addr: s.vmaddr,
+                        vm_size: s.vmsize,
+                        file_offset: s.fileoff,
+                        file_size: s.filesize.min(s.vmsize),
+                        flags: SectionFlags(flags),
+                    }
+                })
+                .collect()
+        })
+    }
+
+    fn mapping(&self) -> Option<Mapping> {
+        let segments = self.file.macho().segments();
+        let text = segments.iter().find(|s| s.fileoff == 0 && s.filesize > 0)?;
+        let link = text.vmaddr;
+        let end = segments
+            .iter()
+            // (Not __PAGEZERO, below the image.)
+            .filter(|s| s.vmaddr >= link)
+            .fold(link, |end, s| end.max(s.vmaddr.saturating_add(s.vmsize)));
+        Some(Mapping {
+            file_address: link,
+            size: end - link,
+        })
+    }
+
+    fn extent(&self) -> Option<(u64, u64)> {
+        let mut range: Option<(u64, u64)> = None;
+        for s in self.file.macho().segments() {
+            // (`__PAGEZERO` maps no file and guards address 0.)
+            if s.vmsize == 0 || (s.filesize == 0 && s.initprot == 0) {
+                continue;
+            }
+            let end = s.vmaddr.checked_add(s.vmsize)?;
+            range = Some(match range {
+                Some((a, b)) => (a.min(s.vmaddr), b.max(end)),
+                None => (s.vmaddr, end),
+            });
+        }
+        range
+    }
+
+    fn code_id(&self) -> Option<CodeId<'data>> {
+        self.file.macho().uuid().map(CodeId::Uuid)
+    }
+
+    fn debug_ids(&self) -> Vec<DebugId<'data>> {
+        debug_ids(self.file.macho())
+    }
+
+    fn symbols(&self) -> Vec<ImageSymbol<'data>> {
+        crate::symbols::finish(self, crate::symbols::macho_symbols(self.file.macho()))
+    }
+
+    fn libraries(&self) -> Vec<Library<'data>> {
+        self.file
+            .dylibs()
+            .into_iter()
+            .map(|d| Library {
+                name: d.name,
+                kind: match d.cmd {
+                    LoadCommandType::LOAD_WEAK_DYLIB => LibraryKind::Weak,
+                    LoadCommandType::REEXPORT_DYLIB => LibraryKind::Reexport,
+                    LoadCommandType::LAZY_LOAD_DYLIB => LibraryKind::Lazy,
+                    LoadCommandType::LOAD_UPWARD_DYLIB => LibraryKind::Upward,
+                    _ => LibraryKind::Needed,
+                },
+            })
+            .collect()
+    }
+
+    fn exports(&self) -> Vec<Export<'data>> {
+        self.file
+            .exports()
+            .into_iter()
+            .map(|e| {
+                let target = match e.reexport {
+                    Some((library, name)) => ExportTarget::Reexport {
+                        library,
+                        name: if name.is_empty() {
+                            Cow::Owned(e.name.clone())
+                        } else {
+                            Cow::Owned(name)
+                        },
+                    },
+                    None => ExportTarget::Address(e.address.unwrap_or(0)),
+                };
+                Export {
+                    name: Some(Cow::Owned(e.name)),
+                    ordinal: None,
+                    target,
+                }
+            })
+            .collect()
+    }
+
+    fn import_slots(&self) -> Vec<ImportSlot<'data>> {
+        crate::imports::finish(crate::imports::macho_slots(&self.file))
+    }
+
+    fn pointer_slots(&self) -> Vec<PointerSlot> {
+        crate::common::finish_slots(pointer_slots(&self.file))
+    }
+
+    fn initializers(&self) -> Vec<InitializerList> {
+        crate::initializers::macho(self, self.file.macho())
+    }
+
+    fn tls_callbacks(&self) -> Vec<u64> {
+        Vec::new()
+    }
+
+    fn unwind_tables(&self) -> &[UnwindTable<'data>] {
+        self.unwind.get_or_init(|| unwind_tables(self))
+    }
+}
+
+impl<'data> ImageView<'data> for MachOObject<'data> {
+    fn data(&self) -> &'data [u8] {
+        self.file.data()
+    }
+
+    fn format(&self) -> Format {
+        Format::MachO
+    }
+
+    fn kind(&self) -> Kind {
+        Kind::Object
+    }
+
+    fn arch(&self) -> Arch {
+        self.file.header().cputype.arch()
+    }
+
+    fn hybrid(&self) -> Option<Hybrid> {
+        None
+    }
+
+    fn endian(&self) -> Endian {
+        self.file.endian()
+    }
+
+    fn symbol_prefix(&self) -> &'static [u8] {
+        b"_"
+    }
+
+    fn sections(&self) -> &[Section<'data>] {
+        self.sections.get_or_init(|| sections(self.file.macho()))
+    }
+
+    fn section_alignment(&self) -> Option<u64> {
+        None
+    }
+
+    fn file_alignment(&self) -> Option<u64> {
+        None
+    }
+
+    fn image_base(&self) -> u64 {
+        0
+    }
+
+    fn bytes_at(&self, addr: u64, len: u64) -> Option<&'data [u8]> {
+        bytes_at(self.file.macho(), addr, len)
+    }
+
+    fn address_to_offset(&self, addr: u64) -> Option<u64> {
+        crate::common::section_offset(self.sections(), addr)
+    }
+
+    fn entry(&self) -> Option<u64> {
+        None
+    }
+
+    fn segments(&self) -> &[Segment<'data>] {
+        &[]
+    }
+
+    fn mapping(&self) -> Option<Mapping> {
+        None
+    }
+
+    fn extent(&self) -> Option<(u64, u64)> {
+        crate::common::object_extent(self.sections())
+    }
+
+    fn code_id(&self) -> Option<CodeId<'data>> {
+        self.file.macho().uuid().map(CodeId::Uuid)
+    }
+
+    fn debug_ids(&self) -> Vec<DebugId<'data>> {
+        debug_ids(self.file.macho())
+    }
+
+    fn symbols(&self) -> Vec<ImageSymbol<'data>> {
+        crate::symbols::finish(self, crate::symbols::macho_symbols(self.file.macho()))
+    }
+
+    fn libraries(&self) -> Vec<Library<'data>> {
+        Vec::new()
+    }
+
+    fn exports(&self) -> Vec<Export<'data>> {
+        Vec::new()
+    }
+
+    fn import_slots(&self) -> Vec<ImportSlot<'data>> {
+        Vec::new()
+    }
+
+    fn pointer_slots(&self) -> Vec<PointerSlot> {
+        Vec::new()
+    }
+
+    fn initializers(&self) -> Vec<InitializerList> {
+        crate::initializers::macho(self, self.file.macho())
+    }
+
+    fn tls_callbacks(&self) -> Vec<u64> {
+        Vec::new()
+    }
+
+    fn unwind_tables(&self) -> &[UnwindTable<'data>] {
+        self.unwind.get_or_init(|| unwind_tables(self))
+    }
+}
+
+/// A Mach-O file's unwind tables: its compact unwind information, then its
+/// call frame information.
+fn unwind_tables<'data, V: ImageView<'data>>(view: &V) -> Vec<UnwindTable<'data>> {
+    let mut out = Vec::new();
+    if let Some(t) = crate::common::section_table(view, UnwindKind::CompactUnwind, b"__unwind_info")
+    {
+        out.push(t);
+    }
+    crate::common::cfi_tables(view, &mut out);
+    out
+}
 
 pub(crate) fn kind(m: &MachO<'_>) -> Kind {
     match m.header().filetype {
@@ -85,6 +463,7 @@ pub(crate) fn sections<'data>(m: &MachO<'data>) -> Vec<Section<'data>> {
             Section {
                 index: s.index,
                 name: s.sectname,
+                segment: segname,
                 addr: s.addr,
                 vm_size: s.size,
                 file_offset: u64::from(s.offset),
@@ -100,10 +479,10 @@ pub(crate) fn debug_ids<'data>(m: &MachO<'data>) -> Vec<DebugId<'data>> {
     m.uuid().map(DebugId::Uuid).into_iter().collect()
 }
 
-pub(crate) fn pointer_slots(m: &turbonop_macho_image::ImageFile<'_>) -> Vec<crate::PointerSlot> {
+fn pointer_slots(m: &ImageFile<'_>) -> Vec<PointerSlot> {
     m.fixups()
         .into_iter()
-        .map(|f| crate::PointerSlot {
+        .map(|f| PointerSlot {
             addr: f.addr,
             width: f.width,
             target: match f.kind {

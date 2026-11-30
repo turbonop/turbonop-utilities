@@ -4,7 +4,6 @@
 
 use alloc::vec::Vec;
 
-use crate::Image;
 use turbonop_elf::{SectionType, section_index};
 
 /// What an [`ImportSlot`] holds the address of.
@@ -51,27 +50,14 @@ impl<'data> ImportSlot<'data> {
     }
 }
 
-impl<'data> Image<'data> {
-    /// The slots its loader fills with other modules' addresses, by
-    /// address (each once): what [`Image::pointer_slots`] has no target
-    /// for, named. Objects have none.
-    pub fn import_slots(&self) -> Vec<ImportSlot<'data>> {
-        let mut out = match self {
-            Image::Pe(pe) => pe_slots(pe),
-            Image::CoffObject(_) | Image::ElfObject(_) | Image::MachOObject(_) => Vec::new(),
-            Image::Elf(image) => elf_slots(image),
-            Image::MachO(m) => macho_slots(m),
-            // (A module's imports are functions and globals by index, not
-            // slots in its memory.)
-            Image::Wasm(_) => Vec::new(),
-        };
-        out.sort_by_key(|s| s.addr);
-        out.dedup_by_key(|s| s.addr);
-        out
-    }
+/// Import slots by address, each once.
+pub(crate) fn finish(mut slots: Vec<ImportSlot<'_>>) -> Vec<ImportSlot<'_>> {
+    slots.sort_by_key(|s| s.addr);
+    slots.dedup_by_key(|s| s.addr);
+    slots
 }
 
-fn pe_slots<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<ImportSlot<'data>> {
+pub(crate) fn pe_slots<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<ImportSlot<'data>> {
     use turbonop_pe_image::imports::ImportName;
     let mut out = Vec::new();
     let width = if pe.optional_header().is_64() { 8 } else { 4 };
@@ -104,7 +90,9 @@ fn pe_slots<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<ImportSlot<'
     out
 }
 
-fn elf_slots<'data>(image: &turbonop_elf_image::ImageFile<'data>) -> Vec<ImportSlot<'data>> {
+pub(crate) fn elf_slots<'data>(
+    image: &turbonop_elf_image::ImageFile<'data>,
+) -> Vec<ImportSlot<'data>> {
     let mut out = Vec::new();
     let elf = image.elf();
     let width = match elf.class() {
@@ -144,7 +132,9 @@ fn elf_slots<'data>(image: &turbonop_elf_image::ImageFile<'data>) -> Vec<ImportS
     out
 }
 
-fn macho_slots<'data>(m: &turbonop_macho_image::ImageFile<'data>) -> Vec<ImportSlot<'data>> {
+pub(crate) fn macho_slots<'data>(
+    m: &turbonop_macho_image::ImageFile<'data>,
+) -> Vec<ImportSlot<'data>> {
     let mut out = Vec::new();
     let dylibs = m.dylibs();
     for f in m.fixups() {

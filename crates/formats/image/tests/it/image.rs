@@ -2,7 +2,7 @@
 //! over synthetic and malformed input.
 
 use turbonop_core::ErrorKind;
-use turbonop_image::{Arch, DebugId, Format, Image, Kind, SectionFlags};
+use turbonop_image::{Arch, DebugId, Format, Image, ImageView, Kind, SectionFlags};
 
 fn testdata(name: &str) -> Vec<u8> {
     let path = format!(
@@ -230,11 +230,11 @@ fn truncated_inputs_are_errors_not_panics() {
     // Every prefix of the headers, and of a COFF object, fails cleanly or
     // parses; nothing panics.
     for len in 0..0x400 {
-        let _ = Image::parse(&data[..len]).map(|i| (i.sections(), i.debug_ids()));
+        let _ = Image::parse(&data[..len]).map(|i| (i.sections().len(), i.debug_ids()));
     }
     let obj = object(0x14C, &[0x90; 8], 0);
     for len in 0..obj.len() {
-        let _ = Image::parse(&obj[..len]).map(|i| i.sections());
+        let _ = Image::parse(&obj[..len]).map(|i| i.sections().len());
     }
     // A header that claims many sections, cut short.
     let mut short = obj.clone();

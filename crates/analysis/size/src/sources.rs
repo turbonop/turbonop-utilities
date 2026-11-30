@@ -9,7 +9,7 @@
 //! compilands, ...) and leaves the rest to its *fallback*: the base map's
 //! label, with section names written `[section .text]`, as bloaty does.
 
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::consts::directory;
 

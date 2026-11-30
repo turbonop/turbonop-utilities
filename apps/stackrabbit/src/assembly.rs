@@ -14,7 +14,7 @@ use std::path::Path;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_mmap::Mmap;
 use turbonop_trace::{ImageIx, Trace};
 use turbonop_trace_analysis::{PdbSymbolizer, Resolver, Symbolizer};

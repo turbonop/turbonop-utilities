@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use turbonop_image::ImageView;
 
 use serde_json::{Value, json};
 use turbonop_size::startup::{self, Startup};

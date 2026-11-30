@@ -5,6 +5,7 @@
 use turbonop_elf::{DynamicTag, FileKind, SegmentType};
 #[cfg(test)]
 use turbonop_global_alloc as _;
+use turbonop_image::ImageView;
 
 #[macro_use]
 mod out;
@@ -642,15 +643,14 @@ fn macho_details(m: &turbonop_macho_image::ImageFile<'_>) -> Vec<String> {
 
 /// What `hexcavator info` adds for an ELF file: its kind, interpreter, the
 /// libraries it needs and its own name, search paths, and debug links.
-fn elf_details(e: &turbonop_elf::Elf<'_>) -> Vec<String> {
+/// (`image`: what it has as an image, unless it is an object: its segments
+/// and dynamic section.)
+fn elf_details(
+    e: &turbonop_elf::Elf<'_>,
+    image: Option<&turbonop_elf_image::ImageFile<'_>>,
+) -> Vec<String> {
     let mut out = Vec::new();
-    // (What it has as an image: an object has no segments or dynamic
-    // section.)
-    let image = turbonop_elf_image::ImageFile::of(e);
-    let segments: Vec<_> = image
-        .iter()
-        .flat_map(turbonop_elf_image::ImageFile::segments)
-        .collect();
+    let segments: Vec<_> = image.iter().flat_map(|i| i.segments()).collect();
     let kind = match e.header().kind {
         FileKind::Relocatable => "relocatable object",
         FileKind::Executable => "executable",
@@ -675,14 +675,13 @@ fn elf_details(e: &turbonop_elf::Elf<'_>) -> Vec<String> {
         out.push(format!("interpreter: {}", String::from_utf8_lossy(path)));
     }
     let dynamic = image
-        .as_ref()
         .map(turbonop_elf_image::ImageFile::dynamic)
         .unwrap_or_default();
     // Dynamic strings: offsets into the table at DT_STRTAB.
     let strtab = dynamic
         .iter()
         .find(|d| d.tag == DynamicTag::STRTAB)
-        .and_then(|d| image.as_ref()?.address_to_offset(d.value))
+        .and_then(|d| image?.address_to_offset(d.value))
         .and_then(|o| usize::try_from(o).ok());
     let string = |offset: u64| -> String {
         let bytes = strtab
@@ -848,13 +847,12 @@ fn info_json(path: &str, slice: turbonop_macho::SliceChoice) -> serde_json::Valu
     // (A COFF object is a PE file of kind object, as an ELF or Mach-O
     // object is of its format.)
     let coff = image.is_none() && size::is_object_input(data);
-    let format = match &image {
+    let format = match image.as_ref().map(turbonop_image::Image::format) {
         _ if archive => "archive",
-        Some(turbonop_image::Image::Pe(_) | turbonop_image::Image::CoffObject(_)) => "pe",
-        Some(turbonop_image::Image::Elf(_) | turbonop_image::Image::ElfObject(_)) => "elf",
-        Some(turbonop_image::Image::MachO(_) | turbonop_image::Image::MachOObject(_)) => "macho",
-        Some(turbonop_image::Image::Wasm(_)) => "wasm",
-        Some(_) => "other",
+        Some(turbonop_image::Format::Pe | turbonop_image::Format::Coff) => "pe",
+        Some(turbonop_image::Format::Elf) => "elf",
+        Some(turbonop_image::Format::MachO) => "macho",
+        Some(turbonop_image::Format::Wasm) => "wasm",
         None if coff => "pe",
         None => "other",
     };
@@ -864,7 +862,6 @@ fn info_json(path: &str, slice: turbonop_macho::SliceChoice) -> serde_json::Valu
         Some(turbonop_image::Kind::Object) => "object",
         Some(turbonop_image::Kind::Dump) => "dump",
         Some(turbonop_image::Kind::Debug) => "debug",
-        Some(_) => "other",
         None if coff => "object",
         None => "other",
     };
@@ -1068,7 +1065,13 @@ fn info(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
                         }
                     }
                 } else if let Ok(e) = turbonop_elf::Elf::parse(&map) {
-                    for line in elf_details(&e) {
+                    // (An object has no program headers.)
+                    let parsed = turbonop_elf_image::ImageFile::from_elf(e);
+                    let (e, image) = match &parsed {
+                        Ok(image) => (image.elf(), Some(image)),
+                        Err(object) => (object, None),
+                    };
+                    for line in elf_details(e, image) {
                         let _ = writeln!(out, "  {line}");
                     }
                 } else if let Ok(m) = turbonop_wasm::Module::parse(&map) {

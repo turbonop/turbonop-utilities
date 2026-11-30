@@ -7,6 +7,7 @@
 #![allow(clippy::cast_possible_truncation, reason = "small test files")]
 
 use std::collections::BTreeSet;
+use turbonop_image::ImageView;
 
 use turbonop_debuginfo::{DebugInfo, Place, SymbolKind, TypeRef, TypeShape};
 
@@ -912,7 +913,7 @@ fn name_index_matches_llvm_dwarfdump() {
     let image = turbonop_image::Image::parse(&data).unwrap();
     let names = image
         .sections()
-        .into_iter()
+        .iter()
         .find(|s| s.name == b".debug_names")
         .unwrap();
     let mut dd = data.clone();

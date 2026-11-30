@@ -1,6 +1,6 @@
 //! Images loaded at addresses, and address spaces over them.
 
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_target::{AddressSpace, LoadedImage, Memory, Provenance};
 
 use crate::support::testdata;

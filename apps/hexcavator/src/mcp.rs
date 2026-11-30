@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use serde_json::Value;
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 
 /// An object from members, in order.
 fn object<K: Into<String>>(members: impl IntoIterator<Item = (K, Value)>) -> Value {

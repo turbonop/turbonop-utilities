@@ -7,6 +7,7 @@
 
 use turbonop_debuginfo::TypeRef;
 use turbonop_debuginfo::value::{self, Limits, Value};
+use turbonop_image::ImageView;
 use turbonop_size::symbols::{Symbol, SymbolKind};
 
 use crate::Program;

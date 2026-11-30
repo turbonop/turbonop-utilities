@@ -11,7 +11,7 @@ use turbonop_hash::Map as HashMap;
 
 use turbonop_core::Result;
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::{Image, Kind, SectionFlags};
+use turbonop_image::{Image, ImageView, Kind, SectionFlags};
 
 use crate::pe::Unsupported;
 use crate::range::Range;

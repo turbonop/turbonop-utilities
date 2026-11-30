@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use serde_json::{Value, json};
 use turbonop_debuginfo::{DebugInfo, Frame, Locator};
-use turbonop_image::{Image, ImageSymbol};
+use turbonop_image::{Image, ImageSymbol, ImageView};
 use turbonop_mmap::Mmap;
 
 pub const USAGE: &str = "\

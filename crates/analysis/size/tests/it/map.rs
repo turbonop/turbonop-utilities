@@ -1,7 +1,7 @@
 //! The size model from an image and its linker map
 //! (`testdata/linkerlog`, built by `tools/linkerlog/build.cmd`).
 
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_size::sources::{self, Inputs, Source};
 use turbonop_size::{map, rollup::Rollup};
 

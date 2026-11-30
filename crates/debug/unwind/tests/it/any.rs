@@ -16,7 +16,7 @@
 use std::path::Path;
 
 use turbonop_dwarf::cfi::{Cfi, CfiKind, Entry};
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_unwind::any::{self, Method};
 use turbonop_unwind::dwarf_cfi::Registers;
 
@@ -45,7 +45,7 @@ fn registers(pairs: &[(u16, u64)]) -> Registers {
 fn fde_starts(image: &Image<'_>) -> Vec<u64> {
     let s = image
         .sections()
-        .into_iter()
+        .iter()
         .find(|s| s.name == b".eh_frame" || s.name == b"__eh_frame")
         .expect(".eh_frame");
     let data = image.bytes_at(s.addr, s.file_size.min(s.vm_size)).unwrap();
@@ -251,7 +251,7 @@ fn macho_compact_in_bodies() {
         let m = image.macho().unwrap();
         let s = image
             .sections()
-            .into_iter()
+            .iter()
             .find(|s| s.name == b"__unwind_info")
             .unwrap();
         let bytes = &data[s.file_offset as usize..][..s.file_size as usize];
@@ -306,7 +306,7 @@ fn elf_arm_exidx() {
     let image = Image::parse(&data).unwrap();
     let s = image
         .sections()
-        .into_iter()
+        .iter()
         .find(|s| s.name == b".ARM.exidx")
         .unwrap();
     let index = arm_ehabi::Exidx {

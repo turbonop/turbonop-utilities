@@ -15,7 +15,7 @@ use turbonop_hash::{Map as HashMap, Set as HashSet};
 
 use turbonop_core::Result;
 use turbonop_debuginfo::{DebugInfo, Symbol as DebugSymbol, SymbolKind as DebugKind};
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 
 use crate::{Model, Size};
 

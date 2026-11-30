@@ -26,7 +26,7 @@ pub mod server;
 use turbonop_core::Result;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_demangle::Demangler;
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_pdb::Pdb;
 
 /// Where to look for symbol files.

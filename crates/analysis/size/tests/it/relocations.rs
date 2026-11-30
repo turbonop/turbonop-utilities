@@ -3,7 +3,7 @@
 //! each with its type, where it is, what it points to, and its share of
 //! its table; and the pointer tables they make.
 
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_size::relocations::{
     containing, image_symbols, merge_symbols, pointer_tables, relocations,
 };

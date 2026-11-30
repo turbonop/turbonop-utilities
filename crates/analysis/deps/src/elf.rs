@@ -28,7 +28,7 @@ struct Dynamic {
 
 fn dynamic(elf: &Elf<'_>) -> Dynamic {
     // (A relocatable object has no dynamic section or segments.)
-    let image = ImageFile::of(elf);
+    let image = ImageFile::from_elf(elf.clone()).ok();
     let entries = image
         .as_ref()
         .map(turbonop_elf_image::ImageFile::dynamic)
@@ -415,7 +415,8 @@ fn symbols(elf: &Elf<'_>) -> Symbols {
     else {
         return s;
     };
-    let versions = ImageFile::of(elf)
+    let versions = ImageFile::from_elf(elf.clone())
+        .ok()
         .map(|i| i.symbol_versions())
         .unwrap_or_default();
     for sym in elf.symbols_in(table).into_iter().take(MAX_SYMBOLS) {

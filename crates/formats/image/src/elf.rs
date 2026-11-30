@@ -1,32 +1,74 @@
-//! The ELF backend.
+//! The ELF backend: [`ElfImage`] and [`ElfObject`].
 
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
+use std::sync::OnceLock;
 
+use turbonop_core::Endian;
 use turbonop_elf::{AddressRelocation, Class, Elf};
 use turbonop_elf::{
-    DynamicTag, FileKind, Machine, SectionType, group_flags, relocation, section_flags,
-    section_index,
+    DynamicTag, FileKind, Machine, SectionType, SegmentType, SymbolBinding, SymbolVisibility,
+    group_flags, relocation, section_flags, section_index, segment_flags,
 };
 use turbonop_elf_image::ImageFile;
 use turbonop_elf_object::ObjectFile;
 
-use crate::{DebugId, Kind, Section, SectionFlags};
+use crate::view::{CodeId, Export, ExportTarget, InitializerList, Library, LibraryKind};
+use crate::view::{Mapping, Segment, UnwindKind, UnwindTable};
+use crate::{
+    Arch, DebugId, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, Kind, PointerSlot, Section,
+    SectionFlags,
+};
 
-/// A relocatable ELF object, with its sections laid out (see
-/// [`ObjectFile::section_addresses`]) once.
+/// An ELF image's view (an executable's, a shared object's, a core
+/// file's: see [`ImageView`]): its reader, and what the view makes of it,
+/// once.
+#[derive(Clone, Debug)]
+pub struct ElfImage<'data> {
+    file: ImageFile<'data>,
+    sections: OnceLock<Vec<Section<'data>>>,
+    segments: OnceLock<Vec<Segment<'data>>>,
+    unwind: OnceLock<Vec<UnwindTable<'data>>>,
+}
+
+impl<'data> ElfImage<'data> {
+    pub(crate) fn new(file: ImageFile<'data>) -> Self {
+        Self {
+            file,
+            sections: OnceLock::new(),
+            segments: OnceLock::new(),
+            unwind: OnceLock::new(),
+        }
+    }
+
+    /// The image's reader.
+    pub fn file(&self) -> &ImageFile<'data> {
+        &self.file
+    }
+}
+
+/// A relocatable ELF object's view (see [`ImageView`]), with its sections
+/// laid out (see [`ObjectFile::section_addresses`]) once.
 #[derive(Clone, Debug)]
 pub struct ElfObject<'data> {
     file: ObjectFile<'data>,
     addresses: Vec<u64>,
+    sections: OnceLock<Vec<Section<'data>>>,
+    unwind: OnceLock<Vec<UnwindTable<'data>>>,
 }
 
 impl<'data> ElfObject<'data> {
     pub(crate) fn new(file: ObjectFile<'data>) -> Self {
         let addresses = file.section_addresses();
-        Self { file, addresses }
+        Self {
+            file,
+            addresses,
+            sections: OnceLock::new(),
+            unwind: OnceLock::new(),
+        }
     }
 
-    /// The object.
+    /// The object's reader.
     pub fn file(&self) -> &ObjectFile<'data> {
         &self.file
     }
@@ -36,6 +78,338 @@ impl<'data> ElfObject<'data> {
     pub fn section_addresses(&self) -> &[u64] {
         &self.addresses
     }
+}
+
+impl<'data> ImageView<'data> for ElfImage<'data> {
+    fn data(&self) -> &'data [u8] {
+        self.file.data()
+    }
+
+    fn format(&self) -> Format {
+        Format::Elf
+    }
+
+    fn kind(&self) -> Kind {
+        kind(self.file.elf())
+    }
+
+    fn arch(&self) -> Arch {
+        self.file.machine().arch(self.file.class())
+    }
+
+    fn hybrid(&self) -> Option<Hybrid> {
+        None
+    }
+
+    fn endian(&self) -> Endian {
+        self.file.endian()
+    }
+
+    fn symbol_prefix(&self) -> &'static [u8] {
+        b""
+    }
+
+    fn sections(&self) -> &[Section<'data>] {
+        self.sections
+            .get_or_init(|| sections(self.file.elf(), None))
+    }
+
+    fn section_alignment(&self) -> Option<u64> {
+        None
+    }
+
+    fn file_alignment(&self) -> Option<u64> {
+        None
+    }
+
+    fn image_base(&self) -> u64 {
+        0
+    }
+
+    fn bytes_at(&self, addr: u64, len: u64) -> Option<&'data [u8]> {
+        bytes_at(self.file.elf(), None, addr, len)
+    }
+
+    fn address_to_offset(&self, addr: u64) -> Option<u64> {
+        self.file.address_to_offset(addr)
+    }
+
+    fn entry(&self) -> Option<u64> {
+        if self.kind() != Kind::Linked {
+            return None;
+        }
+        crate::common::entry_point(self.file.header().entry, self.arch())
+    }
+
+    fn segments(&self) -> &[Segment<'data>] {
+        self.segments.get_or_init(|| {
+            self.file
+                .segments()
+                .iter()
+                .filter(|s| s.kind == SegmentType::LOAD)
+                .map(|s| {
+                    let mut flags = 0;
+                    for (bit, flag) in [
+                        (segment_flags::R, SectionFlags::READ),
+                        (segment_flags::W, SectionFlags::WRITE),
+                        (segment_flags::X, SectionFlags::EXECUTE),
+                    ] {
+                        if s.flags & bit != 0 {
+                            flags |= flag;
+                        }
+                    }
+                    Segment {
+                        name: b"",
+                        addr: s.vaddr,
+                        vm_size: s.memsz,
+                        file_offset: s.offset,
+                        file_size: s.filesz,
+                        flags: SectionFlags(flags),
+                    }
+                })
+                .collect()
+        })
+    }
+
+    fn mapping(&self) -> Option<Mapping> {
+        let loads = self.segments();
+        // The address the file's first byte is linked at: its first loaded
+        // segment's, less that segment's offset.
+        let first = loads.iter().min_by_key(|s| s.addr)?;
+        let link = first.addr.wrapping_sub(first.file_offset);
+        let end = loads
+            .iter()
+            .fold(link, |end, s| end.max(s.addr.saturating_add(s.vm_size)));
+        Some(Mapping {
+            file_address: link,
+            size: end - link,
+        })
+    }
+
+    fn extent(&self) -> Option<(u64, u64)> {
+        let mut range: Option<(u64, u64)> = None;
+        for s in self
+            .file
+            .segments()
+            .iter()
+            .filter(|s| s.kind == SegmentType::LOAD && s.memsz > 0)
+        {
+            // (The first page holds the headers: a load segment starts at
+            // its alignment.)
+            let align = if s.align.is_power_of_two() {
+                s.align
+            } else {
+                1
+            };
+            let start = s.vaddr & !(align - 1);
+            let end = s.vaddr.checked_add(s.memsz)?;
+            range = Some(match range {
+                Some((a, b)) => (a.min(start), b.max(end)),
+                None => (start, end),
+            });
+        }
+        range
+    }
+
+    fn code_id(&self) -> Option<CodeId<'data>> {
+        self.file.build_id().map(CodeId::BuildId)
+    }
+
+    fn debug_ids(&self) -> Vec<DebugId<'data>> {
+        debug_ids(self.file.elf(), self.file.build_id())
+    }
+
+    fn symbols(&self) -> Vec<ImageSymbol<'data>> {
+        crate::symbols::finish(self, crate::symbols::elf_symbols(self.file.elf()))
+    }
+
+    fn libraries(&self) -> Vec<Library<'data>> {
+        self.file
+            .needed()
+            .into_iter()
+            .map(|name| Library {
+                name,
+                kind: LibraryKind::Needed,
+            })
+            .collect()
+    }
+
+    fn exports(&self) -> Vec<Export<'data>> {
+        exports(self.file.elf())
+    }
+
+    fn import_slots(&self) -> Vec<ImportSlot<'data>> {
+        crate::imports::finish(crate::imports::elf_slots(&self.file))
+    }
+
+    fn pointer_slots(&self) -> Vec<PointerSlot> {
+        crate::common::finish_slots(pointer_slots(&self.file))
+    }
+
+    fn initializers(&self) -> Vec<InitializerList> {
+        crate::initializers::elf(self, self.file.elf(), Some(&self.file))
+    }
+
+    fn tls_callbacks(&self) -> Vec<u64> {
+        Vec::new()
+    }
+
+    fn unwind_tables(&self) -> &[UnwindTable<'data>] {
+        self.unwind.get_or_init(|| unwind_tables(self))
+    }
+}
+
+impl<'data> ImageView<'data> for ElfObject<'data> {
+    fn data(&self) -> &'data [u8] {
+        self.file.data()
+    }
+
+    fn format(&self) -> Format {
+        Format::Elf
+    }
+
+    fn kind(&self) -> Kind {
+        Kind::Object
+    }
+
+    fn arch(&self) -> Arch {
+        self.file.machine().arch(self.file.class())
+    }
+
+    fn hybrid(&self) -> Option<Hybrid> {
+        None
+    }
+
+    fn endian(&self) -> Endian {
+        self.file.endian()
+    }
+
+    fn symbol_prefix(&self) -> &'static [u8] {
+        b""
+    }
+
+    fn sections(&self) -> &[Section<'data>] {
+        self.sections
+            .get_or_init(|| sections(self.file.elf(), Some(&self.addresses)))
+    }
+
+    fn section_alignment(&self) -> Option<u64> {
+        None
+    }
+
+    fn file_alignment(&self) -> Option<u64> {
+        None
+    }
+
+    fn image_base(&self) -> u64 {
+        0
+    }
+
+    fn bytes_at(&self, addr: u64, len: u64) -> Option<&'data [u8]> {
+        bytes_at(self.file.elf(), Some(&self.addresses), addr, len)
+    }
+
+    fn address_to_offset(&self, addr: u64) -> Option<u64> {
+        crate::common::section_offset(self.sections(), addr)
+    }
+
+    fn entry(&self) -> Option<u64> {
+        None
+    }
+
+    fn segments(&self) -> &[Segment<'data>] {
+        &[]
+    }
+
+    fn mapping(&self) -> Option<Mapping> {
+        None
+    }
+
+    fn extent(&self) -> Option<(u64, u64)> {
+        crate::common::object_extent(self.sections())
+    }
+
+    fn code_id(&self) -> Option<CodeId<'data>> {
+        self.file.elf().build_id().map(CodeId::BuildId)
+    }
+
+    fn debug_ids(&self) -> Vec<DebugId<'data>> {
+        debug_ids(self.file.elf(), self.file.elf().build_id())
+    }
+
+    fn symbols(&self) -> Vec<ImageSymbol<'data>> {
+        crate::symbols::finish(self, crate::symbols::elf_symbols(self.file.elf()))
+    }
+
+    fn libraries(&self) -> Vec<Library<'data>> {
+        Vec::new()
+    }
+
+    fn exports(&self) -> Vec<Export<'data>> {
+        Vec::new()
+    }
+
+    fn import_slots(&self) -> Vec<ImportSlot<'data>> {
+        Vec::new()
+    }
+
+    fn pointer_slots(&self) -> Vec<PointerSlot> {
+        Vec::new()
+    }
+
+    fn initializers(&self) -> Vec<InitializerList> {
+        crate::initializers::elf(self, self.file.elf(), None)
+    }
+
+    fn tls_callbacks(&self) -> Vec<u64> {
+        Vec::new()
+    }
+
+    fn unwind_tables(&self) -> &[UnwindTable<'data>] {
+        self.unwind.get_or_init(|| unwind_tables(self))
+    }
+}
+
+/// An ELF file's unwind tables: a 32-bit ARM file's `.ARM.exidx`, then its
+/// call frame information.
+fn unwind_tables<'data, V: ImageView<'data>>(view: &V) -> Vec<UnwindTable<'data>> {
+    let mut out = Vec::new();
+    if view.arch() == Arch::Arm
+        && let Some(t) = crate::common::section_table(view, UnwindKind::ArmExidx, b".ARM.exidx")
+    {
+        out.push(t);
+    }
+    crate::common::cfi_tables(view, &mut out);
+    out
+}
+
+/// What an ELF file exports: its defined dynamic symbols that other
+/// modules see (global or weak; default or protected).
+fn exports<'data>(elf: &Elf<'data>) -> Vec<Export<'data>> {
+    let Some(table) = elf
+        .sections()
+        .iter()
+        .find(|s| s.kind == SectionType::DYNSYM)
+    else {
+        return Vec::new();
+    };
+    elf.symbols_in(table)
+        .into_iter()
+        .filter(|s| {
+            !s.name.is_empty()
+                && s.bind != SymbolBinding::LOCAL
+                && s.shndx != section_index::UNDEF
+                && matches!(
+                    s.visibility,
+                    SymbolVisibility::DEFAULT | SymbolVisibility::PROTECTED
+                )
+        })
+        .map(|s| Export {
+            name: Some(Cow::Borrowed(s.name)),
+            ordinal: None,
+            target: ExportTarget::Address(s.value),
+        })
+        .collect()
 }
 
 pub(crate) fn kind(elf: &Elf<'_>) -> Kind {
@@ -119,6 +493,7 @@ pub(crate) fn sections<'data>(elf: &Elf<'data>, addresses: Option<&[u64]>) -> Ve
             Section {
                 index,
                 name: s.name,
+                segment: b"",
                 // (An object's, laid out as a linker would.)
                 addr: addresses
                     .and_then(|a| a.get(s.index).copied())

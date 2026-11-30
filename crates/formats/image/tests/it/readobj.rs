@@ -5,7 +5,7 @@
 
 #![allow(clippy::cast_possible_truncation, reason = "small test files")]
 
-use turbonop_image::{Arch, Format, Image, Kind, SectionFlags};
+use turbonop_image::{Arch, Format, Image, ImageView, Kind, SectionFlags};
 
 /// A section as `llvm-readobj` lists it.
 #[derive(Debug, Default)]

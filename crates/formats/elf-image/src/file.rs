@@ -60,12 +60,23 @@ impl<'data> ImageFile<'data> {
         Ok(Self { elf, segments })
     }
 
-    /// The image `elf` is (its section headers copied), unless it is a
-    /// relocatable object: for code that holds the shared view.
-    pub fn of(elf: &Elf<'data>) -> Option<Self> {
-        (elf.header().kind != FileKind::Relocatable)
-            .then(|| Self::new(elf.clone()).ok())
-            .flatten()
+    /// The image `elf` is, or, if it is a relocatable object, `elf` back:
+    /// for a reader of either kind, which holds `elf` and, of an image,
+    /// its program headers (nothing copied):
+    ///
+    /// ```ignore
+    /// let file = ImageFile::from_elf(Elf::parse(data)?);
+    /// let (elf, image) = match &file {
+    ///     Ok(image) => (image.elf(), Some(image)),
+    ///     Err(object) => (object, None),
+    /// };
+    /// ```
+    pub fn from_elf(elf: Elf<'data>) -> core::result::Result<Self, Elf<'data>> {
+        if elf.header().kind == FileKind::Relocatable {
+            return Err(elf);
+        }
+        let segments = read_segments(&elf);
+        Ok(Self { elf, segments })
     }
 
     /// What it shares with every ELF file: its header, sections, symbols,
@@ -256,6 +267,32 @@ impl<'data> ImageFile<'data> {
             out.push(Dynamic { tag, value });
         }
         out
+    }
+
+    /// The string at `offset` in the dynamic string table (`DT_STRTAB`'s,
+    /// as the loader finds it: through the segments), to its NUL or the
+    /// file's end; `None` without one, or past the file. (`dynamic`: its
+    /// dynamic section's entries, [`ImageFile::dynamic`].)
+    pub fn dynamic_string(&self, dynamic: &[Dynamic], offset: u64) -> Option<&'data [u8]> {
+        let table = dynamic.iter().find(|d| d.tag == DynamicTag::STRTAB)?;
+        let at = self
+            .address_to_offset(table.value)?
+            .checked_add(offset)
+            .and_then(|o| usize::try_from(o).ok())?;
+        let bytes = self.data().get(at..)?;
+        bytes.split(|&b| b == 0).next()
+    }
+
+    /// The libraries it needs (`DT_NEEDED`), in order: each name as the
+    /// dynamic string table has it (empty ones left out).
+    pub fn needed(&self) -> Vec<&'data [u8]> {
+        let dynamic = self.dynamic();
+        dynamic
+            .iter()
+            .filter(|d| d.tag == DynamicTag::NEEDED)
+            .filter_map(|d| self.dynamic_string(&dynamic, d.value))
+            .filter(|n| !n.is_empty())
+            .collect()
     }
 
     /// The word at virtual address `addr` (for indirect pointers).

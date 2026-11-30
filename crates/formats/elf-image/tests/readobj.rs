@@ -100,9 +100,12 @@ fn check(file: &str) {
     let dump = parse_dump(
         &std::fs::read_to_string(testdata().join(format!("{file}.readobj.txt"))).unwrap(),
     );
-    let elf = Elf::parse(&data).unwrap();
     // (An object has no program headers to read.)
-    let image = ImageFile::of(&elf);
+    let parsed = ImageFile::from_elf(Elf::parse(&data).unwrap());
+    let (elf, image) = match &parsed {
+        Ok(image) => (image.elf(), Some(image)),
+        Err(object) => (object, None),
+    };
     let h = elf.header();
     let class = match elf.class() {
         Class::Elf32 => "32-bit (0x1)",
@@ -170,7 +173,7 @@ fn check(file: &str) {
         assert_eq!(elf.section_by_name(s.name).unwrap().index, first, "{ctx}");
     }
 
-    let segments: Vec<_> = image.iter().flat_map(ImageFile::segments).collect();
+    let segments: Vec<_> = image.iter().flat_map(|i| i.segments()).collect();
     let theirs = dump
         .arrays
         .get("ProgramHeaders")

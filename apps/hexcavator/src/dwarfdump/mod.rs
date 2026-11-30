@@ -19,6 +19,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
+use turbonop_image::ImageView;
 
 use turbonop_core::Arch;
 use turbonop_dwarf::consts::*;

@@ -24,7 +24,7 @@
 
 use turbonop_size::symbols::{Symbol, SymbolKind};
 
-use turbonop_image::{Image, PointerSlot};
+use turbonop_image::{Image, ImageView, PointerSlot};
 
 use crate::Program;
 

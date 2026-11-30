@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 pub use error::Error;
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
 use turbonop_size::symbols::{self, Symbol};

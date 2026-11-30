@@ -4,7 +4,7 @@
 //! table: catch clauses, cleanups), and its personality routine.
 
 use turbonop_dwarf::cfi::{Cfi, CfiKind, Entry};
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 
 /// A function's frame description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +28,7 @@ pub fn frames(image: &Image<'_>) -> Vec<Frame> {
     }
     for s in image
         .sections()
-        .into_iter()
+        .iter()
         .filter(|s| (s.name == b".eh_frame" || s.name == b"__eh_frame") && s.file_size > 0)
     {
         let Some(data) = image.bytes_at(s.addr, s.file_size.min(s.vm_size)) else {

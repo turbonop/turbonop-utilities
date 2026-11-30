@@ -2,7 +2,7 @@
 //! from `tools/sizebench-oracle --findings`).
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::{Image, ImageView};
 use turbonop_size::{findings, pe, symbols};
 
 fn root() -> String {

@@ -37,8 +37,11 @@ in --cwd (default: here). Each argument naming a .lib that <a lib dir> has
 (by file name, the build's own path or any other) names <a lib dir>'s copy
 in the first link and <b lib dir>'s in the second; /OUT, /PDB, /IMPLIB, and
 /ILK go to <out dir>/a and <out dir>/b, and /MANIFESTFILE too. --fast links
-with /DEBUG:NONE and /INCREMENTAL:NO (which members load doesn't depend on
-either: symbol resolution comes first). Then `compare`.
+with /DEBUG:NONE, /INCREMENTAL:NO, and /OPT:NOREF,NOICF, in place of the
+command's own: which members load doesn't depend on them (symbol
+resolution comes first), and without them a Debug clang's link and its
+/VERBOSE log (400 MB, most of it what /OPT:REF discarded) are a fraction.
+Then `compare`.
 
 `ninja` takes the links of a CMake Ninja build: each target's link command
 from build.ninja and its rule (link.exe, or lld-link, as the build has it;
@@ -248,7 +251,7 @@ def rewrite(words, libs, out_dir, fast, verbose_flag):
             continue
         if fast and option and option.group(1).lower() == "debug":
             continue
-        if fast and option and option.group(1).lower() == "incremental":
+        if fast and option and option.group(1).lower() in ("incremental", "opt"):
             continue
         if option and option.group(1).lower() == "verbose":
             continue
@@ -257,7 +260,7 @@ def rewrite(words, libs, out_dir, fast, verbose_flag):
             continue
         out.append(w)
     if fast:
-        out += ["/DEBUG:NONE", "/INCREMENTAL:NO"]
+        out += ["/DEBUG:NONE", "/INCREMENTAL:NO", "/OPT:NOREF", "/OPT:NOICF"]
     out.append(verbose_flag)
     return out
 

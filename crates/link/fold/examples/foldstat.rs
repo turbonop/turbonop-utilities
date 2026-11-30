@@ -1,7 +1,7 @@
 //! What folding does to libraries, summed: `foldstat [--relaxed] <lib>...`
 //! rewrites each (in memory) and prints the total report, with each
 //! reason's cost in bytes.
-use turbonop_fold::rewrite::{Input, Options, Pull, Report, rewrite};
+use turbonop_fold::coff::rewrite::{Input, Options, Pull, Report, rewrite};
 use turbonop_global_alloc as _;
 
 fn main() {
@@ -29,10 +29,10 @@ fn main() {
                 weak_externals: false,
                 min_saving: 0,
                 max_members: None,
-                fold: turbonop_fold::rewrite::Fold::Identical,
-                locals: turbonop_fold::rewrite::Locals::Keep,
+                fold: turbonop_fold::coff::rewrite::Fold::Identical,
+                locals: turbonop_fold::coff::rewrite::Locals::Keep,
                 odr: false,
-                precomp: turbonop_fold::rewrite::Precomp::None,
+                precomp: turbonop_fold::coff::rewrite::Precomp::None,
             },
         )
         .report;

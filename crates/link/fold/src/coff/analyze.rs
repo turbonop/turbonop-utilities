@@ -25,7 +25,7 @@
 //! precompiled-types member, except function ids, which `link.exe` won't
 //! take from a PCH (see [`Hashed::shareable`]).
 
-use crate::member::{self, Bytes, Category, Hashed, Kind, Member, Types, Unit};
+use crate::coff::member::{self, Bytes, Category, Hashed, Kind, Member, Types, Unit};
 use serde::Serialize;
 use serde::ser::SerializeMap;
 use turbonop_coff::ComdatSelection;

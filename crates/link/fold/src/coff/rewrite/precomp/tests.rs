@@ -16,16 +16,16 @@ use turbonop_coff_object::File;
 use turbonop_hash::Set as HashSet;
 
 const LIBRARY: Options = Options {
-    fold: crate::rewrite::Fold::None,
-    locals: crate::rewrite::Locals::Keep,
+    fold: crate::coff::rewrite::Fold::None,
+    locals: crate::coff::rewrite::Locals::Keep,
     odr: false,
     precomp: Precomp::Library { min: 2 },
     ..RELAXED
 };
 
 const FOLD_LIBRARY: Options = Options {
-    fold: crate::rewrite::Fold::Identical,
-    locals: crate::rewrite::Locals::Keep,
+    fold: crate::coff::rewrite::Fold::Identical,
+    locals: crate::coff::rewrite::Locals::Keep,
     odr: false,
     ..LIBRARY
 };
@@ -168,7 +168,7 @@ fn check_members_in(
         });
         let Some(which) = named else {
             // Too little shared to pay for naming the PCH: as it was.
-            if options.fold == crate::rewrite::Fold::None {
+            if options.fold == crate::coff::rewrite::Fold::None {
                 assert_eq!(m.data.as_ref(), &datas[k][..], "{}", names[k]);
             }
             continue;
@@ -203,7 +203,7 @@ fn check_members_in(
                 .collect()
         };
         let (db, da) = (debug_s(&before), debug_s(&after));
-        if options.fold == crate::rewrite::Fold::None {
+        if options.fold == crate::coff::rewrite::Fold::None {
             assert_eq!(da.len(), db.len());
         } else {
             assert!(da.len() <= db.len());
@@ -674,7 +674,10 @@ fn clustered_members_read_the_same_through_their_groups_types() {
     let d = datas(&names);
     let mut most = 0;
     for weight in [1, 16, 1000] {
-        for fold in [crate::rewrite::Fold::None, crate::rewrite::Fold::Identical] {
+        for fold in [
+            crate::coff::rewrite::Fold::None,
+            crate::coff::rewrite::Fold::Identical,
+        ] {
             let options = Options {
                 fold,
                 ..clustered(4, weight)
@@ -718,7 +721,7 @@ fn clustered_output_is_the_same_every_time() {
     ];
     let d = datas(&names);
     let options = Options {
-        fold: crate::rewrite::Fold::Identical,
+        fold: crate::coff::rewrite::Fold::Identical,
         ..clustered(4, 1000)
     };
     let a = run(&names, &d, options);

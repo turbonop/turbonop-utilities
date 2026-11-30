@@ -230,7 +230,7 @@ pub fn strong_definitions(data: &[u8], symbol_table: Option<u32>) -> Vec<&[u8]> 
         // warn, or fail under /WX. Folding one again leaves none.)
         if strong
             && let Some(name) = table.name(&s)
-            && !(s.section == -1 && name == turbonop_fold::rewrite::LEGACY_ALIAS_DEFAULT)
+            && !(s.section == -1 && name == turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT)
         {
             out.push(name);
         }

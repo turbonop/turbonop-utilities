@@ -74,7 +74,7 @@ pub mod member;
 pub mod pch;
 
 /// The default of the alias weak externals that keep moved symbols defined
-/// in their original members (as `turbonop_fold::rewrite::alias_default`
+/// in their original members (as `turbonop_fold::coff::rewrite::alias_default`
 /// writes it): `__ImageBase` (`___ImageBase` for x86), which both linkers
 /// define in every image, so that no member defines it.
 pub fn alias_default(machine: Machine) -> &'static [u8] {

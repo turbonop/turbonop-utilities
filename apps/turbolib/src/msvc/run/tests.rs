@@ -796,8 +796,8 @@ fn duplicate_strong_definitions(library: &[u8]) -> Vec<String> {
 /// anywhere (nor its name), `__ImageBase` neither defined nor indexed, each alias's
 /// default `__ImageBase`, and nothing lib.exe would warn LNK4006 about.
 fn assert_new_alias_form(library: &[u8], what: &str) {
-    let legacy = turbonop_fold::rewrite::LEGACY_ALIAS_DEFAULT;
-    let default = turbonop_fold::rewrite::alias_default(Machine::AMD64);
+    let legacy = turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT;
+    let default = turbonop_fold::coff::rewrite::alias_default(Machine::AMD64);
     assert_eq!(records_of(library, legacy), [], "{what}: the old default");
     assert!(
         !library.windows(legacy.len()).any(|w| w == legacy),
@@ -840,8 +840,8 @@ fn assert_new_alias_form(library: &[u8], what: &str) {
 /// absolute 0. The member names, in order.
 fn legacy_members(library: &[u8], dir: &Path) -> Vec<String> {
     use turbonop_coff_object::{Name, SectionNumber, Symbol};
-    let legacy = turbonop_fold::rewrite::LEGACY_ALIAS_DEFAULT;
-    let default = turbonop_fold::rewrite::alias_default(Machine::AMD64);
+    let legacy = turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT;
+    let default = turbonop_fold::coff::rewrite::alias_default(Machine::AMD64);
     let archive = turbonop_archive::Archive::parse(library).unwrap();
     let mut names = Vec::new();
     for m in archive.files() {
@@ -909,7 +909,7 @@ fn a_folded_library_defines_nothing_twice() {
     let names = legacy_members(&folded, &old);
     archive_unfolded(&old, "old.lib", &names);
     let old_lib = std::fs::read(old.join("old.lib")).unwrap();
-    let legacy = turbonop_fold::rewrite::LEGACY_ALIAS_DEFAULT;
+    let legacy = turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT;
     let defined = records_of(&old_lib, legacy)
         .into_iter()
         .filter(|(_, d)| *d)

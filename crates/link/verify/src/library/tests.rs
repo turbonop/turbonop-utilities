@@ -927,14 +927,14 @@ fn the_alias_default_is_the_engines() {
     ] {
         assert_eq!(
             alias_default(machine),
-            turbonop_fold::rewrite::alias_default(machine)
+            turbonop_fold::coff::rewrite::alias_default(machine)
         );
     }
     assert_eq!(alias_default(Machine::I386), b"___ImageBase");
     assert_eq!(alias_default(Machine::AMD64), b"__ImageBase");
     assert_eq!(
         LEGACY_ALIAS_DEFAULT,
-        turbonop_fold::rewrite::LEGACY_ALIAS_DEFAULT
+        turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT
     );
 }
 

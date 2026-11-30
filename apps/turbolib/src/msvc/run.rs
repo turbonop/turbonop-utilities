@@ -21,7 +21,7 @@ use turbonop_archive::write::{
     Fields, Layout, MemberHeader, MemberSymbol, MemberSymbols, SizeLimit, Style, WriteError,
 };
 use turbonop_coff::Machine;
-use turbonop_fold::rewrite;
+use turbonop_fold::coff::rewrite;
 
 /// The environment a run sees.
 #[derive(Clone, Debug, Default)]
@@ -1153,7 +1153,7 @@ fn fold<'d>(members: &'d [Placed<'_>], settings: &Settings) -> rewrite::Output<'
                 Precomp::Clustered(max) => rewrite::Precomp::Clustered {
                     min: 2,
                     max,
-                    weight: turbonop_fold::rewrite::precomp::cluster::WEIGHT,
+                    weight: turbonop_fold::coff::rewrite::precomp::cluster::WEIGHT,
                 },
                 Precomp::None => rewrite::Precomp::None,
             },
@@ -1246,7 +1246,7 @@ fn member_symbol_list<'d>(
         // an earlier turbolib folded defines, archived again unfolded.
         // (Folded again, it is gone.)
         s.symbols
-            .retain(|x| *x.name != *turbonop_fold::rewrite::LEGACY_ALIAS_DEFAULT);
+            .retain(|x| *x.name != *turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT);
     }
     Ok(s)
 }
@@ -1595,7 +1595,7 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
             out.push(format!("turbolib: types: the first unreadable: {w}"));
         }
         for c in &ty.clusters {
-            let model = |x: &turbonop_fold::rewrite::precomp::cluster::Cost| {
+            let model = |x: &turbonop_fold::coff::rewrite::precomp::cluster::Cost| {
                 format!(
                     "{:.1} MiB, {:.1} MiB per link",
                     mb(x.library),

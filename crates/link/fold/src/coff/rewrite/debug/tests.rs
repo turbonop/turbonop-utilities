@@ -36,10 +36,10 @@ pub(crate) const RELAXED: Options = Options {
     weak_externals: false,
     min_saving: 0,
     max_members: None,
-    fold: crate::rewrite::Fold::Identical,
-    locals: crate::rewrite::Locals::Keep,
+    fold: crate::coff::rewrite::Fold::Identical,
+    locals: crate::coff::rewrite::Locals::Keep,
     odr: false,
-    precomp: crate::rewrite::Precomp::None,
+    precomp: crate::coff::rewrite::Precomp::None,
 };
 
 /// An object's type stream, hashed structurally.
@@ -312,7 +312,7 @@ pub(crate) fn inputs<'a>(names: &'a [&str], datas: &'a [Vec<u8>]) -> Vec<Input<'
 
 /// `RELAXED` with the library's types shared (`--precomp=library`).
 pub(crate) const RELAXED_LIBRARY: Options = Options {
-    precomp: crate::rewrite::Precomp::Library { min: 2 },
+    precomp: crate::coff::rewrite::Precomp::Library { min: 2 },
     ..RELAXED
 };
 

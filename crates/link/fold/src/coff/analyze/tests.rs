@@ -36,7 +36,7 @@ fn the_same_object_twice_folds_completely() {
     // second member's, objects.obj (objects-big.obj is first).
     let facts: Vec<_> = {
         let data = fixture("objects.obj");
-        crate::member::read(&data).units
+        crate::coff::member::read(&data).units
     };
     let expected: u64 = facts
         .iter()
@@ -93,7 +93,7 @@ fn summaries_add() {
 /// The distinct LF_FUNC_ID and LF_MFUNC_ID records of objects.obj.
 fn facts_ids() -> u64 {
     let data = fixture("objects.obj");
-    match crate::member::read(&data).types {
+    match crate::coff::member::read(&data).types {
         Types::Records { records, .. } => {
             let mut ids: Vec<u128> = records
                 .iter()

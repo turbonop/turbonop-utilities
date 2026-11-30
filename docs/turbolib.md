@@ -23,7 +23,7 @@ items leave TODO.md as they ship.
 |---|---|
 | 0 Measurements and linker spikes | Mostly done (see [Phase 0 results](#phase-0-results)): `turbolib analyze`, both corpora's numbers, and the PCH, weak-external, size-limit, and `.chks64` spikes. Not yet: incremental linking and `.chks64`, sanitizers. |
 | 1 Writers, round trips, and `lib.exe` without folding | In progress (see [Phase 1 results](#phase-1-results)). Done: 1.1, `turbonop-coff-object`, which every corpus object round-trips through byte-identically; 1.2, the archive writer, import objects, and `.def` files, which every library tried writes back through byte for byte; 1.3, CodeView's fields, C13 subsections, and renumbering, clean on both corpora; 1.4, the `lib` and `llvm-lib` personalities, which remake all 245 libraries of each corpus build as the tool did. 1.2's `/DEF` too: import libraries and export files as `lib.exe` and `llvm-lib` write them. Not yet: thin libraries. |
-| 2 Identical folding (COFF) | In progress (see [Phase 2 results](#phase-2-results)). Done: 2.1 and 2.2, the engine (`turbonop_fold::rewrite`) in the `lib` personality (`/TURBOLIB:fold=identical`), the side tables (2.3), and `--pull=preserve` and `relaxed` with `--locals=keep` (2.5). 2.4, folded units' debug information (see [2.4](#debug-information-24)). Done too: the link-equivalence checks (2.6: `turbolib verify`, `compare-images`); `--min-saving` (2.7), counting the net saving, and the size guard (2.8): no library larger than the unfolded one unless asked. `--max-members=auto` (2.9, which `compact` implies): partial folds to a budget of the synthesized members that save at least 256 KiB, at most half the library's member count, exact; merging members of different sets shown unsafe. |
+| 2 Identical folding (COFF) | In progress (see [Phase 2 results](#phase-2-results)). Done: 2.1 and 2.2, the engine (`turbonop_fold::coff::rewrite`) in the `lib` personality (`/TURBOLIB:fold=identical`), the side tables (2.3), and `--pull=preserve` and `relaxed` with `--locals=keep` (2.5). 2.4, folded units' debug information (see [2.4](#debug-information-24)). Done too: the link-equivalence checks (2.6: `turbolib verify`, `compare-images`); `--min-saving` (2.7), counting the net saving, and the size guard (2.8): no library larger than the unfolded one unless asked. `--max-members=auto` (2.9, which `compact` implies): partial folds to a budget of the synthesized members that save at least 256 KiB, at most half the library's member count, exact; merging members of different sets shown unsafe. |
 | 3 Shared types: a synthesized precompiled-types object | In progress (see [Phase 3 results](#phase-3-results)): 3.1 to 3.4 done, as `--precomp=library` (opt-in, as all compaction is: part of `compact`); 3.5 done, as `--precomp=clustered[=<n>]` (opt-in; see [Phase 3.5 results](#phase-35-results-clustered)). |
 | 4 Less conservative folding | Done (see [Phase 4 results](#phase-4-results)): `--fold=select-any` with `--pick`, `--locals=copy` and `merge`, `--report odr`, and `verify`'s modes for them; opt-in (the defaults are unchanged). On LLVM they save little more than `identical` (0.15% of `build-z7` under `preserve`). |
 | 5 Speed | In progress (see [Phase 5](#phase-5-speed)): on the 20 largest libraries, turbolib takes 0.50× `lib.exe`'s time without folding, about 1.0× with it, and 1.06× with folding and shared types (0.92× on `build-z7-nopch`). Memory (2026-11-27): folding clangSema.lib peaks at 1.69 GiB of commit, from 2.39; 8 libraries at once share the cores (slots). Round 2 (2026-11-28): every mode reads its objects one at a time; with shared types clangSema.lib peaks at 1.33 GiB, from 1.97 (836 MiB on one thread, from 1,581). |
@@ -560,7 +560,7 @@ now, in the second.
 
 ## Phase 2 results
 
-`turbonop_fold::rewrite` folds a library's members as "Rewriting a
+`turbonop_fold::coff::rewrite` folds a library's members as "Rewriting a
 library" describes, and the `lib` personality runs it with
 `/TURBOLIB:fold=identical` (or `TURBOLIB_OPTIONS=--fold=identical`).
 Every step is parallel and decided in member order, so the output doesn't
@@ -747,7 +747,7 @@ leave the machine quiet and are to run again with the final turbolib.
 ### Side tables (2.3)
 
 Measured with cl 14.52 and clang-cl 24 (x64, x86, ARM64), and split as
-"Side tables" above says ([`rewrite::tables`](../crates/link/fold/src/rewrite/tables.rs)).
+"Side tables" above says ([`rewrite::tables`](../crates/link/fold/src/coff/rewrite/tables.rs)).
 Only a table turbolib can't read now keeps a member from folding.
 
 - **`@feat.00`** bits: SafeSEH `0x1` (cl x86 always, clang-cl x86), `/GS`
@@ -788,7 +788,7 @@ Only a table turbolib can't read now keeps a member from folding.
 ### Debug information (2.4)
 
 Synthesized members carry their units' CodeView
-(`turbonop_fold::rewrite::debug`). Measured on the corpus (MSVC,
+(`turbonop_fold::coff::rewrite::debug`). Measured on the corpus (MSVC,
 `crates/link/fold/examples/debug_layout.rs`) and the fixtures
 (`tools/turbolib/debug`, MSVC and clang-cl): each COMDAT's `.debug$S` is
 associative to it, with its symbols (procedures with their locals and
@@ -943,7 +943,7 @@ groups, the survivor's `size` (its sections' stored bytes and 10 bytes a
 relocation) times its copies less one. It counted nothing folding adds,
 and left out the headers and symbols removing a copy saves. Now it is a
 lower bound on the member's net saving of the library, as `lib.exe` lays
-it out (`turbonop_fold::rewrite::cost`):
+it out (`turbonop_fold::coff::rewrite::cost`):
 
 - **What removing the copies saves**, at least, in each giver: each
   copy's section headers (40 bytes), stored data, relocations (with an
@@ -1070,7 +1070,7 @@ reference to a name T's member defines is satisfied as it was: the member
 of T that the link loaded defined the name too.) Only the saving is
 smaller: |T| - 1 copies instead of |S| - 1.
 
-**The choice** (`turbonop_fold::rewrite::budget`). Per library, at most
+**The choice** (`turbonop_fold::coff::rewrite::budget`). Per library, at most
 the budget's number of sets, chosen greedily: each time, the set whose
 groups would gain the most bytes next (each group's per-copy saving from
 `cost`'s accounting, times the copies it gains over the largest chosen
@@ -1372,7 +1372,7 @@ them synthesized, against lib.exe's 651; llvm-objdump 783 and 77, against
 
 `--precomp=library` (`/TURBOLIB:precomp=library`, or in
 `TURBOLIB_OPTIONS`) writes one precompiled-types member for each machine
-whose members share records (`turbonop_fold::rewrite::precomp`), with or
+whose members share records (`turbonop_fold::coff::rewrite::precomp`), with or
 without `--fold`. As [Shared types](#shared-types-phase-3) says, with
 these choices and findings:
 
@@ -1561,7 +1561,7 @@ link.exe takes 3.87 s and 2,392 MiB at its peak without them, 3.63 s and
 `library`'s within the noise (lld-link's peak 0 to 4% lower, link.exe's
 up to 2% higher; a link's time varies by up to 0.3 s between rounds).
 
-**How it works** (`turbonop_fold::rewrite::precomp::cluster`):
+**How it works** (`turbonop_fold::coff::rewrite::precomp::cluster`):
 
 - **What links load**, the only signal turbolib has: a member's
   *closure* is the members that define (as the archive index's first
@@ -1675,7 +1675,7 @@ groups than the model's average.
 `--fold=select-any` with `--pick`, `--locals=copy` and `merge`, and
 `--report odr` (`/TURBOLIB:fold=select-any`, `pick=largest`,
 `locals=copy`, `report=odr`, or in `TURBOLIB_OPTIONS`), in
-`turbonop_fold::rewrite` and `rewrite::locals`; what each folds, refuses,
+`turbonop_fold::coff::rewrite` and `rewrite::locals`; what each folds, refuses,
 and gives up is in [Conservativeness](#conservativeness). The defaults
 are unchanged (`identical`, `locals=keep`; and the `lib` personality's
 default is `--fold=none`, permanently: see [Settings](#settings-compact-and-the-defaults)). Choices and deviations from the plan:
@@ -3598,7 +3598,7 @@ handled according to `--locals`:
 | `copy` | The unit folds, and the locals it reaches are copied into the synthesized member as locals. Only the address identity of those locals is observable, and comparing it across TUs is already an ODR violation. |
 | `merge` | As `copy`, and identical copied locals within a synthesized member are merged. |
 
-As written in phase 4 (`turbonop_fold::rewrite::locals`), what `copy`
+As written in phase 4 (`turbonop_fold::coff::rewrite::locals`), what `copy`
 copies, and what it refuses:
 
 - **Local units**: a COMDAT whose symbols are all local (`static inline`

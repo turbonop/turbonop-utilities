@@ -40,8 +40,8 @@ fn options_in_any_case() {
             extract_whole: true,
             report_odr: true,
             min_saving: 1024,
-            max_members: Some(turbonop_fold::rewrite::budget::MaxMembers::Auto(
-                turbonop_fold::rewrite::budget::Auto {
+            max_members: Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(
+                turbonop_fold::coff::rewrite::budget::Auto {
                     min_bytes: 1 << 20,
                     cap_percent: Some(50),
                 },
@@ -65,7 +65,7 @@ fn options_in_any_case() {
 /// over `TURBOLIB_OPTIONS`'s.
 #[test]
 fn max_members() {
-    use turbonop_fold::rewrite::budget::{Auto, MaxMembers};
+    use turbonop_fold::coff::rewrite::budget::{Auto, MaxMembers};
     let get = |o: &str| {
         let mut s = Settings::default();
         s.apply(o).map(|()| s.max_members)
@@ -352,7 +352,7 @@ fn named_options_win_over_compact() {
 /// wherever each is given.
 #[test]
 fn a_named_member_budget_wins_over_compact() {
-    use turbonop_fold::rewrite::budget::{Auto, MaxMembers};
+    use turbonop_fold::coff::rewrite::budget::{Auto, MaxMembers};
     let c = Format::Coff;
     assert_eq!(COMPACT_MAX_MEMBERS, Some(MaxMembers::Auto(Auto::DEFAULT)));
     assert_eq!(read("", &["compact"], c).max_members, COMPACT_MAX_MEMBERS);

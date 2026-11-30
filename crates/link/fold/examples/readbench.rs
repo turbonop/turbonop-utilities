@@ -21,7 +21,7 @@ fn main() {
         let t = Instant::now();
         let mut units = 0;
         for o in &objects {
-            if let Ok(f) = turbonop_fold::rewrite::units::find(o) {
+            if let Ok(f) = turbonop_fold::coff::rewrite::units::find(o) {
                 units += f.units.len();
             }
         }

@@ -1,13 +1,11 @@
-//! turbolib's engine: finding what a static library's members duplicate
-//! (COMDATs and, under `/Z7`, CodeView types), and folding it.
+//! turbolib's engine: finding what a static library's members duplicate,
+//! and folding it, for each format a peer:
 //!
-//! - [`member`]: what one member holds: its fold units (each COMDAT with
-//!   everything that moves with it), its environment, its types hashed
-//!   structurally, and the bytes of each by category.
-//! - [`analyze`]: what folding would save in a library, under each of
-//!   turbolib's modes, without writing anything (`turbolib analyze`).
-//! - [`rewrite`]: folding: a library's members rewritten, and the
-//!   synthesized members that hold what they shared.
+//! - [`coff`]: COMDATs and, under `/Z7`, CodeView types (`lib.exe`'s
+//!   libraries);
+//! - [`elf`]: COMDAT groups, with their DWARF (`ar`'s);
+//! - [`macho`]: weak definitions' atoms, with their DWARF (`libtool`'s and
+//!   `llvm-ar`'s).
 //!
 //! See `docs/turbolib.md` for the plan.
 
@@ -17,10 +15,8 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
-pub mod analyze;
+pub mod coff;
 mod dwarf;
 pub mod elf;
 mod hash;
 pub mod macho;
-pub mod member;
-pub mod rewrite;

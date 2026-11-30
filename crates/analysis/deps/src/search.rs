@@ -6,11 +6,11 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use turbonop_coff::Machine;
-use turbonop_image::ImageView;
 
+use turbonop_image::{Format, Image, ImageView};
 use turbonop_mmap::Mmap;
 
-use crate::{Format, Loaded};
+use crate::Loaded;
 
 /// An image's architecture: its name, and what must match to load it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,19 +95,23 @@ impl Arch {
     }
 }
 
-/// The format of the image in `data`, and where it is (a universal Mach-O
-/// file's slice: for `cputype`, or the one `slice` chooses).
+/// An image identified: its format and architecture, and where it is in
+/// its file (a universal file's slice).
+pub(crate) struct Identified {
+    pub format: Format,
+    pub arch: Option<Arch>,
+    pub range: Range<usize>,
+}
+
+/// The image in `data` (a universal Mach-O file's slice: for `cputype`, or
+/// the one `slice` chooses), identified, by one parse. `None` if it is no
+/// image deps reads: not PE, ELF, Mach-O, or WebAssembly (a COFF object, a
+/// WebAssembly object, which nothing loads).
 pub(crate) fn identify(
     data: &[u8],
     cputype: Option<turbonop_macho::CpuType>,
     slice: turbonop_macho::SliceChoice,
-) -> Option<(Format, Range<usize>)> {
-    if turbonop_pe_image::ImageFile::parse(data).is_ok() {
-        return Some((Format::Pe, 0..data.len()));
-    }
-    if turbonop_elf::Elf::parse(data).is_ok() {
-        return Some((Format::Elf, 0..data.len()));
-    }
+) -> Option<Identified> {
     if let Some(archs) = turbonop_macho::fat_archs(data) {
         let pick = match cputype {
             Some(c) => archs.into_iter().find(|a| a.cputype == c)?,
@@ -115,43 +119,56 @@ pub(crate) fn identify(
         };
         let start = usize::try_from(pick.offset).ok()?;
         let end = start.checked_add(usize::try_from(pick.size).ok()?)?;
-        data.get(start..end)?;
-        return Some((Format::MachO, start..end));
+        // (A slice that isn't an image is a Mach-O file that loads
+        // nothing.)
+        let arch = match Image::parse(data.get(start..end)?) {
+            Ok(image @ (Image::MachO(_) | Image::MachOObject(_))) => arch_of(&image),
+            Ok(
+                Image::Pe(_)
+                | Image::CoffObject(_)
+                | Image::Elf(_)
+                | Image::ElfObject(_)
+                | Image::Wasm(_),
+            )
+            | Err(_) => None,
+        };
+        return Some(Identified {
+            format: Format::MachO,
+            arch,
+            range: start..end,
+        });
     }
-    if turbonop_macho::MachO::parse(data).is_ok() {
-        return Some((Format::MachO, 0..data.len()));
+    let image = Image::parse(data).ok()?;
+    match image.format() {
+        Format::Pe | Format::Elf | Format::MachO => {}
+        // (A module, not a relocatable object, which nothing loads.)
+        Format::Wasm if image.kind() != turbonop_image::Kind::Object => {}
+        Format::Wasm | Format::Coff => return None,
     }
-    // (A module, not a relocatable object, which nothing loads.)
-    if turbonop_wasm::Module::parse(data).is_ok_and(|m| !m.is_object()) {
-        return Some((Format::Wasm, 0..data.len()));
-    }
-    None
+    Some(Identified {
+        format: image.format(),
+        arch: arch_of(&image),
+        range: 0..data.len(),
+    })
 }
 
-/// The architecture of the `format` image in `data`.
-pub(crate) fn arch_of(format: Format, data: &[u8]) -> Option<Arch> {
-    let image = turbonop_image::Image::parse(data).ok();
-    match format {
-        Format::Pe => {
-            let pe = turbonop_pe_image::ImageFile::parse(data).ok()?;
-            let machine = pe.machine();
-            let hybrid = image
-                .as_ref()
-                .and_then(turbonop_image::Image::hybrid)
-                .is_some();
+/// The architecture of `image`.
+fn arch_of(image: &Image<'_>) -> Option<Arch> {
+    match image.format() {
+        Format::Pe | Format::Coff => {
+            let machine = image.coff()?.machine();
             Some(Arch {
                 name: machine.short_name().to_string(),
-                key: Key::Pe { machine, hybrid },
+                key: Key::Pe {
+                    machine,
+                    hybrid: image.hybrid().is_some(),
+                },
             })
         }
         Format::Elf => {
-            let elf = turbonop_elf::Elf::parse(data).ok()?;
-            let h = elf.header();
+            let h = image.elf()?.header();
             Some(Arch {
-                name: image.map_or_else(
-                    || format!("machine {}", h.machine.0),
-                    |i| i.arch().name().to_string(),
-                ),
+                name: image.arch().name().to_string(),
                 key: Key::Elf {
                     wide: h.class == turbonop_elf::Class::Elf64,
                     machine: h.machine,
@@ -160,16 +177,14 @@ pub(crate) fn arch_of(format: Format, data: &[u8]) -> Option<Arch> {
             })
         }
         Format::MachO => {
-            let m = turbonop_macho::MachO::parse(data).ok()?;
-            let h = m.header();
+            let h = image.macho()?.header();
             Some(Arch {
                 name: h.cputype.arch_name(h.cpusubtype),
                 key: Key::MachO { cputype: h.cputype },
             })
         }
         Format::Wasm => {
-            let m = turbonop_wasm::Module::parse(data).ok()?;
-            let memory64 = m.is_memory64();
+            let memory64 = image.arch() == turbonop_core::Arch::Wasm64;
             Some(Arch {
                 name: if memory64 { "wasm64" } else { "wasm32" }.to_string(),
                 key: Key::Wasm { memory64 },
@@ -186,7 +201,8 @@ pub(crate) fn host_sysroot(format: Format) -> Option<PathBuf> {
             .map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from),
         Format::Elf if cfg!(any(target_os = "linux", target_os = "android")) => PathBuf::from("/"),
         Format::MachO if cfg!(target_os = "macos") => PathBuf::from("/"),
-        _ => return None,
+        // (Another host's, or no system's: COFF objects aren't loaded.)
+        Format::Pe | Format::Coff | Format::Elf | Format::MachO | Format::Wasm => return None,
     };
     root.is_dir().then_some(root)
 }
@@ -258,7 +274,7 @@ impl Search {
         }
         let map = Mmap::open_named(path).map_err(|e| Reject::Unreadable(e.to_string()))?;
         let cputype = self.arch.as_ref().and_then(Arch::cputype);
-        let Some((format, range)) = identify(&map, cputype, self.slice) else {
+        let Some(identified) = identify(&map, cputype, self.slice) else {
             // (A universal file without the root's slice: another
             // architecture's.)
             if turbonop_macho::fat_archs(&map).is_some() {
@@ -269,18 +285,21 @@ impl Search {
                 self.format.name()
             )));
         };
-        if format != self.format {
+        if identified.format != self.format {
             return Err(Reject::Unreadable(format!(
                 "a {} image, not {}",
-                format.name(),
+                identified.format.name(),
                 self.format.name()
             )));
         }
-        let loaded = Loaded { map, range };
-        let arch = arch_of(format, loaded.data());
-        match (&arch, &self.arch) {
+        match (&identified.arch, &self.arch) {
             (Some(a), Some(root)) if !a.loads_in(root) => Err(Reject::WrongArch(a.name.clone())),
-            _ => Ok(loaded),
+            _ => Ok(Loaded::new(
+                map,
+                identified.range,
+                identified.format,
+                identified.arch,
+            )),
         }
     }
 }

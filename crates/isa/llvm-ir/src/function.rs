@@ -10,16 +10,16 @@ use std::collections::{HashMap, HashSet};
 
 use turbonop_core::{Error, Result};
 
-use crate::bitstream::{BlockInfo, Cursor, Entry, idx, low32};
 use crate::ir::{
     Constant, ConstantKind, Module, ValueRef, read_constants, sign_rotated, type_index,
 };
 use crate::metadata::{Metadata, MetadataNode, MetadataView, Subprogram};
-use crate::tables::*;
-use crate::types::{Type, TypeTable, chars};
+use crate::types::{Type, TypeTable};
+use turbonop_bitcode::bitstream::{BlockInfo, Cursor, Entry, chars, low32, to_usize};
+use turbonop_bitcode::tables::*;
 
 /// An instruction's opcode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[allow(missing_docs)]
 pub enum Opcode {
     Ret,
@@ -96,6 +96,85 @@ pub enum Opcode {
 }
 
 impl Opcode {
+    /// The number of opcodes: [`index`](Opcode::index) is less.
+    pub const COUNT: u32 = 69;
+
+    /// Its number: dense, from 0 (every `Invalid` the last).
+    pub fn index(self) -> u32 {
+        use Opcode as O;
+        match self {
+            O::Ret => 0,
+            O::Br => 1,
+            O::Switch => 2,
+            O::IndirectBr => 3,
+            O::Invoke => 4,
+            O::Resume => 5,
+            O::Unreachable => 6,
+            O::CleanupRet => 7,
+            O::CatchRet => 8,
+            O::CatchSwitch => 9,
+            O::CallBr => 10,
+            O::FNeg => 11,
+            O::Add => 12,
+            O::FAdd => 13,
+            O::Sub => 14,
+            O::FSub => 15,
+            O::Mul => 16,
+            O::FMul => 17,
+            O::UDiv => 18,
+            O::SDiv => 19,
+            O::FDiv => 20,
+            O::URem => 21,
+            O::SRem => 22,
+            O::FRem => 23,
+            O::Shl => 24,
+            O::LShr => 25,
+            O::AShr => 26,
+            O::And => 27,
+            O::Or => 28,
+            O::Xor => 29,
+            O::Alloca => 30,
+            O::Load => 31,
+            O::Store => 32,
+            O::GetElementPtr => 33,
+            O::Fence => 34,
+            O::AtomicCmpXchg => 35,
+            O::AtomicRmw => 36,
+            O::Trunc => 37,
+            O::ZExt => 38,
+            O::SExt => 39,
+            O::FpToUi => 40,
+            O::FpToSi => 41,
+            O::UiToFp => 42,
+            O::SiToFp => 43,
+            O::FpTrunc => 44,
+            O::FpExt => 45,
+            O::PtrToInt => 46,
+            O::PtrToAddr => 47,
+            O::IntToPtr => 48,
+            O::BitCast => 49,
+            O::AddrSpaceCast => 50,
+            O::CleanupPad => 51,
+            O::CatchPad => 52,
+            O::ICmp => 53,
+            O::FCmp => 54,
+            O::Phi => 55,
+            O::Call => 56,
+            O::Select => 57,
+            O::VaArg => 58,
+            O::ExtractElement => 59,
+            O::InsertElement => 60,
+            O::ShuffleVector => 61,
+            O::ExtractValue => 62,
+            O::InsertValue => 63,
+            O::LandingPad => 64,
+            O::Freeze => 65,
+            O::BitInsert => 66,
+            O::BitExtract => 67,
+            O::Invalid(_) => 68,
+        }
+    }
+
     /// Its name in LLVM's assembly.
     pub fn name(self) -> &'static str {
         use Opcode as O;
@@ -874,7 +953,7 @@ impl<'d> Reader<'_, '_, 'd> {
                 let mut t = pair!();
                 for &i in ops.get(slot..).unwrap_or(&[]) {
                     t = match self.ty(t) {
-                        Some(Type::Struct { .. }) => self.contained(t, idx(i)),
+                        Some(Type::Struct { .. }) => self.contained(t, to_usize(i)),
                         _ => self.contained(t, 0),
                     };
                 }
@@ -984,7 +1063,7 @@ impl<'d> Reader<'_, '_, 'd> {
             }
             FUNC_CODE_INST_CATCHSWITCH => {
                 pop!();
-                let n = idx(op(1)).min(ops.len());
+                let n = to_usize(op(1)).min(ops.len());
                 for i in 0..n {
                     if let Some(&b) = ops.get(2 + i) {
                         operands.push(Operand::Block(low32(b)));
@@ -1039,7 +1118,7 @@ impl<'d> Reader<'_, '_, 'd> {
             FUNC_CODE_INST_CALLBR => {
                 let cc = op(1);
                 operands.push(Operand::Block(low32(op(2))));
-                let n = idx(op(3)).min(ops.len());
+                let n = to_usize(op(3)).min(ops.len());
                 for i in 0..n {
                     operands.push(Operand::Block(low32(op(4 + i))));
                 }
@@ -1306,7 +1385,7 @@ impl<'d> Reader<'_, '_, 'd> {
                     i += 1;
                     for _ in 0..if single { 1 } else { 2 } {
                         let words = if width > 64 {
-                            let n = idx(op(i));
+                            let n = to_usize(op(i));
                             i += 1;
                             n
                         } else {

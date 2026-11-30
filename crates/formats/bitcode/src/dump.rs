@@ -393,7 +393,7 @@ impl Analyzer<'_, '_> {
             return Err(bad("metadata strings record"));
         }
         let count = low32(ops[0]);
-        let offset = crate::bitstream::idx(u64::from(low32(ops[1]))).min(blob.len());
+        let offset = crate::bitstream::to_usize(u64::from(low32(ops[1]))).min(blob.len());
         self.put(&format!(" num-strings = {count} {{\n"));
         let mut lengths = crate::bitstream::BitReader::new(&blob[..offset]);
         let mut chars = &blob[offset..];

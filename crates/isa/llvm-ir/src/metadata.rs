@@ -8,9 +8,8 @@ use alloc::vec::Vec;
 
 use turbonop_core::Result;
 
-use crate::bitstream::{BitReader, Cursor, Entry, idx, low32};
-use crate::tables::*;
-use crate::types::chars;
+use turbonop_bitcode::bitstream::{BitReader, Cursor, Entry, chars, low32, to_usize};
+use turbonop_bitcode::tables::*;
 
 /// One metadata entry, by metadata ID.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,7 +351,7 @@ impl<'d> Metadata<'d> {
     /// `METADATA_STRINGS`: `count` VBR6 lengths in a bitstream, then the
     /// characters at `offset`.
     fn strings(&mut self, blob: &'d [u8], count: u64, offset: u64) {
-        let offset = idx(offset).min(blob.len());
+        let offset = to_usize(offset).min(blob.len());
         let mut lengths = BitReader::new(&blob[..offset]);
         let mut chars = &blob[offset..];
         for _ in 0..count {

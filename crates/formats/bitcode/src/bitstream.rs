@@ -32,14 +32,20 @@ pub const MAX_CHUNK: u32 = 32;
 /// The magic of the bitcode wrapper (Darwin's), little-endian.
 pub const WRAPPER_MAGIC: u32 = 0x0B17_C0DE;
 
-/// `usize` of a value known to fit (a position within the data).
-pub(crate) fn idx(v: u64) -> usize {
+/// `usize` of a record's value used as an index or a position (one too
+/// large to be one is `usize::MAX`, which indexes nothing).
+pub fn to_usize(v: u64) -> usize {
     usize::try_from(v).unwrap_or(usize::MAX)
 }
 
-/// The low 32 bits of `v`.
-pub(crate) fn low32(v: u64) -> u32 {
+/// The low 32 bits of `v` (a record's value that holds a 32-bit one).
+pub fn low32(v: u64) -> u32 {
     u32::try_from(v & 0xFFFF_FFFF).unwrap_or(u32::MAX)
+}
+
+/// The string of a record's characters (one per operand, its low byte).
+pub fn chars(ops: &[u64]) -> Vec<u8> {
+    ops.iter().map(|&v| v.to_le_bytes()[0]).collect()
 }
 
 fn truncated(bit: u64, what: &'static str) -> Error {
@@ -106,7 +112,7 @@ impl<'d> BitReader<'d> {
         if end > self.len_bits() {
             return Err(truncated(self.pos, "bitstream field"));
         }
-        let byte = idx(self.pos >> 3);
+        let byte = to_usize(self.pos >> 3);
         let shift = (self.pos & 7) as u32;
         let rest = self.data.get(byte..).unwrap_or(&[]);
         let mut buf = [0u8; 9];
@@ -639,7 +645,7 @@ impl<'d> Cursor<'d> {
                         return Err(truncated(at, "blob"));
                     }
                     self.r.pos = end;
-                    let s = idx(start / 8);
+                    let s = to_usize(start / 8);
                     blob = Some(self.r.data.get(s..s + n as usize).unwrap_or(&[]));
                 }
                 op => ops.push(self.field(op)?),
@@ -697,7 +703,7 @@ impl<'d> Cursor<'d> {
                     let Some(c) = current else {
                         return Err(malformed(at, "BLOCKINFO BLOCKNAME before SETBID"));
                     };
-                    info.blocks[c].name = Some(crate::types::chars(&ops));
+                    info.blocks[c].name = Some(chars(&ops));
                 }
                 BLOCKINFO_CODE_SETRECORDNAME => {
                     let Some(c) = current else {
@@ -706,9 +712,7 @@ impl<'d> Cursor<'d> {
                     let Some((&code, name)) = ops.split_first() else {
                         return Err(malformed(at, "BLOCKINFO SETRECORDNAME"));
                     };
-                    info.blocks[c]
-                        .record_names
-                        .push((low32(code), crate::types::chars(name)));
+                    info.blocks[c].record_names.push((low32(code), chars(name)));
                 }
                 _ => {}
             }
@@ -790,7 +794,7 @@ pub fn split(data: &[u8]) -> Vec<(usize, &[u8])> {
                 Ok(s) => s
                     .top_blocks()
                     .last()
-                    .map_or(rest.len(), |b| idx(b.end.div_ceil(8))),
+                    .map_or(rest.len(), |b| to_usize(b.end.div_ceil(8))),
                 Err(_) => rest.len(),
             }
         };
@@ -829,7 +833,7 @@ impl<'d> Stream<'d> {
             if end > data.len() as u64 {
                 return Err(Error::new(ErrorKind::Truncated, 8, "bitcode wrapper size"));
             }
-            bytes = &data[idx(start)..idx(end)];
+            bytes = &data[to_usize(start)..to_usize(end)];
             offset = start;
             wrapper = Some(w);
         }
@@ -905,4 +909,158 @@ pub struct TopBlock {
     pub header: u64,
     /// Where it ends (by its length), in bits.
     pub end: u64,
+}
+
+/// A writer of bitstreams, as LLVM's `BitstreamWriter` writes them:
+/// fields, VBRs, blocks (their lengths filled in as they end),
+/// unabbreviated records, and abbreviations' definitions. (For building
+/// streams to test readers with; records through abbreviations are
+/// written field by field.)
+#[derive(Clone, Debug)]
+pub struct Writer {
+    bytes: Vec<u8>,
+    bit: u64,
+    width: u32,
+    /// Open blocks: the length word's byte offset, and the parent's width.
+    open: Vec<(usize, u32)>,
+}
+
+impl Default for Writer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Writer {
+    /// An empty stream, its abbreviation IDs 2 bits wide (the top level's).
+    pub fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            bit: 0,
+            width: 2,
+            open: Vec::new(),
+        }
+    }
+
+    /// A stream that starts with LLVM IR's magic (`BC\xC0\xDE`).
+    pub fn ir() -> Self {
+        let mut w = Self::new();
+        for b in *b"BC\xC0\xDE" {
+            w.fixed(u64::from(b), 8);
+        }
+        w
+    }
+
+    /// The abbreviation ID width of the block being written.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// The low `n` bits of `v`.
+    pub fn fixed(&mut self, v: u64, n: u32) {
+        for i in 0..n {
+            let byte = to_usize(self.bit / 8);
+            if byte >= self.bytes.len() {
+                self.bytes.push(0);
+            }
+            if (v >> i) & 1 != 0 {
+                self.bytes[byte] |= 1 << (self.bit % 8);
+            }
+            self.bit += 1;
+        }
+    }
+
+    /// `v` as a VBR of `n`-bit chunks (`n` from 2 to 32; others write
+    /// nothing).
+    pub fn vbr(&mut self, mut v: u64, n: u32) {
+        if !(2..=MAX_CHUNK).contains(&n) {
+            return;
+        }
+        let hi = 1u64 << (n - 1);
+        while v >= hi {
+            self.fixed((v & (hi - 1)) | hi, n);
+            v >>= n - 1;
+        }
+        self.fixed(v, n);
+    }
+
+    /// Zeros to the next 32-bit word.
+    pub fn align32(&mut self) {
+        while !self.bit.is_multiple_of(32) {
+            self.fixed(0, 1);
+        }
+    }
+
+    /// `ENTER_SUBBLOCK` of block `id`, its abbreviation IDs `width` bits.
+    pub fn enter_block(&mut self, id: u32, width: u32) {
+        self.fixed(u64::from(ENTER_SUBBLOCK), self.width);
+        self.vbr(u64::from(id), 8);
+        self.vbr(u64::from(width), 4);
+        self.align32();
+        let at = self.bytes.len();
+        self.fixed(0, 32);
+        self.open.push((at, self.width));
+        self.width = width;
+    }
+
+    /// `END_BLOCK` of the innermost open block, its length filled in
+    /// (nothing if none is open).
+    pub fn end_block(&mut self) {
+        let Some((at, width)) = self.open.pop() else {
+            return;
+        };
+        self.fixed(u64::from(END_BLOCK), self.width);
+        self.align32();
+        let words = u32::try_from((self.bytes.len() - at - 4) / 4).unwrap_or(u32::MAX);
+        self.bytes[at..at + 4].copy_from_slice(&words.to_le_bytes());
+        self.width = width;
+    }
+
+    /// An unabbreviated record of `code` and `ops`.
+    pub fn record(&mut self, code: u32, ops: &[u64]) {
+        self.fixed(u64::from(UNABBREV_RECORD), self.width);
+        self.vbr(u64::from(code), 6);
+        self.vbr(ops.len() as u64, 6);
+        for &o in ops {
+            self.vbr(o, 6);
+        }
+    }
+
+    /// An unabbreviated record of characters.
+    pub fn text(&mut self, code: u32, s: &[u8]) {
+        let ops: Vec<u64> = s.iter().map(|&c| u64::from(c)).collect();
+        self.record(code, &ops);
+    }
+
+    /// `DEFINE_ABBREV` of `ops`.
+    pub fn define_abbrev(&mut self, ops: &[AbbrevOp]) {
+        self.fixed(u64::from(DEFINE_ABBREV), self.width);
+        self.vbr(ops.len() as u64, 5);
+        for op in ops {
+            let (encoding, data) = match *op {
+                AbbrevOp::Literal(v) => {
+                    self.fixed(1, 1);
+                    self.vbr(v, 8);
+                    continue;
+                }
+                AbbrevOp::Fixed(n) => (1, Some(n)),
+                AbbrevOp::Vbr(n) => (2, Some(n)),
+                AbbrevOp::Array => (3, None),
+                AbbrevOp::Char6 => (4, None),
+                AbbrevOp::Blob => (5, None),
+            };
+            self.fixed(0, 1);
+            self.fixed(encoding, 3);
+            if let Some(n) = data {
+                self.vbr(u64::from(n), 5);
+            }
+        }
+    }
+
+    /// The stream, padded to a 32-bit word. A block still open is left so:
+    /// never ended, its length 0 (a damaged stream, for testing readers).
+    pub fn finish(mut self) -> Vec<u8> {
+        self.align32();
+        self.bytes
+    }
 }

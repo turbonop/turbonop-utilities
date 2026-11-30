@@ -8,14 +8,15 @@ use std::collections::HashMap;
 
 use turbonop_core::{Error, ErrorKind, Result};
 
-use crate::bitstream::{
-    BlockInfo, Cursor, Entry, Stream, StreamKind, TopBlock, Wrapper, idx, low32,
-};
 use crate::function::{self, FunctionBody};
 use crate::metadata::Metadata;
-use crate::symtab::Symtab;
-use crate::tables::*;
-use crate::types::{Name, Type, TypeTable, chars};
+use crate::types::{Name, Type, TypeTable};
+use turbonop_bitcode::bitstream::{
+    BlockInfo, Cursor, Entry, Stream, StreamKind, TopBlock, Wrapper, chars, low32, to_usize,
+};
+use turbonop_bitcode::symtab::Symtab;
+use turbonop_bitcode::tables::*;
+use turbonop_bitcode::{Identification, top_level_blob};
 
 /// How a global is linked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -194,15 +195,6 @@ fn alignment(e: u64) -> Option<u64> {
     (1..=64)
         .contains(&e)
         .then(|| 1u64.wrapping_shl(low32(e - 1)))
-}
-
-/// The module's producer (`IDENTIFICATION_BLOCK`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Identification {
-    /// Who wrote it (`LLVM24.0.0git`).
-    pub producer: Vec<u8>,
-    /// The bitcode epoch (0).
-    pub epoch: Option<u64>,
 }
 
 /// A comdat.
@@ -696,7 +688,7 @@ impl<'d> Module<'d> {
     pub fn attribute_list(&self, list: u64) -> Vec<&AttributeGroup> {
         let Some(groups) = list
             .checked_sub(1)
-            .and_then(|i| self.attribute_lists.get(idx(i)))
+            .and_then(|i| self.attribute_lists.get(to_usize(i)))
         else {
             return Vec::new();
         };
@@ -759,74 +751,6 @@ fn malformed(bit: u64, what: &'static str) -> Error {
     Error::new(ErrorKind::Malformed, bit / 8, what)
 }
 
-/// The blob of a top-level block holding one blob record (`STRTAB`,
-/// `SYMTAB`).
-fn top_blob<'d>(data: &'d [u8], b: &TopBlock) -> Result<&'d [u8]> {
-    let mut c = Cursor::new(data, b.header)?;
-    c.enter_block(b.id)?;
-    let mut ops = Vec::new();
-    let mut blob = None;
-    loop {
-        match c.advance_skipping_blocks()? {
-            Entry::EndBlock => break,
-            Entry::SubBlock(_) => {}
-            Entry::Record(id) => {
-                ops.clear();
-                let head = c.read_record(id, &mut ops)?;
-                if head.code == STRTAB_BLOB && blob.is_none() {
-                    blob = head.blob;
-                }
-            }
-        }
-    }
-    blob.ok_or(malformed(b.start, "string or symbol table blob"))
-}
-
-fn read_identification(data: &[u8], b: &TopBlock) -> Result<Identification> {
-    let mut c = Cursor::new(data, b.header)?;
-    c.enter_block(b.id)?;
-    let mut id = Identification::default();
-    let mut ops = Vec::new();
-    loop {
-        match c.advance_skipping_blocks()? {
-            Entry::EndBlock => return Ok(id),
-            Entry::SubBlock(_) => {}
-            Entry::Record(a) => {
-                ops.clear();
-                let head = c.read_record(a, &mut ops)?;
-                match head.code {
-                    IDENTIFICATION_CODE_STRING => id.producer = chars(&ops),
-                    IDENTIFICATION_CODE_EPOCH => id.epoch = ops.first().copied(),
-                    _ => {}
-                }
-            }
-        }
-    }
-}
-
-/// A bitcode file's symbol table (its first `SYMTAB` block, with the
-/// first `STRTAB`), read without its modules: `None` if it has none.
-pub fn read_symtab(data: &[u8]) -> Result<Option<Symtab<'_>>> {
-    let stream = Stream::new(data)?;
-    if stream.kind != StreamKind::LlvmIr {
-        return Err(Error::new(
-            ErrorKind::BadMagic,
-            stream.offset,
-            "bitcode magic",
-        ));
-    }
-    let blocks = stream.top_blocks();
-    let bytes = stream.data;
-    let Some(symtab) = blocks.iter().find(|b| b.id == SYMTAB_BLOCK_ID) else {
-        return Ok(None);
-    };
-    let strtab = match blocks.iter().find(|b| b.id == STRTAB_BLOCK_ID) {
-        Some(b) => top_blob(bytes, b)?,
-        None => &[],
-    };
-    Ok(Some(Symtab::new(top_blob(bytes, symtab)?, strtab)))
-}
-
 impl<'d> Bitcode<'d> {
     /// Reads a bitcode file (bare or wrapped): every module, with every
     /// function body (on every core).
@@ -848,19 +772,19 @@ impl<'d> Bitcode<'d> {
         let strtabs: Vec<(u64, &'d [u8])> = blocks
             .iter()
             .filter(|b| b.id == STRTAB_BLOCK_ID)
-            .filter_map(|b| Some((b.start, top_blob(bytes, b).ok()?)))
+            .filter_map(|b| Some((b.start, top_level_blob(bytes, b).ok()?)))
             .collect();
         let symtab = blocks
             .iter()
             .find(|b| b.id == SYMTAB_BLOCK_ID)
-            .and_then(|b| top_blob(bytes, b).ok())
+            .and_then(|b| top_level_blob(bytes, b).ok())
             .map(|blob| Symtab::new(blob, strtabs.first().map_or(&[][..], |s| s.1)));
         let mut modules = Vec::new();
         let mut ident: Option<(Identification, u64)> = None;
         for b in &blocks {
             match b.id {
                 IDENTIFICATION_BLOCK_ID => {
-                    ident = read_identification(bytes, b).ok().map(|i| (i, b.start));
+                    ident = Identification::read(bytes, b).ok().map(|i| (i, b.start));
                 }
                 MODULE_BLOCK_ID => {
                     let strtab = strtabs
@@ -1180,7 +1104,7 @@ impl<'d> ModuleReader<'_, 'd> {
             return (Cow::Borrowed(&[][..]), &[]);
         }
         (
-            Cow::Borrowed(&self.strtab[idx(off)..idx(off + size)]),
+            Cow::Borrowed(&self.strtab[to_usize(off)..to_usize(off + size)]),
             &ops[2..],
         )
     }
@@ -1188,14 +1112,14 @@ impl<'d> ModuleReader<'_, 'd> {
     fn strtab_slice(&self, off: u64, size: u64) -> Option<Name<'d>> {
         let len = self.strtab.len() as u64;
         (off <= len && size <= len - off)
-            .then(|| Cow::Borrowed(&self.strtab[idx(off)..idx(off + size)]))
+            .then(|| Cow::Borrowed(&self.strtab[to_usize(off)..to_usize(off + size)]))
     }
 
     fn section(&self, v: u64) -> Option<Name<'d>> {
         let i = v.checked_sub(1)?;
         self.m
             .section_names
-            .get(idx(i))
+            .get(to_usize(i))
             .map(|s| Cow::Owned(s.clone()))
     }
 
@@ -1257,7 +1181,7 @@ impl<'d> ModuleReader<'_, 'd> {
         };
         let name = if self.m.version < 2 {
             // v1: [selection_kind, name size, name chars...]
-            let n = idx(rest.get(1).copied().unwrap_or(0)).min(rest.len().saturating_sub(2));
+            let n = to_usize(rest.get(1).copied().unwrap_or(0)).min(rest.len().saturating_sub(2));
             Cow::Owned(chars(&rest[2.min(rest.len())..2 + n]))
         } else {
             name
@@ -1270,7 +1194,7 @@ impl<'d> ModuleReader<'_, 'd> {
 
     fn comdat_index(&self, v: u64) -> Option<usize> {
         v.checked_sub(1)
-            .map(idx)
+            .map(to_usize)
             .filter(|&i| i < self.m.comdats.len())
     }
 
@@ -1372,7 +1296,7 @@ impl<'d> ModuleReader<'_, 'd> {
             },
             gc: op(8)
                 .checked_sub(1)
-                .and_then(|i| self.m.gc_names.get(idx(i)))
+                .and_then(|i| self.m.gc_names.get(to_usize(i)))
                 .map(|s| Cow::Owned(s.clone())),
             unnamed_addr: UnnamedAddr::from_code(op(9)),
             prologue: op(10).checked_sub(1).map(low32),
@@ -1641,8 +1565,8 @@ fn attributes(ops: &[u64]) -> Vec<Attribute> {
 fn range_words(ops: &[u64], i: usize, width: u64) -> usize {
     if width > 64 {
         let Some(&w) = ops.get(i) else { return 0 };
-        let lower = idx(w & 0xFFFF_FFFF);
-        let upper = idx(w >> 32);
+        let lower = to_usize(w & 0xFFFF_FFFF);
+        let upper = to_usize(w >> 32);
         (1 + lower.saturating_add(upper)).min(ops.len() - i)
     } else {
         2.min(ops.len().saturating_sub(i))
@@ -1771,9 +1695,10 @@ pub(crate) fn read_constants(
                     (None, &ops[..])
                 };
                 let flags = rest.first().copied().unwrap_or(0);
-                let n = idx(rest.get(1).copied().unwrap_or(0)).min(rest.len().saturating_sub(2));
+                let n =
+                    to_usize(rest.get(1).copied().unwrap_or(0)).min(rest.len().saturating_sub(2));
                 let asm = chars(rest.get(2..2 + n).unwrap_or(&[]));
-                let m = idx(rest.get(2 + n).copied().unwrap_or(0))
+                let m = to_usize(rest.get(2 + n).copied().unwrap_or(0))
                     .min(rest.len().saturating_sub(3 + n));
                 let constraints = chars(rest.get(3 + n..3 + n + m).unwrap_or(&[]));
                 K::InlineAsm {

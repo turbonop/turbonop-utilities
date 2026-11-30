@@ -330,7 +330,7 @@ fn bitcode(data: &[u8], s: &Scratch) {
     };
     let _ = analyze(data, &opts, None, &mut out);
     let module = |data: &[u8]| {
-        let Ok(bc) = turbonop_bitcode::Bitcode::parse(data) else {
+        let Ok(bc) = turbonop_llvm_ir::Bitcode::parse(data) else {
             return;
         };
         for m in &bc.modules {
@@ -343,8 +343,9 @@ fn bitcode(data: &[u8], s: &Scratch) {
             }
             for b in &m.bodies {
                 let _ = (b.subprogram(m), b.callees(), b.metadata(m).files());
-                for i in &b.instructions {
+                for (n, i) in b.instructions.iter().enumerate() {
                     let _ = (b.operands_of(i), i.ty.map(|t| b.type_name(m, t)));
+                    let _ = (b.flow(n), b.successors(n).count());
                 }
             }
         }

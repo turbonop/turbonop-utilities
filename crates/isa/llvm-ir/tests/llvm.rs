@@ -8,17 +8,16 @@
 //! functions it calls, and the globals it refers to; the debug
 //! information's compile units, files, and subprograms, and which
 //! subprogram each function has. Then the function blocks' sizes against
-//! llvm-bcanalyzer's dump, and the symbol tables against llvm-lto2's
-//! `dump-symtab`.
+//! llvm-bcanalyzer's dump. (The symbol tables against llvm-lto2's
+//! `dump-symtab` are turbonop-bitcode's test.)
 
 use turbonop_global_alloc as _;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use turbonop_bitcode::symtab::flags;
-use turbonop_bitcode::types::llvm_name;
-use turbonop_bitcode::{
+use turbonop_llvm_ir::types::llvm_name;
+use turbonop_llvm_ir::{
     AliasKind, Attribute, Bitcode, Callee, Linkage, Module, Opcode, Visibility,
 };
 
@@ -425,7 +424,7 @@ fn check_module(file: &str, m: &Module<'_>, ll: &Ll) {
             "{file}: {n} protected"
         );
         assert_eq!(
-            g.thread_local != turbonop_bitcode::ThreadLocal::None,
+            g.thread_local != turbonop_llvm_ir::ThreadLocal::None,
             words.iter().any(|w| w.starts_with("thread_local")),
             "{file}: {n} thread_local"
         );
@@ -796,84 +795,6 @@ fn function_blocks_match_llvm_bcanalyzer() {
     }
 }
 
-fn symtab_text(bc: &Bitcode<'_>, file: &str) -> String {
-    let st = bc.symtab.expect(file);
-    let s = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    let mut out = String::new();
-    out += &format!("version: {}\n", st.version().unwrap());
-    if st.version() == Some(4) {
-        out += &format!("producer: {}\n", s(st.producer()));
-    }
-    let triple = s(st.target_triple());
-    out += &format!("target triple: {triple}\n");
-    out += &format!("source filename: {}\n", s(st.source_filename()));
-    let coff = triple.contains("windows") || triple.contains("win32");
-    let macho = triple.contains("apple") || triple.contains("darwin") || triple.contains("macos");
-    let wasm = triple.starts_with("wasm");
-    if coff {
-        out += &format!("linker opts: {}\n", s(st.coff_linker_opts()));
-    } else if !macho && !wasm {
-        out += "dependent libraries:";
-        for l in st.dependent_libraries() {
-            out += &format!(" \"{}\"", s(l));
-        }
-        out += "\n";
-    }
-    let comdats = st.comdats();
-    for sym in st.symbols() {
-        if !sym.has(flags::GLOBAL) || sym.has(flags::FORMAT_SPECIFIC) {
-            continue;
-        }
-        out.push(match sym.visibility() {
-            1 => 'H',
-            2 => 'P',
-            _ => 'D',
-        });
-        for (c, f) in [
-            ('U', flags::UNDEFINED),
-            ('C', flags::COMMON),
-            ('W', flags::WEAK),
-            ('I', flags::INDIRECT),
-            ('O', flags::MAY_OMIT),
-            ('T', flags::TLS),
-            ('X', flags::EXECUTABLE),
-        ] {
-            out.push(if sym.has(f) { c } else { '-' });
-        }
-        out += &format!(" {}\n", s(sym.name));
-        if sym.has(flags::COMMON) {
-            out += &format!(
-                "         size {} align {}\n",
-                sym.common_size, sym.common_align
-            );
-        }
-        if let Some(c) = sym.comdat {
-            let c = comdats[c as usize];
-            let kind =
-                ["any", "exactmatch", "largest", "nodeduplicate", "samesize"][c.selection as usize];
-            out += &format!("         comdat {kind} {}\n", s(c.name));
-        }
-        if coff && sym.has(flags::WEAK) && sym.has(flags::INDIRECT) {
-            out += &format!("         fallback {}\n", s(sym.coff_weak_fallback));
-        }
-        if !sym.section.is_empty() {
-            out += &format!("         section {}\n", s(sym.section));
-        }
-    }
-    out += "\n";
-    out
-}
-
-#[test]
-fn symtabs_match_llvm_lto2() {
-    for file in ["kinds-thin.bc", "every.bc", "embed-darwin.bc"] {
-        let data = read(file);
-        let bc = Bitcode::parse(&data).unwrap();
-        let want = String::from_utf8(read(&format!("{file}.symtab.txt"))).unwrap();
-        assert_eq!(symtab_text(&bc, file), want, "{file}");
-    }
-}
-
 /// Every `.bc` file under `$TURBONOP_LLVM_BITCODE` (LLVM's own test
 /// inputs: bitcode from many LLVM versions, which can't be committed here),
 /// with the tools in `$TURBONOP_LLVM_BIN`: dumps against llvm-bcanalyzer's,
@@ -882,7 +803,7 @@ fn symtabs_match_llvm_lto2() {
 ///
 /// ```text
 /// TURBONOP_LLVM_BITCODE=<llvm-project>/llvm/test TURBONOP_LLVM_BIN=<build>/bin
-///     cargo test -p turbonop-bitcode --test llvm -- --ignored --nocapture
+///     cargo test -p turbonop-llvm-ir --test llvm -- --ignored --nocapture
 /// ```
 #[test]
 #[ignore = "needs LLVM's test inputs and tools"]
@@ -986,5 +907,66 @@ fn llvm_test_inputs() {
     println!(
         "{} files: {dumps} dumped, {dump_diffs} differ; {irs} disassembled, {ir_diffs} differ",
         files.len()
+    );
+}
+
+/// Every instruction of the fixtures in turbonop-isa's vocabulary: its
+/// opcode's number dense and one per opcode, and its control flow what
+/// its opcode is (terminators end blocks, or call and go on at a
+/// successor), to blocks the body has.
+#[test]
+fn instructions_in_turbonop_isa_vocabulary() {
+    use turbonop_isa::{FlowKind, Target};
+    let mut numbers: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut transfers = 0;
+    for file in FIXTURES {
+        let data = read(file);
+        let bc = Bitcode::parse(&data).unwrap();
+        for m in &bc.modules {
+            for b in &m.bodies {
+                for (n, i) in b.instructions.iter().enumerate() {
+                    let number = turbonop_isa::Opcode::index(i.opcode);
+                    assert!(number < <Opcode as turbonop_isa::Opcode>::COUNT);
+                    let name = turbonop_isa::Opcode::mnemonic(i.opcode);
+                    assert_eq!(*numbers.entry(name).or_insert(number), number, "{name}");
+                    let f = b.flow(n);
+                    let resumes = f.kind == FlowKind::Call && f.target == Target::Table;
+                    assert_eq!(
+                        i.opcode.is_terminator(),
+                        f.ends_block() || resumes,
+                        "{file}: {name}"
+                    );
+                    let mut targets = Vec::new();
+                    b.table_targets(n, &mut |t| targets.push(t));
+                    match f.target {
+                        Target::Direct(t) => {
+                            assert!(t < b.blocks, "{file}: {name} to {t}");
+                            transfers += 1;
+                        }
+                        Target::Table => {
+                            assert!(!targets.is_empty(), "{file}: {name}");
+                            assert!(targets.iter().all(|&t| t < b.blocks), "{file}: {name}");
+                            transfers += 1;
+                        }
+                        _ => assert!(targets.is_empty()),
+                    }
+                    let atomic = turbonop_llvm_ir::attributes(i.opcode)
+                        .contains(turbonop_isa::Attributes::ATOMIC);
+                    assert_eq!(
+                        atomic,
+                        matches!(i.opcode, Opcode::AtomicCmpXchg | Opcode::AtomicRmw)
+                    );
+                }
+                assert_eq!(
+                    b.flow(b.instructions.len()),
+                    turbonop_isa::ControlFlow::NEXT
+                );
+            }
+        }
+    }
+    assert!(
+        numbers.len() > 20 && transfers > 50,
+        "{} {transfers}",
+        numbers.len()
     );
 }

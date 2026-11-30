@@ -7,9 +7,9 @@ use turbonop_global_alloc as _;
 
 use std::path::PathBuf;
 
-use turbonop_bitcode::Bitcode;
 use turbonop_bitcode::split;
 use turbonop_bitcode_embedded::{Container, find};
+use turbonop_llvm_ir::Bitcode;
 
 fn read(name: &str) -> Vec<u8> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -137,7 +137,7 @@ fn two_modules_in_one_file() {
     let bc = Bitcode::parse(&data).unwrap();
     assert_eq!(bc.modules.len(), 2);
     // Each module's names are in the string table after it.
-    let names = |m: &turbonop_bitcode::Module<'_>| -> Vec<Vec<u8>> {
+    let names = |m: &turbonop_llvm_ir::Module<'_>| -> Vec<Vec<u8>> {
         m.functions.iter().map(|f| f.name.to_vec()).collect()
     };
     assert!(names(&bc.modules[0]).iter().any(|n| n == b"kinds_main"));

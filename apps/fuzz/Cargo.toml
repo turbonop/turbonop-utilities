@@ -27,6 +27,7 @@ turbonop-arm32.workspace = true
 turbonop-wasm.workspace = true
 turbonop-bitcode.workspace = true
 turbonop-bitcode-embedded.workspace = true
+turbonop-llvm-ir.workspace = true
 turbonop-clr.workspace = true
 turbonop-cil = { workspace = true, features = ["metadata"] }
 turbonop-code.workspace = true

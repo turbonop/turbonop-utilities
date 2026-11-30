@@ -66,9 +66,10 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
         else {
             return Vec::new();
         };
+        let cpu = self.header().cputype;
         ObjectFile::relocations(self, s)
             .iter()
-            .map(|r| relocation(r.address, r.symbolnum, r.external, r.kind, r.value))
+            .map(|r| relocation(cpu, r.address, r.symbolnum, r.external, r.kind, r.value))
             .collect()
     }
 
@@ -161,9 +162,10 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
         else {
             return Vec::new();
         };
+        let cpu = self.header.cputype;
         s.relocations
             .iter()
-            .map(|r| relocation(r.address, r.symbolnum, r.external, r.kind, r.value))
+            .map(|r| relocation(cpu, r.address, r.symbolnum, r.external, r.kind, r.value))
             .collect()
     }
 
@@ -174,12 +176,22 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
 
 /// A relocation, as the view has it, of its entry's fields.
 fn relocation(
+    cpu: turbonop_macho::CpuType,
     address: u32,
     symbolnum: u32,
     external: bool,
     kind: u8,
     value: Option<u32>,
 ) -> ObjectRelocation {
+    // (A local entry names a section unless its field holds something
+    // else: ARM64's `ADDEND`, a pair's second entry.)
+    let names_section = crate::relocation::names_section(
+        cpu,
+        &crate::Relocation {
+            value,
+            ..crate::Relocation::plain(address, symbolnum, external, kind, 0)
+        },
+    );
     ObjectRelocation {
         offset: u64::from(address),
         target: match value {
@@ -187,8 +199,8 @@ fn relocation(
             None if external => {
                 RelocationTarget::Symbol(usize::try_from(symbolnum).unwrap_or(usize::MAX))
             }
-            None if symbolnum == 0 => RelocationTarget::None,
-            None => RelocationTarget::Section(SectionNumber(symbolnum)),
+            None if names_section => RelocationTarget::Section(SectionNumber(symbolnum)),
+            None => RelocationTarget::None,
         },
         kind: u32::from(kind),
         addend: None,

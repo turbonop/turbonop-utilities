@@ -82,7 +82,7 @@ use turbonop_elf::{
 };
 
 use turbonop_elf_object::{
-    Class, Data, Endian, Group, Header, Object, Relocation, Section, Symbol,
+    Class, Data, Endian, Group, Header, Object, Relocation, Section, SectionId, Symbol, SymbolId,
 };
 
 use turbonop_core::leb128;
@@ -90,32 +90,11 @@ use turbonop_core::leb128;
 use crate::hash::H128;
 
 use crate::dwarf;
+use crate::{Input, Options, Pull};
 pub(crate) mod eh_frame;
 
 /// A map only looked up (its order is never seen).
 type Map<K, V> = std::collections::HashMap<K, V, turbonop_hash::State>;
-
-/// `--pull`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pull {
-    /// Fold no unit whose first definer has side effects.
-    Preserve,
-    /// Fold regardless.
-    Relaxed,
-}
-
-/// How to fold.
-#[derive(Clone, Copy, Debug)]
-pub struct Options {
-    pub pull: Pull,
-}
-
-/// A member of the library.
-#[derive(Clone, Copy, Debug)]
-pub struct Input<'a> {
-    pub name: &'a [u8],
-    pub data: &'a [u8],
-}
 
 /// A member of the library written.
 #[derive(Clone, Debug)]
@@ -528,7 +507,7 @@ fn unit_hash(p: &Parsed<'_>, ui: usize) -> u128 {
                     let r = &r;
                     h.u64(r.offset);
                     h.u64(u64::from(obj.reloc_type(r)));
-                    key(&mut h, obj.reloc_symbol(r));
+                    key(&mut h, obj.reloc_symbol(r).0);
                     h.u64(r.addend as u64);
                 }
             }
@@ -553,7 +532,7 @@ fn unit_hash(p: &Parsed<'_>, ui: usize) -> u128 {
             for rel in eh.rels(k) {
                 h.u64(rel.offset - rec.start as u64);
                 h.u64(u64::from(obj.reloc_type(rel)));
-                key(h, obj.reloc_symbol(rel));
+                key(h, obj.reloc_symbol(rel).0);
                 h.u64(rel.addend as u64);
             }
         };
@@ -659,7 +638,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         p.why_not = Some("not exactly one symbol table".into());
         return p;
     }
-    let symtab = obj.symtab().unwrap_or(0);
+    let symtab = obj.symtab().map_or(0, SectionId::index);
     let symbols = obj.symbols();
     let n = obj.sections.len();
     p.env = environment(&obj);
@@ -682,7 +661,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
             let mut members = Vec::with_capacity(g.members.len());
             let mut ok = true;
             for &m in &g.members {
-                let m = m as usize;
+                let m = m.index();
                 if m >= n || owner[m].is_some() {
                     ok = false;
                     break;
@@ -769,7 +748,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         let eh = target_name == b".eh_frame";
         for rel in relocations(&obj.sections[r]) {
             let rel = &rel;
-            let si = obj.reloc_symbol(rel) as usize;
+            let si = obj.reloc_symbol(rel).index();
             let Some(sym) = symbols.get(si) else {
                 if let Some(u) = from {
                     units[u].stays = Some("a relocation names no symbol");
@@ -836,7 +815,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     let mut others = Vec::new();
                     for rel in &rels[ranges[k].clone()] {
                         let at = rel.offset as usize;
-                        let sym = symbols.get(obj.reloc_symbol(rel) as usize);
+                        let sym = symbols.get(obj.reloc_symbol(rel).index());
                         let to = sym
                             .filter(|s| s.bind() == SymbolBinding::LOCAL)
                             .and_then(&sym_owner);
@@ -1064,7 +1043,7 @@ fn rewrite(
         }
         let value = tombstone(&target.name);
         let hit = |rel: &Relocation| {
-            let si = obj0.reloc_symbol(rel) as usize;
+            let si = obj0.reloc_symbol(rel).index();
             symbols
                 .get(si)
                 .is_some_and(|s| s.bind() == SymbolBinding::LOCAL && si != 0 && in_removed(s))
@@ -1141,9 +1120,15 @@ fn rewrite(
             keep_symbols.push(true);
         }
     }
-    let keep: Vec<bool> = removed.iter().map(|&r| !r).collect();
-    let section_map = obj.retain_sections(&keep);
-    let kept = obj.retain_symbols(&keep_symbols);
+    // (What stays refers to nothing removed: a unit's locals are named
+    // from outside it only by `.eh_frame`'s FDEs and the debug sections'
+    // relocations, which went above.)
+    let renumbering = obj
+        .retain(
+            |id, _| !removed[id.index()],
+            |id, _| keep_symbols[id.index()],
+        )
+        .map_err(|e| e.to_string())?;
     // The anchors first among the globals: lld and mold take an archive
     // member the moment a loaded object's undefined symbol meets a lazy
     // one, in symbol-table order, and the first library on the command line
@@ -1152,26 +1137,19 @@ fn rewrite(
     // another library's copy of one of those names could be taken.
     let t = obj.symtab().ok_or("no symbol table")?;
     let count = obj.symbols().len();
-    let first_global = (obj.sections[t].info as usize).min(count);
+    let first_global = (obj.sections[t.index()].info as usize).min(count);
     let from = count - anchors.len();
-    let order: Vec<usize> = (0..first_global)
+    let order: Vec<SymbolId> = (0..first_global)
         .chain(from..count)
         .chain(first_global..from)
+        .map(|i| SymbolId(i as u32))
         .collect();
-    let mut moved_to = vec![None; count];
-    for (new, &old) in order.iter().enumerate() {
-        moved_to[old] = Some(new as u32);
-    }
-    if let Some(table) = obj.symbols_mut() {
-        let old = std::mem::take(table);
-        let mut slots: Vec<Option<Symbol<'_>>> = old.into_iter().map(Some).collect();
-        *table = order.iter().filter_map(|&i| slots[i].take()).collect();
-    }
-    obj.renumber_symbols(t, &moved_to);
-    let map: Vec<Option<u32>> = kept
-        .iter()
-        .map(|k| k.and_then(|k| moved_to.get(k as usize).copied().flatten()))
-        .collect();
+    let moved = obj.reorder_symbols(&order).map_err(|e| e.to_string())?;
+    // Each old symbol's new index.
+    let map = |old: u64| {
+        let old = SymbolId(u32::try_from(old).ok()?);
+        moved.symbol(renumbering.symbol(old)?)
+    };
     // .llvm_addrsig: symbol indexes (ULEB128), renumbered.
     for s in &mut obj.sections {
         if s.kind == SectionType::LLVM_ADDRSIG
@@ -1183,8 +1161,8 @@ fn rewrite(
                 // (At most ten bytes.)
                 let v = leb128::read_unsigned_bounded(b, &mut at, leb128::MAX_LEN_64)
                     .map_err(|_| "a malformed .llvm_addrsig")?;
-                if let Some(Some(new)) = map.get(v as usize) {
-                    leb128::write_unsigned(&mut out, u64::from(*new));
+                if let Some(new) = map(v) {
+                    leb128::write_unsigned(&mut out, u64::from(new.0));
                 }
             }
             s.data = Data::Bytes(Cow::Owned(out));
@@ -1197,7 +1175,8 @@ fn rewrite(
     let readable = obj.sections.len() < 1 << 24
         && obj.symbols().len() < 1 << 24
         && obj.symtab().is_some_and(|t| {
-            matches!(obj.sections[t].entsize, 0) || obj.sections[t].entsize == standard
+            let entsize = obj.sections[t.index()].entsize;
+            entsize == 0 || entsize == standard
         });
     let index = readable.then(|| Index {
         machine: obj.header.machine,
@@ -1231,12 +1210,10 @@ fn rewrite(
     // The tombstones at their places in the member.
     let mut at_member: Vec<(u64, usize, u64)> = Vec::with_capacity(tombstones.len());
     for &(t, at, size, value) in &tombstones {
-        let new = section_map
-            .get(t)
-            .copied()
-            .flatten()
+        let new = renumbering
+            .section(SectionId(t as u32))
             .ok_or("a tombstone in a section removed")?;
-        at_member.push((parts.offsets[new as usize] + at as u64, size, value));
+        at_member.push((parts.offsets[new.index()] + at as u64, size, value));
     }
     Ok(patched(input, parts, &at_member, endian, index))
 }
@@ -1668,7 +1645,7 @@ fn synthesize<'a>(
             let s = &all[i];
             let new_sec = placed[&(m, s.shndx as usize)] as u32;
             let mut c = s.clone();
-            c.set_section(new_sec);
+            c.set_section(SectionId(new_sec));
             if s.bind() == SymbolBinding::LOCAL {
                 if s.kind() == SymbolType::SECTION {
                     let at = *section_symbol.entry(new_sec as usize).or_insert_with(|| {
@@ -1762,7 +1739,7 @@ fn synthesize<'a>(
             if let Data::Relocations(rs) = &sec.data {
                 let mut out = Vec::with_capacity(rs.len());
                 for r in rs {
-                    let t = target(&mut locals, &mut globals, m, obj.reloc_symbol(r) as usize)?;
+                    let t = target(&mut locals, &mut globals, m, obj.reloc_symbol(r).index())?;
                     out.push((r, m, t));
                 }
                 fix_ups.push((placed[&(m, s)], m, out));
@@ -1816,7 +1793,7 @@ fn synthesize<'a>(
             let e = parsed[m].eh.as_ref().ok_or("no records")?;
             let start = e.records[rec].start as u64;
             for rel in e.rels(rec) {
-                let tgt = target(&mut locals, &mut globals, m, obj.reloc_symbol(rel) as usize)?;
+                let tgt = target(&mut locals, &mut globals, m, obj.reloc_symbol(rel).index())?;
                 eh_relocs.push((
                     Relocation {
                         offset: rel.offset - start + starts[k] as u64,
@@ -1945,14 +1922,14 @@ fn synthesize<'a>(
                 // Members renumbered (each copied right after its group).
                 let base = sec as u32;
                 let n = members.len() as u32;
-                *members = (1..=n).map(|k| base + k).collect();
+                *members = (1..=n).map(|k| SectionId(base + k)).collect();
             }
             continue;
         }
         let mut out = Vec::with_capacity(rels.len());
         for (r, _, t) in rels {
             let mut r = r;
-            obj.set_reloc_symbol(&mut r, index(t));
+            obj.set_reloc_symbol(&mut r, SymbolId(index(t)));
             out.push(r);
         }
         obj.sections[sec].data = Data::Relocations(out.into());
@@ -1975,7 +1952,7 @@ fn synthesize<'a>(
         let mut out = Vec::with_capacity(eh_relocs.len());
         for (rel, t) in eh_relocs {
             let mut rel = rel;
-            obj.set_reloc_symbol(&mut rel, index(t));
+            obj.set_reloc_symbol(&mut rel, SymbolId(index(t)));
             out.push(rel);
         }
         obj.sections[r].data = Data::Relocations(out.into());
@@ -1996,14 +1973,18 @@ pub type Dwo<'r> = &'r (dyn Fn(&[u8], &[u8]) -> Option<Vec<u8>> + Sync);
 
 /// Folds the library `inputs` (split units' `.dwo` files not read: their
 /// folded functions' synthesized members have no debug information).
-pub fn fold(inputs: &[Input<'_>], options: &Options) -> (Vec<Output>, Report) {
+pub fn fold(inputs: &[Input<'_>], options: &Options<'_>) -> (Vec<Output>, Report) {
     fold_with(inputs, options, &|_, _| None)
 }
 
 /// Folds the library `inputs`, reading split units' `.dwo` files with
 /// `dwo`, so that synthesized members describe folded functions of split
 /// units too (unsplit).
-pub fn fold_with(inputs: &[Input<'_>], options: &Options, dwo: Dwo<'_>) -> (Vec<Output>, Report) {
+pub fn fold_with(
+    inputs: &[Input<'_>],
+    options: &Options<'_>,
+    dwo: Dwo<'_>,
+) -> (Vec<Output>, Report) {
     let (mut out, report) = fold_parts(inputs, options, dwo);
     for o in &mut out {
         if let (Some(w), Some(m)) = (o.written.take(), o.input) {
@@ -2016,7 +1997,11 @@ pub fn fold_with(inputs: &[Input<'_>], options: &Options, dwo: Dwo<'_>) -> (Vec<
 /// [`fold_with`], each rewritten member given as parts
 /// ([`Output::written`]): most of a member's bytes are its input's, and
 /// are written from there.
-pub fn fold_parts(inputs: &[Input<'_>], options: &Options, dwo: Dwo<'_>) -> (Vec<Output>, Report) {
+pub fn fold_parts(
+    inputs: &[Input<'_>],
+    options: &Options<'_>,
+    dwo: Dwo<'_>,
+) -> (Vec<Output>, Report) {
     let mut report = Report {
         members: inputs.len(),
         ..Report::default()

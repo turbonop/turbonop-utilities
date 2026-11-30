@@ -3,8 +3,9 @@ use turbonop_elf::{SectionType, section_flags, section_index};
 
 use turbonop_archive::unix::{Dialect, Entry, NewMember, Options as ArOptions, write};
 use turbonop_archive::write::{Fields, IndexSymbol};
-use turbonop_elf_object::{Group, Header, Section, Symbol};
-use turbonop_fold::elf::{self as fold, Input};
+use turbonop_elf_object::{Group, Header, Section, SectionId, Symbol, SymbolId};
+use turbonop_fold::Input;
+use turbonop_fold::elf as fold;
 
 use super::*;
 
@@ -91,7 +92,7 @@ fn member(own: &'static [u8]) -> Vec<u8> {
             0,
             Data::Group(Group {
                 flags: 1,
-                members: vec![4, 5],
+                members: vec![SectionId(4), SectionId(5)],
             }),
         ),
         sec(
@@ -191,7 +192,7 @@ fn member(own: &'static [u8]) -> Vec<u8> {
             info: u64::from(kind),
             addend: if kind == 1 { 0 } else { -4 },
         };
-        o.set_reloc_symbol(&mut r, symbol);
+        o.set_reloc_symbol(&mut r, SymbolId(symbol));
         r
     };
     let rels = [
@@ -258,8 +259,9 @@ fn folded() -> (Members, Members) {
         .collect();
     let (out, report) = fold::fold(
         &inputs,
-        &fold::Options {
-            pull: fold::Pull::Preserve,
+        &turbonop_fold::Options {
+            pull: turbonop_fold::Pull::Preserve,
+            ..turbonop_fold::Options::DEFAULT
         },
     );
     assert_eq!(report.folded, 1);

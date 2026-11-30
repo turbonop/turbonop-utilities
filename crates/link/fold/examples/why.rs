@@ -5,8 +5,8 @@
 //! reaches.
 use turbonop_global_alloc as _;
 
-use turbonop_fold::rewrite::locals::Node;
-use turbonop_fold::rewrite::units::{self, Mode};
+use turbonop_fold::coff::rewrite::locals::Node;
+use turbonop_fold::coff::rewrite::units::{self, Mode};
 
 fn main() {
     let mut mode = Mode::default();

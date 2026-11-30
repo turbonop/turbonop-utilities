@@ -21,8 +21,8 @@ mod verify;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-use turbonop_fold::analyze::{self, Library, MODES, Summary};
-use turbonop_fold::member::Category;
+use turbonop_fold::coff::analyze::{self, Library, MODES, Summary};
+use turbonop_fold::coff::member::Category;
 
 const USAGE: &str = "\
 usage: turbolib analyze [options] <library or directory>...

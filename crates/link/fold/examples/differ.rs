@@ -5,7 +5,7 @@
 //! bytes at stake.
 use std::collections::{BTreeMap, HashMap};
 use turbonop_coff_object::{Object, SectionData};
-use turbonop_fold::rewrite::units::{self, Unit};
+use turbonop_fold::coff::rewrite::units::{self, Unit};
 use turbonop_global_alloc as _;
 
 fn class(name: &[u8]) -> String {

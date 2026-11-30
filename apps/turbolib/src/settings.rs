@@ -146,12 +146,12 @@ pub struct Settings {
     /// `report=odr`.
     pub report_odr: bool,
     /// `min-saving=<bytes>`: a COFF synthesized member is made only if it
-    /// saves at least this many bytes (`turbonop_fold::rewrite::Options`).
+    /// saves at least this many bytes (`turbonop_fold::Options`).
     pub min_saving: u64,
     /// `max-members=auto[,min=..][,cap=..]|none`: fewer COFF synthesized
-    /// members (`turbonop_fold::rewrite::budget`); `None` (one for each
+    /// members (`turbonop_fold::coff::rewrite::budget`); `None` (one for each
     /// set of members) unless named or `compact` implies it.
-    pub max_members: Option<turbonop_fold::rewrite::budget::MaxMembers>,
+    pub max_members: Option<turbonop_fold::coff::rewrite::budget::MaxMembers>,
     /// Check the folded library (`turbonop_verify`) before it is put in
     /// place, and write the unfolded one if the check fails.
     pub verify: Verify,
@@ -176,9 +176,10 @@ pub struct Settings {
 /// (members that save at least 256 KiB each, at most half the library's
 /// member count; the plan's 2.9). A named `max-members` wins, `none`
 /// included (one synthesized member for each set of members).
-pub const COMPACT_MAX_MEMBERS: Option<turbonop_fold::rewrite::budget::MaxMembers> = Some(
-    turbonop_fold::rewrite::budget::MaxMembers::Auto(turbonop_fold::rewrite::budget::Auto::DEFAULT),
-);
+pub const COMPACT_MAX_MEMBERS: Option<turbonop_fold::coff::rewrite::budget::MaxMembers> =
+    Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(
+        turbonop_fold::coff::rewrite::budget::Auto::DEFAULT,
+    ));
 
 /// What `compact` sets, for one format ([`Settings::compact_for`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,11 +188,11 @@ pub struct Compact {
     pub precomp: Precomp,
     pub size_guard: bool,
     /// `max-members` (COFF's only; [`COMPACT_MAX_MEMBERS`]).
-    pub max_members: Option<turbonop_fold::rewrite::budget::MaxMembers>,
+    pub max_members: Option<turbonop_fold::coff::rewrite::budget::MaxMembers>,
 }
 
 /// `verify`: how the folded library is checked before it is put in place
-/// (see `turbonop_verify::library::Depth`).
+/// (see `turbonop_verify::Depth`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verify {
     /// Not checked.
@@ -229,7 +230,7 @@ impl Default for Settings {
             stats: false,
             extract_whole: false,
             report_odr: false,
-            min_saving: turbonop_fold::rewrite::MIN_SAVING,
+            min_saving: turbonop_fold::MIN_SAVING,
             max_members: None,
             verify: Verify::Full,
             strict: false,
@@ -297,7 +298,8 @@ impl Settings {
             ("max-members", Some(v)) => {
                 self.named_max_members = true;
                 let rule = parse_auto(v).ok_or_else(bad)?;
-                self.max_members = Some(turbonop_fold::rewrite::budget::MaxMembers::Auto(rule));
+                self.max_members =
+                    Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(rule));
             }
             ("verify", None | Some("on" | "full")) => self.verify = Verify::Full,
             ("verify", Some("links")) => self.verify = Verify::Links,
@@ -389,10 +391,10 @@ impl Settings {
 }
 
 /// `auto[,min=<bytes>][,cap=<percent>%|cap=none]` (lowercase): `auto`'s
-/// default rule ([`turbonop_fold::rewrite::budget::Auto::DEFAULT`]), with
+/// default rule ([`turbonop_fold::coff::rewrite::budget::Auto::DEFAULT`]), with
 /// what is named changed. `<bytes>` may end in `k` or `m` (KiB, MiB).
-fn parse_auto(v: &str) -> Option<turbonop_fold::rewrite::budget::Auto> {
-    let mut rule = turbonop_fold::rewrite::budget::Auto::DEFAULT;
+fn parse_auto(v: &str) -> Option<turbonop_fold::coff::rewrite::budget::Auto> {
+    let mut rule = turbonop_fold::coff::rewrite::budget::Auto::DEFAULT;
     let mut words = v.split(',');
     if words.next()? != "auto" {
         return None;

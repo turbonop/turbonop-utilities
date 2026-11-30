@@ -65,8 +65,8 @@ use turbonop_elf_object::{Data, Endian, Object, Relocation, Symbol};
 
 use super::tables::ANCHOR;
 use crate::hash::H128;
-use crate::library::{Options, Pull};
 use crate::report::{Report, show};
+use crate::{Options, Pull};
 
 /// Whether `data` is a GNU or BSD archive whose first object is ELF.
 pub fn is_elf_archive(data: &[u8]) -> bool {
@@ -289,7 +289,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
     }
     let n = obj.sections.len();
     let symtab = obj.symtab();
-    m.strtab = symtab.map(|t| obj.sections[t].link as usize);
+    m.strtab = symtab.map(|t| obj.sections[t.index()].link as usize);
     for (i, s) in obj.sections.iter().enumerate() {
         if s.is_relocations() {
             m.rels_for.entry(s.info as usize).or_default().push(i);
@@ -300,12 +300,12 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
     for (i, s) in obj.sections.iter().enumerate() {
         if let Data::Group(g) = &s.data
             && g.flags & group_flags::COMDAT != 0
-            && Some(s.link as usize) == symtab
+            && Some(s.link as usize) == symtab.map(turbonop_elf_object::SectionId::index)
         {
             let u = m.units.len();
             let mut sections = Vec::new();
             for &x in &g.members {
-                let x = x as usize;
+                let x = x.index();
                 if x < n && owner[x].is_none() {
                     owner[x] = Some(u);
                     sections.push(x);
@@ -408,7 +408,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                     for r in rs {
                         h.u64(r.offset);
                         h.u64(u64::from(obj.reloc_type(r)));
-                        target_key(&m, &obj, symbols, Some(u), obj.reloc_symbol(r), &mut h);
+                        target_key(&m, &obj, symbols, Some(u), obj.reloc_symbol(r).0, &mut h);
                         h.u64(r.addend as u64);
                     }
                 }
@@ -489,7 +489,7 @@ fn read_eh_frame(m: &mut Member<'_>, obj: &Object<'_>) {
         if m.records[k].cie.is_some()
             && let Some(r) = rels[lo..hi].iter().find(|r| r.offset as usize == start + 8)
         {
-            let s = symbols.get(obj.reloc_symbol(r) as usize);
+            let s = symbols.get(obj.reloc_symbol(r).index());
             unit = s
                 .filter(|s| s.bind() == SymbolBinding::LOCAL && s.in_section())
                 .and_then(|s| m.owner.get(s.shndx as usize).copied().flatten());
@@ -500,7 +500,7 @@ fn read_eh_frame(m: &mut Member<'_>, obj: &Object<'_>) {
         for r in &rels[lo..hi] {
             h.u64(r.offset - start as u64);
             h.u64(u64::from(obj.reloc_type(r)));
-            target_key(m, obj, symbols, unit, obj.reloc_symbol(r), &mut h);
+            target_key(m, obj, symbols, unit, obj.reloc_symbol(r).0, &mut h);
             h.u64(r.addend as u64);
         }
         m.records[k].unit = unit;
@@ -611,7 +611,7 @@ fn reloc_list(m: &Member<'_>, obj: &Object<'_>, target: usize) -> Vec<(u64, u128
         .map(|r| {
             let mut h = H128::new();
             h.u64(u64::from(obj.reloc_type(r)));
-            target_key(m, obj, symbols, None, obj.reloc_symbol(r), &mut h);
+            target_key(m, obj, symbols, None, obj.reloc_symbol(r).0, &mut h);
             h.u64(r.addend as u64);
             (r.offset, h.finish())
         })
@@ -811,7 +811,7 @@ fn compare_debug(
         .flatten()
         .flat_map(|&s| relocations(&oo.sections[s].data))
     {
-        let k = oo.reloc_symbol(r) as usize;
+        let k = oo.reloc_symbol(r).index();
         let to_lost = symbols.get(k).is_some_and(|s| {
             k != 0
                 && s.bind() == SymbolBinding::LOCAL

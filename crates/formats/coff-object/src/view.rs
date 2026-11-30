@@ -1,5 +1,6 @@
 //! The common object view (`turbonop_object::ObjectView`) of a COFF
-//! object.
+//! object: read in place ([`ObjectFile`]), and of the model (a
+//! `&`[`Object`]), which say the same of the same object.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -13,13 +14,9 @@ use turbonop_object::{
     ObjectSymbol, ObjectView, RelocationTarget, SectionIndex, SectionKind, Selection, SymbolKind,
 };
 
-use crate::ObjectFile;
+use crate::{Aux, Object, ObjectFile, SectionData, SectionNumber};
 
 impl<'data> ObjectView<'data> for ObjectFile<'data> {
-    fn data(&self) -> &'data [u8] {
-        ObjectFile::data(self)
-    }
-
     fn format(&self) -> ObjectFormat {
         ObjectFormat::Coff
     }
@@ -66,45 +63,15 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
                 Some(s)
             })
             .map(move |s| {
-                let class = s.storage_class;
-                let binding = match class {
-                    StorageClass::EXTERNAL => Binding::Global,
-                    StorageClass::WEAK_EXTERNAL => Binding::Weak,
-                    _ => Binding::Local,
-                };
-                let definition = match s.section {
-                    n if n > 0 => Definition::Section(SectionIndex(n.cast_unsigned())),
-                    // (An external undefined with a value: a common
-                    // block of that size.)
-                    0 if class == StorageClass::EXTERNAL && s.value > 0 => Definition::Common {
-                        size: u64::from(s.value),
-                        alignment: 0,
-                    },
-                    -1 => Definition::Absolute,
-                    -2 => Definition::Debug,
-                    _ => Definition::Undefined,
-                };
-                let kind = if class == StorageClass::FILE {
-                    SymbolKind::File
-                } else if class == StorageClass::SECTION || s.section_definition().is_some() {
-                    SymbolKind::Section
-                } else if s.kind & symbol_type::COMPLEX_MASK == symbol_type::FUNCTION {
-                    SymbolKind::Function
-                } else if s.section > 0 {
-                    SymbolKind::Data
-                } else {
-                    SymbolKind::Other
-                };
-                ObjectSymbol {
-                    index: s.index,
-                    name: table.name(&s).unwrap_or_default(),
-                    binding,
-                    definition,
-                    kind,
-                    value: u64::from(s.value),
-                    size: 0,
-                    hidden: false,
-                }
+                symbol(
+                    s.index,
+                    table.name(&s).unwrap_or_default(),
+                    s.storage_class,
+                    s.section,
+                    s.value,
+                    s.kind,
+                    s.section_definition().is_some(),
+                )
             })
         })
     }
@@ -141,7 +108,7 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
                 && i <= n
                 && definitions[i].is_none()
             {
-                definitions[i] = Some(d);
+                definitions[i] = Some((d.selection, d.number));
             }
         }
         let comdat_symbols = table.comdat_symbols(n);
@@ -150,47 +117,246 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
                 .get(i.wrapping_sub(1))
                 .is_some_and(|h| h.characteristics.get() & sc::LNK_COMDAT != 0)
         };
-        let mut out = Vec::new();
-        for i in 1..=n {
-            let Some(d) = definitions[i].filter(|_| comdat(i)) else {
+        groups(n, &definitions, comdat, |i| {
+            comdat_symbols[i]
+                .as_ref()
+                .and_then(|s| table.name(s))
+                .unwrap_or_default()
+        })
+    }
+}
+
+impl<'m> ObjectView<'m> for &'m Object<'_> {
+    fn format(&self) -> ObjectFormat {
+        ObjectFormat::Coff
+    }
+
+    fn machine(&self) -> Machine {
+        Machine::Coff(self.machine.0)
+    }
+
+    fn arch(&self) -> Arch {
+        self.machine.arch()
+    }
+
+    fn endian(&self) -> Endian {
+        Endian::Little
+    }
+
+    fn section_count(&self) -> usize {
+        self.sections.len()
+    }
+
+    fn sections(&self) -> impl Iterator<Item = ObjectSection<'m>> {
+        let o: &'m Object<'_> = self;
+        o.sections.iter().enumerate().map(|(i, s)| {
+            let contents = match &s.data {
+                SectionData::Bytes(b) if !b.is_empty() => Some(&b[..]),
+                SectionData::Bytes(_) | SectionData::Uninitialized(_) => None,
+            };
+            section_of(i, s.name.as_bytes(), s.characteristics, s.size(), contents)
+        })
+    }
+
+    fn section(&self, index: SectionIndex) -> Option<ObjectSection<'m>> {
+        let i = usize::try_from(index.0).ok()?.checked_sub(1)?;
+        self.sections().nth(i)
+    }
+
+    fn symbols(&self) -> impl Iterator<Item = ObjectSymbol<'m>> {
+        let o: &'m Object<'_> = self;
+        let stride = o.format.record_size();
+        let mut at = 0usize;
+        o.symbols.iter().map(move |s| {
+            let index = at;
+            at += 1 + s.aux.count(stride);
+            symbol(
+                index,
+                s.name.as_bytes(),
+                s.storage_class,
+                s.section.raw(),
+                s.value,
+                s.kind,
+                matches!(s.aux, Aux::Section(_)),
+            )
+        })
+    }
+
+    fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation> {
+        let Some(s) = usize::try_from(section.0)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| self.sections.get(i))
+        else {
+            return Vec::new();
+        };
+        let indices = self.symbol_table_indices();
+        s.relocations
+            .iter()
+            .map(|r| ObjectRelocation {
+                offset: u64::from(r.offset),
+                target: RelocationTarget::Symbol(
+                    indices
+                        .get(r.symbol.index())
+                        .map_or(usize::MAX, |&i| index(i)),
+                ),
+                kind: u32::from(r.kind),
+                addend: None,
+            })
+            .collect()
+    }
+
+    fn groups(&self) -> Vec<Group<'m>> {
+        let o: &'m Object<'_> = self;
+        let n = o.sections.len();
+        // Each section's definition (its first), and COMDAT symbol (the
+        // first symbol after it in its section).
+        let mut definitions = vec![None; n + 1];
+        let mut comdat_symbols: Vec<Option<&'m [u8]>> = vec![None; n + 1];
+        for s in &o.symbols {
+            let SectionNumber::Section(id) = s.section else {
                 continue;
             };
-            if d.selection == ComdatSelection::ASSOCIATIVE {
+            let i = id.index() + 1;
+            if i > n {
                 continue;
             }
-            let mut members = vec![section_number(i)];
-            members.extend((1..=n).filter_map(|j| {
-                let a = definitions[j]?;
-                (comdat(j) && a.selection == ComdatSelection::ASSOCIATIVE && index(a.number) == i)
-                    .then_some(section_number(j))
-            }));
-            out.push(Group {
-                signature: comdat_symbols[i]
-                    .as_ref()
-                    .and_then(|s| table.name(s))
-                    .unwrap_or_default(),
-                members,
-                selection: match d.selection {
-                    ComdatSelection::ANY => Selection::Any,
-                    ComdatSelection::NODUPLICATES => Selection::NoDuplicates,
-                    ComdatSelection::SAME_SIZE => Selection::SameSize,
-                    ComdatSelection::EXACT_MATCH => Selection::ExactMatch,
-                    ComdatSelection::LARGEST => Selection::Largest,
-                    ComdatSelection::NEWEST => Selection::Newest,
-                    other => Selection::Other(other.0),
-                },
-            });
+            match &s.aux {
+                Aux::Section(d) if definitions[i].is_none() => {
+                    let number = d.number.map_or(0, crate::SectionId::number);
+                    definitions[i] = Some((d.selection, number));
+                }
+                _ if definitions[i].is_some() && comdat_symbols[i].is_none() => {
+                    comdat_symbols[i] = Some(s.name.as_bytes());
+                }
+                _ => {}
+            }
         }
-        out
+        let comdat = |i: usize| {
+            o.sections
+                .get(i.wrapping_sub(1))
+                .is_some_and(|s| s.characteristics & sc::LNK_COMDAT != 0)
+        };
+        groups(n, &definitions, comdat, |i| {
+            comdat_symbols[i].unwrap_or_default()
+        })
+    }
+}
+
+/// The COMDAT groups of an object of `n` sections, by each section's
+/// definition (its selection and associated section's number, by section
+/// number), whether it is a COMDAT, and its COMDAT symbol's name.
+fn groups<'n>(
+    n: usize,
+    definitions: &[Option<(ComdatSelection, u32)>],
+    comdat: impl Fn(usize) -> bool,
+    signature: impl Fn(usize) -> &'n [u8],
+) -> Vec<Group<'n>> {
+    let mut out = Vec::new();
+    for i in 1..=n {
+        let Some((selection, _)) = definitions[i].filter(|_| comdat(i)) else {
+            continue;
+        };
+        if selection == ComdatSelection::ASSOCIATIVE {
+            continue;
+        }
+        let mut members = vec![section_number(i)];
+        members.extend((1..=n).filter_map(|j| {
+            let (s, number) = definitions[j]?;
+            (comdat(j) && s == ComdatSelection::ASSOCIATIVE && index(number) == i)
+                .then_some(section_number(j))
+        }));
+        out.push(Group {
+            signature: signature(i),
+            members,
+            selection: match selection {
+                ComdatSelection::ANY => Selection::Any,
+                ComdatSelection::NODUPLICATES => Selection::NoDuplicates,
+                ComdatSelection::SAME_SIZE => Selection::SameSize,
+                ComdatSelection::EXACT_MATCH => Selection::ExactMatch,
+                ComdatSelection::LARGEST => Selection::Largest,
+                ComdatSelection::NEWEST => Selection::Newest,
+                other => Selection::Other(other.0),
+            },
+        });
+    }
+    out
+}
+
+/// A symbol, as the view has it: at table index `index`, of `name`, its
+/// storage class, section number, value, and type, and whether it has a
+/// section definition.
+fn symbol(
+    index: usize,
+    name: &[u8],
+    class: StorageClass,
+    section: i32,
+    value: u32,
+    kind: u16,
+    section_definition: bool,
+) -> ObjectSymbol<'_> {
+    let binding = match class {
+        StorageClass::EXTERNAL => Binding::Global,
+        StorageClass::WEAK_EXTERNAL => Binding::Weak,
+        _ => Binding::Local,
+    };
+    let definition = match section {
+        n if n > 0 => Definition::Section(SectionIndex(n.cast_unsigned())),
+        // (An external undefined with a value: a common block of that
+        // size.)
+        0 if class == StorageClass::EXTERNAL && value > 0 => Definition::Common {
+            size: u64::from(value),
+            alignment: 0,
+        },
+        -1 => Definition::Absolute,
+        -2 => Definition::Debug,
+        _ => Definition::Undefined,
+    };
+    let kind = if class == StorageClass::FILE {
+        SymbolKind::File
+    } else if class == StorageClass::SECTION || section_definition {
+        SymbolKind::Section
+    } else if kind & symbol_type::COMPLEX_MASK == symbol_type::FUNCTION {
+        SymbolKind::Function
+    } else if section > 0 {
+        SymbolKind::Data
+    } else {
+        SymbolKind::Other
+    };
+    ObjectSymbol {
+        index,
+        name,
+        binding,
+        definition,
+        kind,
+        value: u64::from(value),
+        size: 0,
+        hidden: false,
     }
 }
 
 /// The section at index `i` (from 0) of `coff`'s table, its header `h`.
 fn section<'data>(coff: &Coff<'data>, i: usize, h: &'data SectionHeader) -> ObjectSection<'data> {
     let c = h.characteristics.get();
-    let name = coff.section_name(h);
-    let size = u64::from(h.size_of_raw_data.get());
     let zero_fill = c & sc::CNT_UNINITIALIZED_DATA != 0 || h.pointer_to_raw_data.get() == 0;
+    section_of(
+        i,
+        coff.section_name(h),
+        c,
+        h.size_of_raw_data.get(),
+        (!zero_fill).then(|| coff.section_data(h)),
+    )
+}
+
+/// The section at index `i` (from 0), of `name`, characteristics `c`,
+/// size, and contents.
+fn section_of<'data>(
+    i: usize,
+    name: &'data [u8],
+    c: u32,
+    size: u32,
+    contents: Option<&'data [u8]>,
+) -> ObjectSection<'data> {
     let kind = if c & sc::CNT_CODE != 0 {
         SectionKind::Code
     } else if c & sc::CNT_UNINITIALIZED_DATA != 0 {
@@ -212,9 +378,9 @@ fn section<'data>(coff: &Coff<'data>, i: usize, h: &'data SectionHeader) -> Obje
         index: section_number(i + 1),
         name,
         segment: b"",
-        size,
+        size: u64::from(size),
         alignment: u64::from(sc::alignment(c).unwrap_or(1)),
-        file_range: (!zero_fill).then(|| (u64::from(h.pointer_to_raw_data.get()), size)),
+        contents,
         kind,
         flags: u64::from(c),
     }

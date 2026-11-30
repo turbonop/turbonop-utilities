@@ -51,10 +51,10 @@ use turbonop_codeview::symbols::kind::{self, closes_scope, opens_scope};
 use turbonop_hash::Map;
 use turbonop_pdb::StringTable;
 
+use crate::coff::image::program::Linked;
+use crate::coff::library::PCH_SYMBOL;
+use crate::coff::library::member::{RENAMED, canonical};
 use crate::hash::H128;
-use crate::image::program::Linked;
-use crate::library::PCH_SYMBOL;
-use crate::library::member::{RENAMED, canonical};
 use crate::report::{Report, show};
 use types::Hashes;
 
@@ -1719,7 +1719,7 @@ fn reduce(p: &Linked<'_>) -> Result<Reduced, String> {
                         h.u64(u64::MAX);
                         continue;
                     }
-                    if let Some(n) = crate::image::bytes::temporary(&data, at) {
+                    if let Some(n) = crate::bytes::temporary(&data, at) {
                         h.bytes(b"$S#");
                         at += n;
                         while data.get(at) == Some(&0) {

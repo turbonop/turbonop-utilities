@@ -165,8 +165,8 @@ fn object(cputype: CpuType, wide: bool, endian: Endian) -> Object<'static> {
     // The values the relocations encode, at those addresses: __text's
     // SIGNED reference to __data+8 (from the end of its 4 bytes), __data's
     // pointer to __text+4.
-    let data_addr = o.section(2).unwrap().addr;
-    let text_addr = o.section(0).unwrap().addr;
+    let data_addr = o.section(SectionId(2)).unwrap().addr;
+    let text_addr = o.section(SectionId(0)).unwrap().addr;
     let disp = (data_addr + 8).wrapping_sub(text_addr + 8 + 4) as u32;
     let put = |s: &mut Section<'_>, at: usize, b: &[u8]| {
         let Contents::Bytes(c) = &mut s.contents else {
@@ -188,7 +188,7 @@ fn object(cputype: CpuType, wide: bool, endian: Endian) -> Object<'static> {
     for i in 0..o.symbols.len() {
         let n = o.symbols[i].n_sect;
         if n != 0 {
-            o.symbols[i].n_value = o.section(usize::from(n) - 1).unwrap().addr;
+            o.symbols[i].n_value = o.section(SectionId(u32::from(n) - 1)).unwrap().addr;
         }
     }
     o.symbols[3].n_value += 8;
@@ -225,7 +225,7 @@ fn writes_and_reads_back() {
         assert_eq!(back.write().unwrap(), bytes);
         // A fresh layout of what was read is the same file.
         let mut fresh = back.clone();
-        fresh.relayout();
+        fresh.forget_layout();
         assert!(!fresh.keeps_layout());
         assert_eq!(fresh.write().unwrap(), bytes);
     }
@@ -302,7 +302,10 @@ fn in_place_edits_keep_the_layout() {
     let changed: Vec<usize> = (0..out.len()).filter(|&i| out[i] != bytes[i]).collect();
     assert_eq!(changed.len(), 2);
     let again = Object::parse(&out).unwrap();
-    assert_eq!(again.section(3).unwrap().bytes().unwrap()[0], b'H');
+    assert_eq!(
+        again.section(SectionId(3)).unwrap().bytes().unwrap()[0],
+        b'H'
+    );
     assert_eq!(again.symbols[4].n_desc, 0x10);
 }
 
@@ -362,9 +365,9 @@ fn sorts_symbols_as_llvm() {
     assert!(o.symbols_in_order());
     let names: Vec<&[u8]> = o.symbols.iter().map(|s| &s.name[..]).collect();
     assert_eq!(names, [&b"l_.str"[..], b"ltmp0", b"_f", b"_g", b"_undef"]);
-    assert_eq!(map[0], Some(4));
-    assert_eq!(o.section(0).unwrap().relocations[0].symbolnum, 4);
-    assert_eq!(o.section(2).unwrap().relocations[1].symbolnum, 2);
+    assert_eq!(map.symbol(SymbolId(0)), Some(SymbolId(4)));
+    assert_eq!(o.section(SectionId(0)).unwrap().relocations[0].symbolnum, 4);
+    assert_eq!(o.section(SectionId(2)).unwrap().relocations[1].symbolnum, 2);
     assert_eq!(
         *o.dysymtab().unwrap(),
         Dysymtab {
@@ -379,22 +382,79 @@ fn sorts_symbols_as_llvm() {
 }
 
 #[test]
-fn retains_symbols() {
+fn removes_symbols() {
     let mut o = object(CpuType::X86_64, true, Endian::Little);
     o.indirect_symbols = vec![4, indirect_symbol::INDIRECT_SYMBOL_LOCAL, 2];
-    let map = o.retain_symbols(&[true, false, true, false, true]);
-    assert_eq!(map, [Some(0), None, Some(1), None, Some(2)]);
-    assert_eq!(o.section(0).unwrap().relocations[0].symbolnum, 2);
+    // (Nothing names _g but its section.)
+    let map = o.remove_symbols(|id, _| id == SymbolId(3)).unwrap();
+    let ids: Vec<Option<SymbolId>> = (0..5).map(|i| map.symbol(SymbolId(i))).collect();
+    assert_eq!(
+        ids,
+        [Some(0), Some(1), Some(2), None, Some(3)].map(|i| i.map(SymbolId))
+    );
+    assert_eq!(o.section(SectionId(0)).unwrap().relocations[0].symbolnum, 3);
     assert_eq!(
         o.indirect_symbols,
-        [2, indirect_symbol::INDIRECT_SYMBOL_LOCAL, 1]
+        [3, indirect_symbol::INDIRECT_SYMBOL_LOCAL, 2]
     );
-    assert_eq!(o.dysymtab().unwrap().nlocalsym, 1);
-    assert_eq!(o.dysymtab().unwrap().iundefsym, 2);
+    assert_eq!(o.dysymtab().unwrap().nlocalsym, 2);
+    assert_eq!(o.dysymtab().unwrap().iundefsym, 3);
     let bytes = o.write().unwrap();
     let back = Object::parse(&bytes).unwrap();
     same(&o, &back);
-    assert!(!back.strings.unwrap().windows(6).any(|w| w == b"l_.str"));
+    assert!(!back.strings.unwrap().windows(2).any(|w| w == b"_g"));
+}
+
+/// The edit `edit` makes of the test object is refused with `error`, and
+/// the object is as it was.
+fn refused(
+    edit: impl Fn(&mut Object<'_>) -> core::result::Result<Renumbering, EditError>,
+    error: EditError,
+) {
+    let mut o = object(CpuType::X86_64, true, Endian::Little);
+    o.indirect_symbols = vec![4, indirect_symbol::INDIRECT_SYMBOL_LOCAL, 2];
+    let bytes = o.write().unwrap();
+    let mut o = Object::parse(&bytes).unwrap();
+    assert_eq!(edit(&mut o), Err(error));
+    assert!(o.keeps_layout());
+    assert_eq!(o.write().unwrap(), bytes);
+}
+
+#[test]
+fn what_stays_refers_to_nothing_removed() {
+    // A relocation naming a removed symbol (__data's to l_.str).
+    refused(
+        |o| o.remove_symbols(|id, _| id == SymbolId(1)),
+        EditError::SectionRefersToRemovedSymbol {
+            section: SectionId(2),
+            symbol: SymbolId(1),
+        },
+    );
+    // An indirect symbol naming one.
+    refused(
+        |o| o.remove_symbols(|id, _| id == SymbolId(2)),
+        EditError::IndirectSymbolRemoved {
+            entry: 2,
+            symbol: SymbolId(2),
+        },
+    );
+    // A symbol kept in a removed section.
+    refused(
+        |o| o.retain(|id, _| id != SectionId(3), |_, _| true),
+        EditError::SymbolInRemovedSection {
+            symbol: SymbolId(1),
+            section: SectionId(3),
+        },
+    );
+    // A local relocation naming a removed section (__data's pointer to
+    // __text, which goes with its symbols).
+    refused(
+        |o| o.remove_sections(|id, _| id == SectionId(0)),
+        EditError::SectionRefersToRemovedSection {
+            section: SectionId(2),
+            target: SectionId(0),
+        },
+    );
 }
 
 #[test]
@@ -420,14 +480,22 @@ fn retains_sections_and_moves_addresses() {
             ));
         }
     }
-    // Remove __bss and __cstring (and l_.str with it).
-    o.retain_symbols(&[true, false]);
-    let map = o.retain_sections(&[true, false, true, false]);
-    assert_eq!(map, [Some(0), None, Some(1), None]);
+    // Remove __bss and __cstring (and l_.str with it, once __data's
+    // reference to it names _f instead).
+    o.sections_mut().nth(2).unwrap().relocations[2].symbolnum = 2;
+    let map = o
+        .remove_sections(|id, _| id == SectionId(1) || id == SectionId(3))
+        .unwrap();
+    let ids: Vec<Option<SectionId>> = (0..4).map(|i| map.section(SectionId(i))).collect();
+    assert_eq!(
+        ids,
+        [Some(0), None, Some(1), None].map(|i| i.map(SectionId))
+    );
+    assert_eq!(map.symbol(SymbolId(1)), None);
     // __data is section 2 now: its symbol and the reference to it.
     assert_eq!(o.symbols[2].n_sect, 2);
-    assert_eq!(o.section(0).unwrap().relocations[1].symbolnum, 2);
-    assert_eq!(o.section(1).unwrap().relocations[0].symbolnum, 1);
+    assert_eq!(o.section(SectionId(0)).unwrap().relocations[1].symbolnum, 2);
+    assert_eq!(o.section(SectionId(1)).unwrap().relocations[0].symbolnum, 1);
     let dic = linkedit::decode_data_in_code(
         o.linkedit_data(LoadCommandType::DATA_IN_CODE).unwrap(),
         Endian::Little,
@@ -435,20 +503,20 @@ fn retains_sections_and_moves_addresses() {
     .unwrap();
     assert_eq!(dic.len(), 1);
     // Move __data before __text by hand, then give both LLVM's addresses.
-    let old_data = o.local_address(0, 1).unwrap();
+    let old_data = o.local_address(SectionId(0), 1).unwrap();
     assert_eq!(old_data, 24 + 8);
-    assert_eq!(o.local_address(1, 0), Some(4));
+    assert_eq!(o.local_address(SectionId(1), 0), Some(4));
     let unadjusted = o.move_sections(&[0x100, 0], &[(0, 21), (24, 24)]);
     assert!(unadjusted.is_empty());
-    assert_eq!(o.local_address(0, 1), Some(8));
-    assert_eq!(o.local_address(1, 0), Some(0x104));
+    assert_eq!(o.local_address(SectionId(0), 1), Some(8));
+    assert_eq!(o.local_address(SectionId(1), 0), Some(0x104));
     assert_eq!(o.symbols[1].n_value, 0x100);
     assert_eq!(o.symbols[2].n_value, 8);
     let unadjusted = o.assign_addresses();
     assert!(unadjusted.is_empty());
     assert_eq!(o.llvm_addresses(), [0, 24]);
-    assert_eq!(o.local_address(0, 1), Some(24 + 8));
-    assert_eq!(o.local_address(1, 0), Some(4));
+    assert_eq!(o.local_address(SectionId(0), 1), Some(24 + 8));
+    assert_eq!(o.local_address(SectionId(1), 0), Some(4));
     assert_eq!(o.symbols[2].n_value, 24 + 8);
     let dic = linkedit::decode_data_in_code(
         o.linkedit_data(LoadCommandType::DATA_IN_CODE).unwrap(),
@@ -461,14 +529,15 @@ fn retains_sections_and_moves_addresses() {
 }
 
 #[test]
-fn removed_sections_leave_undefined_symbols() {
+fn removed_sections_take_their_symbols() {
     let mut o = object(CpuType::X86_64, true, Endian::Little);
-    o.retain_sections(&[false]);
-    assert_eq!(o.symbols[0].symbol_type(), SymbolType::UNDF);
-    assert_eq!(o.symbols[0].n_sect, nlist::NO_SECT);
-    assert_eq!(o.symbols[3].n_sect, 2);
-    // The local pointer to __text names no section now.
-    assert_eq!(o.section(1).unwrap().relocations[0].symbolnum, 0);
+    // __data's references to __text and its symbols named elsewhere.
+    o.sections_mut().nth(2).unwrap().relocations.clear();
+    o.remove_sections(|id, _| id == SectionId(0)).unwrap();
+    let names: Vec<&[u8]> = o.symbols.iter().map(|s| &s.name[..]).collect();
+    assert_eq!(names, [&b"l_.str"[..], b"_g", b"_undef"]);
+    assert_eq!(o.symbols[1].n_sect, 2);
+    assert_eq!(o.symbols[0].n_sect, 3);
 }
 
 #[test]
@@ -491,13 +560,16 @@ fn arm64_pairs_and_addends() {
     ];
     let groups = reloc::fixups(CpuType::ARM64, &seg.sections[0].relocations);
     assert_eq!(groups, [0..2, 2..4, 4..5]);
-    o.retain_sections(&[true, false]);
-    let r = &o.section(0).unwrap().relocations;
+    o.remove_sections(|id, _| id == SectionId(1)).unwrap();
+    let r = &o.section(SectionId(0)).unwrap().relocations;
     // The addend is kept; the ordinal of __cstring is 3 now.
     assert_eq!(r[0].symbolnum, 3);
     assert_eq!(r[4].symbolnum, 3);
     assert_eq!(
-        reloc::fixups(CpuType::X86_64, &o.section(1).unwrap().relocations),
+        reloc::fixups(
+            CpuType::X86_64,
+            &o.section(SectionId(1)).unwrap().relocations
+        ),
         [0..1, 1..3]
     );
 }
@@ -517,7 +589,7 @@ fn unknown_encodings_are_listed() {
     assert_eq!(
         unadjusted,
         [Unadjusted {
-            section: 0,
+            section: SectionId(0),
             relocation: Some(0)
         }]
     );
@@ -616,7 +688,7 @@ fn eh_frame_pointers() {
         o.move_sections(&[0, 0x80], &[(0, 0x40), (0x40, size)])
             .is_empty()
     );
-    let moved = o.section(1).unwrap().bytes().unwrap();
+    let moved = o.section(SectionId(1)).unwrap().bytes().unwrap();
     let at = fde_at + 8;
     let pc_begin = i32::from_le_bytes(moved[at..at + 4].try_into().unwrap());
     assert_eq!(pc_begin, -0x40 - 0x40);
@@ -627,17 +699,23 @@ fn eh_frame_pointers() {
 
 #[test]
 fn rejects_what_isnt_an_object() {
-    assert_eq!(Object::parse(b"\x7fELF").unwrap_err(), ReadError::NotMachO);
+    assert_eq!(
+        Object::parse(b"\x7fELF").unwrap_err().kind,
+        turbonop_core::ErrorKind::BadMagic
+    );
     let mut o = object(CpuType::X86_64, true, Endian::Little);
     o.header.filetype = FileType::EXECUTE;
     let bytes = o.write().unwrap();
-    assert!(matches!(
-        Object::parse(&bytes),
-        Err(ReadError::Unsupported(_))
-    ));
+    assert_eq!(
+        Object::parse(&bytes).unwrap_err().kind,
+        turbonop_core::ErrorKind::Unsupported
+    );
     let mut o = object(CpuType::X86, false, Endian::Little);
     o.symbols[2].n_value = 1 << 40;
-    assert!(matches!(o.write(), Err(WriteError::TooLarge(_))));
+    assert_eq!(
+        o.write().unwrap_err().kind,
+        turbonop_core::ErrorKind::Overflow
+    );
     let o = object(CpuType::X86_64, true, Endian::Little);
     let bytes = o.write().unwrap();
     for cut in [10, 40, bytes.len() - 1] {
@@ -689,7 +767,7 @@ fn damage_gives_errors_not_panics() {
                 // A fresh layout (of alignments that don't make it huge).
                 if o.sections().all(|s| s.align <= 12) {
                     let mut fresh = o.clone();
-                    fresh.relayout();
+                    fresh.forget_layout();
                     if let Ok(out) = fresh.write() {
                         Object::parse(&out).unwrap();
                     }
@@ -706,11 +784,11 @@ fn cuts_inside_text() {
     // Remove __text's first 8 bytes: the call (at 1) and _f and ltmp0 (at
     // 0) go; the SIGNED reference (at 8) comes to 0; __data's pointer to
     // __text+4 dangles; the data-in-code entry (at 16) comes to 8.
-    let cut = o.cut(&[(0, vec![0..8])]).unwrap();
-    assert_eq!(cut.orphaned_symbols, [(0, 0), (2, 0)]);
-    assert_eq!(cut.dangling, [(2, 0)]);
+    let cut = o.cut(&[(SectionId(0), vec![0..8])]).unwrap();
+    assert_eq!(cut.orphaned_symbols, [(SymbolId(0), 0), (SymbolId(2), 0)]);
+    assert_eq!(cut.dangling, [(SectionId(2), 0)]);
     assert!(cut.unadjusted.is_empty());
-    let text = o.section(0).unwrap();
+    let text = o.section(SectionId(0)).unwrap();
     assert_eq!(text.size(), 13);
     assert_eq!(text.relocations.len(), 1);
     assert_eq!(text.relocations[0].address, 0);
@@ -721,7 +799,7 @@ fn cuts_inside_text() {
     );
     assert_eq!(o.llvm_addresses(), [0, 56, 16, 40]);
     // The reference to __data+8 still names it, from its new place.
-    assert_eq!(o.local_address(0, 0), Some(16 + 8));
+    assert_eq!(o.local_address(SectionId(0), 0), Some(16 + 8));
     assert_eq!(o.symbols[3].n_value, 16 + 8);
     // The orphans keep their old values.
     assert_eq!(o.symbols[2].n_value, 0);
@@ -731,11 +809,17 @@ fn cuts_inside_text() {
     )
     .unwrap();
     assert_eq!(dic[0].offset, 8);
-    let mut keep: Vec<bool> = vec![true; o.symbols.len()];
-    for &(k, _) in &cut.orphaned_symbols {
-        keep[k as usize] = false;
-    }
-    o.retain_symbols(&keep);
+    let orphans: Vec<SymbolId> = cut.orphaned_symbols.iter().map(|&(k, _)| k).collect();
+    // ltmp0 is still __data's SUBTRACTOR's: it can't go (the caller makes
+    // it undefined, or keeps it); _f can.
+    assert_eq!(
+        o.remove_symbols(|id, _| orphans.contains(&id)),
+        Err(EditError::SectionRefersToRemovedSymbol {
+            section: SectionId(2),
+            symbol: SymbolId(0)
+        })
+    );
+    o.remove_symbols(|id, _| id == SymbolId(2)).unwrap();
     let bytes = o.write().unwrap();
     same(&o, &Object::parse(&bytes).unwrap());
 }
@@ -744,9 +828,11 @@ fn cuts_inside_text() {
 fn cuts_inside_data_and_zerofill() {
     let mut o = object(CpuType::X86_64, true, Endian::Little);
     // __data's first 8 bytes (the local pointer) and 8 of __bss's 40.
-    let cut = o.cut(&[(2, vec![0..8]), (1, vec![32..40])]).unwrap();
+    let cut = o
+        .cut(&[(SectionId(2), vec![0..8]), (SectionId(1), vec![32..40])])
+        .unwrap();
     assert!(cut.dangling.is_empty() && cut.orphaned_symbols.is_empty());
-    let data = o.section(2).unwrap();
+    let data = o.section(SectionId(2)).unwrap();
     assert_eq!(data.size(), 16);
     // The SUBTRACTOR pair (both external) moved back 8, its bytes alone.
     assert_eq!(
@@ -756,11 +842,14 @@ fn cuts_inside_data_and_zerofill() {
             .collect::<Vec<_>>(),
         [0, 0]
     );
-    assert_eq!(o.section(1).unwrap().size(), 32);
+    assert_eq!(o.section(SectionId(1)).unwrap().size(), 32);
     // _g was at __data+8: now at __data+0.
-    assert_eq!(o.symbols[3].n_value, o.section(2).unwrap().addr);
+    assert_eq!(o.symbols[3].n_value, o.section(SectionId(2)).unwrap().addr);
     // __text's SIGNED reference to __data+8 follows it to __data+0.
-    assert_eq!(o.local_address(0, 1), Some(o.section(2).unwrap().addr));
+    assert_eq!(
+        o.local_address(SectionId(0), 1),
+        Some(o.section(SectionId(2)).unwrap().addr)
+    );
 }
 
 #[test]
@@ -769,22 +858,37 @@ fn cut_composes_with_moves() {
     // __text into __data (which only moves) and one from __data into
     // __text (after the cut) both follow.
     let mut o = object(CpuType::X86_64, true, Endian::Little);
-    let cut = o.cut(&[(0, vec![12..20])]).unwrap();
+    let cut = o.cut(&[(SectionId(0), vec![12..20])]).unwrap();
     assert!(cut.unadjusted.is_empty());
     assert!(cut.dangling.is_empty());
-    assert_eq!(o.section(0).unwrap().size(), 13);
-    assert_eq!(o.section(2).unwrap().addr, 16);
-    assert_eq!(o.local_address(0, 1), Some(16 + 8));
-    assert_eq!(o.local_address(2, 0), Some(4));
+    assert_eq!(o.section(SectionId(0)).unwrap().size(), 13);
+    assert_eq!(o.section(SectionId(2)).unwrap().addr, 16);
+    assert_eq!(o.local_address(SectionId(0), 1), Some(16 + 8));
+    assert_eq!(o.local_address(SectionId(2), 0), Some(4));
 }
 
 #[test]
 fn bad_cuts_change_nothing() {
     let mut o = object(CpuType::X86_64, true, Endian::Little);
     let before = o.write().unwrap();
-    assert_eq!(o.cut(&[(9, vec![0..1])]), Err(CutError::NoSection(9)));
-    assert_eq!(o.cut(&[(0, vec![0..4, 2..6])]), Err(CutError::BadRanges(0)));
-    assert_eq!(o.cut(&[(0, vec![20..22])]), Err(CutError::BadRanges(0)));
+    assert_eq!(
+        o.cut(&[(SectionId(9), vec![0..1])]),
+        Err(EditError::NoSuchSection {
+            section: SectionId(9)
+        })
+    );
+    assert_eq!(
+        o.cut(&[(SectionId(0), vec![0..4, 2..6])]),
+        Err(EditError::BadRanges {
+            section: SectionId(0)
+        })
+    );
+    assert_eq!(
+        o.cut(&[(SectionId(0), vec![20..22])]),
+        Err(EditError::BadRanges {
+            section: SectionId(0)
+        })
+    );
     assert_eq!(o.write().unwrap(), before);
     // Nothing to cut, nothing to move: the same.
     assert_eq!(o.cut(&[]).unwrap(), Cut::default());
@@ -825,8 +929,8 @@ fn cut_drops_hints_and_pairs() {
             true,
         )),
     });
-    let cut = o.cut(&[(0, vec![0..8])]).unwrap();
-    let r = &o.section(0).unwrap().relocations;
+    let cut = o.cut(&[(SectionId(0), vec![0..8])]).unwrap();
+    let r = &o.section(SectionId(0)).unwrap().relocations;
     assert_eq!(r.len(), 1);
     assert_eq!((r[0].kind, r[0].address), (arm64::ARM64_RELOC_BRANCH26, 4));
     assert!(cut.unadjusted.is_empty());

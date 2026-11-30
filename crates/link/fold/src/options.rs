@@ -1,0 +1,136 @@
+//! What every format's engine takes: the library's members ([`Input`]) and
+//! how to fold them ([`Options`]), one set for all three, each engine
+//! reading what applies to its format.
+
+use crate::coff::rewrite::Precomp;
+use crate::coff::rewrite::budget::MaxMembers;
+use crate::macho::DebugTypes;
+
+/// One input member: its name in the archive and its bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct Input<'a> {
+    pub name: &'a [u8],
+    pub data: &'a [u8],
+}
+
+/// Whether which members a link loads may change (`--pull`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pull {
+    /// A link gets the same code for each name as before, and no member with
+    /// side effects loads or stops loading: a group is folded only if every
+    /// definition of its symbols in the library is a unit with the same code
+    /// (COFF's environments may differ), and the member the index named for
+    /// them (its first definer) has no side effects.
+    Preserve,
+    /// Fold regardless.
+    Relaxed,
+}
+
+/// Which copies count as the same (`--fold`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fold {
+    /// None: only types are shared (if `precomp` says so).
+    None,
+    /// Copies whose identities are equal.
+    Identical,
+    /// Copies the linker could substitute for each other, by their
+    /// selection (see `docs/turbolib.md`, "`--fold`"), the survivor chosen
+    /// by the [`Pick`]: `ANY` copies of one name whatever their code;
+    /// `SAME_SIZE` and `EXACT_MATCH` ones when their sizes (and checksums)
+    /// agree, identical ones otherwise; `LARGEST` ones keeping the largest.
+    /// Only in one environment, as for `Identical`. COFF's alone.
+    SelectAny(Pick),
+}
+
+/// Which copy survives under [`Fold::SelectAny`] (`--pick`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// The first in member order, which the archive index names.
+    First,
+    /// The one whose COMDAT section is largest (the first of those).
+    Largest,
+}
+
+/// Units that reach internal-linkage symbols outside them (`--locals`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Locals {
+    /// They don't fold.
+    Keep,
+    /// They fold, with copies of what they reach (COFF's
+    /// `coff::rewrite::locals`) in the synthesized member, one for each
+    /// member a copy comes from. COFF's alone.
+    Copy,
+    /// As `Copy`, but a synthesized member holds one copy of each local
+    /// with given contents. COFF's alone.
+    Merge,
+}
+
+/// How to fold, for every format: what each engine reads of it.
+///
+/// - COFF ([`crate::coff::rewrite`]): all but `salt` and `debug_types`.
+/// - ELF ([`crate::elf`]) and Mach-O ([`crate::macho`]): `pull`, and Mach-O
+///   `salt` and `debug_types`. They fold identical copies whatever `fold`
+///   says, keep units that reach locals whatever `locals` says (turbolib
+///   refuses the others for them), and have no CodeView (`precomp`), no
+///   ODR report, and no member budget.
+#[derive(Clone, Copy, Debug)]
+pub struct Options<'a> {
+    pub pull: Pull,
+    /// Under [`Pull::Preserve`], fold groups whose first copy's member has
+    /// side effects with the weak-external technique (COFF's). Off: it
+    /// isn't safe in link.exe (see `coff::rewrite`'s notes in the code).
+    pub weak_externals: bool,
+    pub fold: Fold,
+    pub locals: Locals,
+    /// Shared CodeView types (`--precomp`, COFF's).
+    pub precomp: Precomp,
+    /// List the names whose definitions differ (`--report odr`, COFF's).
+    pub odr: bool,
+    /// A synthesized member is made only if it saves at least this many
+    /// bytes of the library, net (`--min-saving`, COFF's): what its groups
+    /// remove from the givers, at least, less everything making it adds,
+    /// at most (its own bytes and headers, the givers' new records, the
+    /// archive index's entries). The groups of one that would save less
+    /// stay where they are. Every synthesized member a link loads is a
+    /// module of the PDB, a stream of at least one block (4 KiB), so a
+    /// member that saves less than that in the library costs more in each
+    /// program's PDB than it saves. 0 makes every one, even one that makes
+    /// the library larger.
+    pub min_saving: u64,
+    /// At most this many synthesized members (`--max-members`, COFF's),
+    /// each group folded, where its own set's member isn't chosen, into
+    /// the member of a subset of its set. `None`: one member for each set.
+    pub max_members: Option<MaxMembers>,
+    /// What tells this library's anchors from another's (its file name):
+    /// part of each anchor's name (Mach-O's).
+    pub salt: &'a [u8],
+    /// How a synthesized member describes the classes its moved code names
+    /// (`--debug-types`, Mach-O's).
+    pub debug_types: DebugTypes,
+}
+
+/// The default [`Options::min_saving`]: one PDB block.
+pub const MIN_SAVING: u64 = 4096;
+
+impl Options<'_> {
+    /// Identical copies folded, nothing else asked: what an option not
+    /// named is.
+    pub const DEFAULT: Options<'static> = Options {
+        pull: Pull::Preserve,
+        weak_externals: false,
+        fold: Fold::Identical,
+        locals: Locals::Keep,
+        precomp: Precomp::None,
+        odr: false,
+        min_saving: MIN_SAVING,
+        max_members: None,
+        salt: b"",
+        debug_types: DebugTypes::Complete,
+    };
+}
+
+impl Default for Options<'_> {
+    fn default() -> Self {
+        Options::DEFAULT
+    }
+}

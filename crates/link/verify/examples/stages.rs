@@ -7,7 +7,7 @@
 //! rewritten's too; 3 compares them as `turbolib verify` does. Each prints
 //! its wall time on standard error.
 use turbonop_global_alloc as _;
-use turbonop_verify::library as v;
+use turbonop_verify::coff::library as v;
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     if a.len() != 4 {
@@ -17,7 +17,7 @@ fn main() {
     let stage: u32 = a[1].parse().unwrap();
     let o = turbonop_mmap::Mmap::open(std::path::Path::new(&a[2])).unwrap();
     let r = turbonop_mmap::Mmap::open(std::path::Path::new(&a[3])).unwrap();
-    let opts = v::Options::default();
+    let opts = turbonop_verify::Options::default();
     if stage == 0 {
         return;
     }

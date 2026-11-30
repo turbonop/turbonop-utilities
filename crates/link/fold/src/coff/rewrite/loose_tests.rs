@@ -23,7 +23,7 @@ fn object(data: &[u8]) -> Object<'_> {
     }
 }
 
-fn options(fold: Fold, locals: Locals, pull: Pull) -> Options {
+fn options(fold: Fold, locals: Locals, pull: Pull) -> Options<'static> {
     Options {
         pull,
         weak_externals: false,
@@ -33,6 +33,7 @@ fn options(fold: Fold, locals: Locals, pull: Pull) -> Options {
         locals,
         precomp: Precomp::None,
         odr: false,
+        ..Options::DEFAULT
     }
 }
 
@@ -51,7 +52,7 @@ fn loose(prefix: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
-fn run(members: &[(Vec<u8>, Vec<u8>)], o: Options) -> Output<'_> {
+fn run<'m>(members: &'m [(Vec<u8>, Vec<u8>)], o: Options<'_>) -> Output<'m> {
     let inputs: Vec<Input<'_>> = members
         .iter()
         .map(|(name, data)| Input { name, data })

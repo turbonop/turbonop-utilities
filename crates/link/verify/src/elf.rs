@@ -11,7 +11,7 @@
 //! - **Functions and data**: every symbol of `.symtab` with a size (one
 //!   per extent: aliases share it) is paired with its counterpart by its
 //!   key (its name; a local's qualified by its file and an ordinal), and
-//!   their bytes compared as for COFF (`image::bytes`): x86-64 and ARM64
+//!   their bytes compared as every format's are (`crate::bytes`): x86-64 and ARM64
 //!   PC-relative operands by what their targets name, dynamic
 //!   relocations in them by what they name, and other differing 4-byte
 //!   words read as addresses naming the same thing. Bytes outside every
@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 
 use program::{Program, Region};
 
-use crate::image::bytes::{self, Fields, Isa, Side};
+use crate::bytes::{self, Fields, Isa, Side};
 use crate::report::{Report, show};
 
 /// Whether `data` is an ELF file.

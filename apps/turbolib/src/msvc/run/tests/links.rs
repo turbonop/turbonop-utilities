@@ -4,7 +4,8 @@
 //! precompiled-types reference fails both depths.
 
 use super::*;
-use turbonop_verify::library::{self, Depth, pch};
+use turbonop_verify::Depth;
+use turbonop_verify::coff::library::{self, pch};
 
 const FOLD: &str = "--fold=identical --precomp=library";
 
@@ -108,9 +109,9 @@ fn a_broken_precompiled_types_reference_fails_both_depths() {
         library::verify(
             &plain,
             lib,
-            &library::Options {
+            &turbonop_verify::Options {
                 depth,
-                ..library::Options::default()
+                ..turbonop_verify::Options::default()
             },
         )
         .unwrap()

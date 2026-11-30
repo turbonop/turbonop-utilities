@@ -4,6 +4,8 @@
 //! format: COFF's (`turbonop-coff-object`), ELF's (`turbonop-elf-object`),
 //! and Mach-O's (`turbonop-macho-object`) `ObjectFile`s implement
 //! [`ObjectView`], and `turbonop-object-any`'s `AnyObject` is any of them.
+//! So do their models (a `&Object`, its names borrowed from the model), so
+//! that a tool takes an object read in place or one being edited alike.
 //!
 //! # Shape
 //!
@@ -115,9 +117,10 @@ pub struct ObjectSection<'data> {
     pub size: u64,
     /// Its alignment in bytes (1 if none).
     pub alignment: u64,
-    /// Where its contents are in the file, `(offset, size)`; `None` for
-    /// a section without (zero-fill).
-    pub file_range: Option<(u64, u64)>,
+    /// Its contents; `None` for a section without any in the file
+    /// (zero-fill; a COFF section with no data pointer, which an empty
+    /// section of a model also is).
+    pub contents: Option<&'data [u8]>,
     /// What it holds.
     pub kind: SectionKind,
     /// The format's own flags: COFF's `Characteristics`, ELF's `sh_flags`,
@@ -266,9 +269,6 @@ pub struct Group<'data> {
 
 /// What every relocatable object's reader offers alike.
 pub trait ObjectView<'data> {
-    /// The file's bytes.
-    fn data(&self) -> &'data [u8];
-
     /// Its format.
     fn format(&self) -> ObjectFormat;
 

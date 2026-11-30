@@ -23,7 +23,8 @@ use crate::settings::{self, Fold, Inject, Locals, Verify};
 
 /// The engine's members, folded: each item to write, in order.
 fn fold_elf(r: &Run<'_>, plan: &Plan) -> (Vec<Item>, String) {
-    use turbonop_fold::elf::{self, Input, Options, Pull};
+    use turbonop_fold::elf;
+    use turbonop_fold::{Input, Options, Pull};
     let inputs: Vec<Input<'_>> = plan
         .members
         .iter()
@@ -37,8 +38,9 @@ fn fold_elf(r: &Run<'_>, plan: &Plan) -> (Vec<Item>, String) {
             settings::Pull::Preserve => Pull::Preserve,
             settings::Pull::Relaxed => Pull::Relaxed,
         },
+        ..Options::DEFAULT
     };
-    let (outs, report) = elf::fold_parts(&inputs, &options, &|_, _| None);
+    let (outs, report) = turbonop_fold::fold::<turbonop_fold::Elf>(&inputs, &options);
     let archiver = r.archiver();
     let mut items = Vec::with_capacity(outs.len());
     for o in outs {
@@ -98,7 +100,8 @@ fn fold_elf(r: &Run<'_>, plan: &Plan) -> (Vec<Item>, String) {
 }
 
 fn fold_macho(r: &Run<'_>, output: &str, plan: &Plan) -> (Vec<Item>, String) {
-    use turbonop_fold::macho::{self, DebugTypes, Input, Options, Pull};
+    use turbonop_fold::macho::DebugTypes;
+    use turbonop_fold::{Input, Options, Pull};
     let inputs: Vec<Input<'_>> = plan
         .members
         .iter()
@@ -118,8 +121,9 @@ fn fold_macho(r: &Run<'_>, output: &str, plan: &Plan) -> (Vec<Item>, String) {
             settings::DebugTypes::Complete => DebugTypes::Complete,
             settings::DebugTypes::Shared => DebugTypes::Shared,
         },
+        ..Options::DEFAULT
     };
-    let (outs, report) = macho::fold(&inputs, &options);
+    let (outs, report) = turbonop_fold::fold::<turbonop_fold::MachO>(&inputs, &options);
     let mut items = Vec::with_capacity(outs.len());
     for o in outs {
         let item = match (o.input.map(|i| plan.members[i].clone()), o.data) {
@@ -169,8 +173,8 @@ fn synthesized(r: &Run<'_>, plan: &Plan, name: Vec<u8>, data: Vec<u8>) -> Item {
 }
 
 /// The self-check's options: the modes folding used.
-fn verify_options(s: &settings::Settings) -> turbonop_verify::library::Options {
-    use turbonop_verify::library as v;
+fn verify_options(s: &settings::Settings) -> turbonop_verify::Options {
+    use turbonop_verify as v;
     v::Options {
         pull: match s.pull {
             settings::Pull::Preserve => v::Pull::Preserve,
@@ -303,7 +307,7 @@ pub fn fold(r: &mut Run<'_>, output: &str, plan: Plan) -> Result<Plan, Fatal> {
             let options = verify_options(&s);
             let checked = match format {
                 settings::Format::MachO => {
-                    turbonop_verify::macho::verify(&original, &new, &options)
+                    turbonop_verify::macho::library::verify(&original, &new, &options)
                 }
                 // (Not COFF: the format is ELF's or Mach-O's, above.)
                 settings::Format::Elf | settings::Format::Coff => {

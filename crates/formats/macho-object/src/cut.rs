@@ -5,11 +5,12 @@
 use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::fmt;
 use core::ops::Range;
 
 use crate::reloc::{self, AddressRule};
-use crate::{Contents, Object, Relocation, Unadjusted, ehframe, write};
+use crate::{
+    Contents, EditError, Object, Relocation, SectionId, SymbolId, Unadjusted, ehframe, write,
+};
 use turbonop_macho::CpuType;
 use turbonop_macho::relocation::{arm64, generic, x86_64};
 
@@ -21,39 +22,19 @@ pub struct Cut {
     /// makes them undefined); and the address the removed range's start
     /// has now (where the symbol would be if it were kept at the cut, as
     /// arm64's section-start labels, `ltmp0` and on, are by LLVM).
-    pub orphaned_symbols: Vec<(u32, u64)>,
+    pub orphaned_symbols: Vec<(SymbolId, u64)>,
     /// Relocations whose encoded target (or scattered `r_value`) was in a
-    /// removed range: left as they were, as (section index, relocation
-    /// index after the cut).
-    pub dangling: Vec<(usize, usize)>,
+    /// removed range: left as they were, as (section, relocation index
+    /// after the cut).
+    pub dangling: Vec<(SectionId, usize)>,
     /// Relocations (and `__eh_frame` sections) whose bytes it couldn't
     /// rewrite though something they involve moved.
     pub unadjusted: Vec<Unadjusted>,
-    /// Sections (by index) where bytes after a cut moved back by other
-    /// than a multiple of the section's alignment: what follows may have
-    /// lost its alignment (cut only moves bytes; it doesn't pad).
-    pub misaligned: Vec<usize>,
+    /// Sections where bytes after a cut moved back by other than a
+    /// multiple of the section's alignment: what follows may have lost its
+    /// alignment (cut only moves bytes; it doesn't pad).
+    pub misaligned: Vec<SectionId>,
 }
-
-/// Why [`Object::cut`] refused the ranges it was given (nothing changed).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CutError {
-    /// A section index past the last section.
-    NoSection(usize),
-    /// A section's ranges overlap, or one runs past its end.
-    BadRanges(usize),
-}
-
-impl fmt::Display for CutError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            CutError::NoSection(i) => write!(f, "no section {i}"),
-            CutError::BadRanges(i) => write!(f, "section {i}'s ranges overlap or pass its end"),
-        }
-    }
-}
-
-impl core::error::Error for CutError {}
 
 /// A section offset after the section's cuts (`None`: in a removed
 /// range). Offsets before the section or past its end move as its start
@@ -215,7 +196,7 @@ pub(crate) fn remap(
         for r in ranges {
             removed_before += r.end - r.start;
             if r.end < old[i].1 && !removed_before.is_multiple_of(alignment) {
-                out.misaligned.push(i);
+                out.misaligned.push(SectionId(i as u32));
                 break;
             }
         }
@@ -402,9 +383,9 @@ pub(crate) fn remap(
             match result {
                 Ok(0) => {}
                 Ok(d) => edits.push((first.address, last.length, d)),
-                Err(Problem::Dangling) => out.dangling.push((i, index)),
+                Err(Problem::Dangling) => out.dangling.push((SectionId(i as u32), index)),
                 Err(Problem::Unknown) => out.unadjusted.push(Unadjusted {
-                    section: i,
+                    section: SectionId(i as u32),
                     relocation: Some(index),
                 }),
             }
@@ -415,7 +396,7 @@ pub(crate) fn remap(
             let covered: BTreeSet<u32> = s.relocations.iter().map(|r| r.address).collect();
             match bytes.and_then(|b| ehframe::pointers(b, wide, endian).map(|p| (b, p))) {
                 None if bytes.is_some() => out.unadjusted.push(Unadjusted {
-                    section: i,
+                    section: SectionId(i as u32),
                     relocation: None,
                 }),
                 None => {}
@@ -475,7 +456,7 @@ pub(crate) fn remap(
                     }
                     if !ok {
                         out.unadjusted.push(Unadjusted {
-                            section: i,
+                            section: SectionId(i as u32),
                             relocation: None,
                         });
                     }
@@ -490,7 +471,7 @@ pub(crate) fn remap(
                 for (at, length, d) in edits {
                     if !reloc::add_at(v, at, length, d, endian) {
                         out.unadjusted.push(Unadjusted {
-                            section: i,
+                            section: SectionId(i as u32),
                             relocation: None,
                         });
                     }
@@ -535,7 +516,7 @@ pub(crate) fn remap(
                     .map(|r| r.end - r.start)
                     .sum();
                 let at = new[t].wrapping_add(start.wrapping_sub(before));
-                out.orphaned_symbols.push((k as u32, at));
+                out.orphaned_symbols.push((SymbolId(k as u32), at));
             }
         }
     }
@@ -548,12 +529,14 @@ pub(crate) fn remap(
 /// empty ones dropped.
 pub(crate) fn gather(
     o: &Object<'_>,
-    cuts: &[(usize, Vec<Range<u64>>)],
-) -> Result<Vec<Vec<Range<u64>>>, CutError> {
+    cuts: &[(SectionId, Vec<Range<u64>>)],
+) -> Result<Vec<Vec<Range<u64>>>, EditError> {
     let sizes: Vec<u64> = o.sections().map(crate::Section::size).collect();
     let mut per = vec![Vec::new(); sizes.len()];
     for (i, ranges) in cuts {
-        let slot = per.get_mut(*i).ok_or(CutError::NoSection(*i))?;
+        let slot = per
+            .get_mut(i.index())
+            .ok_or(EditError::NoSuchSection { section: *i })?;
         slot.extend(ranges.iter().filter(|r| r.start < r.end).cloned());
     }
     for (i, ranges) in per.iter_mut().enumerate() {
@@ -561,7 +544,9 @@ pub(crate) fn gather(
         if ranges.windows(2).any(|w| w[0].end > w[1].start)
             || ranges.last().is_some_and(|r| r.end > sizes[i])
         {
-            return Err(CutError::BadRanges(i));
+            return Err(EditError::BadRanges {
+                section: SectionId(i as u32),
+            });
         }
     }
     Ok(per)

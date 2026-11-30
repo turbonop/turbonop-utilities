@@ -15,6 +15,9 @@
 //!
 //! Files are checked in parallel, the largest first.
 
+// (Section indexes: an object has at most 255 sections, `n_sect`'s.)
+#![allow(clippy::cast_possible_truncation)]
+
 use turbonop_global_alloc as _;
 
 use std::collections::BTreeMap;
@@ -22,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use turbonop_archive::Archive;
-use turbonop_macho_object::{Command, Contents, Endian, Object, reloc};
+use turbonop_macho_object::{Command, Contents, Endian, Object, SectionId, reloc};
 
 fn find(path: &Path, explicit: bool, out: &mut Vec<PathBuf>) {
     if path.is_dir() {
@@ -197,8 +200,11 @@ fn check_object(name: &str, data: &[u8], r: &mut Report) {
             "a section not at LLVM's address".into(),
             format!(
                 "{name}: section {i} ({}) at {:#x}, LLVM's {:#x}",
-                String::from_utf8_lossy(o.section(i).map_or(&b""[..], |s| s.name())),
-                o.section(i).map_or(0, |s| s.addr),
+                String::from_utf8_lossy(
+                    o.section(SectionId(i as u32))
+                        .map_or(&b""[..], |s| s.name())
+                ),
+                o.section(SectionId(i as u32)).map_or(0, |s| s.addr),
                 addresses[i]
             ),
         ));
@@ -207,7 +213,7 @@ fn check_object(name: &str, data: &[u8], r: &mut Report) {
     locals(name, &o, r);
     moves(name, &o, data, r);
     let mut fresh = o.clone();
-    fresh.relayout();
+    fresh.forget_layout();
     let out = match fresh.write() {
         Ok(out) => out,
         Err(e) => {
@@ -322,10 +328,10 @@ fn locals(name: &str, o: &Object<'_>, r: &mut Report) {
             if !reloc::names_section(cputype, rel) {
                 continue;
             }
-            match o.local_address(i, k) {
+            match o.local_address(SectionId(i as u32), k) {
                 Some(a) => {
                     r.local_decoded += 1;
-                    let t = o.section(rel.symbolnum as usize - 1);
+                    let t = o.section(SectionId(rel.symbolnum - 1));
                     if t.is_some_and(|t| a >= t.addr && a <= t.addr + t.size()) {
                         r.local_in_target += 1;
                     } else {
@@ -367,7 +373,7 @@ fn moves(name: &str, o: &Object<'_>, data: &[u8], r: &mut Report) {
         .enumerate()
         .map(|(i, s)| {
             (0..s.relocations.len())
-                .map(|k| o.local_address(i, k))
+                .map(|k| o.local_address(SectionId(i as u32), k))
                 .collect()
         })
         .collect();
@@ -377,7 +383,7 @@ fn moves(name: &str, o: &Object<'_>, data: &[u8], r: &mut Report) {
             if let Some(a) = before[i][k] {
                 let t = rel.symbolnum as usize - 1;
                 let want = a.wrapping_add(new[t].wrapping_sub(old[t].0));
-                if moved.local_address(i, k) != Some(want) {
+                if moved.local_address(SectionId(i as u32), k) != Some(want) {
                     r.failures.push((
                         "a local address not moved with its target".into(),
                         format!("{name}: section {i} relocation {k}"),
@@ -390,9 +396,9 @@ fn moves(name: &str, o: &Object<'_>, data: &[u8], r: &mut Report) {
     let now: Vec<(u64, u64)> = moved.sections().map(|s| (s.addr, s.size())).collect();
     moved.move_sections(&back, &now);
     let mut fresh = o.clone();
-    fresh.relayout();
+    fresh.forget_layout();
     let mut moved_fresh = moved.clone();
-    moved_fresh.relayout();
+    moved_fresh.forget_layout();
     match (moved_fresh.write(), fresh.write()) {
         (Ok(a), Ok(b)) if a == b && unadjusted.is_empty() => r.moved_back += 1,
         (Ok(a), Ok(b)) if a == b => r.failures.push((

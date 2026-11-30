@@ -449,8 +449,8 @@ In this order:
    - CodeView's CPU for each machine (`CV_CFL_*`) is mapped in moduledef
      and the linker (five places), which formats can't take from
      `turbonop-codeview`.
-   - Dialects and formats peers everywhere (fold's and verify's COFF are
-     their top level beside `elf/` and `macho/`).
+   - Dialects and formats peers everywhere: fold's and verify's are since
+     step 6 (`coff/` beside `elf/` and `macho/`).
 4. **Readers alike.** Done (2026-11-29): one shape, each shared crate
    documenting it. `parse(data) -> Result<Self>`; the section table (and
    ELF's program headers, Mach-O's load commands and segments) decoded
@@ -593,16 +593,143 @@ In this order:
      beyond it: COFF's weak externals' search kind (`lib.exe` lists an
      alias's), ELF's extended-index symbols and GCC's LTO symbol table,
      ELF machines' mapping symbols; WebAssembly objects and bitcode on it
-     (their symbols aren't by section). The models aren't on it (step 6).
+     (their symbols aren't by section). (The models are on it since step
+     6.)
    - The object view's section kinds are its formats' flags read (code,
      data, read-only data, zero-fill, debug, linker information,
      metadata), not what each section's name says beyond them.
-6. **Models alike.** One edit rule (a removed section that a kept symbol
-   needs: COFF refuses, ELF makes the symbol undefined), one error
-   model, typed ids; then one fold driver over the `Object` traits
-   (fold's three are 10.3k, 2.7k, and 5.1k lines, with `Pull`, `Input`,
-   `Options` three times), and COFF's fold units found once. Then the
-   image models.
+6. **Models alike.** Done (2026-11-29) for the object models, and fold's
+   driver begun. One edit rule in COFF's, ELF's, and Mach-O's models, each
+   crate's `edit` module saying it: a removed section takes with it the
+   symbols defined in it and its relocations (ELF: its relocation sections,
+   whatever the caller says of them; Mach-O: its data-in-code entries and
+   optimization hints); something that stays never refers to something that
+   goes, or the edit is refused (`EditError`) and the object is unchanged
+   (a kept symbol of a removed section, a relocation or ELF group signature
+   naming a removed symbol, an `sh_link`/`sh_info` or a Mach-O local
+   relocation naming a removed section, a section of a removed ELF group,
+   a Mach-O indirect symbol naming a removed symbol); a group loses its
+   removed members. COFF's rule won: ELF made a kept symbol of a removed
+   section undefined (its `shndx` alone) and pointed relocations and group
+   signatures of removed symbols at symbol 0, set links to removed sections
+   to 0, and kept a removed section's relocation sections (`sh_info` 0);
+   Mach-O made such symbols undefined, set local relocations of removed
+   sections to `R_ABS`, external ones of removed symbols to symbol 0, and
+   their indirect entries to `INDIRECT_SYMBOL_LOCAL`. No caller relied on
+   the rewriting: fold makes moved names undefined first in every format
+   (COFF's weak externals, ELF's weak references, Mach-O's `N_WEAK_REF`s)
+   and removes only locals nothing kept names; only the models' own tests
+   and Mach-O's `remove_section` example used it (they remove the symbols
+   with their sections now, or show the refusal). The operations and their
+   names are COFF's in all three: `retain` (by section and symbol),
+   `remove_sections` (with their symbols), `remove_symbols`,
+   `reorder_symbols` (ELF's anchors-first and Mach-O's `move_last` and
+   `sort_symbols` on it; COFF has it too), each giving a `Renumbering`
+   (`section(old)`, `symbol(old)`); `forget_layout` (ELF's and Mach-O's
+   `relayout`). ELF's relocations are renumbered in place, as before, and
+   put back if one names a removed symbol (no extra pass over them).
+   Typed ids in every model's API: `SectionId` and `SymbolId` (`index()`;
+   `SectionId::number()`, the number the format's symbols use, and
+   `from_number`): COFF's as they were, ELF's section header and symbol
+   table indexes (section 0 and symbol 0 always stay), Mach-O's sections in
+   file order (their ordinals one more); `reloc_symbol`, `symtab`,
+   `Group::members`, `Symbol::section`, Mach-O's `section`, `local_address`,
+   `cut` and its `Cut` and `Unadjusted` are typed. Raw fields (`shndx`,
+   `n_sect`, `symbolnum`, `link`, `info`) stay the format's numbers. One
+   error model: reading and writing fail with `turbonop_core::Error` (its
+   kind, offset, and what), as COFF's model and every reader since step 4
+   (ELF's and Mach-O's `ReadError` and `WriteError` gone: `NotElf` and
+   `NotMachO` are `BadMagic`, `TooLarge` `Overflow`, `BadReference`
+   `Malformed`; an error's text is `what: kind at offset`, which the
+   round-trip examples' unread-object lines show), and editing with each
+   crate's `EditError`, kinds with the offending ids (Mach-O's `CutError`
+   is its `NoSuchSection` and `BadRanges`).
+   The models are on the object view: `&Object` implements
+   `turbonop_object::ObjectView` in each crate (names borrowed from the
+   model), so a tool takes an object read in place or one being edited
+   alike; each crate's two views share one mapping. The view's `data` went
+   (a model has no file bytes once edited; nothing used it) and a section's
+   `file_range` is its `contents`. object-any's tests check every model of
+   testdata's objects against its file's view (sections, contents, symbols,
+   relocations, groups; an ELF model's decoded tables hold no bytes).
+   Fold's and verify's formats are peers: `turbonop_fold::coff` (`rewrite`,
+   `member`, `analyze`) beside `elf` and `macho`; `turbonop_verify::coff`
+   (`library`, `image`, `pdb`), `elf` (`library`, `program`), and `macho`
+   (`library`, `image`, which was `macho_image`), with what they share at
+   the top (verify's byte comparison, `bytes`, which was COFF's
+   `image::bytes`; its `Options`, `Pull`, `Fold`, `Depth`, which were COFF's
+   library's). One `Input`, `Pull`, and `Options` for fold's three engines
+   (`turbonop_fold::{Input, Pull, Options}`, with `Fold`, `Pick`, `Locals`,
+   `MIN_SAVING`; `Options` holds what any engine reads, each documented as
+   reading its own, and `Options::DEFAULT`), and one driver:
+   `turbonop_fold::fold::<E>` over a format's `Engine` (`Coff`, `Elf`,
+   `MachO`), which turbolib's `lib` and `ar` personalities call. The engines
+   behind it: COFF's 9,776 lines to 9,685, ELF's 2,713 to 2,698, Mach-O's
+   5,086 to 5,083 (outside tests), and 207 shared.
+   Nothing folded changed: turbolib old (c479e7d1) and new made the same
+   libraries, byte for byte, with the same output text and exit codes, of
+   MSVC 14.52's 477 libraries (every architecture) under `--compact`,
+   `--compact --verify=links`, and `--fold=select-any --locals=merge`
+   (1,431 runs), and of tlcorpus's 530 ELF libraries (build-clang,
+   build-gcc) and 160 Mach-O archives (`llvm-ar`, `libtool`, universal), by
+   the builds' own archiver commands, under `--fold=identical` with
+   `verify=full` and `verify=links` and `--strict` (every self-check
+   passed). The round-trip examples gave the same summaries (COFF: testdata
+   and MSVC's libraries, 93,922 objects; ELF: testdata and the two builds'
+   libraries, 11,770 objects, with `-relayout`; Mach-O: testdata and the
+   corpus's archives and objects, 5,732), but the order of COFF's parallel
+   `e.g.` lines; hexcavator old and new gave byte-identical stdout,
+   stderr, and exit codes over testdata's 277 objects and archives (info,
+   dump with each of its views, size, ltcg: 2,216 runs). Folding took the
+   same time: `perflib.py single` (median of 5, `--fold=identical
+   --precomp=library`), `clangSema.lib` 2.22 s to 2.23 s wall with 8
+   threads (7.05 s to 6.94 s user), 9.49 s to 9.34 s with one,
+   `LLVMCore.lib` 0.68 s to 0.67 s and 2.76 s to 2.73 s; against
+   `lib.exe`'s 2.39 s and 0.56 s. ELF's `libclangSema.a` with one thread
+   (`--stats`, three runs each) 12.5-13.0 s before, 12.4-12.6 s after, its
+   fold phase 10.3-10.5 s in both; Mach-O's `libLLVMCore.a` 2.57 s to
+   2.62 s with every thread, 8.44 s to 8.49 s with one (within the WSL
+   machine's noise). `cargo xtask test`: 155 binaries, 2,280 passed (six
+   new), 8 ignored.
+   Left:
+   - **One engine behind the driver.** The phases are alike in the three
+     (read every member on every core, its units hashed; group by
+     identity; decide; lay out synthesized members by the set of givers and
+     environment; rewrite givers and synthesize on every core), and ELF's
+     and Mach-O's deciders are near copies ("follows the ELF engine"):
+     every definition of a unit's names a copy of it, the first definer
+     without side effects under `preserve`, and a fixpoint over the names a
+     unit calls that its member keeps. They differ in what would change
+     outputs if merged: ELF hashes units in shards only where a key repeats
+     and abandons the fold on any member's failure, Mach-O keeps a failing
+     giver whole and drops only synthesized members' failures; Mach-O
+     orders synthesized members by givers then first unit and salts its
+     anchors, ELF by first unit; Mach-O's fixpoint also drops a group left
+     with copies in one member. A shared `Unit` (key, hash, names, the
+     names it calls, why it stays) and `decide`/`lay_out` over it, with
+     each engine's order and failure rule as parameters, is the next step;
+     COFF's decider (selection, select-any, locals, side tables, the member
+     budget, precompiled types) stays its own above it. Each engine's
+     `Output` and `Report` are still three: one `Output` of members as
+     parts (COFF's skeleton with holes and ELF's `Written` are the same
+     thing; Mach-O's are whole bytes) and one `Report` (ELF's and Mach-O's
+     are nearly one) come with it.
+   - **COFF's fold units are still found twice**: `coff::member` (on the
+     zero-copy `ObjectFile`, for `turbolib analyze`) and
+     `coff::rewrite::units` (on the model, for folding). They differ:
+     `member` analyzes members with sections it doesn't know (`units`
+     passes them through), keeps `NODUPLICATES` and `NEWEST` leaders as
+     units, keys environments by machine, `@feat.00`, and
+     `/FAILIFMISMATCH` alone (`units` also by the other `@` markers,
+     `S_COMPILE3`, and a `/Zi` type server), and hashes identities without
+     the COMDAT checksum and with symbols named otherwise; so `analyze`'s
+     estimates aren't of the units `rewrite` folds. One finder (`units`,
+     `analyze` reading members as models) changes `turbolib analyze`'s
+     numbers, and its speed (a model per member): to measure.
+   - The models' raw fields (`shndx`, `n_sect`, `symbolnum`, ELF's
+     `link`/`info`) are numbers beside typed accessors; Mach-O's
+     `move_sections` and the fold engines' internal indexes are `usize`.
+   - Then the image models.
 7. **Archives over objects.** `turbonop-archive` generic over the
    `Object` traits, as above; ARM64EC's name mangling to the COFF family;
    bitcode's own small archive reader (added in #127 so that bitcode no

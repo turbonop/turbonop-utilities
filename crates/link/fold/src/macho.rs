@@ -123,10 +123,12 @@ use turbonop_macho::{
     CpuType, FileType, LoadCommandType, SectionType, SymbolType, header_flags, nlist,
 };
 use turbonop_macho_object::{
-    Command, Contents, Header, Object, Relocation, Section, Segment, Symbol, name_field, reloc,
+    Command, Contents, Header, Object, Relocation, Section, SectionId, Segment, Symbol, SymbolId,
+    name_field, reloc,
 };
 
 use crate::hash::H128;
+use crate::{Input, Options, Pull};
 
 use turbonop_macho::nlist::{N_ALT_ENTRY, N_WEAK_DEF, N_WEAK_REF};
 /// The prefix of anchors' names: `~` sorts after the names compilers make
@@ -137,25 +139,6 @@ pub const ANCHOR_PREFIX: &[u8] = b"~turbolib.anchor.";
 /// The local label of an alignment gap between a synthesized member's
 /// units (an atom of its own).
 pub const PAD: &[u8] = b"l_turbolib.pad";
-
-/// `--pull`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pull {
-    /// Fold no unit whose first definer has side effects.
-    Preserve,
-    /// Fold regardless.
-    Relaxed,
-}
-
-/// How to fold.
-#[derive(Clone, Copy, Debug)]
-pub struct Options<'a> {
-    pub pull: Pull,
-    /// What tells this library's anchors from another's (its file name):
-    /// part of each anchor's name.
-    pub salt: &'a [u8],
-    pub debug_types: DebugTypes,
-}
 
 /// `--debug-types`: how a synthesized member describes the classes its
 /// moved code names (and those it is a member of).
@@ -170,13 +153,6 @@ pub enum DebugTypes {
     /// than half, but dsymutil may then keep another unit's version of a
     /// class (see the plan's 7.6).
     Shared,
-}
-
-/// A member of the library.
-#[derive(Clone, Copy, Debug)]
-pub struct Input<'a> {
-    pub name: &'a [u8],
-    pub data: &'a [u8],
 }
 
 /// A member of the library written.
@@ -1853,7 +1829,9 @@ fn build_synth(
         let u = &parsed[m].units[k];
         let mut here = Vec::with_capacity(u.atoms.len());
         for (ai, atom) in u.atoms.iter().enumerate() {
-            let src = o.section(atom.section).ok_or("no section")?;
+            let src = o
+                .section(SectionId(atom.section as u32))
+                .ok_or("no section")?;
             let key = (src.segname, src.sectname, src.flags);
             let si = match key_of.iter().position(|k| *k == key) {
                 Some(i) => i,
@@ -1916,7 +1894,9 @@ fn build_synth(
             let p = &placed[pi];
             let o = parsed[p.member].obj.as_ref().ok_or("no object")?;
             let atom = &parsed[p.member].units[p.unit].atoms[p.atom];
-            let src = o.section(atom.section).ok_or("no section")?;
+            let src = o
+                .section(SectionId(atom.section as u32))
+                .ok_or("no section")?;
             for &yi in &atom.symbols {
                 let y = &o.symbols[yi as usize];
                 let off = y.n_value.wrapping_sub(src.addr) - atom.range.start + p.offset;
@@ -1961,7 +1941,9 @@ fn build_synth(
         for &pi in &unit_placed[ui] {
             let p = &placed[pi];
             let atom = &u.atoms[p.atom];
-            let src = o.section(atom.section).ok_or("no section")?;
+            let src = o
+                .section(SectionId(atom.section as u32))
+                .ok_or("no section")?;
             for &ri in &atom.relocations {
                 let mut r = src.relocations[ri];
                 r.address = u32::try_from(u64::from(r.address) - atom.range.start + p.offset)
@@ -1990,9 +1972,13 @@ fn build_synth(
             }
         }
         let main = u.main();
-        let src = o.section(main.section).ok_or("no section")?;
+        let src = o
+            .section(SectionId(main.section as u32))
+            .ok_or("no section")?;
         if let Some(ui_sec) = parsed[m].unwind_section {
-            let us = o.section(ui_sec).ok_or("no unwind section")?;
+            let us = o
+                .section(SectionId(ui_sec as u32))
+                .ok_or("no unwind section")?;
             let b = us.bytes().unwrap_or(&[]);
             for &(e, lsda) in &u.unwind {
                 let e = e as usize;
@@ -2018,7 +2004,7 @@ fn build_synth(
         if let Some(ei) = parsed[m].eh_section
             && !u.fdes.is_empty()
         {
-            let es = o.section(ei).ok_or("no __eh_frame")?;
+            let es = o.section(SectionId(ei as u32)).ok_or("no __eh_frame")?;
             eh_template.get_or_insert((es.align, es.flags));
             let b = es.bytes().unwrap_or(&[]);
             for f in &u.fdes {
@@ -2085,12 +2071,12 @@ fn build_synth(
     } else {
         let us = parsed[m0]
             .unwind_section
-            .and_then(|ui| base.section(ui))
+            .and_then(|ui| base.section(SectionId(ui as u32)))
             .or_else(|| {
                 s.units.iter().find_map(|&(m, _)| {
                     parsed[m]
                         .unwind_section
-                        .and_then(|ui| parsed[m].obj.as_ref()?.section(ui))
+                        .and_then(|ui| parsed[m].obj.as_ref()?.section(SectionId(ui as u32)))
                 })
             })
             .ok_or("no unwind section to copy")?;
@@ -2349,7 +2335,7 @@ fn build_synth(
         name_to.get(y.name.as_ref()).is_some_and(|&t| t != i)
     });
     obj.update_dysymtab();
-    obj.relayout();
+    obj.forget_layout();
     obj.write().map(|b| (b, stats)).map_err(|e| e.to_string())
 }
 
@@ -2362,16 +2348,9 @@ fn move_last(o: &mut Object<'_>, late: impl Fn(&Symbol<'_>) -> bool) {
     if order.iter().enumerate().all(|(n, &i)| n == i) {
         return;
     }
-    let mut map = vec![None; order.len()];
-    for (new, &old) in order.iter().enumerate() {
-        map[old] = Some(new as u32);
-    }
-    let mut slots: Vec<Option<Symbol<'_>>> = core::mem::take(&mut o.symbols)
-        .into_iter()
-        .map(Some)
-        .collect();
-    o.symbols = order.iter().filter_map(|&i| slots[i].take()).collect();
-    o.renumber_symbols(&map);
+    let order: Vec<SymbolId> = order.into_iter().map(|i| SymbolId(i as u32)).collect();
+    o.reorder_symbols(&order)
+        .expect("a sort is an order of the symbols");
 }
 
 /// Member `p` without its units `gone`, referring to the synthesized
@@ -2398,7 +2377,7 @@ fn rewrite_giver(
         .iter()
         .flat_map(|&k| p.units[k].atoms.iter())
         .map(|u| {
-            let a = o.section(u.section).map_or(0, |s| s.addr);
+            let a = o.section(SectionId(u.section as u32)).map_or(0, |s| s.addr);
             (
                 u.section,
                 u.range.clone(),
@@ -2436,7 +2415,9 @@ fn rewrite_giver(
     let mut gone_info: BTreeSet<u32> = BTreeSet::new();
     let nsec = o.section_count();
     for si in 0..nsec {
-        let Some(s) = o.section(si) else { continue };
+        let Some(s) = o.section(SectionId(si as u32)) else {
+            continue;
+        };
         if s.segment_name() != b"__DWARF" || s.name() == b"__debug_line" {
             // (The line program is encoded again below, without the rows
             // of what goes.)
@@ -2522,6 +2503,10 @@ fn rewrite_giver(
     let mut pruned = None;
     let mut supplies = None;
     let old: Vec<(u64, u64)> = o.sections().map(|s| (s.addr, s.size())).collect();
+    let cuts: Vec<(SectionId, Vec<Range<u64>>)> = cuts
+        .into_iter()
+        .map(|(s, v)| (SectionId(s as u32), v))
+        .collect();
     let cut = o.cut(&cuts).map_err(|e| e.to_string())?;
     if !cut.dangling.is_empty() {
         return Err("a relocation still reaches what was cut".into());
@@ -2532,7 +2517,7 @@ fn rewrite_giver(
     if let Some(plan) = plan {
         let mut per = vec![Vec::new(); old.len()];
         for (s, v) in &cuts {
-            per[*s].clone_from(v);
+            per[s.index()].clone_from(v);
         }
         let map = adjust::AddressMap {
             old,
@@ -2562,12 +2547,12 @@ fn rewrite_giver(
     // go; the anchors are added.
     let mut keep = vec![true; o.symbols.len()];
     for &(i, now) in &cut.orphaned_symbols {
-        let y = &mut o.symbols[i as usize];
+        let y = &mut o.symbols[i.index()];
         if section_label(y) {
             y.n_value = now;
             continue;
         }
-        if !gone_syms.contains(&i) {
+        if !gone_syms.contains(&i.0) {
             return Err("a symbol in a cut range outside the units".into());
         }
         if y.is_external() {
@@ -2576,10 +2561,11 @@ fn rewrite_giver(
             y.n_value = 0;
             y.n_desc = N_WEAK_REF;
         } else {
-            keep[i as usize] = false;
+            keep[i.index()] = false;
         }
     }
-    o.retain_symbols(&keep);
+    o.remove_symbols(|id, _| !keep[id.index()])
+        .map_err(|e| e.to_string())?;
     for &a in anchors {
         o.symbols.push(Symbol {
             name: Cow::Owned(synth[a].anchor.clone()),
@@ -2600,7 +2586,7 @@ fn rewrite_giver(
         .collect();
     move_last(&mut o, |y| moved.contains(y.name.as_ref()));
     o.update_dysymtab();
-    o.relayout();
+    o.forget_layout();
     let data = o.write().map_err(|e| e.to_string())?;
     Ok((data, tomb, removed, pruned, supplies))
 }

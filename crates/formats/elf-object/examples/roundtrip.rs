@@ -134,7 +134,7 @@ fn check_object(name: &str, data: &[u8], relayout: bool, r: &mut Report) {
     }
     if relayout {
         let mut fresh = o.clone();
-        fresh.relayout();
+        fresh.forget_layout();
         match fresh.write() {
             Ok(out) => match Object::parse(&out) {
                 Ok(back) => match same_model(&o, &back) {

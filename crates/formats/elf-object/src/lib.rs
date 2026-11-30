@@ -25,14 +25,18 @@
 //! table's order and its shared suffixes (which GNU `as` and LLVM's
 //! assembler each make in their own way) survive. Otherwise the writer
 //! lays the object out afresh: the header, the sections in file order,
-//! each at its alignment, then the section headers ([`Object::relayout`]).
+//! each at its alignment, then the section headers ([`Object::forget_layout`]).
 //!
-//! Edits ([`Object::retain_sections`], [`Object::retain_symbols`]) renumber
-//! every reference the model holds: section links and infos, groups'
-//! members, symbols' sections, relocations' symbols. What they can't see:
-//! references inside bytes (`.debug_*` sections name their sections only
-//! through relocations, which are renumbered; `.ARM.exidx` and the like
-//! name theirs through `sh_link`, which is too).
+//! Sections and symbols are numbered by [`SectionId`] (the section header
+//! index) and [`SymbolId`] (the symbol table index). Edits
+//! ([`Object::retain`], [`Object::remove_sections`],
+//! [`Object::remove_symbols`], [`Object::reorder_symbols`]) renumber every
+//! reference the model holds, and refuse to leave one to something removed
+//! ([`EditError`]), as the COFF and Mach-O models' do: see [`edit`].
+//!
+//! Errors are `turbonop_core::Error`s (what was read or written, how it
+//! failed, and where), as every reader's: [`Object::parse`] and the writers
+//! give a `Result`, a lookup an `Option`.
 //!
 //! # Provenance
 //!
@@ -54,6 +58,7 @@ use turbonop_global_alloc as _;
 
 extern crate alloc;
 
+pub mod edit;
 mod object_file;
 mod read;
 mod relocs;
@@ -62,18 +67,19 @@ mod write;
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
-use core::fmt;
 
+pub use edit::{EditError, Renumbering, SectionId, SymbolId};
 pub use object_file::{OBJECT_BASE, ObjectFile};
 pub use relocs::{
     CrelEntry, Form as RelocationForm, Iter as RelocationIter, Relocations, decode_crel,
     encode_crel,
 };
 pub use turbonop_core::Endian;
+use turbonop_core::Result;
 pub use turbonop_elf::Class;
 use turbonop_elf::{
     FileKind, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility,
-    endian_from_identification, identification, section_flags, section_index,
+    endian_from_identification, identification, section_index,
 };
 pub use write::Parts;
 
@@ -152,11 +158,16 @@ impl Symbol<'_> {
         self.shndx != section_index::UNDEF && (self.xindex || self.shndx < section_index::LORESERVE)
     }
 
-    /// Puts the symbol in section `index` (with `SHN_XINDEX` when the index
-    /// is a reserved one's).
-    pub fn set_section(&mut self, index: u32) {
-        self.shndx = index;
-        self.xindex = index >= section_index::LORESERVE;
+    /// Its section, if `shndx` names one.
+    pub fn section(&self) -> Option<SectionId> {
+        self.in_section().then_some(SectionId(self.shndx))
+    }
+
+    /// Puts the symbol in section `id` (with `SHN_XINDEX` when its index is
+    /// a reserved one's).
+    pub fn set_section(&mut self, id: SectionId) {
+        self.shndx = id.0;
+        self.xindex = id.0 >= section_index::LORESERVE;
     }
 
     /// Makes it a special index (`SHN_UNDEF`, `SHN_ABS`, `SHN_COMMON`).
@@ -183,8 +194,8 @@ pub struct Relocation {
 pub struct Group {
     /// Its flag word (`GRP_COMDAT`, 1).
     pub flags: u32,
-    /// Its member sections' indexes.
-    pub members: Vec<u32>,
+    /// Its member sections.
+    pub members: Vec<SectionId>,
 }
 
 /// A section's contents.
@@ -260,49 +271,6 @@ pub struct Object<'a> {
     original: Option<Original<'a>>,
 }
 
-/// Why an object can't be read into the model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadError {
-    /// Not ELF, or a class or byte order the header doesn't give.
-    NotElf,
-    /// Program headers, or header sizes not the standard ones.
-    Unsupported(&'static str),
-    /// A part that isn't inside the file, or doesn't decode.
-    Malformed(&'static str),
-}
-
-impl fmt::Display for ReadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ReadError::NotElf => f.write_str("not an ELF file"),
-            ReadError::Unsupported(what) => write!(f, "unsupported: {what}"),
-            ReadError::Malformed(what) => write!(f, "malformed: {what}"),
-        }
-    }
-}
-
-impl core::error::Error for ReadError {}
-
-/// Why an object can't be written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WriteError {
-    /// A value doesn't fit a 32-bit object's field.
-    TooLarge(&'static str),
-    /// A section index, link, or symbol that isn't there.
-    BadReference(&'static str),
-}
-
-impl fmt::Display for WriteError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            WriteError::TooLarge(what) => write!(f, "{what} doesn't fit"),
-            WriteError::BadReference(what) => write!(f, "{what} names nothing"),
-        }
-    }
-}
-
-impl core::error::Error for WriteError {}
-
 impl<'a> Object<'a> {
     /// An object of `sections` (section 0 included), laid out afresh when
     /// written; `shstrndx` is to be set.
@@ -316,7 +284,7 @@ impl<'a> Object<'a> {
     }
 
     /// Reads an object (any ELF file without program headers).
-    pub fn parse(data: &'a [u8]) -> Result<Self, ReadError> {
+    pub fn parse(data: &'a [u8]) -> Result<Self> {
         read::parse(data)
     }
 
@@ -336,14 +304,14 @@ impl<'a> Object<'a> {
         self.header.machine == Machine::MIPS && self.class() == Class::Elf64
     }
 
-    /// A relocation's symbol index (of a relocation or a reference to one).
-    pub fn reloc_symbol(&self, r: impl core::borrow::Borrow<Relocation>) -> u32 {
+    /// A relocation's symbol (of a relocation or a reference to one).
+    pub fn reloc_symbol(&self, r: impl core::borrow::Borrow<Relocation>) -> SymbolId {
         let r = r.borrow();
-        match (self.class(), self.mips64(), self.endian()) {
+        SymbolId(match (self.class(), self.mips64(), self.endian()) {
             (Class::Elf32, ..) => (r.info >> 8) as u32 & 0x00FF_FFFF,
             (Class::Elf64, true, Endian::Little) => (r.info & 0xFFFF_FFFF) as u32,
             (Class::Elf64, ..) => (r.info >> 32) as u32,
-        }
+        })
     }
 
     /// A relocation's type (MIPS64's three, packed as `r_info`'s low 32
@@ -367,7 +335,8 @@ impl<'a> Object<'a> {
     }
 
     /// Gives a relocation another symbol, its type kept.
-    pub fn set_reloc_symbol(&self, r: &mut Relocation, symbol: u32) {
+    pub fn set_reloc_symbol(&self, r: &mut Relocation, symbol: SymbolId) {
+        let symbol = symbol.0;
         match (self.class(), self.mips64(), self.endian()) {
             (Class::Elf32, ..) => r.info = (r.info & 0xFF) | (u64::from(symbol) << 8),
             (Class::Elf64, true, Endian::Little) => {
@@ -380,7 +349,8 @@ impl<'a> Object<'a> {
     /// The `r_info` of a CREL entry's symbol and type, as a `REL` entry
     /// of this object holds them (`None` for MIPS64's packing, or a 32-bit
     /// object's type past a byte).
-    pub fn crel_info(&self, symbol: u32, kind: u32) -> Option<u64> {
+    pub fn crel_info(&self, symbol: SymbolId, kind: u32) -> Option<u64> {
+        let symbol = symbol.0;
         match (self.class(), self.mips64()) {
             (_, true) => None,
             (Class::Elf32, _) => {
@@ -399,16 +369,17 @@ impl<'a> Object<'a> {
         }
     }
 
-    /// The symbol table's index (the first `SHT_SYMTAB`), if any.
-    pub fn symtab(&self) -> Option<usize> {
+    /// The symbol table (the first `SHT_SYMTAB`), if any.
+    pub fn symtab(&self) -> Option<SectionId> {
         self.sections
             .iter()
             .position(|s| s.kind == SectionType::SYMTAB)
+            .map(|i| SectionId(i as u32))
     }
 
     /// The symbols of the symbol table, if any.
     pub fn symbols(&self) -> &[Symbol<'a>] {
-        match self.symtab().map(|i| &self.sections[i].data) {
+        match self.symtab().map(|i| &self.sections[i.index()].data) {
             Some(Data::Symbols(s)) => s,
             _ => &[],
         }
@@ -417,7 +388,7 @@ impl<'a> Object<'a> {
     /// The symbols of the symbol table, to change.
     pub fn symbols_mut(&mut self) -> Option<&mut Vec<Symbol<'a>>> {
         let i = self.symtab()?;
-        match &mut self.sections[i].data {
+        match &mut self.sections[i.index()].data {
             Data::Symbols(s) => Some(s),
             _ => None,
         }
@@ -430,12 +401,12 @@ impl<'a> Object<'a> {
 
     /// Forgets the layout read, so the next write lays the object out
     /// afresh.
-    pub fn relayout(&mut self) {
+    pub fn forget_layout(&mut self) {
         self.original = None;
     }
 
     /// The object's bytes.
-    pub fn write(&self) -> Result<Vec<u8>, WriteError> {
+    pub fn write(&self) -> Result<Vec<u8>> {
         write::write(self)
     }
 
@@ -444,131 +415,8 @@ impl<'a> Object<'a> {
     /// sections' contents are borrowed from the model where it holds them
     /// as they are written (a section read and not changed borrows the
     /// file read).
-    pub fn write_parts(&self) -> Result<Parts<'_>, WriteError> {
+    pub fn write_parts(&self) -> Result<Parts<'_>> {
         write::write_parts(self)
-    }
-
-    /// Keeps the sections `keep` says (section 0 always), renumbering every
-    /// reference: links, infos (of `SHF_INFO_LINK` sections and relocation
-    /// sections), group members (a removed member leaves its group),
-    /// symbols' sections (a symbol in a removed section becomes undefined:
-    /// the caller removes or rewrites it), and `shstrndx`. Returns each old
-    /// index's new one (`None`: removed).
-    pub fn retain_sections(&mut self, keep: &[bool]) -> Vec<Option<u32>> {
-        let mut map = Vec::with_capacity(self.sections.len());
-        let mut next = 0u32;
-        for i in 0..self.sections.len() {
-            if i == 0 || keep.get(i).copied().unwrap_or(true) {
-                map.push(Some(next));
-                next += 1;
-            } else {
-                map.push(None);
-            }
-        }
-        let renumber = |i: u32| -> Option<u32> { map.get(i as usize).copied().flatten() };
-        let old = core::mem::take(&mut self.sections);
-        for (i, mut s) in old.into_iter().enumerate() {
-            if map[i].is_none() {
-                continue;
-            }
-            if s.link != 0 {
-                s.link = renumber(s.link).unwrap_or(0);
-            }
-            let info_is_section = s.flags & section_flags::INFO_LINK != 0 || s.is_relocations();
-            if info_is_section && s.info != 0 {
-                s.info = renumber(s.info).unwrap_or(0);
-            }
-            match &mut s.data {
-                Data::Group(g) => {
-                    g.members = g.members.iter().filter_map(|&m| renumber(m)).collect();
-                }
-                Data::Symbols(symbols) => {
-                    for sym in symbols.iter_mut() {
-                        if sym.in_section() {
-                            match renumber(sym.shndx) {
-                                Some(n) => sym.set_section(n),
-                                None => sym.set_special(section_index::UNDEF),
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-            self.sections.push(s);
-        }
-        self.shstrndx = renumber(self.shstrndx).unwrap_or(0);
-        self.original = None;
-        map
-    }
-
-    /// Keeps the symbols `keep` says (symbol 0 always) of the symbol table,
-    /// renumbering relocations' symbols and groups' signatures
-    /// (`sh_info`); a relocation naming a removed symbol gets symbol 0.
-    /// Sets the table's `sh_info` (its first global) from the bindings.
-    /// Returns each old index's new one.
-    pub fn retain_symbols(&mut self, keep: &[bool]) -> Vec<Option<u32>> {
-        let Some(t) = self.symtab() else {
-            return Vec::new();
-        };
-        let Data::Symbols(symbols) = &mut self.sections[t].data else {
-            return Vec::new();
-        };
-        let mut map = Vec::with_capacity(symbols.len());
-        let mut next = 0u32;
-        let mut kept = Vec::with_capacity(symbols.len());
-        for (i, s) in core::mem::take(symbols).into_iter().enumerate() {
-            if i == 0 || keep.get(i).copied().unwrap_or(true) {
-                map.push(Some(next));
-                next += 1;
-                kept.push(s);
-            } else {
-                map.push(None);
-            }
-        }
-        let first_global = kept
-            .iter()
-            .position(|s| s.bind() != SymbolBinding::LOCAL)
-            .unwrap_or(kept.len());
-        *symbols = kept;
-        self.sections[t].info = u32::try_from(first_global).unwrap_or(u32::MAX);
-        self.renumber_symbols(t, &map);
-        self.original = None;
-        map
-    }
-
-    /// Renumbers every reference to the symbols of table `t` by `map`.
-    pub fn renumber_symbols(&mut self, t: usize, map: &[Option<u32>]) {
-        let t32 = u32::try_from(t).unwrap_or(u32::MAX);
-        let renumber = |i: u32| map.get(i as usize).copied().flatten().unwrap_or(0);
-        let (class, mips64, endian) = (self.class(), self.mips64(), self.endian());
-        let probe = Object {
-            header: self.header,
-            sections: Vec::new(),
-            shstrndx: 0,
-            original: None,
-        };
-        debug_assert!(
-            probe.class() == class && probe.mips64() == mips64 && probe.endian() == endian
-        );
-        for s in &mut self.sections {
-            if s.link != t32 {
-                continue;
-            }
-            match &mut s.data {
-                Data::Relocations(rs) => rs.map_info(|info| {
-                    let mut r = Relocation {
-                        offset: 0,
-                        info,
-                        addend: 0,
-                    };
-                    let sym = probe.reloc_symbol(r);
-                    probe.set_reloc_symbol(&mut r, renumber(sym));
-                    r.info
-                }),
-                Data::Group(_) => s.info = renumber(s.info),
-                _ => {}
-            }
-        }
     }
 }
 

@@ -6,9 +6,12 @@ use std::borrow::Cow;
 use turbonop_elf::{SectionType, section_flags};
 
 use turbonop_dwarf::{Abbrevs, Sections, Unit};
-use turbonop_elf_object::{Data, Group, Header, Object, Relocation, Section, Symbol};
+use turbonop_elf_object::{
+    Data, Group, Header, Object, Relocation, Section, SectionId, Symbol, SymbolId,
+};
 
-use crate::elf::{Input, Options, Pull, fold};
+use crate::elf::fold;
+use crate::{Input, Options, Pull};
 
 fn sec<'a>(name: &'a [u8], kind: SectionType, flags: u64, data: Data<'a>) -> Section<'a> {
     Section {
@@ -179,7 +182,7 @@ fn member(own: &'static [u8]) -> Vec<u8> {
             0,
             Data::Group(Group {
                 flags: 1,
-                members: vec![F],
+                members: vec![SectionId(F)],
             }),
         ),
         sec(
@@ -282,7 +285,7 @@ fn member(own: &'static [u8]) -> Vec<u8> {
             info: u64::from(kind),
             addend,
         };
-        o.set_reloc_symbol(&mut r, symbol);
+        o.set_reloc_symbol(&mut r, SymbolId(symbol));
         r
     };
     let ri: Vec<Relocation> = info_rels.into_iter().map(|x| rel(&o, x)).collect();
@@ -323,7 +326,7 @@ fn applied(o: &Object<'_>, name: &[u8]) -> (Vec<u8>, Vec<(u64, usize)>) {
     let mut b = bytes(o, i);
     let mut other = Vec::new();
     for r in relocations_for(o, i) {
-        let s = &o.symbols()[o.reloc_symbol(r) as usize];
+        let s = &o.symbols()[o.reloc_symbol(r).index()];
         let target = s.shndx as usize;
         let n = if o.reloc_type(r) == R_32 { 4 } else { 8 };
         if o.sections[target].name.starts_with(b".debug_") {
@@ -348,6 +351,7 @@ fn fold_two() -> (Vec<crate::elf::Output>, crate::elf::Report) {
         &inputs,
         &Options {
             pull: Pull::Preserve,
+            ..Options::DEFAULT
         },
     )
 }

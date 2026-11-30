@@ -24,20 +24,22 @@ const RELAXED: Options = Options {
     weak_externals: false,
     min_saving: 0,
     max_members: None,
-    fold: crate::rewrite::Fold::Identical,
-    locals: crate::rewrite::Locals::Keep,
+    fold: crate::Fold::Identical,
+    locals: crate::Locals::Keep,
     odr: false,
-    precomp: crate::rewrite::Precomp::None,
+    precomp: crate::coff::rewrite::Precomp::None,
+    ..Options::DEFAULT
 };
 const PRESERVE: Options = Options {
     pull: Pull::Preserve,
     weak_externals: false,
     min_saving: 0,
     max_members: None,
-    fold: crate::rewrite::Fold::Identical,
-    locals: crate::rewrite::Locals::Keep,
+    fold: crate::Fold::Identical,
+    locals: crate::Locals::Keep,
     odr: false,
-    precomp: crate::rewrite::Precomp::None,
+    precomp: crate::coff::rewrite::Precomp::None,
+    ..Options::DEFAULT
 };
 
 fn fixture(name: &str) -> Vec<u8> {

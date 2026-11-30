@@ -6,6 +6,7 @@
 //! other bytes of the same size), full fails and links passes.
 
 use super::*;
+use crate::Depth;
 
 fn verify_at(original: &[u8], rewritten: &[u8], pull: Pull, depth: Depth) -> Report {
     super::super::verify(

@@ -67,7 +67,7 @@ fn object(class: Class, endian: Endian, machine: u16) -> Object<'static> {
             0,
             Data::Group(Group {
                 flags: 1,
-                members: vec![3, 4],
+                members: vec![SectionId(3), SectionId(4)],
             }),
         ),
         section(
@@ -152,7 +152,7 @@ fn object(class: Class, endian: Endian, machine: u16) -> Object<'static> {
         info: 4,
         addend: -4,
     };
-    o.set_reloc_symbol(&mut r, 6);
+    o.set_reloc_symbol(&mut r, SymbolId(6));
     o.sections[4].data = Data::Relocations(vec![r].into());
     o
 }
@@ -199,7 +199,7 @@ fn round_trip(o: &Object<'_>) {
     assert_eq!(gathered(&back), bytes);
     // Laid out afresh, the same too (the writer's own layout).
     let mut fresh = back.clone();
-    fresh.relayout();
+    fresh.forget_layout();
     assert_eq!(fresh.write().unwrap(), bytes);
     assert_eq!(gathered(&fresh), bytes);
 }
@@ -215,9 +215,7 @@ fn parts_borrow_what_is_unchanged() {
         // Without a section (and its group's member), and a name changed:
         // laid out afresh, its tables rebuilt.
         let mut edited = back.clone();
-        let mut keep = vec![true; edited.sections.len()];
-        keep[6] = false;
-        edited.retain_sections(&keep);
+        edited.remove_sections(|id, _| id == SectionId(6)).unwrap();
         edited.symbols_mut().unwrap()[4].name = Cow::Borrowed(b"renamed_global");
         assert!(!edited.keeps_layout());
         let again = gathered(&edited);
@@ -262,7 +260,7 @@ fn every_class_and_byte_order() {
         let Data::Relocations(rs) = &back.sections[4].data else {
             panic!("relocations");
         };
-        assert_eq!(back.reloc_symbol(rs.get(0).unwrap()), 6);
+        assert_eq!(back.reloc_symbol(rs.get(0).unwrap()), SymbolId(6));
         assert_eq!(rs.get(0).unwrap().addend, -4);
     }
 }
@@ -313,10 +311,10 @@ fn mips64_relocations() {
             info,
             addend: 0,
         };
-        assert_eq!(o.reloc_symbol(r), 6);
+        assert_eq!(o.reloc_symbol(r), SymbolId(6));
         assert_eq!(o.reloc_type(r), 7 | (24 << 8) | (5 << 16));
-        o.set_reloc_symbol(&mut r, 0x0102_0304);
-        assert_eq!(o.reloc_symbol(r), 0x0102_0304);
+        o.set_reloc_symbol(&mut r, SymbolId(0x0102_0304));
+        assert_eq!(o.reloc_symbol(r), SymbolId(0x0102_0304));
         assert_eq!(o.reloc_type(r), 7 | (24 << 8) | (5 << 16));
     }
 }
@@ -374,7 +372,7 @@ fn extended_numbering() {
     symtab.link = base + 2;
     if let Data::Symbols(s) = &mut symtab.data {
         let mut last = sym(b"far", (1 << 4) | 2, 0, 0);
-        last.set_section(base - 1);
+        last.set_section(SectionId(base - 1));
         assert!(last.xindex);
         s.push(last);
     }
@@ -411,42 +409,142 @@ fn extended_numbering() {
 }
 
 #[test]
-fn retain_sections_renumbers() {
+fn remove_sections_renumbers() {
     let o = object(Class::Elf64, Endian::Little, 62);
     let bytes = o.write().unwrap();
     let mut back = Object::parse(&bytes).unwrap();
-    // Drop the group and its members.
-    let keep = [
-        true, true, false, false, false, true, true, true, true, true,
-    ];
-    let map = back.retain_sections(&keep);
-    assert_eq!(map[5], Some(2));
-    assert_eq!(map[7], Some(4));
+    // The group and its members, and with them the symbol defined in them.
+    let map = back
+        .remove_sections(|id, _| (2..=3).contains(&id.0))
+        .unwrap();
+    // (Its relocation section went with its section.)
+    assert_eq!(map.section(SectionId(4)), None);
+    assert_eq!(map.section(SectionId(5)), Some(SectionId(2)));
+    assert_eq!(map.section(SectionId(7)), Some(SectionId(4)));
+    assert_eq!(map.symbol(SymbolId(3)), None);
+    assert_eq!(map.symbol(SymbolId(4)), Some(SymbolId(3)));
     assert_eq!(back.shstrndx, 6);
     assert_eq!(back.sections[4].link, 5);
-    let s = back.symbols();
-    assert_eq!(s[3].shndx, section_index::UNDEF);
-    assert_eq!(s[4].shndx, 2);
-    assert_eq!(s[2].shndx, 1);
-    assert_eq!(s[5].shndx, section_index::COMMON);
-    // Then the symbol that was in the group.
-    let mut keep = vec![true; s.len()];
-    keep[3] = false;
-    let smap = back.retain_symbols(&keep);
-    assert_eq!(smap[4], Some(3));
+    // The first global, from the bindings.
     assert_eq!(back.sections[4].info, 3);
+    let s = back.symbols();
+    assert_eq!(s.len(), 6);
+    assert_eq!(s[3].section(), Some(SectionId(2)));
+    assert_eq!(s[2].section(), Some(SectionId(1)));
+    assert_eq!(s[4].shndx, section_index::COMMON);
     let out = back.write().unwrap();
     let reread = Object::parse(&out).unwrap();
     assert_eq!(reread.symbols().len(), 6);
     assert_eq!(&*reread.symbols()[3].name, b"global");
 }
 
+/// Each edit `edit` makes of the test object is refused with `error`, and
+/// the object is as it was.
+fn refused(
+    edit: impl Fn(&mut Object<'_>) -> core::result::Result<Renumbering, EditError>,
+    error: EditError,
+) {
+    for (class, endian) in [(Class::Elf64, Endian::Little), (Class::Elf32, Endian::Big)] {
+        let bytes = object(class, endian, 62).write().unwrap();
+        let mut o = Object::parse(&bytes).unwrap();
+        assert_eq!(edit(&mut o), Err(error));
+        assert!(o.keeps_layout());
+        assert_eq!(o.write().unwrap(), bytes);
+    }
+}
+
+#[test]
+fn what_stays_refers_to_nothing_removed() {
+    // A symbol kept in a removed section.
+    refused(
+        |o| o.retain(|id, _| id != SectionId(3), |_, _| true),
+        EditError::SymbolInRemovedSection {
+            symbol: SymbolId(3),
+            section: SectionId(3),
+        },
+    );
+    // A relocation naming a removed symbol (after a relocation section's
+    // entries renumbered: put back).
+    refused(
+        |o| o.remove_symbols(|id, _| id == SymbolId(6) || id == SymbolId(1)),
+        EditError::SectionRefersToRemovedSymbol {
+            section: SectionId(4),
+            symbol: SymbolId(6),
+        },
+    );
+    // A group's signature removed with its section.
+    refused(
+        |o| o.remove_sections(|id, _| id == SectionId(3)),
+        EditError::SectionRefersToRemovedSymbol {
+            section: SectionId(2),
+            symbol: SymbolId(3),
+        },
+    );
+    // A group removed, its members kept.
+    refused(
+        |o| o.remove_sections(|id, _| id == SectionId(2)),
+        EditError::SectionInRemovedGroup {
+            section: SectionId(3),
+            group: SectionId(2),
+        },
+    );
+    // A link to a removed section (the symbol table's strings).
+    refused(
+        |o| o.remove_sections(|id, _| id == SectionId(8)),
+        EditError::SectionRefersToRemovedSection {
+            section: SectionId(7),
+            target: SectionId(8),
+        },
+    );
+}
+
+#[test]
+fn relocations_renumbered_in_place() {
+    for (class, endian) in [(Class::Elf64, Endian::Little), (Class::Elf32, Endian::Big)] {
+        let bytes = object(class, endian, 62).write().unwrap();
+        let mut o = Object::parse(&bytes).unwrap();
+        let map = o.remove_symbols(|id, _| id == SymbolId(5)).unwrap();
+        assert_eq!(map.symbol(SymbolId(6)), Some(SymbolId(5)));
+        let Data::Relocations(rs) = &o.sections[4].data else {
+            panic!("relocations");
+        };
+        assert_eq!(o.reloc_symbol(rs.get(0).unwrap()), SymbolId(5));
+        let back = Object::parse(&o.write().unwrap()).unwrap().write().unwrap();
+        assert_eq!(back, o.write().unwrap());
+    }
+}
+
+#[test]
+fn reorder_symbols_renumbers() {
+    let bytes = object(Class::Elf64, Endian::Little, 62).write().unwrap();
+    let mut o = Object::parse(&bytes).unwrap();
+    let order: Vec<SymbolId> = [0, 1, 2, 6, 3, 4, 5].map(SymbolId).to_vec();
+    let map = o.reorder_symbols(&order).unwrap();
+    assert_eq!(map.symbol(SymbolId(6)), Some(SymbolId(3)));
+    assert_eq!(map.symbol(SymbolId(3)), Some(SymbolId(4)));
+    assert_eq!(&*o.symbols()[3].name, b"undefined");
+    // The relocation follows its symbol, the group its signature.
+    let Data::Relocations(rs) = &o.sections[4].data else {
+        panic!("relocations");
+    };
+    assert_eq!(o.reloc_symbol(rs.get(0).unwrap()), SymbolId(3));
+    assert_eq!(o.sections[2].info, 4);
+    assert_eq!(o.sections[7].info, 3);
+    // Not an order: refused.
+    let bad: Vec<SymbolId> = [0, 1, 2, 2, 3, 4, 5].map(SymbolId).to_vec();
+    assert_eq!(o.reorder_symbols(&bad), Err(EditError::NotAnOrder));
+    assert_eq!(o.reorder_symbols(&order[..3]), Err(EditError::NotAnOrder));
+}
+
 #[test]
 fn not_objects() {
-    assert_eq!(Object::parse(b"!<arch>\n").unwrap_err(), ReadError::NotElf);
     assert_eq!(
-        Object::parse(b"\x7fELF\x03\x01").unwrap_err(),
-        ReadError::NotElf
+        Object::parse(b"!<arch>\n").unwrap_err().kind,
+        turbonop_core::ErrorKind::BadMagic
+    );
+    assert_eq!(
+        Object::parse(b"\x7fELF\x03\x01").unwrap_err().kind,
+        turbonop_core::ErrorKind::BadMagic
     );
     let o = object(Class::Elf64, Endian::Little, 62);
     let mut bytes = o.write().unwrap();
@@ -633,7 +731,7 @@ fn object_files_are_laid_out_and_images_refused() {
     assert_eq!(file.symbol_address(common, &addresses), common.value);
     // An image is not an object.
     o.header.kind = turbonop_elf::FileKind::Executable;
-    o.relayout();
+    o.forget_layout();
     let image = o.write().unwrap();
     assert!(turbonop_elf::Elf::parse(&image).is_ok());
     assert_eq!(

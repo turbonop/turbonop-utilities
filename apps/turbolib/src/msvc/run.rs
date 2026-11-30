@@ -21,7 +21,7 @@ use turbonop_archive::write::{
     Fields, Layout, MemberHeader, MemberSymbol, MemberSymbols, SizeLimit, Style, WriteError,
 };
 use turbonop_coff::Machine;
-use turbonop_fold::rewrite;
+use turbonop_fold::coff::rewrite;
 
 /// The environment a run sees.
 #[derive(Clone, Debug, Default)]
@@ -864,12 +864,17 @@ fn build(
                     original.as_ref().map(|o| {
                         let read = match o {
                             Original::LaidOut(l) => {
-                                let members: Vec<turbonop_verify::library::LaidOut<'_>> = unfolded
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, m)| (Cow::Borrowed(m.name), l.offset(i), m.data))
-                                    .collect();
-                                turbonop_verify::library::read_laid_out(l.head(), members, &options)
+                                let members: Vec<turbonop_verify::coff::library::LaidOut<'_>> =
+                                    unfolded
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, m)| (Cow::Borrowed(m.name), l.offset(i), m.data))
+                                        .collect();
+                                turbonop_verify::coff::library::read_laid_out(
+                                    l.head(),
+                                    members,
+                                    &options,
+                                )
                             }
                             Original::TooLarge { index, .. } => {
                                 let members = unfolded
@@ -881,7 +886,7 @@ fn build(
                                     .iter()
                                     .map(|s| (&*s.name, s.member as usize))
                                     .collect();
-                                Ok(turbonop_verify::library::read_unlaid(
+                                Ok(turbonop_verify::coff::library::read_unlaid(
                                     members,
                                     entries,
                                     index.ec_symbols.is_some(),
@@ -1116,34 +1121,36 @@ fn fold<'d>(members: &'d [Placed<'_>], settings: &Settings) -> rewrite::Output<'
         let items = [0u8; 64];
         turbonop_par::map(&items, 1, |_| -> u8 { panic!("injected panic") });
     }
-    let inputs: Vec<rewrite::Input<'_>> = members
+    let inputs: Vec<turbonop_fold::Input<'_>> = members
         .iter()
-        .map(|m| rewrite::Input {
+        .map(|m| turbonop_fold::Input {
             name: &m.name,
             data: m.data,
         })
         .collect();
     let pull = match settings.pull {
-        Pull::Preserve => rewrite::Pull::Preserve,
-        Pull::Relaxed => rewrite::Pull::Relaxed,
+        Pull::Preserve => turbonop_fold::Pull::Preserve,
+        Pull::Relaxed => turbonop_fold::Pull::Relaxed,
     };
-    rewrite::rewrite(
+    turbonop_fold::fold::<turbonop_fold::Coff>(
         &inputs,
-        rewrite::Options {
+        &turbonop_fold::Options {
             pull,
             weak_externals: false,
             fold: match (settings.fold, settings.pick) {
-                (Fold::None, _) => rewrite::Fold::None,
-                (Fold::Identical, _) => rewrite::Fold::Identical,
-                (Fold::SelectAny, Pick::First) => rewrite::Fold::SelectAny(rewrite::Pick::First),
+                (Fold::None, _) => turbonop_fold::Fold::None,
+                (Fold::Identical, _) => turbonop_fold::Fold::Identical,
+                (Fold::SelectAny, Pick::First) => {
+                    turbonop_fold::Fold::SelectAny(turbonop_fold::Pick::First)
+                }
                 (Fold::SelectAny, Pick::Largest) => {
-                    rewrite::Fold::SelectAny(rewrite::Pick::Largest)
+                    turbonop_fold::Fold::SelectAny(turbonop_fold::Pick::Largest)
                 }
             },
             locals: match settings.locals {
-                Locals::Keep => rewrite::Locals::Keep,
-                Locals::Copy => rewrite::Locals::Copy,
-                Locals::Merge => rewrite::Locals::Merge,
+                Locals::Keep => turbonop_fold::Locals::Keep,
+                Locals::Copy => turbonop_fold::Locals::Copy,
+                Locals::Merge => turbonop_fold::Locals::Merge,
             },
             odr: settings.report_odr,
             min_saving: settings.min_saving,
@@ -1153,10 +1160,11 @@ fn fold<'d>(members: &'d [Placed<'_>], settings: &Settings) -> rewrite::Output<'
                 Precomp::Clustered(max) => rewrite::Precomp::Clustered {
                     min: 2,
                     max,
-                    weight: turbonop_fold::rewrite::precomp::cluster::WEIGHT,
+                    weight: turbonop_fold::coff::rewrite::precomp::cluster::WEIGHT,
                 },
                 Precomp::None => rewrite::Precomp::None,
             },
+            ..turbonop_fold::Options::DEFAULT
         },
     )
 }
@@ -1246,7 +1254,7 @@ fn member_symbol_list<'d>(
         // an earlier turbolib folded defines, archived again unfolded.
         // (Folded again, it is gone.)
         s.symbols
-            .retain(|x| *x.name != *turbonop_fold::rewrite::LEGACY_ALIAS_DEFAULT);
+            .retain(|x| *x.name != *turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT);
     }
     Ok(s)
 }
@@ -1372,8 +1380,8 @@ fn layout_of<'d>(
 }
 
 /// The self-check's options: the modes folding used.
-fn verify_options(settings: &Settings) -> turbonop_verify::library::Options {
-    use turbonop_verify::library as v;
+fn verify_options(settings: &Settings) -> turbonop_verify::Options {
+    use turbonop_verify as v;
     v::Options {
         pull: match settings.pull {
             Pull::Preserve => v::Pull::Preserve,
@@ -1396,12 +1404,12 @@ fn verify_options(settings: &Settings) -> turbonop_verify::library::Options {
 /// (`turbonop_verify`, in the modes folding used), and says why it fails if
 /// it does; or how long reading the written library and comparing took.
 fn self_check(
-    original: &turbonop_verify::library::Read<'_>,
+    original: &turbonop_verify::coff::library::Read<'_>,
     written: &output::Temp,
-    options: &turbonop_verify::library::Options,
+    options: &turbonop_verify::Options,
     settings: &Settings,
 ) -> Result<(std::time::Duration, std::time::Duration), String> {
-    use turbonop_verify::library as v;
+    use turbonop_verify::coff::library as v;
     let start = std::time::Instant::now();
     let map = turbonop_mmap::Mmap::open(written.path())
         .map_err(|e| format!("the folded library can't be read back: {e}"))?;
@@ -1595,7 +1603,7 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
             out.push(format!("turbolib: types: the first unreadable: {w}"));
         }
         for c in &ty.clusters {
-            let model = |x: &turbonop_fold::rewrite::precomp::cluster::Cost| {
+            let model = |x: &turbonop_fold::coff::rewrite::precomp::cluster::Cost| {
                 format!(
                     "{:.1} MiB, {:.1} MiB per link",
                     mb(x.library),

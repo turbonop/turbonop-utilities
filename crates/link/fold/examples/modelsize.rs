@@ -4,7 +4,7 @@
 //! `modelsize <lib>`.
 use std::mem::size_of;
 use turbonop_coff_object::{Aux, Object, Relocation, Section, SectionData, Symbol};
-use turbonop_fold::rewrite::units;
+use turbonop_fold::coff::rewrite::units;
 use turbonop_global_alloc as _;
 
 fn mib(n: usize) -> f64 {

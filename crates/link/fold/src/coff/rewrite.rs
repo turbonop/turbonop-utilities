@@ -65,26 +65,7 @@ use turbonop_coff_object::{
 use turbonop_hash::Map as HashMap;
 use units::{Facts, is_debug};
 
-/// One input member: its name in the archive and its bytes.
-#[derive(Clone, Copy, Debug)]
-pub struct Input<'a> {
-    pub name: &'a [u8],
-    pub data: &'a [u8],
-}
-
-/// Whether which members a link loads may change (`--pull`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pull {
-    /// A link gets the same code for each name as before, and no member with
-    /// side effects loads or stops loading: a group is folded only if every
-    /// definition of its symbols in the library is a unit with the same code
-    /// (environments may differ), and the member the index named for them
-    /// (the synthesized members, first in the archive, are named now) has no
-    /// side effects.
-    Preserve,
-    /// Fold regardless.
-    Relaxed,
-}
+use crate::{Fold, Input, Locals, Options, Pick, Pull};
 
 /// Shared types (`--precomp`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,78 +101,6 @@ impl Precomp {
         v
     }
 }
-
-/// Which copies count as the same (`--fold`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fold {
-    /// None: only types are shared (if `precomp` says so).
-    None,
-    /// Copies whose identities are equal.
-    Identical,
-    /// Copies the linker could substitute for each other, by their
-    /// selection (see `docs/turbolib.md`, "`--fold`"), the survivor chosen
-    /// by the [`Pick`]: `ANY` copies of one name whatever their code;
-    /// `SAME_SIZE` and `EXACT_MATCH` ones when their sizes (and checksums)
-    /// agree, identical ones otherwise; `LARGEST` ones keeping the largest.
-    /// Only in one environment, as for `Identical`.
-    SelectAny(Pick),
-}
-
-/// Which copy survives under [`Fold::SelectAny`] (`--pick`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pick {
-    /// The first in member order, which the archive index names.
-    First,
-    /// The one whose COMDAT section is largest (the first of those).
-    Largest,
-}
-
-/// Units that reach internal-linkage symbols outside them (`--locals`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Locals {
-    /// They don't fold.
-    Keep,
-    /// They fold, with copies of what they reach ([`locals`]) in the
-    /// synthesized member, one for each member a copy comes from.
-    Copy,
-    /// As `Copy`, but a synthesized member holds one copy of each local
-    /// with given contents.
-    Merge,
-}
-
-/// Options for [`rewrite`].
-#[derive(Clone, Copy, Debug)]
-pub struct Options {
-    pub pull: Pull,
-    /// Under [`Pull::Preserve`], fold groups whose first copy's member has
-    /// side effects with the weak-external technique. Off: it isn't safe in
-    /// link.exe (see [`rewrite`]'s notes in the code).
-    pub weak_externals: bool,
-    pub fold: Fold,
-    pub locals: Locals,
-    pub precomp: Precomp,
-    /// List the names whose definitions differ (`--report odr`).
-    pub odr: bool,
-    /// A synthesized member is made only if it saves at least this many
-    /// bytes of the library, net (`--min-saving`): what its groups remove
-    /// from the givers, at least, less everything making it adds, at most
-    /// (its own bytes and headers, the givers' new records, the archive
-    /// index's entries; see [`cost`]). The groups of one that would save
-    /// less stay where they are ([`Unfoldable::SmallMember`]). Every
-    /// synthesized member a link loads is a module of the PDB, a stream of
-    /// at least one block (4 KiB), so a member that saves less than that in
-    /// the library costs more in each program's PDB than it saves. 0 makes
-    /// every one, even one that makes the library larger.
-    pub min_saving: u64,
-    /// At most this many synthesized members (`--max-members`), each
-    /// group folded, where its own set's member isn't chosen, into the
-    /// member of a subset of its set ([`budget`]). `None`: one member for
-    /// each set.
-    pub max_members: Option<budget::MaxMembers>,
-}
-
-/// The default [`Options::min_saving`]: one PDB block.
-pub const MIN_SAVING: u64 = 4096;
 
 /// Why a unit (or a whole member) isn't folded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -264,7 +173,7 @@ pub enum Unfoldable {
     /// `--pull=preserve`).
     DifferingReferences,
     /// Its synthesized member would save less than `--min-saving` bytes
-    /// (see [`Options::min_saving`]).
+    /// (see [`Options::min_saving`](crate::Options::min_saving)).
     SmallMember,
     /// No synthesized member chosen under `--max-members` fits its copies'
     /// members (see [`budget`]); or, for the copies a partial fold keeps,
@@ -1426,7 +1335,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
 /// synthesized members that hold the survivors.
 struct Decider<'d, 'p, 'a> {
     parsed: &'p [Parsed<'a>],
-    options: Options,
+    options: Options<'d>,
     first_definer: &'d NameMap<'p, usize>,
     one_code: &'d NameMap<'p, Option<u128>>,
     one_key: &'d NameMap<'p, Option<u128>>,

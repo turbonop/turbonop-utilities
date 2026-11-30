@@ -477,7 +477,7 @@ impl<'p> Source<'p> {
                 e.push(Rel {
                     offset: r.offset,
                     rtype: obj.reloc_type(r),
-                    sym: obj.reloc_symbol(r),
+                    sym: obj.reloc_symbol(r).0,
                     addend: r.addend,
                 });
             }

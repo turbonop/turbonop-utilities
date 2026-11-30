@@ -834,7 +834,7 @@ fn plt_slot(entry: &[u8], addr: u64) -> Option<u64> {
     None
 }
 
-impl super::super::image::bytes::Names for Program<'_> {
+impl crate::bytes::Names for Program<'_> {
     fn name(&self, rva: u32) -> Option<(&[u8], u32)> {
         Program::name(self, u64::from(rva))
     }

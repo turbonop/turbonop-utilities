@@ -1,3 +1,5 @@
+#![allow(clippy::cast_possible_truncation)]
+
 use turbonop_verify::elf::*;
 
 /// A symbol of a test image: name, value, size, binding and type, section.

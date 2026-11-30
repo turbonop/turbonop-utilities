@@ -1,3 +1,5 @@
+#![allow(clippy::cast_possible_truncation)]
+
 use turbonop_codeview::c13::*;
 use turbonop_codeview::lines::FileChecksum;
 use turbonop_codeview::lines::subsection as kind;

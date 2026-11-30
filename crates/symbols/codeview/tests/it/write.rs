@@ -1,3 +1,5 @@
+#![allow(clippy::cast_possible_truncation)]
+
 use turbonop_codeview::types::leaf;
 use turbonop_codeview::types::{Numeric, read_numeric};
 use turbonop_codeview::write::*;

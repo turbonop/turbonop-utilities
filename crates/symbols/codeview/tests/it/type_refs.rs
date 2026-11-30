@@ -1,3 +1,5 @@
+#![allow(clippy::cast_possible_truncation)]
+
 use turbonop_codeview::type_refs::*;
 use turbonop_codeview::types::leaf;
 

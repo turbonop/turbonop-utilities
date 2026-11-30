@@ -1,3 +1,5 @@
+#![allow(clippy::cast_possible_truncation)]
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use turbonop_fold::macho::*;

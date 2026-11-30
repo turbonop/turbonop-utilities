@@ -54,7 +54,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use turbonop_elf::{
-    FileKind, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility, group_flags,
+    FileType, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility, group_flags,
     section_flags, section_index,
 };
 
@@ -283,7 +283,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
             return m;
         }
     };
-    if obj.header.kind != FileKind::Relocatable {
+    if obj.header.kind != FileType::Relocatable {
         m.unread = Some("not a relocatable object".into());
         return m;
     }

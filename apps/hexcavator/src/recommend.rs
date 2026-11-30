@@ -102,7 +102,7 @@ fn report(
         Err(turbonop_program::Error::NoDebug { .. }) if pdb.is_none() => {
             let map =
                 turbonop_mmap::Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
-            let image = turbonop_image::Image::parse_with(&map, slice)
+            let image = turbonop_image::AnyImage::parse_with(&map, slice)
                 .map_err(|e| format!("{}: {e}", show(path)))?;
             let mut r = structural_only(&image);
             with_exports(&mut r, &image, path, importers);
@@ -137,7 +137,7 @@ fn report(
 /// satisfy). Largest saving first with the rest.
 pub(crate) fn with_libraries(
     r: &mut Recommended,
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     path: &Path,
     slice: turbonop_macho::SliceChoice,
 ) {
@@ -205,7 +205,7 @@ pub(crate) fn with_libraries(
 /// it, if any are given; largest saving first with the rest.
 pub(crate) fn with_exports(
     r: &mut Recommended,
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     path: &Path,
     importers: &[PathBuf],
 ) {
@@ -332,7 +332,7 @@ const EH_FUNCTIONS: usize = 500;
 /// a string in `symbols` (data, by start) being in named data unless the
 /// symbol is a string literal's (a PDB's `` `string' ``).
 fn string_recommendations(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     toolchain: Toolchain,
     symbols: &[(u64, u64, String)],
     rust: bool,
@@ -348,7 +348,7 @@ fn string_recommendations(
 
 /// The recommendations for an image without debug information: what its
 /// structure shows ([`turbonop_size::recommend::structural`]).
-pub(crate) fn structural_only(image: &turbonop_image::Image<'_>) -> Recommended {
+pub(crate) fn structural_only(image: &turbonop_image::AnyImage<'_>) -> Recommended {
     let mut recs = turbonop_size::recommend::structural(image);
     let toolchain = Toolchain::of(image, None);
     let own =
@@ -368,7 +368,7 @@ pub(crate) fn structural_only(image: &turbonop_image::Image<'_>) -> Recommended 
 }
 
 pub(crate) fn recommendations(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &turbonop_size::Model,
     x: &turbonop_size::xref::Xref,

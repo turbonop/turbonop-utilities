@@ -16,7 +16,7 @@
 use std::path::Path;
 
 use turbonop_dwarf::cfi::{Cfi, CfiKind, Entry};
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_unwind::any::{self, Method};
 use turbonop_unwind::dwarf_cfi::Registers;
 
@@ -42,7 +42,7 @@ fn registers(pairs: &[(u16, u64)]) -> Registers {
 }
 
 /// The starts of the functions the image's `.eh_frame` describes.
-fn fde_starts(image: &Image<'_>) -> Vec<u64> {
+fn fde_starts(image: &AnyImage<'_>) -> Vec<u64> {
     let s = image
         .sections()
         .iter()
@@ -68,7 +68,7 @@ fn fde_starts(image: &Image<'_>) -> Vec<u64> {
 
 /// Unwinds from the first instruction at `start` (an image address):
 /// the caller's PC and stack pointer, and how.
-fn at_entry(image: &Image<'_>, bias: u64, start: u64) -> (Method, u64, u64) {
+fn at_entry(image: &AnyImage<'_>, bias: u64, start: u64) -> (Method, u64, u64) {
     let (pc, sp) = any::registers_of(image.arch()).unwrap();
     let mut stack = Stack::new();
     let top = STACK + 0x100;
@@ -106,7 +106,7 @@ fn elf_dwarf_at_function_starts() {
         ("elf/unwind-mipsel-linux-gnu", 0),
     ] {
         let data = testdata(file);
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         let starts = fde_starts(&image);
         assert!(!starts.is_empty(), "{file}");
         for start in starts {
@@ -124,7 +124,7 @@ fn elf_dwarf_at_function_starts() {
 /// link records or chained scopes (`end_c`: its function's prolog has run
 /// before its own), nor ARM's fragments (no prolog); ARM's Thumb bits
 /// left out.
-fn pdata_starts(image: &Image<'_>) -> Vec<u64> {
+fn pdata_starts(image: &AnyImage<'_>) -> Vec<u64> {
     let pe = image.pe().unwrap();
     let dir = pe
         .data_directory(turbonop_pe_image::consts::directory::EXCEPTION)
@@ -195,7 +195,7 @@ fn pe_pdata_at_function_starts() {
         ("sizebench/bin/PEParser.Tests.Dllarm32.dll", 0),
     ] {
         let data = testdata(file);
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         // (ARM's addresses are 32 bits.)
         let base = if image.arch() == turbonop_core::Arch::Arm {
             0x40_0000
@@ -219,7 +219,7 @@ fn pe_pdata_at_function_starts() {
 #[test]
 fn pe_leaves() {
     let data = testdata("xref/xref-x64.exe");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let mut stack = Stack::new();
     stack.set(STACK, RETURN);
     // (The headers: no function's.)
@@ -231,7 +231,7 @@ fn pe_leaves() {
     // ARM one; at a function's start.)
     for (file, start) in [("mingw/program.exe", 0x1010), ("arm32/program.exe", 0x1000)] {
         let data = testdata(file);
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         let (method, pc, _) = at_entry(&image, 0x40_0000, start);
         assert_eq!((method, pc), (Method::Leaf, RETURN), "{file}");
     }
@@ -246,7 +246,7 @@ fn macho_compact_in_bodies() {
     use turbonop_macho_image::unwind_info::UnwindInfo;
     for file in ["macho/unwind-arm64.dylib", "macho/unwind-x86_64.dylib"] {
         let data = testdata(file);
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         let arm64 = image.arch() == turbonop_core::Arch::Arm64;
         let m = image.macho().unwrap();
         let s = image
@@ -303,7 +303,7 @@ fn macho_compact_in_bodies() {
 fn elf_arm_exidx() {
     use turbonop_unwind::arm_ehabi;
     let data = testdata("arm32/eh-linux");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let s = image
         .sections()
         .iter()
@@ -314,7 +314,7 @@ fn elf_arm_exidx() {
         address: s.addr,
         endian: image.endian(),
     };
-    struct Bytes<'a, 'd>(&'a Image<'d>);
+    struct Bytes<'a, 'd>(&'a AnyImage<'d>);
     impl turbonop_unwind::Memory for Bytes<'_, '_> {
         fn read(&self, address: u64, buf: &mut [u8]) -> bool {
             self.0
@@ -355,7 +355,7 @@ fn elf_arm_exidx() {
 #[test]
 fn unsupported() {
     let data = testdata("wasm/sample.wasm");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let mut r = Registers::default();
     assert!(any::unwind(&image, 0, false, &mut r, &Stack::new()).is_err());
 }

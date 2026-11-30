@@ -88,7 +88,7 @@ impl Toolchain {
     /// carries MinGW's marks (DWARF sections, a COFF symbol table); wasm-ld
     /// for WebAssembly; else GCC's and Clang's.
     pub fn of(
-        image: &turbonop_image::Image<'_>,
+        image: &turbonop_image::AnyImage<'_>,
         debug: Option<&turbonop_debuginfo::DebugInfo<'_>>,
     ) -> Self {
         if let Some(m) = image.macho() {
@@ -244,7 +244,7 @@ impl Link {
     /// `-O0` or `-O1`: it's taken to have, unless every object whose
     /// options are recorded was compiled so (`compiled`).
     pub fn evidence(
-        image: &turbonop_image::Image<'_>,
+        image: &turbonop_image::AnyImage<'_>,
         debug: &turbonop_debuginfo::DebugInfo<'_>,
         compiled: &crate::compiled::Compiled,
     ) -> Link {
@@ -310,7 +310,7 @@ impl Link {
 
 /// Whether a Mach-O image's symbol table has functions of different names
 /// at one address (ICF folded them).
-fn macho_folded(image: &turbonop_image::Image<'_>) -> bool {
+fn macho_folded(image: &turbonop_image::AnyImage<'_>) -> bool {
     use turbonop_image::{SymbolKind, SymbolSource};
     let mut at: rustc_hash::FxHashMap<u64, &[u8]> = rustc_hash::FxHashMap::default();
     for s in image.symbols() {
@@ -331,13 +331,13 @@ fn macho_folded(image: &turbonop_image::Image<'_>) -> bool {
 /// The names of the functions an image's full symbol table defines (its
 /// own, or its debug file's if it has none; a Mach-O image's less the `_`
 /// prefix C names take), if it has one: of any format (see
-/// [`turbonop_image::Image::symbols`]).
+/// [`turbonop_image::AnyImage::symbols`]).
 fn defined_functions(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
 ) -> Option<rustc_hash::FxHashSet<Vec<u8>>> {
     use turbonop_image::{SymbolKind, SymbolSource};
-    let of = |image: &turbonop_image::Image<'_>| -> Option<rustc_hash::FxHashSet<Vec<u8>>> {
+    let of = |image: &turbonop_image::AnyImage<'_>| -> Option<rustc_hash::FxHashSet<Vec<u8>>> {
         // (A C name as its source has it: a Mach-O one less its `_`, and
         // a Mach-O name without one isn't C's.)
         let c_prefix = image.symbol_prefix().as_bytes();
@@ -357,7 +357,7 @@ fn defined_functions(
     of(image).or_else(|| {
         // (A stripped ELF image: its debug file's symbol table.)
         let data = debug.dwarf()?.file_data();
-        of(&turbonop_image::Image::parse(data).ok()?)
+        of(&turbonop_image::AnyImage::parse(data).ok()?)
     })
 }
 
@@ -667,7 +667,7 @@ fn examples(x: &Xref, nodes: &[u32]) -> Vec<(String, u64)> {
 ///   producers, DWARF, source map links): a module is downloaded whole.
 /// - Mach-O: rebase and bind opcodes where chained fixups would be
 ///   smaller (`-fixup_chains`).
-pub fn structural(image: &turbonop_image::Image<'_>) -> Vec<Recommendation> {
+pub fn structural(image: &turbonop_image::AnyImage<'_>) -> Vec<Recommendation> {
     let mut out = Vec::new();
     if let Some(elf) = image.elf() {
         elf_relr(elf, &mut out);
@@ -997,7 +997,7 @@ pub fn pointer_tables(
 ///   (`-fmerge-constants`, MSVC's `/GF`) would merge; `named` says whether
 ///   an address is in named data (an array, not merged).
 pub fn strings(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     toolchain: Toolchain,
     named: &dyn Fn(u64) -> bool,
     rust: bool,

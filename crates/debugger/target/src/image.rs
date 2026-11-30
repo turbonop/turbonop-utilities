@@ -11,7 +11,7 @@
 use alloc::vec::Vec;
 
 use turbonop_core::Endian;
-use turbonop_image::{Image, ImageView, PointerSlot};
+use turbonop_image::{AnyImage, ImageView, PointerSlot};
 
 /// A run of an image's file bytes: `len` bytes at image address `addr`
 /// (see `turbonop_image`'s addresses: RVAs for PE), from file offset
@@ -45,7 +45,7 @@ impl<'a> LoadedImage<'a> {
     /// `image` as loaded at `base` (where its first byte, its headers, is
     /// in memory). None for an object, a WebAssembly module, or an image
     /// with nothing to load.
-    pub fn new(image: &Image<'a>, base: u64) -> Option<LoadedImage<'a>> {
+    pub fn new(image: &AnyImage<'a>, base: u64) -> Option<LoadedImage<'a>> {
         // What the loader maps (a PE image's headers and sections, an ELF
         // image's loaded segments, a Mach-O image's segments), and where the
         // file's first byte goes.

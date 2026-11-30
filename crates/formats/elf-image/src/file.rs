@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use turbonop_core::{Endian, Error, ErrorKind, Result, bytes_at, read_at};
 use turbonop_elf::{
-    Class, DynamicTag, Elf, FileKind, Header, MAX_ENTRIES, Machine, Note, Relocation, Section,
+    Class, DynamicTag, Elf, FileType, Header, MAX_ENTRIES, Machine, Note, Relocation, Section,
     SectionType, SegmentType, Symbol, eh_frame, raw,
 };
 
@@ -49,7 +49,7 @@ impl<'data> ImageFile<'data> {
 
     /// The image `elf` is, unless it is a relocatable object.
     pub fn new(elf: Elf<'data>) -> Result<Self> {
-        if elf.header().kind == FileKind::Relocatable {
+        if elf.header().kind == FileType::Relocatable {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 0x10,
@@ -78,7 +78,7 @@ impl<'data> ImageFile<'data> {
     /// # }
     /// ```
     pub fn from_elf(elf: Elf<'data>) -> core::result::Result<Self, Elf<'data>> {
-        if elf.header().kind == FileKind::Relocatable {
+        if elf.header().kind == FileType::Relocatable {
             return Err(elf);
         }
         let segments = read_segments(&elf);

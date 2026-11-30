@@ -623,7 +623,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
             return p;
         }
     };
-    if obj.header.kind != turbonop_elf::FileKind::Relocatable {
+    if obj.header.kind != turbonop_elf::FileType::Relocatable {
         p.why_not = Some("not a relocatable object".into());
         return p;
     }

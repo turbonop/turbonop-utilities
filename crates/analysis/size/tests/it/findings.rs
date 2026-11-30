@@ -2,7 +2,7 @@
 //! from `tools/sizebench-oracle --findings`).
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_size::{findings, pe, symbols};
 
 fn root() -> String {
@@ -26,7 +26,7 @@ fn duplicate_data_matches_sizebench() {
         };
         let image_data = std::fs::read(&image_path).unwrap();
         let pdb_data = std::fs::read(format!("{bin}/{name}.pdb")).unwrap();
-        let image = Image::parse(&image_data).unwrap();
+        let image = AnyImage::parse(&image_data).unwrap();
         let debug = DebugInfo::parse(&pdb_data).unwrap();
         let model = pe::model(&image, &debug).unwrap();
         let syms = symbols::build(&image, &debug, &model).unwrap();
@@ -133,7 +133,7 @@ fn wasteful_virtuals_match_sizebench() {
         };
         let image_data = std::fs::read(&image_path).unwrap();
         let pdb_data = std::fs::read(format!("{bin}/{name}.pdb")).unwrap();
-        let image = Image::parse(&image_data).unwrap();
+        let image = AnyImage::parse(&image_data).unwrap();
         let debug = DebugInfo::parse(&pdb_data).unwrap();
         let word = u64::from(image.arch().pointer_size().unwrap_or(8));
         let classes = debug.classes().unwrap();

@@ -17,7 +17,7 @@ use crate::Program;
 #[derive(Clone, Debug, Default)]
 pub struct AddressNames {
     /// What a pointer's value is less its address in the image (see
-    /// `turbonop_image::Image::pointer_base`): the names are of
+    /// `turbonop_image::AnyImage::pointer_base`): the names are of
     /// pointers' values.
     base: u64,
     /// (rva, size, name), by address.

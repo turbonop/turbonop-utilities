@@ -286,15 +286,15 @@ use turbonop_core::Endian;
 use crate::view::{CodeId, Export, ExportTarget, InitializerList, Library, LibraryKind};
 use crate::view::{Mapping, Segment, UnwindTable};
 use crate::{
-    Arch, DebugId, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, Kind, PointerSlot, Section,
-    SectionFlags,
+    Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, PointerSlot,
+    Section, SectionFlags,
 };
 
-fn kind(m: &Module<'_>) -> Kind {
+fn kind(m: &Module<'_>) -> FileType {
     if m.is_object() {
-        Kind::Object
+        FileType::Object
     } else {
-        Kind::Linked
+        FileType::Linked
     }
 }
 
@@ -470,7 +470,7 @@ impl<'data> ImageView<'data> for WasmModule<'data> {
         Format::Wasm
     }
 
-    fn kind(&self) -> Kind {
+    fn kind(&self) -> FileType {
         kind(&self.module)
     }
 
@@ -527,7 +527,7 @@ impl<'data> ImageView<'data> for WasmModule<'data> {
     }
 
     fn entry(&self) -> Option<u64> {
-        if self.kind() != Kind::Linked {
+        if self.kind() != FileType::Linked {
             return None;
         }
         let m = &self.module;
@@ -549,7 +549,7 @@ impl<'data> ImageView<'data> for WasmModule<'data> {
     }
 
     fn extent(&self) -> Option<(u64, u64)> {
-        if self.kind() == Kind::Object {
+        if self.kind() == FileType::Object {
             return crate::common::object_extent(self.sections());
         }
         let code = self.sections().iter().find(|s| s.vm_size > 0)?;

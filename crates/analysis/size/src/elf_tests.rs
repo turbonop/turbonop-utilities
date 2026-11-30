@@ -817,7 +817,7 @@ fn structural_recommendations() {
         .iter()
         .find(|s| s.kind == turbonop_elf::SectionType::RELR)
         .unwrap();
-    let image = turbonop_image::Image::parse(&rela).unwrap();
+    let image = turbonop_image::AnyImage::parse(&rela).unwrap();
     let recs = structural(&image);
     let r = recs
         .iter()
@@ -836,7 +836,7 @@ fn structural_recommendations() {
     offsets.sort_unstable();
     assert_eq!(relr_size(&offsets, 8), table.size, "{r:?} {offsets:x?}");
     // Already packed: nothing to recommend.
-    let image = turbonop_image::Image::parse(&relr).unwrap();
+    let image = turbonop_image::AnyImage::parse(&relr).unwrap();
     assert!(
         !structural(&image)
             .iter()
@@ -853,7 +853,7 @@ fn structural_recommendations() {
     assert_eq!(relr_size(&[0x1000, 0x9000], 8), 16);
     // Both hash tables.
     let both = fixture("libversions.so");
-    let image = turbonop_image::Image::parse(&both).unwrap();
+    let image = turbonop_image::AnyImage::parse(&both).unwrap();
     let hash = *Elf::parse(&both)
         .unwrap()
         .sections()

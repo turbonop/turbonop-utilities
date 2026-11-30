@@ -60,7 +60,7 @@ pub(crate) fn finish<'data, V: ImageView<'data> + ?Sized>(
     view: &V,
     mut symbols: Vec<ImageSymbol<'data>>,
 ) -> Vec<ImageSymbol<'data>> {
-    if view.kind() == crate::Kind::Linked {
+    if view.kind() == crate::FileType::Linked {
         complete(view, &mut symbols);
     }
     sort(&mut symbols);

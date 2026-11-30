@@ -13,8 +13,8 @@ use turbonop_pe_image::{CodeView, ImageFile};
 use crate::view::{CodeId, Export, ExportTarget, InitializerList, Library, LibraryKind};
 use crate::view::{Mapping, Segment, UnwindKind, UnwindTable};
 use crate::{
-    Arch, DebugId, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, Kind, PointerSlot, Section,
-    SectionFlags,
+    Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, PointerSlot,
+    Section, SectionFlags,
 };
 
 /// A PE image's view (see [`ImageView`]): its reader, and what the view
@@ -85,11 +85,11 @@ impl<'data> ImageView<'data> for PeImage<'data> {
         Format::Pe
     }
 
-    fn kind(&self) -> Kind {
+    fn kind(&self) -> FileType {
         if debug_only(&self.file) {
-            Kind::Debug
+            FileType::Debug
         } else {
-            Kind::Linked
+            FileType::Linked
         }
     }
 
@@ -134,7 +134,7 @@ impl<'data> ImageView<'data> for PeImage<'data> {
     }
 
     fn entry(&self) -> Option<u64> {
-        if self.kind() != Kind::Linked {
+        if self.kind() != FileType::Linked {
             return None;
         }
         let at = u64::from(self.file.optional_header().address_of_entry_point());
@@ -296,8 +296,8 @@ impl<'data> ImageView<'data> for CoffObject<'data> {
         Format::Coff
     }
 
-    fn kind(&self) -> Kind {
-        Kind::Object
+    fn kind(&self) -> FileType {
+        FileType::Object
     }
 
     fn arch(&self) -> Arch {

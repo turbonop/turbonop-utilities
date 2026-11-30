@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use turbonop_elf::Elf;
 use turbonop_elf::{
-    DynamicTag, FileKind, SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index,
+    DynamicTag, FileType, SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index,
 };
 use turbonop_elf_image::ImageFile;
-use turbonop_image::{Format, Image, ImageView};
+use turbonop_image::{AnyImage, Format, ImageView};
 
 use crate::search::Reject;
 use crate::{
@@ -47,7 +47,7 @@ struct Links {
 }
 
 impl Links {
-    fn read(image: Option<&Image<'_>>) -> Links {
+    fn read(image: Option<&AnyImage<'_>>) -> Links {
         let Some(image) = image else {
             return Links::default();
         };
@@ -56,7 +56,7 @@ impl Links {
         };
         Links {
             dynamic: dynamic(image, elf_image),
-            executable: elf.header().kind == FileKind::Executable
+            executable: elf.header().kind == FileType::Executable
                 || elf_image
                     .is_some_and(|i| i.segments().iter().any(|s| s.kind == SegmentType::INTERP)),
         }
@@ -65,7 +65,7 @@ impl Links {
 
 /// `image`'s dynamic strings (`elf_image`: it as an image, unless it is an
 /// object, which has no dynamic section or segments).
-fn dynamic(image: &Image<'_>, elf_image: Option<&ImageFile<'_>>) -> Dynamic {
+fn dynamic(image: &AnyImage<'_>, elf_image: Option<&ImageFile<'_>>) -> Dynamic {
     let Some(elf_image) = elf_image else {
         return Dynamic::default();
     };

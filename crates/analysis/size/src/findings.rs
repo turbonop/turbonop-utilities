@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use turbonop_hash::Map as HashMap;
 
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 
 use crate::Size;
 use crate::symbols::{Symbol, SymbolKind};
@@ -49,7 +49,7 @@ impl DuplicateData {
 /// of one file: a header's): variables that are only alike (a `static int
 /// count` in each of several files) are each its own.
 pub fn duplicate_data(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     symbols: &[Symbol],
 ) -> Vec<DuplicateData> {
@@ -454,7 +454,7 @@ pub fn strip_parameters(name: &str) -> &str {
 }
 
 /// Template families with at least two instances, largest first.
-pub fn template_families(image: Option<&Image<'_>>, symbols: &[Symbol]) -> Vec<TemplateFamily> {
+pub fn template_families(image: Option<&AnyImage<'_>>, symbols: &[Symbol]) -> Vec<TemplateFamily> {
     let mut families: HashMap<String, TemplateFamily> = HashMap::default();
     // Each family's functions in one piece: (address, size).
     let mut code: HashMap<String, Vec<(u64, u64)>> = HashMap::default();
@@ -543,7 +543,7 @@ pub struct Findings {
 
 /// The findings of `image`, with its debug information and symbols.
 pub fn find(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     symbols: &[Symbol],
 ) -> Findings {
@@ -1005,7 +1005,7 @@ struct VirtualJson<'a> {
 /// {...}, "template_families": {...}}`). `compiland_name` names a symbol's
 /// compiland.
 pub fn report(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     symbols: &[Symbol],
     compiland_name: &dyn Fn(u32) -> String,

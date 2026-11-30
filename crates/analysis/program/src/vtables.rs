@@ -24,7 +24,7 @@
 
 use turbonop_size::symbols::{Symbol, SymbolKind};
 
-use turbonop_image::{Image, ImageView, PointerSlot};
+use turbonop_image::{AnyImage, ImageView, PointerSlot};
 
 use crate::Program;
 
@@ -297,7 +297,7 @@ struct TableAt<'a> {
 /// after it, named for the locator's class (and, for a table of a base
 /// other than the first, that base: the first in the class's hierarchy at
 /// the locator's offset).
-pub fn rtti_tables(image: &Image<'_>, slots: &[PointerSlot]) -> Vec<RttiTable> {
+pub fn rtti_tables(image: &AnyImage<'_>, slots: &[PointerSlot]) -> Vec<RttiTable> {
     let Some(pe) = image.pe() else {
         return Vec::new();
     };
@@ -346,7 +346,7 @@ struct Locator {
 }
 
 /// `N` little-endian `u32`s of `image` at `at`.
-fn words<const N: usize>(image: &Image<'_>, at: u64) -> Option<[u32; N]> {
+fn words<const N: usize>(image: &AnyImage<'_>, at: u64) -> Option<[u32; N]> {
     let b = image.bytes_at(at, 4 * N as u64)?;
     let mut w = [0u32; N];
     for (w, c) in w.iter_mut().zip(b.as_chunks::<4>().0) {
@@ -367,7 +367,7 @@ fn rva_of(v: u32, wide: bool, base: u64) -> Option<u64> {
 
 /// The Complete Object Locator at `at`, if one is: signature 1 (64-bit,
 /// its own RVA last) or 0 (32-bit).
-fn locator(image: &Image<'_>, at: u64, wide: bool, base: u64) -> Option<Locator> {
+fn locator(image: &AnyImage<'_>, at: u64, wide: bool, base: u64) -> Option<Locator> {
     let [signature, offset, _cd_offset, td, chd, own] = if wide {
         words::<6>(image, at)?
     } else {
@@ -385,7 +385,7 @@ fn locator(image: &Image<'_>, at: u64, wide: bool, base: u64) -> Option<Locator>
 }
 
 /// A type descriptor's decorated name (`.?AVSquare@@`), if it has one.
-fn type_name(image: &Image<'_>, td: u64, wide: bool) -> Option<String> {
+fn type_name(image: &AnyImage<'_>, td: u64, wide: bool) -> Option<String> {
     let at = td + if wide { 16 } else { 8 };
     // (Up to its NUL: names are short.)
     let mut name = Vec::new();
@@ -403,7 +403,7 @@ fn type_name(image: &Image<'_>, td: u64, wide: bool) -> Option<String> {
 /// The type descriptor of the first base in the class hierarchy at `chd`
 /// at `offset` in the complete object (not a virtual base: the hierarchy
 /// doesn't place those).
-fn base_at(image: &Image<'_>, chd: u64, offset: u32, wide: bool, base: u64) -> Option<u64> {
+fn base_at(image: &AnyImage<'_>, chd: u64, offset: u32, wide: bool, base: u64) -> Option<u64> {
     let [_signature, _attributes, count, array] = words::<4>(image, chd)?;
     let array = rva_of(array, wide, base)?;
     // (The first entry is the class itself.)

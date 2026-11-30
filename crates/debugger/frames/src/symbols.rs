@@ -5,7 +5,7 @@
 use std::sync::{Mutex, OnceLock};
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_symbolize::FunctionTable;
 use turbonop_target::AddressSpace;
 use turbonop_target::load::Loaded;
@@ -36,7 +36,7 @@ pub struct Inline {
 
 /// One module's files, parsed.
 struct Module<'a> {
-    image: Option<Image<'a>>,
+    image: Option<AnyImage<'a>>,
     /// What a load address less this is the image's address.
     bias: u64,
     debug: Option<DebugInfo<'a>>,
@@ -64,7 +64,7 @@ impl<'a> Modules<'a> {
                 .image
                 .as_ref()
                 .ok()
-                .and_then(|f| Image::parse(f.bytes()).ok());
+                .and_then(|f| AnyImage::parse(f.bytes()).ok());
             let bias = space
                 .image_at(**base)
                 .map_or(**base, turbonop_target::LoadedImage::bias);
@@ -94,7 +94,7 @@ impl<'a> Modules<'a> {
     }
 
     /// Module `m`'s image and its bias, if its image was found.
-    pub fn image(&self, m: usize) -> Option<(&Image<'a>, u64)> {
+    pub fn image(&self, m: usize) -> Option<(&AnyImage<'a>, u64)> {
         let module = self.modules.get(m)?;
         Some((module.image.as_ref()?, module.bias))
     }

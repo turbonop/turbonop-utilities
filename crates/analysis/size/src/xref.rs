@@ -233,7 +233,7 @@ fn is_initializer_group(name: &str) -> bool {
 /// and the model and symbols built from it. (An object has only what its
 /// symbols and data give: no code at RVAs, relocations, or tables.)
 pub fn pe(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
@@ -675,7 +675,7 @@ fn builder(mut nodes: Vec<(Node, Info)>) -> (Builder, Vec<Info>) {
 /// its LSDA (what is in it, to the next LSDA or its section's end: its
 /// type table's slots, which point to type information) and its
 /// personality routine (or the pointer to it).
-fn attach_exception_data(b: &mut Builder, image: &turbonop_image::Image<'_>) {
+fn attach_exception_data(b: &mut Builder, image: &turbonop_image::AnyImage<'_>) {
     let frames = crate::frames::frames(image);
     let tables: Vec<(u64, u64)> = image
         .sections()
@@ -803,7 +803,7 @@ fn finish(
 /// The cross-reference graph of an image: PE's (see [`pe`]) or ELF's
 /// (see [`elf`]).
 pub fn build(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
@@ -828,7 +828,7 @@ pub fn build(
 /// references, and the pointers the image's slots hold. The builder, the
 /// nodes' names, and the slots.
 fn common(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     model: &Model,
     symbols: &[Symbol],
     arch: Arch,
@@ -883,7 +883,7 @@ fn common(
 /// code that loads them (see [`Builder::through`]).
 fn got_entries(
     b: &mut Builder,
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     model: &Model,
     slots: &[turbonop_image::PointerSlot],
 ) {
@@ -920,14 +920,14 @@ fn got_entries(
 }
 
 /// The file's bytes at an address: as many as its section has there.
-fn file_bytes<'d>(image: &turbonop_image::Image<'d>, start: u64, len: u64) -> &'d [u8] {
+fn file_bytes<'d>(image: &turbonop_image::AnyImage<'d>, start: u64, len: u64) -> &'d [u8] {
     file_bytes_in(image, image.sections(), start, len)
 }
 
 /// [`file_bytes`], of `sections` (the image's, listed once: a
 /// WebAssembly module's take reading its names).
 fn file_bytes_in<'d>(
-    image: &turbonop_image::Image<'d>,
+    image: &turbonop_image::AnyImage<'d>,
     sections: &[turbonop_image::Section<'d>],
     start: u64,
     len: u64,
@@ -945,7 +945,7 @@ fn file_bytes_in<'d>(
 /// The functions the loader calls (see
 /// [`turbonop_image::ImageView::initializers`]): roots,
 /// with what is in their lists' sections.
-fn loader_roots(b: &Builder, image: &turbonop_image::Image<'_>, roots: &mut Vec<(u32, Root)>) {
+fn loader_roots(b: &Builder, image: &turbonop_image::AnyImage<'_>, roots: &mut Vec<(u32, Root)>) {
     for l in image.initializers() {
         for &(_, to) in &l.entries {
             if let Some(n) = b.node_at(to) {
@@ -968,7 +968,7 @@ fn loader_roots(b: &Builder, image: &turbonop_image::Image<'_>, roots: &mut Vec<
 /// image's preferred base, or in a module's linear memory), as pointers.
 fn data_words(
     b: &mut Builder,
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     model: &Model,
     width: u64,
     target: impl Fn(u64) -> Option<u64>,
@@ -1053,7 +1053,7 @@ fn units_of_data(x: &mut Xref, symbols: &[Symbol], comdat: impl Fn(u32) -> bool)
 /// aren't: `-dead_strip` drops them). Contributions are
 /// compile units', taken as atoms `-dead_strip` could drop alone.
 pub fn macho(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
@@ -1194,7 +1194,7 @@ fn macho_kept(sectname: &[u8], flags: u32) -> Option<&'static str> {
 /// wasm-ld, which drops functions and data as ELF linkers drop sections
 /// (`--gc-sections`).
 pub fn wasm(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
@@ -1343,7 +1343,7 @@ pub fn wasm(
 /// DWARF doesn't record: each is taken as one the linker could drop alone
 /// (as `-ffunction-sections` and `--gc-sections` make them).
 pub fn elf(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],

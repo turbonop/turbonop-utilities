@@ -187,7 +187,7 @@ fn open(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<(String, Mmap
         return Ok((file.to_string(), image, again));
     }
     let parsed =
-        turbonop_image::Image::parse_with(&image, slice).map_err(|e| format!("{file}: {e}"))?;
+        turbonop_image::AnyImage::parse_with(&image, slice).map_err(|e| format!("{file}: {e}"))?;
     let (path, map) = turbonop_program::find_debug(Path::new(file), &parsed, None, slice)
         .map_err(|e| e.to_string())?;
     if turbonop_pdb::check(&map).is_ok() {
@@ -1463,7 +1463,7 @@ impl<'d> Dumper<'d> {
     // ------------------------------------------------------------- frames
 
     fn frames(&mut self, data: &[u8], slice: turbonop_macho::SliceChoice) {
-        let Ok(image) = turbonop_image::Image::parse_with(data, slice) else {
+        let Ok(image) = turbonop_image::AnyImage::parse_with(data, slice) else {
             return;
         };
         for s in image.sections() {

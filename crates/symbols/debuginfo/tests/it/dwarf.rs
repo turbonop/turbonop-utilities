@@ -317,10 +317,10 @@ fn compressed_sections_read_the_same() {
 
 #[test]
 fn a_separate_debug_file_matches_its_image() {
-    use turbonop_image::Image;
+    use turbonop_image::AnyImage;
     let image = std::fs::read(testdata("program-linked")).unwrap();
     let debug = std::fs::read(testdata("program-split.debug")).unwrap();
-    let image = Image::parse(&image).unwrap();
+    let image = AnyImage::parse(&image).unwrap();
     let d = DebugInfo::parse(&debug).unwrap();
     // By build ID, and by the debug link's CRC.
     let ids = image.debug_ids();
@@ -359,7 +359,7 @@ fn damaged_dwarf_does_not_panic() {
             }
         };
         // Every byte of the DWARF sections, flipped (a sample: every 3rd).
-        let image = turbonop_image::Image::parse(&clean).unwrap();
+        let image = turbonop_image::AnyImage::parse(&clean).unwrap();
         let debug: Vec<(usize, usize)> = image
             .sections()
             .iter()
@@ -910,7 +910,7 @@ fn name_index_matches_llvm_dwarfdump() {
     }
     assert_eq!(have, want);
     // Damaged: no panics.
-    let image = turbonop_image::Image::parse(&data).unwrap();
+    let image = turbonop_image::AnyImage::parse(&data).unwrap();
     let names = image
         .sections()
         .iter()

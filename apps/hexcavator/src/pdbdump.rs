@@ -749,7 +749,7 @@ fn pdb_of(
     if debug.is_none() && Pdb::parse(&map).is_ok() {
         return Ok(map);
     }
-    let image = turbonop_image::Image::parse_with(&map, slice)
+    let image = turbonop_image::AnyImage::parse_with(&map, slice)
         .map_err(|e| format!("{}: not a PDB, nor an image: {e}", show(path)))?;
     let (found, pdb) = turbonop_program::find_debug(path, &image, debug, slice)?;
     if Pdb::parse(&pdb).is_err() {

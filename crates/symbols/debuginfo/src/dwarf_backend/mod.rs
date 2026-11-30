@@ -33,7 +33,7 @@ use turbonop_hash::Map as HashMap;
 use turbonop_core::{Arch, Endian, Error, ErrorKind, Result};
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{Abbrevs, Attr, Die, Sections, Unit, UnitSection, Value, line_program};
-use turbonop_image::{DebugId, Image, ImageView, Kind};
+use turbonop_image::{AnyImage, DebugId, FileType, ImageView};
 
 pub use debugmap::AddrMap;
 
@@ -336,7 +336,7 @@ fn package_rows(d: &[u8], endian: Endian) -> Option<Vec<Row>> {
 
 /// The debug sections of `image`: names without their prefixes, contents
 /// decompressed.
-fn debug_sections<'d>(image: &Image<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
+fn debug_sections<'d>(image: &AnyImage<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
     if let Some(elf) = image.elf() {
         return crate::decompress::elf_dwarf_sections(elf, None)
             .into_iter()
@@ -365,7 +365,7 @@ fn debug_sections<'d>(image: &Image<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
         };
         // A COFF object's (MinGW's): with its relocations applied, as a
         // linker would.
-        if let Image::CoffObject(o) = image
+        if let AnyImage::CoffObject(o) = image
             && o.file()
                 .sections()
                 .get(s.index)
@@ -410,7 +410,7 @@ impl<'data> DwarfInfo<'data> {
 
     /// [`DwarfInfo::parse`], of a universal file the image `slice` chooses.
     pub fn parse_with(data: &'data [u8], slice: turbonop_macho::SliceChoice) -> Result<Self> {
-        let image = Image::parse_with(data, slice)?;
+        let image = AnyImage::parse_with(data, slice)?;
         let sections = debug_sections(&image);
         if !sections.iter().any(|(n, _)| *n == b"info") {
             return Err(Error::new(ErrorKind::BadMagic, 0, "DWARF (no .debug_info)"));
@@ -430,7 +430,7 @@ impl<'data> DwarfInfo<'data> {
             .collect();
         // A PE image's DWARF has virtual addresses; the image's are
         // relative to its base.
-        let linked = !matches!(image.kind(), Kind::Object);
+        let linked = !matches!(image.kind(), FileType::Object);
         let rebase = (image.pe().is_some() && linked && image.image_base() != 0)
             .then(|| AddrMap::rebased(image.image_base()));
         Ok(Self {
@@ -498,7 +498,7 @@ impl<'data> DwarfInfo<'data> {
     /// If `data` isn't an object file with split DWARF, a package's index
     /// is damaged, or there are too many split files.
     pub fn add_split(&mut self, data: &'data [u8]) -> Result<()> {
-        let image = Image::parse(data)?;
+        let image = AnyImage::parse(data)?;
         let mut sections = debug_sections(&image);
         for (name, _) in &mut sections {
             if let Some(n) = name.strip_suffix(b".dwo") {
@@ -556,7 +556,7 @@ impl<'data> DwarfInfo<'data> {
     ///
     /// If `image` isn't a Mach-O image.
     pub fn from_debug_map(image: &'data [u8]) -> Result<Self> {
-        let parsed = Image::parse(image)?;
+        let parsed = AnyImage::parse(image)?;
         if parsed.macho().is_none() {
             return Err(Error::new(ErrorKind::BadMagic, 0, "Mach-O (a debug map)"));
         }
@@ -597,7 +597,7 @@ impl<'data> DwarfInfo<'data> {
         library: &str,
         object_name: &str,
     ) -> Result<()> {
-        let image = Image::parse(data)?;
+        let image = AnyImage::parse(data)?;
         let Some(object) = image.macho() else {
             return Err(Error::new(ErrorKind::BadMagic, 0, "Mach-O object file"));
         };

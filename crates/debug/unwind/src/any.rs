@@ -29,7 +29,7 @@ use alloc::vec::Vec;
 
 use turbonop_core::Arch;
 use turbonop_dwarf::cfi::{Cfi, CfiKind, Entry as CfiEntry};
-use turbonop_image::{Image, ImageView, UnwindKind, UnwindTable};
+use turbonop_image::{AnyImage, ImageView, UnwindKind, UnwindTable};
 
 use crate::dwarf_cfi::{self, Frame, Registers, Target};
 use crate::{Error, Memory, Result};
@@ -106,7 +106,7 @@ pub fn registers_of(arch: Arch) -> Option<(u16, u16)> {
 /// If the image has no unwind data for the PC (and it isn't a leaf), the
 /// data is bad, or the stack can't be read.
 pub fn unwind(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     bias: u64,
     caller: bool,
     registers: &mut Registers,
@@ -248,7 +248,7 @@ const X64_DWARF: [u16; 16] = [0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 
 
 /// The frame by the `.pdata` entry covering `rva`, if one does.
 fn pdata(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     pe: &turbonop_pe_image::ImageFile<'_>,
     bias: u64,
     rva: u64,
@@ -391,7 +391,7 @@ fn pdata(
 /// The frame by the compact unwind encoding for `address`, if the image
 /// has one (or the FDE it sends to).
 fn compact(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     table: &UnwindTable<'_>,
     bias: u64,
     address: u64,
@@ -451,7 +451,7 @@ fn compact(
 
 /// The frame by the `.ARM.exidx` entry covering `address`, if one does.
 fn exidx(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     table: &UnwindTable<'_>,
     address: u64,
     registers: &mut Registers,
@@ -478,7 +478,7 @@ fn exidx(
 }
 
 /// The image's bytes, as [`Memory`] at its own addresses.
-struct ImageMemory<'a, 'd>(&'a Image<'d>);
+struct ImageMemory<'a, 'd>(&'a AnyImage<'d>);
 
 impl Memory for ImageMemory<'_, '_> {
     fn read(&self, address: u64, buf: &mut [u8]) -> bool {
@@ -497,7 +497,7 @@ impl Memory for ImageMemory<'_, '_> {
 /// The frame by the FDE (in `table`, the image's call frame information)
 /// covering `address`, or the one at `offset`, if there is one.
 fn dwarf(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     table: &UnwindTable<'_>,
     address: u64,
     offset: Option<u64>,

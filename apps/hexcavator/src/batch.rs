@@ -148,8 +148,8 @@ fn is_image(path: &Path, slice: turbonop_macho::SliceChoice) -> bool {
     let Ok(map) = turbonop_mmap::Mmap::open(path) else {
         return false;
     };
-    turbonop_image::Image::parse_with(&map, slice)
-        .is_ok_and(|i| i.kind() == turbonop_image::Kind::Linked)
+    turbonop_image::AnyImage::parse_with(&map, slice)
+        .is_ok_and(|i| i.kind() == turbonop_image::FileType::Linked)
 }
 
 /// The summary of the image at `path`.

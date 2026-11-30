@@ -2,7 +2,7 @@
 //! objects, and core files, of either class (32- or 64-bit) and either
 //! byte order: what every kind of ELF file shares.
 //!
-//! - Its definitions, once each: the [`Machine`], the file's [`FileKind`]
+//! - Its definitions, once each: the [`Machine`], the file's [`FileType`]
 //!   and [`OsAbi`], the [`SectionType`], [`SegmentType`], symbols'
 //!   [`SymbolBinding`], [`SymbolType`], and [`SymbolVisibility`], the
 //!   [`DynamicTag`], [`CompressionType`], the flags
@@ -78,7 +78,7 @@ pub mod riscv;
 pub mod spelling;
 
 pub use definitions::{
-    Class, CompressionType, DynamicTag, FileKind, OsAbi, PN_XNUM, SectionType, SegmentType,
+    Class, CompressionType, DynamicTag, FileType, OsAbi, PN_XNUM, SectionType, SegmentType,
     SymbolBinding, SymbolType, SymbolVisibility, endian_from_identification, file_kind,
     group_flags, identification, note_type, section_flags, section_index, segment_flags,
     symbol_info,
@@ -95,7 +95,7 @@ pub struct Header {
     pub os_abi: OsAbi,
     pub abi_version: u8,
     /// `e_type`.
-    pub kind: FileKind,
+    pub kind: FileType,
     pub machine: Machine,
     pub version: u32,
     pub entry: u64,
@@ -545,7 +545,7 @@ impl<'data> Elf<'data> {
             endian,
             os_abi: OsAbi(ident[identification::EI_OSABI]),
             abi_version: ident[identification::EI_ABIVERSION],
-            kind: FileKind::from_type(kind.get(e)),
+            kind: FileType::from_value(kind.get(e)),
             machine: Machine(machine.get(e)),
             version: version.get(e),
             entry,
@@ -633,7 +633,7 @@ impl<'data> Elf<'data> {
 
     /// Whether this is a relocatable object (`ET_REL`).
     pub fn is_object(&self) -> bool {
-        self.header.kind == FileKind::Relocatable
+        self.header.kind == FileType::Relocatable
     }
 
     /// The file range of the file header.

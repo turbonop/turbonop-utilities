@@ -7,7 +7,7 @@
 //! class do the same thing and refer to things that are the same.
 
 use turbonop_fingerprint::{Item, Resolve, code, data, named, refine};
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_xref::Arch;
 
 use crate::Model;
@@ -56,10 +56,10 @@ pub struct Fingerprints {
 }
 
 /// Each slot that holds an import's address, and the import, by slot
-/// address, of any format (see [`Image::import_slots`]): `dll!function`
+/// address, of any format (see [`ImageView::import_slots`]): `dll!function`
 /// (or `dll!#ordinal`) for PE's, `dylib!symbol` for Mach-O's binds, and
 /// `function` for ELF's GOT and PLT entries.
-fn imports(image: &Image<'_>) -> rustc_hash::FxHashMap<u64, String> {
+fn imports(image: &AnyImage<'_>) -> rustc_hash::FxHashMap<u64, String> {
     image
         .import_slots()
         .into_iter()
@@ -69,7 +69,7 @@ fn imports(image: &Image<'_>) -> rustc_hash::FxHashMap<u64, String> {
 
 /// The functions an ELF image's `.eh_frame` gives an LSDA (a language's
 /// exception table: catch clauses, cleanups), by address.
-fn lsda_functions(image: &Image<'_>) -> rustc_hash::FxHashSet<u64> {
+fn lsda_functions(image: &AnyImage<'_>) -> rustc_hash::FxHashSet<u64> {
     if image.elf().is_none() {
         return rustc_hash::FxHashSet::default();
     }
@@ -95,7 +95,7 @@ fn elf_unfoldable(name: &str) -> bool {
 
 /// The fingerprints of `x`'s nodes (of `image`, of any format), as `mode`
 /// says.
-pub fn build(image: &Image<'_>, model: &Model, x: &Xref, mode: Mode) -> Fingerprints {
+pub fn build(image: &AnyImage<'_>, model: &Model, x: &Xref, mode: Mode) -> Fingerprints {
     let graph = &x.graph;
     let resolve = Nodes(graph);
     // The pointers the loader fills: (slot, width, target), by slot.
@@ -269,7 +269,7 @@ pub const NEAR_MIN_SIZE: u64 = 32;
 /// (`classes`: [`Mode::Foldable`]'s), largest saving first; shapes are
 /// computed in parallel.
 pub fn near_identical(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     model: &Model,
     x: &Xref,
     classes: &[u64],

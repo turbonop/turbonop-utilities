@@ -90,7 +90,7 @@ fn dwarf_input<'d>(m: &Module<'d>) -> Option<crate::dwarf_units::DwarfInput<'d>>
 /// The module's active data segments: (address in linear memory, size,
 /// file offset), as the image places them.
 fn data_segments(data: &[u8]) -> Vec<(u64, u64, u64)> {
-    let Ok(image) = turbonop_image::Image::parse(data) else {
+    let Ok(image) = turbonop_image::AnyImage::parse(data) else {
         return Vec::new();
     };
     image

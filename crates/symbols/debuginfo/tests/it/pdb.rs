@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 
 fn root() -> String {
     format!("{}/../../../testdata/sizebench", env!("CARGO_MANIFEST_DIR"))
@@ -53,7 +53,7 @@ fn every_image_matches_its_pdb_and_no_other() {
     let pdbs: Vec<Vec<u8>> = all.iter().map(|(_, _, p)| read(p)).collect();
     for (i, (name, image_path, _)) in all.iter().enumerate() {
         let data = read(image_path);
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         let ids = image.debug_ids();
         assert!(!ids.is_empty(), "{name}: no debug id");
         for (j, pdb) in pdbs.iter().enumerate() {

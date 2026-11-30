@@ -179,7 +179,7 @@ const SIZE_SOURCES: &str = "sections,segments,symbols,rawsymbols,fullsymbols,com
 
 /// The format-independent view: everything it reads.
 fn image(data: &[u8]) {
-    let Ok(image) = turbonop_image::Image::parse(data) else {
+    let Ok(image) = turbonop_image::AnyImage::parse(data) else {
         return;
     };
     let _ = (

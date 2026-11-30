@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use turbonop_coff::Machine;
 
-use turbonop_image::{Format, Image, ImageView};
+use turbonop_image::{AnyImage, Format, ImageView};
 use turbonop_mmap::Mmap;
 
 use crate::Loaded;
@@ -121,14 +121,14 @@ pub(crate) fn identify(
         let end = start.checked_add(usize::try_from(pick.size).ok()?)?;
         // (A slice that isn't an image is a Mach-O file that loads
         // nothing.)
-        let arch = match Image::parse(data.get(start..end)?) {
-            Ok(image @ (Image::MachO(_) | Image::MachOObject(_))) => arch_of(&image),
+        let arch = match AnyImage::parse(data.get(start..end)?) {
+            Ok(image @ (AnyImage::MachO(_) | AnyImage::MachOObject(_))) => arch_of(&image),
             Ok(
-                Image::Pe(_)
-                | Image::CoffObject(_)
-                | Image::Elf(_)
-                | Image::ElfObject(_)
-                | Image::Wasm(_),
+                AnyImage::Pe(_)
+                | AnyImage::CoffObject(_)
+                | AnyImage::Elf(_)
+                | AnyImage::ElfObject(_)
+                | AnyImage::Wasm(_),
             )
             | Err(_) => None,
         };
@@ -138,11 +138,11 @@ pub(crate) fn identify(
             range: start..end,
         });
     }
-    let image = Image::parse(data).ok()?;
+    let image = AnyImage::parse(data).ok()?;
     match image.format() {
         Format::Pe | Format::Elf | Format::MachO => {}
         // (A module, not a relocatable object, which nothing loads.)
-        Format::Wasm if image.kind() != turbonop_image::Kind::Object => {}
+        Format::Wasm if image.kind() != turbonop_image::FileType::Object => {}
         Format::Wasm | Format::Coff => return None,
     }
     Some(Identified {
@@ -153,7 +153,7 @@ pub(crate) fn identify(
 }
 
 /// The architecture of `image`.
-fn arch_of(image: &Image<'_>) -> Option<Arch> {
+fn arch_of(image: &AnyImage<'_>) -> Option<Arch> {
     match image.format() {
         Format::Pe | Format::Coff => {
             let machine = image.coff()?.machine();

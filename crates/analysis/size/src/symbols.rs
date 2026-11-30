@@ -15,7 +15,7 @@ use turbonop_hash::{Map as HashMap, Set as HashSet};
 
 use turbonop_core::Result;
 use turbonop_debuginfo::{DebugInfo, Symbol as DebugSymbol, SymbolKind as DebugKind};
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 
 use crate::{Model, Size};
 
@@ -248,7 +248,7 @@ struct Candidate<'a> {
 
 /// Builds the symbol list of `image` from `debug`, attributing sizes as
 /// file or memory-only by the groups of `model`.
-pub fn build(image: &Image<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<Vec<Symbol>> {
+pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<Vec<Symbol>> {
     let symbols = debug.symbols()?;
     // Thunks of modules with no section contributions at all (lld-link
     // records its import thunks in such modules, `Import:<dll>`) are not
@@ -294,7 +294,7 @@ pub fn build(image: &Image<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<
     }
     let image_pe = image
         .pe()
-        .filter(|_| image.kind() != turbonop_image::Kind::Object);
+        .filter(|_| image.kind() != turbonop_image::FileType::Object);
     let scan = || {
         image_pe.map(|pe| {
             crate::eh::scan(pe, &|addr| {
@@ -385,7 +385,7 @@ pub fn build(image: &Image<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<
     // Symbols for what the image itself describes.
     let Some(pe) = image
         .pe()
-        .filter(|_| image.kind() != turbonop_image::Kind::Object)
+        .filter(|_| image.kind() != turbonop_image::FileType::Object)
     else {
         // (DWARF describes only what was compiled with it: the image's own
         // symbols name the rest, as a PDB's publics do; and an object's
@@ -438,7 +438,11 @@ pub fn build(image: &Image<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<
 /// names) where none of them is: code and data the debug information
 /// doesn't describe (the C runtime's, assembly, what the linker made, a
 /// library built without it), as publics, as a PDB's publics name them.
-fn with_image_symbols(image: &Image<'_>, model: &Model, mut symbols: Vec<Symbol>) -> Vec<Symbol> {
+fn with_image_symbols(
+    image: &AnyImage<'_>,
+    model: &Model,
+    mut symbols: Vec<Symbol>,
+) -> Vec<Symbol> {
     use turbonop_image::SymbolKind as ImageKind;
     // What the debug information's symbols cover, by start.
     let mut covered: Vec<(u64, u64)> = symbols
@@ -526,7 +530,7 @@ impl crate::eh::Context for Targets<'_> {
 /// A string literal's name as SizeBench shows it: `` `string': "text" ``
 /// (`L"text"` for wide strings), with newlines, returns, and tabs escaped.
 /// Its contents are read from the image; `None` if they can't be.
-pub fn string_name(image: &Image<'_>, addr: u64, size: u64, decorated: &str) -> Option<String> {
+pub fn string_name(image: &AnyImage<'_>, addr: u64, size: u64, decorated: &str) -> Option<String> {
     let bytes = image.bytes_at(addr, size)?;
     let wide = decorated.starts_with("??_C@_1");
     let text = if wide {

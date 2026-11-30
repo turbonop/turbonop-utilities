@@ -312,7 +312,7 @@ fn items(data: &[u8], slice: turbonop_macho::SliceChoice) -> Result<Vec<Item<'_>
     if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
         return Ok(pe_items(&pe));
     }
-    if let Ok(image) = turbonop_image::Image::parse_with(data, slice) {
+    if let Ok(image) = turbonop_image::AnyImage::parse_with(data, slice) {
         if let Some(m) = image.macho() {
             return Ok(macho_items(m, image.macho_image()));
         }

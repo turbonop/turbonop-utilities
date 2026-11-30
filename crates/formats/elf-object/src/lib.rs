@@ -82,7 +82,7 @@ pub use turbonop_core::Endian;
 use turbonop_core::Result;
 pub use turbonop_elf::Class;
 use turbonop_elf::{
-    FileKind, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility,
+    FileType, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility,
     endian_from_identification, identification, section_index,
 };
 pub use write::Parts;
@@ -95,7 +95,7 @@ pub struct Header {
     /// version, padding).
     pub ident: [u8; 16],
     /// `e_type` (`ET_REL`, for an object).
-    pub kind: FileKind,
+    pub kind: FileType,
     /// `e_machine`.
     pub machine: Machine,
     /// `e_version`.

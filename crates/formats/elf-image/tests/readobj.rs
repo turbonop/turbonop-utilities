@@ -119,7 +119,7 @@ fn check(file: &str) {
     );
     let hd = &dump.header;
     assert_eq!(
-        u64::from(h.kind.file_type()),
+        u64::from(h.kind.value()),
         num(get(hd, "Type")),
         "{file} type"
     );

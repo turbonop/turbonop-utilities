@@ -2,7 +2,7 @@
 //! testdata/linkopts's libexp*.so (and exp-main, which imports exp_used)
 //! and macho-plain (an executable exporting its global symbols).
 
-use turbonop_image::Image;
+use turbonop_image::AnyImage;
 use turbonop_size::exports::{Exporter, Imports, exports, imports_of, recommend};
 
 fn read(name: &str) -> Vec<u8> {
@@ -16,7 +16,7 @@ fn read(name: &str) -> Vec<u8> {
 #[test]
 fn elf_costs() {
     let data = read("libexp.so");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let ex = exports(&image).unwrap();
     assert_eq!(ex.exporter, Exporter::ElfShared);
     assert_eq!(ex.name, Some(&b"libexp.so"[..]));
@@ -56,7 +56,7 @@ fn importers() {
     assert!(imports_of(b"not an image", None).is_none());
     // What hiding the rest would save: the four not imported.
     let data = read("libexp.so");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let ex = exports(&image).unwrap();
     let imports = Imports {
         importers: 1,
@@ -82,7 +82,7 @@ fn importers() {
 #[test]
 fn macho_executable() {
     let data = read("macho-plain");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let ex = exports(&image).unwrap();
     assert_eq!(ex.exporter, Exporter::MachOExecutable);
     // Its global symbols, less __mh_execute_header, each with its share of
@@ -122,13 +122,13 @@ fn macho_executable() {
 fn not_exporters() {
     // An object: none. A PE image without an export table: none.
     let data = read("macho-funcs.o");
-    assert!(exports(&Image::parse(&data).unwrap()).is_none());
+    assert!(exports(&AnyImage::parse(&data).unwrap()).is_none());
     let pe = std::fs::read(format!(
         "{}/../../../testdata/arm32/program.exe",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();
-    assert!(exports(&Image::parse(&pe).unwrap()).is_none());
+    assert!(exports(&AnyImage::parse(&pe).unwrap()).is_none());
 }
 
 /// A DLL's exports (testdata/pe-exports): each one's address table entry,
@@ -138,7 +138,7 @@ fn not_exporters() {
 fn pe_exports_and_importers() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/pe-exports");
     let dll = std::fs::read(dir.join("exp.dll")).unwrap();
-    let image = turbonop_image::Image::parse(&dll).unwrap();
+    let image = turbonop_image::AnyImage::parse(&dll).unwrap();
     let ex = exports(&image).unwrap();
     assert_eq!(ex.exporter, Exporter::Pe);
     assert_eq!(ex.name, Some(&b"exp.dll"[..]));

@@ -81,7 +81,7 @@ impl Relocations {
 }
 
 /// An image's relocations (none for an object, or a format without them).
-pub fn relocations(image: &turbonop_image::Image<'_>) -> Relocations {
+pub fn relocations(image: &turbonop_image::AnyImage<'_>) -> Relocations {
     let slots: FxHashMap<u64, Option<u64>> = image
         .pointer_slots()
         .into_iter()
@@ -392,10 +392,10 @@ pub fn pointer_tables(
 }
 
 /// An image's own symbols, of any format (see
-/// [`turbonop_image::Image::symbols`]), as (start, end, name) by start,
+/// [`turbonop_image::AnyImage::symbols`]), as (start, end, name) by start,
 /// for where relocations are without debug information: each address's
 /// first name.
-pub fn image_symbols(image: &turbonop_image::Image<'_>) -> Vec<(u64, u64, String)> {
+pub fn image_symbols(image: &turbonop_image::AnyImage<'_>) -> Vec<(u64, u64, String)> {
     let mut out: Vec<(u64, u64, String)> = image
         .symbols()
         .into_iter()

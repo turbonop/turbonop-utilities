@@ -70,7 +70,7 @@ fn member(own: &'static [u8], other: bool, side_effects: bool) -> Vec<u8> {
     ident[6] = 1;
     let header = Header {
         ident,
-        kind: turbonop_elf::FileKind::Relocatable,
+        kind: turbonop_elf::FileType::Relocatable,
         machine: turbonop_elf::Machine::X86_64,
         version: 1,
         entry: 0,
@@ -557,7 +557,7 @@ fn member_fg(with_f: bool, g: &'static [u8]) -> Vec<u8> {
     ident[6] = 1;
     let header = Header {
         ident,
-        kind: turbonop_elf::FileKind::Relocatable,
+        kind: turbonop_elf::FileType::Relocatable,
         machine: turbonop_elf::Machine::X86_64,
         version: 1,
         entry: 0,

@@ -137,7 +137,7 @@ fn object(class: Class, endian: Endian, machine: u16) -> Object<'static> {
     let mut o = Object {
         header: Header {
             ident,
-            kind: turbonop_elf::FileKind::Relocatable,
+            kind: turbonop_elf::FileType::Relocatable,
             machine: turbonop_elf::Machine(machine),
             version: 1,
             entry: 0,
@@ -730,7 +730,7 @@ fn object_files_are_laid_out_and_images_refused() {
     let common = symbols.iter().find(|s| s.name == b"common").unwrap();
     assert_eq!(file.symbol_address(common, &addresses), common.value);
     // An image is not an object.
-    o.header.kind = turbonop_elf::FileKind::Executable;
+    o.header.kind = turbonop_elf::FileType::Executable;
     o.forget_layout();
     let image = o.write().unwrap();
     assert!(turbonop_elf::Elf::parse(&image).is_ok());
@@ -740,6 +740,6 @@ fn object_files_are_laid_out_and_images_refused() {
     );
     assert_eq!(
         turbonop_elf::file_kind(&image),
-        Some(turbonop_elf::FileKind::Executable)
+        Some(turbonop_elf::FileType::Executable)
     );
 }

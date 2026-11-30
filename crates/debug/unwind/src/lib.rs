@@ -62,7 +62,7 @@ impl Image for turbonop_pe_image::ImageFile<'_> {
     }
 }
 
-impl Image for turbonop_image::Image<'_> {
+impl Image for turbonop_image::AnyImage<'_> {
     fn bytes(&self, address: u64, len: u64) -> Option<&[u8]> {
         self.bytes_at(address, len)
     }

@@ -26,7 +26,7 @@ pub mod server;
 use turbonop_core::Result;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_demangle::Demangler;
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_pdb::Pdb;
 
 /// Where to look for symbol files.
@@ -73,7 +73,7 @@ impl SymbolPath {
     /// names (a PDB, a debug link, a build ID), beside it or in the symbol
     /// path, that matches it. (Only local regular files are opened: see
     /// [`SymbolPath::find_pdb`].)
-    pub fn find_debug(&self, image_path: &Path, image: &Image<'_>) -> Option<PathBuf> {
+    pub fn find_debug(&self, image_path: &Path, image: &AnyImage<'_>) -> Option<PathBuf> {
         if DebugInfo::parse(image.data()).is_ok() {
             return Some(image_path.to_path_buf());
         }
@@ -149,7 +149,7 @@ impl FunctionTable {
     /// # Errors
     ///
     /// If the debug information's symbols can't be read.
-    pub fn from_debug(info: &DebugInfo<'_>, image: Option<&Image<'_>>) -> Result<Self> {
+    pub fn from_debug(info: &DebugInfo<'_>, image: Option<&AnyImage<'_>>) -> Result<Self> {
         use turbonop_debuginfo::SymbolKind as K;
         let symbols = info.symbols()?;
         let mut demangler = Demangler::new();
@@ -206,7 +206,7 @@ impl FunctionTable {
     /// An image's functions from its own symbols alone (exports, a COFF
     /// symbol table, ELF's, Mach-O's), each running to the next: for an
     /// image whose debug information isn't found.
-    pub fn from_image(image: &Image<'_>) -> Self {
+    pub fn from_image(image: &AnyImage<'_>) -> Self {
         let mut demangler = Demangler::new();
         Self::build(Vec::new(), image_functions(image, &mut demangler))
     }
@@ -325,7 +325,7 @@ impl FunctionTable {
 
 /// The image's own code symbols (exports, a COFF symbol table, ELF's,
 /// Mach-O's), undecorated, by address.
-fn image_functions(image: &Image<'_>, demangler: &mut Demangler) -> Vec<(u64, String)> {
+fn image_functions(image: &AnyImage<'_>, demangler: &mut Demangler) -> Vec<(u64, String)> {
     let c_prefix = image.symbol_prefix();
     image
         .symbols()

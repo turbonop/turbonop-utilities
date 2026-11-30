@@ -6,20 +6,22 @@ use alloc::vec::Vec;
 
 use turbonop_core::Endian;
 
-use crate::{Arch, DebugId, Format, Hybrid, ImageSymbol, ImportSlot, Kind, PointerSlot, Section};
+use crate::{
+    Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImportSlot, PointerSlot, Section,
+};
 
 /// What every kind of file here has, alike: PE images, COFF objects, ELF
 /// images and objects, Mach-O images and objects, WebAssembly modules (each
 /// a kind's view: [`crate::PeImage`], [`crate::CoffObject`],
 /// [`crate::ElfImage`], [`crate::ElfObject`], [`crate::MachOImage`],
-/// [`crate::MachOObject`], [`crate::WasmModule`]), and [`crate::Image`],
+/// [`crate::MachOObject`], [`crate::WasmModule`]), and [`crate::AnyImage`],
 /// which is any of them.
 ///
 /// Every kind has every concept, though its list may be empty (an object
 /// loads no libraries): a new kind implements each method, and missing one
 /// is a compile error. What isn't common (a PE image's load configuration,
 /// an ELF image's version tables, a Mach-O image's debug map) is each
-/// format's reader's, through [`crate::Image`]'s accessors.
+/// format's reader's, through [`crate::AnyImage`]'s accessors.
 ///
 /// Tables are made once, when first asked for, and kept: [`sections`],
 /// [`segments`], and [`unwind_tables`] are slices. Lists that are a
@@ -41,7 +43,7 @@ pub trait ImageView<'data> {
     fn format(&self) -> Format;
 
     /// Whether it is linked, an object, a dump, or debug information only.
-    fn kind(&self) -> Kind;
+    fn kind(&self) -> FileType;
 
     /// The instruction set of its code (for a hybrid image, of its native
     /// code: see [`ImageView::hybrid`]).
@@ -426,8 +428,8 @@ pub struct UnwindTable<'data> {
     pub data: &'data [u8],
 }
 
-/// Code to run on whichever kind of file an [`crate::Image`] is: generic,
-/// compiled once for each (see [`crate::Image::visit`]).
+/// Code to run on whichever kind of file an [`crate::AnyImage`] is: generic,
+/// compiled once for each (see [`crate::AnyImage::visit`]).
 pub trait Visit<'data> {
     /// What it returns.
     type Output;

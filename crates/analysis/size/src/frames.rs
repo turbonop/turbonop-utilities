@@ -4,7 +4,7 @@
 //! table: catch clauses, cleanups), and its personality routine.
 
 use turbonop_dwarf::cfi::{Cfi, CfiKind, Entry};
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 
 /// A function's frame description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +21,7 @@ pub struct Frame {
 
 /// The image's frame descriptions (none for a format without
 /// `.eh_frame`).
-pub fn frames(image: &Image<'_>) -> Vec<Frame> {
+pub fn frames(image: &AnyImage<'_>) -> Vec<Frame> {
     let mut out = Vec::new();
     if image.elf().is_none() && image.macho().is_none() {
         return out;

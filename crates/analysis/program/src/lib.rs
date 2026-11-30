@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 pub use error::Error;
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
 use turbonop_size::symbols::{self, Symbol};
@@ -49,7 +49,7 @@ use turbonop_size::{Model, model};
 /// `symbol_dirs`), that matches it; and its path.
 pub fn find_debug(
     image_path: &Path,
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     given: Option<&Path>,
     slice: SliceChoice,
 ) -> Result<(PathBuf, Mmap), Error> {
@@ -134,7 +134,7 @@ impl DebugFile {
 /// As [`find_debug`].
 pub fn find_debug_file(
     image_path: &Path,
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     given: Option<&Path>,
     slice: SliceChoice,
 ) -> Result<(PathBuf, DebugFile), Error> {
@@ -378,7 +378,7 @@ fn path_of_bytes(bytes: &[u8]) -> PathBuf {
 }
 
 /// Opens the object files `image`'s debug map names (those found).
-fn open_debug_map(image_path: &Path, image: &Image<'_>) -> Vec<MapObject> {
+fn open_debug_map(image_path: &Path, image: &AnyImage<'_>) -> Vec<MapObject> {
     // (An object has no debug map: a linker leaves it.)
     let Some(macho) = image.macho_image() else {
         return Vec::new();
@@ -489,7 +489,7 @@ impl Opened {
         debug: Option<&Path>,
         slice: SliceChoice,
     ) -> Result<Self, Error> {
-        let image = Image::parse_with(&data, slice).map_err(Error::format(path))?;
+        let image = AnyImage::parse_with(&data, slice).map_err(Error::format(path))?;
         let given = debug.is_some();
         let (debug_path, debug) = match find_debug_file(path, &image, debug, slice) {
             Ok(found) => found,
@@ -531,7 +531,7 @@ impl Opened {
 
     /// The debug information read from the objects of the image's debug
     /// map (see [`Opened::open`]).
-    fn debug_map_info(&self, image: &Image<'_>) -> Result<DebugInfo<'_>, Error> {
+    fn debug_map_info(&self, image: &AnyImage<'_>) -> Result<DebugInfo<'_>, Error> {
         use turbonop_debuginfo::dwarf_backend::DwarfInfo;
         // (The debug map's image: always mapped, as the image itself.)
         let debug = self.debug.bytes().unwrap_or_default();
@@ -565,7 +565,8 @@ impl Opened {
     /// If the debug information can't be read, or doesn't go with the
     /// image (or the image can't be analyzed).
     pub fn program(&self) -> Result<Program<'_>, Error> {
-        let image = Image::parse_with(&self.data, self.slice).map_err(Error::format(&self.path))?;
+        let image =
+            AnyImage::parse_with(&self.data, self.slice).map_err(Error::format(&self.path))?;
         let debug = self.debug_info_of(&image)?;
         model::check(&image, &debug).map_err(|why| Error::Unsupported {
             path: self.path.clone(),
@@ -590,11 +591,12 @@ impl Opened {
     ///
     /// If the image or the debug information can't be read.
     pub fn debug_info(&self) -> Result<DebugInfo<'_>, Error> {
-        let image = Image::parse_with(&self.data, self.slice).map_err(Error::format(&self.path))?;
+        let image =
+            AnyImage::parse_with(&self.data, self.slice).map_err(Error::format(&self.path))?;
         self.debug_info_of(&image)
     }
 
-    fn debug_info_of(&self, image: &Image<'_>) -> Result<DebugInfo<'_>, Error> {
+    fn debug_info_of(&self, image: &AnyImage<'_>) -> Result<DebugInfo<'_>, Error> {
         let mut debug = if self.objects.is_empty() {
             self.debug
                 .parse(self.slice)
@@ -673,7 +675,7 @@ pub struct Program<'a> {
     /// The split DWARF files read with it.
     pub split_paths: Vec<&'a Path>,
     /// The image, parsed.
-    pub image: Image<'a>,
+    pub image: AnyImage<'a>,
     /// Its debug information, parsed.
     pub debug: DebugInfo<'a>,
     /// A universal file's image: the one chosen.

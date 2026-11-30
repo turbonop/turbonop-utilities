@@ -443,7 +443,7 @@ fn header_bytes(o: &Object<'_>, p: &Placement) -> Result<Vec<u8>> {
         endian,
     };
     h.bytes.extend_from_slice(&o.header.ident);
-    h.u16(o.header.kind.file_type());
+    h.u16(o.header.kind.value());
     h.u16(o.header.machine.0);
     h.u32(o.header.version);
     h.word(o.header.entry, "the entry point")?;

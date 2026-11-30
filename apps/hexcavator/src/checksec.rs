@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use serde_json::{Value as Json, json};
-use turbonop_elf::{DynamicTag, FileKind, Machine, SectionType, SegmentType, segment_flags};
+use turbonop_elf::{DynamicTag, FileType, Machine, SectionType, SegmentType, segment_flags};
 use turbonop_mmap::Mmap;
 
 const USAGE: &str = "\
@@ -186,21 +186,23 @@ pub struct Report {
 fn check(path: &str, o: &Options, slice: turbonop_macho::SliceChoice) -> Result<Report, String> {
     let map = Mmap::open(path).map_err(|e| format!("{path}: {e}"))?;
     let image =
-        turbonop_image::Image::parse_with(&map, slice).map_err(|e| format!("{path}: {e}"))?;
+        turbonop_image::AnyImage::parse_with(&map, slice).map_err(|e| format!("{path}: {e}"))?;
     let (format, checks) = match &image {
-        turbonop_image::Image::Pe(pe) => ("pe", pe_checks(pe.file())),
-        turbonop_image::Image::CoffObject(_) => (
+        turbonop_image::AnyImage::Pe(pe) => ("pe", pe_checks(pe.file())),
+        turbonop_image::AnyImage::CoffObject(_) => (
             "pe",
             vec![c("image", State::Info, "an object, not an image")],
         ),
-        turbonop_image::Image::Elf(elf) => ("elf", elf_checks(elf.file().elf(), Some(elf.file()))),
-        turbonop_image::Image::ElfObject(o) => ("elf", elf_checks(o.file().elf(), None)),
-        turbonop_image::Image::MachO(image) => (
+        turbonop_image::AnyImage::Elf(elf) => {
+            ("elf", elf_checks(elf.file().elf(), Some(elf.file())))
+        }
+        turbonop_image::AnyImage::ElfObject(o) => ("elf", elf_checks(o.file().elf(), None)),
+        turbonop_image::AnyImage::MachO(image) => (
             "macho",
             macho_checks(image.file().macho(), Some(image.file())),
         ),
-        turbonop_image::Image::MachOObject(o) => ("macho", macho_checks(o.file().macho(), None)),
-        turbonop_image::Image::Wasm(m) => ("wasm", wasm_checks(m.file())),
+        turbonop_image::AnyImage::MachOObject(o) => ("macho", macho_checks(o.file().macho(), None)),
+        turbonop_image::AnyImage::Wasm(m) => ("wasm", wasm_checks(m.file())),
     };
     let (builds, linker, audit_note) = if o.audit {
         let mut linker = image_record(&image);
@@ -554,13 +556,13 @@ fn elf_checks(
     let flags = has(DynamicTag::FLAGS).unwrap_or(0);
     let flags1 = has(DynamicTag::FLAGS_1).unwrap_or(0);
     let interp = segs.iter().any(|s| s.kind == SegmentType::INTERP);
-    let dyn_type = elf.header().kind == FileKind::SharedObject;
+    let dyn_type = elf.header().kind == FileType::SharedObject;
     // PIE: a shared object that is an executable (DF_1_PIE, or an
     // interpreter), or a library (always position-independent).
     out.push(if !dyn_type {
         c(
             "PIE",
-            if elf.header().kind == FileKind::Executable {
+            if elf.header().kind == FileType::Executable {
                 State::Off
             } else {
                 State::NotApplicable
@@ -1131,11 +1133,11 @@ fn audit(
 /// image's linker version; an ELF image's `.comment` (each tool's); a
 /// Mach-O image's `LC_BUILD_VERSION` (its platform, minimum OS, and SDK,
 /// and each tool's version); a WebAssembly module's `producers`.
-fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
-    use turbonop_image::Image;
+fn image_record(image: &turbonop_image::AnyImage<'_>) -> Environment {
+    use turbonop_image::AnyImage;
     let mut out = Vec::new();
     match image {
-        Image::Pe(pe) => {
+        AnyImage::Pe(pe) => {
             let h = pe.file().optional_header();
             out.push((
                 "linker version".into(),
@@ -1146,7 +1148,7 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 ),
             ));
         }
-        Image::Elf(_) | Image::ElfObject(_) => {
+        AnyImage::Elf(_) | AnyImage::ElfObject(_) => {
             if let Some(e) = image.elf()
                 && let Some(s) = e.section_by_name(b".comment")
             {
@@ -1162,7 +1164,7 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 }
             }
         }
-        Image::MachO(_) | Image::MachOObject(_) => {
+        AnyImage::MachO(_) | AnyImage::MachOObject(_) => {
             use turbonop_macho::version_string;
             let versions = image
                 .macho()
@@ -1182,7 +1184,7 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 }
             }
         }
-        Image::Wasm(m) => {
+        AnyImage::Wasm(m) => {
             let m = m.file();
             if let Some(s) = m.custom(b"producers") {
                 let data = m.data();
@@ -1194,7 +1196,7 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
             }
         }
         // (An object records no link.)
-        Image::CoffObject(_) => {}
+        AnyImage::CoffObject(_) => {}
     }
     out
 }

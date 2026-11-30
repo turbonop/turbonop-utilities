@@ -43,7 +43,7 @@ use core::fmt;
 
 use turbonop_coff::Machine;
 use turbonop_object::{Binding, Definition, ObjectFormat, ObjectSymbol, ObjectView, SymbolKind};
-use turbonop_object_any::{AnyObject, FileFormat, file_format};
+use turbonop_object_any::{AnyObject, FileKind, file_kind};
 
 use super::{Archiver, Contents, Dialect, IndexSymbol};
 
@@ -267,16 +267,16 @@ const COFF_MACHINES: &[Machine] = &[
     Machine::RISCV128,
 ];
 
-/// What `data` is: by its signature (`turbonop_object_any::file_format`),
+/// What `data` is: by its signature (`turbonop_object_any::file_kind`),
 /// and a COFF object as `llvm-ar` takes one (a `/bigobj` signature or a
 /// machine `llvm-ar` knows, and a header that reads).
 pub fn format_of(data: &[u8]) -> Format {
-    match file_format(data) {
-        Some(FileFormat::Elf) => return Format::Elf,
-        Some(FileFormat::MachO) => return Format::MachO,
-        Some(FileFormat::Bitcode) => return Format::Bitcode,
-        Some(FileFormat::Wasm) => return Format::Wasm,
-        Some(FileFormat::Coff | FileFormat::CoffImport | FileFormat::CoffLtcg) | None => {}
+    match file_kind(data) {
+        Some(FileKind::Elf) => return Format::Elf,
+        Some(FileKind::MachO) => return Format::MachO,
+        Some(FileKind::Bitcode) => return Format::Bitcode,
+        Some(FileKind::Wasm) => return Format::Wasm,
+        Some(FileKind::Coff | FileKind::CoffImport | FileKind::CoffLtcg) | None => {}
     }
     if turbonop_coff_object::import_object::ImportObject::is_import_object(data) {
         return Format::CoffImport;

@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use serde_json::{Value, json};
 use turbonop_debuginfo::{DebugInfo, Frame, Locator};
-use turbonop_image::{Image, ImageSymbol, ImageView};
+use turbonop_image::{AnyImage, ImageSymbol, ImageView};
 use turbonop_mmap::Mmap;
 
 pub const USAGE: &str = "\
@@ -158,7 +158,7 @@ impl Opened {
 struct Module<'a> {
     /// Its file name.
     name: String,
-    image: Image<'a>,
+    image: AnyImage<'a>,
     /// Its extent in memory (as its tools have addresses), if it has one.
     extent: Option<(u64, u64)>,
     /// Where it was loaded.
@@ -315,7 +315,7 @@ fn with_modules<R>(
         .collect();
     let mut modules = Vec::with_capacity(opened.len());
     for ((x, d), (path, base)) in opened.iter().zip(&debug).zip(&o.images) {
-        let image = Image::parse_with(x.data(), slice).map_err(|e| format!("{path}: {e}"))?;
+        let image = AnyImage::parse_with(x.data(), slice).map_err(|e| format!("{path}: {e}"))?;
         let name = Path::new(path)
             .file_name()
             .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());

@@ -7,8 +7,8 @@ use std::sync::OnceLock;
 use turbonop_core::Endian;
 use turbonop_elf::{AddressRelocation, Class, Elf};
 use turbonop_elf::{
-    DynamicTag, FileKind, Machine, SectionType, SegmentType, SymbolBinding, SymbolVisibility,
-    group_flags, relocation, section_flags, section_index, segment_flags,
+    DynamicTag, Machine, SectionType, SegmentType, SymbolBinding, SymbolVisibility, group_flags,
+    relocation, section_flags, section_index, segment_flags,
 };
 use turbonop_elf_image::ImageFile;
 use turbonop_elf_object::ObjectFile;
@@ -16,8 +16,8 @@ use turbonop_elf_object::ObjectFile;
 use crate::view::{CodeId, Export, ExportTarget, InitializerList, Library, LibraryKind};
 use crate::view::{Mapping, Segment, UnwindKind, UnwindTable};
 use crate::{
-    Arch, DebugId, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, Kind, PointerSlot, Section,
-    SectionFlags,
+    Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, PointerSlot,
+    Section, SectionFlags,
 };
 
 /// An ELF image's view (an executable's, a shared object's, a core
@@ -89,7 +89,7 @@ impl<'data> ImageView<'data> for ElfImage<'data> {
         Format::Elf
     }
 
-    fn kind(&self) -> Kind {
+    fn kind(&self) -> FileType {
         kind(self.file.elf())
     }
 
@@ -135,7 +135,7 @@ impl<'data> ImageView<'data> for ElfImage<'data> {
     }
 
     fn entry(&self) -> Option<u64> {
-        if self.kind() != Kind::Linked {
+        if self.kind() != FileType::Linked {
             return None;
         }
         crate::common::entry_point(self.file.header().entry, self.arch())
@@ -268,8 +268,8 @@ impl<'data> ImageView<'data> for ElfObject<'data> {
         Format::Elf
     }
 
-    fn kind(&self) -> Kind {
-        Kind::Object
+    fn kind(&self) -> FileType {
+        FileType::Object
     }
 
     fn arch(&self) -> Arch {
@@ -412,14 +412,20 @@ fn exports<'data>(elf: &Elf<'data>) -> Vec<Export<'data>> {
         .collect()
 }
 
-pub(crate) fn kind(elf: &Elf<'_>) -> Kind {
+pub(crate) fn kind(elf: &Elf<'_>) -> FileType {
     match elf.header().kind {
-        FileKind::Relocatable => Kind::Object,
-        FileKind::Core => Kind::Dump,
-        FileKind::Executable | FileKind::SharedObject | FileKind::Other(_) if debug_only(elf) => {
-            Kind::Debug
+        turbonop_elf::FileType::Relocatable => FileType::Object,
+        turbonop_elf::FileType::Core => FileType::Dump,
+        turbonop_elf::FileType::Executable
+        | turbonop_elf::FileType::SharedObject
+        | turbonop_elf::FileType::Other(_)
+            if debug_only(elf) =>
+        {
+            FileType::Debug
         }
-        FileKind::Executable | FileKind::SharedObject | FileKind::Other(_) => Kind::Linked,
+        turbonop_elf::FileType::Executable
+        | turbonop_elf::FileType::SharedObject
+        | turbonop_elf::FileType::Other(_) => FileType::Linked,
     }
 }
 

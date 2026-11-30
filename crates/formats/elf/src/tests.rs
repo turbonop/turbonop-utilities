@@ -1,7 +1,7 @@
 //! The definitions' own behaviour: machines' architectures, and which
 //! kind of file a header says.
 
-use crate::{Class, FileKind, Machine, file_kind};
+use crate::{Class, FileType, Machine, file_kind};
 
 #[test]
 fn machines_name_architectures() {
@@ -33,19 +33,19 @@ fn file_kind_reads_only_the_header() {
     h[4] = 2;
     h[5] = 1;
     h[16] = 1;
-    assert_eq!(file_kind(&h), Some(FileKind::Relocatable));
+    assert_eq!(file_kind(&h), Some(FileType::Relocatable));
     h[16] = 3;
-    assert_eq!(file_kind(&h), Some(FileKind::SharedObject));
+    assert_eq!(file_kind(&h), Some(FileType::SharedObject));
     h[16] = 0xFE;
     h[17] = 0xFF;
-    assert_eq!(file_kind(&h), Some(FileKind::Other(0xFFFE)));
-    assert_eq!(FileKind::Other(0xFFFE).file_type(), 0xFFFE);
+    assert_eq!(file_kind(&h), Some(FileType::Other(0xFFFE)));
+    assert_eq!(FileType::Other(0xFFFE).value(), 0xFFFE);
     // Big-endian: e_type's high byte first.
     h[5] = 2;
     h[16] = 0;
     h[17] = 4;
-    assert_eq!(file_kind(&h), Some(FileKind::Core));
-    assert_eq!(FileKind::from_type(4), FileKind::Core);
+    assert_eq!(file_kind(&h), Some(FileType::Core));
+    assert_eq!(FileType::from_value(4), FileType::Core);
     // Not ELF, a bad class or byte order, or too short.
     assert_eq!(file_kind(&h[..17]), None);
     h[5] = 3;

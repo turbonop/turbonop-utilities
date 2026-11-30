@@ -64,7 +64,7 @@ fn member(own: &'static [u8]) -> Vec<u8> {
     ident[6] = 1;
     let header = Header {
         ident,
-        kind: turbonop_elf::FileKind::Relocatable,
+        kind: turbonop_elf::FileType::Relocatable,
         machine: turbonop_elf::Machine::X86_64,
         version: 1,
         entry: 0,

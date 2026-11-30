@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use turbonop_core::{Endian, Error, ErrorKind, Result};
 use turbonop_elf::{
-    Class, Elf, FileKind, Group, Header, Machine, Relocation, Section, SectionType, Symbol,
+    Class, Elf, FileType, Group, Header, Machine, Relocation, Section, SectionType, Symbol,
     section_index,
 };
 
@@ -32,7 +32,7 @@ impl<'data> ObjectFile<'data> {
 
     /// The object `elf` is, if it is a relocatable object.
     pub fn new(elf: Elf<'data>) -> Result<Self> {
-        if elf.header().kind != FileKind::Relocatable {
+        if elf.header().kind != FileType::Relocatable {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 0x10,

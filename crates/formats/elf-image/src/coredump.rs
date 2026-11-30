@@ -23,7 +23,7 @@ use alloc::vec::Vec;
 
 use turbonop_core::Endian;
 
-use turbonop_elf::{Class, FileKind, Machine, Note, SegmentType, note_type};
+use turbonop_elf::{Class, FileType, Machine, Note, SegmentType, note_type};
 
 use crate::ImageFile;
 
@@ -186,7 +186,7 @@ pub struct CoreFile<'d> {
 impl<'d> CoreFile<'d> {
     /// The core file `image` is, if it is one.
     pub fn new(image: ImageFile<'d>) -> Option<CoreFile<'d>> {
-        if image.header().kind != FileKind::Core {
+        if image.header().kind != FileType::Core {
             return None;
         }
         let mut notes = Vec::new();

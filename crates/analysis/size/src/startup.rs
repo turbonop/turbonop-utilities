@@ -19,12 +19,12 @@
 //! groups) or the sections; their entries are read from the file, through
 //! the loader's relocations where it writes them.
 
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_xref::Edge;
 
 use crate::Model;
 use crate::xref::Xref;
-use turbonop_elf::{FileKind, Machine, SegmentType};
+use turbonop_elf::{FileType, Machine, SegmentType};
 
 /// A phase of loading: what runs, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,7 +65,7 @@ pub struct Startup {
 const MAX_ENTRIES: u64 = 1 << 16;
 
 /// What runs when `image` (whose graph is `x`) is loaded.
-pub fn startup(image: &Image<'_>, x: &Xref, model: &Model) -> Startup {
+pub fn startup(image: &AnyImage<'_>, x: &Xref, model: &Model) -> Startup {
     let mut s = if let Some(coff) = image.coff() {
         // (An object's: what its CRT lists hold.)
         pe_startup(image, coff, image.pe(), x, model)
@@ -124,7 +124,7 @@ fn named(x: &Xref, names: &[&str]) -> Option<u32> {
 }
 
 fn pe_startup(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     coff: &turbonop_coff::Coff<'_>,
     pe: Option<&turbonop_pe_image::ImageFile<'_>>,
     x: &Xref,
@@ -215,10 +215,10 @@ fn pe_startup(
     }
 }
 
-fn elf_startup(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>, x: &Xref) -> Startup {
+fn elf_startup(image: &AnyImage<'_>, elf: &turbonop_elf::Elf<'_>, x: &Xref) -> Startup {
     use turbonop_image::{InitializerList, When};
     let h = elf.header();
-    let library = h.kind == FileKind::SharedObject
+    let library = h.kind == FileType::SharedObject
         && !image
             .elf_image()
             .is_some_and(|i| i.segments().iter().any(|s| s.kind == SegmentType::INTERP));
@@ -274,7 +274,7 @@ fn elf_startup(image: &Image<'_>, elf: &turbonop_elf::Elf<'_>, x: &Xref) -> Star
     }
 }
 
-fn macho_startup(image: &Image<'_>, m: &turbonop_macho::MachO<'_>, x: &Xref) -> Startup {
+fn macho_startup(image: &AnyImage<'_>, m: &turbonop_macho::MachO<'_>, x: &Xref) -> Startup {
     use turbonop_image::When;
     let library = m.header().filetype != turbonop_macho::FileType::EXECUTE;
     let mut entries = Vec::new();
@@ -396,7 +396,7 @@ fn function_address(m: &turbonop_wasm::Module<'_>, index: u32) -> Option<u64> {
 /// The code `node` calls or jumps to (a tail call, a jump table), each
 /// once, in the order its code first does (its pieces', disassembled
 /// again for their call sites; any the scan doesn't place, after).
-pub fn callees(image: &Image<'_>, x: &Xref, node: u32) -> Vec<(u32, Edge)> {
+pub fn callees(image: &AnyImage<'_>, x: &Xref, node: u32) -> Vec<(u32, Edge)> {
     let nodes = x.graph.nodes();
     let mut set: Vec<(u32, Edge)> = Vec::new();
     // (A function split in pieces: all of its pieces' references.)

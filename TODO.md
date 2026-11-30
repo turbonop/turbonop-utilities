@@ -496,7 +496,7 @@ In this order:
    - (Done in step 7: turbonop-archive reads no member itself, its own
      ELF reader, `unix/symbols.rs`'s `RawSection`, gone.)
    - The debugger, trace analysis, and stackrabbit read a universal
-     file's host image (`Image::parse`): their modules are a process's,
+     file's host image (`AnyImage::parse`): their modules are a process's,
      which should say (the process's architecture).
 5. **The common views.** Done (2026-11-29). `turbonop-image`'s
    `ImageView` is what every kind of file has alike, a method each (a new

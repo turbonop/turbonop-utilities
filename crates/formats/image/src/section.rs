@@ -36,7 +36,7 @@ impl SectionFlags {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Section<'data> {
     /// Its position among the image's sections (see
-    /// [`crate::Image::sections`]), from 0, whatever the format: a PE
+    /// [`crate::AnyImage::sections`]), from 0, whatever the format: a PE
     /// image's section number less one, as a Mach-O section's ordinal
     /// (`n_sect`) is; an ELF section's header index less one (the table's
     /// null section isn't one); a WebAssembly module's sections', then

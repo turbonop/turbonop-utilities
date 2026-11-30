@@ -5,7 +5,7 @@
 use turbonop_elf::spelling;
 use turbonop_elf::{Class, Elf, Section};
 use turbonop_elf::{
-    DynamicTag, FileKind, Machine, OsAbi, SectionType, SymbolBinding, SymbolType, note_type,
+    DynamicTag, FileType, Machine, OsAbi, SectionType, SymbolBinding, SymbolType, note_type,
     section_index,
 };
 use turbonop_elf_image::ImageFile;
@@ -149,7 +149,7 @@ fn file_header(p: &mut Printer<'_>, elf: &Elf<'_>) {
         .collect();
     p.line("Unused", format_args!("({})", unused.join(" ")));
     p.close("}");
-    p.enumerated("Type", file_type(h.kind), u64::from(h.kind.file_type()));
+    p.enumerated("Type", file_type(h.kind), u64::from(h.kind.value()));
     p.enumerated("Machine", h.machine.name(), u64::from(h.machine.0));
     p.line("Version", h.version);
     p.line("Entry", format_args!("0x{:X}", h.entry));
@@ -194,14 +194,14 @@ fn os_abi(v: OsAbi) -> Option<&'static str> {
     })
 }
 
-fn file_type(v: FileKind) -> Option<&'static str> {
+fn file_type(v: FileType) -> Option<&'static str> {
     Some(match v {
-        FileKind::Other(FileKind::ET_NONE) => "None",
-        FileKind::Relocatable => "Relocatable",
-        FileKind::Executable => "Executable",
-        FileKind::SharedObject => "SharedObject",
-        FileKind::Core => "Core",
-        FileKind::Other(_) => return None,
+        FileType::Other(FileType::ET_NONE) => "None",
+        FileType::Relocatable => "Relocatable",
+        FileType::Executable => "Executable",
+        FileType::SharedObject => "SharedObject",
+        FileType::Core => "Core",
+        FileType::Other(_) => return None,
     })
 }
 

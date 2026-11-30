@@ -123,7 +123,12 @@ path).
 once (`cargo test` runs them one after another): about five seconds once
 built. Arguments go to `cargo test` (`-p turbonop-x86`), and after
 `--` to the test binaries (a name filter). Each crate's integration
-tests are one binary, `tests/it`, a module per file.
+tests are one binary, `tests/it`, a module per file (each binary links
+the crate again). Tests of the public API are integration tests; tests
+of private items are a module's own: a module file `foo.rs`'s are its
+sibling `foo_tests.rs` (`#[cfg(test)] #[path = "foo_tests.rs"] mod
+tests;`), a crate root's or a `mod.rs`'s its sibling `tests.rs`, or
+inline when short. No directory holds only tests.
 
 The tests are hermetic: it reads nothing outside this repository (not
 the system's files, not installed tools), so it gives the same answer on

@@ -1011,7 +1011,7 @@ In this order:
     members and index), `moduledef` (both grammars, the import libraries
     each tool makes read back, the export file). The harness gained
     `minimize`; every fixed finding is under testdata/fuzz/<target>/,
-    shrunk, replayed by apps/fuzz's `regressions` test (71 inputs). Run
+    shrunk, replayed by apps/fuzz's `regressions` test (72 inputs). Run
     about three hours at Idle priority on 8 cores (three runs,
     coverage-guided, after a few minutes blind), they found and this step
     fixed: COFF skeletons' holes overlapping other parts (a panic, or
@@ -1023,8 +1023,9 @@ In this order:
     offset not found in a kept table (written back differently), a file of
     no sections at all; moduledef's NUL in a line (lib.exe ends the line
     there, measured; the writers panicked); an index-less Darwin archive's
-    mode lost, an empty member name written as a linker member's `/`, a BSD
-    archive whose members are padded as Darwin's read as Darwin's; and
+    mode lost, an empty member name written as a linker member's `/`, a
+    Microsoft member's name with a newline (read back cut), a BSD archive
+    whose members are padded as Darwin's read as Darwin's; and
     the object view of each file and of its model disagreeing on damaged
     objects (COFF section numbers above 0xFEFF,
     strings to a table's end, `HighNumber` in regular records, relocations

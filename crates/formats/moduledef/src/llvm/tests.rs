@@ -45,7 +45,7 @@ fn the_fixtures() {
             }
             None => (Vec::new(), d.output_file.clone()),
         };
-        let got = members(&out, &d.exports, m, &n, &ec_insertion)
+        let got = members(&out, &d.exports, m, &n, &turbonop_coff::arm64ec::insertion)
             .unwrap()
             .write(Style::LlvmLib, Tool::LlvmLib)
             .unwrap();

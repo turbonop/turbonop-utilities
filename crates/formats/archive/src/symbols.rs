@@ -53,6 +53,7 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt;
 
+use turbonop_coff::arm64ec::{self, is_ec_machine};
 use turbonop_coff::{Machine, StorageClass};
 use turbonop_coff_object::ObjectFile;
 use turbonop_coff_object::import_object::{ImportObject, ImportType};
@@ -104,12 +105,6 @@ pub fn is_import_descriptor(name: &[u8]) -> bool {
     name.starts_with(b"__IMPORT_DESCRIPTOR_")
         || name == b"__NULL_IMPORT_DESCRIPTOR"
         || (name.starts_with(b"\x7f") && name.ends_with(b"_NULL_THUNK_DATA"))
-}
-
-/// Whether a member of `machine` puts its symbols in `/<ECSYMBOLS>/` (in an
-/// ARM64EC or ARM64X archive).
-pub fn is_ec_machine(m: Machine) -> bool {
-    m == Machine::ARM64EC || m == Machine::AMD64
 }
 
 /// The symbols `tool` lists in the index for the member `data`, in the
@@ -221,46 +216,6 @@ fn concat<'a>(prefix: &[u8], name: &[u8]) -> Cow<'a, [u8]> {
     Cow::Owned(v)
 }
 
-/// An ARM64EC symbol's demangled name: without the `#` in front, or a C++
-/// name without its `$$h`. Others are unchanged.
-pub fn ec_demangle(name: &[u8]) -> Cow<'_, [u8]> {
-    if let Some(rest) = name.strip_prefix(b"#") {
-        return Cow::Borrowed(rest);
-    }
-    if name.first() == Some(&b'?')
-        && let Some(at) = name.windows(3).position(|w| w == b"$$h")
-    {
-        let mut v = name[..at].to_vec();
-        v.extend_from_slice(&name[at + 3..]);
-        return Cow::Owned(v);
-    }
-    Cow::Borrowed(name)
-}
-
-/// An ARM64EC symbol's mangled name: `#` in front, or for a C++ function's
-/// name, `$$h` after its qualified name (the first `@@`, when a function's
-/// type follows: an upper-case letter). A name already mangled is
-/// unchanged; `None` for a C++ name that isn't a function's.
-pub fn ec_mangle(name: &[u8]) -> Option<Cow<'_, [u8]>> {
-    match name.first() {
-        Some(b'#') => Some(Cow::Borrowed(name)),
-        Some(b'?') => {
-            if name.windows(3).any(|w| w == b"$$h") {
-                return Some(Cow::Borrowed(name));
-            }
-            let at = name.windows(2).position(|w| w == b"@@")? + 2;
-            if !name.get(at)?.is_ascii_uppercase() {
-                return None;
-            }
-            let mut v = name[..at].to_vec();
-            v.extend_from_slice(b"$$h");
-            v.extend_from_slice(&name[at..]);
-            Some(Cow::Owned(v))
-        }
-        _ => Some(concat(b"#", name)),
-    }
-}
-
 /// An import object's symbols that `tool` lists, in the order `llvm-lib`
 /// lists them.
 pub fn import_symbols<'a>(
@@ -271,7 +226,7 @@ pub fn import_symbols<'a>(
     let s = import.symbol;
     let ec = import.machine == Machine::ARM64EC;
     let symbols: Vec<Cow<'a, [u8]>> = if ec {
-        let d = ec_demangle(s);
+        let d = arm64ec::demangle(s);
         match import.kind {
             ImportType::Data => alloc::vec![concat(b"__imp_", s)],
             kind => {
@@ -279,9 +234,9 @@ pub fn import_symbols<'a>(
                 let mangled = match (kind, tool) {
                     (ImportType::Const, Tool::LlvmLib) => None,
                     (ImportType::Const, Tool::LibExe) => {
-                        Some(ec_mangle(s).unwrap_or(Cow::Borrowed(&[])))
+                        Some(arm64ec::mangle(s).unwrap_or(Cow::Borrowed(&[])))
                     }
-                    _ => ec_mangle(s),
+                    _ => arm64ec::mangle(s),
                 };
                 if let Some(m) = mangled {
                     v.push(m);
@@ -334,7 +289,7 @@ pub fn archived_import_symbols<'a>(
     let s = import.symbol;
     let ec_machine = is_ec_machine(import.machine);
     let d = if ec_machine {
-        ec_demangle(s)
+        arm64ec::demangle(s)
     } else {
         Cow::Borrowed(s)
     };
@@ -342,7 +297,7 @@ pub fn archived_import_symbols<'a>(
     if ec_archive {
         if ec_machine
             && import.kind == ImportType::Code
-            && let Some(m) = ec_mangle(s)
+            && let Some(m) = arm64ec::mangle(s)
         {
             v.push(m);
         }

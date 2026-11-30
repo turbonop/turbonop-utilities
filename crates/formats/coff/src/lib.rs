@@ -13,6 +13,8 @@
 //!   relocations.
 //! - Which kind of file a file is ([`file_kind`]), from its signatures
 //!   alone, for code that takes either an image or an object.
+//! - ARM64EC's names ([`arm64ec`]): functions' mangled symbols, as
+//!   `lib.exe` and LLVM make them.
 //!
 //! The readers of the family share one shape (as the other families'
 //! do): `parse(data) -> Result<Self>` reads what every query needs and
@@ -32,6 +34,11 @@
 //! The definitions are the PE format specification's (Microsoft's "PE
 //! Format"), with the values `winnt.h` adds; the relocation names are
 //! dumpbin's.
+//!
+//! # Provenance
+//!
+//! [`arm64ec`]'s LLVM manglings port LLVM 24's `Mangler.cpp` (see the
+//! module; Apache License 2.0 with LLVM Exceptions: see LICENSE-LLVM).
 
 #![no_std]
 
@@ -40,6 +47,7 @@ use turbonop_global_alloc as _;
 
 extern crate alloc;
 
+pub mod arm64ec;
 mod coff;
 mod definitions;
 mod kind;

@@ -23,6 +23,7 @@ which `hexcavator licenses` prints; a test keeps it current.
   [`crates/isa/mips`](crates/isa/mips/LICENSE-LLVM),
   [`crates/debug/unwind`](crates/debug/unwind/LICENSE-LLVM),
   [`crates/symbols/dwarf`](crates/symbols/dwarf/LICENSE-LLVM),
+  [`crates/formats/coff`](crates/formats/coff/LICENSE-LLVM),
   [`crates/formats/elf`](crates/formats/elf/LICENSE-LLVM),
   [`crates/formats/elf-object`](crates/formats/elf-object/LICENSE-LLVM),
   [`crates/formats/coff-object`](crates/formats/coff-object/LICENSE-LLVM),
@@ -87,8 +88,9 @@ which `hexcavator licenses` prints; a test keeps it current.
   `MetadataLoader.cpp`, `AsmWriter.cpp`'s names, and `IRSymtab.cpp`, and
   its record tables are generated from LLVM's headers by
   `tools/bitcode/tables.py` (`crates/formats/bitcode`); `.def` files and
-  import libraries port `COFFModuleDefinition.cpp`, `COFFImportFile.cpp`,
-  and `Mangler.cpp`'s ARM64EC manglings (`crates/formats/moduledef`);
+  import libraries port `COFFModuleDefinition.cpp` and `COFFImportFile.cpp`
+  (`crates/formats/moduledef`), and ARM64EC's names `Mangler.cpp`'s
+  manglings (`crates/formats/coff`);
   `llvm-ar`'s archives follow `ArchiveWriter.cpp`
   (`crates/formats/archive`), and turbolib's `llvm-ar` and `llvm-ranlib`
   personalities follow `llvm-ar.cpp`, `CommandLine.cpp`'s response files,

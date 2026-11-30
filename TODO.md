@@ -493,9 +493,8 @@ In this order:
    - Kinds still numbers where their set is open or the owner's: PE's
      base relocation and debug directory types, ELF's note types,
      relocation types (typed bit sets for the flags, above).
-   - turbonop-archive reads ELF section headers itself
-     (`unix/symbols.rs`'s `RawSection`): step 7 gives it the members'
-     symbols instead.
+   - (Done in step 7: turbonop-archive reads no member itself, its own
+     ELF reader, `unix/symbols.rs`'s `RawSection`, gone.)
    - The debugger, trace analysis, and stackrabbit read a universal
      file's host image (`Image::parse`): their modules are a process's,
      which should say (the process's architecture).
@@ -589,12 +588,8 @@ In this order:
      again; a view of the loader's relocations, typed (not the names as
      strings it keeps now), would serve it, the debugger, and hexcavator's
      `relocations`.
-   - The object view is for step 7; what the archive's index builders need
-     beyond it: COFF's weak externals' search kind (`lib.exe` lists an
-     alias's), ELF's extended-index symbols and GCC's LTO symbol table,
-     ELF machines' mapping symbols; WebAssembly objects and bitcode on it
-     (their symbols aren't by section). (The models are on it since step
-     6.)
+   - (Done in step 7: what the archive's index builders need is on the
+     view, bitcode with it; WebAssembly objects aren't yet: see step 7.)
    - The object view's section kinds are its formats' flags read (code,
      data, read-only data, zero-fill, debug, linker information,
      metadata), not what each section's name says beyond them.
@@ -730,11 +725,139 @@ In this order:
      `link`/`info`) are numbers beside typed accessors; Mach-O's
      `move_sections` and the fold engines' internal indexes are `usize`.
    - Then the image models.
-7. **Archives over objects.** `turbonop-archive` generic over the
-   `Object` traits, as above; ARM64EC's name mangling to the COFF family;
-   bitcode's own small archive reader (added in #127 so that bitcode no
-   longer depends on archive) gone, and its embedded-object search above
-   the object crates.
+7. **Archives over objects.** Done (2026-11-29). `turbonop-archive`'s
+   container (reading, laying out, and writing archives) names no object
+   format: it is given its members' bytes and the index's symbols. Its
+   dialects are peers, each a module: `coff` (Microsoft's, which was
+   `write`; `lib.exe`'s and `llvm-lib`'s index rules `coff::symbols`, which
+   was `symbols`), `gnu`, `bsd`, and `darwin` (which were under `unix`);
+   `unix` is GNU `ar`'s and `llvm-ar`'s way of writing any of them (theirs
+   of COFF's, `coff::unix`), with the symbols those tools index
+   (`unix::symbols`); what every dialect's members have (`Fields`,
+   `IndexSymbol`) is at the top with the reader. The indexes are computed
+   from the members through the object view, generic over it:
+   `unix::symbols::lists` says whether GNU `ar` or `llvm-ar` lists a symbol
+   of an object of a format, `object_symbols` applies it to any
+   `ObjectView` (a file read in place or a model being edited; a GCC LTO
+   object's LTO symbols for GNU `ar`), `member_symbols` reads a member
+   through `AnyObject::parse_any` (any ELF or Mach-O file, as LLVM's
+   `ObjectFile` reads every one); `coff::symbols::lists` and
+   `object_symbols` are `lib.exe`'s and `llvm-lib`'s (a skeleton's object
+   from `ObjectFile::parse_at`, which was `skeleton_symbols`). The archive's
+   own readers are gone: its ELF reader (`RawElf`, `RawSection`), its
+   Mach-O, COFF, and bitcode readings, `ElfSymbol`, `elf_symbols`,
+   `gnu_lists`, `llvm_lists`, `coff_symbols`. It depends on
+   `turbonop-object` and `-object-any`, and on COFF's crates for the
+   Microsoft dialect's own members (import and LTCG objects), no longer on
+   `turbonop-elf`, `-macho`, or `-bitcode`.
+   The object view gained what the rules read, typed: a COFF weak
+   external's record (`WeakExternal`: its default and `WeakSearch`),
+   `ObjectSymbol::format_specific` (LLVM's `SF_FormatSpecific`: ELF
+   machines' mapping symbols and the rest, `turbonop_elf::Machine::
+   is_format_specific`; bitcode's flag), `Binding::Other` (an OS's or a
+   processor's binding, which was `Local`), `Definition::Indirect` (Mach-O's
+   `N_INDR`, which was `Undefined`) and `Definition::Intermediate` (bitcode's
+   and GCC LTO symbols' definitions), `ObjectView::lto_symbols` (GCC's
+   `.gnu.lto_.symtab`, `turbonop_elf_object::lto`, from the clean-room
+   specification's F36a), and `ObjectView::external_symbols` (the symbols
+   seen beyond the object; COFF's view reads no local's name, which
+   reading made `lib.exe`'s index of `clangSema.lib`'s members take twice
+   as long and touch 140 MB more of the inputs). The views say what the
+   rules read: an ELF symbol's extended index is a section's whatever its
+   number (`turbonop_elf::Symbol::xindex`), x86-64's large commons are
+   commons, an
+   ELF view's symbols are `.symtab`'s alone (not `.dynsym`'s), COFF's
+   section numbers below -2 and Mach-O's `N_PBUD` and unspecified types are
+   absolute (defined, as LLVM takes them), not undefined. LLVM bitcode is an
+   object on the view (`turbonop_bitcode::ObjectFile`, its symbol table;
+   `ObjectFormat::Bitcode`, `Machine::Bitcode`), and `AnyObject::Bitcode`;
+   `turbonop_object_any::file_format` tells a file's format by its
+   signature alone.
+   Members are opened as models, edited, and replaced: `AnyModel` (COFF's,
+   ELF's, or Mach-O's model; `write`, and its view through `visit`), and
+   both dialects' `Contents::reindex` (the index made again from the members
+   through the view) and `set_index` (the members' symbols given, as a
+   caller computes them on every core or from a model it edited); the tests
+   rename a member's symbol in its model, write it in its place, and find
+   the index made again, and reindex every library of objects in testdata
+   byte for byte.
+   ARM64EC's manglings are `turbonop_coff::arm64ec`'s, once: `lib.exe`'s
+   (`mangle`, `demangle`, from the archive's symbols), LLVM's
+   (`llvm_mangle`, `llvm_demangle`, `Mangler.cpp`'s port, from moduledef's
+   `llvm`), where `$$h` goes (`insertion`), and `is_ec_machine`;
+   turbonop-coff carries LICENSE-LLVM for them.
+   Bitcode depends on `turbonop-core`, `-par`, and `-object` alone: its
+   embedded-bitcode search moved to `turbonop-bitcode-embedded`, above
+   `turbonop-archive` and the object crates (objects' and ELF and Mach-O
+   images' sections through the object view, archives' members by
+   `turbonop-archive`; bitcode's own archive reader gone); `split` stays,
+   `turbonop_bitcode::split`. The graph: archive -> object-any -> {the
+   object crates, bitcode, wasm}; bitcode-embedded -> {archive, object-any,
+   bitcode, wasm, macho}; nothing in the formats layer depends on
+   bitcode-embedded.
+   Nothing changed: turbolib old (6d24633b) and new made the same
+   libraries, byte for byte, with the same output and exit codes, of MSVC
+   14.52's 477 libraries (every architecture) as `lib.exe` (`/OUT`, `/LIST`,
+   `--compact`, `--fold=select-any --locals=merge`, and for the 146 ARM64
+   and ARM64EC libraries `/MACHINE:ARM64X`, the `/<ECSYMBOLS>/` path) and as
+   `llvm-lib` (2,531 comparisons); of tlcorpus's 564 ELF libraries
+   (build-gcc, build-clang) and 160 Mach-O archives (`llvm-ar`, `libtool`,
+   universal), each archive's `ar t`, `ar s`, `ranlib`, `llvm-ar t`,
+   `llvm-ar s`, `llvm-ranlib`, and `x` then `rcs` and `qcT` of its members
+   with both tools' personalities, and `llvm-libtool-darwin -static` of a
+   Mach-O archive's (every file left compared: 5,196 comparisons, 17,824
+   runs). The clean-room comparison (tools/clean-room/ar/compare.py: 29
+   format experiments, 89 command experiments, 5 scenarios, bitcode and
+   GCC LTO objects among them) found 0 differences. hexcavator old and new gave byte-identical
+   stdout, stderr, and exit codes over testdata's 141 archives and bitcode
+   fixtures (info, dump with five views, size, relocations, ltcg: 1,269
+   runs). The same time: `perflib.py single` (median of 5,
+   `--fold=identical --precomp=library`) `clangSema.lib` 1.70 s to 1.70 s
+   wall with 8 threads, 5.13 s to 5.16 s with one, `LLVMCore.lib` 0.51 s to
+   0.51 s and 1.50 s to 1.46 s; archiving alone (the index computed from
+   the members) 0.38 s to 0.38 s and 0.96 s to 0.95 s, `LLVMCore.lib` 0.12 s
+   and 0.24 s in both (`lib.exe` 1.45 s and 0.35 s). In WSL (median of 5 to
+   21): GNU `ar rcs` of gcc's `libclangSema.a`'s members (1.4 GB) 0.46 s to
+   0.47 s, one thread 0.49 s to 0.47 s, folding 8.48 s to 8.57 s and
+   15.63 s to 15.76 s; GNU `ranlib`'s index of `libLLVMCodeGen.a` (236
+   members) 26 ms to 24 ms, one thread 88 ms to 60 ms; `llvm-ar rcs` and
+   `llvm-ranlib` of Mach-O's `libLLVMCore.a` 0.07 s and 0.09 s in both (one
+   thread too), folding 4.02 s to 3.98 s and 8.70 s to 8.62 s. `cargo xtask
+   test`: 156 binaries (the new crate's), 2,286 passed, 8 ignored.
+   Left:
+   - **WebAssembly objects on the view**: their symbols are their
+     `linking` section's (by kind and index, not by section), which
+     `turbonop-wasm` doesn't read yet, and `llvm-ar`'s rules for them
+     (`WasmObjectFile`'s flags) aren't modeled: `llvm-ar`'s index of a
+     WebAssembly member is still refused ("not modeled").
+   - The archive still names COFF's member kinds for the Microsoft dialect
+     (coff-object's `ImportObject` and `LtcgObject`): an import object on
+     the view (as LLVM's `COFFImportFile` is a symbolic file) would let the
+     rules take it too. `lib.exe`'s rules for archiving import objects again
+     (`archived_import_symbols`'s caller), the import descriptors' copies in
+     `/<ECSYMBOLS>/`, and LTCG objects' IL symbols are still turbolib's
+     (`msvc/library.rs`): the last needs the demangler, a higher layer;
+     `coff::Contents::reindex` lists import objects as `lib /DEF` does and
+     refuses LTCG objects (`set_index` takes what a caller computes).
+   - GNU `ar`'s empty index of Windows-triple bitcode needs the triple,
+     which the view doesn't carry: `member_symbols` applies it,
+     `object_symbols` over a view can't.
+   - fold's ELF `Index` keeps view symbols with their names apart
+     (`IndexSymbol::view`); an owned symbol in turbonop-object would serve
+     it and other holders of symbols past their files.
+   - Damaged members are read as the format crates read them: an ELF
+     symbol table of an entry size larger than its class's is read at that
+     stride and of a smaller one gives no symbols (the archive's reader
+     refused both), and an unreadable member's error names what its reader
+     says (`malformed: <what>`, which named the archive's own reads).
+   - The `unix` and `coff` fronts still share helpers by `pub(crate)`
+     items of `unix` (headers, padding, the layout's parts), which the
+     dialects' modules use: a private `layout` module of the crate would
+     hold them.
+   - The object crates' tests read testdata's archives with
+     turbonop-archive (dev-dependencies), which depends on them through
+     object-any: a cycle cargo allows for tests, which the container as a
+     crate of its own (below the object crates) would break.
 8. **CIL and LLVM IR under isa**, on `turbonop-isa`'s interface.
 9. **Names.** "Image" (three meanings), "kind" (five), `addr` and
    `address`, `reloc` and `relocs`, `get_str`, abbreviations in public
@@ -1022,6 +1145,22 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     saved. Most of what either mode costs now is reading the members and
     faulting in the written library; profile the read stage next (not
     yet done);
+  - **Bug: `verify=links` refuses 20 of MSVC 14.52's libraries that
+    `verify=full` passes** (found in the formats review's step 6, e.g.
+    `libcpmt.lib`): "moved COMDATs that no synthesized member holds (in
+    their environment)", with `max-members` and without; those libraries
+    are then written unfolded, with the warning. Likely `links`' check of
+    which synthesized member holds a moved COMDAT keys environments
+    otherwise than the fold does; not yet looked into;
+  - **Bug: folding a `libtool`-made Mach-O archive with `turbolib ar s`
+    falls back** ("indexes not computed from their members"), while the
+    builds' own archiver commands (`llvm-ar qc` then `llvm-ranlib`,
+    `llvm-libtool-darwin -static`) fold the same members fine (found in
+    step 6). The index check compares the archive's index with the one
+    `llvm-ar`'s rules compute from the members, and `libtool`'s index is
+    likely libtool's own (its order, or a member's symbols it lists
+    otherwise); step 7's indexes from the members' views didn't change
+    what is computed, so not fixed by it;
   - (Found: the 305 SDK libraries whose `--fold=none /Brepro` output
     wasn't lib.exe's were lib.exe copying a lone library input byte for
     byte; turbolib now copies it too, also when folding leaves it

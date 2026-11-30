@@ -82,7 +82,8 @@ which `hexcavator licenses` prints; a test keeps it current.
   `crates/formats/macho-object`), and Mach-O's fresh layout and x86-64
   relocations `MachObjectWriter.cpp`'s and `X86MachObjectWriter.cpp`'s;
   ELF's CREL codec follows `decodeCrel` and `encodeCrel`
-  (`crates/formats/elf-object`); Mach-O's library short names follow
+  (`crates/formats/elf-object`), and which ELF symbols are format-specific
+  `ELFObjectFile.h`'s `getSymbolFlags` (`crates/formats/elf`); Mach-O's library short names follow
   `guessLibraryShortName` (`crates/formats/macho-image`); the bitcode reader
   follows `BitstreamReader.cpp`, `BitcodeReader.cpp`,
   `MetadataLoader.cpp`, `AsmWriter.cpp`'s names, and `IRSymtab.cpp`, and

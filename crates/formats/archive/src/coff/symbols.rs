@@ -63,8 +63,7 @@ use turbonop_coff_object::import_object::{ImportObject, ImportType};
 use turbonop_coff_object::ltcg::LtcgObject;
 use turbonop_object::{Binding, Definition, ObjectSymbol, ObjectView, WeakSearch};
 
-pub use crate::write::Tool;
-use crate::write::{Contents, Index, MemberSymbol, MemberSymbols};
+use crate::coff::{Contents, Index, MemberSymbol, MemberSymbols, Tool};
 
 /// Why a member's symbols weren't computed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

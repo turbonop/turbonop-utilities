@@ -13,8 +13,9 @@ use turbonop_global_alloc as _;
 
 use std::path::PathBuf;
 
-use turbonop_archive::symbols::{Tool, is_import_descriptor, member_symbols};
-use turbonop_archive::write::{Contents, Index, IndexSymbol, SizeLimit, Style};
+use turbonop_archive::IndexSymbol;
+use turbonop_archive::coff::symbols::{is_import_descriptor, member_symbols};
+use turbonop_archive::coff::{Contents, Index, SizeLimit, Style, Tool};
 use turbonop_archive::{Archive, ArchiveSymbol, MemberKind};
 use turbonop_coff_object::import_object::{ImportNameType, ImportObject, ImportType};
 
@@ -67,13 +68,13 @@ fn computed<'a>(contents: &Contents<'a>) -> Index<'a> {
         let mut s = match member_symbols(data, tool, ec) {
             Ok(s) => s,
             // An LTCG object: its symbols as the library has them.
-            Err(_) => turbonop_archive::write::MemberSymbols {
+            Err(_) => turbonop_archive::coff::MemberSymbols {
                 symbols: contents
                     .index
                     .symbols
                     .iter()
                     .filter(|s| s.member == i)
-                    .map(|s| turbonop_archive::write::MemberSymbol::defined(s.name.clone()))
+                    .map(|s| turbonop_archive::coff::MemberSymbol::defined(s.name.clone()))
                     .collect(),
                 ec_symbols: Vec::new(),
             },
@@ -331,7 +332,7 @@ fn common_symbols() {
     assert_eq!(who(&llvm, "w"), "c_common.obj");
 }
 
-/// Which symbols each tool indexes (see `turbonop_archive::symbols`).
+/// Which symbols each tool indexes (see `turbonop_archive::coff::symbols`).
 #[test]
 fn indexed_symbols() {
     let names = |lib: &str| -> Vec<String> {

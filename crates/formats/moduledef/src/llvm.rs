@@ -50,7 +50,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use turbonop_archive::write::Tool;
+use turbonop_archive::coff::Tool;
 use turbonop_coff::Machine;
 use turbonop_coff::arm64ec;
 use turbonop_coff_object::import_object::{ImportNameType, ImportObject, ImportType};

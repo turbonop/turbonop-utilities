@@ -16,8 +16,9 @@ use turbonop_archive::unix::symbols::{
     Format, MemberSymbols, format_of, lists, llvm_default_dialect, member_symbols, object_symbols,
 };
 use turbonop_archive::unix::{
-    Archiver, Contents, Dialect, Entry, Fields, IndexSymbol, NewMember, Options, layout, write,
+    Archiver, Contents, Dialect, Entry, NewMember, Options, layout, write,
 };
+use turbonop_archive::{Fields, IndexSymbol};
 use turbonop_elf::Machine;
 use turbonop_object::{Binding, Definition, ObjectFormat, ObjectSymbol, SectionIndex, SymbolKind};
 

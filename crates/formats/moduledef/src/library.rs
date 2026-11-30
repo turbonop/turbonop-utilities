@@ -11,8 +11,8 @@
 
 use alloc::vec::Vec;
 
-use turbonop_archive::symbols::{SymbolsError, is_import_descriptor, member_symbols};
-use turbonop_archive::write::{Index, NewMember, SizeLimit, Style, Tool, WriteError};
+use turbonop_archive::coff::symbols::{SymbolsError, is_import_descriptor, member_symbols};
+use turbonop_archive::coff::{Index, NewMember, SizeLimit, Style, Tool, WriteError};
 use turbonop_coff::Machine;
 
 /// Why an import library can't be written.
@@ -91,7 +91,7 @@ impl Members {
                 data: d,
             })
             .collect();
-        turbonop_archive::write::write(&members, &index, style, SizeLimit::FourGiB)
+        turbonop_archive::coff::write(&members, &index, style, SizeLimit::FourGiB)
             .map_err(LibraryError::Write)
     }
 }

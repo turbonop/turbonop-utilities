@@ -10,7 +10,7 @@
 //! | GCC LTO object (ELF with `.gnu.lto_.symtab.*`) | the LTO symbol table's definitions (F36) | as ELF (F37) |
 //! | LLVM bitcode | its `irsymtab`'s global definitions, none for a Windows triple (F36) | its `irsymtab`'s global definitions (F38) |
 //! | Mach-O | not an object (F39) | its external definitions and commons (F40) |
-//! | COFF object | external definitions and commons (F41) | as `llvm-lib` lists them ([`crate::symbols`]) |
+//! | COFF object | external definitions and commons (F41) | as `llvm-lib` lists them ([`crate::coff::symbols`]) |
 //! | COFF import object | not an object | as `llvm-lib` |
 //! | anything else (text, archives) | not an object | not an object |
 //!
@@ -96,7 +96,7 @@ impl core::error::Error for SymbolError {}
 ///   (common and absolute count), and not format-specific (the machine's
 ///   mapping symbols).
 /// - GNU `ar`, COFF (F41): external, and defined or common.
-/// - `llvm-ar`, COFF: as `llvm-lib` ([`crate::symbols::lists`]).
+/// - `llvm-ar`, COFF: as `llvm-lib` ([`crate::coff::symbols::lists`]).
 /// - `llvm-ar`, Mach-O (F40): external, not a STABS entry, and defined or
 ///   common. (GNU `ar` reads no Mach-O, F39.)
 /// - Both, bitcode (F36, F38): global, defined, and not format-specific.
@@ -117,7 +117,7 @@ pub fn lists(archiver: Archiver, format: ObjectFormat, symbol: &ObjectSymbol<'_>
         }
         (ObjectFormat::Coff, Archiver::GnuAr) => s.binding == Binding::Global && defined,
         (ObjectFormat::Coff, Archiver::LlvmAr) => {
-            crate::symbols::lists(crate::write::Tool::LlvmLib, s) == Ok(true)
+            crate::coff::symbols::lists(crate::coff::Tool::LlvmLib, s) == Ok(true)
         }
         (ObjectFormat::MachO, Archiver::GnuAr) => false,
         (ObjectFormat::MachO, Archiver::LlvmAr) => {
@@ -258,7 +258,7 @@ const COFF_MACHINES: &[Machine] = &[
 
 /// What `data` is: by its signature (`turbonop_object_any::file_format`),
 /// and a COFF object as `llvm-ar` takes one (a `/bigobj` signature or a
-/// machine of [`COFF_MACHINES`], and a header that reads).
+/// machine `llvm-ar` knows, and a header that reads).
 pub fn format_of(data: &[u8]) -> Format {
     match file_format(data) {
         Some(FileFormat::Elf) => return Format::Elf,
@@ -358,11 +358,13 @@ pub fn member_symbols(data: &[u8], archiver: Archiver) -> Result<MemberSymbols<'
             object_symbols(archiver, &object)
         }
         (Format::Coff | Format::CoffImport, Archiver::LlvmAr) => {
-            let s = crate::symbols::member_symbols(data, crate::write::Tool::LlvmLib, false)
+            let s = crate::coff::symbols::member_symbols(data, crate::coff::Tool::LlvmLib, false)
                 .map_err(|e| match e {
-                    crate::symbols::SymbolsError::Ltcg => SymbolError::Unmodeled("an LTCG object"),
-                    _ => SymbolError::Malformed("COFF object"),
-                })?;
+                crate::coff::symbols::SymbolsError::Ltcg => {
+                    SymbolError::Unmodeled("an LTCG object")
+                }
+                _ => SymbolError::Malformed("COFF object"),
+            })?;
             Ok(MemberSymbols {
                 object: true,
                 symbols: s.symbols.into_iter().map(|s| s.name).collect(),

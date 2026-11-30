@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::vec;
 
 use super::*;
-use turbonop_archive::write::Style;
+use turbonop_archive::coff::Style;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")

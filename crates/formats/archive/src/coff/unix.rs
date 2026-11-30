@@ -1,6 +1,6 @@
 //! `llvm-ar`'s COFF dialect (F50 to F53): the default for COFF members, and
 //! `--format=coff`. Microsoft's layout, as `llvm-lib` writes it
-//! ([`crate::write`]): the first linker member `/` (GNU's index, each name
+//! ([`crate::coff`]): the first linker member `/` (GNU's index, each name
 //! once, the first member to define it winning), the second linker member
 //! (little-endian, the names sorted, members numbered from 1), `//` (each
 //! name NUL-terminated), then the members.
@@ -11,16 +11,16 @@
 
 use alloc::vec::Vec;
 
-use super::{
-    Archiver, Dialect, Entry, Fields, IndexSymbol, Layout, Options, Placed, WriteError, by_member,
-    gnu, table_fields,
+use crate::coff::{self as microsoft, Conventions, MemberHeader, MemberSymbol, MemberSymbols};
+use crate::unix::{
+    Archiver, Dialect, Entry, Layout, Options, Placed, WriteError, by_member, table_fields,
 };
-use crate::write::{self as microsoft, Conventions, MemberHeader, MemberSymbol, MemberSymbols};
+use crate::{Fields, IndexSymbol, gnu};
 
 /// The most members the second linker member numbers (16-bit, F53).
 pub const MAX_MEMBERS: usize = 0xFFFE;
 
-pub(super) fn layout(
+pub(crate) fn layout(
     entries: &[Entry<'_>],
     symbols: Option<&[IndexSymbol<'_>]>,
     options: &Options,

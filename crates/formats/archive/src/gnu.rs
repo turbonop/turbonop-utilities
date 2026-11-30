@@ -24,10 +24,11 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use super::{
-    Archiver, Entry, Fields, HEADER_LEN, IndexSymbol, Layout, Options, Placed, WriteError,
-    align_up, decimal, finish, header, index_names, relative_offsets, table_fields,
+use crate::unix::{
+    Archiver, Entry, HEADER_LEN, Layout, Options, Placed, WriteError, align_up, decimal, finish,
+    header, index_names, relative_offsets, table_fields,
 };
+use crate::{Fields, IndexSymbol};
 
 /// Whether a name is stored in the header itself (`name/`) rather than in
 /// `//` (F15, F54, F60).

@@ -223,7 +223,7 @@ pub type LaidOut<'a> = (Cow<'a, [u8]>, u64, &'a [u8]);
 
 /// [`verify`], with the original library as a writer laid it out, never
 /// written in one piece: `head` is its start (the signature, the linker
-/// members, and the long names, as `turbonop_archive::write::Layout::head`
+/// members, and the long names, as `turbonop_archive::coff::Layout::head`
 /// gives it), and `members` each member's name, header offset, and bytes.
 /// turbolib's own check of what it wrote, against the library it would
 /// have written without folding.

@@ -5,25 +5,26 @@
 //! (whose claims, `F1`, `F2`, ..., are cited below) and, for `llvm-ar`, from
 //! LLVM's sources (see Provenance).
 //!
-//! **Dialects** ([`Dialect`]), peers:
+//! **Dialects** ([`Dialect`]), peers, each the crate's module:
 //!
 //! - [`gnu`]: GNU and System V (`name/`, `//` long names, a big-endian `/`
 //!   or `/SYM64/` index), and thin archives (`!<thin>\n`). Both tools write
 //!   it, identically but for the differences [`Archiver`] lists.
 //! - [`bsd`]: `#1/<length>` names before each member's data, and a
 //!   little-endian `__.SYMDEF` (`llvm-ar --format=bsd`).
-//! - [`darwin`]: BSD's, each member's data padded to 8 bytes, the index
+//! - [`darwin`](crate::darwin): BSD's, each member's data padded to 8 bytes, the index
 //!   always there (`__.SYMDEF`, or `__.SYMDEF_64`), and in deterministic
 //!   mode, a name's copies dated 1, 2, ... (`llvm-ar --format=darwin`).
 //! - [`coff`]: `llvm-ar`'s for COFF members: Microsoft's two linker
-//!   members (written by [`crate::write`]).
+//!   members (written by [`coff`]'s writer, `llvm-ar`'s way:
+//!   `coff::unix`).
 //!
 //! **Writing** is in two steps: [`layout`] works out every header, table,
 //! and offset from the members' names, header fields, and sizes (and the
 //! index's symbols), without their data; [`Layout`] then gives the bytes
 //! before the first member and each member's header and padding, so that
 //! a caller can write the archive from the members' own bytes (mapped
-//! files) without gathering it. [`write`] does both into memory.
+//! files) without gathering it. [`write()`] does both into memory.
 //!
 //! **The index** is given as the symbols of each member, in order
 //! ([`IndexSymbol`]); [`symbols`] computes which symbols each tool lists for
@@ -33,7 +34,7 @@
 //! [`Options::index`] off is `S`: no index at all.
 //!
 //! **Reading**: [`Contents::read`] takes an archive apart into what
-//! [`write`] takes, so that an archive can be written again.
+//! [`write()`] takes, so that an archive can be written again.
 //!
 //! # Provenance
 //!
@@ -49,15 +50,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
-pub mod bsd;
-pub mod coff;
-pub mod darwin;
-pub mod gnu;
 mod read;
 pub mod symbols;
 
-pub use crate::write::{Fields, IndexSymbol};
 pub use read::{Contents, ReadError};
+
+use crate::{Fields, IndexSymbol, bsd, coff, gnu};
 
 /// The size of a member header.
 pub const HEADER_LEN: usize = crate::HEADER_LEN;
@@ -88,7 +86,7 @@ pub enum Dialect {
     Gnu,
     /// BSD (see [`bsd`]).
     Bsd,
-    /// Darwin (see [`darwin`]).
+    /// Darwin (see [`darwin`](crate::darwin)).
     Darwin,
     /// `llvm-ar`'s COFF dialect (see [`coff`]).
     Coff,
@@ -132,7 +130,7 @@ impl Options {
     }
 
     /// The date of the index's header.
-    fn index_date(&self) -> i64 {
+    pub(crate) fn index_date(&self) -> i64 {
         if self.deterministic { 0 } else { self.now }
     }
 }
@@ -192,7 +190,7 @@ pub enum WriteError {
         member: usize,
     },
     /// The COFF dialect's writer refused.
-    Coff(crate::write::WriteError),
+    Coff(crate::coff::WriteError),
 }
 
 impl fmt::Display for WriteError {
@@ -217,15 +215,15 @@ impl core::error::Error for WriteError {}
 
 /// Where one member goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Placed {
+pub(crate) struct Placed {
     /// Its header (and a BSD name after it).
-    header: Vec<u8>,
+    pub(crate) header: Vec<u8>,
     /// Its data's size (0 for a thin member).
-    data: u64,
+    pub(crate) data: u64,
     /// How many padding bytes (`\n`) follow the data.
-    padding: u8,
+    pub(crate) padding: u8,
     /// The header's offset.
-    offset: u64,
+    pub(crate) offset: u64,
 }
 
 /// An archive laid out: the bytes before the first member (the signature,
@@ -233,13 +231,13 @@ struct Placed {
 /// padding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
-    head: Vec<u8>,
-    members: Vec<Placed>,
-    size: u64,
+    pub(crate) head: Vec<u8>,
+    pub(crate) members: Vec<Placed>,
+    pub(crate) size: u64,
 }
 
 /// The padding bytes after members' data: newlines.
-const NEWLINES: [u8; 8] = [b'\n'; 8];
+pub(crate) const NEWLINES: [u8; 8] = [b'\n'; 8];
 
 impl Layout {
     /// The archive's size.
@@ -305,7 +303,7 @@ impl Layout {
 }
 
 /// Appends `n` in decimal.
-fn decimal(out: &mut Vec<u8>, n: u64) {
+pub(crate) fn decimal(out: &mut Vec<u8>, n: u64) {
     let mut buf = [0u8; 20];
     let mut at = buf.len();
     let mut n = n;
@@ -321,7 +319,7 @@ fn decimal(out: &mut Vec<u8>, n: u64) {
 }
 
 /// Appends a signed `n` in decimal.
-fn signed(out: &mut Vec<u8>, n: i64) {
+pub(crate) fn signed(out: &mut Vec<u8>, n: i64) {
     if n < 0 {
         out.push(b'-');
     }
@@ -329,14 +327,14 @@ fn signed(out: &mut Vec<u8>, n: i64) {
 }
 
 /// Pads `out` with spaces from `start` to `width` bytes.
-fn pad_to(out: &mut Vec<u8>, start: usize, width: usize) {
+pub(crate) fn pad_to(out: &mut Vec<u8>, start: usize, width: usize) {
     while out.len() < start + width {
         out.push(b' ');
     }
 }
 
 /// A 60-byte member header: `name` (already as stored), `fields`, `size`.
-fn header(out: &mut Vec<u8>, name: &[u8], fields: &Fields, size: u64) {
+pub(crate) fn header(out: &mut Vec<u8>, name: &[u8], fields: &Fields, size: u64) {
     let start = out.len();
     out.extend_from_slice(&name[..name.len().min(16)]);
     pad_to(out, start, 16);
@@ -357,7 +355,7 @@ fn header(out: &mut Vec<u8>, name: &[u8], fields: &Fields, size: u64) {
 }
 
 /// A table's header fields: its date, owner 0, group 0, mode 0 (F8, F11).
-fn table_fields(date: i64) -> Fields {
+pub(crate) fn table_fields(date: i64) -> Fields {
     let mut d = Vec::new();
     signed(&mut d, date);
     Fields::new(&d, b"0", b"0", b"0").unwrap_or(Fields::BLANK)
@@ -406,7 +404,7 @@ pub fn layout(
     match options.dialect {
         Dialect::Gnu => gnu::layout(entries, symbols, options),
         Dialect::Bsd | Dialect::Darwin => bsd::layout(entries, symbols, options),
-        Dialect::Coff => coff::layout(entries, symbols, options),
+        Dialect::Coff => coff::unix::layout(entries, symbols, options),
     }
 }
 
@@ -422,7 +420,10 @@ pub fn write(
 }
 
 /// The members' symbols grouped by member: for each, its symbols' names.
-fn by_member<'s, 'a>(symbols: &'s [IndexSymbol<'a>], members: usize) -> Vec<&'s [IndexSymbol<'a>]> {
+pub(crate) fn by_member<'s, 'a>(
+    symbols: &'s [IndexSymbol<'a>],
+    members: usize,
+) -> Vec<&'s [IndexSymbol<'a>]> {
     let mut out = vec![&symbols[..0]; members];
     let mut at = 0;
     while at < symbols.len() {
@@ -440,7 +441,7 @@ fn by_member<'s, 'a>(symbols: &'s [IndexSymbol<'a>], members: usize) -> Vec<&'s 
 
 /// The members' offsets from the first member's header (each one's after
 /// the spans before it), and the last one's (0 without members).
-fn relative_offsets(members: &[Placed]) -> (Vec<u64>, u64) {
+pub(crate) fn relative_offsets(members: &[Placed]) -> (Vec<u64>, u64) {
     let mut at = 0u64;
     let mut out = Vec::with_capacity(members.len());
     for m in members {
@@ -452,7 +453,7 @@ fn relative_offsets(members: &[Placed]) -> (Vec<u64>, u64) {
 }
 
 /// Places the members after `head`.
-fn finish(head: Vec<u8>, mut members: Vec<Placed>) -> Layout {
+pub(crate) fn finish(head: Vec<u8>, mut members: Vec<Placed>) -> Layout {
     let mut at = head.len() as u64;
     for m in &mut members {
         m.offset = at;
@@ -468,7 +469,7 @@ fn finish(head: Vec<u8>, mut members: Vec<Placed>) -> Layout {
 /// The index's names, each NUL-terminated, and each symbol's name's
 /// offset among them; with `llvm-ar`'s three NULs for an index of objects
 /// without symbols (F22).
-fn index_names(symbols: &[IndexSymbol<'_>], archiver: Archiver) -> (Vec<u8>, Vec<u64>) {
+pub(crate) fn index_names(symbols: &[IndexSymbol<'_>], archiver: Archiver) -> (Vec<u8>, Vec<u64>) {
     let mut names = Vec::with_capacity(symbols.iter().map(|s| s.name.len() + 1).sum());
     let mut at = Vec::with_capacity(symbols.len());
     for s in symbols {
@@ -483,6 +484,6 @@ fn index_names(symbols: &[IndexSymbol<'_>], archiver: Archiver) -> (Vec<u8>, Vec
 }
 
 /// `n` rounded up to a multiple of `align`.
-fn align_up(n: u64, align: u64) -> u64 {
+pub(crate) fn align_up(n: u64, align: u64) -> u64 {
     n.div_ceil(align) * align
 }

@@ -172,7 +172,7 @@ fn take_ec_hints(plan: &mut [turbonop_moduledef::imports::Import<'_>], lib: &[Im
 /// objects with their /Brepro stamps (or, for the dated one, its time).
 #[test]
 fn whole_libraries_as_lib_exe_writes_them() {
-    use turbonop_archive::write::{Style, Tool};
+    use turbonop_archive::coff::{Style, Tool};
     use turbonop_moduledef::descriptors::Stamp;
     let dir = root().join("testdata/coff/archives");
     let def = |name: &str| {

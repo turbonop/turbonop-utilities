@@ -1,5 +1,5 @@
 //! The Darwin dialect (`llvm-ar --format=darwin`, and the default for
-//! Mach-O members, F48): BSD's ([`super::bsd`]), and
+//! Mach-O members, F48): BSD's ([`crate::bsd`]), and
 //!
 //! - each member's data padded with `\n` to a multiple of 8, inside its
 //!   size (F46);
@@ -12,7 +12,8 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use super::{Entry, Fields, decimal};
+use crate::Fields;
+use crate::unix::{Entry, decimal};
 
 /// The `\n`s after a member's data of `size` bytes.
 pub fn member_padding(size: u64) -> u64 {

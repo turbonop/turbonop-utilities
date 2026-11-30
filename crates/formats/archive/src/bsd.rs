@@ -1,5 +1,5 @@
 //! The BSD dialect (`llvm-ar --format=bsd`, F43 to F47), which Darwin's
-//! ([`super::darwin`]) extends.
+//! ([`crate::darwin`]) extends.
 //!
 //! `!<arch>\n`, then the index and the members, each named `#1/<L>`: the
 //! name follows the header, padded with NULs to `L` bytes so that what
@@ -19,10 +19,12 @@
 
 use alloc::vec::Vec;
 
-use super::{
-    Archiver, Dialect, Entry, Fields, HEADER_LEN, IndexSymbol, Layout, Options, Placed, WriteError,
-    align_up, darwin, decimal, finish, header, index_names, relative_offsets, table_fields,
+use crate::darwin;
+use crate::unix::{
+    Archiver, Dialect, Entry, HEADER_LEN, Layout, Options, Placed, WriteError, align_up, decimal,
+    finish, header, index_names, relative_offsets, table_fields,
 };
+use crate::{Fields, IndexSymbol};
 
 /// The 2^32 threshold of the 64-bit index.
 const FOUR_GIB: u64 = 1 << 32;

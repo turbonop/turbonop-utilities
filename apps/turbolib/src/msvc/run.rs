@@ -17,8 +17,9 @@ use crate::settings::{Fold, Inject, Locals, Pick, Precomp, Pull, Settings, Verif
 use std::borrow::Cow;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use turbonop_archive::write::{
-    Fields, Layout, MemberHeader, MemberSymbol, MemberSymbols, SizeLimit, Style, WriteError,
+use turbonop_archive::Fields;
+use turbonop_archive::coff::{
+    Layout, MemberHeader, MemberSymbol, MemberSymbols, SizeLimit, Style, WriteError,
 };
 use turbonop_coff::Machine;
 use turbonop_fold::coff::rewrite;
@@ -1305,7 +1306,7 @@ enum Original<'d> {
     TooLarge {
         /// Its size (as far as it was laid out, for an offset past 32 bits).
         size: u64,
-        index: turbonop_archive::write::Index<'d>,
+        index: turbonop_archive::coff::Index<'d>,
         /// A failure other than the size, if that was it.
         error: Option<Diag>,
     },

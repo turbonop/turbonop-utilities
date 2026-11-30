@@ -22,7 +22,7 @@
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use turbonop_archive::write::Layout;
+use turbonop_archive::coff::Layout;
 
 /// A member to write: its bytes, and the pieces those leave out (each one's
 /// offset in the member, and its bytes, in order; see

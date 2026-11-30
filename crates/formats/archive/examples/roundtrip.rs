@@ -23,11 +23,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use turbonop_archive::symbols::{Tool, is_import_descriptor, member_symbols};
-use turbonop_archive::write::{
-    Contents, Index, IndexSymbol, MemberSymbol, MemberSymbols, SizeLimit, Style,
+use turbonop_archive::coff::symbols::{is_import_descriptor, member_symbols};
+use turbonop_archive::coff::{
+    Contents, Index, MemberSymbol, MemberSymbols, SizeLimit, Style, Tool,
 };
-use turbonop_archive::{Archive, Member, MemberKind};
+use turbonop_archive::{Archive, IndexSymbol, Member, MemberKind};
 use turbonop_coff_object::import_object::ImportObject;
 
 fn find(path: &Path, out: &mut Vec<PathBuf>) {

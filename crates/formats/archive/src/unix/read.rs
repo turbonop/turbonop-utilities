@@ -5,8 +5,9 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt;
 
-use super::{Archiver, Dialect, Entry, Fields, IndexSymbol, NewMember, Options};
+use super::{Archiver, Dialect, Entry, NewMember, Options};
 use crate::{Archive, HEADER_SIZE, Member, MemberKind};
+use crate::{Fields, IndexSymbol};
 
 /// An archive's contents, as [`super::write`] takes them.
 #[derive(Clone, Debug, PartialEq, Eq)]

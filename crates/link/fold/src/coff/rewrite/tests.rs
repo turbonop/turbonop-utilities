@@ -81,8 +81,8 @@ const PRESERVE: Options = Options {
 /// objects.
 #[test]
 fn members_with_holes() {
-    use turbonop_archive::symbols::{member_symbols, object_symbols};
-    use turbonop_archive::write::Tool;
+    use turbonop_archive::coff::Tool;
+    use turbonop_archive::coff::symbols::{member_symbols, object_symbols};
     use turbonop_coff_object::ObjectFile;
     let (a, b) = pair();
     for options in [PRESERVE, RELAXED] {
@@ -116,9 +116,10 @@ fn members_with_holes() {
 /// writes it: under Preserve, each synthesized member indexed for its
 /// anchor alone).
 fn archive_size(members: &[OutputMember<'_>]) -> u64 {
-    use turbonop_archive::symbols::member_symbols;
-    use turbonop_archive::write::{
-        Fields, Index, Layout, MemberHeader, MemberSymbol, SizeLimit, Style, Tool,
+    use turbonop_archive::Fields;
+    use turbonop_archive::coff::symbols::member_symbols;
+    use turbonop_archive::coff::{
+        Index, Layout, MemberHeader, MemberSymbol, SizeLimit, Style, Tool,
     };
     let files: Vec<Vec<u8>> = members.iter().map(|m| m.file().into_owned()).collect();
     let symbols = members.iter().zip(&files).map(|(m, f)| {

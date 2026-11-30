@@ -27,8 +27,8 @@
 use super::run::{self, Bytes, Env, Fatal, Item, Outcome, Plan, Run};
 use std::path::Path;
 use std::sync::Arc;
+use turbonop_archive::Fields;
 use turbonop_archive::unix::Dialect;
-use turbonop_archive::write::Fields;
 use turbonop_archive::{Archive, MemberKind};
 use turbonop_macho::{CpuSubtype, CpuType};
 use turbonop_mmap::Mmap;

@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-archive"
-description = "ar archives (.lib, .a): members, long names, and symbol tables, in their GNU, BSD, Darwin, and Microsoft forms, written as lib.exe, llvm-lib, GNU ar, and llvm-ar write them"
+description = "ar archives (.lib, .a): members, long names, and symbol tables, in their GNU, BSD, Darwin, and Microsoft dialects, written as lib.exe, llvm-lib, GNU ar, and llvm-ar write them, their indexes computed from the members' object views"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

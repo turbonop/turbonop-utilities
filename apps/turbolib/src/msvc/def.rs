@@ -29,7 +29,7 @@ use super::inputs::{self, InputKind, MachineCheck};
 use super::options::Options;
 use super::run::{Env, now, read_input, resolve, write_file};
 use std::borrow::Cow;
-use turbonop_archive::write::{Style, Tool};
+use turbonop_archive::coff::{Style, Tool};
 use turbonop_moduledef::descriptors::Stamp;
 use turbonop_moduledef::exp::{DefFile, ExportFile, directives, greatest_given};
 use turbonop_moduledef::exports::{

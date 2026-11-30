@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use turbonop_elf::{SectionType, section_flags, section_index};
 
 use turbonop_archive::unix::{Dialect, Entry, NewMember, Options as ArOptions, write};
-use turbonop_archive::write::{Fields, IndexSymbol};
+use turbonop_archive::{Fields, IndexSymbol};
 use turbonop_elf_object::{Group, Header, Section, SectionId, Symbol, SymbolId};
 use turbonop_fold::Input;
 use turbonop_fold::elf as fold;

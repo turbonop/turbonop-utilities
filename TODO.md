@@ -581,8 +581,8 @@ In this order:
    `--arch` too: 27,888 runs), once a Mach-O object's section segment names
    were fixed (the comparison found them); the round-trip examples gave the
    same summaries, and turbolib the same libraries and analyses. Left:
-   - `Image` is still the enum's name, the trait's `ImageView`: step 9's
-     "Image, three meanings" can make them `AnyImage` and `Image`.
+   - (Done in step 9: the enum is `AnyImage`; the trait stays
+     `ImageView`, `Image` being the images crates' models' name.)
    - size's loader relocations (`relocations`: each table, its type names,
      its share) are the view's `pointer_slots` and the formats' tables read
      again; a view of the loader's relocations, typed (not the names as
@@ -939,9 +939,65 @@ In this order:
      head, which the interface now allows.
    - hexcavator prints no IL (`dump`, `symbols`, disassembly of managed
      code: above, `.NET`), nor LLVM IR as text (llvm-dis's).
-9. **Names.** "Image" (three meanings), "kind" (five), `addr` and
-   `address`, `reloc` and `relocs`, `get_str`, abbreviations in public
-   fields; no aliases on re-export.
+9. **Names.** Done (2026-11-29). One term, one meaning; what mirrors a
+   spec's record keeps the spec's names (ELF's `addr`, `vaddr`, `shndx`,
+   `si_addr`; Mach-O's `addr`, `vmaddr`, `n_sect`; load commands' `cmd`,
+   `nsyms`), our own types full words. "Image" is a linked file:
+   turbonop-image's enum of every kind's view is `AnyImage` (was `Image`,
+   as `AnyObject` and `AnyIsa`), the trait stays `ImageView`, and `Image`
+   is left to the images crates' models to come (beside `ImageFile`, as
+   `Object` beside `ObjectFile`). "Kind": a field `kind` is the spec's
+   "type" (`type` a keyword), its type named as the spec names it
+   (`*Type`); ELF's `e_type` is `FileType` (was `FileKind`, as Mach-O's
+   `filetype` is `FileType`; `from_value`, `value`), turbonop-image's
+   `Kind` the general `FileType`; `FileKind` and `file_kind` say what a
+   file is by its signature (COFF's, Mach-O's, and object-any's, which was
+   `FileFormat` and `file_format`). `address` (was `addr`) in
+   turbonop-image's `Section`, `Segment`, `UnwindTable`, `ImportSlot`,
+   `PointerSlot`, `ImageSymbol` (and the view's parameters), the GNU map's
+   records, Mach-O's debug map, fixups, and Objective-C records; Mach-O's
+   `ImageFile::base_address` is `image_base`, as every image's. `relocation`
+   (was `reloc`, `relocs`): PE's `relocation` module (base relocations and
+   the DVRT: `RelocationBlock`, `relocation_blocks`,
+   `base_relocation_blocks`, `BaseRelocation`, `base_relocations`,
+   `base_relocation_type`), Mach-O's object model's `relocation`, ELF's
+   codec module, ELF's model's `relocation_symbol`, `relocation_type`,
+   `set_relocation_symbol`. The strings heaps' `get_str` is `string`
+   (CLR's `#Strings`, the PDB's names). No aliases on re-export:
+   `coff_section_flags`, `WASM_MEMORY`, `skeleton_parts` are their
+   definitions' names. One spelling each: PE's header values at the crate's
+   top (`magic`, `subsystem`, `dll_characteristics`, `directory`,
+   `debug_type`; were `consts::*`) as the other formats' definitions are;
+   Mach-O's `eh_frame` module (was `ehframe`); the object view's
+   `SectionNumber` and `ObjectSection::number` (were `SectionIndex` and
+   `index`: the number a format's symbols give a section, which the
+   models' `SectionId::number()` calls a number). Kept as terms of art:
+   `rva`, `va`, `vm_*`, `len`, `id`, `Symtab` (`LC_SYMTAB`, `.symtab`,
+   LLVM's irsymtab), `eh_frame_hdr`, `Exidx`, MSVC's `FuncInfo` and
+   `ip_to_state_map`, ECMA-335's `TypeDef`, `MethodSig`, `rid`, `cb`,
+   LLVM's `Abbrev`, `DebugLoc`, `calling_conv`; no format crate chooses
+   anything by a name at run time. Nothing changed: hexcavator old and new
+   gave byte-identical stdout, stderr, and exit codes over testdata (every
+   file; info, dump with seven views, size, relocations, checksec, batch,
+   resources, init, signature, ltcg: 13,958 runs) and a sample of the
+   corpus (353 of System32's images, 40 of MSVC 14.52's libraries, 254 of
+   WSL's and tlcorpus's ELF files, 191 of its Mach-O files: 8,380 runs),
+   and turbolib old and new the same libraries, output, and exit codes
+   over those 40 libraries (`/LIST`, `/OUT`, `/TURBOLIB:compact`, as
+   `llvm-lib`) and 73 ELF and Mach-O archives (`ar t`, `llvm-ar t`,
+   `ranlib`, `llvm-ranlib`, `ar s` under `--compact`): 525 comparisons,
+   the compacted libraries' members' time stamps aside (the clock's); the extension's tests and harness passed, the wasm targets
+   built. `cargo xtask test`: 160 binaries, 2,293 passed, 8 ignored.
+   Left:
+   - turbonop-image's `SymbolKind` (function, data, other) beside
+     turbonop-object's (with sections, files, TLS, debug entries): one
+     concept, two enums; merging them changes what image symbols say.
+   - Outside the formats: `turbonop_dwarf::consts` (the DWARF crate's
+     definitions, as PE's were), the demangler's `pub use bumpalo::Bump as
+     Arena`.
+   - Two `SectionNumber`s: the object view's (a section's number) and COFF
+     model's (a symbol's section number field, with its special values);
+     coff-object's view names the view's by its path.
 10. **Evidence.** Fuzz targets for the models (parse, and the read-write
     round trip), archive's writers, and moduledef; checked-in golden
     fixtures for the ELF and Mach-O models (their oracle is the private

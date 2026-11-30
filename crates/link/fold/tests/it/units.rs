@@ -1,8 +1,11 @@
-use super::*;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use turbonop_coff::Machine;
+use turbonop_coff::{ComdatSelection, StorageClass};
+use turbonop_coff_object::{Aux, Object, SectionData, SectionId, SectionNumber, SymbolId};
 use turbonop_coff_object::{File, Name, Section, Symbol};
+use turbonop_fold::coff::rewrite::Unfoldable;
+use turbonop_fold::coff::rewrite::units::*;
 
 fn fixture(rel: &str) -> Vec<u8> {
     std::fs::read(

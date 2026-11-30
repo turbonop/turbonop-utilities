@@ -1,4 +1,5 @@
-use super::*;
+use turbonop_codeview::type_refs::*;
+use turbonop_codeview::types::leaf;
 
 fn offsets(kind: u16, body: &[u8]) -> Result<Vec<(u32, bool)>, RefError> {
     let mut v = Vec::new();

@@ -9,8 +9,6 @@
 // The test libraries are small: their offsets and counts fit anywhere.
 #![allow(clippy::cast_possible_truncation)]
 
-use turbonop_global_alloc as _;
-
 use std::path::PathBuf;
 
 use turbonop_archive::IndexSymbol;

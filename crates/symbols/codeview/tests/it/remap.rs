@@ -1,8 +1,12 @@
-use super::*;
-use crate::c13::push_subsection;
-use crate::symbols::kind::*;
-use crate::types::leaf;
-use crate::write::{RecordBuilder, push_type};
+use turbonop_codeview::c13::push_subsection;
+use turbonop_codeview::c13::{self, CV_SIGNATURE_C13};
+use turbonop_codeview::lines::subsection as kind;
+use turbonop_codeview::remap::*;
+use turbonop_codeview::symbol_refs::FieldError;
+use turbonop_codeview::symbols::kind::*;
+use turbonop_codeview::type_refs::RefError;
+use turbonop_codeview::types::leaf;
+use turbonop_codeview::write::{RecordBuilder, push_type};
 
 /// Indices moved up by 0x100; strings by 1; checksums by 0x10.
 struct Shift;
@@ -135,7 +139,7 @@ fn debug_s_sections() {
     let mut checksums = Vec::new();
     c13::push_file_checksum(
         &mut checksums,
-        &crate::lines::FileChecksum {
+        &turbonop_codeview::lines::FileChecksum {
             name: 1,
             kind: 0,
             checksum: &[],

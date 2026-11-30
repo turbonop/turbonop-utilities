@@ -1,8 +1,10 @@
-use alloc::string::{String, ToString};
-use alloc::vec;
-use alloc::vec::Vec;
+use std::string::{String, ToString};
+use std::vec;
+use std::vec::Vec;
 
-use super::*;
+use turbonop_core::ErrorKind;
+use turbonop_wasm_isa::code::*;
+use turbonop_wasm_isa::ops;
 
 fn text(bytes: &[u8]) -> String {
     let i = decode(bytes).unwrap();

@@ -1,12 +1,13 @@
 // Test objects are small.
 #![allow(clippy::cast_possible_truncation)]
 
-extern crate std;
-
-use alloc::vec;
 use std::string::String;
+use std::vec;
 
-use super::*;
+use turbonop_archive::coff::symbols::*;
+use turbonop_archive::coff::{MemberSymbol, Tool};
+use turbonop_coff::Machine;
+use turbonop_coff_object::import_object::{ImportObject, ImportType};
 
 const EXTERNAL: u8 = 2;
 const STATIC: u8 = 3;

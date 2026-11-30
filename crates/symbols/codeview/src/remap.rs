@@ -468,6 +468,3 @@ pub fn debug_s_indices(section: &[u8], mut visit: impl FnMut(u32, bool)) -> Resu
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

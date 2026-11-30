@@ -1,4 +1,7 @@
-use super::*;
+use turbonop_codeview::c13::*;
+use turbonop_codeview::lines::FileChecksum;
+use turbonop_codeview::lines::subsection as kind;
+use turbonop_codeview::symbol_refs::{Field, FieldError};
 
 fn words(w: &[u32]) -> Vec<u8> {
     w.iter().flat_map(|w| w.to_le_bytes()).collect()
@@ -68,16 +71,22 @@ fn subsections_are_framed_and_padded() {
 fn symbols() {
     // S_OBJNAME (unpadded, as MSVC), S_END (padded, as clang).
     let mut data = Vec::new();
-    crate::write::obj_name(0, b"a.obj")
+    turbonop_codeview::write::obj_name(0, b"a.obj")
         .write_symbol(&mut data, 1)
         .unwrap();
     let end_at = data.len();
-    crate::write::push_symbol(&mut data, crate::symbols::kind::S_END, &[], 4).unwrap();
+    turbonop_codeview::write::push_symbol(
+        &mut data,
+        turbonop_codeview::symbols::kind::S_END,
+        &[],
+        4,
+    )
+    .unwrap();
     // S_BUILDINFO, padded: an id at 4 in its body.
     let bi_at = data.len();
-    crate::write::push_symbol(
+    turbonop_codeview::write::push_symbol(
         &mut data,
-        crate::symbols::kind::S_BUILDINFO,
+        turbonop_codeview::symbols::kind::S_BUILDINFO,
         &[5, 0x10, 0, 0],
         4,
     )

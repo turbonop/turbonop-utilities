@@ -258,6 +258,3 @@ pub fn obj_name(signature: u32, name: &[u8]) -> RecordBuilder {
     r.u32(signature).name(name);
     r
 }
-
-#[cfg(test)]
-mod tests;

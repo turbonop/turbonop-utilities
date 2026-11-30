@@ -7,8 +7,6 @@
 // The fixtures are small: their offsets, sizes, and counts fit in 32 bits.
 #![allow(clippy::cast_possible_truncation)]
 
-use turbonop_global_alloc as _;
-
 use std::borrow::Cow;
 
 use turbonop_archive::Archive;

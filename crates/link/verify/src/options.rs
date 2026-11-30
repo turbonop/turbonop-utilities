@@ -50,7 +50,7 @@ pub enum Depth {
 
 /// The options of a check.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Options {
+pub struct Options<'a> {
     pub pull: Pull,
     pub fold: Fold,
     /// `--locals=copy` or `merge`: units are compared with the static
@@ -59,9 +59,16 @@ pub struct Options {
     /// synthesized members.
     pub locals: bool,
     pub depth: Depth,
+    /// The sections the user declared (`--sections`), as folding took
+    /// them: what turbolib has no rule for. A COFF member's sections
+    /// declared `initializers` outside COMDATs are side effects, as
+    /// `.CRT$X*`'s are; a COMDAT holding one, or a section of a kind
+    /// neither known nor declared, must not move (nor must any COMDAT of a
+    /// member with such a section).
+    pub sections: turbonop_fold::Sections<'a>,
 }
 
-impl Options {
+impl Options<'_> {
     /// Whether units and sections are fingerprinted by their contents
     /// ([`Depth::Full`], or [`Options::locals`]).
     pub fn contents(&self) -> bool {

@@ -174,7 +174,7 @@ fn synthesized(r: &Run<'_>, plan: &Plan, name: Vec<u8>, data: Vec<u8>) -> Item {
 }
 
 /// The self-check's options: the modes folding used.
-fn verify_options(s: &settings::Settings) -> turbonop_verify::Options {
+fn verify_options(s: &settings::Settings) -> turbonop_verify::Options<'_> {
     use turbonop_verify as v;
     v::Options {
         pull: match s.pull {
@@ -184,6 +184,7 @@ fn verify_options(s: &settings::Settings) -> turbonop_verify::Options {
         fold: v::Fold::Identical,
         locals: false,
         depth: v::Depth::Full,
+        sections: s.sections(),
     }
 }
 

@@ -1387,7 +1387,7 @@ fn layout_of<'d>(
 }
 
 /// The self-check's options: the modes folding used.
-fn verify_options(settings: &Settings) -> turbonop_verify::Options {
+fn verify_options(settings: &Settings) -> turbonop_verify::Options<'_> {
     use turbonop_verify as v;
     v::Options {
         pull: match settings.pull {
@@ -1403,6 +1403,7 @@ fn verify_options(settings: &Settings) -> turbonop_verify::Options {
             Verify::Links => v::Depth::Links,
             Verify::Full | Verify::Off => v::Depth::Full,
         },
+        sections: settings.sections(),
     }
 }
 

@@ -43,6 +43,11 @@ options:
                    identical to the copy kept, nor that what each member
                    keeps is unchanged byte for byte (COFF libraries only;
                    with --locals=copy or merge, the check is full)
+  --sections=<pattern>:<kind>[,...]
+                   the sections folding was told of (sections=): COFF
+                   members' sections declared initializers are side
+                   effects, as .CRT$X*'s are, and COMDATs holding them,
+                   or sections neither known nor declared, must not move
   -j N             use N threads (1: no threads but this one)
   --examples=N     list N examples of each failure (0: all; default 5)
   --stats          say how long it took
@@ -79,14 +84,27 @@ options:
 /// The options both commands share, and the paths given.
 struct Common {
     stats: bool,
-    options: Options,
+    /// The options, but the sections declared (see [`Common::options`]).
+    options: Options<'static>,
+    sections: Vec<turbonop_fold::SectionDeclaration>,
     paths: Vec<String>,
+}
+
+impl Common {
+    /// The check's options.
+    fn options(&self) -> Options<'_> {
+        Options {
+            sections: turbonop_fold::Sections::new(&self.sections),
+            ..self.options
+        }
+    }
 }
 
 fn parse(args: &[String], pull: bool) -> Result<Common, String> {
     let mut c = Common {
         stats: false,
         options: Options::default(),
+        sections: Vec::new(),
         paths: Vec::new(),
     };
     let mut it = args.iter();
@@ -116,6 +134,11 @@ fn parse(args: &[String], pull: bool) -> Result<Common, String> {
             "--locals=copy" | "--locals=merge" if pull => c.options.locals = true,
             "--check=full" if pull => c.options.depth = Depth::Full,
             "--check=links" if pull => c.options.depth = Depth::Links,
+            s if pull && s.starts_with("--sections=") => {
+                let text = &s["--sections=".len()..];
+                c.sections
+                    .extend(turbonop_fold::sections::parse(text).map_err(|e| format!("{s}: {e}"))?);
+            }
             "-j" => threads(it.next().ok_or("-j needs a number")?)?,
             s if s.starts_with("-j") && s.len() > 2 => threads(&s[2..])?,
             s if s.starts_with('-') => return Err(format!("{s}: unknown option")),
@@ -155,15 +178,15 @@ pub fn verify(args: &[String]) -> ExitCode {
             if let Some(e) = coff_only() {
                 return e;
             }
-            return turbonop_verify::elf::library::verify(&a, &b, &c.options);
+            return turbonop_verify::elf::library::verify(&a, &b, &c.options());
         }
         if turbonop_verify::macho::library::is_macho_archive(&a) {
             if let Some(e) = coff_only() {
                 return e;
             }
-            return turbonop_verify::macho::library::verify(&a, &b, &c.options);
+            return turbonop_verify::macho::library::verify(&a, &b, &c.options());
         }
-        turbonop_verify::coff::library::verify(&a, &b, &c.options)
+        turbonop_verify::coff::library::verify(&a, &b, &c.options())
     };
     finish(run(), c.stats, start)
 }

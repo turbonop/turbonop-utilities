@@ -237,7 +237,17 @@ fn environment(obj: &Object<'_>) -> u128 {
     h.finish()
 }
 
-fn has_side_effects(name: &[u8], kind: SectionType, flags: u64) -> bool {
+/// Whether a section outside groups gives its member side effects: an
+/// initializer or terminator table (by type or name), `.gnu.warning`, a
+/// retained section, or a table its users find by `__start_` and `__stop_`
+/// (a C identifier's section) unless the user declared it data
+/// (`--sections`); and a section declared initializers.
+fn has_side_effects(
+    name: &[u8],
+    kind: SectionType,
+    flags: u64,
+    sections: turbonop_fold::Sections<'_>,
+) -> bool {
     let registration = matches!(
         kind,
         SectionType::INIT_ARRAY | SectionType::FINI_ARRAY | SectionType::PREINIT_ARRAY
@@ -251,10 +261,21 @@ fn has_side_effects(name: &[u8], kind: SectionType, flags: u64) -> bool {
     ]
     .iter()
     .any(|p| name.starts_with(p));
-    registration || is_c_identifier(name) || flags & section_flags::GNU_RETAIN != 0
+    let table = match sections.kind(name) {
+        _ if registration || name.starts_with(b".debug_") => false,
+        Some(turbonop_fold::SectionKind::Initializers) => true,
+        Some(turbonop_fold::SectionKind::Data) => false,
+        None => is_c_identifier(name),
+    };
+    registration || table || flags & section_flags::GNU_RETAIN != 0
 }
 
-fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a> {
+fn read_member<'a>(
+    name: &[u8],
+    data: &'a [u8],
+    header_offset: u64,
+    sections: turbonop_fold::Sections<'_>,
+) -> Member<'a> {
     let mut m = Member {
         name: name.to_vec(),
         data,
@@ -331,7 +352,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
         }
     }
     for (i, s) in obj.sections.iter().enumerate() {
-        if owner[i].is_none() && has_side_effects(&s.name, s.kind, s.flags) {
+        if owner[i].is_none() && has_side_effects(&s.name, s.kind, s.flags, sections) {
             m.side_effects = true;
         }
     }
@@ -532,14 +553,19 @@ struct Library<'a> {
     unindexed: usize,
 }
 
-fn read_library<'a>(data: &'a [u8], what: &str) -> Result<Library<'a>, String> {
+fn read_library<'a>(
+    data: &'a [u8],
+    what: &str,
+    sections: turbonop_fold::Sections<'_>,
+) -> Result<Library<'a>, String> {
     let a = Archive::parse(data).map_err(|e| format!("{what}: {e}"))?;
     if a.is_thin() {
         return Err(format!("{what}: thin archives aren't verified"));
     }
     let files: Vec<_> = a.files().collect();
-    let members =
-        turbonop_par::map_balanced(&files, 1, |f| read_member(&f.name, f.data, f.header_offset));
+    let members = turbonop_par::map_balanced(&files, 1, |f| {
+        read_member(&f.name, f.data, f.header_offset, sections)
+    });
     let by_offset: BTreeMap<u64, usize> = members
         .iter()
         .enumerate()
@@ -914,8 +940,8 @@ fn synthesized_sections(m: &Member<'_>, rep: &mut Report) {
 /// documentation), on every core.
 pub fn verify(a: &[u8], b: &[u8], options: &Options) -> Result<Report, String> {
     let (la, lb) = turbonop_par::join(
-        || read_library(a, "the original library"),
-        || read_library(b, "the rewritten library"),
+        || read_library(a, "the original library", options.sections),
+        || read_library(b, "the rewritten library", options.sections),
     );
     let (la, lb) = (la?, lb?);
     let mut rep = Report::new();

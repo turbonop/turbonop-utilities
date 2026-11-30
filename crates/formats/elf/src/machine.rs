@@ -182,6 +182,22 @@ impl Machine {
             _ => Arch::Unknown,
         }
     }
+
+    /// Whether a symbol named `name` is one this machine's tools keep to
+    /// themselves (what LLVM's `ELFObjectFile::getSymbolFlags` marks
+    /// `SF_FormatSpecific` by name): mapping symbols (ARM's `$a`, `$t`, and
+    /// `$d`, AArch64's and RISC-V's `$x` and `$d`, C-SKY's `$t` and `$d`,
+    /// with whatever follows), RISC-V's `.L0 `, and ARM's unnamed symbols.
+    pub fn is_format_specific(self, name: &[u8]) -> bool {
+        let starts = |prefixes: &[&[u8]]| prefixes.iter().any(|p| name.starts_with(p));
+        match self {
+            Machine::AARCH64 => starts(&[b"$d", b"$x"]),
+            Machine::ARM => name.is_empty() || starts(&[b"$d", b"$t", b"$a"]),
+            Machine::CSKY => starts(&[b"$d", b"$t"]),
+            Machine::RISCV => name == b".L0 " || starts(&[b"$d", b"$x"]),
+            _ => false,
+        }
+    }
 }
 
 impl From<u16> for Machine {

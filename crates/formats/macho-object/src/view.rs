@@ -219,6 +219,7 @@ fn symbol(
                 SymbolKind::Other,
             ),
             SymbolType::ABS => (Definition::Absolute, SymbolKind::Other),
+            SymbolType::INDR => (Definition::Indirect, SymbolKind::Other),
             // (An external undefined with a value: a common block of that
             // size, its alignment's log2 in its description's high byte.)
             SymbolType::UNDF if external && n_value > 0 => (
@@ -240,6 +241,10 @@ fn symbol(
         value: n_value,
         size: 0,
         hidden: n_type & nlist::N_PEXT != 0,
+        weak_external: None,
+        // (A STABS entry, the one kind Mach-O's tools keep to themselves,
+        // is `Debug`.)
+        format_specific: false,
     }
 }
 

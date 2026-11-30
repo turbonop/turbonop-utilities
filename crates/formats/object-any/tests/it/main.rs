@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use turbonop_object::{
     Binding, Definition, ObjectFormat, ObjectView, RelocationTarget, SectionIndex, SectionKind,
+    WeakSearch,
 };
 use turbonop_object_any::{AnyObject, Visit};
 
@@ -62,6 +63,30 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
             );
             for (v, s) in symbols.iter().zip(table.iter()) {
                 assert_eq!(v.index, s.index, "{name}");
+                // (A weak external's record, as its first auxiliary record
+                // says.)
+                let weak = s.storage_class == turbonop_coff::StorageClass::WEAK_EXTERNAL;
+                let record = s.aux().next().filter(|_| weak).map(|a| {
+                    (
+                        u32::from_le_bytes(a[..4].try_into().unwrap()) as usize,
+                        u32::from_le_bytes(a[4..8].try_into().unwrap()),
+                    )
+                });
+                assert_eq!(
+                    v.weak_external.map(|w| (
+                        w.default,
+                        match w.search {
+                            WeakSearch::NoLibrary => 1,
+                            WeakSearch::Library => 2,
+                            WeakSearch::Alias => 3,
+                            WeakSearch::AntiDependency => 4,
+                            WeakSearch::Other(n) => n,
+                        }
+                    )),
+                    record,
+                    "{name}"
+                );
+                assert!(!v.format_specific, "{name}");
                 assert_eq!(
                     v.binding != Binding::Local,
                     matches!(
@@ -84,6 +109,18 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
                 assert_eq!(
                     v.definition == Definition::Undefined,
                     s.shndx == turbonop_elf::section_index::UNDEF,
+                    "{name}"
+                );
+                if s.xindex && s.shndx != 0 {
+                    assert_eq!(
+                        v.definition,
+                        Definition::Section(SectionIndex(s.shndx)),
+                        "{name}"
+                    );
+                }
+                assert_eq!(
+                    v.format_specific,
+                    o.machine().is_format_specific(s.name),
                     "{name}"
                 );
             }
@@ -294,11 +331,21 @@ fn same<'m, 'd>(
             s.value,
             s.size,
             s.hidden,
+            s.weak_external,
+            s.format_specific,
         )
     };
     assert!(
         a.symbols().map(symbols).eq(b.symbols().map(symbols)),
         "{name}: symbols"
+    );
+    let lto = |l: Option<turbonop_core::Result<Vec<turbonop_object::ObjectSymbol<'_>>>>| {
+        l.map(|r| r.map(|v| v.into_iter().map(symbols).collect::<Vec<_>>()))
+    };
+    assert_eq!(
+        lto(a.lto_symbols()),
+        lto(b.lto_symbols()),
+        "{name}: LTO symbols"
     );
     let groups = |g: turbonop_object::Group<'_>| (g.signature.to_vec(), g.members, g.selection);
     assert!(

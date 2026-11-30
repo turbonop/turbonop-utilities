@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 
-use turbonop_core::Endian;
+use turbonop_core::{Endian, Result};
 use turbonop_elf::{
     SectionType, SymbolBinding, SymbolType, SymbolVisibility, group_flags, section_flags,
     section_index,
@@ -51,19 +51,30 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
     }
 
     fn symbols(&self) -> impl Iterator<Item = ObjectSymbol<'data>> {
-        // (The table's first entry is null.)
-        ObjectFile::symbols(self).into_iter().skip(1).map(|s| {
-            symbol(
-                s.index,
-                s.name,
-                s.bind,
-                s.kind,
-                s.shndx,
-                s.value,
-                s.size,
-                s.visibility,
-            )
-        })
+        // (`.symtab`'s alone, as LLVM's `ELFObjectFile` reads them: a file
+        // of another type read as an object may have `.dynsym` too. The
+        // table's first entry is null.)
+        let machine = ObjectFile::machine(self);
+        ObjectFile::sections(self)
+            .iter()
+            .find(|s| s.kind == SectionType::SYMTAB)
+            .map(|t| self.symbols_in(t))
+            .unwrap_or_default()
+            .into_iter()
+            .skip(1)
+            .map(move |s| {
+                symbol(
+                    machine,
+                    s.index,
+                    s.name,
+                    s.bind,
+                    s.kind,
+                    (s.shndx, s.xindex),
+                    s.value,
+                    s.size,
+                    s.visibility,
+                )
+            })
     }
 
     fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation> {
@@ -101,6 +112,14 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
                 selection: Selection::Any,
             })
             .collect()
+    }
+
+    fn lto_symbols(&self) -> Option<Result<Vec<ObjectSymbol<'data>>>> {
+        crate::lto::symbols(
+            ObjectFile::sections(self)
+                .iter()
+                .map(|s| (s.name, self.section_data(s))),
+        )
     }
 }
 
@@ -161,13 +180,15 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
 
     fn symbols(&self) -> impl Iterator<Item = ObjectSymbol<'m>> {
         let o: &'m Object<'_> = self;
-        o.symbols().iter().enumerate().skip(1).map(|(i, s)| {
+        let machine = o.header.machine;
+        o.symbols().iter().enumerate().skip(1).map(move |(i, s)| {
             symbol(
+                machine,
                 i,
                 &s.name,
                 s.bind(),
                 s.kind(),
-                s.shndx,
+                (s.shndx, s.xindex),
                 s.value,
                 s.size,
                 s.visibility(),
@@ -217,6 +238,17 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
             })
             .collect()
     }
+
+    fn lto_symbols(&self) -> Option<Result<Vec<ObjectSymbol<'m>>>> {
+        let o: &'m Object<'_> = self;
+        crate::lto::symbols(o.sections.iter().map(|s| {
+            let contents: &'m [u8] = match &s.data {
+                Data::Bytes(b) => b,
+                _ => &[],
+            };
+            (&s.name[..], contents)
+        }))
+    }
 }
 
 /// A model's section's size, as written (a decoded table's, its entries').
@@ -248,31 +280,43 @@ fn target(symbol: u32) -> RelocationTarget {
     }
 }
 
-/// A symbol, as the view has it.
+/// A symbol of an object of `machine`, as the view has it; `shndx` its
+/// section index and whether `st_shndx` is `SHN_XINDEX`.
 #[expect(clippy::too_many_arguments, reason = "a symbol's fields")]
 fn symbol(
+    machine: turbonop_elf::Machine,
     index: usize,
     name: &[u8],
     bind: SymbolBinding,
     kind: SymbolType,
-    shndx: u32,
+    (shndx, xindex): (u32, bool),
     value: u64,
     size: u64,
     visibility: SymbolVisibility,
 ) -> ObjectSymbol<'_> {
     let binding = match bind {
+        SymbolBinding::LOCAL => Binding::Local,
         SymbolBinding::GLOBAL | SymbolBinding::GNU_UNIQUE => Binding::Global,
         SymbolBinding::WEAK => Binding::Weak,
-        _ => Binding::Local,
+        other => Binding::Other(other.0),
     };
     let definition = match shndx {
         section_index::UNDEF => Definition::Undefined,
+        // (An extended index is a section's, whatever its number.)
+        n if xindex => Definition::Section(SectionIndex(n)),
         section_index::ABS => Definition::Absolute,
-        // (A common symbol's value is its alignment.)
+        // (A common symbol's value is its alignment; x86-64's large
+        // commons are commons too.)
         section_index::COMMON => Definition::Common {
             size,
             alignment: value,
         },
+        section_index::X86_64_LCOMMON if machine == turbonop_elf::Machine::X86_64 => {
+            Definition::Common {
+                size,
+                alignment: value,
+            }
+        }
         n if n < section_index::LORESERVE => Definition::Section(SectionIndex(n)),
         // (A processor's or an OS's own: absolute, as far as this view
         // tells.)
@@ -298,6 +342,8 @@ fn symbol(
             visibility,
             SymbolVisibility::HIDDEN | SymbolVisibility::INTERNAL
         ),
+        weak_external: None,
+        format_specific: machine.is_format_specific(name),
     }
 }
 

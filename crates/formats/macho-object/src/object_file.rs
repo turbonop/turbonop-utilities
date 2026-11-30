@@ -7,7 +7,8 @@ use turbonop_macho::{
     FileType, Header, LoadCommand, LoadCommandType, MachO, Nlist, Relocation, Section, Segment,
 };
 
-/// A relocatable Mach-O object (`MH_OBJECT`), read in place: parsing reads
+/// A relocatable Mach-O object (`MH_OBJECT`; or with
+/// [`ObjectFile::parse_any`], any Mach-O file read as one), read in place: parsing reads
 /// its header, load commands, segment, and sections; symbols and
 /// relocations are read on demand. (The editable model is
 /// [`Object`](crate::Object).) An object's sections have their addresses
@@ -35,6 +36,16 @@ impl<'data> ObjectFile<'data> {
             ));
         }
         Ok(Self { macho })
+    }
+
+    /// Reads any (thin) Mach-O file as an object: its sections and symbols
+    /// as an object's, whatever its type (an executable, a dylib, a
+    /// bundle), as LLVM's `MachOObjectFile` reads every one; for tools that
+    /// take every file alike, as archivers index any Mach-O member.
+    pub fn parse_any(data: &'data [u8]) -> Result<Self> {
+        Ok(Self {
+            macho: MachO::parse(data)?,
+        })
     }
 
     /// What it shares with every Mach-O file: its header, load commands,

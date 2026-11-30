@@ -6,7 +6,7 @@
 use turbonop_core::{Reader, Rva, U16Le, Va};
 
 use crate::ImageFile;
-use crate::consts::directory;
+use crate::directory;
 use crate::load_config::{LoadConfig, field};
 
 /// A block of relocations for one 4 KB page.

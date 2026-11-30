@@ -346,7 +346,7 @@ pub(crate) fn wasm_symbols<'data>(m: &turbonop_wasm::Module<'data>) -> Vec<Image
                 _ => continue,
             };
             out.push(ImageSymbol {
-                address: crate::wasm::MEMORY.wrapping_add(at),
+                address: crate::wasm::WASM_MEMORY.wrapping_add(at),
                 size: None,
                 size_recorded: false,
                 name: e.name,

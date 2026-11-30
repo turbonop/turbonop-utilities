@@ -5,7 +5,7 @@
 //! contents, so here the code section has an extent in memory: at address
 //! 0, of its contents' size. Linear memory, where data segments go, is
 //! another address space, which DWARF's variables' addresses are in: here
-//! it is at [`MEMORY`], above every code offset, and each data segment of
+//! it is at [`WASM_MEMORY`], above every code offset, and each data segment of
 //! a linked module is a section there, named as the `name` section names
 //! it (wasm-ld's `.rodata`, `.data`, `.tdata`): an active one at its
 //! offset, a passive one (shared memory's) where `__wasm_init_memory`
@@ -21,16 +21,16 @@ use turbonop_wasm::{
 };
 
 /// Where a module's linear memory is in its addresses: the data at memory
-/// address `a` is at `MEMORY + a`. (A code section is smaller than 4 GiB:
+/// address `a` is at `WASM_MEMORY + a`. (A code section is smaller than 4 GiB:
 /// its offsets are all below.)
-pub const MEMORY: u64 = 1 << 32;
+pub const WASM_MEMORY: u64 = 1 << 32;
 
 /// An active data segment, where it goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Placed {
     /// Its index in the data section.
     pub index: u32,
-    /// Its address (in linear memory, at [`MEMORY`]).
+    /// Its address (in linear memory, at [`WASM_MEMORY`]).
     pub address: u64,
     /// Where its contents are in the file, and their size.
     pub file_offset: u64,
@@ -111,7 +111,7 @@ fn placed_segments_with(m: &Module<'_>, init: &InitMemory) -> Vec<Placed> {
         };
         out.push(Placed {
             index: piece.index,
-            address: MEMORY.wrapping_add(at),
+            address: WASM_MEMORY.wrapping_add(at),
             file_offset,
             size: d.size,
         });
@@ -376,7 +376,7 @@ fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
                 index: out.len(),
                 name: b".bss",
                 segment: b"",
-                address: MEMORY.wrapping_add(dst),
+                address: WASM_MEMORY.wrapping_add(dst),
                 vm_size: size,
                 file_offset: 0,
                 file_size: 0,
@@ -416,9 +416,9 @@ pub(crate) fn function_range(m: &Module<'_>, f: &turbonop_wasm::Piece) -> Option
 }
 
 /// Bytes of the code section, by offset into its contents; or of a data
-/// segment, by its address in linear memory (see [`MEMORY`]).
+/// segment, by its address in linear memory (see [`WASM_MEMORY`]).
 fn bytes_at<'data>(m: &Module<'data>, addr: u64, len: u64) -> Option<&'data [u8]> {
-    if addr >= MEMORY {
+    if addr >= WASM_MEMORY {
         let p = *placed_segments(m)
             .iter()
             .find(|p| addr >= p.address && addr - p.address < p.size)?;
@@ -511,11 +511,15 @@ impl<'data> ImageView<'data> for WasmModule<'data> {
     }
 
     fn shown_address(&self, addr: u64) -> u64 {
-        if addr >= MEMORY { addr - MEMORY } else { addr }
+        if addr >= WASM_MEMORY {
+            addr - WASM_MEMORY
+        } else {
+            addr
+        }
     }
 
     fn pointer_base(&self) -> u64 {
-        MEMORY.wrapping_neg()
+        WASM_MEMORY.wrapping_neg()
     }
 
     fn bytes_at(&self, addr: u64, len: u64) -> Option<&'data [u8]> {

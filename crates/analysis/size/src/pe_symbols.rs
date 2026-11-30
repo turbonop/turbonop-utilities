@@ -19,7 +19,7 @@ use turbonop_hash::Set as HashSet;
 
 use turbonop_core::{Rva, Va, cstr_at};
 use turbonop_pe_image::ImageFile;
-use turbonop_pe_image::consts::directory;
+use turbonop_pe_image::directory;
 use turbonop_pe_image::load_config::field;
 
 use crate::Size;

@@ -27,7 +27,7 @@ use turbonop_coff::section_characteristics as sc;
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_debuginfo::{Contribution, DebugInfo, Group as DebugGroup};
 use turbonop_image::{AnyImage, Arch, ImageView};
-use turbonop_pe_image::consts::directory;
+use turbonop_pe_image::directory;
 use turbonop_pe_image::load_config::field;
 
 use crate::range::{self, Range};

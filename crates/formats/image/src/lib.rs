@@ -74,7 +74,7 @@ pub use elf::{ElfImage, ElfObject};
 pub use imports::{ImportSlot, Imported};
 pub use macho::{MachOImage, MachOObject};
 /// A COFF section's characteristics, as [`SectionFlags`].
-pub use pe::flags as coff_section_flags;
+pub use pe::coff_section_flags;
 pub use pe::{CoffObject, PeImage};
 pub use section::{Section, SectionFlags};
 pub use symbols::{ImageSymbol, SymbolKind, SymbolSource};
@@ -82,7 +82,7 @@ pub use view::{
     CodeId, Export, ExportTarget, ImageView, InitializerList, Library, LibraryKind, Mapping,
     Segment, UnwindKind, UnwindTable, Visit, When,
 };
-pub use wasm::{MEMORY as WASM_MEMORY, WasmModule};
+pub use wasm::{WASM_MEMORY, WasmModule};
 
 /// The container format of a file. (Exhaustive: a new format is a compile
 /// error where formats are matched.)

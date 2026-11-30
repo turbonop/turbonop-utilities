@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use turbonop_core::{Rva, U16Le, U32Le, cstr_at, pod, read_at, read_slice_at};
 
 use crate::ImageFile;
-use crate::consts::directory;
+use crate::directory;
 
 pod! {
     /// `IMAGE_EXPORT_DIRECTORY`.

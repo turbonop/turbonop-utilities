@@ -406,7 +406,7 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
     // (the entries and resources are), nor those at the address of one of
     // the image's own structures.
     let pdata = pe
-        .data_directory(turbonop_pe_image::consts::directory::EXCEPTION)
+        .data_directory(turbonop_pe_image::directory::EXCEPTION)
         .map(|d| {
             let start = u64::from(d.virtual_address.get());
             (start, start + u64::from(d.size.get()))

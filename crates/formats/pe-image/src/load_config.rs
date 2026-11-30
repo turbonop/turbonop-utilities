@@ -11,7 +11,7 @@ use turbonop_core::{Reader, Rva, U32Le, Va};
 use crate::ImageFile;
 use turbonop_coff::Machine;
 
-use crate::consts::directory;
+use crate::directory;
 
 /// A load config field's position: (offset in PE32, offset in PE32+, width).
 /// A width of 0 means pointer-sized (4 or 8 bytes).

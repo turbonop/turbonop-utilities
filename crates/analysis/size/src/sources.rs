@@ -11,7 +11,7 @@
 
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_pe_image::ImageFile;
-use turbonop_pe_image::consts::directory;
+use turbonop_pe_image::directory;
 
 use crate::Model;
 use crate::rangemap::{DualMap, Entry, Label, Labels, RangeMap};

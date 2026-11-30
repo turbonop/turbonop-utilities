@@ -57,7 +57,7 @@ fn table(
             .iter()
             .any(|e| matches!(e.function, RuntimeFunction::Arm { .. }));
     let pdata_rva = file
-        .data_directory(turbonop_pe_image::consts::directory::EXCEPTION)
+        .data_directory(turbonop_pe_image::directory::EXCEPTION)
         .map_or(0, |d| d.virtual_address.get());
     if hybrid {
         writeln!(out, "\nFunction Table")?;

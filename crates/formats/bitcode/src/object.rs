@@ -136,7 +136,7 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
         self.symbols.iter().enumerate().map(|(i, s)| symbol(i, s))
     }
 
-    fn relocations(&self, _section: turbonop_object::SectionIndex) -> Vec<ObjectRelocation> {
+    fn relocations(&self, _section: turbonop_object::SectionNumber) -> Vec<ObjectRelocation> {
         Vec::new()
     }
 

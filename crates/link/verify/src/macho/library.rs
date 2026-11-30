@@ -542,7 +542,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
             .enumerate()
             .map(|(i, r)| (r.address, i))
             .collect();
-        match turbonop_macho_object::ehframe::pointers(bytes, o.is_64(), endian) {
+        match turbonop_macho_object::eh_frame::pointers(bytes, o.is_64(), endian) {
             None => {
                 orphans.u64(0xEEEE);
                 orphans.bytes(bytes);
@@ -555,7 +555,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                     records.entry(p.record).or_default().push(*p);
                 }
                 let cie_of: BTreeMap<usize, usize> =
-                    turbonop_macho_object::ehframe::cie_links(bytes, endian)
+                    turbonop_macho_object::eh_frame::cie_links(bytes, endian)
                         .unwrap_or_default()
                         .into_iter()
                         .map(|(field, cie)| (field - 4, cie))
@@ -622,7 +622,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                             ((v << (64 - bits)) as i64) >> (64 - bits)
                         };
                         let t = if p.encoding & 0x70
-                            == turbonop_macho_object::ehframe::DW_EH_PE_PCREL
+                            == turbonop_macho_object::eh_frame::DW_EH_PE_PCREL
                         {
                             s.addr
                                 .wrapping_add(p.offset as u64)
@@ -631,7 +631,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                             v
                         };
                         h.u64((p.offset - start) as u64);
-                        if p.kind == turbonop_macho_object::ehframe::PointerKind::PcBegin {
+                        if p.kind == turbonop_macho_object::eh_frame::PointerKind::PcBegin {
                             func = locate(t, None);
                             if let Some((_, _, off)) = func {
                                 h.u64(off);

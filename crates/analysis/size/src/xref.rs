@@ -29,7 +29,7 @@ use turbonop_coff::Machine;
 use turbonop_core::Rva;
 use turbonop_image::ImageView;
 use turbonop_pe_image::ImageFile;
-use turbonop_pe_image::consts::directory;
+use turbonop_pe_image::directory;
 use turbonop_pe_image::exception::RuntimeFunction;
 use turbonop_pe_image::relocation::base_relocation_type;
 use turbonop_xref::{Arch, Builder, Edge, Graph, Node, Reach};

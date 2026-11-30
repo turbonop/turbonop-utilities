@@ -46,7 +46,7 @@ use alloc::vec::Vec;
 use turbonop_core::{Arch, Endian, Error, ErrorKind, Result};
 use turbonop_object::{
     Group, Machine, ObjectFormat, ObjectRelocation, ObjectSection, ObjectSymbol, ObjectView,
-    SectionIndex,
+    SectionNumber,
 };
 
 /// A relocatable object of any format here. Exhaustive: a new format is a
@@ -332,8 +332,8 @@ impl<'data> ObjectView<'data> for AnyObject<'data> {
         }
     }
 
-    fn section(&self, index: SectionIndex) -> Option<ObjectSection<'data>> {
-        dispatch!(self, o => ObjectView::section(o, index))
+    fn section(&self, number: SectionNumber) -> Option<ObjectSection<'data>> {
+        dispatch!(self, o => ObjectView::section(o, number))
     }
 
     fn symbols(&self) -> impl Iterator<Item = ObjectSymbol<'data>> {
@@ -345,7 +345,7 @@ impl<'data> ObjectView<'data> for AnyObject<'data> {
         }
     }
 
-    fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation> {
+    fn relocations(&self, section: SectionNumber) -> Vec<ObjectRelocation> {
         dispatch!(self, o => ObjectView::relocations(o, section))
     }
 

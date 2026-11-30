@@ -333,7 +333,7 @@ fn on_off(b: bool) -> State {
 
 fn pe_checks(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<Check> {
     use turbonop_coff::file_characteristics as fc;
-    use turbonop_pe_image::consts::dll_characteristics as dc;
+    use turbonop_pe_image::dll_characteristics as dc;
     use turbonop_pe_image::load_config::{field, guard_flags as gf};
     let mut out = Vec::new();
     let h = pe.optional_header();

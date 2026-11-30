@@ -271,7 +271,7 @@ impl<'data> ImageView<'data> for PeImage<'data> {
 
     fn unwind_tables(&self) -> &[UnwindTable<'data>] {
         self.unwind.get_or_init(|| {
-            use turbonop_pe_image::consts::directory::EXCEPTION;
+            use turbonop_pe_image::directory::EXCEPTION;
             let mut out = Vec::new();
             if let Some(dir) = self.file.data_directory(EXCEPTION) {
                 let (at, size) = (dir.virtual_address.get(), dir.size.get());
@@ -405,7 +405,7 @@ impl<'data> ImageView<'data> for CoffObject<'data> {
 }
 
 /// Translates PE section characteristics to [`SectionFlags`].
-pub fn flags(characteristics: u32) -> SectionFlags {
+pub fn coff_section_flags(characteristics: u32) -> SectionFlags {
     const MAP: [(u32, u32); 9] = [
         (sc::MEM_READ, SectionFlags::READ),
         (sc::MEM_WRITE, SectionFlags::WRITE),
@@ -454,7 +454,7 @@ fn section<'data>(
         vm_size,
         file_offset: u64::from(h.pointer_to_raw_data.get()),
         file_size,
-        flags: flags(characteristics),
+        flags: coff_section_flags(characteristics),
         raw_flags: characteristics,
     }
 }
@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn text_flags() {
-        let f = flags(sc::CNT_CODE | sc::MEM_EXECUTE | sc::MEM_READ);
+        let f = coff_section_flags(sc::CNT_CODE | sc::MEM_EXECUTE | sc::MEM_READ);
         assert!(f.contains(SectionFlags::CODE | SectionFlags::EXECUTE | SectionFlags::READ));
         assert!(!f.contains(SectionFlags::WRITE));
         assert!(!f.contains(SectionFlags::NOT_LOADED));
@@ -633,19 +633,24 @@ mod tests {
 
     #[test]
     fn bss_flags() {
-        let f = flags(sc::CNT_UNINITIALIZED_DATA | sc::MEM_READ | sc::MEM_WRITE);
+        let f = coff_section_flags(sc::CNT_UNINITIALIZED_DATA | sc::MEM_READ | sc::MEM_WRITE);
         assert!(f.contains(SectionFlags::ZERO_FILL | SectionFlags::WRITE));
         assert!(!f.contains(SectionFlags::DATA));
     }
 
     #[test]
     fn linker_only_sections_are_not_loaded() {
-        assert!(flags(sc::LNK_INFO | sc::LNK_REMOVE).contains(SectionFlags::NOT_LOADED));
-        assert!(flags(sc::LNK_INFO).contains(SectionFlags::NOT_LOADED | SectionFlags::LINKER_INFO));
-        assert!(flags(sc::LNK_REMOVE).contains(SectionFlags::NOT_LOADED));
-        assert!(!flags(sc::LNK_REMOVE).contains(SectionFlags::LINKER_INFO));
-        assert!(flags(sc::MEM_DISCARDABLE).contains(SectionFlags::NOT_LOADED));
-        assert!(flags(sc::LNK_COMDAT).contains(SectionFlags::COMDAT));
-        assert_eq!(flags(0), SectionFlags(0));
+        assert!(
+            coff_section_flags(sc::LNK_INFO | sc::LNK_REMOVE).contains(SectionFlags::NOT_LOADED)
+        );
+        assert!(
+            coff_section_flags(sc::LNK_INFO)
+                .contains(SectionFlags::NOT_LOADED | SectionFlags::LINKER_INFO)
+        );
+        assert!(coff_section_flags(sc::LNK_REMOVE).contains(SectionFlags::NOT_LOADED));
+        assert!(!coff_section_flags(sc::LNK_REMOVE).contains(SectionFlags::LINKER_INFO));
+        assert!(coff_section_flags(sc::MEM_DISCARDABLE).contains(SectionFlags::NOT_LOADED));
+        assert!(coff_section_flags(sc::LNK_COMDAT).contains(SectionFlags::COMDAT));
+        assert_eq!(coff_section_flags(0), SectionFlags(0));
     }
 }

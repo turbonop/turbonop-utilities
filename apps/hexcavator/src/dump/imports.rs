@@ -206,7 +206,7 @@ fn reloc_name(kind: u8) -> Option<&'static str> {
 }
 
 pub fn relocations(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> {
-    let Some(dir) = file.data_directory(turbonop_pe_image::consts::directory::BASERELOC) else {
+    let Some(dir) = file.data_directory(turbonop_pe_image::directory::BASERELOC) else {
         return Ok(());
     };
     let rva = dir.virtual_address.get();

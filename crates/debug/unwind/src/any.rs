@@ -255,7 +255,7 @@ fn pdata(
     registers: &mut Registers,
     memory: &dyn Memory,
 ) -> Result<Option<Unwound>> {
-    use turbonop_pe_image::consts::directory::EXCEPTION;
+    use turbonop_pe_image::directory::EXCEPTION;
     let Some(dir) = pe.data_directory(EXCEPTION) else {
         return Ok(None);
     };

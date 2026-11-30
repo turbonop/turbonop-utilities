@@ -4,7 +4,7 @@
 use turbonop_core::{Reader, Rva, U32Le, bytes_at};
 
 use crate::ImageFile;
-use crate::consts::debug_type;
+use crate::debug_type;
 use crate::raw::DebugDirectory;
 
 /// A debug directory entry and its data.

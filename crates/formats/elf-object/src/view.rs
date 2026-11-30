@@ -11,7 +11,7 @@ use turbonop_elf::{
 };
 use turbonop_object::{
     Arch, Binding, Definition, Group, Machine, ObjectFormat, ObjectRelocation, ObjectSection,
-    ObjectSymbol, ObjectView, RelocationTarget, SectionIndex, SectionKind, Selection, SymbolKind,
+    ObjectSymbol, ObjectView, RelocationTarget, SectionKind, SectionNumber, Selection, SymbolKind,
 };
 
 use crate::{Data, Object, ObjectFile, SymbolId};
@@ -45,8 +45,8 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
             .map(|s| self.view_section(s))
     }
 
-    fn section(&self, index: SectionIndex) -> Option<ObjectSection<'data>> {
-        let i = usize::try_from(index.0).ok().filter(|&i| i > 0)?;
+    fn section(&self, number: SectionNumber) -> Option<ObjectSection<'data>> {
+        let i = usize::try_from(number.0).ok().filter(|&i| i > 0)?;
         ObjectFile::section(self, i).map(|s| self.view_section(s))
     }
 
@@ -77,7 +77,7 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
             })
     }
 
-    fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation> {
+    fn relocations(&self, section: SectionNumber) -> Vec<ObjectRelocation> {
         let mut out = Vec::new();
         if section.0 == 0 {
             return out;
@@ -107,7 +107,7 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
             .filter(|g| g.flags & group_flags::COMDAT != 0)
             .map(|g| Group {
                 signature: g.signature,
-                members: g.members.into_iter().map(SectionIndex).collect(),
+                members: g.members.into_iter().map(SectionNumber).collect(),
                 // (ELF's every COMDAT group: any copy.)
                 selection: Selection::Any,
             })
@@ -173,8 +173,8 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
         })
     }
 
-    fn section(&self, index: SectionIndex) -> Option<ObjectSection<'m>> {
-        let i = usize::try_from(index.0).ok().filter(|&i| i > 0)?;
+    fn section(&self, number: SectionNumber) -> Option<ObjectSection<'m>> {
+        let i = usize::try_from(number.0).ok().filter(|&i| i > 0)?;
         self.sections().nth(i - 1)
     }
 
@@ -196,7 +196,7 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
         })
     }
 
-    fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation> {
+    fn relocations(&self, section: SectionNumber) -> Vec<ObjectRelocation> {
         let mut out = Vec::new();
         if section.0 == 0 {
             return out;
@@ -233,7 +233,7 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
                 } else {
                     &[]
                 },
-                members: g.members.iter().map(|m| SectionIndex(m.0)).collect(),
+                members: g.members.iter().map(|m| SectionNumber(m.0)).collect(),
                 selection: Selection::Any,
             })
             .collect()
@@ -303,7 +303,7 @@ fn symbol(
     let definition = match shndx {
         section_index::UNDEF => Definition::Undefined,
         // (An extended index is a section's, whatever its number.)
-        n if xindex => Definition::Section(SectionIndex(n)),
+        n if xindex => Definition::Section(SectionNumber(n)),
         section_index::ABS => Definition::Absolute,
         // (A common symbol's value is its alignment; x86-64's large
         // commons are commons too.)
@@ -317,7 +317,7 @@ fn symbol(
                 alignment: value,
             }
         }
-        n if n < section_index::LORESERVE => Definition::Section(SectionIndex(n)),
+        n if n < section_index::LORESERVE => Definition::Section(SectionNumber(n)),
         // (A processor's or an OS's own: absolute, as far as this view
         // tells.)
         _ => Definition::Absolute,
@@ -385,7 +385,7 @@ fn section<'data>(
         SectionKind::Other
     };
     ObjectSection {
-        index: SectionIndex(u32::try_from(index).unwrap_or(u32::MAX)),
+        number: SectionNumber(u32::try_from(index).unwrap_or(u32::MAX)),
         name,
         segment: b"",
         size,

@@ -5,7 +5,7 @@ use std::vec::Vec;
 
 use turbonop_coff::Machine;
 
-use crate::consts::magic;
+use crate::magic;
 
 /// A PE32+ DLL with one section `name` at `va` holding `contents`, file
 /// alignment 0x200 and section alignment 0x1000, image base 0x1_8000_0000,

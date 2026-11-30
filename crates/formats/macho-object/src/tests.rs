@@ -644,14 +644,14 @@ fn eh_frame_pointers() {
     .concat();
     d.extend_from_slice(&(fde.len() as u32).to_le_bytes());
     d.extend_from_slice(&fde);
-    let p = ehframe::pointers(&d, true, Endian::Little).unwrap();
-    let kinds: Vec<(ehframe::PointerKind, usize)> = p.iter().map(|p| (p.kind, p.offset)).collect();
+    let p = eh_frame::pointers(&d, true, Endian::Little).unwrap();
+    let kinds: Vec<(eh_frame::PointerKind, usize)> = p.iter().map(|p| (p.kind, p.offset)).collect();
     assert_eq!(
         kinds,
         [
-            (ehframe::PointerKind::Personality, 19),
-            (ehframe::PointerKind::PcBegin, fde_at + 8),
-            (ehframe::PointerKind::Lsda, fde_at + 17),
+            (eh_frame::PointerKind::Personality, 19),
+            (eh_frame::PointerKind::PcBegin, fde_at + 8),
+            (eh_frame::PointerKind::Lsda, fde_at + 17),
         ]
     );
     // Moved with an object: __text at 0, __eh_frame at 0x40 moving to

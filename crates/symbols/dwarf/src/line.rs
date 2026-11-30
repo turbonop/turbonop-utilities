@@ -4,7 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::consts::*;
+use crate::*;
 use crate::{Reader, Sections};
 
 /// A file of the program's file table.

@@ -293,7 +293,7 @@ impl<'a> Linked<'a> {
     }
 
     fn table_ranges(&self) -> Vec<(u32, u32)> {
-        use turbonop_pe_image::consts::directory;
+        use turbonop_pe_image::directory;
         use turbonop_pe_image::load_config::field;
         let mut out = Vec::new();
         // (The exception directory's `.pdata` is compared function by

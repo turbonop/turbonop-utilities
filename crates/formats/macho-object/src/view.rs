@@ -8,7 +8,7 @@ use turbonop_core::Endian;
 use turbonop_macho::{SymbolType, nlist, section_flags};
 use turbonop_object::{
     Arch, Binding, Definition, Group, Machine, ObjectFormat, ObjectRelocation, ObjectSection,
-    ObjectSymbol, ObjectView, RelocationTarget, SectionIndex, SectionKind, SymbolKind,
+    ObjectSymbol, ObjectView, RelocationTarget, SectionKind, SectionNumber, SymbolKind,
 };
 
 use crate::{Contents, Object, ObjectFile, name16};
@@ -44,8 +44,8 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
             .map(|s| self.view_section(s))
     }
 
-    fn section(&self, index: SectionIndex) -> Option<ObjectSection<'data>> {
-        let i = usize::try_from(index.0).ok()?.checked_sub(1)?;
+    fn section(&self, number: SectionNumber) -> Option<ObjectSection<'data>> {
+        let i = usize::try_from(number.0).ok()?.checked_sub(1)?;
         ObjectFile::sections(self)
             .get(i)
             .map(|s| self.view_section(s))
@@ -58,7 +58,7 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
             .map(|s| symbol(s.index, s.name, s.n_type, s.n_sect, s.n_desc, s.n_value))
     }
 
-    fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation> {
+    fn relocations(&self, section: SectionNumber) -> Vec<ObjectRelocation> {
         let Some(s) = usize::try_from(section.0)
             .ok()
             .and_then(|n| n.checked_sub(1))
@@ -138,8 +138,8 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
         })
     }
 
-    fn section(&self, index: SectionIndex) -> Option<ObjectSection<'m>> {
-        let i = usize::try_from(index.0).ok()?.checked_sub(1)?;
+    fn section(&self, number: SectionNumber) -> Option<ObjectSection<'m>> {
+        let i = usize::try_from(number.0).ok()?.checked_sub(1)?;
         self.sections().nth(i)
     }
 
@@ -151,7 +151,7 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
             .map(|(i, s)| symbol(i, &s.name, s.n_type, s.n_sect, s.n_desc, s.n_value))
     }
 
-    fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation> {
+    fn relocations(&self, section: SectionNumber) -> Vec<ObjectRelocation> {
         let Some(s) = usize::try_from(section.0)
             .ok()
             .and_then(|n| n.checked_sub(1))
@@ -186,7 +186,7 @@ fn relocation(
                 RelocationTarget::Symbol(usize::try_from(symbolnum).unwrap_or(usize::MAX))
             }
             None if symbolnum == 0 => RelocationTarget::None,
-            None => RelocationTarget::Section(SectionIndex(symbolnum)),
+            None => RelocationTarget::Section(SectionNumber(symbolnum)),
         },
         kind: u32::from(kind),
         addend: None,
@@ -215,7 +215,7 @@ fn symbol(
     } else {
         match SymbolType::from_n_type(n_type) {
             SymbolType::SECT => (
-                Definition::Section(SectionIndex(u32::from(n_sect))),
+                Definition::Section(SectionNumber(u32::from(n_sect))),
                 SymbolKind::Other,
             ),
             SymbolType::ABS => (Definition::Absolute, SymbolKind::Other),
@@ -281,7 +281,7 @@ fn section<'data>(
         SectionKind::Data
     };
     ObjectSection {
-        index: SectionIndex(u32::try_from(index + 1).unwrap_or(u32::MAX)),
+        number: SectionNumber(u32::try_from(index + 1).unwrap_or(u32::MAX)),
         name,
         segment,
         size,

@@ -208,7 +208,7 @@ fn pe_relocations(
     };
     // (The directory's bytes, padding and block headers among them.)
     let size = pe
-        .and_then(|pe| pe.data_directory(turbonop_pe_image::consts::directory::BASERELOC))
+        .and_then(|pe| pe.data_directory(turbonop_pe_image::directory::BASERELOC))
         .map_or(0, |d| u64::from(d.size.get()));
     for r in pe
         .into_iter()

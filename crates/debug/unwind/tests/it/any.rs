@@ -129,7 +129,7 @@ fn elf_dwarf_at_function_starts() {
 fn pdata_starts(image: &AnyImage<'_>) -> Vec<u64> {
     let pe = image.pe().unwrap();
     let dir = pe
-        .data_directory(turbonop_pe_image::consts::directory::EXCEPTION)
+        .data_directory(turbonop_pe_image::directory::EXCEPTION)
         .unwrap();
     let (rva, size) = (dir.virtual_address.get(), dir.size.get());
     let data = image.bytes_at(u64::from(rva), u64::from(size)).unwrap();

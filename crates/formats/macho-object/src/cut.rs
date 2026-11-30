@@ -9,7 +9,7 @@ use core::ops::Range;
 
 use crate::relocation::{self, AddressRule};
 use crate::{
-    Contents, EditError, Object, Relocation, SectionId, SymbolId, Unadjusted, ehframe, write,
+    Contents, EditError, Object, Relocation, SectionId, SymbolId, Unadjusted, eh_frame, write,
 };
 use turbonop_macho::CpuType;
 use turbonop_macho::relocation::{arm64, generic, x86_64};
@@ -394,7 +394,7 @@ pub(crate) fn remap(
         // `__eh_frame`'s pointers that no relocation covers.
         if s.segment_name() == b"__TEXT" && s.name() == b"__eh_frame" {
             let covered: BTreeSet<u32> = s.relocations.iter().map(|r| r.address).collect();
-            match bytes.and_then(|b| ehframe::pointers(b, wide, endian).map(|p| (b, p))) {
+            match bytes.and_then(|b| eh_frame::pointers(b, wide, endian).map(|p| (b, p))) {
                 None if bytes.is_some() => out.unadjusted.push(Unadjusted {
                     section: SectionId(i as u32),
                     relocation: None,
@@ -422,7 +422,7 @@ pub(crate) fn remap(
                         let new_place = (i128::from(new[i]) + new_off) as u64;
                         let (t, place_delta) = match p.encoding & 0x70 {
                             0 => (v, 0),
-                            ehframe::DW_EH_PE_PCREL => (
+                            eh_frame::DW_EH_PE_PCREL => (
                                 old_place.wrapping_add(signed(v, length) as u64),
                                 new_place.wrapping_sub(old_place) as i64,
                             ),
@@ -441,7 +441,7 @@ pub(crate) fn remap(
                         }
                     }
                     // Each FDE's distance back to its CIE.
-                    for (field, cie) in ehframe::cie_links(b, endian).unwrap_or_default() {
+                    for (field, cie) in eh_frame::cie_links(b, endian).unwrap_or_default() {
                         let Some(nf) = map_offset(sum, field as i128) else {
                             continue;
                         };

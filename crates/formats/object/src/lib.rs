@@ -14,7 +14,7 @@
 //! ([`ObjectSymbol`]: each one's binding, where it is defined, and what it
 //! names), each section's relocations ([`ObjectRelocation`]), and its COMDAT
 //! groups ([`Group`]): the sections a linker keeps one copy of. Sections are
-//! numbered as each format's symbols number them ([`SectionIndex`]), and
+//! numbered as each format's symbols number them ([`SectionNumber`]), and
 //! symbols as its relocations do (an index into its symbol table), so that
 //! what one refers to is found in the other without translation.
 //!
@@ -94,7 +94,7 @@ pub enum Machine {
 /// section's (from 1), an ELF section header's index, a Mach-O section's
 /// ordinal (`n_sect`, from 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SectionIndex(pub u32);
+pub struct SectionNumber(pub u32);
 
 /// What a section holds, as its format's flags and type say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,8 +121,8 @@ pub enum SectionKind {
 /// A section of an object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ObjectSection<'data> {
-    /// Its number (see [`SectionIndex`]).
-    pub index: SectionIndex,
+    /// Its number (see [`SectionNumber`]).
+    pub number: SectionNumber,
     /// Its name (a Mach-O section's without its segment's).
     pub name: &'data [u8],
     /// Its segment's name: a Mach-O section's; empty for the others.
@@ -165,7 +165,7 @@ pub enum Definition {
     /// Not here: another object's.
     Undefined,
     /// In a section, at its value's offset (or address, Mach-O's).
-    Section(SectionIndex),
+    Section(SectionNumber),
     /// Absolute: its value is what it is.
     Absolute,
     /// A common block the linker allocates, of a size (and alignment, if
@@ -277,7 +277,7 @@ pub enum RelocationTarget {
     /// A symbol, by its index (see [`ObjectSymbol::index`]).
     Symbol(usize),
     /// A section (a Mach-O section-relative entry's).
-    Section(SectionIndex),
+    Section(SectionNumber),
     /// An address (a Mach-O scattered entry's).
     Address(u64),
     /// Nothing (ELF's symbol 0, Mach-O's `R_ABS`).
@@ -328,7 +328,7 @@ pub struct Group<'data> {
     pub signature: &'data [u8],
     /// Its sections: the leader first (COFF's COMDAT section), then those
     /// associated with it.
-    pub members: Vec<SectionIndex>,
+    pub members: Vec<SectionNumber>,
     /// How a linker chooses a copy.
     pub selection: Selection,
 }
@@ -353,9 +353,9 @@ pub trait ObjectView<'data> {
     /// Its sections, in their table's order.
     fn sections(&self) -> impl Iterator<Item = ObjectSection<'data>>;
 
-    /// The section numbered `index`, if there is one.
-    fn section(&self, index: SectionIndex) -> Option<ObjectSection<'data>> {
-        self.sections().find(|s| s.index == index)
+    /// The section numbered `number`, if there is one.
+    fn section(&self, number: SectionNumber) -> Option<ObjectSection<'data>> {
+        self.sections().find(|s| s.number == number)
     }
 
     /// Its symbols, in their table's order (COFF's auxiliary records and
@@ -373,7 +373,7 @@ pub trait ObjectView<'data> {
 
     /// The relocations of the section numbered `section`, in their table's
     /// order (none if there is no such section).
-    fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation>;
+    fn relocations(&self, section: SectionNumber) -> Vec<ObjectRelocation>;
 
     /// Its COMDAT groups, in their leaders' order.
     fn groups(&self) -> Vec<Group<'data>>;

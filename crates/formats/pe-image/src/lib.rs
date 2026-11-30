@@ -16,7 +16,10 @@
 //!
 //! What images share with COFF objects (the definitions, the section
 //! table, the symbol and string tables) is `turbonop-coff`'s
-//! ([`ImageFile::coff`]); objects are `turbonop-coff-object`'s.
+//! ([`ImageFile::coff`]); objects are `turbonop-coff-object`'s. The named
+//! values of an image's own header fields are at the top ([`magic`],
+//! [`subsystem`], [`dll_characteristics`], [`directory`], [`debug_type`]),
+//! as `turbonop-coff`'s definitions are.
 //!
 //! Its oracles are the vendors' tools: `dumpbin` (MSVC 14.52) on
 //! testdata's images, for the headers and tables `hexcavator dump` shows
@@ -31,8 +34,8 @@ use turbonop_global_alloc as _;
 extern crate alloc;
 
 pub mod apiset;
-pub mod consts;
 mod debug;
+mod definitions;
 pub mod eh;
 pub mod eh4;
 pub mod exception;
@@ -51,6 +54,7 @@ pub mod tls;
 pub mod version;
 
 pub use debug::{CodeView, CoffGroup, DebugEntry, Pogo};
+pub use definitions::{debug_type, directory, dll_characteristics, magic, subsystem};
 pub use file::{ImageFile, OptionalHeader};
 pub use load_config::{
     CodeKind, CodeRange, EnclaveConfig, EnclaveImport, GuardEntry, GuardTable, HybridMetadata,

@@ -409,7 +409,7 @@ impl<'data> PdbInfo<'data> {
                     let file = *by_offset.entry(b.file).or_insert_with(|| {
                         let path = stream
                             .file_checksum(b.file)
-                            .and_then(|c| names.get_str(c.name))
+                            .and_then(|c| names.string(c.name))
                             .unwrap_or("")
                             .to_string();
                         *file_index.entry(path.clone()).or_insert_with(|| {
@@ -757,7 +757,7 @@ impl<'data> PdbInfo<'data> {
                 )
                 .into_owned()
             } else {
-                self.pdb.names().ok()?.get_str(src)?.to_string()
+                self.pdb.names().ok()?.string(src)?.to_string()
             };
             return Some((file, line));
         }

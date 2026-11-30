@@ -60,7 +60,7 @@
 //! can't see: an address in bytes with no relocation and outside
 //! `__eh_frame`, which LLVM doesn't write; a removed section's FDEs and
 //! indirect symbol entries, which stay (the caller removes them; see
-//! [`ehframe`]); and what an edit does to the code itself.
+//! [`eh_frame`]); and what an edit does to the code itself.
 //!
 //! [`Object::cut`] removes byte ranges from inside sections (atoms, for
 //! folding) by the same means: one map of old addresses to new ones moves
@@ -99,7 +99,7 @@ extern crate alloc;
 
 mod cut;
 pub mod edit;
-pub mod ehframe;
+pub mod eh_frame;
 pub mod linkedit;
 mod object_file;
 mod read;
@@ -505,7 +505,7 @@ pub struct Object<'a> {
 /// A relocation whose encoded address [`Object::assign_addresses`] could
 /// not rewrite (an encoding [`relocation`] doesn't handle), though a section it
 /// involves moved; or an `__eh_frame` section whose records don't decode
-/// ([`ehframe::pointers`]), or hold a pointer of an encoding it doesn't
+/// ([`eh_frame::pointers`]), or hold a pointer of an encoding it doesn't
 /// move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unadjusted {

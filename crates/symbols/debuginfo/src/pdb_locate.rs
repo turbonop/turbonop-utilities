@@ -54,7 +54,7 @@ impl ModuleTables<'_> {
     /// The path of the file whose checksum entry is at `offset`.
     fn path(&self, strings: Option<&StringTable<'_>>, offset: u32) -> Option<String> {
         let c = self.stream.file_checksum(offset)?;
-        Some(strings?.get_str(c.name)?.to_string())
+        Some(strings?.string(c.name)?.to_string())
     }
 }
 

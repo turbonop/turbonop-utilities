@@ -7,6 +7,9 @@
 //! - [`macho`]: weak definitions' atoms, with their DWARF (`libtool`'s and
 //!   `llvm-ar`'s).
 //!
+//! One driver runs them ([`fold`], over a format's [`Engine`]), with one
+//! [`Input`] and one [`Options`] for all three.
+//!
 //! See `docs/turbolib.md` for the plan.
 
 // COFF and CodeView sizes and offsets are 32-bit.
@@ -18,5 +21,10 @@ use turbonop_global_alloc as _;
 pub mod coff;
 mod dwarf;
 pub mod elf;
+mod engine;
 mod hash;
 pub mod macho;
+mod options;
+
+pub use engine::{Coff, Elf, Engine, MachO, fold};
+pub use options::{Fold, Input, Locals, MIN_SAVING, Options, Pick, Pull};

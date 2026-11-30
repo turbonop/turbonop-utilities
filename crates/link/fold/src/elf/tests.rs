@@ -241,7 +241,10 @@ fn fold_all(members: &[Vec<u8>], pull: Pull) -> (Vec<Output>, Report) {
         .zip(members)
         .map(|(n, d)| Input { name: n, data: d })
         .collect();
-    let options = Options { pull };
+    let options = Options {
+        pull,
+        ..Options::DEFAULT
+    };
     let (out, report) = fold(&inputs, &options);
     // Written as parts, the same members, and each rewritten one's index
     // what its bytes give.

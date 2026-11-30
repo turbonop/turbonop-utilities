@@ -4,7 +4,8 @@ use turbonop_elf::{SectionType, section_flags, section_index};
 use turbonop_archive::unix::{Dialect, Entry, NewMember, Options as ArOptions, write};
 use turbonop_archive::write::{Fields, IndexSymbol};
 use turbonop_elf_object::{Group, Header, Section, SectionId, Symbol, SymbolId};
-use turbonop_fold::elf::{self as fold, Input};
+use turbonop_fold::Input;
+use turbonop_fold::elf as fold;
 
 use super::*;
 
@@ -258,8 +259,9 @@ fn folded() -> (Members, Members) {
         .collect();
     let (out, report) = fold::fold(
         &inputs,
-        &fold::Options {
-            pull: fold::Pull::Preserve,
+        &turbonop_fold::Options {
+            pull: turbonop_fold::Pull::Preserve,
+            ..turbonop_fold::Options::DEFAULT
         },
     );
     assert_eq!(report.folded, 1);

@@ -25,7 +25,7 @@
 //! table's order and its shared suffixes (which GNU `as` and LLVM's
 //! assembler each make in their own way) survive. Otherwise the writer
 //! lays the object out afresh: the header, the sections in file order,
-//! each at its alignment, then the section headers ([`Object::relayout`]).
+//! each at its alignment, then the section headers ([`Object::forget_layout`]).
 //!
 //! Sections and symbols are numbered by [`SectionId`] (the section header
 //! index) and [`SymbolId`] (the symbol table index). Edits

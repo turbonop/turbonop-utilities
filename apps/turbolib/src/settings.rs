@@ -146,7 +146,7 @@ pub struct Settings {
     /// `report=odr`.
     pub report_odr: bool,
     /// `min-saving=<bytes>`: a COFF synthesized member is made only if it
-    /// saves at least this many bytes (`turbonop_fold::coff::rewrite::Options`).
+    /// saves at least this many bytes (`turbonop_fold::Options`).
     pub min_saving: u64,
     /// `max-members=auto[,min=..][,cap=..]|none`: fewer COFF synthesized
     /// members (`turbonop_fold::coff::rewrite::budget`); `None` (one for each
@@ -230,7 +230,7 @@ impl Default for Settings {
             stats: false,
             extract_whole: false,
             report_odr: false,
-            min_saving: turbonop_fold::coff::rewrite::MIN_SAVING,
+            min_saving: turbonop_fold::MIN_SAVING,
             max_members: None,
             verify: Verify::Full,
             strict: false,

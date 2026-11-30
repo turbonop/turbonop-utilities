@@ -10,7 +10,8 @@ use turbonop_elf_object::{
     Data, Group, Header, Object, Relocation, Section, SectionId, Symbol, SymbolId,
 };
 
-use crate::elf::{Input, Options, Pull, fold};
+use crate::elf::fold;
+use crate::{Input, Options, Pull};
 
 fn sec<'a>(name: &'a [u8], kind: SectionType, flags: u64, data: Data<'a>) -> Section<'a> {
     Section {
@@ -350,6 +351,7 @@ fn fold_two() -> (Vec<crate::elf::Output>, crate::elf::Report) {
         &inputs,
         &Options {
             pull: Pull::Preserve,
+            ..Options::DEFAULT
         },
     )
 }

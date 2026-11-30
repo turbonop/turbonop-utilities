@@ -36,10 +36,11 @@ pub(crate) const RELAXED: Options = Options {
     weak_externals: false,
     min_saving: 0,
     max_members: None,
-    fold: crate::coff::rewrite::Fold::Identical,
-    locals: crate::coff::rewrite::Locals::Keep,
+    fold: crate::Fold::Identical,
+    locals: crate::Locals::Keep,
     odr: false,
     precomp: crate::coff::rewrite::Precomp::None,
+    ..Options::DEFAULT
 };
 
 /// An object's type stream, hashed structurally.

@@ -132,6 +132,7 @@ fn folds_identical_weak_definitions() {
             pull: Pull::Preserve,
             salt: b"libt.a",
             debug_types: DebugTypes::Complete,
+            ..Options::DEFAULT
         },
     );
     assert_eq!(report.folded, 1, "{report:?}");
@@ -188,6 +189,7 @@ fn folds_identical_weak_definitions() {
             pull: Pull::Preserve,
             salt: b"libt.a",
             debug_types: DebugTypes::Complete,
+            ..Options::DEFAULT
         },
     );
     assert!(out.iter().zip(&again).all(|(x, y)| x.data == y.data));
@@ -213,6 +215,7 @@ fn different_copies_stay() {
             pull: Pull::Preserve,
             salt: b"",
             debug_types: DebugTypes::Complete,
+            ..Options::DEFAULT
         },
     );
     assert_eq!(report.folded, 0);
@@ -249,6 +252,7 @@ fn synthesized_classes(debug_types: DebugTypes) -> BTreeMap<String, bool> {
             pull: Pull::Preserve,
             salt: b"libtypes.a",
             debug_types,
+            ..Options::DEFAULT
         },
     );
     assert_eq!(report.synthesized, 1, "{report:?}");

@@ -128,6 +128,7 @@ use turbonop_macho_object::{
 };
 
 use crate::hash::H128;
+use crate::{Input, Options, Pull};
 
 use turbonop_macho::nlist::{N_ALT_ENTRY, N_WEAK_DEF, N_WEAK_REF};
 /// The prefix of anchors' names: `~` sorts after the names compilers make
@@ -138,25 +139,6 @@ pub const ANCHOR_PREFIX: &[u8] = b"~turbolib.anchor.";
 /// The local label of an alignment gap between a synthesized member's
 /// units (an atom of its own).
 pub const PAD: &[u8] = b"l_turbolib.pad";
-
-/// `--pull`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pull {
-    /// Fold no unit whose first definer has side effects.
-    Preserve,
-    /// Fold regardless.
-    Relaxed,
-}
-
-/// How to fold.
-#[derive(Clone, Copy, Debug)]
-pub struct Options<'a> {
-    pub pull: Pull,
-    /// What tells this library's anchors from another's (its file name):
-    /// part of each anchor's name.
-    pub salt: &'a [u8],
-    pub debug_types: DebugTypes,
-}
 
 /// `--debug-types`: how a synthesized member describes the classes its
 /// moved code names (and those it is a member of).
@@ -171,13 +153,6 @@ pub enum DebugTypes {
     /// than half, but dsymutil may then keep another unit's version of a
     /// class (see the plan's 7.6).
     Shared,
-}
-
-/// A member of the library.
-#[derive(Clone, Copy, Debug)]
-pub struct Input<'a> {
-    pub name: &'a [u8],
-    pub data: &'a [u8],
 }
 
 /// A member of the library written.

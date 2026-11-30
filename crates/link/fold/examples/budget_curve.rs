@@ -7,11 +7,12 @@
 //! `--min-saving=<n>` changes the minimum, and `--drop=<k>` leaves out each
 //! library's k-th member (from 0), for the rules' stability.
 use turbonop_fold::coff::rewrite::budget::MaxMembers;
-use turbonop_fold::coff::rewrite::{Fold, Input, Locals, Options, Precomp, Pull, rewrite};
+use turbonop_fold::coff::rewrite::{Precomp, rewrite};
+use turbonop_fold::{Fold, Input, Locals, Options, Pull};
 use turbonop_global_alloc as _;
 
 fn main() {
-    let mut min_saving = turbonop_fold::coff::rewrite::MIN_SAVING;
+    let mut min_saving = turbonop_fold::MIN_SAVING;
     let mut drop: Option<usize> = None;
     for path in std::env::args().skip(1) {
         if let Some(v) = path.strip_prefix("--min-saving=") {
@@ -48,6 +49,7 @@ fn main() {
                 locals: Locals::Keep,
                 odr: false,
                 precomp: Precomp::None,
+                ..Options::DEFAULT
             },
         )
         .report;

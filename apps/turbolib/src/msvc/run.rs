@@ -1121,34 +1121,36 @@ fn fold<'d>(members: &'d [Placed<'_>], settings: &Settings) -> rewrite::Output<'
         let items = [0u8; 64];
         turbonop_par::map(&items, 1, |_| -> u8 { panic!("injected panic") });
     }
-    let inputs: Vec<rewrite::Input<'_>> = members
+    let inputs: Vec<turbonop_fold::Input<'_>> = members
         .iter()
-        .map(|m| rewrite::Input {
+        .map(|m| turbonop_fold::Input {
             name: &m.name,
             data: m.data,
         })
         .collect();
     let pull = match settings.pull {
-        Pull::Preserve => rewrite::Pull::Preserve,
-        Pull::Relaxed => rewrite::Pull::Relaxed,
+        Pull::Preserve => turbonop_fold::Pull::Preserve,
+        Pull::Relaxed => turbonop_fold::Pull::Relaxed,
     };
-    rewrite::rewrite(
+    turbonop_fold::fold::<turbonop_fold::Coff>(
         &inputs,
-        rewrite::Options {
+        &turbonop_fold::Options {
             pull,
             weak_externals: false,
             fold: match (settings.fold, settings.pick) {
-                (Fold::None, _) => rewrite::Fold::None,
-                (Fold::Identical, _) => rewrite::Fold::Identical,
-                (Fold::SelectAny, Pick::First) => rewrite::Fold::SelectAny(rewrite::Pick::First),
+                (Fold::None, _) => turbonop_fold::Fold::None,
+                (Fold::Identical, _) => turbonop_fold::Fold::Identical,
+                (Fold::SelectAny, Pick::First) => {
+                    turbonop_fold::Fold::SelectAny(turbonop_fold::Pick::First)
+                }
                 (Fold::SelectAny, Pick::Largest) => {
-                    rewrite::Fold::SelectAny(rewrite::Pick::Largest)
+                    turbonop_fold::Fold::SelectAny(turbonop_fold::Pick::Largest)
                 }
             },
             locals: match settings.locals {
-                Locals::Keep => rewrite::Locals::Keep,
-                Locals::Copy => rewrite::Locals::Copy,
-                Locals::Merge => rewrite::Locals::Merge,
+                Locals::Keep => turbonop_fold::Locals::Keep,
+                Locals::Copy => turbonop_fold::Locals::Copy,
+                Locals::Merge => turbonop_fold::Locals::Merge,
             },
             odr: settings.report_odr,
             min_saving: settings.min_saving,
@@ -1162,6 +1164,7 @@ fn fold<'d>(members: &'d [Placed<'_>], settings: &Settings) -> rewrite::Output<'
                 },
                 Precomp::None => rewrite::Precomp::None,
             },
+            ..turbonop_fold::Options::DEFAULT
         },
     )
 }

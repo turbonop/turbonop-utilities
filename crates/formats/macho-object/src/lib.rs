@@ -25,7 +25,7 @@
 //! relocations section by section, the link-edit data, the indirect
 //! symbols, the symbols, and a string table built as LLVM's
 //! `StringTableBuilder` builds one (names sorted by their reversed bytes,
-//! suffixes shared, padded to the pointer size) ([`Object::relayout`]).
+//! suffixes shared, padded to the pointer size) ([`Object::forget_layout`]).
 //!
 //! Sections and symbols are numbered by [`SectionId`] (a section's place
 //! in file order; its ordinal is one more) and [`SymbolId`] (the symbol

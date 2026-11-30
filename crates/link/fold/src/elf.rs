@@ -90,32 +90,11 @@ use turbonop_core::leb128;
 use crate::hash::H128;
 
 use crate::dwarf;
+use crate::{Input, Options, Pull};
 pub(crate) mod eh_frame;
 
 /// A map only looked up (its order is never seen).
 type Map<K, V> = std::collections::HashMap<K, V, turbonop_hash::State>;
-
-/// `--pull`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pull {
-    /// Fold no unit whose first definer has side effects.
-    Preserve,
-    /// Fold regardless.
-    Relaxed,
-}
-
-/// How to fold.
-#[derive(Clone, Copy, Debug)]
-pub struct Options {
-    pub pull: Pull,
-}
-
-/// A member of the library.
-#[derive(Clone, Copy, Debug)]
-pub struct Input<'a> {
-    pub name: &'a [u8],
-    pub data: &'a [u8],
-}
 
 /// A member of the library written.
 #[derive(Clone, Debug)]
@@ -1994,14 +1973,18 @@ pub type Dwo<'r> = &'r (dyn Fn(&[u8], &[u8]) -> Option<Vec<u8>> + Sync);
 
 /// Folds the library `inputs` (split units' `.dwo` files not read: their
 /// folded functions' synthesized members have no debug information).
-pub fn fold(inputs: &[Input<'_>], options: &Options) -> (Vec<Output>, Report) {
+pub fn fold(inputs: &[Input<'_>], options: &Options<'_>) -> (Vec<Output>, Report) {
     fold_with(inputs, options, &|_, _| None)
 }
 
 /// Folds the library `inputs`, reading split units' `.dwo` files with
 /// `dwo`, so that synthesized members describe folded functions of split
 /// units too (unsplit).
-pub fn fold_with(inputs: &[Input<'_>], options: &Options, dwo: Dwo<'_>) -> (Vec<Output>, Report) {
+pub fn fold_with(
+    inputs: &[Input<'_>],
+    options: &Options<'_>,
+    dwo: Dwo<'_>,
+) -> (Vec<Output>, Report) {
     let (mut out, report) = fold_parts(inputs, options, dwo);
     for o in &mut out {
         if let (Some(w), Some(m)) = (o.written.take(), o.input) {
@@ -2014,7 +1997,11 @@ pub fn fold_with(inputs: &[Input<'_>], options: &Options, dwo: Dwo<'_>) -> (Vec<
 /// [`fold_with`], each rewritten member given as parts
 /// ([`Output::written`]): most of a member's bytes are its input's, and
 /// are written from there.
-pub fn fold_parts(inputs: &[Input<'_>], options: &Options, dwo: Dwo<'_>) -> (Vec<Output>, Report) {
+pub fn fold_parts(
+    inputs: &[Input<'_>],
+    options: &Options<'_>,
+    dwo: Dwo<'_>,
+) -> (Vec<Output>, Report) {
     let mut report = Report {
         members: inputs.len(),
         ..Report::default()

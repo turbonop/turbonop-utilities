@@ -23,7 +23,8 @@ use crate::settings::{self, Fold, Inject, Locals, Verify};
 
 /// The engine's members, folded: each item to write, in order.
 fn fold_elf(r: &Run<'_>, plan: &Plan) -> (Vec<Item>, String) {
-    use turbonop_fold::elf::{self, Input, Options, Pull};
+    use turbonop_fold::elf;
+    use turbonop_fold::{Input, Options, Pull};
     let inputs: Vec<Input<'_>> = plan
         .members
         .iter()
@@ -37,8 +38,9 @@ fn fold_elf(r: &Run<'_>, plan: &Plan) -> (Vec<Item>, String) {
             settings::Pull::Preserve => Pull::Preserve,
             settings::Pull::Relaxed => Pull::Relaxed,
         },
+        ..Options::DEFAULT
     };
-    let (outs, report) = elf::fold_parts(&inputs, &options, &|_, _| None);
+    let (outs, report) = turbonop_fold::fold::<turbonop_fold::Elf>(&inputs, &options);
     let archiver = r.archiver();
     let mut items = Vec::with_capacity(outs.len());
     for o in outs {
@@ -98,7 +100,8 @@ fn fold_elf(r: &Run<'_>, plan: &Plan) -> (Vec<Item>, String) {
 }
 
 fn fold_macho(r: &Run<'_>, output: &str, plan: &Plan) -> (Vec<Item>, String) {
-    use turbonop_fold::macho::{self, DebugTypes, Input, Options, Pull};
+    use turbonop_fold::macho::DebugTypes;
+    use turbonop_fold::{Input, Options, Pull};
     let inputs: Vec<Input<'_>> = plan
         .members
         .iter()
@@ -118,8 +121,9 @@ fn fold_macho(r: &Run<'_>, output: &str, plan: &Plan) -> (Vec<Item>, String) {
             settings::DebugTypes::Complete => DebugTypes::Complete,
             settings::DebugTypes::Shared => DebugTypes::Shared,
         },
+        ..Options::DEFAULT
     };
-    let (outs, report) = macho::fold(&inputs, &options);
+    let (outs, report) = turbonop_fold::fold::<turbonop_fold::MachO>(&inputs, &options);
     let mut items = Vec::with_capacity(outs.len());
     for o in outs {
         let item = match (o.input.map(|i| plan.members[i].clone()), o.data) {

@@ -6,7 +6,8 @@
 #       [-Build fold,fold-types] [-Fresh] [-TypesFlags '/TURBOLIB:compact']
 #
 # -TurbolibFromMain builds turbolib from that repository's origin/main
-# (fetched now) in a worktree of its own (<Root>\turbolib-main) into
+# (fetched now) in a worktree of its own (-TurbolibWorktree, by default
+# <Root>\turbolib-main) into
 # <Root>\target-main. -Build names the modes to build (all three by default;
 # the others' build directories are used as they are); -Fresh deletes their
 # build directories first, so they are built from scratch. Every step has a
@@ -22,10 +23,17 @@ param(
     [string[]]$Suites = @('check-llvm', 'check-lld', 'check-clang'),
     [string]$TypesFlags = '/TURBOLIB:fold=identical /TURBOLIB:precomp=library',
     [string]$LlvmSrc = $env:LLVM_SRC,
+    [string]$TurbolibWorktree,
+    [double]$Budget = 0.5,
     [switch]$Fresh
 )
 $ErrorActionPreference = 'Continue'
 if ($LlvmSrc) { $env:LLVM_SRC = $LlvmSrc }
+# (powershell -File passes "fold,fold-types" as one string: split lists.)
+$Modes = @($Modes | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$Build = @($Build | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$Suites = @($Suites | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+"modes $($Modes -join ' '); build $($Build -join ' '); suites $($Suites -join ' ')"
 $proof = Join-Path $PSScriptRoot 'proof.py'
 $results = Join-Path $Root 'results'
 New-Item -ItemType Directory -Force $results | Out-Null
@@ -33,7 +41,7 @@ function Step($name) { "=== $(Get-Date -Format s) $name" }
 
 if ($TurbolibFromMain) {
     Step "turbolib from origin/main of $TurbolibFromMain"
-    $wt = Join-Path $Root 'turbolib-main'
+    $wt = if ($TurbolibWorktree) { $TurbolibWorktree } else { Join-Path $Root 'turbolib-main' }
     git -C $TurbolibFromMain fetch -q origin
     if (Test-Path $wt) { git -C $wt checkout -q --detach origin/main }
     else { git -C $TurbolibFromMain worktree add --detach $wt origin/main }
@@ -89,6 +97,14 @@ foreach ($mode in $Modes | Where-Object { $_ -ne 'base' }) {
         Step "libtimes $mode"
         python -I $proof libtimes "$Root\build-base" "$Root\build-$mode" --json "$results\libtimes-$mode.json"
     }
+    # Folded, with synthesized members within -Budget of each library's
+    # members, before any suite runs.
+    Step "members $mode"
+    python -I $proof members "$Root\build-base" "$Root\build-$mode" --budget $Budget --json "$results\members-$mode.json"
+    $rc = $LASTEXITCODE
+    $folded = @(Get-Content "$results\members-$mode.json" -Raw | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.synthesized -gt 0 }).Count
+    # (The budget is compact's, so only fold-types must keep it.)
+    if (($rc -and $mode -eq 'fold-types') -or -not $folded) { "members ${mode}: over the budget, or nothing folded ($folded libraries folded): stopping"; exit 1 }
 }
 foreach ($mode in $Modes) {
     $dir = Join-Path $Root "build-$mode"

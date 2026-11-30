@@ -520,8 +520,35 @@ def compare(a):
             print(f"  better {t}")
         for t in missing[:50]:
             print(f"  missing {t}")
-        bad += len(worse) + len(missing)
+        # Every other change of outcome too (skip to fail, fail to skip,
+        # and tests only in the other), with the other's output.
+        changed = [t for t, v in base.items() if t in other and other[t] != v
+                   and t not in worse and t not in better]
+        extra = [t for t in other if t not in base]
+        print(f"  {len(changed)} other changes of outcome, {len(extra)} tests only in other")
+        texts = failure_texts(os.path.join(a.other, name)) if changed or worse or extra else {}
+        for t in changed + extra:
+            print(f"  CHANGED {t}: {base.get(t, 'absent')} -> {other[t]}")
+        for t in worse + changed + extra:
+            if texts.get(t):
+                print(f"  --- {t}\n{texts[t][:4000]}")
+        bad += len(worse) + len(missing) + len(changed) + len(extra)
     sys.exit(1 if bad else 0)
+
+
+def failure_texts(xml):
+    """{test name: its failure's output} from lit's xunit output."""
+    out = {}
+    if not os.path.exists(xml):
+        return out
+    for case in ET.parse(xml).getroot().iter("testcase"):
+        f = case.find("failure")
+        if f is None:
+            f = case.find("error")
+        if f is not None:
+            out[case.get("classname", "") + "::" + case.get("name", "")] = (
+                (f.get("message") or "") + "\n" + (f.text or ""))
+    return out
 
 
 def ninja_log(build_dir):
@@ -545,6 +572,55 @@ def static_libraries(build_dir):
             if m:
                 out.append(m.group(1).replace("$:", ":"))
     return out
+
+
+def members(a):
+    """Each library's members in two builds (lib.exe /LIST, the real
+    lib.exe's): their counts, the other's synthesized members
+    (turbolib<n>-*.obj; the precompiled-types member, turbolib-types-*.obj,
+    counted apart), and their share of the base's members. --budget is
+    `--max-members`' cap as turbolib computes it (budget.rs: at most
+    ceil(members * cap) synthesized members, the types member not among
+    them); exits 1 if any library is over it."""
+    env = vs_env()
+    lib_exe = tool("lib.exe", env)
+
+    def listing(path):
+        out = subprocess.run([lib_exe, "/nologo", "/list", path], env=env, capture_output=True,
+                             text=True, errors="replace").stdout
+        return [l.strip() for l in out.splitlines() if l.strip()]
+
+    rows, over = [], []
+    for lib in static_libraries(a.base):
+        b, o = os.path.join(a.base, lib), os.path.join(a.other, lib)
+        if not (os.path.exists(b) and os.path.exists(o)):
+            continue
+        bm, om = listing(b), listing(o)
+        names = [os.path.basename(m).lower() for m in om]
+        types = sum(1 for m in names if m.startswith("turbolib-types"))
+        synth = sum(1 for m in names if m.startswith("turbolib") and not m.startswith("turbolib-types"))
+        share = synth / len(bm) if bm else 0
+        cap = -(-len(bm) * round(a.budget * 100) // 100)
+        r = {"library": lib, "base_members": len(bm), "other_members": len(om),
+             "synthesized": synth, "types_members": types, "cap": cap, "share": round(share, 4),
+             "base_bytes": os.path.getsize(b), "other_bytes": os.path.getsize(o)}
+        rows.append(r)
+        if synth > cap:
+            over.append(r)
+    folded = [r for r in rows if r["synthesized"]]
+    print(f"{len(rows)} libraries, {len(folded)} with synthesized members, "
+          f"{sum(r['synthesized'] for r in rows)} synthesized in all "
+          f"(and {sum(r['types_members'] for r in rows)} precompiled-types); base members "
+          f"{sum(r['base_members'] for r in rows)}, other {sum(r['other_members'] for r in rows)}; "
+          f"largest share {max((r['share'] for r in rows), default=0):.3f}; "
+          f"{len(over)} over {a.budget}")
+    for r in sorted(rows, key=lambda r: -r["share"])[:10]:
+        print(f"  {r['library']:45} {r['base_members']:6} -> {r['other_members']:6}, "
+              f"{r['synthesized']:5} synthesized ({r['share']:.3f})")
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump(rows, f, indent=1)
+    sys.exit(1 if over else 0)
 
 
 def libtimes(a):
@@ -836,6 +912,11 @@ def main():
     at.add_argument("--top", type=int, default=20)
     at.add_argument("--runs", type=int, default=3)
     at.add_argument("--json")
+    mb = sub.add_parser("members")
+    mb.add_argument("base")
+    mb.add_argument("other")
+    mb.add_argument("--budget", type=float, default=0.5)
+    mb.add_argument("--json")
     lt = sub.add_parser("libtimes")
     lt.add_argument("base")
     lt.add_argument("other")
@@ -915,7 +996,7 @@ def main():
                 if v == "fail":
                     print(f"  FAIL {t}")
         return
-    {"configure": configure, "clone": clone, "build": build, "relink": relink, "link-noinc": link_noinc, "libtimes": libtimes, "archive-times": archive_times, "test": test,
+    {"configure": configure, "clone": clone, "build": build, "relink": relink, "link-noinc": link_noinc, "libtimes": libtimes, "members": members, "archive-times": archive_times, "test": test,
      "stats": stats,
      "measure": measure, "compare": compare}[a.cmd](a)
 

@@ -568,13 +568,13 @@ fn debug_only(pe: &ImageFile<'_>) -> bool {
 }
 
 fn pointer_slots(pe: &ImageFile<'_>) -> Vec<PointerSlot> {
-    use turbonop_pe_image::reloc::base_reloc;
+    use turbonop_pe_image::relocation::base_relocation_type;
     let base = pe.optional_header().image_base().get();
-    pe.base_relocs()
+    pe.base_relocations()
         .filter_map(|r| {
             let width: u8 = match r.kind {
-                base_reloc::DIR64 => 8,
-                base_reloc::HIGHLOW => 4,
+                base_relocation_type::DIR64 => 8,
+                base_relocation_type::HIGHLOW => 4,
                 _ => return None,
             };
             let at = u64::from(r.rva.0);

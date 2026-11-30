@@ -210,8 +210,8 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
             let rela = s.kind == SectionType::RELA;
             out.extend(rs.iter().map(|r| ObjectRelocation {
                 offset: r.offset,
-                target: target(self.reloc_symbol(r).0),
-                kind: self.reloc_type(r),
+                target: target(self.relocation_symbol(r).0),
+                kind: self.relocation_type(r),
                 addend: rela.then_some(r.addend),
             }));
         }

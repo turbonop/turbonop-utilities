@@ -196,7 +196,7 @@ fn pe_relocations(
     base: u64,
     slots: &FxHashMap<u64, Option<u64>>,
 ) -> Relocations {
-    use turbonop_pe_image::reloc::base_reloc as kind;
+    use turbonop_pe_image::relocation::base_relocation_type as kind;
     let word: u8 = if pe.is_some_and(|pe| pe.optional_header().is_64()) {
         8
     } else {
@@ -212,7 +212,7 @@ fn pe_relocations(
         .map_or(0, |d| u64::from(d.size.get()));
     for r in pe
         .into_iter()
-        .flat_map(turbonop_pe_image::ImageFile::base_relocs)
+        .flat_map(turbonop_pe_image::ImageFile::base_relocations)
     {
         let name = match r.kind {
             // (Padding: in the table's bytes, not a relocation.)

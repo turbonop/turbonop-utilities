@@ -11,7 +11,7 @@ use crate::load_config::{LoadConfig, field};
 
 /// A block of relocations for one 4 KB page.
 #[derive(Clone, Copy, Debug)]
-pub struct RelocBlock<'data> {
+pub struct RelocationBlock<'data> {
     pub page: Rva,
     /// The block's size, header included.
     pub size: u32,
@@ -19,7 +19,7 @@ pub struct RelocBlock<'data> {
     pub entries: &'data [u8],
 }
 
-impl<'data> RelocBlock<'data> {
+impl<'data> RelocationBlock<'data> {
     /// The entries as 16-bit values (base relocations and most DVRT kinds).
     pub fn entries_u16(&self) -> &'data [U16Le] {
         turbonop_core::slice_from_bytes(self.entries, self.entries.len() / 2).unwrap_or(&[])
@@ -36,7 +36,7 @@ impl<'data> RelocBlock<'data> {
 }
 
 /// Iterates over relocation blocks in `data`.
-pub fn reloc_blocks(data: &[u8]) -> impl Iterator<Item = RelocBlock<'_>> + '_ {
+pub fn relocation_blocks(data: &[u8]) -> impl Iterator<Item = RelocationBlock<'_>> + '_ {
     let mut r = Reader::new(data);
     core::iter::from_fn(move || {
         let page = r.u32_le().ok()?;
@@ -45,7 +45,7 @@ pub fn reloc_blocks(data: &[u8]) -> impl Iterator<Item = RelocBlock<'_>> + '_ {
             return None;
         }
         let entries = r.bytes(size as usize - 8).ok()?;
-        Some(RelocBlock {
+        Some(RelocationBlock {
             page: Rva(page),
             size,
             entries,
@@ -54,7 +54,7 @@ pub fn reloc_blocks(data: &[u8]) -> impl Iterator<Item = RelocBlock<'_>> + '_ {
 }
 
 /// `IMAGE_REL_BASED_*` base relocation types.
-pub mod base_reloc {
+pub mod base_relocation_type {
     pub const ABSOLUTE: u8 = 0;
     pub const HIGH: u8 = 1;
     pub const LOW: u8 = 2;
@@ -74,7 +74,7 @@ pub mod base_reloc {
 
 /// One base relocation: a type and the RVA it applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BaseReloc {
+pub struct BaseRelocation {
     pub rva: Rva,
     pub kind: u8,
     /// The raw entry (type in the top 4 bits, page offset in the rest).
@@ -83,7 +83,7 @@ pub struct BaseReloc {
 
 impl<'data> ImageFile<'data> {
     /// The base relocation blocks.
-    pub fn base_reloc_blocks(&self) -> impl Iterator<Item = RelocBlock<'data>> + 'data {
+    pub fn base_relocation_blocks(&self) -> impl Iterator<Item = RelocationBlock<'data>> + 'data {
         let data = self
             .data_directory(directory::BASERELOC)
             .and_then(|d| {
@@ -91,15 +91,15 @@ impl<'data> ImageFile<'data> {
                     .ok()
             })
             .unwrap_or(&[]);
-        reloc_blocks(data)
+        relocation_blocks(data)
     }
 
     /// All base relocations, in order.
-    pub fn base_relocs(&self) -> impl Iterator<Item = BaseReloc> + 'data {
-        self.base_reloc_blocks().flat_map(|b| {
+    pub fn base_relocations(&self) -> impl Iterator<Item = BaseRelocation> + 'data {
+        self.base_relocation_blocks().flat_map(|b| {
             b.entries_u16().iter().map(move |e| {
                 let e = e.get();
-                BaseReloc {
+                BaseRelocation {
                     rva: Rva(b.page.get().wrapping_add(u32::from(e & 0xFFF))),
                     kind: (e >> 12) as u8,
                     raw: e,
@@ -164,8 +164,8 @@ pub struct DynamicRelocation<'data> {
 }
 
 impl<'data> DynamicRelocation<'data> {
-    pub fn blocks(&self) -> impl Iterator<Item = RelocBlock<'data>> + 'data {
-        reloc_blocks(self.fixups)
+    pub fn blocks(&self) -> impl Iterator<Item = RelocationBlock<'data>> + 'data {
+        relocation_blocks(self.fixups)
     }
 
     /// The function overrides, for `FUNCTION_OVERRIDE` entries.
@@ -264,8 +264,8 @@ impl<'data> FunctionOverride<'data> {
             .map(|c| Rva(u32::from_le_bytes(*c)))
     }
 
-    pub fn blocks(&self) -> impl Iterator<Item = RelocBlock<'data>> + 'data {
-        reloc_blocks(self.fixups)
+    pub fn blocks(&self) -> impl Iterator<Item = RelocationBlock<'data>> + 'data {
+        relocation_blocks(self.fixups)
     }
 }
 

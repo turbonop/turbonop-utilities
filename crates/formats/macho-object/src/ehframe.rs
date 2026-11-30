@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use turbonop_core::leb128;
 
 use crate::Endian;
-use crate::reloc::value_at;
+use crate::relocation::value_at;
 
 /// What a pointer in a record is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -152,7 +152,7 @@ fn object(class: Class, endian: Endian, machine: u16) -> Object<'static> {
         info: 4,
         addend: -4,
     };
-    o.set_reloc_symbol(&mut r, SymbolId(6));
+    o.set_relocation_symbol(&mut r, SymbolId(6));
     o.sections[4].data = Data::Relocations(vec![r].into());
     o
 }
@@ -260,7 +260,7 @@ fn every_class_and_byte_order() {
         let Data::Relocations(rs) = &back.sections[4].data else {
             panic!("relocations");
         };
-        assert_eq!(back.reloc_symbol(rs.get(0).unwrap()), SymbolId(6));
+        assert_eq!(back.relocation_symbol(rs.get(0).unwrap()), SymbolId(6));
         assert_eq!(rs.get(0).unwrap().addend, -4);
     }
 }
@@ -311,11 +311,11 @@ fn mips64_relocations() {
             info,
             addend: 0,
         };
-        assert_eq!(o.reloc_symbol(r), SymbolId(6));
-        assert_eq!(o.reloc_type(r), 7 | (24 << 8) | (5 << 16));
-        o.set_reloc_symbol(&mut r, SymbolId(0x0102_0304));
-        assert_eq!(o.reloc_symbol(r), SymbolId(0x0102_0304));
-        assert_eq!(o.reloc_type(r), 7 | (24 << 8) | (5 << 16));
+        assert_eq!(o.relocation_symbol(r), SymbolId(6));
+        assert_eq!(o.relocation_type(r), 7 | (24 << 8) | (5 << 16));
+        o.set_relocation_symbol(&mut r, SymbolId(0x0102_0304));
+        assert_eq!(o.relocation_symbol(r), SymbolId(0x0102_0304));
+        assert_eq!(o.relocation_type(r), 7 | (24 << 8) | (5 << 16));
     }
 }
 
@@ -508,7 +508,7 @@ fn relocations_renumbered_in_place() {
         let Data::Relocations(rs) = &o.sections[4].data else {
             panic!("relocations");
         };
-        assert_eq!(o.reloc_symbol(rs.get(0).unwrap()), SymbolId(5));
+        assert_eq!(o.relocation_symbol(rs.get(0).unwrap()), SymbolId(5));
         let back = Object::parse(&o.write().unwrap()).unwrap().write().unwrap();
         assert_eq!(back, o.write().unwrap());
     }
@@ -527,7 +527,7 @@ fn reorder_symbols_renumbers() {
     let Data::Relocations(rs) = &o.sections[4].data else {
         panic!("relocations");
     };
-    assert_eq!(o.reloc_symbol(rs.get(0).unwrap()), SymbolId(3));
+    assert_eq!(o.relocation_symbol(rs.get(0).unwrap()), SymbolId(3));
     assert_eq!(o.sections[2].info, 4);
     assert_eq!(o.sections[7].info, 3);
     // Not an order: refused.

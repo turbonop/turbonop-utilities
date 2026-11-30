@@ -6,7 +6,7 @@
 //! offsets. Parsing reads only those; the tables an image holds are
 //! located on demand: imports and delay-load imports ([`imports`]),
 //! exports ([`exports`]), base relocations and dynamic relocations
-//! ([`reloc`]), the load config (Guard CF, CHPE and ARM64EC metadata,
+//! ([`relocation`]), the load config (Guard CF, CHPE and ARM64EC metadata,
 //! volatile metadata, enclaves: [`load_config`]), exception and unwind
 //! data ([`exception`]), C++ EH and SEH handler data ([`eh`], [`eh4`]),
 //! TLS ([`tls`]), the debug directory (CodeView, POGO, `/Brepro`), the
@@ -42,7 +42,7 @@ mod file;
 pub mod imports;
 pub mod load_config;
 pub mod raw;
-pub mod reloc;
+pub mod relocation;
 pub mod resource_data;
 pub mod resources;
 #[cfg(test)]

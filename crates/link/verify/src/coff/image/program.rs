@@ -143,10 +143,14 @@ impl<'a> Linked<'a> {
             .map(|m| (m.name.to_vec(), m.object_name.to_vec()))
             .collect();
         let mut relocations: Vec<(u32, u8)> = pe
-            .base_relocs()
+            .base_relocations()
             .filter_map(|r| match r.kind {
-                turbonop_pe_image::reloc::base_reloc::HIGHLOW => Some((r.rva.get(), 4)),
-                turbonop_pe_image::reloc::base_reloc::DIR64 => Some((r.rva.get(), 8)),
+                turbonop_pe_image::relocation::base_relocation_type::HIGHLOW => {
+                    Some((r.rva.get(), 4))
+                }
+                turbonop_pe_image::relocation::base_relocation_type::DIR64 => {
+                    Some((r.rva.get(), 8))
+                }
                 _ => None,
             })
             .collect();

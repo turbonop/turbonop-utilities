@@ -31,7 +31,7 @@ use turbonop_image::ImageView;
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::consts::directory;
 use turbonop_pe_image::exception::RuntimeFunction;
-use turbonop_pe_image::reloc::base_reloc;
+use turbonop_pe_image::relocation::base_relocation_type;
 use turbonop_xref::{Arch, Builder, Edge, Graph, Node, Reach};
 
 use crate::Model;
@@ -278,10 +278,10 @@ pub fn pe(
     // The base relocations: (slot, width).
     let relocs: Vec<(u64, u32)> = file
         .into_iter()
-        .flat_map(ImageFile::base_relocs)
+        .flat_map(ImageFile::base_relocations)
         .filter_map(|r| match r.kind {
-            base_reloc::DIR64 => Some((u64::from(r.rva.0), 8)),
-            base_reloc::HIGHLOW => Some((u64::from(r.rva.0), 4)),
+            base_relocation_type::DIR64 => Some((u64::from(r.rva.0), 8)),
+            base_relocation_type::HIGHLOW => Some((u64::from(r.rva.0), 4)),
             _ => None,
         })
         .collect();

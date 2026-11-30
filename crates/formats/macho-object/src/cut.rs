@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use crate::reloc::{self, AddressRule};
+use crate::relocation::{self, AddressRule};
 use crate::{
     Contents, EditError, Object, Relocation, SectionId, SymbolId, Unadjusted, ehframe, write,
 };
@@ -132,7 +132,7 @@ impl Map<'_> {
 enum Problem {
     /// Its target was removed.
     Dangling,
-    /// Its encoding isn't one [`reloc`] knows.
+    /// Its encoding isn't one [`relocation`] knows.
     Unknown,
 }
 
@@ -204,7 +204,7 @@ pub(crate) fn remap(
         // Edits to the old bytes: offset, length (log2), amount.
         let mut edits: Vec<(u32, u8, i64)> = Vec::new();
         let mut kept: Vec<Relocation> = Vec::with_capacity(s.relocations.len());
-        for g in reloc::fixups(cputype, &s.relocations) {
+        for g in relocation::fixups(cputype, &s.relocations) {
             let group = &s.relocations[g];
             let first = group[0];
             let Some(new_off) = map_offset(sum, i128::from(first.address)) else {
@@ -216,7 +216,7 @@ pub(crate) fn remap(
             let mut group: Vec<Relocation> = group.to_vec();
             let mut values_set = false;
             let value = |r: &Relocation| -> Option<u64> {
-                reloc::value_at(bytes?, r.address, r.length, endian)
+                relocation::value_at(bytes?, r.address, r.length, endian)
             };
             // The move of section `t`'s address `a` (or of the whole
             // section, when it moves as one).
@@ -303,7 +303,7 @@ pub(crate) fn remap(
                 } else {
                     first
                 };
-                match reloc::address_rule(cputype, &r) {
+                match relocation::address_rule(cputype, &r) {
                     AddressRule::None => Ok(0),
                     AddressRule::Pc => Ok(place_delta.wrapping_neg()),
                     AddressRule::Target { sign: 1, pcrel } => {
@@ -414,7 +414,7 @@ pub(crate) fn remap(
                             continue;
                         }
                         let length = p.size.trailing_zeros() as u8;
-                        let Some(v) = reloc::value_at(b, at, length, endian) else {
+                        let Some(v) = relocation::value_at(b, at, length, endian) else {
                             ok = false;
                             continue;
                         };
@@ -469,7 +469,7 @@ pub(crate) fn remap(
             Contents::Bytes(b) if !edits.is_empty() || removed != 0 => {
                 let v = b.to_mut();
                 for (at, length, d) in edits {
-                    if !reloc::add_at(v, at, length, d, endian) {
+                    if !relocation::add_at(v, at, length, d, endian) {
                         out.unadjusted.push(Unadjusted {
                             section: SectionId(i as u32),
                             relocation: None,

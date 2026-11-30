@@ -28,7 +28,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use turbonop_archive::Archive;
-use turbonop_macho_object::{Object, SectionId, SymbolId, ehframe, reloc};
+use turbonop_macho_object::{Object, SectionId, SymbolId, ehframe, relocation};
 
 // (`n_desc`'s `N_ALT_ENTRY`: a label inside the atom before it;
 // `N_WEAK_DEF`: a weak definition.)
@@ -311,7 +311,7 @@ fn smoke_object(name: &str, data: &[u8], r: &mut Report) {
     let cputype = back.header.cputype;
     for (i, s) in back.sections().enumerate() {
         for (k, rel) in s.relocations.iter().enumerate() {
-            if !reloc::names_section(cputype, rel)
+            if !relocation::names_section(cputype, rel)
                 || report.dangling.contains(&(SectionId(i as u32), k))
             {
                 continue;

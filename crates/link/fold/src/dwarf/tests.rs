@@ -285,7 +285,7 @@ fn member(own: &'static [u8]) -> Vec<u8> {
             info: u64::from(kind),
             addend,
         };
-        o.set_reloc_symbol(&mut r, SymbolId(symbol));
+        o.set_relocation_symbol(&mut r, SymbolId(symbol));
         r
     };
     let ri: Vec<Relocation> = info_rels.into_iter().map(|x| rel(&o, x)).collect();
@@ -326,9 +326,9 @@ fn applied(o: &Object<'_>, name: &[u8]) -> (Vec<u8>, Vec<(u64, usize)>) {
     let mut b = bytes(o, i);
     let mut other = Vec::new();
     for r in relocations_for(o, i) {
-        let s = &o.symbols()[o.reloc_symbol(r).index()];
+        let s = &o.symbols()[o.relocation_symbol(r).index()];
         let target = s.shndx as usize;
-        let n = if o.reloc_type(r) == R_32 { 4 } else { 8 };
+        let n = if o.relocation_type(r) == R_32 { 4 } else { 8 };
         if o.sections[target].name.starts_with(b".debug_") {
             let v = (r.addend as u64).to_le_bytes();
             b[r.offset as usize..r.offset as usize + n].copy_from_slice(&v[..n]);

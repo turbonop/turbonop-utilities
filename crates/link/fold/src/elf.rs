@@ -515,8 +515,8 @@ fn unit_hash(p: &Parsed<'_>, ui: usize) -> u128 {
                 for r in rs {
                     let r = &r;
                     h.u64(r.offset);
-                    h.u64(u64::from(obj.reloc_type(r)));
-                    key(&mut h, obj.reloc_symbol(r).0);
+                    h.u64(u64::from(obj.relocation_type(r)));
+                    key(&mut h, obj.relocation_symbol(r).0);
                     h.u64(r.addend as u64);
                 }
             }
@@ -540,8 +540,8 @@ fn unit_hash(p: &Parsed<'_>, ui: usize) -> u128 {
             h.bytes(&b[rec.id_at + 4..]);
             for rel in eh.rels(k) {
                 h.u64(rel.offset - rec.start as u64);
-                h.u64(u64::from(obj.reloc_type(rel)));
-                key(h, obj.reloc_symbol(rel).0);
+                h.u64(u64::from(obj.relocation_type(rel)));
+                key(h, obj.relocation_symbol(rel).0);
                 h.u64(rel.addend as u64);
             }
         };
@@ -757,7 +757,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         let eh = target_name == b".eh_frame";
         for rel in relocations(&obj.sections[r]) {
             let rel = &rel;
-            let si = obj.reloc_symbol(rel).index();
+            let si = obj.relocation_symbol(rel).index();
             let Some(sym) = symbols.get(si) else {
                 if let Some(u) = from {
                     units[u].stays = Some("a relocation names no symbol");
@@ -782,7 +782,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                 (Some(a), Some(b)) if a == b => {}
                 (Some(a), _) => units[a].stays = Some("it reaches a local symbol outside it"),
                 (None, Some(b)) if debug => {
-                    if debug_reloc_size(obj.header.machine, obj.reloc_type(rel)).is_none() {
+                    if debug_reloc_size(obj.header.machine, obj.relocation_type(rel)).is_none() {
                         units[b].stays =
                             Some("debug information refers to it in a way not tombstoned");
                     }
@@ -824,7 +824,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     let mut others = Vec::new();
                     for rel in &rels[ranges[k].clone()] {
                         let at = rel.offset as usize;
-                        let sym = symbols.get(obj.reloc_symbol(rel).index());
+                        let sym = symbols.get(obj.relocation_symbol(rel).index());
                         let to = sym
                             .filter(|s| s.bind() == SymbolBinding::LOCAL)
                             .and_then(&sym_owner);
@@ -1052,7 +1052,7 @@ fn rewrite(
         }
         let value = tombstone(&target.name);
         let hit = |rel: &Relocation| {
-            let si = obj0.reloc_symbol(rel).index();
+            let si = obj0.relocation_symbol(rel).index();
             symbols
                 .get(si)
                 .is_some_and(|s| s.bind() == SymbolBinding::LOCAL && si != 0 && in_removed(s))
@@ -1072,7 +1072,7 @@ fn rewrite(
             if !hit(rel) {
                 return true;
             }
-            match debug_reloc_size(machine, obj0.reloc_type(rel)) {
+            match debug_reloc_size(machine, obj0.relocation_type(rel)) {
                 Some(size) => {
                     // (As `put` does: a tombstone past the end isn't.)
                     let at = rel.offset as usize;
@@ -1737,7 +1737,12 @@ fn synthesize<'a>(
             if let Data::Relocations(rs) = &sec.data {
                 let mut out = Vec::with_capacity(rs.len());
                 for r in rs {
-                    let t = target(&mut locals, &mut globals, m, obj.reloc_symbol(r).index())?;
+                    let t = target(
+                        &mut locals,
+                        &mut globals,
+                        m,
+                        obj.relocation_symbol(r).index(),
+                    )?;
                     out.push((r, m, t));
                 }
                 fix_ups.push((placed[&(m, s)], m, out));
@@ -1791,7 +1796,12 @@ fn synthesize<'a>(
             let e = parsed[m].eh.as_ref().ok_or("no records")?;
             let start = e.records[rec].start as u64;
             for rel in e.rels(rec) {
-                let tgt = target(&mut locals, &mut globals, m, obj.reloc_symbol(rel).index())?;
+                let tgt = target(
+                    &mut locals,
+                    &mut globals,
+                    m,
+                    obj.relocation_symbol(rel).index(),
+                )?;
                 eh_relocs.push((
                     Relocation {
                         offset: rel.offset - start + starts[k] as u64,
@@ -1927,7 +1937,7 @@ fn synthesize<'a>(
         let mut out = Vec::with_capacity(rels.len());
         for (r, _, t) in rels {
             let mut r = r;
-            obj.set_reloc_symbol(&mut r, SymbolId(index(t)));
+            obj.set_relocation_symbol(&mut r, SymbolId(index(t)));
             out.push(r);
         }
         obj.sections[sec].data = Data::Relocations(out.into());
@@ -1950,7 +1960,7 @@ fn synthesize<'a>(
         let mut out = Vec::with_capacity(eh_relocs.len());
         for (rel, t) in eh_relocs {
             let mut rel = rel;
-            obj.set_reloc_symbol(&mut rel, SymbolId(index(t)));
+            obj.set_relocation_symbol(&mut rel, SymbolId(index(t)));
             out.push(rel);
         }
         obj.sections[r].data = Data::Relocations(out.into());

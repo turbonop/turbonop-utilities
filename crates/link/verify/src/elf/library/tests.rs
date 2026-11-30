@@ -192,7 +192,7 @@ fn member(own: &'static [u8]) -> Vec<u8> {
             info: u64::from(kind),
             addend: if kind == 1 { 0 } else { -4 },
         };
-        o.set_reloc_symbol(&mut r, SymbolId(symbol));
+        o.set_relocation_symbol(&mut r, SymbolId(symbol));
         r
     };
     let rels = [

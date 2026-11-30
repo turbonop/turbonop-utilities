@@ -558,7 +558,7 @@ fn arm64_pairs_and_addends() {
         Relocation::plain(4, 3, true, arm64::ARM64_RELOC_UNSIGNED, 3),
         Relocation::plain(12, 4, false, arm64::ARM64_RELOC_UNSIGNED, 3),
     ];
-    let groups = reloc::fixups(CpuType::ARM64, &seg.sections[0].relocations);
+    let groups = relocation::fixups(CpuType::ARM64, &seg.sections[0].relocations);
     assert_eq!(groups, [0..2, 2..4, 4..5]);
     o.remove_sections(|id, _| id == SectionId(1)).unwrap();
     let r = &o.section(SectionId(0)).unwrap().relocations;
@@ -566,7 +566,7 @@ fn arm64_pairs_and_addends() {
     assert_eq!(r[0].symbolnum, 3);
     assert_eq!(r[4].symbolnum, 3);
     assert_eq!(
-        reloc::fixups(
+        relocation::fixups(
             CpuType::X86_64,
             &o.section(SectionId(1)).unwrap().relocations
         ),

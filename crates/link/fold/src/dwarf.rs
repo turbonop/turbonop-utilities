@@ -476,8 +476,8 @@ impl<'p> Source<'p> {
             for r in rs {
                 e.push(Rel {
                     offset: r.offset,
-                    rtype: obj.reloc_type(r),
-                    sym: obj.reloc_symbol(r).0,
+                    rtype: obj.relocation_type(r),
+                    sym: obj.relocation_symbol(r).0,
                     addend: r.addend,
                 });
             }

@@ -166,6 +166,9 @@ def compare_loads(a, b):
             common.update(order_a[block.a:block.a + block.size])
         moved = [ka[k] for k in order_a if k not in common]
     return {
+        # (A /VERBOSE log of a link that searched libraries lists what it
+        # loaded; one that lists nothing isn't one.)
+        "logged": bool(a or b),
         "a": len(a),
         "b": len(b),
         "only_a": [{"member": str(x), "why": x.why()} for x in only_a],
@@ -173,12 +176,14 @@ def compare_loads(a, b):
         "same_order": order_a == order_b,
         "moved": [{"member": str(x), "a_place": order_a.index(x.key),
                    "b_place": order_b.index(x.key)} for x in moved],
-        "identical": not only_a and not only_b and order_a == order_b,
+        "identical": bool(a or b) and not only_a and not only_b and order_a == order_b,
     }
 
 
 def describe(result):
     """Lines describing a comparison."""
+    if not result["logged"]:
+        return ["neither log lists a member loaded (not /VERBOSE logs, or the links failed)"]
     if result["identical"]:
         return [f"identical: the same {result['a']} original members, in the same order"]
     out = [f"differ: {result['a']} original members loaded in a, {result['b']} in b; "

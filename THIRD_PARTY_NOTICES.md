@@ -31,6 +31,7 @@ which `hexcavator licenses` prints; a test keeps it current.
   [`crates/formats/macho-image`](crates/formats/macho-image/LICENSE-LLVM),
   [`crates/formats/macho-object`](crates/formats/macho-object/LICENSE-LLVM),
   [`crates/formats/bitcode`](crates/formats/bitcode/LICENSE-LLVM),
+  [`crates/isa/llvm-ir`](crates/isa/llvm-ir/LICENSE-LLVM),
   [`crates/formats/moduledef`](crates/formats/moduledef/LICENSE-LLVM),
   [`crates/formats/archive`](crates/formats/archive/LICENSE-LLVM),
   [`apps/turbolib`](apps/turbolib/LICENSE-LLVM), and
@@ -84,11 +85,13 @@ which `hexcavator licenses` prints; a test keeps it current.
   ELF's CREL codec follows `decodeCrel` and `encodeCrel`
   (`crates/formats/elf-object`), and which ELF symbols are format-specific
   `ELFObjectFile.h`'s `getSymbolFlags` (`crates/formats/elf`); Mach-O's library short names follow
-  `guessLibraryShortName` (`crates/formats/macho-image`); the bitcode reader
-  follows `BitstreamReader.cpp`, `BitcodeReader.cpp`,
-  `MetadataLoader.cpp`, `AsmWriter.cpp`'s names, and `IRSymtab.cpp`, and
-  its record tables are generated from LLVM's headers by
-  `tools/bitcode/tables.py` (`crates/formats/bitcode`); `.def` files and
+  `guessLibraryShortName` (`crates/formats/macho-image`); the bitcode
+  container's reader and writer follow `BitstreamReader.cpp` and
+  `BitstreamWriter.h`, its symbol table `IRSymtab.cpp`, and its record
+  tables are generated from LLVM's headers by `tools/bitcode/tables.py`
+  (`crates/formats/bitcode`), and the IR's reader follows
+  `BitcodeReader.cpp`, `MetadataLoader.cpp`, and `AsmWriter.cpp`'s names
+  (`crates/isa/llvm-ir`); `.def` files and
   import libraries port `COFFModuleDefinition.cpp` and `COFFImportFile.cpp`
   (`crates/formats/moduledef`), and ARM64EC's names `Mangler.cpp`'s
   manglings (`crates/formats/coff`);

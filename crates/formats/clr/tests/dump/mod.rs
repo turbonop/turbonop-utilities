@@ -8,13 +8,13 @@ use std::fmt::Write;
 use turbonop_clr::attributes::EnumTypes;
 use turbonop_clr::body::ClauseKind;
 use turbonop_clr::heaps::{BlobIndex, GuidIndex};
-use turbonop_clr::il::{self, IlError};
 use turbonop_clr::names::quote;
 use turbonop_clr::pdb;
 use turbonop_clr::resources;
 use turbonop_clr::signature::{self, StandAloneSig};
 use turbonop_clr::tables::*;
 use turbonop_clr::{CliImage, CodedIndex, Metadata, TableId, Token};
+use turbonop_isa::{Format, Isa};
 
 fn tok(t: Token) -> String {
     format!("0x{:08x}", if t.is_null() { 0 } else { t.0 })
@@ -177,18 +177,23 @@ fn body(cli: &CliImage<'_>, rva: u32, out: &mut String) {
             c.try_offset, c.try_length, c.handler_offset, c.handler_length
         );
     }
-    for i in il::decode(b.code) {
+    let (cil, names) = (turbonop_cil::Cil, turbonop_cil::MetadataNames(md));
+    let cx = cil.context(b.code, 0);
+    for i in turbonop_cil::instructions(b.code) {
         match i {
-            Ok(i) => {
-                let _ = writeln!(out, "  IL_{:04x}: {}", i.offset, md.instruction_text(&i));
+            Ok((offset, i)) => {
+                let mut text = String::new();
+                let syntax = turbonop_cil::Syntax::Il;
+                cil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
+                let _ = writeln!(out, "  IL_{offset:04x}: {text}");
             }
-            Err(IlError::Unknown { offset, value }) => {
+            Err(turbonop_cil::Error::Unknown { offset, value }) => {
                 let _ = writeln!(out, "  IL_{offset:04x}: unknown 0x{value:x}");
             }
-            Err(IlError::Truncated { offset, opcode }) => {
+            Err(turbonop_cil::Error::Truncated { offset, opcode }) => {
                 match opcode {
                     Some(op) => {
-                        let _ = writeln!(out, "  IL_{offset:04x}: {} truncated", op.name);
+                        let _ = writeln!(out, "  IL_{offset:04x}: {} truncated", op.mnemonic());
                     }
                     None => {
                         let _ = writeln!(out, "  IL_{offset:04x}: truncated");

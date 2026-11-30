@@ -858,7 +858,87 @@ In this order:
      turbonop-archive (dev-dependencies), which depends on them through
      object-any: a cycle cargo allows for tests, which the container as a
      crate of its own (below the object crates) would break.
-8. **CIL and LLVM IR under isa**, on `turbonop-isa`'s interface.
+8. **CIL and LLVM IR under isa**, on `turbonop-isa`'s interface. Done
+   (2026-11-29). `turbonop-cil` (crates/isa/cil) is CIL's decoder, moved
+   out of turbonop-clr's `il`: `Opcode` (the 219 opcodes, dense, a
+   `turbonop_isa::Opcode`; `OperandKind`), `decode` (an `Instruction`, a
+   small `Copy` value, its `Operand` read from its bytes when asked),
+   `instructions` (a body's code, as `il::decode` was), and `Cil` on
+   `Isa` (control flow: branches, `leave`, `switch`'s table, calls by
+   token and `calli`, `jmp`, returns from methods and handlers, throws)
+   and `Format` (the IL text `instruction_text` wrote). A `switch` is
+   longer than any other instruction: its `Instruction` holds its head,
+   `Isa::len` its whole length, and the method's `Context` (the scan of
+   its code) its targets, which turbonop-isa now says of an instruction
+   longer than `MAX_LENGTH`. Tokens are named through turbonop-isa's
+   `Resolver`, `ldtoken`'s by its one new `Reference::TokenWithKind` (named
+   with `field` or `method`). turbonop-clr keeps the metadata, method
+   bodies' headers and exception clauses, and what a token names
+   (`Metadata::token_text`, which was `token_operand`); it can't implement
+   an isa crate's trait (isa is the later layer) and the decoder needs no
+   metadata, so the `Resolver` over it is turbonop-cil's `metadata`
+   feature's (`MetadataNames`). The opcode table's oracle test is
+   turbonop-cil's.
+   LLVM bitcode split: `turbonop-bitcode` is the container (the bitstream
+   reader and, promoted from the tests, its `Writer`; the wrapper; `dump`;
+   LLVM's record codes, `tables`; the identification, string, and symbol
+   tables, `Identification`, `top_level_blob`, `read_symtab`; bitcode as an
+   object), depending on `turbonop-core` and `-object` alone (no longer
+   `-par`); `turbonop-llvm-ir` (crates/isa/llvm-ir) the IR decoded from its
+   record stream (`Bitcode`, modules, types, constants, metadata, function
+   bodies on every core), depending on `turbonop-bitcode`, `-core`, `-par`,
+   and `-isa`. In turbonop-isa's vocabulary as far as it fits: `Opcode` is
+   a `turbonop_isa::Opcode`, `FunctionBody::flow` a `ControlFlow` (blocks
+   as addresses; `successors`, `table_targets`), `attributes` turbonop-
+   isa's. `Isa` itself doesn't fit: it decodes an instruction from bytes at
+   an address, and an IR instruction is a bitstream record read with its
+   block's abbreviations, its function's value numbering, and its module's
+   types (a body is decoded whole); and a terminator has successors, not a
+   next instruction (an `invoke` is a call that goes on at one of its
+   successors, which `FlowKind::Call`'s "returns to the next instruction"
+   doesn't say).
+   Users moved: hexcavator's info, fuzz, bitcode-embedded's example and
+   tests, clr's tests; the notices, README.
+   Nothing changed: hexcavator old (46848f63) and new gave byte-identical
+   stdout, stderr, and exit codes over testdata (every file) and 594
+   bitcode files clang made of LLVM's sources (tlcorpus's build-clang
+   commands: `-emit-llvm -O2 -g`, `-flto=thin -O2`, `-flto -O0`; info,
+   dump, `dump /headers`, `dump /all`, size, batch, relocations: 9,394
+   runs) and over 4,540 .NET files (the SDK's and shared framework's,
+   .NET Framework 4's, testdata's; info, dump, `dump /headers`, size,
+   checksec, resources, relocations: 31,780 runs). turbonop-clr's dump
+   (ClrDump's text, every method's IL) of the 4,420 managed ones was the
+   same, 5.25 GB of it, and everything the IR reader decodes (`{:#?}` of
+   each module, its blocks and symbol table) of the 609 bitcode modules
+   in those files and embedded in testdata's (24 GB of it). The same time
+   (median of 21): the dump of `System.Private.CoreLib.dll` 201 ms to
+   200 ms and 207 ms to 206 ms (once a method with no `switch` byte
+   skips the scan for switch tables; 4% slower before), the IR of the
+   largest bitcode (28.6 MB, `-O2 -g`) 106-110 ms to 98-99 ms (the
+   bitstream reader's small functions `#[inline]` across the crates'
+   boundary: 2-7% slower before), `hexcavator info` of it 169 ms to 164 ms
+   wall, 578 ms CPU in both. `cargo xtask test`: 160 binaries (the new
+   crates' four, the container's symbol-table oracle), 2,293 passed, 8
+   ignored.
+   Left:
+   - **The instructions trait without bytes.** The smallest extension of
+     turbonop-isa that would put the IR on the interface: the queries
+     that need no bytes (`Instruction`, `Opcode`, `opcode`, `flow`,
+     `table_targets`, `attributes`) in a supertrait of `Isa`, with a
+     borrowed context (a generic associated `Context<'a>`: the decoded
+     body), and a successor list in `ControlFlow`'s stead for an IR's
+     terminators; every instruction set's impl splits in two. Then CFGs,
+     call graphs, and fingerprints run on IR too.
+   - CIL's `Registers`, `Memory`, `Operands`, and `Assignments`: a stack
+     machine's arguments and locals (up to 65,535 of each) as registers
+     need a register set other than a `BitSet`; the evaluation stack has
+     no names. And CIL in `turbonop-isa-any` (an image's `Arch` doesn't say
+     CIL: a managed image's CLI header does).
+   - WebAssembly's decoder (`turbonop-wasm-isa`) is still not on the
+     interface; its `br_table` is the other instruction longer than its
+     head, which the interface now allows.
+   - hexcavator prints no IL (`dump`, `symbols`, disassembly of managed
+     code: above, `.NET`), nor LLVM IR as text (llvm-dis's).
 9. **Names.** "Image" (three meanings), "kind" (five), `addr` and
    `address`, `reloc` and `relocs`, `get_str`, abbreviations in public
    fields; no aliases on re-export.
@@ -892,8 +972,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     namespaces (as compilands for native code), with the padding and
     headers that belong to nothing.
   - **`dump`, `symbols`, disassembly**: the tables, IL (as ildasm shows
-    it, from `il::decode` and `names`), and resources; `info -json`'s
-    fields (only the text `info` has the metadata now).
+    it, from turbonop-cil's `Cil` and `MetadataNames`), and resources;
+    `info -json`'s fields (only the text `info` has the metadata now).
   - **The extension's pages** for all of it.
   - **ReadyToRun decoded**: method entry points (MethodDefEntryPoints,
     InstanceMethodEntryPoints' native hashtables), RuntimeFunctions (the

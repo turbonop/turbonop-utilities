@@ -1,8 +1,9 @@
 //! turbonop-clr against System.Reflection.Metadata: the fixtures
 //! (testdata/clr, built by tools/clr/build.cmd) dumped as tools/clr/ClrDump.cs
-//! dumps them, line for line against its committed output; the CIL opcode
-//! table against System.Reflection.Emit's; and, where there's a `dotnet` to
-//! run the oracle, the machine's framework assemblies against it live.
+//! dumps them, line for line against its committed output (their IL as
+//! turbonop-cil writes it); and, where there's a `dotnet` to run the
+//! oracle, the machine's framework assemblies against it live. (The CIL
+//! opcode table against System.Reflection.Emit's is turbonop-cil's test.)
 
 #![allow(clippy::cast_possible_truncation)]
 
@@ -51,26 +52,6 @@ fn netmodule_matches_the_oracle() {
 #[test]
 fn hello_exe_matches_the_oracle() {
     check("Hello.exe");
-}
-
-#[test]
-fn opcodes_match_reflection_emit() {
-    let theirs = std::fs::read_to_string(testdata("opcodes.txt")).unwrap();
-    let theirs: Vec<String> = theirs.lines().map(str::to_string).collect();
-    // (Reflection.Emit has no `no.`, 0xFE19.)
-    let ours: Vec<String> = turbonop_clr::il::OPCODES
-        .iter()
-        .filter(|o| o.value != 0xFE19)
-        .map(|o| {
-            format!(
-                "0x{:04X} {} {}",
-                o.value,
-                o.name,
-                o.operand.reflection_name()
-            )
-        })
-        .collect();
-    assert_eq!(ours, theirs);
 }
 
 /// The oracle's dump of `path`, if it runs here.

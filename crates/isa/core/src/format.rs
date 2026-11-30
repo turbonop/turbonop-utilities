@@ -92,6 +92,10 @@ pub enum Reference {
     Index(IndexSpace, u32),
     /// A metadata token (.NET's: its table in its top byte).
     Token(u32),
+    /// A metadata token an instruction takes whatever it names (CIL's
+    /// `ldtoken`: a type, a method, or a field), named with what it names
+    /// (`method void C::M()`, `field int32 C::f`).
+    TokenWithKind(u32),
 }
 
 /// Names what operands refer to: symbols for addresses, names for indices

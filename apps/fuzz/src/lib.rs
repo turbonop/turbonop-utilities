@@ -330,7 +330,7 @@ fn bitcode(data: &[u8], s: &Scratch) {
     };
     let _ = analyze(data, &opts, None, &mut out);
     let module = |data: &[u8]| {
-        let Ok(bc) = turbonop_bitcode::Bitcode::parse(data) else {
+        let Ok(bc) = turbonop_llvm_ir::Bitcode::parse(data) else {
             return;
         };
         for m in &bc.modules {
@@ -343,8 +343,9 @@ fn bitcode(data: &[u8], s: &Scratch) {
             }
             for b in &m.bodies {
                 let _ = (b.subprogram(m), b.callees(), b.metadata(m).files());
-                for i in &b.instructions {
+                for (n, i) in b.instructions.iter().enumerate() {
                     let _ = (b.operands_of(i), i.ty.map(|t| b.type_name(m, t)));
+                    let _ = (b.flow(n), b.successors(n).count());
                 }
             }
         }
@@ -362,7 +363,8 @@ fn bitcode(data: &[u8], s: &Scratch) {
 /// .NET metadata: every table, heap, name, signature, method body and its
 /// IL, custom attribute, resource, and portable PDB record.
 fn clr(data: &[u8], s: &Scratch) {
-    use turbonop_clr::{CliImage, Metadata, TableId, Token, attributes, il, pdb, signature};
+    use turbonop_clr::{CliImage, Metadata, TableId, Token, attributes, pdb, signature};
+    use turbonop_isa::{Format, Isa};
     fn metadata(md: &Metadata<'_>) {
         let enums = attributes::EnumTypes::of(md);
         let _ = (md.strings().iter().count(), md.blobs().iter().count());
@@ -431,8 +433,18 @@ fn clr(data: &[u8], s: &Scratch) {
         metadata(cli.metadata());
         for (_, b) in cli.method_bodies() {
             if let Ok(b) = b {
-                for i in il::decode(b.code).flatten() {
-                    let _ = cli.metadata().instruction_text(&i);
+                let (cil, names) = (
+                    turbonop_cil::Cil,
+                    turbonop_cil::MetadataNames(cli.metadata()),
+                );
+                let cx = cil.context(b.code, 0);
+                for (offset, i) in turbonop_cil::instructions(b.code).flatten() {
+                    let mut text = String::new();
+                    let syntax = turbonop_cil::Syntax::Il;
+                    cil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
+                    let mut targets = 0;
+                    cil.table_targets(&cx, &i, u64::from(offset), &mut |_| targets += 1);
+                    let _ = (cil.flow(&cx, &i, u64::from(offset)), targets);
                 }
             }
         }

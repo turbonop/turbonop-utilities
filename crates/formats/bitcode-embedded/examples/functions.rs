@@ -8,8 +8,8 @@
 
 use turbonop_global_alloc as _;
 
-use turbonop_bitcode::{Bitcode, Callee, Visibility};
 use turbonop_bitcode_embedded::find;
+use turbonop_llvm_ir::{Bitcode, Callee, Visibility};
 
 fn main() {
     let Some(path) = std::env::args().nth(1) else {

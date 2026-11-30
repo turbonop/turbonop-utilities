@@ -320,6 +320,7 @@ dependencies = [
  "turbonop-isa",
  "turbonop-linkerlog",
  "turbonop-linkmap",
+ "turbonop-llvm-ir",
  "turbonop-lx",
  "turbonop-macho",
  "turbonop-macho-image",
@@ -861,7 +862,6 @@ dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-object",
- "turbonop-par",
 ]
 
 [[package]]
@@ -875,6 +875,7 @@ dependencies = [
  "turbonop-core",
  "turbonop-elf",
  "turbonop-global-alloc",
+ "turbonop-llvm-ir",
  "turbonop-macho",
  "turbonop-object",
  "turbonop-object-any",
@@ -882,11 +883,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-cil"
+version = "0.0.7"
+dependencies = [
+ "turbonop-clr",
+ "turbonop-global-alloc",
+ "turbonop-isa",
+]
+
+[[package]]
 name = "turbonop-clr"
 version = "0.0.7"
 dependencies = [
+ "turbonop-cil",
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-isa",
  "turbonop-par",
  "turbonop-pe-image",
 ]
@@ -1140,6 +1152,7 @@ dependencies = [
  "turbonop-arm64",
  "turbonop-bitcode",
  "turbonop-bitcode-embedded",
+ "turbonop-cil",
  "turbonop-clr",
  "turbonop-code",
  "turbonop-coff-object",
@@ -1152,6 +1165,7 @@ dependencies = [
  "turbonop-isa",
  "turbonop-linkerlog",
  "turbonop-linkmap",
+ "turbonop-llvm-ir",
  "turbonop-loongarch",
  "turbonop-lx",
  "turbonop-macho-image",
@@ -1259,6 +1273,17 @@ name = "turbonop-linkmap"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+]
+
+[[package]]
+name = "turbonop-llvm-ir"
+version = "0.0.7"
+dependencies = [
+ "turbonop-bitcode",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-isa",
+ "turbonop-par",
 ]
 
 [[package]]

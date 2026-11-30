@@ -48,6 +48,12 @@
 //! them. It doesn't hold its address: what depends on where it is (a
 //! branch's target, a PC-relative address) is asked with the address.
 //!
+//! An instruction longer than [`Isa::MAX_LENGTH`] (CIL's `switch`, its
+//! table of targets after it) holds its head (its opcode and the table's
+//! length): [`Isa::bytes`] are those, [`Isa::len`] is its whole length,
+//! and what the rest says (the targets) is in the [`Isa::Context`], from
+//! the scan of the function's code.
+//!
 //! # Context
 //!
 //! Some instruction sets decode differently by what precedes an
@@ -113,7 +119,8 @@ pub trait Isa: Clone + Send + Sync + 'static {
     /// The fewest bytes an instruction has.
     const MIN_LENGTH: usize;
 
-    /// The most bytes an instruction has.
+    /// The most bytes an instruction has (an instruction's head, for an
+    /// instruction set with longer ones: see the crate's documentation).
     const MAX_LENGTH: usize;
 
     /// The alignment instructions start at: where to try next when bytes
@@ -140,10 +147,12 @@ pub trait Isa: Clone + Send + Sync + 'static {
         address: u64,
     ) -> Result<Self::Instruction, DecodeError>;
 
-    /// The instruction's bytes, as encoded.
+    /// The instruction's bytes, as encoded (its head, for one longer than
+    /// [`MAX_LENGTH`](Isa::MAX_LENGTH)).
     fn bytes(i: &Self::Instruction) -> &[u8];
 
-    /// Its length in bytes.
+    /// Its length in bytes (all of them, for one longer than
+    /// [`MAX_LENGTH`](Isa::MAX_LENGTH)).
     #[inline]
     fn len(i: &Self::Instruction) -> usize {
         Self::bytes(i).len()

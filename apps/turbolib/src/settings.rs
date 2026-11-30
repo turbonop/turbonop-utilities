@@ -418,4 +418,5 @@ fn parse_auto(v: &str) -> Option<turbonop_fold::coff::rewrite::budget::Auto> {
 }
 
 #[cfg(test)]
+#[path = "settings_tests.rs"]
 mod tests;

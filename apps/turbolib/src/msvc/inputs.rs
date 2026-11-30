@@ -243,4 +243,5 @@ impl MachineCheck {
 }
 
 #[cfg(test)]
+#[path = "inputs_tests.rs"]
 mod tests;

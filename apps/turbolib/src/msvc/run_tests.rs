@@ -1036,6 +1036,7 @@ fn one_library_alone_is_copied() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[path = "run_links_tests.rs"]
 mod links;
 
 /// Folds `objects` (of testdata/coff/tables) with the self-check under

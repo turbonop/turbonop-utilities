@@ -363,4 +363,5 @@ fn llvm_option(o: &mut Options, name: &str, value: Option<&str>) -> Result<bool,
 pub const EMPTY_OUTPUT: u32 = u32::MAX;
 
 #[cfg(test)]
+#[path = "options_tests.rs"]
 mod tests;

@@ -998,11 +998,65 @@ In this order:
    - Two `SectionNumber`s: the object view's (a section's number) and COFF
      model's (a symbol's section number field, with its special values);
      coff-object's view names the view's by its path.
-10. **Evidence.** Fuzz targets for the models (parse, and the read-write
-    round trip), archive's writers, and moduledef; checked-in golden
-    fixtures for the ELF and Mach-O models (their oracle is the private
-    corpus); each crate's documentation naming its oracle and what it
-    leaves out.
+10. **Evidence.** Done (2026-11-30). Fuzz targets that call the format
+    crates directly (apps/fuzz's `models.rs`): `coff-model`, `elf-model`,
+    `macho-model` (read; written back unchanged, the same bytes; laid out
+    afresh, read back the same and written the same again; COFF's skeleton
+    and header conversion and import objects, ELF's parts and relocation
+    codec, Mach-O's LLVM addresses), `object-view` (each model's view says
+    what its file's says), `images` (PE, ELF, Mach-O, and WebAssembly
+    readers, every table), `archive-write` (archives taken apart and
+    written again; archives built from a recipe in every dialect and
+    convention, thin, with and without an index, read back to the same
+    members and index), `moduledef` (both grammars, the import libraries
+    each tool makes read back, the export file). The harness gained
+    `minimize`; every fixed finding is under testdata/fuzz/<target>/,
+    shrunk, replayed by apps/fuzz's `regressions` test (71 inputs). Run
+    about three hours at Idle priority on 8 cores (three runs,
+    coverage-guided, after a few minutes blind), they found and this step
+    fixed: COFF skeletons' holes overlapping other parts (a panic, or
+    wrong bytes), a raw section definition's conversion between headers;
+    ELF fresh layouts' alignment overflow (a capacity panic, runaway
+    allocation), `SHT_NULL` sections' sizes lost (an unchanged object
+    written back differently), string tables linked to no section of
+    bytes (an index panic in `write_parts`, wrong names), a damaged name
+    offset not found in a kept table (written back differently), a file of
+    no sections at all; moduledef's NUL in a line (lib.exe ends the line
+    there, measured; the writers panicked); an index-less Darwin archive's
+    mode lost, an empty member name written as a linker member's `/`, a BSD
+    archive whose members are padded as Darwin's read as Darwin's; and
+    the object view of each file and of its model disagreeing on damaged
+    objects (COFF section numbers above 0xFEFF,
+    strings to a table's end, `HighNumber` in regular records, relocations
+    at pointer 0, uninitialized data's contents, raw section definitions
+    and weak externals; ELF names from an `SHT_NULL` table, names past
+    their table, tables of a size the model doesn't decode; Mach-O's
+    scattered relocations, now LLVM's rule, x86-64 alone never scattered,
+    and contents at offset 0). The goldens found one more: Mach-O's view
+    took ARM64's `ADDEND` (and pairs') `r_symbolnum` for a section. Golden
+    fixtures in CI: testdata/elf/model
+    (23 objects: GCC, GNU `as`, LLVM 24, clang 21; 16 machines; CREL, GCC
+    LTO, compressed debug sections, groups, symbol versions;
+    tools/elf/model.sh) and testdata/macho/model (15 objects: x86-64,
+    ARM64, arm64_32, i386, ARMv7; tools/macho/model.sh), each with its
+    model's dump and fresh layout as goldens (`tests/golden.rs` in each
+    object crate), checked privately against llvm-readobj (LLVM 24): 0
+    differences, the fresh layouts' too. Every crate of crates/formats, and
+    cil and llvm-ir, has an Evidence section: what it covers, leaves out,
+    which oracle, and which test (CI or private). Left:
+    - Images have no model, so no round trip; their goldens are the
+      readers' (elf-image's `readobj.rs`, macho-image's `tests/it`), not
+      new ones: no new image fixtures (dynamic sections, versions, chained
+      fixups) were built for this step.
+    - The fixture scripts run in WSL by hand; tools/fixtures.py (Windows,
+      R:) doesn't run them.
+    - ELF's extended numbering has no golden (65,280 sections make a
+      4 MB fixture): the unit tests build one.
+    - `turbonop_elf::relocation_name` gives a 64-bit MIPS entry's type
+      alone where llvm-readobj names all three (`R_MIPS_32/R_MIPS_NONE/...`).
+    - Rustdoc's broken links (pre-existing): moduledef's
+      `ModuleDefinition::directives`, pe-image's `ScopeTable`, clr's
+      `<int32>`, cil's `MetadataNames` without its feature.
 11. **Test layout.** No directory that holds only a `tests.rs`: public
     API tests in `tests/`, private ones inline or in a sibling file.
 

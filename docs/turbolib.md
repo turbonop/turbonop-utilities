@@ -217,7 +217,7 @@ b.obj first, so the index sends a symbol both define to b.obj.
 `llvm-lib` does the same. When compacting a library, turbolib keeps the
 definer that the original index names. When acting as `lib`, it uses
 `lib.exe`'s order. Measured since, in phase 1 (see
-`turbonop_archive::write` and `symbols`):
+`turbonop_archive::coff` and `coff::symbols`):
 
 - `lib.exe` lets a later member supersede a common symbol (undefined,
   with a size), common or not, so of commons only the last wins.
@@ -328,10 +328,10 @@ whose entries edits don't renumber; `Renumbering::table_index` maps them.
 
 ### The archive writer, import objects, and `.def` files (1.2)
 
-`turbonop_archive::write` writes Microsoft archives as `lib.exe` (with
-and without `/Brepro`) and `llvm-lib` write them, with the index computed
-from the members as each tool computes it (`turbonop_archive::symbols`).
-Its layout is planned before any data is written, and members are copied
+`turbonop_archive::coff` (`write` before the formats review's step 7)
+writes Microsoft archives as `lib.exe` (with and without `/Brepro`) and
+`llvm-lib` write them, with the index computed from the members as each
+tool computes it (`turbonop_archive::coff::symbols`). Its layout is planned before any data is written, and members are copied
 in even pieces on every thread (4.6 to 5.1 GiB/s for LLVM's four largest
 libraries, into memory). Its `roundtrip` example writes each library
 again from its members:
@@ -1906,7 +1906,12 @@ need be): ELF `.symtab` entries by each tool's rule, GCC LTO objects (GNU:
 the definitions of their `.gnu.lto_.symtab`, F36a), LLVM bitcode (its
 `irsymtab`'s global definitions; GNU's plugin lists none for a Windows
 triple), Mach-O nlists (`llvm-ar` only: GNU's build has no Mach-O target),
-COFF objects. `Contents::read` takes an archive apart into what the writer
+COFF objects. Since the formats review's step 7 the rules are written over
+the object view (`turbonop_object::ObjectView`: `lists` for one symbol,
+`object_symbols` for any object, a model being edited too), and a member is
+read through `turbonop-object-any` (`AnyObject::parse_any`: any ELF or
+Mach-O file, bitcode's symbol table); the archive crate reads no format
+itself. `Contents::read` takes an archive apart into what the writer
 takes, so `examples/roundtrip_unix.rs` can write it again.
 
 **Where the two tools differ** (each a claim of the specifications), the
@@ -2650,9 +2655,10 @@ frame-pointer build for callers) folding the gcc build's
   contents borrowed (a rebuilt string table moved in); `fold_parts` gives
   each rewritten member as parts of its input and bytes made for it, the
   tombstones written over the parts where they fall (overlapping ones in
-  order), and the symbols its index takes (`turbonop-archive`'s
-  `elf_symbols`, the rule `member_symbols` applies, for an object known
-  as values); `ar` writes the parts. The fold tests check each rewritten
+  order), and the symbols its index takes (the model's object view,
+  which `turbonop-archive`'s `unix::symbols::lists`, the rule
+  `member_symbols` applies, reads as it reads a file's); `ar` writes the
+  parts. The fold tests check each rewritten
   member gathered is `fold`'s bytes and that its index from values is
   what reading those bytes gives (GNU `ar` and `llvm-ar`); `roundtrip
   -relayout` checks the parts of every object gathered are `write`'s.
@@ -3379,7 +3385,8 @@ byte for byte from either place.
 - `turbonop-archive` reads all three archive dialects, thin archives, and
   import members. It writes the Microsoft dialect as `lib.exe` (with and
   without `/Brepro`) and `llvm-lib` do (`write`), and computes the symbols
-  each indexes (`symbols`) (phase 1.2).
+  each indexes (`symbols`) (phase 1.2), from the members' object views
+  (`turbonop-object`, since the formats review's step 7).
 - `turbonop-moduledef` reads `.def` files as `lib.exe` does, and plans
   the import library `lib /DEF` makes of one (phase 1.2).
 - `turbonop-pe` read COFF objects and import objects (today

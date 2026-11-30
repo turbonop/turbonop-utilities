@@ -34,6 +34,9 @@
 //! reference the model holds, and refuse to leave one to something removed
 //! ([`EditError`]), as the COFF and Mach-O models' do: see [`edit`].
 //!
+//! A GCC LTO object's symbol tables (`.gnu.lto_.symtab.*`) are read by
+//! [`lto`] (the object view's `lto_symbols`).
+//!
 //! Errors are `turbonop_core::Error`s (what was read or written, how it
 //! failed, and where), as every reader's: [`Object::parse`] and the writers
 //! give a `Result`, a lookup an `Option`.
@@ -59,6 +62,7 @@ use turbonop_global_alloc as _;
 extern crate alloc;
 
 pub mod edit;
+pub mod lto;
 mod object_file;
 mod read;
 mod relocs;

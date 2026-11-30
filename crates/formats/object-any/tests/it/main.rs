@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use turbonop_object::{
     Binding, Definition, ObjectFormat, ObjectView, RelocationTarget, SectionIndex, SectionKind,
+    WeakSearch,
 };
 use turbonop_object_any::{AnyObject, Visit};
 
@@ -14,7 +15,7 @@ fn testdata() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata")
 }
 
-/// Every `.o` and `.obj` file under testdata.
+/// Every `.o`, `.obj`, and `.bc` file under testdata.
 fn objects() -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut dirs = vec![testdata()];
@@ -23,7 +24,10 @@ fn objects() -> Vec<PathBuf> {
             let p = e.path();
             if p.is_dir() {
                 dirs.push(p);
-            } else if p.extension().is_some_and(|x| x == "o" || x == "obj") {
+            } else if p
+                .extension()
+                .is_some_and(|x| x == "o" || x == "obj" || x == "bc")
+            {
                 out.push(p);
             }
         }
@@ -47,6 +51,14 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
         assert!(s.alignment.is_power_of_two(), "{name}");
     }
     let symbols: Vec<_> = object.symbols().collect();
+    // The external ones: the others but the locals.
+    let external: Vec<_> = object.external_symbols().collect();
+    let nonlocal: Vec<_> = symbols
+        .iter()
+        .filter(|s| s.binding != Binding::Local)
+        .copied()
+        .collect();
+    assert_eq!(external, nonlocal, "{}", path.display());
     // Against the formats' own readers: every symbol, in order.
     match &object {
         AnyObject::Coff(o) => {
@@ -62,6 +74,30 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
             );
             for (v, s) in symbols.iter().zip(table.iter()) {
                 assert_eq!(v.index, s.index, "{name}");
+                // (A weak external's record, as its first auxiliary record
+                // says.)
+                let weak = s.storage_class == turbonop_coff::StorageClass::WEAK_EXTERNAL;
+                let record = s.aux().next().filter(|_| weak).map(|a| {
+                    (
+                        u32::from_le_bytes(a[..4].try_into().unwrap()) as usize,
+                        u32::from_le_bytes(a[4..8].try_into().unwrap()),
+                    )
+                });
+                assert_eq!(
+                    v.weak_external.map(|w| (
+                        w.default,
+                        match w.search {
+                            WeakSearch::NoLibrary => 1,
+                            WeakSearch::Library => 2,
+                            WeakSearch::Alias => 3,
+                            WeakSearch::AntiDependency => 4,
+                            WeakSearch::Other(n) => n,
+                        }
+                    )),
+                    record,
+                    "{name}"
+                );
+                assert!(!v.format_specific, "{name}");
                 assert_eq!(
                     v.binding != Binding::Local,
                     matches!(
@@ -86,6 +122,18 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
                     s.shndx == turbonop_elf::section_index::UNDEF,
                     "{name}"
                 );
+                if s.xindex && s.shndx != 0 {
+                    assert_eq!(
+                        v.definition,
+                        Definition::Section(SectionIndex(s.shndx)),
+                        "{name}"
+                    );
+                }
+                assert_eq!(
+                    v.format_specific,
+                    o.machine().is_format_specific(s.name),
+                    "{name}"
+                );
             }
         }
         AnyObject::MachO(o) => {
@@ -99,6 +147,22 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
                     "{name}"
                 );
             }
+        }
+        AnyObject::Bitcode(o) => {
+            use turbonop_bitcode::symtab::flags;
+            let all = o.symtab().symbols();
+            assert_eq!(symbols.len(), all.len(), "{name}");
+            for (v, s) in symbols.iter().zip(&all) {
+                assert_eq!(v.name, s.name, "{name}");
+                assert_eq!(v.binding != Binding::Local, s.has(flags::GLOBAL), "{name}");
+                assert_eq!(
+                    v.definition == Definition::Undefined,
+                    s.has(flags::UNDEFINED),
+                    "{name}"
+                );
+                assert_eq!(v.format_specific, s.has(flags::FORMAT_SPECIFIC), "{name}");
+            }
+            assert_eq!(object.section_count(), 0, "{name}");
         }
     }
     // What symbols and relocations refer to is there.
@@ -133,6 +197,7 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
             .map(|s| o.relocations_in(s).len())
             .sum(),
         AnyObject::MachO(o) => o.sections().iter().map(|s| o.relocations(s).len()).sum(),
+        AnyObject::Bitcode(_) => 0,
     };
     assert_eq!(relocated, relocations_read, "{name}");
     // Groups: of COMDAT sections, each in one.
@@ -169,21 +234,22 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
                 .count(),
             "{name}"
         ),
-        AnyObject::MachO(_) => assert!(groups.is_empty(), "{name}"),
+        AnyObject::MachO(_) | AnyObject::Bitcode(_) => assert!(groups.is_empty(), "{name}"),
     }
     Some(object.format())
 }
 
 #[test]
 fn every_object_in_testdata() {
-    let mut seen = [0usize; 3];
+    let mut seen = [0usize; 4];
     for path in objects() {
         let data = std::fs::read(&path).unwrap();
         match check(&path, &data) {
             Some(ObjectFormat::Coff) => seen[0] += 1,
             Some(ObjectFormat::Elf) => seen[1] += 1,
             Some(ObjectFormat::MachO) => seen[2] += 1,
-            // (Bitcode, LTCG and import objects, WebAssembly: not here.)
+            Some(ObjectFormat::Bitcode) => seen[3] += 1,
+            // (LTCG and import objects, WebAssembly: not here.)
             None => {}
         }
     }
@@ -294,11 +360,21 @@ fn same<'m, 'd>(
             s.value,
             s.size,
             s.hidden,
+            s.weak_external,
+            s.format_specific,
         )
     };
     assert!(
         a.symbols().map(symbols).eq(b.symbols().map(symbols)),
         "{name}: symbols"
+    );
+    let lto = |l: Option<turbonop_core::Result<Vec<turbonop_object::ObjectSymbol<'_>>>>| {
+        l.map(|r| r.map(|v| v.into_iter().map(symbols).collect::<Vec<_>>()))
+    };
+    assert_eq!(
+        lto(a.lto_symbols()),
+        lto(b.lto_symbols()),
+        "{name}: LTO symbols"
     );
     let groups = |g: turbonop_object::Group<'_>| (g.signature.to_vec(), g.members, g.selection);
     assert!(
@@ -346,8 +422,36 @@ fn models_say_what_their_files_say() {
                 same(&name, &&model, &file, |_| false);
                 seen[2] += 1;
             }
-            Err(_) => {}
+            // (Bitcode has no model here.)
+            Ok(AnyObject::Bitcode(_)) | Err(_) => {}
         }
     }
     assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+}
+
+#[test]
+fn models_dispatch_as_files_do() {
+    let mut seen = 0;
+    for path in objects() {
+        let data = std::fs::read(&path).unwrap();
+        let Ok(file) = AnyObject::parse(&data) else {
+            continue;
+        };
+        // (Bitcode has no model; nor has an object its model can't read.)
+        let Ok(model) = turbonop_object_any::AnyModel::parse(&data) else {
+            continue;
+        };
+        assert_eq!(
+            model.visit(CodeSections),
+            file.visit(CodeSections),
+            "{}",
+            path.display()
+        );
+        // Written again unchanged, the model's file reads the same.
+        let again = model.write().unwrap();
+        let reread = AnyObject::parse(&again).unwrap();
+        assert_eq!(reread.visit(CodeSections), file.visit(CodeSections));
+        seen += 1;
+    }
+    assert!(seen > 100, "{seen}");
 }

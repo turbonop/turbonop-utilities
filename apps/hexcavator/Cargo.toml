@@ -59,6 +59,7 @@ turbonop-debuginfo.workspace = true
 turbonop-deps.workspace = true
 turbonop-wasm.workspace = true
 turbonop-bitcode.workspace = true
+turbonop-bitcode-embedded.workspace = true
 turbonop-elf.workspace = true
 turbonop-elf-image.workspace = true
 rustc-hash.workspace = true

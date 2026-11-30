@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::vec;
 
 use super::*;
-use turbonop_archive::write::Style;
+use turbonop_archive::coff::Style;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -45,7 +45,7 @@ fn the_fixtures() {
             }
             None => (Vec::new(), d.output_file.clone()),
         };
-        let got = members(&out, &d.exports, m, &n, &ec_insertion)
+        let got = members(&out, &d.exports, m, &n, &turbonop_coff::arm64ec::insertion)
             .unwrap()
             .write(Style::LlvmLib, Tool::LlvmLib)
             .unwrap();

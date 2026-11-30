@@ -1,6 +1,9 @@
 //! The symbols an archive's index lists for a member, as `lib.exe` and
 //! `llvm-lib` choose them (measured with MSVC 14.52 and LLVM 24, on
-//! objects made to hold every kind of symbol).
+//! objects made to hold every kind of symbol): a COFF object's read
+//! through the object view ([`object_symbols`], [`lists`]), an import
+//! object's from its header ([`import_symbols`]), with ARM64EC's names
+//! `turbonop_coff::arm64ec`'s.
 //!
 //! **A COFF object** (or `/bigobj` object): its symbols in symbol-table
 //! order, those that are:
@@ -53,13 +56,14 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt;
 
-use turbonop_coff::{Machine, StorageClass};
+use turbonop_coff::Machine;
+use turbonop_coff::arm64ec::{self, is_ec_machine};
 use turbonop_coff_object::ObjectFile;
 use turbonop_coff_object::import_object::{ImportObject, ImportType};
 use turbonop_coff_object::ltcg::LtcgObject;
+use turbonop_object::{Binding, Definition, ObjectSymbol, ObjectView, WeakSearch};
 
-pub use crate::write::Tool;
-use crate::write::{MemberSymbol, MemberSymbols};
+use crate::coff::{Contents, Index, MemberSymbol, MemberSymbols, Tool};
 
 /// Why a member's symbols weren't computed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,9 +98,6 @@ impl fmt::Display for SymbolsError {
 
 impl core::error::Error for SymbolsError {}
 
-/// `IMAGE_WEAK_EXTERN_SEARCH_ALIAS`.
-const WEAK_ALIAS: u32 = 3;
-
 /// Whether `name` is one of the symbols of an import library's descriptor
 /// objects: `__IMPORT_DESCRIPTOR_<dll>`, `__NULL_IMPORT_DESCRIPTOR`, or
 /// `\x7f<dll>_NULL_THUNK_DATA`.
@@ -106,15 +107,14 @@ pub fn is_import_descriptor(name: &[u8]) -> bool {
         || (name.starts_with(b"\x7f") && name.ends_with(b"_NULL_THUNK_DATA"))
 }
 
-/// Whether a member of `machine` puts its symbols in `/<ECSYMBOLS>/` (in an
-/// ARM64EC or ARM64X archive).
-pub fn is_ec_machine(m: Machine) -> bool {
-    m == Machine::ARM64EC || m == Machine::AMD64
-}
-
 /// The symbols `tool` lists in the index for the member `data`, in the
 /// member's order. `ec_archive` is whether the archive is ARM64EC or
 /// ARM64X (has a `/<ECSYMBOLS>/`).
+///
+/// # Errors
+///
+/// For an LTCG object, a member that is neither a COFF object nor an
+/// import object, a damaged one, and one `lib.exe` refuses.
 pub fn member_symbols(
     data: &[u8],
     tool: Tool,
@@ -128,30 +128,39 @@ pub fn member_symbols(
         return Err(SymbolsError::Ltcg);
     }
     let file = ObjectFile::parse(data).map_err(|_| SymbolsError::NotAnObject)?;
+    // (A symbol table that can't be read is an error, not an object
+    // without symbols.)
+    file.symbols().map_err(SymbolsError::Malformed)?;
     object_symbols(&file, tool, ec_archive)
 }
 
-/// The symbols `tool` lists in the index for a COFF object whose bytes
-/// `data` holds but for its larger section data (as a
-/// `turbonop_coff_object::Skeleton` does), its symbol table at `symbol_table` in
-/// `data`.
-pub fn skeleton_symbols(
-    data: &[u8],
-    symbol_table: u32,
+/// The symbols `tool` lists in the index for a COFF object read through
+/// the object view (an `ObjectFile`, one read from a
+/// `turbonop_coff_object::Skeleton`'s bytes with `ObjectFile::parse_at`, or
+/// a model), in its symbol table's order ([`lists`]): in
+/// `/<ECSYMBOLS>/` for an ARM64EC or x64 object of an ARM64EC or ARM64X
+/// archive (`ec_archive`), else in the linker members.
+///
+/// # Errors
+///
+/// If `lib.exe` refuses a symbol ([`SymbolsError::Refused`]).
+pub fn object_symbols<'d, O: ObjectView<'d>>(
+    object: &O,
     tool: Tool,
     ec_archive: bool,
-) -> Result<MemberSymbols<'_>, SymbolsError> {
-    let file = ObjectFile::parse_at(data, symbol_table).map_err(|_| SymbolsError::NotAnObject)?;
-    object_symbols(&file, tool, ec_archive)
-}
-
-fn object_symbols<'a>(
-    file: &ObjectFile<'a>,
-    tool: Tool,
-    ec_archive: bool,
-) -> Result<MemberSymbols<'a>, SymbolsError> {
-    let symbols = coff_symbols(file, tool)?;
-    let ec = ec_archive && is_ec_machine(file.machine());
+) -> Result<MemberSymbols<'d>, SymbolsError> {
+    let mut symbols = Vec::new();
+    // (Neither tool lists a local symbol.)
+    for s in object.external_symbols() {
+        if lists(tool, &s)? {
+            symbols.push(MemberSymbol {
+                name: Cow::Borrowed(s.name),
+                common: matches!(s.definition, Definition::Common { .. }),
+            });
+        }
+    }
+    let ec = ec_archive
+        && matches!(object.machine(), turbonop_object::Machine::Coff(m) if is_ec_machine(Machine(m)));
     Ok(if ec {
         MemberSymbols {
             symbols: Vec::new(),
@@ -165,53 +174,84 @@ fn object_symbols<'a>(
     })
 }
 
-/// A COFF object's symbols that `tool` lists, in symbol-table order.
-pub fn coff_symbols<'a>(
-    file: &ObjectFile<'a>,
-    tool: Tool,
-) -> Result<Vec<MemberSymbol<'a>>, SymbolsError> {
-    let Some(table) = file.symbols().map_err(SymbolsError::Malformed)? else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    for s in table.iter() {
-        let listed = match s.storage_class {
-            StorageClass::EXTERNAL => match (s.section, tool) {
-                (0, _) => s.value != 0,
-                (-2, Tool::LibExe) => return Err(SymbolsError::Refused { symbol: s.index }),
-                _ => true,
-            },
-            StorageClass::WEAK_EXTERNAL => {
-                let kind = s
-                    .aux()
-                    .next()
-                    .map(|a| u32::from_le_bytes([a[4], a[5], a[6], a[7]]));
-                match tool {
-                    Tool::LibExe => {
-                        if s.section != 0 || s.value != 0 {
-                            true
-                        } else {
-                            match kind {
-                                Some(1 | 2 | 4) => false,
-                                Some(WEAK_ALIAS) => true,
-                                _ => return Err(SymbolsError::Refused { symbol: s.index }),
-                            }
-                        }
-                    }
-                    Tool::LlvmLib => kind == Some(WEAK_ALIAS),
-                }
+/// Whether `tool` lists a COFF object's `symbol` (see the module's
+/// documentation): an external one defined, absolute, or common (one in
+/// the debug section `llvm-lib` only); a weak external that `lib.exe`
+/// lists when it is defined, absolute, or has a value, or is an alias, and
+/// `llvm-lib` when it is an alias.
+///
+/// # Errors
+///
+/// [`SymbolsError::Refused`] for a symbol `lib.exe` refuses: an external
+/// one in the debug section, a weak external without a record or with a
+/// search kind not in the specification.
+pub fn lists(tool: Tool, symbol: &ObjectSymbol<'_>) -> Result<bool, SymbolsError> {
+    let s = symbol;
+    let refused = SymbolsError::Refused { symbol: s.index };
+    Ok(match s.binding {
+        Binding::Global => match (s.definition, tool) {
+            (Definition::Undefined, _) => false,
+            (Definition::Debug, Tool::LibExe) => return Err(refused),
+            _ => true,
+        },
+        Binding::Weak => {
+            let search = s.weak_external.map(|w| w.search);
+            match tool {
+                Tool::LibExe if s.definition != Definition::Undefined || s.value != 0 => true,
+                Tool::LibExe => match search {
+                    Some(
+                        WeakSearch::NoLibrary | WeakSearch::Library | WeakSearch::AntiDependency,
+                    ) => false,
+                    Some(WeakSearch::Alias) => true,
+                    Some(WeakSearch::Other(_)) | None => return Err(refused),
+                },
+                Tool::LlvmLib => search == Some(WeakSearch::Alias),
             }
-            _ => false,
-        };
-        if listed {
-            let name = table.name(&s).unwrap_or_default();
-            out.push(MemberSymbol {
-                name: Cow::Borrowed(name),
-                common: s.storage_class == StorageClass::EXTERNAL && s.section == 0,
-            });
         }
+        Binding::Local | Binding::Other(_) => false,
+    })
+}
+
+impl<'a> Contents<'a> {
+    /// The index made again from its members' symbols, each member's given
+    /// in archive order, as `tool` builds it ([`Index::build`]), with an
+    /// `/<ECSYMBOLS>/` if the archive had one; the second linker member
+    /// lists the members in archive order.
+    pub fn set_index(&mut self, members: impl IntoIterator<Item = MemberSymbols<'a>>, tool: Tool) {
+        let ec = self.index.ec_symbols.is_some();
+        let members = members
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| (u32::try_from(i).unwrap_or(u32::MAX), s));
+        self.index = Index::build(members, tool, ec);
     }
-    Ok(out)
+
+    /// The index computed again from the members as `tool` lists their
+    /// symbols ([`member_symbols`]; a member that is no object, a resource
+    /// file, defines none), as after a member's data is replaced (a model
+    /// of it written again: see `turbonop_object_any::AnyModel`). An
+    /// import object's are as `lib /DEF` lists them ([`import_symbols`];
+    /// what `lib.exe` lists when it archives one again,
+    /// [`archived_import_symbols`], and an LTCG object's, are a caller's to
+    /// give [`set_index`](Self::set_index)).
+    ///
+    /// # Errors
+    ///
+    /// As [`member_symbols`]'s, but for members that are no objects, for
+    /// the first member that has one; the index is then as it was.
+    pub fn reindex(&mut self, tool: Tool) -> Result<(), SymbolsError> {
+        let ec = self.index.ec_symbols.is_some();
+        let members: Vec<MemberSymbols<'a>> = self
+            .members
+            .iter()
+            .map(|m| match member_symbols(m.data, tool, ec) {
+                Err(SymbolsError::NotAnObject) => Ok(MemberSymbols::default()),
+                other => other,
+            })
+            .collect::<Result<_, _>>()?;
+        self.set_index(members, tool);
+        Ok(())
+    }
 }
 
 fn concat<'a>(prefix: &[u8], name: &[u8]) -> Cow<'a, [u8]> {
@@ -219,46 +259,6 @@ fn concat<'a>(prefix: &[u8], name: &[u8]) -> Cow<'a, [u8]> {
     v.extend_from_slice(prefix);
     v.extend_from_slice(name);
     Cow::Owned(v)
-}
-
-/// An ARM64EC symbol's demangled name: without the `#` in front, or a C++
-/// name without its `$$h`. Others are unchanged.
-pub fn ec_demangle(name: &[u8]) -> Cow<'_, [u8]> {
-    if let Some(rest) = name.strip_prefix(b"#") {
-        return Cow::Borrowed(rest);
-    }
-    if name.first() == Some(&b'?')
-        && let Some(at) = name.windows(3).position(|w| w == b"$$h")
-    {
-        let mut v = name[..at].to_vec();
-        v.extend_from_slice(&name[at + 3..]);
-        return Cow::Owned(v);
-    }
-    Cow::Borrowed(name)
-}
-
-/// An ARM64EC symbol's mangled name: `#` in front, or for a C++ function's
-/// name, `$$h` after its qualified name (the first `@@`, when a function's
-/// type follows: an upper-case letter). A name already mangled is
-/// unchanged; `None` for a C++ name that isn't a function's.
-pub fn ec_mangle(name: &[u8]) -> Option<Cow<'_, [u8]>> {
-    match name.first() {
-        Some(b'#') => Some(Cow::Borrowed(name)),
-        Some(b'?') => {
-            if name.windows(3).any(|w| w == b"$$h") {
-                return Some(Cow::Borrowed(name));
-            }
-            let at = name.windows(2).position(|w| w == b"@@")? + 2;
-            if !name.get(at)?.is_ascii_uppercase() {
-                return None;
-            }
-            let mut v = name[..at].to_vec();
-            v.extend_from_slice(b"$$h");
-            v.extend_from_slice(&name[at..]);
-            Some(Cow::Owned(v))
-        }
-        _ => Some(concat(b"#", name)),
-    }
 }
 
 /// An import object's symbols that `tool` lists, in the order `llvm-lib`
@@ -271,7 +271,7 @@ pub fn import_symbols<'a>(
     let s = import.symbol;
     let ec = import.machine == Machine::ARM64EC;
     let symbols: Vec<Cow<'a, [u8]>> = if ec {
-        let d = ec_demangle(s);
+        let d = arm64ec::demangle(s);
         match import.kind {
             ImportType::Data => alloc::vec![concat(b"__imp_", s)],
             kind => {
@@ -279,9 +279,9 @@ pub fn import_symbols<'a>(
                 let mangled = match (kind, tool) {
                     (ImportType::Const, Tool::LlvmLib) => None,
                     (ImportType::Const, Tool::LibExe) => {
-                        Some(ec_mangle(s).unwrap_or(Cow::Borrowed(&[])))
+                        Some(arm64ec::mangle(s).unwrap_or(Cow::Borrowed(&[])))
                     }
-                    _ => ec_mangle(s),
+                    _ => arm64ec::mangle(s),
                 };
                 if let Some(m) = mangled {
                     v.push(m);
@@ -334,7 +334,7 @@ pub fn archived_import_symbols<'a>(
     let s = import.symbol;
     let ec_machine = is_ec_machine(import.machine);
     let d = if ec_machine {
-        ec_demangle(s)
+        arm64ec::demangle(s)
     } else {
         Cow::Borrowed(s)
     };
@@ -342,7 +342,7 @@ pub fn archived_import_symbols<'a>(
     if ec_archive {
         if ec_machine
             && import.kind == ImportType::Code
-            && let Some(m) = ec_mangle(s)
+            && let Some(m) = arm64ec::mangle(s)
         {
             v.push(m);
         }

@@ -13,7 +13,8 @@ use turbonop_elf::{
 /// code, so that no symbol is at 0, which tools take for none.
 pub const OBJECT_BASE: u64 = 0x1000;
 
-/// A relocatable ELF object (`ET_REL`), read in place: parsing reads only
+/// A relocatable ELF object (`ET_REL`; or with [`ObjectFile::parse_any`],
+/// any ELF file read as one), read in place: parsing reads only
 /// its file header; everything else is read on demand. (The editable
 /// model is [`Object`](crate::Object).)
 #[derive(Clone, Debug)]
@@ -39,6 +40,17 @@ impl<'data> ObjectFile<'data> {
             ));
         }
         Ok(Self { elf })
+    }
+
+    /// Reads any ELF file as an object: its sections and symbols as an
+    /// object's, whatever its type (an executable, a shared object), as
+    /// LLVM's `ELFObjectFile` reads every one; for tools that take every
+    /// file alike, as archivers index any ELF member. (Its view's symbols
+    /// are `.symtab`'s, not `.dynsym`'s.)
+    pub fn parse_any(data: &'data [u8]) -> Result<Self> {
+        Ok(Self {
+            elf: Elf::parse(data)?,
+        })
     }
 
     /// What it shares with every ELF file: its header, sections, symbols,

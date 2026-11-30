@@ -11,7 +11,7 @@
 //! members in another order, and its symbols name them by their places in
 //! it: the three descriptor objects, then the imports in the `.def`
 //! file's order. The first linker member lists the symbols in that order
-//! too, each member's sorted (see `turbonop_archive::write`).
+//! too, each member's sorted (see `turbonop_archive::coff`).
 //!
 //! Each import ([`Import`]):
 //!
@@ -118,7 +118,7 @@ use alloc::vec::Vec;
 use turbonop_coff::Machine;
 use turbonop_coff_object::import_object::{ImportNameType, ImportObject, ImportType};
 
-use turbonop_archive::write::Tool;
+use turbonop_archive::coff::Tool;
 
 use crate::ModuleDefinition;
 use crate::descriptors::{Descriptors, Stamp, set_stamp};

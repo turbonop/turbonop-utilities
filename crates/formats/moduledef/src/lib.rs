@@ -84,9 +84,10 @@
 //!
 //! # Provenance
 //!
-//! `llvm` ports LLVM's `COFFModuleDefinition.cpp` (the grammar),
-//! `COFFImportFile.cpp` (`writeImportLibrary`), and `Mangler.cpp` (the
-//! ARM64EC manglings), function by function, as of LLVM 24
+//! `llvm` ports LLVM's `COFFModuleDefinition.cpp` (the grammar) and
+//! `COFFImportFile.cpp` (`writeImportLibrary`), function by function (its
+//! ARM64EC manglings, `Mangler.cpp`'s, are `turbonop_coff::arm64ec`'s), as
+//! of LLVM 24
 //! (llvm-project `c74b358f44c3`) (Apache License 2.0 with LLVM
 //! Exceptions: see LICENSE-LLVM).
 

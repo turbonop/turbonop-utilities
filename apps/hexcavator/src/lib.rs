@@ -424,9 +424,9 @@ fn bitcode_details(data: &[u8]) -> Vec<String> {
 
 /// Bitcode an object embeds (`-fembed-bitcode`, fat LTO objects).
 fn embedded_bitcode(data: &[u8]) -> Vec<String> {
-    turbonop_bitcode::embedded::find(data)
+    turbonop_bitcode_embedded::find(data)
         .iter()
-        .filter(|e| e.container != turbonop_bitcode::embedded::Container::File)
+        .filter(|e| e.container != turbonop_bitcode_embedded::Container::File)
         .map(|e| {
             let triple = turbonop_bitcode::Bitcode::parse(e.data)
                 .ok()

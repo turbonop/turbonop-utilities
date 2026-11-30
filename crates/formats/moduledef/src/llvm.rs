@@ -47,13 +47,12 @@
 //!   plain name; a name that can't be demangled is an error.
 //! - The hint is the ordinal, or 0.
 
-use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use turbonop_archive::symbols::ec_demangle;
-use turbonop_archive::write::Tool;
+use turbonop_archive::coff::Tool;
 use turbonop_coff::Machine;
+use turbonop_coff::arm64ec;
 use turbonop_coff_object::import_object::{ImportNameType, ImportObject, ImportType};
 
 use crate::descriptors::{Descriptors, Stamp};
@@ -643,43 +642,11 @@ pub fn weak_external(symbol: &[u8], weak: &[u8], imp: bool, machine: Machine) ->
     o
 }
 
-/// LLVM's `getArm64ECMangledFunctionName`, with `insertion` finding where
-/// `$$h` goes in a C++ name (LLVM asks its demangler: after the qualified
-/// name).
-fn llvm_ec_mangle(name: &[u8], insertion: &dyn Fn(&[u8]) -> Option<usize>) -> Option<Vec<u8>> {
-    if name.first() != Some(&b'?') {
-        if name.first() == Some(&b'#') {
-            return None;
-        }
-        return Some([b"#", name].concat());
-    }
-    if name.windows(3).any(|w| w == b"$$h") {
-        return None;
-    }
-    let at = insertion(name)?;
-    Some([&name[..at], b"$$h", &name[at..]].concat())
-}
-
-/// LLVM's `getArm64ECDemangledFunctionName`.
-fn llvm_ec_demangle(name: &[u8]) -> Option<Vec<u8>> {
-    if let Some(rest) = name.strip_prefix(b"#") {
-        return Some(rest.to_vec());
-    }
-    if name.first() != Some(&b'?') {
-        return None;
-    }
-    let at = name.windows(3).position(|w| w == b"$$h")?;
-    let rest = &name[at + 3..];
-    if rest.is_empty() {
-        return None;
-    }
-    Some([&name[..at], rest].concat())
-}
-
 /// The import library `llvm-lib /def` writes: `writeImportLibrary(dll,
 /// exports, machine)`, with an ARM64X library's `native` exports.
 /// `insertion` finds where `$$h` goes in a C++ name (see
-/// [`llvm_ec_mangle`]'s caller; [`ec_insertion`] is a stand-in).
+/// `turbonop_coff::arm64ec::llvm_mangle`; `arm64ec::insertion` is a
+/// stand-in).
 pub fn members(
     output_file: &[u8],
     exports: &[ShortExport],
@@ -801,14 +768,14 @@ fn add_exports(
             };
         }
         if kind == ImportType::Code && ec_m {
-            if let Some(mangled) = llvm_ec_mangle(&name, insertion) {
+            if let Some(mangled) = arm64ec::llvm_mangle(&name, insertion) {
                 if !e.noname && export_name.is_empty() {
                     t = ImportNameType::ExportAs;
                     export_name = core::mem::take(&mut name);
                 }
                 name = mangled;
             } else if !e.noname && export_name.is_empty() {
-                let Some(plain) = llvm_ec_demangle(&name) else {
+                let Some(plain) = arm64ec::llvm_demangle(&name) else {
                     return Err(LlvmWriteError(alloc::format!(
                         "Invalid ARM64EC function name '{}'",
                         text(&name)
@@ -877,21 +844,6 @@ fn replace(s: &[u8], from: &[u8], to: &[u8]) -> Result<Vec<u8>, LlvmWriteError> 
         )));
     };
     Ok([&s[..p], to, &s[p + from.len()..]].concat())
-}
-
-/// Where `$$h` goes in a C++ name, as this crate guesses it: after the
-/// first `@@` that an upper-case letter follows (what
-/// `turbonop_archive::symbols::ec_mangle` does). LLVM asks its demangler;
-/// a caller that has one should use it.
-pub fn ec_insertion(name: &[u8]) -> Option<usize> {
-    let at = name.windows(2).position(|w| w == b"@@")? + 2;
-    name.get(at)?.is_ascii_uppercase().then_some(at)
-}
-
-/// LLVM's demangled name of an ARM64EC symbol, as the index lists it
-/// (re-exported for the app).
-pub fn plain_name(name: &[u8]) -> Cow<'_, [u8]> {
-    ec_demangle(name)
 }
 
 #[cfg(test)]

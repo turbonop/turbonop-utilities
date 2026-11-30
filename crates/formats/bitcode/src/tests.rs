@@ -1383,8 +1383,11 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
 fn exercise(data: &[u8]) {
     let mut out = Vec::new();
     let _ = analyze(data, &DumpOptions::default(), Some("x"), &mut out);
-    for e in crate::embedded::find(data) {
-        exercise_bitcode(e.data);
+    for (_, b) in crate::split(data) {
+        exercise_bitcode(b);
+    }
+    if let Ok(o) = crate::ObjectFile::parse(data) {
+        let _ = turbonop_object::ObjectView::symbols(&o).count();
     }
     exercise_bitcode(data);
 }

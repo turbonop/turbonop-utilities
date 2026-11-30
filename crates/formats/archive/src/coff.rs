@@ -1,5 +1,6 @@
-//! Writing archives in Microsoft's dialect (`.lib`), byte for byte as
-//! `lib.exe` (MSVC 14.52) and `llvm-lib` (LLVM 24) write them.
+//! Microsoft's dialect, COFF's (`.lib`): written byte for byte as
+//! `lib.exe` (MSVC 14.52) and `llvm-lib` (LLVM 24) write it, and the
+//! symbols they index for each member ([`symbols`]).
 //!
 //! An archive is `!<arch>\n`, then, in this order:
 //!
@@ -62,107 +63,15 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::{Archive, ArchiveSymbol, HEADER_LEN, MAGIC, Member, MemberKind};
+use crate::{
+    Archive, ArchiveSymbol, Fields, HEADER_LEN, IndexSymbol, MAGIC, Member, MemberKind, number,
+};
 
 /// The most members an index can number (its member numbers are 16-bit).
 pub const MAX_MEMBERS: usize = 0xFFFF;
 
 /// The longest name stored in the header itself (with its `/`).
 pub const MAX_SHORT_NAME: usize = 15;
-
-/// A member header's date, owner, group, and mode fields: the text each
-/// holds, left-aligned and padded with spaces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Fields {
-    date: [u8; 12],
-    uid: [u8; 6],
-    gid: [u8; 6],
-    mode: [u8; 8],
-}
-
-fn field<const N: usize>(text: &[u8]) -> Option<[u8; N]> {
-    if text.len() > N {
-        return None;
-    }
-    let mut f = [b' '; N];
-    f[..text.len()].copy_from_slice(text);
-    Some(f)
-}
-
-/// `n` in decimal (or, with `radix` 8, octal).
-fn number(n: u64, radix: u64) -> ([u8; 20], usize) {
-    let mut buf = [0u8; 20];
-    let mut at = buf.len();
-    let mut n = n;
-    loop {
-        at -= 1;
-        // (A digit is less than the radix, at most 10.)
-        buf[at] = b'0' + u8::try_from(n % radix).unwrap_or(0);
-        n /= radix;
-        if n == 0 {
-            break;
-        }
-    }
-    let len = buf.len() - at;
-    buf.copy_within(at.., 0);
-    (buf, len)
-}
-
-impl Fields {
-    /// Every field blank, as `llvm-lib` writes the long names' header.
-    pub const BLANK: Fields = Fields {
-        date: [b' '; 12],
-        uid: [b' '; 6],
-        gid: [b' '; 6],
-        mode: [b' '; 8],
-    };
-
-    /// The fields holding this text; `None` if one is too long for its
-    /// field (12, 6, 6, and 8 bytes).
-    pub fn new(date: &[u8], uid: &[u8], gid: &[u8], mode: &[u8]) -> Option<Self> {
-        Some(Self {
-            date: field(date)?,
-            uid: field(uid)?,
-            gid: field(gid)?,
-            mode: field(mode)?,
-        })
-    }
-
-    /// A date in seconds since 1970, blank owner and group, and a mode (in
-    /// octal), as `lib.exe` writes them.
-    pub fn dated(date: u64, mode: u32) -> Self {
-        let (d, dl) = number(date, 10);
-        let (m, ml) = number(u64::from(mode), 8);
-        // (20 digits don't fit a date's 12; such a date is cut.)
-        Self::new(&d[..dl.min(12)], b"", b"", &m[..ml.min(8)]).unwrap_or(Self::BLANK)
-    }
-
-    /// The fields a member read from an archive has (which the reader gives
-    /// trimmed of their padding).
-    pub fn of(member: &Member<'_>) -> Option<Self> {
-        Self::new(member.date, member.uid, member.gid, member.mode)
-    }
-
-    /// The date field's text, without its padding.
-    pub fn date(&self) -> &[u8] {
-        crate::trim(&self.date)
-    }
-
-    /// The owner field's text.
-    pub fn uid(&self) -> &[u8] {
-        crate::trim(&self.uid)
-    }
-
-    /// The group field's text.
-    pub fn gid(&self) -> &[u8] {
-        crate::trim(&self.gid)
-    }
-
-    /// The mode field's text.
-    pub fn mode(&self) -> &[u8] {
-        crate::trim(&self.mode)
-    }
-}
 
 /// Which tool's header fields and table padding to write.
 ///
@@ -295,15 +204,6 @@ pub struct MemberHeader<'a> {
     pub size: u64,
 }
 
-/// One symbol of the index, and the member that defines it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct IndexSymbol<'a> {
-    /// The symbol's name.
-    pub name: Cow<'a, [u8]>,
-    /// Its member's position among the archive's members, from 0.
-    pub member: u32,
-}
-
 /// A symbol a member defines, for the index.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MemberSymbol<'a> {
@@ -325,7 +225,7 @@ impl<'a> MemberSymbol<'a> {
     }
 }
 
-/// The symbols a member defines, for the index (see [`crate::symbols`]
+/// The symbols a member defines, for the index (see [`symbols`]
 /// for the ones `lib.exe` and `llvm-lib` list).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MemberSymbols<'a> {
@@ -1015,7 +915,7 @@ impl<'a> Layout<'a> {
     }
 }
 
-/// A Microsoft archive read back into what [`write`] takes: its members
+/// A Microsoft archive read back into what [`write()`] takes: its members
 /// (with their header fields), its index, and its conventions. Writing
 /// them again gives the archive back, byte for byte (as for every library
 /// of the corpora tried: see the `roundtrip` example).
@@ -1305,6 +1205,9 @@ pub fn write(
     layout.write_into(&mut out, |i| members[i].data);
     Ok(out)
 }
+
+pub mod symbols;
+pub mod unix;
 
 #[cfg(test)]
 mod tests;

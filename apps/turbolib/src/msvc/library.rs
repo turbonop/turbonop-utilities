@@ -18,7 +18,7 @@
 use super::args::Flavor;
 use super::diag::{Diag, Kind};
 use std::borrow::Cow;
-use turbonop_archive::write::{Index, MemberSymbol, MemberSymbols, Tool};
+use turbonop_archive::coff::{Index, MemberSymbol, MemberSymbols, Tool};
 
 /// The tool whose index to build.
 pub fn tool(flavor: Flavor) -> Tool {
@@ -135,7 +135,7 @@ pub fn member_symbols<'d>(
     symbol_table: Option<u32>,
     ec: bool,
 ) -> Result<MemberSymbols<'d>, Diag> {
-    use turbonop_archive::symbols::{self, SymbolsError};
+    use turbonop_archive::coff::symbols::{self, SymbolsError};
     use turbonop_coff_object::import_object::ImportObject;
     // lib.exe archiving import objects again lists more of their names
     // than `lib /DEF` does (see `archived_import_symbols`).
@@ -147,7 +147,13 @@ pub fn member_symbols<'d>(
         return Ok(symbols::archived_import_symbols(&import, ec));
     }
     let listed = match symbol_table {
-        Some(at) => symbols::skeleton_symbols(data, at, tool(flavor), ec),
+        // (A skeleton's object, its symbol table at `at`.)
+        Some(at) => turbonop_coff_object::ObjectFile::parse_at(data, at)
+            .map_err(|_| SymbolsError::NotAnObject)
+            .and_then(|file| {
+                file.symbols().map_err(SymbolsError::Malformed)?;
+                symbols::object_symbols(&file, tool(flavor), ec)
+            }),
         None => symbols::member_symbols(data, tool(flavor), ec),
     };
     // In an ARM64EC or ARM64X archive, lib.exe lists an import library's
@@ -250,7 +256,7 @@ pub fn import_definitions(data: &[u8]) -> Vec<Vec<u8>> {
     let Ok(import) = ImportObject::parse(data) else {
         return Vec::new();
     };
-    turbonop_archive::symbols::archived_import_symbols(&import, false)
+    turbonop_archive::coff::symbols::archived_import_symbols(&import, false)
         .symbols
         .into_iter()
         .map(|s| s.name.into_owned())

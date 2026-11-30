@@ -13,13 +13,14 @@ use std::borrow::Cow;
 
 use turbonop_archive::Archive;
 use turbonop_archive::unix::symbols::{
-    ElfSymbol, Format, MemberSymbols, elf_symbols, format_of, gnu_lists, llvm_default_dialect,
-    llvm_lists, member_symbols,
+    Format, MemberSymbols, format_of, lists, llvm_default_dialect, member_symbols, object_symbols,
 };
 use turbonop_archive::unix::{
-    Archiver, Contents, Dialect, Entry, Fields, IndexSymbol, NewMember, Options, layout, write,
+    Archiver, Contents, Dialect, Entry, NewMember, Options, layout, write,
 };
-use turbonop_elf::{Machine, SymbolBinding, SymbolType, section_index};
+use turbonop_archive::{Fields, IndexSymbol};
+use turbonop_elf::Machine;
+use turbonop_object::{Binding, Definition, ObjectFormat, ObjectSymbol, SectionIndex, SymbolKind};
 
 const GNU: Archiver = Archiver::GnuAr;
 const LLVM: Archiver = Archiver::LlvmAr;
@@ -653,33 +654,67 @@ fn f31_mapping_symbols() {
 }
 
 #[test]
-fn elf_symbols_agrees_with_member_symbols() {
-    let s = [ElfSymbol {
-        name: b"x",
-        bind: SymbolBinding::LOCAL,
-        kind: SymbolType::OBJECT,
-        shndx: section_index::COMMON,
-        extended: false,
-    }];
-    assert!(gnu_lists(Machine::X86_64, &s[0]));
-    assert!(!llvm_lists(Machine::X86_64, &s[0]));
-    let got = elf_symbols(GNU, Machine::X86_64, false, s).unwrap();
+fn the_rules_on_the_view() {
+    let symbol = |name: &'static [u8], binding, definition| ObjectSymbol {
+        index: 1,
+        name,
+        binding,
+        definition,
+        kind: SymbolKind::Data,
+        value: 0,
+        size: 8,
+        hidden: false,
+        weak_external: None,
+        format_specific: false,
+    };
+    // A local common: GNU ar's, not llvm-ar's.
+    let common = Definition::Common {
+        size: 8,
+        alignment: 8,
+    };
+    let local = symbol(b"x", Binding::Local, common);
+    assert!(lists(GNU, ObjectFormat::Elf, &local));
+    assert!(!lists(LLVM, ObjectFormat::Elf, &local));
+    // A symbol in a section past the reserved indexes (an extended index):
+    // in a section, to both.
+    let extended = symbol(
+        b"y",
+        Binding::Global,
+        Definition::Section(SectionIndex(0xFFF2)),
+    );
+    assert!(lists(GNU, ObjectFormat::Elf, &extended) && lists(LLVM, ObjectFormat::Elf, &extended));
+    // An OS's or processor's binding: llvm-ar's, not GNU ar's.
+    let other = symbol(
+        b"z",
+        Binding::Other(13),
+        Definition::Section(SectionIndex(1)),
+    );
+    assert!(!lists(GNU, ObjectFormat::Elf, &other) && lists(LLVM, ObjectFormat::Elf, &other));
+    // Mach-O isn't an object to GNU ar.
+    assert!(
+        !lists(GNU, ObjectFormat::MachO, &extended) && lists(LLVM, ObjectFormat::MachO, &extended)
+    );
+    // The same rules from the members' bytes and from their views.
+    let o = elf_obj(
+        &[("g", 1, 1, 1, 0), ("u", 1, 0, 0, 0)],
+        Machine::X86_64,
+        true,
+        true,
+    );
+    let view = turbonop_object_any::AnyObject::parse(&o).unwrap();
+    for archiver in [GNU, LLVM] {
+        assert_eq!(
+            object_symbols(archiver, &view).unwrap(),
+            member_symbols(&o, archiver).unwrap()
+        );
+    }
     assert_eq!(
-        got,
+        member_symbols(&o, GNU).unwrap(),
         MemberSymbols {
             object: true,
-            symbols: vec![Cow::Borrowed(&b"x"[..])]
+            symbols: vec![Cow::Borrowed(&b"g"[..])]
         }
     );
-    assert!(elf_symbols(GNU, Machine::X86_64, true, []).is_err());
-    let extended = ElfSymbol {
-        name: b"y",
-        bind: SymbolBinding::GLOBAL,
-        kind: SymbolType::OBJECT,
-        shndx: 0,
-        extended: true,
-    };
-    assert!(gnu_lists(Machine::X86_64, &extended) && llvm_lists(Machine::X86_64, &extended));
 }
 
 use turbonop_macho::StabType;
@@ -1166,4 +1201,43 @@ fn contents_write_back() {
         }
     }
     assert!(Contents::read(&Archive::parse(&data[..data.len() - 3]).unwrap()).is_err());
+}
+
+/// A member opened as a model, edited, written in its place, and the index
+/// made again from the members.
+#[test]
+fn members_edited_as_models() {
+    let a = simple(&["fa", "fb"]);
+    let objects: [(&[u8], &[u8]); 2] = [(b"a.o", &a), (b"t.txt", b"abc")];
+    for (archiver, dialect) in [
+        (GNU, Dialect::Gnu),
+        (LLVM, Dialect::Gnu),
+        (LLVM, Dialect::Darwin),
+    ] {
+        let data = archive(&objects, &Options::new(archiver, dialect));
+        let mut c = Contents::read(&Archive::parse(&data).unwrap()).unwrap();
+        // Unchanged, the index made again is the archive's.
+        c.reindex(archiver).unwrap();
+        assert_eq!(c.write(archiver).unwrap(), data, "{archiver:?} {dialect:?}");
+        // `fb` renamed in the model of `a.o`.
+        let turbonop_object_any::AnyModel::Elf(mut model) =
+            turbonop_object_any::AnyModel::parse(c.members[0].data).unwrap()
+        else {
+            panic!("not ELF");
+        };
+        for s in model.symbols_mut().unwrap() {
+            if &*s.name == b"fb" {
+                s.name = Cow::Borrowed(b"renamed");
+            }
+        }
+        let edited = model.write().unwrap();
+        c.members[0].data = &edited;
+        c.members[0].entry.size = edited.len() as u64;
+        c.reindex(archiver).unwrap();
+        let written = c.write(archiver).unwrap();
+        let back = Archive::parse(&written).unwrap();
+        let names: Vec<&[u8]> = back.symbols().iter().map(|s| s.name).collect();
+        assert_eq!(names, [&b"fa"[..], b"renamed"], "{archiver:?} {dialect:?}");
+        assert_eq!(back.files().next().unwrap().data, &edited[..]);
+    }
 }

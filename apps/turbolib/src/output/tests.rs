@@ -1,5 +1,5 @@
 use super::*;
-use turbonop_archive::write::{Index, MemberHeader, NewMember, SizeLimit, Style};
+use turbonop_archive::coff::{Index, MemberHeader, NewMember, SizeLimit, Style};
 
 /// The file written is the bytes the in-memory writer makes, for members
 /// small, odd, and larger than a piece.
@@ -33,7 +33,7 @@ fn the_same_bytes_as_the_in_memory_writer() {
         })
         .collect();
     let index = Index::default();
-    let expected = turbonop_archive::write::write(&new, &index, style, SizeLimit::FourGiB).unwrap();
+    let expected = turbonop_archive::coff::write(&new, &index, style, SizeLimit::FourGiB).unwrap();
     let headers: Vec<MemberHeader<'_>> = new
         .iter()
         .map(|m| MemberHeader {

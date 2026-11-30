@@ -29,7 +29,7 @@ use super::inputs::{self, InputKind, MachineCheck};
 use super::options::Options;
 use super::run::{Env, now, read_input, resolve, write_file};
 use std::borrow::Cow;
-use turbonop_archive::write::{Style, Tool};
+use turbonop_archive::coff::{Style, Tool};
 use turbonop_moduledef::descriptors::Stamp;
 use turbonop_moduledef::exp::{DefFile, ExportFile, directives, greatest_given};
 use turbonop_moduledef::exports::{
@@ -52,7 +52,8 @@ pub fn run(flavor: Flavor, opts: &Options, env: &Env, r: &mut Reporter) -> Resul
 /// ([`turbonop_moduledef::llvm`]), inputs are ignored, and no export file
 /// is written.
 fn llvm(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
-    use turbonop_moduledef::llvm::{ec_insertion, members, parse};
+    use turbonop_coff::arm64ec::insertion;
+    use turbonop_moduledef::llvm::{members, parse};
     let fail = |r: &mut Reporter, text: String| r.report(Diag::llvm(Kind::Fatal, text));
     let Some(out) = &opts.out else {
         return fail(r, "no output path given".into());
@@ -114,7 +115,7 @@ fn llvm(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
         native = nd.exports;
         output_file = nd.output_file;
     }
-    let written = members(&output_file, &def.exports, m, &native, &ec_insertion)
+    let written = members(&output_file, &def.exports, m, &native, &insertion)
         .map_err(|e| e.0)
         .and_then(|ms| {
             ms.write(Style::LlvmLib, Tool::LlvmLib)

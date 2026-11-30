@@ -10,9 +10,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use turbonop_archive::unix::{
-    self, Archiver, Dialect, Entry, Fields, IndexSymbol, Layout, Options,
-};
+use turbonop_archive::unix::{self, Archiver, Dialect, Entry, Layout, Options};
+use turbonop_archive::{Fields, IndexSymbol};
 use turbonop_mmap::Mmap;
 
 use super::args::Flavor;

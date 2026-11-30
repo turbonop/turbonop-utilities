@@ -24,9 +24,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use turbonop_archive::Archive;
+use turbonop_archive::IndexSymbol;
 use turbonop_archive::unix::symbols::member_symbols;
 use turbonop_archive::unix::{Archiver, Contents};
-use turbonop_archive::write::IndexSymbol;
 
 fn find(path: &Path, out: &mut Vec<PathBuf>) {
     if path.is_dir() {

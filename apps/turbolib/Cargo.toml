@@ -24,6 +24,7 @@ turbonop-macho.workspace = true
 turbonop-fold.workspace = true
 turbonop-mmap.workspace = true
 turbonop-moduledef.workspace = true
+turbonop-object.workspace = true
 turbonop-par.workspace = true
 turbonop-hash.workspace = true
 turbonop-verify.workspace = true

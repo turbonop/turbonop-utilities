@@ -261,21 +261,23 @@ fn fold_all(members: &[Vec<u8>], pull: Pull) -> (Vec<Output>, Report) {
                     turbonop_archive::unix::Archiver::GnuAr,
                     turbonop_archive::unix::Archiver::LlvmAr,
                 ] {
-                    let read = turbonop_archive::unix::symbols::member_symbols(&bytes, archiver);
-                    let values = turbonop_archive::unix::symbols::elf_symbols(
-                        archiver,
-                        ix.machine,
-                        ix.lto,
-                        ix.symbols
-                            .iter()
-                            .map(|s| turbonop_archive::unix::symbols::ElfSymbol {
-                                name: &s.name,
-                                bind: s.bind,
-                                kind: s.kind,
-                                shndx: s.shndx,
-                                extended: s.extended,
-                            }),
-                    );
+                    let read = turbonop_archive::unix::symbols::member_symbols(&bytes, archiver)
+                        .unwrap()
+                        .symbols;
+                    let values: Vec<_> = ix
+                        .symbols
+                        .iter()
+                        .map(IndexSymbol::view)
+                        .filter(|s| {
+                            turbonop_archive::unix::symbols::lists(
+                                archiver,
+                                turbonop_object::ObjectFormat::Elf,
+                                s,
+                            )
+                        })
+                        .map(|s| s.name)
+                        .collect();
+                    assert!(!ix.lto);
                     assert_eq!(read, values);
                 }
             }

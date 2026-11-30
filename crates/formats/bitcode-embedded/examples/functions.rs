@@ -3,13 +3,13 @@
 //! blocks, the size of its block, what it calls, and its source.
 //!
 //! ```text
-//! cargo run --release -p turbonop-bitcode --example functions -- <file>
+//! cargo run --release -p turbonop-bitcode-embedded --example functions -- <file>
 //! ```
 
 use turbonop_global_alloc as _;
 
-use turbonop_bitcode::embedded::find;
 use turbonop_bitcode::{Bitcode, Callee, Visibility};
+use turbonop_bitcode_embedded::find;
 
 fn main() {
     let Some(path) = std::env::args().nth(1) else {

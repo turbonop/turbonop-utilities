@@ -17,7 +17,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
-use turbonop_archive::write::Tool;
+use turbonop_archive::coff::Tool;
 use turbonop_coff_object::{
     Format, Object, Relocation, Section, SectionData, SectionNumber, Symbol,
 };

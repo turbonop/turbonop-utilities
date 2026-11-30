@@ -151,7 +151,6 @@ fn coff_objects() {
     let arm64ec = object(Machine::ARM64EC, &[("#f", 0, 1, EXTERNAL, &[])]);
     let s = member_symbols(&arm64ec, Tool::LibExe, true).unwrap();
     assert_eq!(names(&s.ec_symbols), ["#f"]);
-    assert!(is_ec_machine(Machine::AMD64) && !is_ec_machine(Machine::I386));
 }
 
 /// What `lib.exe` refuses (and `llvm-lib` takes).
@@ -307,27 +306,7 @@ fn import_objects() {
 }
 
 #[test]
-fn ec_names() {
-    assert_eq!(&*ec_demangle(b"#f"), b"f");
-    assert_eq!(&*ec_demangle(b"?f@@$$hYAXXZ"), b"?f@@YAXXZ");
-    assert_eq!(&*ec_demangle(b"plain"), b"plain");
-    assert_eq!(&*ec_demangle(b"?no_h@@YAXXZ"), b"?no_h@@YAXXZ");
-    assert_eq!(ec_mangle(b"f").as_deref(), Some(&b"#f"[..]));
-    assert_eq!(ec_mangle(b"#f").as_deref(), Some(&b"#f"[..]));
-    assert_eq!(
-        ec_mangle(b"?f@@YAXXZ").as_deref(),
-        Some(&b"?f@@$$hYAXXZ"[..])
-    );
-    assert_eq!(
-        ec_mangle(b"?f@@$$hYAXXZ").as_deref(),
-        Some(&b"?f@@$$hYAXXZ"[..])
-    );
-    assert_eq!(
-        ec_mangle(b"?m@C@@QEAAXXZ").as_deref(),
-        Some(&b"?m@C@@$$hQEAAXXZ"[..])
-    );
-    assert_eq!(ec_mangle(b"?v@@3HA"), None);
-    assert_eq!(ec_mangle(b"?broken"), None);
+fn descriptor_names() {
     assert!(is_import_descriptor(b"__IMPORT_DESCRIPTOR_x"));
     assert!(is_import_descriptor(b"__NULL_IMPORT_DESCRIPTOR"));
     assert!(is_import_descriptor(b"\x7fx_NULL_THUNK_DATA"));

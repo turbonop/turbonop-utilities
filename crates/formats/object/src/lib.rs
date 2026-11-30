@@ -2,8 +2,9 @@
 //! consumes objects (archivers' symbol indexes, folders, verifiers, size
 //! analyses, linkers) is written once over any format, rather than once per
 //! format: COFF's (`turbonop-coff-object`), ELF's (`turbonop-elf-object`),
-//! and Mach-O's (`turbonop-macho-object`) `ObjectFile`s implement
-//! [`ObjectView`], and `turbonop-object-any`'s `AnyObject` is any of them.
+//! Mach-O's (`turbonop-macho-object`), and LLVM bitcode's
+//! (`turbonop-bitcode`) `ObjectFile`s implement [`ObjectView`], and
+//! `turbonop-object-any`'s `AnyObject` is any of them.
 //! So do their models (a `&Object`, its names borrowed from the model), so
 //! that a tool takes an object read in place or one being edited alike.
 //!
@@ -17,11 +18,16 @@
 //! symbols as its relocations do (an index into its symbol table), so that
 //! what one refers to is found in the other without translation.
 //!
-//! What a format has beyond these (COFF's weak externals' search kinds and
-//! section definitions' checksums, ELF's symbol versions and section
-//! flags, Mach-O's atoms and subsections) stays its reader's: the common
-//! view gives each value's raw form beside the common one where a consumer
-//! needs it ([`ObjectSection::flags`], [`ObjectRelocation::kind`]).
+//! What tools over every format need is typed here, so that their rules are
+//! written once: a symbol's binding, definition, and kind, a COFF weak
+//! external's record ([`WeakExternal`]), whether a symbol is one its
+//! format's tools keep to themselves ([`ObjectSymbol::format_specific`]),
+//! and a GCC LTO object's symbols ([`ObjectView::lto_symbols`]): what
+//! archivers' indexes are computed from. What a format has beyond these
+//! (COFF's section definitions' checksums, ELF's symbol versions and
+//! section flags, Mach-O's atoms and subsections) stays its reader's: the
+//! common view gives each value's raw form beside the common one where a
+//! consumer needs it ([`ObjectSection::flags`], [`ObjectRelocation::kind`]).
 //!
 //! # Performance
 //!
@@ -32,10 +38,12 @@
 //! table's list). Generic code over [`ObjectView`] is compiled once per
 //! format: `AnyObject` dispatches once per object, not per symbol.
 //!
-//! (WebAssembly objects and LLVM bitcode aren't here yet: a WebAssembly
-//! object's symbols are its `linking` section's, by kind and index rather
-//! than by section, and bitcode's are its symbol table's, without sections;
-//! they come with step 7's archive over objects.)
+//! LLVM bitcode is an object here too (`turbonop-bitcode`'s
+//! `ObjectFile`): its symbol table's symbols, defined in intermediate code
+//! ([`Definition::Intermediate`]), without sections, as LLVM's
+//! `IRObjectFile` is a symbolic file beside its object files. (WebAssembly
+//! objects aren't yet: their symbols are their `linking` section's, by
+//! kind and index rather than by section.)
 
 #![no_std]
 #![warn(missing_docs)]
@@ -55,6 +63,9 @@ pub enum ObjectFormat {
     Elf,
     /// A relocatable Mach-O object (`MH_OBJECT`).
     MachO,
+    /// LLVM bitcode (`turbonop-bitcode`'s `ObjectFile`): its symbol table,
+    /// without sections.
+    Bitcode,
 }
 
 /// The machine an object is for, as its format numbers it (each format's
@@ -74,6 +85,9 @@ pub enum Machine {
         /// `CPU_SUBTYPE_*`.
         cpusubtype: u32,
     },
+    /// LLVM bitcode's: its target triple's (its reader's `target_triple`),
+    /// which no number stands for.
+    Bitcode,
 }
 
 /// A section's number, as its format's symbols number it: a COFF
@@ -138,6 +152,11 @@ pub enum Binding {
     /// From every object, giving way to a global definition (a COFF weak
     /// external, ELF's `STB_WEAK`, a Mach-O weak definition or reference).
     Weak,
+    /// A binding an OS or a processor defines (ELF's `STB_LOOS` to
+    /// `STB_HIPROC`, but `STB_GNU_UNIQUE`, which is [`Global`](Self::Global)),
+    /// or one no specification defines: seen beyond the object, but how is
+    /// the OS's or processor's. The format's number.
+    Other(u8),
 }
 
 /// Where a symbol is defined.
@@ -160,6 +179,41 @@ pub enum Definition {
     /// Debug information's (COFF's `IMAGE_SYM_DEBUG`, a Mach-O STABS
     /// entry): no definition the linker resolves.
     Debug,
+    /// Another symbol's, by name (a Mach-O `N_INDR`, whose value names the
+    /// symbol it stands for).
+    Indirect,
+    /// In the object's intermediate code (LLVM bitcode's, a GCC LTO
+    /// object's), which has no sections until it is compiled.
+    Intermediate,
+}
+
+/// How a linker searches for a COFF weak external's definition before it
+/// takes the default (`IMAGE_WEAK_EXTERN_SEARCH_*`, `turbonop_coff`'s
+/// `weak_search`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WeakSearch {
+    /// Not in libraries: the default, unless an object defines it
+    /// (`NOLIBRARY`).
+    NoLibrary,
+    /// In libraries too (`LIBRARY`).
+    Library,
+    /// The symbol is an alias of the default (`ALIAS`).
+    Alias,
+    /// ARM64EC's anti-dependency: the default unless the symbol is defined,
+    /// and the symbol pulls no member in (`ANTI_DEPENDENCY`).
+    AntiDependency,
+    /// Another value.
+    Other(u32),
+}
+
+/// A COFF weak external's auxiliary record: what it falls back on, and how
+/// a definition is searched for first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WeakExternal {
+    /// The default symbol, by its index (see [`ObjectSymbol::index`]).
+    pub default: usize,
+    /// How a definition is searched for.
+    pub search: WeakSearch,
 }
 
 /// What a symbol names.
@@ -203,6 +257,18 @@ pub struct ObjectSymbol<'data> {
     /// Whether it is hidden from other linked modules though global (ELF's
     /// `STV_HIDDEN` and `STV_INTERNAL`, Mach-O's private externals).
     pub hidden: bool,
+    /// A COFF weak external's record (its storage class
+    /// `IMAGE_SYM_CLASS_WEAK_EXTERNAL` and its first auxiliary record);
+    /// `None` for every other symbol, and for a weak external without the
+    /// record.
+    pub weak_external: Option<WeakExternal>,
+    /// Whether its format's tools keep it to themselves (LLVM's
+    /// `SF_FormatSpecific`, by its name or a flag): an ELF machine's
+    /// mapping symbols (ARM's `$a`, `$t`, `$d`; AArch64's and RISC-V's
+    /// `$x`, `$d`; C-SKY's `$t`, `$d`), RISC-V's `.L0 ` and ARM's unnamed
+    /// symbols; a bitcode symbol so flagged (`llvm.*` globals). What it is
+    /// (a section's, a file's, a debugger entry) is [`kind`](Self::kind)'s.
+    pub format_specific: bool,
 }
 
 /// What a relocation refers to.
@@ -296,10 +362,29 @@ pub trait ObjectView<'data> {
     /// ELF's null symbol aside).
     fn symbols(&self) -> impl Iterator<Item = ObjectSymbol<'data>>;
 
+    /// Its symbols seen beyond it (every binding but
+    /// [`Binding::Local`]), in their table's order: what other objects link
+    /// with, and what archivers' indexes list (but GNU `ar`'s local ELF
+    /// commons). A format whose reader resolves names on demand (COFF's)
+    /// doesn't read the locals' names.
+    fn external_symbols(&self) -> impl Iterator<Item = ObjectSymbol<'data>> {
+        self.symbols().filter(|s| s.binding != Binding::Local)
+    }
+
     /// The relocations of the section numbered `section`, in their table's
     /// order (none if there is no such section).
     fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation>;
 
     /// Its COMDAT groups, in their leaders' order.
     fn groups(&self) -> Vec<Group<'data>>;
+
+    /// The symbols of the intermediate code it holds for link-time
+    /// optimization beside its own (a GCC LTO object's
+    /// `.gnu.lto_.symtab.*`, in their sections' order), which a linker's
+    /// LTO plugin resolves: each [`Definition::Intermediate`],
+    /// [`Definition::Undefined`], or [`Definition::Common`]. `None` for an
+    /// object without; an error for a table that can't be read.
+    fn lto_symbols(&self) -> Option<turbonop_core::Result<Vec<ObjectSymbol<'data>>>> {
+        None
+    }
 }

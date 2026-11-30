@@ -86,6 +86,7 @@ use turbonop_elf_object::{
 };
 
 use turbonop_core::leb128;
+use turbonop_object::{Binding, Definition, ObjectSymbol, ObjectView};
 
 use crate::hash::H128;
 
@@ -158,27 +159,35 @@ impl Written {
 }
 
 /// What an archive's index takes from a rewritten member: what the member
-/// read back would give (`turbonop_elf::Elf`'s view).
+/// read back would give, its symbols on the object view (as the archive's
+/// index rules read them: `turbonop_archive::unix::symbols::lists`).
 #[derive(Clone, Debug, Default)]
 pub struct Index {
-    pub machine: Machine,
-    /// Whether a section's name starts `.gnu.lto_` (GCC's LTO objects).
+    /// Whether a section's name starts `.gnu.lto_` (GCC's LTO objects, whose
+    /// index GNU `ar` takes from their LTO symbol table: the member's bytes
+    /// are read for it).
     pub lto: bool,
     /// The symbols, in order, but those neither archiver lists (undefined
-    /// ones, and locals outside `SHN_COMMON` and `SHN_X86_64_LCOMMON`).
+    /// ones, and locals but commons).
     pub symbols: Vec<IndexSymbol>,
 }
 
-/// A symbol for [`Index`].
+/// A symbol for [`Index`]: its name, and the rest of its view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexSymbol {
     pub name: Vec<u8>,
-    pub bind: SymbolBinding,
-    pub kind: SymbolType,
-    /// Its section index (an extended one resolved).
-    pub shndx: u32,
-    /// Whether its index is in `SHT_SYMTAB_SHNDX` (and not 0 there).
-    pub extended: bool,
+    /// Its view (its name empty: it is [`name`](Self::name)).
+    pub symbol: ObjectSymbol<'static>,
+}
+
+impl IndexSymbol {
+    /// Its view, named.
+    pub fn view(&self) -> ObjectSymbol<'_> {
+        ObjectSymbol {
+            name: &self.name,
+            ..self.symbol
+        }
+    }
 }
 
 /// What folding did.
@@ -1179,30 +1188,19 @@ fn rewrite(
             entsize == 0 || entsize == standard
         });
     let index = readable.then(|| Index {
-        machine: obj.header.machine,
         lto: obj
             .sections
             .iter()
             .any(|s| s.name.starts_with(b".gnu.lto_")),
-        symbols: obj
-            .symbols()
-            .iter()
-            .skip(1)
-            .filter_map(|s| {
-                let extended = s.xindex && s.shndx != 0;
-                let common = !extended
-                    && matches!(
-                        s.shndx,
-                        section_index::COMMON | section_index::X86_64_LCOMMON
-                    );
-                (s.shndx != section_index::UNDEF && (s.bind() != SymbolBinding::LOCAL || common))
-                    .then(|| IndexSymbol {
-                        name: s.name.to_vec(),
-                        bind: s.bind(),
-                        kind: s.kind(),
-                        shndx: s.shndx,
-                        extended,
-                    })
+        symbols: ObjectView::symbols(&&obj)
+            .filter(|s| {
+                s.definition != Definition::Undefined
+                    && (s.binding != Binding::Local
+                        || matches!(s.definition, Definition::Common { .. }))
+            })
+            .map(|s| IndexSymbol {
+                name: s.name.to_vec(),
+                symbol: ObjectSymbol { name: &[], ..s },
             })
             .collect(),
     });

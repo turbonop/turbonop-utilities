@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-object"
-description = "The common view of relocatable objects (COFF, ELF, Mach-O): sections, symbols, relocations, COMDAT groups, and the machine, as traits each format's object reader implements"
+description = "The common view of relocatable objects (COFF, ELF, Mach-O, LLVM bitcode): sections, symbols, relocations, COMDAT groups, and the machine, as traits each format's object reader implements"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

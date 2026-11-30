@@ -545,4 +545,5 @@ pub fn unique_symbol_lists<'d, E: Send>(
 }
 
 #[cfg(test)]
+#[path = "library_tests.rs"]
 mod tests;

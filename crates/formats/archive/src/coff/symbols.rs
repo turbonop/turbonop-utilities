@@ -374,6 +374,3 @@ pub fn archived_import_symbols<'a>(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

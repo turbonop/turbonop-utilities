@@ -186,6 +186,3 @@ fn region(a: &Program<'_>, b: &Program<'_>, ra: &Region, rb: &Region, rep: &mut 
     rep.checked("other words read as addresses, matched", f.inferred);
     rep.checked("thread-pointer offsets naming the same TLS variable", f.tls);
 }
-
-#[cfg(test)]
-mod tests;

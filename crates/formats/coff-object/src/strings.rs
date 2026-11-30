@@ -227,4 +227,5 @@ fn tail_merged(requests: &[Request<'_>]) -> (Vec<u8>, Vec<u32>) {
 }
 
 #[cfg(test)]
+#[path = "strings_tests.rs"]
 mod tests;

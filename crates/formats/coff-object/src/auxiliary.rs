@@ -252,4 +252,5 @@ pub(crate) fn encode(aux: &Aux<'_>, format: Format, place: &impl Place, out: &mu
 }
 
 #[cfg(test)]
+#[path = "auxiliary_tests.rs"]
 mod tests;

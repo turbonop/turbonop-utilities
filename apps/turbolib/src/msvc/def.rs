@@ -695,4 +695,5 @@ fn count(n: usize) -> u32 {
 }
 
 #[cfg(test)]
+#[path = "def_tests.rs"]
 mod tests;

@@ -57,4 +57,5 @@ pub fn executable(file: &str) -> Option<Executable> {
 }
 
 #[cfg(test)]
+#[path = "unix_tests.rs"]
 mod tests;

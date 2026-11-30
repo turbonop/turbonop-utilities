@@ -418,6 +418,3 @@ pub fn hints(exports: &[Resolved<'_>]) -> Vec<u16> {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests;

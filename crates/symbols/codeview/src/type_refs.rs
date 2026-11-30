@@ -473,6 +473,3 @@ fn field_list(body: &[u8], out: &mut Out<'_>) -> Result<(), RefError> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

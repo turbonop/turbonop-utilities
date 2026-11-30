@@ -1058,8 +1058,54 @@ In this order:
     - Rustdoc's broken links (pre-existing): moduledef's
       `ModuleDefinition::directives`, pe-image's `ScopeTable`, clr's
       `<int32>`, cil's `MetadataNames` without its feature.
-11. **Test layout.** No directory that holds only a `tests.rs`: public
-    API tests in `tests/`, private ones inline or in a sibling file.
+11. **Test layout.** Done (2026-11-30). One layout (README's Testing,
+    docs/architecture-review.md's Layout): tests that reach what they test
+    from outside are the crate's integration tests, one binary,
+    `tests/it/main.rs` with a module per file; tests of private items are
+    a module file `foo.rs`'s sibling `foo_tests.rs` (`#[cfg(test)]
+    #[path = "foo_tests.rs"] mod tests;`, the form size's, dwarf's, and a
+    few others already had), a crate root's or a `mod.rs`'s `tests.rs`. A
+    test module's own child is `foo_bar_tests.rs` (turbolib's
+    `run_links_tests.rs`, verify's `image_equiv_tests.rs` and
+    `library_links_tests.rs`). Each file was compiled against its crate's
+    public items alone (its module's imports beside them) to tell which:
+    of the 43 directories that held only a `tests.rs`, 17 went to
+    `tests/it` (coff-object's import objects; moduledef's descriptors,
+    exp, exports, imports, option; wasm-isa's code; archive's COFF
+    symbols; fold's COFF analysis and units; the linker's argument words;
+    verify's report; codeview's C13, remap, type references, writing;
+    pdb-write's merge) and 26 became siblings (turbolib's nine: a program
+    has no public API); the 4 directories of test files beneath others
+    (turbolib's `msvc/run/` and `run/tests/`, verify's `image/tests/` and
+    `library/tests/`) went too. For one layout, the 10 `foo/tests.rs` in
+    directories of foo's other submodules moved as well: 8 siblings
+    (hexcavator's diff, turbolib's unix, archive's COFF, fold's rewrite,
+    precomp, DWARF, ELF, verify's COFF PDB; the rewrite's `loose_tests`
+    is `rewrite_loose_tests.rs`), 2 to `tests/it` (fold's Mach-O, verify's
+    ELF). Each move by `git mv`; only `use` lines changed (and a module's
+    `clippy::cast_possible_truncation` allowance where its crate's root had
+    allowed it); wasm-isa's tests, all outside it now, let it be
+    `[lib] test = false`, as the isa crates are. The crates with a binary
+    per integration test file have one (core, bitcode, clr, macho-object,
+    pe-image, symbolize, trace-analysis, archive: 25 binaries made 8).
+    `cargo xtask test`: 163 binaries to 149, 2,297 passed and 8 ignored
+    in both; a clean build 363 s to 346 s, a run (warm, three each)
+    22.4-23.1 s to 21.2-22.5 s. Left:
+    - The linker's `config/tests.rs` (alone in `config/`) and its
+      `tests/rules.rs` (a binary of its own) wait for #92, which changes
+      both: then the same (a sibling or `tests/it`, by what it reaches),
+      and `rules` into `tests/it`.
+    - Many crates' unit-test binaries hold a few tests each: a crate whose
+      tests could all be outside (`[lib] test = false`) would save a
+      binary; not looked for beyond the moved files.
+
+The formats review's eleven steps are done (2026-11-30). What's left of
+it is each step's "Left" above; the larger pieces: typed bit sets for
+the flag sets (3, 4); the image models, and with them the images' round
+trip (6, 10); one fold engine behind the driver, and COFF's fold units
+found once (6); WebAssembly objects on the object view (7); the
+instructions trait without bytes, for LLVM IR, and CIL and WebAssembly
+on the isa interface (8); one `SymbolKind` (9).
 
 ## Managed and other non-native binaries
 

@@ -1146,4 +1146,5 @@ fn pull(
 }
 
 #[cfg(test)]
+#[path = "library_tests.rs"]
 mod tests;

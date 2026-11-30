@@ -1221,4 +1221,5 @@ pub mod symbols;
 pub mod unix;
 
 #[cfg(test)]
+#[path = "coff_tests.rs"]
 mod tests;

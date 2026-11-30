@@ -281,6 +281,3 @@ impl<'data> ImportObject<'data> {
         HEADER_SIZE as u64 + u64::from(self.size_of_data)
     }
 }
-
-#[cfg(test)]
-mod tests;

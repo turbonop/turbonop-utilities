@@ -940,6 +940,3 @@ fn code(
     }
     h.finish()
 }
-
-#[cfg(test)]
-mod tests;

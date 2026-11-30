@@ -660,4 +660,5 @@ pub fn types(data: &[u8], pch: bool) -> Types {
 }
 
 #[cfg(test)]
+#[path = "member_tests.rs"]
 mod tests;

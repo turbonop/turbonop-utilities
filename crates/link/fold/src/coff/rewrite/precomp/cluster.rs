@@ -599,4 +599,5 @@ pub(super) fn choose(
 }
 
 #[cfg(test)]
+#[path = "cluster_tests.rs"]
 mod tests;

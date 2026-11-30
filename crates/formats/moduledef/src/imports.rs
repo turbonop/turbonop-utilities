@@ -326,6 +326,3 @@ pub fn import_bytes(import: &Import<'_>, machine: Machine, dll: &[u8], stamp: St
     set_stamp(&mut bytes, 8, stamp);
     bytes
 }
-
-#[cfg(test)]
-mod tests;

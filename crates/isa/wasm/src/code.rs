@@ -807,6 +807,3 @@ pub fn nesting(op: &Op) -> i32 {
 pub fn is_continuation(op: &Op) -> bool {
     matches!((op.prefix, op.code), (0, 0x05 | 0x07 | 0x19))
 }
-
-#[cfg(test)]
-mod tests;

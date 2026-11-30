@@ -3982,4 +3982,5 @@ pub(crate) fn build(
 }
 
 #[cfg(test)]
+#[path = "dwarf_tests.rs"]
 mod tests;

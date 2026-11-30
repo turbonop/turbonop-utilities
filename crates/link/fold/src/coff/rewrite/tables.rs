@@ -877,4 +877,5 @@ pub(super) fn finish(o: &mut Object<'_>, fields: &Fields) {
 }
 
 #[cfg(test)]
+#[path = "tables_tests.rs"]
 mod tests;

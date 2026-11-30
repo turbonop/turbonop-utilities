@@ -1251,4 +1251,5 @@ fn push(o: &mut Object<'_>, name: &[u8], characteristics: u32, data: Vec<u8>) ->
 }
 
 #[cfg(test)]
+#[path = "debug_tests.rs"]
 pub(crate) mod tests;

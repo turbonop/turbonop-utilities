@@ -785,4 +785,5 @@ impl Place for Placer<'_> {
 }
 
 #[cfg(test)]
+#[path = "write_tests.rs"]
 mod tests;

@@ -2597,5 +2597,3 @@ mod debug;
 #[doc(hidden)]
 pub mod prune;
 mod reach;
-#[cfg(test)]
-mod tests;

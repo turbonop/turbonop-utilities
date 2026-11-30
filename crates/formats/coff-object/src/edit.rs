@@ -508,4 +508,5 @@ impl<'data> Object<'data> {
 }
 
 #[cfg(test)]
+#[path = "edit_tests.rs"]
 mod tests;

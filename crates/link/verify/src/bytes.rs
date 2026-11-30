@@ -1156,4 +1156,5 @@ fn arm64<A: Names + ?Sized, B: Names + ?Sized>(
 }
 
 #[cfg(test)]
+#[path = "bytes_tests.rs"]
 mod tests;

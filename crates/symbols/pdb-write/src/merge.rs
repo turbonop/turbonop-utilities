@@ -750,6 +750,3 @@ fn tag_key(record: &[u8]) -> Option<(bool, u16, &[u8])> {
     };
     Some((props & 0x80 != 0, class, key))
 }
-
-#[cfg(test)]
-mod tests;

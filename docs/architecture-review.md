@@ -147,6 +147,10 @@ a better interface.
 
 ## Layout
 
-- One test layout: tests of the public API in `tests/`, of private items
-  inline (`mod tests { ... }`) or, when long, in a sibling file; no
-  directory that holds only a `tests.rs`.
+- One test layout: tests of the public API in `tests/`, one binary per
+  crate (`tests/it/main.rs`, a module per file: each binary links the
+  crate again); of private items inline (`mod tests { ... }`) or, when
+  long, in a sibling file (`foo.rs`'s are `foo_tests.rs`, `#[cfg(test)]
+  #[path = "foo_tests.rs"] mod tests;`; a crate root's or a `mod.rs`'s
+  `tests.rs`); no directory that holds only tests. Does each test that
+  can reach what it tests from outside do so?

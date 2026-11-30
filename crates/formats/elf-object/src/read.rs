@@ -177,7 +177,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
     };
 
     // Section 0 holds the extended count and string table index.
-    let s0 = section_header(&f, shoff).ok_or(bad_at(shoff, "section header 0"))?;
+    let s0 = section_header(&f, shoff).ok_or_else(|| bad_at(shoff, "section header 0"))?;
     let shnum = if shnum_raw == 0 {
         s0.size
     } else {
@@ -195,7 +195,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
         Vec::with_capacity(usize::try_from(shnum).map_err(|_| bad_at(rest + 12, "section count"))?);
     for i in 0..shnum {
         let at = shoff + i * shentsize_std;
-        raws.push(section_header(&f, at).ok_or(bad_at(at, "section headers"))?);
+        raws.push(section_header(&f, at).ok_or_else(|| bad_at(at, "section headers"))?);
     }
     let contents = |r: &Raw| -> Result<&[u8]> {
         if r.kind == SectionType::NOBITS || r.kind == SectionType::NULL {
@@ -207,9 +207,9 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
             start
                 ..start
                     .checked_add(len)
-                    .ok_or(bad_at(r.offset, "section size"))?,
+                    .ok_or_else(|| bad_at(r.offset, "section size"))?,
         )
-        .ok_or(Error::new(
+        .ok_or_else(|| Error::new(
             ErrorKind::Truncated,
             r.offset,
             "a section past the file",
@@ -284,12 +284,12 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
                     };
                     let xindex = u32::from(shndx) == section_index::XINDEX;
                     let shndx = if xindex {
-                        let table = ext.ok_or(bad_at(at, "SHN_XINDEX without SHT_SYMTAB_SHNDX"))?;
+                        let table = ext.ok_or_else(|| bad_at(at, "SHN_XINDEX without SHT_SYMTAB_SHNDX"))?;
                         let i = usize::try_from(k * 4).map_err(|_| bad_at(at, "symbols"))?;
                         let b: [u8; 4] = table
                             .get(i..i + 4)
                             .and_then(|b| b.try_into().ok())
-                            .ok_or(bad_at(at, "SHT_SYMTAB_SHNDX"))?;
+                            .ok_or_else(|| bad_at(at, "SHT_SYMTAB_SHNDX"))?;
                         match endian {
                             Endian::Little => u32::from_le_bytes(b),
                             Endian::Big => u32::from_be_bytes(b),
@@ -301,7 +301,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
                         name: Cow::Borrowed(if name_offset == 0 && k == 0 {
                             &[][..]
                         } else {
-                            string(strings, name_offset).ok_or(bad_at(at, "a symbol's name"))?
+                            string(strings, name_offset).ok_or_else(|| bad_at(at, "a symbol's name"))?
                         }),
                         name_offset,
                         value,
@@ -361,11 +361,11 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
                 }
             }
             SectionType::GROUP if r.size >= 4 && r.size % 4 == 0 => {
-                let flags = f.u32(r.offset).ok_or(bad_at(r.offset, "a group"))?;
+                let flags = f.u32(r.offset).ok_or_else(|| bad_at(r.offset, "a group"))?;
                 let mut members = Vec::with_capacity((r.size / 4 - 1) as usize);
                 for k in 1..r.size / 4 {
                     let at = r.offset + k * 4;
-                    members.push(SectionId(f.u32(at).ok_or(bad_at(at, "a group"))?));
+                    members.push(SectionId(f.u32(at).ok_or_else(|| bad_at(at, "a group"))?));
                 }
                 Data::Group(Group { flags, members })
             }

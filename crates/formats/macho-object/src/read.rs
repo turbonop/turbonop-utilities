@@ -121,7 +121,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
     };
     let wide = magic == magic::MH_MAGIC_64;
     let f = Fields { data, endian };
-    let h = |at| f.u32(at).ok_or(bad("header"));
+    let h = |at| f.u32(at).ok_or_else(|| bad("header"));
     let header = Header {
         magic,
         endian,
@@ -155,34 +155,34 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
     let mut dysymtab_words = None;
     let mut at = start;
     for _ in 0..ncmds {
-        let cmd = LoadCommandType(f.u32(at).ok_or(bad_at(at, "a load command"))?);
-        let cmdsize = f.u32(at + 4).ok_or(bad_at(at, "a load command"))?;
+        let cmd = LoadCommandType(f.u32(at).ok_or_else(|| bad_at(at, "a load command"))?);
+        let cmdsize = f.u32(at + 4).ok_or_else(|| bad_at(at, "a load command"))?;
         if cmdsize < 8 || at + u64::from(cmdsize) > end {
             return Err(bad_at(at, "a load command's size"));
         }
         let body = f
             .slice(at + 8, u64::from(cmdsize) - 8)
-            .ok_or(bad_at(at, "a load command"))?;
+            .ok_or_else(|| bad_at(at, "a load command"))?;
         let (command, place) = match cmd {
             LoadCommandType::SEGMENT | LoadCommandType::SEGMENT_64 if cmd == seg_cmd => {
-                let nsects = f.u32(at + seg_size - 8).ok_or(bad_at(at, "a segment"))?;
+                let nsects = f.u32(at + seg_size - 8).ok_or_else(|| bad_at(at, "a segment"))?;
                 if u64::from(cmdsize) != seg_size + u64::from(nsects) * sect_size {
                     return Err(bad_at(at, "a segment's size"));
                 }
                 let w = if wide { 8 } else { 4 };
-                let segname = f.name(at + 8).ok_or(bad_at(at, "a segment"))?;
-                let vmaddr = f.word(at + 24, wide).ok_or(bad_at(at, "a segment"))?;
-                let vmsize = f.word(at + 24 + w, wide).ok_or(bad_at(at, "a segment"))?;
+                let segname = f.name(at + 8).ok_or_else(|| bad_at(at, "a segment"))?;
+                let vmaddr = f.word(at + 24, wide).ok_or_else(|| bad_at(at, "a segment"))?;
+                let vmsize = f.word(at + 24 + w, wide).ok_or_else(|| bad_at(at, "a segment"))?;
                 let fileoff = f
                     .word(at + 24 + 2 * w, wide)
-                    .ok_or(bad_at(at, "a segment"))?;
+                    .ok_or_else(|| bad_at(at, "a segment"))?;
                 let filesize = f
                     .word(at + 24 + 3 * w, wide)
-                    .ok_or(bad_at(at, "a segment"))?;
+                    .ok_or_else(|| bad_at(at, "a segment"))?;
                 let rest = at + 24 + 4 * w;
-                let maxprot = f.u32(rest).ok_or(bad_at(at, "a segment"))?;
-                let initprot = f.u32(rest + 4).ok_or(bad_at(at, "a segment"))?;
-                let flags = f.u32(rest + 12).ok_or(bad_at(at, "a segment"))?;
+                let maxprot = f.u32(rest).ok_or_else(|| bad_at(at, "a segment"))?;
+                let initprot = f.u32(rest + 4).ok_or_else(|| bad_at(at, "a segment"))?;
+                let flags = f.u32(rest + 12).ok_or_else(|| bad_at(at, "a segment"))?;
                 let mut sections = Vec::with_capacity(nsects as usize);
                 let mut placed_sections = Vec::with_capacity(nsects as usize);
                 for k in 0..u64::from(nsects) {
@@ -211,7 +211,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
                     } else {
                         Contents::Bytes(Cow::Borrowed(
                             f.slice(u64::from(offset), size)
-                                .ok_or(bad_at(at, "a section past the file"))?,
+                                .ok_or_else(|| bad_at(at, "a section past the file"))?,
                         ))
                     };
                     if u64::from(reloff) + u64::from(nreloc) * 8 > data.len() as u64 {
@@ -220,8 +220,8 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
                     let mut relocations = Vec::with_capacity(nreloc as usize);
                     for i in 0..u64::from(nreloc) {
                         let p = u64::from(reloff) + i * 8;
-                        let w0 = f.u32(p).ok_or(bad_at(at, "relocations"))?;
-                        let w1 = f.u32(p + 4).ok_or(bad_at(at, "relocations"))?;
+                        let w0 = f.u32(p).ok_or_else(|| bad_at(at, "relocations"))?;
+                        let w1 = f.u32(p + 4).ok_or_else(|| bad_at(at, "relocations"))?;
                         relocations.push(decode_relocation(w0, w1, endian));
                     }
                     sections.push(Section {
@@ -270,7 +270,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
                 if symtab.is_some() {
                     return Err(unsupported(at, "two LC_SYMTABs"));
                 }
-                let w = |k: u64| f.u32(at + 8 + 4 * k).ok_or(bad_at(at, "LC_SYMTAB"));
+                let w = |k: u64| f.u32(at + 8 + 4 * k).ok_or_else(|| bad_at(at, "LC_SYMTAB"));
                 let (symoff, nsyms, stroff, strsize) = (w(0)?, w(1)?, w(2)?, w(3)?);
                 symtab = Some((symoff, nsyms, stroff, strsize));
                 (
@@ -294,7 +294,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
                 for (k, w) in words.iter_mut().enumerate() {
                     *w = f
                         .u32(at + 8 + 4 * k as u64)
-                        .ok_or(bad_at(at, "LC_DYSYMTAB"))?;
+                        .ok_or_else(|| bad_at(at, "LC_DYSYMTAB"))?;
                 }
                 // ntoc, nmodtab, nextrefsyms, nextrel, nlocrel: images' tables.
                 if [7, 9, 11, 15, 17].iter().any(|&k| words[k] != 0) {
@@ -329,11 +329,11 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
             | LoadCommandType::FUNCTION_VARIANT_FIXUPS
                 if cmdsize == 16 =>
             {
-                let dataoff = f.u32(at + 8).ok_or(bad_at(at, "link-edit data"))?;
-                let datasize = f.u32(at + 12).ok_or(bad_at(at, "link-edit data"))?;
+                let dataoff = f.u32(at + 8).ok_or_else(|| bad_at(at, "link-edit data"))?;
+                let datasize = f.u32(at + 12).ok_or_else(|| bad_at(at, "link-edit data"))?;
                 let blob = f
                     .slice(u64::from(dataoff), u64::from(datasize))
-                    .ok_or(bad_at(at, "link-edit data past the file"))?;
+                    .ok_or_else(|| bad_at(at, "link-edit data past the file"))?;
                 (
                     Command::LinkeditData {
                         cmd,
@@ -361,7 +361,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
     if let Some((symoff, nsyms, stroff, strsize)) = symtab {
         let table = f
             .slice(u64::from(stroff), u64::from(strsize))
-            .ok_or(bad_at(at, "the string table past the file"))?;
+            .ok_or_else(|| bad_at(at, "the string table past the file"))?;
         let entry: u64 = if wide { 16 } else { 12 };
         if u64::from(symoff) + u64::from(nsyms) * entry > data.len() as u64 {
             return Err(bad("the symbol table past the file"));
@@ -375,13 +375,13 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
             let n_sect = data[p as usize + 5];
             let n_desc = f.u16(p + 6).ok_or_else(e)?;
             let n_value = f.word(p + 8, wide).ok_or_else(e)?;
-            let name = string(table, name_offset).ok_or(bad("a symbol's name"))?;
+            let name = string(table, name_offset).ok_or_else(|| bad("a symbol's name"))?;
             let indirect = if n_type & nlist::N_STAB == 0
                 && SymbolType::from_n_type(n_type) == SymbolType::INDR
             {
                 let at = u32::try_from(n_value).map_err(|_| bad("an alias's target"))?;
                 Some(Cow::Borrowed(
-                    string(table, at).ok_or(bad("an alias's target"))?,
+                    string(table, at).ok_or_else(|| bad("an alias's target"))?,
                 ))
             } else {
                 None
@@ -407,7 +407,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
         }
         indirect_symbols.reserve(n as usize);
         for k in 0..n {
-            indirect_symbols.push(f.u32(off + 4 * k).ok_or(bad("indirect symbols"))?);
+            indirect_symbols.push(f.u32(off + 4 * k).ok_or_else(|| bad("indirect symbols"))?);
         }
     }
 

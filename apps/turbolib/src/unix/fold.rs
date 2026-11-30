@@ -39,6 +39,7 @@ fn fold_elf(r: &Run<'_>, plan: &Plan) -> (Vec<Item>, String) {
             settings::Pull::Preserve => Pull::Preserve,
             settings::Pull::Relaxed => Pull::Relaxed,
         },
+        sections: r.settings.sections(),
         ..Options::DEFAULT
     };
     let (outs, report) = turbonop_fold::fold::<turbonop_fold::Elf>(&inputs, &options);
@@ -120,6 +121,7 @@ fn fold_macho(r: &Run<'_>, output: &str, plan: &Plan) -> (Vec<Item>, String) {
             settings::DebugTypes::Complete => DebugTypes::Complete,
             settings::DebugTypes::Shared => DebugTypes::Shared,
         },
+        sections: r.settings.sections(),
         ..Options::DEFAULT
     };
     let (outs, report) = turbonop_fold::fold::<turbonop_fold::MachO>(&inputs, &options);

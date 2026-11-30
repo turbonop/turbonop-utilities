@@ -102,6 +102,7 @@ const OPTIONS: &[&str] = &[
     "diagnose",
     "stats",
     "size-guard",
+    "sections",
 ];
 
 /// Takes turbolib's options out of `words` (before `--`): `--<name>` and

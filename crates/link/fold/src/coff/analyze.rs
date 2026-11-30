@@ -224,9 +224,16 @@ const PRECOMP_PER_MEMBER: u64 = 64;
 const PRECOMP_PER_LIBRARY: u64 = 512;
 
 /// Analyzes one library: `members` are its members' names and data, in
-/// archive order.
-pub fn library(path: &str, size: u64, members: &[(&[u8], &[u8])]) -> Library {
-    let facts: Vec<Member> = turbonop_par::map_balanced(members, 1, |(_, data)| member::read(data));
+/// archive order; `sections`, the sections the user declared
+/// (`--sections`).
+pub fn library(
+    path: &str,
+    size: u64,
+    members: &[(&[u8], &[u8])],
+    sections: crate::Sections<'_>,
+) -> Library {
+    let facts: Vec<Member> =
+        turbonop_par::map_balanced(members, 1, |(_, data)| member::read_with(data, sections));
     let mut s = Summary {
         libraries: 1,
         size,

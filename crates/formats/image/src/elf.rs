@@ -105,8 +105,8 @@ impl<'data> ImageView<'data> for ElfImage<'data> {
         self.file.endian()
     }
 
-    fn symbol_prefix(&self) -> &'static [u8] {
-        b""
+    fn symbol_prefix(&self) -> &'static str {
+        ""
     }
 
     fn sections(&self) -> &[Section<'data>] {
@@ -284,8 +284,8 @@ impl<'data> ImageView<'data> for ElfObject<'data> {
         self.file.endian()
     }
 
-    fn symbol_prefix(&self) -> &'static [u8] {
-        b""
+    fn symbol_prefix(&self) -> &'static str {
+        ""
     }
 
     fn sections(&self) -> &[Section<'data>] {

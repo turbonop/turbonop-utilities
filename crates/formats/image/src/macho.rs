@@ -92,8 +92,8 @@ impl<'data> ImageView<'data> for MachOImage<'data> {
         self.file.endian()
     }
 
-    fn symbol_prefix(&self) -> &'static [u8] {
-        b"_"
+    fn symbol_prefix(&self) -> &'static str {
+        "_"
     }
 
     fn sections(&self) -> &[Section<'data>] {
@@ -288,8 +288,8 @@ impl<'data> ImageView<'data> for MachOObject<'data> {
         self.file.endian()
     }
 
-    fn symbol_prefix(&self) -> &'static [u8] {
-        b"_"
+    fn symbol_prefix(&self) -> &'static str {
+        "_"
     }
 
     fn sections(&self) -> &[Section<'data>] {

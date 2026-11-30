@@ -56,7 +56,7 @@ pub trait ImageView<'data> {
     /// What its symbol table puts before a C name (`f` is `_f`): Mach-O's
     /// `_`; nothing elsewhere. (A 32-bit x86 COFF name's `_` is a
     /// decoration of its calling convention, which its demangler reads.)
-    fn symbol_prefix(&self) -> &'static [u8];
+    fn symbol_prefix(&self) -> &'static str;
 
     // ------------------------------------------------------- Sections
 

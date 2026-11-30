@@ -85,14 +85,20 @@ pub fn assembly(
         let Ok(map) = Mmap::open_named(Path::new(&file)) else {
             continue;
         };
-        let same = Image::parse(map.as_slice()).is_ok_and(|image| {
-            image.pe().map(|pe| *pe.optional_header()).is_none_or(|h| {
-                (img.size == 0 || u64::from(h.size_of_image()) == img.size)
-                    && (img.time_date_stamp == 0
-                        || image.pe().is_some_and(|pe| {
-                            pe.file_header().time_date_stamp.get() == img.time_date_stamp
-                        }))
-            })
+        // (A PE image is the one the trace saw by its size and time stamp.)
+        let same = Image::parse(map.as_slice()).is_ok_and(|image| match image.code_id() {
+            Some(turbonop_image::CodeId::Pe {
+                time_date_stamp,
+                size_of_image,
+                ..
+            }) => {
+                (img.size == 0 || u64::from(size_of_image) == img.size)
+                    && (img.time_date_stamp == 0 || time_date_stamp == img.time_date_stamp)
+            }
+            // (Others' identities aren't the trace's.)
+            Some(turbonop_image::CodeId::BuildId(_) | turbonop_image::CodeId::Uuid(_)) | None => {
+                true
+            }
         });
         if same {
             found = Some(map);

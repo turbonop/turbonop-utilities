@@ -377,7 +377,7 @@ fn frames_at(m: &mut Module<'_>, at: Address, ret: bool, demangler: &mut Demangl
             let name = if f.function.is_empty() {
                 "??".to_string()
             } else if f.decorated {
-                demangler.name(&f.function, m.image.macho().is_some())
+                demangler.name(&f.function, m.image.symbol_prefix())
             } else {
                 f.function.clone()
             };
@@ -453,10 +453,11 @@ struct Demangler(turbonop_demangle::Demangler);
 
 impl Demangler {
     /// `name` demangled: a Microsoft C++ name's qualified name, another's
-    /// in full; a C name as is (a Mach-O one without its leading `_`).
-    fn name(&mut self, name: &str, macho: bool) -> String {
+    /// in full; a C name as is, without `c_prefix` (its image's
+    /// `symbol_prefix`: a Mach-O one's leading `_`).
+    fn name(&mut self, name: &str, c_prefix: &str) -> String {
         self.0
-            .source_name(name, turbonop_demangle::msvc::flags::NAME_ONLY, macho)
+            .source_name(name, turbonop_demangle::msvc::flags::NAME_ONLY, c_prefix)
     }
 }
 

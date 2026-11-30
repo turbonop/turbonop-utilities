@@ -12,7 +12,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use turbonop_image::Image;
+use turbonop_image::{CodeId, Image, ImageView};
 use turbonop_mmap::Mmap;
 
 pub use crate::server::ImageKey;
@@ -62,26 +62,31 @@ impl ImageKey {
         }
         let image = Image::parse(data).ok()?;
         let all = 0..data.len();
-        match self {
-            ImageKey::Pe {
-                time_date_stamp,
-                size_of_image,
-                ..
-            } => {
-                let pe = image.pe()?;
-                let stamp = pe.file_header().time_date_stamp.get();
-                let size = pe.optional_header().size_of_image();
-                (stamp == *time_date_stamp && size == *size_of_image).then_some(all)
+        let same = match (self, image.code_id()?) {
+            (
+                ImageKey::Pe {
+                    time_date_stamp,
+                    size_of_image,
+                    ..
+                },
+                CodeId::Pe {
+                    time_date_stamp: stamp,
+                    size_of_image: size,
+                    ..
+                },
+            ) => stamp == *time_date_stamp && size == *size_of_image,
+            // (Older Breakpad recorded a build ID's first 16 bytes.)
+            (ImageKey::BuildId { build_id, .. }, CodeId::BuildId(id)) => {
+                id == build_id.as_slice()
+                    || (build_id.len() == 16 && id.len() > 16 && id.starts_with(build_id))
             }
-            ImageKey::BuildId { build_id, .. } => {
-                let id = image.elf()?.build_id()?;
-                // (Older Breakpad recorded a build ID's first 16 bytes.)
-                let same = id == build_id.as_slice()
-                    || (build_id.len() == 16 && id.len() > 16 && id.starts_with(build_id));
-                same.then_some(all)
-            }
-            ImageKey::Uuid { uuid, .. } => (image.macho()?.uuid() == Some(*uuid)).then_some(all),
-        }
+            (ImageKey::Uuid { uuid, .. }, CodeId::Uuid(id)) => id == *uuid,
+            (
+                ImageKey::Pe { .. } | ImageKey::BuildId { .. } | ImageKey::Uuid { .. },
+                CodeId::Pe { .. } | CodeId::BuildId(_) | CodeId::Uuid(_),
+            ) => false,
+        };
+        same.then_some(all)
     }
 }
 

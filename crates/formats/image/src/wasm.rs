@@ -490,8 +490,8 @@ impl<'data> ImageView<'data> for WasmModule<'data> {
         Endian::Little
     }
 
-    fn symbol_prefix(&self) -> &'static [u8] {
-        b""
+    fn symbol_prefix(&self) -> &'static str {
+        ""
     }
 
     fn sections(&self) -> &[Section<'data>] {

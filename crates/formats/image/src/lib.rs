@@ -407,7 +407,7 @@ impl<'data> ImageView<'data> for Image<'data> {
         dispatch!(self, v => v.endian())
     }
 
-    fn symbol_prefix(&self) -> &'static [u8] {
+    fn symbol_prefix(&self) -> &'static str {
         dispatch!(self, v => v.symbol_prefix())
     }
 

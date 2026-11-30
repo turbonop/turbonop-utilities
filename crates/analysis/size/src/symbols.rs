@@ -452,7 +452,7 @@ fn with_image_symbols(image: &Image<'_>, model: &Model, mut symbols: Vec<Symbol>
         // (A few back: symbols inside others.)
         covered[..i].iter().rev().take(8).any(|&(_, e)| e > start)
     };
-    let macho = image.macho().is_some();
+    let c_prefix = image.symbol_prefix();
     let mut demangler = turbonop_demangle::Demangler::new();
     let mut seen: HashSet<u64> = HashSet::default();
     let mut extra = Vec::new();
@@ -482,7 +482,7 @@ fn with_image_symbols(image: &Image<'_>, model: &Model, mut symbols: Vec<Symbol>
             name: demangler.source_name(
                 &String::from_utf8_lossy(s.name),
                 turbonop_demangle::msvc::flags::NO_PTR64,
-                macho,
+                c_prefix,
             ),
             compiland: None,
             file_static: false,

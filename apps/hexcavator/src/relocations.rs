@@ -185,10 +185,10 @@ pub(crate) fn demangled(
     mut symbols: Vec<(u64, u64, String)>,
     image: &turbonop_image::Image<'_>,
 ) -> Vec<(u64, u64, String)> {
-    let macho = image.macho().is_some();
+    let c_prefix = image.symbol_prefix();
     let mut d = turbonop_demangle::Demangler::new();
     for s in &mut symbols {
-        s.2 = d.source_name(&s.2, turbonop_demangle::msvc::flags::NO_PTR64, macho);
+        s.2 = d.source_name(&s.2, turbonop_demangle::msvc::flags::NO_PTR64, c_prefix);
     }
     symbols
 }

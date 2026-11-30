@@ -463,7 +463,8 @@ pub(crate) fn sections<'data>(m: &MachO<'data>) -> Vec<Section<'data>> {
             Section {
                 index: s.index,
                 name: s.sectname,
-                segment: segname,
+                // (The section's own: an object's one segment has no name.)
+                segment: s.segname,
                 addr: s.addr,
                 vm_size: s.size,
                 file_offset: u64::from(s.offset),

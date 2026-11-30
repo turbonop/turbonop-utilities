@@ -387,3 +387,17 @@ fn wasm_data_in_linear_memory() {
     assert_eq!(image.shown_address(0x40), 0x40);
     assert_eq!(0x100bc_u64.wrapping_sub(image.pointer_base()), counter.addr);
 }
+
+#[test]
+fn macho_object_sections_name_their_segments() {
+    use turbonop_image::ImageView;
+    let data = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../testdata/bitcode/embed-macho.o"),
+    )
+    .unwrap();
+    let image = Image::parse(&data).unwrap();
+    assert_eq!(image.kind(), Kind::Object);
+    // (An object's one segment is unnamed; its sections say theirs.)
+    assert!(image.sections().iter().all(|s| !s.segment.is_empty()));
+}

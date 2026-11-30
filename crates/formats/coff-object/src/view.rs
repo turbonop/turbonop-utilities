@@ -53,40 +53,11 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
     }
 
     fn symbols(&self) -> impl Iterator<Item = ObjectSymbol<'data>> {
-        let table = ObjectFile::symbols(self).ok().flatten();
-        table.into_iter().flat_map(|table| {
-            // (The primary records, past their auxiliary ones: the table's
-            // own iter, holding the table itself.)
-            let mut next = 0;
-            core::iter::from_fn(move || {
-                let s = table.get(next)?;
-                next += 1 + s.aux_count();
-                Some(s)
-            })
-            .map(move |s| {
-                // (A weak external's record: its default's index, and how
-                // to search.)
-                let weak = (s.storage_class == StorageClass::WEAK_EXTERNAL)
-                    .then(|| s.aux().next())
-                    .flatten()
-                    .and_then(|a| {
-                        let tag = u32::from_le_bytes(a.get(..4)?.try_into().ok()?);
-                        let search = u32::from_le_bytes(a.get(4..8)?.try_into().ok()?);
-                        Some((tag, search))
-                    })
-                    .map(|(tag, search)| weak_external(index(tag), search));
-                symbol(
-                    s.index,
-                    table.name(&s).unwrap_or_default(),
-                    s.storage_class,
-                    s.section,
-                    s.value,
-                    s.kind,
-                    s.section_definition().is_some(),
-                    weak,
-                )
-            })
-        })
+        file_symbols(self, false)
+    }
+
+    fn external_symbols(&self) -> impl Iterator<Item = ObjectSymbol<'data>> {
+        file_symbols(self, true)
     }
 
     fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation> {
@@ -436,4 +407,54 @@ fn section_number(n: usize) -> SectionIndex {
 /// A table index, as an index.
 fn index(i: u32) -> usize {
     usize::try_from(i).unwrap_or(usize::MAX)
+}
+
+/// The view's symbols of `file`: every one, or (`external`) those of the
+/// external and weak external storage classes alone, the others' names not
+/// read.
+fn file_symbols<'data>(
+    file: &ObjectFile<'data>,
+    external: bool,
+) -> impl Iterator<Item = ObjectSymbol<'data>> + use<'data> {
+    let table = ObjectFile::symbols(file).ok().flatten();
+    table.into_iter().flat_map(move |table| {
+        // (The primary records, past their auxiliary ones: the table's
+        // own iter, holding the table itself.)
+        let mut next = 0;
+        core::iter::from_fn(move || {
+            let s = table.get(next)?;
+            next += 1 + s.aux_count();
+            Some(s)
+        })
+        .filter(move |s| {
+            !external
+                || matches!(
+                    s.storage_class,
+                    StorageClass::EXTERNAL | StorageClass::WEAK_EXTERNAL
+                )
+        })
+        .map(move |s| {
+            // (A weak external's record: its default's index, and how
+            // to search.)
+            let weak = (s.storage_class == StorageClass::WEAK_EXTERNAL)
+                .then(|| s.aux().next())
+                .flatten()
+                .and_then(|a| {
+                    let tag = u32::from_le_bytes(a.get(..4)?.try_into().ok()?);
+                    let search = u32::from_le_bytes(a.get(4..8)?.try_into().ok()?);
+                    Some((tag, search))
+                })
+                .map(|(tag, search)| weak_external(index(tag), search));
+            symbol(
+                s.index,
+                table.name(&s).unwrap_or_default(),
+                s.storage_class,
+                s.section,
+                s.value,
+                s.kind,
+                s.section_definition().is_some(),
+                weak,
+            )
+        })
+    })
 }

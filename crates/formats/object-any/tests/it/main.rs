@@ -51,6 +51,14 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
         assert!(s.alignment.is_power_of_two(), "{name}");
     }
     let symbols: Vec<_> = object.symbols().collect();
+    // The external ones: the others but the locals.
+    let external: Vec<_> = object.external_symbols().collect();
+    let nonlocal: Vec<_> = symbols
+        .iter()
+        .filter(|s| s.binding != Binding::Local)
+        .copied()
+        .collect();
+    assert_eq!(external, nonlocal, "{}", path.display());
     // Against the formats' own readers: every symbol, in order.
     match &object {
         AnyObject::Coff(o) => {

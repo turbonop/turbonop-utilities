@@ -362,6 +362,15 @@ pub trait ObjectView<'data> {
     /// ELF's null symbol aside).
     fn symbols(&self) -> impl Iterator<Item = ObjectSymbol<'data>>;
 
+    /// Its symbols seen beyond it (every binding but
+    /// [`Binding::Local`]), in their table's order: what other objects link
+    /// with, and what archivers' indexes list (but GNU `ar`'s local ELF
+    /// commons). A format whose reader resolves names on demand (COFF's)
+    /// doesn't read the locals' names.
+    fn external_symbols(&self) -> impl Iterator<Item = ObjectSymbol<'data>> {
+        self.symbols().filter(|s| s.binding != Binding::Local)
+    }
+
     /// The relocations of the section numbered `section`, in their table's
     /// order (none if there is no such section).
     fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation>;

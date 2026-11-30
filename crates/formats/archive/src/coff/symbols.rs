@@ -150,7 +150,8 @@ pub fn object_symbols<'d, O: ObjectView<'d>>(
     ec_archive: bool,
 ) -> Result<MemberSymbols<'d>, SymbolsError> {
     let mut symbols = Vec::new();
-    for s in object.symbols() {
+    // (Neither tool lists a local symbol.)
+    for s in object.external_symbols() {
         if lists(tool, &s)? {
             symbols.push(MemberSymbol {
                 name: Cow::Borrowed(s.name),

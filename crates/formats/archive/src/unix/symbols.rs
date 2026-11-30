@@ -169,13 +169,24 @@ pub fn object_symbols<'d, O: ObjectView<'d>>(
         (ObjectFormat::Coff | ObjectFormat::Elf | ObjectFormat::MachO, Archiver::LlvmAr)
         | (ObjectFormat::Bitcode, Archiver::GnuAr | Archiver::LlvmAr) => {}
     }
-    Ok(MemberSymbols {
-        object: true,
-        symbols: object
+    let name = |s: ObjectSymbol<'d>| Cow::Borrowed(s.name);
+    // (Only GNU ar lists a local symbol: an ELF common.)
+    let symbols = if (format, archiver) == (ObjectFormat::Elf, Archiver::GnuAr) {
+        object
             .symbols()
             .filter(|s| lists(archiver, format, s))
-            .map(|s| Cow::Borrowed(s.name))
-            .collect(),
+            .map(name)
+            .collect()
+    } else {
+        object
+            .external_symbols()
+            .filter(|s| lists(archiver, format, s))
+            .map(name)
+            .collect()
+    };
+    Ok(MemberSymbols {
+        object: true,
+        symbols,
     })
 }
 

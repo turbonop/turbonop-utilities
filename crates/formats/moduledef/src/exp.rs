@@ -689,6 +689,10 @@ impl ExportFile<'_> {
 /// fits the symbol's 8 bytes (measured: `EXP+#Ren`). The writer stores
 /// each use, and short names in place, so the table is made again.
 fn thunk_names_in_table(mut b: Vec<u8>) -> Vec<u8> {
+    // (Nothing to do in what a writer refused, which is empty.)
+    if b.len() < 20 {
+        return b;
+    }
     let get = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
     let (table, n) = (get(&b, 8) as usize, get(&b, 12) as usize);
     let strings = table + 18 * n;

@@ -199,7 +199,10 @@ impl<'data> Object<'data> {
     /// Raw auxiliary records are converted too: each of a regular object's
     /// gets 2 zero bytes at its end (as every known record's big-obj form
     /// has), and each of a big-obj object's loses its last 2, which must be
-    /// zero. Fails, changing nothing, if one isn't, or if the object has a
+    /// zero; but a section definition's (as a typed one is: its big-obj
+    /// form's `HighNumber`, bytes 16 and 17, 0 in the regular form, and
+    /// the regular form's last 2 bytes after it). Fails, changing nothing,
+    /// if a byte to drop isn't zero, or if the object has a
     /// header field the format lacks (a big-obj header has no
     /// characteristics or optional header).
     pub fn set_format(&mut self, format: Format) -> turbonop_core::Result<()> {
@@ -215,7 +218,15 @@ impl<'data> Object<'data> {
         }
         let from = self.format.record_size();
         let to = format.record_size();
+        // A section definition's record the model didn't type (its
+        // associated section unread) moves as a typed one does: the
+        // big-obj form's `HighNumber` (bytes 16 and 17, which must be zero
+        // to leave) before the bytes a regular record has there.
+        let definition = |s: &Symbol<'_>, bytes: &[u8]| {
+            bytes.len() == from && crate::auxiliary::is_section_definition_symbol(s)
+        };
         let lossy = self.symbols.iter().any(|s| match &s.aux {
+            Aux::Raw(bytes) if to < from && definition(s, bytes) => bytes[16..18] != [0, 0],
             Aux::Raw(bytes) => {
                 to < from && bytes.chunks(from).any(|r| r[to..].iter().any(|&b| b != 0))
             }
@@ -225,12 +236,23 @@ impl<'data> Object<'data> {
             return unsupported("a raw auxiliary record's last 2 bytes aren't zero");
         }
         for s in &mut self.symbols {
+            let section_definition = matches!(&s.aux, Aux::Raw(b) if definition(s, b));
             if let Aux::Raw(bytes) = &mut s.aux {
                 let mut converted = alloc::vec::Vec::with_capacity(bytes.len() / from * to);
-                for record in bytes.chunks(from) {
-                    let keep = record.len().min(to);
-                    converted.extend_from_slice(&record[..keep]);
-                    converted.resize(converted.len() + to - keep, 0);
+                if section_definition {
+                    converted.extend_from_slice(&bytes[..16]);
+                    if to > from {
+                        converted.extend_from_slice(&[0, 0]);
+                        converted.extend_from_slice(&bytes[16..18]);
+                    } else {
+                        converted.extend_from_slice(&bytes[18..20]);
+                    }
+                } else {
+                    for record in bytes.chunks(from) {
+                        let keep = record.len().min(to);
+                        converted.extend_from_slice(&record[..keep]);
+                        converted.resize(converted.len() + to - keep, 0);
+                    }
                 }
                 *bytes = Cow::Owned(converted);
             }

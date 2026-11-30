@@ -45,8 +45,12 @@ pub fn brepro_stamp(member: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([d[0], d[1], d[2], d[3]]) | 0xC000_0000
 }
 
-/// Sets the time stamp at `at` in `member` to `stamp`.
+/// Sets the time stamp at `at` in `member` to `stamp` (none in a member
+/// too short to hold one: one a writer refused, which is empty).
 pub fn set_stamp(member: &mut [u8], at: usize, stamp: Stamp) {
+    if member.len() < at + 4 {
+        return;
+    }
     let v = match stamp {
         Stamp::Time(t) => t,
         Stamp::Brepro => brepro_stamp(member, at),
@@ -257,7 +261,7 @@ impl Descriptors<'_> {
             ),
         ]);
         let mut bytes = write(&o);
-        if lib {
+        if lib && bytes.len() >= 20 + 40 * (first_section as usize + 2) {
             // lib.exe gives .idata$6 (no relocations) .idata$2's pointer
             // to its relocations; the writer's fresh layout gives it 0.
             let header = |n: usize| 20 + 40 * n;

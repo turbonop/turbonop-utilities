@@ -937,7 +937,7 @@ impl<'d> MachO<'d> {
     pub fn relocations(&self, section: &Section<'_>) -> Vec<Relocation> {
         let mut out = Vec::new();
         let cpu = self.header.cputype;
-        let scatters = cpu != CpuType::X86_64 && cpu != CpuType::ARM64;
+        let scatters = cpu.scatters();
         let big = self.header.endian == Endian::Big;
         for i in 0..u64::from(section.nreloc) {
             let at = u64::from(section.reloff) + i * size_of::<raw::RelocationInfo>() as u64;

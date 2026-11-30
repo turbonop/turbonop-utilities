@@ -49,6 +49,14 @@ impl CpuType {
     pub const POWERPC64: CpuType = CpuType(0x0100_0012);
     pub const RISCV: CpuType = CpuType(24);
 
+    /// Whether a relocation entry with `R_SCATTERED` set in its first
+    /// word is a scattered one: on every CPU but x86-64, as LLVM's
+    /// `MachOObjectFile::isRelocationScattered` has it (x86-64's addresses
+    /// may use the bit).
+    pub fn scatters(self) -> bool {
+        self != CpuType::X86_64
+    }
+
     /// The instruction set it runs.
     pub const fn arch(self) -> Arch {
         match self {

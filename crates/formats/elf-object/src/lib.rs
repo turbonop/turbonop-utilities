@@ -207,7 +207,8 @@ pub struct Group {
 pub enum Data<'a> {
     /// Bytes (any type the model doesn't decode, and string tables).
     Bytes(Cow<'a, [u8]>),
-    /// `SHT_NOBITS`: a size and no bytes.
+    /// `SHT_NOBITS` (and an inactive section, `SHT_NULL`): a size and no
+    /// bytes.
     NoBits,
     /// `SHT_SYMTAB` (or `SHT_DYNSYM`): the symbols, index 0 included.
     Symbols(Vec<Symbol<'a>>),
@@ -235,8 +236,8 @@ pub struct Section<'a> {
     pub info: u32,
     pub addralign: u64,
     pub entsize: u64,
-    /// The size of `SHT_NOBITS` (and of section 0, which holds an extended
-    /// section count); others' sizes are their contents'.
+    /// The size of `SHT_NOBITS` and `SHT_NULL` sections (section 0's holds
+    /// an extended section count); others' sizes are their contents'.
     pub nobits_size: u64,
     pub data: Data<'a>,
 }

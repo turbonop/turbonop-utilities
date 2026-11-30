@@ -155,10 +155,18 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
         o.symbols.iter().map(move |s| {
             let table_index = at;
             at += 1 + s.aux.count(stride);
+            // (A weak external's record: typed, or the raw records of one
+            // the model didn't type, its first read as one, as in place.)
             let weak = match &s.aux {
-                Aux::WeakExternal(w) if s.storage_class == StorageClass::WEAK_EXTERNAL => {
+                _ if s.storage_class != StorageClass::WEAK_EXTERNAL => None,
+                Aux::WeakExternal(w) => {
                     let tag = indices.get(w.tag.index()).map_or(usize::MAX, |&i| index(i));
                     Some(weak_external(tag, w.search))
+                }
+                Aux::Raw(a) if a.len() >= 8 => {
+                    let u32_at =
+                        |o: usize| u32::from_le_bytes([a[o], a[o + 1], a[o + 2], a[o + 3]]);
+                    Some(weak_external(index(u32_at(0)), u32_at(4)))
                 }
                 _ => None,
             };
@@ -169,7 +177,7 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
                 s.section.raw(),
                 s.value,
                 s.kind,
-                matches!(s.aux, Aux::Section(_)),
+                definition(s, o.format).is_some(),
                 weak,
             )
         })
@@ -214,11 +222,8 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
             if i > n {
                 continue;
             }
-            match &s.aux {
-                Aux::Section(d) if definitions[i].is_none() => {
-                    let number = d.number.map_or(0, crate::SectionId::number);
-                    definitions[i] = Some((d.selection, number));
-                }
+            match definition(s, o.format) {
+                Some(d) if definitions[i].is_none() => definitions[i] = Some(d),
                 _ if definitions[i].is_some() && comdat_symbols[i].is_none() => {
                     comdat_symbols[i] = Some(s.name.as_bytes());
                 }
@@ -233,6 +238,30 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
         groups(n, &definitions, comdat, |i| {
             comdat_symbols[i].unwrap_or_default()
         })
+    }
+}
+
+/// A model's symbol's section definition, as the view has one (and
+/// `turbonop_coff::CoffSymbol::section_definition` reads one in place): a
+/// static symbol of value 0 in a section, with an auxiliary record (a
+/// typed definition, or the raw records of one the model didn't type: its
+/// first record read as one). Its selection and associated section's
+/// number.
+fn definition(s: &crate::Symbol<'_>, format: crate::Format) -> Option<(ComdatSelection, u32)> {
+    if s.storage_class != StorageClass::STATIC || s.value != 0 || s.section.raw() <= 0 {
+        return None;
+    }
+    match &s.aux {
+        Aux::Section(d) => Some((d.selection, d.number.map_or(0, crate::SectionId::number))),
+        Aux::Raw(a) if a.len() >= 18 => {
+            let u16_at = |o: usize| u32::from(u16::from_le_bytes([a[o], a[o + 1]]));
+            let high = match format {
+                crate::Format::BigObj => u16_at(16) << 16,
+                crate::Format::Regular => 0,
+            };
+            Some((ComdatSelection(a[14]), u16_at(12) | high))
+        }
+        _ => None,
     }
 }
 
@@ -351,13 +380,19 @@ fn symbol(
 /// The section at index `i` (from 0) of `coff`'s table, its header `h`.
 fn section<'data>(coff: &Coff<'data>, i: usize, h: &'data SectionHeader) -> ObjectSection<'data> {
     let c = h.characteristics.get();
-    let zero_fill = c & sc::CNT_UNINITIALIZED_DATA != 0 || h.pointer_to_raw_data.get() == 0;
+    // (Contents wherever the file has them, as the model reads them: an
+    // uninitialized-data section's too, if it has a data pointer.)
+    let contents = (h.pointer_to_raw_data.get() != 0).then(|| {
+        let at = u64::from(h.pointer_to_raw_data.get());
+        turbonop_core::bytes_at(coff.data(), at, u64::from(h.size_of_raw_data.get()))
+            .unwrap_or_default()
+    });
     section_of(
         i,
         coff.section_name(h),
         c,
         h.size_of_raw_data.get(),
-        (!zero_fill).then(|| coff.section_data(h)),
+        contents,
     )
 }
 

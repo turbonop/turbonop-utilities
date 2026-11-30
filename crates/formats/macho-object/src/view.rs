@@ -90,7 +90,9 @@ impl<'data> ObjectFile<'data> {
             s.flags,
             s.size,
             s.align,
-            (!zero_fill && s.offset != 0).then(|| self.section_data(s)),
+            // (Contents where the file has them, as the model reads them: an
+            // empty section's offset may be 0.)
+            (!zero_fill && (s.offset != 0 || s.size != 0)).then(|| self.section_data(s)),
         )
     }
 }

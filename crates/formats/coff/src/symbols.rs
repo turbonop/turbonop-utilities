@@ -4,7 +4,7 @@
 //! (`IMAGE_SYMBOL_EX`, with a 32-bit section number); auxiliary records are
 //! the same size as the symbols they follow.
 
-use turbonop_core::{U32Le, bytes_at, cstr_at, read_at};
+use turbonop_core::{U32Le, bytes_at, read_at};
 
 use crate::{ComdatSelection, StorageClass};
 
@@ -32,12 +32,17 @@ impl<'data> StringTable<'data> {
         Self { data }
     }
 
-    /// The NUL-terminated string at `offset`.
+    /// The string at `offset`: to its NUL, or to the table's end (a
+    /// damaged table's last string, as the object model reads it).
     pub fn get(&self, offset: u32) -> Option<&'data [u8]> {
         if offset < 4 {
             return None;
         }
-        cstr_at(self.data, u64::from(offset)).ok()
+        let rest = self.data.get(usize::try_from(offset).ok()?..)?;
+        if rest.is_empty() {
+            return None;
+        }
+        Some(&rest[..turbonop_core::find_nul(rest).unwrap_or(rest.len())])
     }
 
     pub fn is_empty(&self) -> bool {
@@ -108,7 +113,14 @@ impl<'data> CoffSymbol<'data> {
             relocations: u16_at(4),
             line_numbers: u16_at(6),
             checksum: u32_at(8),
-            number: u32::from(u16_at(12)) | (u32::from(u16_at(16)) << 16),
+            // (`HighNumber` is a big-obj record's alone: a regular one's
+            // bytes there are unused.)
+            number: u32::from(u16_at(12))
+                | if self.stride == 20 {
+                    u32::from(u16_at(16)) << 16
+                } else {
+                    0
+                },
             selection: ComdatSelection(a[14]),
         })
     }
@@ -174,7 +186,14 @@ impl<'data> SymbolTable<'data> {
         let section = if s == 20 {
             i32::from_le_bytes([r[12], r[13], r[14], r[15]])
         } else {
-            i32::from(i16::from_le_bytes([r[12], r[13]]))
+            // (Up to 65,279, a section's; above, the reserved numbers,
+            // negative: as the object model and LLVM read them.)
+            let n = u16::from_le_bytes([r[12], r[13]]);
+            if n <= 0xFEFF {
+                i32::from(n)
+            } else {
+                i32::from(n.cast_signed())
+            }
         };
         let tail = s - 4; // kind (2), storage class, aux count
         let aux_count = usize::from(r[tail + 3]);

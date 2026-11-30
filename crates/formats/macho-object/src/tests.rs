@@ -329,23 +329,30 @@ fn relocations_encode_both_ways() {
     ];
     for endian in [Endian::Little, Endian::Big] {
         for r in samples {
-            let (w0, w1) = write::encode_relocation(&r, endian).unwrap();
-            assert_eq!(read::decode_relocation(w0, w1, endian), r);
+            let (w0, w1) = write::encode_relocation(&r, endian, true).unwrap();
+            assert_eq!(read::decode_relocation(w0, w1, endian, true), r);
         }
     }
     // Little-endian plain: symbolnum low 24 bits, then pcrel, length,
     // extern, type.
-    let (_, w1) = write::encode_relocation(&samples[0], Endian::Little).unwrap();
+    let (_, w1) = write::encode_relocation(&samples[0], Endian::Little, true).unwrap();
     assert_eq!(w1, 0xFEAB_CDEF);
-    let (_, w1) = write::encode_relocation(&samples[0], Endian::Big).unwrap();
+    let (_, w1) = write::encode_relocation(&samples[0], Endian::Big, true).unwrap();
     assert_eq!(w1, 0xABCD_EF7F);
     assert!(
         write::encode_relocation(
             &Relocation::plain(0x8000_0000, 0, false, 0, 2),
-            Endian::Little
+            Endian::Little,
+            true
         )
         .is_err()
     );
+    // x86-64's entries are never scattered (LLVM's rule): its addresses
+    // may use the top bit, and a scattered entry can't be written.
+    let high = Relocation::plain(0x8000_0010, 3, true, 0, 2);
+    let (w0, w1) = write::encode_relocation(&high, Endian::Little, false).unwrap();
+    assert_eq!(read::decode_relocation(w0, w1, Endian::Little, false), high);
+    assert!(write::encode_relocation(&samples[2], Endian::Little, false).is_err());
 }
 
 #[test]

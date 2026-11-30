@@ -54,7 +54,7 @@ impl Fields<'_> {
 }
 
 /// The NUL-terminated string at `at` in `table` (to its end if none).
-fn string(table: &[u8], at: u32) -> Option<&[u8]> {
+pub(crate) fn string(table: &[u8], at: u32) -> Option<&[u8]> {
     let rest = table.get(at as usize..)?;
     let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
     Some(&rest[..end])
@@ -188,6 +188,11 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
     } else {
         u32::from(shstrndx_raw)
     };
+    // (No sections at all, not even section 0: as without a section
+    // header table, which the model always has.)
+    if shnum == 0 {
+        return Err(unsupported(rest + 12, "no section headers"));
+    }
     if shnum > (data.len() as u64) / shentsize_std {
         return Err(bad_at(rest + 12, "section count"));
     }
@@ -236,8 +241,9 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
         };
         let bytes = contents(r)?;
         let data = match r.kind {
-            SectionType::NULL if i == 0 => Data::NoBits,
-            SectionType::NOBITS => Data::NoBits,
+            // (An inactive section, `SHT_NULL`, has no contents either,
+            // whatever its size says: section 0's holds an extended count.)
+            SectionType::NULL | SectionType::NOBITS => Data::NoBits,
             SectionType::SYMTAB | SectionType::DYNSYM
                 if r.entsize == symsize && r.size % symsize == 0 =>
             {

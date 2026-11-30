@@ -6,7 +6,8 @@
 //! one case at a time (a `.def` file each, as an error ends the file):
 //!
 //! **Lines and comments.** A file is lines (ending with `\n`, and a `\r`
-//! before it is dropped). `;` starts a comment to the end of the line,
+//! before it is dropped); a NUL ends its line, the rest ignored (measured:
+//! `  Ab\0 x @y` exports `Ab`, `LIBRARY fo\0o` names `fo.dll`). `;` starts a comment to the end of the line,
 //! even inside quotes (`"a;b"` is `"a`), but in `VERSION` (below). Words
 //! are separated by spaces and tabs. A line's first word is a statement
 //! if it is one of `NAME`, `LIBRARY`, `EXPORTS`, `SECTIONS`, `HEAPSIZE`,
@@ -547,6 +548,8 @@ pub fn parse(text: &[u8]) -> Result<ModuleDefinition<'_>, ParseError<'_>> {
     let mut mode = Mode::Top;
     for (i, raw) in text.split(|&b| b == b'\n').enumerate() {
         let line = i + 1;
+        // (A NUL ends the line: `lib.exe` reads what is before it.)
+        let raw = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
         let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
         let content = &raw[..raw.iter().position(|&b| b == b';').unwrap_or(raw.len())];
         let Some(first) = words(content).next() else {

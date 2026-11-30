@@ -44,7 +44,9 @@ Each tool is released on its own, with tags named for it
 | `crates/formats/elf-image` (`turbonop-elf-image`) | ELF images (executables, shared objects, core files): segments, the dynamic section, virtual address mapping, RELR, symbol versions and hash lookups, and core files' threads, registers, memory, and mapped files |
 | `crates/formats/elf-object` (`turbonop-elf-object`) | ELF relocatable objects: read in place (with the layout a linker would give their sections), and an editable model written back byte for byte, of either class and byte order (CREL included) |
 | `crates/formats/etl` (`turbonop-etl`) | Reader for Windows event trace log (ETL) files |
-| `crates/formats/image` (`turbonop-image`) | A format-independent view of executables and objects: architecture, sections, debug identity |
+| `crates/formats/image` (`turbonop-image`) | The common view of executables and objects (PE/COFF, ELF, Mach-O, WebAssembly), `ImageView`, and `Image`, any of them: architecture, sections and their contents, load layout, code and debug identity, symbols, imports, exports, libraries, initializers, unwind tables |
+| `crates/formats/object` (`turbonop-object`) | The common view of relocatable objects, `ObjectView`: sections, symbols, relocations, COMDAT groups, the machine; COFF's, ELF's, and Mach-O's object readers implement it |
+| `crates/formats/object-any` (`turbonop-object-any`) | `AnyObject`: a COFF, ELF, or Mach-O object, detected, on `turbonop-object`'s interface, and generic code run on it |
 | `crates/formats/linkerlog` (`turbonop-linkerlog`) | The MSVC linker's `/VERBOSE` output: why each library member was linked, what `/OPT:REF` discarded and `/OPT:ICF` folded |
 | `crates/formats/linkmap` (`turbonop-linkmap`) | Linker maps (MSVC `/MAP` so far): COFF groups, and every symbol with its object and library |
 | `crates/formats/lx` (`turbonop-lx`) | LE and LX (linear executable) files: VxDs, DOS extenders, and 32-bit OS/2 modules |

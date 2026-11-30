@@ -1,0 +1,30 @@
+[package]
+name = "turbonop-object-any"
+description = "Every relocatable object format on turbonop-object's interface, as one value: the object a file is (COFF, ELF, or Mach-O), detected, and generic code run on it (dispatched once per object)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-core.workspace = true
+turbonop-object.workspace = true
+turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
+turbonop-elf.workspace = true
+turbonop-elf-object.workspace = true
+turbonop-macho.workspace = true
+turbonop-macho-object.workspace = true
+
+# (No unit tests: their build of the crate would be wasted. The workspace's
+# tests check that a target marked so has none.)
+[lib]
+test = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

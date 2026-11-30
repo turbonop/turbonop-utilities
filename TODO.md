@@ -1377,9 +1377,11 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   weak-external technique, which failed in link.exe; with the alias
   technique the index doesn't change, so a link loads the same members
   whatever the first definer's side effects (the plan's "`--pull=relaxed`
-  on LLVM" has the measurements). If the experiment there holds,
-  `preserve` could fold those groups too (on LLVM's Debug build, 577,207
-  copies it keeps now).
+  on LLVM" has the measurements). Without the rule, on LLVM's Debug
+  build `compact` folds 99.8% of what `relaxed` does (the 577,207 copies
+  it keeps now, but for the budget's choices), every library passes the
+  self-check, and all 213 programs load the same members in the same
+  order. Decide whether to drop it (an experiment, not merged).
 - **The rest of phase 0 of [the plan](docs/turbolib.md).**
   - Whether incremental linking uses `.chks64`: neither linker checks it
     in a full link.

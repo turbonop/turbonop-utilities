@@ -4027,6 +4027,82 @@ Synthesized members are indexed for their anchors alone (under
   member, not with hand-made objects of the same shape. It isn't the
   members' order (synthesized members first or last changed nothing).
 
+#### `--pull=relaxed` on LLVM
+
+`relaxed` folds groups whatever their first definer, and puts the
+synthesized members first in the archive, indexed for every name they
+define: the index then names a synthesized member, not the member it named
+before, for each folded name. A link that loaded that member only for such
+a name no longer loads it, nor runs its initializers. Inline functions,
+templates, and the rest are COMDATs in every object that uses them, so
+a reference is most often resolved in the object that makes it; the
+exceptions (`extern template`, guard variables, templates' static data
+members, vftables, ...) are what this measures.
+
+- **What turbolib says.** Under `relaxed`, `stats` lists each member with
+  side effects of its own (or passed through, its side effects unread)
+  that synthesized members took index entries from, with the names
+  (`diagnose`: every name): `rewrite::Report::index_changes`. That is
+  every member whose loading can change by itself; a member without side
+  effects that isn't loaded any more can still keep others with them from
+  loading, through what it refers to, which only a link shows.
+- **What a link does.** `tools/turbolib/loads/loads.py` compares two
+  `/VERBOSE` logs of one link (link.exe's, or lld-link's `/verbose`) by
+  the original members each loaded (`turbolib<n>-*.obj` and
+  `turbolib-types-*.obj` left out) and their order (which orders C++
+  initializers across members), with why a member loads in one and not
+  the other (the symbol found, the inputs that referred to it); `ninja`
+  runs a CMake Ninja build's links both ways, `--fast` with `/DEBUG:NONE
+  /INCREMENTAL:NO /OPT:NOREF,NOICF` (loading comes first, and without
+  `/OPT:REF`'s discards the logs are small: `clang.exe`'s, 4.6 MB).
+
+**Measured (2026-11-30)** on the proof run's LLVM Debug `/Z7` PCH build
+(`build-base`: 289 libraries `lib.exe` made, 15,389,896,528 bytes;
+MSVC 14.52), each library folded again by itself with `compact` (and
+`stats diagnose`) and with `compact pull=relaxed`, then every link of the
+build (229 executables and DLLs: 127 in `bin`, 76 unit tests, 10 more)
+run against `lib.exe`'s libraries and against each fold, `loads.py ninja
+--fast`:
+
+| | `compact` (`preserve`) | `compact pull=relaxed` |
+|---|---|---|
+| libraries' bytes | 13,003,422,696 (15.5% saved) | 12,821,788,120 (16.7% saved) |
+| groups folded, copies removed | 344,739, 1,650,482 | 408,598, 1,947,571 |
+| copies kept for their first definer's side effects | 577,207 | 0 |
+| index entries taken by synthesized members | 0 | 408,598 names, from 1,328 members in 138 libraries |
+| ... from members with side effects | | 201 members, in 45 libraries (`LLVMCodeGen` 48, `LLVMTransformUtils` 18, `LLVMAnalysis` 10, `LLVMipo` 10, ...) |
+| link.exe: programs loading the same original members in the same order | 213 of 213 | 213 of 213 |
+| lld-link (the build's own, a Debug build): the same | | 213 of 213 (`clang.exe` 2,711 members, `lld.exe` 1,753) |
+
+So `relaxed` saves 181,634,576 bytes (173 MiB) more than `preserve`, 7.6%
+more saving (1.2% of the libraries). Every program links and loads the
+same original members, in the same order, against both: `clang.exe`
+(2,721 members), `lld.exe` (1,762), `opt.exe` (1,522), `llc.exe` (1,521),
+`llvm-objdump.exe` (658), `llvm-nm.exe` (637), and all the others. None of
+the 201 members whose index entries moved was loaded only for those names
+in any of LLVM's links. The 16 links that don't run in either form
+(`LNK1181`: an input this build tree doesn't have) are the fuzzers
+(`clang-fuzzer`, `clang-objc-fuzzer`, `mlir-*-fuzzer`), `tblgen-lsp-server`,
+`tblgen-to-irdl`, and the MLIR tools (`mlir-opt`, `mlir-translate`, ...).
+That proves it for these programs and this build, not for other code: a
+program whose only reference to a name with side-effect definers comes
+from a library (an `extern template` instantiation, a template's static
+data member defined in one object) would lose that member; `stats` under
+`relaxed` lists exactly the members for which that can happen, and
+`loads.py` shows whether it does.
+
+**An experiment: `preserve` without its side-effects rule.** The rule
+dates from the weak-external technique; with the alias technique the
+index is the original's, so a link loads a definer with side effects
+exactly as before. A turbolib with the rule removed (one line, not
+merged: `side_effects` false in `Decider::identical`) folded the same 289
+libraries with `compact` to 12,827,400,230 bytes (408,327 groups,
+1,940,727 copies: 99.8% of `relaxed`'s saving), every library passed the
+self-check (which checks under `preserve` that every name still loads the
+member it loaded), and all 213 programs loaded the same original members
+in the same order. That is evidence for removing the rule (TODO.md), but
+one build's.
+
 ### `--precomp`: shared types (phase 3)
 
 | Mode | Behavior |

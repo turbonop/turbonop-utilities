@@ -64,7 +64,7 @@ use turbonop_coff_object::ltcg::LtcgObject;
 use turbonop_object::{Binding, Definition, ObjectSymbol, ObjectView, WeakSearch};
 
 pub use crate::write::Tool;
-use crate::write::{MemberSymbol, MemberSymbols};
+use crate::write::{Contents, Index, MemberSymbol, MemberSymbols};
 
 /// Why a member's symbols weren't computed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +210,48 @@ pub fn lists(tool: Tool, symbol: &ObjectSymbol<'_>) -> Result<bool, SymbolsError
         }
         Binding::Local | Binding::Other(_) => false,
     })
+}
+
+impl<'a> Contents<'a> {
+    /// The index made again from its members' symbols, each member's given
+    /// in archive order, as `tool` builds it ([`Index::build`]), with an
+    /// `/<ECSYMBOLS>/` if the archive had one; the second linker member
+    /// lists the members in archive order.
+    pub fn set_index(&mut self, members: impl IntoIterator<Item = MemberSymbols<'a>>, tool: Tool) {
+        let ec = self.index.ec_symbols.is_some();
+        let members = members
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| (u32::try_from(i).unwrap_or(u32::MAX), s));
+        self.index = Index::build(members, tool, ec);
+    }
+
+    /// The index computed again from the members as `tool` lists their
+    /// symbols ([`member_symbols`]; a member that is no object, a resource
+    /// file, defines none), as after a member's data is replaced (a model
+    /// of it written again: see `turbonop_object_any::AnyModel`). An
+    /// import object's are as `lib /DEF` lists them ([`import_symbols`];
+    /// what `lib.exe` lists when it archives one again,
+    /// [`archived_import_symbols`], and an LTCG object's, are a caller's to
+    /// give [`set_index`](Self::set_index)).
+    ///
+    /// # Errors
+    ///
+    /// As [`member_symbols`]'s, but for members that are no objects, for
+    /// the first member that has one; the index is then as it was.
+    pub fn reindex(&mut self, tool: Tool) -> Result<(), SymbolsError> {
+        let ec = self.index.ec_symbols.is_some();
+        let members: Vec<MemberSymbols<'a>> = self
+            .members
+            .iter()
+            .map(|m| match member_symbols(m.data, tool, ec) {
+                Err(SymbolsError::NotAnObject) => Ok(MemberSymbols::default()),
+                other => other,
+            })
+            .collect::<Result<_, _>>()?;
+        self.set_index(members, tool);
+        Ok(())
+    }
 }
 
 fn concat<'a>(prefix: &[u8], name: &[u8]) -> Cow<'a, [u8]> {

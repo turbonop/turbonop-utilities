@@ -446,3 +446,34 @@ fn import_objects_of_every_kind() {
         );
     }
 }
+
+/// The index made again from the members (`Contents::reindex`) is the
+/// library's, for every library of objects alone in archive order (import
+/// libraries and LTCG objects aside, whose indexes need more than the
+/// members' views), written byte for byte as it was.
+#[test]
+fn reindexed_libraries_are_as_they_were() {
+    let mut seen = 0;
+    for (name, data) in libraries() {
+        let ar = Archive::parse(&data).unwrap();
+        let mut contents = Contents::read(&ar).unwrap();
+        let tool = match contents.style {
+            Some(Style::LlvmLib) => Tool::LlvmLib,
+            Some(Style::LibExe { .. } | Style::LibExeBrepro) | None => Tool::LibExe,
+        };
+        let plain = contents.index.member_list.is_none()
+            && contents.members.iter().all(|m| {
+                !ImportObject::is_import_object(m.data)
+                    && !turbonop_coff_object::ltcg::LtcgObject::is_ltcg(m.data)
+            });
+        if !plain || contents.reindex(tool).is_err() {
+            continue;
+        }
+        assert!(
+            contents.write(SizeLimit::FourGiB).unwrap() == data,
+            "{name}: reindexed differently"
+        );
+        seen += 1;
+    }
+    assert!(seen > 20, "{seen} libraries");
+}

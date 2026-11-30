@@ -1201,3 +1201,42 @@ fn contents_write_back() {
     }
     assert!(Contents::read(&Archive::parse(&data[..data.len() - 3]).unwrap()).is_err());
 }
+
+/// A member opened as a model, edited, written in its place, and the index
+/// made again from the members.
+#[test]
+fn members_edited_as_models() {
+    let a = simple(&["fa", "fb"]);
+    let objects: [(&[u8], &[u8]); 2] = [(b"a.o", &a), (b"t.txt", b"abc")];
+    for (archiver, dialect) in [
+        (GNU, Dialect::Gnu),
+        (LLVM, Dialect::Gnu),
+        (LLVM, Dialect::Darwin),
+    ] {
+        let data = archive(&objects, &Options::new(archiver, dialect));
+        let mut c = Contents::read(&Archive::parse(&data).unwrap()).unwrap();
+        // Unchanged, the index made again is the archive's.
+        c.reindex(archiver).unwrap();
+        assert_eq!(c.write(archiver).unwrap(), data, "{archiver:?} {dialect:?}");
+        // `fb` renamed in the model of `a.o`.
+        let turbonop_object_any::AnyModel::Elf(mut model) =
+            turbonop_object_any::AnyModel::parse(c.members[0].data).unwrap()
+        else {
+            panic!("not ELF");
+        };
+        for s in model.symbols_mut().unwrap() {
+            if &*s.name == b"fb" {
+                s.name = Cow::Borrowed(b"renamed");
+            }
+        }
+        let edited = model.write().unwrap();
+        c.members[0].data = &edited;
+        c.members[0].entry.size = edited.len() as u64;
+        c.reindex(archiver).unwrap();
+        let written = c.write(archiver).unwrap();
+        let back = Archive::parse(&written).unwrap();
+        let names: Vec<&[u8]> = back.symbols().iter().map(|s| s.name).collect();
+        assert_eq!(names, [&b"fa"[..], b"renamed"], "{archiver:?} {dialect:?}");
+        assert_eq!(back.files().next().unwrap().data, &edited[..]);
+    }
+}

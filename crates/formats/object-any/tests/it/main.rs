@@ -420,3 +420,30 @@ fn models_say_what_their_files_say() {
     }
     assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
 }
+
+#[test]
+fn models_dispatch_as_files_do() {
+    let mut seen = 0;
+    for path in objects() {
+        let data = std::fs::read(&path).unwrap();
+        let Ok(file) = AnyObject::parse(&data) else {
+            continue;
+        };
+        // (Bitcode has no model; nor has an object its model can't read.)
+        let Ok(model) = turbonop_object_any::AnyModel::parse(&data) else {
+            continue;
+        };
+        assert_eq!(
+            model.visit(CodeSections),
+            file.visit(CodeSections),
+            "{}",
+            path.display()
+        );
+        // Written again unchanged, the model's file reads the same.
+        let again = model.write().unwrap();
+        let reread = AnyObject::parse(&again).unwrap();
+        assert_eq!(reread.visit(CodeSections), file.visit(CodeSections));
+        seen += 1;
+    }
+    assert!(seen > 100, "{seen}");
+}

@@ -45,7 +45,7 @@ use turbonop_coff::Machine;
 use turbonop_object::{Binding, Definition, ObjectFormat, ObjectSymbol, ObjectView, SymbolKind};
 use turbonop_object_any::{AnyObject, FileFormat, file_format};
 
-use super::{Archiver, Dialect};
+use super::{Archiver, Contents, Dialect, IndexSymbol};
 
 /// What the index takes from a member.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,6 +177,49 @@ pub fn object_symbols<'d, O: ObjectView<'d>>(
             .map(|s| Cow::Borrowed(s.name))
             .collect(),
     })
+}
+
+impl<'a> Contents<'a> {
+    /// The index made again from its members' symbols, each member's given
+    /// in order (as [`member_symbols`] computes them: a caller may compute
+    /// them on every core, or from a model it edited); none if no member is
+    /// an object (F27). An archive written without an index stays so.
+    pub fn set_index(&mut self, members: impl IntoIterator<Item = MemberSymbols<'a>>) {
+        if !self.options.index {
+            return;
+        }
+        let mut objects = false;
+        let mut symbols = Vec::new();
+        for (i, m) in members.into_iter().enumerate() {
+            objects |= m.object;
+            let member = u32::try_from(i).unwrap_or(u32::MAX);
+            symbols.extend(
+                m.symbols
+                    .into_iter()
+                    .map(|name| IndexSymbol { name, member }),
+            );
+        }
+        self.symbols = objects.then_some(symbols);
+    }
+
+    /// The index computed again from the members as `archiver` lists their
+    /// symbols ([`member_symbols`], one member after another), as after a
+    /// member's data is replaced (a model of it written again: see
+    /// `turbonop_object_any::AnyModel`).
+    ///
+    /// # Errors
+    ///
+    /// As [`member_symbols`]'s, for the first member that has one; the
+    /// index is then as it was.
+    pub fn reindex(&mut self, archiver: Archiver) -> Result<(), SymbolError> {
+        let members: Vec<MemberSymbols<'a>> = self
+            .members
+            .iter()
+            .map(|m| member_symbols(m.data, archiver))
+            .collect::<Result<_, _>>()?;
+        self.set_index(members);
+        Ok(())
+    }
 }
 
 /// What a member is, as far as the tools tell members apart.

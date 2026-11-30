@@ -4,7 +4,8 @@
 //! read as one, [`AnyObject::parse_any`]), and generic code run on it
 //! ([`AnyObject::visit`]). [`file_format`] tells what a file is by its
 //! signature alone (the objects', and COFF's import and LTCG objects,
-//! WebAssembly modules).
+//! WebAssembly modules). [`AnyModel`] is an object read into its format's
+//! model, to be edited and written again, on the same view.
 //!
 //! A tool written over [`ObjectView`] (`fn index<O: ObjectView<'d>>(o: &O)
 //! ...`) is compiled once per format, with no dispatch per symbol; a caller
@@ -194,6 +195,67 @@ impl<'data> AnyObject<'data> {
     /// for each format, dispatched once.
     pub fn visit<V: Visit<'data>>(&self, v: V) -> V::Output {
         dispatch!(self, o => v.visit(o))
+    }
+}
+
+/// An object of any format here read into its format's model, which reads,
+/// modifies, and writes (COFF's, ELF's, and Mach-O's `Object`): an archive's
+/// member opened to be edited and written back in its place. Its view is
+/// the model's (`&Object` is an [`ObjectView`]): [`AnyModel::visit`] runs
+/// generic code on it, as [`AnyObject::visit`] does on a file read in
+/// place. (Bitcode has no model.)
+#[derive(Clone, Debug)]
+pub enum AnyModel<'data> {
+    /// A COFF object's.
+    Coff(turbonop_coff_object::Object<'data>),
+    /// A relocatable ELF object's.
+    Elf(turbonop_elf_object::Object<'data>),
+    /// A relocatable Mach-O object's.
+    MachO(turbonop_macho_object::Object<'data>),
+}
+
+impl<'data> AnyModel<'data> {
+    /// The model of the object `data` is (as [`AnyObject::parse`] tells
+    /// objects).
+    ///
+    /// # Errors
+    ///
+    /// If `data` is no object a model is made of (bitcode, an image, an
+    /// import or LTCG object), or the model can't read it.
+    pub fn parse(data: &'data [u8]) -> Result<Self> {
+        match AnyObject::parse(data)? {
+            AnyObject::Coff(_) => turbonop_coff_object::Object::parse(data).map(AnyModel::Coff),
+            AnyObject::Elf(_) => turbonop_elf_object::Object::parse(data).map(AnyModel::Elf),
+            AnyObject::MachO(_) => turbonop_macho_object::Object::parse(data).map(AnyModel::MachO),
+            AnyObject::Bitcode(_) => Err(Error::new(
+                ErrorKind::Unsupported,
+                0,
+                "bitcode, which has no model",
+            )),
+        }
+    }
+
+    /// The object, written.
+    ///
+    /// # Errors
+    ///
+    /// As its format's writer's.
+    pub fn write(&self) -> Result<Vec<u8>> {
+        match self {
+            AnyModel::Coff(o) => o.write(),
+            AnyModel::Elf(o) => o.write(),
+            AnyModel::MachO(o) => o.write(),
+        }
+    }
+
+    /// Runs `v` on the model's view: generic code, compiled once for each
+    /// format, dispatched once.
+    pub fn visit<'m, V: Visit<'m>>(&'m self, v: V) -> V::Output {
+        match self {
+            AnyModel::Coff(o) => v.visit(&o),
+            AnyModel::Elf(o) => v.visit(&o),
+            AnyModel::MachO(o) => v.visit(&o),
+        }
     }
 }
 

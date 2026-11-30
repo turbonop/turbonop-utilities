@@ -1026,14 +1026,13 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     `min-saving=4096` links them all. Left: link.exe's exact limits
     (incremental and not) on a synthetic library, and a guard that keeps
     a link's synthesized members well below them whatever the option.
-  - The proof run (the plan's "The proof run"): done on the laptop for
-    `check-llvm` and `check-lld` (the same tests in each outcome in all
-    three modes) and the debugger; on the 32-thread machine the three
-    builds, links and debugger are done. Left: `check-llvm`, `check-lld`
-    and the full `check-clang` for all three with the final turbolib
-    (`proof/run.ps1 -TurbolibFromMain ... -Build fold,fold-types -Fresh`),
-    compared; each library archived alone (`proof.py archive-times`) for
-    turbolib's time against lib.exe's on a quiet machine.
+  - The proof run (the plan's "The proof run"): done. With turbolib
+    `3079a7f6`, `fold=identical` and `compact`, `check-llvm`, `check-lld`
+    and the full `check-clang` have every test's outcome the same as
+    lib.exe's build. Left: each library archived alone
+    (`proof.py archive-times`) for turbolib's time against lib.exe's on a
+    quiet machine; the proof again on ARM64 and x86 builds, `/Zi`, and
+    clang-cl.
 - **Phase 2.4's open ends** (folded units' CodeView, done for x64 MSVC
   and clang-cl).
   - (Done: lld-link loaded members link.exe didn't, 2.8 MiB more code in

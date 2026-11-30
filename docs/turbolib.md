@@ -739,10 +739,41 @@ Debugging: `clang::Token::getKind` comes from `turbolib1498-....obj` of
 breaking there (`clang -cc1 -fsyntax-only`) differ from the baseline's only
 in the build directory's path in the generated `clang-driver.cpp`'s frame.
 
-Tests: the baseline's `check-llvm` ran (50,903 passed, 2 failed, 30,564
-skipped; four more pass here than on the laptop, where they were
-skipped); the rest of the suites, for all three modes, were stopped to
-leave the machine quiet and are to run again with the final turbolib.
+**The final run** (2026-11-29, the same machine): turbolib `3079a7f6`
+(#126, on #125's member budget), `build-fold` and `build-fold-types` built
+afresh, `build-base` as above. `fold`: `TURBOLIB_OPTIONS=--fold=identical`
+(every other option at its default); `fold-types`:
+`CMAKE_STATIC_LINKER_FLAGS=/machine:x64 /TURBOLIB:compact`. Both record
+their archiver and options in `proof-mode.json`. No turbolib warning or
+fallback, no failed step, every program linked by the build.
+
+| | base | fold | fold-types (compact) |
+|---|---|---|---|
+| build | 2,550 s | 2,375 s | 2,222 s |
+| libraries' bytes | 15,389,398,618 | 13,745,530,856 (−10.7%) | 13,003,519,016 (−15.5%) |
+| members (273 libraries) | 3,938 | 33,944 | 4,985 |
+| synthesized members | | 30,006 in 174 libraries | 955 in 132, and 92 precompiled-types members |
+| `clang.exe` /INCREMENTAL: s, commit, PDB | 85.1 s, 7.52 GiB, 2,131 MiB | 73.4 s, 7.06 GiB, 2,329 MiB | 64.3 s, 6.52 GiB, 2,031 MiB |
+| `clang.exe` /INCREMENTAL:NO | 56.2 s, 9.95 GiB, 1,604 MiB | 62.8 s, 9.07 GiB, 1,699 MiB | 51.4 s, 8.71 GiB, 1,605 MiB |
+| `lld.exe` /INCREMENTAL | 17.5 s, 2.93 GiB, 962 MiB | 19.4 s, 2.97 GiB, 1,052 MiB | 16.2 s, 2.60 GiB, 850 MiB |
+| `lld.exe` /INCREMENTAL:NO | 15.8 s, 4.11 GiB, 764 MiB | 17.5 s, 3.88 GiB, 807 MiB | 14.6 s, 3.63 GiB, 764 MiB |
+
+`compact`'s budget held (`proof.py members`): in every library the
+synthesized members are at most `--max-members`' cap, ceil(members × 50%)
+(budget.rs), the precompiled-types member apart; 10 small libraries are
+over a plain 50% by that rounding (`MLIRMemRefDialect.lib`: 3 of 5).
+
+| suite | base, fold, fold-types (each the same) |
+|---|---|
+| `check-llvm` | 50,903 passed, 2 failed, 30,564 skipped |
+| `check-lld` | 2,387 passed, 901 skipped |
+| `check-clang` (full) | 52,285 passed, 95 failed, 4,219 skipped |
+
+`proof.py compare`, test by test: no test's outcome differs from the
+baseline's in either turbolib build, in any of the three suites. The
+failures are the baseline's own (this machine's environment: `check-llvm`'s
+two as on the laptop; `check-clang`'s 95 in `utils/update_cc_test_checks`
+(21), `Analysis` (15), `AST` (12), `Index` (11), and 16 other directories).
 
 ### Side tables (2.3)
 

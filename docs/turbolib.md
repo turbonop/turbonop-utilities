@@ -3618,7 +3618,103 @@ synthesized member that receives that code.
 | `.drectve` | directive | Stays in the original member. `/FAILIFMISMATCH` is also copied into synthesized members. `/EXPORT` of a folded symbol still resolves, through the synthesized member. |
 
 Any section turbolib doesn't recognize in a member makes that member pass
-through unfolded, with a report. turbolib never guesses about these.
+through unfolded, with a report. turbolib never guesses about these: the
+user says what they are ([below](#sections-of-your-own---sections)).
+
+### Sections of your own (`--sections`)
+
+Programs put tables in sections of their own: `#pragma section` and
+`__declspec(allocate)`, `#pragma init_seg(".mine$m")` (a translation
+unit's dynamic initializers in `.mine$m`, which the program brackets with
+`.mine$a` and `.mine$z` and runs, as the C runtime runs `.CRT$XC*`),
+`__declspec(code_seg)`. One such section keeps its member from folding
+(`Unfoldable::UnknownSection`), and in a large program that has them in
+most objects, almost nothing folds. `--sections=<pattern>:<kind>[,...]`
+(`/TURBOLIB:sections=`; `turbonop_fold::sections`) declares them:
+
+- **Patterns**: an exact name, or the start of names and `*`
+  (`.myinit$*` is `.myinit$a`, `.myinit$m`, `.myinit$z`). Byte for byte,
+  case and all, as the linkers compare names; a long name (`/123`) by the
+  name it stands for. Only names turbolib has no rule for (its rules win:
+  `units::known`), and of several declarations that match, the last.
+  Every declaration adds to the list (from `TURBOLIB_OPTIONS` and the
+  command line alike); `sections=none` empties it. The default is none,
+  and `compact` declares none: without options the output is `lib.exe`'s.
+- **`data`**: contents the linker only concatenates. Outside a COMDAT, it
+  stays in its member, as all non-COMDAT data does, and isn't a side
+  effect. In a COMDAT, it is an ordinary unit's section, or (associative)
+  part of its leader's unit, and moves with it, as `.pdata` does; its
+  bytes and relocations are part of the unit's identity. Every check of
+  a unit still applies (references to locals outside it, references to
+  its locals from outside, relocations naming no symbol, ...).
+- **`initializers`**: entries of a table that runs, as `.CRT$X*`'s are
+  treated. Outside a COMDAT and not empty, it gives its member side
+  effects (`units::Facts::side_effects` and the analyzer's
+  `member::Member::side_effects`); a unit holding one is
+  `Unfoldable::Initializer` (moved, its entry would take the synthesized
+  member's place in the table's order); `--locals=copy` never copies from
+  it (`units::registration`).
+- **The self-check** (`turbonop_verify::Options::sections`, and `turbolib
+  verify --sections=`) takes the same declarations: declared initializers
+  are side effects there too; a moved COMDAT holding an initializer entry
+  (`.CRT$X*` or declared) fails ("COMDATs holding initializers moved"), as
+  does a COMDAT moved out of a member with a section neither known nor
+  declared ("COMDATs moved from members with sections of unknown kinds").
+  It now reads clang-cl's `.llvm_addrsig` as the side table it is (ULEB128
+  symbol indices, split as the `/guard` tables are), which before made
+  every fold of clang-cl objects with address-significance tables fail it.
+- **ELF and Mach-O.** ELF has no "unknown" sections (an unrecognized
+  section is plain data already); a section outside groups whose name is
+  a C identifier is a table a program finds by `__start_` and `__stop_`,
+  and gives its member side effects: declared `data`, it doesn't; declared
+  `initializers`, any section does, and one in a group keeps the group
+  from moving, as `.init_array` does. Mach-O: a section the linkers give
+  no meaning gives its member side effects ("a section of its own"):
+  declared `data` (by its section name, without the segment), it doesn't;
+  declared `initializers`, it does, and its atoms stay. The linkers' own
+  sections keep their rules. `turbolib verify` reads them the same way.
+  (Not tried on real ELF or Mach-O objects with such sections.)
+- **Finding what to declare.** Under `stats` (and `diagnose`), each name
+  that kept members from folding: how many members, how many with no
+  other such name, and the bytes of their COMDAT copies that have a
+  foldable copy elsewhere in the library (counted by finding the members'
+  units again with the names declared `data`; not a group's first copy
+  when every copy is in such members): at most what declaring it saves,
+  before `--pull=preserve`, `--min-saving`, and `--max-members`
+  (`rewrite::Report::unknown_sections`). The guide has the steps.
+
+**Proved with real links** (`tools/turbolib/sections/run.py`, objects
+from `tools/turbolib/sections`: an initializer vector `.myinit$a..z` that
+main runs in order and a registry `.myreg$a..z` whose entries main runs
+and sorts; each translation unit's dynamic initializers put there by
+`#pragma init_seg`, a global's outside COMDATs, an inline variable's in a
+COMDAT associative to the variable; cl 14.52 and clang-cl, `/O1 /Gy /Z7
+/MT`). Declared `.myinit$*:initializers,.myreg$*:data` and folded under
+each of `pull=preserve|relaxed` and `locals=keep|copy` (`--strict`: the
+self-check passes), the registry's COMDAT entry moves into a synthesized
+member (clang-cl's under every mode; cl's under `relaxed` with
+`locals=copy` alone: cl's inline variables' initializers are `static`
+functions in COMDATs of their own, which the entries name, and cl writes
+an `/INCLUDE` of each such variable, a side effect), and the initializers'
+entries never move. Linked with link.exe and lld-link, `/OPT:REF` and
+`/OPT:NOREF`, every program prints what the same program linked against
+`lib.exe`'s library prints (the initializers in the same order, the same
+registry), `tools/turbolib/loads` finds the same members loaded in the
+same order, and `compare-images` finds the images equivalent for every
+cl fold under `locals=keep`, and every clang-cl fold but with lld-link
+`/OPT:NOREF`, where it finds the line blocks of clang-cl's `static`s'
+dynamic initializers (`dynamic initializer for 'mine'`: one per object,
+of one name and the same code) attributed to the other object
+(`reg_a.cpp:0` against `reg_b.cpp:0`): likely compare-images pairing the
+two the other way round once their addresses moved (not shown). Under `locals=copy` the copied `static` initializer is one
+more function, as `--locals` says. `turbolib verify --sections=` passes
+every cl fold against `lib.exe`'s library; clang-cl's fail it, for a
+reason that isn't the sections' and is open (TODO.md): `lib.exe` indexes
+clang-cl's `??_E` (weak alias) definitions otherwise than turbolib's
+writer does (`??_EShape@@UEAAPEAXI@Z` to the last member that has it,
+turbolib to the first), so `turbolib verify` of `lib.exe`'s library
+against itself fails too, and turbolib's unfolded library of these
+objects isn't `lib.exe`'s byte for byte.
 
 ### Internal-linkage references
 
@@ -3833,8 +3929,9 @@ references to F weak too might rescue it; that is untested.
 
 What counts as a side effect: non-COMDAT dynamic initializers,
 terminators, and TLS callbacks (`.CRT$XC*`, `.CRT$XI*`, `.CRT$XL*`,
-`.CRT$XP*`, `.CRT$XT*`), and `/INCLUDE` directives, except a PCH user's
-`/INCLUDE` of its PCH symbol. Still to decide: `/DEFAULTLIB` directives
+`.CRT$XP*`, `.CRT$XT*`, and sections declared `initializers`:
+[`--sections`](#sections-of-your-own---sections)), and `/INCLUDE`
+directives, except a PCH user's `/INCLUDE` of its PCH symbol. Still to decide: `/DEFAULTLIB` directives
 that differ from the rest of the library's. A member loaded only for F
 could be the only one that adds some library to the link.
 
@@ -4113,19 +4210,21 @@ Within a personality, the format of the output follows the inputs (or
   `-j N` there.
 - **turbolib's own options.** These are `--compact` (see
   [Settings](#settings-compact-and-the-defaults)), `--fold`, `--pick`, `--pull`,
-  `--locals`, `--precomp`, `--debug-types`, `--report odr`, `--diagnose`, `--stats`, and
+  `--locals`, `--precomp`, `--debug-types`, `--report odr`, `--diagnose`, `--stats`,
+  `--sections` ([sections of your own](#sections-of-your-own---sections)), and
   `-j`. A personality accepts
   them in its own spelling (`/TURBOLIB:<option>` for `lib`) or from the
   `TURBOLIB_OPTIONS` environment variable, so a build system that can't
   add arguments can still set them.
 - `turbolib compact in.lib -o out.lib [options]`: rewrites an existing
   library.
-- `turbolib analyze x.lib [--json]`: what each mode would save, by
+- `turbolib analyze x.lib [--json] [--sections=...]`: what each mode would save, by
   category (code, unwind, `.debug$S`, `.debug$T`, other), the hazards each
   mode would accept, and the projected PDB cost of each `--precomp`
   choice. It writes nothing.
 - `turbolib verify [--pull=preserve|relaxed] [--fold=identical|select-any]
-  [--locals=keep|copy|merge] [--check=full|links] original.lib compacted.lib`:
+  [--locals=keep|copy|merge] [--check=full|links] [--sections=...]
+  original.lib compacted.lib`:
   static equivalence. Every symbol the original defines is still defined,
   and each member's undefined symbols are the original's plus the folded
   ones. Every folded unit is present in exactly one synthesized member, and

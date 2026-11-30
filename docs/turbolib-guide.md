@@ -93,6 +93,7 @@ for the less conservative modes.
 | `stats` | off | print what was folded and shared, and how long each stage took |
 | `diagnose` | off | say what was passed through, and why |
 | `threads=N` | one per core, at most 16, shared with the other turbolib processes running | `N` threads; `1` creates none. The output is the same for every `N` |
+| `sections=<pattern>:<kind>[,...]` | none | what sections of your own hold, so that the members holding them fold (see [Sections of your own](#sections-of-your-own)): `data` or `initializers`, for each name or `start*` pattern (`.myinit$*:initializers,.mytable:data`). Section names keep their case. Given again, adds to the list; `sections=none` empties it. Every personality takes it (`--sections=` for `ar`, `llvm-ar`, `libtool`, and in `TURBOLIB_OPTIONS`), and `turbolib verify --sections=` checks with it |
 | `pull`, `locals`, `pick`, `report=odr`, `extract-whole` | | less conservative modes and reports: see turbolib.md |
 
 **Tuning `compact`.** An option that is named wins over what `compact`
@@ -126,6 +127,51 @@ library is `lib.exe`'s, byte for byte apart from member dates: with
 (`apps/turbolib/src/defaults.rs`, against archives the real tools made,
 and in CI against the runner's own `lib.exe` and GNU `ar`).
 
+## Sections of your own
+
+turbolib folds a member only if it knows what each of its sections is.
+It knows the compilers' (`.text`, `.data`, `.rdata`, `.pdata`, `.xdata`,
+`.debug$*`, `.CRT$*`, the `/guard` tables, and the rest: turbolib.md's
+"How it works"); a member with a section of any other name, such as one
+`#pragma section`, `__declspec(allocate)`, `#pragma init_seg`, or
+`__declspec(code_seg)` made, passes through whole, and none of its copies
+fold. `sections=` says what such sections hold:
+
+| Kind | For | Outside a COMDAT | In a COMDAT (or associative to one) |
+|---|---|---|---|
+| `data` | contents the linker only concatenates: tables whose order doesn't matter, code of a `code_seg` of your own | stays in its member, as all such data does | part of its COMDAT's unit, and moves with it into a synthesized member, as `.pdata` does |
+| `initializers` | entries of a table your code runs in order, as the C runtime runs `.CRT$XC*`: `#pragma init_seg(".mine$m")`, or `.mine$a` to `.mine$z` that a loop walks | an initializer: loading the member runs it, so it has side effects (under `pull=preserve` the names it is the first to define don't fold) | the COMDAT stays where it is, in its object's place in the table's order |
+
+A pattern is a section's exact name, or the start of names followed by
+`*`: `.myinit$*` is `.myinit$a`, `.myinit$m`, and `.myinit$z`. Names are
+compared byte for byte, as the linkers compare them (`.MyData` isn't
+`.mydata`), long ones too. turbolib's own rules win over a declaration
+(`.CRT$*:data` changes nothing), and when two declarations match a name,
+the later one decides. Declaring a table `data` that your code runs in
+order would let its COMDAT entries run in another order: when in doubt,
+`initializers`.
+
+**Finding which to declare.** Fold a few large libraries with `stats`
+(add `diagnose` too, for the per-member lines): for each section name
+that kept members from folding, turbolib says how many members it kept,
+how many of them have no other such section (declaring this one alone
+lets those fold), and how many bytes of their COMDAT copies have a
+foldable copy elsewhere (at most what declaring it would save, before
+`pull`, `min-saving`, and `max-members`):
+
+    turbolib: unknown sections: 2 names kept 4 members from folding (declare them with sections=<pattern>:data or :initializers)
+    turbolib: unknown section .myinit$m: 2 members (2 with no other unknown section), 5013 bytes of copies left unfolded
+    turbolib: unknown section .myreg$m: 2 members (2 with no other unknown section), 2750 bytes of copies left unfolded
+
+Then decide each one's kind from what your code does with it, and add
+`/TURBOLIB:sections=...` to the archiver's flags; the self-check checks
+the folded library with the same declarations (and `turbolib verify
+--sections=...` by hand). `turbolib analyze --sections=...` takes them
+too. (cl writes an `/INCLUDE` of each inline variable whose initializer
+`#pragma init_seg` puts in a section of your own, which gives its member
+side effects: under `pull=preserve` the names such members are the first
+to define don't fold; clang-cl writes none.)
+
 ## What it prints
 
 - Without `/NOLOGO`, a banner where `lib.exe` prints Microsoft's:
@@ -156,6 +202,13 @@ and in CI against the runner's own `lib.exe` and GNU `ar`).
   and what `min-saving` left unmade (`turbolib: min-saving: ...`).
 - When the size guard writes the unfolded library, nothing else: it is
   `lib.exe`'s library, as with folding off, and not a failure.
+- With `stats` and `pull=relaxed`, the members whose loading can change:
+  each member with side effects (or passed through, its side effects
+  unread) that a synthesized member took index entries from, with the
+  first names (`diagnose` lists them all). A link that loaded one of them
+  only for those names no longer does, and its initializers don't run
+  (see turbolib.md's "`--pull=relaxed` on LLVM"); `tools/turbolib/loads`
+  compares two links' loads to find out.
 
 ## Checking a library
 
@@ -226,6 +279,17 @@ so `verify` doesn't apply):
 
 Plain archiving is faster than the tools it replaces: see turbolib.md's
 7.7 for the measurements against `llvm-ar` and `llvm-libtool-darwin`.
+
+`--sections=` (see [Sections of your own](#sections-of-your-own)) applies
+where these formats have sections whose meaning is a program's own. ELF:
+a section outside groups whose name is a C identifier (which a program
+finds by `__start_` and `__stop_`) gives its member side effects unless
+declared `data`; one declared `initializers` does whatever its name, and
+in a group keeps the group from moving. Mach-O (by the section's name,
+without its segment): a section the linkers give no meaning gives its
+member side effects unless declared `data`; one declared `initializers`
+does, and its atoms stay. The linkers' own (`.init_array`, `.ctors`,
+`__mod_init_func`, ...) keep their rules.
 
 ## Known limitations
 

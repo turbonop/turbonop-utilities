@@ -140,8 +140,6 @@ const IMAGE_SCN_LNK_REMOVE: u32 = 0x0000_0800;
 const IMAGE_SCN_LNK_COMDAT: u32 = 0x0000_1000;
 const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 
-/// Sections whose entries each run, or are each a thing: never copied.
-
 fn show(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }

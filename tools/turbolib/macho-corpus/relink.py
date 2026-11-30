@@ -17,7 +17,7 @@ too, as a Mac release build links). Compared:
   with its dSYM (`dsymutil --verify-dwarf=none`: clang 21's objects fail
   its input verification, and it then writes nothing): functions and data
   by content, symbols, initializers in order, unwind information, imports,
-  and the DWARF (see `turbonop_verify::macho_image`).
+  and the DWARF (see `turbonop_verify::macho::image`).
 
 Runs at low priority, the four configurations in parallel.
 """

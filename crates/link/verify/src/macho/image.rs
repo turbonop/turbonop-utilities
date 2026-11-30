@@ -19,7 +19,7 @@
 //!
 //! - **Functions and data**: each symbol's extent (to the next symbol in
 //!   its section), paired by key, its bytes compared as ELF programs' are
-//!   ([`crate::image::bytes`]: x86-64's and arm64's PC-relative operands,
+//!   ([`crate::bytes`]: x86-64's and arm64's PC-relative operands,
 //!   arm64's `adrp` with the `add` or load that completes it, by what they
 //!   name), its fixups first (rebased pointers by what their targets name,
 //!   bound ones by their imports and addends), its alignment padding left
@@ -51,9 +51,9 @@ use turbonop_macho::MachO;
 use turbonop_macho::{CpuType, SectionType, indirect_symbol, nlist, section_flags};
 use turbonop_macho_image::{FixupKind, ImageFile};
 
+use crate::bytes::{self, Fields, Isa, Names, Side};
 use crate::elf::dwarf::Addresses;
 use crate::elf::program::CONTENT;
-use crate::image::bytes::{self, Fields, Isa, Names, Side};
 use crate::report::{Report, show};
 
 const ANCHOR: &[u8] = b"~turbolib.anchor.";

@@ -121,81 +121,15 @@ use turbonop_hash::{Map, Set};
 use crate::hash::H128;
 use crate::report::{Report, show};
 use crate::shard::Sharded;
+use crate::{Fold, Options, Pull};
 use index::Index;
 use member::{Body, Class, Coff, Kind, RENAMED, canonical, starts_with_ignore_case};
 
-/// What `--pull` promised about which members a link loads.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Pull {
-    /// Nothing about loading changes: every symbol of the original's index
-    /// still sends to the same member.
-    #[default]
-    Preserve,
-    /// Loading may change; definers that changed are reported, not failed.
-    Relaxed,
-}
-
-/// What `--fold` allowed: which copies may stand for each other.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Fold {
-    /// Only identical copies.
-    #[default]
-    Identical,
-    /// Any copy of the same name, selection, and environment, by the
-    /// selection's rule: `SAME_SIZE` copies of the same size, `EXACT_MATCH`
-    /// ones of the same size and checksum, `LARGEST` ones no larger than
-    /// the copy kept.
-    SelectAny,
-}
-
-/// How much a check proves (turbolib's `verify=full` and `verify=links`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Depth {
-    /// Every check in the module's documentation: units and sections are
-    /// compared by their fingerprints, a hash of their whole canonical form
-    /// (bytes and relocations included; see [`member`]).
-    #[default]
-    Full,
-    /// Every check, but units and sections are compared by their shape
-    /// alone: each non-debug section's name, characteristics, size, and
-    /// recorded COMDAT checksum (the field of its section definition, as
-    /// the compiler wrote it, not computed here), and a unit's selection.
-    /// Bytes and relocations aren't read (but `.voltbl`'s, whose entries
-    /// are relocations), so it proves the same names are defined, with
-    /// their kinds, referred to, indexed, and loaded, and that each moved
-    /// COMDAT is held by an anchored copy of the same shape; not that the
-    /// copy is identical to the one it stands for, nor that what each
-    /// member keeps is unchanged byte for byte. Under
-    /// [`Options::locals`], whose units are keyed by content, the check is
-    /// [`Full`](Depth::Full) whatever this says.
-    Links,
-}
-
-/// The options of a check.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Options {
-    pub pull: Pull,
-    pub fold: Fold,
-    /// `--locals=copy` or `merge`: units are compared with the static
-    /// symbols they reach by content (see [`member`]), and local units
-    /// (static COMDATs) may be copied into any number of synthesized
-    /// members.
-    pub locals: bool,
-    pub depth: Depth,
-}
-
-impl Options {
-    /// Whether units and sections are fingerprinted by their contents
-    /// ([`Depth::Full`], or [`Options::locals`]).
-    pub fn contents(&self) -> bool {
-        self.depth == Depth::Full || self.locals
-    }
-
-    fn reading(&self) -> member::Reading {
-        member::Reading {
-            structural: self.locals,
-            contents: self.contents(),
-        }
+/// How [`member`] reads members for a check of `options`.
+fn reading(options: &Options) -> member::Reading {
+    member::Reading {
+        structural: options.locals,
+        contents: options.contents(),
     }
 }
 
@@ -278,7 +212,7 @@ fn open<'a>(data: &'a [u8], what: &str) -> Result<(Archive<'a>, Files<'a>), Stri
 /// documentation), reading every member on every core.
 pub fn verify(original: &[u8], rewritten: &[u8], options: &Options) -> Result<Report, String> {
     let (oa, of) = open(original, "the original library")?;
-    let o = Read(Library::read(&oa, of, options.reading()));
+    let o = Read(Library::read(&oa, of, reading(options)));
     let r = read_rewritten(rewritten, options)?;
     Ok(compare(&o, &r, options))
 }
@@ -317,7 +251,7 @@ pub fn read_laid_out<'a>(
     options: &Options,
 ) -> Result<Read<'a>, String> {
     let (oa, _) = open(head, "the original library")?;
-    Ok(Read(Library::read(&oa, members, options.reading())))
+    Ok(Read(Library::read(&oa, members, reading(options))))
 }
 
 /// The original library, as for [`read_laid_out`], but never laid out as
@@ -348,13 +282,13 @@ pub fn read_unlaid<'a>(
         .enumerate()
         .map(|(i, (name, data))| (name, i as u64, data))
         .collect();
-    Read(Library::read_with(index, files, options.reading()))
+    Read(Library::read_with(index, files, reading(options)))
 }
 
 /// The rewritten library, read.
 pub fn read_rewritten<'a>(rewritten: &'a [u8], options: &Options) -> Result<Read<'a>, String> {
     let (ra, rf) = open(rewritten, "the rewritten library")?;
-    Ok(Read(Library::read(&ra, rf, options.reading())))
+    Ok(Read(Library::read(&ra, rf, reading(options))))
 }
 
 /// Checks that `rewritten` is equivalent to `original` (both read with

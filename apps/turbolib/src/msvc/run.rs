@@ -864,12 +864,17 @@ fn build(
                     original.as_ref().map(|o| {
                         let read = match o {
                             Original::LaidOut(l) => {
-                                let members: Vec<turbonop_verify::library::LaidOut<'_>> = unfolded
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, m)| (Cow::Borrowed(m.name), l.offset(i), m.data))
-                                    .collect();
-                                turbonop_verify::library::read_laid_out(l.head(), members, &options)
+                                let members: Vec<turbonop_verify::coff::library::LaidOut<'_>> =
+                                    unfolded
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, m)| (Cow::Borrowed(m.name), l.offset(i), m.data))
+                                        .collect();
+                                turbonop_verify::coff::library::read_laid_out(
+                                    l.head(),
+                                    members,
+                                    &options,
+                                )
                             }
                             Original::TooLarge { index, .. } => {
                                 let members = unfolded
@@ -881,7 +886,7 @@ fn build(
                                     .iter()
                                     .map(|s| (&*s.name, s.member as usize))
                                     .collect();
-                                Ok(turbonop_verify::library::read_unlaid(
+                                Ok(turbonop_verify::coff::library::read_unlaid(
                                     members,
                                     entries,
                                     index.ec_symbols.is_some(),
@@ -1372,8 +1377,8 @@ fn layout_of<'d>(
 }
 
 /// The self-check's options: the modes folding used.
-fn verify_options(settings: &Settings) -> turbonop_verify::library::Options {
-    use turbonop_verify::library as v;
+fn verify_options(settings: &Settings) -> turbonop_verify::Options {
+    use turbonop_verify as v;
     v::Options {
         pull: match settings.pull {
             Pull::Preserve => v::Pull::Preserve,
@@ -1396,12 +1401,12 @@ fn verify_options(settings: &Settings) -> turbonop_verify::library::Options {
 /// (`turbonop_verify`, in the modes folding used), and says why it fails if
 /// it does; or how long reading the written library and comparing took.
 fn self_check(
-    original: &turbonop_verify::library::Read<'_>,
+    original: &turbonop_verify::coff::library::Read<'_>,
     written: &output::Temp,
-    options: &turbonop_verify::library::Options,
+    options: &turbonop_verify::Options,
     settings: &Settings,
 ) -> Result<(std::time::Duration, std::time::Duration), String> {
-    use turbonop_verify::library as v;
+    use turbonop_verify::coff::library as v;
     let start = std::time::Instant::now();
     let map = turbonop_mmap::Mmap::open(written.path())
         .map_err(|e| format!("the folded library can't be read back: {e}"))?;

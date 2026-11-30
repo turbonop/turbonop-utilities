@@ -169,8 +169,8 @@ fn synthesized(r: &Run<'_>, plan: &Plan, name: Vec<u8>, data: Vec<u8>) -> Item {
 }
 
 /// The self-check's options: the modes folding used.
-fn verify_options(s: &settings::Settings) -> turbonop_verify::library::Options {
-    use turbonop_verify::library as v;
+fn verify_options(s: &settings::Settings) -> turbonop_verify::Options {
+    use turbonop_verify as v;
     v::Options {
         pull: match s.pull {
             settings::Pull::Preserve => v::Pull::Preserve,
@@ -303,7 +303,7 @@ pub fn fold(r: &mut Run<'_>, output: &str, plan: Plan) -> Result<Plan, Fatal> {
             let options = verify_options(&s);
             let checked = match format {
                 settings::Format::MachO => {
-                    turbonop_verify::macho::verify(&original, &new, &options)
+                    turbonop_verify::macho::library::verify(&original, &new, &options)
                 }
                 // (Not COFF: the format is ELF's or Mach-O's, above.)
                 settings::Format::Elf | settings::Format::Coff => {

@@ -65,8 +65,8 @@ use turbonop_elf_object::{Data, Endian, Object, Relocation, Symbol};
 
 use super::tables::ANCHOR;
 use crate::hash::H128;
-use crate::library::{Options, Pull};
 use crate::report::{Report, show};
+use crate::{Options, Pull};
 
 /// Whether `data` is a GNU or BSD archive whose first object is ELF.
 pub fn is_elf_archive(data: &[u8]) -> bool {

@@ -3,7 +3,7 @@
 //!
 //! A linked image has no relocations left, so the fields that held them
 //! are found again and compared by what they name (see
-//! [`program`](super::program): a label and an offset) rather than by
+//! [`program`](crate::coff::image::program): a label and an offset) rather than by
 //! value:
 //!
 //! - **Absolute addresses**, by the base relocations (`HIGHLOW`,

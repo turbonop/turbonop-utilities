@@ -2129,8 +2129,8 @@ move with the link. Then:
 
 - **functions and data**: each sized symbol (one per extent) paired by
   its key, its dynamic relocations compared by what they name (and
-  masked), and its bytes compared with COFF's `image::bytes` (x86-64
-  PC-relative operands by their targets' names, other differing 4-byte
+  masked), and its bytes compared as every format's are (verify's `bytes`:
+  x86-64 PC-relative operands by their targets' names, other differing 4-byte
   words as addresses naming the same thing), plus thread-pointer offsets
   (local-exec TLS displacements and immediates) naming the same TLS
   variable: the TLS block's layout follows the link. The linker's tables
@@ -2956,7 +2956,7 @@ What was found on the way:
   what those name declarations again. Apple's accelerator tables aren't
   written (dsymutil makes its own; an lldb reading the objects without a
   dSYM indexes them itself).
-- **`turbolib compare-images` for Mach-O** (`turbonop_verify::macho_image`):
+- **`turbolib compare-images` for Mach-O** (`turbonop_verify::macho::image`):
   functions and data by content (fixups by what they name, padding left
   out, arm64's `adrp` completing every later load and store of its page,
   data's PC-relative words such as an LSDA's type table), symbols,
@@ -4140,7 +4140,7 @@ units. This is documented, and `/EXTRACT` can also re-inline them
 
 After folding, turbolib checks the library it wrote against the one it
 would have written unfolded, with `turbolib verify`'s checks
-(`turbonop_verify::library`), in the same process; if the check fails, the
+(`turbonop_verify::coff::library`), in the same process; if the check fails, the
 unfolded library is written instead. What it proves is `verify`'s (see
 below); what it costs:
 
@@ -4170,7 +4170,7 @@ below); what it costs:
 - **An original past 4 GiB.** A library too large for the format
   unfolded (past 4 GiB) can't be laid out as one archive, nor written; its
   members are read one by one instead, with its index as names and member
-  positions (`turbonop_verify::library::read_unlaid`, which checks as the
+  positions (`turbonop_verify::coff::library::read_unlaid`, which checks as the
   laid-out archive does). If the folded library passes, it is written:
   folding rescues a library `lib.exe` can't write (LNK1248). If it
   doesn't, or folding fails otherwise, no fallback can be written, and
@@ -4204,7 +4204,7 @@ the file cache's: they count in the working set, not in the commit).
 
 **`verify=links`, the lighter check.** `verify=full` (the default, also
 spelled `verify=on` and `verify`) is the check above. `verify=links`
-(`turbolib verify --check=links`; `turbonop_verify::library::Depth::Links`)
+(`turbolib verify --check=links`; `turbonop_verify::Depth::Links`)
 runs every check of the next section, but compares units and sections by
 their *shape* instead of their fingerprints: a unit's selection and, for
 each of its non-debug sections (in any order), the name, characteristics,
@@ -4244,7 +4244,7 @@ sections. Precisely:
 
 `full` stays the default: `links` is an opt-in for builds that trust the
 engine's copies and want the check's names-and-loading half for less.
-Tests: `turbonop_verify::library::tests::links` (each of the parent
+Tests: `turbonop_verify::coff::library::tests::links` (each of the parent
 module's breaks of names, kinds, index, and loading fails `links` in the
 same categories as `full`; a moved COMDAT and a kept section with other
 bytes fail `full` alone) and `turbolib`'s `msvc::run::tests::links` (every

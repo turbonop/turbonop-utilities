@@ -20,7 +20,7 @@ use turbonop_hash::Map;
 use turbonop_pdb::Pdb;
 use turbonop_pe_image::ImageFile;
 
-use crate::library::member::{RENAMED, canonical};
+use crate::coff::library::member::{RENAMED, canonical};
 
 /// Label priorities: lower names an address first.
 pub(crate) mod priority {
@@ -543,7 +543,7 @@ impl<'a> Linked<'a> {
     }
 }
 
-impl super::bytes::Names for Linked<'_> {
+impl crate::bytes::Names for Linked<'_> {
     fn name(&self, rva: u32) -> Option<(&[u8], u32)> {
         self.section_of(rva)?;
         Linked::name(self, rva)

@@ -5,7 +5,7 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
-use turbonop_verify::library::{self, Depth, Fold, Pull};
+use turbonop_verify::{Depth, Fold, Options, Pull};
 
 const VERIFY_USAGE: &str = "\
 usage: turbolib verify [options] <original library> <rewritten library>
@@ -79,14 +79,14 @@ options:
 /// The options both commands share, and the paths given.
 struct Common {
     stats: bool,
-    options: library::Options,
+    options: Options,
     paths: Vec<String>,
 }
 
 fn parse(args: &[String], pull: bool) -> Result<Common, String> {
     let mut c = Common {
         stats: false,
-        options: library::Options::default(),
+        options: Options::default(),
         paths: Vec::new(),
     };
     let mut it = args.iter();
@@ -157,13 +157,13 @@ pub fn verify(args: &[String]) -> ExitCode {
             }
             return turbonop_verify::elf::library::verify(&a, &b, &c.options);
         }
-        if turbonop_verify::macho::is_macho_archive(&a) {
+        if turbonop_verify::macho::library::is_macho_archive(&a) {
             if let Some(e) = coff_only() {
                 return e;
             }
-            return turbonop_verify::macho::verify(&a, &b, &c.options);
+            return turbonop_verify::macho::library::verify(&a, &b, &c.options);
         }
-        library::verify(&a, &b, &c.options)
+        turbonop_verify::coff::library::verify(&a, &b, &c.options)
     };
     finish(run(), c.stats, start)
 }
@@ -189,7 +189,7 @@ pub fn compare_images(args: &[String]) -> ExitCode {
         if files.len() == 2
             && files
                 .iter()
-                .all(|f| turbonop_verify::macho_image::is_macho_image(f))
+                .all(|f| turbonop_verify::macho::image::is_macho_image(f))
         {
             // Each image's dSYM, where dsymutil puts it.
             let dsym = |p: &str| -> Option<turbonop_mmap::Mmap> {
@@ -204,7 +204,7 @@ pub fn compare_images(args: &[String]) -> ExitCode {
                 (Some(x), Some(y)) => Some((&x[..], &y[..])),
                 _ => None,
             };
-            return turbonop_verify::macho_image::compare(&files[0], &files[1], dsyms);
+            return turbonop_verify::macho::image::compare(&files[0], &files[1], dsyms);
         }
         if files.len() == 2 {
             if !files.iter().all(|f| turbonop_verify::elf::is_elf(f)) {
@@ -212,12 +212,12 @@ pub fn compare_images(args: &[String]) -> ExitCode {
             }
             return turbonop_verify::elf::compare(&files[0], &files[1]);
         }
-        turbonop_verify::image::compare(
-            turbonop_verify::image::Program {
+        turbonop_verify::coff::image::compare(
+            turbonop_verify::coff::image::Program {
                 image: &files[0],
                 pdb: &files[1],
             },
-            turbonop_verify::image::Program {
+            turbonop_verify::coff::image::Program {
                 image: &files[2],
                 pdb: &files[3],
             },

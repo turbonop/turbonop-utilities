@@ -8,8 +8,8 @@ use turbonop_pe_image::exports::ExportTarget;
 use turbonop_pe_image::imports::ImportName;
 use turbonop_pe_image::load_config::field;
 
-use super::bytes::{self, Isa, Side};
 use super::program::Linked;
+use crate::bytes::{self, Isa, Side};
 use crate::report::{Report, show};
 
 /// A name as text.

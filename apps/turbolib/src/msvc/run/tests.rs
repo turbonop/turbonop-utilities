@@ -312,7 +312,8 @@ fn a_small_synthesized_member_isnt_made() {
 /// identical, locals-keeping one where the mode did more.
 #[test]
 fn less_conservative_modes_verify() {
-    use turbonop_verify::library::{self, Fold as VFold, Pull as VPull};
+    use turbonop_verify::coff::library;
+    use turbonop_verify::{Fold as VFold, Pull as VPull};
     let dir = scratch("loose");
     for m in ["a", "b", "c"] {
         std::fs::copy(
@@ -348,11 +349,11 @@ fn less_conservative_modes_verify() {
     let report = library::verify(
         &original,
         &relaxed,
-        &library::Options {
+        &turbonop_verify::Options {
             pull: VPull::Preserve,
             fold: VFold::SelectAny,
             locals: false,
-            ..library::Options::default()
+            ..turbonop_verify::Options::default()
         },
     )
     .unwrap();
@@ -407,11 +408,11 @@ fn less_conservative_modes_verify() {
         let (o, folded) = lib("folded.lib", options);
         assert!(o.stdout.contains(says), "{options}: {o:?}");
         let check = |fold, locals| {
-            let options = library::Options {
+            let options = turbonop_verify::Options {
                 pull,
                 fold,
                 locals,
-                ..library::Options::default()
+                ..turbonop_verify::Options::default()
             };
             library::verify(&original, &folded, &options).unwrap()
         };
@@ -707,7 +708,7 @@ fn a_run_that_ends_the_process_replaces_outputs_and_inputs() {
 /// list.
 #[test]
 fn a_folded_library_archived_again() {
-    use turbonop_verify::library;
+    use turbonop_verify::coff::library;
     let dir = loose_dir("again");
     let o = lib_in(&dir, "x.lib", "--fold=identical --precomp=library");
     assert_eq!(o.exit, 0, "{o:?}");
@@ -732,7 +733,8 @@ fn a_folded_library_archived_again() {
         if out == "y.lib" {
             assert_ne!(folded, original, "{out} folded");
         }
-        let report = library::verify(&original, &folded, &library::Options::default()).unwrap();
+        let report =
+            library::verify(&original, &folded, &turbonop_verify::Options::default()).unwrap();
         assert!(report.passed(), "{out}: {}", report.text());
         let archive = turbonop_archive::Archive::parse(&folded).unwrap();
         let mut names: Vec<String> = archive
@@ -925,7 +927,7 @@ fn a_folded_library_defines_nothing_twice() {
 /// is in the new form throughout.
 #[test]
 fn a_library_folded_in_the_old_form_folds_again() {
-    use turbonop_verify::library;
+    use turbonop_verify::coff::library;
     let dir = loose_dir("old-form");
     let mut env = env_in(&dir);
     env.turbolib_options = Some("--fold=identical --precomp=library --strict".into());
@@ -957,7 +959,8 @@ fn a_library_folded_in_the_old_form_folds_again() {
         archive_unfolded(&old, &plain, &inputs);
         let folded = std::fs::read(old.join(out)).unwrap();
         let original = std::fs::read(old.join(&plain)).unwrap();
-        let report = library::verify(&original, &folded, &library::Options::default()).unwrap();
+        let report =
+            library::verify(&original, &folded, &turbonop_verify::Options::default()).unwrap();
         assert!(report.passed(), "{out}: {}", report.text());
         assert_new_alias_form(&folded, out);
     }

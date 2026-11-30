@@ -192,7 +192,7 @@ pub struct Compact {
 }
 
 /// `verify`: how the folded library is checked before it is put in place
-/// (see `turbonop_verify::library::Depth`).
+/// (see `turbonop_verify::Depth`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verify {
     /// Not checked.

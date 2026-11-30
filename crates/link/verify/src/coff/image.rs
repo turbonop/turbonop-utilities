@@ -19,16 +19,15 @@
 //! - **Headers**: machine, characteristics, subsystem, DLL
 //!   characteristics, image base, the entry point, and the sections'
 //!   names and characteristics, in order.
-//! - **PDBs**, by content ([`crate::pdb`]).
+//! - **PDBs**, by content ([`crate::coff::pdb`]).
 //!
 //! What this proves, and what it doesn't, is in `docs/turbolib.md`
 //! ("Verification").
 
-pub(crate) mod bytes;
 pub(crate) mod program;
 pub(crate) mod tables;
 
-use bytes::{Fields, Isa, Side};
+use crate::bytes::{self, Fields, Isa, Side};
 use program::{Contribution, Linked, priority};
 use turbonop_coff::section_characteristics as scn;
 use turbonop_hash::Map;
@@ -69,7 +68,7 @@ pub fn compare(a: Program<'_>, b: Program<'_>) -> Result<Report, String> {
             tables::unwind(&la, &lb, &mut r);
             r
         },
-        || crate::pdb::compare(&la, &lb),
+        || crate::coff::pdb::compare(&la, &lb),
     );
     report.merge(contents);
     report.merge(pdbs);

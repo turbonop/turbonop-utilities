@@ -189,12 +189,14 @@ impl<'a> Contents<'a> {
                 data: m.data,
             });
         }
-        // Without an index, whether a Darwin archive was written in
-        // deterministic mode shows in its members' dates alone: each name's
-        // copies dated 1, 2, ..., the others 0.
-        if table.is_none() && dialect == Dialect::Darwin {
+        // A Darwin archive in deterministic mode dates each name's copies
+        // 1, 2, ..., the others 0: without an index, whether its members'
+        // dates are so is what tells the mode; with one dated 0
+        // (deterministic), members dated otherwise are BSD's, whose data
+        // happens to be padded as Darwin's is.
+        if dialect == Dialect::Darwin {
             let entries: Vec<Entry<'a>> = members.iter().map(|m| m.entry).collect();
-            options.deterministic = crate::darwin::unique_dates(&entries)
+            let unique = crate::darwin::unique_dates(&entries)
                 .iter()
                 .zip(&members)
                 .all(|(&d, m)| {
@@ -203,6 +205,11 @@ impl<'a> Contents<'a> {
                         .and_then(|t| t.parse::<u64>().ok())
                         == Some(d)
                 });
+            if table.is_none() {
+                options.deterministic = unique;
+            } else if options.deterministic && !unique {
+                options.dialect = Dialect::Bsd;
+            }
         }
         Ok(Self {
             members,

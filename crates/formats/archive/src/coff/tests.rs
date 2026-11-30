@@ -430,6 +430,15 @@ fn limits() {
         Layout::new(&[empty], &none, style, SizeLimit::FourGiB).unwrap_err(),
         WriteError::BadName { member: 0 }
     );
+    // A newline ends a long name too, as readers take GNU's `/\n`.
+    let newline = MemberHeader {
+        name: b"a_long_name_with\nnewline.obj",
+        ..header(0)
+    };
+    assert_eq!(
+        Layout::new(&[newline], &none, style, SizeLimit::FourGiB).unwrap_err(),
+        WriteError::BadName { member: 0 }
+    );
     let bad = Index {
         symbols: vec![sym(b"ok", 0), sym(b"n\0ul", 0)],
         ..Index::default()

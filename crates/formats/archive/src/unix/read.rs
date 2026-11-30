@@ -189,6 +189,21 @@ impl<'a> Contents<'a> {
                 data: m.data,
             });
         }
+        // Without an index, whether a Darwin archive was written in
+        // deterministic mode shows in its members' dates alone: each name's
+        // copies dated 1, 2, ..., the others 0.
+        if table.is_none() && dialect == Dialect::Darwin {
+            let entries: Vec<Entry<'a>> = members.iter().map(|m| m.entry).collect();
+            options.deterministic = crate::darwin::unique_dates(&entries)
+                .iter()
+                .zip(&members)
+                .all(|(&d, m)| {
+                    core::str::from_utf8(m.entry.fields.date())
+                        .ok()
+                        .and_then(|t| t.parse::<u64>().ok())
+                        == Some(d)
+                });
+        }
         Ok(Self {
             members,
             options,

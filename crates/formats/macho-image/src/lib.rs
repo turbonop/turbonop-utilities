@@ -21,6 +21,45 @@
 //! Everything is bounds-checked: a damaged file gives errors or fewer
 //! entries, never a panic.
 //!
+//! # Evidence
+//!
+//! Covers thin images of every file type but objects, read in place, and
+//! the tables above. Leaves out: relocatable objects
+//! (`turbonop-macho-object`'s), an editable model of an image (none yet),
+//! DWARF (`turbonop-dwarf`'s), verifying the code signature
+//! (`turbonop-signature`'s), and the dyld shared cache.
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - llvm-objdump (LLVM 24), against its output beside testdata's
+//!   fixtures (CI): `tests/it/fixups.rs` (chained fixups and the older
+//!   opcodes, `*.fixups.txt`: `chained_fixups_and_opcodes_match_llvm_objdump`,
+//!   `arm64e_fixups_and_their_signing_match_llvm_objdump`; function starts
+//!   and compact unwind, `*.unwind.txt`: `function_starts_and_unwind_info`),
+//!   `tests/it/unwind_info.rs` (`--unwind-info` of testdata/cfi's:
+//!   `matches_llvm_objdump`), `tests/it/objc.rs` (`--objc-meta-data`:
+//!   `objc_metadata_matches_llvm_objdump`, with one classified divergence,
+//!   said there); hexcavator's `tests/it/readobj.rs`
+//!   (`macho_fixups_are_llvm_objdumps`).
+//! - llvm-nm (`-ap`): `tests/it/debugmap.rs` (CI,
+//!   `objects_functions_and_variables`) reads testdata/macho/oso's debug
+//!   maps as its STABS entries say.
+//! - ld64.lld's output, read: the libraries, run paths, and install names
+//!   of the dependency test's images (`tests/it/dylibs.rs`), its ad hoc
+//!   code signatures (`ad_hoc_code_signatures`), and the mapping of
+//!   preferred addresses (`tests/it/image_file.rs`) (CI).
+//! - LLVM's `guessLibraryShortName`: `library_short_names_as_llvm_gives_them`
+//!   (CI), with the unit tests' synthetic fixups (threaded binds,
+//!   segmented chained fixups) and compact unwind (`src/unwind_info_tests.rs`).
+//! - Core files: no oracle (no Mac to make real ones on yet); the
+//!   debugger's target reads an ARM64 core made here (turbonop-target's
+//!   `arm64_core`, CI).
+//! - Damage: `damaged_fixups_do_not_panic`,
+//!   `damaged_objc_metadata_does_not_panic`, `huge_counts_end_at_the_data`
+//!   (CI), and the `images` (every table, read directly), `macho`,
+//!   `macho-core`, and `debugmap` fuzz targets, their fixed findings
+//!   replayed by apps/fuzz's `regressions` test (CI).
+//!
 //! # Provenance
 //!
 //! [`library_short_name`] follows LLVM's

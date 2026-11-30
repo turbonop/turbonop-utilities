@@ -81,7 +81,38 @@
 //! `llvm-lib` (LLVM 24) reads a different grammar: it rejects the ignored
 //! statements (`DESCRIPTION`, `STUB`, ...), `SECTIONS`, and keywords not
 //! in capitals, takes quotes as quoting in `EXPORTS`, and reads `A==B` as
-//! `A EXPORTAS B`. That grammar is not implemented here.
+//! `A EXPORTAS B`. That grammar is the `llvm` module's, not [`parse`]'s.
+//!
+//! # Evidence
+//!
+//! Covers `.def` files as `lib.exe` and `llvm-lib` read them, the import
+//! libraries each makes of them (with `/EXPORT` options and objects'
+//! directives too: descriptor objects, import objects, the index), and
+//! the export file `lib /DEF` writes. Leaves out: linking (what `link.exe`
+//! makes of a `.def` file or an export file is the linker's).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - `lib.exe /DEF` (MSVC 14.52): the grammar above, measured a case at a
+//!   time, is `src/tests.rs`'s (CI: what `lib.exe` accepted is accepted
+//!   with the same meaning, what it rejected rejected with the same error);
+//!   `tests/lib_exe.rs` (CI) reads tools/coff/archives/def's `.def` files
+//!   and checks what it plans against the import libraries `lib.exe` made
+//!   of them (testdata/coff/archives/def-*.lib:
+//!   `import_libraries_as_lib_exe_makes_them`, `dll_names`), and writes
+//!   each again whole, byte for byte
+//!   (`whole_libraries_as_lib_exe_writes_them`); the descriptor objects
+//!   (`the_fixtures_descriptors`) and the export file's ordinals and
+//!   directives, as measured (`ordinals_as_measured`,
+//!   `directives_as_measured`), in the unit tests.
+//! - `llvm-lib /DEF` (LLVM 24): the unit tests of `llvm` (CI) write
+//!   `llvm-lib`'s libraries of the fixtures again byte for byte
+//!   (`the_fixtures`), and check its grammar (`grammar`, `numbers`,
+//!   `paths`, `weak_externals`).
+//! - Damage: the `moduledef` fuzz target (both grammars, the import
+//!   libraries each tool makes read back, the export file), its fixed
+//!   findings replayed by apps/fuzz's `regressions` test (CI;
+//!   `nul_ends_the_line` came of one).
 //!
 //! # Provenance
 //!

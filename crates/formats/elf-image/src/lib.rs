@@ -14,6 +14,38 @@
 //!
 //! Everything is bounds-checked: a damaged file gives errors or fewer
 //! entries, never a panic.
+//!
+//! # Evidence
+//!
+//! Covers executables, shared objects, and core files of either class and
+//! byte order, read in place. Leaves out: relocatable objects
+//! (`turbonop-elf-object`'s), an editable model of an image (none yet),
+//! DWARF (`turbonop-dwarf`'s), and what a dynamic relocation means (the
+//! loader's).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - llvm-readobj (LLVM 24): `tests/readobj.rs` (CI) reads each of
+//!   testdata/elf's images (clang and ld.lld: x86-64, i386, AArch64 in both
+//!   byte orders, big-endian Arm) as its `<file>.readobj.txt` says (the
+//!   file header, sections, program headers, symbols, dynamic symbols, the
+//!   build ID: `matches_llvm_readobj`), its unwind tables and relocations
+//!   as `.unwind.txt` and `.relocs.txt` say
+//!   (`unwind_tables_and_relocations_match_llvm_readobj`), groups
+//!   (`section_groups_match_llvm_readobj`), and symbol versions as
+//!   `--version-info` says (`symbol_versions_and_hash_lookups`).
+//!   hexcavator's `tests/it/readobj.rs` (CI, `elf_is_llvm_readobjs`) checks
+//!   its ELF dump, read with this crate, against llvm-readobj line for
+//!   line.
+//! - Core files: no oracle test; `src/coredump_tests.rs` (CI) reads core
+//!   files written in each architecture's layouts (AArch64, i386, Arm,
+//!   x86-64's floating-point state).
+//! - The reader's parts and damage: the unit tests (`src/tests.rs`: every
+//!   class and byte order, extended numbering, damaged tables, hostile
+//!   input).
+//! - Damage: the `images` fuzz target (every table, read directly), and
+//!   `elf` and `core` (through hexcavator and the debugger's core target),
+//!   their fixed findings replayed by apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 

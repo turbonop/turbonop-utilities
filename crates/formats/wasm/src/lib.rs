@@ -6,6 +6,30 @@
 //! Malformed modules give errors or fewer entries, never a panic.
 //!
 //! Decoding function bodies' instructions is `turbonop-wasm-isa`'s job.
+//!
+//! # Evidence
+//!
+//! Covers modules and objects of version 1: sections, imports, exports,
+//! globals, functions' bodies, data segments, names, and an object's
+//! `linking` and relocation sections. Leaves out: decoding instructions
+//! (`turbonop-wasm-isa`'s), DWARF (turbonop-dwarf's), writing modules, and
+//! WebAssembly objects on the common object view (not yet).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - llvm-readobj and llvm-objdump (LLVM 24): `tests/llvm.rs` (CI) checks
+//!   testdata/wasm/module.wasm's sections (`sections_match_llvm_readobj`)
+//!   and named functions' bodies (`functions_match_llvm_objdump`) against
+//!   their output beside it; turbonop-image's `wasm_sections_are_readobjs`
+//!   and hexcavator's `tests/it/readobj.rs` (`wasm_is_llvm_readobjs`)
+//!   check the views and dumps built on it (CI).
+//! - The unit tests (CI), on modules built in memory: parsed, damage
+//!   survived, debug identities, memory64, needed libraries, globals and
+//!   imports, an object's symbols, segments, and relocations
+//!   (`an_objects_symbols_segments_and_relocations`).
+//! - Damage: the `wasm` (`Module`'s tables, and every hexcavator command)
+//!   and `images` fuzz targets, their fixed findings replayed by
+//!   apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 #![warn(missing_docs)]

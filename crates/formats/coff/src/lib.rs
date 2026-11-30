@@ -35,6 +35,27 @@
 //! Format"), with the values `winnt.h` adds; the relocation names are
 //! dumpbin's.
 //!
+//! # Evidence
+//!
+//! Covers what images and objects share: the definitions, the on-disk
+//! structures, and reading the section table, symbols, strings, and
+//! relocations. Leaves out: what only images have (`turbonop-pe-image`'s),
+//! the object model, import and LTCG objects (`turbonop-coff-object`'s),
+//! and typed flag sets (the flags are constants).
+//!
+//! No oracle test of its own: its readers are checked through the crates
+//! above it, whose tests compare with `dumpbin` and the tools that wrote
+//! the files (pe-image's and coff-object's tests; hexcavator's
+//! `tests/it/snapshot.rs`, `symbols_match_dumpbin_snapshots`, the COFF
+//! symbol tables `dumpbin /symbols` recorded beside testdata's fixtures;
+//! all CI). Its own tests (CI): `tests/coff.rs` (synthetic objects:
+//! sections, symbols, moved and truncated symbol tables, relocations), and
+//! the unit tests (the structures' sizes, machines' names and
+//! architectures, each relocation name against its constant, `file_kind`,
+//! and ARM64EC's manglings, `lib_exe_names` and `llvm_names`). Damage: the
+//! `pe`, `coff`, `coff-model`, `object-view`, and `images` fuzz targets,
+//! their fixed findings replayed by apps/fuzz's `regressions` test (CI).
+//!
 //! # Provenance
 //!
 //! [`arm64ec`]'s LLVM manglings port LLVM 24's `Mangler.cpp` (see the

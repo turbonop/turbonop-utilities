@@ -75,6 +75,44 @@
 //! a range whose length isn't a multiple of its alignment is reported
 //! ([`Cut::misaligned`]).
 //!
+//! # Evidence
+//!
+//! Covers thin relocatable objects of both widths and byte orders (a
+//! universal file's are read slice by slice). Leaves out: images
+//! (`turbonop-macho-image`'s); decoding data in code, hints, and commands
+//! other than those above (bytes to the model); arm's and PowerPC's
+//! instruction fields when addresses move; references the assembler
+//! resolved with no relocation (above); and what a relocation means (the
+//! machine's).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - llvm-readobj (LLVM 24): `tests/golden.rs` (CI,
+//!   `every_fixture_as_its_goldens_say`) reads each of
+//!   testdata/macho/model's objects (clang for x86-64, ARM64, arm64_32,
+//!   i386, and ARMv7), writes it back byte for byte, and checks its dump
+//!   and fresh layout against goldens that a private script checked
+//!   against llvm-readobj's header, sections, relocations (type names too),
+//!   and symbols, of the object and of its fresh layout.
+//! - LLVM's `MachObjectWriter`, by its output: `examples/roundtrip.rs`
+//!   (private: the corpus's objects and archives, 5,732 objects; see
+//!   docs/turbolib.md and TODO.md's step 6) writes each back byte for
+//!   byte, lays it out afresh as LLVM did, byte for byte, and moves every
+//!   section and back to the same bytes; `examples/remove_section.rs` and
+//!   `examples/cut_atoms.rs` (private: `corpus/build.sh`'s objects) check
+//!   that removing a section or cutting atoms gives the object LLVM builds
+//!   without them, byte for byte.
+//! - The model's parts: the unit tests (`src/tests.rs`, CI: layout as
+//!   LLVM's, relocations both ways, symbol order, edits, `__eh_frame`'s
+//!   pointers, hints, cuts, damage).
+//! - The reader in place, [`ObjectFile`]: `tests/object_file.rs` (CI:
+//!   it reads what `MachO` and the model read), object-any's tests (CI) and
+//!   the `object-view` fuzz target, which check the model's object view
+//!   says what the file's says.
+//! - Damage: the `macho-model` fuzz target (read, written back, laid out
+//!   afresh, given LLVM's addresses), its fixed findings replayed by
+//!   apps/fuzz's `regressions` test (CI).
+//!
 //! # Provenance
 //!
 //! A fresh layout follows LLVM's `MachObjectWriter`

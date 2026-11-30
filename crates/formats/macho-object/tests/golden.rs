@@ -147,7 +147,11 @@ fn dump(o: &Object<'_>) -> String {
         );
     }
     if !o.indirect_symbols.is_empty() {
-        let list: Vec<String> = o.indirect_symbols.iter().map(|i| format!("{i:#x}")).collect();
+        let list: Vec<String> = o
+            .indirect_symbols
+            .iter()
+            .map(|i| format!("{i:#x}"))
+            .collect();
         let _ = writeln!(s, "indirect symbols {}", list.join(","));
     }
     s

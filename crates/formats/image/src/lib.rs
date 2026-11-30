@@ -37,6 +37,35 @@
 //! reads the host's architecture's (else the first), [`AnyImage::parse_with`]
 //! the one a `turbonop_macho::SliceChoice` chooses; its offsets are within
 //! that image.
+//!
+//! # Evidence
+//!
+//! Covers what every kind of file has alike, for PE images, COFF objects,
+//! ELF images and objects, Mach-O images and objects, and WebAssembly
+//! modules. Leaves out: what is one format's (its reader's), LLVM bitcode,
+//! and an image's loader relocations as a typed view (`pointer_slots` gives
+//! where they point).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - llvm-readobj (LLVM 24): `tests/it/readobj.rs` (CI) checks the view's
+//!   sections and architecture of testdata's ELF, Mach-O, and WebAssembly
+//!   files against `--sections` (`elf_sections_are_readobjs`,
+//!   `macho_sections_are_readobjs`, `wasm_sections_are_readobjs`), and
+//!   pointer slots against readobj's relocations (`mips_pointer_slots`,
+//!   `elf_pointer_slots`, `android_packed_relocations`).
+//! - PE images: no oracle file; `tests/it/image.rs` (CI) checks the view of
+//!   SizeBench's test binaries in testdata against what their builds are
+//!   (`x64_dll`, `debug_id_matches_pdb_reference`, `bytes_at`,
+//!   `architectures`), and of COFF objects (`coff_object`).
+//! - Each kind's section flags: the unit tests (`src/pe.rs`, `src/elf.rs`,
+//!   `src/macho.rs`, `src/wasm.rs`).
+//! - Damage: `truncated_inputs_are_errors_not_panics`,
+//!   `corrupted_images_do_not_panic`, and
+//!   `truncated_and_corrupt_files_do_not_panic` (CI), and the `pe`,
+//!   `coff`, `elf`, `macho`, and `wasm` fuzz targets (each reads the view:
+//!   architecture, sections and their bytes, debug identities, symbols),
+//!   their fixed findings replayed by apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 #![warn(missing_docs)]

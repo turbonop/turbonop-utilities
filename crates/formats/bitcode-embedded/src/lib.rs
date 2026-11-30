@@ -13,6 +13,24 @@
 //! members with `turbonop-archive`, WebAssembly modules with
 //! `turbonop-wasm`, and universal files with `turbonop-macho`; the
 //! bitcode is `turbonop-bitcode`'s.
+//!
+//! # Evidence
+//!
+//! Covers finding bitcode in each place above. Leaves out: reading it (the
+//! bitstream is `turbonop-bitcode`'s, the IR `turbonop-llvm-ir`'s), and
+//! PE images' sections (the object view reads COFF objects alone).
+//!
+//! No oracle test: `tests/embedded.rs` (CI) finds the bitcode that
+//! tools/bitcode/build.cmd put in testdata/bitcode's fixtures (embedded in
+//! ELF, Mach-O, COFF, and WebAssembly objects, wrapped, in an archive's
+//! members, two modules in one file, back to back in a section, in a
+//! universal file's slice) and checks each module defines what its source
+//! does (`objects_embed_bitcode`, `wrapped_bitcode`, `archive_members`,
+//! `two_modules_in_one_file`, `back_to_back_in_a_section`,
+//! `universal_slices`), and nothing where there is none
+//! (`nothing_found_elsewhere`). Damage: the `bitcode` fuzz target (every
+//! file's embedded modules, and their IR), its fixed findings replayed by
+//! apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 #![warn(missing_docs)]

@@ -12,6 +12,22 @@
 //! Only little-endian files are read (no big-endian LX was ever shipped).
 //! Damaged tables end early rather than fail; a table's entries are no
 //! more than its bytes allow.
+//!
+//! # Evidence
+//!
+//! Covers the LE and LX headers and the tables above. Leaves out:
+//! expanding iterated and compressed pages (`EXEPACK`, `EXEPACK2`: a page's
+//! data is as the file has it), big-endian files, decoding resources, and
+//! the code in the pages.
+//!
+//! No oracle test, and no file a tool wrote: testdata/legacy's sample.lx
+//! and sample-vxd.le are modules laid out here as the format says. The
+//! unit tests (`src/tests.rs`, CI) read them (`lx_module`, `le_vxd`),
+//! refuse what isn't LE or LX (`not_lx`), survive damage
+//! (`damage_does_not_panic`), and keep the samples current
+//! (`samples_are_current`). Damage: the `legacy` fuzz target (every table,
+//! every page's data and fixups, `info`, and `dump`), its fixed findings
+//! replayed by apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 #![warn(missing_docs)]

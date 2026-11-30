@@ -24,6 +24,33 @@
 //! Malformed input gives an error or less, never a panic: every read is
 //! bounds-checked.
 //!
+//! # Evidence
+//!
+//! Covers any LLVM bitstream (IR, serialized diagnostics, optimization
+//! remarks), its wrapper, and bitcode's top-level tables. Leaves out: the
+//! IR itself (`turbonop-llvm-ir`'s), finding bitcode embedded elsewhere
+//! (`turbonop-bitcode-embedded`'s), and IR as text (llvm-dis's).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - llvm-bcanalyzer (LLVM 24): `tests/dump.rs` (CI,
+//!   `dumps_match_llvm_bcanalyzer`) dumps each of testdata/bitcode's
+//!   bitstreams byte for byte as `<file>.dump.txt` (and `.stats.txt`,
+//!   `.nonsymbolic.txt`, `.blockinfo.txt`, with the other options) says,
+//!   which tools/bitcode/oracle.py wrote.
+//! - llvm-lto2's `dump-symtab`: `tests/symtab.rs` (CI,
+//!   `symtabs_match_llvm_lto2`) reads the fixtures' symbol tables as their
+//!   `<file>.symtab.txt` says.
+//! - The object view, [`ObjectFile`]: object-any's tests (CI,
+//!   `every_object_in_testdata`) check its symbols against its [`Symtab`]'s
+//!   entries and their flags.
+//! - The bitstream's parts (bits, VBRs, abbreviations, `BLOCKINFO`,
+//!   wrappers, the symbol table; truncated, corrupted, and deep input): the
+//!   unit tests (`src/tests.rs`).
+//! - Damage: the `bitcode` fuzz target (the dump with every option, and the
+//!   IR of every module and embedded module) and `object-view`, their fixed
+//!   findings replayed by apps/fuzz's `regressions` test (CI).
+//!
 //! # Provenance
 //!
 //! The record codes, names, and attribute spellings are generated from

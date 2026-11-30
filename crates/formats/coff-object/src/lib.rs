@@ -22,13 +22,6 @@
 //! and what objects share with PE images are `turbonop-coff`'s; images are
 //! `turbonop-pe-image`'s.
 //!
-//! Its oracles: every object of testdata, of the MSVC 14.52 libraries, and
-//! of the turbolib corpus reads and writes back byte for byte
-//! (`examples/roundtrip.rs`), and laid out afresh is what `cl.exe`,
-//! `ml64.exe`, `armasm64.exe`, `lib.exe` (MSVC 14.52) and LLVM 24 wrote;
-//! import objects are `lib /DEF`'s and `llvm-lib /DEF`'s; LTCG objects'
-//! symbols are `lib.exe`'s index of them.
-//!
 //! An object read and written back unchanged is the same file, byte for
 //! byte, whichever tool wrote it: the reader records the layout (where
 //! each part was, any padding, the string table as it was) and the writer
@@ -38,6 +31,45 @@
 //! Edits ([`Object::retain`], [`Object::insert_symbol`], ...) renumber
 //! every reference the model holds; see [`edit`] for what they don't
 //! see.
+//!
+//! # Evidence
+//!
+//! Covers regular and big-obj objects, short import objects, and reading
+//! LTCG objects. Leaves out: images (`turbonop-pe-image`'s), CodeView in
+//! `.debug$S` and `.debug$T` (bytes to the model; turbonop-codeview's),
+//! other anonymous objects (passed through), writing LTCG objects, and what
+//! a relocation means (the linker's).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - The tools that wrote testdata/coff's objects (`cl.exe`, `ml64.exe`,
+//!   `armasm64.exe`, `cvtres.exe`, `lib.exe`, MSVC 14.52; LLVM 24): the
+//!   unit tests (CI) read each, write it back byte for byte, and lay it
+//!   out afresh as its tool did (`msvc_compiler_objects`, `llvm_objects`,
+//!   `assembler_objects`, `cvtres_objects`, `msvc_objects_round_trip`,
+//!   `bigobj_round_trips`, `library_members_round_trip_or_pass_through`;
+//!   `src/read/tests.rs`, `src/write/tests.rs`).
+//! - Every object the tools wrote: `examples/roundtrip.rs` (private:
+//!   testdata's and MSVC 14.52's libraries' 93,922 objects, see TODO.md's
+//!   step 6; and turbolib's corpus) writes each back byte for byte, lays it
+//!   out afresh as its tool did, converts it to the other header and back,
+//!   and checks its section definitions and COMDAT checksums.
+//! - `lib /DEF` and `llvm-lib /DEF`: import objects are what they write,
+//!   in moduledef's `tests/lib_exe.rs` and archive's `tests/write.rs`
+//!   (`import_objects_of_every_kind`) (CI).
+//! - `dumpbin` and `lib.exe` on LTCG objects: hexcavator's
+//!   `tests/it/ltcg.rs` (CI) checks `hexcavator ltcg` against dumpbin's
+//!   headers (`dump_headers_as_dumpbin`) and `lib.exe`'s index
+//!   (`public_definitions_hold_libs_index`).
+//! - The reader in place, [`ObjectFile`]: `tests/object_file.rs` (CI,
+//!   synthetic objects), object-any's tests (CI) and the `object-view`
+//!   fuzz target, which check the model's object view says what the
+//!   file's says.
+//! - Damage: `damaged_objects_never_panic` and
+//!   `malformed_objects_are_errors` (CI), and the `coff-model` fuzz target
+//!   (read, written back, as a skeleton, laid out afresh, converted; import
+//!   objects read, written, and read back), `coff`, and `ltcg`, their fixed
+//!   findings replayed by apps/fuzz's `regressions` test (CI).
 //!
 //! # Provenance
 //!

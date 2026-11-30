@@ -35,6 +35,26 @@
 //! Ok(object.visit(Exported))
 //! # }
 //! ```
+//!
+//! # Evidence
+//!
+//! Covers detecting and dispatching COFF, ELF, Mach-O, and bitcode
+//! objects, and the three formats' models. Leaves out: reading any format
+//! (its crate's), WebAssembly objects (not on the view yet), and a model
+//! of bitcode.
+//!
+//! No external oracle: its tests check the view against each format's own
+//! reader, whose oracles are its crate's. `tests/it/main.rs` (CI) reads
+//! every `.o`, `.obj`, and `.bc` file in testdata and checks the view's
+//! sections, symbols (binding, definition, weak externals, format-specific
+//! flags), relocations, and groups against the reader's
+//! (`every_object_in_testdata`), the model's view against the file's
+//! (`models_say_what_their_files_say`), dispatch by `visit` against
+//! direct calls (`visit_and_dispatch_agree`, `models_dispatch_as_files_do`),
+//! and what isn't an object (`not_objects`). Damage: the `object-view`
+//! fuzz target (every file read in place and as `parse_any`, each model's
+//! view against the file's, `AnyModel` written), its fixed findings
+//! replayed by apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 #![warn(missing_docs)]

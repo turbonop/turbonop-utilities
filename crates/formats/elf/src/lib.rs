@@ -45,6 +45,32 @@
 //! the gABI says. Everything is bounds-checked: a damaged file gives
 //! errors or fewer entries, never a panic.
 //!
+//! # Evidence
+//!
+//! Covers what every ELF file shares, of every machine, class, and byte
+//! order. Leaves out: what only images or objects have
+//! (`turbonop-elf-image`'s and `turbonop-elf-object`'s), and typed flag
+//! sets (the flags are constants; relocation and note types numbers).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - llvm-readobj (LLVM 24): through the crates above it, whose readers
+//!   are this crate's: elf-image's `tests/readobj.rs` (CI) checks
+//!   testdata/elf's files' sections, symbols, build IDs, groups, relocations,
+//!   and `.eh_frame` against `<file>.readobj.txt`, `.relocs.txt`,
+//!   `.unwind.txt`, and `names.o.groups.txt`; elf-object's
+//!   `tests/golden.rs` (CI) its objects' against goldens checked against
+//!   llvm-readobj; hexcavator's `tests/it/readobj.rs` (CI,
+//!   `elf_is_llvm_readobjs`) its ELF dump, line for line. The names it
+//!   gives are generated from LLVM's headers (below).
+//! - Its own tests (CI): the unit tests (`src/tests.rs`: machines'
+//!   architectures and names, `file_kind` from the header alone; the
+//!   structures' sizes; `.eh_frame` in each pointer encoding and its search
+//!   table; Arm's exception index; MIPS's register information).
+//! - Damage: the `elf`, `core`, `elf-model`, `object-view`, and `images`
+//!   fuzz targets, their fixed findings replayed by apps/fuzz's
+//!   `regressions` test (CI).
+//!
 //! # Provenance
 //!
 //! [`spelling`] (the names llvm-readobj prints) and [`relocation`]'s

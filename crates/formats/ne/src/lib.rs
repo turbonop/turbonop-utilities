@@ -9,6 +9,22 @@
 //!
 //! Damaged tables end early rather than fail; a table's entries are no
 //! more than its bytes allow, so reading is linear in the file's size.
+//!
+//! # Evidence
+//!
+//! Covers the NE header and the tables above. Leaves out: decoding the
+//! resources themselves (bytes; hexcavator's `resources` lists them), and
+//! the code in the segments.
+//!
+//! No oracle test, and no file a tool wrote: testdata/legacy/sample.ne is
+//! a library laid out here as the format says. The unit tests
+//! (`src/tests.rs`, CI) read it (`header`, `segments_and_relocations`,
+//! `resources`, `names_and_entries`), refuse what isn't NE (`not_ne`),
+//! survive damage (`damage_does_not_panic`), and keep the sample current
+//! (`sample_is_current`); hexcavator's `tests/it/resources.rs` (CI) lists
+//! its resources. Damage: the `legacy` fuzz target (every table, `info`,
+//! and `dump`), its fixed findings replayed by apps/fuzz's `regressions`
+//! test (CI).
 
 #![no_std]
 #![warn(missing_docs)]

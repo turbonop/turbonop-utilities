@@ -9,11 +9,23 @@ It is in-house and runs on stable Rust, with no dependencies.
     cargo run --release -p turbonop-fuzz -- selftest
     cargo run --release -p turbonop-fuzz -- run all -seconds 600
     cargo run --release -p turbonop-fuzz -- replay pdb fuzz-findings/pdb-0123456789abcdef.bin
+    cargo run --release -p turbonop-fuzz -- minimize pdb fuzz-findings/pdb-0123456789abcdef.bin
 
 Run it from the repository: its seeds are the files under `testdata`, each
 seeding the targets that read its kind (PE images, COFF objects, archives,
-ELF, Mach-O, WebAssembly, LLVM bitcode, PDBs, text), and its findings go to
+ELF, Mach-O, WebAssembly, LLVM bitcode, PDBs, text), and the module
+definitions under `tools/coff/archives/def`; its findings go to
 `fuzz-findings/`.
+
+## Findings, fixed
+
+`minimize` shrinks a finding that panics (in this process, under the cap):
+spans of bytes removed, ever smaller, then zeroed, while it panics in the
+same place with the same message (its digits aside), into `<file>.min`.
+Each fixed finding goes under `testdata/fuzz/<target>/`, shrunk where it
+panicked; the `regressions` test replays every one, as `replay` does
+(capped and timed), and fails if one does again. They seed the fuzzer
+too.
 
 ## How it works
 
@@ -72,3 +84,10 @@ Without it, mutation is blind (but much faster per input).
 | `arm64` | the decoder, formatter, and explainer |
 | `query` | the query language's parser |
 | `sourcemap` | source maps (JSON) |
+| `coff-model` | the COFF object model (each member of an archive too): written back unchanged, the same bytes; as a skeleton, the same; laid out afresh, read back the same and written the same again; to the other header and back, the fresh layout's bytes; import objects read, written, and read back the same |
+| `elf-model` | the ELF object model: written back unchanged, the same bytes, as parts too; relocations decoded and encoded again, the same; laid out afresh, read back the same, written the same again |
+| `macho-model` | the Mach-O object model (each object of a universal file): written back unchanged, the same; laid out afresh, read back the same, written the same again; given LLVM's addresses, written and read |
+| `object-view` | the common object view of a file read in place and of its model, which must say the same (sections, contents, symbols, relocations, groups); `AnyObject::parse_any`, `AnyModel` |
+| `images` | PE, ELF, and Mach-O images and WebAssembly modules by their own readers (not `hexcavator`): every table read on demand |
+| `archive-write` | the archive writers: an archive taken apart and written again by each Unix archiver and Microsoft's, read back the same; archives built from the input as a recipe (members, fields, symbols) in every dialect and by each tool's conventions (thin, with and without an index), read back to the same members and index |
+| `moduledef` | `.def` files by `lib.exe`'s grammar and `llvm-lib`'s; the import libraries each tool makes of them, read back (each import object the definition's import, the index what the members define); the export file |

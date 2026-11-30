@@ -44,6 +44,24 @@
 //! `IRObjectFile` is a symbolic file beside its object files. (WebAssembly
 //! objects aren't yet: their symbols are their `linking` section's, by
 //! kind and index rather than by section.)
+//!
+//! # Evidence
+//!
+//! Covers the interface: its types and traits, with no reader of its own.
+//! Leaves out: what is one format's (above), WebAssembly objects, and
+//! section kinds beyond what the formats' flags say.
+//!
+//! No oracle test of its own (it has no code to check but its types). Its
+//! implementations are checked where they live: object-any's tests (CI:
+//! `every_object_in_testdata`, the view of every object in testdata
+//! against its format's reader; `models_say_what_their_files_say`, each
+//! model's view against its file's) and the `object-view` fuzz target
+//! (the same, on damaged input, its fixed findings replayed by apps/fuzz's
+//! `regressions` test, CI). What the view says is what the tools read:
+//! archive's `tests/unix.rs` and `tests/write.rs` (CI) compute GNU `ar`'s,
+//! `llvm-ar`'s, `lib.exe`'s, and `llvm-lib`'s indexes through it and find
+//! the ones those tools write (testdata's libraries, and the clean-room
+//! specification's measurements).
 
 #![no_std]
 #![warn(missing_docs)]

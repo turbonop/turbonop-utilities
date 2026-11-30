@@ -23,6 +23,38 @@
 //!
 //! Everything is read on demand from the borrowed bytes, and every read is
 //! checked: damaged data gives errors, never a panic.
+//!
+//! # Evidence
+//!
+//! Covers ECMA-335 metadata in assemblies, netmodules, and portable PDBs,
+//! and the image-level parts above. Leaves out: decoding CIL (turbonop-cil's),
+//! ReadyToRun's sections past the header and composite images' headers,
+//! and Windows PDBs (turbonop-pdb's).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - System.Reflection.Metadata, through tools/clr/ClrDump.cs:
+//!   `tests/oracle.rs` dumps testdata/clr's fixtures as ClrDump does (every
+//!   row, body and its IL, signature, attribute, resource, portable PDB
+//!   record) and compares them line for line with its committed output
+//!   (CI: `sample_dll_matches_the_oracle`, `sample_pdb_matches_the_oracle`,
+//!   `netmodule_matches_the_oracle`, `hello_exe_matches_the_oracle`); and
+//!   the machine's framework assemblies against ClrDump run live, where
+//!   `dotnet` runs (`framework_assemblies_match_the_oracle`, a sample; and
+//!   by hand, `every_framework_assembly_matches_the_oracle`, ignored).
+//!   (private: 4,420 managed files of the .NET SDK, the shared framework,
+//!   and .NET Framework 4, dumped the same before and after the CIL split;
+//!   see TODO.md's step 8.)
+//! - What the oracle checks only as bytes (resources, marshalling
+//!   descriptors, permission sets) and the image-level readers:
+//!   `tests/image.rs` (CI), against what the fixtures' sources say.
+//! - The machine's framework assemblies read with no errors:
+//!   `tests/framework.rs` (where there's a .NET runtime).
+//! - Each reader's parts: the unit tests in `src/`.
+//! - Damage: `tests/hostile.rs` (CI: the fixtures changed, cut short, and
+//!   stretched), and the `clr` fuzz target (every table, heap, signature,
+//!   body and its IL, attribute, resource, and PDB record), its fixed
+//!   findings replayed by apps/fuzz's `regressions` test (CI).
 
 #![warn(missing_docs)]
 

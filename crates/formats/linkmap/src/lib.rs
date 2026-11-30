@@ -28,6 +28,23 @@
 //!
 //! Lines it doesn't know are skipped; a damaged map gives fewer facts,
 //! never a panic.
+//!
+//! # Evidence
+//!
+//! Covers `link /MAP`'s groups, publics, statics, and entry point, and the
+//! Unix linkers' maps (lld's and wasm-ld's, GNU ld's, gold's, ld64's).
+//! Leaves out: an MSVC map's exports, fixups, and line numbers (skipped).
+//!
+//! No oracle test: a map is the linker's own output, so the evidence is
+//! maps the linkers wrote, read. The unit tests (CI): `a_real_map` (the
+//! map `link.exe` wrote of testdata/linkerlog/main.exe), `lld` and
+//! `ld64` (testdata/linkmap's, from tools/linkmap/build.cmd: ld.lld and
+//! ld64.lld), and `gnu` and `gold_maps` (maps as GNU ld and gold write
+//! them, inline), each read whole; `damaged_maps_give_what_they_can` and
+//! `not_maps_and_damage`. hexcavator's `tests/it/linkmap.rs` (CI,
+//! `size_by_object_and_library`) attributes testdata/linkmap's images'
+//! bytes by their maps. Damage: the `text` fuzz target, its fixed
+//! findings replayed by apps/fuzz's `regressions` test (CI).
 
 #![warn(missing_docs)]
 

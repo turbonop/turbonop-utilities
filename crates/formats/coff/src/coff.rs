@@ -157,7 +157,9 @@ impl<'data> Coff<'data> {
     pub fn relocations(&self, section: &SectionHeader) -> &'data [Relocation] {
         let offset = u64::from(section.pointer_to_relocations.get());
         let mut count = u64::from(section.number_of_relocations.get());
-        if offset == 0 {
+        // (Where the pointer says, 0 too, as the object model reads them:
+        // a count is what says there are some.)
+        if count == 0 {
             return &[];
         }
         let mut start = offset;

@@ -41,6 +41,36 @@
 //! failed, and where), as every reader's: [`Object::parse`] and the writers
 //! give a `Result`, a lookup an `Option`.
 //!
+//! # Evidence
+//!
+//! Covers relocatable objects (`ET_REL`) of every machine, class, and byte
+//! order: the model decodes symbol tables, `SHT_REL`, `SHT_RELA`, and
+//! `SHT_CREL` sections, groups, and extended section indexes, and keeps
+//! every other section as bytes. Leaves out: images (`turbonop-elf-image`'s),
+//! decoding notes, compressed sections, `.eh_frame`, or debug information
+//! (bytes to the model), and what a relocation means (the machine's).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - llvm-readobj (LLVM 24): `tests/golden.rs` (CI) reads each of
+//!   testdata/elf/model's 23 objects (GCC and GNU `as`, LLVM 24, clang 21;
+//!   16 machines, both classes and byte orders, CREL, GCC LTO, compressed
+//!   debug sections, groups, symbol versions), writes it back byte for byte,
+//!   and checks its dump and fresh layout against goldens that a private
+//!   script checked against llvm-readobj's sections, symbols, relocations
+//!   (type names too), and groups, of the object and of its fresh layout.
+//! - Every object the toolchains wrote: `examples/roundtrip.rs -relayout`
+//!   (private: testdata, and the gcc and clang builds' libraries, 11,770
+//!   objects) writes each back byte for byte, lays it out afresh and reads
+//!   it back the same, and encodes every relocation section again the same.
+//! - The reader in place, `turbonop_elf::Elf`: the unit tests
+//!   (`reader_agrees_with_turbonop_elf`), and object-any's tests (CI) and the
+//!   `object-view` fuzz target, which check the model's object view says
+//!   what the file's says.
+//! - Damage: the `elf-model` fuzz target (read, written back, as parts,
+//!   relocations encoded again, laid out afresh: each must agree), its
+//!   fixed findings replayed by apps/fuzz's `regressions` test (CI).
+//!
 //! # Provenance
 //!
 //! CREL's codec (`relocation::decode_crel`, `relocation::encode_crel`) follows
@@ -207,7 +237,8 @@ pub struct Group {
 pub enum Data<'a> {
     /// Bytes (any type the model doesn't decode, and string tables).
     Bytes(Cow<'a, [u8]>),
-    /// `SHT_NOBITS`: a size and no bytes.
+    /// `SHT_NOBITS` (and an inactive section, `SHT_NULL`): a size and no
+    /// bytes.
     NoBits,
     /// `SHT_SYMTAB` (or `SHT_DYNSYM`): the symbols, index 0 included.
     Symbols(Vec<Symbol<'a>>),
@@ -235,8 +266,8 @@ pub struct Section<'a> {
     pub info: u32,
     pub addralign: u64,
     pub entsize: u64,
-    /// The size of `SHT_NOBITS` (and of section 0, which holds an extended
-    /// section count); others' sizes are their contents'.
+    /// The size of `SHT_NOBITS` and `SHT_NULL` sections (section 0's holds
+    /// an extended section count); others' sizes are their contents'.
     pub nobits_size: u64,
     pub data: Data<'a>,
 }

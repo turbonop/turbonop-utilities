@@ -31,6 +31,38 @@
 //! a panic: every read is bounds-checked. Function bodies are decoded on
 //! every core.
 //!
+//! # Evidence
+//!
+//! Covers the IR of every module a bitcode file holds, as listed above.
+//! Leaves out: the container (`turbonop-bitcode`'s), IR as text (llvm-dis's
+//! output is the oracle, not written here), writing bitcode, and
+//! turbonop-isa's `Isa` (above).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - llvm-dis (LLVM 24): `tests/llvm.rs` (CI, `modules_match_llvm_dis`)
+//!   checks every module of testdata/bitcode's fixtures against its
+//!   `<file>.ll`: the triple, data layout, and source file; every global,
+//!   function, alias, ifunc, and comdat with its properties; named
+//!   structures' bodies; attribute sets; each body's instructions'
+//!   opcodes, basic blocks, debug records, callees, and globals referred
+//!   to; the debug information's compile units, files, and subprograms.
+//! - llvm-bcanalyzer: `function_blocks_match_llvm_bcanalyzer` (CI) checks
+//!   the function blocks' sizes against `<file>.dump.txt`.
+//! - Real bitcode, the reader against itself (private: everything it
+//!   decodes of the 609 modules in 594 bitcode files clang made of LLVM's
+//!   sources and embedded in testdata's, the same before and after the
+//!   split from turbonop-bitcode; see TODO.md's step 8).
+//! - The unit tests (`src/tests.rs`, CI): names as LLVM writes them, types,
+//!   constants, attribute groups, and metadata records of every kind,
+//!   relative and absolute value IDs, short, truncated, and corrupted
+//!   records, deep nesting, bodies on every core, and the fuzzer's
+//!   findings (`fuzzer_finds`).
+//! - Damage: the `bitcode` fuzz target (every module, type, function, body
+//!   and instruction, and symbol table, of bitcode files and embedded
+//!   bitcode), its fixed findings replayed by apps/fuzz's `regressions`
+//!   test (CI).
+//!
 //! # Provenance
 //!
 //! The record codes are turbonop-bitcode's (generated from LLVM's

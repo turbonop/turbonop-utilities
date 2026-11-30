@@ -65,9 +65,10 @@ fn string(table: &[u8], at: u32) -> Option<&[u8]> {
     Some(&rest[..end])
 }
 
-/// A relocation entry's two words.
-pub(crate) fn decode_relocation(w0: u32, w1: u32, endian: Endian) -> Relocation {
-    if w0 & 0x8000_0000 != 0 {
+/// A relocation entry's two words, of a CPU whose entries may be
+/// scattered (`turbonop_macho::CpuType::scatters`) or not.
+pub(crate) fn decode_relocation(w0: u32, w1: u32, endian: Endian, scatters: bool) -> Relocation {
+    if scatters && w0 & 0x8000_0000 != 0 {
         // Scattered: the same bit positions in either byte order.
         return Relocation {
             address: w0 & 0x00FF_FFFF,
@@ -228,7 +229,12 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
                         let p = u64::from(reloff) + i * 8;
                         let w0 = f.u32(p).ok_or_else(|| bad_at(at, "relocations"))?;
                         let w1 = f.u32(p + 4).ok_or_else(|| bad_at(at, "relocations"))?;
-                        relocations.push(decode_relocation(w0, w1, endian));
+                        relocations.push(decode_relocation(
+                            w0,
+                            w1,
+                            endian,
+                            header.cputype.scatters(),
+                        ));
                     }
                     sections.push(Section {
                         sectname,

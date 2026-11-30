@@ -1,0 +1,48 @@
+header magic=0xfeedfacf endian=Little cpu=X86-64 (0x1000007) subtype=0x3 type=Relocatable flags=0x2000 reserved=0
+segment "" vmaddr=0x0 maxprot=0x7 initprot=0x7 flags=0x0
+  section "__TEXT","__text" addr=0x0 align=4 type=Regular flags=0x80000400 reserved=0,0,0 bytes 246 crc32=3341c88f
+    relocation address=0xf0 section=2 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0xe8 section=2 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0xb5 symbol=7 pcrel=1 length=2 type=X86_64_RELOC_GOT_LOAD (3)
+    relocation address=0xa9 symbol=3 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0xa3 symbol=6 pcrel=1 length=2 type=X86_64_RELOC_GOT_LOAD (3)
+    relocation address=0x9c symbol=8 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x94 section=5 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x8d section=5 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x86 symbol=1 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x7e symbol=1 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x75 symbol=1 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x6f symbol=8 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x67 section=5 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x60 section=5 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x59 symbol=8 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x4c section=5 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x45 section=5 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x3e symbol=1 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x36 symbol=0 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x2d symbol=0 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x25 section=5 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x1e section=5 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+  section "__TEXT","__literal8" addr=0xf8 align=3 type=8ByteLiterals flags=0x4 reserved=0,0,0 bytes 16 crc32=1db5a445
+  section "__DATA","__custom" addr=0x108 align=2 type=Regular flags=0x0 reserved=0,0,0 bytes 4 crc32=99f8b879
+  section "__DATA","__data" addr=0x110 align=3 type=Regular flags=0x0 reserved=0,0,0 bytes 12 crc32=69606981
+    relocation address=0x0 symbol=8 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+  section "__TEXT","__cstring" addr=0x11c align=0 type=CStringLiterals flags=0x2 reserved=0,0,0 bytes 45 crc32=d2956676
+  section "__DATA","__bss" addr=0x200 align=4 type=ZeroFill flags=0x1 reserved=0,0,0 zerofill 4
+  section "__LD","__compact_unwind" addr=0x150 align=3 type=Regular flags=0x2000000 reserved=0,0,0 bytes 64 crc32=3592a9d7
+    relocation address=0x20 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x0 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+  section "__TEXT","__eh_frame" addr=0x190 align=3 type=Coalesced flags=0x6800000b reserved=0,0,0 bytes 104 crc32=983c2f20
+command 0x32 bytes 16 crc32=b72d5174
+command 0x29 bytes 8 crc32=e56dbb87
+symtab
+dysymtab locals=0+2 external=2+4 undefined=6+3
+symbol 0 "_big_zero.0" name@75 type=0x0e sect=6 desc=0x0000 value=0x200
+symbol 1 "_counter" name@15 type=0x0e sect=4 desc=0x0000 value=0x118
+symbol 2 "_callback" name@50 type=0x0f sect=4 desc=0x0000 value=0x110
+symbol 3 "_custom" name@36 type=0x0f sect=3 desc=0x0000 value=0x108
+symbol 4 "_pick" name@44 type=0x0f sect=1 desc=0x0000 value=0x0
+symbol 5 "_scale" name@68 type=0x0f sect=1 desc=0x0000 value=0xe0
+symbol 6 "_common_array" name@1 type=0x01 sect=0 desc=0x0400 value=0x100
+symbol 7 "_common_sym" name@24 type=0x01 sect=0 desc=0x0200 value=0x4
+symbol 8 "_printf" name@60 type=0x01 sect=0 desc=0x0000 value=0x0

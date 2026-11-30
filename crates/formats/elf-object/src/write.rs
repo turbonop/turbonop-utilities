@@ -70,13 +70,11 @@ impl Out {
     }
 }
 
-/// The offsets of `names` in `table`, if each is there (followed by its
-/// NUL) at the offset given.
+/// Whether each of `names` is what the reader reads at its offset in
+/// `table`: the bytes to a NUL (or the table's end), or nothing past the
+/// table (as a damaged file's names are read).
 fn found<'n>(table: &[u8], mut names: impl Iterator<Item = (&'n [u8], u32)>) -> bool {
-    names.all(|(n, at)| {
-        let at = at as usize;
-        table.get(at..at + n.len()) == Some(n) && table.get(at + n.len()) == Some(&0)
-    })
+    names.all(|(n, at)| crate::read::string(table, at).unwrap_or_default() == n)
 }
 
 /// A string table of `names` after a NUL, each once, a name that ends
@@ -145,6 +143,12 @@ fn strings(o: &Object<'_>) -> Strings {
             .collect(),
     };
     for table in tables {
+        // (A table that isn't a section of bytes, as a damaged file's link
+        // may name, is none: its users' names are empty, and kept so;
+        // [`check_names`] refuses names to write without one.)
+        if table_bytes(&o.sections, table).is_none() {
+            continue;
+        }
         let names_here = table == shstr;
         let users: Vec<usize> = symtabs
             .iter()
@@ -326,8 +330,31 @@ fn encode<'s>(
     Ok(out)
 }
 
+/// Fails if a name has no string table to go in: a section's, with no
+/// section-name table, or a symbol's, its table linked to none (as a
+/// damaged file read gives, its names empty, which are written as they
+/// were).
+fn check_names(o: &Object<'_>) -> Result<()> {
+    let no_table = |t: u32| t == 0 || table_bytes(&o.sections, t as usize).is_none();
+    if no_table(o.shstrndx) && o.sections.iter().skip(1).any(|s| !s.name.is_empty()) {
+        return Err(names_nothing("section names without a string table"));
+    }
+    for s in &o.sections {
+        if let Data::Symbols(symbols) = &s.data
+            && no_table(s.link)
+            && symbols.iter().skip(1).any(|s| !s.name.is_empty())
+        {
+            return Err(names_nothing("symbol names without a string table"));
+        }
+    }
+    Ok(())
+}
+
 /// Whether the object, written now, keeps the layout it was read with.
 pub(crate) fn keeps_layout(o: &Object<'_>) -> bool {
+    if check_names(o).is_err() {
+        return false;
+    }
     let strings = strings(o);
     match encode(o, &strings, &strings.rebuilt) {
         Ok(bytes) => fits(o, &bytes),
@@ -345,9 +372,14 @@ fn fits(o: &Object<'_>, bytes: &[Cow<'_, [u8]>]) -> bool {
             .zip(bytes)
             .zip(&orig.sections)
             .enumerate()
-            .all(|(i, ((s, b), &(_, size)))| {
-                i == 0 || s.kind == SectionType::NOBITS || b.len() as u64 == size
-            })
+            .all(|(i, ((s, b), &(_, size)))| i == 0 || no_contents(s) || b.len() as u64 == size)
+}
+
+/// Whether a section has no contents in the file, only a size:
+/// `SHT_NOBITS`, and an inactive section (`SHT_NULL`), as the reader
+/// reads them ([`Data::NoBits`]).
+fn no_contents(s: &Section<'_>) -> bool {
+    s.kind == SectionType::NOBITS || s.kind == SectionType::NULL
 }
 
 /// A symbol whose index needs the extended table, if any.
@@ -379,27 +411,30 @@ fn check_xindex(o: &Object<'_>) -> Result<()> {
     Ok(())
 }
 
-fn place(o: &Object<'_>, bytes: &[Cow<'_, [u8]>]) -> Placement {
+/// Where the parts go: the layout read, or a fresh one (which fails if a
+/// section's alignment puts it past 2^64).
+fn place(o: &Object<'_>, bytes: &[Cow<'_, [u8]>]) -> Result<Placement> {
     let class = o.class();
     let (ehsize, shentsize, ..) = sizes(class);
     let n = o.sections.len();
     let keep = fits(o, bytes);
     match (&o.original, keep) {
-        (Some(orig), true) => Placement {
+        (Some(orig), true) => Ok(Placement {
             keep,
             offsets: orig.sections.iter().map(|&(off, _)| off).collect(),
             shoff: orig.shoff,
             size: orig.file.len() as u64,
-        },
+        }),
         _ => {
+            let past = || too_large("the object");
             let mut at = ehsize;
             let mut offsets = vec![0u64; n];
             for (i, s) in o.sections.iter().enumerate().skip(1) {
                 let align = s.addralign.max(1);
-                at = at.div_ceil(align) * align;
+                at = at.div_ceil(align).checked_mul(align).ok_or_else(past)?;
                 offsets[i] = at;
-                if s.kind != SectionType::NOBITS {
-                    at += bytes[i].len() as u64;
+                if !no_contents(s) {
+                    at = at.checked_add(bytes[i].len() as u64).ok_or_else(past)?;
                 }
             }
             let align = match class {
@@ -407,12 +442,12 @@ fn place(o: &Object<'_>, bytes: &[Cow<'_, [u8]>]) -> Placement {
                 Class::Elf64 => 8,
             };
             let shoff = at.div_ceil(align) * align;
-            Placement {
+            Ok(Placement {
                 keep,
                 offsets,
                 shoff,
-                size: shoff + n as u64 * shentsize,
-            }
+                size: shoff.checked_add(n as u64 * shentsize).ok_or_else(past)?,
+            })
         }
     }
 }
@@ -495,7 +530,7 @@ fn section_headers(
                 s.link
             };
             (size, link)
-        } else if s.kind == SectionType::NOBITS {
+        } else if no_contents(s) {
             (s.nobits_size, s.link)
         } else {
             (bytes[i].len() as u64, s.link)
@@ -520,20 +555,21 @@ fn section_headers(
 }
 
 pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>> {
+    check_names(o)?;
     let strings = strings(o);
     let bytes = encode(o, &strings, &strings.rebuilt)?;
     check_xindex(o)?;
-    let p = place(o, &bytes);
+    let p = place(o, &bytes)?;
     let keep = p.keep;
     let mut file = match (&o.original, keep) {
         (Some(orig), true) => orig.file.to_vec(),
-        _ => vec![0u8; usize::try_from(p.size).map_err(|_| too_large("the object"))?],
+        _ => zeroed(p.size)?,
     };
     let h = header_bytes(o, &p)?;
     file[..h.len()].copy_from_slice(&h);
     // The sections.
     for (i, b) in bytes.iter().enumerate() {
-        if i == 0 || o.sections[i].kind == SectionType::NOBITS || b.is_empty() {
+        if i == 0 || no_contents(&o.sections[i]) || b.is_empty() {
             continue;
         }
         let at = usize::try_from(p.offsets[i]).map_err(|_| too_large("an offset"))?;
@@ -556,11 +592,23 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>> {
     Ok(file)
 }
 
+/// `n` zero bytes, or an error if they can't be had (a fresh layout's
+/// alignments can ask for more than there is).
+fn zeroed(n: u64) -> Result<Vec<u8>> {
+    let n = usize::try_from(n).map_err(|_| too_large("the object"))?;
+    let mut v = Vec::new();
+    v.try_reserve_exact(n)
+        .map_err(|_| too_large("the object"))?;
+    v.resize(n, 0);
+    Ok(v)
+}
+
 /// No rebuilt tables (for [`encode`]).
 static NO_TABLES: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
 
 /// The object's bytes as parts in order (see [`crate::Object::write_parts`]).
 pub(crate) fn write_parts<'s>(o: &'s Object<'_>) -> Result<Parts<'s>> {
+    check_names(o)?;
     let mut strings = strings(o);
     // (Rebuilt tables are moved into the parts, not copied.)
     let mut rebuilt = core::mem::take(&mut strings.rebuilt);
@@ -569,7 +617,7 @@ pub(crate) fn write_parts<'s>(o: &'s Object<'_>) -> Result<Parts<'s>> {
         bytes[i] = Cow::Owned(core::mem::take(t));
     }
     check_xindex(o)?;
-    let p = place(o, &bytes);
+    let p = place(o, &bytes)?;
     if p.keep {
         // The layout read: the original file with parts re-encoded in
         // place, which may lie anywhere. (Not what an edit that removes
@@ -584,15 +632,12 @@ pub(crate) fn write_parts<'s>(o: &'s Object<'_>) -> Result<Parts<'s>> {
     }
     let h = header_bytes(o, &p)?;
     let sh = section_headers(o, &strings, &bytes, &p)?;
-    let zeros = |n: u64| -> Result<Cow<'s, [u8]>> {
-        let n = usize::try_from(n).map_err(|_| too_large("the object"))?;
-        Ok(Cow::Owned(vec![0u8; n]))
-    };
+    let zeros = |n: u64| -> Result<Cow<'s, [u8]>> { Ok(Cow::Owned(zeroed(n)?)) };
     let mut parts: Vec<Cow<'s, [u8]>> = Vec::with_capacity(2 * bytes.len() + 2);
     let mut at = h.len() as u64;
     parts.push(Cow::Owned(h));
     for (i, b) in bytes.into_iter().enumerate() {
-        if i == 0 || o.sections[i].kind == SectionType::NOBITS || b.is_empty() {
+        if i == 0 || no_contents(&o.sections[i]) || b.is_empty() {
             continue;
         }
         let off = p.offsets[i];

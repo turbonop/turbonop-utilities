@@ -11,6 +11,8 @@
 use std::path::{Path, PathBuf};
 use turbonop_image::ImageView;
 
+mod models;
+
 /// One target: what it reads, where its seeds come from, and how to run
 /// an input.
 pub struct Target {
@@ -129,6 +131,27 @@ fn is_hxtrace(p: &Path, _: &[u8]) -> bool {
 }
 fn is_xml(p: &Path, _: &[u8]) -> bool {
     p.extension().is_some_and(|e| e == "xml")
+}
+fn is_object(p: &Path, d: &[u8]) -> bool {
+    is_coff_object(p, d) || is_elf(p, d) || is_macho(p, d) || is_archive(p, d) || is_bitcode(p, d)
+}
+fn is_image(p: &Path, d: &[u8]) -> bool {
+    is_pe(p, d) || is_elf(p, d) || is_macho(p, d) || is_wasm(p, d)
+}
+fn is_coff_or_archive(p: &Path, d: &[u8]) -> bool {
+    is_coff_object(p, d) || is_archive(p, d)
+}
+fn is_elf_or_archive(p: &Path, d: &[u8]) -> bool {
+    is_elf(p, d) || is_archive(p, d)
+}
+fn is_macho_or_archive(p: &Path, d: &[u8]) -> bool {
+    is_macho(p, d) || is_archive(p, d)
+}
+fn is_archive_or_text(p: &Path, d: &[u8]) -> bool {
+    is_archive(p, d) || is_text(p, d)
+}
+fn is_def(p: &Path, _: &[u8]) -> bool {
+    p.extension().is_some_and(|e| e == "def")
 }
 fn is_any(_: &Path, _: &[u8]) -> bool {
     true
@@ -969,6 +992,33 @@ fn selftest(data: &[u8], _: &Scratch) {
     }
 }
 
+/// Runs `each` on `data`, or, for an archive, on each of its first
+/// members (the model targets' seeds include testdata's libraries).
+fn members_too(data: &[u8], s: &Scratch, each: fn(&[u8], &Scratch)) {
+    if turbonop_archive::Archive::is_archive(data) {
+        if let Ok(a) = turbonop_archive::Archive::parse(data) {
+            for m in a.files().take(256) {
+                each(m.data, s);
+            }
+        }
+    } else {
+        each(data, s);
+    }
+}
+
+fn coff_model(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::coff_model);
+}
+fn elf_model(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::elf_model);
+}
+fn macho_model(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::macho_model);
+}
+fn object_view(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::object_view);
+}
+
 /// The harness's self-test target (not in [`TARGETS`]).
 pub const SELFTEST: Target = Target {
     name: "selftest",
@@ -1158,6 +1208,48 @@ pub const TARGETS: &[Target] = &[
         about: "DER from signatures: certificates, CMS SignedData (checked), code requirements",
         seeds: is_der,
         run: der,
+    },
+    Target {
+        name: "coff-model",
+        about: "the COFF object model and import objects: read, written back the same, laid out afresh, converted",
+        seeds: is_coff_or_archive,
+        run: coff_model,
+    },
+    Target {
+        name: "elf-model",
+        about: "the ELF object model: read, written back the same (as parts too), relocations encoded again, laid out afresh",
+        seeds: is_elf_or_archive,
+        run: elf_model,
+    },
+    Target {
+        name: "macho-model",
+        about: "the Mach-O object model: read, written back the same, laid out afresh, given LLVM's addresses",
+        seeds: is_macho_or_archive,
+        run: macho_model,
+    },
+    Target {
+        name: "object-view",
+        about: "the common object view, in place and of each model (which must agree), and AnyModel",
+        seeds: is_object,
+        run: object_view,
+    },
+    Target {
+        name: "images",
+        about: "PE, ELF, and Mach-O images and WebAssembly modules, by their own readers: every table",
+        seeds: is_image,
+        run: models::images,
+    },
+    Target {
+        name: "archive-write",
+        about: "the archive writers: archives read and written again, and built (every dialect) and read back",
+        seeds: is_archive_or_text,
+        run: models::archive_write,
+    },
+    Target {
+        name: "moduledef",
+        about: ".def files (lib.exe's and llvm-lib's grammars), their import libraries read back, export files",
+        seeds: is_def,
+        run: models::moduledef,
     },
     Target {
         name: "xz",

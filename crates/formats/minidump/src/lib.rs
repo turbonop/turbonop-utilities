@@ -13,6 +13,26 @@
 //! linear in the dump's size, and malformed data gives an error (or, in a
 //! list, ends it) rather than a panic. Register contexts are decoded by
 //! [`context`].
+//!
+//! # Evidence
+//!
+//! Covers the streams above, and each architecture's register context.
+//! Leaves out: walking stacks, finding modules' files, and loading symbols
+//! (the debugger's: turbonop-target, turbonop-frames), and writing
+//! minidumps.
+//!
+//! Its oracle, DbgEng, is checked through the debugger: turbonop-frames'
+//! tests (CI: `windows_crash`, `windows_x86_crash`) read
+//! testdata/minidump's dumps of tools/minidump/crash.c, which Windows
+//! wrote, through `turbonop_target::MinidumpTarget` and check their
+//! stacks against DbgEng's `kn` (crash-x64.cdb.txt); turbonop-eval's tests
+//! check each frame's locals against `dv /t /v` (crash-x64.dv.txt). The
+//! crate's own tests (`src/tests.rs`, CI) read minidumps built stream by
+//! stream (threads and contexts of each architecture, modules, memory
+//! ranges, Breakpad's and Crashpad's streams, malformed and hostile
+//! dumps). Damage: the `minidump` fuzz target (threads, contexts, modules,
+//! memory, through the debugger's target), its fixed findings replayed by
+//! apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 #![warn(missing_docs)]

@@ -3,6 +3,7 @@
 //!     turbonop-fuzz list
 //!     turbonop-fuzz run <target>... [-seconds N] [-seed S] [-batch N] [-timeout S]
 //!     turbonop-fuzz replay <target> <file>
+//!     turbonop-fuzz minimize <target> <file>
 //!
 //! `run` mutates the corpus's inputs (the repository's `testdata`, each file
 //! seeding the targets that read its kind) and runs each in a child process,
@@ -269,6 +270,10 @@ fn seeds(t: &Target) -> Vec<Vec<u8>> {
     let mut all = Vec::new();
     if let Some(dir) = testdata() {
         files(&dir, &mut all);
+        // (And the module-definition files the import-library tests read.)
+        if let Some(root) = dir.parent() {
+            files(&root.join("tools/coff/archives/def"), &mut all);
+        }
     }
     let by_line = matches!(t.name, "demangle" | "query");
     let mut out: Vec<Vec<u8>> = Vec::new();
@@ -460,7 +465,9 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
     let scratch = Scratch { dir: scratch_dir() };
     let mut seen = Seen::new();
     // What the pool reaches already isn't new.
+    // (Each written first too, as a mutation is: a seed can fail.)
     for data in pool.iter().take(4096) {
+        let _ = std::fs::write(current, data);
         run_one(t, data, &scratch);
         seen.take();
     }
@@ -735,6 +742,106 @@ fn replay(t: &Target, path: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The last panic's location and message, its digits left out (a
+/// finding's offsets and sizes change as it shrinks), for `minimize`.
+static LAST_PANIC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// What `data` makes `t` do, in this process (capped): the panic it makes
+/// (where, and why, without digits), if it makes one.
+fn panic_of(t: &Target, data: &[u8], scratch: &Scratch) -> Option<String> {
+    *LAST_PANIC.lock().expect("the last panic") = None;
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_one(t, data, scratch)));
+    CAP.store(usize::MAX, Ordering::Relaxed);
+    r.is_err().then(|| {
+        LAST_PANIC
+            .lock()
+            .expect("the last panic")
+            .clone()
+            .unwrap_or_default()
+    })
+}
+
+/// Shrinks a finding that panics, keeping its panic (where, and why): ever
+/// smaller spans of bytes removed, then zeroed, while it still panics so.
+/// Each step that keeps it is saved to `<file>.min` at once (an input that
+/// allocates past the cap ends the process, the steps before it kept).
+fn minimize(t: &Target, path: &Path) -> ExitCode {
+    let mut data = std::fs::read(path).expect("reading the input");
+    let out = PathBuf::from(format!("{}.min", path.display()));
+    std::panic::set_hook(Box::new(|info| {
+        let payload = info.payload();
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("")
+            .replace(char::is_numeric, "");
+        let location = info.location().map(ToString::to_string).unwrap_or_default();
+        *LAST_PANIC.lock().expect("the last panic") = Some(format!("{location}: {message}"));
+    }));
+    let scratch = Scratch { dir: scratch_dir() };
+    let Some(want) = panic_of(t, &data, &scratch) else {
+        eprintln!(
+            "{}: doesn't panic in this process (replay it)",
+            path.display()
+        );
+        return ExitCode::FAILURE;
+    };
+    eprintln!("panics at {want}");
+    let start = Instant::now();
+    let mut shrunk = true;
+    while shrunk && start.elapsed() < Duration::from_secs(600) {
+        shrunk = false;
+        let mut chunk = data.len().div_ceil(2).max(1);
+        loop {
+            let mut at = 0;
+            while at < data.len() {
+                let mut candidate = data[..at].to_vec();
+                candidate.extend_from_slice(&data[(at + chunk).min(data.len())..]);
+                if panic_of(t, &candidate, &scratch).as_ref() == Some(&want) {
+                    data = candidate;
+                    shrunk = true;
+                    let _ = std::fs::write(&out, &data);
+                } else {
+                    at += chunk;
+                }
+            }
+            if chunk == 1 {
+                break;
+            }
+            chunk = chunk.div_ceil(2);
+        }
+    }
+    // Then as many bytes zero as can be.
+    let mut chunk = data.len().div_ceil(2).max(1);
+    loop {
+        for at in (0..data.len()).step_by(chunk) {
+            let end = (at + chunk).min(data.len());
+            if data[at..end].iter().all(|&b| b == 0) {
+                continue;
+            }
+            let mut candidate = data.clone();
+            candidate[at..end].fill(0);
+            if panic_of(t, &candidate, &scratch).as_ref() == Some(&want) {
+                data = candidate;
+            }
+        }
+        if chunk == 1 {
+            break;
+        }
+        chunk = chunk.div_ceil(2);
+    }
+    let _ = std::fs::write(&out, &data);
+    let _ = std::fs::remove_dir_all(&scratch.dir);
+    eprintln!(
+        "{} bytes, {} not zero: {}",
+        data.len(),
+        data.iter().filter(|&&b| b != 0).count(),
+        out.display()
+    );
+    ExitCode::SUCCESS
+}
+
 /// Checks that the harness finds what it should: each way an input can go
 /// wrong, run in a child as a fuzzed input would be.
 fn selftest() -> ExitCode {
@@ -789,6 +896,7 @@ const USAGE: &str = "usage:
   turbonop-fuzz run <target>...|all [-seconds N] [-seed S] [-batch N] [-timeout S] [-jobs N]
   turbonop-fuzz replay <target> <file>       (in a capped, timed child)
   turbonop-fuzz replay-here <target> <file>  (in this process, capped: to debug)
+  turbonop-fuzz minimize <target> <file>     (a panic's input shrunk: <file>.min)
   turbonop-fuzz selftest";
 
 fn main() -> ExitCode {
@@ -838,6 +946,13 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            _ => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        },
+        Some("minimize") => match (arg(1).and_then(target), arg(2)) {
+            (Some(t), Some(p)) => minimize(t, Path::new(p)),
             _ => {
                 eprintln!("{USAGE}");
                 ExitCode::from(2)

@@ -321,12 +321,16 @@ fn relocation_entries() {
         (r[2].symbolnum, r[2].external, r[2].length, r[2].kind),
         (1, false, 2, 0)
     );
-    // ARM64 (little-endian): the high bit is the address's.
+    // x86-64 (little-endian): the high bit is the address's (its entries
+    // are never scattered, as LLVM's `isRelocationScattered` has it); on
+    // ARM64, as on every other CPU, it makes a scattered entry.
     let mut data = sample(true, Endian::Little);
     let at = data.len();
     for w in [0x8000_0010u32, 0x2D00_0007] {
         data.extend_from_slice(&w.to_le_bytes());
     }
+    assert!(entries(&data, at, 1)[0].is_scattered());
+    data[4..8].copy_from_slice(&CpuType::X86_64.0.to_le_bytes());
     let r = entries(&data, at, 1);
     assert!(!r[0].is_scattered());
     assert_eq!(

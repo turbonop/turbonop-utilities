@@ -453,13 +453,23 @@ fn fresh_layout(o: &Object<'_>, strings: &Strings<'_>) -> Result<Layout> {
 }
 
 /// A relocation entry's two words.
-pub(crate) fn encode_relocation(r: &Relocation, endian: Endian) -> Result<(u32, u32)> {
+/// A relocation's two words, for a CPU whose entries may be scattered or
+/// not (an address with the top bit set is a plain one's only where none
+/// is).
+pub(crate) fn encode_relocation(
+    r: &Relocation,
+    endian: Endian,
+    scatters: bool,
+) -> Result<(u32, u32)> {
     let (pcrel, length, kind) = (
         u32::from(r.pcrel),
         u32::from(r.length & 3),
         u32::from(r.kind & 0xF),
     );
     if let Some(value) = r.value {
+        if !scatters {
+            return Err(too_large("a scattered relocation, on x86-64"));
+        }
         if r.address > 0x00FF_FFFF {
             return Err(too_large("a scattered relocation's address"));
         }
@@ -468,7 +478,7 @@ pub(crate) fn encode_relocation(r: &Relocation, endian: Endian) -> Result<(u32, 
             value,
         ));
     }
-    if r.address & 0x8000_0000 != 0 {
+    if scatters && r.address & 0x8000_0000 != 0 {
         return Err(too_large("a relocation's address"));
     }
     if r.symbolnum > 0x00FF_FFFF {
@@ -584,7 +594,7 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>> {
                     }
                     let mut r = Out::new(endian);
                     for rel in &s.relocations {
-                        let (w0, w1) = encode_relocation(rel, endian)?;
+                        let (w0, w1) = encode_relocation(rel, endian, o.header.cputype.scatters())?;
                         r.u32(w0);
                         r.u32(w1);
                     }

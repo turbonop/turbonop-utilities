@@ -41,6 +41,44 @@
 //! `turbonop-coff-object`. Both dialects' `Contents` make their index again
 //! from their members (`reindex`, `set_index`), after a member is
 //! replaced.
+//!
+//! # Evidence
+//!
+//! Covers reading every dialect (GNU, Microsoft, BSD, Darwin, thin),
+//! writing each as `lib.exe`, `llvm-lib`, GNU `ar`, and `llvm-ar` write it,
+//! and each tool's index computed from the members. Leaves out: reading
+//! the members themselves (the object crates' work, through the view),
+//! WebAssembly members in `llvm-ar`'s index (refused: "not modeled"), and
+//! LTCG objects' IL symbols in `lib.exe`'s (turbolib's).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - `lib.exe` and `dumpbin` (MSVC): `tests/tools.rs` (CI) reads testdata's
+//!   libraries as `lib /list` and `dumpbin /linkermember:2`, saved beside
+//!   them, say (`libraries_read_as_lib_and_dumpbin_say`,
+//!   `import_library_members_name_their_dll`); `tests/write.rs` (CI)
+//!   writes the libraries that `lib.exe` (with and without `/Brepro`) and
+//!   `llvm-lib` made back byte for byte, each with the index the tool that
+//!   made it computes (`every_library_writes_back_as_it_was`,
+//!   `reindexed_libraries_are_as_they_were`, and a test a fact).
+//! - GNU `ar` and `llvm-ar`: `tests/unix.rs` (CI) checks the claims of
+//!   docs/clean-room/ar-format.md (the bytes each tool writes and the
+//!   symbols it indexes, measured by tools/clean-room/ar's experiments), a
+//!   test per group of claims (`f1_f3_f15_f17_headers_names_and_order`
+//!   and on).
+//! - Every library the tools wrote: `examples/roundtrip.rs` and
+//!   `examples/roundtrip_unix.rs` (private: the LLVM corpora's, the
+//!   Windows SDK's and MSVC 14.52's 1,851 libraries, the clang build's 265
+//!   archives; see docs/turbolib.md) write each back byte for byte and
+//!   compute its index from the members; turbolib's comparisons with the
+//!   tools themselves are in TODO.md's step 7 (private).
+//! - The reader's and writers' parts: the unit tests (`src/tests.rs`,
+//!   `src/coff/tests.rs`, `src/coff/symbols/tests.rs`).
+//! - Damage: the `archive-write` fuzz target (archives read and written
+//!   again in each dialect, and built from a recipe and read back), and
+//!   `archive`, `coff-model`, `elf-model`, `macho-model`, and `object-view`
+//!   (which read archives' members), their fixed findings replayed by
+//!   apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 #![warn(missing_docs)]

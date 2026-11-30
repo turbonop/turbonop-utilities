@@ -167,8 +167,9 @@ pub enum WriteError {
     ThinDialect,
     /// GNU `ar` writes only the GNU dialect.
     Dialect,
-    /// A member's name can't be stored (it holds a newline or a NUL, which
-    /// end a long name, or is too long for the header).
+    /// A member's name can't be stored (it is empty, as the index's would
+    /// be, holds a newline or a NUL, which end a long name, or is too long
+    /// for the header).
     BadName {
         /// The member's position.
         member: usize,

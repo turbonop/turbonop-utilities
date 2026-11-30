@@ -45,6 +45,32 @@
 //! the gABI says. Everything is bounds-checked: a damaged file gives
 //! errors or fewer entries, never a panic.
 //!
+//! # Evidence
+//!
+//! Covers what every ELF file shares, of every machine, class, and byte
+//! order. Leaves out: what only images or objects have
+//! (`turbonop-elf-image`'s and `turbonop-elf-object`'s), and typed flag
+//! sets (the flags are constants; relocation and note types numbers).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - llvm-readobj (LLVM 24): through the crates above it, whose readers
+//!   are this crate's: elf-image's `tests/readobj.rs` (CI) checks
+//!   testdata/elf's files' sections, symbols, build IDs, groups, relocations,
+//!   and `.eh_frame` against `<file>.readobj.txt`, `.relocs.txt`,
+//!   `.unwind.txt`, and `names.o.groups.txt`; elf-object's
+//!   `tests/golden.rs` (CI) its objects' against goldens checked against
+//!   llvm-readobj; hexcavator's `tests/it/readobj.rs` (CI,
+//!   `elf_is_llvm_readobjs`) its ELF dump, line for line. The names it
+//!   gives are generated from LLVM's headers (below).
+//! - Its own tests (CI): the unit tests (`src/tests.rs`: machines'
+//!   architectures and names, `file_kind` from the header alone; the
+//!   structures' sizes; `.eh_frame` in each pointer encoding and its search
+//!   table; Arm's exception index; MIPS's register information).
+//! - Damage: the `elf`, `core`, `elf-model`, `object-view`, and `images`
+//!   fuzz targets, their fixed findings replayed by apps/fuzz's
+//!   `regressions` test (CI).
+//!
 //! # Provenance
 //!
 //! [`spelling`] (the names llvm-readobj prints) and [`relocation`]'s
@@ -64,7 +90,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use turbonop_core::{Endian, Error, ErrorKind, Result, bytes_at, cstr_at, read_at};
+use turbonop_core::{Endian, Error, ErrorKind, Result, bytes_at, find_nul, read_at};
 
 pub mod arm_exidx;
 mod definitions;
@@ -448,23 +474,26 @@ fn read_sections<'data>(data: &'data [u8], header: &Header) -> Vec<Section<'data
         };
         out.push(s);
     }
+    // The names: from the section-name table's bytes (none if it has none
+    // in the file, `SHT_NOBITS` or `SHT_NULL`), each to its NUL or the
+    // table's end, as the object model reads them.
     let strtab = header.shstrndx as usize;
     let names = out
         .get(strtab)
         .copied()
-        .filter(|n| strtab != 0 && n.kind != SectionType::NOBITS);
+        .filter(|n| strtab != 0 && n.has_file_data());
     if let Some(names) = names {
+        let start = names.offset.min(data.len() as u64);
+        let len = names.size.min(data.len() as u64 - start);
+        let table = bytes_at(data, start, len).unwrap_or(&[]);
         for s in &mut out {
-            if u64::from(s.name_offset) >= names.size {
+            let Some(rest) = usize::try_from(s.name_offset)
+                .ok()
+                .and_then(|at| table.get(at..))
+            else {
                 continue;
-            }
-            s.name =
-                cstr_at(data, names.offset.saturating_add(u64::from(s.name_offset))).unwrap_or(&[]);
-            // A name can't run past its table.
-            let limit = names.size - u64::from(s.name_offset);
-            if (s.name.len() as u64) > limit {
-                s.name = &s.name[..usize::try_from(limit).unwrap_or(usize::MAX)];
-            }
+            };
+            s.name = &rest[..find_nul(rest).unwrap_or(rest.len())];
         }
     }
     out
@@ -718,7 +747,12 @@ impl<'data> Elf<'data> {
         } else {
             table.entsize
         };
-        let strings = self.section(table.link as usize);
+        // (Names from the string table's bytes, each to its NUL or the
+        // table's end, as the object model reads them.)
+        let strings = self
+            .section(table.link as usize)
+            .filter(|_| table.link != 0)
+            .map_or(&[][..], |s| self.section_data(s));
         let extended = self
             .sections()
             .iter()
@@ -749,12 +783,12 @@ impl<'data> Elf<'data> {
             let Some((name_offset, value, size, info, other, shndx)) = read() else {
                 break;
             };
-            let name = strings
-                .filter(|s| u64::from(name_offset) < s.size)
-                .and_then(|s| {
-                    cstr_at(self.data, s.offset.saturating_add(u64::from(name_offset))).ok()
-                })
-                .unwrap_or(&[]);
+            let name = usize::try_from(name_offset)
+                .ok()
+                .and_then(|at| strings.get(at..))
+                .map_or(&[][..], |rest| {
+                    &rest[..find_nul(rest).unwrap_or(rest.len())]
+                });
             let xindex = u32::from(shndx) == section_index::XINDEX;
             let shndx = if xindex {
                 extended

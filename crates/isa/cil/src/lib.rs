@@ -24,10 +24,32 @@
 //! (`Registers`, `Memory`, `Operands`) aren't here: CIL computes on a
 //! stack, with up to 65,535 arguments and locals.
 //!
-//! Malformed code gives errors, never a panic. The opcode table is checked
-//! against System.Reflection.Emit's (turbonop-clr's oracle tests), the
-//! text against System.Reflection.Metadata's disassembly
-//! (tools/clr/ClrDump.cs).
+//! Malformed code gives errors, never a panic.
+//!
+//! # Evidence
+//!
+//! Covers every ECMA-335 opcode: decoding, control flow, and IL text.
+//! Leaves out: method bodies' headers and exception clauses, and what
+//! tokens name (turbonop-clr's), registers, memory, and operands in the
+//! common form (above), and CIL in `turbonop-isa-any`.
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - System.Reflection.Emit's `OpCodes`: `tests/reflection.rs` (CI,
+//!   `opcodes_match_reflection_emit`) checks every opcode's value, name,
+//!   and operand type against testdata/clr/opcodes.txt, which
+//!   tools/clr/ClrDump.cs writes.
+//! - System.Reflection.Metadata's disassembly, through ClrDump: turbonop-clr's
+//!   `tests/oracle.rs` (CI) dumps testdata/clr's fixtures, every method's
+//!   IL as this crate writes it, line for line against ClrDump's committed
+//!   output (private: the IL of 4,420 managed files dumped the same before
+//!   and after this crate was split from turbonop-clr; see TODO.md's step
+//!   8).
+//! - The unit tests (CI): operands, damage, IL text, flow and `switch`
+//!   tables, and the table's consistency.
+//! - Damage: the `clr` fuzz target (every method body's IL decoded and
+//!   written), its fixed findings replayed by apps/fuzz's `regressions`
+//!   test (CI).
 
 #![no_std]
 #![warn(missing_docs)]

@@ -188,6 +188,13 @@ fn is_section_definition(p: &Primary) -> bool {
         || (p.storage_class == StorageClass::EXTERNAL && p.section == SectionNumber::Absolute)
 }
 
+/// Whether `s` is a section definition's symbol, its auxiliary record one
+/// ([`is_section_definition`]'s rule, of the model's symbol).
+pub(crate) fn is_section_definition_symbol(s: &crate::Symbol<'_>) -> bool {
+    s.storage_class == StorageClass::STATIC
+        || (s.storage_class == StorageClass::EXTERNAL && s.section == SectionNumber::Absolute)
+}
+
 /// How the writer turns the model's references into the file's.
 pub(crate) trait Place {
     /// The table index of symbol `id`.

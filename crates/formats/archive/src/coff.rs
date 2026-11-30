@@ -425,7 +425,8 @@ pub enum WriteError {
         /// The member's position.
         member: usize,
     },
-    /// A member's name holds a NUL, which ends a long name.
+    /// A member's name is empty (it would be `/`, a linker member's), or
+    /// holds a NUL or a newline, which end a long name.
     BadName {
         /// The member's position.
         member: usize,
@@ -466,7 +467,12 @@ impl fmt::Display for WriteError {
             WriteError::MemberTooLarge { member } => {
                 write!(f, "member {member} is too large for its header")
             }
-            WriteError::BadName { member } => write!(f, "member {member}'s name holds a NUL"),
+            WriteError::BadName { member } => {
+                write!(
+                    f,
+                    "member {member}'s name is empty or holds a NUL or newline"
+                )
+            }
             WriteError::BadSymbol { symbol } => write!(f, "symbol {symbol}'s name holds a NUL"),
             WriteError::NoSuchMember { symbol } => {
                 write!(f, "symbol {symbol} names a member that isn't there")
@@ -662,11 +668,16 @@ impl<'a> Layout<'a> {
             if m.size > 9_999_999_999 {
                 return Err(WriteError::MemberTooLarge { member: i });
             }
+            // (An empty name would be `/`, the linker members'.)
+            if m.name.is_empty() {
+                return Err(WriteError::BadName { member: i });
+            }
             if m.name.len() <= MAX_SHORT_NAME && !m.name.contains(&b'/') {
                 fields.push(NameField::Short);
                 continue;
             }
-            if m.name.contains(&0) {
+            // (Readers end a long name at a NUL, or at GNU's `\n`.)
+            if m.name.contains(&0) || m.name.contains(&b'\n') {
                 return Err(WriteError::BadName { member: i });
             }
             let at = *seen.entry(m.name).or_insert_with(|| {

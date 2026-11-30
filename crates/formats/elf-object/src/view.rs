@@ -54,10 +54,14 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
         // (`.symtab`'s alone, as LLVM's `ELFObjectFile` reads them: a file
         // of another type read as an object may have `.dynsym` too. The
         // table's first entry is null.)
+        // (And only a table the model decodes, as LLVM reads one: its
+        // entries of its class's size, a whole number of them.)
         let machine = ObjectFile::machine(self);
+        let entry = symbol_size(self.elf().header().class);
         ObjectFile::sections(self)
             .iter()
             .find(|s| s.kind == SectionType::SYMTAB)
+            .filter(|t| t.entsize == entry && t.size % entry == 0)
             .map(|t| self.symbols_in(t))
             .unwrap_or_default()
             .into_iter()
@@ -84,8 +88,15 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
         }
         // (Each REL or RELA section names, in its `sh_info`, the section it
         // relocates.)
+        // (Those of a table the model decodes: its entries of its form's
+        // size, a whole number of them.)
+        let class = self.elf().header().class;
         for s in ObjectFile::sections(self).iter().filter(|s| {
-            matches!(s.kind, SectionType::REL | SectionType::RELA) && s.info == section.0
+            let entry = relocation_size(class, s.kind == SectionType::RELA);
+            matches!(s.kind, SectionType::REL | SectionType::RELA)
+                && s.info == section.0
+                && s.entsize == entry
+                && s.size % entry == 0
         }) {
             out.extend(
                 self.relocations_in(s)
@@ -393,5 +404,23 @@ fn section<'data>(
         contents,
         kind: view_kind,
         flags,
+    }
+}
+
+/// A symbol table entry's size in `class`.
+fn symbol_size(class: turbonop_elf::Class) -> u64 {
+    match class {
+        turbonop_elf::Class::Elf32 => 16,
+        turbonop_elf::Class::Elf64 => 24,
+    }
+}
+
+/// A relocation entry's size in `class`, with an addend (`rela`) or not.
+fn relocation_size(class: turbonop_elf::Class, rela: bool) -> u64 {
+    match (class, rela) {
+        (turbonop_elf::Class::Elf32, false) => 8,
+        (turbonop_elf::Class::Elf32, true) => 12,
+        (turbonop_elf::Class::Elf64, false) => 16,
+        (turbonop_elf::Class::Elf64, true) => 24,
     }
 }

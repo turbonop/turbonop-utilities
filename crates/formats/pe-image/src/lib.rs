@@ -21,10 +21,40 @@
 //! [`subsystem`], [`dll_characteristics`], [`directory`], [`debug_type`]),
 //! as `turbonop-coff`'s definitions are.
 //!
-//! Its oracles are the vendors' tools: `dumpbin` (MSVC 14.52) on
-//! testdata's images, for the headers and tables `hexcavator dump` shows
-//! as it does, and SizeBench's test binaries for the Rich and CLR
-//! headers. It reads images; it doesn't write them.
+//! # Evidence
+//!
+//! Covers PE32 and PE32+ images of every machine, read in place, and the
+//! tables above. Leaves out: writing images (it reads them; an editable
+//! model is to come), objects (`turbonop-coff-object`'s), PDBs
+//! (turbonop-pdb's), .NET metadata past the CLR header (turbonop-clr's),
+//! verifying signatures (turbonop-signature's), and typed kinds where the
+//! set is open (base relocation and debug directory types are numbers).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - `dumpbin` (MSVC 14.52): hexcavator's `tests/it/snapshot.rs` (CI)
+//!   checks `hexcavator dump` of testdata's images, read with this crate,
+//!   against committed `dumpbin` output: headers, exports, imports, load
+//!   config, base relocations, and unwind information
+//!   (`dump_matches_dumpbin_snapshot`,
+//!   `unwind_with_pdb_matches_dumpbin_snapshot`,
+//!   `arm32_unwind_matches_dumpbin_snapshot`), and symbol tables
+//!   (`symbols_match_dumpbin_snapshots`).
+//! - SizeBench's test binaries (MSVC- and lld-linked) and a managed DLL:
+//!   `tests/extras.rs` (CI) checks their Rich headers' checksums
+//!   (`rich_headers_check_out`), the CLR header against `dumpbin
+//!   /clrheader` (`a_managed_images_clr_header`), overlays and bound
+//!   imports (`overlays_and_bound_imports`).
+//! - `rc.exe`'s resources: hexcavator's `tests/it/resources.rs` (CI) lists
+//!   tools/resources' program's, one of each kind; the unit tests decode
+//!   each kind (string and message tables, dialogs, menus, accelerators,
+//!   icons, version information) and API set schemas (versions 2, 4, 6).
+//! - Headers and RVA mapping: `tests/image_file.rs` (CI, a synthetic
+//!   image).
+//! - Damage: `damaged_headers_do_not_panic`, `malformed_images` (CI), and
+//!   the `pe` (every dump, `size`, `info`, `checksec`, `signature`, `deps`),
+//!   `images` (every table, read directly), and `manifest` fuzz targets,
+//!   their fixed findings replayed by apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 

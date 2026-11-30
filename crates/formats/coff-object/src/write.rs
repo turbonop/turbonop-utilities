@@ -256,17 +256,56 @@ impl<'data> Object<'data> {
 
         // The holes: each borrowed piece of section data of `min` bytes or
         // more, which isn't written (none among the headers, which stay
-        // where the file has them).
+        // where the file has them), and which no other part overlaps (a
+        // recorded layout's parts can overlap, as a damaged file's do: a
+        // hole holds its piece alone).
         let headers = self.section_table_offset() + self.sections.len() * SECTION_HEADER_SIZE;
-        let hole = |s: &crate::object::Section<'_>, p: &Placement, min: usize| {
+        let candidate = |s: &crate::object::Section<'_>, p: &Placement, min: usize| {
             matches!(&s.data, SectionData::Bytes(Cow::Borrowed(bytes))
                 if bytes.len() >= min && !bytes.is_empty() && p.data as usize >= headers)
         };
+        let mut is_hole = alloc::vec![false; self.sections.len()];
         let mut gaps = Vec::new();
         if let Some((min, holes)) = &mut holes {
-            for (s, p) in self.sections.iter().zip(&plan.sections) {
+            // Every part's range: the candidates', and the others'.
+            let mut parts: Vec<(usize, usize, Option<usize>)> = Vec::new();
+            for (i, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
+                let size = s.data.size() as usize;
+                let hole = candidate(s, p, *min).then_some(i);
+                parts.push((p.data as usize, size, hole));
+                let count = s.relocations.len() + usize::from(p.extended.is_some());
+                parts.push((p.relocations as usize, count * RELOCATION_SIZE, None));
+                parts.push((
+                    p.line_numbers as usize,
+                    s.line_numbers.len() * LINE_NUMBER_SIZE,
+                    None,
+                ));
+            }
+            parts.push((0, headers, None));
+            parts.push((
+                plan.symbol_table as usize,
+                records as usize * stride + table.len(),
+                None,
+            ));
+            if let Some(l) = fits {
+                parts.extend(l.fill.iter().map(|(at, b)| (*at as usize, b.len(), None)));
+            }
+            parts.retain(|p| p.1 > 0);
+            parts.sort_unstable();
+            // A candidate is a hole if no other part overlaps it: none
+            // before it ends past its start (`end`, the furthest end so
+            // far), and the next starts after its end (sorted by start, any
+            // later one that overlaps it overlaps the next too).
+            let mut end = 0usize;
+            for (k, &(at, len, hole)) in parts.iter().enumerate() {
+                if let Some(i) = hole {
+                    is_hole[i] = at >= end && parts.get(k + 1).is_none_or(|n| n.0 >= at + len);
+                }
+                end = end.max(at + len);
+            }
+            for (i, (s, p)) in self.sections.iter().zip(&plan.sections).enumerate() {
                 if let SectionData::Bytes(Cow::Borrowed(bytes)) = &s.data
-                    && hole(s, p, *min)
+                    && is_hole[i]
                 {
                     holes.push((p.data as usize, *bytes));
                 }
@@ -332,10 +371,10 @@ impl<'data> Object<'data> {
             }
             put32(h, 36, characteristics);
 
-            match (&s.data, &holes) {
+            match &s.data {
                 // A hole.
-                (_, Some((min, _))) if hole(s, p, *min) => {}
-                (SectionData::Bytes(bytes), _) if !bytes.is_empty() => {
+                _ if is_hole[i] => {}
+                SectionData::Bytes(bytes) if !bytes.is_empty() => {
                     file.at(p.data as usize, bytes.len()).copy_from_slice(bytes);
                 }
                 _ => {}

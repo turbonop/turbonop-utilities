@@ -53,6 +53,10 @@ pub(super) fn layout(
     // The member before's long name, and its offset.
     let mut previous: Option<(&[u8], u64)> = None;
     for (i, e) in entries.iter().enumerate() {
+        // (An empty name would be `/`, the index's.)
+        if e.name.is_empty() {
+            return Err(WriteError::BadName { member: i });
+        }
         let mut field = Vec::with_capacity(16);
         if is_short(e.name, thin, archiver) {
             previous = None;

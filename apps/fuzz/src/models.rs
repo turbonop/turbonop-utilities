@@ -786,7 +786,27 @@ fn coff_again(data: &[u8]) {
     let again = Archive::parse(&out).expect("a written archive parses");
     let back = Contents::read(&again).expect("a written archive is taken apart");
     assert_eq!(back.members, contents.members, "the members, read back");
-    assert_eq!(back.index, contents.index, "the index, read back");
+    assert_eq!(
+        back.index.symbols, contents.index.symbols,
+        "the index, read back"
+    );
+    assert_eq!(
+        back.index.member_list, contents.index.member_list,
+        "the member list, read back"
+    );
+    // (`/<ECSYMBOLS>/`'s are written sorted, whatever order they were in.)
+    let sorted = |s: &Option<Vec<turbonop_archive::IndexSymbol<'_>>>| {
+        s.as_ref().map(|v| {
+            let mut v: Vec<_> = v.iter().map(|s| (s.name.to_vec(), s.member)).collect();
+            v.sort();
+            v
+        })
+    };
+    assert_eq!(
+        sorted(&back.index.ec_symbols),
+        sorted(&contents.index.ec_symbols),
+        "/<ECSYMBOLS>/, read back"
+    );
     same_bytes(
         "an archive written, read, and written again",
         &back.write(SizeLimit::Offsets).expect("written again"),

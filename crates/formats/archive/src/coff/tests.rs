@@ -420,6 +420,16 @@ fn limits() {
         Layout::new(&[nul], &none, style, SizeLimit::FourGiB).unwrap_err(),
         WriteError::BadName { member: 0 }
     );
+    // An empty name would be `/`, a linker member's (archive-write's
+    // finding: written, it read back as one).
+    let empty = MemberHeader {
+        name: b"",
+        ..header(0)
+    };
+    assert_eq!(
+        Layout::new(&[empty], &none, style, SizeLimit::FourGiB).unwrap_err(),
+        WriteError::BadName { member: 0 }
+    );
     let bad = Index {
         symbols: vec![sym(b"ok", 0), sym(b"n\0ul", 0)],
         ..Index::default()

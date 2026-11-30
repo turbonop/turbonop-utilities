@@ -209,11 +209,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
                     .checked_add(len)
                     .ok_or_else(|| bad_at(r.offset, "section size"))?,
         )
-        .ok_or_else(|| Error::new(
-            ErrorKind::Truncated,
-            r.offset,
-            "a section past the file",
-        ))
+        .ok_or_else(|| Error::new(ErrorKind::Truncated, r.offset, "a section past the file"))
     };
     let names: &[u8] = match raws.get(shstrndx as usize) {
         Some(r) if shstrndx != 0 && r.kind != SectionType::NOBITS => contents(r)?,
@@ -284,7 +280,8 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
                     };
                     let xindex = u32::from(shndx) == section_index::XINDEX;
                     let shndx = if xindex {
-                        let table = ext.ok_or_else(|| bad_at(at, "SHN_XINDEX without SHT_SYMTAB_SHNDX"))?;
+                        let table =
+                            ext.ok_or_else(|| bad_at(at, "SHN_XINDEX without SHT_SYMTAB_SHNDX"))?;
                         let i = usize::try_from(k * 4).map_err(|_| bad_at(at, "symbols"))?;
                         let b: [u8; 4] = table
                             .get(i..i + 4)
@@ -301,7 +298,8 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
                         name: Cow::Borrowed(if name_offset == 0 && k == 0 {
                             &[][..]
                         } else {
-                            string(strings, name_offset).ok_or_else(|| bad_at(at, "a symbol's name"))?
+                            string(strings, name_offset)
+                                .ok_or_else(|| bad_at(at, "a symbol's name"))?
                         }),
                         name_offset,
                         value,

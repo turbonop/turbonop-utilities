@@ -165,14 +165,20 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
             .ok_or_else(|| bad_at(at, "a load command"))?;
         let (command, place) = match cmd {
             LoadCommandType::SEGMENT | LoadCommandType::SEGMENT_64 if cmd == seg_cmd => {
-                let nsects = f.u32(at + seg_size - 8).ok_or_else(|| bad_at(at, "a segment"))?;
+                let nsects = f
+                    .u32(at + seg_size - 8)
+                    .ok_or_else(|| bad_at(at, "a segment"))?;
                 if u64::from(cmdsize) != seg_size + u64::from(nsects) * sect_size {
                     return Err(bad_at(at, "a segment's size"));
                 }
                 let w = if wide { 8 } else { 4 };
                 let segname = f.name(at + 8).ok_or_else(|| bad_at(at, "a segment"))?;
-                let vmaddr = f.word(at + 24, wide).ok_or_else(|| bad_at(at, "a segment"))?;
-                let vmsize = f.word(at + 24 + w, wide).ok_or_else(|| bad_at(at, "a segment"))?;
+                let vmaddr = f
+                    .word(at + 24, wide)
+                    .ok_or_else(|| bad_at(at, "a segment"))?;
+                let vmsize = f
+                    .word(at + 24 + w, wide)
+                    .ok_or_else(|| bad_at(at, "a segment"))?;
                 let fileoff = f
                     .word(at + 24 + 2 * w, wide)
                     .ok_or_else(|| bad_at(at, "a segment"))?;

@@ -440,11 +440,6 @@ In this order:
    llvm-libtool-darwin has them). fold's, verify's, size's, deps',
    archive's, hexcavator's, and turbolib's own copies of the constants
    and CPU numbers are `turbonop-macho`'s. Left:
-   - Readers of either kind take the shared view and an optional image
-     (`Elf` and `turbonop_elf_image::ImageFile`, `MachO` and
-     `turbonop_macho_image::ImageFile`: hexcavator's dump, checksec,
-     info, and resources, the size and deps analyses); the common views
-     (step 5) should take that over.
    - The flag sets are constants everywhere (COFF's
      `file_characteristics` and `section_characteristics`, ELF's
      `section_flags` and `segment_flags`, Mach-O's `header_flags`,
@@ -495,13 +490,6 @@ In this order:
    fix: `info` on a dSYM no longer reports compact unwind information
    read from the Mach-O header (a dSYM's `__unwind_info` has no contents;
    the old parser took any version). Left:
-   - `Image::sections()` builds its `Vec` per call (ELF's reads the
-     section groups and their symbol tables each time); the `Image`
-     should hold its common view, made once (step 5).
-   - Code holding `&Elf` that wants the image copies its section headers
-     (`ImageFile::of(elf)`: the size, deps, and hexcavator readers of step
-     3's note), `Elf` not being `Copy` now that it owns them. Step 5's
-     common views remove the pattern.
    - Kinds still numbers where their set is open or the owner's: PE's
      base relocation and debug directory types, ELF's note types,
      relocation types (typed bit sets for the flags, above).
@@ -511,15 +499,104 @@ In this order:
    - The debugger, trace analysis, and stackrabbit read a universal
      file's host image (`Image::parse`): their modules are a process's,
      which should say (the process's architecture).
-5. **The common views.** `turbonop-image`'s trait the whole of what tools
-   take from `.pe()`/`.elf()`/`.macho()` for common concepts (about 45
-   sites): section contents and sections by name, exports, imports and
-   needed libraries, initializers and TLS, unwind tables, relocations,
-   load layout, code identity, the symbol-name prefix (`macho().is_some()`
-   stands in for "names have a leading underscore" in five places);
-   `turbonop-deps` on it (it has its own `Format` and detection, and
-   re-parses per call). The `Any` enums exhaustive, so that a new format
-   is a compile error where it's matched. `turbonop-object` likewise.
+5. **The common views.** Done (2026-11-29). `turbonop-image`'s
+   `ImageView` is what every kind of file has alike, a method each (a new
+   kind that misses one is a compile error): what it is (`format`, `kind`,
+   `arch`, `hybrid`, `endian`), `symbol_prefix` (Mach-O's `_`, which
+   `macho().is_some()` stood for in six places, the demangler's
+   `source_name` taking the prefix, not a flag), sections (`sections`, a
+   slice; `section_by_name`; `section_data`, a PE section's padding left
+   out; `Section` has its segment's name), addresses and load layout
+   (`image_base`, `shown_address`, `pointer_base`, `bytes_at`,
+   `address_to_offset`, `entry`, `segments`: what the loader maps, PE's
+   headers and sections, ELF's `PT_LOAD`, Mach-O's segments; `mapping`:
+   where the file's first byte goes and what it spans; `extent`), code
+   identity (`code_id`: PE's time stamp, size, and checksum, a build ID, a
+   UUID) beside `debug_ids`, `symbols`, `libraries` (`LibraryKind`: needed,
+   delay-load, weak, re-export, lazy, upward, a WebAssembly import's
+   module), `exports` (an address, a PE forwarder, a Mach-O re-export, a
+   WebAssembly index), `import_slots`, `pointer_slots`, `initializers`
+   (size's loader lists, moved down: ELF's init and fini arrays, `.ctors`,
+   `DT_INIT`; Mach-O's initializer sections; `relocated_words` with them),
+   `tls_callbacks`, and `unwind_tables` (PE's exception directory, compact
+   unwind, `.ARM.exidx`, `.eh_frame`, `.debug_frame`, in the order an
+   unwinder tries them). Each kind's view is a type of `turbonop-image`
+   (`PeImage`, `CoffObject`, `ElfImage`, `ElfObject`, `MachOImage`,
+   `MachOObject`, `WasmModule`): its format's reader and what the view
+   makes of it once, when first asked (its sections in the common form,
+   segments, unwind tables, in `OnceLock`s: `Image::parse` reads no more
+   than before). `Image` holds the kinds' views and dispatches to them,
+   and `Image::visit` runs generic code on the kind's (as isa-any's does).
+   There is no `turbonop-image-any`: the kinds' views hold what the view
+   makes of the readers, which the readers' own users (dumps, linkers,
+   archivers) don't make, so they live beside the enum, not in the format
+   crates; generic code depends on `turbonop-image` either way.
+   `ImageFile::of(&Elf)` is `ImageFile::from_elf(Elf)`, which gives the
+   `Elf` back for an object: nothing is copied; readers of either kind
+   (hexcavator's info and ELF dump, size's ELF units, exports,
+   relocations, startup) take the image so.
+   Callers on the view where the concept is common: the unwinder tries the
+   view's unwind tables (no format matched), the debugger loads an image by
+   its segments and mapping (no format matched), the image locator, trace
+   analysis, and stackrabbit match `code_id`, debuginfo's DWARF sections
+   are `section_data`, size's startup and graph roots take
+   `initializers`, its importers' check `libraries`, its section names a
+   Mach-O section's segment (about 42 sites, the twelve `ImageFile::of`
+   among them). What stays on the accessors is format-specific (about 95
+   sites): size's per-format tables and their costs (the export table's
+   entries, ELF's `DT_NEEDED` and Mach-O's load commands, the loader's
+   relocation tables, CRT groups, `.eh_frame`'s FDEs and LSDAs), its
+   per-format reference graphs and toolchains, PE-only analyses (RTTI,
+   C++ EH, the PDB model, map files), MIPS's flags, hexcavator's
+   per-format reports (dump, resources, checksec's records, Mach-O's
+   architecture names with subtypes).
+   `turbonop-deps` is on the view: its own `Format` gone
+   (`turbonop_image::Format`, with `Format::name`), its own detection gone
+   (one `Image::parse` per file gives the format, the architecture, and
+   hybrid-ness; before, three parses), and nothing re-parsed per call: what
+   the search asks more than once (ELF's needed libraries, rpath, runpath,
+   interpreter, executable-ness, dynamic symbols and versions; Mach-O's run
+   paths and exports) read when first asked for and kept with the module
+   (before, each library's resolution parsed its loader and the loader's
+   loaders again), what it asks once read when it asks (a system library
+   that stays a leaf has only its exports read). Its output was the same
+   over testdata's deps trees and System32, in the same time.
+   The `Any` enums exhaustive: `Image`, `Format`, and `Kind` lost
+   `#[non_exhaustive]`, and the `_` arms that hid a format, a file kind,
+   or a dependency kind name them (checksec, info, size's section
+   descriptions, deps, archive's member formats per archiver, turbolib's
+   Unix fold, COFF's `FileKind` in bitcode, coff-object, fold, and
+   verify, ELF's in the view and info).
+   `turbonop-object` holds the object view, `ObjectView` (sections,
+   symbols with binding, definition, and kind, each section's relocations,
+   COMDAT groups, the machine as its format numbers it; sections numbered
+   as each format's symbols number them, symbols as its relocations do),
+   depending on `turbonop-core` alone, so that the archive can be generic
+   over it; COFF's, ELF's, and Mach-O's `ObjectFile`s implement it in
+   their crates, reading in place; `turbonop-object-any`'s `AnyObject`
+   detects and dispatches (its iterators once, as made: `AnyIter`), with
+   `visit`. Its tests check it against the readers over every object in
+   testdata. hexcavator old and new gave byte-identical stdout, stderr,
+   and exit codes over testdata, System32, MSVC's libraries, WSL's ELF
+   files, and tlcorpus's Mach-O objects and archives (every command,
+   `--arch` too: 27,888 runs), once a Mach-O object's section segment names
+   were fixed (the comparison found them); the round-trip examples gave the
+   same summaries, and turbolib the same libraries and analyses. Left:
+   - `Image` is still the enum's name, the trait's `ImageView`: step 9's
+     "Image, three meanings" can make them `AnyImage` and `Image`.
+   - size's loader relocations (`relocations`: each table, its type names,
+     its share) are the view's `pointer_slots` and the formats' tables read
+     again; a view of the loader's relocations, typed (not the names as
+     strings it keeps now), would serve it, the debugger, and hexcavator's
+     `relocations`.
+   - The object view is for step 7; what the archive's index builders need
+     beyond it: COFF's weak externals' search kind (`lib.exe` lists an
+     alias's), ELF's extended-index symbols and GCC's LTO symbol table,
+     ELF machines' mapping symbols; WebAssembly objects and bitcode on it
+     (their symbols aren't by section). The models aren't on it (step 6).
+   - The object view's section kinds are its formats' flags read (code,
+     data, read-only data, zero-fill, debug, linker information,
+     metadata), not what each section's name says beyond them.
 6. **Models alike.** One edit rule (a removed section that a kept symbol
    needs: COFF refuses, ELF makes the symbol undefined), one error
    model, typed ids; then one fold driver over the `Object` traits

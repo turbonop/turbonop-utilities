@@ -209,4 +209,5 @@ fn not_images_are_errors() {
     assert!(bad.is_err());
 }
 
+#[path = "image_equiv_tests.rs"]
 mod equiv;

@@ -942,4 +942,5 @@ fn code(
 }
 
 #[cfg(test)]
+#[path = "units_tests.rs"]
 mod tests;

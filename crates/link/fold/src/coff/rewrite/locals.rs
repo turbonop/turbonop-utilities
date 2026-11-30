@@ -914,4 +914,5 @@ pub(super) fn settle(facts: &mut Facts) {
 }
 
 #[cfg(test)]
+#[path = "locals_tests.rs"]
 pub(crate) mod tests;

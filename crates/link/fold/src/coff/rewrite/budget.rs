@@ -549,4 +549,5 @@ fn assign(nodes: &[Node], candidates: &[Candidate], chosen: &[u32]) -> Vec<Optio
 }
 
 #[cfg(test)]
+#[path = "budget_tests.rs"]
 mod tests;

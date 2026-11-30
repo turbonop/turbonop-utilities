@@ -1,4 +1,4 @@
-use super::*;
+use turbonop_linker::args::*;
 
 fn words(s: &str) -> Vec<String> {
     split_words(s)

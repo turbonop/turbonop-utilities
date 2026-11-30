@@ -5,8 +5,6 @@
 //! object laid out first in the stand-ins' place, and the libraries
 //! searched again for what it refers to.
 
-use turbonop_global_alloc as _;
-
 use std::path::{Path, PathBuf};
 
 use turbonop_linker::c2::{IlObject, Public};

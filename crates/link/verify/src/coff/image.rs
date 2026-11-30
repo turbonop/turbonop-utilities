@@ -596,4 +596,5 @@ fn contents(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
 }
 
 #[cfg(test)]
+#[path = "image_tests.rs"]
 mod tests;

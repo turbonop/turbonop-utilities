@@ -1024,6 +1024,7 @@ fn an_alias_no_anchored_member_defines_is_caught() {
     );
 }
 
+#[path = "library_links_tests.rs"]
 mod links;
 
 /// A `.retplne` record is an entry (what its section is, and its branches),

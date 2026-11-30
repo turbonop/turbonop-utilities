@@ -1,4 +1,4 @@
-use super::*;
+use turbonop_verify::report::*;
 
 #[test]
 fn counts_examples_and_verdicts() {

@@ -1230,4 +1230,5 @@ pub fn apple_round_trip(o: &Object<'_>) -> Vec<(Vec<u8>, R<bool>)> {
 }
 
 #[cfg(test)]
+#[path = "prune_tests.rs"]
 mod tests;

@@ -518,6 +518,3 @@ fn types(facts: &[Member]) -> TypeSummary {
     }
     t
 }
-
-#[cfg(test)]
-mod tests;

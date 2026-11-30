@@ -1583,4 +1583,5 @@ fn check_pch(r: &Library<'_>, rep: &mut Report) {
 }
 
 #[cfg(test)]
+#[path = "library_tests.rs"]
 mod tests;

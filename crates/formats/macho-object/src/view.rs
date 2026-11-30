@@ -229,7 +229,12 @@ fn symbol(
                 },
                 SymbolKind::Data,
             ),
-            _ => (Definition::Undefined, SymbolKind::Other),
+            SymbolType::UNDF => (Definition::Undefined, SymbolKind::Other),
+            // (A prebound undefined symbol's value is the address it was
+            // bound to, and the types no specification has are no
+            // definition the view knows: absolute, as far as it tells, and
+            // defined, as LLVM takes them.)
+            _ => (Definition::Absolute, SymbolKind::Other),
         }
     };
     ObjectSymbol {

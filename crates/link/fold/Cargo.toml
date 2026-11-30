@@ -19,6 +19,7 @@ turbonop-macho.workspace = true
 turbonop-macho-object.workspace = true
 turbonop-core.workspace = true
 turbonop-dwarf.workspace = true
+turbonop-object.workspace = true
 turbonop-hash.workspace = true
 turbonop-par.workspace = true
 serde.workspace = true

@@ -826,7 +826,6 @@ dependencies = [
 name = "turbonop-archive"
 version = "0.0.7"
 dependencies = [
- "turbonop-bitcode",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
@@ -835,6 +834,8 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-macho",
  "turbonop-mmap",
+ "turbonop-object",
+ "turbonop-object-any",
  "turbonop-par",
 ]
 
@@ -1106,6 +1107,7 @@ dependencies = [
  "turbonop-hash",
  "turbonop-macho",
  "turbonop-macho-object",
+ "turbonop-object",
  "turbonop-par",
 ]
 
@@ -1662,6 +1664,7 @@ dependencies = [
  "turbonop-macho-object",
  "turbonop-mmap",
  "turbonop-moduledef",
+ "turbonop-object",
  "turbonop-par",
  "turbonop-verify",
 ]

@@ -147,7 +147,13 @@ pub fn member_symbols<'d>(
         return Ok(symbols::archived_import_symbols(&import, ec));
     }
     let listed = match symbol_table {
-        Some(at) => symbols::skeleton_symbols(data, at, tool(flavor), ec),
+        // (A skeleton's object, its symbol table at `at`.)
+        Some(at) => turbonop_coff_object::ObjectFile::parse_at(data, at)
+            .map_err(|_| SymbolsError::NotAnObject)
+            .and_then(|file| {
+                file.symbols().map_err(SymbolsError::Malformed)?;
+                symbols::object_symbols(&file, tool(flavor), ec)
+            }),
         None => symbols::member_symbols(data, tool(flavor), ec),
     };
     // In an ARM64EC or ARM64X archive, lib.exe lists an import library's

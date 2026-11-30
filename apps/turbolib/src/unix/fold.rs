@@ -15,7 +15,8 @@
 
 use std::sync::Arc;
 
-use turbonop_archive::unix::symbols::{self, ElfSymbol, Format};
+use turbonop_archive::unix::Archiver;
+use turbonop_archive::unix::symbols::{self, Format};
 use turbonop_mmap::Mmap;
 
 use super::run::{self, Bytes, Fatal, Folded, Item, Plan, Run};
@@ -47,27 +48,25 @@ fn fold_elf(r: &Run<'_>, plan: &Plan) -> (Vec<Item>, String) {
         let base = o.input.map(|i| plan.members[i].clone());
         let item = match (base, o.written, o.data) {
             (Some(b), Some(w), _) => {
-                let symbols = w.index.as_ref().and_then(|ix| {
-                    symbols::elf_symbols(
-                        archiver,
-                        ix.machine,
-                        ix.lto,
-                        ix.symbols.iter().map(|s| ElfSymbol {
-                            name: &s.name,
-                            bind: s.bind,
-                            kind: s.kind,
-                            shndx: s.shndx,
-                            extended: s.extended,
-                        }),
-                    )
-                    .ok()
-                    .map(|s| {
-                        s.symbols
-                            .into_iter()
-                            .map(std::borrow::Cow::into_owned)
+                // (A GCC LTO object's index, GNU ar's from its LTO symbol
+                // table, is read from its bytes.)
+                let symbols = w
+                    .index
+                    .as_ref()
+                    .filter(|ix| !(ix.lto && archiver == Archiver::GnuAr))
+                    .map(|ix| {
+                        ix.symbols
+                            .iter()
+                            .filter(|s| {
+                                symbols::lists(
+                                    archiver,
+                                    turbonop_object::ObjectFormat::Elf,
+                                    &s.view(),
+                                )
+                            })
+                            .map(|s| s.name.clone())
                             .collect()
-                    })
-                });
+                    });
                 let pieces = w
                     .parts
                     .iter()

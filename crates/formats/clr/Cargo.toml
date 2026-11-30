@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-clr"
-description = ".NET assemblies (ECMA-335 CLI metadata): the CLI header, metadata streams and tables, signatures, IL method bodies, managed resources, portable PDBs, ReadyToRun headers"
+description = ".NET assemblies (ECMA-335 CLI metadata): the CLI header, metadata streams and tables, signatures, method bodies (their headers and exception clauses; their code is turbonop-cil's), managed resources, portable PDBs, ReadyToRun headers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,3 +18,5 @@ workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true
+turbonop-cil = { workspace = true, features = ["metadata"] }
+turbonop-isa.workspace = true

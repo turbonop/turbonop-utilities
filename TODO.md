@@ -892,7 +892,7 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     namespaces (as compilands for native code), with the padding and
     headers that belong to nothing.
   - **`dump`, `symbols`, disassembly**: the tables, IL (as ildasm shows
-    it, from `il::decode` and `names`), and resources; `info -json`'s
+    it, from turbonop-cil's `Cil` and `MetadataNames`), and resources; `info -json`'s
     fields (only the text `info` has the metadata now).
   - **The extension's pages** for all of it.
   - **ReadyToRun decoded**: method entry points (MethodDefEntryPoints,

@@ -7,12 +7,12 @@
 #![allow(dead_code)]
 
 use turbonop_clr::attributes::{self, EnumTypes};
-use turbonop_clr::il;
 use turbonop_clr::pdb;
 use turbonop_clr::resources;
 use turbonop_clr::signature;
 use turbonop_clr::tables::*;
 use turbonop_clr::{CliImage, Metadata, TableId, Token};
+use turbonop_isa::{Format, Isa};
 
 /// What went wrong (where it shouldn't, in a good file).
 #[derive(Default, Debug)]
@@ -176,10 +176,14 @@ pub fn image_with(cli: &CliImage<'_>, enums: EnumTypes, e: &mut Errors) {
         let Some(b) = e.note("method body", b) else {
             continue;
         };
-        for i in il::decode(b.code) {
+        let (cil, names) = (turbonop_cil::Cil, turbonop_cil::MetadataNames(md));
+        let cx = cil.context(b.code, 0);
+        for i in turbonop_cil::instructions(b.code) {
             match i {
-                Ok(i) => {
-                    let _ = md.instruction_text(&i);
+                Ok((offset, i)) => {
+                    let mut text = String::new();
+                    let syntax = turbonop_cil::Syntax::Il;
+                    cil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
                 }
                 Err(err) => {
                     if e.0.len() < 50 {

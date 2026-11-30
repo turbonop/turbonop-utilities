@@ -14,9 +14,9 @@
 //! - [`signature`]: method, field, property, local, type and method spec
 //!   signatures; [`names`]: types, signatures, and members as IL spells
 //!   them.
-//! - [`body`] and [`il`]: method bodies (tiny and fat headers, exception
-//!   clauses) and their IL, decoded with every CIL opcode, tokens resolved
-//!   to names.
+//! - [`body`]: method bodies (tiny and fat headers, exception clauses);
+//!   their code is CIL, which turbonop-cil decodes, and the names of the
+//!   tokens its instructions take are [`Metadata::token_text`]'s.
 //! - [`attributes`]: custom attribute values, permission sets,
 //!   marshalling descriptors; [`resources`]: `.resources` files; [`pdb`]:
 //!   document names and sequence points; [`r2r`]: ReadyToRun headers.
@@ -33,7 +33,6 @@ pub mod attributes;
 pub mod body;
 pub mod header;
 pub mod heaps;
-pub mod il;
 pub mod metadata;
 pub mod names;
 pub mod pdb;

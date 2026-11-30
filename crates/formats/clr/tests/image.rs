@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use turbonop_clr::attributes::{self, EnumTypes, PermissionSet, native_type};
 use turbonop_clr::resources::{self, ResourceValue};
 use turbonop_clr::tables::*;
-use turbonop_clr::{CliImage, EntryPoint, Metadata, TableId, Token, il, pdb};
+use turbonop_clr::{CliImage, EntryPoint, Metadata, TableId, Token, pdb};
+use turbonop_isa::{Format, Isa};
 
 fn testdata(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -41,8 +42,16 @@ fn hello_exe() {
     let md = cli.metadata();
     assert_eq!(md.member_name(t).unwrap(), "int32 Program::Main(string[])");
     let body = cli.method_body(t.rid()).unwrap().unwrap();
-    let text: Vec<String> = il::decode(body.code)
-        .map(|i| md.instruction_text(&i.unwrap()))
+    let (cil, names) = (turbonop_cil::Cil, turbonop_cil::MetadataNames(md));
+    let cx = cil.context(body.code, 0);
+    let text: Vec<String> = turbonop_cil::instructions(body.code)
+        .map(|i| {
+            let (offset, i) = i.unwrap();
+            let mut text = String::new();
+            let syntax = turbonop_cil::Syntax::Il;
+            cil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
+            text
+        })
         .collect();
     assert_eq!(
         text,

@@ -296,12 +296,12 @@ pub fn elf_dwarf_sections<'d>(elf: &Elf<'d>, file_offset: Option<u64>) -> Vec<De
         let Some((name, gnu)) = debug_name(sec.name, b".debug_", b".zdebug_") else {
             continue;
         };
-        let data = elf.section_data(&sec);
+        let data = elf.section_data(sec);
         let mut section: DebugSection<'d> = if gnu {
             let Some(d) = gnu_zdebug(data) else { continue };
             (name, d.into(), None)
         } else if sec.flags & section_flags::COMPRESSED != 0 {
-            let Some(d) = elf_compressed(elf, &sec, data) else {
+            let Some(d) = elf_compressed(elf, sec, data) else {
                 continue;
             };
             (name, d.into(), None)

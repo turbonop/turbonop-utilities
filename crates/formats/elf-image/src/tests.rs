@@ -346,11 +346,11 @@ fn parses_every_class_and_byte_order() {
         assert_eq!(text.flags, section_flags::ALLOC | section_flags::EXECINSTR);
         assert_eq!(text.addr, 0x1000);
         assert!(text.is_alloc());
-        assert_eq!(elf.section_data(&text), &[0x90; 32][..]);
+        assert_eq!(elf.section_data(text), &[0x90; 32][..]);
         let bss = elf.section_by_name(b".bss").unwrap();
         assert_eq!(bss.size, 0x100);
         assert_eq!(bss.file_size(), 0);
-        assert!(elf.section_data(&bss).is_empty());
+        assert!(elf.section_data(bss).is_empty());
         assert!(elf.section_by_name(b".nope").is_none());
 
         let segs = elf.segments();
@@ -381,7 +381,7 @@ fn parses_every_class_and_byte_order() {
 
         assert_eq!(elf.build_id(), Some(&[0xde, 0xad, 0xbe, 0xef][..]));
         let note = elf.section_by_name(b".note.gnu.build-id").unwrap();
-        let notes = elf.elf().notes_in(elf.section_data(&note));
+        let notes = elf.elf().notes_in(elf.section_data(note));
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].name, b"Other");
         assert_eq!(notes[0].desc, b"xyz");
@@ -557,13 +557,13 @@ fn clamps_names_and_data() {
     let a = elf.section(1).unwrap();
     assert!(a.name.is_empty());
     assert_eq!(
-        elf.section_data(&a).len() as u64,
+        elf.section_data(a).len() as u64,
         data.len() as u64 - a.offset
     );
     // Its offset past the end: no bytes.
     patch(&mut data, Endian::Little, (shoff + 64 + 24, 8), u64::MAX);
     let elf = ImageFile::parse(&data).unwrap();
-    assert!(elf.section_data(&elf.section(1).unwrap()).is_empty());
+    assert!(elf.section_data(elf.section(1).unwrap()).is_empty());
     assert!(elf.section(3).is_none());
     assert!(elf.section(usize::MAX).is_none());
 
@@ -596,16 +596,16 @@ fn symbol_table_edge_cases() {
     let data = b.build();
     let elf = ImageFile::parse(&data).unwrap();
     let symtab = elf.section(2).unwrap();
-    let syms = elf.symbols_in(&symtab);
+    let syms = elf.symbols_in(symtab);
     assert_eq!(syms.len(), 4);
     assert_eq!(syms[1].name, b"abc", "stops at the end of the file");
     assert_eq!(syms[1].shndx, section_index::ABS);
     assert!(syms[2].name.is_empty());
     assert_eq!(syms[2].shndx, section_index::COMMON);
     assert_eq!(syms[3].shndx, 0);
-    assert!(elf.symbols_in(&elf.section(3).unwrap()).is_empty());
+    assert!(elf.symbols_in(elf.section(3).unwrap()).is_empty());
     // Not a symbol table.
-    assert!(elf.symbols_in(&elf.section(1).unwrap()).is_empty());
+    assert!(elf.symbols_in(elf.section(1).unwrap()).is_empty());
     // `.symtab` is preferred over `.dynsym`.
     assert_eq!(elf.elf().symbols().len(), 4);
 }
@@ -661,12 +661,12 @@ fn compressed_section_headers() {
         b.sections = vec![s, plain];
         let data = b.build();
         let elf = ImageFile::parse(&data).unwrap();
-        let c = elf.elf().compression(&elf.section(1).unwrap()).unwrap();
+        let c = elf.elf().compression(elf.section(1).unwrap()).unwrap();
         assert_eq!(c.kind, CompressionType::ZSTD);
         assert_eq!(c.size, 1234);
         assert_eq!(c.align, if class == Class::Elf64 { 8 } else { 4 });
         assert_eq!(c.data_offset, if class == Class::Elf64 { 24 } else { 12 });
-        assert!(elf.elf().compression(&elf.section(2).unwrap()).is_none());
+        assert!(elf.elf().compression(elf.section(2).unwrap()).is_none());
     }
 }
 
@@ -679,11 +679,11 @@ fn hostile_inputs_never_panic() {
             return;
         };
         for s in elf.sections() {
-            let _ = elf.section_data(&s);
-            let _ = elf.symbols_in(&s);
-            let _ = elf.elf().compression(&s);
+            let _ = elf.section_data(s);
+            let _ = elf.symbols_in(s);
+            let _ = elf.elf().compression(s);
             if s.kind == SectionType::NOTE {
-                let _ = elf.elf().notes_in(elf.section_data(&s));
+                let _ = elf.elf().notes_in(elf.section_data(s));
             }
         }
         for p in elf.segments() {

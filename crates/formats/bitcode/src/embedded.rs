@@ -230,13 +230,13 @@ impl<'d> Finder<'d> {
             };
             let cmd = elf
                 .section_by_name(COMMAND_SECTION)
-                .map(|s| elf.section_data(&s));
+                .map(|s| elf.section_data(s));
             for s in elf
                 .sections()
                 .iter()
                 .filter(|s| BITCODE_SECTIONS.contains(&s.name))
             {
-                let bytes = elf.section_data(&s);
+                let bytes = elf.section_data(s);
                 self.section(
                     Container::Elf,
                     member.as_ref(),

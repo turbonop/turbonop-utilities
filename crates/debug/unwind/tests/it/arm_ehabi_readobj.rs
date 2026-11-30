@@ -113,7 +113,7 @@ fn compare(path: &Path, text: &str) -> usize {
     let elf = ImageFile::parse(&data).unwrap();
     let section = elf.section_by_name(b".ARM.exidx").unwrap();
     let exidx = Exidx {
-        data: elf.section_data(&section),
+        data: elf.section_data(section),
         address: section.addr,
         endian: elf.endian(),
     };

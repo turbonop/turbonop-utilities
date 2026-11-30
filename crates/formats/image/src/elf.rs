@@ -297,7 +297,7 @@ fn mips_got_slots(
         .sections()
         .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
-        .map(|t| elf.symbols_in(&t))
+        .map(|t| elf.symbols_in(t))
         .unwrap_or_default();
     let globals = count.saturating_sub(first);
     if !fits(local.saturating_add(globals)) {
@@ -340,8 +340,8 @@ pub(crate) fn bytes_at<'data>(
             && addr - base < s.size
             && len <= s.size - (addr - base)
     })?;
-    let data = elf.section_data(&s);
-    let at = usize::try_from(addr - start(&s)).ok()?;
+    let data = elf.section_data(s);
+    let at = usize::try_from(addr - start(s)).ok()?;
     data.get(at..at.checked_add(usize::try_from(len).ok()?)?)
 }
 

@@ -782,7 +782,7 @@ impl<'data> Elf<'data> {
                     .iter()
                     .find(|s| s.kind == SectionType::DYNSYM)
             });
-        table.map(|t| self.symbols_in(&t)).unwrap_or_default()
+        table.map(|t| self.symbols_in(t)).unwrap_or_default()
     }
 
     /// The notes in `data` (a note section's or segment's bytes), each
@@ -836,7 +836,7 @@ impl<'data> Elf<'data> {
         self.sections()
             .iter()
             .filter(|s| s.kind == SectionType::NOTE)
-            .find_map(|s| self.build_id_in(self.section_data(&s)))
+            .find_map(|s| self.build_id_in(self.section_data(s)))
     }
 
     /// The section groups, in section order.
@@ -848,14 +848,14 @@ impl<'data> Elf<'data> {
             .iter()
             .filter(|s| s.kind == SectionType::GROUP)
         {
-            let data = self.section_data(&g);
+            let data = self.section_data(g);
             let word = |i: usize| read_u32(data, (i * 4) as u64, self.header.endian);
             let Some(flags) = word(0) else { continue };
             let members = (1..data.len() / 4).filter_map(word).collect();
             if !tables.iter().any(|(t, _)| *t == g.link) {
                 let symbols = self
                     .section(g.link as usize)
-                    .map(|t| self.symbols_in(&t))
+                    .map(|t| self.symbols_in(t))
                     .unwrap_or_default();
                 tables.push((g.link, symbols));
             }
@@ -877,7 +877,7 @@ impl<'data> Elf<'data> {
     /// The link to this file's separate debug file, if it has one.
     pub fn debug_link(&self) -> Option<DebugLink<'data>> {
         let s = self.section_by_name(b".gnu_debuglink")?;
-        let data = self.section_data(&s);
+        let data = self.section_data(s);
         let path = data.split(|&b| b == 0).next()?;
         // The name, its NUL, padding to 4 bytes, then the CRC.
         let at = (path.len() as u64 + 1).next_multiple_of(4);
@@ -888,7 +888,7 @@ impl<'data> Elf<'data> {
     /// The link to this file's supplementary debug file, if it has one.
     pub fn alt_link(&self) -> Option<AltLink<'data>> {
         let s = self.section_by_name(b".gnu_debugaltlink")?;
-        let data = self.section_data(&s);
+        let data = self.section_data(s);
         let path = data.split(|&b| b == 0).next()?;
         let build_id = data.get(path.len() + 1..)?;
         Some(AltLink { path, build_id })

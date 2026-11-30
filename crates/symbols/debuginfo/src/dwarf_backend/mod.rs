@@ -1400,7 +1400,7 @@ impl<'data> DwarfInfo<'data> {
         let Some(s) = elf.section_by_name(b".GCC.command.line") else {
             return Vec::new();
         };
-        elf.section_data(&s)
+        elf.section_data(s)
             .split(|&b| b == 0)
             .filter(|l| !l.is_empty())
             .take(1 << 20)

@@ -674,7 +674,10 @@ fn elf_details(e: &turbonop_elf::Elf<'_>) -> Vec<String> {
         let path = path.split(|&b| b == 0).next().unwrap_or_default();
         out.push(format!("interpreter: {}", String::from_utf8_lossy(path)));
     }
-    let dynamic = image.as_ref().map(|i| i.dynamic()).unwrap_or_default();
+    let dynamic = image
+        .as_ref()
+        .map(turbonop_elf_image::ImageFile::dynamic)
+        .unwrap_or_default();
     // Dynamic strings: offsets into the table at DT_STRTAB.
     let strtab = dynamic
         .iter()

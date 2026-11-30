@@ -264,7 +264,7 @@ fn elf_exports<'d>(elf: &turbonop_elf::Elf<'d>) -> Option<Exports<'d>> {
     let name = dynamic
         .iter()
         .find(|d| d.tag == DynamicTag::SONAME)
-        .and_then(|d| dynstr(elf, &sections, d.value));
+        .and_then(|d| dynstr(elf, sections, d.value));
     Some(Exports {
         exporter: Exporter::ElfShared,
         name,
@@ -371,7 +371,7 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
                 .unwrap_or_default()
                 .iter()
                 .filter(|d| d.tag == DynamicTag::NEEDED)
-                .filter_map(|d| dynstr(elf, &sections, d.value))
+                .filter_map(|d| dynstr(elf, sections, d.value))
                 .any(|n| n == want || base(n) == base(want));
             if !needed {
                 return None;

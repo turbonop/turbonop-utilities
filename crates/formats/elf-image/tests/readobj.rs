@@ -299,7 +299,7 @@ fn check_relocations(elf: &Elf<'_>, text: &str, file: &str) {
     let theirs = their_relocations(text);
     let mut seen = 0;
     for s in elf.sections() {
-        let ours: Vec<u64> = elf.relocations_in(&s).iter().map(|r| r.offset).collect();
+        let ours: Vec<u64> = elf.relocations_in(s).iter().map(|r| r.offset).collect();
         if s.kind != SectionType::REL && s.kind != SectionType::RELA {
             assert!(ours.is_empty());
             continue;
@@ -311,7 +311,7 @@ fn check_relocations(elf: &Elf<'_>, text: &str, file: &str) {
             "{file} relocations of section {}",
             s.index
         );
-        for r in elf.relocations_in(&s) {
+        for r in elf.relocations_in(s) {
             assert!(r.file_offset >= s.offset && r.file_offset + r.size <= s.offset + s.size);
         }
     }
@@ -418,14 +418,14 @@ fn unwind_tables_and_relocations_match_llvm_readobj() {
         }
         let frame = elf.section_by_name(b".eh_frame").unwrap();
         let ours: Vec<(u64, u64, u64)> = image
-            .eh_frame(&frame)
+            .eh_frame(frame)
             .iter()
             .map(|f| (frame.addr + f.offset, f.size, f.pc))
             .collect();
         assert_eq!(ours, their_fdes, "{file}");
         assert_eq!(ours.len(), 3, "{file}");
         let hdr = elf.section_by_name(b".eh_frame_hdr").unwrap();
-        let table: Vec<u64> = image.eh_frame_hdr(&hdr).iter().map(|e| e.pc).collect();
+        let table: Vec<u64> = image.eh_frame_hdr(hdr).iter().map(|e| e.pc).collect();
         assert_eq!(table, their_table, "{file}");
         // Each FDE describes a function symbol.
         let funcs: Vec<u64> = elf
@@ -436,7 +436,7 @@ fn unwind_tables_and_relocations_match_llvm_readobj() {
             .collect();
         assert!(ours.iter().all(|f| funcs.contains(&f.2)), "{file}");
 
-        check_relocations(&elf, &text, &file);
+        check_relocations(elf, &text, &file);
         let object = format!("unwind-{t}.o");
         let data = std::fs::read(testdata().join(&object)).unwrap();
         let elf = Elf::parse(&data).unwrap();
@@ -451,11 +451,11 @@ fn reads_section_contents() {
     let data = std::fs::read(testdata().join("program-x86_64-linux-gnu")).unwrap();
     let elf = ImageFile::parse(&data).unwrap();
     let rodata = elf.section_by_name(b".rodata").unwrap();
-    let bytes = elf.section_data(&rodata);
+    let bytes = elf.section_data(rodata);
     assert!(bytes.windows(15).any(|w| w == b"hello from rbat"));
     // `.bss` occupies no file bytes; `.tbss`, if any, neither.
     let bss = elf.section_by_name(b".bss").unwrap();
-    assert!(elf.section_data(&bss).is_empty());
+    assert!(elf.section_data(bss).is_empty());
     assert_eq!(bss.file_size(), 0);
     assert!(bss.size >= 4096);
     // Addresses in `.rodata` map back to its file offset.
@@ -554,7 +554,7 @@ fn symbol_versions_and_hash_lookups() {
         .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
         .unwrap();
-    let symbols = elf.symbols_in(&dynsym);
+    let symbols = elf.symbols_in(dynsym);
     let versions = elf.symbol_versions();
     assert_eq!(versions.len(), symbols.len());
     let version_of = |name: &[u8]| {
@@ -589,7 +589,7 @@ fn symbol_versions_and_hash_lookups() {
         .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
         .unwrap();
-    let symbols = elf.symbols_in(&dynsym);
+    let symbols = elf.symbols_in(dynsym);
     let versions = elf.symbol_versions();
     let i = symbols.iter().position(|s| s.name == b"table").unwrap();
     let v = versions[i].unwrap();

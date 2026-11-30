@@ -91,7 +91,7 @@ impl<'data> ImageFile<'data> {
         let Some(strtab) = self.section(link as usize) else {
             return &[];
         };
-        let data = self.section_data(&strtab);
+        let data = self.section_data(strtab);
         data.get(offset as usize..)
             .and_then(|r| r.split(|&b| b == 0).next())
             .unwrap_or(&[])
@@ -103,7 +103,7 @@ impl<'data> ImageFile<'data> {
         let Some(s) = self.find_kind(SectionType::GNU_VERDEF) else {
             return out;
         };
-        let data = self.section_data(&s);
+        let data = self.section_data(s);
         let e = self.endian();
         let mut at = 0u64;
         while out.len() < MAX {
@@ -162,7 +162,7 @@ impl<'data> ImageFile<'data> {
         let Some(s) = self.find_kind(SectionType::GNU_VERNEED) else {
             return out;
         };
-        let data = self.section_data(&s);
+        let data = self.section_data(s);
         let e = self.endian();
         let mut at = 0u64;
         while out.len() < MAX {
@@ -218,7 +218,7 @@ impl<'data> ImageFile<'data> {
         };
         let defs = self.version_definitions();
         let needs = self.version_needs();
-        let data = self.section_data(&s);
+        let data = self.section_data(s);
         let e = self.endian();
         (0..data.len() as u64 / 2)
             .map(|i| {
@@ -261,12 +261,12 @@ impl<'data> ImageFile<'data> {
     /// `name`'s `.dynsym` index, through `.gnu.hash`.
     pub fn gnu_lookup(&self, name: &[u8]) -> Option<usize> {
         let dynsym = self.find_kind(SectionType::DYNSYM)?;
-        let symbols = self.symbols_in(&dynsym);
+        let symbols = self.symbols_in(dynsym);
         let named = |i: usize| symbols.get(i).is_some_and(|s: &Symbol<'_>| s.name == name);
         let e = self.endian();
         {
             let s = self.find_kind(SectionType::GNU_HASH)?;
-            let d = self.section_data(&s);
+            let d = self.section_data(s);
             let (nbuckets, symoffset, bloom_size, shift) = (
                 read_u32(d, 0, e)?,
                 read_u32(d, 4, e)?,
@@ -315,11 +315,11 @@ impl<'data> ImageFile<'data> {
     /// `name`'s `.dynsym` index, through `.hash`.
     pub fn sysv_lookup(&self, name: &[u8]) -> Option<usize> {
         let dynsym = self.find_kind(SectionType::DYNSYM)?;
-        let symbols = self.symbols_in(&dynsym);
+        let symbols = self.symbols_in(dynsym);
         let named = |i: usize| symbols.get(i).is_some_and(|s: &Symbol<'_>| s.name == name);
         let e = self.endian();
         let s = self.find_kind(SectionType::HASH)?;
-        let d = self.section_data(&s);
+        let d = self.section_data(s);
         let (nbucket, nchain) = (read_u32(d, 0, e)?, read_u32(d, 4, e)?);
         if nbucket == 0 {
             return None;

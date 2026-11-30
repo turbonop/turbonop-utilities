@@ -540,7 +540,7 @@ fn elf_items<'d>(e: &turbonop_elf::Elf<'d>) -> Vec<Item<'d>> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for s in e.sections().iter().filter(|s| s.kind == SectionType::NOTE) {
-        let bytes = e.section_data(&s);
+        let bytes = e.section_data(s);
         for (i, n) in e.notes_in(bytes).into_iter().enumerate() {
             let owner = String::from_utf8_lossy(n.name)
                 .trim_end_matches('\0')
@@ -569,7 +569,7 @@ fn elf_items<'d>(e: &turbonop_elf::Elf<'d>) -> Vec<Item<'d>> {
         let name = String::from_utf8_lossy(s.name).into_owned();
         if name == ".comment" {
             // (Strings, each ended with a NUL: one per tool that made it.)
-            let bytes = e.section_data(&s);
+            let bytes = e.section_data(s);
             let mut item = Item::new(name.clone(), "Sections", &name, bytes, View::Table);
             let mut strings: Vec<String> = bytes
                 .split(|&b| b == 0)
@@ -584,7 +584,7 @@ fn elf_items<'d>(e: &turbonop_elf::Elf<'d>) -> Vec<Item<'d>> {
                 .collect();
             out.push(item);
         } else if name == ".gnu_debuglink" {
-            let bytes = e.section_data(&s);
+            let bytes = e.section_data(s);
             let file = bytes.split(|&b| b == 0).next().unwrap_or_default();
             let mut item = Item::new(name.clone(), "Sections", &name, bytes, View::Table);
             item.pairs.push((

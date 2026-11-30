@@ -1167,7 +1167,7 @@ fn read_split_unit<'d>(
             continue;
         };
         if !matches!(name, b"line" | b"addr" | b"line_str") {
-            d.set(name, file.section_data(&sec));
+            d.set(name, file.section_data(sec));
         }
     }
     let Some(u) = Unit::iter(d, UnitSection::Info, 0).find(|u| match sk.gnu {

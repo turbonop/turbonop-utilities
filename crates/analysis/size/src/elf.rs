@@ -185,7 +185,7 @@ pub fn mini_debug_info(data: &[u8]) -> Option<Vec<u8>> {
         .sections()
         .iter()
         .find(|s| s.name == b".gnu_debugdata")?;
-    turbonop_debuginfo::decompress::xz(elf.section_data(&sec), MAX_MINI_DEBUG)
+    turbonop_debuginfo::decompress::xz(elf.section_data(sec), MAX_MINI_DEBUG)
 }
 
 struct Builder<'d> {
@@ -219,7 +219,7 @@ impl Builder<'_> {
                 };
                 let l = self.labels.intern(&name);
                 let vm_size = if s.is_alloc() { s.size } else { 0 };
-                let (fs, fe) = u.section_file(&s);
+                let (fs, fe) = u.section_file(s);
                 let Some(vm) = to_vm(s.addr, u.index_base + s.index as u64, self.object) else {
                     continue;
                 };
@@ -507,7 +507,7 @@ fn elf_compile_units(
         .iter()
         .filter(|t| t.kind == SectionType::SYMTAB)
     {
-        for sym in elf.symbols_in(&table) {
+        for sym in elf.symbols_in(table) {
             if sym.kind != SymbolType::SECTION && sym.shndx != section_index::UNDEF && sym.size > 0
             {
                 sizes.entry(sym.value).or_insert(sym.size);

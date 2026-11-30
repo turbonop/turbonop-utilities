@@ -1382,7 +1382,7 @@ pub fn elf(
         .sections()
         .iter()
         .filter(|s| s.kind == SectionType::DYNSYM)
-        .flat_map(|t| file.symbols_in(&t))
+        .flat_map(|t| file.symbols_in(t))
     {
         let exported = sym.shndx != section_index::UNDEF
             && matches!(sym.bind, SymbolBinding::GLOBAL | SymbolBinding::WEAK)
@@ -1424,7 +1424,7 @@ pub fn elf(
         .sections()
         .iter()
         .filter(|s| s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM)
-        .flat_map(|t| file.symbols_in(&t))
+        .flat_map(|t| file.symbols_in(t))
         .filter_map(|s| s.name.strip_prefix(b"__start_").map(<[u8]>::to_vec))
         .collect();
     for s in file

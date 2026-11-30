@@ -324,7 +324,9 @@ fn read_segments(elf: &Elf<'_>) -> Vec<Segment> {
         else {
             break;
         };
-        let index = index as usize;
+        let Ok(index) = usize::try_from(index) else {
+            break;
+        };
         let segment = match h.class {
             Class::Elf32 => read_at::<raw::ProgramHeader32>(data, at).map(|p| Segment {
                 index,

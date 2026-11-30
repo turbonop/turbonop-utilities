@@ -29,7 +29,10 @@ struct Dynamic {
 fn dynamic(elf: &Elf<'_>) -> Dynamic {
     // (A relocatable object has no dynamic section or segments.)
     let image = ImageFile::of(elf);
-    let entries = image.as_ref().map(|i| i.dynamic()).unwrap_or_default();
+    let entries = image
+        .as_ref()
+        .map(turbonop_elf_image::ImageFile::dynamic)
+        .unwrap_or_default();
     let strtab = entries
         .iter()
         .find(|d| d.tag == DynamicTag::STRTAB)
@@ -415,7 +418,7 @@ fn symbols(elf: &Elf<'_>) -> Symbols {
     let versions = ImageFile::of(elf)
         .map(|i| i.symbol_versions())
         .unwrap_or_default();
-    for sym in elf.symbols_in(&table).into_iter().take(MAX_SYMBOLS) {
+    for sym in elf.symbols_in(table).into_iter().take(MAX_SYMBOLS) {
         if sym.name.is_empty() || sym.bind == SymbolBinding::LOCAL {
             continue;
         }

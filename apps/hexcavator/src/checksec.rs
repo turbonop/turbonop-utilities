@@ -860,7 +860,7 @@ fn gnu_properties(elf: &turbonop_elf::Elf<'_>) -> (u32, u32) {
         .iter()
         .filter(|s| s.kind == turbonop_elf::SectionType::NOTE)
     {
-        for n in elf.notes_in(elf.section_data(&s)) {
+        for n in elf.notes_in(elf.section_data(s)) {
             if n.kind != turbonop_elf::note_type::GNU_PROPERTY_TYPE_0
                 || n.name != b"GNU\0" && n.name != b"GNU"
             {
@@ -1153,7 +1153,7 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 && let Some(s) = e.section_by_name(b".comment")
             {
                 let mut tools: Vec<String> = Vec::new();
-                for t in e.section_data(&s).split(|&b| b == 0).take(256) {
+                for t in e.section_data(s).split(|&b| b == 0).take(256) {
                     let t = String::from_utf8_lossy(t).trim().to_string();
                     if !t.is_empty() && !tools.contains(&t) {
                         tools.push(t);

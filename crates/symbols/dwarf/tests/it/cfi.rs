@@ -203,7 +203,7 @@ fn ours(path: &Path) -> Tables {
             continue;
         };
         let cfi = Cfi {
-            data: elf.section_data(&section),
+            data: elf.section_data(section),
             kind,
             endian,
             address: if kind == CfiKind::EhFrame {

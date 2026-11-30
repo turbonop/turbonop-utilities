@@ -127,8 +127,9 @@ impl<'data> crate::Elf<'data> {
             return Vec::new();
         }
         self.sections()
+            .iter()
             .find(|s| s.kind == crate::SectionType::ARM_ATTRIBUTES)
-            .map(|s| attributes(self.section_data(&s), self.endian()))
+            .map(|s| attributes(self.section_data(s), self.endian()))
             .unwrap_or_default()
     }
 

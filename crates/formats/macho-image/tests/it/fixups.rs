@@ -242,13 +242,12 @@ fn function_starts_and_unwind_info() {
                     0
                 };
                 let ours: Vec<(u64, u32)> = u
-                    .entries
+                    .functions(m.base_address())
                     .iter()
-                    .map(|e| (e.function - base, e.encoding))
+                    .map(|e| (e.address - base, e.encoding))
                     .collect();
                 assert_eq!(ours, want, "{name}");
                 assert!(!want.is_empty());
-                assert_eq!(u.version, 1);
             }
             None => assert!(want.is_empty(), "{name}"),
         }

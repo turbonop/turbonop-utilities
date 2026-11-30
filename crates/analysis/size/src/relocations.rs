@@ -118,17 +118,17 @@ fn elf_relocations(
     }
     let machine = elf.header().machine;
     let relative = relative_type(machine);
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     let dynsym = sections
         .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
-        .map(|s| elf.symbols(s))
+        .map(|s| elf.symbols_in(s))
         .unwrap_or_default();
     for s in sections.iter().filter(|s| s.is_alloc()) {
         let table = out.tables.len() as u32;
         let mut entries = 0u64;
         if s.kind == SectionType::RELA || s.kind == SectionType::REL {
-            for r in elf.relocations(s) {
+            for r in elf.relocations_in(s) {
                 let kind = turbonop_elf::relocation_name(machine, r.kind)
                     .unwrap_or_else(|| format!("type {}", r.kind));
                 let sym = (r.symbol != 0)
@@ -152,7 +152,7 @@ fn elf_relocations(
                 entries += 1;
             }
         } else if s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR {
-            for at in turbonop_elf_image::ImageFile::new(*elf)
+            for at in turbonop_elf_image::ImageFile::of(elf)
                 .map(|i| i.relr(s))
                 .unwrap_or_default()
             {

@@ -70,7 +70,7 @@ fn identity(elf: &Elf<'_>) -> (String, &'static str, &'static str) {
 pub fn dump(out: &mut String, file_name: &str, elf: &Elf<'_>, parts: &Parts) {
     // (What it has as an image: a relocatable object has no segments,
     // dynamic section, or versions.)
-    let image = ImageFile::new(*elf).ok();
+    let image = ImageFile::of(elf);
     let image = image.as_ref();
     let (format, arch, size) = identity(elf);
     let mut p = Printer::new(out);
@@ -256,7 +256,7 @@ fn dynamic_str(image: &ImageFile<'_>, off: u64) -> Option<String> {
         .iter()
         .find(|d| d.tag == DynamicTag::STRTAB)?
         .value;
-    let base = image.vaddr_to_offset(strtab)?;
+    let base = image.address_to_offset(strtab)?;
     let start = usize::try_from(base.checked_add(off)?).ok()?;
     let rest = image.data().get(start..)?;
     let end = turbonop_core::find_nul(rest)?;
@@ -381,10 +381,10 @@ fn dynamic_value(image: &ImageFile<'_>, tag: DynamicTag, v: u64) -> String {
 
 fn relocations(p: &mut Printer<'_>, elf: &Elf<'_>, image: Option<&ImageFile<'_>>) {
     let machine = elf.header().machine;
-    let sections: Vec<Section<'_>> = elf.sections().collect();
+    let sections = elf.sections();
     let wide = elf.class() == Class::Elf64;
     p.open("Relocations [");
-    for s in &sections {
+    for s in sections {
         let relr = s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR;
         if s.kind != SectionType::REL
             && s.kind != SectionType::RELA
@@ -406,13 +406,13 @@ fn relocations(p: &mut Printer<'_>, elf: &Elf<'_>, image: Option<&ImageFile<'_>>
             }
         } else {
             let symtab = sections.get(s.link as usize);
-            let syms = symtab.map(|t| elf.symbols(t)).unwrap_or_default();
+            let syms = symtab.map(|t| elf.symbols_in(t)).unwrap_or_default();
             let versions = if symtab.is_some_and(|t| t.kind == SectionType::DYNSYM) {
                 image.map(ImageFile::symbol_versions).unwrap_or_default()
             } else {
                 Vec::new()
             };
-            for r in elf.relocations(s) {
+            for r in elf.relocations_in(s) {
                 let kind = turbonop_elf::relocation_name(machine, r.kind)
                     .unwrap_or_else(|| format!("Unknown ({})", r.kind));
                 let sym = syms.get(r.symbol as usize).map_or_else(
@@ -475,7 +475,7 @@ fn symbols(
     kind: SectionType,
     head: &str,
 ) {
-    let sections: Vec<Section<'_>> = elf.sections().collect();
+    let sections = elf.sections();
     // Dynamic symbols' versions: `name@version` (needed, or hidden), or
     // `name@@version` (defined, the default).
     let versions = if kind == SectionType::DYNSYM {
@@ -485,7 +485,7 @@ fn symbols(
     };
     p.open(&format!("{head} ["));
     for table in sections.iter().filter(|s| s.kind == kind) {
-        for (i, sym) in elf.symbols(table).into_iter().enumerate() {
+        for (i, sym) in elf.symbols_in(table).into_iter().enumerate() {
             p.open("Symbol {");
             // (A section symbol without a name is named by its section.)
             let name = if sym.name.is_empty() && sym.kind == SymbolType::SECTION {
@@ -577,8 +577,9 @@ fn symbol_type(v: SymbolType) -> Option<&'static str> {
 
 fn notes(p: &mut Printer<'_>, elf: &Elf<'_>) {
     p.open("NoteSections [");
-    let sections: Vec<Section<'_>> = elf
+    let sections: Vec<&Section<'_>> = elf
         .sections()
+        .iter()
         .filter(|s| s.kind == SectionType::NOTE)
         .collect();
     for s in &sections {
@@ -587,7 +588,7 @@ fn notes(p: &mut Printer<'_>, elf: &Elf<'_>) {
         p.line("Offset", format_args!("0x{:X}", s.offset));
         p.line("Size", format_args!("0x{:X}", s.size));
         p.open("Notes [");
-        for n in elf.notes(elf.section_data(s)) {
+        for n in elf.notes_in(elf.section_data(s)) {
             p.open("{");
             let owner =
                 String::from_utf8_lossy(n.name.strip_suffix(b"\0").unwrap_or(n.name)).into_owned();

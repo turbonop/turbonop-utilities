@@ -79,7 +79,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
@@ -95,7 +95,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let items = match items(&map) {
+    let items = match items(&map, slice) {
         Ok(i) => i,
         Err(e) => {
             ereport!("hexcavator resources: {path}: {e}");
@@ -308,11 +308,11 @@ fn name_text(n: Option<ResourceName<'_>>) -> (String, Option<u16>) {
 }
 
 /// What `data` holds.
-fn items(data: &[u8]) -> Result<Vec<Item<'_>>, String> {
+fn items(data: &[u8], slice: turbonop_macho::SliceChoice) -> Result<Vec<Item<'_>>, String> {
     if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
         return Ok(pe_items(&pe));
     }
-    if let Ok(image) = turbonop_image::Image::parse(data) {
+    if let Ok(image) = turbonop_image::Image::parse_with(data, slice) {
         if let Some(m) = image.macho() {
             return Ok(macho_items(m, image.macho_image()));
         }
@@ -539,9 +539,9 @@ fn macho_items<'d>(
 fn elf_items<'d>(e: &turbonop_elf::Elf<'d>) -> Vec<Item<'d>> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for s in e.sections().filter(|s| s.kind == SectionType::NOTE) {
-        let bytes = e.section_data(&s);
-        for (i, n) in e.notes(bytes).into_iter().enumerate() {
+    for s in e.sections().iter().filter(|s| s.kind == SectionType::NOTE) {
+        let bytes = e.section_data(s);
+        for (i, n) in e.notes_in(bytes).into_iter().enumerate() {
             let owner = String::from_utf8_lossy(n.name)
                 .trim_end_matches('\0')
                 .to_string();
@@ -569,7 +569,7 @@ fn elf_items<'d>(e: &turbonop_elf::Elf<'d>) -> Vec<Item<'d>> {
         let name = String::from_utf8_lossy(s.name).into_owned();
         if name == ".comment" {
             // (Strings, each ended with a NUL: one per tool that made it.)
-            let bytes = e.section_data(&s);
+            let bytes = e.section_data(s);
             let mut item = Item::new(name.clone(), "Sections", &name, bytes, View::Table);
             let mut strings: Vec<String> = bytes
                 .split(|&b| b == 0)
@@ -584,7 +584,7 @@ fn elf_items<'d>(e: &turbonop_elf::Elf<'d>) -> Vec<Item<'d>> {
                 .collect();
             out.push(item);
         } else if name == ".gnu_debuglink" {
-            let bytes = e.section_data(&s);
+            let bytes = e.section_data(s);
             let file = bytes.split(|&b| b == 0).next().unwrap_or_default();
             let mut item = Item::new(name.clone(), "Sections", &name, bytes, View::Table);
             item.pairs.push((

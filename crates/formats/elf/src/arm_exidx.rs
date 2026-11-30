@@ -1,11 +1,18 @@
 //! 32-bit ARM's exception index (Arm's "Exception Handling ABI for the
 //! Arm Architecture"): `.ARM.exidx` entries, each a function and how to
 //! unwind it, inline or in an `.ARM.extab` table entry (whose words a
-//! caller reads). Unwinding by the opcodes is `turbonop-unwind`'s.
+//! caller reads). Unwinding by the opcodes is `turbonop-unwind`'s. The one
+//! parser of the table: [`Elf::arm_exidx`] gives a file's.
 
 use alloc::vec::Vec;
 
 use turbonop_core::Endian;
+
+use crate::{Elf, Section, SectionType};
+
+/// An index entry's second word for a function that can't be unwound
+/// through.
+pub const EXIDX_CANTUNWIND: u32 = 1;
 
 /// How an index entry says to unwind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +88,7 @@ impl Exidx<'_> {
         let w1 = self.word(at + 4)?;
         let here = self.address.wrapping_add(at as u64);
         let function = prel31(w0, here);
-        if w1 == 1 {
+        if w1 == EXIDX_CANTUNWIND {
             return Some(Entry {
                 function,
                 table: None,
@@ -160,6 +167,19 @@ impl Exidx<'_> {
     }
 }
 
+impl<'data> Elf<'data> {
+    /// The index in `s`, if it is an `.ARM.exidx` (`SHT_ARM_EXIDX`)
+    /// section with contents. (In an object, the function offsets are
+    /// relocations' to fill: its entries are of linked images.)
+    pub fn arm_exidx(&self, s: &Section<'_>) -> Option<Exidx<'data>> {
+        (s.kind == SectionType::ARM_EXIDX && s.has_file_data()).then(|| Exidx {
+            data: self.section_data(s),
+            address: s.addr,
+            endian: self.endian(),
+        })
+    }
+}
+
 /// A 31-bit place-relative offset's target.
 fn prel31(word: u32, place: u64) -> u64 {
     let offset = i64::from(((word << 1) as i32) >> 1);
@@ -170,4 +190,17 @@ fn prel31(word: u32, place: u64) -> u64 {
 fn bytes_of(word: u32, n: usize) -> impl Iterator<Item = u8> {
     let b = word.to_be_bytes();
     (4 - n.min(4)..4).map(move |i| b[i])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prel31_offsets() {
+        assert_eq!(prel31(0x10, 0x1000), 0x1010);
+        // Negative: the 31st bit is the sign.
+        assert_eq!(prel31(0x7FFF_FFF0, 0x1000), 0x0FF0);
+        assert_eq!(prel31(0x4000_0000, 0x8000_0000), 0x4000_0000);
+    }
 }

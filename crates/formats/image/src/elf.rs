@@ -108,6 +108,7 @@ pub(crate) fn sections<'data>(elf: &Elf<'data>, addresses: Option<&[u64]>) -> Ve
         .collect();
     comdat.sort_unstable();
     elf.sections()
+        .iter()
         .filter(|s| s.kind != SectionType::NULL)
         .enumerate()
         .map(|(index, s)| {
@@ -167,7 +168,7 @@ pub(crate) fn pointer_slots(image: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
         Class::Elf64 => 8,
     };
     let machine = elf.header().machine;
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     // The word the file holds at `addr` (a REL relocation's addend).
     let word = |addr: u64| {
         let b = bytes_at(elf, None, addr, u64::from(width))?;
@@ -178,7 +179,7 @@ pub(crate) fn pointer_slots(image: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
             turbonop_core::Endian::Big => b.iter().fold(0u64, |v, &x| (v << 8) | u64::from(x)),
         })
     };
-    for s in &sections {
+    for s in sections {
         // (Relocations the loader applies are in loaded sections.)
         if !s.is_alloc() {
             continue;
@@ -204,9 +205,9 @@ pub(crate) fn pointer_slots(image: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
         }
         let symbols = sections
             .get(s.link as usize)
-            .map(|t| elf.symbols(t))
+            .map(|t| elf.symbols_in(t))
             .unwrap_or_default();
-        for r in elf.relocations(s) {
+        for r in elf.relocations_in(s) {
             // MIPS's: the word it patches plus its symbol's value, or the
             // load address (without one).
             if machine == Machine::MIPS && r.kind & 0xFF == relocation::mips::R_MIPS_REL32 {
@@ -294,8 +295,9 @@ fn mips_got_slots(
     };
     let symbols = elf
         .sections()
+        .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
-        .map(|t| elf.symbols(&t))
+        .map(|t| elf.symbols_in(t))
         .unwrap_or_default();
     let globals = count.saturating_sub(first);
     if !fits(local.saturating_add(globals)) {
@@ -330,7 +332,7 @@ pub(crate) fn bytes_at<'data>(
             .and_then(|a| a.get(s.index).copied())
             .unwrap_or(s.addr)
     };
-    let s = elf.sections().find(|s| {
+    let s = elf.sections().iter().find(|s| {
         let base = start(s);
         s.is_alloc()
             && s.has_file_data()
@@ -338,8 +340,8 @@ pub(crate) fn bytes_at<'data>(
             && addr - base < s.size
             && len <= s.size - (addr - base)
     })?;
-    let data = elf.section_data(&s);
-    let at = usize::try_from(addr - start(&s)).ok()?;
+    let data = elf.section_data(s);
+    let at = usize::try_from(addr - start(s)).ok()?;
     data.get(at..at.checked_add(usize::try_from(len).ok()?)?)
 }
 

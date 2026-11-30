@@ -87,12 +87,17 @@ pub(crate) fn headers(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
     let phdrs = |p: &Program<'_>| -> Vec<String> {
         p.file
             .segments()
+            .iter()
             .map(|s| format!("type {:#x} flags {:#x}", s.kind.0, s.flags))
             .collect()
     };
     lists(&phdrs(a), &phdrs(b), "program headers", rep);
     let sizes = |p: &Program<'_>| -> Vec<(u64, u64)> {
-        p.file.segments().map(|s| (s.filesz, s.memsz)).collect()
+        p.file
+            .segments()
+            .iter()
+            .map(|s| (s.filesz, s.memsz))
+            .collect()
     };
     if sizes(a) != sizes(b) {
         rep.expect("segments of other sizes", String::new);
@@ -247,7 +252,7 @@ pub(crate) fn dynamic(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
         };
         let versions = p.file.symbol_versions();
         p.file
-            .symbols(t)
+            .symbols_in(t)
             .iter()
             .enumerate()
             .skip(1)
@@ -346,7 +351,7 @@ pub(crate) fn notes(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
         let mut out = Vec::new();
         let mut ids = Vec::new();
         for s in p.sections.iter().filter(|s| s.kind == SectionType::NOTE) {
-            for n in p.file.notes(p.file.section_data(s)) {
+            for n in p.file.notes_in(p.file.section_data(s)) {
                 let text = format!(
                     "{}: {} type {:#x}: {}",
                     show(s.name),

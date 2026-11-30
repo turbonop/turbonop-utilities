@@ -20,7 +20,6 @@
 use crate::hash::{H128, h64};
 use turbonop_codeview::type_refs;
 use turbonop_codeview::types::leaf;
-use turbonop_coff::raw::SectionHeader;
 use turbonop_coff::section_characteristics as scn;
 use turbonop_coff::{ComdatSelection, SectionDefinition};
 use turbonop_coff::{Machine, StorageClass};
@@ -279,17 +278,6 @@ pub fn read(data: &[u8]) -> Member {
     }
 }
 
-fn section_data<'d>(pe: &ObjectFile<'d>, s: &SectionHeader) -> &'d [u8] {
-    if s.characteristics.get() & scn::CNT_UNINITIALIZED_DATA != 0 {
-        return &[];
-    }
-    let at = s.pointer_to_raw_data.get() as usize;
-    let len = s.size_of_raw_data.get() as usize;
-    at.checked_add(len)
-        .and_then(|end| pe.data().get(at..end))
-        .unwrap_or(&[])
-}
-
 fn coff(pe: &ObjectFile<'_>, size: u64) -> Member {
     let sections = pe.sections();
     let n = sections.len();
@@ -387,7 +375,7 @@ fn coff(pe: &ObjectFile<'_>, size: u64) -> Member {
         let mut b = 40
             + u64::from(h.size_of_raw_data.get())
                 * u64::from(h.characteristics.get() & scn::CNT_UNINITIALIZED_DATA == 0);
-        b += 10 * pe.section_relocations(h).len() as u64;
+        b += 10 * pe.relocations(h).len() as u64;
         if names[s - 1].len() > 8 {
             b += names[s - 1].len() as u64 + 1;
         }
@@ -426,7 +414,7 @@ fn coff(pe: &ObjectFile<'_>, size: u64) -> Member {
         let name = names[s - 1];
         let h = &sections[s - 1];
         if name == b".drectve" {
-            for d in directives(section_data(pe, h)) {
+            for d in directives(pe.section_data(h)) {
                 let lower = d.to_ascii_lowercase();
                 if lower.starts_with(b"/failifmismatch:") || lower.starts_with(b"-failifmismatch:")
                 {
@@ -502,8 +490,8 @@ fn coff(pe: &ObjectFile<'_>, size: u64) -> Member {
             h.bytes(name);
             h.u64(u64::from(sh.characteristics.get()));
             h.u64(u64::from(sh.size_of_raw_data.get()));
-            h.bytes(section_data(pe, sh));
-            for rel in pe.section_relocations(sh) {
+            h.bytes(pe.section_data(sh));
+            for rel in pe.relocations(sh) {
                 h.u64(u64::from(rel.virtual_address.get()));
                 h.u64(u64::from(rel.kind.get()));
                 match symbols.get(rel.symbol_table_index.get() as usize) {
@@ -558,7 +546,7 @@ fn coff(pe: &ObjectFile<'_>, size: u64) -> Member {
     let find = |want: &[u8]| (1..=n).find(|&s| names[s - 1] == want && !comdat(s));
     let pch = find(b".debug$P");
     if let Some(s) = pch.or_else(|| find(b".debug$T")) {
-        member.types = types(section_data(pe, &sections[s - 1]), pch.is_some());
+        member.types = types(pe.section_data(&sections[s - 1]), pch.is_some());
     }
     member
 }

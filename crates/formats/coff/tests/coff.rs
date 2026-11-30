@@ -133,18 +133,18 @@ fn relocations() {
     data[60 + 24..60 + 28].copy_from_slice(&u32::try_from(at).unwrap().to_le_bytes());
     data[60 + 32..60 + 34].copy_from_slice(&2u16.to_le_bytes());
     let coff = read(&data).unwrap();
-    let relocations = coff.section_relocations(&coff.sections()[1]);
+    let relocations = coff.relocations(&coff.sections()[1]);
     assert_eq!(relocations.len(), 2);
     assert_eq!(relocations[0].virtual_address.get(), 4);
     assert_eq!(relocations[0].kind.get(), 4);
-    assert!(coff.section_relocations(&coff.sections()[0]).is_empty());
+    assert!(coff.relocations(&coff.sections()[0]).is_empty());
     // More than 0xFFFF: the first record holds the count, itself included.
     let flags = 0x6050_1020 | scn::LNK_NRELOC_OVFL;
     data[60 + 36..60 + 40].copy_from_slice(&flags.to_le_bytes());
     data[60 + 32..60 + 34].copy_from_slice(&0xFFFFu16.to_le_bytes());
     data[at..at + 4].copy_from_slice(&2u32.to_le_bytes());
     let coff = read(&data).unwrap();
-    let relocations = coff.section_relocations(&coff.sections()[1]);
+    let relocations = coff.relocations(&coff.sections()[1]);
     assert_eq!(relocations.len(), 1);
     assert_eq!(relocations[0].kind.get(), 0);
 }

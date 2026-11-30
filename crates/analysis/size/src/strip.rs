@@ -156,13 +156,13 @@ fn elf_debug_name(name: &[u8]) -> bool {
 
 /// What stripping removes of the ELF file `e`, at `offset` in the input.
 fn elf(e: &Elf<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
-    let sections: Vec<_> = e.sections().collect();
+    let sections = e.sections();
     let object = e.header().kind == FileKind::Relocatable;
     let shstrndx = e.header().shstrndx as usize;
     let kept_anyway =
         |s: &turbonop_elf::Section<'_>| s.flags & section_flags::ALLOC != 0 || !s.has_file_data();
     let mut gone = vec![false; sections.len()];
-    for s in &sections {
+    for s in sections {
         if !kept_anyway(s) && (elf_debug_name(s.name) || (!object && s.kind == SectionType::SYMTAB))
         {
             gone[s.index] = true;
@@ -188,7 +188,7 @@ fn elf(e: &Elf<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
             gone[t] = true;
         }
     }
-    for s in &sections {
+    for s in sections {
         let on_gone = |i: u32| gone.get(i as usize).copied().unwrap_or(false);
         if matches!(s.kind, SectionType::REL | SectionType::RELA)
             && !kept_anyway(s)
@@ -221,7 +221,7 @@ fn elf(e: &Elf<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
             (0, turbonop_elf::Class::Elf64) => 24,
             (n, _) => n,
         };
-        for sym in e.symbols(t) {
+        for sym in e.symbols_in(t) {
             if sym.kind == SymbolType::SECTION
                 && gone.get(sym.shndx as usize).copied().unwrap_or(false)
             {

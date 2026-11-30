@@ -102,7 +102,7 @@ fn check(file: &str) {
     );
     let elf = Elf::parse(&data).unwrap();
     // (An object has no program headers to read.)
-    let image = ImageFile::new(elf).ok();
+    let image = ImageFile::of(&elf);
     let h = elf.header();
     let class = match elf.class() {
         Class::Elf32 => "32-bit (0x1)",
@@ -146,7 +146,7 @@ fn check(file: &str) {
         "{file}"
     );
 
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     let theirs = &dump.arrays["Sections"];
     assert_eq!(sections.len(), theirs.len(), "{file} section count");
     for (s, b) in sections.iter().zip(theirs) {
@@ -195,7 +195,7 @@ fn check(file: &str) {
         let ours = sections
             .iter()
             .find(|s| s.kind == kind)
-            .map(|t| elf.symbols(t))
+            .map(|t| elf.symbols_in(t))
             .unwrap_or_default();
         let theirs = dump.arrays.get(array).map_or(&[][..], Vec::as_slice);
         assert_eq!(ours.len(), theirs.len(), "{file} {array} count");
@@ -299,7 +299,7 @@ fn check_relocations(elf: &Elf<'_>, text: &str, file: &str) {
     let theirs = their_relocations(text);
     let mut seen = 0;
     for s in elf.sections() {
-        let ours: Vec<u64> = elf.relocations(&s).iter().map(|r| r.offset).collect();
+        let ours: Vec<u64> = elf.relocations_in(s).iter().map(|r| r.offset).collect();
         if s.kind != SectionType::REL && s.kind != SectionType::RELA {
             assert!(ours.is_empty());
             continue;
@@ -311,7 +311,7 @@ fn check_relocations(elf: &Elf<'_>, text: &str, file: &str) {
             "{file} relocations of section {}",
             s.index
         );
-        for r in elf.relocations(&s) {
+        for r in elf.relocations_in(s) {
             assert!(r.file_offset >= s.offset && r.file_offset + r.size <= s.offset + s.size);
         }
     }
@@ -344,18 +344,18 @@ fn check_relocation_fields(elf: &Elf<'_>, text: &str, file: &str) {
             }
         }
     }
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     let mut names: HashMap<u32, String> = HashMap::new();
     let mut numbers: HashMap<String, u32> = HashMap::new();
-    for s in &sections {
+    for s in sections {
         let Some(want) = theirs.get(&s.index) else {
             continue;
         };
         let symbols = sections
             .get(s.link as usize)
-            .map(|t| elf.symbols(t))
+            .map(|t| elf.symbols_in(t))
             .unwrap_or_default();
-        let ours = elf.relocations(s);
+        let ours = elf.relocations_in(s);
         assert_eq!(ours.len(), want.len(), "{file}");
         for (r, (kind, symbol, addend)) in ours.iter().zip(want) {
             let sym = symbols.get(r.symbol as usize);
@@ -386,7 +386,7 @@ fn unwind_tables_and_relocations_match_llvm_readobj() {
         let file = format!("unwind-{t}");
         let data = std::fs::read(testdata().join(&file)).unwrap();
         let image = ImageFile::parse(&data).unwrap();
-        let elf = *image.elf();
+        let elf = image.elf();
         let text = std::fs::read_to_string(testdata().join(format!("{file}.unwind.txt"))).unwrap();
 
         // FDEs: `[0xADDR] FDE length=N`, then `initial_location: 0xPC`.
@@ -418,25 +418,25 @@ fn unwind_tables_and_relocations_match_llvm_readobj() {
         }
         let frame = elf.section_by_name(b".eh_frame").unwrap();
         let ours: Vec<(u64, u64, u64)> = image
-            .eh_frame(&frame)
+            .eh_frame(frame)
             .iter()
             .map(|f| (frame.addr + f.offset, f.size, f.pc))
             .collect();
         assert_eq!(ours, their_fdes, "{file}");
         assert_eq!(ours.len(), 3, "{file}");
         let hdr = elf.section_by_name(b".eh_frame_hdr").unwrap();
-        let table: Vec<u64> = image.eh_frame_hdr(&hdr).iter().map(|e| e.pc).collect();
+        let table: Vec<u64> = image.eh_frame_hdr(hdr).iter().map(|e| e.pc).collect();
         assert_eq!(table, their_table, "{file}");
         // Each FDE describes a function symbol.
         let funcs: Vec<u64> = elf
-            .all_symbols()
+            .symbols()
             .iter()
             .filter(|s| s.kind == SymbolType::FUNC)
             .map(|s| s.value)
             .collect();
         assert!(ours.iter().all(|f| funcs.contains(&f.2)), "{file}");
 
-        check_relocations(&elf, &text, &file);
+        check_relocations(elf, &text, &file);
         let object = format!("unwind-{t}.o");
         let data = std::fs::read(testdata().join(&object)).unwrap();
         let elf = Elf::parse(&data).unwrap();
@@ -451,30 +451,30 @@ fn reads_section_contents() {
     let data = std::fs::read(testdata().join("program-x86_64-linux-gnu")).unwrap();
     let elf = ImageFile::parse(&data).unwrap();
     let rodata = elf.section_by_name(b".rodata").unwrap();
-    let bytes = elf.section_data(&rodata);
+    let bytes = elf.section_data(rodata);
     assert!(bytes.windows(15).any(|w| w == b"hello from rbat"));
     // `.bss` occupies no file bytes; `.tbss`, if any, neither.
     let bss = elf.section_by_name(b".bss").unwrap();
-    assert!(elf.section_data(&bss).is_empty());
+    assert!(elf.section_data(bss).is_empty());
     assert_eq!(bss.file_size(), 0);
     assert!(bss.size >= 4096);
     // Addresses in `.rodata` map back to its file offset.
-    assert_eq!(elf.vaddr_to_offset(rodata.addr), Some(rodata.offset));
+    assert_eq!(elf.address_to_offset(rodata.addr), Some(rodata.offset));
     let sym = elf
-        .all_symbols()
+        .symbols()
         .into_iter()
         .find(|s| s.name == b"compute")
         .unwrap();
     assert_eq!(sym.kind, SymbolType::FUNC);
     assert_eq!(sym.bind, SymbolBinding::GLOBAL);
     let weak = elf
-        .all_symbols()
+        .symbols()
         .into_iter()
         .find(|s| s.name == b"optional_hook")
         .unwrap();
     assert_eq!(weak.bind, SymbolBinding::WEAK);
     let tls = elf
-        .all_symbols()
+        .symbols()
         .into_iter()
         .find(|s| s.name == b"per_thread")
         .unwrap();
@@ -551,9 +551,10 @@ fn symbol_versions_and_hash_lookups() {
     assert!(text.contains("Hash: 95058209") && text.contains("Name: VERS_1"));
     let dynsym = elf
         .sections()
+        .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
         .unwrap();
-    let symbols = elf.symbols(&dynsym);
+    let symbols = elf.symbols_in(dynsym);
     let versions = elf.symbol_versions();
     assert_eq!(versions.len(), symbols.len());
     let version_of = |name: &[u8]| {
@@ -585,9 +586,10 @@ fn symbol_versions_and_hash_lookups() {
     assert_eq!(needed, [(&b"VERS_1"[..], 3), (&b"VERS_2"[..], 2)]);
     let dynsym = elf
         .sections()
+        .iter()
         .find(|s| s.kind == SectionType::DYNSYM)
         .unwrap();
-    let symbols = elf.symbols(&dynsym);
+    let symbols = elf.symbols_in(dynsym);
     let versions = elf.symbol_versions();
     let i = symbols.iter().position(|s| s.name == b"table").unwrap();
     let v = versions[i].unwrap();
@@ -616,41 +618,56 @@ fn symbol_versions_and_hash_lookups() {
 /// function symbol's address, in order; each unwinds one of the three ways.
 #[test]
 fn arm_exception_index() {
-    use turbonop_elf::arm::ExidxUnwind;
+    use turbonop_elf::arm_exidx::Model;
     let data = std::fs::read(testdata().join("program-armeb-linux-gnueabi")).unwrap();
     let elf = Elf::parse(&data).unwrap();
     let s = elf
         .sections()
+        .iter()
         .find(|s| s.kind == SectionType::ARM_EXIDX)
         .unwrap();
-    let entries = elf.arm_exidx(&s);
-    assert_eq!(entries.len(), (s.size / 8) as usize);
+    let index = elf.arm_exidx(s).unwrap();
+    assert_eq!(index.len(), (s.size / 8) as usize);
+    // (Table entries' words, from `.ARM.extab`.)
+    let extab = elf.sections().iter().find(|s| s.name == b".ARM.extab");
+    let word = |at: u64| {
+        let t = extab?;
+        let o = usize::try_from(at.checked_sub(t.addr)?).ok()?;
+        let b: [u8; 4] = elf.section_data(t).get(o..o + 4)?.try_into().ok()?;
+        Some(u32::from_be_bytes(b))
+    };
+    let entries: Vec<_> = (0..index.len())
+        .map(|i| index.entry(i, &word).unwrap())
+        .collect();
     assert!(entries.windows(2).all(|w| w[0].function < w[1].function));
     let functions: Vec<u64> = elf
-        .all_symbols()
+        .symbols()
         .iter()
         .filter(|s| s.kind == SymbolType::FUNC)
         // (Thumb functions' addresses have the low bit set.)
         .map(|s| s.value & !1)
         .collect();
-    let text = elf.sections().find(|s| s.name == b".text").unwrap();
-    for e in &entries {
+    let text = elf.sections().iter().find(|s| s.name == b".text").unwrap();
+    for (i, e) in entries.iter().enumerate() {
         // A function's, or the end of the code (the last entry, to bound
         // the one before).
         assert!(
             functions.contains(&e.function) || e.function == text.addr + text.size,
             "{e:?}"
         );
-        match e.unwind {
-            ExidxUnwind::CantUnwind => {}
-            ExidxUnwind::Inline(v) => assert_eq!(v >> 28, 8, "{e:?}"),
-            ExidxUnwind::Table(at) => {
-                let extab = elf.sections().find(|s| s.name == b".ARM.extab").unwrap();
-                assert!(at >= extab.addr && at < extab.addr + extab.size, "{e:?}");
+        assert_eq!(index.lookup(e.function), Some(i));
+        match e.model {
+            Model::CantUnwind => assert!(e.table.is_none()),
+            Model::Compact { inline: true, .. } => assert!(e.table.is_none(), "{e:?}"),
+            _ => {
+                let (Some(at), Some(t)) = (e.table, extab) else {
+                    panic!("{e:?}")
+                };
+                assert!(at >= t.addr && at < t.addr + t.size, "{e:?}");
             }
         }
     }
     // (Built with -fno-asynchronous-unwind-tables: none can unwind.)
     assert!(!entries.is_empty());
-    assert!(entries.iter().all(|e| e.unwind == ExidxUnwind::CantUnwind));
+    assert!(entries.iter().all(|e| e.model == Model::CantUnwind));
 }

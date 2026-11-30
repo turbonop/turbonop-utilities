@@ -1,40 +1,17 @@
 //! What the linker records about an image's code: the function starts
-//! (`LC_FUNCTION_STARTS`), the compact unwind information
-//! (`__TEXT,__unwind_info`: each function's unwind encoding, personality,
-//! and LSDA), and the code signature (`LC_CODE_SIGNATURE`: its superblob's
-//! blobs, and its code directory).
+//! (`LC_FUNCTION_STARTS`) and the code signature (`LC_CODE_SIGNATURE`: its
+//! superblob's blobs, and its code directory). (The compact unwind
+//! information is [`unwind_info`](crate::unwind_info)'s.)
 //!
 //! Bounded: at most 2^20 entries of each; damage ends a list.
 
 use alloc::vec::Vec;
 
-use turbonop_core::{leb128, u16_le_at, u32_be_at, u32_le_at, u64_be_at};
+use turbonop_core::{leb128, u32_be_at, u64_be_at};
 
 use turbonop_macho::LoadCommandType;
 
 const MAX: usize = 1 << 20;
-
-/// One function's compact unwind: where it starts (its address), its
-/// encoding (`UNWIND_*`), and its LSDA's address, if it has one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnwindEntry {
-    pub function: u64,
-    pub encoding: u32,
-    pub lsda: Option<u64>,
-}
-
-/// The compact unwind information.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct UnwindInfo {
-    pub version: u32,
-    /// The encodings every page may use.
-    pub common_encodings: Vec<u32>,
-    /// The personality functions' (GOT entries') offsets from the image.
-    pub personalities: Vec<u32>,
-    /// Each function's (or run of functions' with one encoding), by
-    /// address.
-    pub entries: Vec<UnwindEntry>,
-}
 
 /// A blob of a code signature's superblob: its slot type
 /// (`CSSLOT_*`), its magic, and where it lies in the signature.
@@ -87,13 +64,6 @@ pub const CS_HASHTYPE_SHA1: u8 = 1;
 pub const CS_HASHTYPE_SHA256: u8 = 2;
 
 impl<'d> crate::ImageFile<'d> {
-    fn text_base(&self) -> u64 {
-        self.segments()
-            .iter()
-            .find(|s| s.fileoff == 0 && s.filesize > 0)
-            .map_or(0, |s| s.vmaddr)
-    }
-
     fn linkedit(&self, cmd: LoadCommandType) -> Option<&'d [u8]> {
         let lc = self.load_commands().iter().find(|c| c.cmd == cmd)?;
         let (off, size) = self.linkedit_data(lc)?;
@@ -107,7 +77,7 @@ impl<'d> crate::ImageFile<'d> {
         let Some(data) = self.linkedit(LoadCommandType::FUNCTION_STARTS) else {
             return out;
         };
-        let mut addr = self.text_base();
+        let mut addr = self.base_address();
         let mut at = 0usize;
         while at < data.len() && out.len() < MAX {
             // (At most eleven bytes.)
@@ -121,120 +91,6 @@ impl<'d> crate::ImageFile<'d> {
             out.push(addr);
         }
         out
-    }
-
-    /// The compact unwind information (`__TEXT,__unwind_info`).
-    pub fn unwind_info(&self) -> Option<UnwindInfo> {
-        let s = self
-            .sections()
-            .iter()
-            .find(|s| s.segname == b"__TEXT" && s.sectname == b"__unwind_info")?;
-        let start = s.offset as usize;
-        let d = self
-            .data()
-            .get(start..start.checked_add(usize::try_from(s.size).ok()?)?)?;
-        let base = self.text_base();
-        let mut u = UnwindInfo {
-            version: u32_le_at(d, 0)?,
-            ..UnwindInfo::default()
-        };
-        let (common_at, common_n) = (u32_le_at(d, 4)? as usize, u32_le_at(d, 8)? as usize);
-        let (pers_at, pers_n) = (u32_le_at(d, 12)? as usize, u32_le_at(d, 16)? as usize);
-        let (index_at, index_n) = (u32_le_at(d, 20)? as usize, u32_le_at(d, 24)? as usize);
-        for i in 0..common_n.min(MAX) {
-            u.common_encodings.push(u32_le_at(d, common_at + i * 4)?);
-        }
-        for i in 0..pers_n.min(MAX) {
-            u.personalities.push(u32_le_at(d, pers_at + i * 4)?);
-        }
-        // Each index entry: (function offset, second-level page, LSDAs);
-        // the last only bounds the one before.
-        let index: Vec<(u32, u32, u32)> = (0..index_n.min(MAX))
-            .map_while(|i| {
-                let at = index_at + i * 12;
-                Some((
-                    u32_le_at(d, at)?,
-                    u32_le_at(d, at + 4)?,
-                    u32_le_at(d, at + 8)?,
-                ))
-            })
-            .collect();
-        // The LSDAs: (function offset, LSDA offset), from the first index
-        // entry's to the last's.
-        let mut lsdas = Vec::new();
-        if let (Some(first), Some(last)) = (index.first(), index.last()) {
-            let mut at = first.2 as usize;
-            while at + 8 <= last.2 as usize && lsdas.len() < MAX {
-                lsdas.push((u32_le_at(d, at)?, u32_le_at(d, at + 4)?));
-                at += 8;
-            }
-        }
-        let lsda = |f: u32| {
-            lsdas
-                .binary_search_by_key(&f, |l| l.0)
-                .ok()
-                .map(|i| base.wrapping_add(u64::from(lsdas[i].1)))
-        };
-        for w in index.windows(2) {
-            let (first, page, _) = w[0];
-            if page == 0 {
-                continue;
-            }
-            let p = page as usize;
-            match u32_le_at(d, p)? {
-                // A regular page: (function offset, encoding) pairs.
-                2 => {
-                    let (entries, count) = (
-                        usize::from(u16_le_at(d, p + 4)?),
-                        usize::from(u16_le_at(d, p + 6)?),
-                    );
-                    for i in 0..count {
-                        let at = p + entries + i * 8;
-                        let (f, encoding) = (u32_le_at(d, at)?, u32_le_at(d, at + 4)?);
-                        u.entries.push(UnwindEntry {
-                            function: base.wrapping_add(u64::from(f)),
-                            encoding,
-                            lsda: lsda(f),
-                        });
-                    }
-                }
-                // A compressed page: 24-bit offsets from the index entry's
-                // function, and 8-bit encoding indexes (the common ones,
-                // then the page's own).
-                3 => {
-                    let (entries, count) = (
-                        usize::from(u16_le_at(d, p + 4)?),
-                        usize::from(u16_le_at(d, p + 6)?),
-                    );
-                    let (own_at, own_n) = (
-                        usize::from(u16_le_at(d, p + 8)?),
-                        usize::from(u16_le_at(d, p + 10)?),
-                    );
-                    for i in 0..count {
-                        let e = u32_le_at(d, p + entries + i * 4)?;
-                        let f = first.wrapping_add(e & 0x00FF_FFFF);
-                        let k = (e >> 24) as usize;
-                        let encoding = match u.common_encodings.get(k) {
-                            Some(&c) => c,
-                            None if k - common_n < own_n => {
-                                u32_le_at(d, p + own_at + (k - common_n) * 4)?
-                            }
-                            None => 0,
-                        };
-                        u.entries.push(UnwindEntry {
-                            function: base.wrapping_add(u64::from(f)),
-                            encoding,
-                            lsda: lsda(f),
-                        });
-                    }
-                }
-                _ => {}
-            }
-            if u.entries.len() >= MAX {
-                break;
-            }
-        }
-        Some(u)
     }
 
     /// The code signature, if there is one.

@@ -19,18 +19,31 @@
 //!   `$gp`, RISC-V's attributes); `.eh_frame`'s parser ([`eh_frame`]).
 //! - Which kind of file a file is ([`file_kind`]), from its header alone.
 //!
+//! The readers of the family share one shape (as the other families'
+//! do): `parse(data) -> Result<Self>` reads what every query needs and
+//! fails on structure it can't read; the section table (and the segments
+//! and load commands) is decoded once, at parse, and `sections()` is a
+//! slice; `section_by_name` and `section_data` find a section and its
+//! bytes; `symbols()` is the file's symbol table (ELF's `.symtab`, else
+//! `.dynsym`), and an ELF table section's entries are `symbols_in(table)`,
+//! `relocations_in(table)`, and `notes_in(data)`; an image's address maps
+//! to its file offset by `address_to_offset`. A lookup
+//! gives `Option` for what is absent; a table read on demand gives the
+//! entries before any damage.
+//!
 //! Images (executables, shared objects, core files) are read by
 //! `turbonop-elf-image` (`ImageFile`: segments, the dynamic section,
 //! symbol versions, core files' notes), relocatable objects by
 //! `turbonop-elf-object` (`ObjectFile`, and the editable `Object`); both
 //! build on this crate.
 //!
-//! [`Elf`] is a borrowed view: parsing reads the file header; sections,
-//! symbols, and notes are read on demand and normalized to 64-bit fields.
-//! Extended numbering (more than 0xFF00 sections, or 0xFFFF program
-//! headers) is followed through section 0, as the gABI says. Everything
-//! is bounds-checked: a damaged file gives errors or fewer entries, never
-//! a panic.
+//! [`Elf`] is a borrowed view: parsing reads the file header and decodes
+//! the section headers once (through [`raw`]'s structures, their names
+//! resolved); symbols, relocations, and notes are read on demand. All are
+//! normalized to 64-bit fields. Extended numbering (more than 0xFF00
+//! sections, or 0xFFFF program headers) is followed through section 0, as
+//! the gABI says. Everything is bounds-checked: a damaged file gives
+//! errors or fewer entries, never a panic.
 //!
 //! # Provenance
 //!
@@ -49,9 +62,8 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use turbonop_core::{Endian, Error, ErrorKind, Result, bytes_at, cstr_at};
+use turbonop_core::{Endian, Error, ErrorKind, Result, bytes_at, cstr_at, read_at};
 
-pub mod arm;
 pub mod arm_exidx;
 mod definitions;
 pub mod eh_frame;
@@ -299,11 +311,14 @@ pub struct AltLink<'data> {
     pub build_id: &'data [u8],
 }
 
-/// An ELF file of any kind, read in place: what every kind has.
-#[derive(Clone, Copy, Debug)]
+/// An ELF file of any kind, read in place: what every kind has. Parsing
+/// reads the file header and decodes the section headers (their names
+/// resolved); the tables they locate are read on demand.
+#[derive(Clone, Debug)]
 pub struct Elf<'data> {
     data: &'data [u8],
     header: Header,
+    sections: Vec<Section<'data>>,
 }
 
 /// At most this many entries are read from a table.
@@ -333,6 +348,122 @@ fn read_word(data: &[u8], offset: u64, class: Class, endian: Endian) -> Option<u
     }
 }
 
+/// Where a truncated file header's first missing field is (the offset a
+/// field-by-field read stops at).
+fn header_truncated_at(data: &[u8], class: Class) -> u64 {
+    let w = class.word_size();
+    let rest = 0x18 + 3 * w;
+    let fields = [
+        (0x10, 2),
+        (0x12, 2),
+        (0x14, 4),
+        (0x18, w),
+        (0x18 + w, w),
+        (0x18 + 2 * w, w),
+        (rest, 4),
+        (rest + 4, 2),
+        (rest + 6, 2),
+        (rest + 8, 2),
+        (rest + 10, 2),
+        (rest + 12, 2),
+        (rest + 14, 2),
+    ];
+    let len = data.len() as u64;
+    fields
+        .iter()
+        .find(|&&(at, size)| at + size > len)
+        .map_or(0, |&(at, _)| at)
+}
+
+/// Section header `index` (its name not yet resolved), if the table has
+/// room for it and the file holds it.
+fn read_section<'data>(data: &'data [u8], header: &Header, index: u64) -> Option<Section<'data>> {
+    let entsize = u64::from(header.shentsize);
+    let min = match header.class {
+        Class::Elf32 => size_of::<raw::SectionHeader32>(),
+        Class::Elf64 => size_of::<raw::SectionHeader64>(),
+    } as u64;
+    if entsize < min || header.shoff == 0 {
+        return None;
+    }
+    let at = header.shoff.checked_add(index.checked_mul(entsize)?)?;
+    let e = header.endian;
+    let index = usize::try_from(index).ok()?;
+    Some(match header.class {
+        Class::Elf32 => {
+            let h: &raw::SectionHeader32 = read_at(data, at).ok()?;
+            Section {
+                index,
+                name: &[],
+                name_offset: h.name.get(e),
+                kind: SectionType(h.kind.get(e)),
+                flags: u64::from(h.flags.get(e)),
+                addr: u64::from(h.addr.get(e)),
+                offset: u64::from(h.offset.get(e)),
+                size: u64::from(h.size.get(e)),
+                link: h.link.get(e),
+                info: h.info.get(e),
+                addralign: u64::from(h.addralign.get(e)),
+                entsize: u64::from(h.entsize.get(e)),
+            }
+        }
+        Class::Elf64 => {
+            let h: &raw::SectionHeader64 = read_at(data, at).ok()?;
+            Section {
+                index,
+                name: &[],
+                name_offset: h.name.get(e),
+                kind: SectionType(h.kind.get(e)),
+                flags: h.flags.get(e),
+                addr: h.addr.get(e),
+                offset: h.offset.get(e),
+                size: h.size.get(e),
+                link: h.link.get(e),
+                info: h.info.get(e),
+                addralign: h.addralign.get(e),
+                entsize: h.entsize.get(e),
+            }
+        }
+    })
+}
+
+/// The section headers, in order, as far as they can be read (at most
+/// [`MAX_ENTRIES`]), their names resolved through the section-name string
+/// table.
+fn read_sections<'data>(data: &'data [u8], header: &Header) -> Vec<Section<'data>> {
+    let count = u64::from(header.shnum).min(MAX_ENTRIES);
+    // (No more than the file can hold: a hostile count is no allocation.)
+    let room =
+        (data.len() as u64).saturating_sub(header.shoff) / u64::from(header.shentsize).max(1);
+    let mut out = Vec::with_capacity(usize::try_from(count.min(room + 1)).unwrap_or(0));
+    for i in 0..count {
+        let Some(s) = read_section(data, header, i) else {
+            break;
+        };
+        out.push(s);
+    }
+    let strtab = header.shstrndx as usize;
+    let names = out
+        .get(strtab)
+        .copied()
+        .filter(|n| strtab != 0 && n.kind != SectionType::NOBITS);
+    if let Some(names) = names {
+        for s in &mut out {
+            if u64::from(s.name_offset) >= names.size {
+                continue;
+            }
+            s.name =
+                cstr_at(data, names.offset.saturating_add(u64::from(s.name_offset))).unwrap_or(&[]);
+            // A name can't run past its table.
+            let limit = names.size - u64::from(s.name_offset);
+            if (s.name.len() as u64) > limit {
+                s.name = &s.name[..usize::try_from(limit).unwrap_or(usize::MAX)];
+            }
+        }
+    }
+    out
+}
+
 impl<'data> Elf<'data> {
     /// Whether `data` starts with the ELF magic.
     pub fn is_elf(data: &[u8]) -> bool {
@@ -350,40 +481,71 @@ impl<'data> Elf<'data> {
         let Some(endian) = endian_from_identification(ident[identification::EI_DATA]) else {
             return Err(Error::new(ErrorKind::Unsupported, 5, "ELF data encoding"));
         };
-        let truncated = |o: u64| Error::new(ErrorKind::Truncated, o, "ELF header");
-        let h16 = |o: u64| read_u16(data, o, endian).ok_or(truncated(o));
-        let h32 = |o: u64| read_u32(data, o, endian).ok_or(truncated(o));
-        let hw = |o: u64| read_word(data, o, class, endian).ok_or(truncated(o));
-        let w: u64 = match class {
-            Class::Elf32 => 4,
-            Class::Elf64 => 8,
+        let e = endian;
+        let truncated = || {
+            Error::new(
+                ErrorKind::Truncated,
+                header_truncated_at(data, class),
+                "ELF header",
+            )
         };
-        let kind = FileKind::from_type(h16(0x10)?);
-        let machine = Machine(h16(0x12)?);
-        let version = h32(0x14)?;
-        let entry = hw(0x18)?;
-        let phoff = hw(0x18 + w)?;
-        let shoff = hw(0x18 + 2 * w)?;
-        let rest = 0x18 + 3 * w;
-        let flags = h32(rest)?;
-        let ehsize = h16(rest + 4)?;
-        let phentsize = h16(rest + 6)?;
-        let phnum = u32::from(h16(rest + 8)?);
-        let shentsize = h16(rest + 10)?;
-        let shnum = u32::from(h16(rest + 12)?);
-        let shstrndx = u32::from(h16(rest + 14)?);
+        // Its fields, the 32-bit header's widened.
+        let (kind, machine, version, flags, entry, phoff, shoff, halves) = match class {
+            Class::Elf32 => {
+                let h: &raw::FileHeader32 = read_at(data, 0).map_err(|_| truncated())?;
+                (
+                    h.kind,
+                    h.machine,
+                    h.version,
+                    h.flags,
+                    u64::from(h.entry.get(e)),
+                    u64::from(h.phoff.get(e)),
+                    u64::from(h.shoff.get(e)),
+                    [
+                        h.ehsize,
+                        h.phentsize,
+                        h.phnum,
+                        h.shentsize,
+                        h.shnum,
+                        h.shstrndx,
+                    ],
+                )
+            }
+            Class::Elf64 => {
+                let h: &raw::FileHeader64 = read_at(data, 0).map_err(|_| truncated())?;
+                (
+                    h.kind,
+                    h.machine,
+                    h.version,
+                    h.flags,
+                    h.entry.get(e),
+                    h.phoff.get(e),
+                    h.shoff.get(e),
+                    [
+                        h.ehsize,
+                        h.phentsize,
+                        h.phnum,
+                        h.shentsize,
+                        h.shnum,
+                        h.shstrndx,
+                    ],
+                )
+            }
+        };
+        let [ehsize, phentsize, phnum, shentsize, shnum, shstrndx] = halves.map(|h| h.get(e));
+        let (phnum, shnum, shstrndx) = (u32::from(phnum), u32::from(shnum), u32::from(shstrndx));
         let mut header = Header {
             class,
             endian,
             os_abi: OsAbi(ident[identification::EI_OSABI]),
             abi_version: ident[identification::EI_ABIVERSION],
-            kind,
-            machine,
-            version,
+            kind: FileKind::from_type(kind.get(e)),
+            machine: Machine(machine.get(e)),
+            version: version.get(e),
             entry,
             phoff,
             shoff,
-            flags,
+            flags: flags.get(e),
             ehsize,
             phentsize,
             phnum,
@@ -391,25 +553,27 @@ impl<'data> Elf<'data> {
             shnum,
             shstrndx,
         };
-        let mut file = Self { data, header };
         // Extended numbering lives in section 0.
         if shoff != 0
             && (shnum == 0 || shstrndx == section_index::XINDEX || phnum == u32::from(PN_XNUM))
+            && let Some(s0) = read_section(data, &header, 0)
         {
-            if let Some(s0) = file.raw_section(0) {
-                if shnum == 0 {
-                    header.shnum = u32::try_from(s0.size).unwrap_or(u32::MAX);
-                }
-                if shstrndx == section_index::XINDEX {
-                    header.shstrndx = s0.link;
-                }
-                if phnum == u32::from(PN_XNUM) {
-                    header.phnum = s0.info;
-                }
+            if shnum == 0 {
+                header.shnum = u32::try_from(s0.size).unwrap_or(u32::MAX);
             }
-            file.header = header;
+            if shstrndx == section_index::XINDEX {
+                header.shstrndx = s0.link;
+            }
+            if phnum == u32::from(PN_XNUM) {
+                header.phnum = s0.info;
+            }
         }
-        Ok(file)
+        let sections = read_sections(data, &header);
+        Ok(Self {
+            data,
+            header,
+            sections,
+        })
     }
 
     pub fn data(&self) -> &'data [u8] {
@@ -500,93 +664,22 @@ impl<'data> Elf<'data> {
         )
     }
 
-    fn raw_section(&self, index: u64) -> Option<Section<'data>> {
-        let entsize = u64::from(self.header.shentsize);
-        let min = match self.header.class {
-            Class::Elf32 => 40,
-            Class::Elf64 => 64,
-        };
-        if entsize < min || self.header.shoff == 0 {
-            return None;
-        }
-        let at = self.header.shoff.checked_add(index.checked_mul(entsize)?)?;
-        let u32_at = |o: u64| self.u32_at(at, o);
-        let word_at = |o: u64| self.word_at(at, o);
-        let (name_offset, kind) = (u32_at(0)?, u32_at(4)?);
-        let (flags, addr, offset, size, link, info, addralign, entsize) = match self.header.class {
-            Class::Elf32 => (
-                word_at(8)?,
-                word_at(12)?,
-                word_at(16)?,
-                word_at(20)?,
-                u32_at(24)?,
-                u32_at(28)?,
-                word_at(32)?,
-                word_at(36)?,
-            ),
-            Class::Elf64 => (
-                word_at(8)?,
-                word_at(16)?,
-                word_at(24)?,
-                word_at(32)?,
-                u32_at(40)?,
-                u32_at(44)?,
-                word_at(48)?,
-                word_at(56)?,
-            ),
-        };
-        Some(Section {
-            index: usize::try_from(index).ok()?,
-            name: &[],
-            name_offset,
-            kind: SectionType(kind),
-            flags,
-            addr,
-            offset,
-            size,
-            link,
-            info,
-            addralign,
-            entsize,
-        })
-    }
-
     /// The section at `index`, its name resolved.
-    pub fn section(&self, index: usize) -> Option<Section<'data>> {
-        if index as u64 >= u64::from(self.header.shnum) {
-            return None;
-        }
-        let mut s = self.raw_section(index as u64)?;
-        let strtab = self.header.shstrndx;
-        if strtab != 0
-            && u64::from(strtab) < u64::from(self.header.shnum)
-            && let Some(names) = self.raw_section(u64::from(strtab))
-            && names.kind != SectionType::NOBITS
-            && u64::from(s.name_offset) < names.size
-        {
-            s.name = cstr_at(
-                self.data,
-                names.offset.saturating_add(u64::from(s.name_offset)),
-            )
-            .unwrap_or(&[]);
-            // A name can't run past its table.
-            let limit = names.size - u64::from(s.name_offset);
-            if (s.name.len() as u64) > limit {
-                s.name = &s.name[..usize::try_from(limit).unwrap_or(usize::MAX)];
-            }
-        }
-        Some(s)
+    #[inline]
+    pub fn section(&self, index: usize) -> Option<&Section<'data>> {
+        self.sections.get(index)
     }
 
-    /// Every section, in order (section 0, `SHT_NULL`, included).
-    pub fn sections(&self) -> impl Iterator<Item = Section<'data>> + '_ {
-        let n = u64::from(self.header.shnum).min(MAX_ENTRIES) as usize;
-        (0..n).map_while(|i| self.section(i))
+    /// Every section, in order (section 0, `SHT_NULL`, included), as far
+    /// as the section header table can be read: decoded once, at parse.
+    #[inline]
+    pub fn sections(&self) -> &[Section<'data>] {
+        &self.sections
     }
 
     /// The section named `name`.
-    pub fn section_by_name(&self, name: &[u8]) -> Option<Section<'data>> {
-        self.sections().find(|s| s.name == name)
+    pub fn section_by_name(&self, name: &[u8]) -> Option<&Section<'data>> {
+        self.sections.iter().find(|s| s.name == name)
     }
 
     /// The bytes of a section (empty for `SHT_NOBITS`, clamped to the file).
@@ -602,7 +695,7 @@ impl<'data> Elf<'data> {
     /// The symbols of a symbol table section (`SHT_SYMTAB` or
     /// `SHT_DYNSYM`), names from its linked string table, `SHN_XINDEX`
     /// resolved through the table's `SHT_SYMTAB_SHNDX` section.
-    pub fn symbols(&self, table: &Section<'data>) -> Vec<Symbol<'data>> {
+    pub fn symbols_in(&self, table: &Section<'data>) -> Vec<Symbol<'data>> {
         let mut out = Vec::new();
         if table.kind != SectionType::SYMTAB && table.kind != SectionType::DYNSYM {
             return out;
@@ -622,6 +715,7 @@ impl<'data> Elf<'data> {
         let strings = self.section(table.link as usize);
         let extended = self
             .sections()
+            .iter()
             .find(|s| s.kind == SectionType::SYMTAB_SHNDX && s.link as usize == table.index);
         let count = (table.size / stride).min(MAX_ENTRIES);
         for i in 0..count {
@@ -678,17 +772,22 @@ impl<'data> Elf<'data> {
     }
 
     /// The symbols of `.symtab` (or, failing that, `.dynsym`).
-    pub fn all_symbols(&self) -> Vec<Symbol<'data>> {
+    pub fn symbols(&self) -> Vec<Symbol<'data>> {
         let table = self
             .sections()
+            .iter()
             .find(|s| s.kind == SectionType::SYMTAB)
-            .or_else(|| self.sections().find(|s| s.kind == SectionType::DYNSYM));
-        table.map(|t| self.symbols(&t)).unwrap_or_default()
+            .or_else(|| {
+                self.sections()
+                    .iter()
+                    .find(|s| s.kind == SectionType::DYNSYM)
+            });
+        table.map(|t| self.symbols_in(t)).unwrap_or_default()
     }
 
     /// The notes in `data` (a note section's or segment's bytes), each
     /// field 4-byte aligned (as GNU tools write 64-bit notes, too).
-    pub fn notes(&self, data: &'data [u8]) -> Vec<Note<'data>> {
+    pub fn notes_in(&self, data: &'data [u8]) -> Vec<Note<'data>> {
         let mut out = Vec::new();
         let mut at = 0u64;
         let len = data.len() as u64;
@@ -724,7 +823,7 @@ impl<'data> Elf<'data> {
     /// The GNU build ID (`NT_GNU_BUILD_ID`) in `data`, notes' bytes (a
     /// note section's or segment's).
     pub fn build_id_in(&self, data: &'data [u8]) -> Option<&'data [u8]> {
-        self.notes(data)
+        self.notes_in(data)
             .into_iter()
             .find(|n| n.name == b"GNU" && n.kind == note_type::GNU_BUILD_ID)
             .map(|n| n.desc)
@@ -735,23 +834,28 @@ impl<'data> Elf<'data> {
     /// `ImageFile::build_id`.)
     pub fn build_id(&self) -> Option<&'data [u8]> {
         self.sections()
+            .iter()
             .filter(|s| s.kind == SectionType::NOTE)
-            .find_map(|s| self.build_id_in(self.section_data(&s)))
+            .find_map(|s| self.build_id_in(self.section_data(s)))
     }
 
     /// The section groups, in section order.
     pub fn groups(&self) -> Vec<Group<'data>> {
         let mut out = Vec::new();
         let mut tables: Vec<(u32, Vec<Symbol<'data>>)> = Vec::new();
-        for g in self.sections().filter(|s| s.kind == SectionType::GROUP) {
-            let data = self.section_data(&g);
+        for g in self
+            .sections()
+            .iter()
+            .filter(|s| s.kind == SectionType::GROUP)
+        {
+            let data = self.section_data(g);
             let word = |i: usize| read_u32(data, (i * 4) as u64, self.header.endian);
             let Some(flags) = word(0) else { continue };
             let members = (1..data.len() / 4).filter_map(word).collect();
             if !tables.iter().any(|(t, _)| *t == g.link) {
                 let symbols = self
                     .section(g.link as usize)
-                    .map(|t| self.symbols(&t))
+                    .map(|t| self.symbols_in(t))
                     .unwrap_or_default();
                 tables.push((g.link, symbols));
             }
@@ -773,7 +877,7 @@ impl<'data> Elf<'data> {
     /// The link to this file's separate debug file, if it has one.
     pub fn debug_link(&self) -> Option<DebugLink<'data>> {
         let s = self.section_by_name(b".gnu_debuglink")?;
-        let data = self.section_data(&s);
+        let data = self.section_data(s);
         let path = data.split(|&b| b == 0).next()?;
         // The name, its NUL, padding to 4 bytes, then the CRC.
         let at = (path.len() as u64 + 1).next_multiple_of(4);
@@ -784,7 +888,7 @@ impl<'data> Elf<'data> {
     /// The link to this file's supplementary debug file, if it has one.
     pub fn alt_link(&self) -> Option<AltLink<'data>> {
         let s = self.section_by_name(b".gnu_debugaltlink")?;
-        let data = self.section_data(&s);
+        let data = self.section_data(s);
         let path = data.split(|&b| b == 0).next()?;
         let build_id = data.get(path.len() + 1..)?;
         Some(AltLink { path, build_id })
@@ -814,7 +918,7 @@ impl<'data> Elf<'data> {
 
     /// The entries of a relocation section (`SHT_REL` or `SHT_RELA`):
     /// where each lies in the file, and the offset it patches (`r_offset`).
-    pub fn relocations(&self, s: &Section<'_>) -> Vec<Relocation> {
+    pub fn relocations_in(&self, s: &Section<'_>) -> Vec<Relocation> {
         let mut out = Vec::new();
         let (w, min) = match self.header.class {
             Class::Elf32 => (4u64, 8u64),

@@ -259,11 +259,14 @@ impl<'a> Image<'a> {
             }
         }
         // LSDAs by the function their unwind information is for.
-        let unwind = mach.unwind_info().unwrap_or_default();
+        let unwind = mach
+            .unwind_info()
+            .map(|u| u.functions(mach.base_address()))
+            .unwrap_or_default();
         let mut lsda_of: BTreeMap<u64, u64> = BTreeMap::new();
-        for e in &unwind.entries {
+        for e in &unwind {
             if let Some(l) = e.lsda {
-                lsda_of.entry(l).or_insert(e.function);
+                lsda_of.entry(l).or_insert(e.address);
             }
         }
         // (And FDEs': a function whose compact unwind is DWARF's.)
@@ -889,13 +892,14 @@ fn unwind(img: &Image<'_>) -> BTreeMap<String, String> {
     };
     // Each function's: the entry at or below its start (entries are runs
     // of functions with one encoding, as the layout puts them together).
-    let mut entries = u.entries.clone();
-    entries.sort_by_key(|e| e.function);
+    let personalities: Vec<u32> = u.personalities().collect();
+    let mut entries = u.functions(img.mach.base_address());
+    entries.sort_by_key(|e| e.address);
     for (key, addr, _, code) in &img.regions {
         if !code {
             continue;
         }
-        let k = entries.partition_point(|e| e.function <= *addr);
+        let k = entries.partition_point(|e| e.address <= *addr);
         let Some(e) = k.checked_sub(1).map(|k| entries[k]) else {
             continue;
         };
@@ -911,7 +915,7 @@ fn unwind(img: &Image<'_>) -> BTreeMap<String, String> {
         // The personality: its index's GOT entry, by what it names.
         let p = (enc >> 28) & 3;
         let personality = if p > 0 {
-            u.personalities
+            personalities
                 .get(p as usize - 1)
                 .map(|&o| {
                     let at = img.base + u64::from(o);
@@ -926,7 +930,7 @@ fn unwind(img: &Image<'_>) -> BTreeMap<String, String> {
         let enc = enc & !(3 << 28);
         let lsda = e
             .lsda
-            .filter(|_| e.function == *addr)
+            .filter(|_| e.address == *addr)
             .map(|l| img.render_of(l))
             .unwrap_or_default();
         out.insert(show(key), format!("{enc:#x} {personality} {lsda} {fde}"));

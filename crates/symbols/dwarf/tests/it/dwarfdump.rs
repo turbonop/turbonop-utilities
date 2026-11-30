@@ -200,7 +200,7 @@ fn sections<'d>(elf: &Elf<'d>) -> Sections<'d> {
     let mut s = Sections::new(elf.endian());
     for sec in elf.sections() {
         if let Some(name) = sec.name.strip_prefix(b".debug_") {
-            s.set(name, elf.section_data(&sec));
+            s.set(name, elf.section_data(sec));
         }
     }
     s

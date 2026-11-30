@@ -85,6 +85,19 @@ impl<'data> ObjectFile<'data> {
         self.macho.sections()
     }
 
+    /// A section by its segment's name and its own (see
+    /// [`MachO::section_by_name`]).
+    #[inline]
+    pub fn section_by_name(&self, segment: &[u8], section: &[u8]) -> Option<&Section<'data>> {
+        self.macho.section_by_name(segment, section)
+    }
+
+    /// A section's bytes (see [`MachO::section_data`]).
+    #[inline]
+    pub fn section_data(&self, section: &Section<'_>) -> &'data [u8] {
+        self.macho.section_data(section)
+    }
+
     /// The symbol table's entries (see [`MachO::symbols`]).
     #[inline]
     pub fn symbols(&self) -> Vec<Nlist<'data>> {

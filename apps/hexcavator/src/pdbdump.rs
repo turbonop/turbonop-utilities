@@ -61,7 +61,7 @@ struct Options {
     dia: bool,
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let mut o = Options::default();
     let mut path = None;
     let mut debug: Option<std::path::PathBuf> = None;
@@ -148,7 +148,7 @@ pub fn run(args: &[String]) -> ExitCode {
     if !has_any && !o.dia && o.find.is_empty() && o.addr.is_empty() && o.lookup.is_empty() {
         o.summary = true;
     }
-    let map = match pdb_of(std::path::Path::new(&path), debug.as_deref()) {
+    let map = match pdb_of(std::path::Path::new(&path), debug.as_deref(), slice) {
         Ok(m) => m,
         Err(e) => {
             ereport!("hexcavator: {e}");
@@ -188,7 +188,7 @@ pub fn run(args: &[String]) -> ExitCode {
     } else {
         dump(&mut out, &pdb, &o).and_then(|()| {
             if o.linker {
-                linker(&mut out, &map)
+                linker(&mut out, &map, slice)
             } else {
                 Ok(())
             }
@@ -482,8 +482,8 @@ fn sizes(out: &mut dyn Write, pdb: &Pdb<'_>, dbi: &turbonop_pdb::DbiStream<'_>) 
 }
 
 /// The linker's environment block (`S_ENVBLOCK` in `* Linker *`).
-fn linker(out: &mut impl Write, data: &[u8]) -> io::Result<()> {
-    let info = turbonop_debuginfo::DebugInfo::parse(data)
+fn linker(out: &mut impl Write, data: &[u8], slice: turbonop_macho::SliceChoice) -> io::Result<()> {
+    let info = turbonop_debuginfo::DebugInfo::parse_with(data, slice)
         .and_then(|d| d.linker_info())
         .map_err(io::Error::other)?;
     writeln!(out, "Linker")?;
@@ -742,15 +742,16 @@ fn dump(out: &mut dyn Write, pdb: &Pdb<'_>, o: &Options) -> io::Result<()> {
 fn pdb_of(
     path: &std::path::Path,
     debug: Option<&std::path::Path>,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<turbonop_mmap::Mmap, String> {
     let show = |p: &std::path::Path| p.display().to_string();
     let map = turbonop_mmap::Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
     if debug.is_none() && Pdb::parse(&map).is_ok() {
         return Ok(map);
     }
-    let image = turbonop_image::Image::parse(&map)
+    let image = turbonop_image::Image::parse_with(&map, slice)
         .map_err(|e| format!("{}: not a PDB, nor an image: {e}", show(path)))?;
-    let (found, pdb) = turbonop_program::find_debug(path, &image, debug)?;
+    let (found, pdb) = turbonop_program::find_debug(path, &image, debug, slice)?;
     if Pdb::parse(&pdb).is_err() {
         return Err(format!(
             "{}: its debug information ({}) isn't a PDB (hexcavator dwarf reads DWARF)",

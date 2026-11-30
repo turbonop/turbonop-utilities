@@ -20,8 +20,8 @@
 //! Mach-O objects lay their sections out in one.
 //!
 //! A universal (fat) Mach-O file holds several images: [`Image::parse`]
-//! reads the one `turbonop_macho::preferred_slice` gives (the host's
-//! architecture, unless another was chosen), and its offsets are within
+//! reads the host's architecture's (else the first), [`Image::parse_with`]
+//! the one a `turbonop_macho::SliceChoice` chooses; its offsets are within
 //! that image.
 
 #![no_std]
@@ -46,7 +46,7 @@ use alloc::vec::Vec;
 use turbonop_coff_object::ObjectFile;
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_elf::Elf;
-use turbonop_macho::MachO;
+use turbonop_macho::{MachO, SliceChoice};
 use turbonop_pe_image::ImageFile;
 use turbonop_wasm::Module;
 
@@ -175,8 +175,15 @@ pub enum Image<'data> {
 }
 
 impl<'data> Image<'data> {
-    /// Parses `data`, detecting its format.
+    /// Parses `data`, detecting its format (a universal file's image: the
+    /// host's architecture's, else the first).
     pub fn parse(data: &'data [u8]) -> Result<Self> {
+        Self::parse_with(data, SliceChoice::Host)
+    }
+
+    /// Parses `data`, detecting its format; of a universal file, the image
+    /// `slice` chooses.
+    pub fn parse_with(data: &'data [u8], slice: SliceChoice) -> Result<Self> {
         if data.starts_with(b"MZ") {
             return ImageFile::parse(data).map(Image::Pe);
         }
@@ -194,9 +201,8 @@ impl<'data> Image<'data> {
             return Self::macho_file(MachO::parse(data)?);
         }
         if turbonop_macho::is_fat(data) {
-            // One of its images: the one chosen (see
-            // `turbonop_macho::preferred_slice`).
-            let Some((_, slice)) = turbonop_macho::preferred_slice(data) else {
+            // One of its images: the one chosen.
+            let Some((_, slice)) = turbonop_macho::fat_slice(data, slice) else {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
                     0,

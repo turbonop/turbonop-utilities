@@ -78,6 +78,7 @@ impl<'a> LoadedImage<'a> {
             Image::Elf(elf) => {
                 let loads: Vec<_> = elf
                     .segments()
+                    .iter()
                     .filter(|s| s.kind == SegmentType::LOAD)
                     .collect();
                 // The address the file's first byte is linked at: its

@@ -34,6 +34,7 @@ impl<'d> Side<'d> {
         path: &std::path::Path,
         debug: Option<&std::path::Path>,
         map: Option<&std::path::Path>,
+        slice: turbonop_macho::SliceChoice,
     ) -> Result<Side<'d>, String> {
         let pe = ImageFile::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
         let opt = pe.optional_header();
@@ -52,7 +53,7 @@ impl<'d> Side<'d> {
             })
             .collect();
         let spans: Vec<(u32, u32)> = sections.iter().map(|s| (s.0, s.1.max(s.3))).collect();
-        let names = symbols::load(path, debug, map, base, &spans)?;
+        let names = symbols::load(path, debug, map, base, &spans, slice)?;
         let optional = usize::try_from(pe.file_header_offset()).unwrap_or(0) + 20;
         let mut lengths = turbonop_hash::Map::default();
         for e in pe.runtime_functions() {
@@ -1619,9 +1620,14 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
 }
 
 /// Compares the images `a` and `b`.
-pub(crate) fn compare(a: &[u8], b: &[u8], o: &Options) -> Result<Report, String> {
-    let mut sa = Side::open(a, &o.a, o.debug[0].as_deref(), o.map[0].as_deref())?;
-    let mut sb = Side::open(b, &o.b, o.debug[1].as_deref(), o.map[1].as_deref())?;
+pub(crate) fn compare(
+    a: &[u8],
+    b: &[u8],
+    o: &Options,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<Report, String> {
+    let mut sa = Side::open(a, &o.a, o.debug[0].as_deref(), o.map[0].as_deref(), slice)?;
+    let mut sb = Side::open(b, &o.b, o.debug[1].as_deref(), o.map[1].as_deref(), slice)?;
     // Addresses are described by the names both have (a map's statics,
     // say, that the other image's names lack, would otherwise split its
     // functions differently).

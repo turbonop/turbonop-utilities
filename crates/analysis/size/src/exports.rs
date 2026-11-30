@@ -156,9 +156,9 @@ fn elf_exports<'d>(elf: &turbonop_elf::Elf<'d>) -> Option<Exports<'d>> {
     if elf.is_object() {
         return None;
     }
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     let dynsym = sections.iter().find(|s| s.kind == SectionType::DYNSYM)?;
-    let symbols = elf.symbols(dynsym);
+    let symbols = elf.symbols_in(dynsym);
     let word: u64 = if elf.class() == turbonop_elf::Class::Elf64 {
         8
     } else {
@@ -214,7 +214,7 @@ fn elf_exports<'d>(elf: &turbonop_elf::Elf<'d>) -> Option<Exports<'d>> {
             } else {
                 2 * word
             };
-            for r in elf.relocations(s) {
+            for r in elf.relocations_in(s) {
                 if r.kind == jump {
                     slots.push((r.symbol, rel));
                 }
@@ -258,13 +258,13 @@ fn elf_exports<'d>(elf: &turbonop_elf::Elf<'d>) -> Option<Exports<'d>> {
         })
         .collect();
     // (An object has no dynamic section.)
-    let dynamic = turbonop_elf_image::ImageFile::new(*elf)
+    let dynamic = turbonop_elf_image::ImageFile::of(elf)
         .map(|i| i.dynamic())
         .unwrap_or_default();
     let name = dynamic
         .iter()
         .find(|d| d.tag == DynamicTag::SONAME)
-        .and_then(|d| dynstr(elf, &sections, d.value));
+        .and_then(|d| dynstr(elf, sections, d.value));
     Some(Exports {
         exporter: Exporter::ElfShared,
         name,
@@ -364,14 +364,14 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
             .to_vec()
     };
     if let Some(elf) = image.elf() {
-        let sections: Vec<_> = elf.sections().collect();
+        let sections = elf.sections();
         if let Some(want) = name {
-            let needed = turbonop_elf_image::ImageFile::new(*elf)
+            let needed = turbonop_elf_image::ImageFile::of(elf)
                 .map(|i| i.dynamic())
                 .unwrap_or_default()
                 .iter()
                 .filter(|d| d.tag == DynamicTag::NEEDED)
-                .filter_map(|d| dynstr(elf, &sections, d.value))
+                .filter_map(|d| dynstr(elf, sections, d.value))
                 .any(|n| n == want || base(n) == base(want));
             if !needed {
                 return None;
@@ -379,7 +379,7 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
         }
         let dynsym = sections.iter().find(|s| s.kind == SectionType::DYNSYM)?;
         return Some(
-            elf.symbols(dynsym)
+            elf.symbols_in(dynsym)
                 .into_iter()
                 .filter(|s| s.shndx == section_index::UNDEF && !s.name.is_empty())
                 .map(|s| s.name.to_vec())

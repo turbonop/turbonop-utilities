@@ -321,10 +321,11 @@ fn elf_debug_identities() {
 }
 
 /// A universal file parses as the image of the architecture chosen
-/// (`turbonop_macho::set_preferred_arch`), else the host's, else the
+/// (`Image::parse_with`'s `SliceChoice`), else the host's, else the
 /// first; one without the architecture chosen is refused.
 #[test]
 fn universal_files_parse_as_the_image_chosen() {
+    use turbonop_macho::SliceChoice;
     let data = std::fs::read(format!(
         "{}/../../../testdata/macho/program-universal",
         env!("CARGO_MANIFEST_DIR")
@@ -342,15 +343,19 @@ fn universal_files_parse_as_the_image_chosen() {
         "x86_64"
     };
     assert_eq!(arch_of(&image), host);
+    assert_eq!(
+        arch_of(&Image::parse_with(&data, SliceChoice::Host).unwrap()),
+        host
+    );
     for want in ["arm64", "x86_64"] {
-        assert!(turbonop_macho::set_preferred_arch(Some(want)));
-        assert_eq!(arch_of(&Image::parse(&data).unwrap()), want);
+        let choice = SliceChoice::named(want).unwrap();
+        assert_eq!(arch_of(&Image::parse_with(&data, choice).unwrap()), want);
     }
-    assert!(turbonop_macho::set_preferred_arch(Some("i386")));
-    let e = Image::parse(&data).unwrap_err();
+    let e = Image::parse_with(&data, SliceChoice::named("i386").unwrap()).unwrap_err();
     assert_eq!(e.kind, turbonop_core::ErrorKind::Unsupported);
-    assert!(!turbonop_macho::set_preferred_arch(Some("no-such-arch")));
-    assert!(turbonop_macho::set_preferred_arch(None));
+    assert_eq!(SliceChoice::named("no-such-arch"), None);
+    assert!(SliceChoice::names().any(|n| n == "arm64e"));
+    assert_eq!(SliceChoice::Host.key(), 0);
     // Each of its images parses.
     for a in turbonop_macho::fat_archs(&data).unwrap() {
         let at = a.offset as usize;
@@ -462,7 +467,7 @@ fn mips_pointer_slots() {
         assert_eq!(relocations.len(), 9, "{name}");
         let elf = image.elf().unwrap();
         let named = |n: &[u8]| {
-            elf.all_symbols()
+            elf.symbols()
                 .into_iter()
                 .find(|s| s.name == n)
                 .unwrap()
@@ -528,7 +533,7 @@ fn elf_pointer_slots() {
         // Each points to a, b, c, or f (its symbols).
         let elf = image.elf().unwrap();
         let named = |n: &[u8]| {
-            elf.all_symbols()
+            elf.symbols()
                 .into_iter()
                 .find(|s| s.name == n)
                 .unwrap()
@@ -562,7 +567,7 @@ fn pointer_slots_of_other_files() {
     assert!(!slots.is_empty());
     let elf = image.elf().unwrap();
     let compute = elf
-        .all_symbols()
+        .symbols()
         .into_iter()
         .find(|s| s.name == b"compute")
         .unwrap()
@@ -682,6 +687,7 @@ fn android_packed_relocations() {
     let elf = turbonop_elf::Elf::parse(&clean).unwrap();
     let s = elf
         .sections()
+        .iter()
         .find(|s| s.kind == turbonop_elf::SectionType::ANDROID_RELA)
         .unwrap();
     let mut d = clean.clone();

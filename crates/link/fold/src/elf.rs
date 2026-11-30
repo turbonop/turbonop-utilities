@@ -621,7 +621,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
             // defines folds.
             match turbonop_elf::Elf::parse(data) {
                 Ok(f) => {
-                    for s in f.all_symbols().iter().skip(1) {
+                    for s in f.symbols().iter().skip(1) {
                         if s.bind != turbonop_elf::SymbolBinding::LOCAL
                             && s.shndx != turbonop_elf::section_index::UNDEF
                         {

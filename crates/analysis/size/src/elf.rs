@@ -181,8 +181,11 @@ const MAX_MINI_DEBUG: u64 = 1 << 28;
 /// `.gnu_debugdata` section holds, xz-compressed, decompressed.
 pub fn mini_debug_info(data: &[u8]) -> Option<Vec<u8>> {
     let elf = Elf::parse(data).ok()?;
-    let sec = elf.sections().find(|s| s.name == b".gnu_debugdata")?;
-    turbonop_debuginfo::decompress::xz(elf.section_data(&sec), MAX_MINI_DEBUG)
+    let sec = elf
+        .sections()
+        .iter()
+        .find(|s| s.name == b".gnu_debugdata")?;
+    turbonop_debuginfo::decompress::xz(elf.section_data(sec), MAX_MINI_DEBUG)
 }
 
 struct Builder<'d> {
@@ -204,7 +207,7 @@ impl Builder<'_> {
 
     fn sections_into(&mut self, map: &mut DualMap, by: SectionsBy) {
         for u in &self.units {
-            for s in u.elf.sections().skip(1) {
+            for s in u.elf.sections().iter().skip(1) {
                 if s.name.is_empty() {
                     continue;
                 }
@@ -216,7 +219,7 @@ impl Builder<'_> {
                 };
                 let l = self.labels.intern(&name);
                 let vm_size = if s.is_alloc() { s.size } else { 0 };
-                let (fs, fe) = u.section_file(&s);
+                let (fs, fe) = u.section_file(s);
                 let Some(vm) = to_vm(s.addr, u.index_base + s.index as u64, self.object) else {
                     continue;
                 };
@@ -297,7 +300,7 @@ impl Builder<'_> {
             if !matches!(arch, crate::disasm::Arch::X64 | crate::disasm::Arch::Arm64) {
                 continue;
             }
-            let sections: Vec<Section<'_>> = u.elf.sections().collect();
+            let sections = u.elf.sections();
             let loaded: Vec<(u64, u64)> = sections
                 .iter()
                 .filter(|s| s.is_alloc())
@@ -305,7 +308,7 @@ impl Builder<'_> {
                 .collect();
             refs.clear();
             for table in sections.iter().filter(|s| s.kind == SectionType::SYMTAB) {
-                for sym in u.elf.symbols(table) {
+                for sym in u.elf.symbols_in(table) {
                     if sym.kind != SymbolType::FUNC || sym.size == 0 {
                         continue;
                     }
@@ -346,9 +349,9 @@ impl Builder<'_> {
         // symbol table bloaty reads (a stripped image has none): its
         // symbols' addresses are the image's.
         if let Some(d) = debug.filter(|_| !self.object) {
-            let sections: Vec<Section<'_>> = d.sections().collect();
+            let sections = d.sections();
             for table in sections.iter().filter(|s| s.kind == SectionType::SYMTAB) {
-                for sym in d.symbols(table).iter().skip(1) {
+                for sym in d.symbols_in(table).iter().skip(1) {
                     if sym.kind == SymbolType::SECTION
                         || sym.shndx == section_index::UNDEF
                         || sym.shndx >= section_index::LORESERVE
@@ -367,9 +370,9 @@ impl Builder<'_> {
             return;
         }
         for u in &self.units {
-            let sections: Vec<Section<'_>> = u.elf.sections().collect();
+            let sections = u.elf.sections();
             for table in sections.iter().filter(|s| s.kind == SectionType::SYMTAB) {
-                for sym in u.elf.symbols(table).iter().skip(1) {
+                for sym in u.elf.symbols_in(table).iter().skip(1) {
                     if sym.kind == SymbolType::SECTION
                         || sym.shndx == section_index::UNDEF
                         || sym.size == 0
@@ -403,7 +406,7 @@ impl Builder<'_> {
     fn tables_into(&mut self, map: &mut DualMap, base: &DualMap) {
         let object = self.object;
         for u in &self.units {
-            let sections: Vec<Section<'_>> = u.elf.sections().collect();
+            let sections = u.elf.sections();
             let charge = |map: &mut DualMap, vm: Option<u64>, at: u64, size: u64| {
                 if let Some(vm) = vm
                     && let Some(e) = map.vm.get(vm)
@@ -412,7 +415,7 @@ impl Builder<'_> {
                     map.add_file(fs, fe, e.label, base);
                 }
             };
-            for s in &sections {
+            for s in sections {
                 match s.kind {
                     SectionType::SYMTAB | SectionType::DYNSYM => {
                         let entry = if u.elf.class() == turbonop_elf::Class::Elf64 {
@@ -424,7 +427,7 @@ impl Builder<'_> {
                         let strings = sections
                             .get(s.link as usize)
                             .filter(|t| t.kind == SectionType::STRTAB);
-                        for sym in u.elf.symbols(s).iter().skip(1) {
+                        for sym in u.elf.symbols_in(s).iter().skip(1) {
                             if sym.kind == SymbolType::SECTION || sym.shndx == section_index::UNDEF
                             {
                                 continue;
@@ -441,7 +444,7 @@ impl Builder<'_> {
                         }
                     }
                     SectionType::RELA | SectionType::REL => {
-                        for r in u.elf.relocations(s) {
+                        for r in u.elf.relocations_in(s) {
                             let vm = to_vm(r.offset, u.index_base + u64::from(s.info), object);
                             charge(map, vm, r.file_offset, r.size);
                         }
@@ -499,8 +502,12 @@ fn elf_compile_units(
     };
     // Symbol sizes, by start address, for variables' locations.
     let mut sizes = turbonop_hash::Map::default();
-    for table in elf.sections().filter(|t| t.kind == SectionType::SYMTAB) {
-        for sym in elf.symbols(&table) {
+    for table in elf
+        .sections()
+        .iter()
+        .filter(|t| t.kind == SectionType::SYMTAB)
+    {
+        for sym in elf.symbols_in(table) {
             if sym.kind != SymbolType::SECTION && sym.shndx != section_index::UNDEF && sym.size > 0
             {
                 sizes.entry(sym.value).or_insert(sym.size);
@@ -581,7 +588,7 @@ pub fn function<'d>(
             if be32 { " (big-endian BE32 code)" } else { "" }
         ));
     }
-    let sections: Vec<Section<'_>> = elf.sections().collect();
+    let sections = elf.sections();
     let mut demangler = Demangler::new();
     let mut names: Vec<(u64, String)> = Vec::new();
     let mut data_marks: Vec<u64> = Vec::new();
@@ -592,7 +599,7 @@ pub fn function<'d>(
         .iter()
         .filter(|s| s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM)
     {
-        for sym in elf.symbols(table).iter().skip(1) {
+        for sym in elf.symbols_in(table).iter().skip(1) {
             if sym.name.is_empty()
                 || sym.shndx == section_index::UNDEF
                 || matches!(sym.kind, SymbolType::SECTION | SymbolType::FILE)
@@ -739,8 +746,8 @@ pub fn maps_with_debug(
                     Ok(elf) => {
                         let n = u64::from(elf.header().shnum);
                         units.push(Unit {
+                            image: ImageFile::of(&elf),
                             elf,
-                            image: ImageFile::new(elf).ok(),
                             offset: m.data_offset,
                             name: String::from_utf8_lossy(&m.name).into_owned(),
                             index_base,
@@ -757,8 +764,8 @@ pub fn maps_with_debug(
             object = true;
         }
         units.push(Unit {
+            image: ImageFile::of(&elf),
             elf,
-            image: ImageFile::new(elf).ok(),
             offset: 0,
             name: file_name.to_string(),
             index_base: 0,

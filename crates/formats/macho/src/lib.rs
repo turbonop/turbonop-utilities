@@ -15,9 +15,21 @@
 //!   load commands, segments and sections (read once, at parse), the
 //!   symbol and string tables, relocations, the UUID, build versions, and
 //!   link-edit data's places.
-//! - Universal files: their images ([`fat_archs`], [`preferred_slice`]),
+//! - Universal files: their images ([`fat_archs`]; the one a
+//!   [`SliceChoice`] chooses, [`fat_slice`]),
 //!   and their header ([`fat_layout`]).
 //! - Which kind of file a file is ([`file_kind`]).
+//!
+//! The readers of the family share one shape (as the other families'
+//! do): `parse(data) -> Result<Self>` reads what every query needs and
+//! fails on structure it can't read; the section table (and the segments
+//! and load commands) is decoded once, at parse, and `sections()` is a
+//! slice; `section_by_name` and `section_data` find a section and its
+//! bytes; `symbols()` is the file's symbol table, `relocations(section)` a
+//! section's relocations; an address maps to its file offset by
+//! `address_to_offset` (a PE image's RVA by `rva_to_offset`). A lookup
+//! gives `Option` for what is absent; a table read on demand gives the
+//! entries before any damage.
 //!
 //! Images (executables, dylibs, bundles, dSYMs, core files) are read by
 //! `turbonop-macho-image` (`ImageFile`: dylibs, fixups, exports, the code
@@ -49,7 +61,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use turbonop_core::{Endian, Error, ErrorKind, Result};
+use turbonop_core::{Endian, Error, ErrorKind, Result, read_at};
 
 mod cpu;
 mod definitions;
@@ -120,42 +132,42 @@ pub fn fat_archs(data: &[u8]) -> Option<Vec<FatArch>> {
     if !is_fat(data) {
         return None;
     }
-    let wide = u32_at(data, 0, Endian::Big)? == FAT_MAGIC_64;
-    let n = u32_at(data, 4, Endian::Big)?;
-    let entry: u64 = if wide { 32 } else { 20 };
+    let header: &raw::FatHeader = read_at(data, 0).ok()?;
+    let wide = header.magic.get() == FAT_MAGIC_64;
+    let entry = if wide {
+        size_of::<raw::FatArch64>()
+    } else {
+        size_of::<raw::FatArch32>()
+    } as u64;
     let mut out = Vec::new();
-    for i in 0..u64::from(n) {
-        let at = 8 + i * entry;
-        let be = |o: u64, w: usize| read(data, at + o, w, Endian::Big);
-        let be32 = |o: u64| be(o, 4).and_then(|v| u32::try_from(v).ok());
-        let one = || -> Option<FatArch> {
-            Some(if wide {
-                FatArch {
-                    cputype: CpuType(be32(0)?),
-                    cpusubtype: CpuSubtype(be32(4)?),
-                    offset: be(8, 8)?,
-                    size: be(16, 8)?,
-                    align: be32(24)?,
-                }
-            } else {
-                FatArch {
-                    cputype: CpuType(be32(0)?),
-                    cpusubtype: CpuSubtype(be32(4)?),
-                    offset: be(8, 4)?,
-                    size: be(12, 4)?,
-                    align: be32(16)?,
-                }
+    for i in 0..u64::from(header.nfat_arch.get()) {
+        let at = size_of::<raw::FatHeader>() as u64 + i * entry;
+        let arch = if wide {
+            read_at::<raw::FatArch64>(data, at).map(|a| FatArch {
+                cputype: CpuType(a.cputype.get()),
+                cpusubtype: CpuSubtype(a.cpusubtype.get()),
+                offset: a.offset.get(),
+                size: a.size.get(),
+                align: a.align.get(),
+            })
+        } else {
+            read_at::<raw::FatArch32>(data, at).map(|a| FatArch {
+                cputype: CpuType(a.cputype.get()),
+                cpusubtype: CpuSubtype(a.cpusubtype.get()),
+                offset: u64::from(a.offset.get()),
+                size: u64::from(a.size.get()),
+                align: a.align.get(),
             })
         };
         // A truncated table gives the archs before the damage.
-        let Some(a) = one() else { break };
+        let Ok(a) = arch else { break };
         out.push(a);
     }
     Some(out)
 }
 
 /// The architectures [`CpuType::arch_name`] names, for choosing one by
-/// name.
+/// name ([`SliceChoice::named`]).
 const NAMED: &[(CpuType, CpuSubtype)] = &[
     (CpuType::X86_64, CpuSubtype::X86_64_ALL),
     (CpuType::X86_64, CpuSubtype::X86_64_H),
@@ -173,49 +185,48 @@ const NAMED: &[(CpuType, CpuSubtype)] = &[
     (CpuType::POWERPC64, CpuSubtype::POWERPC_ALL),
 ];
 
-/// The architecture to use from universal files (see [`set_preferred_arch`]):
-/// a CPU type and subtype, or 0 for the host's.
-static PREFERRED_CPU: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-static PREFERRED_SUB: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Which image of a universal file to read: passed to whatever reads one
+/// (`turbonop-image`'s `Image::parse_with`, and the tools above it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SliceChoice {
+    /// The host's architecture's (an `arm64` image on an ARM64 host,
+    /// `x86_64` on x64), else the first.
+    #[default]
+    Host,
+    /// The architecture of a CPU type and subtype (as
+    /// [`CpuType::arch_name`] names it): none, if the file hasn't it.
+    Architecture(CpuType, CpuSubtype),
+}
 
-/// Chooses the image of universal files that [`preferred_slice`] gives,
-/// by its name (`arm64`, `x86_64`, as [`CpuType::arch_name`] names them; `None`:
-/// the host's architecture, else the first). False if no architecture
-/// has that name.
-pub fn set_preferred_arch(name: Option<&str>) -> bool {
-    use core::sync::atomic::Ordering::Relaxed;
-    let Some(name) = name else {
-        PREFERRED_CPU.store(0, Relaxed);
-        return true;
-    };
-    match NAMED.iter().find(|&&(c, s)| c.arch_name(s) == name) {
-        Some(&(c, s)) => {
-            PREFERRED_CPU.store(c.0, Relaxed);
-            PREFERRED_SUB.store(s.0, Relaxed);
-            true
+impl SliceChoice {
+    /// The architecture named `name` (`arm64`, `x86_64`, as
+    /// [`CpuType::arch_name`] names them), if one is.
+    pub fn named(name: &str) -> Option<Self> {
+        NAMED
+            .iter()
+            .find(|&&(c, s)| c.arch_name(s) == name)
+            .map(|&(c, s)| SliceChoice::Architecture(c, s))
+    }
+
+    /// The names [`SliceChoice::named`] knows.
+    pub fn names() -> impl Iterator<Item = String> {
+        NAMED.iter().map(|&(c, s)| c.arch_name(s))
+    }
+
+    /// The choice as a number (0: the host's), for keeping what is built
+    /// from one image apart from another's.
+    pub fn key(self) -> u64 {
+        match self {
+            SliceChoice::Host => 0,
+            SliceChoice::Architecture(c, s) => u64::from(c.0) << 32 | u64::from(s.0),
         }
-        None => false,
     }
 }
 
-/// The choice [`set_preferred_arch`] made, as a number (0: the host's),
-/// for keeping what is built from one image apart from another's.
-pub fn preferred_arch_key() -> u64 {
-    use core::sync::atomic::Ordering::Relaxed;
-    u64::from(PREFERRED_CPU.load(Relaxed)) << 32 | u64::from(PREFERRED_SUB.load(Relaxed))
-}
-
-/// The names [`set_preferred_arch`] knows.
-pub fn arch_names() -> impl Iterator<Item = alloc::string::String> {
-    NAMED.iter().map(|&(c, s)| c.arch_name(s))
-}
-
-/// The image of the universal file `data` to use: the architecture
-/// [`set_preferred_arch`] chose; else the host's (an `arm64` image on an
-/// ARM64 host, `x86_64` on x64), else the first. `None` if `data` isn't a
-/// universal file or holds no image whose bytes are all there.
-pub fn preferred_slice(data: &[u8]) -> Option<(FatArch, &[u8])> {
-    use core::sync::atomic::Ordering::Relaxed;
+/// The image of the universal file `data` that `choice` chooses, and its
+/// bytes. `None` if `data` isn't a universal file, or holds no such image
+/// whose bytes are all there.
+pub fn fat_slice(data: &[u8], choice: SliceChoice) -> Option<(FatArch, &[u8])> {
     let archs = fat_archs(data)?;
     let bytes = |a: &FatArch| {
         let start = usize::try_from(a.offset).ok()?;
@@ -233,9 +244,8 @@ pub fn preferred_slice(data: &[u8]) -> Option<(FatArch, &[u8])> {
             .find(|(a, _)| a.cputype.arch_name(a.cpusubtype) == want)
             .copied()
     };
-    let cpu = PREFERRED_CPU.load(Relaxed);
-    if cpu != 0 {
-        return named(CpuType(cpu), CpuSubtype(PREFERRED_SUB.load(Relaxed)));
+    if let SliceChoice::Architecture(c, s) = choice {
+        return named(c, s);
     }
     let host = if cfg!(target_arch = "aarch64") {
         Some((CpuType::ARM64, CpuSubtype::ARM64_ALL))
@@ -544,20 +554,24 @@ impl<'d> MachO<'d> {
             _ => return Err(Error::new(ErrorKind::BadMagic, 0, "Mach-O magic")),
         };
         let truncated = Error::new(ErrorKind::Truncated, 0, "Mach-O header");
-        let f = |o: u64| u32_at(data, o, endian).ok_or(truncated);
-        let size = if is64 { 32 } else { 28 };
-        if (data.len() as u64) < size {
-            return Err(truncated);
-        }
+        let e = endian;
+        // (The 64-bit header is the 32-bit one and a reserved word.)
+        let h: &raw::MachHeader32 = read_at(data, 0).map_err(|_| truncated)?;
+        let size = if is64 {
+            read_at::<raw::MachHeader64>(data, 0).map_err(|_| truncated)?;
+            size_of::<raw::MachHeader64>()
+        } else {
+            size_of::<raw::MachHeader32>()
+        } as u64;
         let header = Header {
             is64,
             endian,
-            cputype: CpuType(f(4)?),
-            cpusubtype: CpuSubtype(f(8)?),
-            filetype: FileType(f(12)?),
-            ncmds: f(16)?,
-            sizeofcmds: f(20)?,
-            flags: f(24)?,
+            cputype: CpuType(h.cputype.get(e)),
+            cpusubtype: CpuSubtype(h.cpusubtype.get(e)),
+            filetype: FileType(h.filetype.get(e)),
+            ncmds: h.ncmds.get(e),
+            sizeofcmds: h.sizeofcmds.get(e),
+            flags: h.flags.get(e),
             size,
         };
         let mut m = Self {
@@ -696,49 +710,79 @@ impl<'d> MachO<'d> {
         wide: bool,
         section_index: &mut usize,
     ) -> Option<Segment<'d>> {
-        let at = lc.offset;
-        let w: u64 = if wide { 8 } else { 4 };
-        let wn = if wide { 8 } else { 4 };
-        let word = |o: u64| read(self.data, at + o, wn, self.header.endian);
+        let e = self.header.endian;
         let name = name16(lc.data.get(8..24)?);
-        let vmaddr = word(24)?;
-        let vmsize = word(24 + w)?;
-        let fileoff = word(24 + 2 * w)?;
-        let filesize = word(24 + 3 * w)?;
-        let p = 24 + 4 * w;
-        let (maxprot, initprot, nsects, flags) = (
-            self.u32(at + p)?,
-            self.u32(at + p + 4)?,
-            self.u32(at + p + 8)?,
-            self.u32(at + p + 12)?,
-        );
-        let first = p + 16;
-        let entry = if wide { 80 } else { 68 };
+        let (vmaddr, vmsize, fileoff, filesize, maxprot, initprot, nsects, flags, first, entry) =
+            if wide {
+                let c: &raw::SegmentCommand64 = read_at(self.data, lc.offset).ok()?;
+                (
+                    c.vmaddr.get(e),
+                    c.vmsize.get(e),
+                    c.fileoff.get(e),
+                    c.filesize.get(e),
+                    c.maxprot.get(e),
+                    c.initprot.get(e),
+                    c.nsects.get(e),
+                    c.flags.get(e),
+                    size_of::<raw::SegmentCommand64>(),
+                    size_of::<raw::Section64>(),
+                )
+            } else {
+                let c: &raw::SegmentCommand32 = read_at(self.data, lc.offset).ok()?;
+                (
+                    u64::from(c.vmaddr.get(e)),
+                    u64::from(c.vmsize.get(e)),
+                    u64::from(c.fileoff.get(e)),
+                    u64::from(c.filesize.get(e)),
+                    c.maxprot.get(e),
+                    c.initprot.get(e),
+                    c.nsects.get(e),
+                    c.flags.get(e),
+                    size_of::<raw::SegmentCommand32>(),
+                    size_of::<raw::Section32>(),
+                )
+            };
+        let (first, entry) = (first as u64, entry as u64);
         let fits = (u64::from(lc.size).saturating_sub(first)) / entry;
         let mut sections = Vec::new();
         for i in 0..u64::from(nsects).min(fits) {
-            let s = at + first + i * entry;
-            let b = self
-                .data
-                .get(usize::try_from(s).ok()?..usize::try_from(s + entry).ok()?)?;
-            let sw = |o: u64| read(self.data, s + o, wn, self.header.endian);
-            let rest = 32 + 2 * w;
-            let f = |k: u64| self.u32(s + rest + 4 * k);
-            sections.push(Section {
-                index: *section_index,
-                sectname: name16(&b[0..16]),
-                segname: name16(&b[16..32]),
-                addr: sw(32)?,
-                size: sw(32 + w)?,
-                offset: f(0)?,
-                align: f(1)?,
-                reloff: f(2)?,
-                nreloc: f(3)?,
-                flags: f(4)?,
-                reserved1: f(5)?,
-                reserved2: f(6)?,
-                reserved3: if wide { f(7)? } else { 0 },
-            });
+            let at = lc.offset + first + i * entry;
+            let section = if wide {
+                let s: &raw::Section64 = read_at(self.data, at).ok()?;
+                Section {
+                    index: *section_index,
+                    sectname: name16(&s.sectname),
+                    segname: name16(&s.segname),
+                    addr: s.addr.get(e),
+                    size: s.size.get(e),
+                    offset: s.offset.get(e),
+                    align: s.align.get(e),
+                    reloff: s.reloff.get(e),
+                    nreloc: s.nreloc.get(e),
+                    flags: s.flags.get(e),
+                    reserved1: s.reserved1.get(e),
+                    reserved2: s.reserved2.get(e),
+                    reserved3: s.reserved3.get(e),
+                }
+            } else {
+                let s: &raw::Section32 = read_at(self.data, at).ok()?;
+                Section {
+                    index: *section_index,
+                    sectname: name16(&s.sectname),
+                    segname: name16(&s.segname),
+                    addr: u64::from(s.addr.get(e)),
+                    size: u64::from(s.size.get(e)),
+                    offset: s.offset.get(e),
+                    align: s.align.get(e),
+                    reloff: s.reloff.get(e),
+                    nreloc: s.nreloc.get(e),
+                    flags: s.flags.get(e),
+                    reserved1: s.reserved1.get(e),
+                    reserved2: s.reserved2.get(e),
+                    reserved3: 0,
+                }
+            };
+            sections.push(section);
             *section_index += 1;
         }
         Some(Segment {
@@ -758,6 +802,23 @@ impl<'d> MachO<'d> {
     /// Every section, numbered as symbols' `n_sect` counts (less one).
     pub fn sections(&self) -> &[Section<'d>] {
         &self.sections
+    }
+
+    /// The section `section` of segment `segment` (Mach-O names a section
+    /// by both), the first if several are.
+    pub fn section_by_name(&self, segment: &[u8], section: &[u8]) -> Option<&Section<'d>> {
+        self.sections
+            .iter()
+            .find(|s| s.segname == segment && s.sectname == section)
+    }
+
+    /// A section's bytes: empty for zero-fill, or if the file doesn't hold
+    /// them all.
+    pub fn section_data(&self, section: &Section<'_>) -> &'d [u8] {
+        if section.is_zerofill() {
+            return &[];
+        }
+        turbonop_core::bytes_at(self.data, u64::from(section.offset), section.size).unwrap_or(&[])
     }
 
     /// The first load command of type `cmd`.
@@ -879,10 +940,14 @@ impl<'d> MachO<'d> {
         let scatters = cpu != CpuType::X86_64 && cpu != CpuType::ARM64;
         let big = self.header.endian == Endian::Big;
         for i in 0..u64::from(section.nreloc) {
-            let at = u64::from(section.reloff) + i * 8;
-            let (Some(a), Some(b)) = (self.u32(at), self.u32(at + 4)) else {
+            let at = u64::from(section.reloff) + i * size_of::<raw::RelocationInfo>() as u64;
+            let Ok(r) = read_at::<raw::RelocationInfo>(self.data, at) else {
                 break;
             };
+            let (a, b) = (
+                r.address.get(self.header.endian),
+                r.info.get(self.header.endian),
+            );
             if scatters && a & relocation::R_SCATTERED != 0 {
                 out.push(Relocation {
                     address: a & 0x00FF_FFFF,
@@ -927,7 +992,11 @@ impl<'d> MachO<'d> {
 
     /// The size of one symbol table entry.
     pub fn nlist_size(&self) -> u64 {
-        if self.header.is64 { 16 } else { 12 }
+        if self.header.is64 {
+            size_of::<raw::Nlist64>() as u64
+        } else {
+            size_of::<raw::Nlist32>() as u64
+        }
     }
 
     /// The symbol table's entries, names resolved through the string
@@ -943,16 +1012,26 @@ impl<'d> MachO<'d> {
             let e = s.saturating_add(st.strsize as usize).min(self.data.len());
             &self.data[s..e]
         };
+        let e = self.header.endian;
         for i in 0..u64::from(st.nsyms) {
             let at = u64::from(st.symoff) + i * n;
-            let (Some(strx), Some(b), Some(desc), Some(value)) = (
-                self.u32(at),
-                usize::try_from(at)
-                    .ok()
-                    .and_then(|a| self.data.get(a + 4..a + 6)),
-                read(self.data, at + 6, 2, self.header.endian),
-                self.word(at + 8),
-            ) else {
+            let entry = if self.header.is64 {
+                read_at::<raw::Nlist64>(self.data, at).map(|s| {
+                    (
+                        s.n_strx.get(e),
+                        s.n_type,
+                        s.n_sect,
+                        s.n_desc.get(e),
+                        s.n_value.get(e),
+                    )
+                })
+            } else {
+                read_at::<raw::Nlist32>(self.data, at).map(|s| {
+                    let value = u64::from(s.n_value.get(e));
+                    (s.n_strx.get(e), s.n_type, s.n_sect, s.n_desc.get(e), value)
+                })
+            };
+            let Ok((strx, n_type, n_sect, n_desc, n_value)) = entry else {
                 break;
             };
             let name = strtab.get(strx as usize..).map_or(&[][..], |r| {
@@ -962,10 +1041,10 @@ impl<'d> MachO<'d> {
                 index: out.len(),
                 name,
                 strx,
-                n_type: b[0],
-                n_sect: b[1],
-                n_desc: u16::try_from(desc).unwrap_or(0),
-                n_value: value,
+                n_type,
+                n_sect,
+                n_desc,
+                n_value,
             });
         }
         out

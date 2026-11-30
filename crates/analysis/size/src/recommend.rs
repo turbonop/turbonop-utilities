@@ -1306,7 +1306,7 @@ fn elf_relr(elf: &turbonop_elf::Elf<'_>, out: &mut Vec<Recommendation>) {
     let Some(relative) = crate::relocations::relative_type(elf.header().machine) else {
         return;
     };
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     if elf.is_object()
         || sections
             .iter()
@@ -1332,7 +1332,7 @@ fn elf_relr(elf: &turbonop_elf::Elf<'_>, out: &mut Vec<Recommendation>) {
         } else {
             2 * word
         };
-        for r in elf.relocations(s) {
+        for r in elf.relocations_in(s) {
             // (Only word-aligned ones: RELR encodes words.)
             if r.kind == relative && r.offset % word == 0 {
                 offsets.push(r.offset);
@@ -1390,7 +1390,7 @@ pub fn relr_size(offsets: &[u64], word: u64) -> u64 {
 }
 
 fn elf_hash(elf: &turbonop_elf::Elf<'_>, out: &mut Vec<Recommendation>) {
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     let (Some(hash), true) = (
         sections.iter().find(|s| s.kind == SectionType::HASH),
         sections.iter().any(|s| s.kind == SectionType::GNU_HASH),

@@ -326,7 +326,7 @@ fn parses_every_class_and_byte_order() {
         assert_eq!(h.phnum, 2);
         assert!(!elf.elf().is_object());
 
-        let names: Vec<&[u8]> = elf.sections().map(|s| s.name).collect();
+        let names: Vec<&[u8]> = elf.sections().iter().map(|s| s.name).collect();
         assert_eq!(
             names,
             [
@@ -346,25 +346,25 @@ fn parses_every_class_and_byte_order() {
         assert_eq!(text.flags, section_flags::ALLOC | section_flags::EXECINSTR);
         assert_eq!(text.addr, 0x1000);
         assert!(text.is_alloc());
-        assert_eq!(elf.section_data(&text), &[0x90; 32][..]);
+        assert_eq!(elf.section_data(text), &[0x90; 32][..]);
         let bss = elf.section_by_name(b".bss").unwrap();
         assert_eq!(bss.size, 0x100);
         assert_eq!(bss.file_size(), 0);
-        assert!(elf.section_data(&bss).is_empty());
+        assert!(elf.section_data(bss).is_empty());
         assert!(elf.section_by_name(b".nope").is_none());
 
-        let segs: Vec<_> = elf.segments().collect();
+        let segs = elf.segments();
         assert_eq!(segs.len(), 2);
         assert_eq!(segs[0].kind, SegmentType::LOAD);
         assert_eq!(segs[0].flags, segment_flags::R | segment_flags::X);
         assert_eq!(segs[1].memsz, 0x104);
         assert_eq!(segs[1].align, 0x1000);
-        assert_eq!(elf.vaddr_to_offset(0x1004), Some(text.offset + 4));
+        assert_eq!(elf.address_to_offset(0x1004), Some(text.offset + 4));
         // In memory but not in the file (bss), or nowhere.
-        assert_eq!(elf.vaddr_to_offset(0x2010), None);
-        assert_eq!(elf.vaddr_to_offset(0x9000), None);
+        assert_eq!(elf.address_to_offset(0x2010), None);
+        assert_eq!(elf.address_to_offset(0x9000), None);
 
-        let syms = elf.elf().all_symbols();
+        let syms = elf.elf().symbols();
         assert_eq!(syms.len(), 4, "{ctx:?}");
         assert_eq!(syms[1].name, b"main");
         assert_eq!(syms[1].value, 0x1000);
@@ -381,7 +381,7 @@ fn parses_every_class_and_byte_order() {
 
         assert_eq!(elf.build_id(), Some(&[0xde, 0xad, 0xbe, 0xef][..]));
         let note = elf.section_by_name(b".note.gnu.build-id").unwrap();
-        let notes = elf.elf().notes(elf.section_data(&note));
+        let notes = elf.elf().notes_in(elf.section_data(note));
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].name, b"Other");
         assert_eq!(notes[0].desc, b"xyz");
@@ -484,9 +484,9 @@ fn follows_extended_numbering() {
         assert_eq!(elf.header().shnum, shnum, "{class:?} {endian:?}");
         assert_eq!(elf.header().shstrndx, shstrndx);
         assert_eq!(elf.header().phnum, phnum);
-        assert_eq!(elf.sections().count(), shnum as usize);
+        assert_eq!(elf.sections().iter().count(), shnum as usize);
         assert_eq!(elf.section(1).unwrap().name, b".text");
-        assert_eq!(elf.segments().count(), 2);
+        assert_eq!(elf.segments().iter().count(), 2);
     }
 }
 
@@ -500,8 +500,8 @@ fn survives_damaged_tables() {
         let mut data = clean.clone();
         patch(&mut data, endian, field(class, "shoff"), 0xFFFF_FFF0);
         let elf = ImageFile::parse(&data).unwrap();
-        assert_eq!(elf.sections().count(), 0, "{ctx:?}");
-        assert!(elf.elf().all_symbols().is_empty());
+        assert_eq!(elf.sections().iter().count(), 0, "{ctx:?}");
+        assert!(elf.elf().symbols().is_empty());
         assert_eq!(elf.build_id(), None.or(elf.build_id()));
 
         // An entry size too small for the class: no sections, no segments.
@@ -509,35 +509,35 @@ fn survives_damaged_tables() {
         patch(&mut data, endian, field(class, "shentsize"), 8);
         patch(&mut data, endian, field(class, "phentsize"), 8);
         let elf = ImageFile::parse(&data).unwrap();
-        assert_eq!(elf.sections().count(), 0);
-        assert_eq!(elf.segments().count(), 0);
+        assert_eq!(elf.sections().iter().count(), 0);
+        assert_eq!(elf.segments().iter().count(), 0);
 
         // A huge count stops at the end of the file.
         let mut data = clean.clone();
         patch(&mut data, endian, field(class, "shnum"), 0xFF00);
         patch(&mut data, endian, field(class, "phnum"), 0xFFFE);
         let elf = ImageFile::parse(&data).unwrap();
-        assert_eq!(elf.sections().count(), 9);
-        assert!(elf.segments().count() < 100);
+        assert_eq!(elf.sections().iter().count(), 9);
+        assert!(elf.segments().iter().count() < 100);
 
         // A bad string table index: sections without names.
         let mut data = clean.clone();
         patch(&mut data, endian, field(class, "shstrndx"), 200);
         let elf = ImageFile::parse(&data).unwrap();
-        assert!(elf.sections().all(|s| s.name.is_empty()));
+        assert!(elf.sections().iter().all(|s| s.name.is_empty()));
         // The string table index naming a NOBITS section: same.
         let mut data = clean.clone();
         patch(&mut data, endian, field(class, "shstrndx"), 3);
         let elf = ImageFile::parse(&data).unwrap();
-        assert!(elf.sections().all(|s| s.name.is_empty()));
+        assert!(elf.sections().iter().all(|s| s.name.is_empty()));
 
         // No program headers at all.
         let mut data = clean.clone();
         patch(&mut data, endian, field(class, "phoff"), 0);
         let elf = ImageFile::parse(&data).unwrap();
-        assert_eq!(elf.segments().count(), 0);
+        assert_eq!(elf.segments().iter().count(), 0);
         assert_eq!(elf.elf().program_headers_range().1, 0);
-        assert_eq!(elf.vaddr_to_offset(0x1000), None);
+        assert_eq!(elf.address_to_offset(0x1000), None);
     }
 }
 
@@ -557,13 +557,13 @@ fn clamps_names_and_data() {
     let a = elf.section(1).unwrap();
     assert!(a.name.is_empty());
     assert_eq!(
-        elf.section_data(&a).len() as u64,
+        elf.section_data(a).len() as u64,
         data.len() as u64 - a.offset
     );
     // Its offset past the end: no bytes.
     patch(&mut data, Endian::Little, (shoff + 64 + 24, 8), u64::MAX);
     let elf = ImageFile::parse(&data).unwrap();
-    assert!(elf.section_data(&elf.section(1).unwrap()).is_empty());
+    assert!(elf.section_data(elf.section(1).unwrap()).is_empty());
     assert!(elf.section(3).is_none());
     assert!(elf.section(usize::MAX).is_none());
 
@@ -596,18 +596,18 @@ fn symbol_table_edge_cases() {
     let data = b.build();
     let elf = ImageFile::parse(&data).unwrap();
     let symtab = elf.section(2).unwrap();
-    let syms = elf.symbols(&symtab);
+    let syms = elf.symbols_in(symtab);
     assert_eq!(syms.len(), 4);
     assert_eq!(syms[1].name, b"abc", "stops at the end of the file");
     assert_eq!(syms[1].shndx, section_index::ABS);
     assert!(syms[2].name.is_empty());
     assert_eq!(syms[2].shndx, section_index::COMMON);
     assert_eq!(syms[3].shndx, 0);
-    assert!(elf.symbols(&elf.section(3).unwrap()).is_empty());
+    assert!(elf.symbols_in(elf.section(3).unwrap()).is_empty());
     // Not a symbol table.
-    assert!(elf.symbols(&elf.section(1).unwrap()).is_empty());
+    assert!(elf.symbols_in(elf.section(1).unwrap()).is_empty());
     // `.symtab` is preferred over `.dynsym`.
-    assert_eq!(elf.elf().all_symbols().len(), 4);
+    assert_eq!(elf.elf().symbols().len(), 4);
 }
 
 #[test]
@@ -617,26 +617,26 @@ fn notes_stop_at_damage() {
     let elf = ImageFile::parse(&elf_bytes).unwrap();
     let mut n = b.note(b"GNU", note_type::GNU_BUILD_ID, &[1, 2, 3]);
     let good = n.clone();
-    assert_eq!(elf.elf().notes(&n).len(), 1);
-    assert_eq!(elf.elf().notes(&n)[0].desc, &[1, 2, 3]);
+    assert_eq!(elf.elf().notes_in(&n).len(), 1);
+    assert_eq!(elf.elf().notes_in(&n)[0].desc, &[1, 2, 3]);
     // A descriptor size past the end: no note.
     n[4] = 0xFF;
-    assert!(elf.elf().notes(&n).is_empty());
+    assert!(elf.elf().notes_in(&n).is_empty());
     // Two good notes, then a truncated header.
     let mut two = good.clone();
     two.extend(&good);
     two.extend([1, 0, 0]);
-    assert_eq!(elf.elf().notes(&two).len(), 2);
+    assert_eq!(elf.elf().notes_in(&two).len(), 2);
     // A huge name size.
     let mut n = good.clone();
     n[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(elf.elf().notes(&n).is_empty());
+    assert!(elf.elf().notes_in(&n).is_empty());
     // An empty note.
     let empty = b.note(b"", 0, &[]);
-    let notes = elf.elf().notes(&empty);
+    let notes = elf.elf().notes_in(&empty);
     assert_eq!(notes.len(), 1);
     assert!(notes[0].name.is_empty() && notes[0].desc.is_empty());
-    assert!(elf.elf().notes(&[]).is_empty());
+    assert!(elf.elf().notes_in(&[]).is_empty());
 }
 
 #[test]
@@ -661,12 +661,12 @@ fn compressed_section_headers() {
         b.sections = vec![s, plain];
         let data = b.build();
         let elf = ImageFile::parse(&data).unwrap();
-        let c = elf.elf().compression(&elf.section(1).unwrap()).unwrap();
+        let c = elf.elf().compression(elf.section(1).unwrap()).unwrap();
         assert_eq!(c.kind, CompressionType::ZSTD);
         assert_eq!(c.size, 1234);
         assert_eq!(c.align, if class == Class::Elf64 { 8 } else { 4 });
         assert_eq!(c.data_offset, if class == Class::Elf64 { 24 } else { 12 });
-        assert!(elf.elf().compression(&elf.section(2).unwrap()).is_none());
+        assert!(elf.elf().compression(elf.section(2).unwrap()).is_none());
     }
 }
 
@@ -679,17 +679,17 @@ fn hostile_inputs_never_panic() {
             return;
         };
         for s in elf.sections() {
-            let _ = elf.section_data(&s);
-            let _ = elf.symbols(&s);
-            let _ = elf.elf().compression(&s);
+            let _ = elf.section_data(s);
+            let _ = elf.symbols_in(s);
+            let _ = elf.elf().compression(s);
             if s.kind == SectionType::NOTE {
-                let _ = elf.elf().notes(elf.section_data(&s));
+                let _ = elf.elf().notes_in(elf.section_data(s));
             }
         }
         for p in elf.segments() {
-            let _ = elf.vaddr_to_offset(p.vaddr);
+            let _ = elf.address_to_offset(p.vaddr);
         }
-        let _ = elf.elf().all_symbols();
+        let _ = elf.elf().symbols();
         let _ = elf.build_id();
         let _ = (
             elf.elf().groups(),

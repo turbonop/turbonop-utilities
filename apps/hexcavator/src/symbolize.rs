@@ -46,9 +46,9 @@ options:
                    it names)
   -json            each address and its frames as JSON";
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     match parse(args) {
-        Ok(o) => symbolize(&o),
+        Ok(o) => symbolize(&o, slice),
         Err(e) => {
             ereport!("hexcavator symbolize: {e}\n\n{USAGE}");
             ExitCode::from(2)
@@ -211,37 +211,41 @@ enum Address {
     Loaded(u64),
 }
 
-fn symbolize(o: &Options) -> ExitCode {
-    let done = with_modules(o, |modules, demangler| {
-        if !o.addresses.is_empty() {
-            return addresses(o, modules, demangler);
-        }
-        // Text: from a file, or standard input (not a server's: it is its
-        // requests).
-        let mut out = io::BufWriter::new(crate::out::stdout());
-        let result = match &o.input {
-            Some(path) => match std::fs::File::open(path) {
-                Ok(f) => filter(io::BufReader::new(f), &mut out, modules, o.ret, demangler),
-                Err(e) => {
-                    ereport!("hexcavator symbolize: {path}: {e}");
-                    return ExitCode::FAILURE;
+fn symbolize(o: &Options, slice: turbonop_macho::SliceChoice) -> ExitCode {
+    let done = with_modules(
+        o,
+        |modules, demangler| {
+            if !o.addresses.is_empty() {
+                return addresses(o, modules, demangler);
+            }
+            // Text: from a file, or standard input (not a server's: it is its
+            // requests).
+            let mut out = io::BufWriter::new(crate::out::stdout());
+            let result = match &o.input {
+                Some(path) => match std::fs::File::open(path) {
+                    Ok(f) => filter(io::BufReader::new(f), &mut out, modules, o.ret, demangler),
+                    Err(e) => {
+                        ereport!("hexcavator symbolize: {path}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                },
+                None if crate::out::capturing() => {
+                    ereport!("hexcavator symbolize: no addresses or -input given");
+                    return ExitCode::from(2);
                 }
-            },
-            None if crate::out::capturing() => {
-                ereport!("hexcavator symbolize: no addresses or -input given");
-                return ExitCode::from(2);
+                None => filter(io::stdin().lock(), &mut out, modules, o.ret, demangler),
+            };
+            match result.and_then(|()| out.flush()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+                Err(e) => {
+                    ereport!("hexcavator symbolize: {e}");
+                    ExitCode::FAILURE
+                }
             }
-            None => filter(io::stdin().lock(), &mut out, modules, o.ret, demangler),
-        };
-        match result.and_then(|()| out.flush()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-            Err(e) => {
-                ereport!("hexcavator symbolize: {e}");
-                ExitCode::FAILURE
-            }
-        }
-    });
+        },
+        slice,
+    );
     done.unwrap_or_else(|e| {
         ereport!("hexcavator symbolize: {e}");
         ExitCode::FAILURE
@@ -251,7 +255,11 @@ fn symbolize(o: &Options) -> ExitCode {
 /// `text` (a log, a stack trace) with where each address in it is added
 /// after it, in the images `images` (paths, each `path@base` if loaded at
 /// a base): what `hexcavator symbolize` without addresses writes.
-pub(crate) fn annotate_text(images: &[String], text: &str) -> Result<String, String> {
+pub(crate) fn annotate_text(
+    images: &[String],
+    text: &str,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<String, String> {
     let o = Options {
         images: images
             .iter()
@@ -267,12 +275,16 @@ pub(crate) fn annotate_text(images: &[String], text: &str) -> Result<String, Str
     if o.images.is_empty() {
         return Err("no image given".into());
     }
-    with_modules(&o, |modules, demangler| {
-        let mut out = Vec::new();
-        filter(io::Cursor::new(text), &mut out, modules, false, demangler)
-            .map_err(|e| e.to_string())?;
-        String::from_utf8(out).map_err(|e| e.to_string())
-    })?
+    with_modules(
+        &o,
+        |modules, demangler| {
+            let mut out = Vec::new();
+            filter(io::Cursor::new(text), &mut out, modules, false, demangler)
+                .map_err(|e| e.to_string())?;
+            String::from_utf8(out).map_err(|e| e.to_string())
+        },
+        slice,
+    )?
 }
 
 /// Opens the images `o` names (each with its debug information, if it is
@@ -280,11 +292,12 @@ pub(crate) fn annotate_text(images: &[String], text: &str) -> Result<String, Str
 fn with_modules<R>(
     o: &Options,
     f: impl FnOnce(&mut [Module<'_>], &mut Demangler) -> R,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<R, String> {
     let mut opened = Vec::with_capacity(o.images.len());
     for (i, (path, _)) in o.images.iter().enumerate() {
         let pdb = o.pdb.as_deref().filter(|_| i == 0).map(Path::new);
-        match turbonop_program::Opened::open(Path::new(path), pdb) {
+        match turbonop_program::Opened::open_with(Path::new(path), pdb, slice) {
             Ok(x) => opened.push(Opened::Debug(x)),
             Err(e) if pdb.is_some() => return Err(e.to_string()),
             Err(_) => match Mmap::open(path) {
@@ -302,7 +315,7 @@ fn with_modules<R>(
         .collect();
     let mut modules = Vec::with_capacity(opened.len());
     for ((x, d), (path, base)) in opened.iter().zip(&debug).zip(&o.images) {
-        let image = Image::parse(x.data()).map_err(|e| format!("{path}: {e}"))?;
+        let image = Image::parse_with(x.data(), slice).map_err(|e| format!("{path}: {e}"))?;
         let name = Path::new(path)
             .file_name()
             .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());

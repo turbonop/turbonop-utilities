@@ -136,6 +136,7 @@ fn segments_and_sections_of_an_executable() {
         // Load segments don't overlap: each gets its whole extent.
         let loads: Vec<_> = elf
             .segments()
+            .iter()
             .filter(|p| p.kind == SegmentType::LOAD)
             .collect();
         assert!(loads.len() >= 2, "{f}");
@@ -153,9 +154,9 @@ fn segments_and_sections_of_an_executable() {
         assert_eq!(get(&seg_file, ELF_HEADER), 0);
 
         let (sec_vm, sec_file) = totals(&maps, 1);
-        for s in elf.sections().skip(1) {
+        for s in elf.sections().iter().skip(1) {
             let name = String::from_utf8_lossy(s.name).into_owned();
-            if elf.sections().filter(|t| t.name == s.name).count() > 1 {
+            if elf.sections().iter().filter(|t| t.name == s.name).count() > 1 {
                 continue;
             }
             // `.tbss` overlaps the sections after it in memory.
@@ -184,7 +185,7 @@ fn object_segments_are_section_flags() {
     let (vm, file) = totals(&maps, 0);
     let mut want_vm: HashMap<String, u64> = HashMap::default();
     let mut want_file: HashMap<String, u64> = HashMap::default();
-    for s in elf.sections().skip(1) {
+    for s in elf.sections().iter().skip(1) {
         *want_file.entry(flags_label(s.flags)).or_default() += s.file_size();
         if s.is_alloc() {
             *want_vm.entry(flags_label(s.flags)).or_default() += s.size;
@@ -210,7 +211,7 @@ fn object_segments_are_section_flags() {
 /// range, as the file's tables say: (in memory, in the file). Entries in
 /// loaded sections (unwind tables) count in both.
 fn table_charges(elf: &ImageFile<'_>, name: &[u8]) -> (u64, u64) {
-    let syms = elf.all_symbols();
+    let syms = elf.symbols();
     let sym = syms.iter().find(|s| s.name == name).unwrap();
     let entry = if elf.class() == turbonop_elf::Class::Elf64 {
         24
@@ -223,8 +224,8 @@ fn table_charges(elf: &ImageFile<'_>, name: &[u8]) -> (u64, u64) {
     let mut ranges = vec![(sym.value, sym.value + sym.size)];
     for s in elf.sections() {
         let unwind = match s.name {
-            b".eh_frame" => elf.eh_frame(&s),
-            b".eh_frame_hdr" => elf.eh_frame_hdr(&s),
+            b".eh_frame" => elf.eh_frame(s),
+            b".eh_frame_hdr" => elf.eh_frame_hdr(s),
             _ => Vec::new(),
         };
         for e in unwind.iter().filter(|e| e.pc == sym.value) {
@@ -236,7 +237,7 @@ fn table_charges(elf: &ImageFile<'_>, name: &[u8]) -> (u64, u64) {
         if s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM {
             // Every defined symbol pointing into it (mapping symbols such
             // as `$x` too), and its name.
-            for t in elf.symbols(&s).iter().skip(1) {
+            for t in elf.symbols_in(s).iter().skip(1) {
                 if t.kind != SymbolType::SECTION && t.shndx != 0 && within(t.value) {
                     total += entry
                         + if t.name.is_empty() {
@@ -249,15 +250,15 @@ fn table_charges(elf: &ImageFile<'_>, name: &[u8]) -> (u64, u64) {
         }
         if s.kind == SectionType::RELA || s.kind == SectionType::REL {
             total += elf
-                .relocations(&s)
+                .relocations_in(s)
                 .iter()
                 .filter(|r| within(r.offset))
                 .map(|r| r.size)
                 .sum::<u64>();
         }
         let unwind = match s.name {
-            b".eh_frame" => elf.eh_frame(&s),
-            b".eh_frame_hdr" => elf.eh_frame_hdr(&s),
+            b".eh_frame" => elf.eh_frame(s),
+            b".eh_frame_hdr" => elf.eh_frame_hdr(s),
             _ => Vec::new(),
         };
         let n: u64 = unwind
@@ -285,7 +286,7 @@ fn symbols_take_their_table_entries() {
         let (vm, file) = totals(&maps, 0);
         for name in ["compute", "_start", "buffer", "message", "counter"] {
             let sym = elf
-                .all_symbols()
+                .symbols()
                 .into_iter()
                 .find(|s| s.name == name.as_bytes())
                 .unwrap();
@@ -304,8 +305,8 @@ fn symbols_take_their_table_entries() {
         if f.starts_with("unwind") {
             // The unwind tables were charged: compute has an FDE.
             let frame = elf.section_by_name(b".eh_frame").unwrap();
-            assert!(!elf.eh_frame(&frame).is_empty());
-            let fde_bytes: u64 = elf.eh_frame(&frame).iter().map(|e| e.size).sum();
+            assert!(!elf.eh_frame(frame).is_empty());
+            let fde_bytes: u64 = elf.eh_frame(frame).iter().map(|e| e.size).sum();
             assert!(
                 get(&file, "[section .eh_frame]") < frame.size - fde_bytes + 1,
                 "{f}"
@@ -320,17 +321,18 @@ fn object_symbols() {
     let elf = Elf::parse(&data).unwrap();
     let maps = maps(&data, "x.o", &[Source::Symbols]).unwrap();
     let (vm, file) = totals(&maps, 0);
-    let syms = elf.all_symbols();
+    let syms = elf.symbols();
     let compute = syms.iter().find(|s| s.name == b"compute").unwrap();
     assert_eq!(get(&vm, "compute"), compute.size);
     // In an object, relocations patch offsets in their target section.
     let text = elf.section_by_name(b".text").unwrap();
     let rela = elf
         .sections()
+        .iter()
         .find(|s| s.kind == SectionType::RELA && s.info as usize == text.index)
         .unwrap();
     let relocs: u64 = elf
-        .relocations(&rela)
+        .relocations_in(rela)
         .iter()
         .filter(|r| r.offset >= compute.value && r.offset < compute.value + compute.size)
         .map(|r| r.size)
@@ -364,7 +366,8 @@ fn archives() {
                 let elf = Elf::parse(m.data).unwrap();
                 let alloc: u64 = elf
                     .sections()
-                    .filter(turbonop_elf::Section::is_alloc)
+                    .iter()
+                    .filter(|s| s.is_alloc())
                     .map(|s| s.size)
                     .sum();
                 assert_eq!(get(&vm, &name), alloc, "{name}");
@@ -501,7 +504,7 @@ fn compile_units_from_dwarf() {
             ("second_table", "second.c"),
         ] {
             let s = elf
-                .all_symbols()
+                .symbols()
                 .into_iter()
                 .find(|s| s.name == sym.as_bytes())
                 .unwrap();
@@ -548,14 +551,11 @@ fn compile_units_from_a_debug_file() {
     let data = fixture("program-split");
     let debug = fixture("program-split.debug");
     let elf = Elf::parse(&debug).unwrap();
-    assert!(
-        Elf::parse(&data).unwrap().all_symbols().is_empty(),
-        "stripped"
-    );
+    assert!(Elf::parse(&data).unwrap().symbols().is_empty(), "stripped");
     let maps = maps_with_debug(&data, "s", &[Source::CompileUnits], Some(&debug)).unwrap();
     for sym in ["compute", "_start", "buffer"] {
         let s = elf
-            .all_symbols()
+            .symbols()
             .into_iter()
             .find(|s| s.name == sym.as_bytes())
             .unwrap();
@@ -586,7 +586,7 @@ fn symbols_from_a_debug_file_or_mini_debug_info() {
         let maps = maps_with_debug(data, "s", &[Source::Symbols], debug).unwrap();
         for sym in ["compute", "_start", "buffer"] {
             let s = elf
-                .all_symbols()
+                .symbols()
                 .into_iter()
                 .find(|s| s.name == sym.as_bytes())
                 .unwrap();
@@ -615,6 +615,7 @@ fn inlines_from_line_tables() {
         let mut lines = 0;
         for sec in elf
             .sections()
+            .iter()
             .filter(|s| s.flags & section_flags::EXECINSTR != 0)
         {
             for e in map.vm.overlapping(sec.addr, sec.addr + sec.size) {
@@ -624,13 +625,13 @@ fn inlines_from_line_tables() {
             }
         }
         // The zero-filled buffer the code writes is charged to a line.
-        let bss = elf.sections().find(|s| s.name == b".bss").unwrap();
+        let bss = elf.sections().iter().find(|s| s.name == b".bss").unwrap();
         let owner = map.vm.get(bss.addr).map(|e| maps.labels.name(e.label));
         assert!(owner.is_some_and(|o| o.contains(".c:")), "{f}: {owner:?}");
         let mut s = turbonop_dwarf::Sections::new(elf.endian());
         for sec in elf.sections() {
             if let Some(n) = sec.name.strip_prefix(b".debug_") {
-                s.set(n, elf.section_data(&sec));
+                s.set(n, elf.section_data(sec));
             }
         }
         let mut expected = 0;
@@ -656,7 +657,7 @@ fn inlines_from_line_tables() {
             "{f}: {vm:?}"
         );
         let compute = elf
-            .all_symbols()
+            .symbols()
             .into_iter()
             .find(|s| s.name == b"compute")
             .unwrap();
@@ -713,12 +714,12 @@ fn referenced_data_goes_to_the_first_referrer() {
         let listing = String::from_utf8(fixture(&format!("{name}.objdump.txt"))).unwrap();
         let oracle = crate::disasm::oracle::objdump_references(&listing);
         let elf = Elf::parse(&data).unwrap();
-        let sections: Vec<_> = elf.sections().collect();
+        let sections = elf.sections();
         let symtab = sections
             .iter()
             .find(|s| s.kind == SectionType::SYMTAB)
             .unwrap();
-        let syms = elf.symbols(symtab);
+        let syms = elf.symbols_in(symtab);
         let arch = if t == "x86_64" {
             crate::disasm::Arch::X64
         } else {
@@ -813,6 +814,7 @@ fn structural_recommendations() {
     let packed = Elf::parse(&relr).unwrap();
     let table = packed
         .sections()
+        .iter()
         .find(|s| s.kind == turbonop_elf::SectionType::RELR)
         .unwrap();
     let image = turbonop_image::Image::parse(&rela).unwrap();
@@ -825,8 +827,9 @@ fn structural_recommendations() {
     let elf = Elf::parse(&rela).unwrap();
     let mut offsets: Vec<u64> = elf
         .sections()
+        .iter()
         .filter(|s| s.kind == turbonop_elf::SectionType::RELA)
-        .flat_map(|s| elf.relocations(&s))
+        .flat_map(|s| elf.relocations_in(s))
         .filter(|r| r.kind == turbonop_elf::relocation::x86_64::R_X86_64_RELATIVE)
         .map(|r| r.offset)
         .collect();
@@ -851,9 +854,10 @@ fn structural_recommendations() {
     // Both hash tables.
     let both = fixture("libversions.so");
     let image = turbonop_image::Image::parse(&both).unwrap();
-    let hash = Elf::parse(&both)
+    let hash = *Elf::parse(&both)
         .unwrap()
         .sections()
+        .iter()
         .find(|s| s.kind == turbonop_elf::SectionType::HASH)
         .unwrap();
     let recs = structural(&image);

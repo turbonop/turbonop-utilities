@@ -82,6 +82,19 @@ impl<'data> ImageFile<'data> {
         self.macho.sections()
     }
 
+    /// A section by its segment's name and its own (see
+    /// [`MachO::section_by_name`]).
+    #[inline]
+    pub fn section_by_name(&self, segment: &[u8], section: &[u8]) -> Option<&Section<'data>> {
+        self.macho.section_by_name(segment, section)
+    }
+
+    /// A section's bytes (see [`MachO::section_data`]).
+    #[inline]
+    pub fn section_data(&self, section: &Section<'_>) -> &'data [u8] {
+        self.macho.section_data(section)
+    }
+
     /// The symbol table's entries (see [`MachO::symbols`]).
     #[inline]
     pub fn symbols(&self) -> Vec<Nlist<'data>> {
@@ -104,13 +117,13 @@ impl<'data> ImageFile<'data> {
 
     /// The file offset of the preferred address `vmaddr`, if a segment
     /// maps it from the file.
-    pub fn vmaddr_to_offset(&self, vmaddr: u64) -> Option<u64> {
-        vmaddr_to_offset(self.segments(), vmaddr)
+    pub fn address_to_offset(&self, vmaddr: u64) -> Option<u64> {
+        address_to_offset(self.segments(), vmaddr)
     }
 
     /// The `len` bytes the file holds at the preferred address `vmaddr`,
     /// if one segment maps them all.
-    pub fn bytes_at_vmaddr(&self, vmaddr: u64, len: u64) -> Option<&'data [u8]> {
+    pub fn bytes_at_address(&self, vmaddr: u64, len: u64) -> Option<&'data [u8]> {
         let s = self
             .segments()
             .iter()
@@ -133,7 +146,7 @@ pub(crate) fn base_address(segments: &[Segment<'_>]) -> u64 {
 }
 
 /// The file offset of the preferred address `addr`.
-pub(crate) fn vmaddr_to_offset(segments: &[Segment<'_>], addr: u64) -> Option<u64> {
+pub(crate) fn address_to_offset(segments: &[Segment<'_>], addr: u64) -> Option<u64> {
     let s = segments
         .iter()
         .find(|s| addr >= s.vmaddr && addr - s.vmaddr < s.filesize)?;

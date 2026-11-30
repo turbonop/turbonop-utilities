@@ -19,7 +19,7 @@ struct Image<'a>(&'a ImageFile<'a>);
 
 impl Memory for Image<'_> {
     fn read(&self, address: u64, buf: &mut [u8]) -> bool {
-        let Some(offset) = self.0.vaddr_to_offset(address) else {
+        let Some(offset) = self.0.address_to_offset(address) else {
             return false;
         };
         let Some(bytes) = usize::try_from(offset)
@@ -113,7 +113,7 @@ fn compare(path: &Path, text: &str) -> usize {
     let elf = ImageFile::parse(&data).unwrap();
     let section = elf.section_by_name(b".ARM.exidx").unwrap();
     let exidx = Exidx {
-        data: elf.section_data(&section),
+        data: elf.section_data(section),
         address: section.addr,
         endian: elf.endian(),
     };

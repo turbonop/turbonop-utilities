@@ -190,7 +190,11 @@ impl<'d> CoreFile<'d> {
             return None;
         }
         let mut notes = Vec::new();
-        for s in image.segments().filter(|s| s.kind == SegmentType::NOTE) {
+        for s in image
+            .segments()
+            .iter()
+            .filter(|s| s.kind == SegmentType::NOTE)
+        {
             let (Ok(start), Ok(len)) = (usize::try_from(s.offset), usize::try_from(s.filesz))
             else {
                 continue;
@@ -201,7 +205,7 @@ impl<'d> CoreFile<'d> {
             else {
                 continue;
             };
-            notes.extend(image.notes(data));
+            notes.extend(image.notes_in(data));
         }
         Some(CoreFile { image, notes })
     }
@@ -228,6 +232,7 @@ impl<'d> CoreFile<'d> {
         let mut out: Vec<(u64, &'d [u8])> = self
             .image
             .segments()
+            .iter()
             .filter(|s| s.kind == SegmentType::LOAD && s.filesz > 0)
             .filter_map(|s| {
                 let start = usize::try_from(s.offset).ok()?;

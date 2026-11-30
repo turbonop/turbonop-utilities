@@ -100,6 +100,7 @@ pub fn directories(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> 
                     "    Format: NB10, {signature:X}, {age}, {}",
                     String::from_utf8_lossy(path)
                 )?,
+                CodeView::Elf { .. } => write!(out, "    Format: LEpB")?,
                 CodeView::Other { signature } => {
                     write!(out, "    Format: {}", String::from_utf8_lossy(&signature))?;
                 }

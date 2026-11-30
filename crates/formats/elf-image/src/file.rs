@@ -2,10 +2,10 @@
 
 use alloc::vec::Vec;
 
-use turbonop_core::{Endian, Error, ErrorKind, Result, bytes_at};
+use turbonop_core::{Endian, Error, ErrorKind, Result, bytes_at, read_at};
 use turbonop_elf::{
     Class, DynamicTag, Elf, FileKind, Header, MAX_ENTRIES, Machine, Note, Relocation, Section,
-    SectionType, SegmentType, Symbol, eh_frame,
+    SectionType, SegmentType, Symbol, eh_frame, raw,
 };
 
 /// A program header (segment), normalized.
@@ -31,11 +31,13 @@ pub struct Dynamic {
 }
 
 /// An ELF image (an executable, a shared object, or a core file: any ELF
-/// file but a relocatable object), read in place: parsing reads only its
-/// file header; everything else is read on demand.
-#[derive(Clone, Copy, Debug)]
+/// file but a relocatable object), read in place: parsing reads its file
+/// header and decodes its section and program headers; the tables they
+/// locate are read on demand.
+#[derive(Clone, Debug)]
 pub struct ImageFile<'data> {
     elf: Elf<'data>,
+    segments: Vec<Segment>,
 }
 
 impl<'data> ImageFile<'data> {
@@ -54,7 +56,16 @@ impl<'data> ImageFile<'data> {
                 "a relocatable ELF object, not an image",
             ));
         }
-        Ok(Self { elf })
+        let segments = read_segments(&elf);
+        Ok(Self { elf, segments })
+    }
+
+    /// The image `elf` is (its section headers copied), unless it is a
+    /// relocatable object: for code that holds the shared view.
+    pub fn of(elf: &Elf<'data>) -> Option<Self> {
+        (elf.header().kind != FileKind::Relocatable)
+            .then(|| Self::new(elf.clone()).ok())
+            .flatten()
     }
 
     /// What it shares with every ELF file: its header, sections, symbols,
@@ -94,19 +105,19 @@ impl<'data> ImageFile<'data> {
 
     /// The section at `index` (see [`Elf::section`]).
     #[inline]
-    pub fn section(&self, index: usize) -> Option<Section<'data>> {
+    pub fn section(&self, index: usize) -> Option<&Section<'data>> {
         self.elf.section(index)
     }
 
     /// Every section, in order (see [`Elf::sections`]).
     #[inline]
-    pub fn sections(&self) -> impl Iterator<Item = Section<'data>> + '_ {
+    pub fn sections(&self) -> &[Section<'data>] {
         self.elf.sections()
     }
 
     /// The section named `name`.
     #[inline]
-    pub fn section_by_name(&self, name: &[u8]) -> Option<Section<'data>> {
+    pub fn section_by_name(&self, name: &[u8]) -> Option<&Section<'data>> {
         self.elf.section_by_name(name)
     }
 
@@ -116,84 +127,48 @@ impl<'data> ImageFile<'data> {
         self.elf.section_data(s)
     }
 
-    /// The symbols of a symbol table section (see [`Elf::symbols`]).
+    /// The symbols of a symbol table section (see [`Elf::symbols_in`]).
     #[inline]
-    pub fn symbols(&self, table: &Section<'data>) -> Vec<Symbol<'data>> {
-        self.elf.symbols(table)
+    pub fn symbols_in(&self, table: &Section<'data>) -> Vec<Symbol<'data>> {
+        self.elf.symbols_in(table)
     }
 
     /// The symbols of `.symtab`, or else `.dynsym` (see
-    /// [`Elf::all_symbols`]).
+    /// [`Elf::symbols`]).
     #[inline]
-    pub fn all_symbols(&self) -> Vec<Symbol<'data>> {
-        self.elf.all_symbols()
+    pub fn symbols(&self) -> Vec<Symbol<'data>> {
+        self.elf.symbols()
     }
 
-    /// The entries of a relocation section (see [`Elf::relocations`]).
+    /// The entries of a relocation section (see [`Elf::relocations_in`]).
     #[inline]
-    pub fn relocations(&self, s: &Section<'_>) -> Vec<Relocation> {
-        self.elf.relocations(s)
+    pub fn relocations_in(&self, s: &Section<'_>) -> Vec<Relocation> {
+        self.elf.relocations_in(s)
     }
 
-    /// The notes in `data` (see [`Elf::notes`]).
+    /// The notes in `data` (see [`Elf::notes_in`]).
     #[inline]
-    pub fn notes(&self, data: &'data [u8]) -> Vec<Note<'data>> {
-        self.elf.notes(data)
+    pub fn notes_in(&self, data: &'data [u8]) -> Vec<Note<'data>> {
+        self.elf.notes_in(data)
     }
 
     /// Each section's address, by its index: as its header says (an
     /// image's sections have theirs).
     pub fn section_addresses(&self) -> Vec<u64> {
-        self.sections().map(|s| s.addr).collect()
+        self.sections().iter().map(|s| s.addr).collect()
     }
 
     /// The program header at `index`.
-    pub fn segment(&self, index: usize) -> Option<Segment> {
-        let h = self.elf.header();
-        if index as u64 >= u64::from(h.phnum) || h.phoff == 0 {
-            return None;
-        }
-        let entsize = u64::from(h.phentsize);
-        let min = match h.class {
-            Class::Elf32 => 32,
-            Class::Elf64 => 56,
-        };
-        if entsize < min {
-            return None;
-        }
-        let at = h.phoff.checked_add((index as u64).checked_mul(entsize)?)?;
-        let u32_at = |o: u64| self.elf.u32_at(at, o);
-        let word_at = |o: u64| self.elf.word_at(at, o);
-        Some(match h.class {
-            Class::Elf32 => Segment {
-                index,
-                kind: SegmentType(u32_at(0)?),
-                offset: word_at(4)?,
-                vaddr: word_at(8)?,
-                paddr: word_at(12)?,
-                filesz: word_at(16)?,
-                memsz: word_at(20)?,
-                flags: u32_at(24)?,
-                align: word_at(28)?,
-            },
-            Class::Elf64 => Segment {
-                index,
-                kind: SegmentType(u32_at(0)?),
-                flags: u32_at(4)?,
-                offset: word_at(8)?,
-                vaddr: word_at(16)?,
-                paddr: word_at(24)?,
-                filesz: word_at(32)?,
-                memsz: word_at(40)?,
-                align: word_at(48)?,
-            },
-        })
+    #[inline]
+    pub fn segment(&self, index: usize) -> Option<&Segment> {
+        self.segments.get(index)
     }
 
-    /// Every program header, in order.
-    pub fn segments(&self) -> impl Iterator<Item = Segment> + '_ {
-        let n = u64::from(self.elf.header().phnum).min(MAX_ENTRIES) as usize;
-        (0..n).map_while(|i| self.segment(i))
+    /// Every program header, in order, as far as the program header table
+    /// can be read: decoded once, at parse.
+    #[inline]
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
     }
 
     /// The GNU build ID (`NT_GNU_BUILD_ID`), from a note section or (an
@@ -201,6 +176,7 @@ impl<'data> ImageFile<'data> {
     pub fn build_id(&self) -> Option<&'data [u8]> {
         self.elf.build_id().or_else(|| {
             self.segments()
+                .iter()
                 .filter(|p| p.kind == SegmentType::NOTE)
                 .find_map(|p| {
                     self.elf
@@ -249,9 +225,17 @@ impl<'data> ImageFile<'data> {
     /// through the first `DT_NULL`.
     pub fn dynamic(&self) -> Vec<Dynamic> {
         let w = self.class().word_size();
-        let (offset, size) = match self.sections().find(|s| s.kind == SectionType::DYNAMIC) {
+        let (offset, size) = match self
+            .sections()
+            .iter()
+            .find(|s| s.kind == SectionType::DYNAMIC)
+        {
             Some(s) if s.has_file_data() => (s.offset, s.size),
-            _ => match self.segments().find(|p| p.kind == SegmentType::DYNAMIC) {
+            _ => match self
+                .segments()
+                .iter()
+                .find(|p| p.kind == SegmentType::DYNAMIC)
+            {
                 Some(p) => (p.offset, p.filesz),
                 None => return Vec::new(),
             },
@@ -275,14 +259,14 @@ impl<'data> ImageFile<'data> {
     }
 
     /// The word at virtual address `addr` (for indirect pointers).
-    pub fn word_at_vaddr(&self, addr: u64) -> Option<u64> {
-        self.elf.word_at(self.vaddr_to_offset(addr)?, 0)
+    pub fn word_at_address(&self, addr: u64) -> Option<u64> {
+        self.elf.word_at(self.address_to_offset(addr)?, 0)
     }
 
     /// The FDEs of `.eh_frame` (if `s` is it), with the functions they
     /// describe.
     pub fn eh_frame(&self, s: &Section<'_>) -> Vec<eh_frame::Entry> {
-        let deref = |a| self.word_at_vaddr(a);
+        let deref = |a| self.word_at_address(a);
         eh_frame::fdes(
             self.section_data(s),
             s.addr,
@@ -295,7 +279,7 @@ impl<'data> ImageFile<'data> {
     /// The search table entries of `.eh_frame_hdr` (if `s` is it), with
     /// the functions they index.
     pub fn eh_frame_hdr(&self, s: &Section<'_>) -> Vec<eh_frame::Entry> {
-        let deref = |a| self.word_at_vaddr(a);
+        let deref = |a| self.word_at_address(a);
         eh_frame::hdr_entries(
             self.section_data(s),
             s.addr,
@@ -307,10 +291,68 @@ impl<'data> ImageFile<'data> {
 
     /// The file offset of virtual address `addr`, through the `PT_LOAD`
     /// segments.
-    pub fn vaddr_to_offset(&self, addr: u64) -> Option<u64> {
-        self.segments().find_map(|p| {
+    pub fn address_to_offset(&self, addr: u64) -> Option<u64> {
+        self.segments().iter().find_map(|p| {
             (p.kind == SegmentType::LOAD && addr >= p.vaddr && addr - p.vaddr < p.filesz)
                 .then(|| p.offset + (addr - p.vaddr))
         })
     }
+}
+
+/// The program headers of `elf`, in order, as far as they can be read (at
+/// most [`MAX_ENTRIES`]).
+fn read_segments(elf: &Elf<'_>) -> Vec<Segment> {
+    let h = elf.header();
+    let min = match h.class {
+        Class::Elf32 => size_of::<raw::ProgramHeader32>(),
+        Class::Elf64 => size_of::<raw::ProgramHeader64>(),
+    } as u64;
+    let entsize = u64::from(h.phentsize);
+    if h.phoff == 0 || entsize < min {
+        return Vec::new();
+    }
+    let data = elf.data();
+    let count = u64::from(h.phnum).min(MAX_ENTRIES);
+    // (No more than the file can hold: a hostile count is no allocation.)
+    let room = (data.len() as u64).saturating_sub(h.phoff) / entsize;
+    let mut out = Vec::with_capacity(usize::try_from(count.min(room + 1)).unwrap_or(0));
+    let e = h.endian;
+    for index in 0..count {
+        let Some(at) = index
+            .checked_mul(entsize)
+            .and_then(|o| h.phoff.checked_add(o))
+        else {
+            break;
+        };
+        let Ok(index) = usize::try_from(index) else {
+            break;
+        };
+        let segment = match h.class {
+            Class::Elf32 => read_at::<raw::ProgramHeader32>(data, at).map(|p| Segment {
+                index,
+                kind: SegmentType(p.kind.get(e)),
+                flags: p.flags.get(e),
+                offset: u64::from(p.offset.get(e)),
+                vaddr: u64::from(p.vaddr.get(e)),
+                paddr: u64::from(p.paddr.get(e)),
+                filesz: u64::from(p.filesz.get(e)),
+                memsz: u64::from(p.memsz.get(e)),
+                align: u64::from(p.align.get(e)),
+            }),
+            Class::Elf64 => read_at::<raw::ProgramHeader64>(data, at).map(|p| Segment {
+                index,
+                kind: SegmentType(p.kind.get(e)),
+                flags: p.flags.get(e),
+                offset: p.offset.get(e),
+                vaddr: p.vaddr.get(e),
+                paddr: p.paddr.get(e),
+                filesz: p.filesz.get(e),
+                memsz: p.memsz.get(e),
+                align: p.align.get(e),
+            }),
+        };
+        let Ok(segment) = segment else { break };
+        out.push(segment);
+    }
+    out
 }

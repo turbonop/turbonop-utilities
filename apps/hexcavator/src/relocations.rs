@@ -35,7 +35,7 @@ struct Args {
     json: bool,
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let mut a = Args {
         image: None,
         pdb: None,
@@ -64,7 +64,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let Some(image) = a.image.clone() else {
         return usage("no image given");
     };
-    match report(&image, &a) {
+    match report(&image, &a, slice) {
         Ok(text) => crate::out::print(text.as_bytes()),
         Err(e) => {
             ereport!("hexcavator relocations: {e}");
@@ -89,12 +89,13 @@ pub(crate) struct Summary {
     pub sections: Vec<(u64, u64, String)>,
 }
 
-fn report(path: &Path, a: &Args) -> Result<String, String> {
+fn report(path: &Path, a: &Args, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     let show = |p: &Path| p.display().to_string();
     let map = turbonop_mmap::Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
-    let image = turbonop_image::Image::parse(&map).map_err(|e| format!("{}: {e}", show(path)))?;
+    let image = turbonop_image::Image::parse_with(&map, slice)
+        .map_err(|e| format!("{}: {e}", show(path)))?;
     // The debug information's symbols, if any is found; else the image's.
-    let debug_symbols = match turbonop_program::Opened::open(path, a.pdb.as_deref()) {
+    let debug_symbols = match turbonop_program::Opened::open_with(path, a.pdb.as_deref(), slice) {
         Ok(opened) => {
             let program = opened.program()?;
             let syms = program.symbols()?;
@@ -106,7 +107,7 @@ fn report(path: &Path, a: &Args) -> Result<String, String> {
             v.sort_by_key(|s| s.0);
             // (And the debug file's symbol table, a stripped image's
             // statics among them.)
-            Some(merge_symbols(v, debug_file_symbols(&program.debug)))
+            Some(merge_symbols(v, debug_file_symbols(&program.debug, slice)))
         }
         Err(turbonop_program::Error::NoDebug { .. }) if a.pdb.is_none() => None,
         Err(e) => return Err(e.to_string()),
@@ -162,6 +163,7 @@ pub(crate) fn summarize(
 /// which keeps what stripping the image removed), demangled.
 pub(crate) fn debug_file_symbols(
     debug: &turbonop_debuginfo::DebugInfo<'_>,
+    slice: turbonop_macho::SliceChoice,
 ) -> Vec<(u64, u64, String)> {
     let Some(data) = debug
         .dwarf()
@@ -169,7 +171,7 @@ pub(crate) fn debug_file_symbols(
     else {
         return Vec::new();
     };
-    match turbonop_image::Image::parse(data) {
+    match turbonop_image::Image::parse_with(data, slice) {
         Ok(file) if file.elf().is_some() => demangled(image_symbols(&file), &file),
         _ => Vec::new(),
     }

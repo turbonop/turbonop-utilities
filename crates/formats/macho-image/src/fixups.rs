@@ -434,7 +434,7 @@ impl<'d> crate::ImageFile<'d> {
         while offset < page_size {
             let addr = page.wrapping_add(offset);
             let Some(v) =
-                crate::file::vmaddr_to_offset(segments, addr).and_then(|o| self.read_at(o, width))
+                crate::file::address_to_offset(segments, addr).and_then(|o| self.read_at(o, width))
             else {
                 return;
             };
@@ -584,7 +584,7 @@ impl<'d> crate::ImageFile<'d> {
             };
             let addr = s.vmaddr.wrapping_add(offset);
             let width = if kind == 1 { self.pointer_width() } else { 4 };
-            let target = crate::file::vmaddr_to_offset(segments, addr)
+            let target = crate::file::address_to_offset(segments, addr)
                 .and_then(|o| self.read_at(o, width))
                 .unwrap_or(0);
             out.push(Fixup {
@@ -693,7 +693,7 @@ impl<'d> crate::ImageFile<'d> {
             };
             let addr = s.vmaddr.wrapping_add(offset);
             let width = self.pointer_width();
-            let value = crate::file::vmaddr_to_offset(segments, addr)
+            let value = crate::file::address_to_offset(segments, addr)
                 .and_then(|o| self.read_at(o, width))
                 .unwrap_or(0);
             out.push(Fixup {

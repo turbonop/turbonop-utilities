@@ -133,9 +133,9 @@ pub(crate) fn is_relative(machine: Machine, kind: u32) -> bool {
 impl<'a> Program<'a> {
     pub fn read(data: &'a [u8], what: &str) -> Result<Self, String> {
         let file = ImageFile::parse(data).map_err(|e| format!("{what}: {e}"))?;
-        let sections: Vec<Section<'a>> = file.sections().collect();
+        let sections = file.sections().to_vec();
         let symtab = sections.iter().find(|s| s.kind == SectionType::SYMTAB);
-        let symbols = symtab.map(|t| file.symbols(t)).unwrap_or_default();
+        let symbols = symtab.map(|t| file.symbols_in(t)).unwrap_or_default();
         if sections
             .iter()
             .any(|s| s.is_alloc() && s.addr + s.size > u64::from(u32::MAX))
@@ -159,7 +159,12 @@ impl<'a> Program<'a> {
             tls_aligned: 0,
             referenced: std::sync::OnceLock::new(),
         };
-        if let Some(t) = p.file.segments().find(|s| s.kind == SegmentType::TLS) {
+        if let Some(t) = p
+            .file
+            .segments()
+            .iter()
+            .find(|s| s.kind == SegmentType::TLS)
+        {
             p.tls_size = t.memsz;
             p.tls_aligned = t.memsz.next_multiple_of(t.align.max(1));
         }
@@ -363,9 +368,9 @@ impl<'a> Program<'a> {
                         .sections
                         .get(s.link as usize)
                         .filter(|t| t.kind == SectionType::DYNSYM || t.kind == SectionType::SYMTAB)
-                        .map(|t| self.file.symbols(t))
+                        .map(|t| self.file.symbols_in(t))
                         .unwrap_or_default();
-                    for r in self.file.relocations(s) {
+                    for r in self.file.relocations_in(s) {
                         let symbol: Box<[u8]> = syms
                             .get(r.symbol as usize)
                             .filter(|_| r.symbol != 0)

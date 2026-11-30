@@ -561,7 +561,7 @@ pub fn check_object(data: &[u8], name: &str, pchs: &HashMap<u32, Pch>, st: &mut 
         // The relocations: each on a field, as its type.
         if let Some(types) = relocs {
             let mut hit = HashSet::new();
-            for r in pe.section_relocations(&sections[si]) {
+            for r in pe.relocations(&sections[si]) {
                 st.relocations += 1;
                 let at = r.virtual_address.get() as usize;
                 let ty = r.kind.get();

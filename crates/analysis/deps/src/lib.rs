@@ -68,6 +68,9 @@ pub struct Options {
     /// problems). Without, a system library is a leaf, checked only for
     /// what it exports.
     pub system: bool,
+    /// A universal file's image to read (the root's, and its libraries'
+    /// when the root isn't a Mach-O image).
+    pub slice: turbonop_macho::SliceChoice,
 }
 
 impl Default for Options {
@@ -79,6 +82,7 @@ impl Default for Options {
             symbols: true,
             max_modules: 4096,
             system: false,
+            slice: turbonop_macho::SliceChoice::Host,
         }
     }
 }
@@ -460,7 +464,7 @@ pub(crate) enum Resolved {
 /// image.
 pub fn analyze(root: &Path, options: &Options) -> Result<Graph, String> {
     let map = Mmap::open(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let (format, range) = search::identify(&map, None).ok_or_else(|| {
+    let (format, range) = search::identify(&map, None, options.slice).ok_or_else(|| {
         format!(
             "{}: not a PE, ELF, Mach-O, or WebAssembly image",
             root.display()
@@ -490,7 +494,7 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, String> {
         by_path: HashMap::new(),
         by_name: HashMap::new(),
         parent: Vec::new(),
-        search: search::Search::new(format, arch),
+        search: search::Search::new(format, arch, options.slice),
         pe: pe::State::default(),
     };
     if format == Format::Pe {

@@ -162,6 +162,7 @@ pub(crate) fn load(
     map: Option<&Path>,
     image_base: u64,
     sections: &[(u32, u32)],
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<Names, String> {
     let (mut raw, source): (Vec<(u32, u32, String)>, &str) = if let Some(m) = map {
         let text = std::fs::read(m).map_err(|e| format!("{}: {e}", m.display()))?;
@@ -171,7 +172,7 @@ pub(crate) fn load(
             "the map",
         )
     } else {
-        match turbonop_program::Opened::open(image, debug) {
+        match turbonop_program::Opened::open_with(image, debug, slice) {
             Ok(opened) => {
                 let program = opened.program().map_err(|e| e.to_string())?;
                 let syms = program.symbols().map_err(|e| e.to_string())?;

@@ -440,16 +440,11 @@ In this order:
    llvm-libtool-darwin has them). fold's, verify's, size's, deps',
    archive's, hexcavator's, and turbolib's own copies of the constants
    and CPU numbers are `turbonop-macho`'s. Left:
-   - A universal file's slice is still chosen by global state
-     (`set_preferred_arch`, `preferred_slice`): step 4, which passes the
-     choice to `Image::parse` and its callers.
    - Readers of either kind take the shared view and an optional image
      (`Elf` and `turbonop_elf_image::ImageFile`, `MachO` and
      `turbonop_macho_image::ImageFile`: hexcavator's dump, checksec,
      info, and resources, the size and deps analyses); the common views
      (step 5) should take that over.
-   - Mach-O's two compact unwind parsers (`info::unwind_info` and
-     `unwind_info::UnwindInfo`) are in one crate now, still two (step 4).
    - The flag sets are constants everywhere (COFF's
      `file_characteristics` and `section_characteristics`, ELF's
      `section_flags` and `segment_flags`, Mach-O's `header_flags`,
@@ -461,13 +456,61 @@ In this order:
      `turbonop-codeview`.
    - Dialects and formats peers everywhere (fold's and verify's COFF are
      their top level beside `elf/` and `macho/`).
-4. **Readers alike.** One shape: `parse`, sections as slices, tables
-   decoded once at parse (`Image::bytes_at` rebuilds every section
-   header per call, `MachO::command` all load commands), kinds as
-   enums, one error rule (`Result` for structure, `Option` for absent).
-   One parser per table (ELF's EXIDX and Mach-O's compact unwind have
-   two each; CodeView records three). A universal file's slice passed
-   in, not global state chosen by name (`set_preferred_arch`).
+4. **Readers alike.** Done (2026-11-29): one shape, each shared crate
+   documenting it. `parse(data) -> Result<Self>`; the section table (and
+   ELF's program headers, Mach-O's load commands and segments) decoded
+   once at parse, through the `raw` structures: `Elf` decodes its section
+   headers (names resolved) and the ELF `ImageFile` its program headers,
+   so `sections()` and `segments()` are slices everywhere and
+   `Image::bytes_at` and `address_to_offset` no longer decode every
+   header per call (`MachO::command` already found in the decoded list);
+   coff-object's model reader and `MachO` (header, segments, sections,
+   symbols, relocations, universal files' archs) read the `raw`
+   structures instead of field by field. One name per concept:
+   `symbols()` the file's symbol table (ELF's was `all_symbols`), ELF's
+   per-table reads `symbols_in(table)`, `relocations_in(table)`,
+   `notes_in(data)`; `relocations(section)` (COFF's was
+   `section_relocations`); `section_by_name` and `section_data` on
+   `Coff`, `Elf`, and `MachO` (Mach-O's by segment and section);
+   `address_to_offset`, `word_at_address`, `bytes_at_address` (ELF's and
+   Mach-O's were `vaddr_`/`vmaddr_`; PE keeps RVA and VA, its own two
+   kinds of address); `build_id` and `uuid` stay, being different. The
+   error rule: `parse` is `Result`, a lookup `Option`, a table read on
+   demand the entries before any damage (as they were: no output
+   changed). One parser per table: ELF's EXIDX (`arm::Elf::arm_exidx`
+   gone; `Elf::arm_exidx` gives `arm_exidx::Exidx`), Mach-O's compact
+   unwind (`info::unwind_info` gone; `ImageFile::unwind_info` gives
+   `unwind_info::UnwindInfo`, with `functions(base)`), the CodeView
+   record (minidump's parser gone; `turbonop_pe_image::CodeView`, with
+   Breakpad's `LEpB`), and `LF_TYPESERVER2` (the linker's and
+   debuginfo's by-hand reads: `TypeRecord::type_server`). A universal
+   file's image passed in: `SliceChoice` and `fat_slice` replace
+   `set_preferred_arch`/`preferred_slice` and their statics;
+   `Image::parse_with`, `DebugInfo::parse_with`, `Opened::open_with`,
+   `find_debug`, the cache's keys, and deps' `Options` take it, and
+   hexcavator passes `--arch`'s to every command. hexcavator old and new
+   gave byte-identical stdout, stderr, and exit codes over the corpus
+   (testdata, System32, MSVC's libraries, WSL's ELF files, tlcorpus's
+   Mach-O outputs; every command, and `--arch`: 26,542 runs) but for one
+   fix: `info` on a dSYM no longer reports compact unwind information
+   read from the Mach-O header (a dSYM's `__unwind_info` has no contents;
+   the old parser took any version). Left:
+   - `Image::sections()` builds its `Vec` per call (ELF's reads the
+     section groups and their symbol tables each time); the `Image`
+     should hold its common view, made once (step 5).
+   - Code holding `&Elf` that wants the image copies its section headers
+     (`ImageFile::of(elf)`: the size, deps, and hexcavator readers of step
+     3's note), `Elf` not being `Copy` now that it owns them. Step 5's
+     common views remove the pattern.
+   - Kinds still numbers where their set is open or the owner's: PE's
+     base relocation and debug directory types, ELF's note types,
+     relocation types (typed bit sets for the flags, above).
+   - turbonop-archive reads ELF section headers itself
+     (`unix/symbols.rs`'s `RawSection`): step 7 gives it the members'
+     symbols instead.
+   - The debugger, trace analysis, and stackrabbit read a universal
+     file's host image (`Image::parse`): their modules are a process's,
+     which should say (the process's architecture).
 5. **The common views.** `turbonop-image`'s trait the whole of what tools
    take from `.pe()`/`.elf()`/`.macho()` for common concepts (about 45
    sites): section contents and sections by name, exports, imports and

@@ -275,7 +275,7 @@ pub fn object_relocations(
     index: usize,
 ) -> io::Result<()> {
     let section = &file.sections()[index];
-    let relocs = file.section_relocations(section);
+    let relocs = file.relocations(section);
     if relocs.is_empty() {
         return Ok(());
     }

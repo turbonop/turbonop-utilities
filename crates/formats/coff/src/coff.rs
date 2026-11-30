@@ -120,6 +120,23 @@ impl<'data> Coff<'data> {
         offset.and_then(|o| self.strings.get(o)).unwrap_or(raw)
     }
 
+    /// The section named `name` (its long name resolved), the first if
+    /// several are.
+    pub fn section_by_name(&self, name: &[u8]) -> Option<&'data SectionHeader> {
+        self.sections.iter().find(|s| self.section_name(s) == name)
+    }
+
+    /// A section's raw data: empty for uninitialized data
+    /// (`CNT_UNINITIALIZED_DATA`), or if the file doesn't hold it all.
+    pub fn section_data(&self, section: &SectionHeader) -> &'data [u8] {
+        if section.characteristics.get() & scn::CNT_UNINITIALIZED_DATA != 0 {
+            return &[];
+        }
+        let at = u64::from(section.pointer_to_raw_data.get());
+        let len = u64::from(section.size_of_raw_data.get());
+        turbonop_core::bytes_at(self.data, at, len).unwrap_or(&[])
+    }
+
     /// The COFF symbol table, if the file has one.
     pub fn symbols(&self) -> Result<Option<SymbolTable<'data>>> {
         let offset = self.file_header.pointer_to_symbol_table.get();
@@ -137,7 +154,7 @@ impl<'data> Coff<'data> {
 
     /// The COFF relocations of a section (an object's: an image's sections
     /// have none). Those beyond the file's end are left out.
-    pub fn section_relocations(&self, section: &SectionHeader) -> &'data [Relocation] {
+    pub fn relocations(&self, section: &SectionHeader) -> &'data [Relocation] {
         let offset = u64::from(section.pointer_to_relocations.get());
         let mut count = u64::from(section.number_of_relocations.get());
         if offset == 0 {

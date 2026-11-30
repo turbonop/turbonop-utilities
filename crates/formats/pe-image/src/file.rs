@@ -265,6 +265,18 @@ impl<'data> ImageFile<'data> {
         self.coff.section_name(section)
     }
 
+    /// The section named `name` (see [`Coff::section_by_name`]).
+    #[inline]
+    pub fn section_by_name(&self, name: &[u8]) -> Option<&'data SectionHeader> {
+        self.coff.section_by_name(name)
+    }
+
+    /// A section's raw data (see [`Coff::section_data`]).
+    #[inline]
+    pub fn section_data(&self, section: &SectionHeader) -> &'data [u8] {
+        self.coff.section_data(section)
+    }
+
     /// The COFF symbol table, if the image has one (rarely: MinGW's).
     #[inline]
     pub fn symbols(&self) -> Result<Option<SymbolTable<'data>>> {

@@ -376,4 +376,5 @@ pub fn archived_import_symbols<'a>(
 }
 
 #[cfg(test)]
+#[path = "symbols_tests.rs"]
 mod tests;

@@ -1,12 +1,12 @@
-extern crate std;
-
 use std::format;
 use std::path::PathBuf;
 use std::string::String;
 use std::vec::Vec;
 
-use super::*;
 use turbonop_archive::Archive;
+use turbonop_archive::coff::Tool;
+use turbonop_coff::Machine;
+use turbonop_moduledef::descriptors::*;
 
 fn fixtures() -> Vec<(String, Vec<u8>)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/coff/archives");

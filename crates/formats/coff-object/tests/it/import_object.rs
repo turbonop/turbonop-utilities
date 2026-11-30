@@ -1,7 +1,7 @@
-extern crate std;
 use std::vec::Vec;
 
-use super::*;
+use turbonop_coff::Machine;
+use turbonop_coff_object::import_object::*;
 
 fn object(kind: u16, name_type: u16, hint: u16, names: &[u8]) -> Vec<u8> {
     let mut v = Vec::new();

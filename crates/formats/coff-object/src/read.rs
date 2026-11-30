@@ -616,4 +616,5 @@ fn fill<'data>(
 }
 
 #[cfg(test)]
+#[path = "read_tests.rs"]
 mod tests;

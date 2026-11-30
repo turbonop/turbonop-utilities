@@ -5,8 +5,6 @@
 //! symbol, type, name type, hint or ordinal, and third name), in both the
 //! `.def` file's order (the second linker member's) and the archive's.
 
-use turbonop_global_alloc as _;
-
 use std::path::{Path, PathBuf};
 
 use turbonop_archive::Archive;

@@ -1,10 +1,10 @@
-extern crate std;
-
 use std::string::String;
 use std::vec::Vec;
 
-use super::*;
-use crate::parse;
+use turbonop_coff::Machine;
+use turbonop_coff_object::import_object::{ImportNameType, ImportType};
+use turbonop_moduledef::imports::*;
+use turbonop_moduledef::parse;
 
 const DEF: &str = "LIBRARY lib.dll\nEXPORTS\n  zeta\n  Alpha @3\n  hidden @4 NONAME DATA\n  private PRIVATE\n  as EXPORTAS aaa\n  ?f@@YAXXZ\n  c CONSTANT\n";
 

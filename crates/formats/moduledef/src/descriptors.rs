@@ -349,6 +349,3 @@ pub(crate) fn count(n: usize) -> u32 {
 fn write(o: &Object<'_>) -> Vec<u8> {
     o.write().unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests;

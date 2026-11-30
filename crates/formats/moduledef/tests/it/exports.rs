@@ -1,11 +1,13 @@
-extern crate std;
-
 use std::string::String;
 use std::vec;
 use std::vec::Vec;
 
-use super::*;
-use crate::parse;
+use std::borrow::Cow;
+use turbonop_coff::Machine;
+use turbonop_coff_object::import_object::ImportNameType;
+use turbonop_moduledef::Export;
+use turbonop_moduledef::exports::*;
+use turbonop_moduledef::parse;
 
 fn s(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -82,7 +84,7 @@ fn directives() {
         internal: None,
         ordinal: None,
         noname: false,
-        kind: crate::ExportKind::Code,
+        kind: turbonop_moduledef::ExportKind::Code,
         private: false,
         export_as: None,
         line: 0,

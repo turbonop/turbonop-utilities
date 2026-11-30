@@ -1,7 +1,5 @@
 //! Reading objects in place, from synthetic objects.
 
-use turbonop_global_alloc as _;
-
 use turbonop_coff::{ComdatSelection, Machine, StorageClass};
 use turbonop_coff_object::ObjectFile;
 

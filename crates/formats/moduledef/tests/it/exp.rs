@@ -1,10 +1,10 @@
-extern crate std;
-
 use std::vec::Vec;
 
-use super::*;
-use crate::exports::{Origin, resolve};
-use crate::parse;
+use turbonop_coff::Machine;
+use turbonop_moduledef::exp::*;
+use turbonop_moduledef::exports::Resolved;
+use turbonop_moduledef::exports::{Origin, resolve};
+use turbonop_moduledef::parse;
 
 fn resolved(text: &[u8]) -> Vec<Resolved<'_>> {
     let def = parse(text).unwrap();

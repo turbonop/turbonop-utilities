@@ -809,4 +809,5 @@ pub fn is_continuation(op: &Op) -> bool {
 }
 
 #[cfg(test)]
+#[path = "code_tests.rs"]
 mod tests;

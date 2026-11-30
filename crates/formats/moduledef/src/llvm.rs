@@ -847,4 +847,5 @@ fn replace(s: &[u8], from: &[u8], to: &[u8]) -> Result<Vec<u8>, LlvmWriteError> 
 }
 
 #[cfg(test)]
+#[path = "llvm_tests.rs"]
 mod tests;

@@ -1,6 +1,5 @@
-extern crate std;
-
-use super::*;
+use turbonop_moduledef::option::*;
+use turbonop_moduledef::{Export, ExportKind};
 
 fn ok(spec: &str) -> (Export<'_>, bool) {
     let o = parse_export_option(spec.as_bytes()).unwrap();

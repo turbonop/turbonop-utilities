@@ -771,6 +771,3 @@ fn pad_edata_relocations(mut b: Vec<u8>) -> Vec<u8> {
     }
     b
 }
-
-#[cfg(test)]
-mod tests;

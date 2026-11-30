@@ -305,7 +305,9 @@ pub fn member_symbols(data: &[u8], archiver: Archiver) -> Result<MemberSymbols<'
         }
         (Format::Coff, Archiver::GnuAr) => gnu_coff_symbols(data).map_or_else(|| Ok(none()), Ok),
         (Format::Wasm, Archiver::LlvmAr) => Err(SymbolError::Unmodeled("a WebAssembly module")),
-        _ => Ok(none()),
+        // (What GNU ar doesn't read, and what isn't an object.)
+        (Format::MachO | Format::CoffImport | Format::Wasm, Archiver::GnuAr)
+        | (Format::Other, Archiver::GnuAr | Archiver::LlvmAr) => Ok(none()),
     }
 }
 

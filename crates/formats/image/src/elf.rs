@@ -416,8 +416,10 @@ pub(crate) fn kind(elf: &Elf<'_>) -> Kind {
     match elf.header().kind {
         FileKind::Relocatable => Kind::Object,
         FileKind::Core => Kind::Dump,
-        _ if debug_only(elf) => Kind::Debug,
-        _ => Kind::Linked,
+        FileKind::Executable | FileKind::SharedObject | FileKind::Other(_) if debug_only(elf) => {
+            Kind::Debug
+        }
+        FileKind::Executable | FileKind::SharedObject | FileKind::Other(_) => Kind::Linked,
     }
 }
 

@@ -333,7 +333,11 @@ pub fn read_as(data: &[u8], reading: Reading) -> Body<'_> {
         None => Body::Other("too short for an object".into()),
         // (Debug sections' relocations aren't read: nothing here looks
         // at them, and under /Z7 they are most of an object's.)
-        Some(_) => {
+        Some(
+            turbonop_coff::FileKind::Object
+            | turbonop_coff::FileKind::BigObj
+            | turbonop_coff::FileKind::Image,
+        ) => {
             let parsed = if reading.contents || reading.structural {
                 Object::parse_with(data, |name| !name.starts_with(b".debug$"))
             } else {

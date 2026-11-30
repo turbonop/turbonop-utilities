@@ -203,7 +203,11 @@ pub fn fold(r: &mut Run<'_>, output: &str, plan: Plan) -> Result<Plan, Fatal> {
             .fold((0, 0), |(e, m), i| match symbols::format_of(i.data()) {
                 Format::Elf => (e + 1, m),
                 Format::MachO => (e, m + 1),
-                _ => (e, m),
+                Format::Coff
+                | Format::CoffImport
+                | Format::Bitcode
+                | Format::Wasm
+                | Format::Other => (e, m),
             });
     if elf == 0 && macho == 0 {
         return Ok(plan);
@@ -226,7 +230,8 @@ pub fn fold(r: &mut Run<'_>, output: &str, plan: Plan) -> Result<Plan, Fatal> {
             }
             match format {
                 settings::Format::MachO => fold_macho(r, output, &plan),
-                _ => fold_elf(r, &plan),
+                // (Not COFF: the format is ELF's or Mach-O's, above.)
+                settings::Format::Elf | settings::Format::Coff => fold_elf(r, &plan),
             }
         })?;
         let (members, stats) = folded;
@@ -300,7 +305,10 @@ pub fn fold(r: &mut Run<'_>, output: &str, plan: Plan) -> Result<Plan, Fatal> {
                 settings::Format::MachO => {
                     turbonop_verify::macho::verify(&original, &new, &options)
                 }
-                _ => turbonop_verify::elf::library::verify(&original, &new, &options),
+                // (Not COFF: the format is ELF's or Mach-O's, above.)
+                settings::Format::Elf | settings::Format::Coff => {
+                    turbonop_verify::elf::library::verify(&original, &new, &options)
+                }
             };
             let failure = match checked {
                 Err(e) => Some(e),

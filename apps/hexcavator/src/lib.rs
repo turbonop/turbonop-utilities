@@ -659,7 +659,7 @@ fn elf_details(
         }
         FileKind::SharedObject => "shared object",
         FileKind::Core => "core dump",
-        _ => "unknown kind",
+        FileKind::Other(_) => "unknown kind",
     };
     match e.header().entry {
         0 => out.push(kind.to_string()),

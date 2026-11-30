@@ -352,7 +352,8 @@ impl<'d> Finder<'d> {
                 u16_le_at(data, 0).is_some_and(|m| COFF_MACHINES.contains(&Machine(m)))
                     && u16_le_at(data, 16) == Some(0)
             }
-            _ => false,
+            Some(FileKind::Image | FileKind::Import | FileKind::Ltcg | FileKind::Anonymous)
+            | None => false,
         };
         if coff && let Ok(obj) = Object::parse(data) {
             // Section data borrowed from the file: where it is.

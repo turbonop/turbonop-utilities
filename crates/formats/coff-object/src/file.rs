@@ -32,7 +32,9 @@ impl<'data> File<'data> {
             Some(kind @ (FileKind::Import | FileKind::Ltcg | FileKind::Anonymous)) => {
                 Ok(File::Opaque { kind, data })
             }
-            _ => Object::parse(data).map(File::Object),
+            Some(FileKind::Object | FileKind::BigObj | FileKind::Image) | None => {
+                Object::parse(data).map(File::Object)
+            }
         }
     }
 

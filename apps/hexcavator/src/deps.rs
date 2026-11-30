@@ -181,7 +181,8 @@ fn tag(kind: DepKind) -> &'static str {
         DepKind::LazyDylib => "  [lazy]",
         DepKind::UpwardDylib => "  [upward]",
         DepKind::Assembly => "  [assembly]",
-        _ => "",
+        // (How most are loaded: unmarked.)
+        DepKind::Import | DepKind::ApiSetHost | DepKind::Needed | DepKind::Dylib => "",
     }
 }
 

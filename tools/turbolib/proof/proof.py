@@ -520,8 +520,35 @@ def compare(a):
             print(f"  better {t}")
         for t in missing[:50]:
             print(f"  missing {t}")
-        bad += len(worse) + len(missing)
+        # Every other change of outcome too (skip to fail, fail to skip,
+        # and tests only in the other), with the other's output.
+        changed = [t for t, v in base.items() if t in other and other[t] != v
+                   and t not in worse and t not in better]
+        extra = [t for t in other if t not in base]
+        print(f"  {len(changed)} other changes of outcome, {len(extra)} tests only in other")
+        texts = failure_texts(os.path.join(a.other, name)) if changed or worse or extra else {}
+        for t in changed + extra:
+            print(f"  CHANGED {t}: {base.get(t, 'absent')} -> {other[t]}")
+        for t in worse + changed + extra:
+            if texts.get(t):
+                print(f"  --- {t}\n{texts[t][:4000]}")
+        bad += len(worse) + len(missing) + len(changed) + len(extra)
     sys.exit(1 if bad else 0)
+
+
+def failure_texts(xml):
+    """{test name: its failure's output} from lit's xunit output."""
+    out = {}
+    if not os.path.exists(xml):
+        return out
+    for case in ET.parse(xml).getroot().iter("testcase"):
+        f = case.find("failure")
+        if f is None:
+            f = case.find("error")
+        if f is not None:
+            out[case.get("classname", "") + "::" + case.get("name", "")] = (
+                (f.get("message") or "") + "\n" + (f.text or ""))
+    return out
 
 
 def ninja_log(build_dir):

@@ -5,8 +5,6 @@
 //! other options: the summary with its record histograms, numeric IDs,
 //! BLOCKINFO's own records, and binary blobs.
 
-use turbonop_global_alloc as _;
-
 use std::path::PathBuf;
 
 use turbonop_bitcode::dump::{DumpOptions, analyze};

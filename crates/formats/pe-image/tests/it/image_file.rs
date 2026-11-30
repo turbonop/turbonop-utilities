@@ -1,7 +1,5 @@
 //! Reading images' headers, from a synthetic image.
 
-use turbonop_global_alloc as _;
-
 use turbonop_coff::Machine;
 use turbonop_core::{ErrorKind, Rva, Va};
 use turbonop_pe_image::ImageFile;

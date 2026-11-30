@@ -11,8 +11,6 @@ use turbonop_core::leb128::{
     unsigned_len, write_signed, write_unsigned,
 };
 use turbonop_core::{ErrorKind, Reader};
-use turbonop_global_alloc as _;
-
 fn unsigned(v: u64) -> Vec<u8> {
     let mut out = Vec::new();
     write_unsigned(&mut out, v);

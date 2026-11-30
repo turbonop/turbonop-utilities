@@ -2,8 +2,6 @@
 //! against a plain reference on random ones, small and large.
 
 use turbonop_core::string_table::{Kind, Table, build};
-use turbonop_global_alloc as _;
-
 const KINDS: [Kind; 4] = [Kind::Coff, Kind::Elf, Kind::MachO32, Kind::MachO64];
 
 /// The layout as the module's notes give it, a string at a time: sorted

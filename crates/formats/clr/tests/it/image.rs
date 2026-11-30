@@ -3,8 +3,6 @@
 //! permission sets), and the image-level readers (entry point, strong
 //! name, method bodies, sequence points).
 
-use turbonop_global_alloc as _;
-
 use std::path::PathBuf;
 
 use turbonop_clr::attributes::{self, EnumTypes, PermissionSet, native_type};

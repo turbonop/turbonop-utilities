@@ -5,8 +5,6 @@ use turbonop_core::{
     i64_be_at, i64_le_at, u16_at, u16_be_at, u16_le_at, u32_at, u32_be_at, u32_le_at, u64_at,
     u64_be_at, u64_le_at,
 };
-use turbonop_global_alloc as _;
-
 const DATA: [u8; 9] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0xF9];
 
 #[test]

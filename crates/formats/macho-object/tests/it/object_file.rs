@@ -1,8 +1,6 @@
 //! `ObjectFile`: objects read in place, images refused; what it reads is
 //! what `MachO` reads, and what the model reads.
 
-use turbonop_global_alloc as _;
-
 use turbonop_macho::{FileType, MachO};
 use turbonop_macho_object::{Object, ObjectFile};
 

@@ -3,6 +3,8 @@
 //! signatures, custom attributes, resources, and a portable PDB's tables.
 //! (ClrDump.cs says what each line holds; this follows it line for line.)
 
+#![allow(clippy::cast_possible_truncation)]
+
 use std::fmt::Write;
 
 use turbonop_clr::attributes::EnumTypes;

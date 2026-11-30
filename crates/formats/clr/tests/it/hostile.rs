@@ -4,9 +4,7 @@
 
 #![allow(clippy::cast_possible_truncation)]
 
-use turbonop_global_alloc as _;
-
-mod walk;
+use crate::walk;
 
 use std::path::PathBuf;
 

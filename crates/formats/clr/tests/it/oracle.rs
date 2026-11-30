@@ -7,10 +7,8 @@
 
 #![allow(clippy::cast_possible_truncation)]
 
-use turbonop_global_alloc as _;
-
-mod dump;
-mod walk;
+use crate::dump;
+use crate::walk;
 
 use walk::framework_dir;
 

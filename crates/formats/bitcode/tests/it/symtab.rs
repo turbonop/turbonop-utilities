@@ -2,8 +2,6 @@
 //! testdata/bitcode (see tools/bitcode/build.cmd) against llvm-lto2's
 //! `dump-symtab` (`<file>.symtab.txt`, written by tools/bitcode/oracle.py).
 
-use turbonop_global_alloc as _;
-
 use std::path::PathBuf;
 
 use turbonop_bitcode::symtab::flags;

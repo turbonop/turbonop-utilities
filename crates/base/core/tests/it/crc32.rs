@@ -2,8 +2,6 @@
 //! large enough to be split across the cores.
 
 use turbonop_core::crc32::{self, Crc32};
-use turbonop_global_alloc as _;
-
 /// The register updated a bit at a time: the definition.
 fn reference(mut register: u32, data: &[u8]) -> u32 {
     for &b in data {

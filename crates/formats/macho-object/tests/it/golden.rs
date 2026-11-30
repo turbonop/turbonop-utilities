@@ -10,8 +10,6 @@
 //! symbol, of the object and of its fresh layout (but offsets), by a
 //! private script. `UPDATE_GOLDEN=1` writes them anew.
 
-use turbonop_global_alloc as _;
-
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 

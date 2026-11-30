@@ -3,9 +3,6 @@
 //! damaged files (which must give errors, never panics) and for real ones
 //! (which must give no errors).
 
-// (Each test binary uses some of it.)
-#![allow(dead_code)]
-
 use turbonop_clr::attributes::{self, EnumTypes};
 use turbonop_clr::pdb;
 use turbonop_clr::resources;

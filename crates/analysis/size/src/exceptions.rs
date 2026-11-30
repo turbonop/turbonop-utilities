@@ -124,7 +124,7 @@ fn elf_costs(
     let tables: Vec<(u64, u64)> = sections
         .iter()
         .filter(|s| s.name == b".gcc_except_table")
-        .map(|s| (s.addr, s.addr + s.vm_size))
+        .map(|s| (s.address, s.address + s.vm_size))
         .collect();
     let mut lsdas: Vec<u64> = fdes.iter().filter_map(|f| f.2).collect();
     lsdas.sort_unstable();
@@ -175,7 +175,7 @@ fn macho_costs(
     let Some(s) = sections.iter().find(|s| s.name == b"__unwind_info") else {
         return;
     };
-    let Some(data) = image.bytes_at(s.addr, s.file_size.min(s.vm_size)) else {
+    let Some(data) = image.bytes_at(s.address, s.file_size.min(s.vm_size)) else {
         return;
     };
     let Some(info) = UnwindInfo::parse(data, image.endian()) else {
@@ -196,7 +196,7 @@ fn macho_costs(
     let table_end = sections
         .iter()
         .find(|s| s.name == b"__gcc_except_tab")
-        .map(|s| s.addr + s.vm_size);
+        .map(|s| s.address + s.vm_size);
     for e in &entries {
         if let Some(n) = x.graph.node_starting_at(base + u64::from(e.function)) {
             costs.entry(n).or_default().0 += share;
@@ -226,12 +226,12 @@ fn arm_costs(
     let Some(exidx) = sections.iter().find(|s| s.name == b".ARM.exidx") else {
         return;
     };
-    let Some(data) = image.bytes_at(exidx.addr, exidx.file_size.min(exidx.vm_size)) else {
+    let Some(data) = image.bytes_at(exidx.address, exidx.file_size.min(exidx.vm_size)) else {
         return;
     };
     let index = Exidx {
         data,
-        address: exidx.addr,
+        address: exidx.address,
         endian: image.endian(),
     };
     // (A table entry's words, from the image.)
@@ -252,7 +252,7 @@ fn arm_costs(
     let extab_end = sections
         .iter()
         .find(|s| s.name == b".ARM.extab")
-        .map(|s| s.addr + s.vm_size);
+        .map(|s| s.address + s.vm_size);
     let mut tables: Vec<u64> = entries.iter().filter_map(|e| e.table).collect();
     tables.sort_unstable();
     tables.dedup();

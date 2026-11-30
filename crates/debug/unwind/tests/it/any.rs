@@ -48,12 +48,14 @@ fn fde_starts(image: &AnyImage<'_>) -> Vec<u64> {
         .iter()
         .find(|s| s.name == b".eh_frame" || s.name == b"__eh_frame")
         .expect(".eh_frame");
-    let data = image.bytes_at(s.addr, s.file_size.min(s.vm_size)).unwrap();
+    let data = image
+        .bytes_at(s.address, s.file_size.min(s.vm_size))
+        .unwrap();
     let cfi = Cfi {
         data,
         kind: CfiKind::EhFrame,
         endian: image.endian(),
-        address: s.addr,
+        address: s.address,
         address_size: image.arch().pointer_size().unwrap(),
         text_base: None,
         data_base: None,
@@ -310,8 +312,8 @@ fn elf_arm_exidx() {
         .find(|s| s.name == b".ARM.exidx")
         .unwrap();
     let index = arm_ehabi::Exidx {
-        data: image.bytes_at(s.addr, s.vm_size).unwrap(),
-        address: s.addr,
+        data: image.bytes_at(s.address, s.vm_size).unwrap(),
+        address: s.address,
         endian: image.endian(),
     };
     struct Bytes<'a, 'd>(&'a AnyImage<'d>);

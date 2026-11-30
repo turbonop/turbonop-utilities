@@ -20,7 +20,7 @@ pub enum Imported<'data> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImportSlot<'data> {
     /// Where the slot is.
-    pub addr: u64,
+    pub address: u64,
     /// Its width in bytes.
     pub width: u8,
     /// The library it's from, if the format says (PE's DLL, Mach-O's
@@ -52,8 +52,8 @@ impl<'data> ImportSlot<'data> {
 
 /// Import slots by address, each once.
 pub(crate) fn finish(mut slots: Vec<ImportSlot<'_>>) -> Vec<ImportSlot<'_>> {
-    slots.sort_by_key(|s| s.addr);
-    slots.dedup_by_key(|s| s.addr);
+    slots.sort_by_key(|s| s.address);
+    slots.dedup_by_key(|s| s.address);
     slots
 }
 
@@ -68,7 +68,7 @@ pub(crate) fn pe_slots<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<I
     for dll in pe.imports() {
         for t in dll.thunks() {
             out.push(ImportSlot {
-                addr: u64::from(t.iat_rva.0),
+                address: u64::from(t.iat_rva.0),
                 width,
                 library: Some(dll.name),
                 imported: imported(t.import),
@@ -79,7 +79,7 @@ pub(crate) fn pe_slots<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<I
     for dll in pe.delay_imports() {
         for t in dll.thunks() {
             out.push(ImportSlot {
-                addr: u64::from(t.iat_rva.0),
+                address: u64::from(t.iat_rva.0),
                 width,
                 library: Some(dll.name),
                 imported: imported(t.import),
@@ -120,7 +120,7 @@ pub(crate) fn elf_slots<'data>(
                 .filter(|sym| sym.shndx == section_index::UNDEF && !sym.name.is_empty())
             {
                 out.push(ImportSlot {
-                    addr: r.offset,
+                    address: r.offset,
                     width,
                     library: None,
                     imported: Imported::Name(sym.name),
@@ -155,7 +155,7 @@ pub(crate) fn macho_slots<'data>(
             .and_then(|i| dylibs.get(i))
             .map(|d| d.name);
         out.push(ImportSlot {
-            addr: f.addr,
+            address: f.address,
             width: f.width,
             library,
             imported: Imported::Name(symbol),

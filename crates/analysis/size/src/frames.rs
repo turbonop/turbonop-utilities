@@ -31,14 +31,14 @@ pub fn frames(image: &AnyImage<'_>) -> Vec<Frame> {
         .iter()
         .filter(|s| (s.name == b".eh_frame" || s.name == b"__eh_frame") && s.file_size > 0)
     {
-        let Some(data) = image.bytes_at(s.addr, s.file_size.min(s.vm_size)) else {
+        let Some(data) = image.bytes_at(s.address, s.file_size.min(s.vm_size)) else {
             continue;
         };
         let cfi = Cfi {
             data,
             kind: CfiKind::EhFrame,
             endian: image.endian(),
-            address: s.addr,
+            address: s.address,
             address_size: image.arch().pointer_size().unwrap_or(8),
             text_base: None,
             data_base: None,

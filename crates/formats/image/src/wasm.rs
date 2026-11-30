@@ -31,7 +31,7 @@ pub(crate) struct Placed {
     /// Its index in the data section.
     pub index: u32,
     /// Its address (in linear memory, at [`MEMORY`]).
-    pub addr: u64,
+    pub address: u64,
     /// Where its contents are in the file, and their size.
     pub file_offset: u64,
     pub size: u64,
@@ -111,7 +111,7 @@ fn placed_segments_with(m: &Module<'_>, init: &InitMemory) -> Vec<Placed> {
         };
         out.push(Placed {
             index: piece.index,
-            addr: MEMORY.wrapping_add(at),
+            address: MEMORY.wrapping_add(at),
             file_offset,
             size: d.size,
         });
@@ -323,7 +323,7 @@ fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
                 index,
                 name: s.name,
                 segment: b"",
-                addr: 0,
+                address: 0,
                 vm_size: if s.id == SECTION_CODE {
                     s.contents_size
                 } else {
@@ -361,7 +361,7 @@ fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
             index: first + i,
             name,
             segment: b"",
-            addr: p.addr,
+            address: p.address,
             vm_size: p.size,
             file_offset: p.file_offset,
             file_size: p.size,
@@ -376,7 +376,7 @@ fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
                 index: out.len(),
                 name: b".bss",
                 segment: b"",
-                addr: MEMORY.wrapping_add(dst),
+                address: MEMORY.wrapping_add(dst),
                 vm_size: size,
                 file_offset: 0,
                 file_size: 0,
@@ -421,11 +421,11 @@ fn bytes_at<'data>(m: &Module<'data>, addr: u64, len: u64) -> Option<&'data [u8]
     if addr >= MEMORY {
         let p = *placed_segments(m)
             .iter()
-            .find(|p| addr >= p.addr && addr - p.addr < p.size)?;
-        if len > p.size - (addr - p.addr) {
+            .find(|p| addr >= p.address && addr - p.address < p.size)?;
+        if len > p.size - (addr - p.address) {
             return None;
         }
-        let start = usize::try_from(p.file_offset + (addr - p.addr)).ok()?;
+        let start = usize::try_from(p.file_offset + (addr - p.address)).ok()?;
         return m
             .data()
             .get(start..start.checked_add(usize::try_from(len).ok()?)?);

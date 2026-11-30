@@ -160,7 +160,7 @@ impl<'data> ImageView<'data> for ElfImage<'data> {
                     }
                     Segment {
                         name: b"",
-                        addr: s.vaddr,
+                        address: s.vaddr,
                         vm_size: s.memsz,
                         file_offset: s.offset,
                         file_size: s.filesz,
@@ -175,11 +175,11 @@ impl<'data> ImageView<'data> for ElfImage<'data> {
         let loads = self.segments();
         // The address the file's first byte is linked at: its first loaded
         // segment's, less that segment's offset.
-        let first = loads.iter().min_by_key(|s| s.addr)?;
-        let link = first.addr.wrapping_sub(first.file_offset);
+        let first = loads.iter().min_by_key(|s| s.address)?;
+        let link = first.address.wrapping_sub(first.file_offset);
         let end = loads
             .iter()
-            .fold(link, |end, s| end.max(s.addr.saturating_add(s.vm_size)));
+            .fold(link, |end, s| end.max(s.address.saturating_add(s.vm_size)));
         Some(Mapping {
             file_address: link,
             size: end - link,
@@ -503,7 +503,7 @@ pub(crate) fn sections<'data>(elf: &Elf<'data>, addresses: Option<&[u64]>) -> Ve
                 name: s.name,
                 segment: b"",
                 // (An object's, laid out as a linker would.)
-                addr: addresses
+                address: addresses
                     .and_then(|a| a.get(s.index).copied())
                     .unwrap_or(s.addr),
                 vm_size,
@@ -570,7 +570,7 @@ pub(crate) fn pointer_slots(image: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
         if s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR {
             for addr in image.relr(s) {
                 out.push(crate::PointerSlot {
-                    addr,
+                    address: addr,
                     width,
                     target: word(addr),
                 });
@@ -604,7 +604,7 @@ pub(crate) fn pointer_slots(image: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
                         .and_then(|sym| Some(sym.value.wrapping_add(addend?)))
                 };
                 out.push(crate::PointerSlot {
-                    addr: r.offset,
+                    address: r.offset,
                     width,
                     target,
                 });
@@ -622,7 +622,7 @@ pub(crate) fn pointer_slots(image: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
                     .map(|sym| sym.value.wrapping_add(r.addend.map_or(0, |a| a as u64))),
             };
             out.push(crate::PointerSlot {
-                addr: r.offset,
+                address: r.offset,
                 width,
                 target,
             });
@@ -630,7 +630,7 @@ pub(crate) fn pointer_slots(image: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
     }
     if machine == Machine::MIPS {
         mips_got_slots(image, width, &word, &mut out);
-        out.sort_by_key(|s| s.addr);
+        out.sort_by_key(|s| s.address);
     }
     out
 }
@@ -667,7 +667,7 @@ fn mips_got_slots(
             continue;
         }
         out.push(crate::PointerSlot {
-            addr,
+            address: addr,
             width,
             target: value,
         });
@@ -694,7 +694,7 @@ fn mips_got_slots(
     {
         let index = local + (i as u64 - first);
         out.push(crate::PointerSlot {
-            addr: got + index * w,
+            address: got + index * w,
             width,
             target: (sym.shndx != section_index::UNDEF).then_some(sym.value),
         });

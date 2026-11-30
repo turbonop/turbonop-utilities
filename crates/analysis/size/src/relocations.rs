@@ -85,7 +85,7 @@ pub fn relocations(image: &turbonop_image::AnyImage<'_>) -> Relocations {
     let slots: FxHashMap<u64, Option<u64>> = image
         .pointer_slots()
         .into_iter()
-        .map(|p| (p.addr, p.target))
+        .map(|p| (p.address, p.target))
         .collect();
     let mut out = if let Some(elf) = image.elf() {
         elf_relocations(elf, image.elf_image(), &slots)
@@ -326,7 +326,7 @@ fn macho_relocations(
         };
         out.tables[table as usize].entries += 1;
         out.list.push(Relocation {
-            addr: f.addr,
+            addr: f.address,
             kind: kind.into(),
             table,
             target,
@@ -402,8 +402,8 @@ pub fn image_symbols(image: &turbonop_image::AnyImage<'_>) -> Vec<(u64, u64, Str
         .filter_map(|s| {
             let size = s.size.filter(|&n| n > 0)?;
             Some((
-                s.addr,
-                s.addr + size,
+                s.address,
+                s.address + size,
                 String::from_utf8_lossy(s.name).into_owned(),
             ))
         })

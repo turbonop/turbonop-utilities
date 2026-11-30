@@ -197,9 +197,9 @@ impl Program<'_> {
         let names = AddressNames::new(base, syms);
         let mut pointers = Vec::new();
         let slots = self.image.pointer_slots();
-        let first = slots.partition_point(|p| p.addr < rva);
+        let first = slots.partition_point(|p| p.address < rva);
         for slot in &slots[first..] {
-            let (at, w) = (slot.addr, u64::from(slot.width));
+            let (at, w) = (slot.address, u64::from(slot.width));
             if at.saturating_add(w) > rva + read {
                 break;
             }

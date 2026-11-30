@@ -339,7 +339,7 @@ fn image_functions(image: &AnyImage<'_>, demangler: &mut Demangler) -> Vec<(u64,
                 Some(c) if !c_prefix.is_empty() && !c.starts_with('_') && !c.starts_with('$') => c,
                 _ => &raw,
             };
-            (s.addr, undecorate(demangler, raw))
+            (s.address, undecorate(demangler, raw))
         })
         .collect()
 }

@@ -125,7 +125,7 @@ fn pe_exports<'d>(
         .sections()
         .iter()
         .filter(|s| s.flags.contains(turbonop_image::SectionFlags::CODE))
-        .filter_map(|s| Some((s.addr, s.end()?)))
+        .filter_map(|s| Some((s.address, s.end()?)))
         .collect();
     let list = table
         .iter()

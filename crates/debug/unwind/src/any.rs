@@ -460,7 +460,7 @@ fn exidx(
     use crate::arm_ehabi;
     let index = arm_ehabi::Exidx {
         data: table.data,
-        address: table.addr,
+        address: table.address,
         endian: image.endian(),
     };
     let Some(i) = index.lookup(address) else {
@@ -520,7 +520,7 @@ fn dwarf(
         data,
         kind,
         endian: image.endian(),
-        address: table.addr,
+        address: table.address,
         address_size,
         text_base: None,
         data_base: None,

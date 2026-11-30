@@ -255,13 +255,13 @@ impl<'a> Image<'a> {
         for o in mach.debug_map() {
             let short = o.path.rsplit(|&c| c == b'/').next().unwrap_or(o.path);
             for s in o.symbols {
-                object_of.entry(s.addr).or_insert(short);
+                object_of.entry(s.address).or_insert(short);
             }
         }
         // LSDAs by the function their unwind information is for.
         let unwind = mach
             .unwind_info()
-            .map(|u| u.functions(mach.base_address()))
+            .map(|u| u.functions(mach.image_base()))
             .unwrap_or_default();
         let mut lsda_of: BTreeMap<u64, u64> = BTreeMap::new();
         for e in &unwind {
@@ -503,7 +503,7 @@ impl<'a> Image<'a> {
                 }
             };
             fixes.push(Fix {
-                addr: f.addr,
+                addr: f.address,
                 width: f.width,
                 rebase,
                 bind,
@@ -893,7 +893,7 @@ fn unwind(img: &Image<'_>) -> BTreeMap<String, String> {
     // Each function's: the entry at or below its start (entries are runs
     // of functions with one encoding, as the layout puts them together).
     let personalities: Vec<u32> = u.personalities().collect();
-    let mut entries = u.functions(img.mach.base_address());
+    let mut entries = u.functions(img.mach.image_base());
     entries.sort_by_key(|e| e.address);
     for (key, addr, _, code) in &img.regions {
         if !code {

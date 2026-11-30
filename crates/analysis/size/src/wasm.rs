@@ -99,7 +99,7 @@ fn data_segments(data: &[u8]) -> Vec<(u64, u64, u64)> {
         .filter(|s| s.raw_flags == u32::from(turbonop_wasm::SECTION_DATA) && s.vm_size > 0)
         .filter_map(|s| {
             Some((
-                s.addr.checked_sub(turbonop_image::WASM_MEMORY)?,
+                s.address.checked_sub(turbonop_image::WASM_MEMORY)?,
                 s.vm_size,
                 s.file_offset,
             ))

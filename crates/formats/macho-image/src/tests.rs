@@ -155,7 +155,7 @@ fn threaded_binds() {
         } => Some((symbol.to_vec(), library, addend)),
         FixupKind::Rebase { .. } => None,
     };
-    assert_eq!(f[0].addr, 0x4000);
+    assert_eq!(f[0].address, 0x4000);
     assert_eq!(bind_of(&f[0].kind), Some((b"_b".to_vec(), 1, 5)));
     assert_eq!(f[0].auth, None);
     assert_eq!(f[1].kind, FixupKind::Rebase { target: 0x1234 });
@@ -215,12 +215,12 @@ fn segmented_chained_fixups() {
     let f = m.fixups();
     assert_eq!(f.len(), 2, "{f:#?}");
     assert_eq!(
-        (f[0].addr, f[0].kind),
+        (f[0].address, f[0].kind),
         (0x4000, FixupKind::Rebase { target: 0x100 })
     );
     assert_eq!(f[0].auth, None);
     assert_eq!(
-        (f[1].addr, f[1].kind),
+        (f[1].address, f[1].kind),
         (0x4008, FixupKind::Rebase { target: 0x4010 })
     );
     assert_eq!(

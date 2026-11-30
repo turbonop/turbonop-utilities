@@ -41,7 +41,7 @@ fn x64_dll() {
     let text = &sections[0];
     assert_eq!(text.index, 0);
     assert_eq!(
-        (text.addr, text.vm_size, text.file_size),
+        (text.address, text.vm_size, text.file_size),
         (0x1000, 9270, 9728)
     );
     assert_eq!(text.raw_flags, 0x6000_0020);
@@ -53,7 +53,7 @@ fn x64_dll() {
     let data_section = &sections[2];
     assert_eq!(
         (
-            data_section.addr,
+            data_section.address,
             data_section.vm_size,
             data_section.file_size
         ),
@@ -65,13 +65,13 @@ fn x64_dll() {
             .contains(SectionFlags::WRITE | SectionFlags::DATA)
     );
     let reloc = &sections[6];
-    assert_eq!((reloc.addr, reloc.vm_size), (0xED000, 60));
+    assert_eq!((reloc.address, reloc.vm_size), (0xED000, 60));
     assert!(reloc.flags.contains(SectionFlags::NOT_LOADED));
 
     // Sections are laid out in the file in order.
     for pair in sections.windows(2) {
         assert!(pair[0].file_offset + pair[0].file_size <= pair[1].file_offset);
-        assert!(pair[0].end().unwrap() <= pair[1].addr);
+        assert!(pair[0].end().unwrap() <= pair[1].address);
     }
 }
 
@@ -95,7 +95,7 @@ fn bytes_at() {
     let data = testdata("PEParser.Tests.Dllx64.dll");
     let image = AnyImage::parse(&data).unwrap();
     let text = image.sections()[0];
-    let bytes = image.bytes_at(text.addr, 16).unwrap();
+    let bytes = image.bytes_at(text.address, 16).unwrap();
     let offset = usize::try_from(text.file_offset).unwrap();
     assert_eq!(bytes, &data[offset..offset + 16]);
     // The headers are mapped at address 0.
@@ -103,14 +103,14 @@ fn bytes_at() {
     // The zero-fill tail of .data has no file bytes.
     let data_section = image.sections()[2];
     assert_eq!(
-        image.bytes_at(data_section.addr + data_section.file_size, 1),
+        image.bytes_at(data_section.address + data_section.file_size, 1),
         None
     );
     // Ranges must not run past their section's file data.
-    assert_eq!(image.bytes_at(text.addr, text.file_size + 1), None);
+    assert_eq!(image.bytes_at(text.address, text.file_size + 1), None);
     // Out-of-range addresses and lengths.
     assert_eq!(image.bytes_at(u64::MAX, 1), None);
-    assert_eq!(image.bytes_at(text.addr, u64::MAX), None);
+    assert_eq!(image.bytes_at(text.address, u64::MAX), None);
     assert_eq!(image.bytes_at(0x10_0000_0000, 1), None);
 }
 
@@ -137,7 +137,7 @@ fn custom_alignment() {
     assert_eq!(image.file_alignment(), Some(0x200));
     let text = image.sections()[0];
     assert_eq!(
-        (text.addr, text.vm_size, text.file_size),
+        (text.address, text.vm_size, text.file_size),
         (0x400, 6253, 6656)
     );
 }
@@ -186,7 +186,11 @@ fn coff_object() {
     // (Laid out as a linker would: from a page in, each section at its
     // alignment.)
     assert_eq!(
-        (sections[0].addr, sections[0].vm_size, sections[0].file_size),
+        (
+            sections[0].address,
+            sections[0].vm_size,
+            sections[0].file_size
+        ),
         (0x1000, 1, 1)
     );
     assert_eq!(sections[0].file_offset, 100);
@@ -197,12 +201,12 @@ fn coff_object() {
     );
     assert_eq!(sections[1].name, b".bss");
     assert_eq!((sections[1].vm_size, sections[1].file_size), (64, 0));
-    assert!(sections[1].addr > 0x1000);
+    assert!(sections[1].address > 0x1000);
     assert!(sections[1].flags.contains(SectionFlags::ZERO_FILL));
     // Its bytes where it is laid out; none before, nor in zero-fill.
     assert_eq!(image.bytes_at(0x1000, 1), Some(&[0xC3][..]));
     assert_eq!(image.bytes_at(0, 1), None);
-    assert_eq!(image.bytes_at(sections[1].addr, 1), None);
+    assert_eq!(image.bytes_at(sections[1].address, 1), None);
 }
 
 #[test]
@@ -257,7 +261,7 @@ fn corrupted_images_do_not_panic() {
             copy[i] = value;
             if let Ok(image) = AnyImage::parse(&copy) {
                 for s in image.sections() {
-                    let _ = image.bytes_at(s.addr, s.file_size.min(64));
+                    let _ = image.bytes_at(s.address, s.file_size.min(64));
                 }
                 let _ = image.debug_ids();
                 let _ = (image.arch(), image.image_base(), image.section_alignment());
@@ -286,7 +290,7 @@ fn symbols_of_every_format() {
     let add = by(b"_add_a");
     assert_eq!(add.kind, SymbolKind::Function);
     assert!(!add.size_recorded);
-    assert_eq!(add.size, Some(by(b"_add_b").addr - add.addr));
+    assert_eq!(add.size, Some(by(b"_add_b").address - add.address));
     assert_eq!(by(b"_table1").kind, SymbolKind::Data);
     // PE: its exports, by their sections.
     let data = fixture("xref/xref-x64.exe");
@@ -348,21 +352,24 @@ fn wasm_data_in_linear_memory() {
     let segment = |name: &[u8]| {
         sections
             .iter()
-            .find(|s| s.name == name && s.addr >= WASM_MEMORY)
+            .find(|s| s.name == name && s.address >= WASM_MEMORY)
             .unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(name)))
     };
     let rodata = segment(b".rodata");
-    assert_eq!((rodata.addr, rodata.vm_size), (WASM_MEMORY + 0x10000, 0xb9));
+    assert_eq!(
+        (rodata.address, rodata.vm_size),
+        (WASM_MEMORY + 0x10000, 0xb9)
+    );
     assert!(!rodata.flags.contains(SectionFlags::WRITE));
     assert!(rodata.flags.contains(SectionFlags::DATA));
     let rw = segment(b".data");
-    assert_eq!((rw.addr, rw.vm_size), (WASM_MEMORY + 0x100bc, 4));
+    assert_eq!((rw.address, rw.vm_size), (WASM_MEMORY + 0x100bc, 4));
     assert!(rw.flags.contains(SectionFlags::WRITE));
     // (Code still at its section's offsets.)
     assert!(
         sections
             .iter()
-            .any(|s| s.flags.contains(SectionFlags::CODE) && s.addr == 0)
+            .any(|s| s.flags.contains(SectionFlags::CODE) && s.address == 0)
     );
     // primes[0..2] = {2, 3}; counter = 42.
     assert_eq!(
@@ -379,7 +386,7 @@ fn wasm_data_in_linear_memory() {
     let syms = image.symbols();
     let counter = syms.iter().find(|s| s.name == b"counter").unwrap();
     assert_eq!(
-        (counter.addr, counter.kind, counter.source),
+        (counter.address, counter.kind, counter.source),
         (
             WASM_MEMORY + 0x100bc,
             SymbolKind::Data,
@@ -388,7 +395,10 @@ fn wasm_data_in_linear_memory() {
     );
     assert_eq!(image.shown_address(WASM_MEMORY + 0x100bc), 0x100bc);
     assert_eq!(image.shown_address(0x40), 0x40);
-    assert_eq!(0x100bc_u64.wrapping_sub(image.pointer_base()), counter.addr);
+    assert_eq!(
+        0x100bc_u64.wrapping_sub(image.pointer_base()),
+        counter.address
+    );
 }
 
 #[test]

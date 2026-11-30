@@ -146,7 +146,7 @@ impl<'data> ImageView<'data> for MachOImage<'data> {
                     }
                     Segment {
                         name: s.name,
-                        addr: s.vmaddr,
+                        address: s.vmaddr,
                         vm_size: s.vmsize,
                         file_offset: s.fileoff,
                         file_size: s.filesize.min(s.vmsize),
@@ -465,7 +465,7 @@ pub(crate) fn sections<'data>(m: &MachO<'data>) -> Vec<Section<'data>> {
                 name: s.sectname,
                 // (The section's own: an object's one segment has no name.)
                 segment: s.segname,
-                addr: s.addr,
+                address: s.addr,
                 vm_size: s.size,
                 file_offset: u64::from(s.offset),
                 file_size,
@@ -484,7 +484,7 @@ fn pointer_slots(m: &ImageFile<'_>) -> Vec<PointerSlot> {
     m.fixups()
         .into_iter()
         .map(|f| PointerSlot {
-            addr: f.addr,
+            address: f.address,
             width: f.width,
             target: match f.kind {
                 turbonop_macho_image::FixupKind::Rebase { target } => Some(target),

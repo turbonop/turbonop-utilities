@@ -36,7 +36,7 @@ pub enum SymbolSource {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageSymbol<'data> {
     /// Its address (see the crate's addresses).
-    pub addr: u64,
+    pub address: u64,
     /// Its size: as the format records it (ELF, WebAssembly), or else, in
     /// a linked image, to the next symbol in its section or the section's
     /// end (see [`ImageSymbol::size_recorded`]).
@@ -75,16 +75,16 @@ fn complete<'data, V: ImageView<'data> + ?Sized>(view: &V, symbols: &mut Vec<Ima
         .iter()
         .filter(|s| s.vm_size > 0 && !s.flags.contains(F::NOT_LOADED))
         .collect();
-    sections.sort_by_key(|s| s.addr);
+    sections.sort_by_key(|s| s.address);
     let section_of = |addr: u64| {
         let i = sections
-            .partition_point(|s| s.addr <= addr)
+            .partition_point(|s| s.address <= addr)
             .checked_sub(1)?;
         sections.get(i).copied().filter(|s| s.contains(addr))
     };
     let thumb = view.arch() == crate::Arch::Arm;
     for s in symbols.iter_mut() {
-        let Some(section) = section_of(s.addr) else {
+        let Some(section) = section_of(s.address) else {
             continue;
         };
         if s.kind == SymbolKind::Other {
@@ -97,23 +97,23 @@ fn complete<'data, V: ImageView<'data> + ?Sized>(view: &V, symbols: &mut Vec<Ima
             };
         }
         if thumb && s.kind == SymbolKind::Function {
-            s.addr &= !1;
+            s.address &= !1;
         }
     }
     sort(symbols);
     // Sizes: to the next address named in the same section, or its end.
-    let starts: Vec<u64> = symbols.iter().map(|s| s.addr).collect();
+    let starts: Vec<u64> = symbols.iter().map(|s| s.address).collect();
     for s in symbols.iter_mut().filter(|s| s.size.is_none()) {
-        let Some(section) = section_of(s.addr) else {
+        let Some(section) = section_of(s.address) else {
             continue;
         };
         let end = section.end().unwrap_or(u64::MAX);
-        let next = starts[starts.partition_point(|&a| a <= s.addr)..]
+        let next = starts[starts.partition_point(|&a| a <= s.address)..]
             .first()
             .copied()
             .filter(|&n| n < end)
             .unwrap_or(end);
-        s.size = Some(next - s.addr).filter(|&n| n > 0);
+        s.size = Some(next - s.address).filter(|&n| n > 0);
     }
 }
 
@@ -121,11 +121,11 @@ fn complete<'data, V: ImageView<'data> + ?Sized>(view: &V, symbols: &mut Vec<Ima
 /// with sizes; each name at an address once.
 fn sort(symbols: &mut Vec<ImageSymbol<'_>>) {
     symbols.sort_by(|a, b| {
-        (a.addr, a.source, !a.size_recorded, b.size.is_some())
-            .cmp(&(b.addr, b.source, !b.size_recorded, a.size.is_some()))
+        (a.address, a.source, !a.size_recorded, b.size.is_some())
+            .cmp(&(b.address, b.source, !b.size_recorded, a.size.is_some()))
             .then_with(|| a.name.cmp(b.name))
     });
-    symbols.dedup_by(|a, b| a.addr == b.addr && a.name == b.name);
+    symbols.dedup_by(|a, b| a.address == b.address && a.name == b.name);
 }
 
 pub(crate) fn pe_symbols<'data>(
@@ -137,7 +137,7 @@ pub(crate) fn pe_symbols<'data>(
         for e in exports.iter() {
             if let (Some(name), ExportTarget::Rva(rva)) = (e.name, e.target) {
                 out.push(ImageSymbol {
-                    addr: u64::from(rva.0),
+                    address: u64::from(rva.0),
                     size: None,
                     size_recorded: false,
                     name,
@@ -185,7 +185,7 @@ pub(crate) fn coff_symbols<'data>(
             };
             let code = s.kind >> 4 == 2;
             out.push(ImageSymbol {
-                addr: u64::from(header.virtual_address.get()) + u64::from(s.value),
+                address: u64::from(header.virtual_address.get()) + u64::from(s.value),
                 size: None,
                 size_recorded: false,
                 name,
@@ -236,7 +236,7 @@ pub(crate) fn elf_symbols<'data>(elf: &turbonop_elf::Elf<'data>) -> Vec<ImageSym
             };
             out.push(ImageSymbol {
                 // (Thumb functions' addresses have their low bit set.)
-                addr: if kind == SymbolKind::Function
+                address: if kind == SymbolKind::Function
                     && elf.header().machine == turbonop_elf::Machine::ARM
                 {
                     s.value & !1
@@ -263,7 +263,7 @@ pub(crate) fn macho_symbols<'data>(m: &turbonop_macho::MachO<'data>) -> Vec<Imag
             continue;
         }
         out.push(ImageSymbol {
-            addr: s.n_value,
+            address: s.n_value,
             size: None,
             size_recorded: false,
             name: s.name,
@@ -305,7 +305,7 @@ pub(crate) fn wasm_symbols<'data>(m: &turbonop_wasm::Module<'data>) -> Vec<Image
             continue;
         };
         out.push(ImageSymbol {
-            addr,
+            address: addr,
             size: Some(size),
             size_recorded: true,
             name: n.name,
@@ -320,7 +320,7 @@ pub(crate) fn wasm_symbols<'data>(m: &turbonop_wasm::Module<'data>) -> Vec<Image
             continue;
         };
         out.push(ImageSymbol {
-            addr,
+            address: addr,
             size: Some(size),
             size_recorded: true,
             name: e.name,
@@ -346,7 +346,7 @@ pub(crate) fn wasm_symbols<'data>(m: &turbonop_wasm::Module<'data>) -> Vec<Image
                 _ => continue,
             };
             out.push(ImageSymbol {
-                addr: crate::wasm::MEMORY.wrapping_add(at),
+                address: crate::wasm::MEMORY.wrapping_add(at),
                 size: None,
                 size_recorded: false,
                 name: e.name,

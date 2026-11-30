@@ -86,7 +86,7 @@ pub fn duplicate_data(
         .sections()
         .iter()
         .filter(|s| s.flags.contains(turbonop_image::SectionFlags::WRITE))
-        .filter_map(|s| Some((s.addr, s.end()?)))
+        .filter_map(|s| Some((s.address, s.end()?)))
         .collect();
     let read_only = |s: &Symbol| !writable.iter().any(|&(a, e)| s.addr >= a && s.addr < e);
     let pdb = debug.pdb().is_some();

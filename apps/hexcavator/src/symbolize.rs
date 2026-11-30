@@ -422,27 +422,27 @@ impl Shown {
 fn image_symbol(m: &mut Module<'_>, addr: u64) -> Option<Frame> {
     let image = &m.image;
     let symbols = m.symbols.get_or_insert_with(|| image.symbols());
-    let i = symbols.partition_point(|s| s.addr <= addr);
+    let i = symbols.partition_point(|s| s.address <= addr);
     let s = symbols.get(i.checked_sub(1)?)?;
     let within = match s.size {
-        Some(n) => addr - s.addr < n,
+        Some(n) => addr - s.address < n,
         None => {
             let sections = image.sections();
             let section = |a: u64| {
                 sections
                     .iter()
-                    .position(|x| x.vm_size > 0 && a >= x.addr && a - x.addr < x.vm_size)
+                    .position(|x| x.vm_size > 0 && a >= x.address && a - x.address < x.vm_size)
             };
-            let next = symbols.get(i).map(|n| n.addr);
+            let next = symbols.get(i).map(|n| n.address);
             section(addr).is_some()
-                && section(addr) == section(s.addr)
+                && section(addr) == section(s.address)
                 && next.is_none_or(|n| addr < n)
         }
     };
     within.then(|| Frame {
         function: String::from_utf8_lossy(s.name).into_owned(),
         decorated: true,
-        start: Some(s.addr),
+        start: Some(s.address),
         ..Frame::default()
     })
 }

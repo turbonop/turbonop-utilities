@@ -218,9 +218,9 @@ pub fn find(
         };
         let mut found = Vec::new();
         let mut expect = t.addr;
-        for slot in &slots[slots.partition_point(|p| p.addr < t.addr)..] {
+        for slot in &slots[slots.partition_point(|p| p.address < t.addr)..] {
             let w = u64::from(slot.width);
-            if slot.addr != expect || slot.addr + w > end {
+            if slot.address != expect || slot.address + w > end {
                 break;
             }
             let Some(target) = slot.target else { break };
@@ -262,7 +262,7 @@ pub fn find(
             let n = own.len();
             own.extend(other);
             found.push(Slot {
-                offset: slot.addr - t.addr,
+                offset: slot.address - t.addr,
                 target,
                 names: own,
                 own: n,
@@ -329,7 +329,7 @@ pub fn rtti_tables(image: &AnyImage<'_>, slots: &[PointerSlot]) -> Vec<RttiTable
             continue;
         };
         out.push(RttiTable {
-            addr: slot.addr + u64::from(slot.width),
+            addr: slot.address + u64::from(slot.width),
             name,
         });
     }
@@ -442,7 +442,7 @@ impl Program<'_> {
             })
             .collect();
         let mut slots = self.image.pointer_slots();
-        slots.sort_by_key(|p| p.addr);
+        slots.sort_by_key(|p| p.address);
         let rtti = rtti_tables(&self.image, &slots);
         Ok(find(symbols, &slots, &sections, &rtti))
     }
@@ -470,7 +470,7 @@ mod tests {
 
     fn slot(addr: u64, target: u64) -> PointerSlot {
         PointerSlot {
-            addr,
+            address: addr,
             width: 8,
             target: Some(target),
         }

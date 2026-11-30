@@ -28,7 +28,7 @@ pub struct DebugMapSymbol<'d> {
     /// Its (mangled) name.
     pub name: &'d [u8],
     /// Its address in the image.
-    pub addr: u64,
+    pub address: u64,
     /// Its size, for a function.
     pub size: Option<u64>,
 }
@@ -73,7 +73,7 @@ impl<'d> crate::ImageFile<'d> {
                         function = Some(o.symbols.len());
                         o.symbols.push(DebugMapSymbol {
                             name: s.name,
-                            addr: s.n_value,
+                            address: s.n_value,
                             size: None,
                         });
                     }
@@ -99,7 +99,7 @@ impl<'d> crate::ImageFile<'d> {
                     }
                     o.symbols.push(DebugMapSymbol {
                         name: s.name,
-                        addr,
+                        address: addr,
                         size: None,
                     });
                 }

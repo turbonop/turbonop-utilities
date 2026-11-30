@@ -35,7 +35,7 @@ fn read_only<'d>(image: &turbonop_image::AnyImage<'d>) -> Vec<(u64, &'d [u8])> {
         })
         .filter_map(|s| {
             let len = s.file_size.min(s.vm_size);
-            Some((s.addr, image.bytes_at(s.addr, len)?))
+            Some((s.address, image.bytes_at(s.address, len)?))
         })
         .collect()
 }

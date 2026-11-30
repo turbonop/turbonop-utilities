@@ -1490,7 +1490,7 @@ impl<'d> Dumper<'d> {
                 data: bytes,
                 kind,
                 endian: image.endian(),
-                address: s.addr.wrapping_add(image.image_base()),
+                address: s.address.wrapping_add(image.image_base()),
                 address_size: image.arch().pointer_size().unwrap_or(8),
                 text_base: None,
                 data_base: None,

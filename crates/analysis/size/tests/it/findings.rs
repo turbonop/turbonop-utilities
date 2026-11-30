@@ -74,7 +74,7 @@ fn duplicate_data_matches_sizebench() {
             .sections()
             .iter()
             .filter(|s| s.flags.contains(turbonop_image::SectionFlags::WRITE))
-            .filter_map(|s| Some((s.addr, s.end()?)))
+            .filter_map(|s| Some((s.address, s.end()?)))
             .collect();
         let wanted: turbonop_hash::Set<(u64, u32)> = syms
             .iter()

@@ -106,8 +106,8 @@ pub trait ImageView<'data> {
     /// show it: a PE image's at its preferred base (a virtual address); a
     /// WebAssembly module's data at its address in linear memory (its
     /// code's offsets as they are); others' as they are.
-    fn shown_address(&self, addr: u64) -> u64 {
-        addr.wrapping_add(self.image_base())
+    fn shown_address(&self, address: u64) -> u64 {
+        address.wrapping_add(self.image_base())
     }
 
     /// What a pointer's value, as the program holds it, is less the
@@ -118,15 +118,15 @@ pub trait ImageView<'data> {
         self.image_base()
     }
 
-    /// `len` bytes of file data at `addr`. They must all be present in the
+    /// `len` bytes of file data at `address`. They must all be present in the
     /// file, in one section: memory-only (zero-fill) bytes have no file
     /// data, and objects' sections are where they're laid out.
-    fn bytes_at(&self, addr: u64, len: u64) -> Option<&'data [u8]>;
+    fn bytes_at(&self, address: u64, len: u64) -> Option<&'data [u8]>;
 
-    /// Where in the file the byte at `addr` is, if the file holds it: by
+    /// Where in the file the byte at `address` is, if the file holds it: by
     /// an image's segments (a PE image's headers too), by an object's
     /// sections as laid out.
-    fn address_to_offset(&self, addr: u64) -> Option<u64>;
+    fn address_to_offset(&self, address: u64) -> Option<u64>;
 
     /// Where it starts running, if it says: a PE image's
     /// `AddressOfEntryPoint` (a DLL's `DllMain` caller), an ELF file's
@@ -151,7 +151,7 @@ pub trait ImageView<'data> {
     /// its first loaded byte goes, and past its last. The start is what a
     /// `module+offset` address counts from. An object's is from 0 to past
     /// its last section, as its sections are laid out (see
-    /// [`Section::addr`]): its offsets are its addresses. `None` for
+    /// [`Section::address`]): its offsets are its addresses. `None` for
     /// images that load nothing.
     fn extent(&self) -> Option<(u64, u64)>;
 
@@ -245,7 +245,7 @@ pub struct Segment<'data> {
     /// an ELF segment's is empty.
     pub name: &'data [u8],
     /// Its address.
-    pub addr: u64,
+    pub address: u64,
     /// Its size in memory.
     pub vm_size: u64,
     /// Where its file data starts.
@@ -422,7 +422,7 @@ pub struct UnwindTable<'data> {
     /// What it is.
     pub kind: UnwindKind,
     /// Its address.
-    pub addr: u64,
+    pub address: u64,
     /// Its contents (a PE exception directory's: its entries, as the
     /// directory sizes them; empty if they aren't all in the file).
     pub data: &'data [u8],

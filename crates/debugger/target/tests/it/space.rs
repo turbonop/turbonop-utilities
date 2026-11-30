@@ -38,7 +38,7 @@ fn check_slots(image: &AnyImage<'_>, loaded: &LoadedImage<'_>) -> (usize, usize)
     let bias = loaded.bias();
     let le = image.endian() == turbonop_core::Endian::Little;
     for s in image.pointer_slots() {
-        let at = s.addr.wrapping_add(bias);
+        let at = s.address.wrapping_add(bias);
         let mut buf = vec![0u8; usize::from(s.width)];
         let n = loaded.read_at(at, &mut buf);
         match s.target {
@@ -60,13 +60,13 @@ fn check_slots(image: &AnyImage<'_>, loaded: &LoadedImage<'_>) -> (usize, usize)
                 } else {
                     want
                 };
-                assert_eq!(value, want, "slot {:#x}", s.addr);
+                assert_eq!(value, want, "slot {:#x}", s.address);
                 known += 1;
             }
             // (A slot in memory the file doesn't back.)
             Some(_) => {}
             None => {
-                assert_eq!(n, 0, "unknown slot {:#x} read", s.addr);
+                assert_eq!(n, 0, "unknown slot {:#x} read", s.address);
                 unknown += 1;
             }
         }

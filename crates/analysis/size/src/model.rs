@@ -138,11 +138,11 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
         .filter(|(s, _)| {
             s.vm_size > 0
                 && !s.flags.contains(SectionFlags::NOT_LOADED)
-                && (linked || s.addr != 0 || (wasm && s.flags.contains(SectionFlags::CODE)))
+                && (linked || s.address != 0 || (wasm && s.flags.contains(SectionFlags::CODE)))
         })
         .map(|(s, name)| Section {
             name,
-            addr: s.addr,
+            addr: s.address,
             size: Size::new(s.file_size.min(s.vm_size), s.vm_size),
             vm_padding: 0,
             characteristics: s.raw_flags,

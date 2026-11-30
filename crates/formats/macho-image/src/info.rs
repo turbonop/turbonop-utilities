@@ -77,7 +77,7 @@ impl<'d> crate::ImageFile<'d> {
         let Some(data) = self.linkedit(LoadCommandType::FUNCTION_STARTS) else {
             return out;
         };
-        let mut addr = self.base_address();
+        let mut addr = self.image_base();
         let mut at = 0usize;
         while at < data.len() && out.len() < MAX {
             // (At most eleven bytes.)

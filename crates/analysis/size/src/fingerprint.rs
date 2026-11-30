@@ -63,7 +63,7 @@ fn imports(image: &AnyImage<'_>) -> rustc_hash::FxHashMap<u64, String> {
     image
         .import_slots()
         .into_iter()
-        .map(|s| (s.addr, s.qualified_name()))
+        .map(|s| (s.address, s.qualified_name()))
         .collect()
 }
 
@@ -102,7 +102,7 @@ pub fn build(image: &AnyImage<'_>, model: &Model, x: &Xref, mode: Mode) -> Finge
     let pointers: Vec<(u64, u32, u64)> = image
         .pointer_slots()
         .into_iter()
-        .filter_map(|p| Some((p.addr, u32::from(p.width), p.target?)))
+        .filter_map(|p| Some((p.address, u32::from(p.width), p.target?)))
         .collect();
     // A node's file bytes (what its section has in the file of it).
     let bytes = |start: u64, end: u64| -> &[u8] {

@@ -317,7 +317,7 @@ fn macho_folded(image: &turbonop_image::AnyImage<'_>) -> bool {
         if s.kind != SymbolKind::Function || s.source != SymbolSource::SymbolTable {
             continue;
         }
-        match at.entry(s.addr) {
+        match at.entry(s.address) {
             std::collections::hash_map::Entry::Occupied(e) if *e.get() != s.name => return true,
             std::collections::hash_map::Entry::Occupied(_) => {}
             std::collections::hash_map::Entry::Vacant(e) => {
@@ -750,7 +750,7 @@ fn macho_chained(m: &turbonop_macho_image::ImageFile<'_>, out: &mut Vec<Recommen
     if fixups.is_empty()
         || fixups
             .iter()
-            .any(|f| f.addr % u64::from(f.width.max(1)) != 0)
+            .any(|f| f.address % u64::from(f.width.max(1)) != 0)
     {
         return;
     }
@@ -808,7 +808,7 @@ pub fn chained_fixups_size(
     for s in segments {
         let has = fixups
             .iter()
-            .any(|f| f.addr >= s.vmaddr && f.addr - s.vmaddr < s.vmsize);
+            .any(|f| f.address >= s.vmaddr && f.address - s.vmaddr < s.vmsize);
         if has {
             let pages = s.vmsize.div_ceil(page.max(1));
             size += align8(22 + 2 * pages);

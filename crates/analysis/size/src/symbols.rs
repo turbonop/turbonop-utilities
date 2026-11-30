@@ -465,8 +465,8 @@ fn with_image_symbols(
             continue;
         };
         if !matches!(s.kind, ImageKind::Function | ImageKind::Data)
-            || overlaps(s.addr, s.addr + size)
-            || !seen.insert(s.addr)
+            || overlaps(s.address, s.address + size)
+            || !seen.insert(s.address)
         {
             continue;
         }
@@ -474,12 +474,16 @@ fn with_image_symbols(
         let file = model
             .sections
             .iter()
-            .find(|sec| s.addr >= sec.addr && s.addr < sec.addr + sec.size.vm.max(sec.size.file))
+            .find(|sec| {
+                s.address >= sec.addr && s.address < sec.addr + sec.size.vm.max(sec.size.file)
+            })
             .map_or(0, |sec| {
-                (sec.addr + sec.size.file).saturating_sub(s.addr).min(size)
+                (sec.addr + sec.size.file)
+                    .saturating_sub(s.address)
+                    .min(size)
             });
         extra.push(Symbol {
-            addr: s.addr,
+            addr: s.address,
             size: Size { file, vm: size },
             kind: SymbolKind::Public,
             folded: false,

@@ -30,7 +30,7 @@
 //! virtual addresses for ELF and Mach-O, and offsets into the code
 //! section's contents for WebAssembly (as DWARF has them). COFF and ELF
 //! objects have no address space: their sections are laid out as a linker
-//! would (see [`Section::addr`]). Mach-O objects lay their sections out in
+//! would (see [`Section::address`]). Mach-O objects lay their sections out in
 //! one.
 //!
 //! A universal (fat) Mach-O file holds several images: [`AnyImage::parse`]
@@ -187,7 +187,7 @@ pub enum DebugId<'data> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PointerSlot {
     /// Where the slot is.
-    pub addr: u64,
+    pub address: u64,
     /// Its width in bytes.
     pub width: u8,
     /// The address it holds, if known.
@@ -437,20 +437,20 @@ impl<'data> ImageView<'data> for AnyImage<'data> {
         dispatch!(self, v => v.image_base())
     }
 
-    fn shown_address(&self, addr: u64) -> u64 {
-        dispatch!(self, v => v.shown_address(addr))
+    fn shown_address(&self, address: u64) -> u64 {
+        dispatch!(self, v => v.shown_address(address))
     }
 
     fn pointer_base(&self) -> u64 {
         dispatch!(self, v => v.pointer_base())
     }
 
-    fn bytes_at(&self, addr: u64, len: u64) -> Option<&'data [u8]> {
-        dispatch!(self, v => v.bytes_at(addr, len))
+    fn bytes_at(&self, address: u64, len: u64) -> Option<&'data [u8]> {
+        dispatch!(self, v => v.bytes_at(address, len))
     }
 
-    fn address_to_offset(&self, addr: u64) -> Option<u64> {
-        dispatch!(self, v => v.address_to_offset(addr))
+    fn address_to_offset(&self, address: u64) -> Option<u64> {
+        dispatch!(self, v => v.address_to_offset(address))
     }
 
     fn entry(&self) -> Option<u64> {

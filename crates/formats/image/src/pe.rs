@@ -147,7 +147,7 @@ impl<'data> ImageView<'data> for PeImage<'data> {
             let mut out = Vec::with_capacity(self.sections().len() + 1);
             out.push(Segment {
                 name: b"",
-                addr: 0,
+                address: 0,
                 vm_size: headers,
                 file_offset: 0,
                 file_size: headers,
@@ -163,7 +163,7 @@ impl<'data> ImageView<'data> for PeImage<'data> {
                 };
                 out.push(Segment {
                     name: s.name,
-                    addr: s.addr,
+                    address: s.address,
                     vm_size: s.vm_size,
                     file_offset: s.file_offset,
                     file_size,
@@ -250,7 +250,7 @@ impl<'data> ImageView<'data> for PeImage<'data> {
         // (A PE image's imports are bound without relocations: its import
         // address tables.)
         out.extend(self.import_slots().into_iter().map(|s| PointerSlot {
-            addr: s.addr,
+            address: s.address,
             width: s.width,
             target: None,
         }));
@@ -277,7 +277,7 @@ impl<'data> ImageView<'data> for PeImage<'data> {
                 let (at, size) = (dir.virtual_address.get(), dir.size.get());
                 out.push(UnwindTable {
                     kind: UnwindKind::Pdata,
-                    addr: u64::from(at),
+                    address: u64::from(at),
                     data: self.file.bytes_at_rva(Rva(at), size).unwrap_or_default(),
                 });
             }
@@ -450,7 +450,7 @@ fn section<'data>(
         index,
         name: coff.section_name(h),
         segment: b"",
-        addr,
+        address: addr,
         vm_size,
         file_offset: u64::from(h.pointer_to_raw_data.get()),
         file_size,
@@ -584,7 +584,7 @@ fn pointer_slots(pe: &ImageFile<'_>) -> Vec<PointerSlot> {
                 va.checked_sub(base)
             });
             Some(PointerSlot {
-                addr: at,
+                address: at,
                 width,
                 target,
             })

@@ -166,7 +166,7 @@ fn elf_sections_are_readobjs() {
             // less the null section.)
             assert_eq!(Some(s.index + 1), l.index, "{what}");
             assert_eq!(String::from_utf8_lossy(s.name), l.name, "{what}");
-            assert_eq!(s.addr, address, "{what}");
+            assert_eq!(s.address, address, "{what}");
             assert_eq!(s.file_offset, l.offset, "{what}");
             let nobits = l.kind.starts_with("SHT_NOBITS");
             assert_eq!(s.file_size, if nobits { 0 } else { l.size }, "{what}");
@@ -191,7 +191,7 @@ fn elf_sections_are_readobjs() {
             assert_eq!(s.flags.contains(SectionFlags::ZERO_FILL), nobits, "{what}");
             // What the file says is there, is there.
             if alloc && !nobits && l.size > 0 && !object {
-                let bytes = image.bytes_at(s.addr, l.size).expect(&what);
+                let bytes = image.bytes_at(s.address, l.size).expect(&what);
                 let at = l.offset as usize;
                 assert_eq!(bytes, &data[at..at + l.size as usize], "{what}");
             }
@@ -230,7 +230,7 @@ fn macho_sections_are_readobjs() {
             let what = format!("{name} {}", l.name);
             assert_eq!(Some(s.index), l.index, "{what}");
             assert_eq!(String::from_utf8_lossy(s.name), l.name, "{what}");
-            assert_eq!((s.addr, s.vm_size), (l.address, l.size), "{what}");
+            assert_eq!((s.address, s.vm_size), (l.address, l.size), "{what}");
             assert_eq!(s.file_offset, l.offset, "{what}");
             let zero = l.kind.contains("ZeroFill");
             assert_eq!(s.flags.contains(SectionFlags::ZERO_FILL), zero, "{what}");
@@ -238,7 +238,7 @@ fn macho_sections_are_readobjs() {
             let code = l.flags.iter().any(|f| f.ends_with("Instructions"));
             assert_eq!(s.flags.contains(SectionFlags::CODE), code, "{what}");
             if !zero && l.size > 0 {
-                let bytes = image.bytes_at(s.addr, l.size).expect(&what);
+                let bytes = image.bytes_at(s.address, l.size).expect(&what);
                 let at = l.offset as usize;
                 assert_eq!(bytes, &data[at..at + l.size as usize], "{what}");
             }
@@ -267,7 +267,7 @@ fn wasm_sections_are_readobjs() {
     assert!(all.len() > listed.len());
     let (sections, segments) = all.split_at(listed.len());
     for s in segments {
-        assert!(s.addr >= turbonop_image::WASM_MEMORY, "{s:?}");
+        assert!(s.address >= turbonop_image::WASM_MEMORY, "{s:?}");
         assert!(s.flags.contains(SectionFlags::DATA), "{s:?}");
     }
     for (s, l) in sections.iter().zip(&listed) {
@@ -284,7 +284,7 @@ fn wasm_sections_are_readobjs() {
         let code = l.kind.starts_with("CODE");
         assert_eq!(s.flags.contains(SectionFlags::CODE), code, "{l:?}");
         // Only code has addresses: offsets into the code section.
-        assert_eq!(s.addr, 0);
+        assert_eq!(s.address, 0);
         assert_eq!(s.vm_size, if code { l.size } else { 0 }, "{l:?}");
         if code {
             let at = l.offset as usize;
@@ -470,7 +470,7 @@ fn mips_pointer_slots() {
         let image = AnyImage::parse(&data).unwrap();
         let slots = image.pointer_slots();
         assert!(slots.iter().all(|s| s.width == width), "{name}");
-        let at = |addr: u64| slots.iter().find(|s| s.addr == addr);
+        let at = |addr: u64| slots.iter().find(|s| s.address == addr);
         let relocations = listed_relocations(&text);
         assert_eq!(relocations.len(), 9, "{name}");
         let elf = image.elf().unwrap();
@@ -532,7 +532,7 @@ fn elf_pointer_slots() {
             .map(|(a, _)| a)
             .collect();
         assert_eq!(
-            slots.iter().map(|s| s.addr).collect::<Vec<_>>(),
+            slots.iter().map(|s| s.address).collect::<Vec<_>>(),
             want,
             "{name}"
         );
@@ -610,7 +610,7 @@ fn pointer_slots_of_other_files() {
     let imports = image.import_slots();
     assert!(!imports.is_empty());
     for s in &slots {
-        let import = imports.iter().any(|i| i.addr == s.addr);
+        let import = imports.iter().any(|i| i.address == s.address);
         assert!(
             if import {
                 s.target.is_none()
@@ -686,7 +686,7 @@ fn android_packed_relocations() {
         let slots: Vec<(u64, u64)> = image
             .pointer_slots()
             .iter()
-            .map(|s| (s.addr, s.target.unwrap()))
+            .map(|s| (s.address, s.target.unwrap()))
             .collect();
         assert_eq!(slots, want, "{name}");
     }

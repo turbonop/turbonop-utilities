@@ -145,8 +145,8 @@ pub(crate) fn summarize(
         .filter(|s| s.vm_size > 0)
         .map(|s| {
             (
-                s.addr,
-                s.addr + s.vm_size,
+                s.address,
+                s.address + s.vm_size,
                 String::from_utf8_lossy(s.name).into_owned(),
             )
         })

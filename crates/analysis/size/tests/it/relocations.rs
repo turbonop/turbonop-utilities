@@ -86,7 +86,7 @@ fn pe_base_relocations() {
     let end = image
         .sections()
         .iter()
-        .map(|s| s.addr + s.vm_size)
+        .map(|s| s.address + s.vm_size)
         .max()
         .unwrap();
     assert!(r.list.iter().all(|x| x.target.is_some_and(|t| t < end)));

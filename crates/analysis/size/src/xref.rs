@@ -681,7 +681,7 @@ fn attach_exception_data(b: &mut Builder, image: &turbonop_image::AnyImage<'_>) 
         .sections()
         .iter()
         .filter(|s| s.name == b".gcc_except_table" || s.name == b"__gcc_except_tab")
-        .map(|s| (s.addr, s.addr + s.vm_size))
+        .map(|s| (s.address, s.address + s.vm_size))
         .collect();
     let mut lsdas: Vec<u64> = frames.iter().filter_map(|f| f.lsda).collect();
     lsdas.sort_unstable();
@@ -841,7 +841,7 @@ fn common(
     };
     let mut nodes = symbol_nodes(symbols, &executable);
     let slots = image.pointer_slots();
-    unlabeled_data(&mut nodes, slots.iter().map(|s| s.addr), model);
+    unlabeled_data(&mut nodes, slots.iter().map(|s| s.address), model);
     let (mut b, infos) = builder(nodes);
     b.mode(crate::disasm::code_mode(image));
     got_entries(&mut b, image, model, &slots);
@@ -872,7 +872,7 @@ fn common(
     b.code_all(arch, &code, &literal);
     for s in &slots {
         if let Some(to) = s.target {
-            pointer_edge(&mut b, s.addr, to);
+            pointer_edge(&mut b, s.address, to);
         }
     }
     (b, infos, slots)
@@ -894,7 +894,7 @@ fn got_entries(
     let big = image.endian() == turbonop_core::Endian::Big;
     let relocated: rustc_hash::FxHashMap<u64, u64> = slots
         .iter()
-        .filter_map(|s| Some((s.addr, s.target?)))
+        .filter_map(|s| Some((s.address, s.target?)))
         .collect();
     // (32-bit PowerPC's PIC code's entries are `.got2`'s.)
     for s in model
@@ -934,11 +934,11 @@ fn file_bytes_in<'d>(
 ) -> &'d [u8] {
     let Some(s) = sections
         .iter()
-        .find(|s| s.file_size > 0 && start >= s.addr && start - s.addr < s.file_size)
+        .find(|s| s.file_size > 0 && start >= s.address && start - s.address < s.file_size)
     else {
         return &[];
     };
-    let len = len.min(s.file_size - (start - s.addr));
+    let len = len.min(s.file_size - (start - s.address));
     image.bytes_at(start, len).unwrap_or(&[])
 }
 
@@ -1108,8 +1108,8 @@ pub fn macho(
                 roots.push((n, Root::Kept(why.clone())));
             }
             if s.sectname.starts_with(b"__objc_") {
-                let i = slots.partition_point(|p| p.addr < start);
-                for p in slots[i..].iter().take_while(|p| p.addr < end) {
+                let i = slots.partition_point(|p| p.address < start);
+                for p in slots[i..].iter().take_while(|p| p.address < end) {
                     if let Some(n) = p.target.and_then(|t| b.node_at(t)) {
                         roots.push((n, Root::Kept(why.clone())));
                     }
@@ -1301,8 +1301,8 @@ pub fn wasm(
     for s in image.symbols() {
         if s.kind == turbonop_image::SymbolKind::Data
             && s.source == turbonop_image::SymbolSource::Exported
-            && let Some(n) = b.node_at(s.addr)
-            && b.nodes()[n as usize].start == s.addr
+            && let Some(n) = b.node_at(s.address)
+            && b.nodes()[n as usize].start == s.address
         {
             roots.push((
                 n,

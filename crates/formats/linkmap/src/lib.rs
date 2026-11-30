@@ -412,7 +412,7 @@ mod unix_tests {
         let m = parse(&fixture("elf.map")).unwrap();
         assert_eq!(m.linker, Linker::Lld);
         let text = m.sections.iter().find(|s| s.name == ".text").unwrap();
-        assert_eq!((text.addr, text.size), (0x201160, 0x3a));
+        assert_eq!((text.address, text.size), (0x201160, 0x3a));
         let p: Vec<(&str, &str, u64)> = m
             .pieces
             .iter()
@@ -425,7 +425,7 @@ mod unix_tests {
         );
         let s = m.symbols.iter().find(|s| s.name == "used_helper").unwrap();
         assert_eq!(
-            (s.addr, s.file.map(|f| m.files[f].as_str())),
+            (s.address, s.file.map(|f| m.files[f].as_str())),
             (0x201190, Some("lib.a(used.o)"))
         );
         assert_eq!(split_member("lib.a(used.o)"), (Some("lib.a"), "used.o"));
@@ -439,7 +439,7 @@ mod unix_tests {
         assert_eq!(m.files, ["linker synthesized", "main.o", "lib.a(used.o)"]);
         let s = m.symbols.iter().find(|s| s.name == "_used_helper").unwrap();
         assert_eq!(
-            (s.addr, s.size, s.file),
+            (s.address, s.size, s.file),
             (0x1_0000_0354, Some(0xc), Some(2))
         );
         assert_eq!(
@@ -475,11 +475,11 @@ Address  Size     Align Out     In      Symbol
             m.sections,
             [OutputSection {
                 name: ".text".into(),
-                addr: 0x201000,
+                address: 0x201000,
                 size: 0x15
             }]
         );
-        assert_eq!((m.pieces[0].addr, m.pieces[0].size), (0x201000, 0xe));
+        assert_eq!((m.pieces[0].address, m.pieces[0].size), (0x201000, 0xe));
         assert_eq!(m.files, ["test.o"]);
         assert_eq!(m.symbols.len(), 2);
         // (Not a continued literal: that would drop the lines' indents.)
@@ -500,13 +500,13 @@ Address  Size     Align Out     In      Symbol
             m.sections,
             [OutputSection {
                 name: ".data".into(),
-                addr: 0x400,
+                address: 0x400,
                 size: 0x20
             }]
         );
         let piece = |i: usize| {
             let p: &crate::unix::Piece = &m.pieces[i];
-            (p.name.as_str(), p.addr, p.size, p.offset)
+            (p.name.as_str(), p.address, p.size, p.offset)
         };
         assert_eq!(piece(0), (".text", 0, 0x10, Some(0xe)));
         assert_eq!(piece(1), (".data.table", 0x400, 0x20, Some(0x40)));
@@ -556,7 +556,7 @@ OUTPUT(a.out elf64-x86-64)
                     p.section.as_str(),
                     p.name.as_str(),
                     m.files[p.file].as_str(),
-                    p.addr,
+                    p.address,
                     p.size,
                 )
             })
@@ -625,7 +625,7 @@ Memory map
                     p.section.as_str(),
                     p.name.as_str(),
                     m.files[p.file].as_str(),
-                    p.addr,
+                    p.address,
                     p.size,
                 )
             })

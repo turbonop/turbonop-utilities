@@ -31,7 +31,8 @@ folded before 2026-11-28, `turbolib<n>.obj`):
 
 It exits with 1 if the links differ.
 
-`link` runs one link both ways, with /VERBOSE (link.exe) or /verbose
+`link` runs one link both ways, with /VERBOSE:LIB (link.exe: /VERBOSE's
+library searches alone, which is all `compare` reads) or /verbose
 (lld-link): the command (words, or one @response file) as the build ran it,
 in --cwd (default: here). Each argument naming a .lib that <a lib dir> has
 (by file name, the build's own path or any other) names <a lib dir>'s copy
@@ -281,7 +282,9 @@ def below_normal():
 def link_both(linker, words, cwd, a_libs, b_libs, out_dir, fast, timeout):
     """Links `words` against both sets of libraries; the comparison."""
     lld = "lld" in os.path.basename(linker).lower()
-    verbose = "/verbose" if lld else "/VERBOSE"
+    # (/VERBOSE:LIB is what loading is: the libraries searched, each
+    # symbol found, what referred to it, and the member loaded.)
+    verbose = "/verbose" if lld else "/VERBOSE:LIB"
     result = {}
     loads = []
     for side, libs in (("a", a_libs), ("b", b_libs)):

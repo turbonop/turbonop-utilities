@@ -3021,5 +3021,8 @@ fn section_symbol(name: &[u8], id: SectionId, def: SectionDefinition) -> Symbol<
 #[path = "rewrite_loose_tests.rs"]
 mod loose_tests;
 #[cfg(test)]
+#[path = "rewrite_sections_tests.rs"]
+mod sections_tests;
+#[cfg(test)]
 #[path = "rewrite_tests.rs"]
 mod tests;

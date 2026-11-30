@@ -63,9 +63,9 @@ pub fn image_hash(pe: &ImageFile<'_>, h: Hash) -> Option<Vec<u8>> {
     let data = pe.data();
     let len = data.len() as u64;
     let (checksum, entry) =
-        pe.checksum_and_directory_offsets(turbonop_pe_image::consts::directory::SECURITY);
+        pe.checksum_and_directory_offsets(turbonop_pe_image::directory::SECURITY);
     let (start, size) = pe
-        .data_directory(turbonop_pe_image::consts::directory::SECURITY)
+        .data_directory(turbonop_pe_image::directory::SECURITY)
         .map_or((len, 0), |d| {
             (u64::from(d.virtual_address.get()), u64::from(d.size.get()))
         });

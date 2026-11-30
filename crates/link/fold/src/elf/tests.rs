@@ -37,7 +37,7 @@ fn reloc(o: &Object<'_>, offset: u64, kind: u32, symbol: u32, addend: i64) -> Re
         info: u64::from(kind),
         addend,
     };
-    o.set_reloc_symbol(&mut r, SymbolId(symbol));
+    o.set_relocation_symbol(&mut r, SymbolId(symbol));
     r
 }
 
@@ -70,7 +70,7 @@ fn member(own: &'static [u8], other: bool, side_effects: bool) -> Vec<u8> {
     ident[6] = 1;
     let header = Header {
         ident,
-        kind: turbonop_elf::FileKind::Relocatable,
+        kind: turbonop_elf::FileType::Relocatable,
         machine: turbonop_elf::Machine::X86_64,
         version: 1,
         entry: 0,
@@ -469,14 +469,16 @@ fn identical_copies_fold() {
         .unwrap();
     let (text, _) = bytes_of(&synth, b".text._Z1fv");
     assert_eq!(
-        synth.reloc_symbol(relocations_for(&synth, text)[0]).index(),
+        synth
+            .relocation_symbol(relocations_for(&synth, text)[0])
+            .index(),
         ext
     );
     let (eh, b) = bytes_of(&synth, b".eh_frame");
     assert_eq!(eh_frame::records(b, false).unwrap().len(), 2);
     let rs = relocations_for(&synth, eh);
     assert_eq!(rs.len(), 1);
-    let target = &synth.symbols()[synth.reloc_symbol(rs[0]).index()];
+    let target = &synth.symbols()[synth.relocation_symbol(rs[0]).index()];
     assert_eq!((target.kind().0, target.shndx as usize), (3, text));
     assert!(
         synth
@@ -557,7 +559,7 @@ fn member_fg(with_f: bool, g: &'static [u8]) -> Vec<u8> {
     ident[6] = 1;
     let header = Header {
         ident,
-        kind: turbonop_elf::FileKind::Relocatable,
+        kind: turbonop_elf::FileType::Relocatable,
         machine: turbonop_elf::Machine::X86_64,
         version: 1,
         entry: 0,

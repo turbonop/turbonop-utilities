@@ -82,4 +82,4 @@ pub use object::{
     Style, Symbol, SymbolId, WeakExternal,
 };
 pub use object_file::{OBJECT_BASE, ObjectFile};
-pub use write::{Skeleton, parts as skeleton_parts};
+pub use write::{Skeleton, skeleton_parts};

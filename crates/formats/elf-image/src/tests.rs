@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use super::*;
 use turbonop_core::{Endian, ErrorKind};
 use turbonop_elf::{
-    Class, CompressionType, FileKind, Machine, PN_XNUM, SectionType, SegmentType, SymbolBinding,
+    Class, CompressionType, FileType, Machine, PN_XNUM, SectionType, SegmentType, SymbolBinding,
     SymbolType, SymbolVisibility, identification, note_type, section_flags, section_index,
     segment_flags, symbol_info,
 };
@@ -45,7 +45,7 @@ fn sec(name: &'static [u8], kind: SectionType, data: Vec<u8>) -> S {
 struct Builder {
     class: Class,
     endian: Endian,
-    kind: FileKind,
+    kind: FileType,
     sections: Vec<S>,
     /// (type, flags, offset, vaddr, filesz, memsz)
     segments: Vec<(SegmentType, u32, u64, u64, u64, u64)>,
@@ -56,7 +56,7 @@ impl Builder {
         Self {
             class,
             endian,
-            kind: FileKind::Executable,
+            kind: FileType::Executable,
             sections: Vec::new(),
             segments: Vec::new(),
         }
@@ -122,7 +122,7 @@ impl Builder {
             identification::ELFDATA2MSB
         });
         out.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        self.put(&mut out, u64::from(self.kind.file_type()), 2);
+        self.put(&mut out, u64::from(self.kind.value()), 2);
         self.put(&mut out, u64::from(Machine::X86_64.0), 2);
         self.put(&mut out, 1, 4);
         self.put(&mut out, 0x1000, w);
@@ -319,7 +319,7 @@ fn parses_every_class_and_byte_order() {
         assert_eq!(elf.class(), class);
         assert_eq!(elf.endian(), endian);
         let h = elf.header();
-        assert_eq!(h.kind, FileKind::Executable, "{ctx:?}");
+        assert_eq!(h.kind, FileType::Executable, "{ctx:?}");
         assert_eq!(h.machine, Machine::X86_64);
         assert_eq!(h.entry, 0x1000);
         assert_eq!(h.shnum, 9);

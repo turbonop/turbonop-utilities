@@ -6,7 +6,7 @@ use turbonop_core::Rva;
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::exports::ExportTarget;
 use turbonop_pe_image::imports::ImportName;
-use turbonop_pe_image::reloc::base_reloc;
+use turbonop_pe_image::relocation::base_relocation_type;
 
 fn lossy(b: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(b)
@@ -195,18 +195,18 @@ pub fn exports(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> {
 
 fn reloc_name(kind: u8) -> Option<&'static str> {
     Some(match kind {
-        base_reloc::ABSOLUTE => "ABS",
-        base_reloc::HIGH => "HIGH",
-        base_reloc::LOW => "LOW",
-        base_reloc::HIGHLOW => "HIGHLOW",
-        base_reloc::HIGHADJ => "HIGHADJ",
-        base_reloc::DIR64 => "DIR64",
+        base_relocation_type::ABSOLUTE => "ABS",
+        base_relocation_type::HIGH => "HIGH",
+        base_relocation_type::LOW => "LOW",
+        base_relocation_type::HIGHLOW => "HIGHLOW",
+        base_relocation_type::HIGHADJ => "HIGHADJ",
+        base_relocation_type::DIR64 => "DIR64",
         _ => return None,
     })
 }
 
 pub fn relocations(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> {
-    let Some(dir) = file.data_directory(turbonop_pe_image::consts::directory::BASERELOC) else {
+    let Some(dir) = file.data_directory(turbonop_pe_image::directory::BASERELOC) else {
         return Ok(());
     };
     let rva = dir.virtual_address.get();
@@ -219,7 +219,7 @@ pub fn relocations(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> 
         })
         .map_or(0, |i| i + 1);
     writeln!(out, "\nBASE RELOCATIONS #{section:X}")?;
-    for block in file.base_reloc_blocks() {
+    for block in file.base_relocation_blocks() {
         writeln!(
             out,
             "{:8X} RVA, {:8X} SizeOfBlock",
@@ -238,13 +238,13 @@ pub fn relocations(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> 
             let (name, value) = match reloc_name(kind) {
                 Some(name) => {
                     let value = match kind {
-                        base_reloc::DIR64 => read(8)
+                        base_relocation_type::DIR64 => read(8)
                             .map(|b| format!("{:016X}", u64::from_le_bytes(b.try_into().unwrap()))),
-                        base_reloc::HIGHLOW => read(4)
+                        base_relocation_type::HIGHLOW => read(4)
                             .map(|b| format!("{:08X}", u32::from_le_bytes(b.try_into().unwrap()))),
-                        base_reloc::HIGH | base_reloc::LOW => read(2)
+                        base_relocation_type::HIGH | base_relocation_type::LOW => read(2)
                             .map(|b| format!("{:04X}", u16::from_le_bytes(b.try_into().unwrap()))),
-                        base_reloc::HIGHADJ => {
+                        base_relocation_type::HIGHADJ => {
                             // The next entry holds the low half of the
                             // adjusted value.
                             let low = entries.get(i).map_or(0, |v| v.get());

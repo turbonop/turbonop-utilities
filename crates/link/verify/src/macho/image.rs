@@ -255,13 +255,13 @@ impl<'a> Image<'a> {
         for o in mach.debug_map() {
             let short = o.path.rsplit(|&c| c == b'/').next().unwrap_or(o.path);
             for s in o.symbols {
-                object_of.entry(s.addr).or_insert(short);
+                object_of.entry(s.address).or_insert(short);
             }
         }
         // LSDAs by the function their unwind information is for.
         let unwind = mach
             .unwind_info()
-            .map(|u| u.functions(mach.base_address()))
+            .map(|u| u.functions(mach.image_base()))
             .unwrap_or_default();
         let mut lsda_of: BTreeMap<u64, u64> = BTreeMap::new();
         for e in &unwind {
@@ -273,14 +273,14 @@ impl<'a> Image<'a> {
         if let Some(eh) = sections
             .iter()
             .find(|s| s.seg == b"__TEXT" && s.name == b"__eh_frame")
-            && let Some(ptrs) = turbonop_macho_object::ehframe::pointers(
+            && let Some(ptrs) = turbonop_macho_object::eh_frame::pointers(
                 eh.data,
                 true,
                 turbonop_core::Endian::Little,
             )
         {
-            use turbonop_macho_object::ehframe::PointerKind;
-            let target = |p: &turbonop_macho_object::ehframe::Pointer| -> Option<u64> {
+            use turbonop_macho_object::eh_frame::PointerKind;
+            let target = |p: &turbonop_macho_object::eh_frame::Pointer| -> Option<u64> {
                 let n = usize::from(p.size);
                 let v = le(eh.data, p.offset, n)?;
                 let v = if n < 8 {
@@ -503,7 +503,7 @@ impl<'a> Image<'a> {
                 }
             };
             fixes.push(Fix {
-                addr: f.addr,
+                addr: f.address,
                 width: f.width,
                 rebase,
                 bind,
@@ -893,7 +893,7 @@ fn unwind(img: &Image<'_>) -> BTreeMap<String, String> {
     // Each function's: the entry at or below its start (entries are runs
     // of functions with one encoding, as the layout puts them together).
     let personalities: Vec<u32> = u.personalities().collect();
-    let mut entries = u.functions(img.mach.base_address());
+    let mut entries = u.functions(img.mach.image_base());
     entries.sort_by_key(|e| e.address);
     for (key, addr, _, code) in &img.regions {
         if !code {
@@ -951,7 +951,7 @@ fn canonical_fde(img: &Image<'_>, eh: &Sect<'_>, off: usize) -> String {
     };
     let cie = (off + 4).wrapping_sub(back as usize);
     let cie_len = le(d, cie, 4).unwrap_or(0) as usize;
-    let ptrs = turbonop_macho_object::ehframe::pointers(d, true, turbonop_core::Endian::Little)
+    let ptrs = turbonop_macho_object::eh_frame::pointers(d, true, turbonop_core::Endian::Little)
         .unwrap_or_default();
     let mut rec = d.get(off..end).unwrap_or(&[]).to_vec();
     let mut cie_bytes = d.get(cie..cie + 4 + cie_len).unwrap_or(&[]).to_vec();
@@ -984,7 +984,7 @@ fn canonical_fde(img: &Image<'_>, eh: &Sect<'_>, off: usize) -> String {
                 v
             };
             // (The FDE's range and the personality's GOT entry.)
-            if p.kind != turbonop_macho_object::ehframe::PointerKind::PcBegin {
+            if p.kind != turbonop_macho_object::eh_frame::PointerKind::PcBegin {
                 named.push(img.render_of(t));
             }
             x.fill(0);

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::layout::{Layout, Part, PartKind};
-use turbonop_image::Image;
+use turbonop_image::AnyImage;
 use turbonop_mmap::Mmap;
 
 pub const USAGE: &str = "\
@@ -180,7 +180,7 @@ pub(crate) fn with_layouts<R>(
     let data = Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
     // An image (but a PDB, or a file of DWARF given as one): its debug
     // information, found.
-    let image = Image::parse_with(&data, slice).is_ok()
+    let image = AnyImage::parse_with(&data, slice).is_ok()
         && (pdb.is_some() || turbonop_pdb::check(&data).is_err());
     if image {
         drop(data);

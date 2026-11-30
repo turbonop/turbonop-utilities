@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use serde_json::{Value, json};
 use turbonop_debuginfo::{DebugInfo, Frame, Locator};
-use turbonop_image::{Image, ImageSymbol, ImageView};
+use turbonop_image::{AnyImage, ImageSymbol, ImageView};
 use turbonop_mmap::Mmap;
 
 pub const USAGE: &str = "\
@@ -158,7 +158,7 @@ impl Opened {
 struct Module<'a> {
     /// Its file name.
     name: String,
-    image: Image<'a>,
+    image: AnyImage<'a>,
     /// Its extent in memory (as its tools have addresses), if it has one.
     extent: Option<(u64, u64)>,
     /// Where it was loaded.
@@ -315,7 +315,7 @@ fn with_modules<R>(
         .collect();
     let mut modules = Vec::with_capacity(opened.len());
     for ((x, d), (path, base)) in opened.iter().zip(&debug).zip(&o.images) {
-        let image = Image::parse_with(x.data(), slice).map_err(|e| format!("{path}: {e}"))?;
+        let image = AnyImage::parse_with(x.data(), slice).map_err(|e| format!("{path}: {e}"))?;
         let name = Path::new(path)
             .file_name()
             .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
@@ -422,27 +422,27 @@ impl Shown {
 fn image_symbol(m: &mut Module<'_>, addr: u64) -> Option<Frame> {
     let image = &m.image;
     let symbols = m.symbols.get_or_insert_with(|| image.symbols());
-    let i = symbols.partition_point(|s| s.addr <= addr);
+    let i = symbols.partition_point(|s| s.address <= addr);
     let s = symbols.get(i.checked_sub(1)?)?;
     let within = match s.size {
-        Some(n) => addr - s.addr < n,
+        Some(n) => addr - s.address < n,
         None => {
             let sections = image.sections();
             let section = |a: u64| {
                 sections
                     .iter()
-                    .position(|x| x.vm_size > 0 && a >= x.addr && a - x.addr < x.vm_size)
+                    .position(|x| x.vm_size > 0 && a >= x.address && a - x.address < x.vm_size)
             };
-            let next = symbols.get(i).map(|n| n.addr);
+            let next = symbols.get(i).map(|n| n.address);
             section(addr).is_some()
-                && section(addr) == section(s.addr)
+                && section(addr) == section(s.address)
                 && next.is_none_or(|n| addr < n)
         }
     };
     within.then(|| Frame {
         function: String::from_utf8_lossy(s.name).into_owned(),
         decorated: true,
-        start: Some(s.addr),
+        start: Some(s.address),
         ..Frame::default()
     })
 }

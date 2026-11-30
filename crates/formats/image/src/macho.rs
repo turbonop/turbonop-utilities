@@ -5,15 +5,15 @@ use alloc::vec::Vec;
 use std::sync::OnceLock;
 
 use turbonop_core::Endian;
-use turbonop_macho::{FileType, LoadCommandType, MachO, SectionType, section_flags, vm_protection};
+use turbonop_macho::{LoadCommandType, MachO, SectionType, section_flags, vm_protection};
 use turbonop_macho_image::ImageFile;
 use turbonop_macho_object::ObjectFile;
 
 use crate::view::{CodeId, Export, ExportTarget, InitializerList, Library, LibraryKind};
 use crate::view::{Mapping, Segment, UnwindKind, UnwindTable};
 use crate::{
-    Arch, DebugId, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, Kind, PointerSlot, Section,
-    SectionFlags,
+    Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, PointerSlot,
+    Section, SectionFlags,
 };
 
 /// A (thin) Mach-O image's view (an executable's, a dylib's, a bundle's, a
@@ -76,7 +76,7 @@ impl<'data> ImageView<'data> for MachOImage<'data> {
         Format::MachO
     }
 
-    fn kind(&self) -> Kind {
+    fn kind(&self) -> FileType {
         kind(self.file.macho())
     }
 
@@ -121,7 +121,7 @@ impl<'data> ImageView<'data> for MachOImage<'data> {
     }
 
     fn entry(&self) -> Option<u64> {
-        if self.kind() != Kind::Linked {
+        if self.kind() != FileType::Linked {
             return None;
         }
         crate::common::entry_point(self.file.entry()?, self.arch())
@@ -146,7 +146,7 @@ impl<'data> ImageView<'data> for MachOImage<'data> {
                     }
                     Segment {
                         name: s.name,
-                        addr: s.vmaddr,
+                        address: s.vmaddr,
                         vm_size: s.vmsize,
                         file_offset: s.fileoff,
                         file_size: s.filesize.min(s.vmsize),
@@ -272,8 +272,8 @@ impl<'data> ImageView<'data> for MachOObject<'data> {
         Format::MachO
     }
 
-    fn kind(&self) -> Kind {
-        Kind::Object
+    fn kind(&self) -> FileType {
+        FileType::Object
     }
 
     fn arch(&self) -> Arch {
@@ -385,12 +385,12 @@ fn unwind_tables<'data, V: ImageView<'data>>(view: &V) -> Vec<UnwindTable<'data>
     out
 }
 
-pub(crate) fn kind(m: &MachO<'_>) -> Kind {
+pub(crate) fn kind(m: &MachO<'_>) -> FileType {
     match m.header().filetype {
-        FileType::OBJECT => Kind::Object,
-        FileType::CORE => Kind::Dump,
-        FileType::DSYM => Kind::Debug,
-        _ => Kind::Linked,
+        turbonop_macho::FileType::OBJECT => FileType::Object,
+        turbonop_macho::FileType::CORE => FileType::Dump,
+        turbonop_macho::FileType::DSYM => FileType::Debug,
+        _ => FileType::Linked,
     }
 }
 
@@ -465,7 +465,7 @@ pub(crate) fn sections<'data>(m: &MachO<'data>) -> Vec<Section<'data>> {
                 name: s.sectname,
                 // (The section's own: an object's one segment has no name.)
                 segment: s.segname,
-                addr: s.addr,
+                address: s.addr,
                 vm_size: s.size,
                 file_offset: u64::from(s.offset),
                 file_size,
@@ -484,7 +484,7 @@ fn pointer_slots(m: &ImageFile<'_>) -> Vec<PointerSlot> {
     m.fixups()
         .into_iter()
         .map(|f| PointerSlot {
-            addr: f.addr,
+            address: f.address,
             width: f.width,
             target: match f.kind {
                 turbonop_macho_image::FixupKind::Rebase { target } => Some(target),

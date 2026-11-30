@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use serde_json::Value;
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 
 /// An object from members, in order.
 fn object<K: Into<String>>(members: impl IntoIterator<Item = (K, Value)>) -> Value {
@@ -74,12 +74,12 @@ impl Loaded {
         slice: turbonop_macho::SliceChoice,
     ) -> Result<Self, String> {
         let map = Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let image = Image::parse_with(&map, slice).ok();
+        let image = AnyImage::parse_with(&map, slice).ok();
         let object = image
             .as_ref()
-            .is_none_or(|i| i.kind() != turbonop_image::Kind::Linked);
+            .is_none_or(|i| i.kind() != turbonop_image::FileType::Linked);
         let pe = image.as_ref().is_some_and(|i| i.coff().is_some());
-        let format = image.as_ref().map(Image::format);
+        let format = image.as_ref().map(AnyImage::format);
         Ok(Self {
             path: path.to_path_buf(),
             map,
@@ -476,10 +476,10 @@ impl Server {
             // Without debug information: what the image's structure shows,
             // as `hexcavator recommend` gives it.
             let image =
-                Image::parse_with(&loaded.map, slice).map_err(|e| format!("recommend: {e}"))?;
+                AnyImage::parse_with(&loaded.map, slice).map_err(|e| format!("recommend: {e}"))?;
             crate::recommend::structural_only(&image)
         };
-        let image = Image::parse_with(&loaded.map, slice).map_err(|e| e.to_string())?;
+        let image = AnyImage::parse_with(&loaded.map, slice).map_err(|e| e.to_string())?;
         crate::recommend::with_exports(&mut r, &image, &loaded.path, &importers);
         crate::recommend::with_libraries(&mut r, &image, &loaded.path, slice);
         let structured =

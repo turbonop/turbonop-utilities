@@ -124,7 +124,7 @@ use turbonop_macho::{
 };
 use turbonop_macho_object::{
     Command, Contents, Header, Object, Relocation, Section, SectionId, Segment, Symbol, SymbolId,
-    name_field, reloc,
+    name_field, relocation,
 };
 
 use crate::hash::H128;
@@ -701,7 +701,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         let is_lsda = Some(si) == ls;
         let debug = s.segment_name() == b"__DWARF";
         let units_here = unit_section(s);
-        for fx in reloc::fixups(cputype, &s.relocations) {
+        for fx in relocation::fixups(cputype, &s.relocations) {
             let first = s.relocations[fx.start];
             let place = u64::from(first.address);
             if is_unwind && place % UNWIND_ENTRY >= 16 {
@@ -776,11 +776,11 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                 if let Some(l) = lsda_owner {
                     lsda_bad[l] = true;
                 }
-                if !reloc::names_section(cputype, &r) {
+                if !relocation::names_section(cputype, &r) {
                     continue;
                 }
                 let Some(addr) =
-                    turbonop_macho_object::reloc::local_address(cputype, endian, s, ri)
+                    turbonop_macho_object::relocation::local_address(cputype, endian, s, ri)
                 else {
                     opaque.insert(r.symbolnum as usize - 1);
                     continue;
@@ -855,7 +855,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                             Some((l, y.n_value.wrapping_sub(base).wrapping_add(addend)))
                         })
                     } else {
-                        turbonop_macho_object::reloc::local_address(cputype, endian, s, ri)
+                        turbonop_macho_object::relocation::local_address(cputype, endian, s, ri)
                             .and_then(|a| {
                                 let lsec = ls?;
                                 if r.symbolnum as usize != lsec + 1 {
@@ -890,7 +890,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         let s = sections[ei];
         let bytes = s.bytes().unwrap_or(&[]);
         let records = crate::elf::eh_frame::records(bytes, false);
-        let ptrs = turbonop_macho_object::ehframe::pointers(bytes, true, endian);
+        let ptrs = turbonop_macho_object::eh_frame::pointers(bytes, true, endian);
         match (records, ptrs) {
             (Some(records), Some(ptrs)) => {
                 // Relocations by record.
@@ -900,7 +900,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     let k = records.partition_point(|x| x.start <= a).saturating_sub(1);
                     rels_of.entry(k).or_default().push(ri);
                 }
-                let mut by_record: BTreeMap<usize, Vec<&turbonop_macho_object::ehframe::Pointer>> =
+                let mut by_record: BTreeMap<usize, Vec<&turbonop_macho_object::eh_frame::Pointer>> =
                     BTreeMap::new();
                 for ptr in &ptrs {
                     by_record.entry(ptr.record.0).or_default().push(ptr);
@@ -910,7 +910,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     let fields = by_record.get(&rec.start).cloned().unwrap_or_default();
                     let Some(pc) = fields
                         .iter()
-                        .find(|f| f.kind == turbonop_macho_object::ehframe::PointerKind::PcBegin)
+                        .find(|f| f.kind == turbonop_macho_object::eh_frame::PointerKind::PcBegin)
                     else {
                         continue;
                     };
@@ -938,7 +938,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                         continue;
                     };
                     let target = match pc.encoding & 0x70 {
-                        turbonop_macho_object::ehframe::DW_EH_PE_PCREL => {
+                        turbonop_macho_object::eh_frame::DW_EH_PE_PCREL => {
                             s.addr.wrapping_add(at).wrapping_add(v as u64)
                         }
                         0 => v as u64,
@@ -955,7 +955,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     let Some(t) = unit_at(ts, toff) else { continue };
                     let len = le(bytes, at + u64::from(pc.size), pc.size).unwrap_or(u64::MAX);
                     let u = units[t].main();
-                    if pc.encoding & 0x70 != turbonop_macho_object::ehframe::DW_EH_PE_PCREL
+                    if pc.encoding & 0x70 != turbonop_macho_object::eh_frame::DW_EH_PE_PCREL
                         || pc.encoding & 0x80 != 0
                         || toff.checked_add(len).is_none_or(|e| e > u.range.end)
                     {
@@ -973,7 +973,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     let mut lsda = None;
                     if let Some(lp) = fields
                         .iter()
-                        .find(|f| f.kind == turbonop_macho_object::ehframe::PointerKind::Lsda)
+                        .find(|f| f.kind == turbonop_macho_object::eh_frame::PointerKind::Lsda)
                     {
                         let at = lp.offset as u64;
                         let v = eh_value(bytes, at, lp.size, lp.encoding).unwrap_or(0);
@@ -986,7 +986,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                         match found {
                             Some((a, off))
                                 if lp.encoding & 0x70
-                                    == turbonop_macho_object::ehframe::DW_EH_PE_PCREL
+                                    == turbonop_macho_object::eh_frame::DW_EH_PE_PCREL
                                     && lp.encoding & 0x80 == 0 =>
                             {
                                 lsda_users[a].insert(t);
@@ -2427,8 +2427,8 @@ fn rewrite_giver(
         for (ri, r) in s.relocations.iter().enumerate() {
             let hit = if r.external {
                 gone_syms.contains(&r.symbolnum) && !o.symbols[r.symbolnum as usize].is_external()
-            } else if reloc::names_section(cputype, r) {
-                reloc::local_address(cputype, endian, s, ri)
+            } else if relocation::names_section(cputype, r) {
+                relocation::local_address(cputype, endian, s, ri)
                     .is_some_and(|a| in_gone(r.symbolnum as usize - 1, a))
             } else {
                 false
@@ -2441,7 +2441,7 @@ fn rewrite_giver(
             continue;
         }
         // (Whole fixups.)
-        let fx = reloc::fixups(cputype, &s.relocations);
+        let fx = relocation::fixups(cputype, &s.relocations);
         let mut all = BTreeSet::new();
         for f in fx {
             if f.clone().any(|i| drop.contains(&i)) {

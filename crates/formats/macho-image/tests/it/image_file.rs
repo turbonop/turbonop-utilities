@@ -42,7 +42,7 @@ fn preferred_addresses_map_to_the_file() {
             .iter()
             .find(|s| s.name == b"__TEXT")
             .unwrap();
-        assert_eq!(image.base_address(), text.vmaddr, "{name}");
+        assert_eq!(image.image_base(), text.vmaddr, "{name}");
         assert_eq!(image.address_to_offset(text.vmaddr), Some(0), "{name}");
         // Every section with bytes in the file: at its offset.
         for s in image

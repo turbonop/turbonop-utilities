@@ -4,7 +4,7 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use turbonop_elf::{
-    FileKind, Machine, SectionType, endian_from_identification, identification, section_index,
+    FileType, Machine, SectionType, endian_from_identification, identification, section_index,
 };
 
 use turbonop_core::{Error, ErrorKind, Result};
@@ -138,7 +138,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
     };
     let mut ident = [0u8; 16];
     ident.copy_from_slice(&data[..16]);
-    let kind = FileKind::from_type(f.u16(16).ok_or(bad("header"))?);
+    let kind = FileType::from_value(f.u16(16).ok_or(bad("header"))?);
     let machine = Machine(f.u16(18).ok_or(bad("header"))?);
     let version = f.u32(20).ok_or(bad("header"))?;
     let entry = f.word(24).ok_or(bad("header"))?;

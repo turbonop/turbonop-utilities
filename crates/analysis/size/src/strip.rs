@@ -31,7 +31,7 @@ use turbonop_archive::{Archive, MemberKind};
 use turbonop_coff::Coff;
 use turbonop_coff_object::ObjectFile;
 use turbonop_elf::Elf;
-use turbonop_elf::{FileKind, SectionType, SymbolType, section_flags};
+use turbonop_elf::{SectionType, SymbolType, section_flags};
 use turbonop_macho::MachO;
 use turbonop_macho::{FileType, nlist};
 use turbonop_pe_image::ImageFile;
@@ -157,7 +157,7 @@ fn elf_debug_name(name: &[u8]) -> bool {
 /// What stripping removes of the ELF file `e`, at `offset` in the input.
 fn elf(e: &Elf<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
     let sections = e.sections();
-    let object = e.header().kind == FileKind::Relocatable;
+    let object = e.header().kind == turbonop_elf::FileType::Relocatable;
     let shstrndx = e.header().shstrndx as usize;
     let kept_anyway =
         |s: &turbonop_elf::Section<'_>| s.flags & section_flags::ALLOC != 0 || !s.has_file_data();

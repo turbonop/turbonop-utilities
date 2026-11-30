@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use turbonop_coff::Machine;
 use turbonop_pe_image::CodeView;
 use turbonop_pe_image::ImageFile;
-use turbonop_pe_image::consts::debug_type;
+use turbonop_pe_image::debug_type;
 
 /// dumpbin's short name for each debug entry type.
 fn type_name(kind: u32) -> Option<&'static str> {

@@ -9,13 +9,13 @@
 
 use std::path::PathBuf;
 
-use turbonop_image::Image;
+use turbonop_image::AnyImage;
 
 use crate::search::Reject;
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted};
 
 /// Module `m`, as read.
-fn module<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<Image<'c>> {
+fn module<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<AnyImage<'c>> {
     ctx.loaded.get(m)?.as_ref()?.image()
 }
 
@@ -23,7 +23,7 @@ fn module<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<Image<'c>> {
 pub(crate) fn is_command(ctx: &Ctx<'_>, m: usize) -> bool {
     module(ctx, m)
         .as_ref()
-        .and_then(Image::wasm)
+        .and_then(AnyImage::wasm)
         .is_some_and(|w| w.exports().iter().any(|e| e.name == b"_start"))
 }
 
@@ -31,7 +31,7 @@ pub(crate) fn is_command(ctx: &Ctx<'_>, m: usize) -> bool {
 /// from, with what it imports), then its needed libraries.
 pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
     let image = module(ctx, m);
-    let Some(module) = image.as_ref().and_then(Image::wasm) else {
+    let Some(module) = image.as_ref().and_then(AnyImage::wasm) else {
         return Vec::new();
     };
     let mut out: Vec<Wanted> = Vec::new();

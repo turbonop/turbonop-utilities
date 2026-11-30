@@ -186,7 +186,7 @@ fn reads_dwarf_and_image_symbols() {
     ] {
         let image_path = mingw(name);
         let data = std::fs::read(&image_path).unwrap();
-        let image = turbonop_image::Image::parse(&data).unwrap();
+        let image = turbonop_image::AnyImage::parse(&data).unwrap();
         let found = path.find_debug(&image_path, &image).unwrap();
         assert_eq!(found, mingw(debug), "{name}");
         let debug_data = std::fs::read(&found).unwrap();
@@ -196,7 +196,7 @@ fn reads_dwarf_and_image_symbols() {
         assert!(table.line(0x1010).unwrap().0.ends_with("program.c"));
     }
     let data = std::fs::read(mingw("library.dll")).unwrap();
-    let image = turbonop_image::Image::parse(&data).unwrap();
+    let image = turbonop_image::AnyImage::parse(&data).unwrap();
     assert_eq!(path.find_debug(&mingw("library.dll"), &image), None);
     let table = FunctionTable::from_image(&image);
     let names: Vec<(u64, &str)> = table.iter().map(|(s, _, n)| (s, n)).collect();

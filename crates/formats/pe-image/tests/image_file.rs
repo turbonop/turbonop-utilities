@@ -5,7 +5,7 @@ use turbonop_global_alloc as _;
 use turbonop_coff::Machine;
 use turbonop_core::{ErrorKind, Rva, Va};
 use turbonop_pe_image::ImageFile;
-use turbonop_pe_image::consts::{debug_type, directory, magic};
+use turbonop_pe_image::{debug_type, directory, magic};
 
 /// A little-endian byte buffer that grows as fields are written.
 #[derive(Default)]

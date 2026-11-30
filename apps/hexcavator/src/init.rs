@@ -110,7 +110,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
 
 /// A function's name, place, and source line, as shown.
 struct Named<'x, 'data> {
-    image: &'x turbonop_image::Image<'data>,
+    image: &'x turbonop_image::AnyImage<'data>,
     x: &'x Xref,
     locator: turbonop_debuginfo::Locator<'x, 'data>,
     /// What the image's tools add to its addresses (a PE image's base).

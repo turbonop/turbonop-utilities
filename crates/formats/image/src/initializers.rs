@@ -59,7 +59,7 @@ pub fn relocated_words<'data, V: ImageView<'data> + ?Sized>(
     for i in 0..count {
         let at = start + i * w;
         let relocated = slots
-            .binary_search_by_key(&at, |p| p.addr)
+            .binary_search_by_key(&at, |p| p.address)
             .ok()
             .and_then(|i| slots[i].target);
         let word = usize::try_from(i)

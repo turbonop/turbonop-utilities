@@ -179,7 +179,7 @@ const SIZE_SOURCES: &str = "sections,segments,symbols,rawsymbols,fullsymbols,com
 
 /// The format-independent view: everything it reads.
 fn image(data: &[u8]) {
-    let Ok(image) = turbonop_image::Image::parse(data) else {
+    let Ok(image) = turbonop_image::AnyImage::parse(data) else {
         return;
     };
     let _ = (
@@ -192,8 +192,8 @@ fn image(data: &[u8]) {
     );
     for s in image.sections() {
         // Its start, its whole extent, and one past it.
-        let _ = image.bytes_at(s.addr, s.vm_size.min(1 << 20));
-        let _ = image.bytes_at(s.addr.saturating_add(s.vm_size), 1);
+        let _ = image.bytes_at(s.address, s.vm_size.min(1 << 20));
+        let _ = image.bytes_at(s.address.saturating_add(s.vm_size), 1);
     }
 }
 

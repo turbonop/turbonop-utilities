@@ -43,7 +43,7 @@
 //!
 //! # Provenance
 //!
-//! CREL's codec (`relocs::decode_crel`, `relocs::encode_crel`) follows
+//! CREL's codec (`relocation::decode_crel`, `relocation::encode_crel`) follows
 //! LLVM's `decodeCrel` (`llvm/Object/ELF.h`) and `encodeCrel`
 //! (`llvm/MC/MCELFExtras.h`), as of LLVM 24 (llvm-project
 //! `c74b358f44c3`) (Apache License 2.0 with LLVM Exceptions: see
@@ -65,7 +65,7 @@ pub mod edit;
 pub mod lto;
 mod object_file;
 mod read;
-mod relocs;
+mod relocation;
 mod view;
 mod write;
 
@@ -74,7 +74,7 @@ use alloc::vec::Vec;
 
 pub use edit::{EditError, Renumbering, SectionId, SymbolId};
 pub use object_file::{OBJECT_BASE, ObjectFile};
-pub use relocs::{
+pub use relocation::{
     CrelEntry, Form as RelocationForm, Iter as RelocationIter, Relocations, decode_crel,
     encode_crel,
 };
@@ -82,7 +82,7 @@ pub use turbonop_core::Endian;
 use turbonop_core::Result;
 pub use turbonop_elf::Class;
 use turbonop_elf::{
-    FileKind, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility,
+    FileType, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility,
     endian_from_identification, identification, section_index,
 };
 pub use write::Parts;
@@ -95,7 +95,7 @@ pub struct Header {
     /// version, padding).
     pub ident: [u8; 16],
     /// `e_type` (`ET_REL`, for an object).
-    pub kind: FileKind,
+    pub kind: FileType,
     /// `e_machine`.
     pub machine: Machine,
     /// `e_version`.
@@ -187,7 +187,7 @@ pub struct Relocation {
     /// `r_offset`.
     pub offset: u64,
     /// `r_info`, as the file holds it (read in its byte order): use
-    /// [`Object::reloc_symbol`] and [`Object::reloc_type`].
+    /// [`Object::relocation_symbol`] and [`Object::relocation_type`].
     pub info: u64,
     /// `r_addend` (`SHT_RELA` only).
     pub addend: i64,
@@ -309,7 +309,7 @@ impl<'a> Object<'a> {
     }
 
     /// A relocation's symbol (of a relocation or a reference to one).
-    pub fn reloc_symbol(&self, r: impl core::borrow::Borrow<Relocation>) -> SymbolId {
+    pub fn relocation_symbol(&self, r: impl core::borrow::Borrow<Relocation>) -> SymbolId {
         let r = r.borrow();
         SymbolId(match (self.class(), self.mips64(), self.endian()) {
             (Class::Elf32, ..) => (r.info >> 8) as u32 & 0x00FF_FFFF,
@@ -320,7 +320,7 @@ impl<'a> Object<'a> {
 
     /// A relocation's type (MIPS64's three, packed as `r_info`'s low 32
     /// bits hold them: the first in the low byte).
-    pub fn reloc_type(&self, r: impl core::borrow::Borrow<Relocation>) -> u32 {
+    pub fn relocation_type(&self, r: impl core::borrow::Borrow<Relocation>) -> u32 {
         let r = r.borrow();
         match (self.class(), self.mips64(), self.endian()) {
             (Class::Elf32, ..) => (r.info & 0xFF) as u32,
@@ -339,7 +339,7 @@ impl<'a> Object<'a> {
     }
 
     /// Gives a relocation another symbol, its type kept.
-    pub fn set_reloc_symbol(&self, r: &mut Relocation, symbol: SymbolId) {
+    pub fn set_relocation_symbol(&self, r: &mut Relocation, symbol: SymbolId) {
         let symbol = symbol.0;
         match (self.class(), self.mips64(), self.endian()) {
             (Class::Elf32, ..) => r.info = (r.info & 0xFF) | (u64::from(symbol) << 8),

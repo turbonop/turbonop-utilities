@@ -3,7 +3,7 @@
 use turbonop_core::{Rva, Va};
 
 use crate::ImageFile;
-use crate::consts::directory;
+use crate::directory;
 
 /// The TLS directory. Addresses are VAs, as stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

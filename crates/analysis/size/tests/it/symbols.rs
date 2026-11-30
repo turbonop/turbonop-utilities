@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_size::{pe, symbols};
 
 fn root() -> String {
@@ -294,7 +294,7 @@ fn compare_files(
 ) -> Vec<String> {
     let image_data = read(image_path);
     let pdb_data = read(pdb_path);
-    let image = Image::parse(&image_data).unwrap();
+    let image = AnyImage::parse(&image_data).unwrap();
     let debug = DebugInfo::parse(&pdb_data).unwrap();
     let model = pe::model(&image, &debug).unwrap();
     let ours = symbols::build(&image, &debug, &model).unwrap();
@@ -418,7 +418,7 @@ fn corrupted_exception_data_does_not_panic() {
         "PEParser.Tests.Dllarm32.dll",
     ] {
         let data = read(&format!("{}/bin/{name}", root()));
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         let pe = *image.pe().unwrap();
         // The .pdata and .xdata (in .rdata) file ranges.
         let ranges: Vec<(usize, usize)> = image
@@ -444,7 +444,7 @@ fn corrupted_exception_data_does_not_panic() {
             let at = start + usize::try_from((seed >> 8) % (end - start) as u64).unwrap();
             let original = copy[at];
             copy[at] = (seed >> 32).to_le_bytes()[0];
-            if let Ok(image) = Image::parse(&copy) {
+            if let Ok(image) = AnyImage::parse(&copy) {
                 let _ = turbonop_size::eh::symbols(image.pe().unwrap(), &Nothing);
             }
             if !seed.is_multiple_of(3) {
@@ -460,7 +460,7 @@ fn corrupted_exception_data_does_not_panic() {
 fn corrupted_imports_and_resources_do_not_panic() {
     for name in ["PEParser.Tests.Dllx64.dll", "PEParser.Tests.Dllx86.dll"] {
         let data = read(&format!("{}/bin/{name}", root()));
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         let pe = *image.pe().unwrap();
         assert!(
             !turbonop_size::pe_symbols::symbols(&pe).is_empty(),
@@ -488,7 +488,7 @@ fn corrupted_imports_and_resources_do_not_panic() {
             let at = start + usize::try_from((seed >> 8) % (end - start) as u64).unwrap();
             let original = copy[at];
             copy[at] = (seed >> 32).to_le_bytes()[0];
-            if let Ok(image) = Image::parse(&copy) {
+            if let Ok(image) = AnyImage::parse(&copy) {
                 let pe = image.pe().unwrap();
                 let _ = turbonop_size::pe_symbols::symbols(pe);
                 let _ = turbonop_size::rsrc::symbols(pe);

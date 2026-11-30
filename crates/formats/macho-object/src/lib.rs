@@ -54,13 +54,13 @@
 //! gives the sections LLVM's addresses (after an edit, the ones LLVM would
 //! have given them) and moves everything with them: symbols' values,
 //! scattered relocations' values, link-edit data, `__eh_frame`'s pointers,
-//! and the relocations' encoded addresses where [`reloc`] knows the
+//! and the relocations' encoded addresses where [`relocation`] knows the
 //! encoding (x86_64, arm64, arm64_32, i386; not arm's or PowerPC's
 //! instruction fields), listing the relocations it couldn't. What it
 //! can't see: an address in bytes with no relocation and outside
 //! `__eh_frame`, which LLVM doesn't write; a removed section's FDEs and
 //! indirect symbol entries, which stay (the caller removes them; see
-//! [`ehframe`]); and what an edit does to the code itself.
+//! [`eh_frame`]); and what an edit does to the code itself.
 //!
 //! [`Object::cut`] removes byte ranges from inside sections (atoms, for
 //! folding) by the same means: one map of old addresses to new ones moves
@@ -99,11 +99,11 @@ extern crate alloc;
 
 mod cut;
 pub mod edit;
-pub mod ehframe;
+pub mod eh_frame;
 pub mod linkedit;
 mod object_file;
 mod read;
-pub mod reloc;
+pub mod relocation;
 mod view;
 mod write;
 
@@ -169,7 +169,7 @@ pub struct Relocation {
     pub length: u8,
     /// Whether `symbolnum` is a symbol's (`r_extern`; plain entries only).
     pub external: bool,
-    /// Its type (`r_type`, 4 bits): see [`reloc`].
+    /// Its type (`r_type`, 4 bits): see [`relocation`].
     pub kind: u8,
     /// A scattered entry's `r_value`: the address it refers to.
     pub value: Option<u32>,
@@ -196,7 +196,7 @@ impl Relocation {
 
     /// Whether it is a plain, local entry (`r_extern` 0): its `symbolnum`
     /// is a section's ordinal, `R_ABS`, or, for some pairs' second entry,
-    /// something else ([`reloc::names_section`] tells which).
+    /// something else ([`relocation::names_section`] tells which).
     pub fn is_local(&self) -> bool {
         self.value.is_none() && !self.external
     }
@@ -503,9 +503,9 @@ pub struct Object<'a> {
 }
 
 /// A relocation whose encoded address [`Object::assign_addresses`] could
-/// not rewrite (an encoding [`reloc`] doesn't handle), though a section it
+/// not rewrite (an encoding [`relocation`] doesn't handle), though a section it
 /// involves moved; or an `__eh_frame` section whose records don't decode
-/// ([`ehframe::pointers`]), or hold a pointer of an encoding it doesn't
+/// ([`eh_frame::pointers`]), or hold a pointer of an encoding it doesn't
 /// move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unadjusted {
@@ -565,10 +565,10 @@ impl<'a> Object<'a> {
 
     /// The address local relocation `relocation` of section `section`
     /// encodes in the section's bytes, where the encoding is plain
-    /// ([`reloc::local_address`]).
+    /// ([`relocation::local_address`]).
     pub fn local_address(&self, section: SectionId, relocation: usize) -> Option<u64> {
         let s = self.section(section)?;
-        reloc::local_address(self.header.cputype, self.endian(), s, relocation)
+        relocation::local_address(self.header.cputype, self.endian(), s, relocation)
     }
 
     /// The section count.
@@ -716,7 +716,7 @@ impl<'a> Object<'a> {
     /// relocations' `r_value`s, data-in-code entries, optimization hints,
     /// the pointers in `__TEXT,__eh_frame` that no relocation covers, and
     /// the addresses relocations encode in the sections' bytes where
-    /// [`reloc`] knows the encoding. Returns the relocations whose bytes it
+    /// [`relocation`] knows the encoding. Returns the relocations whose bytes it
     /// couldn't rewrite though a section they involve moved (and any
     /// `__eh_frame` it couldn't decode); their bytes are as they were.
     pub fn assign_addresses(&mut self) -> Vec<Unadjusted> {
@@ -745,7 +745,7 @@ impl<'a> Object<'a> {
     /// bytes removed before it in its section, and every address moves
     /// with its section. That is relocations' places (`r_address`) and the
     /// addresses they encode (local relocations' targets, from
-    /// [`reloc`]'s encodings: for a PC-relative one, the move of the
+    /// [`relocation`]'s encodings: for a PC-relative one, the move of the
     /// target less that of the place), scattered relocations' `r_value`s,
     /// symbols' values, `__eh_frame`'s pointers no relocation covers,
     /// data-in-code entries and optimization hints (dropped if in a

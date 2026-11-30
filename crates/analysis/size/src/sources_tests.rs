@@ -115,7 +115,7 @@ fn coff_symbol_table() {
 #[test]
 fn sources_fall_back_to_the_base() {
     let data = image(true, &[0xCC; 0x30], &[]);
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let symbols = [Symbol {
         addr: u64::from(SECTION_RVA) + 0x10,
         size: crate::Size::new(0x10, 0x10),
@@ -198,7 +198,7 @@ fn data_the_code_refers_to_is_the_functions() {
     // 0x1017: ret.
     contents[23] = 0xC3;
     let data = image(true, &contents, &[]);
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let symbols = [Symbol {
         addr: u64::from(SECTION_RVA),
         size: crate::Size::new(0x18, 0x18),
@@ -237,7 +237,7 @@ fn referenced_data_stays_in_its_objects_contribution() {
     // 0x100E: ret.
     contents[14] = 0xC3;
     let data = image(true, &contents, &[]);
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let at = u64::from(SECTION_RVA);
     let symbols = [Symbol {
         addr: at,

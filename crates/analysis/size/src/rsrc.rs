@@ -333,7 +333,7 @@ impl Walker<'_, '_> {
 
 /// The range of the resource directory, if there is one.
 pub fn resource_range(pe: &ImageFile<'_>) -> Option<(u64, u64)> {
-    let d = pe.data_directory(turbonop_pe_image::consts::directory::RESOURCE)?;
+    let d = pe.data_directory(turbonop_pe_image::directory::RESOURCE)?;
     let start = u64::from(d.virtual_address.get());
     (start != 0).then(|| (start, start + u64::from(d.size.get())))
 }

@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use turbonop_core::{Rva, bytes_at};
 
 use crate::ImageFile;
-use crate::consts::directory;
+use crate::directory;
 
 /// The most entries any of these lists has.
 const MAX_ENTRIES: usize = 1 << 16;

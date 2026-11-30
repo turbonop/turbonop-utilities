@@ -141,13 +141,13 @@ fn dyld_info(p: &mut Printer<'_>, m: &MachO<'_>, image: Option<&ImageFile<'_>>) 
             _ => "<<unknown special ordinal>>".into(),
         }
     };
-    let rows: Vec<_> = fixups.iter().map(|f| (f, places(f.addr))).collect();
+    let rows: Vec<_> = fixups.iter().map(|f| (f, places(f.address))).collect();
     let (mut seg_w, mut sect_w, mut addr_w, mut addend_w, mut dylib_w) = (7, 7, 7, 6, 5);
     let mut auth_columns = false;
     for (f, (segment, section)) in &rows {
         seg_w = seg_w.max(segment.len());
         sect_w = sect_w.max(section.len());
-        addr_w = addr_w.max(hex_length(f.addr) + 2);
+        addr_w = addr_w.max(hex_length(f.address) + 2);
         if let FixupKind::Bind { symbol, addend, .. } = f.kind {
             addend_w = addend_w.max(hex_length(addend as u64) + 2);
             // (As llvm-objdump does: the symbol's length, not the
@@ -174,7 +174,7 @@ fn dyld_info(p: &mut Printer<'_>, m: &MachO<'_>, image: Option<&ImageFile<'_>>) 
     for (f, (segment, section)) in &rows {
         let mut line = format!(
             "{segment:seg_w$} {section:sect_w$} 0x{:aw$} 0x{:0pw$X} ",
-            format!("{:X}", f.addr),
+            format!("{:X}", f.address),
             f.value,
             aw = addr_w - 2,
             pw = pointer_w - 2,

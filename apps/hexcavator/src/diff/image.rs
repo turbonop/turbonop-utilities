@@ -719,13 +719,13 @@ fn exports(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
 fn relocations(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("relocations", "Base relocations", o.rows);
     let read = |s: &Side<'_>| -> Vec<(u32, u8)> {
-        s.pe.base_relocs()
+        s.pe.base_relocations()
             .filter(|r| r.kind != 0)
             .map(|r| (r.rva.0, r.kind))
             .collect()
     };
     let (ra, rb) = (read(a), read(b));
-    let blocks = |s: &Side<'_>| s.pe.base_reloc_blocks().count();
+    let blocks = |s: &Side<'_>| s.pe.base_relocation_blocks().count();
     if ra.len() != rb.len() || blocks(a) != blocks(b) {
         p.add(format!(
             "{} relocations in {} pages | {} in {}",

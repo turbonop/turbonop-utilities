@@ -430,8 +430,8 @@ impl Loaded {
     /// Its image (its headers read again: what is read of it is kept by
     /// its [`ModuleFile`]); `None` for a universal file's slice that isn't
     /// one.
-    pub fn image(&self) -> Option<turbonop_image::Image<'_>> {
-        turbonop_image::Image::parse(self.data()).ok()
+    pub fn image(&self) -> Option<turbonop_image::AnyImage<'_>> {
+        turbonop_image::AnyImage::parse(self.data()).ok()
     }
 }
 

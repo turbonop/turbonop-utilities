@@ -20,7 +20,7 @@ use turbonop_archive::unix::{
 };
 use turbonop_archive::{Fields, IndexSymbol};
 use turbonop_elf::Machine;
-use turbonop_object::{Binding, Definition, ObjectFormat, ObjectSymbol, SectionIndex, SymbolKind};
+use turbonop_object::{Binding, Definition, ObjectFormat, ObjectSymbol, SectionNumber, SymbolKind};
 
 const GNU: Archiver = Archiver::GnuAr;
 const LLVM: Archiver = Archiver::LlvmAr;
@@ -680,14 +680,14 @@ fn the_rules_on_the_view() {
     let extended = symbol(
         b"y",
         Binding::Global,
-        Definition::Section(SectionIndex(0xFFF2)),
+        Definition::Section(SectionNumber(0xFFF2)),
     );
     assert!(lists(GNU, ObjectFormat::Elf, &extended) && lists(LLVM, ObjectFormat::Elf, &extended));
     // An OS's or processor's binding: llvm-ar's, not GNU ar's.
     let other = symbol(
         b"z",
         Binding::Other(13),
-        Definition::Section(SectionIndex(1)),
+        Definition::Section(SectionNumber(1)),
     );
     assert!(!lists(GNU, ObjectFormat::Elf, &other) && lists(LLVM, ObjectFormat::Elf, &other));
     // Mach-O isn't an object to GNU ar.

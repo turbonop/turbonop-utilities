@@ -267,7 +267,7 @@ fn encode<'s>(
                 let addends = rs.crel_addends().unwrap_or(true);
                 let mut entries = Vec::with_capacity(rs.len());
                 for r in rs {
-                    if o.crel_info(o.reloc_symbol(r), o.reloc_type(r)) != Some(r.info)
+                    if o.crel_info(o.relocation_symbol(r), o.relocation_type(r)) != Some(r.info)
                         || (!addends && r.addend != 0)
                         || (class == Class::Elf32
                             && (u32::try_from(r.offset).is_err()
@@ -277,8 +277,8 @@ fn encode<'s>(
                     }
                     entries.push(crate::CrelEntry {
                         offset: r.offset,
-                        symbol: o.reloc_symbol(r).0,
-                        kind: o.reloc_type(r),
+                        symbol: o.relocation_symbol(r).0,
+                        kind: o.relocation_type(r),
                         addend: r.addend,
                     });
                 }
@@ -443,7 +443,7 @@ fn header_bytes(o: &Object<'_>, p: &Placement) -> Result<Vec<u8>> {
         endian,
     };
     h.bytes.extend_from_slice(&o.header.ident);
-    h.u16(o.header.kind.file_type());
+    h.u16(o.header.kind.value());
     h.u16(o.header.machine.0);
     h.u32(o.header.version);
     h.word(o.header.entry, "the entry point")?;

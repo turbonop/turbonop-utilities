@@ -26,8 +26,8 @@ use turbonop_hash::Map as HashMap;
 use turbonop_coff::section_characteristics as sc;
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_debuginfo::{Contribution, DebugInfo, Group as DebugGroup};
-use turbonop_image::{Arch, Image, ImageView};
-use turbonop_pe_image::consts::directory;
+use turbonop_image::{AnyImage, Arch, ImageView};
+use turbonop_pe_image::directory;
 use turbonop_pe_image::load_config::field;
 
 use crate::range::{self, Range};
@@ -106,7 +106,7 @@ impl std::fmt::Display for Unsupported {
 }
 
 /// Checks that `image` and `debug` can be analyzed together.
-pub fn check(image: &Image<'_>, debug: &DebugInfo<'_>) -> std::result::Result<(), Unsupported> {
+pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result<(), Unsupported> {
     let pe = image.pe().ok_or(Unsupported::PdbMismatch)?;
     if pe.data_directory(directory::COM_DESCRIPTOR).is_some() {
         return Err(Unsupported::Managed);
@@ -122,7 +122,7 @@ pub fn check(image: &Image<'_>, debug: &DebugInfo<'_>) -> std::result::Result<()
 }
 
 /// Reads the inputs for [`build`] from a PE image and its debug info.
-pub fn extract(image: &Image<'_>, debug: &DebugInfo<'_>) -> Result<PeInputs> {
+pub fn extract(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<PeInputs> {
     Ok(PeInputs {
         groups: debug.groups()?,
         compilands: debug.compilands()?,
@@ -133,7 +133,7 @@ pub fn extract(image: &Image<'_>, debug: &DebugInfo<'_>) -> Result<PeInputs> {
 
 /// The inputs the image alone gives: everything but groups, compilands,
 /// and contributions (which come from debug information or a map).
-pub fn extract_image(image: &Image<'_>) -> Result<PeInputs> {
+pub fn extract_image(image: &AnyImage<'_>) -> Result<PeInputs> {
     let pe = image
         .pe()
         .ok_or(Error::new(ErrorKind::Unsupported, 0, "not a PE image"))?;
@@ -650,7 +650,7 @@ pub fn build(inputs: &PeInputs) -> Model {
 }
 
 /// Reads and builds the model of `image` with `debug`.
-pub fn model(image: &Image<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
+pub fn model(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
     Ok(build(&extract(image, debug)?))
 }
 

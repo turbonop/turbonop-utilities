@@ -281,7 +281,7 @@ fn riscv_features(f: &Function<'_>) -> turbonop_riscv::Features {
 
 /// How an image's code is read: its byte order, and, for a MIPS ELF
 /// image, its flags.
-pub fn code_mode(image: &turbonop_image::Image<'_>) -> turbonop_code::Mode {
+pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_code::Mode {
     turbonop_code::Mode {
         big: image.endian() == turbonop_core::Endian::Big,
         mips_flags: image

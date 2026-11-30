@@ -53,7 +53,7 @@ impl AddrMap {
                 end = start.saturating_add(size).min(section_end.max(start));
             }
             if end > start {
-                pieces.push((start, end, to.addr));
+                pieces.push((start, end, to.address));
             }
         }
         pieces.sort_unstable();

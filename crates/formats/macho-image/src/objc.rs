@@ -58,7 +58,7 @@ pub struct Objc {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Class {
     /// Its address (its `class_t`).
-    pub addr: u64,
+    pub address: u64,
     pub name: String,
     /// Its superclass's name (an imported one's, by its symbol), if it
     /// has one.
@@ -116,7 +116,7 @@ pub struct Property {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Category {
     /// Its address (its `category_t`).
-    pub addr: u64,
+    pub address: u64,
     pub name: String,
     /// The class it extends, by name (an imported one's, by its symbol).
     pub class: Option<String>,
@@ -131,7 +131,7 @@ pub struct Category {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Protocol {
     /// Its address (its `protocol_t`).
-    pub addr: u64,
+    pub address: u64,
     pub name: String,
     /// The protocols it adopts, by name.
     pub protocols: Vec<String>,
@@ -435,7 +435,7 @@ impl<'d> Reader<'_, 'd> {
         let ro = self.ro(c)?;
         let p = |r: &Self, i: u64| r.ro_field(ro, i);
         let mut class = Class {
-            addr: c,
+            address: c,
             flags: self.u32(ro)?,
             swift: raw_data & 3 != 0,
             ..Class::default()
@@ -468,7 +468,7 @@ impl<'d> Reader<'_, 'd> {
         let p = |r: &Self, i: u64| r.pointer_field(at, i);
         let name = p(self, 0).addr();
         let mut cat = Category {
-            addr: at,
+            address: at,
             name: self.string(name),
             ..Category::default()
         };
@@ -494,7 +494,7 @@ impl<'d> Reader<'_, 'd> {
         let p = |r: &Self, i: u64| r.pointer_field(at, i);
         let name = p(self, 1).addr();
         let mut proto = Protocol {
-            addr: at,
+            address: at,
             name: self.string(name),
             ..Protocol::default()
         };
@@ -548,7 +548,7 @@ impl crate::ImageFile<'_> {
             fixups: self
                 .fixups()
                 .into_iter()
-                .map(|f| (f.addr, f.kind))
+                .map(|f| (f.address, f.kind))
                 .collect(),
             w: u64::from(self.pointer_width()),
             entries: 0,

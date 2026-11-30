@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use turbonop_image::{DebugId, Image, ImageView};
+use turbonop_image::{AnyImage, DebugId, ImageView};
 use turbonop_program::locate::{ImageKey, find_images, find_local, local_candidates};
 
 fn testdata(path: &str) -> PathBuf {
@@ -14,7 +14,7 @@ fn testdata(path: &str) -> PathBuf {
 
 fn pe_key(path: &Path) -> ImageKey {
     let data = std::fs::read(path).unwrap();
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let pe = image.pe().unwrap();
     ImageKey::Pe {
         name: path.file_name().unwrap().to_string_lossy().into_owned(),
@@ -63,7 +63,7 @@ fn pe_by_time_stamp_and_size() {
 fn elf_by_build_id() {
     let so = testdata("init/libinit-x86_64-linux-gnu.so");
     let data = std::fs::read(&so).unwrap();
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let id = image
         .debug_ids()
         .into_iter()

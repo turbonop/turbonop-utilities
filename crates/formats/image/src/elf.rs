@@ -7,8 +7,8 @@ use std::sync::OnceLock;
 use turbonop_core::Endian;
 use turbonop_elf::{AddressRelocation, Class, Elf};
 use turbonop_elf::{
-    DynamicTag, FileKind, Machine, SectionType, SegmentType, SymbolBinding, SymbolVisibility,
-    group_flags, relocation, section_flags, section_index, segment_flags,
+    DynamicTag, Machine, SectionType, SegmentType, SymbolBinding, SymbolVisibility, group_flags,
+    relocation, section_flags, section_index, segment_flags,
 };
 use turbonop_elf_image::ImageFile;
 use turbonop_elf_object::ObjectFile;
@@ -16,8 +16,8 @@ use turbonop_elf_object::ObjectFile;
 use crate::view::{CodeId, Export, ExportTarget, InitializerList, Library, LibraryKind};
 use crate::view::{Mapping, Segment, UnwindKind, UnwindTable};
 use crate::{
-    Arch, DebugId, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, Kind, PointerSlot, Section,
-    SectionFlags,
+    Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, PointerSlot,
+    Section, SectionFlags,
 };
 
 /// An ELF image's view (an executable's, a shared object's, a core
@@ -89,7 +89,7 @@ impl<'data> ImageView<'data> for ElfImage<'data> {
         Format::Elf
     }
 
-    fn kind(&self) -> Kind {
+    fn kind(&self) -> FileType {
         kind(self.file.elf())
     }
 
@@ -135,7 +135,7 @@ impl<'data> ImageView<'data> for ElfImage<'data> {
     }
 
     fn entry(&self) -> Option<u64> {
-        if self.kind() != Kind::Linked {
+        if self.kind() != FileType::Linked {
             return None;
         }
         crate::common::entry_point(self.file.header().entry, self.arch())
@@ -160,7 +160,7 @@ impl<'data> ImageView<'data> for ElfImage<'data> {
                     }
                     Segment {
                         name: b"",
-                        addr: s.vaddr,
+                        address: s.vaddr,
                         vm_size: s.memsz,
                         file_offset: s.offset,
                         file_size: s.filesz,
@@ -175,11 +175,11 @@ impl<'data> ImageView<'data> for ElfImage<'data> {
         let loads = self.segments();
         // The address the file's first byte is linked at: its first loaded
         // segment's, less that segment's offset.
-        let first = loads.iter().min_by_key(|s| s.addr)?;
-        let link = first.addr.wrapping_sub(first.file_offset);
+        let first = loads.iter().min_by_key(|s| s.address)?;
+        let link = first.address.wrapping_sub(first.file_offset);
         let end = loads
             .iter()
-            .fold(link, |end, s| end.max(s.addr.saturating_add(s.vm_size)));
+            .fold(link, |end, s| end.max(s.address.saturating_add(s.vm_size)));
         Some(Mapping {
             file_address: link,
             size: end - link,
@@ -268,8 +268,8 @@ impl<'data> ImageView<'data> for ElfObject<'data> {
         Format::Elf
     }
 
-    fn kind(&self) -> Kind {
-        Kind::Object
+    fn kind(&self) -> FileType {
+        FileType::Object
     }
 
     fn arch(&self) -> Arch {
@@ -412,14 +412,20 @@ fn exports<'data>(elf: &Elf<'data>) -> Vec<Export<'data>> {
         .collect()
 }
 
-pub(crate) fn kind(elf: &Elf<'_>) -> Kind {
+pub(crate) fn kind(elf: &Elf<'_>) -> FileType {
     match elf.header().kind {
-        FileKind::Relocatable => Kind::Object,
-        FileKind::Core => Kind::Dump,
-        FileKind::Executable | FileKind::SharedObject | FileKind::Other(_) if debug_only(elf) => {
-            Kind::Debug
+        turbonop_elf::FileType::Relocatable => FileType::Object,
+        turbonop_elf::FileType::Core => FileType::Dump,
+        turbonop_elf::FileType::Executable
+        | turbonop_elf::FileType::SharedObject
+        | turbonop_elf::FileType::Other(_)
+            if debug_only(elf) =>
+        {
+            FileType::Debug
         }
-        FileKind::Executable | FileKind::SharedObject | FileKind::Other(_) => Kind::Linked,
+        turbonop_elf::FileType::Executable
+        | turbonop_elf::FileType::SharedObject
+        | turbonop_elf::FileType::Other(_) => FileType::Linked,
     }
 }
 
@@ -497,7 +503,7 @@ pub(crate) fn sections<'data>(elf: &Elf<'data>, addresses: Option<&[u64]>) -> Ve
                 name: s.name,
                 segment: b"",
                 // (An object's, laid out as a linker would.)
-                addr: addresses
+                address: addresses
                     .and_then(|a| a.get(s.index).copied())
                     .unwrap_or(s.addr),
                 vm_size,
@@ -564,7 +570,7 @@ pub(crate) fn pointer_slots(image: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
         if s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR {
             for addr in image.relr(s) {
                 out.push(crate::PointerSlot {
-                    addr,
+                    address: addr,
                     width,
                     target: word(addr),
                 });
@@ -598,7 +604,7 @@ pub(crate) fn pointer_slots(image: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
                         .and_then(|sym| Some(sym.value.wrapping_add(addend?)))
                 };
                 out.push(crate::PointerSlot {
-                    addr: r.offset,
+                    address: r.offset,
                     width,
                     target,
                 });
@@ -616,7 +622,7 @@ pub(crate) fn pointer_slots(image: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
                     .map(|sym| sym.value.wrapping_add(r.addend.map_or(0, |a| a as u64))),
             };
             out.push(crate::PointerSlot {
-                addr: r.offset,
+                address: r.offset,
                 width,
                 target,
             });
@@ -624,7 +630,7 @@ pub(crate) fn pointer_slots(image: &ImageFile<'_>) -> Vec<crate::PointerSlot> {
     }
     if machine == Machine::MIPS {
         mips_got_slots(image, width, &word, &mut out);
-        out.sort_by_key(|s| s.addr);
+        out.sort_by_key(|s| s.address);
     }
     out
 }
@@ -661,7 +667,7 @@ fn mips_got_slots(
             continue;
         }
         out.push(crate::PointerSlot {
-            addr,
+            address: addr,
             width,
             target: value,
         });
@@ -688,7 +694,7 @@ fn mips_got_slots(
     {
         let index = local + (i as u64 - first);
         out.push(crate::PointerSlot {
-            addr: got + index * w,
+            address: got + index * w,
             width,
             target: (sym.shndx != section_index::UNDEF).then_some(sym.value),
         });

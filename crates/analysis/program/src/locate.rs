@@ -12,7 +12,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use turbonop_image::{CodeId, Image, ImageView};
+use turbonop_image::{AnyImage, CodeId, ImageView};
 use turbonop_mmap::Mmap;
 
 pub use crate::server::ImageKey;
@@ -60,7 +60,7 @@ impl ImageKey {
                 (m.uuid() == Some(*uuid)).then_some(start..end)
             });
         }
-        let image = Image::parse(data).ok()?;
+        let image = AnyImage::parse(data).ok()?;
         let all = 0..data.len();
         let same = match (self, image.code_id()?) {
             (

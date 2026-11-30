@@ -81,11 +81,11 @@ impl Relocations {
 }
 
 /// An image's relocations (none for an object, or a format without them).
-pub fn relocations(image: &turbonop_image::Image<'_>) -> Relocations {
+pub fn relocations(image: &turbonop_image::AnyImage<'_>) -> Relocations {
     let slots: FxHashMap<u64, Option<u64>> = image
         .pointer_slots()
         .into_iter()
-        .map(|p| (p.addr, p.target))
+        .map(|p| (p.address, p.target))
         .collect();
     let mut out = if let Some(elf) = image.elf() {
         elf_relocations(elf, image.elf_image(), &slots)
@@ -196,7 +196,7 @@ fn pe_relocations(
     base: u64,
     slots: &FxHashMap<u64, Option<u64>>,
 ) -> Relocations {
-    use turbonop_pe_image::reloc::base_reloc as kind;
+    use turbonop_pe_image::relocation::base_relocation_type as kind;
     let word: u8 = if pe.is_some_and(|pe| pe.optional_header().is_64()) {
         8
     } else {
@@ -208,11 +208,11 @@ fn pe_relocations(
     };
     // (The directory's bytes, padding and block headers among them.)
     let size = pe
-        .and_then(|pe| pe.data_directory(turbonop_pe_image::consts::directory::BASERELOC))
+        .and_then(|pe| pe.data_directory(turbonop_pe_image::directory::BASERELOC))
         .map_or(0, |d| u64::from(d.size.get()));
     for r in pe
         .into_iter()
-        .flat_map(turbonop_pe_image::ImageFile::base_relocs)
+        .flat_map(turbonop_pe_image::ImageFile::base_relocations)
     {
         let name = match r.kind {
             // (Padding: in the table's bytes, not a relocation.)
@@ -326,7 +326,7 @@ fn macho_relocations(
         };
         out.tables[table as usize].entries += 1;
         out.list.push(Relocation {
-            addr: f.addr,
+            addr: f.address,
             kind: kind.into(),
             table,
             target,
@@ -392,18 +392,18 @@ pub fn pointer_tables(
 }
 
 /// An image's own symbols, of any format (see
-/// [`turbonop_image::Image::symbols`]), as (start, end, name) by start,
+/// [`turbonop_image::AnyImage::symbols`]), as (start, end, name) by start,
 /// for where relocations are without debug information: each address's
 /// first name.
-pub fn image_symbols(image: &turbonop_image::Image<'_>) -> Vec<(u64, u64, String)> {
+pub fn image_symbols(image: &turbonop_image::AnyImage<'_>) -> Vec<(u64, u64, String)> {
     let mut out: Vec<(u64, u64, String)> = image
         .symbols()
         .into_iter()
         .filter_map(|s| {
             let size = s.size.filter(|&n| n > 0)?;
             Some((
-                s.addr,
-                s.addr + size,
+                s.address,
+                s.address + size,
                 String::from_utf8_lossy(s.name).into_owned(),
             ))
         })

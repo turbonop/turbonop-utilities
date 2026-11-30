@@ -13,7 +13,7 @@ use turbonop_hash::Map as HashMap;
 use turbonop_coff::section_characteristics as sc;
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_debuginfo::{Compiland, Contribution, Group as DebugGroup};
-use turbonop_image::Image;
+use turbonop_image::AnyImage;
 use turbonop_linkmap::{LinkMap, MapSource};
 
 use crate::pe::{PeInputs, extract_image};
@@ -46,7 +46,7 @@ fn compiland_of(source: &MapSource) -> (String, String) {
 
 /// The inputs to [`crate::pe::build`] from an image and its map, and the
 /// map's symbols with their sizes.
-pub fn inputs(image: &Image<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symbol>)> {
+pub fn inputs(image: &AnyImage<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symbol>)> {
     let mut inputs = extract_image(image)?;
     let section_rva = |section: u16| -> Option<u64> {
         let s = inputs.sections.get(usize::from(section).checked_sub(1)?)?;
@@ -145,7 +145,7 @@ pub fn inputs(image: &Image<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symbol>
 }
 
 /// The size model of an image from its map, and the map's symbols.
-pub fn model(image: &Image<'_>, map: &LinkMap) -> Result<(Model, Vec<Symbol>)> {
+pub fn model(image: &AnyImage<'_>, map: &LinkMap) -> Result<(Model, Vec<Symbol>)> {
     if image.coff().is_none() {
         return Err(Error::new(ErrorKind::Unsupported, 0, "not a PE image"));
     }

@@ -3,8 +3,8 @@
 use std::io::{self, Write};
 
 use turbonop_coff::{Machine, section_characteristics as scn};
-use turbonop_pe_image::consts::{magic, subsystem};
 use turbonop_pe_image::{ImageFile, OptionalHeader};
+use turbonop_pe_image::{magic, subsystem};
 
 use super::{Dumped, Options, Summary};
 use crate::time::asctime_utc;
@@ -40,7 +40,7 @@ pub fn dump(
 
     // Like dumpbin, list each directory after the section that holds it,
     // in a fixed order within the section.
-    use turbonop_pe_image::consts::directory as dir;
+    use turbonop_pe_image::directory as dir;
     // Symbols from the PDB, for naming functions and addresses.
     let wants_symbols = options.disasm || options.pdata || options.unwindinfo;
     let symbols = image

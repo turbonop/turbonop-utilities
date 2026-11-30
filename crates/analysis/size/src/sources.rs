@@ -9,9 +9,9 @@
 //! compilands, ...) and leaves the rest to its *fallback*: the base map's
 //! label, with section names written `[section .text]`, as bloaty does.
 
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_pe_image::ImageFile;
-use turbonop_pe_image::consts::directory;
+use turbonop_pe_image::directory;
 
 use crate::Model;
 use crate::rangemap::{DualMap, Entry, Label, Labels, RangeMap};
@@ -807,7 +807,7 @@ pub fn object_name(path: &str) -> &str {
 
 /// Builds the maps of `image` for `sources`. Sources that need debug
 /// information get only their fallback labels without it.
-pub fn maps(image: &Image<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Maps {
+pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Maps {
     let mut labels = Labels::default();
     let Some(pe) = image.pe() else {
         return Maps::default();

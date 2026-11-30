@@ -1,11 +1,11 @@
-//! `Image` over ELF, Mach-O, and WebAssembly files, against what
+//! `AnyImage` over ELF, Mach-O, and WebAssembly files, against what
 //! `llvm-readobj --sections` says of each (the `*.readobj.txt` beside them
 //! in `testdata`): every section's name, address, size, and file offset,
 //! and the file's architecture.
 
 #![allow(clippy::cast_possible_truncation, reason = "small test files")]
 
-use turbonop_image::{Arch, Format, Image, ImageView, Kind, SectionFlags};
+use turbonop_image::{AnyImage, Arch, FileType, Format, ImageView, SectionFlags};
 
 /// A section as `llvm-readobj` lists it.
 #[derive(Debug, Default)]
@@ -130,17 +130,21 @@ fn elf_sections_are_readobjs() {
     for name in ELF {
         let (data, text) = load("elf", name);
         let (arch, listed) = listing(&text);
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         assert_eq!(image.format(), Format::Elf, "{name}");
         assert_eq!(image.arch(), arch_of(&arch), "{name}");
         let object = name.ends_with(".o");
         assert_eq!(
             image.kind(),
-            if object { Kind::Object } else { Kind::Linked }
+            if object {
+                FileType::Object
+            } else {
+                FileType::Linked
+            }
         );
         assert_eq!(image.image_base(), 0);
         let sections = image.sections();
-        // (`Image` leaves out the null section.)
+        // (`AnyImage` leaves out the null section.)
         let listed: Vec<&Listed> = listed.iter().filter(|l| l.index != Some(0)).collect();
         assert_eq!(sections.len(), listed.len(), "{name}");
         // An object's sections where a linker would lay them out: its
@@ -158,11 +162,11 @@ fn elf_sections_are_readobjs() {
                 0
             };
             let what = format!("{name} {}", l.name);
-            // (Counted from 0 among `Image`'s sections: the header index
+            // (Counted from 0 among `AnyImage`'s sections: the header index
             // less the null section.)
             assert_eq!(Some(s.index + 1), l.index, "{what}");
             assert_eq!(String::from_utf8_lossy(s.name), l.name, "{what}");
-            assert_eq!(s.addr, address, "{what}");
+            assert_eq!(s.address, address, "{what}");
             assert_eq!(s.file_offset, l.offset, "{what}");
             let nobits = l.kind.starts_with("SHT_NOBITS");
             assert_eq!(s.file_size, if nobits { 0 } else { l.size }, "{what}");
@@ -187,7 +191,7 @@ fn elf_sections_are_readobjs() {
             assert_eq!(s.flags.contains(SectionFlags::ZERO_FILL), nobits, "{what}");
             // What the file says is there, is there.
             if alloc && !nobits && l.size > 0 && !object {
-                let bytes = image.bytes_at(s.addr, l.size).expect(&what);
+                let bytes = image.bytes_at(s.address, l.size).expect(&what);
                 let at = l.offset as usize;
                 assert_eq!(bytes, &data[at..at + l.size as usize], "{what}");
             }
@@ -208,13 +212,17 @@ fn macho_sections_are_readobjs() {
     for name in MACHO {
         let (data, text) = load("macho", name);
         let (arch, listed) = listing(&text);
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         assert_eq!(image.format(), Format::MachO, "{name}");
         assert_eq!(image.arch(), arch_of(&arch), "{name}");
         let object = name.ends_with(".o");
         assert_eq!(
             image.kind(),
-            if object { Kind::Object } else { Kind::Linked }
+            if object {
+                FileType::Object
+            } else {
+                FileType::Linked
+            }
         );
         let sections = image.sections();
         assert_eq!(sections.len(), listed.len(), "{name}");
@@ -222,7 +230,7 @@ fn macho_sections_are_readobjs() {
             let what = format!("{name} {}", l.name);
             assert_eq!(Some(s.index), l.index, "{what}");
             assert_eq!(String::from_utf8_lossy(s.name), l.name, "{what}");
-            assert_eq!((s.addr, s.vm_size), (l.address, l.size), "{what}");
+            assert_eq!((s.address, s.vm_size), (l.address, l.size), "{what}");
             assert_eq!(s.file_offset, l.offset, "{what}");
             let zero = l.kind.contains("ZeroFill");
             assert_eq!(s.flags.contains(SectionFlags::ZERO_FILL), zero, "{what}");
@@ -230,7 +238,7 @@ fn macho_sections_are_readobjs() {
             let code = l.flags.iter().any(|f| f.ends_with("Instructions"));
             assert_eq!(s.flags.contains(SectionFlags::CODE), code, "{what}");
             if !zero && l.size > 0 {
-                let bytes = image.bytes_at(s.addr, l.size).expect(&what);
+                let bytes = image.bytes_at(s.address, l.size).expect(&what);
                 let at = l.offset as usize;
                 assert_eq!(bytes, &data[at..at + l.size as usize], "{what}");
             }
@@ -249,17 +257,17 @@ fn macho_sections_are_readobjs() {
 fn wasm_sections_are_readobjs() {
     let (data, text) = load("wasm", "module.wasm");
     let (arch, listed) = listing(&text);
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     assert_eq!(image.format(), Format::Wasm);
     assert_eq!(image.arch(), arch_of(&arch));
-    assert_eq!(image.kind(), Kind::Linked);
+    assert_eq!(image.kind(), FileType::Linked);
     let all = image.sections();
     // The file's sections, as readobj lists them; then its data segments,
     // in linear memory (see `wasm_data_in_linear_memory`).
     assert!(all.len() > listed.len());
     let (sections, segments) = all.split_at(listed.len());
     for s in segments {
-        assert!(s.addr >= turbonop_image::WASM_MEMORY, "{s:?}");
+        assert!(s.address >= turbonop_image::WASM_MEMORY, "{s:?}");
         assert!(s.flags.contains(SectionFlags::DATA), "{s:?}");
     }
     for (s, l) in sections.iter().zip(&listed) {
@@ -276,7 +284,7 @@ fn wasm_sections_are_readobjs() {
         let code = l.kind.starts_with("CODE");
         assert_eq!(s.flags.contains(SectionFlags::CODE), code, "{l:?}");
         // Only code has addresses: offsets into the code section.
-        assert_eq!(s.addr, 0);
+        assert_eq!(s.address, 0);
         assert_eq!(s.vm_size, if code { l.size } else { 0 }, "{l:?}");
         if code {
             let at = l.offset as usize;
@@ -292,7 +300,7 @@ fn wasm_sections_are_readobjs() {
 #[test]
 fn elf_debug_identities() {
     let (data, _) = load("elf", "program-x86_64-linux-gnu");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let ids = image.debug_ids();
     assert!(matches!(ids[..], [turbonop_image::DebugId::BuildId(id)] if id.len() == 20));
     // A stripped program links its debug file by name and CRC (and keeps
@@ -305,7 +313,7 @@ fn elf_debug_identities() {
         .unwrap()
     };
     let linked = read("program-linked");
-    let image = Image::parse(&linked).unwrap();
+    let image = AnyImage::parse(&linked).unwrap();
     let ids = image.debug_ids();
     assert!(matches!(ids[0], turbonop_image::DebugId::BuildId(_)));
     let link = ids.iter().find_map(|id| match *id {
@@ -321,7 +329,7 @@ fn elf_debug_identities() {
 }
 
 /// A universal file parses as the image of the architecture chosen
-/// (`Image::parse_with`'s `SliceChoice`), else the host's, else the
+/// (`AnyImage::parse_with`'s `SliceChoice`), else the host's, else the
 /// first; one without the architecture chosen is refused.
 #[test]
 fn universal_files_parse_as_the_image_chosen() {
@@ -331,12 +339,12 @@ fn universal_files_parse_as_the_image_chosen() {
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();
-    let arch_of = |i: &Image<'_>| {
+    let arch_of = |i: &AnyImage<'_>| {
         let h = i.macho().unwrap().header();
         h.cputype.arch_name(h.cpusubtype)
     };
     // The default: the host's (both of the fixture's are x86_64 and arm64).
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let host = if cfg!(target_arch = "aarch64") {
         "arm64"
     } else {
@@ -344,14 +352,14 @@ fn universal_files_parse_as_the_image_chosen() {
     };
     assert_eq!(arch_of(&image), host);
     assert_eq!(
-        arch_of(&Image::parse_with(&data, SliceChoice::Host).unwrap()),
+        arch_of(&AnyImage::parse_with(&data, SliceChoice::Host).unwrap()),
         host
     );
     for want in ["arm64", "x86_64"] {
         let choice = SliceChoice::named(want).unwrap();
-        assert_eq!(arch_of(&Image::parse_with(&data, choice).unwrap()), want);
+        assert_eq!(arch_of(&AnyImage::parse_with(&data, choice).unwrap()), want);
     }
-    let e = Image::parse_with(&data, SliceChoice::named("i386").unwrap()).unwrap_err();
+    let e = AnyImage::parse_with(&data, SliceChoice::named("i386").unwrap()).unwrap_err();
     assert_eq!(e.kind, turbonop_core::ErrorKind::Unsupported);
     assert_eq!(SliceChoice::named("no-such-arch"), None);
     assert!(SliceChoice::names().any(|n| n == "arm64e"));
@@ -359,7 +367,7 @@ fn universal_files_parse_as_the_image_chosen() {
     // Each of its images parses.
     for a in turbonop_macho::fat_archs(&data).unwrap() {
         let at = a.offset as usize;
-        let image = Image::parse(&data[at..at + a.size as usize]).unwrap();
+        let image = AnyImage::parse(&data[at..at + a.size as usize]).unwrap();
         assert_eq!(image.format(), Format::MachO);
     }
 }
@@ -375,7 +383,7 @@ fn truncated_and_corrupt_files_do_not_panic() {
     ] {
         let (data, _) = load(dir, name);
         let exercise = |d: &[u8]| {
-            if let Ok(i) = Image::parse(d) {
+            if let Ok(i) = AnyImage::parse(d) {
                 let _ = (i.sections(), i.debug_ids(), i.arch(), i.kind());
                 let _ = i.bytes_at(0x1000, 16);
             }
@@ -459,10 +467,10 @@ fn listed_mips_got(text: &str) -> (Entries, Entries) {
 fn mips_pointer_slots() {
     for (name, width) in [("relr-mipsel.so", 4), ("relr-mips64el.so", 8)] {
         let (data, text) = load("elf", name);
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         let slots = image.pointer_slots();
         assert!(slots.iter().all(|s| s.width == width), "{name}");
-        let at = |addr: u64| slots.iter().find(|s| s.addr == addr);
+        let at = |addr: u64| slots.iter().find(|s| s.address == addr);
         let relocations = listed_relocations(&text);
         assert_eq!(relocations.len(), 9, "{name}");
         let elf = image.elf().unwrap();
@@ -516,7 +524,7 @@ fn elf_pointer_slots() {
     let mut targets = Vec::new();
     for name in ["relr.so", "relr-rela.so"] {
         let (data, text) = load("elf", name);
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         let slots = image.pointer_slots();
         let want: Vec<u64> = listed_relocations(&text)
             .into_iter()
@@ -524,7 +532,7 @@ fn elf_pointer_slots() {
             .map(|(a, _)| a)
             .collect();
         assert_eq!(
-            slots.iter().map(|s| s.addr).collect::<Vec<_>>(),
+            slots.iter().map(|s| s.address).collect::<Vec<_>>(),
             want,
             "{name}"
         );
@@ -562,7 +570,7 @@ fn elf_pointer_slots() {
 fn pointer_slots_of_other_files() {
     // A shared object's GOT and PLT entries: its own symbols' addresses.
     let (data, _) = load("elf", "program.so");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let slots = image.pointer_slots();
     assert!(!slots.is_empty());
     let elf = image.elf().unwrap();
@@ -577,7 +585,7 @@ fn pointer_slots_of_other_files() {
     for name in ["program-x86_64-linux-gnu", "program-x86_64-linux-gnu.o"] {
         let (data, _) = load("elf", name);
         assert!(
-            Image::parse(&data).unwrap().pointer_slots().is_empty(),
+            AnyImage::parse(&data).unwrap().pointer_slots().is_empty(),
             "{name}"
         );
     }
@@ -587,7 +595,7 @@ fn pointer_slots_of_other_files() {
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let slots = image.pointer_slots();
     assert!(slots.len() > 10);
     let end = image
@@ -602,7 +610,7 @@ fn pointer_slots_of_other_files() {
     let imports = image.import_slots();
     assert!(!imports.is_empty());
     for s in &slots {
-        let import = imports.iter().any(|i| i.addr == s.addr);
+        let import = imports.iter().any(|i| i.address == s.address);
         assert!(
             if import {
                 s.target.is_none()
@@ -628,7 +636,7 @@ fn import_slots_of_every_format() {
         .unwrap()
     };
     let data = read("types/types.exe");
-    let pe = Image::parse(&data).unwrap().import_slots();
+    let pe = AnyImage::parse(&data).unwrap().import_slots();
     assert!(
         pe.iter().any(|s| s
             .library
@@ -637,7 +645,7 @@ fn import_slots_of_every_format() {
         "{pe:?}"
     );
     let data = read("elf/consumer.so");
-    let elf = Image::parse(&data).unwrap().import_slots();
+    let elf = AnyImage::parse(&data).unwrap().import_slots();
     assert!(
         elf.iter()
             .all(|s| s.library.is_none() && matches!(s.imported, Imported::Name(_))),
@@ -650,7 +658,7 @@ fn import_slots_of_every_format() {
         "macho/pointers-arm64-opcodes.dylib",
     ] {
         let data = read(name);
-        let macho = Image::parse(&data).unwrap().import_slots();
+        let macho = AnyImage::parse(&data).unwrap().import_slots();
         assert_eq!(macho.len(), 1, "{name}: {macho:?}");
         assert_eq!(macho[0].imported, Imported::Name(b"_imported"), "{name}");
         assert!(macho[0].qualified_name().ends_with("_imported"), "{name}");
@@ -664,7 +672,7 @@ fn import_slots_of_every_format() {
 fn android_packed_relocations() {
     for name in ["relr-android.so", "relr-android-rela.so"] {
         let (data, text) = load("elf", name);
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         // readobj: `0x304C0 R_AARCH64_RELATIVE - 0x30740`.
         let want: Vec<(u64, u64)> = text
             .lines()
@@ -678,7 +686,7 @@ fn android_packed_relocations() {
         let slots: Vec<(u64, u64)> = image
             .pointer_slots()
             .iter()
-            .map(|s| (s.addr, s.target.unwrap()))
+            .map(|s| (s.address, s.target.unwrap()))
             .collect();
         assert_eq!(slots, want, "{name}");
     }
@@ -695,7 +703,7 @@ fn android_packed_relocations() {
         let was = d[at];
         for v in [0x00, 0x7F, 0xFF] {
             d[at] = v;
-            if let Ok(i) = Image::parse(&d) {
+            if let Ok(i) = AnyImage::parse(&d) {
                 let _ = i.pointer_slots();
             }
         }

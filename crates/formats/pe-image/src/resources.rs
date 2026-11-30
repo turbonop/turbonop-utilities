@@ -8,7 +8,7 @@
 use turbonop_core::{Rva, U16Le, U32Le, pod, read_at, read_slice_at};
 
 use crate::ImageFile;
-use crate::consts::directory;
+use crate::directory;
 
 pod! {
     /// `IMAGE_RESOURCE_DIRECTORY`.

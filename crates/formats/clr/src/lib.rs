@@ -46,7 +46,7 @@ mod testutil;
 
 use turbonop_core::{Error, ErrorKind, Result, Rva};
 use turbonop_pe_image::ImageFile;
-use turbonop_pe_image::consts::directory;
+use turbonop_pe_image::directory;
 
 pub use body::MethodBody;
 pub use header::{Cor20Header, Directory};

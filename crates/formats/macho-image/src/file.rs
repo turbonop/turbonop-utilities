@@ -111,8 +111,8 @@ impl<'data> ImageFile<'data> {
     /// The preferred address of the image's start (the segment that maps
     /// the file's first bytes, its `__TEXT`), which offsets in fixups and
     /// unwind tables are relative to; 0 if none does.
-    pub fn base_address(&self) -> u64 {
-        base_address(self.segments())
+    pub fn image_base(&self) -> u64 {
+        image_base(self.segments())
     }
 
     /// The file offset of the preferred address `vmaddr`, if a segment
@@ -138,7 +138,7 @@ impl<'data> ImageFile<'data> {
 }
 
 /// The preferred address of the segment that maps the file's start.
-pub(crate) fn base_address(segments: &[Segment<'_>]) -> u64 {
+pub(crate) fn image_base(segments: &[Segment<'_>]) -> u64 {
     segments
         .iter()
         .find(|s| s.fileoff == 0 && s.filesize > 0)

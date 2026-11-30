@@ -3,7 +3,7 @@
 
 use turbonop_abi::{Os, regs::x64::*};
 use turbonop_core::Arch;
-use turbonop_image::{DebugId as ImageDebugId, Image, ImageView};
+use turbonop_image::{AnyImage, DebugId as ImageDebugId, ImageView};
 use turbonop_target::{
     AddressSpace, CoreTarget, DebugId, ImageId, LoadedImage, Provenance, Target,
 };
@@ -98,7 +98,7 @@ fn modules_from_mapped_files() {
     // The program's build ID, read from its headers in the core, is its
     // file's.
     let exe = testdata("coredump/crash-x86_64");
-    let image = Image::parse(&exe).unwrap();
+    let image = AnyImage::parse(&exe).unwrap();
     let id = image
         .debug_ids()
         .into_iter()
@@ -168,7 +168,7 @@ fn code_from_the_image() {
     let data = testdata("coredump/crash-x86_64.core");
     let t = CoreTarget::new(&data).unwrap();
     let exe = testdata("coredump/crash-x86_64");
-    let image = Image::parse(&exe).unwrap();
+    let image = AnyImage::parse(&exe).unwrap();
     let base = t.modules()[0].base;
     let loaded = LoadedImage::new(&image, base).unwrap();
     let space = AddressSpace::new(t.memory(), vec![loaded]);

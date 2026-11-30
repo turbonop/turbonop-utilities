@@ -2,7 +2,7 @@
 //! (`hexcavator size ...` is `run(&["size", ...])`). The binary is a thin
 //! `main` around it; the fuzzer drives every command through it.
 
-use turbonop_elf::{DynamicTag, FileKind, SegmentType};
+use turbonop_elf::{DynamicTag, FileType, SegmentType};
 #[cfg(test)]
 use turbonop_global_alloc as _;
 use turbonop_image::ImageView;
@@ -652,14 +652,14 @@ fn elf_details(
     let mut out = Vec::new();
     let segments: Vec<_> = image.iter().flat_map(|i| i.segments()).collect();
     let kind = match e.header().kind {
-        FileKind::Relocatable => "relocatable object",
-        FileKind::Executable => "executable",
-        FileKind::SharedObject if segments.iter().any(|s| s.kind == SegmentType::INTERP) => {
+        FileType::Relocatable => "relocatable object",
+        FileType::Executable => "executable",
+        FileType::SharedObject if segments.iter().any(|s| s.kind == SegmentType::INTERP) => {
             "position-independent executable"
         }
-        FileKind::SharedObject => "shared object",
-        FileKind::Core => "core dump",
-        FileKind::Other(_) => "unknown kind",
+        FileType::SharedObject => "shared object",
+        FileType::Core => "core dump",
+        FileType::Other(_) => "unknown kind",
     };
     match e.header().entry {
         0 => out.push(kind.to_string()),
@@ -843,11 +843,11 @@ fn info_json(path: &str, slice: turbonop_macho::SliceChoice) -> serde_json::Valu
     let description = detect::describe(data);
     let archive = turbonop_archive::Archive::is_archive(data);
     let fat = turbonop_macho::fat_archs(data);
-    let image = turbonop_image::Image::parse_with(data, slice).ok();
+    let image = turbonop_image::AnyImage::parse_with(data, slice).ok();
     // (A COFF object is a PE file of kind object, as an ELF or Mach-O
     // object is of its format.)
     let coff = image.is_none() && size::is_object_input(data);
-    let format = match image.as_ref().map(turbonop_image::Image::format) {
+    let format = match image.as_ref().map(turbonop_image::AnyImage::format) {
         _ if archive => "archive",
         Some(turbonop_image::Format::Pe | turbonop_image::Format::Coff) => "pe",
         Some(turbonop_image::Format::Elf) => "elf",
@@ -856,12 +856,12 @@ fn info_json(path: &str, slice: turbonop_macho::SliceChoice) -> serde_json::Valu
         None if coff => "pe",
         None => "other",
     };
-    let kind = match image.as_ref().map(turbonop_image::Image::kind) {
+    let kind = match image.as_ref().map(turbonop_image::AnyImage::kind) {
         _ if archive => "object",
-        Some(turbonop_image::Kind::Linked) => "linked",
-        Some(turbonop_image::Kind::Object) => "object",
-        Some(turbonop_image::Kind::Dump) => "dump",
-        Some(turbonop_image::Kind::Debug) => "debug",
+        Some(turbonop_image::FileType::Linked) => "linked",
+        Some(turbonop_image::FileType::Object) => "object",
+        Some(turbonop_image::FileType::Dump) => "dump",
+        Some(turbonop_image::FileType::Debug) => "debug",
         None if coff => "object",
         None => "other",
     };

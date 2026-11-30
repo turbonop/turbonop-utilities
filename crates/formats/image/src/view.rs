@@ -6,20 +6,22 @@ use alloc::vec::Vec;
 
 use turbonop_core::Endian;
 
-use crate::{Arch, DebugId, Format, Hybrid, ImageSymbol, ImportSlot, Kind, PointerSlot, Section};
+use crate::{
+    Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImportSlot, PointerSlot, Section,
+};
 
 /// What every kind of file here has, alike: PE images, COFF objects, ELF
 /// images and objects, Mach-O images and objects, WebAssembly modules (each
 /// a kind's view: [`crate::PeImage`], [`crate::CoffObject`],
 /// [`crate::ElfImage`], [`crate::ElfObject`], [`crate::MachOImage`],
-/// [`crate::MachOObject`], [`crate::WasmModule`]), and [`crate::Image`],
+/// [`crate::MachOObject`], [`crate::WasmModule`]), and [`crate::AnyImage`],
 /// which is any of them.
 ///
 /// Every kind has every concept, though its list may be empty (an object
 /// loads no libraries): a new kind implements each method, and missing one
 /// is a compile error. What isn't common (a PE image's load configuration,
 /// an ELF image's version tables, a Mach-O image's debug map) is each
-/// format's reader's, through [`crate::Image`]'s accessors.
+/// format's reader's, through [`crate::AnyImage`]'s accessors.
 ///
 /// Tables are made once, when first asked for, and kept: [`sections`],
 /// [`segments`], and [`unwind_tables`] are slices. Lists that are a
@@ -41,7 +43,7 @@ pub trait ImageView<'data> {
     fn format(&self) -> Format;
 
     /// Whether it is linked, an object, a dump, or debug information only.
-    fn kind(&self) -> Kind;
+    fn kind(&self) -> FileType;
 
     /// The instruction set of its code (for a hybrid image, of its native
     /// code: see [`ImageView::hybrid`]).
@@ -104,8 +106,8 @@ pub trait ImageView<'data> {
     /// show it: a PE image's at its preferred base (a virtual address); a
     /// WebAssembly module's data at its address in linear memory (its
     /// code's offsets as they are); others' as they are.
-    fn shown_address(&self, addr: u64) -> u64 {
-        addr.wrapping_add(self.image_base())
+    fn shown_address(&self, address: u64) -> u64 {
+        address.wrapping_add(self.image_base())
     }
 
     /// What a pointer's value, as the program holds it, is less the
@@ -116,15 +118,15 @@ pub trait ImageView<'data> {
         self.image_base()
     }
 
-    /// `len` bytes of file data at `addr`. They must all be present in the
+    /// `len` bytes of file data at `address`. They must all be present in the
     /// file, in one section: memory-only (zero-fill) bytes have no file
     /// data, and objects' sections are where they're laid out.
-    fn bytes_at(&self, addr: u64, len: u64) -> Option<&'data [u8]>;
+    fn bytes_at(&self, address: u64, len: u64) -> Option<&'data [u8]>;
 
-    /// Where in the file the byte at `addr` is, if the file holds it: by
+    /// Where in the file the byte at `address` is, if the file holds it: by
     /// an image's segments (a PE image's headers too), by an object's
     /// sections as laid out.
-    fn address_to_offset(&self, addr: u64) -> Option<u64>;
+    fn address_to_offset(&self, address: u64) -> Option<u64>;
 
     /// Where it starts running, if it says: a PE image's
     /// `AddressOfEntryPoint` (a DLL's `DllMain` caller), an ELF file's
@@ -149,7 +151,7 @@ pub trait ImageView<'data> {
     /// its first loaded byte goes, and past its last. The start is what a
     /// `module+offset` address counts from. An object's is from 0 to past
     /// its last section, as its sections are laid out (see
-    /// [`Section::addr`]): its offsets are its addresses. `None` for
+    /// [`Section::address`]): its offsets are its addresses. `None` for
     /// images that load nothing.
     fn extent(&self) -> Option<(u64, u64)>;
 
@@ -243,7 +245,7 @@ pub struct Segment<'data> {
     /// an ELF segment's is empty.
     pub name: &'data [u8],
     /// Its address.
-    pub addr: u64,
+    pub address: u64,
     /// Its size in memory.
     pub vm_size: u64,
     /// Where its file data starts.
@@ -420,14 +422,14 @@ pub struct UnwindTable<'data> {
     /// What it is.
     pub kind: UnwindKind,
     /// Its address.
-    pub addr: u64,
+    pub address: u64,
     /// Its contents (a PE exception directory's: its entries, as the
     /// directory sizes them; empty if they aren't all in the file).
     pub data: &'data [u8],
 }
 
-/// Code to run on whichever kind of file an [`crate::Image`] is: generic,
-/// compiled once for each (see [`crate::Image::visit`]).
+/// Code to run on whichever kind of file an [`crate::AnyImage`] is: generic,
+/// compiled once for each (see [`crate::AnyImage::visit`]).
 pub trait Visit<'data> {
     /// What it returns.
     type Output;

@@ -77,7 +77,7 @@ impl Skeleton<'_> {
     /// The file as pieces in order: the stretches of [`bytes`](Self::bytes)
     /// between holes, and the holes' bytes.
     pub fn parts(&self) -> Vec<&[u8]> {
-        parts(&self.bytes, &self.holes)
+        skeleton_parts(&self.bytes, &self.holes)
     }
 
     /// The file, gathered.
@@ -88,7 +88,7 @@ impl Skeleton<'_> {
 
 /// The pieces of a file whose bytes but `holes` (sorted, at their offsets
 /// in the file) are `bytes`, in order (see [`Skeleton`]).
-pub fn parts<'a>(bytes: &'a [u8], holes: &[(usize, &'a [u8])]) -> Vec<&'a [u8]> {
+pub fn skeleton_parts<'a>(bytes: &'a [u8], holes: &[(usize, &'a [u8])]) -> Vec<&'a [u8]> {
     let mut out = Vec::with_capacity(holes.len() * 2 + 1);
     // The file's offset, and the bytes'.
     let (mut at, mut taken) = (0, 0);

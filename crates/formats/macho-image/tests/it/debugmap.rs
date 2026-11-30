@@ -32,14 +32,14 @@ fn objects_functions_and_variables() {
     };
     // Functions: address, then size (the nameless N_FUN).
     let f = sym(0, "_compute");
-    assert_eq!((f.addr, f.size), (0x1_0000_04bc, Some(0x70)));
+    assert_eq!((f.address, f.size), (0x1_0000_04bc, Some(0x70)));
     let f = sym(1, "_second_sum");
-    assert_eq!((f.addr, f.size), (0x1_0000_057c, Some(0x40)));
+    assert_eq!((f.address, f.size), (0x1_0000_057c, Some(0x40)));
     // Statics (N_STSYM) and globals (N_GSYM).
     let d = sym(0, "_hidden_state");
-    assert_eq!((d.addr, d.size), (0x1_0000_50a4, None));
-    assert_eq!(sym(0, "_counter").addr, 0x1_0000_4000);
-    assert_eq!(sym(1, "_second_table").addr, 0x1_0000_4004);
+    assert_eq!((d.address, d.size), (0x1_0000_50a4, None));
+    assert_eq!(sym(0, "_counter").address, 0x1_0000_4000);
+    assert_eq!(sym(1, "_second_table").address, 0x1_0000_4004);
     // The objects' modification times: lld writes none (0), for builds
     // that reproduce.
     assert!(map.iter().all(|o| o.mtime == 0));

@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_mmap::Mmap;
 use turbonop_size::custom::{Config, CustomSource};
 use turbonop_size::rollup::{self, Domain, Report, Rollup, SortBy};
@@ -1248,7 +1248,8 @@ fn pe_listing(
     use turbonop_coff::Machine;
     use turbonop_size::disasm::{Arch, Function};
     use turbonop_size::symbols::SymbolKind;
-    let image = Image::parse_with(data, slice).map_err(|e| format!("{}: {e}", path.display()))?;
+    let image =
+        AnyImage::parse_with(data, slice).map_err(|e| format!("{}: {e}", path.display()))?;
     let file = image
         .pe()
         .ok_or_else(|| format!("{}: not a PE image", path.display()))?;
@@ -1402,7 +1403,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
 /// needs it.
 /// The size model and symbols from a linker map.
 fn map_model(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     map_path: &Path,
 ) -> Result<(Model, Vec<turbonop_size::symbols::Symbol>), String> {
     let text = std::fs::read(map_path).map_err(|e| format!("{}: {e}", map_path.display()))?;
@@ -1598,7 +1599,8 @@ fn build_maps(
             .map_err(|e| format!("{}: {e}", show(path)))?;
         return Ok(maps);
     }
-    let image = Image::parse_with(&image_map, slice).map_err(|e| format!("{}: {e}", show(path)))?;
+    let image =
+        AnyImage::parse_with(&image_map, slice).map_err(|e| format!("{}: {e}", show(path)))?;
     let maps = if let Some(map) = map {
         let (model, syms) = map_model(&image, map)?;
         let inputs = sources::Inputs {
@@ -1739,7 +1741,7 @@ fn unix_map(maps: &mut turbonop_size::sources::Maps, map: Option<&Path>) -> Resu
 /// if the image has its own DWARF, or none is found (its symbol table
 /// then serves).
 fn found_debug(path: &Path, data: &[u8], slice: turbonop_macho::SliceChoice) -> Option<Mmap> {
-    let image = Image::parse_with(data, slice).ok()?;
+    let image = AnyImage::parse_with(data, slice).ok()?;
     let (found, map) = turbonop_program::find_debug(path, &image, None, slice).ok()?;
     (found != path).then_some(map)
 }
@@ -1762,7 +1764,7 @@ pub(crate) fn is_object_input(data: &[u8]) -> bool {
 /// Mach-O file, or what isn't an image).
 fn image_format(path: &Path, slice: turbonop_macho::SliceChoice) -> Option<turbonop_image::Format> {
     let data = Mmap::open(path).ok()?;
-    Image::parse_with(&data, slice).ok().map(|i| i.format())
+    AnyImage::parse_with(&data, slice).ok().map(|i| i.format())
 }
 
 fn bloaty(
@@ -2037,7 +2039,8 @@ fn analyze(options: &Options, slice: turbonop_macho::SliceChoice) -> Result<(), 
     let path = &options.image;
     let show = |p: &Path| p.display().to_string();
     let image_map = Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
-    let image = Image::parse_with(&image_map, slice).map_err(|e| format!("{}: {e}", show(path)))?;
+    let image =
+        AnyImage::parse_with(&image_map, slice).map_err(|e| format!("{}: {e}", show(path)))?;
     if let Some(map_path) = &options.map {
         if options.findings {
             return Err("-findings needs the image's PDB, not its map".into());
@@ -2157,7 +2160,8 @@ fn default_program(
     let show = || path.display().to_string();
     let map = Mmap::open(path).map_err(|e| format!("{}: {e}", show()))?;
     let linked = !is_object_input(&map)
-        && Image::parse_with(&map, slice).is_ok_and(|i| i.kind() == turbonop_image::Kind::Linked);
+        && AnyImage::parse_with(&map, slice)
+            .is_ok_and(|i| i.kind() == turbonop_image::FileType::Linked);
     if !linked {
         if wants_model {
             return Err(format!(
@@ -2167,7 +2171,7 @@ fn default_program(
         }
         return Ok(None);
     }
-    let pe = Image::parse_with(&map, slice).is_ok_and(|i| i.coff().is_some());
+    let pe = AnyImage::parse_with(&map, slice).is_ok_and(|i| i.coff().is_some());
     if options.map.is_some() {
         // (A PE image's map is a model; a Unix linker's labels the data
         // sources.)
@@ -2215,7 +2219,7 @@ fn or_unknown(name: &str) -> &str {
 
 /// The image's architecture, as the header names it: a Mach-O image's by
 /// its CPU subtype too (`arm64e`), others' by the ISA.
-fn arch_label(image: &Image<'_>, model: &Model) -> String {
+fn arch_label(image: &AnyImage<'_>, model: &Model) -> String {
     match image.macho() {
         Some(m) => m.header().cputype.arch_name(m.header().cpusubtype),
         None => model.arch.map_or("unknown", |a| a.name()).to_string(),

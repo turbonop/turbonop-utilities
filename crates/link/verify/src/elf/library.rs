@@ -54,7 +54,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use turbonop_elf::{
-    FileKind, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility, group_flags,
+    FileType, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility, group_flags,
     section_flags, section_index,
 };
 
@@ -283,7 +283,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
             return m;
         }
     };
-    if obj.header.kind != FileKind::Relocatable {
+    if obj.header.kind != FileType::Relocatable {
         m.unread = Some("not a relocatable object".into());
         return m;
     }
@@ -407,8 +407,15 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                     );
                     for r in rs {
                         h.u64(r.offset);
-                        h.u64(u64::from(obj.reloc_type(r)));
-                        target_key(&m, &obj, symbols, Some(u), obj.reloc_symbol(r).0, &mut h);
+                        h.u64(u64::from(obj.relocation_type(r)));
+                        target_key(
+                            &m,
+                            &obj,
+                            symbols,
+                            Some(u),
+                            obj.relocation_symbol(r).0,
+                            &mut h,
+                        );
                         h.u64(r.addend as u64);
                     }
                 }
@@ -489,7 +496,7 @@ fn read_eh_frame(m: &mut Member<'_>, obj: &Object<'_>) {
         if m.records[k].cie.is_some()
             && let Some(r) = rels[lo..hi].iter().find(|r| r.offset as usize == start + 8)
         {
-            let s = symbols.get(obj.reloc_symbol(r).index());
+            let s = symbols.get(obj.relocation_symbol(r).index());
             unit = s
                 .filter(|s| s.bind() == SymbolBinding::LOCAL && s.in_section())
                 .and_then(|s| m.owner.get(s.shndx as usize).copied().flatten());
@@ -499,8 +506,8 @@ fn read_eh_frame(m: &mut Member<'_>, obj: &Object<'_>) {
         h.bytes(&data[(start + 8).min(end)..end]);
         for r in &rels[lo..hi] {
             h.u64(r.offset - start as u64);
-            h.u64(u64::from(obj.reloc_type(r)));
-            target_key(m, obj, symbols, unit, obj.reloc_symbol(r).0, &mut h);
+            h.u64(u64::from(obj.relocation_type(r)));
+            target_key(m, obj, symbols, unit, obj.relocation_symbol(r).0, &mut h);
             h.u64(r.addend as u64);
         }
         m.records[k].unit = unit;
@@ -610,8 +617,8 @@ fn reloc_list(m: &Member<'_>, obj: &Object<'_>, target: usize) -> Vec<(u64, u128
         .flat_map(|&s| relocations(&obj.sections[s].data))
         .map(|r| {
             let mut h = H128::new();
-            h.u64(u64::from(obj.reloc_type(r)));
-            target_key(m, obj, symbols, None, obj.reloc_symbol(r).0, &mut h);
+            h.u64(u64::from(obj.relocation_type(r)));
+            target_key(m, obj, symbols, None, obj.relocation_symbol(r).0, &mut h);
             h.u64(r.addend as u64);
             (r.offset, h.finish())
         })
@@ -811,7 +818,7 @@ fn compare_debug(
         .flatten()
         .flat_map(|&s| relocations(&oo.sections[s].data))
     {
-        let k = oo.reloc_symbol(r).index();
+        let k = oo.relocation_symbol(r).index();
         let to_lost = symbols.get(k).is_some_and(|s| {
             k != 0
                 && s.bind() == SymbolBinding::LOCAL
@@ -825,7 +832,7 @@ fn compare_debug(
         if !to_lost {
             continue;
         }
-        let Some(size) = debug_reloc_size(oo.header.machine, oo.reloc_type(r)) else {
+        let Some(size) = debug_reloc_size(oo.header.machine, oo.relocation_type(r)) else {
             rep.fail(
                 "debug relocations to lost units that can't be tombstoned",
                 || format!("{name}: {sname}"),

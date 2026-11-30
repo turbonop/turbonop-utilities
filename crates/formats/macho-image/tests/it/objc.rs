@@ -171,7 +171,7 @@ fn ours(o: &Objc) -> BTreeSet<String> {
         }
     };
     for c in &o.classes {
-        out.insert(format!("class {} at {:#x}", c.name, c.addr));
+        out.insert(format!("class {} at {:#x}", c.name, c.address));
         out.insert(format!(
             "class {} super {}",
             c.name,
@@ -198,13 +198,16 @@ fn ours(o: &Objc) -> BTreeSet<String> {
     }
     for c in &o.categories {
         let class = c.class.as_deref().unwrap();
-        out.insert(format!("category {} of {class} at {:#x}", c.name, c.addr));
+        out.insert(format!(
+            "category {} of {class} at {:#x}",
+            c.name, c.address
+        ));
         let of = format!("{class}({})", c.name);
         methods(&mut out, '-', &of, &c.methods);
         methods(&mut out, '+', &of, &c.class_methods);
     }
     for p in &o.protocols {
-        out.insert(format!("protocol {} at {:#x}", p.name, p.addr));
+        out.insert(format!("protocol {} at {:#x}", p.name, p.address));
         for m in &p.methods {
             out.insert(format!("protocol method {} {}", m.name, m.types));
         }
@@ -406,17 +409,17 @@ fn arm64e_reads_as_arm64() {
     let without_addresses = |mut o: Objc| {
         let clear = |ms: &mut Vec<Method>| ms.iter_mut().for_each(|m| m.imp = 0);
         for c in &mut o.classes {
-            c.addr = 0;
+            c.address = 0;
             clear(&mut c.methods);
             clear(&mut c.class_methods);
         }
         for c in &mut o.categories {
-            c.addr = 0;
+            c.address = 0;
             clear(&mut c.methods);
             clear(&mut c.class_methods);
         }
         for p in &mut o.protocols {
-            p.addr = 0;
+            p.address = 0;
         }
         o
     };

@@ -13,8 +13,8 @@ use turbonop_pe_image::{CodeView, ImageFile};
 use crate::view::{CodeId, Export, ExportTarget, InitializerList, Library, LibraryKind};
 use crate::view::{Mapping, Segment, UnwindKind, UnwindTable};
 use crate::{
-    Arch, DebugId, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, Kind, PointerSlot, Section,
-    SectionFlags,
+    Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, PointerSlot,
+    Section, SectionFlags,
 };
 
 /// A PE image's view (see [`ImageView`]): its reader, and what the view
@@ -85,11 +85,11 @@ impl<'data> ImageView<'data> for PeImage<'data> {
         Format::Pe
     }
 
-    fn kind(&self) -> Kind {
+    fn kind(&self) -> FileType {
         if debug_only(&self.file) {
-            Kind::Debug
+            FileType::Debug
         } else {
-            Kind::Linked
+            FileType::Linked
         }
     }
 
@@ -134,7 +134,7 @@ impl<'data> ImageView<'data> for PeImage<'data> {
     }
 
     fn entry(&self) -> Option<u64> {
-        if self.kind() != Kind::Linked {
+        if self.kind() != FileType::Linked {
             return None;
         }
         let at = u64::from(self.file.optional_header().address_of_entry_point());
@@ -147,7 +147,7 @@ impl<'data> ImageView<'data> for PeImage<'data> {
             let mut out = Vec::with_capacity(self.sections().len() + 1);
             out.push(Segment {
                 name: b"",
-                addr: 0,
+                address: 0,
                 vm_size: headers,
                 file_offset: 0,
                 file_size: headers,
@@ -163,7 +163,7 @@ impl<'data> ImageView<'data> for PeImage<'data> {
                 };
                 out.push(Segment {
                     name: s.name,
-                    addr: s.addr,
+                    address: s.address,
                     vm_size: s.vm_size,
                     file_offset: s.file_offset,
                     file_size,
@@ -250,7 +250,7 @@ impl<'data> ImageView<'data> for PeImage<'data> {
         // (A PE image's imports are bound without relocations: its import
         // address tables.)
         out.extend(self.import_slots().into_iter().map(|s| PointerSlot {
-            addr: s.addr,
+            address: s.address,
             width: s.width,
             target: None,
         }));
@@ -271,13 +271,13 @@ impl<'data> ImageView<'data> for PeImage<'data> {
 
     fn unwind_tables(&self) -> &[UnwindTable<'data>] {
         self.unwind.get_or_init(|| {
-            use turbonop_pe_image::consts::directory::EXCEPTION;
+            use turbonop_pe_image::directory::EXCEPTION;
             let mut out = Vec::new();
             if let Some(dir) = self.file.data_directory(EXCEPTION) {
                 let (at, size) = (dir.virtual_address.get(), dir.size.get());
                 out.push(UnwindTable {
                     kind: UnwindKind::Pdata,
-                    addr: u64::from(at),
+                    address: u64::from(at),
                     data: self.file.bytes_at_rva(Rva(at), size).unwrap_or_default(),
                 });
             }
@@ -296,8 +296,8 @@ impl<'data> ImageView<'data> for CoffObject<'data> {
         Format::Coff
     }
 
-    fn kind(&self) -> Kind {
-        Kind::Object
+    fn kind(&self) -> FileType {
+        FileType::Object
     }
 
     fn arch(&self) -> Arch {
@@ -405,7 +405,7 @@ impl<'data> ImageView<'data> for CoffObject<'data> {
 }
 
 /// Translates PE section characteristics to [`SectionFlags`].
-pub fn flags(characteristics: u32) -> SectionFlags {
+pub fn coff_section_flags(characteristics: u32) -> SectionFlags {
     const MAP: [(u32, u32); 9] = [
         (sc::MEM_READ, SectionFlags::READ),
         (sc::MEM_WRITE, SectionFlags::WRITE),
@@ -450,11 +450,11 @@ fn section<'data>(
         index,
         name: coff.section_name(h),
         segment: b"",
-        addr,
+        address: addr,
         vm_size,
         file_offset: u64::from(h.pointer_to_raw_data.get()),
         file_size,
-        flags: flags(characteristics),
+        flags: coff_section_flags(characteristics),
         raw_flags: characteristics,
     }
 }
@@ -568,13 +568,13 @@ fn debug_only(pe: &ImageFile<'_>) -> bool {
 }
 
 fn pointer_slots(pe: &ImageFile<'_>) -> Vec<PointerSlot> {
-    use turbonop_pe_image::reloc::base_reloc;
+    use turbonop_pe_image::relocation::base_relocation_type;
     let base = pe.optional_header().image_base().get();
-    pe.base_relocs()
+    pe.base_relocations()
         .filter_map(|r| {
             let width: u8 = match r.kind {
-                base_reloc::DIR64 => 8,
-                base_reloc::HIGHLOW => 4,
+                base_relocation_type::DIR64 => 8,
+                base_relocation_type::HIGHLOW => 4,
                 _ => return None,
             };
             let at = u64::from(r.rva.0);
@@ -584,7 +584,7 @@ fn pointer_slots(pe: &ImageFile<'_>) -> Vec<PointerSlot> {
                 va.checked_sub(base)
             });
             Some(PointerSlot {
-                addr: at,
+                address: at,
                 width,
                 target,
             })
@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn text_flags() {
-        let f = flags(sc::CNT_CODE | sc::MEM_EXECUTE | sc::MEM_READ);
+        let f = coff_section_flags(sc::CNT_CODE | sc::MEM_EXECUTE | sc::MEM_READ);
         assert!(f.contains(SectionFlags::CODE | SectionFlags::EXECUTE | SectionFlags::READ));
         assert!(!f.contains(SectionFlags::WRITE));
         assert!(!f.contains(SectionFlags::NOT_LOADED));
@@ -633,19 +633,24 @@ mod tests {
 
     #[test]
     fn bss_flags() {
-        let f = flags(sc::CNT_UNINITIALIZED_DATA | sc::MEM_READ | sc::MEM_WRITE);
+        let f = coff_section_flags(sc::CNT_UNINITIALIZED_DATA | sc::MEM_READ | sc::MEM_WRITE);
         assert!(f.contains(SectionFlags::ZERO_FILL | SectionFlags::WRITE));
         assert!(!f.contains(SectionFlags::DATA));
     }
 
     #[test]
     fn linker_only_sections_are_not_loaded() {
-        assert!(flags(sc::LNK_INFO | sc::LNK_REMOVE).contains(SectionFlags::NOT_LOADED));
-        assert!(flags(sc::LNK_INFO).contains(SectionFlags::NOT_LOADED | SectionFlags::LINKER_INFO));
-        assert!(flags(sc::LNK_REMOVE).contains(SectionFlags::NOT_LOADED));
-        assert!(!flags(sc::LNK_REMOVE).contains(SectionFlags::LINKER_INFO));
-        assert!(flags(sc::MEM_DISCARDABLE).contains(SectionFlags::NOT_LOADED));
-        assert!(flags(sc::LNK_COMDAT).contains(SectionFlags::COMDAT));
-        assert_eq!(flags(0), SectionFlags(0));
+        assert!(
+            coff_section_flags(sc::LNK_INFO | sc::LNK_REMOVE).contains(SectionFlags::NOT_LOADED)
+        );
+        assert!(
+            coff_section_flags(sc::LNK_INFO)
+                .contains(SectionFlags::NOT_LOADED | SectionFlags::LINKER_INFO)
+        );
+        assert!(coff_section_flags(sc::LNK_REMOVE).contains(SectionFlags::NOT_LOADED));
+        assert!(!coff_section_flags(sc::LNK_REMOVE).contains(SectionFlags::LINKER_INFO));
+        assert!(coff_section_flags(sc::MEM_DISCARDABLE).contains(SectionFlags::NOT_LOADED));
+        assert!(coff_section_flags(sc::LNK_COMDAT).contains(SectionFlags::COMDAT));
+        assert_eq!(coff_section_flags(0), SectionFlags(0));
     }
 }

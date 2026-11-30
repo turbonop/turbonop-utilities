@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use rustc_hash::FxHashMap;
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::{CodeId, Image, ImageView};
+use turbonop_image::{AnyImage, CodeId, ImageView};
 use turbonop_mmap::Mmap;
 use turbonop_symbolize::{FunctionTable, SymbolPath};
 use turbonop_trace::{ImageIx, Trace};
@@ -132,7 +132,7 @@ impl DebugSymbolizer {
     fn table_of_file(&self, img: &turbonop_trace::Image) -> Option<FunctionTable> {
         // (The trace names the path: only a local regular file is opened.)
         let map = Mmap::open_named(Path::new(&img.path)).ok()?;
-        let image = Image::parse(&map).ok()?;
+        let image = AnyImage::parse(&map).ok()?;
         if !is_same_image(&image, img) {
             return None;
         }
@@ -326,7 +326,7 @@ impl DebugSymbolizer {
 /// Whether `image` (a file) is the image the trace saw: of its size in
 /// memory, with its timestamp and checksum (a PE image's), and its debug
 /// identity, where the trace records them.
-fn is_same_image(image: &Image<'_>, seen: &turbonop_trace::Image) -> bool {
+fn is_same_image(image: &AnyImage<'_>, seen: &turbonop_trace::Image) -> bool {
     if let Some(CodeId::Pe {
         time_date_stamp,
         size_of_image,

@@ -74,7 +74,7 @@ pub(crate) fn headers(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
     let fields = |p: &Program<'_>| {
         let h = p.file.header();
         vec![
-            format!("type {}", h.kind.file_type()),
+            format!("type {}", h.kind.value()),
             format!("machine {}", h.machine.0),
             format!("flags {:#x}", h.flags),
             format!("OS ABI {}", h.os_abi.0),

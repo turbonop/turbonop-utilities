@@ -7,15 +7,15 @@
 //! kind has its view ([`PeImage`], [`CoffObject`], [`ElfImage`],
 //! [`ElfObject`], [`MachOImage`], [`MachOObject`], [`WasmModule`]): its
 //! format's reader, and what the view makes of it, once (its sections in
-//! the common form, its segments, its unwind tables). [`Image`] is any of
+//! the common form, its segments, its unwind tables). [`AnyImage`] is any of
 //! them, read from a file whose format it detects, and dispatches the view
 //! to its kind's; generic code is run on its kind's directly with
-//! [`Image::visit`]. Format-specific details stay available through the
-//! readers (see [`Image::pe`], [`Image::coff_object`],
-//! [`Image::elf_image`], [`Image::elf_object`], [`Image::macho_image`],
-//! [`Image::macho_object`], [`Image::wasm`]; what PE images and COFF
-//! objects share, [`Image::coff`], and likewise [`Image::elf`] and
-//! [`Image::macho`]).
+//! [`AnyImage::visit`]. Format-specific details stay available through the
+//! readers (see [`AnyImage::pe`], [`AnyImage::coff_object`],
+//! [`AnyImage::elf_image`], [`AnyImage::elf_object`], [`AnyImage::macho_image`],
+//! [`AnyImage::macho_object`], [`AnyImage::wasm`]; what PE images and COFF
+//! objects share, [`AnyImage::coff`], and likewise [`AnyImage::elf`] and
+//! [`AnyImage::macho`]).
 //!
 //! (The trait and the enum are one crate, unlike `turbonop-isa` and
 //! `turbonop-isa-any`: the kinds' views hold what the view makes of each
@@ -30,11 +30,11 @@
 //! virtual addresses for ELF and Mach-O, and offsets into the code
 //! section's contents for WebAssembly (as DWARF has them). COFF and ELF
 //! objects have no address space: their sections are laid out as a linker
-//! would (see [`Section::addr`]). Mach-O objects lay their sections out in
+//! would (see [`Section::address`]). Mach-O objects lay their sections out in
 //! one.
 //!
-//! A universal (fat) Mach-O file holds several images: [`Image::parse`]
-//! reads the host's architecture's (else the first), [`Image::parse_with`]
+//! A universal (fat) Mach-O file holds several images: [`AnyImage::parse`]
+//! reads the host's architecture's (else the first), [`AnyImage::parse_with`]
 //! the one a `turbonop_macho::SliceChoice` chooses; its offsets are within
 //! that image.
 
@@ -74,7 +74,7 @@ pub use elf::{ElfImage, ElfObject};
 pub use imports::{ImportSlot, Imported};
 pub use macho::{MachOImage, MachOObject};
 /// A COFF section's characteristics, as [`SectionFlags`].
-pub use pe::flags as coff_section_flags;
+pub use pe::coff_section_flags;
 pub use pe::{CoffObject, PeImage};
 pub use section::{Section, SectionFlags};
 pub use symbols::{ImageSymbol, SymbolKind, SymbolSource};
@@ -82,7 +82,7 @@ pub use view::{
     CodeId, Export, ExportTarget, ImageView, InitializerList, Library, LibraryKind, Mapping,
     Segment, UnwindKind, UnwindTable, Visit, When,
 };
-pub use wasm::{MEMORY as WASM_MEMORY, WasmModule};
+pub use wasm::{WASM_MEMORY, WasmModule};
 
 /// The container format of a file. (Exhaustive: a new format is a compile
 /// error where formats are matched.)
@@ -115,10 +115,12 @@ impl Format {
     }
 }
 
-/// Whether a file is linked, or an input to linking. (Exhaustive: callers
-/// match every kind.)
+/// What type of file a file is: linked, or an input to linking (what each
+/// format's header says, made general: `turbonop_elf::FileType`,
+/// `turbonop_macho::FileType`, PE's characteristics). (Exhaustive: callers
+/// match every type.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Kind {
+pub enum FileType {
     /// A linked executable or shared library, with an address space.
     Linked,
     /// A relocatable object.
@@ -185,7 +187,7 @@ pub enum DebugId<'data> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PointerSlot {
     /// Where the slot is.
-    pub addr: u64,
+    pub address: u64,
     /// Its width in bytes.
     pub width: u8,
     /// The address it holds, if known.
@@ -196,7 +198,7 @@ pub struct PointerSlot {
 /// (see [`ImageView`], which it dispatches to its kind's). Exhaustive: a new
 /// kind is a compile error where kinds are matched.
 #[derive(Clone, Debug)]
-pub enum Image<'data> {
+pub enum AnyImage<'data> {
     /// A PE image.
     Pe(PeImage<'data>),
     /// A COFF object.
@@ -218,18 +220,18 @@ pub enum Image<'data> {
 macro_rules! dispatch {
     ($image:expr, $v:ident => $body:expr) => {
         match $image {
-            Image::Pe($v) => $body,
-            Image::CoffObject($v) => $body,
-            Image::Elf($v) => $body,
-            Image::ElfObject($v) => $body,
-            Image::MachO($v) => $body,
-            Image::MachOObject($v) => $body,
-            Image::Wasm($v) => $body,
+            AnyImage::Pe($v) => $body,
+            AnyImage::CoffObject($v) => $body,
+            AnyImage::Elf($v) => $body,
+            AnyImage::ElfObject($v) => $body,
+            AnyImage::MachO($v) => $body,
+            AnyImage::MachOObject($v) => $body,
+            AnyImage::Wasm($v) => $body,
         }
     };
 }
 
-impl<'data> Image<'data> {
+impl<'data> AnyImage<'data> {
     /// Parses `data`, detecting its format (a universal file's image: the
     /// host's architecture's, else the first).
     pub fn parse(data: &'data [u8]) -> Result<Self> {
@@ -240,14 +242,14 @@ impl<'data> Image<'data> {
     /// `slice` chooses.
     pub fn parse_with(data: &'data [u8], slice: SliceChoice) -> Result<Self> {
         if data.starts_with(b"MZ") {
-            return ImageFile::parse(data).map(|f| Image::Pe(PeImage::new(f)));
+            return ImageFile::parse(data).map(|f| AnyImage::Pe(PeImage::new(f)));
         }
         if Elf::is_elf(data) {
             let elf = Elf::parse(data)?;
             return Ok(if elf.is_object() {
-                Image::ElfObject(ElfObject::new(turbonop_elf_object::ObjectFile::new(elf)?))
+                AnyImage::ElfObject(ElfObject::new(turbonop_elf_object::ObjectFile::new(elf)?))
             } else {
-                Image::Elf(ElfImage::new(turbonop_elf_image::ImageFile::new(elf)?))
+                AnyImage::Elf(ElfImage::new(turbonop_elf_image::ImageFile::new(elf)?))
             });
         }
         if turbonop_macho::is_macho(data) {
@@ -265,14 +267,14 @@ impl<'data> Image<'data> {
             return Self::macho_file(MachO::parse(slice)?);
         }
         if turbonop_wasm::is_wasm(data) {
-            return Module::parse(data).map(|m| Image::Wasm(WasmModule::new(m)));
+            return Module::parse(data).map(|m| AnyImage::Wasm(WasmModule::new(m)));
         }
         // A COFF object has no magic number, only a machine type. Accept
         // only machine types we know, so that arbitrary data is not taken
         // for an object.
         match data.get(..2) {
             Some(&[lo, hi]) if turbonop_coff::Machine(u16::from_le_bytes([lo, hi])).is_known() => {
-                ObjectFile::parse(data).map(|o| Image::CoffObject(CoffObject::new(o)))
+                ObjectFile::parse(data).map(|o| AnyImage::CoffObject(CoffObject::new(o)))
             }
             Some(_) => Err(Error::new(ErrorKind::BadMagic, 0, "file format")),
             None => Err(Error::new(ErrorKind::Truncated, 0, "file format")),
@@ -282,9 +284,9 @@ impl<'data> Image<'data> {
     /// A thin Mach-O file: an object or an image, by its file type.
     fn macho_file(m: MachO<'data>) -> Result<Self> {
         Ok(if m.is_object() {
-            Image::MachOObject(MachOObject::new(turbonop_macho_object::ObjectFile::new(m)?))
+            AnyImage::MachOObject(MachOObject::new(turbonop_macho_object::ObjectFile::new(m)?))
         } else {
-            Image::MachO(MachOImage::new(turbonop_macho_image::ImageFile::new(m)?))
+            AnyImage::MachO(MachOImage::new(turbonop_macho_image::ImageFile::new(m)?))
         })
     }
 
@@ -297,7 +299,7 @@ impl<'data> Image<'data> {
     /// The underlying PE reader, if this is a PE image.
     pub fn pe(&self) -> Option<&ImageFile<'data>> {
         match self {
-            Image::Pe(pe) => Some(pe.file()),
+            AnyImage::Pe(pe) => Some(pe.file()),
             _ => None,
         }
     }
@@ -305,7 +307,7 @@ impl<'data> Image<'data> {
     /// The underlying COFF object reader, if this is a COFF object.
     pub fn coff_object(&self) -> Option<&ObjectFile<'data>> {
         match self {
-            Image::CoffObject(o) => Some(o.file()),
+            AnyImage::CoffObject(o) => Some(o.file()),
             _ => None,
         }
     }
@@ -314,8 +316,8 @@ impl<'data> Image<'data> {
     /// a PE image or a COFF object.
     pub fn coff(&self) -> Option<&turbonop_coff::Coff<'data>> {
         match self {
-            Image::Pe(pe) => Some(pe.file().coff()),
-            Image::CoffObject(o) => Some(o.file().coff()),
+            AnyImage::Pe(pe) => Some(pe.file().coff()),
+            AnyImage::CoffObject(o) => Some(o.file().coff()),
             _ => None,
         }
     }
@@ -323,7 +325,7 @@ impl<'data> Image<'data> {
     /// The underlying ELF image reader, if this is an ELF image.
     pub fn elf_image(&self) -> Option<&turbonop_elf_image::ImageFile<'data>> {
         match self {
-            Image::Elf(image) => Some(image.file()),
+            AnyImage::Elf(image) => Some(image.file()),
             _ => None,
         }
     }
@@ -332,7 +334,7 @@ impl<'data> Image<'data> {
     /// object.
     pub fn elf_object(&self) -> Option<&turbonop_elf_object::ObjectFile<'data>> {
         match self {
-            Image::ElfObject(o) => Some(o.file()),
+            AnyImage::ElfObject(o) => Some(o.file()),
             _ => None,
         }
     }
@@ -341,8 +343,8 @@ impl<'data> Image<'data> {
     /// is an ELF image or object.
     pub fn elf(&self) -> Option<&Elf<'data>> {
         match self {
-            Image::Elf(image) => Some(image.file().elf()),
-            Image::ElfObject(o) => Some(o.file().elf()),
+            AnyImage::Elf(image) => Some(image.file().elf()),
+            AnyImage::ElfObject(o) => Some(o.file().elf()),
             _ => None,
         }
     }
@@ -351,8 +353,8 @@ impl<'data> Image<'data> {
     /// sections, symbols), if this is either.
     pub fn macho(&self) -> Option<&MachO<'data>> {
         match self {
-            Image::MachO(image) => Some(image.file().macho()),
-            Image::MachOObject(o) => Some(o.file().macho()),
+            AnyImage::MachO(image) => Some(image.file().macho()),
+            AnyImage::MachOObject(o) => Some(o.file().macho()),
             _ => None,
         }
     }
@@ -360,7 +362,7 @@ impl<'data> Image<'data> {
     /// The Mach-O image reader, if this is a Mach-O image.
     pub fn macho_image(&self) -> Option<&turbonop_macho_image::ImageFile<'data>> {
         match self {
-            Image::MachO(image) => Some(image.file()),
+            AnyImage::MachO(image) => Some(image.file()),
             _ => None,
         }
     }
@@ -368,7 +370,7 @@ impl<'data> Image<'data> {
     /// The Mach-O object reader, if this is a relocatable Mach-O object.
     pub fn macho_object(&self) -> Option<&turbonop_macho_object::ObjectFile<'data>> {
         match self {
-            Image::MachOObject(o) => Some(o.file()),
+            AnyImage::MachOObject(o) => Some(o.file()),
             _ => None,
         }
     }
@@ -376,13 +378,13 @@ impl<'data> Image<'data> {
     /// The underlying WebAssembly reader, if this is a module.
     pub fn wasm(&self) -> Option<&Module<'data>> {
         match self {
-            Image::Wasm(m) => Some(m.file()),
+            AnyImage::Wasm(m) => Some(m.file()),
             _ => None,
         }
     }
 }
 
-impl<'data> ImageView<'data> for Image<'data> {
+impl<'data> ImageView<'data> for AnyImage<'data> {
     fn data(&self) -> &'data [u8] {
         dispatch!(self, v => v.data())
     }
@@ -391,7 +393,7 @@ impl<'data> ImageView<'data> for Image<'data> {
         dispatch!(self, v => v.format())
     }
 
-    fn kind(&self) -> Kind {
+    fn kind(&self) -> FileType {
         dispatch!(self, v => v.kind())
     }
 
@@ -435,20 +437,20 @@ impl<'data> ImageView<'data> for Image<'data> {
         dispatch!(self, v => v.image_base())
     }
 
-    fn shown_address(&self, addr: u64) -> u64 {
-        dispatch!(self, v => v.shown_address(addr))
+    fn shown_address(&self, address: u64) -> u64 {
+        dispatch!(self, v => v.shown_address(address))
     }
 
     fn pointer_base(&self) -> u64 {
         dispatch!(self, v => v.pointer_base())
     }
 
-    fn bytes_at(&self, addr: u64, len: u64) -> Option<&'data [u8]> {
-        dispatch!(self, v => v.bytes_at(addr, len))
+    fn bytes_at(&self, address: u64, len: u64) -> Option<&'data [u8]> {
+        dispatch!(self, v => v.bytes_at(address, len))
     }
 
-    fn address_to_offset(&self, addr: u64) -> Option<u64> {
-        dispatch!(self, v => v.address_to_offset(addr))
+    fn address_to_offset(&self, address: u64) -> Option<u64> {
+        dispatch!(self, v => v.address_to_offset(address))
     }
 
     fn entry(&self) -> Option<u64> {

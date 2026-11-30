@@ -6,7 +6,7 @@ use turbonop_global_alloc as _;
 use std::path::{Path, PathBuf};
 
 use turbonop_object::{
-    Binding, Definition, ObjectFormat, ObjectView, RelocationTarget, SectionIndex, SectionKind,
+    Binding, Definition, ObjectFormat, ObjectView, RelocationTarget, SectionKind, SectionNumber,
     WeakSearch,
 };
 use turbonop_object_any::{AnyObject, Visit};
@@ -43,7 +43,7 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
     let sections: Vec<_> = object.sections().collect();
     assert_eq!(sections.len(), object.section_count(), "{name}");
     for s in &sections {
-        assert_eq!(object.section(s.index).as_ref(), Some(s), "{name}");
+        assert_eq!(object.section(s.number).as_ref(), Some(s), "{name}");
         if let Some(contents) = s.contents {
             assert!(contents.len() as u64 <= s.size, "{name}: {:?}", s.name);
             assert!(data.as_ptr_range().contains(&contents.as_ptr()) || contents.is_empty());
@@ -125,7 +125,7 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
                 if s.xindex && s.shndx != 0 {
                     assert_eq!(
                         v.definition,
-                        Definition::Section(SectionIndex(s.shndx)),
+                        Definition::Section(SectionNumber(s.shndx)),
                         "{name}"
                     );
                 }
@@ -174,7 +174,7 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
     }
     let mut relocated = 0usize;
     for s in &sections {
-        for r in object.relocations(s.index) {
+        for r in object.relocations(s.number) {
             relocated += 1;
             match r.target {
                 RelocationTarget::Symbol(i) => assert!(indexes.contains(&i), "{name}: {i}"),
@@ -222,7 +222,7 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
                     h.characteristics.get() & turbonop_coff::section_characteristics::LNK_COMDAT
                         != 0
                 })
-                .map(|(i, _)| SectionIndex(u32::try_from(i + 1).unwrap()))
+                .map(|(i, _)| SectionNumber(u32::try_from(i + 1).unwrap()))
                 .collect::<std::collections::HashSet<_>>();
             assert!(grouped.is_subset(&comdat), "{name}");
         }
@@ -303,7 +303,7 @@ fn same<'m, 'd>(
     name: &str,
     a: &impl ObjectView<'m>,
     b: &impl ObjectView<'d>,
-    decoded: impl Fn(SectionIndex) -> bool,
+    decoded: impl Fn(SectionNumber) -> bool,
 ) {
     assert_eq!(
         (
@@ -325,7 +325,7 @@ fn same<'m, 'd>(
     for (x, y) in a.sections().zip(b.sections()) {
         let fields = |s: &turbonop_object::ObjectSection<'_>| {
             (
-                s.index,
+                s.number,
                 s.name.to_vec(),
                 s.segment.to_vec(),
                 s.alignment,
@@ -334,7 +334,7 @@ fn same<'m, 'd>(
             )
         };
         assert_eq!(fields(&x), fields(&y), "{name}");
-        if !decoded(x.index) {
+        if !decoded(x.number) {
             assert_eq!(x.size, y.size, "{name}: {:?}", x.name);
             assert_eq!(
                 x.contents.unwrap_or_default(),
@@ -344,8 +344,8 @@ fn same<'m, 'd>(
             );
         }
         assert_eq!(
-            a.relocations(x.index),
-            b.relocations(y.index),
+            a.relocations(x.number),
+            b.relocations(y.number),
             "{name}: {:?}",
             x.name
         );
@@ -406,7 +406,7 @@ fn models_say_what_their_files_say() {
                 };
                 // (Its decoded tables' sizes are their entries' as written,
                 // and they hold no bytes.)
-                let decoded = |i: SectionIndex| {
+                let decoded = |i: SectionNumber| {
                     !matches!(
                         model.sections[i.0 as usize].data,
                         turbonop_elf_object::Data::Bytes(_) | turbonop_elf_object::Data::NoBits

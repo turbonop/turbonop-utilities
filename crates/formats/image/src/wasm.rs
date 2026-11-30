@@ -5,7 +5,7 @@
 //! contents, so here the code section has an extent in memory: at address
 //! 0, of its contents' size. Linear memory, where data segments go, is
 //! another address space, which DWARF's variables' addresses are in: here
-//! it is at [`MEMORY`], above every code offset, and each data segment of
+//! it is at [`WASM_MEMORY`], above every code offset, and each data segment of
 //! a linked module is a section there, named as the `name` section names
 //! it (wasm-ld's `.rodata`, `.data`, `.tdata`): an active one at its
 //! offset, a passive one (shared memory's) where `__wasm_init_memory`
@@ -21,17 +21,17 @@ use turbonop_wasm::{
 };
 
 /// Where a module's linear memory is in its addresses: the data at memory
-/// address `a` is at `MEMORY + a`. (A code section is smaller than 4 GiB:
+/// address `a` is at `WASM_MEMORY + a`. (A code section is smaller than 4 GiB:
 /// its offsets are all below.)
-pub const MEMORY: u64 = 1 << 32;
+pub const WASM_MEMORY: u64 = 1 << 32;
 
 /// An active data segment, where it goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Placed {
     /// Its index in the data section.
     pub index: u32,
-    /// Its address (in linear memory, at [`MEMORY`]).
-    pub addr: u64,
+    /// Its address (in linear memory, at [`WASM_MEMORY`]).
+    pub address: u64,
     /// Where its contents are in the file, and their size.
     pub file_offset: u64,
     pub size: u64,
@@ -111,7 +111,7 @@ fn placed_segments_with(m: &Module<'_>, init: &InitMemory) -> Vec<Placed> {
         };
         out.push(Placed {
             index: piece.index,
-            addr: MEMORY.wrapping_add(at),
+            address: WASM_MEMORY.wrapping_add(at),
             file_offset,
             size: d.size,
         });
@@ -286,15 +286,15 @@ use turbonop_core::Endian;
 use crate::view::{CodeId, Export, ExportTarget, InitializerList, Library, LibraryKind};
 use crate::view::{Mapping, Segment, UnwindTable};
 use crate::{
-    Arch, DebugId, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, Kind, PointerSlot, Section,
-    SectionFlags,
+    Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, PointerSlot,
+    Section, SectionFlags,
 };
 
-fn kind(m: &Module<'_>) -> Kind {
+fn kind(m: &Module<'_>) -> FileType {
     if m.is_object() {
-        Kind::Object
+        FileType::Object
     } else {
-        Kind::Linked
+        FileType::Linked
     }
 }
 
@@ -323,7 +323,7 @@ fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
                 index,
                 name: s.name,
                 segment: b"",
-                addr: 0,
+                address: 0,
                 vm_size: if s.id == SECTION_CODE {
                     s.contents_size
                 } else {
@@ -361,7 +361,7 @@ fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
             index: first + i,
             name,
             segment: b"",
-            addr: p.addr,
+            address: p.address,
             vm_size: p.size,
             file_offset: p.file_offset,
             file_size: p.size,
@@ -376,7 +376,7 @@ fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
                 index: out.len(),
                 name: b".bss",
                 segment: b"",
-                addr: MEMORY.wrapping_add(dst),
+                address: WASM_MEMORY.wrapping_add(dst),
                 vm_size: size,
                 file_offset: 0,
                 file_size: 0,
@@ -416,16 +416,16 @@ pub(crate) fn function_range(m: &Module<'_>, f: &turbonop_wasm::Piece) -> Option
 }
 
 /// Bytes of the code section, by offset into its contents; or of a data
-/// segment, by its address in linear memory (see [`MEMORY`]).
+/// segment, by its address in linear memory (see [`WASM_MEMORY`]).
 fn bytes_at<'data>(m: &Module<'data>, addr: u64, len: u64) -> Option<&'data [u8]> {
-    if addr >= MEMORY {
+    if addr >= WASM_MEMORY {
         let p = *placed_segments(m)
             .iter()
-            .find(|p| addr >= p.addr && addr - p.addr < p.size)?;
-        if len > p.size - (addr - p.addr) {
+            .find(|p| addr >= p.address && addr - p.address < p.size)?;
+        if len > p.size - (addr - p.address) {
             return None;
         }
-        let start = usize::try_from(p.file_offset + (addr - p.addr)).ok()?;
+        let start = usize::try_from(p.file_offset + (addr - p.address)).ok()?;
         return m
             .data()
             .get(start..start.checked_add(usize::try_from(len).ok()?)?);
@@ -470,7 +470,7 @@ impl<'data> ImageView<'data> for WasmModule<'data> {
         Format::Wasm
     }
 
-    fn kind(&self) -> Kind {
+    fn kind(&self) -> FileType {
         kind(&self.module)
     }
 
@@ -511,11 +511,15 @@ impl<'data> ImageView<'data> for WasmModule<'data> {
     }
 
     fn shown_address(&self, addr: u64) -> u64 {
-        if addr >= MEMORY { addr - MEMORY } else { addr }
+        if addr >= WASM_MEMORY {
+            addr - WASM_MEMORY
+        } else {
+            addr
+        }
     }
 
     fn pointer_base(&self) -> u64 {
-        MEMORY.wrapping_neg()
+        WASM_MEMORY.wrapping_neg()
     }
 
     fn bytes_at(&self, addr: u64, len: u64) -> Option<&'data [u8]> {
@@ -527,7 +531,7 @@ impl<'data> ImageView<'data> for WasmModule<'data> {
     }
 
     fn entry(&self) -> Option<u64> {
-        if self.kind() != Kind::Linked {
+        if self.kind() != FileType::Linked {
             return None;
         }
         let m = &self.module;
@@ -549,7 +553,7 @@ impl<'data> ImageView<'data> for WasmModule<'data> {
     }
 
     fn extent(&self) -> Option<(u64, u64)> {
-        if self.kind() == Kind::Object {
+        if self.kind() == FileType::Object {
             return crate::common::object_extent(self.sections());
         }
         let code = self.sections().iter().find(|s| s.vm_size > 0)?;

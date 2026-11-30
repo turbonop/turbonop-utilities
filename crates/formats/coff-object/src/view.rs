@@ -11,8 +11,8 @@ use turbonop_coff::{Coff, ComdatSelection, StorageClass, symbol_type, weak_searc
 use turbonop_core::Endian;
 use turbonop_object::{
     Arch, Binding, Definition, Group, Machine, ObjectFormat, ObjectRelocation, ObjectSection,
-    ObjectSymbol, ObjectView, RelocationTarget, SectionIndex, SectionKind, Selection, SymbolKind,
-    WeakExternal, WeakSearch,
+    ObjectSymbol, ObjectView, RelocationTarget, SectionKind, Selection, SymbolKind, WeakExternal,
+    WeakSearch,
 };
 
 use crate::{Aux, Object, ObjectFile, SectionData, SectionNumber};
@@ -46,8 +46,8 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
             .map(move |(i, h)| section(coff, i, h))
     }
 
-    fn section(&self, index: SectionIndex) -> Option<ObjectSection<'data>> {
-        let i = usize::try_from(index.0).ok()?.checked_sub(1)?;
+    fn section(&self, number: turbonop_object::SectionNumber) -> Option<ObjectSection<'data>> {
+        let i = usize::try_from(number.0).ok()?.checked_sub(1)?;
         let h = ObjectFile::sections(self).get(i)?;
         Some(section(self.coff(), i, h))
     }
@@ -60,7 +60,7 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
         file_symbols(self, true)
     }
 
-    fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation> {
+    fn relocations(&self, section: turbonop_object::SectionNumber) -> Vec<ObjectRelocation> {
         let Some(h) = usize::try_from(section.0)
             .ok()
             .and_then(|n| n.checked_sub(1))
@@ -142,8 +142,8 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
         })
     }
 
-    fn section(&self, index: SectionIndex) -> Option<ObjectSection<'m>> {
-        let i = usize::try_from(index.0).ok()?.checked_sub(1)?;
+    fn section(&self, number: turbonop_object::SectionNumber) -> Option<ObjectSection<'m>> {
+        let i = usize::try_from(number.0).ok()?.checked_sub(1)?;
         self.sections().nth(i)
     }
 
@@ -175,7 +175,7 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
         })
     }
 
-    fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation> {
+    fn relocations(&self, section: turbonop_object::SectionNumber) -> Vec<ObjectRelocation> {
         let Some(s) = usize::try_from(section.0)
             .ok()
             .and_then(|n| n.checked_sub(1))
@@ -310,7 +310,7 @@ fn symbol(
         _ => Binding::Local,
     };
     let definition = match section {
-        n if n > 0 => Definition::Section(SectionIndex(n.cast_unsigned())),
+        n if n > 0 => Definition::Section(turbonop_object::SectionNumber(n.cast_unsigned())),
         // (An external undefined with a value: a common block of that
         // size.)
         0 if class == StorageClass::EXTERNAL && value > 0 => Definition::Common {
@@ -388,7 +388,7 @@ fn section_of<'data>(
         SectionKind::Other
     };
     ObjectSection {
-        index: section_number(i + 1),
+        number: section_number(i + 1),
         name,
         segment: b"",
         size: u64::from(size),
@@ -400,8 +400,8 @@ fn section_of<'data>(
 }
 
 /// The section numbered `n` (from 1).
-fn section_number(n: usize) -> SectionIndex {
-    SectionIndex(u32::try_from(n).unwrap_or(u32::MAX))
+fn section_number(n: usize) -> turbonop_object::SectionNumber {
+    turbonop_object::SectionNumber(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 /// A table index, as an index.

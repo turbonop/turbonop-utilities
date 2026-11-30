@@ -102,10 +102,12 @@ fn ours(m: &ImageFile<'_>, targets: bool) -> Vec<Listed> {
         .fixups()
         .into_iter()
         .map(|f| match f.kind {
-            FixupKind::Rebase { target } => Listed::Rebase(f.addr, targets.then_some(target)),
-            FixupKind::Bind { symbol, addend, .. } => {
-                Listed::Bind(f.addr, String::from_utf8_lossy(symbol).into_owned(), addend)
-            }
+            FixupKind::Rebase { target } => Listed::Rebase(f.address, targets.then_some(target)),
+            FixupKind::Bind { symbol, addend, .. } => Listed::Bind(
+                f.address,
+                String::from_utf8_lossy(symbol).into_owned(),
+                addend,
+            ),
         })
         .collect();
     v.sort();
@@ -242,7 +244,7 @@ fn function_starts_and_unwind_info() {
                     0
                 };
                 let ours: Vec<(u64, u32)> = u
-                    .functions(m.base_address())
+                    .functions(m.image_base())
                     .iter()
                     .map(|e| (e.address - base, e.encoding))
                     .collect();
@@ -320,10 +322,12 @@ fn arm64e_fixups_and_their_signing_match_llvm_objdump() {
         .into_iter()
         .map(|f| {
             let listed = match f.kind {
-                FixupKind::Rebase { target } => Listed::Rebase(f.addr, Some(target)),
-                FixupKind::Bind { symbol, addend, .. } => {
-                    Listed::Bind(f.addr, String::from_utf8_lossy(symbol).into_owned(), addend)
-                }
+                FixupKind::Rebase { target } => Listed::Rebase(f.address, Some(target)),
+                FixupKind::Bind { symbol, addend, .. } => Listed::Bind(
+                    f.address,
+                    String::from_utf8_lossy(symbol).into_owned(),
+                    addend,
+                ),
             };
             let signing = f.auth.map(
                 |PtrAuth {

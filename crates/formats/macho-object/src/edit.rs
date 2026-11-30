@@ -32,7 +32,7 @@ use core::fmt;
 
 use turbonop_macho::{indirect_symbol, nlist};
 
-use crate::{Object, Section, Symbol, SymbolClass, reloc};
+use crate::{Object, Section, Symbol, SymbolClass, relocation};
 
 /// A section's place in the object's sections, in file order (across its
 /// segments); its ordinal (`n_sect`) is one more.
@@ -325,7 +325,7 @@ impl<'a> Object<'a> {
         };
         for s in self.sections_mut() {
             for r in &mut s.relocations {
-                if !removed.is_empty() && reloc::names_section(cputype, r) {
+                if !removed.is_empty() && relocation::names_section(cputype, r) {
                     r.symbolnum = section_number(r.symbolnum);
                 } else if symbols_change && r.value.is_none() && r.external {
                     r.symbolnum = symbols
@@ -386,7 +386,7 @@ impl<'a> Object<'a> {
                         symbol: SymbolId(r.symbolnum),
                     });
                 }
-                if reloc::names_section(cputype, r)
+                if relocation::names_section(cputype, r)
                     && let Some(target) = SectionId::from_number(r.symbolnum)
                     && removed_section(target)
                 {

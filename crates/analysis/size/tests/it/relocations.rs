@@ -3,7 +3,7 @@
 //! each with its type, where it is, what it points to, and its share of
 //! its table; and the pointer tables they make.
 
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_size::relocations::{
     containing, image_symbols, merge_symbols, pointer_tables, relocations,
 };
@@ -18,7 +18,7 @@ fn elf_rela_and_relr() {
     // The same 9 relative relocations, as RELA (24 bytes each) and packed
     // as RELR (24 bytes in all).
     let data = read("elf/relr-rela.so");
-    let r = relocations(&Image::parse(&data).unwrap());
+    let r = relocations(&AnyImage::parse(&data).unwrap());
     assert_eq!(r.word, 8);
     assert_eq!(r.tables.len(), 1);
     assert_eq!(
@@ -42,7 +42,7 @@ fn elf_rela_and_relr() {
     };
     let rela = apart(&r);
     let data = read("elf/relr.so");
-    let r = relocations(&Image::parse(&data).unwrap());
+    let r = relocations(&AnyImage::parse(&data).unwrap());
     assert_eq!((r.tables[0].name.as_str(), r.total()), (".relr.dyn", 24));
     assert!(r.list.iter().all(|x| x.kind == "RELR"));
     // (The same places, each pointing somewhere.)
@@ -56,7 +56,7 @@ fn elf_symbolic() {
     // libexp.so's calls to itself through the PLT: JUMP_SLOTs, each of
     // the symbol it binds.
     let data = read("linkopts/libexp.so");
-    let r = relocations(&Image::parse(&data).unwrap());
+    let r = relocations(&AnyImage::parse(&data).unwrap());
     assert_eq!(r.list.len(), 11);
     assert!(
         r.list
@@ -73,7 +73,7 @@ fn elf_symbolic() {
 #[test]
 fn pe_base_relocations() {
     let data = read("xref/xref-x64.exe");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let r = relocations(&image);
     // 62 DIR64 relocations in a 144-byte .reloc (blocks' headers and
     // padding among its bytes); targets as RVAs.
@@ -86,7 +86,7 @@ fn pe_base_relocations() {
     let end = image
         .sections()
         .iter()
-        .map(|s| s.addr + s.vm_size)
+        .map(|s| s.address + s.vm_size)
         .max()
         .unwrap();
     assert!(r.list.iter().all(|x| x.target.is_some_and(|t| t < end)));
@@ -104,7 +104,7 @@ fn macho_fixups() {
         ),
     ] {
         let data = read(name);
-        let r = relocations(&Image::parse(&data).unwrap());
+        let r = relocations(&AnyImage::parse(&data).unwrap());
         let t: Vec<(&str, u64)> = r
             .tables
             .iter()
@@ -131,7 +131,7 @@ fn macho_fixups() {
 fn pointer_tables_and_symbols() {
     // A PE image's vtables: their pointers, relocated.
     let data = read("xref/xref-x64.exe");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let r = relocations(&image);
     // (No symbol table in a PE image with a PDB: its own are its exports,
     // each to the next symbol or its section's end.)
@@ -167,7 +167,7 @@ fn pointer_tables_and_symbols() {
     assert_eq!(at(0x8), None);
     // An ELF image's own symbols: by start, with sizes.
     let data = read("linkopts/libexp.so");
-    let s = image_symbols(&Image::parse(&data).unwrap());
+    let s = image_symbols(&AnyImage::parse(&data).unwrap());
     assert!(s.windows(2).all(|w| w[0].0 <= w[1].0));
     assert!(s.iter().any(|x| x.2 == "_Z8exp_usedi" && x.1 > x.0));
 }

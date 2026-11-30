@@ -496,10 +496,10 @@ impl<'a> Object<'a> {
                 info,
                 addend: 0,
             };
-            let sym = probe.reloc_symbol(r);
+            let sym = probe.relocation_symbol(r);
             let new = symbols.get(sym.index()).copied().flatten()?;
             if new != sym {
-                probe.set_reloc_symbol(&mut r, new);
+                probe.set_relocation_symbol(&mut r, new);
             }
             Some(r.info)
         };
@@ -518,7 +518,9 @@ impl<'a> Object<'a> {
             match rs.try_map_info(renumber) {
                 Ok(()) => done.push((i, saved, rs.len())),
                 Err((changed, at)) => {
-                    let symbol = rs.get(at).map_or(SymbolId(0), |r| probe.reloc_symbol(r));
+                    let symbol = rs
+                        .get(at)
+                        .map_or(SymbolId(0), |r| probe.relocation_symbol(r));
                     done.push((i, saved, changed));
                     failed = Some((i, symbol));
                     break;
@@ -547,8 +549,8 @@ impl<'a> Object<'a> {
                         info,
                         addend: 0,
                     };
-                    let sym = probe.reloc_symbol(r);
-                    probe.set_reloc_symbol(&mut r, inverse[sym.index()]);
+                    let sym = probe.relocation_symbol(r);
+                    probe.set_relocation_symbol(&mut r, inverse[sym.index()]);
                     r.info
                 }),
             }
@@ -575,8 +577,8 @@ impl<'a> Object<'a> {
                         info,
                         addend: 0,
                     };
-                    let sym = probe.reloc_symbol(r);
-                    probe.set_reloc_symbol(&mut r, renumber(sym));
+                    let sym = probe.relocation_symbol(r);
+                    probe.set_relocation_symbol(&mut r, renumber(sym));
                     r.info
                 }),
                 Data::Group(_) => s.info = renumber(SymbolId(s.info)).0,

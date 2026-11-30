@@ -143,10 +143,14 @@ impl<'a> Linked<'a> {
             .map(|m| (m.name.to_vec(), m.object_name.to_vec()))
             .collect();
         let mut relocations: Vec<(u32, u8)> = pe
-            .base_relocs()
+            .base_relocations()
             .filter_map(|r| match r.kind {
-                turbonop_pe_image::reloc::base_reloc::HIGHLOW => Some((r.rva.get(), 4)),
-                turbonop_pe_image::reloc::base_reloc::DIR64 => Some((r.rva.get(), 8)),
+                turbonop_pe_image::relocation::base_relocation_type::HIGHLOW => {
+                    Some((r.rva.get(), 4))
+                }
+                turbonop_pe_image::relocation::base_relocation_type::DIR64 => {
+                    Some((r.rva.get(), 8))
+                }
                 _ => None,
             })
             .collect();
@@ -289,7 +293,7 @@ impl<'a> Linked<'a> {
     }
 
     fn table_ranges(&self) -> Vec<(u32, u32)> {
-        use turbonop_pe_image::consts::directory;
+        use turbonop_pe_image::directory;
         use turbonop_pe_image::load_config::field;
         let mut out = Vec::new();
         // (The exception directory's `.pdata` is compared function by

@@ -54,7 +54,7 @@ pub enum FixupKind<'d> {
 /// One fixup: where (its address) and how wide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fixup<'d> {
-    pub addr: u64,
+    pub address: u64,
     pub width: u8,
     pub kind: FixupKind<'d>,
     /// How the pointer is signed (arm64e's authenticated pointers).
@@ -236,7 +236,7 @@ impl<'d> crate::ImageFile<'d> {
                 _ => {}
             }
         }
-        out.sort_by_key(|f| f.addr);
+        out.sort_by_key(|f| f.address);
         out
     }
 
@@ -305,7 +305,7 @@ impl<'d> crate::ImageFile<'d> {
             imports.push(import);
         }
         // The starts of each segment's chains.
-        let base = crate::file::base_address(segments);
+        let base = crate::file::image_base(segments);
         let starts = starts as usize;
         let Some(seg_count) = u32_at(starts) else {
             return;
@@ -551,7 +551,7 @@ impl<'d> crate::ImageFile<'d> {
                 _ => return,
             };
             out.push(Fixup {
-                addr,
+                address: addr,
                 width,
                 kind,
                 auth,
@@ -588,7 +588,7 @@ impl<'d> crate::ImageFile<'d> {
                 .and_then(|o| self.read_at(o, width))
                 .unwrap_or(0);
             out.push(Fixup {
-                addr,
+                address: addr,
                 width,
                 kind: FixupKind::Rebase { target },
                 auth: None,
@@ -697,7 +697,7 @@ impl<'d> crate::ImageFile<'d> {
                 .and_then(|o| self.read_at(o, width))
                 .unwrap_or(0);
             out.push(Fixup {
-                addr,
+                address: addr,
                 width,
                 kind: FixupKind::Bind {
                     symbol,
@@ -803,7 +803,7 @@ impl<'d> crate::ImageFile<'d> {
                             return;
                         };
                         let start = s.vmaddr.wrapping_add(offset);
-                        let base = crate::file::base_address(segments);
+                        let base = crate::file::image_base(segments);
                         self.chain(
                             segments,
                             table,
@@ -833,7 +833,7 @@ impl<'d> crate::ImageFile<'d> {
             .iter()
             .find(|c| c.cmd == LoadCommandType::MAIN)?;
         let off = crate::read(lc.data, 8, 8, self.endian())?;
-        Some(crate::file::base_address(self.segments()).wrapping_add(off))
+        Some(crate::file::image_base(self.segments()).wrapping_add(off))
     }
 
     /// The exports trie's bytes (`LC_DYLD_EXPORTS_TRIE`'s, or else
@@ -861,7 +861,7 @@ impl<'d> crate::ImageFile<'d> {
     /// The exported symbols, from the exports trie.
     pub fn exports(&self) -> Vec<Export> {
         let trie = self.export_trie();
-        let base = crate::file::base_address(self.segments());
+        let base = crate::file::image_base(self.segments());
         let mut out = Vec::new();
         let mut seen = alloc::collections::BTreeSet::new();
         // The bytes of names made so far, bounded: each node's name is all

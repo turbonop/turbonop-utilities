@@ -1,7 +1,7 @@
 //! The size model from an image and its linker map
 //! (`testdata/linkerlog`, built by `tools/linkerlog/build.cmd`).
 
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_size::sources::{self, Inputs, Source};
 use turbonop_size::{map, rollup::Rollup};
 
@@ -16,7 +16,7 @@ fn testdata(name: &str) -> Vec<u8> {
 #[test]
 fn model_from_a_map() {
     let image_data = testdata("main.exe");
-    let image = Image::parse(&image_data).unwrap();
+    let image = AnyImage::parse(&image_data).unwrap();
     let text = String::from_utf8(testdata("main.map")).unwrap();
     let linkmap = turbonop_linkmap::parse(&text);
     let (model, symbols) = map::model(&image, &linkmap).unwrap();
@@ -76,7 +76,7 @@ fn model_from_a_map() {
 #[test]
 fn damaged_maps_do_not_panic() {
     let image_data = testdata("main.exe");
-    let image = Image::parse(&image_data).unwrap();
+    let image = AnyImage::parse(&image_data).unwrap();
     let text = String::from_utf8(testdata("main.map")).unwrap();
     // Truncations, and section numbers past the image's.
     for len in (0..text.len()).step_by(text.len() / 50) {

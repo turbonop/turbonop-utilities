@@ -2,7 +2,7 @@
 //! one value: [`AnyObject`], the object a file is (COFF, ELF, Mach-O, or
 //! LLVM bitcode), detected ([`AnyObject::parse`]; any ELF or Mach-O file
 //! read as one, [`AnyObject::parse_any`]), and generic code run on it
-//! ([`AnyObject::visit`]). [`file_format`] tells what a file is by its
+//! ([`AnyObject::visit`]). [`file_kind`] tells what a file is by its
 //! signature alone (the objects', and COFF's import and LTCG objects,
 //! WebAssembly modules). [`AnyModel`] is an object read into its format's
 //! model, to be edited and written again, on the same view.
@@ -46,7 +46,7 @@ use alloc::vec::Vec;
 use turbonop_core::{Arch, Endian, Error, ErrorKind, Result};
 use turbonop_object::{
     Group, Machine, ObjectFormat, ObjectRelocation, ObjectSection, ObjectSymbol, ObjectView,
-    SectionIndex,
+    SectionNumber,
 };
 
 /// A relocatable object of any format here. Exhaustive: a new format is a
@@ -67,7 +67,7 @@ pub enum AnyObject<'data> {
 /// reader takes it. Exhaustive: a new kind is a compile error where kinds
 /// are matched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FileFormat {
+pub enum FileKind {
     /// ELF (any type of file).
     Elf,
     /// A thin Mach-O file (any type).
@@ -86,25 +86,25 @@ pub enum FileFormat {
     Wasm,
 }
 
-/// What `data` is, by its signature (see [`FileFormat`]); `None` for none
+/// What `data` is, by its signature (see [`FileKind`]); `None` for none
 /// of these (a PE image, a universal file, an archive, text).
-pub fn file_format(data: &[u8]) -> Option<FileFormat> {
+pub fn file_kind(data: &[u8]) -> Option<FileKind> {
     if turbonop_elf::Elf::is_elf(data) {
-        return Some(FileFormat::Elf);
+        return Some(FileKind::Elf);
     }
     if turbonop_macho::is_macho(data) {
-        return Some(FileFormat::MachO);
+        return Some(FileKind::MachO);
     }
     if turbonop_bitcode::is_bitcode(data) {
-        return Some(FileFormat::Bitcode);
+        return Some(FileKind::Bitcode);
     }
     if turbonop_wasm::is_wasm(data) {
-        return Some(FileFormat::Wasm);
+        return Some(FileKind::Wasm);
     }
     match turbonop_coff::file_kind(data)? {
-        turbonop_coff::FileKind::Object | turbonop_coff::FileKind::BigObj => Some(FileFormat::Coff),
-        turbonop_coff::FileKind::Import => Some(FileFormat::CoffImport),
-        turbonop_coff::FileKind::Ltcg => Some(FileFormat::CoffLtcg),
+        turbonop_coff::FileKind::Object | turbonop_coff::FileKind::BigObj => Some(FileKind::Coff),
+        turbonop_coff::FileKind::Import => Some(FileKind::CoffImport),
+        turbonop_coff::FileKind::Ltcg => Some(FileKind::CoffLtcg),
         turbonop_coff::FileKind::Image | turbonop_coff::FileKind::Anonymous => None,
     }
 }
@@ -332,8 +332,8 @@ impl<'data> ObjectView<'data> for AnyObject<'data> {
         }
     }
 
-    fn section(&self, index: SectionIndex) -> Option<ObjectSection<'data>> {
-        dispatch!(self, o => ObjectView::section(o, index))
+    fn section(&self, number: SectionNumber) -> Option<ObjectSection<'data>> {
+        dispatch!(self, o => ObjectView::section(o, number))
     }
 
     fn symbols(&self) -> impl Iterator<Item = ObjectSymbol<'data>> {
@@ -345,7 +345,7 @@ impl<'data> ObjectView<'data> for AnyObject<'data> {
         }
     }
 
-    fn relocations(&self, section: SectionIndex) -> Vec<ObjectRelocation> {
+    fn relocations(&self, section: SectionNumber) -> Vec<ObjectRelocation> {
         dispatch!(self, o => ObjectView::relocations(o, section))
     }
 

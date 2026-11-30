@@ -75,12 +75,12 @@ pub mod identification {
     pub const EV_CURRENT: u8 = 1;
 }
 
-/// What kind of ELF file a file is (`e_type`, `ET_*`).
+/// What type of ELF file a file is (`e_type`, `ET_*`).
 ///
-/// Any value can be held: those without a kind of their own (`ET_NONE`,
-/// and the OS's and processors' ranges) are [`FileKind::Other`].
+/// Any value can be held: those without a type of their own (`ET_NONE`,
+/// and the OS's and processors' ranges) are [`FileType::Other`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FileKind {
+pub enum FileType {
     /// A relocatable object (`ET_REL`).
     Relocatable,
     /// An executable (`ET_EXEC`).
@@ -93,32 +93,32 @@ pub enum FileKind {
     Other(u16),
 }
 
-impl FileKind {
+impl FileType {
     pub const ET_NONE: u16 = 0;
     pub const ET_REL: u16 = 1;
     pub const ET_EXEC: u16 = 2;
     pub const ET_DYN: u16 = 3;
     pub const ET_CORE: u16 = 4;
 
-    /// The kind `e_type` gives.
-    pub const fn from_type(value: u16) -> FileKind {
+    /// The type `e_type` gives.
+    pub const fn from_value(value: u16) -> FileType {
         match value {
-            Self::ET_REL => FileKind::Relocatable,
-            Self::ET_EXEC => FileKind::Executable,
-            Self::ET_DYN => FileKind::SharedObject,
-            Self::ET_CORE => FileKind::Core,
-            other => FileKind::Other(other),
+            Self::ET_REL => FileType::Relocatable,
+            Self::ET_EXEC => FileType::Executable,
+            Self::ET_DYN => FileType::SharedObject,
+            Self::ET_CORE => FileType::Core,
+            other => FileType::Other(other),
         }
     }
 
     /// Its `e_type`.
-    pub const fn file_type(self) -> u16 {
+    pub const fn value(self) -> u16 {
         match self {
-            FileKind::Relocatable => Self::ET_REL,
-            FileKind::Executable => Self::ET_EXEC,
-            FileKind::SharedObject => Self::ET_DYN,
-            FileKind::Core => Self::ET_CORE,
-            FileKind::Other(other) => other,
+            FileType::Relocatable => Self::ET_REL,
+            FileType::Executable => Self::ET_EXEC,
+            FileType::SharedObject => Self::ET_DYN,
+            FileType::Core => Self::ET_CORE,
+            FileType::Other(other) => other,
         }
     }
 }
@@ -126,14 +126,14 @@ impl FileKind {
 /// What kind of ELF file `data` is, from its `e_ident` and `e_type` alone
 /// (nothing else is read or checked), or `None` if it isn't ELF (its magic,
 /// class, or byte order not ELF's) or is too short to say.
-pub fn file_kind(data: &[u8]) -> Option<FileKind> {
+pub fn file_kind(data: &[u8]) -> Option<FileType> {
     if !data.starts_with(&identification::ELFMAG) {
         return None;
     }
     Class::from_identification(*data.get(identification::EI_CLASS)?)?;
     let endian = endian_from_identification(*data.get(identification::EI_DATA)?)?;
     let value = turbonop_core::u16_at(data, 16, endian)?;
-    Some(FileKind::from_type(value))
+    Some(FileType::from_value(value))
 }
 
 macro_rules! newtype {

@@ -4,7 +4,7 @@
 //! table: catch clauses, cleanups), and its personality routine.
 
 use turbonop_dwarf::cfi::{Cfi, CfiKind, Entry};
-use turbonop_image::{Image, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 
 /// A function's frame description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +21,7 @@ pub struct Frame {
 
 /// The image's frame descriptions (none for a format without
 /// `.eh_frame`).
-pub fn frames(image: &Image<'_>) -> Vec<Frame> {
+pub fn frames(image: &AnyImage<'_>) -> Vec<Frame> {
     let mut out = Vec::new();
     if image.elf().is_none() && image.macho().is_none() {
         return out;
@@ -31,14 +31,14 @@ pub fn frames(image: &Image<'_>) -> Vec<Frame> {
         .iter()
         .filter(|s| (s.name == b".eh_frame" || s.name == b"__eh_frame") && s.file_size > 0)
     {
-        let Some(data) = image.bytes_at(s.addr, s.file_size.min(s.vm_size)) else {
+        let Some(data) = image.bytes_at(s.address, s.file_size.min(s.vm_size)) else {
             continue;
         };
         let cfi = Cfi {
             data,
             kind: CfiKind::EhFrame,
             endian: image.endian(),
-            address: s.addr,
+            address: s.address,
             address_size: image.arch().pointer_size().unwrap_or(8),
             text_base: None,
             data_base: None,

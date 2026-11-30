@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::load_config::{arm64ec, chpe_x86, field, guard_entry, guard_flags as gf};
-use turbonop_pe_image::reloc::{DynamicRelocationTable, FunctionOverrides, dynamic_symbol};
+use turbonop_pe_image::relocation::{DynamicRelocationTable, FunctionOverrides, dynamic_symbol};
 use turbonop_pe_image::{CodeKind, GuardTable, LoadConfig};
 
 /// `%016.<digits>X`: right-aligned in 16 columns, zero-padded to `digits`.

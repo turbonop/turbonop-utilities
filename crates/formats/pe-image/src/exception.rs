@@ -11,7 +11,7 @@ use turbonop_core::{Reader, Rva};
 use crate::ImageFile;
 use turbonop_coff::Machine;
 
-use crate::consts::directory;
+use crate::directory;
 use crate::load_config::CodeKind;
 
 /// One `.pdata` entry.

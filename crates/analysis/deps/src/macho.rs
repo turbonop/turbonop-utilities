@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 
-use turbonop_image::{Image, ImageView, LibraryKind};
+use turbonop_image::{AnyImage, ImageView, LibraryKind};
 use turbonop_macho::FileType;
 
 use crate::search::Reject;
@@ -37,7 +37,7 @@ struct Exports {
 }
 
 impl Exports {
-    fn read(image: Option<&Image<'_>>) -> Exports {
+    fn read(image: Option<&AnyImage<'_>>) -> Exports {
         // (An image's: a universal file's slice may be anything.)
         let list = image
             .filter(|i| i.macho_image().is_some())
@@ -64,8 +64,8 @@ struct Links {
 }
 
 impl Links {
-    fn read(image: Option<&Image<'_>>) -> Links {
-        let Some(macho) = image.and_then(Image::macho_image) else {
+    fn read(image: Option<&AnyImage<'_>>) -> Links {
+        let Some(macho) = image.and_then(AnyImage::macho_image) else {
             return Links::default();
         };
         Links {
@@ -82,7 +82,7 @@ impl Links {
 /// What `image` (a Mach-O image: none, of anything else) links: its
 /// dylibs, each with the symbols bound from it, and its flat-namespace
 /// binds (any library's).
-fn binds(image: Option<&Image<'_>>) -> (Vec<Wanted>, Vec<Import>) {
+fn binds(image: Option<&AnyImage<'_>>) -> (Vec<Wanted>, Vec<Import>) {
     let Some((image, macho)) = image.and_then(|i| Some((i, i.macho_image()?))) else {
         return (Vec::new(), Vec::new());
     };

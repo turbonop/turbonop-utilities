@@ -4,7 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use turbonop_core::Endian;
-use turbonop_elf::{FileKind, Machine, SegmentType};
+use turbonop_elf::{FileType, Machine, SegmentType};
 
 use super::*;
 use crate::ImageFile;
@@ -37,7 +37,7 @@ fn core(wide: bool, machine: Machine, notes: &[u8], load: (u64, &[u8])) -> Vec<u
     b[4] = if wide { 2 } else { 1 };
     b[5] = 1;
     b[6] = 1;
-    b[16..18].copy_from_slice(&FileKind::Core.file_type().to_le_bytes());
+    b[16..18].copy_from_slice(&FileType::Core.value().to_le_bytes());
     b[18..20].copy_from_slice(&machine.0.to_le_bytes());
     b[20..24].copy_from_slice(&1u32.to_le_bytes());
     let w = |b: &mut Vec<u8>, at: usize, v: u64| {

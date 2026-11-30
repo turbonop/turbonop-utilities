@@ -48,7 +48,7 @@ use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_demangle::itanium::Demangler;
 use turbonop_elf::{Elf, Section};
 use turbonop_elf::{
-    FileKind, Machine, SectionType, SegmentType, SymbolType, section_flags, section_index,
+    FileType, Machine, SectionType, SegmentType, SymbolType, section_flags, section_index,
     segment_flags,
 };
 use turbonop_elf_image::ImageFile;
@@ -771,7 +771,7 @@ pub fn maps_with_debug(
         }
     } else {
         let elf = Elf::parse(data)?;
-        if elf.header().kind == FileKind::Relocatable {
+        if elf.header().kind == FileType::Relocatable {
             object = true;
         }
         units.push(Unit {

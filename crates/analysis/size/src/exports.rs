@@ -97,7 +97,7 @@ fn linker_defined(name: &[u8]) -> bool {
 
 /// An image's exports, if it's an ELF shared object (or PIE) with a
 /// dynamic symbol table, or a Mach-O image with an exports trie.
-pub fn exports<'d>(image: &turbonop_image::Image<'d>) -> Option<Exports<'d>> {
+pub fn exports<'d>(image: &turbonop_image::AnyImage<'d>) -> Option<Exports<'d>> {
     if image.elf().is_some() {
         // (An object has no dynamic symbols to export.)
         return image.elf_image().and_then(elf_exports);
@@ -116,7 +116,7 @@ pub fn exports<'d>(image: &turbonop_image::Image<'d>) -> Option<Exports<'d>> {
 /// name's pointer and ordinal table entries, and its name (forwarders
 /// aside: another DLL's).
 fn pe_exports<'d>(
-    image: &turbonop_image::Image<'d>,
+    image: &turbonop_image::AnyImage<'d>,
     pe: &turbonop_pe_image::ImageFile<'d>,
 ) -> Option<Exports<'d>> {
     use turbonop_pe_image::exports::ExportTarget;
@@ -125,7 +125,7 @@ fn pe_exports<'d>(
         .sections()
         .iter()
         .filter(|s| s.flags.contains(turbonop_image::SectionFlags::CODE))
-        .filter_map(|s| Some((s.addr, s.end()?)))
+        .filter_map(|s| Some((s.address, s.end()?)))
         .collect();
     let list = table
         .iter()
@@ -353,7 +353,7 @@ pub struct Imports {
 /// undefined symbols, if it loads that image (`DT_NEEDED`, a Mach-O
 /// dylib command), or any image when `name` is `None`.
 pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
-    let image = turbonop_image::Image::parse(data).ok()?;
+    let image = turbonop_image::AnyImage::parse(data).ok()?;
     let base = |p: &[u8]| -> Vec<u8> {
         p.rsplit(|&c| c == b'/' || c == b'\\')
             .next()

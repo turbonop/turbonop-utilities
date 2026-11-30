@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use turbonop_image::{ExportTarget, Format, Image, ImageView};
+use turbonop_image::{AnyImage, ExportTarget, Format, ImageView};
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::apiset::{ApiSetSchema, is_api_set_name};
 use turbonop_pe_image::imports::ImportName;
@@ -130,7 +130,7 @@ fn imports(pe: &ImageFile<'_>) -> (Vec<Assembly>, Vec<Wanted>) {
 }
 
 /// `image`'s exports: by name (and its forwarder), by ordinal.
-fn exports_of(image: &Image<'_>) -> Exports {
+fn exports_of(image: &AnyImage<'_>) -> Exports {
     let mut e = Exports::default();
     for x in image.exports() {
         let fwd = match x.target {

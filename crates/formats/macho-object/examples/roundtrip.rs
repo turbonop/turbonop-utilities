@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use turbonop_archive::Archive;
-use turbonop_macho_object::{Command, Contents, Endian, Object, SectionId, reloc};
+use turbonop_macho_object::{Command, Contents, Endian, Object, SectionId, relocation};
 
 fn find(path: &Path, explicit: bool, out: &mut Vec<PathBuf>) {
     if path.is_dir() {
@@ -283,7 +283,7 @@ fn features(o: &Object<'_>, r: &mut Report) {
         f.push("local relocations".into());
     }
     if o.sections().any(|s| {
-        reloc::fixups(o.header.cputype, &s.relocations)
+        relocation::fixups(o.header.cputype, &s.relocations)
             .iter()
             .any(|g| g.len() == 2)
     }) {
@@ -325,7 +325,7 @@ fn locals(name: &str, o: &Object<'_>, r: &mut Report) {
     let cputype = o.header.cputype;
     for (i, s) in o.sections().enumerate() {
         for (k, rel) in s.relocations.iter().enumerate() {
-            if !reloc::names_section(cputype, rel) {
+            if !relocation::names_section(cputype, rel) {
                 continue;
             }
             match o.local_address(SectionId(i as u32), k) {

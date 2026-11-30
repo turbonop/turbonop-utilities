@@ -186,7 +186,7 @@ const NAMED: &[(CpuType, CpuSubtype)] = &[
 ];
 
 /// Which image of a universal file to read: passed to whatever reads one
-/// (`turbonop-image`'s `Image::parse_with`, and the tools above it).
+/// (`turbonop-image`'s `AnyImage::parse_with`, and the tools above it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SliceChoice {
     /// The host's architecture's (an `arm64` image on an ARM64 host,

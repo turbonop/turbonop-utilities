@@ -4,7 +4,7 @@
 use turbonop_core::{Rva, U32Le, cstr_at, pod, read_at};
 
 use crate::ImageFile;
-use crate::consts::directory;
+use crate::directory;
 
 pod! {
     /// `IMAGE_IMPORT_DESCRIPTOR`.

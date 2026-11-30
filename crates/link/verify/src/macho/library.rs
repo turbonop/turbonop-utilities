@@ -42,7 +42,7 @@ use turbonop_archive::Archive;
 use turbonop_archive::unix::Archiver;
 use turbonop_archive::unix::symbols::member_symbols;
 use turbonop_macho::{LoadCommandType, SectionType, SymbolType, nlist};
-use turbonop_macho_object::{Command, Object, Section, reloc};
+use turbonop_macho_object::{Command, Object, Section, relocation};
 
 use crate::hash::H128;
 
@@ -313,8 +313,8 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                 },
                 None => h.u64(7),
             }
-        } else if reloc::names_section(cputype, &r) {
-            match reloc::local_address(cputype, endian, s, ri)
+        } else if relocation::names_section(cputype, &r) {
+            match relocation::local_address(cputype, endian, s, ri)
                 .and_then(|a| locate(a, (r.symbolnum as usize).checked_sub(1)))
             {
                 Some((si, k, off)) => {
@@ -485,7 +485,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                         .get(r.symbolnum as usize)
                         .and_then(|y| locate(y.n_value, usize::from(y.n_sect).checked_sub(1)))
                 } else {
-                    reloc::local_address(cputype, endian, s, ri)
+                    relocation::local_address(cputype, endian, s, ri)
                         .and_then(|a| locate(a, (r.symbolnum as usize).checked_sub(1)))
                 }
             });
@@ -515,7 +515,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                             })
                         })
                     } else {
-                        reloc::local_address(cputype, endian, s, ri)
+                        relocation::local_address(cputype, endian, s, ri)
                             .map(|a| (a, (r.symbolnum as usize).checked_sub(1)))
                     };
                     match a {
@@ -542,7 +542,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
             .enumerate()
             .map(|(i, r)| (r.address, i))
             .collect();
-        match turbonop_macho_object::ehframe::pointers(bytes, o.is_64(), endian) {
+        match turbonop_macho_object::eh_frame::pointers(bytes, o.is_64(), endian) {
             None => {
                 orphans.u64(0xEEEE);
                 orphans.bytes(bytes);
@@ -555,7 +555,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                     records.entry(p.record).or_default().push(*p);
                 }
                 let cie_of: BTreeMap<usize, usize> =
-                    turbonop_macho_object::ehframe::cie_links(bytes, endian)
+                    turbonop_macho_object::eh_frame::cie_links(bytes, endian)
                         .unwrap_or_default()
                         .into_iter()
                         .map(|(field, cie)| (field - 4, cie))
@@ -622,7 +622,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                             ((v << (64 - bits)) as i64) >> (64 - bits)
                         };
                         let t = if p.encoding & 0x70
-                            == turbonop_macho_object::ehframe::DW_EH_PE_PCREL
+                            == turbonop_macho_object::eh_frame::DW_EH_PE_PCREL
                         {
                             s.addr
                                 .wrapping_add(p.offset as u64)
@@ -631,7 +631,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                             v
                         };
                         h.u64((p.offset - start) as u64);
-                        if p.kind == turbonop_macho_object::ehframe::PointerKind::PcBegin {
+                        if p.kind == turbonop_macho_object::eh_frame::PointerKind::PcBegin {
                             func = locate(t, None);
                             if let Some((_, _, off)) = func {
                                 h.u64(off);
@@ -707,8 +707,8 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                     .get(r.symbolnum as usize)
                     .filter(|y| y.n_type & nlist::N_EXT == 0 && y.in_section())
                     .map(|y| (y.n_value, usize::from(y.n_sect).checked_sub(1)))
-            } else if reloc::names_section(cputype, r) {
-                reloc::local_address(cputype, endian, s, ri)
+            } else if relocation::names_section(cputype, r) {
+                relocation::local_address(cputype, endian, s, ri)
                     .map(|a| (a, (r.symbolnum as usize).checked_sub(1)))
             } else {
                 None

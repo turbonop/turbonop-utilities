@@ -5,8 +5,8 @@ use turbonop_coff::{Coff, Machine, SymbolTable, file_characteristics};
 use turbonop_core::{Error, ErrorKind, Result, Rva, Va, bytes_at, read_at, read_slice_at};
 use turbonop_mz::{MzFile, NewHeaderKind};
 
-use crate::consts::{debug_type, directory, magic};
 use crate::raw::{DataDirectory, DebugDirectory, OptionalHeader32, OptionalHeader64};
+use crate::{debug_type, directory, magic};
 
 /// The optional header of an image, in either of its two widths.
 #[derive(Clone, Copy, Debug)]

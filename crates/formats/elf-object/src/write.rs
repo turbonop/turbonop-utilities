@@ -9,7 +9,20 @@ use alloc::vec::Vec;
 use turbonop_elf::{SectionType, section_index};
 
 use crate::read::sizes;
-use crate::{Class, Data, Endian, Object, Section, Symbol, WriteError};
+use turbonop_core::{Error, ErrorKind, Result};
+
+use crate::{Class, Data, Endian, Object, Section, Symbol};
+
+/// A value that doesn't fit its field (a 32-bit object's, a 16-bit
+/// index).
+fn too_large(what: &'static str) -> Error {
+    Error::new(ErrorKind::Overflow, 0, what)
+}
+
+/// A reference that names nothing.
+fn names_nothing(what: &'static str) -> Error {
+    Error::new(ErrorKind::Malformed, 0, what)
+}
 
 /// `SHN_XINDEX` as the 16-bit fields hold it (`st_shndx`, `e_shstrndx`).
 const XINDEX: u16 = section_index::XINDEX as u16;
@@ -48,9 +61,9 @@ impl Out {
     }
 
     /// A class-sized word, checked to fit a 32-bit object's.
-    fn word(&mut self, v: u64, what: &'static str) -> Result<(), WriteError> {
+    fn word(&mut self, v: u64, what: &'static str) -> Result<()> {
         match self.class {
-            Class::Elf32 => self.u32(u32::try_from(v).map_err(|_| WriteError::TooLarge(what))?),
+            Class::Elf32 => self.u32(u32::try_from(v).map_err(|_| too_large(what))?),
             Class::Elf64 => self.u64(v),
         }
         Ok(())
@@ -196,7 +209,7 @@ fn encode<'s>(
     o: &'s Object<'_>,
     strings: &Strings,
     tables: &'s BTreeMap<usize, Vec<u8>>,
-) -> Result<Vec<Cow<'s, [u8]>>, WriteError> {
+) -> Result<Vec<Cow<'s, [u8]>>> {
     let class = o.class();
     let endian = o.endian();
     let mut out = Vec::with_capacity(o.sections.len());
@@ -222,8 +235,7 @@ fn encode<'s>(
                     let shndx = if s.xindex {
                         XINDEX
                     } else {
-                        u16::try_from(s.shndx)
-                            .map_err(|_| WriteError::TooLarge("a symbol's section index"))?
+                        u16::try_from(s.shndx).map_err(|_| too_large("a symbol's section index"))?
                     };
                     match class {
                         Class::Elf32 => {
@@ -261,11 +273,11 @@ fn encode<'s>(
                             && (u32::try_from(r.offset).is_err()
                                 || i32::try_from(r.addend).is_err()))
                     {
-                        return Err(WriteError::TooLarge("a CREL entry"));
+                        return Err(too_large("a CREL entry"));
                     }
                     entries.push(crate::CrelEntry {
                         offset: r.offset,
-                        symbol: o.reloc_symbol(r),
+                        symbol: o.reloc_symbol(r).0,
                         kind: o.reloc_type(r),
                         addend: r.addend,
                     });
@@ -285,11 +297,9 @@ fn encode<'s>(
                     w.word(r.info, "a relocation's info")?;
                     if rela {
                         match class {
-                            Class::Elf32 => w.u32(
-                                i32::try_from(r.addend)
-                                    .map_err(|_| WriteError::TooLarge("an addend"))?
-                                    as u32,
-                            ),
+                            Class::Elf32 => w
+                                .u32(i32::try_from(r.addend).map_err(|_| too_large("an addend"))?
+                                    as u32),
                             Class::Elf64 => w.u64(r.addend as u64),
                         }
                     }
@@ -298,13 +308,13 @@ fn encode<'s>(
             Data::Group(g) => {
                 w.u32(g.flags);
                 for &m in &g.members {
-                    w.u32(m);
+                    w.u32(m.0);
                 }
             }
             Data::SymtabShndx => {
                 let Some(Data::Symbols(symbols)) = o.sections.get(s.link as usize).map(|t| &t.data)
                 else {
-                    return Err(WriteError::BadReference("an SHT_SYMTAB_SHNDX's link"));
+                    return Err(names_nothing("an SHT_SYMTAB_SHNDX's link"));
                 };
                 for sym in symbols {
                     w.u32(if sym.xindex { sym.shndx } else { 0 });
@@ -354,7 +364,7 @@ struct Placement {
     size: u64,
 }
 
-fn check_xindex(o: &Object<'_>) -> Result<(), WriteError> {
+fn check_xindex(o: &Object<'_>) -> Result<()> {
     for s in &o.sections {
         if let Data::Symbols(symbols) = &s.data
             && needs_xindex(symbols)
@@ -363,9 +373,7 @@ fn check_xindex(o: &Object<'_>) -> Result<(), WriteError> {
                 .iter()
                 .any(|t| t.kind == SectionType::SYMTAB_SHNDX)
         {
-            return Err(WriteError::BadReference(
-                "SHN_XINDEX without SHT_SYMTAB_SHNDX",
-            ));
+            return Err(names_nothing("SHN_XINDEX without SHT_SYMTAB_SHNDX"));
         }
     }
     Ok(())
@@ -410,7 +418,7 @@ fn place(o: &Object<'_>, bytes: &[Cow<'_, [u8]>]) -> Placement {
 }
 
 /// The ELF header's bytes.
-fn header_bytes(o: &Object<'_>, p: &Placement) -> Result<Vec<u8>, WriteError> {
+fn header_bytes(o: &Object<'_>, p: &Placement) -> Result<Vec<u8>> {
     let class = o.class();
     let endian = o.endian();
     let (ehsize, shentsize, ..) = sizes(class);
@@ -461,7 +469,7 @@ fn section_headers(
     strings: &Strings,
     bytes: &[Cow<'_, [u8]>],
     p: &Placement,
-) -> Result<Vec<u8>, WriteError> {
+) -> Result<Vec<u8>> {
     let class = o.class();
     let endian = o.endian();
     let (_, shentsize, ..) = sizes(class);
@@ -511,7 +519,7 @@ fn section_headers(
     Ok(sh.bytes)
 }
 
-pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
+pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>> {
     let strings = strings(o);
     let bytes = encode(o, &strings, &strings.rebuilt)?;
     check_xindex(o)?;
@@ -519,7 +527,7 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
     let keep = p.keep;
     let mut file = match (&o.original, keep) {
         (Some(orig), true) => orig.file.to_vec(),
-        _ => vec![0u8; usize::try_from(p.size).map_err(|_| WriteError::TooLarge("the object"))?],
+        _ => vec![0u8; usize::try_from(p.size).map_err(|_| too_large("the object"))?],
     };
     let h = header_bytes(o, &p)?;
     file[..h.len()].copy_from_slice(&h);
@@ -528,7 +536,7 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
         if i == 0 || o.sections[i].kind == SectionType::NOBITS || b.is_empty() {
             continue;
         }
-        let at = usize::try_from(p.offsets[i]).map_err(|_| WriteError::TooLarge("an offset"))?;
+        let at = usize::try_from(p.offsets[i]).map_err(|_| too_large("an offset"))?;
         // In the layout read, bytes still the file's own, at their place,
         // are there already.
         if let (Some(orig), true) = (&o.original, keep)
@@ -539,10 +547,10 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
         file[at..at + b.len()].copy_from_slice(b);
     }
     let sh = section_headers(o, &strings, &bytes, &p)?;
-    let at = usize::try_from(p.shoff).map_err(|_| WriteError::TooLarge("e_shoff"))?;
+    let at = usize::try_from(p.shoff).map_err(|_| too_large("e_shoff"))?;
     let end = at + sh.len();
     if end > file.len() {
-        return Err(WriteError::TooLarge("the section headers"));
+        return Err(too_large("the section headers"));
     }
     file[at..end].copy_from_slice(&sh);
     Ok(file)
@@ -552,7 +560,7 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
 static NO_TABLES: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
 
 /// The object's bytes as parts in order (see [`crate::Object::write_parts`]).
-pub(crate) fn write_parts<'s>(o: &'s Object<'_>) -> Result<Parts<'s>, WriteError> {
+pub(crate) fn write_parts<'s>(o: &'s Object<'_>) -> Result<Parts<'s>> {
     let mut strings = strings(o);
     // (Rebuilt tables are moved into the parts, not copied.)
     let mut rebuilt = core::mem::take(&mut strings.rebuilt);
@@ -576,8 +584,8 @@ pub(crate) fn write_parts<'s>(o: &'s Object<'_>) -> Result<Parts<'s>, WriteError
     }
     let h = header_bytes(o, &p)?;
     let sh = section_headers(o, &strings, &bytes, &p)?;
-    let zeros = |n: u64| -> Result<Cow<'s, [u8]>, WriteError> {
-        let n = usize::try_from(n).map_err(|_| WriteError::TooLarge("the object"))?;
+    let zeros = |n: u64| -> Result<Cow<'s, [u8]>> {
+        let n = usize::try_from(n).map_err(|_| too_large("the object"))?;
         Ok(Cow::Owned(vec![0u8; n]))
     };
     let mut parts: Vec<Cow<'s, [u8]>> = Vec::with_capacity(2 * bytes.len() + 2);

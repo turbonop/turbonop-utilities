@@ -7,9 +7,11 @@ use turbonop_elf::{
     FileKind, Machine, SectionType, endian_from_identification, identification, section_index,
 };
 
+use turbonop_core::{Error, ErrorKind, Result};
+
 use crate::{
-    Class, Data, Endian, Group, Header, Object, Original, ReadError, RelocationForm, Relocations,
-    Section, Symbol,
+    Class, Data, Endian, Group, Header, Object, Original, RelocationForm, Relocations, Section,
+    SectionId, Symbol, SymbolId,
 };
 
 /// A cursor over the file's fields in its class and byte order.
@@ -110,21 +112,26 @@ pub(crate) fn sizes(class: Class) -> (u64, u64, u64, u64, u64) {
     }
 }
 
-pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
+pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
+    let not_elf = |at| Error::new(ErrorKind::BadMagic, at, "an ELF identification");
     if !data.starts_with(&identification::ELFMAG) || data.len() < identification::EI_NIDENT {
-        return Err(ReadError::NotElf);
+        return Err(not_elf(0));
     }
-    let class =
-        Class::from_identification(data[identification::EI_CLASS]).ok_or(ReadError::NotElf)?;
-    let endian =
-        endian_from_identification(data[identification::EI_DATA]).ok_or(ReadError::NotElf)?;
+    let class = Class::from_identification(data[identification::EI_CLASS])
+        .ok_or(not_elf(identification::EI_CLASS as u64))?;
+    let endian = endian_from_identification(data[identification::EI_DATA])
+        .ok_or(not_elf(identification::EI_DATA as u64))?;
     let f = Fields {
         data,
         class,
         endian,
     };
     let (ehsize_std, shentsize_std, symsize, relsize, relasize) = sizes(class);
-    let bad = |what| ReadError::Malformed(what);
+    // (Each failure is at the offset of what it reads: the file header's
+    // fields at 0, a section's at its header or its contents.)
+    let bad = |what| Error::new(ErrorKind::Malformed, 0, what);
+    let bad_at = |at: u64, what| Error::new(ErrorKind::Malformed, at, what);
+    let unsupported = |at: u64, what| Error::new(ErrorKind::Unsupported, at, what);
     let w = match class {
         Class::Elf32 => 4,
         Class::Elf64 => 8,
@@ -146,16 +153,17 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
     let shnum_raw = f.u16(rest + 12).ok_or(bad("header"))?;
     let shstrndx_raw = f.u16(rest + 14).ok_or(bad("header"))?;
     if phnum != 0 {
-        return Err(ReadError::Unsupported("program headers"));
+        return Err(unsupported(rest + 8, "program headers"));
     }
     if u64::from(ehsize) != ehsize_std {
-        return Err(ReadError::Unsupported("a header size not the standard one"));
+        return Err(unsupported(rest + 4, "a header size not the standard one"));
     }
     if shoff == 0 {
-        return Err(ReadError::Unsupported("no section headers"));
+        return Err(unsupported(24 + 2 * w, "no section headers"));
     }
     if u64::from(shentsize) != shentsize_std {
-        return Err(ReadError::Unsupported(
+        return Err(unsupported(
+            rest + 10,
             "a section header size not the standard one",
         ));
     }
@@ -169,7 +177,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
     };
 
     // Section 0 holds the extended count and string table index.
-    let s0 = section_header(&f, shoff).ok_or(bad("section header 0"))?;
+    let s0 = section_header(&f, shoff).ok_or(bad_at(shoff, "section header 0"))?;
     let shnum = if shnum_raw == 0 {
         s0.size
     } else {
@@ -181,20 +189,31 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
         u32::from(shstrndx_raw)
     };
     if shnum > (data.len() as u64) / shentsize_std {
-        return Err(bad("section count"));
+        return Err(bad_at(rest + 12, "section count"));
     }
-    let mut raws = Vec::with_capacity(usize::try_from(shnum).map_err(|_| bad("section count"))?);
+    let mut raws =
+        Vec::with_capacity(usize::try_from(shnum).map_err(|_| bad_at(rest + 12, "section count"))?);
     for i in 0..shnum {
-        raws.push(section_header(&f, shoff + i * shentsize_std).ok_or(bad("section headers"))?);
+        let at = shoff + i * shentsize_std;
+        raws.push(section_header(&f, at).ok_or(bad_at(at, "section headers"))?);
     }
-    let contents = |r: &Raw| -> Result<&[u8], ReadError> {
+    let contents = |r: &Raw| -> Result<&[u8]> {
         if r.kind == SectionType::NOBITS || r.kind == SectionType::NULL {
             return Ok(&[]);
         }
-        let start = usize::try_from(r.offset).map_err(|_| bad("section offset"))?;
-        let len = usize::try_from(r.size).map_err(|_| bad("section size"))?;
-        data.get(start..start.checked_add(len).ok_or(bad("section size"))?)
-            .ok_or(bad("a section past the file"))
+        let start = usize::try_from(r.offset).map_err(|_| bad_at(r.offset, "section offset"))?;
+        let len = usize::try_from(r.size).map_err(|_| bad_at(r.offset, "section size"))?;
+        data.get(
+            start
+                ..start
+                    .checked_add(len)
+                    .ok_or(bad_at(r.offset, "section size"))?,
+        )
+        .ok_or(Error::new(
+            ErrorKind::Truncated,
+            r.offset,
+            "a section past the file",
+        ))
     };
     let names: &[u8] = match raws.get(shstrndx as usize) {
         Some(r) if shstrndx != 0 && r.kind != SectionType::NOBITS => contents(r)?,
@@ -261,16 +280,16 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
                         Some(shndx),
                     ) = (name_offset, value, size, info, other, shndx)
                     else {
-                        return Err(bad("symbols"));
+                        return Err(bad_at(at, "symbols"));
                     };
                     let xindex = u32::from(shndx) == section_index::XINDEX;
                     let shndx = if xindex {
-                        let table = ext.ok_or(bad("SHN_XINDEX without SHT_SYMTAB_SHNDX"))?;
-                        let at = usize::try_from(k * 4).map_err(|_| bad("symbols"))?;
+                        let table = ext.ok_or(bad_at(at, "SHN_XINDEX without SHT_SYMTAB_SHNDX"))?;
+                        let i = usize::try_from(k * 4).map_err(|_| bad_at(at, "symbols"))?;
                         let b: [u8; 4] = table
-                            .get(at..at + 4)
+                            .get(i..i + 4)
                             .and_then(|b| b.try_into().ok())
-                            .ok_or(bad("SHT_SYMTAB_SHNDX"))?;
+                            .ok_or(bad_at(at, "SHT_SYMTAB_SHNDX"))?;
                         match endian {
                             Endian::Little => u32::from_le_bytes(b),
                             Endian::Big => u32::from_be_bytes(b),
@@ -282,7 +301,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
                         name: Cow::Borrowed(if name_offset == 0 && k == 0 {
                             &[][..]
                         } else {
-                            string(strings, name_offset).ok_or(bad("a symbol's name"))?
+                            string(strings, name_offset).ok_or(bad_at(at, "a symbol's name"))?
                         }),
                         name_offset,
                         value,
@@ -311,7 +330,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
                         .map(|e| {
                             Some(crate::Relocation {
                                 offset: e.offset,
-                                info: probe.crel_info(e.symbol, e.kind)?,
+                                info: probe.crel_info(SymbolId(e.symbol), e.kind)?,
                                 addend: e.addend,
                             })
                         })
@@ -342,10 +361,11 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
                 }
             }
             SectionType::GROUP if r.size >= 4 && r.size % 4 == 0 => {
-                let flags = f.u32(r.offset).ok_or(bad("a group"))?;
+                let flags = f.u32(r.offset).ok_or(bad_at(r.offset, "a group"))?;
                 let mut members = Vec::with_capacity((r.size / 4 - 1) as usize);
                 for k in 1..r.size / 4 {
-                    members.push(f.u32(r.offset + k * 4).ok_or(bad("a group"))?);
+                    let at = r.offset + k * 4;
+                    members.push(SectionId(f.u32(at).ok_or(bad_at(at, "a group"))?));
                 }
                 Data::Group(Group { flags, members })
             }

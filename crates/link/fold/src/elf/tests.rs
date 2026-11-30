@@ -37,7 +37,7 @@ fn reloc(o: &Object<'_>, offset: u64, kind: u32, symbol: u32, addend: i64) -> Re
         info: u64::from(kind),
         addend,
     };
-    o.set_reloc_symbol(&mut r, symbol);
+    o.set_reloc_symbol(&mut r, SymbolId(symbol));
     r
 }
 
@@ -102,7 +102,7 @@ fn member(own: &'static [u8], other: bool, side_effects: bool) -> Vec<u8> {
             0,
             Data::Group(Group {
                 flags: 1,
-                members: vec![4, 5],
+                members: vec![SectionId(4), SectionId(5)],
             }),
         ),
         sec(
@@ -391,7 +391,7 @@ fn identical_copies_fold() {
         );
         // The anchor: a strong reference, the first global.
         let t = obj.symtab().unwrap();
-        let a = &obj.symbols()[obj.sections[t].info as usize];
+        let a = &obj.symbols()[obj.sections[t.index()].info as usize];
         assert!(a.name.starts_with(b"__turbolib.anchor."));
         assert_eq!(
             (a.shndx, a.bind().0, a.visibility().0),
@@ -413,7 +413,7 @@ fn identical_copies_fold() {
         assert_eq!(offsets, [0, 16]);
         // The symbol table is consistent: locals first.
         let t = obj.symtab().unwrap();
-        let first_global = obj.sections[t].info as usize;
+        let first_global = obj.sections[t.index()].info as usize;
         assert!(
             obj.symbols()[..first_global]
                 .iter()
@@ -464,14 +464,14 @@ fn identical_copies_fold() {
         .unwrap();
     let (text, _) = bytes_of(&synth, b".text._Z1fv");
     assert_eq!(
-        synth.reloc_symbol(relocations_for(&synth, text)[0]) as usize,
+        synth.reloc_symbol(relocations_for(&synth, text)[0]).index(),
         ext
     );
     let (eh, b) = bytes_of(&synth, b".eh_frame");
     assert_eq!(eh_frame::records(b, false).unwrap().len(), 2);
     let rs = relocations_for(&synth, eh);
     assert_eq!(rs.len(), 1);
-    let target = &synth.symbols()[synth.reloc_symbol(rs[0]) as usize];
+    let target = &synth.symbols()[synth.reloc_symbol(rs[0]).index()];
     assert_eq!((target.kind().0, target.shndx as usize), (3, text));
     assert!(
         synth
@@ -567,7 +567,7 @@ fn member_fg(with_f: bool, g: &'static [u8]) -> Vec<u8> {
             0,
             Data::Group(Group {
                 flags: 1,
-                members: vec![2],
+                members: vec![SectionId(2)],
             }),
         ),
         sec(
@@ -584,7 +584,7 @@ fn member_fg(with_f: bool, g: &'static [u8]) -> Vec<u8> {
             0,
             Data::Group(Group {
                 flags: 1,
-                members: vec![4, 5],
+                members: vec![SectionId(4), SectionId(5)],
             }),
         ));
         sections.push(sec(
@@ -682,7 +682,7 @@ fn synthesized_members_refer_to_each_other_through_anchors() {
         .unwrap();
     assert_eq!((g.shndx, g.bind().0), (section_index::UNDEF, 2));
     let t = with_f.symtab().unwrap();
-    let first = &with_f.symbols()[with_f.sections[t].info as usize];
+    let first = &with_f.symbols()[with_f.sections[t.index()].info as usize];
     assert_eq!(first.name, anchor_of(with_g));
     assert_eq!((first.shndx, first.bind().0), (section_index::UNDEF, 1));
     // m2 gave only g: one anchor; m0 two.
@@ -740,7 +740,7 @@ fn member_with_grouped_initializer(
         .position(|s| s.kind == SectionType::GROUP)
         .unwrap();
     if let Data::Group(g) = &mut o.sections[group].data {
-        g.members.push(at);
+        g.members.push(SectionId(at));
     }
     o.write().unwrap()
 }
@@ -783,7 +783,7 @@ fn an_initializer_entry_in_a_group_is_a_side_effect() {
     let mut o = Object::parse(&bytes).unwrap();
     let n = o.sections.len() as u32;
     let group = Section {
-        link: o.symtab().unwrap() as u32,
+        link: o.symtab().unwrap().0,
         info: 6, // the signature: `ext`, never mind.
         entsize: 4,
         addralign: 4,
@@ -793,7 +793,7 @@ fn an_initializer_entry_in_a_group_is_a_side_effect() {
             0,
             Data::Group(Group {
                 flags: 1,
-                members: vec![n + 1],
+                members: vec![SectionId(n + 1)],
             }),
         )
     };

@@ -27,13 +27,21 @@
 //! `StringTableBuilder` builds one (names sorted by their reversed bytes,
 //! suffixes shared, padded to the pointer size) ([`Object::relayout`]).
 //!
-//! Edits ([`Object::retain_sections`], [`Object::retain_symbols`],
+//! Sections and symbols are numbered by [`SectionId`] (a section's place
+//! in file order; its ordinal is one more) and [`SymbolId`] (the symbol
+//! table index). Edits ([`Object::retain`], [`Object::remove_sections`],
+//! [`Object::remove_symbols`], [`Object::reorder_symbols`],
 //! [`Object::sort_symbols`]) renumber every reference the model holds:
 //! symbols' sections (`n_sect`), relocations' symbols (`r_symbolnum` of an
 //! external relocation) and sections (of a local one: section ordinals,
-//! from 1), indirect symbols, and the dynamic symbol table's ranges; and
-//! they drop the data-in-code entries and optimization hints in removed
-//! sections.
+//! from 1), indirect symbols, and the dynamic symbol table's ranges; they
+//! drop the data-in-code entries and optimization hints in removed
+//! sections; and they refuse to leave a reference to something removed
+//! ([`EditError`]), as the COFF and ELF models' do: see [`edit`].
+//!
+//! Errors are `turbonop_core::Error`s (what was read or written, how it
+//! failed, and where), as every reader's: [`Object::parse`] and the writer
+//! give a `Result`, a lookup an `Option`.
 //!
 //! In an object a section's address is its offset in the one segment, and
 //! the bytes hold addresses the model doesn't decode: a local relocation
@@ -90,6 +98,7 @@ use turbonop_global_alloc as _;
 extern crate alloc;
 
 mod cut;
+pub mod edit;
 pub mod ehframe;
 pub mod linkedit;
 mod object_file;
@@ -100,14 +109,15 @@ mod write;
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
-use core::fmt;
 
-pub use cut::{Cut, CutError};
+pub use cut::Cut;
+pub use edit::{EditError, Renumbering, SectionId, SymbolId};
 pub use object_file::ObjectFile;
 pub use turbonop_core::Endian;
+use turbonop_core::Result;
 use turbonop_macho::{
-    CpuSubtype, CpuType, FileType, LoadCommandType, SectionType, SymbolType, indirect_symbol,
-    magic, nlist, section_flags,
+    CpuSubtype, CpuType, FileType, LoadCommandType, SectionType, SymbolType, magic, nlist,
+    section_flags,
 };
 
 /// The file header's fields the model keeps (the command count and size
@@ -361,6 +371,15 @@ impl Symbol<'_> {
         !self.is_stab() && self.symbol_type() == SymbolType::SECT
     }
 
+    /// Its section, if it is defined in one.
+    pub fn section(&self) -> Option<SectionId> {
+        if self.in_section() {
+            SectionId::from_number(u32::from(self.n_sect))
+        } else {
+            None
+        }
+    }
+
     /// Where it goes in the dynamic symbol table's order.
     pub fn class(&self) -> SymbolClass {
         if !self.is_external() {
@@ -483,47 +502,6 @@ pub struct Object<'a> {
     original: Option<Original<'a>>,
 }
 
-/// Why an object can't be read into the model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadError {
-    /// Not a thin Mach-O file.
-    NotMachO,
-    /// Not an object, or tables objects don't have.
-    Unsupported(&'static str),
-    /// A part that isn't inside the file, or doesn't decode.
-    Malformed(&'static str),
-}
-
-impl fmt::Display for ReadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ReadError::NotMachO => f.write_str("not a Mach-O file"),
-            ReadError::Unsupported(what) => write!(f, "unsupported: {what}"),
-            ReadError::Malformed(what) => write!(f, "malformed: {what}"),
-        }
-    }
-}
-
-impl core::error::Error for ReadError {}
-
-/// Why an object can't be written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WriteError {
-    /// A value doesn't fit its field (a 32-bit object's, a 24-bit index,
-    /// a 32-bit offset).
-    TooLarge(&'static str),
-}
-
-impl fmt::Display for WriteError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            WriteError::TooLarge(what) => write!(f, "{what} doesn't fit"),
-        }
-    }
-}
-
-impl core::error::Error for WriteError {}
-
 /// A relocation whose encoded address [`Object::assign_addresses`] could
 /// not rewrite (an encoding [`reloc`] doesn't handle), though a section it
 /// involves moved; or an `__eh_frame` section whose records don't decode
@@ -531,8 +509,8 @@ impl core::error::Error for WriteError {}
 /// move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unadjusted {
-    /// Its section's index (from 0: the ordinal less 1).
-    pub section: usize,
+    /// Its section.
+    pub section: SectionId,
     /// Its index in the section's relocations (`None`: the section's
     /// `__eh_frame` records).
     pub relocation: Option<usize>,
@@ -554,7 +532,7 @@ impl<'a> Object<'a> {
 
     /// Reads an object (`MH_OBJECT`, not a universal file: see
     /// `turbonop_macho::fat_archs`).
-    pub fn parse(data: &'a [u8]) -> Result<Self, ReadError> {
+    pub fn parse(data: &'a [u8]) -> Result<Self> {
         read::parse(data)
     }
 
@@ -585,15 +563,10 @@ impl<'a> Object<'a> {
         })
     }
 
-    /// The section of index `i` (its ordinal less 1).
-    pub fn section(&self, i: usize) -> Option<&Section<'a>> {
-        self.sections().nth(i)
-    }
-
-    /// The address local relocation `relocation` of section `section` (by
-    /// index) encodes in the section's bytes, where the encoding is plain
+    /// The address local relocation `relocation` of section `section`
+    /// encodes in the section's bytes, where the encoding is plain
     /// ([`reloc::local_address`]).
-    pub fn local_address(&self, section: usize, relocation: usize) -> Option<u64> {
+    pub fn local_address(&self, section: SectionId, relocation: usize) -> Option<u64> {
         let s = self.section(section)?;
         reloc::local_address(self.header.cputype, self.endian(), s, relocation)
     }
@@ -628,13 +601,13 @@ impl<'a> Object<'a> {
     /// lays the object out afresh and builds its string table as LLVM
     /// does. The sections keep their addresses ([`Self::assign_addresses`]
     /// gives them LLVM's).
-    pub fn relayout(&mut self) {
+    pub fn forget_layout(&mut self) {
         self.original = None;
         self.strings = None;
     }
 
     /// The object's bytes.
-    pub fn write(&self) -> Result<Vec<u8>, WriteError> {
+    pub fn write(&self) -> Result<Vec<u8>> {
         write::write(self)
     }
 
@@ -673,162 +646,6 @@ impl<'a> Object<'a> {
                 *r = d;
             }
         }
-    }
-
-    /// Renumbers every reference to the symbols by `map` (each old index's
-    /// new one): external relocations' `r_symbolnum` (a removed symbol's
-    /// become 0) and indirect symbols (a removed symbol's become
-    /// `INDIRECT_SYMBOL_LOCAL`).
-    pub fn renumber_symbols(&mut self, map: &[Option<u32>]) {
-        let renumber = |i: u32| map.get(i as usize).copied().flatten();
-        for s in self.sections_mut() {
-            for r in &mut s.relocations {
-                if r.value.is_none() && r.external {
-                    r.symbolnum = renumber(r.symbolnum).unwrap_or(0);
-                }
-            }
-        }
-        for i in &mut self.indirect_symbols {
-            if *i & (indirect_symbol::INDIRECT_SYMBOL_LOCAL | indirect_symbol::INDIRECT_SYMBOL_ABS)
-                == 0
-            {
-                *i = renumber(*i).unwrap_or(indirect_symbol::INDIRECT_SYMBOL_LOCAL);
-            }
-        }
-    }
-
-    /// Keeps the symbols `keep` says (by index; those past its end are
-    /// kept), in their order, renumbering every reference
-    /// ([`Self::renumber_symbols`]) and the dynamic symbol table's ranges;
-    /// the string table is built afresh when written. Returns each old
-    /// index's new one.
-    pub fn retain_symbols(&mut self, keep: &[bool]) -> Vec<Option<u32>> {
-        let mut map = Vec::with_capacity(self.symbols.len());
-        let mut next = 0u32;
-        let mut kept = Vec::with_capacity(self.symbols.len());
-        for (i, s) in core::mem::take(&mut self.symbols).into_iter().enumerate() {
-            if keep.get(i).copied().unwrap_or(true) {
-                map.push(Some(next));
-                next += 1;
-                kept.push(s);
-            } else {
-                map.push(None);
-            }
-        }
-        self.symbols = kept;
-        self.renumber_symbols(&map);
-        self.update_dysymtab();
-        self.relayout();
-        map
-    }
-
-    /// Puts the symbols in LLVM's order: the locals as they are, then the
-    /// external definitions and then the undefined symbols, each sorted by
-    /// name; renumbers every reference and the dynamic symbol table's
-    /// ranges. Returns each old index's new one.
-    pub fn sort_symbols(&mut self) -> Vec<Option<u32>> {
-        let mut order: Vec<usize> = (0..self.symbols.len()).collect();
-        let symbols = &self.symbols;
-        order.sort_by(|&a, &b| {
-            let (x, y) = (&symbols[a], &symbols[b]);
-            x.class().cmp(&y.class()).then_with(|| {
-                if x.class() == SymbolClass::Local {
-                    a.cmp(&b)
-                } else {
-                    x.name.cmp(&y.name).then(a.cmp(&b))
-                }
-            })
-        });
-        let mut map = alloc::vec![None; order.len()];
-        for (new, &old) in order.iter().enumerate() {
-            map[old] = Some(u32::try_from(new).unwrap_or(u32::MAX));
-        }
-        if order.iter().enumerate().all(|(i, &o)| i == o) {
-            self.update_dysymtab();
-            return map;
-        }
-        let mut old: Vec<Option<Symbol<'a>>> = core::mem::take(&mut self.symbols)
-            .into_iter()
-            .map(Some)
-            .collect();
-        self.symbols = order.iter().filter_map(|&o| old[o].take()).collect();
-        self.renumber_symbols(&map);
-        self.update_dysymtab();
-        self.relayout();
-        map
-    }
-
-    /// Keeps the sections `keep` says (by index, the ordinal less 1; those
-    /// past its end are kept), renumbering every reference: symbols'
-    /// `n_sect` (a symbol in a removed section becomes undefined, `N_UNDF`
-    /// and `NO_SECT`: the caller removes or rewrites it), local
-    /// relocations' section ordinals (a removed section's become `R_ABS`,
-    /// 0), and dropping the data-in-code entries and optimization hints in
-    /// removed sections. Segments keep their places, emptied or not. The
-    /// indirect symbol table is the caller's: a removed symbol pointer or
-    /// stub section leaves its entries. Returns each old index's new one.
-    pub fn retain_sections(&mut self, keep: &[bool]) -> Vec<Option<u32>> {
-        let n = self.section_count();
-        let mut map = Vec::with_capacity(n);
-        let mut next = 0u32;
-        for i in 0..n {
-            if keep.get(i).copied().unwrap_or(true) {
-                map.push(Some(next));
-                next += 1;
-            } else {
-                map.push(None);
-            }
-        }
-        // The address ranges removed, for the link-edit data.
-        let removed: Vec<(u64, u64)> = self
-            .sections()
-            .zip(&map)
-            .filter(|(_, m)| m.is_none())
-            .map(|(s, _)| (s.addr, s.addr.saturating_add(s.size())))
-            .collect();
-        let cputype = self.header.cputype;
-        let mut index = 0usize;
-        for c in &mut self.commands {
-            if let Command::Segment(seg) = c {
-                let old = core::mem::take(&mut seg.sections);
-                for s in old {
-                    let kept = map[index].is_some();
-                    index += 1;
-                    if kept {
-                        seg.sections.push(s);
-                    }
-                }
-            }
-        }
-        let renumber = |ordinal: u32| -> u32 {
-            ordinal
-                .checked_sub(1)
-                .and_then(|i| map.get(i as usize).copied().flatten())
-                .map_or(0, |n| n + 1)
-        };
-        for s in self.sections_mut() {
-            for r in &mut s.relocations {
-                if reloc::names_section(cputype, r) {
-                    r.symbolnum = renumber(r.symbolnum);
-                }
-            }
-        }
-        for sym in &mut self.symbols {
-            if sym.n_sect != nlist::NO_SECT && (sym.in_section() || sym.is_stab()) {
-                let n = renumber(u32::from(sym.n_sect));
-                if n == 0 && !sym.is_stab() {
-                    sym.n_type = (sym.n_type & !nlist::N_TYPE) | SymbolType::UNDF.0;
-                    sym.n_value = 0;
-                }
-                sym.n_sect = u8::try_from(n).unwrap_or(nlist::NO_SECT);
-            }
-        }
-        if !removed.is_empty() {
-            let gone = |a: u64| removed.iter().any(|&(lo, hi)| a >= lo && a < hi);
-            self.edit_linkedit(|a| if gone(a) { None } else { Some(a) });
-        }
-        self.relayout();
-        map
     }
 
     /// Applies `f` to every address the data-in-code entries and the
@@ -918,7 +735,7 @@ impl<'a> Object<'a> {
     }
 
     /// Removes byte ranges from inside sections (as folding removes atoms):
-    /// `cuts` gives each section (by index) offset ranges in it, disjoint
+    /// `cuts` gives each section offset ranges in it, disjoint
     /// and within it. A section's bytes (or zero-fill size) lose the
     /// ranges; its relocations whose place is in one go, a pair as a
     /// whole; then every section gets LLVM's address for its new size
@@ -942,7 +759,10 @@ impl<'a> Object<'a> {
     /// it is unadjusted. A local `SUBTRACTOR` whose `UNSIGNED` is external
     /// is taken to hold the subtrahend's address negated (the minuend at
     /// its symbol, no addend), as LLVM writes it.
-    pub fn cut(&mut self, cuts: &[(usize, Vec<core::ops::Range<u64>>)]) -> Result<Cut, CutError> {
+    pub fn cut(
+        &mut self,
+        cuts: &[(SectionId, Vec<core::ops::Range<u64>>)],
+    ) -> core::result::Result<Cut, EditError> {
         let per = cut::gather(self, cuts)?;
         let old: Vec<(u64, u64)> = self.sections().map(|s| (s.addr, s.size())).collect();
         let new = cut::new_addresses(self, &per);

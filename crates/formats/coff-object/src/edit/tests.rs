@@ -150,6 +150,37 @@ fn edits_that_would_leave_references_dangling() {
 }
 
 #[test]
+fn reordering_symbols_renumbers_every_reference() {
+    let mut o = sample(Format::Regular);
+    let before = targets(&o);
+    let n = o.symbols.len() as u32;
+    // The last symbol first.
+    let order: Vec<SymbolId> = core::iter::once(n - 1)
+        .chain(0..n - 1)
+        .map(SymbolId)
+        .collect();
+    let r = o.reorder_symbols(&order).unwrap();
+    assert_eq!(r.symbol(SymbolId(n - 1)), Some(SymbolId(0)));
+    assert_eq!(r.symbol(ids::MAIN), Some(SymbolId(ids::MAIN.0 + 1)));
+    assert_eq!(targets(&o), before);
+    assert_eq!(
+        o.sections[0].line_numbers[0],
+        LineNumber::Function(SymbolId(ids::MAIN.0 + 1))
+    );
+    round_trip(&o);
+    // Not an order.
+    assert_eq!(
+        o.reorder_symbols(&order[1..]).unwrap_err(),
+        EditError::NotAnOrder
+    );
+    let twice: Vec<SymbolId> = order.iter().map(|_| SymbolId(0)).collect();
+    assert_eq!(
+        o.reorder_symbols(&twice).unwrap_err(),
+        EditError::NotAnOrder
+    );
+}
+
+#[test]
 fn inserting_a_symbol_renumbers_those_after_it() {
     let mut o = sample(Format::Regular);
     let before = targets(&o);

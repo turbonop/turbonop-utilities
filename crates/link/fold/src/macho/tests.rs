@@ -152,7 +152,7 @@ fn folds_identical_weak_definitions() {
         anchor.n_type,
         SymbolType::ABS.0 | nlist::N_EXT | nlist::N_PEXT
     );
-    assert_eq!(s.section(0).unwrap().size(), 8);
+    assert_eq!(s.section(SectionId(0)).unwrap().size(), 8);
     // Its unwind entry, at its function.
     let cu = s
         .sections()
@@ -170,14 +170,14 @@ fn folds_identical_weak_definitions() {
         assert_eq!(&*undef[1].name, b"_inl");
         let inl = undef.iter().find(|y| &*y.name == b"_inl").unwrap();
         assert_eq!(inl.n_desc, N_WEAK_REF);
-        assert_eq!(g.section(0).unwrap().size(), 8);
+        assert_eq!(g.section(SectionId(0)).unwrap().size(), 8);
         let cu = g
             .sections()
             .find(|x| x.name() == b"__compact_unwind")
             .unwrap();
         assert_eq!(cu.size(), 32);
         // The call still names `_inl`.
-        let r = g.section(0).unwrap().relocations[0];
+        let r = g.section(SectionId(0)).unwrap().relocations[0];
         assert!(r.external);
         assert_eq!(&*g.symbols[r.symbolnum as usize].name, b"_inl");
     }

@@ -1,5 +1,12 @@
-//! Editing: adding and removing sections and symbols, with every reference
-//! to them renumbered.
+//! Editing: adding and removing sections and symbols, and putting the
+//! symbols in another order, with every reference to them renumbered.
+//!
+//! The rules are the ELF and Mach-O models' (`turbonop-elf-object`'s and
+//! `turbonop-macho-object`'s `edit`): a removed section takes with it the
+//! symbols defined in it and its relocations; something that stays never
+//! refers to something that goes (such an edit is refused, [`EditError`],
+//! and the object is unchanged: to keep a COMDAT's leader as an undefined
+//! external, make it one first).
 //!
 //! References are kept by position ([`SectionId`], [`SymbolId`]), so an
 //! edit that moves sections or symbols rewrites every reference the model
@@ -58,6 +65,8 @@ pub enum EditError {
         /// The section it names.
         section: SectionId,
     },
+    /// The order given isn't every symbol once.
+    NotAnOrder,
 }
 
 impl fmt::Display for EditError {
@@ -86,6 +95,7 @@ impl fmt::Display for EditError {
                 symbol.0,
                 section.number()
             ),
+            EditError::NotAnOrder => f.write_str("not an order of the symbols"),
         }
     }
 }
@@ -340,6 +350,44 @@ impl<'data> Object<'data> {
         mut remove: impl FnMut(SymbolId, &Symbol<'data>) -> bool,
     ) -> Result<Renumbering, EditError> {
         self.retain(|_, _| true, |id, s| !remove(id, s))
+    }
+
+    /// Puts the symbols in `order` (each old symbol once), renumbering
+    /// every reference to them.
+    pub fn reorder_symbols(&mut self, order: &[SymbolId]) -> Result<Renumbering, EditError> {
+        let stride = self.format.record_size();
+        let mut map: Vec<Option<SymbolId>> = alloc::vec![None; self.symbols.len()];
+        if order.len() != map.len() {
+            return Err(EditError::NotAnOrder);
+        }
+        for (new, &old) in order.iter().enumerate() {
+            match map.get_mut(old.index()) {
+                Some(slot @ None) => *slot = Some(SymbolId(new as u32)),
+                _ => return Err(EditError::NotAnOrder),
+            }
+        }
+        let old_indices = table_indices(&self.symbols, stride);
+        let sections = (0..self.sections.len() as u32)
+            .map(|i| Some(SectionId(i)))
+            .collect();
+        if order.iter().enumerate().any(|(i, s)| s.index() != i) {
+            self.remap(Some, |s| map.get(s.index()).copied().flatten());
+            let mut slots: Vec<Option<Symbol<'data>>> = core::mem::take(&mut self.symbols)
+                .into_iter()
+                .map(Some)
+                .collect();
+            self.symbols = order
+                .iter()
+                .filter_map(|&o| slots[o.index()].take())
+                .collect();
+            self.forget_layout();
+        }
+        Ok(Renumbering {
+            sections,
+            symbols: map,
+            old_indices,
+            new_indices: table_indices(&self.symbols, stride),
+        })
     }
 
     /// Checks that nothing kept refers to something removed (or to

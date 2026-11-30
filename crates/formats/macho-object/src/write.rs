@@ -7,7 +7,15 @@ use alloc::vec::Vec;
 
 use turbonop_core::string_table;
 
-use crate::{Command, Contents, Endian, Object, Placed, Relocation, WriteError};
+use turbonop_core::{Error, ErrorKind, Result};
+
+use crate::{Command, Contents, Endian, Object, Placed, Relocation};
+
+/// A value that doesn't fit its field (a 32-bit object's, a 24-bit index,
+/// a 32-bit offset).
+fn too_large(what: &'static str) -> Error {
+    Error::new(ErrorKind::Overflow, 0, what)
+}
 
 /// Appends fields in the object's byte order.
 struct Out {
@@ -45,18 +53,18 @@ impl Out {
     }
 
     /// A pointer-sized word, checked to fit a 32-bit object's.
-    fn word(&mut self, v: u64, wide: bool, what: &'static str) -> Result<(), WriteError> {
+    fn word(&mut self, v: u64, wide: bool, what: &'static str) -> Result<()> {
         if wide {
             self.u64(v);
         } else {
-            self.u32(u32::try_from(v).map_err(|_| WriteError::TooLarge(what))?);
+            self.u32(u32::try_from(v).map_err(|_| too_large(what))?);
         }
         Ok(())
     }
 }
 
-fn fit32(v: u64, what: &'static str) -> Result<u32, WriteError> {
-    u32::try_from(v).map_err(|_| WriteError::TooLarge(what))
+fn fit32(v: u64, what: &'static str) -> Result<u32> {
+    u32::try_from(v).map_err(|_| too_large(what))
 }
 
 /// The string table to write, each symbol's name offset, and each
@@ -318,7 +326,7 @@ fn kept_layout(o: &Object<'_>) -> Layout {
 /// size; each section's relocations, in order; the link-edit data, in the
 /// commands' order (LLVM's data in code, then its optimization hints); the
 /// indirect symbols; the symbols; the strings.
-fn fresh_layout(o: &Object<'_>, strings: &Strings<'_>) -> Result<Layout, WriteError> {
+fn fresh_layout(o: &Object<'_>, strings: &Strings<'_>) -> Result<Layout> {
     let wide = o.is_64();
     let mut at = o.header.size();
     let mut offsets = Vec::with_capacity(o.commands.len());
@@ -445,7 +453,7 @@ fn fresh_layout(o: &Object<'_>, strings: &Strings<'_>) -> Result<Layout, WriteEr
 }
 
 /// A relocation entry's two words.
-pub(crate) fn encode_relocation(r: &Relocation, endian: Endian) -> Result<(u32, u32), WriteError> {
+pub(crate) fn encode_relocation(r: &Relocation, endian: Endian) -> Result<(u32, u32)> {
     let (pcrel, length, kind) = (
         u32::from(r.pcrel),
         u32::from(r.length & 3),
@@ -453,7 +461,7 @@ pub(crate) fn encode_relocation(r: &Relocation, endian: Endian) -> Result<(u32, 
     );
     if let Some(value) = r.value {
         if r.address > 0x00FF_FFFF {
-            return Err(WriteError::TooLarge("a scattered relocation's address"));
+            return Err(too_large("a scattered relocation's address"));
         }
         return Ok((
             0x8000_0000 | pcrel << 30 | length << 28 | kind << 24 | r.address,
@@ -461,10 +469,10 @@ pub(crate) fn encode_relocation(r: &Relocation, endian: Endian) -> Result<(u32, 
         ));
     }
     if r.address & 0x8000_0000 != 0 {
-        return Err(WriteError::TooLarge("a relocation's address"));
+        return Err(too_large("a relocation's address"));
     }
     if r.symbolnum > 0x00FF_FFFF {
-        return Err(WriteError::TooLarge("a relocation's symbol number"));
+        return Err(too_large("a relocation's symbol number"));
     }
     let external = u32::from(r.external);
     let w1 = match endian {
@@ -474,19 +482,17 @@ pub(crate) fn encode_relocation(r: &Relocation, endian: Endian) -> Result<(u32, 
     Ok((r.address, w1))
 }
 
-fn put(file: &mut [u8], at: u64, bytes: &[u8], what: &'static str) -> Result<(), WriteError> {
+fn put(file: &mut [u8], at: u64, bytes: &[u8], what: &'static str) -> Result<()> {
     if bytes.is_empty() {
         return Ok(());
     }
-    let at = usize::try_from(at).map_err(|_| WriteError::TooLarge(what))?;
-    let dst = file
-        .get_mut(at..at + bytes.len())
-        .ok_or(WriteError::TooLarge(what))?;
+    let at = usize::try_from(at).map_err(|_| too_large(what))?;
+    let dst = file.get_mut(at..at + bytes.len()).ok_or(too_large(what))?;
     dst.copy_from_slice(bytes);
     Ok(())
 }
 
-pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
+pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>> {
     let wide = o.is_64();
     let endian = o.endian();
     let strings = strings(o);
@@ -499,7 +505,7 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
     let mut file = match (&o.original, keep) {
         (Some(orig), true) => orig.file.to_vec(),
         _ => {
-            vec![0u8; usize::try_from(layout.size).map_err(|_| WriteError::TooLarge("the object"))?]
+            vec![0u8; usize::try_from(layout.size).map_err(|_| too_large("the object"))?]
         }
     };
 

@@ -3,9 +3,11 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
+use turbonop_core::{Error, ErrorKind, Result};
+
 use crate::{
     Command, Contents, Dysymtab, Endian, Header, Object, Original, Placed, PlacedSection,
-    ReadError, Relocation, Section, Segment, Symbol,
+    Relocation, Section, Segment, Symbol,
 };
 use turbonop_macho::{
     CpuSubtype, CpuType, FileType, LoadCommandType, SectionType, SymbolType, magic, nlist,
@@ -99,18 +101,23 @@ pub(crate) fn decode_relocation(w0: u32, w1: u32, endian: Endian) -> Relocation 
     }
 }
 
-pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
-    let bad = ReadError::Malformed;
+pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
+    // (Each failure is at the offset of what it reads: the header's fields
+    // at 0, a load command's at its start.)
+    let bad = |what| Error::new(ErrorKind::Malformed, 0, what);
+    let bad_at = |at: u64, what| Error::new(ErrorKind::Malformed, at, what);
+    let unsupported = |at: u64, what| Error::new(ErrorKind::Unsupported, at, what);
+    let not_macho = Error::new(ErrorKind::BadMagic, 0, "a Mach-O header");
     let magic_le = data
         .get(..4)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .ok_or(ReadError::NotMachO)?;
+        .ok_or(not_macho)?;
     let (endian, magic) = match magic_le {
         magic::MH_MAGIC => (Endian::Little, magic::MH_MAGIC),
         magic::MH_MAGIC_64 => (Endian::Little, magic::MH_MAGIC_64),
         magic::MH_CIGAM => (Endian::Big, magic::MH_MAGIC),
         magic::MH_CIGAM_64 => (Endian::Big, magic::MH_MAGIC_64),
-        _ => return Err(ReadError::NotMachO),
+        _ => return Err(not_macho),
     };
     let wide = magic == magic::MH_MAGIC_64;
     let f = Fields { data, endian };
@@ -125,7 +132,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
         reserved: if wide { h(28)? } else { 0 },
     };
     if header.filetype != FileType::OBJECT {
-        return Err(ReadError::Unsupported("not an object (MH_OBJECT)"));
+        return Err(unsupported(12, "not an object (MH_OBJECT)"));
     }
     let ncmds = h(16)?;
     let sizeofcmds = h(20)?;
@@ -148,35 +155,39 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
     let mut dysymtab_words = None;
     let mut at = start;
     for _ in 0..ncmds {
-        let cmd = LoadCommandType(f.u32(at).ok_or(bad("a load command"))?);
-        let cmdsize = f.u32(at + 4).ok_or(bad("a load command"))?;
+        let cmd = LoadCommandType(f.u32(at).ok_or(bad_at(at, "a load command"))?);
+        let cmdsize = f.u32(at + 4).ok_or(bad_at(at, "a load command"))?;
         if cmdsize < 8 || at + u64::from(cmdsize) > end {
-            return Err(bad("a load command's size"));
+            return Err(bad_at(at, "a load command's size"));
         }
         let body = f
             .slice(at + 8, u64::from(cmdsize) - 8)
-            .ok_or(bad("a load command"))?;
+            .ok_or(bad_at(at, "a load command"))?;
         let (command, place) = match cmd {
             LoadCommandType::SEGMENT | LoadCommandType::SEGMENT_64 if cmd == seg_cmd => {
-                let nsects = f.u32(at + seg_size - 8).ok_or(bad("a segment"))?;
+                let nsects = f.u32(at + seg_size - 8).ok_or(bad_at(at, "a segment"))?;
                 if u64::from(cmdsize) != seg_size + u64::from(nsects) * sect_size {
-                    return Err(bad("a segment's size"));
+                    return Err(bad_at(at, "a segment's size"));
                 }
                 let w = if wide { 8 } else { 4 };
-                let segname = f.name(at + 8).ok_or(bad("a segment"))?;
-                let vmaddr = f.word(at + 24, wide).ok_or(bad("a segment"))?;
-                let vmsize = f.word(at + 24 + w, wide).ok_or(bad("a segment"))?;
-                let fileoff = f.word(at + 24 + 2 * w, wide).ok_or(bad("a segment"))?;
-                let filesize = f.word(at + 24 + 3 * w, wide).ok_or(bad("a segment"))?;
+                let segname = f.name(at + 8).ok_or(bad_at(at, "a segment"))?;
+                let vmaddr = f.word(at + 24, wide).ok_or(bad_at(at, "a segment"))?;
+                let vmsize = f.word(at + 24 + w, wide).ok_or(bad_at(at, "a segment"))?;
+                let fileoff = f
+                    .word(at + 24 + 2 * w, wide)
+                    .ok_or(bad_at(at, "a segment"))?;
+                let filesize = f
+                    .word(at + 24 + 3 * w, wide)
+                    .ok_or(bad_at(at, "a segment"))?;
                 let rest = at + 24 + 4 * w;
-                let maxprot = f.u32(rest).ok_or(bad("a segment"))?;
-                let initprot = f.u32(rest + 4).ok_or(bad("a segment"))?;
-                let flags = f.u32(rest + 12).ok_or(bad("a segment"))?;
+                let maxprot = f.u32(rest).ok_or(bad_at(at, "a segment"))?;
+                let initprot = f.u32(rest + 4).ok_or(bad_at(at, "a segment"))?;
+                let flags = f.u32(rest + 12).ok_or(bad_at(at, "a segment"))?;
                 let mut sections = Vec::with_capacity(nsects as usize);
                 let mut placed_sections = Vec::with_capacity(nsects as usize);
                 for k in 0..u64::from(nsects) {
                     let s = at + seg_size + k * sect_size;
-                    let e = || bad("a section");
+                    let e = || bad_at(at, "a section");
                     let sectname = f.name(s).ok_or_else(e)?;
                     let segname = f.name(s + 16).ok_or_else(e)?;
                     let addr = f.word(s + 32, wide).ok_or_else(e)?;
@@ -200,17 +211,17 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
                     } else {
                         Contents::Bytes(Cow::Borrowed(
                             f.slice(u64::from(offset), size)
-                                .ok_or(bad("a section past the file"))?,
+                                .ok_or(bad_at(at, "a section past the file"))?,
                         ))
                     };
                     if u64::from(reloff) + u64::from(nreloc) * 8 > data.len() as u64 {
-                        return Err(bad("relocations past the file"));
+                        return Err(bad_at(at, "relocations past the file"));
                     }
                     let mut relocations = Vec::with_capacity(nreloc as usize);
                     for i in 0..u64::from(nreloc) {
                         let p = u64::from(reloff) + i * 8;
-                        let w0 = f.u32(p).ok_or(bad("relocations"))?;
-                        let w1 = f.u32(p + 4).ok_or(bad("relocations"))?;
+                        let w0 = f.u32(p).ok_or(bad_at(at, "relocations"))?;
+                        let w1 = f.u32(p + 4).ok_or(bad_at(at, "relocations"))?;
                         relocations.push(decode_relocation(w0, w1, endian));
                     }
                     sections.push(Section {
@@ -250,16 +261,16 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
                 )
             }
             LoadCommandType::SEGMENT | LoadCommandType::SEGMENT_64 => {
-                return Err(ReadError::Unsupported("a segment of the other width"));
+                return Err(unsupported(at, "a segment of the other width"));
             }
             LoadCommandType::SYMTAB => {
                 if cmdsize != 24 {
-                    return Err(bad("LC_SYMTAB's size"));
+                    return Err(bad_at(at, "LC_SYMTAB's size"));
                 }
                 if symtab.is_some() {
-                    return Err(ReadError::Unsupported("two LC_SYMTABs"));
+                    return Err(unsupported(at, "two LC_SYMTABs"));
                 }
-                let w = |k: u64| f.u32(at + 8 + 4 * k).ok_or(bad("LC_SYMTAB"));
+                let w = |k: u64| f.u32(at + 8 + 4 * k).ok_or(bad_at(at, "LC_SYMTAB"));
                 let (symoff, nsyms, stroff, strsize) = (w(0)?, w(1)?, w(2)?, w(3)?);
                 symtab = Some((symoff, nsyms, stroff, strsize));
                 (
@@ -274,18 +285,21 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
             }
             LoadCommandType::DYSYMTAB => {
                 if cmdsize != 80 {
-                    return Err(bad("LC_DYSYMTAB's size"));
+                    return Err(bad_at(at, "LC_DYSYMTAB's size"));
                 }
                 if dysymtab_words.is_some() {
-                    return Err(ReadError::Unsupported("two LC_DYSYMTABs"));
+                    return Err(unsupported(at, "two LC_DYSYMTABs"));
                 }
                 let mut words = [0u32; 18];
                 for (k, w) in words.iter_mut().enumerate() {
-                    *w = f.u32(at + 8 + 4 * k as u64).ok_or(bad("LC_DYSYMTAB"))?;
+                    *w = f
+                        .u32(at + 8 + 4 * k as u64)
+                        .ok_or(bad_at(at, "LC_DYSYMTAB"))?;
                 }
                 // ntoc, nmodtab, nextrefsyms, nextrel, nlocrel: images' tables.
                 if [7, 9, 11, 15, 17].iter().any(|&k| words[k] != 0) {
-                    return Err(ReadError::Unsupported(
+                    return Err(unsupported(
+                        at,
                         "LC_DYSYMTAB tables other than the indirect symbols",
                     ));
                 }
@@ -315,11 +329,11 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
             | LoadCommandType::FUNCTION_VARIANT_FIXUPS
                 if cmdsize == 16 =>
             {
-                let dataoff = f.u32(at + 8).ok_or(bad("link-edit data"))?;
-                let datasize = f.u32(at + 12).ok_or(bad("link-edit data"))?;
+                let dataoff = f.u32(at + 8).ok_or(bad_at(at, "link-edit data"))?;
+                let datasize = f.u32(at + 12).ok_or(bad_at(at, "link-edit data"))?;
                 let blob = f
                     .slice(u64::from(dataoff), u64::from(datasize))
-                    .ok_or(bad("link-edit data past the file"))?;
+                    .ok_or(bad_at(at, "link-edit data past the file"))?;
                 (
                     Command::LinkeditData {
                         cmd,
@@ -347,7 +361,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
     if let Some((symoff, nsyms, stroff, strsize)) = symtab {
         let table = f
             .slice(u64::from(stroff), u64::from(strsize))
-            .ok_or(bad("the string table past the file"))?;
+            .ok_or(bad_at(at, "the string table past the file"))?;
         let entry: u64 = if wide { 16 } else { 12 };
         if u64::from(symoff) + u64::from(nsyms) * entry > data.len() as u64 {
             return Err(bad("the symbol table past the file"));

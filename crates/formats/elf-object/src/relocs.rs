@@ -162,6 +162,7 @@ impl<'a> Relocations<'a> {
         }
     }
 
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -265,6 +266,70 @@ impl<'a> Relocations<'a> {
                 }
             }
         }
+    }
+
+    /// Whether the entries are as read, borrowing the file's bytes (a
+    /// copy, which costs nothing but a CREL section's values, puts them
+    /// back exactly).
+    pub(crate) fn is_as_read(&self) -> bool {
+        matches!(
+            &self.repr,
+            Repr::File {
+                bytes: Cow::Borrowed(_),
+                ..
+            } | Repr::Crel {
+                bytes: Some(Cow::Borrowed(_)),
+                ..
+            }
+        )
+    }
+
+    /// Replaces each entry's `r_info` by `f` of it, in order, until `f`
+    /// gives `None`: then `Err((changed, at))`, the entries before
+    /// `changed` replaced (the rest as they were) and `f` refused entry
+    /// `at`.
+    pub(crate) fn try_map_info(
+        &mut self,
+        mut f: impl FnMut(u64) -> Option<u64>,
+    ) -> Result<(), (usize, usize)> {
+        match &mut self.repr {
+            Repr::File { bytes, form } => {
+                let (n, w) = (form.entry(), form.word());
+                for (k, b) in bytes.to_mut().chunks_exact_mut(n).enumerate() {
+                    let info = form.read(&b[w..]);
+                    let new = f(info).ok_or((k, k))?;
+                    if new != info {
+                        form.put(&mut b[w..], new);
+                    }
+                }
+                Ok(())
+            }
+            // (Values: all or nothing, to keep a CREL section's bytes read
+            // while nothing changes.)
+            Repr::Values(v) | Repr::Crel { values: v, .. } => {
+                let mut new = Vec::with_capacity(v.len());
+                for (k, r) in v.iter().enumerate() {
+                    new.push(f(r.info).ok_or((0, k))?);
+                }
+                let changed = v.iter().zip(&new).any(|(r, &i)| r.info != i);
+                for (r, i) in v.iter_mut().zip(new) {
+                    r.info = i;
+                }
+                if changed && let Repr::Crel { bytes, .. } = &mut self.repr {
+                    *bytes = None;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Replaces the first `count` entries' `r_info` by `f` of it.
+    pub(crate) fn map_info_prefix(&mut self, count: usize, mut f: impl FnMut(u64) -> u64) {
+        let mut k = 0;
+        self.map_info(|info| {
+            k += 1;
+            if k <= count { f(info) } else { info }
+        });
     }
 
     /// The entries' bytes, if they are held encoded as `form`.

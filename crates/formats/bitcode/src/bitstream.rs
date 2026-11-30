@@ -762,6 +762,45 @@ pub struct Stream<'d> {
     pub kind: StreamKind,
 }
 
+/// The bitcode files in `data` (a section's bytes): each from its magic
+/// (or wrapper) to its last top-level block, then the next one after
+/// that (at a 4-byte boundary, past any zero words of padding).
+pub fn split(data: &[u8]) -> Vec<(usize, &[u8])> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at < data.len() {
+        // Alignment padding between files (zero words) is skipped.
+        if at > 0 {
+            while data.get(at..at + 4) == Some(&[0; 4]) {
+                at += 4;
+            }
+        }
+        let rest = &data[at.min(data.len())..];
+        if !is_bitcode(rest) {
+            break;
+        }
+        let len = if u32_le_at(rest, 0) == Some(WRAPPER_MAGIC) {
+            // A wrapper says where its bitcode ends.
+            match (u32_le_at(rest, 8), u32_le_at(rest, 12)) {
+                (Some(o), Some(s)) => (o as usize).saturating_add(s as usize).min(rest.len()),
+                _ => rest.len(),
+            }
+        } else {
+            match Stream::new(rest) {
+                Ok(s) => s
+                    .top_blocks()
+                    .last()
+                    .map_or(rest.len(), |b| idx(b.end.div_ceil(8))),
+                Err(_) => rest.len(),
+            }
+        };
+        let len = len.clamp(4, rest.len());
+        out.push((at, &rest[..len]));
+        at += len.div_ceil(4) * 4;
+    }
+    out
+}
+
 /// Whether `data` starts like LLVM IR bitcode (bare or wrapped).
 pub fn is_bitcode(data: &[u8]) -> bool {
     data.starts_with(b"BC\xC0\xDE") || u32_le_at(data, 0) == Some(WRAPPER_MAGIC)

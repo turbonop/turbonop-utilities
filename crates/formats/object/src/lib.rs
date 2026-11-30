@@ -2,8 +2,9 @@
 //! consumes objects (archivers' symbol indexes, folders, verifiers, size
 //! analyses, linkers) is written once over any format, rather than once per
 //! format: COFF's (`turbonop-coff-object`), ELF's (`turbonop-elf-object`),
-//! and Mach-O's (`turbonop-macho-object`) `ObjectFile`s implement
-//! [`ObjectView`], and `turbonop-object-any`'s `AnyObject` is any of them.
+//! Mach-O's (`turbonop-macho-object`), and LLVM bitcode's
+//! (`turbonop-bitcode`) `ObjectFile`s implement [`ObjectView`], and
+//! `turbonop-object-any`'s `AnyObject` is any of them.
 //! So do their models (a `&Object`, its names borrowed from the model), so
 //! that a tool takes an object read in place or one being edited alike.
 //!
@@ -37,10 +38,12 @@
 //! table's list). Generic code over [`ObjectView`] is compiled once per
 //! format: `AnyObject` dispatches once per object, not per symbol.
 //!
-//! (WebAssembly objects and LLVM bitcode aren't here yet: a WebAssembly
-//! object's symbols are its `linking` section's, by kind and index rather
-//! than by section, and bitcode's are its symbol table's, without sections;
-//! they come with step 7's archive over objects.)
+//! LLVM bitcode is an object here too (`turbonop-bitcode`'s
+//! `ObjectFile`): its symbol table's symbols, defined in intermediate code
+//! ([`Definition::Intermediate`]), without sections, as LLVM's
+//! `IRObjectFile` is a symbolic file beside its object files. (WebAssembly
+//! objects aren't yet: their symbols are their `linking` section's, by
+//! kind and index rather than by section.)
 
 #![no_std]
 #![warn(missing_docs)]
@@ -60,6 +63,9 @@ pub enum ObjectFormat {
     Elf,
     /// A relocatable Mach-O object (`MH_OBJECT`).
     MachO,
+    /// LLVM bitcode (`turbonop-bitcode`'s `ObjectFile`): its symbol table,
+    /// without sections.
+    Bitcode,
 }
 
 /// The machine an object is for, as its format numbers it (each format's
@@ -79,6 +85,9 @@ pub enum Machine {
         /// `CPU_SUBTYPE_*`.
         cpusubtype: u32,
     },
+    /// LLVM bitcode's: its target triple's (its reader's `target_triple`),
+    /// which no number stands for.
+    Bitcode,
 }
 
 /// A section's number, as its format's symbols number it: a COFF

@@ -8,7 +8,8 @@ use turbonop_global_alloc as _;
 use std::path::PathBuf;
 
 use turbonop_bitcode::Bitcode;
-use turbonop_bitcode::embedded::{Container, find, split};
+use turbonop_bitcode::split;
+use turbonop_bitcode_embedded::{Container, find};
 
 fn read(name: &str) -> Vec<u8> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

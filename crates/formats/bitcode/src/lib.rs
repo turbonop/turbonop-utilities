@@ -18,8 +18,11 @@
 //!   of its block; and the string and symbol tables (the `irsymtab` LTO
 //!   links with).
 //!
-//! [`embedded`] finds bitcode in ELF, Mach-O, COFF, and WebAssembly
-//! objects and in archives.
+//! [`ObjectFile`] is bitcode as an object (its symbol table on
+//! `turbonop-object`'s view), for what reads every object's symbols alike
+//! (archivers' indexes). Finding bitcode embedded in objects, images, and
+//! archives is `turbonop-bitcode-embedded`'s; [`split`] separates the
+//! modules a section holds back to back.
 //!
 //! Bitcode from other LLVM versions is read as LLVM reads it: records
 //! and blocks this reader doesn't know are skipped (with their
@@ -48,15 +51,15 @@ extern crate alloc;
 
 pub mod bitstream;
 pub mod dump;
-pub mod embedded;
 mod function;
 mod ir;
 mod metadata;
+mod object;
 pub mod symtab;
 pub mod tables;
 pub mod types;
 
-pub use bitstream::{Stream, StreamKind, Wrapper, is_bitcode};
+pub use bitstream::{Stream, StreamKind, Wrapper, is_bitcode, split};
 pub use function::{Call, Callee, FunctionBody, Instruction, Opcode, Operand};
 pub use ir::{
     Alias, AliasKind, Attribute, AttributeGroup, Bitcode, Comdat, Constant, ConstantKind,
@@ -64,6 +67,7 @@ pub use ir::{
     ValueRef, Visibility, read_symtab,
 };
 pub use metadata::{CompileUnit, DiFile, Metadata, MetadataNode, MetadataView, Subprogram};
+pub use object::{ObjectFile, triple_arch};
 pub use symtab::{Symtab, SymtabComdat, SymtabModule, SymtabSymbol};
 pub use types::{Type, TypeTable};
 

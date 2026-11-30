@@ -302,6 +302,7 @@ dependencies = [
  "turbonop-archive",
  "turbonop-arm64",
  "turbonop-bitcode",
+ "turbonop-bitcode-embedded",
  "turbonop-clr",
  "turbonop-codeview",
  "turbonop-coff",
@@ -856,13 +857,26 @@ dependencies = [
 name = "turbonop-bitcode"
 version = "0.0.7"
 dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-object",
+ "turbonop-par",
+]
+
+[[package]]
+name = "turbonop-bitcode-embedded"
+version = "0.0.7"
+dependencies = [
+ "turbonop-archive",
+ "turbonop-bitcode",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
  "turbonop-elf",
  "turbonop-global-alloc",
  "turbonop-macho",
- "turbonop-par",
+ "turbonop-object",
+ "turbonop-object-any",
  "turbonop-wasm",
 ]
 
@@ -1123,6 +1137,7 @@ dependencies = [
  "turbonop-arm32",
  "turbonop-arm64",
  "turbonop-bitcode",
+ "turbonop-bitcode-embedded",
  "turbonop-clr",
  "turbonop-code",
  "turbonop-coff-object",
@@ -1368,6 +1383,7 @@ dependencies = [
 name = "turbonop-object-any"
 version = "0.0.7"
 dependencies = [
+ "turbonop-bitcode",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
@@ -1377,6 +1393,7 @@ dependencies = [
  "turbonop-macho",
  "turbonop-macho-object",
  "turbonop-object",
+ "turbonop-wasm",
 ]
 
 [[package]]

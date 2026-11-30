@@ -99,7 +99,7 @@ fn is_bitcode(p: &Path, d: &[u8]) -> bool {
         || starts(d, b"DIAG")
         || starts(d, b"RMRK")
         // Objects and archives with bitcode in them.
-        || (p.components().any(|c| c.as_os_str() == "bitcode") && !turbonop_bitcode::embedded::find(d).is_empty())
+        || (p.components().any(|c| c.as_os_str() == "bitcode") && !turbonop_bitcode_embedded::find(d).is_empty())
 }
 fn is_legacy(_: &Path, d: &[u8]) -> bool {
     turbonop_mz::MzFile::parse(d)
@@ -353,7 +353,7 @@ fn bitcode(data: &[u8], s: &Scratch) {
         }
     };
     module(data);
-    for e in turbonop_bitcode::embedded::find(data) {
+    for e in turbonop_bitcode_embedded::find(data) {
         module(e.data);
     }
     let _ = s;

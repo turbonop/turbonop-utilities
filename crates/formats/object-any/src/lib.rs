@@ -1,6 +1,10 @@
 //! Every relocatable object format on [`turbonop_object`]'s interface, as
-//! one value: [`AnyObject`], the object a file is, detected
-//! ([`AnyObject::parse`]), and generic code run on it ([`AnyObject::visit`]).
+//! one value: [`AnyObject`], the object a file is (COFF, ELF, Mach-O, or
+//! LLVM bitcode), detected ([`AnyObject::parse`]; any ELF or Mach-O file
+//! read as one, [`AnyObject::parse_any`]), and generic code run on it
+//! ([`AnyObject::visit`]). [`file_format`] tells what a file is by its
+//! signature alone (the objects', and COFF's import and LTCG objects,
+//! WebAssembly modules).
 //!
 //! A tool written over [`ObjectView`] (`fn index<O: ObjectView<'d>>(o: &O)
 //! ...`) is compiled once per format, with no dispatch per symbol; a caller
@@ -54,6 +58,54 @@ pub enum AnyObject<'data> {
     Elf(turbonop_elf_object::ObjectFile<'data>),
     /// A (thin) relocatable Mach-O object.
     MachO(turbonop_macho_object::ObjectFile<'data>),
+    /// LLVM bitcode (bare or wrapped): its symbol table.
+    Bitcode(turbonop_bitcode::ObjectFile<'data>),
+}
+
+/// What a file is, by its signature alone (nothing past it read): which
+/// reader takes it. Exhaustive: a new kind is a compile error where kinds
+/// are matched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FileFormat {
+    /// ELF (any type of file).
+    Elf,
+    /// A thin Mach-O file (any type).
+    MachO,
+    /// A COFF object (regular or `/bigobj`), as `turbonop_coff::file_kind`
+    /// tells.
+    Coff,
+    /// A COFF import object.
+    CoffImport,
+    /// A COFF LTCG (`/GL`) object, whose code is the compiler's
+    /// intermediate language.
+    CoffLtcg,
+    /// LLVM bitcode, bare or wrapped.
+    Bitcode,
+    /// A WebAssembly module.
+    Wasm,
+}
+
+/// What `data` is, by its signature (see [`FileFormat`]); `None` for none
+/// of these (a PE image, a universal file, an archive, text).
+pub fn file_format(data: &[u8]) -> Option<FileFormat> {
+    if turbonop_elf::Elf::is_elf(data) {
+        return Some(FileFormat::Elf);
+    }
+    if turbonop_macho::is_macho(data) {
+        return Some(FileFormat::MachO);
+    }
+    if turbonop_bitcode::is_bitcode(data) {
+        return Some(FileFormat::Bitcode);
+    }
+    if turbonop_wasm::is_wasm(data) {
+        return Some(FileFormat::Wasm);
+    }
+    match turbonop_coff::file_kind(data)? {
+        turbonop_coff::FileKind::Object | turbonop_coff::FileKind::BigObj => Some(FileFormat::Coff),
+        turbonop_coff::FileKind::Import => Some(FileFormat::CoffImport),
+        turbonop_coff::FileKind::Ltcg => Some(FileFormat::CoffLtcg),
+        turbonop_coff::FileKind::Image | turbonop_coff::FileKind::Anonymous => None,
+    }
 }
 
 /// Code to run on whichever format an [`AnyObject`] is: generic, compiled
@@ -73,25 +125,52 @@ macro_rules! dispatch {
             AnyObject::Coff($o) => $body,
             AnyObject::Elf($o) => $body,
             AnyObject::MachO($o) => $body,
+            AnyObject::Bitcode($o) => $body,
         }
     };
 }
 
 impl<'data> AnyObject<'data> {
     /// The object `data` is: an ELF relocatable object, a thin Mach-O
-    /// object, or a COFF object (by its header's machine, or `/bigobj`'s
-    /// signature).
+    /// object, a COFF object (by its header's machine, or `/bigobj`'s
+    /// signature), or LLVM bitcode.
     ///
     /// # Errors
     ///
     /// If it is none of these (an image, an import object, an LTCG
-    /// object, a universal file), or is damaged.
+    /// object, a universal file, bitcode without a symbol table), or is
+    /// damaged.
     pub fn parse(data: &'data [u8]) -> Result<Self> {
         if turbonop_elf::Elf::is_elf(data) {
             return turbonop_elf_object::ObjectFile::parse(data).map(AnyObject::Elf);
         }
         if turbonop_macho::is_macho(data) {
             return turbonop_macho_object::ObjectFile::parse(data).map(AnyObject::MachO);
+        }
+        Self::parse_coff_or_bitcode(data)
+    }
+
+    /// [`parse`](Self::parse), but an ELF or Mach-O file of any type (an
+    /// executable, a shared library) is read as an object too (its
+    /// sections and symbols), as LLVM's `ObjectFile` reads every one: for
+    /// what takes every file alike, as archivers' indexes do.
+    ///
+    /// # Errors
+    ///
+    /// As [`parse`](Self::parse)'s, but for images of those formats.
+    pub fn parse_any(data: &'data [u8]) -> Result<Self> {
+        if turbonop_elf::Elf::is_elf(data) {
+            return turbonop_elf_object::ObjectFile::parse_any(data).map(AnyObject::Elf);
+        }
+        if turbonop_macho::is_macho(data) {
+            return turbonop_macho_object::ObjectFile::parse_any(data).map(AnyObject::MachO);
+        }
+        Self::parse_coff_or_bitcode(data)
+    }
+
+    fn parse_coff_or_bitcode(data: &'data [u8]) -> Result<Self> {
+        if turbonop_bitcode::is_bitcode(data) {
+            return turbonop_bitcode::ObjectFile::parse(data).map(AnyObject::Bitcode);
         }
         match turbonop_coff::file_kind(data) {
             Some(turbonop_coff::FileKind::Object | turbonop_coff::FileKind::BigObj) => {
@@ -120,20 +199,23 @@ impl<'data> AnyObject<'data> {
 
 /// An iterator of whichever format's iterator an [`AnyObject`]'s is.
 #[derive(Clone, Debug)]
-pub enum AnyIter<C, E, M> {
+pub enum AnyIter<C, E, M, B> {
     /// A COFF object's.
     Coff(C),
     /// An ELF object's.
     Elf(E),
     /// A Mach-O object's.
     MachO(M),
+    /// Bitcode's.
+    Bitcode(B),
 }
 
-impl<T, C, E, M> Iterator for AnyIter<C, E, M>
+impl<T, C, E, M, B> Iterator for AnyIter<C, E, M, B>
 where
     C: Iterator<Item = T>,
     E: Iterator<Item = T>,
     M: Iterator<Item = T>,
+    B: Iterator<Item = T>,
 {
     type Item = T;
 
@@ -143,6 +225,7 @@ where
             AnyIter::Coff(i) => i.next(),
             AnyIter::Elf(i) => i.next(),
             AnyIter::MachO(i) => i.next(),
+            AnyIter::Bitcode(i) => i.next(),
         }
     }
 
@@ -152,6 +235,7 @@ where
             AnyIter::Coff(i) => i.size_hint(),
             AnyIter::Elf(i) => i.size_hint(),
             AnyIter::MachO(i) => i.size_hint(),
+            AnyIter::Bitcode(i) => i.size_hint(),
         }
     }
 }
@@ -182,6 +266,7 @@ impl<'data> ObjectView<'data> for AnyObject<'data> {
             AnyObject::Coff(o) => AnyIter::Coff(ObjectView::sections(o)),
             AnyObject::Elf(o) => AnyIter::Elf(ObjectView::sections(o)),
             AnyObject::MachO(o) => AnyIter::MachO(ObjectView::sections(o)),
+            AnyObject::Bitcode(o) => AnyIter::Bitcode(ObjectView::sections(o)),
         }
     }
 
@@ -194,6 +279,7 @@ impl<'data> ObjectView<'data> for AnyObject<'data> {
             AnyObject::Coff(o) => AnyIter::Coff(ObjectView::symbols(o)),
             AnyObject::Elf(o) => AnyIter::Elf(ObjectView::symbols(o)),
             AnyObject::MachO(o) => AnyIter::MachO(ObjectView::symbols(o)),
+            AnyObject::Bitcode(o) => AnyIter::Bitcode(ObjectView::symbols(o)),
         }
     }
 
@@ -203,5 +289,9 @@ impl<'data> ObjectView<'data> for AnyObject<'data> {
 
     fn groups(&self) -> Vec<Group<'data>> {
         dispatch!(self, o => ObjectView::groups(o))
+    }
+
+    fn lto_symbols(&self) -> Option<Result<Vec<ObjectSymbol<'data>>>> {
+        dispatch!(self, o => ObjectView::lto_symbols(o))
     }
 }

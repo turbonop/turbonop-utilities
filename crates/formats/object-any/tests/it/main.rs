@@ -15,7 +15,7 @@ fn testdata() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata")
 }
 
-/// Every `.o` and `.obj` file under testdata.
+/// Every `.o`, `.obj`, and `.bc` file under testdata.
 fn objects() -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut dirs = vec![testdata()];
@@ -24,7 +24,10 @@ fn objects() -> Vec<PathBuf> {
             let p = e.path();
             if p.is_dir() {
                 dirs.push(p);
-            } else if p.extension().is_some_and(|x| x == "o" || x == "obj") {
+            } else if p
+                .extension()
+                .is_some_and(|x| x == "o" || x == "obj" || x == "bc")
+            {
                 out.push(p);
             }
         }
@@ -137,6 +140,22 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
                 );
             }
         }
+        AnyObject::Bitcode(o) => {
+            use turbonop_bitcode::symtab::flags;
+            let all = o.symtab().symbols();
+            assert_eq!(symbols.len(), all.len(), "{name}");
+            for (v, s) in symbols.iter().zip(&all) {
+                assert_eq!(v.name, s.name, "{name}");
+                assert_eq!(v.binding != Binding::Local, s.has(flags::GLOBAL), "{name}");
+                assert_eq!(
+                    v.definition == Definition::Undefined,
+                    s.has(flags::UNDEFINED),
+                    "{name}"
+                );
+                assert_eq!(v.format_specific, s.has(flags::FORMAT_SPECIFIC), "{name}");
+            }
+            assert_eq!(object.section_count(), 0, "{name}");
+        }
     }
     // What symbols and relocations refer to is there.
     let indexes: std::collections::HashSet<usize> = symbols.iter().map(|s| s.index).collect();
@@ -170,6 +189,7 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
             .map(|s| o.relocations_in(s).len())
             .sum(),
         AnyObject::MachO(o) => o.sections().iter().map(|s| o.relocations(s).len()).sum(),
+        AnyObject::Bitcode(_) => 0,
     };
     assert_eq!(relocated, relocations_read, "{name}");
     // Groups: of COMDAT sections, each in one.
@@ -206,21 +226,22 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
                 .count(),
             "{name}"
         ),
-        AnyObject::MachO(_) => assert!(groups.is_empty(), "{name}"),
+        AnyObject::MachO(_) | AnyObject::Bitcode(_) => assert!(groups.is_empty(), "{name}"),
     }
     Some(object.format())
 }
 
 #[test]
 fn every_object_in_testdata() {
-    let mut seen = [0usize; 3];
+    let mut seen = [0usize; 4];
     for path in objects() {
         let data = std::fs::read(&path).unwrap();
         match check(&path, &data) {
             Some(ObjectFormat::Coff) => seen[0] += 1,
             Some(ObjectFormat::Elf) => seen[1] += 1,
             Some(ObjectFormat::MachO) => seen[2] += 1,
-            // (Bitcode, LTCG and import objects, WebAssembly: not here.)
+            Some(ObjectFormat::Bitcode) => seen[3] += 1,
+            // (LTCG and import objects, WebAssembly: not here.)
             None => {}
         }
     }
@@ -393,7 +414,8 @@ fn models_say_what_their_files_say() {
                 same(&name, &&model, &file, |_| false);
                 seen[2] += 1;
             }
-            Err(_) => {}
+            // (Bitcode has no model here.)
+            Ok(AnyObject::Bitcode(_)) | Err(_) => {}
         }
     }
     assert!(seen.iter().all(|&n| n > 0), "{seen:?}");

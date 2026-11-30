@@ -25,7 +25,8 @@
 //!
 //! - writable data ([`Unfoldable::WritableLocal`]): a copy would split one
 //!   variable in two;
-//! - registration sections (`.CRT$*`, `.rtc$*`, `.tls*`), whose entries
+//! - registration sections (`.CRT$*`, `.rtc$*`, `.tls*`, and those
+//!   declared `initializers`: see [`registration`](super::units::registration)), whose entries
 //!   run once each;
 //! - anything a side table names, a section symbol (a reference to a place
 //!   in a section with no symbol of its own), or code outside COMDATs
@@ -139,9 +140,6 @@ const IMAGE_SCN_LNK_REMOVE: u32 = 0x0000_0800;
 const IMAGE_SCN_LNK_COMDAT: u32 = 0x0000_1000;
 const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 
-/// Sections whose entries each run, or are each a thing: never copied.
-const REGISTRATIONS: &[&[u8]] = &[b".CRT$", b".rtc$", b".tls", b".00cfg"];
-
 fn show(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
@@ -178,6 +176,7 @@ pub(super) fn analyze(
     units: &[Unit],
     local_leader: &[bool],
     unit_of: &[Option<usize>],
+    registration: &[bool],
     symbol_unit: &[Option<usize>],
     tables: &super::tables::Tables,
     refs: &[(u32, u32)],
@@ -234,7 +233,7 @@ pub(super) fn analyze(
                     Unfoldable::WritableLocal,
                     format!("{} is writable", show(name)),
                 );
-            } else if REGISTRATIONS.iter().any(|p| name.starts_with(p)) {
+            } else if registration[s.index()] {
                 set(
                     &mut a.hard,
                     k,
@@ -344,7 +343,7 @@ pub(super) fn analyze(
             }
         }
     }
-    let mut finder = Pieces::new(object, unit_of, tables);
+    let mut finder = Pieces::new(object, unit_of, registration, tables);
     for (k, list) in items.iter_mut().enumerate() {
         if list.is_empty() {
             continue;
@@ -538,6 +537,9 @@ pub(super) fn analyze(
 struct Pieces<'o, 'd> {
     object: &'o Object<'d>,
     unit_of: &'o [Option<usize>],
+    /// Each section's: whether it is a registration section
+    /// ([`registration`](super::units::registration)).
+    registration: &'o [bool],
     /// Each section's symbols, as (value, symbol), sorted (made when
     /// first needed).
     bounds: Option<Vec<Vec<(u32, u32)>>>,
@@ -551,6 +553,7 @@ impl<'o, 'd> Pieces<'o, 'd> {
     fn new(
         object: &'o Object<'d>,
         unit_of: &'o [Option<usize>],
+        registration: &'o [bool],
         tables: &super::tables::Tables,
     ) -> Self {
         let mut named = vec![false; object.symbols.len()];
@@ -566,6 +569,7 @@ impl<'o, 'd> Pieces<'o, 'd> {
         Pieces {
             object,
             unit_of,
+            registration,
             bounds: None,
             named,
             by_start: HashMap::default(),
@@ -603,7 +607,7 @@ impl<'o, 'd> Pieces<'o, 'd> {
             || c & (IMAGE_SCN_LNK_INFO | IMAGE_SCN_LNK_REMOVE | IMAGE_SCN_LNK_COMDAT) != 0
             || is_debug(sname)
             || super::tables::is_table(sname)
-            || REGISTRATIONS.iter().any(|p| sname.starts_with(p))
+            || self.registration.get(x.index()).copied().unwrap_or(true)
             || !sec.line_numbers.is_empty()
             || self.unit_of.get(x.index()).copied().flatten().is_some()
         {

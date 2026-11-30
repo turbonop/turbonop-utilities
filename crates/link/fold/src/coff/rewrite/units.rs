@@ -9,7 +9,10 @@
 //! - every relocation it makes to something outside it names an external
 //!   symbol (by name, which means the same in any object);
 //! - nothing outside it refers to one of its non-external symbols;
-//! - it has no COFF line numbers, and only sections of known kinds.
+//! - it has no COFF line numbers, and only sections of known kinds: names
+//!   turbolib has a rule for ([`known`]), or the user declared
+//!   (`--sections`, [`Sections`]); a member with a section of any other
+//!   name passes through whole.
 //!
 //! Side tables' entries count as references too ([`tables`](super::tables)
 //! says how); a member with one turbolib can't read folds nothing.
@@ -25,6 +28,7 @@ use super::Unfoldable;
 use super::locals::{self, Edge, Piece};
 use super::tables::{self, Tables};
 use crate::hash::H128;
+use crate::sections::{SectionKind, Sections};
 use std::borrow::Cow;
 use turbonop_coff_object::{Aux, Object, SectionData, SectionId, SectionNumber, SymbolId};
 
@@ -203,9 +207,10 @@ pub struct Facts<'a> {
     pub pieces: Vec<Piece>,
 }
 
-/// What [`find_with`] computes beyond the units and their identities.
+/// What [`find_with`] computes beyond the units and their identities, and
+/// the sections the user declared.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Mode {
+pub struct Mode<'s> {
     /// Units reaching internal-linkage symbols may fold
     /// (`--locals=copy`, `merge`): their identity is structural.
     pub copy_locals: bool,
@@ -213,10 +218,14 @@ pub struct Mode {
     /// `--report odr`), whether or not such units fold. Implied by
     /// `copy_locals`.
     pub structural: bool,
+    /// What the sections turbolib has no rule for are (`--sections`): a
+    /// member with one that isn't declared passes through whole.
+    pub sections: Sections<'s>,
 }
 
 /// Section names (prefixes) whose meaning turbolib knows. A member with a
-/// section of any other name is passed through.
+/// section of any other name is passed through, unless the user declared
+/// it (`--sections`).
 const KNOWN_SECTIONS: &[&[u8]] = &[
     b".text",
     b".data",
@@ -248,6 +257,55 @@ const KNOWN_SECTIONS: &[&[u8]] = &[
 
 fn starts_with_any(name: &[u8], prefixes: &[&[u8]]) -> bool {
     prefixes.iter().any(|p| name.starts_with(p))
+}
+
+/// Whether turbolib has a rule for sections of this name (the user's
+/// declarations apply only to the others).
+pub fn known(name: &[u8]) -> bool {
+    starts_with_any(name, KNOWN_SECTIONS)
+}
+
+/// The tables of initializers, terminators, and TLS callbacks the C
+/// runtime runs: outside a COMDAT (and not empty), loading the member runs
+/// its entries; in a COMDAT, its unit stays where it is.
+const RUNTIME_TABLES: &[&[u8]] = &[b".CRT$XC", b".CRT$XI", b".CRT$XL", b".CRT$XP", b".CRT$XT"];
+
+/// What a section of this name is, if it is a table whose entries run
+/// (`.CRT$X*`'s, or one the user declared `initializers`): in a COMDAT, it
+/// keeps its unit from moving ([`Unfoldable::Initializer`]); outside one
+/// (`member`: as a member's own, which only the C runtime's five tables
+/// and declared ones are), not empty, it gives its member side effects.
+pub fn initializers(name: &[u8], sections: Sections<'_>, member: bool) -> bool {
+    let runtime = if member {
+        starts_with_any(name, RUNTIME_TABLES)
+    } else {
+        name.starts_with(b".CRT$X")
+    };
+    runtime || (!known(name) && sections.kind(name) == Some(SectionKind::Initializers))
+}
+
+/// Registration sections, whose entries each run or count once, so that
+/// `--locals=copy` never copies from them: the C runtime's (`.CRT$*`),
+/// the run-time checks' (`.rtc$*`), TLS's, `.00cfg`, and those the user
+/// declared `initializers`.
+pub fn registration(name: &[u8], sections: Sections<'_>) -> bool {
+    const REGISTRATIONS: &[&[u8]] = &[b".CRT$", b".rtc$", b".tls", b".00cfg"];
+    starts_with_any(name, REGISTRATIONS)
+        || (!known(name) && sections.kind(name) == Some(SectionKind::Initializers))
+}
+
+/// The sections of `object` turbolib has no rule for and the user didn't
+/// declare, by name, in section order (each once): what keeps a member
+/// from folding ([`Unfoldable::UnknownSection`]).
+pub fn unknown_sections<'a>(object: &Object<'a>, sections: Sections<'_>) -> Vec<Cow<'a, [u8]>> {
+    let mut out: Vec<Cow<'a, [u8]>> = Vec::new();
+    for sec in &object.sections {
+        let name = sec.name.as_bytes();
+        if !known(name) && sections.kind(name).is_none() && !out.iter().any(|n| **n == *name) {
+            out.push(sec.name.data());
+        }
+    }
+    out
 }
 
 /// Whether a section's contents are debug information, which isn't part
@@ -356,7 +414,7 @@ pub fn find<'a>(object: &Object<'a>) -> Result<Facts<'a>, Unfoldable> {
 
 /// Finds the member's units and facts, as `mode` says. `Err` is why the
 /// member passes through whole.
-pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfoldable> {
+pub fn find_with<'a>(object: &Object<'a>, mode: Mode<'_>) -> Result<Facts<'a>, Unfoldable> {
     let structural = mode.structural || mode.copy_locals;
     let n = object.sections.len();
     let mut facts = Facts::default();
@@ -384,7 +442,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
     let mut compile = None;
     for sec in &object.sections {
         let name = sec.name.as_bytes();
-        if !starts_with_any(name, KNOWN_SECTIONS) {
+        if !known(name) && mode.sections.kind(name).is_none() {
             return Err(Unfoldable::UnknownSection);
         }
         let comdat = sec.characteristics & IMAGE_SCN_LNK_COMDAT != 0;
@@ -402,18 +460,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
                     }
                 }
             }
-        } else if !comdat
-            && sec.size() > 0
-            && [
-                &b".CRT$XC"[..],
-                b".CRT$XI",
-                b".CRT$XL",
-                b".CRT$XP",
-                b".CRT$XT",
-            ]
-            .iter()
-            .any(|p| name.starts_with(p))
-        {
+        } else if !comdat && sec.size() > 0 && initializers(name, mode.sections, true) {
             facts.side_effects = true;
         } else if name == b".debug$S" && !comdat && compile.is_none() {
             compile = compile3(sec.bytes());
@@ -586,7 +633,7 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
             reasons.hard_plain(u, Unfoldable::LineNumbers);
         }
         if let Some(u) = here
-            && sec.name.as_bytes().starts_with(b".CRT$X")
+            && initializers(sec.name.as_bytes(), mode.sections, false)
         {
             reasons.hard_plain(u, Unfoldable::Initializer);
         }
@@ -684,11 +731,17 @@ pub fn find_with<'a>(object: &Object<'a>, mode: Mode) -> Result<Facts<'a>, Unfol
 
     // What each unit reaches of the member's internal-linkage symbols.
     let analysis = structural.then(|| {
+        let registration: Vec<bool> = object
+            .sections
+            .iter()
+            .map(|s| registration(s.name.as_bytes(), mode.sections))
+            .collect();
         locals::analyze(
             object,
             &units,
             &local_leader,
             &unit_of,
+            &registration,
             &symbol_unit,
             &tables,
             &local_refs,

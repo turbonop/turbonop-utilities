@@ -5,6 +5,7 @@
 use crate::coff::rewrite::Precomp;
 use crate::coff::rewrite::budget::MaxMembers;
 use crate::macho::DebugTypes;
+use crate::sections::Sections;
 
 /// One input member: its name in the archive and its bytes.
 #[derive(Clone, Copy, Debug)]
@@ -107,6 +108,15 @@ pub struct Options<'a> {
     /// How a synthesized member describes the classes its moved code names
     /// (`--debug-types`, Mach-O's).
     pub debug_types: DebugTypes,
+    /// The sections the user declared (`--sections`): what sections
+    /// turbolib has no rule for hold, so that their members can fold
+    /// ([`crate::sections`]). Each format reads them where it has such
+    /// sections (see `docs/turbolib.md`).
+    pub sections: Sections<'a>,
+    /// Find, for each section name that keeps members from folding (no
+    /// rule, and not declared), how many members and bytes it keeps
+    /// (`--stats`; COFF's: [`crate::coff::rewrite::Report::unknown_sections`]).
+    pub unknown_sections: bool,
 }
 
 /// The default [`Options::min_saving`]: one PDB block.
@@ -126,6 +136,8 @@ impl Options<'_> {
         max_members: None,
         salt: b"",
         debug_types: DebugTypes::Complete,
+        sections: Sections::NONE,
+        unknown_sections: false,
     };
 }
 

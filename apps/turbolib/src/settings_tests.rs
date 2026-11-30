@@ -50,6 +50,7 @@ fn options_in_any_case() {
             strict: true,
             size_guard: Some(false),
             inject: Some(Inject::Panic),
+            sections: Vec::new(),
             named_fold: true,
             named_precomp: true,
             named_max_members: true,
@@ -379,4 +380,55 @@ fn a_named_member_budget_wins_over_compact() {
     }
     // Folding nothing, compact implies no budget either.
     assert_eq!(read("", &["compact", "fold=none"], c).max_members, None);
+}
+
+/// `sections`: patterns keep their case (section names are
+/// case-sensitive), the name and the kinds don't; each adds to the list,
+/// from `TURBOLIB_OPTIONS` and the command line alike; `none` empties it.
+#[test]
+fn sections_keep_their_case_and_add_up() {
+    use turbonop_fold::SectionKind;
+    let mut s = Settings::default();
+    assert!(s.sections.is_empty() && s.sections().is_empty());
+    s.apply_env("--sections=.myinit$*:Initializers --Sections=.MyData:data")
+        .unwrap();
+    s.apply("SECTIONS=.big_custom_section_name:DATA,.x$a:initializers")
+        .unwrap();
+    let shown: Vec<String> = s.sections.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        [
+            ".myinit$*:initializers",
+            ".MyData:data",
+            ".big_custom_section_name:data",
+            ".x$a:initializers",
+        ]
+    );
+    let d = s.sections();
+    assert_eq!(d.kind(b".myinit$m"), Some(SectionKind::Initializers));
+    assert_eq!(d.kind(b".MyData"), Some(SectionKind::Data));
+    assert_eq!(d.kind(b".mydata"), None);
+    // The kind alone doesn't turn folding on, and isn't compact's.
+    s.finish(Format::Coff).unwrap();
+    assert_eq!(s.fold, Fold::None);
+    s.apply("sections=none").unwrap();
+    assert!(s.sections.is_empty());
+    for bad in [
+        "sections",
+        "sections=",
+        "sections=.x",
+        "sections=.x:code",
+        "sections=*:data",
+        "sections=.a*b:data",
+    ] {
+        let e = Settings::default().apply(bad).unwrap_err();
+        assert!(e.starts_with(bad), "{bad}: {e}");
+    }
+    // `compact` leaves them as they are.
+    let mut c = Settings::default();
+    c.apply("compact").unwrap();
+    c.apply("sections=.s:data").unwrap();
+    c.finish(Format::Coff).unwrap();
+    assert_eq!(c.fold, Fold::Identical);
+    assert_eq!(c.sections.len(), 1);
 }

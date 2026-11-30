@@ -25,6 +25,10 @@
 //! | `max-members` | `auto` (members that save at least 256 KiB each, at most half the library's member count; `compact` implies it), `auto,min=<bytes>[k|m],cap=<p>%|none` (either knob alone too), `none` (one COFF synthesized member for each set of members) |
 //! | `size-guard` | `on`, `off`: write the unfolded library if the folded one wouldn't be smaller (on by default, but for Mach-O without `compact`) |
 //! | `inject-failure` | `panic`, `verify`, `layout`: make folding fail, to test the fallback |
+//! | `sections` | `<pattern>:<kind>[,<pattern>:<kind>...]`: what sections turbolib has no rule for hold (`data`, `initializers`; a pattern is a name, or its start and `*`), so that their members fold; given again, adds to the list; `none` empties it (see `turbonop_fold::sections`) |
+//!
+//! Every option's name and value are read in any case but `sections`'
+//! patterns, which are section names (case matters to the linkers).
 //!
 //! Folding never breaks a build: if it panics, if what it made can't be
 //! laid out, or (under `verify`) if the check finds the folded library not
@@ -163,6 +167,8 @@ pub struct Settings {
     pub size_guard: Option<bool>,
     /// A failure to make on purpose, to test the fallback.
     pub inject: Option<Inject>,
+    /// `sections`: the sections the user declared, in the order given.
+    pub sections: Vec<turbonop_fold::SectionDeclaration>,
     /// Whether an option named `fold` (which `compact` then leaves alone).
     named_fold: bool,
     /// Whether an option named `precomp`.
@@ -236,6 +242,7 @@ impl Default for Settings {
             strict: false,
             size_guard: None,
             inject: None,
+            sections: Vec::new(),
             named_fold: false,
             named_precomp: false,
             named_max_members: false,
@@ -310,6 +317,13 @@ impl Settings {
             ("inject-failure", Some("panic")) => self.inject = Some(Inject::Panic),
             ("inject-failure", Some("verify")) => self.inject = Some(Inject::Verify),
             ("inject-failure", Some("layout")) => self.inject = Some(Inject::Layout),
+            ("sections", Some("none")) => self.sections.clear(),
+            ("sections", Some(_)) => {
+                let text = value.unwrap_or_default();
+                let declared =
+                    turbonop_fold::sections::parse(text).map_err(|e| format!("{option}: {e}"))?;
+                self.sections.extend(declared);
+            }
             _ => return Err(bad()),
         }
         Ok(())
@@ -332,6 +346,11 @@ impl Settings {
             }
         }
         Ok(())
+    }
+
+    /// The declared sections, as folding and the self-check take them.
+    pub fn sections(&self) -> turbonop_fold::Sections<'_> {
+        turbonop_fold::Sections::new(&self.sections)
     }
 
     /// Whether the size guard applies to a library of `format`: as asked

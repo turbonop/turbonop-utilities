@@ -126,8 +126,9 @@ use index::Index;
 use member::{Body, Class, Coff, Kind, RENAMED, canonical, starts_with_ignore_case};
 
 /// How [`member`] reads members for a check of `options`.
-fn reading(options: &Options) -> member::Reading {
+fn reading<'s>(options: &Options<'s>) -> member::Reading<'s> {
     member::Reading {
+        sections: options.sections,
         structural: options.locals,
         contents: options.contents(),
     }
@@ -152,12 +153,12 @@ struct Library<'a> {
 impl<'a> Library<'a> {
     /// Reads `files`, each on a core (the largest first), with `archive`'s
     /// index.
-    fn read(archive: &Archive<'a>, files: Files<'a>, reading: member::Reading) -> Self {
+    fn read(archive: &Archive<'a>, files: Files<'a>, reading: member::Reading<'_>) -> Self {
         Library::read_with(index::read(archive), files, reading)
     }
 
     /// Reads `files`, each on a core (the largest first), with `index`.
-    fn read_with(index: Index<'a>, files: Files<'a>, reading: member::Reading) -> Self {
+    fn read_with(index: Index<'a>, files: Files<'a>, reading: member::Reading<'_>) -> Self {
         let bodies = turbonop_par::map_costed(
             files.len(),
             |i| files[i].2.len() as u64,
@@ -417,7 +418,7 @@ struct Facts<'s> {
     /// Under select-any, the synthesized members holding a copy of each
     /// name key, with the copy's size and checksum.
     by_name: Map<u128, Vec<(usize, u32, u32)>>,
-    options: Options,
+    options: Options<'s>,
     /// Every original unit key.
     original_units: Sharded<u128, ()>,
     /// Every name an original member defines or refers to.
@@ -957,6 +958,18 @@ fn check_member(
                 format!("{}: {}", name(), show(u.leader))
             });
             continue;
+        }
+        if oc.initializer_leaders.contains(&u.leader) {
+            rep.fail(
+                "COMDATs holding initializers moved (.CRT$X*, or sections declared initializers)",
+                || format!("{}: {}", name(), show(u.leader)),
+            );
+        }
+        if oc.unknown_sections {
+            rep.fail(
+                "COMDATs moved from members with sections of unknown kinds (not declared with sections=)",
+                || format!("{}: {}", name(), show(u.leader)),
+            );
         }
         match facts.holders.get(&u.key) {
             None if facts.options.fold == Fold::SelectAny && !u.local => {

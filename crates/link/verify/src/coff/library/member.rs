@@ -66,6 +66,44 @@ pub const INDEX_TABLES: [&[u8]; 5] = [
     b".sxdata",
 ];
 
+/// clang-cl's table of the symbols whose address is significant (for
+/// lld-link's ICF): ULEB128 symbol table indices, split as
+/// [`INDEX_TABLES`]' entries are.
+pub const ADDRSIG_TABLE: &[u8] = b".llvm_addrsig";
+
+/// The symbol table indices of an index table's entries: 4 bytes each, or
+/// (`.llvm_addrsig`) ULEB128; `None` for another section. A truncated or
+/// oversized ULEB128 ends the list with `u32::MAX` (which names no symbol).
+fn table_indices(name: &[u8], data: &[u8]) -> Option<Vec<u32>> {
+    if INDEX_TABLES.contains(&name) {
+        return Some(
+            data.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|e| u32::from_le_bytes(*e))
+                .collect(),
+        );
+    }
+    if name != ADDRSIG_TABLE {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < data.len() {
+        match turbonop_core::leb128::read_unsigned_bounded(data, &mut at, 5)
+            .ok()
+            .and_then(|v| u32::try_from(v).ok())
+        {
+            Some(v) => out.push(v),
+            None => {
+                out.push(u32::MAX);
+                break;
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Sections whose entries are relocations (each entry moves with the
 /// section its relocation names).
 pub const RELOCATION_TABLES: [&[u8]; 1] = [b".voltbl"];
@@ -234,6 +272,12 @@ pub struct Coff<'d> {
     pub side_effects: bool,
     /// Whether it has a `.debug$S` or `.debug$T` (not compared here).
     pub debug: bool,
+    /// It has a section of a kind turbolib has no rule for, not declared
+    /// (`--sections`): folding passes it through whole.
+    pub unknown_sections: bool,
+    /// The leaders of its COMDATs holding initializer entries (`.CRT$X*`,
+    /// or a section declared `initializers`), which never move.
+    pub initializer_leaders: Vec<&'d [u8]>,
     /// Its `.debug$T`'s `LF_PRECOMP`, if it begins with one.
     pub pch_use: Option<pch::Use>,
     /// Its identity as a PCH object, if it is one.
@@ -298,13 +342,14 @@ pub fn read_with(data: &[u8], structural: bool) -> Body<'_> {
         Reading {
             structural,
             contents: true,
+            sections: turbonop_fold::Sections::NONE,
         },
     )
 }
 
 /// How a member is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Reading {
+pub struct Reading<'s> {
     /// Units' references to static symbols outside them by content (see
     /// the module's documentation).
     pub structural: bool,
@@ -313,10 +358,12 @@ pub struct Reading {
     /// [`shape`]), a piece's too, and no relocations are read but those of
     /// relocation tables (`.voltbl`), whose entries are relocations.
     pub contents: bool,
+    /// The sections the user declared (`--sections`).
+    pub sections: turbonop_fold::Sections<'s>,
 }
 
 /// Reads a member's data as `reading` says.
-pub fn read_as(data: &[u8], reading: Reading) -> Body<'_> {
+pub fn read_as<'d>(data: &'d [u8], reading: Reading<'_>) -> Body<'d> {
     match turbonop_coff::file_kind(data) {
         Some(turbonop_coff::FileKind::Import) => match ImportObject::parse(data) {
             Ok(i) => {
@@ -473,8 +520,9 @@ pub(super) fn starts_with_ignore_case(s: &[u8], prefix: &[u8]) -> bool {
 }
 
 /// Whether a section's name makes it a table of side effects (outside a
-/// COMDAT): initializers, terminators, TLS callbacks.
-fn side_effect_section(name: &[u8]) -> bool {
+/// COMDAT): initializers, terminators, TLS callbacks, and what the user
+/// declared `initializers` (`--sections`).
+fn side_effect_section(name: &[u8], sections: turbonop_fold::Sections<'_>) -> bool {
     [
         &b".CRT$XC"[..],
         b".CRT$XI",
@@ -484,6 +532,20 @@ fn side_effect_section(name: &[u8]) -> bool {
     ]
     .iter()
     .any(|p| name.starts_with(p))
+        || declared(name, sections) == Some(turbonop_fold::SectionKind::Initializers)
+}
+
+/// What the user declared a section of this name (`--sections`), if
+/// turbolib has no rule of its own for it.
+fn declared(
+    name: &[u8],
+    sections: turbonop_fold::Sections<'_>,
+) -> Option<turbonop_fold::SectionKind> {
+    if turbonop_fold::coff::rewrite::units::known(name) {
+        None
+    } else {
+        sections.kind(name)
+    }
 }
 
 /// A name [`Object::parse`] read, borrowed from the member's bytes (as
@@ -510,7 +572,7 @@ pub fn shape(
     h.finish()
 }
 
-fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
+fn coff<'d>(o: &Object<'d>, reading: Reading<'_>) -> Coff<'d> {
     let structural = reading.structural;
     let n = o.sections.len();
     let mut c = Coff {
@@ -611,6 +673,24 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
         }
     }
     drop(next);
+    // What must not move: a member's COMDATs when it has a section of a
+    // kind neither known nor declared, and a COMDAT holding initializers.
+    for (s, sec) in o.sections.iter().enumerate() {
+        let name = borrowed(&sec.name);
+        if !turbonop_fold::coff::rewrite::units::known(name)
+            && declared(name, reading.sections).is_none()
+        {
+            c.unknown_sections = true;
+        }
+        if let Some(u) = unit_of[s]
+            && (name.starts_with(b".CRT$X")
+                || declared(name, reading.sections)
+                    == Some(turbonop_fold::SectionKind::Initializers))
+            && let Some(l) = leader[roots[u as usize]]
+        {
+            c.initializer_leaders.push(borrowed(&o.symbols[l].name));
+        }
+    }
     let mut position = vec![0u32; n];
     // A section's selection, for its definitions' kinds.
     let selection = |s: usize| -> ComdatSelection {
@@ -693,15 +773,17 @@ fn coff<'d>(o: &Object<'d>, reading: Reading) -> Coff<'d> {
                 }
                 c.directives.push(d);
             }
-        } else if !is_comdat(sec.characteristics) && side_effect_section(name) && sec.size() > 0 {
+        } else if !is_comdat(sec.characteristics)
+            && side_effect_section(name, reading.sections)
+            && sec.size() > 0
+        {
             c.side_effects = true;
         }
         if name.starts_with(b".debug$") {
             c.debug = true;
         }
-        if INDEX_TABLES.contains(&name) {
-            for e in sec.bytes().as_chunks::<4>().0 {
-                let index = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+        if let Some(entries) = table_indices(name, sec.bytes()) {
+            for index in entries {
                 let entry = match indices.binary_search(&index) {
                     Ok(i) => entry_name(&o.symbols[i], structural),
                     Err(_) => Cow::Owned(format!("<symbol index {index}>").into_bytes()),
@@ -1103,6 +1185,7 @@ fn is_piece(name: &[u8]) -> bool {
         || name == b".drectve"
         || name == b".chks64"
         || INDEX_TABLES.contains(&name)
+        || name == ADDRSIG_TABLE
         || RELOCATION_TABLES.contains(&name)
         || name == RETPOLINE_TABLE)
 }

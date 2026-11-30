@@ -163,3 +163,27 @@ seven programs against each with link.exe and lld-link, `/OPT:REF` and
 would do (hand-made, as objects): an unresolved reference, an extra member
 loaded with its initializer, the extra code kept under `/OPT:NOREF`, and a
 member that no longer loads. The plan's 2.9 has the results.
+
+## `sections`: sections of your own (`--sections`)
+
+Sources of a program whose own initializer vector (`.myinit$a` to `$z`,
+run in order) and registry (`.myreg$a` to `$z`, sorted) are filled by
+`#pragma init_seg`. `build.cmd` builds `testdata/turbolib/sections` (cl's
+and clang-cl's objects, and lib.exe's libraries of them; the `lib`
+personality's `declared_sections_on_real_objects` test folds them).
+`run.py <turbolib.exe>` folds them declared
+`.myinit$*:initializers,.myreg$*:data` under each `pull` and `locals`,
+checks each with `turbolib verify --sections=`, and links the program
+against each with link.exe and lld-link, `/OPT:REF` and `/OPT:NOREF`:
+its output, the members loaded (`loads`), and `compare-images` against
+lib.exe's library's. The plan's "Sections of your own" has the results.
+
+## `loads`: which members a link loads
+
+`loads.py` compares two `/VERBOSE` logs of one link (link.exe's, or
+lld-link's `/verbose`), one against lib.exe's libraries and one against
+folded ones: the original library members each loaded and their order,
+and why a member loads in one and not the other. `link` runs a link
+command both ways, `ninja` every link of a CMake Ninja build, and `fold`
+makes folded copies of a directory of libraries. The plan's
+"`--pull=relaxed` on LLVM" has what it found.

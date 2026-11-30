@@ -39,6 +39,7 @@ fn fold_elf(r: &Run<'_>, plan: &Plan) -> (Vec<Item>, String) {
             settings::Pull::Preserve => Pull::Preserve,
             settings::Pull::Relaxed => Pull::Relaxed,
         },
+        sections: r.settings.sections(),
         ..Options::DEFAULT
     };
     let (outs, report) = turbonop_fold::fold::<turbonop_fold::Elf>(&inputs, &options);
@@ -120,6 +121,7 @@ fn fold_macho(r: &Run<'_>, output: &str, plan: &Plan) -> (Vec<Item>, String) {
             settings::DebugTypes::Complete => DebugTypes::Complete,
             settings::DebugTypes::Shared => DebugTypes::Shared,
         },
+        sections: r.settings.sections(),
         ..Options::DEFAULT
     };
     let (outs, report) = turbonop_fold::fold::<turbonop_fold::MachO>(&inputs, &options);
@@ -172,7 +174,7 @@ fn synthesized(r: &Run<'_>, plan: &Plan, name: Vec<u8>, data: Vec<u8>) -> Item {
 }
 
 /// The self-check's options: the modes folding used.
-fn verify_options(s: &settings::Settings) -> turbonop_verify::Options {
+fn verify_options(s: &settings::Settings) -> turbonop_verify::Options<'_> {
     use turbonop_verify as v;
     v::Options {
         pull: match s.pull {
@@ -182,6 +184,7 @@ fn verify_options(s: &settings::Settings) -> turbonop_verify::Options {
         fold: v::Fold::Identical,
         locals: false,
         depth: v::Depth::Full,
+        sections: s.sections(),
     }
 }
 

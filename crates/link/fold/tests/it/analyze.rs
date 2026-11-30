@@ -16,7 +16,12 @@ fn analyze(name: &str) -> Library {
         .files()
         .map(|m| (&*m.name.to_vec().leak(), m.data))
         .collect();
-    library(name, data.len() as u64, &members)
+    library(
+        name,
+        data.len() as u64,
+        &members,
+        turbonop_fold::Sections::NONE,
+    )
 }
 
 #[test]

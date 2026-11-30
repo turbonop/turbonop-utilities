@@ -10,9 +10,10 @@ use turbonop_coff_object::{
     File, Name, Relocation, Section, SectionData, SectionDefinition, Symbol,
 };
 
-const COPY: Mode = Mode {
+const COPY: Mode<'static> = Mode {
     copy_locals: true,
     structural: false,
+    sections: crate::Sections::NONE,
 };
 const COMDAT: u32 = 0x1000;
 const CODE: u32 = 0x6050_0020;

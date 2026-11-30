@@ -700,6 +700,10 @@ fn build(
         if settings.report_odr {
             r.lines.extend(odr_lines(&folded.report));
         }
+        if settings.diagnose {
+            r.lines
+                .extend(diagnose_lines(&folded.report, &members, !settings.stats));
+        }
     }
     for w in duplicates {
         r.report(w)?;
@@ -1165,6 +1169,8 @@ fn fold<'d>(members: &'d [Placed<'_>], settings: &Settings) -> rewrite::Output<'
                 },
                 Precomp::None => rewrite::Precomp::None,
             },
+            sections: settings.sections(),
+            unknown_sections: settings.stats || settings.diagnose,
             ..turbonop_fold::Options::DEFAULT
         },
     )
@@ -1381,7 +1387,7 @@ fn layout_of<'d>(
 }
 
 /// The self-check's options: the modes folding used.
-fn verify_options(settings: &Settings) -> turbonop_verify::Options {
+fn verify_options(settings: &Settings) -> turbonop_verify::Options<'_> {
     use turbonop_verify as v;
     v::Options {
         pull: match settings.pull {
@@ -1397,6 +1403,7 @@ fn verify_options(settings: &Settings) -> turbonop_verify::Options {
             Verify::Links => v::Depth::Links,
             Verify::Full | Verify::Off => v::Depth::Full,
         },
+        sections: settings.sections(),
     }
 }
 
@@ -1698,6 +1705,92 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
             "turbolib: min-saving: {} synthesized members not made ({} of them made and measured first), {} made again under new names; the members made save at least {} bytes, net",
             r.small_members, r.small_members_measured, r.remade, r.net_saving
         ));
+    }
+    out.extend(unknown_section_lines(r));
+    let x = &r.index_changes;
+    if x.names > 0 {
+        out.push(format!(
+            "turbolib: pull=relaxed: synthesized members took the index entries of {} names from {} members; {} of those members have side effects (or were passed through, their side effects unread)",
+            x.names,
+            x.members,
+            x.with_side_effects.len()
+        ));
+        for e in &x.with_side_effects {
+            const SHOWN: usize = 5;
+            let shown: Vec<String> = e.names.iter().take(SHOWN).map(|n| text(n)).collect();
+            out.push(format!(
+                "turbolib: pull=relaxed: {} ({}): {} names: {}{}",
+                member_name(members, e.member),
+                side_effects_why(e),
+                e.names.len(),
+                shown.join(", "),
+                if e.names.len() > SHOWN { ", ..." } else { "" }
+            ));
+        }
+    }
+    out
+}
+
+/// `--stats`' lines for the section names that kept members from folding
+/// (`sections=` declares them), most bytes first.
+fn unknown_section_lines(r: &rewrite::Report) -> Vec<String> {
+    let mut out = Vec::new();
+    if r.unknown_sections.is_empty() {
+        return out;
+    }
+    let members = r
+        .passed_through
+        .get(&rewrite::Unfoldable::UnknownSection)
+        .copied()
+        .unwrap_or(0);
+    out.push(format!(
+        "turbolib: unknown sections: {} names kept {members} members from folding (declare them with sections=<pattern>:data or :initializers)",
+        r.unknown_sections.len()
+    ));
+    for u in &r.unknown_sections {
+        out.push(format!(
+            "turbolib: unknown section {}: {} members ({} with no other unknown section), {} bytes of copies left unfolded",
+            text(&u.name),
+            u.members,
+            u.alone,
+            u.bytes
+        ));
+    }
+    out
+}
+
+/// A member's name, for a report.
+fn member_name(members: &[Placed<'_>], m: usize) -> String {
+    members.get(m).map_or_else(String::new, |p| text(&p.name))
+}
+
+/// Why a member that lost index entries under `pull=relaxed` is listed.
+fn side_effects_why(e: &rewrite::EntriesTaken) -> String {
+    match e.passed_through {
+        Some(why) => format!("passed through: {}", why.describe()),
+        None => "side effects".into(),
+    }
+}
+
+/// `diagnose`'s lines: every name a synthesized member took the index
+/// entry of from a member with side effects (`pull=relaxed`), and (with
+/// `sections`, when `stats` doesn't print them) the section names that
+/// kept members from folding.
+fn diagnose_lines(r: &rewrite::Report, members: &[Placed<'_>], sections: bool) -> Vec<String> {
+    let mut out = if sections {
+        unknown_section_lines(r)
+    } else {
+        Vec::new()
+    };
+    for e in &r.index_changes.with_side_effects {
+        let member = member_name(members, e.member);
+        let why = side_effects_why(e);
+        for n in &e.names {
+            out.push(format!(
+                "turbolib: pull=relaxed: {member} ({why}) no longer named by the index for {}",
+                text(n)
+            ));
+        }
     }
     out
 }

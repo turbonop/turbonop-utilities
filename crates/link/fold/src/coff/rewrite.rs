@@ -113,7 +113,8 @@ pub enum Unfoldable {
     Anonymous,
     /// Not an object turbolib can read, passed through.
     Unreadable,
-    /// The member has a section of a kind turbolib doesn't know.
+    /// The member has a section of a kind turbolib doesn't know, which the
+    /// user didn't declare (`--sections`).
     UnknownSection,
     /// The member has a side table turbolib can't read.
     SideTables,
@@ -121,7 +122,8 @@ pub enum Unfoldable {
     LineNumbers,
     /// The unit holds an initializer, terminator, or TLS callback entry
     /// (`.CRT$X*`: an inline variable's or a template's static member's
-    /// dynamic initializer). Moved into a synthesized member, it would run
+    /// dynamic initializer; or an entry of a section the user declared
+    /// `initializers`). Moved into a synthesized member, it would run
     /// at that member's place in the order, not its own object's, and
     /// inline variables' initialization is ordered within each translation
     /// unit.
@@ -192,7 +194,9 @@ impl Unfoldable {
             Unfoldable::UnknownSection => "a section of an unknown kind",
             Unfoldable::SideTables => "a side table turbolib can't read",
             Unfoldable::LineNumbers => "COFF line numbers",
-            Unfoldable::Initializer => "an initializer, terminator, or TLS callback (.CRT$X*)",
+            Unfoldable::Initializer => {
+                "an initializer, terminator, or TLS callback (.CRT$X*, or a section declared initializers)"
+            }
             Unfoldable::BadRelocation => "a relocation naming no symbol",
             Unfoldable::WeakExternalReference => "refers to a weak external",
             Unfoldable::LocalReference => "refers to a local symbol outside it",
@@ -330,6 +334,63 @@ pub struct Report {
     pub odr: Vec<OdrFinding>,
     /// What `--max-members` chose ([`budget`]).
     pub budget: Option<budget::Stats>,
+    /// Under [`Options::unknown_sections`](crate::Options::unknown_sections):
+    /// each section name that kept members from folding, most bytes first.
+    pub unknown_sections: Vec<UnknownSections>,
+    /// Under [`Pull::Relaxed`]: the names whose index entry a synthesized
+    /// member took from the member it named.
+    pub index_changes: IndexChanges,
+}
+
+/// A section name turbolib has no rule for, not declared (`--sections`),
+/// and what it kept from folding: the members holding it, passed through
+/// whole ([`Unfoldable::UnknownSection`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnknownSections {
+    pub name: Vec<u8>,
+    /// The members it kept from folding, and of them, those with no other
+    /// such section (which declaring this one alone would let fold).
+    pub members: u64,
+    pub alone: u64,
+    /// The bytes of those members' COMDAT copies that would fold were
+    /// their unknown sections declared `data` (each a foldable copy of a
+    /// unit that has a foldable copy elsewhere, not counting a group's
+    /// first copy when every copy is in such members), before
+    /// `--pull=preserve`'s, `--min-saving`'s, and `--max-members`' rules:
+    /// at most what declaring it would save.
+    pub bytes: u64,
+}
+
+/// Under [`Pull::Relaxed`], the index entries synthesized members took: a
+/// synthesized member comes first in the archive and is indexed for every
+/// name it defines, so the index names it, not the member it named before
+/// (the name's first definer), for each name it holds. A link that loaded
+/// such a member only for those names no longer loads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndexChanges {
+    /// The names, and the members they were taken from.
+    pub names: u64,
+    pub members: u64,
+    /// The members with side effects of their own (initializers,
+    /// terminators, TLS callbacks, `/INCLUDE` directives: see
+    /// [`units::Facts::side_effects`]) among them, and those passed through
+    /// (whose side effects turbolib didn't read; but import objects, which
+    /// have none), each with the names taken from it, in member order:
+    /// those whose not loading can change what a program does by itself.
+    /// (Not loading the others can too, through what they refer to: only a
+    /// link shows that; see `tools/turbolib/loads`.)
+    pub with_side_effects: Vec<EntriesTaken>,
+}
+
+/// The index entries a synthesized member took from one member (see
+/// [`IndexChanges`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EntriesTaken {
+    pub member: usize,
+    /// Why it was passed through, if it was (its side effects unread).
+    pub passed_through: Option<Unfoldable>,
+    /// The names, in the order their groups were decided.
+    pub names: Vec<Vec<u8>>,
 }
 
 /// `SAME_SIZE` or `EXACT_MATCH` copies of one name that disagree.
@@ -447,12 +508,25 @@ struct Parsed<'a> {
     references: Vec<u128>,
     /// What its file is to `--min-saving`'s accounting ([`cost`]).
     bytes: cost::MemberBytes,
+    /// Passed through for sections turbolib has no rule for and the user
+    /// didn't declare: their names, and the units it would have had with
+    /// them declared `data` (when [`Needs::unknown_sections`]).
+    unknown: Option<Box<Unknown<'a>>>,
+}
+
+/// A member passed through for sections of unknown kinds, as
+/// [`UnknownSections`] counts it.
+struct Unknown<'a> {
+    names: Vec<Cow<'a, [u8]>>,
+    /// Its units' identities, sizes, and whether each can fold (but for
+    /// the sections), with the unknown sections declared `data`.
+    units: Vec<(u128, u64, bool)>,
 }
 
 /// What reading a member computes beyond its facts, for the options.
 #[derive(Clone, Copy, Debug, Default)]
-struct Needs {
-    mode: units::Mode,
+struct Needs<'s> {
+    mode: units::Mode<'s>,
     /// Shared types' [`precomp::Scan`], and its undefined names
     /// (`clustered`).
     precomp: bool,
@@ -463,14 +537,18 @@ struct Needs {
     accounting: bool,
     /// Keep the object (tests).
     keep: bool,
+    /// For a member passed through for sections turbolib doesn't know, what
+    /// it would have given ([`UnknownSections`]).
+    unknown_sections: bool,
 }
 
-impl Needs {
-    fn of(options: &Options) -> Needs {
+impl<'s> Needs<'s> {
+    fn of(options: &Options<'s>) -> Needs<'s> {
         Needs {
             mode: units::Mode {
                 copy_locals: options.locals != Locals::Keep && options.fold != Fold::None,
                 structural: options.odr,
+                sections: options.sections,
             },
             precomp: !matches!(options.precomp, Precomp::None),
             clustered: matches!(options.precomp, Precomp::Clustered { .. }),
@@ -479,6 +557,7 @@ impl Needs {
             accounting: (options.min_saving > 0 || options.max_members.is_some())
                 && options.fold != Fold::None,
             keep: false,
+            unknown_sections: options.unknown_sections && options.fold != Fold::None,
         }
     }
 }
@@ -518,7 +597,7 @@ impl<'p, 'a> Objects<'p, 'a> {
 /// Reads a member: its facts, and what `needs` asks for of its object,
 /// which isn't kept (unless `needs.keep`): the members are made one at a
 /// time, each object read again (see [`Objects`]).
-fn parse<'a>(input: &Input<'a>, needs: Needs) -> Parsed<'a> {
+fn parse<'a>(input: &Input<'a>, needs: Needs<'_>) -> Parsed<'a> {
     let pass = |why| Parsed {
         object: None,
         is_object: false,
@@ -531,6 +610,7 @@ fn parse<'a>(input: &Input<'a>, needs: Needs) -> Parsed<'a> {
         scan: precomp::Scan::default(),
         references: Vec::new(),
         bytes: cost::MemberBytes::default(),
+        unknown: None,
     };
     let mut p = match File::parse(input.data) {
         Ok(File::Object(object)) => match units::find_with(&object, needs.mode) {
@@ -573,10 +653,13 @@ fn parse<'a>(input: &Input<'a>, needs: Needs) -> Parsed<'a> {
                     scan: precomp::Scan::default(),
                     references,
                     bytes,
+                    unknown: None,
                 }
             }
             Err(why) => Parsed {
                 // Read for its definitions, which still count.
+                unknown: (why == Unfoldable::UnknownSection && needs.unknown_sections)
+                    .then(|| Box::new(unknown(&object, needs.mode))),
                 machine: object.machine,
                 object: Some(object),
                 is_object: true,
@@ -611,6 +694,82 @@ fn parse<'a>(input: &Input<'a>, needs: Needs) -> Parsed<'a> {
         p.object = None;
     }
     p
+}
+
+/// What each section name of unknown kind kept from folding (see
+/// [`UnknownSections`]), most bytes first.
+fn unknown_sections(parsed: &[Parsed<'_>]) -> Vec<UnknownSections> {
+    if parsed.iter().all(|p| p.unknown.is_none()) {
+        return Vec::new();
+    }
+    // Each identity's foldable copies: in the members that fold, and in
+    // those passed through for their sections.
+    let mut copies: HashMap<u128, (u32, u32)> = HashMap::default();
+    for p in parsed {
+        for u in p.facts.units.iter().filter(|u| u.unfoldable.is_none()) {
+            copies.entry(u.identity).or_default().0 += 1;
+        }
+        if let Some(x) = &p.unknown {
+            for &(identity, _, foldable) in &x.units {
+                if foldable {
+                    copies.entry(identity).or_default().1 += 1;
+                }
+            }
+        }
+    }
+    let mut first_taken: turbonop_hash::Set<u128> = turbonop_hash::Set::default();
+    let mut by_name: BTreeMap<&[u8], UnknownSections> = BTreeMap::new();
+    for x in parsed.iter().filter_map(|p| p.unknown.as_deref()) {
+        let mut bytes = 0;
+        for &(identity, size, foldable) in &x.units {
+            let (folding, unknown) = copies.get(&identity).copied().unwrap_or_default();
+            if !foldable || folding + unknown < 2 {
+                continue;
+            }
+            // (With no copy in a member that folds, the first copy stays.)
+            if folding == 0 && first_taken.insert(identity) {
+                continue;
+            }
+            bytes += size;
+        }
+        for n in &x.names {
+            let e = by_name.entry(n).or_insert_with(|| UnknownSections {
+                name: n.to_vec(),
+                ..UnknownSections::default()
+            });
+            e.members += 1;
+            e.alone += u64::from(x.names.len() == 1);
+            e.bytes += bytes;
+        }
+    }
+    let mut out: Vec<UnknownSections> = by_name.into_values().collect();
+    out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(b.members.cmp(&a.members)));
+    out
+}
+
+/// What a member passed through for sections of unknown kinds would have
+/// given with them declared `data` (see [`UnknownSections`]).
+fn unknown<'a>(object: &Object<'a>, mode: units::Mode<'_>) -> Unknown<'a> {
+    let names = units::unknown_sections(object, mode.sections);
+    let mut declared: Vec<crate::SectionDeclaration> = mode.sections.declarations().to_vec();
+    declared.extend(names.iter().map(|n| crate::SectionDeclaration {
+        name: n.to_vec(),
+        prefix: false,
+        kind: crate::SectionKind::Data,
+    }));
+    let mode = units::Mode {
+        sections: crate::Sections::new(&declared),
+        ..mode
+    };
+    let units = units::find_with(object, mode)
+        .map(|f| {
+            f.units
+                .iter()
+                .map(|u| (u.identity, u.size, u.unfoldable.is_none()))
+                .collect()
+        })
+        .unwrap_or_default();
+    Unknown { names, units }
 }
 
 /// The external symbols a member defines, as the archive index would list
@@ -850,6 +1009,9 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
             *report.passed_through.entry(why).or_default() += 1;
         }
         report.units += p.facts.units.len() as u64;
+    }
+    if needs.unknown_sections {
+        report.unknown_sections = unknown_sections(&parsed);
     }
 
     lap(0);
@@ -1588,12 +1750,28 @@ impl<'a> Decider<'_, '_, 'a> {
             synths.len() - 1
         });
         self.synths[s].units.push((survivor.0, survivor.1, renamed));
+        let taken = if self.options.pull == Pull::Relaxed {
+            self.unit(survivor)
+                .externals
+                .iter()
+                .filter_map(|n| {
+                    let &m = self.first_definer.get(n.as_ref())?;
+                    let p = &self.parsed[m];
+                    let hazard =
+                        p.facts.side_effects || p.passed.is_some_and(|w| w != Unfoldable::Import);
+                    Some((m, hazard.then(|| n.to_vec())))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.pending.push(Pending {
             synth: s,
             survivor,
             removed: removed.to_vec(),
             renamed,
             differing,
+            taken,
         });
     }
 }
@@ -1610,6 +1788,8 @@ fn apply(
     same: &mut [Vec<usize>],
 ) {
     let unit = |(m, u): (usize, usize)| &parsed[m].facts.units[u];
+    let mut taken_from = vec![false; parsed.len()];
+    let mut hazards: BTreeMap<usize, Vec<Vec<u8>>> = BTreeMap::new();
     for p in pending {
         if place[p.synth].is_none() {
             // As the groups that don't fold for other reasons are counted:
@@ -1626,6 +1806,13 @@ fn apply(
             continue;
         }
         report.groups += 1;
+        for (m, name) in p.taken {
+            taken_from[m] = true;
+            report.index_changes.names += 1;
+            if let Some(n) = name {
+                hazards.entry(m).or_default().push(n);
+            }
+        }
         report.kept_for_side_effects += u64::from(p.renamed);
         report.differing_groups += u64::from(p.differing);
         let how = if p.renamed {
@@ -1643,6 +1830,15 @@ fn apply(
         report.copies_removed += p.removed.len() as u64;
         report.removed_bytes += p.removed.iter().map(|&x| unit(x).size).sum::<u64>();
     }
+    report.index_changes.members = taken_from.iter().filter(|&&t| t).count() as u64;
+    report.index_changes.with_side_effects = hazards
+        .into_iter()
+        .map(|(member, names)| EntriesTaken {
+            member,
+            passed_through: parsed[member].passed,
+            names,
+        })
+        .collect();
 }
 
 /// A group decided to fold, applied by [`apply`] if its synthesized
@@ -1657,6 +1853,10 @@ struct Pending {
     renamed: bool,
     /// Its copies' code differs (`--fold=select-any`).
     differing: bool,
+    /// Under [`Pull::Relaxed`], the index entries its synthesized member
+    /// takes: each name's member before, and the name if that member has
+    /// (or may have) side effects ([`IndexChanges`]).
+    taken: Vec<(usize, Option<Vec<u8>>)>,
 }
 
 /// The local units of a member (`facts`) that go with the units it gives
@@ -2824,6 +3024,9 @@ fn section_symbol(name: &[u8], id: SectionId, def: SectionDefinition) -> Symbol<
 #[cfg(test)]
 #[path = "rewrite_loose_tests.rs"]
 mod loose_tests;
+#[cfg(test)]
+#[path = "rewrite_sections_tests.rs"]
+mod sections_tests;
 #[cfg(test)]
 #[path = "rewrite_tests.rs"]
 mod tests;

@@ -91,6 +91,7 @@ use turbonop_object::{Binding, Definition, ObjectSymbol, ObjectView};
 use crate::hash::H128;
 
 use crate::dwarf;
+use crate::sections::{SectionKind, Sections};
 use crate::{Input, Options, Pull};
 pub(crate) mod eh_frame;
 
@@ -411,6 +412,17 @@ fn is_debug(name: &[u8]) -> bool {
     name.starts_with(b".debug_")
 }
 
+/// What the user declared a section (`--sections`), if anything: by its
+/// name, for the sections whose meaning isn't the linkers' by name or type
+/// ([`is_registration`]'s are).
+fn declared(s: &Section<'_>, sections: Sections<'_>) -> Option<SectionKind> {
+    if is_registration(s) || is_debug(&s.name) {
+        None
+    } else {
+        sections.kind(&s.name)
+    }
+}
+
 /// The relocation sections of `obj`: (section, target section).
 fn relocation_sections(obj: &Object<'_>) -> Vec<(usize, usize)> {
     obj.sections
@@ -556,7 +568,7 @@ fn unit_hash(p: &Parsed<'_>, ui: usize) -> u128 {
 }
 
 /// Reads one member and finds its units.
-fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
+fn parse<'a>(input: &Input<'a>, sections: Sections<'_>) -> Parsed<'a> {
     let mut p = Parsed {
         obj: None,
         why_not: None,
@@ -715,14 +727,21 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
             // the initializers of one object keep their order. And loading
             // the member runs it, so the member has side effects.
             // (The reason is given after the others, so that it wins.)
-            if is_registration(s) {
+            if is_registration(s) || declared(s, sections) == Some(SectionKind::Initializers) {
                 registers[u] = true;
                 p.side_effects = true;
             }
             continue;
         }
         let name = &*s.name;
-        if is_registration(s) || is_c_identifier(name) || s.flags & section_flags::GNU_RETAIN != 0 {
+        // (A C identifier's section is a table its users find by
+        // `__start_` and `__stop_`, unless the user declared it data.)
+        let table = match declared(s, sections) {
+            Some(SectionKind::Initializers) => true,
+            Some(SectionKind::Data) => false,
+            None => is_c_identifier(name),
+        };
+        if is_registration(s) || table || s.flags & section_flags::GNU_RETAIN != 0 {
             p.side_effects = true;
         }
         if s.flags & section_flags::LINK_ORDER != 0
@@ -2023,7 +2042,7 @@ pub fn fold_parts(
     // (Members' sizes differ a thousandfold: the largest are taken first.)
     let size = |m: usize| inputs[m].data.len() as u64;
     let parsed: Vec<Parsed<'_>> =
-        turbonop_par::map_costed(inputs.len(), size, |m| parse(&inputs[m]));
+        turbonop_par::map_costed(inputs.len(), size, |m| parse(&inputs[m], options.sections));
     // Hashes, of the units another member has a unit of the same key of
     // (only those can have copies elsewhere); the rest get hashes of their
     // own, of their places. On every core, in shards of keys.

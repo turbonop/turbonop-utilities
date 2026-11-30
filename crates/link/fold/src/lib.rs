@@ -25,6 +25,8 @@ mod engine;
 mod hash;
 pub mod macho;
 mod options;
+pub mod sections;
 
 pub use engine::{Coff, Elf, Engine, MachO, fold};
 pub use options::{Fold, Input, Locals, MIN_SAVING, Options, Pick, Pull};
+pub use sections::{SectionDeclaration, SectionKind, Sections};

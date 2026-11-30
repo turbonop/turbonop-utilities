@@ -220,7 +220,10 @@ pub(crate) fn atom_keys(
     keys
 }
 
-fn side_effects(o: &Object<'_>) -> bool {
+/// Whether loading the member does something: `LC_LINKER_OPTION`,
+/// initializer and terminator tables, Objective-C metadata, and sections
+/// the user declared initializers (`--sections`, by section name).
+fn side_effects(o: &Object<'_>, sections: turbonop_fold::Sections<'_>) -> bool {
     o.commands
         .iter()
         .any(|c| c.cmd() == LoadCommandType::LINKER_OPTION)
@@ -232,10 +235,16 @@ fn side_effects(o: &Object<'_>) -> bool {
                     | SectionType::INIT_FUNC_OFFSETS
                     | SectionType::THREAD_LOCAL_INIT_FUNCTION_POINTERS
             ) || (s.name().starts_with(b"__objc_") && s.name() != b"__objc_imageinfo")
+                || sections.kind(s.name()) == Some(turbonop_fold::SectionKind::Initializers)
         })
 }
 
-fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a> {
+fn read_member<'a>(
+    name: &[u8],
+    data: &'a [u8],
+    header_offset: u64,
+    sections: turbonop_fold::Sections<'_>,
+) -> Member<'a> {
     let mut m = Member {
         name: name.to_vec(),
         data,
@@ -249,7 +258,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
     let Ok(o) = Object::parse(data) else {
         return m;
     };
-    m.side_effects = side_effects(&o);
+    m.side_effects = side_effects(&o, sections);
     m.anchor = o
         .symbols
         .iter()
@@ -729,11 +738,16 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
     m
 }
 
-fn read_library<'a>(data: &'a [u8], what: &str) -> Result<Library<'a>, String> {
+fn read_library<'a>(
+    data: &'a [u8],
+    what: &str,
+    sections: turbonop_fold::Sections<'_>,
+) -> Result<Library<'a>, String> {
     let a = Archive::parse(data).map_err(|e| format!("{what}: {e}"))?;
     let files: Vec<_> = a.files().collect();
-    let members =
-        turbonop_par::map_balanced(&files, 1, |f| read_member(&f.name, f.data, f.header_offset));
+    let members = turbonop_par::map_balanced(&files, 1, |f| {
+        read_member(&f.name, f.data, f.header_offset, sections)
+    });
     let by_offset: BTreeMap<u64, usize> = members
         .iter()
         .enumerate()
@@ -966,8 +980,8 @@ fn compare_member(o: &Member<'_>, n: &Member<'_>, rep: &mut Report) -> (Vec<Lost
 /// Verifies a folded Mach-O library against the original, on every core.
 pub fn verify(a: &[u8], b: &[u8], options: &Options) -> Result<Report, String> {
     let (la, lb) = turbonop_par::join(
-        || read_library(a, "the original library"),
-        || read_library(b, "the rewritten library"),
+        || read_library(a, "the original library", options.sections),
+        || read_library(b, "the rewritten library", options.sections),
     );
     let (la, lb) = (la?, lb?);
     let mut rep = Report::new();

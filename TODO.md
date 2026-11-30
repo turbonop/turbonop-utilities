@@ -1353,6 +1353,35 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   - `report=odr`, `extract-whole`, `diagnose`: accepted and ignored;
   - `debug-types` is Mach-O's only (ignored for COFF and ELF);
   - `compact` is `fold=identical` with the size guard on (no `precomp`).
+- **Sections of your own (`sections=`, the plan's "Sections of your
+  own").** Done 2026-11-30: `data` and `initializers` by name or prefix,
+  in every personality, the self-check, `turbolib verify`, and `turbolib
+  analyze`; `stats` lists the names that kept members from folding.
+  Open:
+  - not tried on real ELF or Mach-O objects with sections of their own
+    (the rules are applied and unit-tested through the COFF engine's
+    tests only: ELF's C-identifier tables and Mach-O's unknown sections);
+  - cl writes `/INCLUDE:<variable>` for each inline variable whose
+    dynamic initializer `#pragma init_seg` puts in a section of the
+    program's own, which gives the member side effects, so under
+    `pull=preserve` the names it first defines don't fold. An `/INCLUDE`
+    of a name the member defines itself loads nothing else; counting it
+    as no side effect is likely safe but unmeasured;
+  - `compare-images` pairs two `static` functions of one name and the
+    same code from two objects (clang-cl's dynamic initializers of
+    `static`s) by their lines' object, so after a fold moves their
+    addresses lld-link `/OPT:NOREF` images "differ" in line blocks
+    (`tools/turbolib/sections/run.py`); likely a pairing to fix in
+    compare-images, not shown.
+- **`--pull=preserve`'s side-effects rule.** It dates from the
+  weak-external technique, which failed in link.exe; with the alias
+  technique the index doesn't change, so a link loads the same members
+  whatever the first definer's side effects (the plan's "`--pull=relaxed`
+  on LLVM" has the measurements). Without the rule, on LLVM's Debug
+  build `compact` folds 99.8% of what `relaxed` does (the 577,207 copies
+  it keeps now, but for the budget's choices), every library passes the
+  self-check, and all 213 programs load the same members in the same
+  order. Decide whether to drop it (an experiment, not merged).
 - **The rest of phase 0 of [the plan](docs/turbolib.md).**
   - Whether incremental linking uses `.chks64`: neither linker checks it
     in a full link.
@@ -1543,8 +1572,28 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     undefined. With [the alias technique](docs/turbolib.md#the-alias-technique),
     lld-link's images against folded libraries have the original's
     sections to the byte in size.)
-  - clang-cl objects pass through whole: `.llvm_addrsig` (symbol indices)
-    is a side table (2.3). The fixtures use `-fno-addrsig`.
+  - (Done 2026-11-30: the self-check reads `.llvm_addrsig`, a side table
+    of ULEB128 symbol indices, as the engine splits it; before, every
+    fold of clang-cl objects with one failed the self-check and was
+    written unfolded. Older fixtures still use `-fno-addrsig`;
+    `testdata/turbolib/sections`' clang-cl objects have the table.)
+  - **Bug: turbolib's index of clang-cl objects isn't `lib.exe`'s.**
+    `lib.exe` sends a name that several members define as a weak alias
+    (clang-cl's `??_E` vector deleting destructors, aliases of `??_G`) to
+    the last member that has it (`??_EShape@@UEAAPEAXI@Z` in
+    `testdata/turbolib/sections/clang.lib`, member 3 of 4), turbolib's
+    writer to the first, as for other names (`one_of_each` lets only
+    commons be superseded). So turbolib's unfolded library of those
+    objects isn't `lib.exe`'s byte for byte (against the defaults), and
+    `turbolib verify` of `lib.exe`'s library fails even against itself
+    ("original index entries naming a member other than the first
+    definer"; the in-process self-check, whose original turbolib lays
+    out, passes). Measure `lib.exe`'s rule (alias then alias, alias then
+    strong, strong then alias; cl's objects have none: their `??_E` are
+    undefined weak externals) and make `one_of_each` and verify's index
+    model follow it; then check whether `--pull=preserve`'s promise holds
+    for such names when `lib.exe` archives a folded library again (each
+    giver's moved name is an alias too).
   - Untested: x86 frame data and cross-scope imports and exports in a
     COMDAT's `.debug$S` (renumbered, but no compiler seen writing them
     there), `/Zi` objects in a link, and clang-cl's PCHs.

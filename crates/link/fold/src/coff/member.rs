@@ -17,7 +17,9 @@
 //! record it names, so equal types in different objects hash alike
 //! whatever their indices.
 
+use crate::coff::rewrite::units;
 use crate::hash::{H128, h64};
+use crate::sections::Sections;
 use turbonop_codeview::type_refs;
 use turbonop_codeview::types::leaf;
 use turbonop_coff::section_characteristics as scn;
@@ -205,7 +207,8 @@ pub struct Member {
     /// It has non-COMDAT dynamic initializers, terminators, or TLS
     /// callbacks, or `/INCLUDE` directives: loading it does something.
     pub side_effects: bool,
-    /// Section names no rule here knows (for `--diagnose`).
+    /// Section names no rule here knows, and the user didn't declare (for
+    /// `--diagnose`).
     pub unknown_sections: Vec<Vec<u8>>,
 }
 
@@ -227,44 +230,17 @@ impl Member {
     }
 }
 
-/// The section names turbolib knows what to do with (by prefix).
-const KNOWN_SECTIONS: &[&[u8]] = &[
-    b".text",
-    b".data",
-    b".rdata",
-    b".bss",
-    b".pdata",
-    b".xdata",
-    b".debug$S",
-    b".debug$T",
-    b".debug$P",
-    b".debug$H",
-    b".debug$F",
-    b".drectve",
-    b".CRT$",
-    b".tls",
-    b".gfids$y",
-    b".giats$y",
-    b".gljmp$y",
-    b".gehcont$y",
-    b".sxdata",
-    b".voltbl",
-    b".chks64",
-    b".msvcjmc",
-    b".rtc$",
-    b".00cfg",
-    b".retplne",
-];
-
-fn known(name: &[u8]) -> bool {
-    KNOWN_SECTIONS.iter().any(|p| name.starts_with(p))
-}
-
 /// CodeView's signature at the start of `.debug$S` and `.debug$T`.
 const CV_SIGNATURE_C13: u32 = 4;
 
 /// Reads what the member `data` holds.
 pub fn read(data: &[u8]) -> Member {
+    read_with(data, Sections::NONE)
+}
+
+/// Reads what the member `data` holds, with the sections the user declared
+/// (`--sections`: see [`crate::sections`]).
+pub fn read_with(data: &[u8], sections: Sections<'_>) -> Member {
     let size = data.len() as u64;
     if ImportObject::is_import_object(data) {
         return Member::other(Kind::Import, size);
@@ -273,12 +249,12 @@ pub fn read(data: &[u8]) -> Member {
         return Member::other(Kind::Ltcg, size);
     }
     match ObjectFile::parse(data) {
-        Ok(pe) => coff(&pe, size),
+        Ok(pe) => coff(&pe, size, sections),
         Err(e) => Member::other(Kind::Unrecognized(e.to_string()), size),
     }
 }
 
-fn coff(pe: &ObjectFile<'_>, size: u64) -> Member {
+fn coff(pe: &ObjectFile<'_>, size: u64, sections_declared: Sections<'_>) -> Member {
     let sections = pe.sections();
     let n = sections.len();
     let names: Vec<&[u8]> = sections.iter().map(|s| pe.section_name(s)).collect();
@@ -383,7 +359,7 @@ fn coff(pe: &ObjectFile<'_>, size: u64) -> Member {
         if let Some(u) = unit_of[s] {
             unit_bytes[u].add(c, b);
         }
-        if !known(names[s - 1]) {
+        if !units::known(names[s - 1]) && sections_declared.kind(names[s - 1]).is_none() {
             member.unknown_sections.push(names[s - 1].to_vec());
         }
     }
@@ -428,11 +404,7 @@ fn coff(pe: &ObjectFile<'_>, size: u64) -> Member {
                 }
             }
         } else if !comdat(s)
-            && (name.starts_with(b".CRT$XC")
-                || name.starts_with(b".CRT$XI")
-                || name.starts_with(b".CRT$XL")
-                || name.starts_with(b".CRT$XP")
-                || name.starts_with(b".CRT$XT"))
+            && units::initializers(name, sections_declared, true)
             && h.size_of_raw_data.get() > 0
         {
             member.side_effects = true;

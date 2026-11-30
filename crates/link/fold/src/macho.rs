@@ -128,6 +128,7 @@ use turbonop_macho_object::{
 };
 
 use crate::hash::H128;
+use crate::sections::{SectionKind, Sections};
 use crate::{Input, Options, Pull};
 
 use turbonop_macho::nlist::{N_ALT_ENTRY, N_WEAK_DEF, N_WEAK_REF};
@@ -277,8 +278,11 @@ fn known_section(seg: &[u8], name: &[u8]) -> bool {
     )
 }
 
-/// A member's side effects of loading (`--pull=preserve`), if any.
-fn side_effects(o: &Object<'_>) -> Option<&'static str> {
+/// A member's side effects of loading (`--pull=preserve`), if any. A
+/// section the linkers give no meaning is one (others could collect it by
+/// `section$start$` symbols), unless the user declared it data
+/// (`--sections`, by its section name); declared initializers, it is one.
+fn side_effects(o: &Object<'_>, sections: Sections<'_>) -> Option<&'static str> {
     for c in &o.commands {
         if c.cmd() == LoadCommandType::LINKER_OPTION {
             return Some("LC_LINKER_OPTION");
@@ -298,7 +302,11 @@ fn side_effects(o: &Object<'_>) -> Option<&'static str> {
             return Some("Objective-C metadata");
         }
         if !known_section(s.segment_name(), s.name()) {
-            return Some("a section of its own");
+            match sections.kind(s.name()) {
+                Some(SectionKind::Data) => {}
+                Some(SectionKind::Initializers) => return Some("initializers (declared)"),
+                None => return Some("a section of its own"),
+            }
         }
     }
     None
@@ -532,7 +540,7 @@ fn function_length(
 }
 
 /// Reads a member.
-fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
+fn parse<'a>(input: &Input<'a>, sections_declared: Sections<'_>) -> Parsed<'a> {
     let mut p = Parsed {
         obj: None,
         why_not: None,
@@ -585,7 +593,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
     }
     let (env, _) = environment(&o);
     p.env = env;
-    p.side_effects = side_effects(&o);
+    p.side_effects = side_effects(&o, sections_declared);
     let endian = o.endian();
     let sections: Vec<&Section<'_>> = o.sections().collect();
     let find = |seg: &[u8], name: &[u8]| {
@@ -816,6 +824,15 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
     for u in &mut units {
         if opaque.contains(&u.main().section) && u.blocked.is_none() {
             u.blocked = Some("a relocation into its section isn't decoded");
+        }
+        // An entry of a table the user declared initializers keeps its
+        // place in its object's order.
+        let s = sections[u.main().section];
+        if !known_section(s.segment_name(), s.name())
+            && sections_declared.kind(s.name()) == Some(SectionKind::Initializers)
+            && u.blocked.is_none()
+        {
+            u.blocked = Some("an entry of a section declared initializers");
         }
     }
     if ls.is_some_and(|x| opaque.contains(&x)) {
@@ -1272,7 +1289,8 @@ pub fn fold(inputs: &[Input<'_>], options: &Options<'_>) -> (Vec<Output>, Report
         clock = now;
     };
     // (Members' costs differ widely: threads take them as they finish.)
-    let parsed: Vec<Parsed<'_>> = turbonop_par::map_balanced(inputs, 1, parse);
+    let parsed: Vec<Parsed<'_>> =
+        turbonop_par::map_balanced(inputs, 1, |i| parse(i, options.sections));
     lap(&mut report, "reading");
     for p in &parsed {
         if let Some(w) = &p.why_not {

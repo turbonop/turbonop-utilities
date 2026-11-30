@@ -39,6 +39,9 @@ options:
   --diagnose   say what each library holds that turbolib would pass through
   --stats      say how long each stage took
   --top N      list the N libraries that would save the most (default 15)
+  --sections=<pattern>:<kind>[,...]
+               what sections turbolib has no rule for hold (data,
+               initializers), as /TURBOLIB:sections= declares them
 ";
 
 struct Options {
@@ -46,6 +49,7 @@ struct Options {
     diagnose: bool,
     stats: bool,
     top: usize,
+    sections: Vec<turbonop_fold::SectionDeclaration>,
     paths: Vec<PathBuf>,
 }
 
@@ -55,6 +59,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         diagnose: false,
         stats: false,
         top: 15,
+        sections: Vec::new(),
         paths: Vec::new(),
     };
     let mut it = args.iter();
@@ -81,6 +86,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     return Err("-j0: at least one thread".into());
                 }
                 turbonop_par::set_threads(n);
+            }
+            s if s.starts_with("--sections=") => {
+                o.sections
+                    .extend(turbonop_fold::sections::parse(&s["--sections=".len()..])?);
             }
             s if s.starts_with('-') => return Err(format!("{s}: unknown option")),
             s => o.paths.push(PathBuf::from(s)),
@@ -126,7 +135,11 @@ struct Times {
     analyze: Duration,
 }
 
-fn analyze_one(path: &Path, times: &mut Times) -> Result<Library, String> {
+fn analyze_one(
+    path: &Path,
+    sections: turbonop_fold::Sections<'_>,
+    times: &mut Times,
+) -> Result<Library, String> {
     let start = Instant::now();
     let map = turbonop_mmap::Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let data: &[u8] = &map;
@@ -149,7 +162,7 @@ fn analyze_one(path: &Path, times: &mut Times) -> Result<Library, String> {
     let members: Vec<(&[u8], &[u8])> = names.iter().map(Vec::as_slice).zip(datas).collect();
     times.open += start.elapsed();
     let start = Instant::now();
-    let lib = analyze::library(&name, data.len() as u64, &members);
+    let lib = analyze::library(&name, data.len() as u64, &members, sections);
     times.analyze += start.elapsed();
     Ok(lib)
 }
@@ -283,7 +296,7 @@ fn run(o: &Options) -> Result<(), String> {
     let mut libs = Vec::new();
     let mut total = Summary::default();
     for p in &paths {
-        match analyze_one(p, &mut times) {
+        match analyze_one(p, turbonop_fold::Sections::new(&o.sections), &mut times) {
             Ok(l) => {
                 total.add(&l.summary);
                 libs.push(l);

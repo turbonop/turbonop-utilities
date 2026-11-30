@@ -64,12 +64,18 @@ impl<'data> ImageFile<'data> {
     /// for a reader of either kind, which holds `elf` and, of an image,
     /// its program headers (nothing copied):
     ///
-    /// ```ignore
+    /// ```
+    /// # use turbonop_elf::Elf;
+    /// # use turbonop_elf_image::ImageFile;
+    /// # fn read(data: &[u8]) -> turbonop_core::Result<()> {
     /// let file = ImageFile::from_elf(Elf::parse(data)?);
     /// let (elf, image) = match &file {
     ///     Ok(image) => (image.elf(), Some(image)),
     ///     Err(object) => (object, None),
     /// };
+    /// # let _ = (elf, image);
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn from_elf(elf: Elf<'data>) -> core::result::Result<Self, Elf<'data>> {
         if elf.header().kind == FileKind::Relocatable {

@@ -1739,6 +1739,7 @@ fn reduce(p: &Linked<'_>) -> Result<Reduced, String> {
 }
 
 #[cfg(test)]
+#[path = "pdb_tests.rs"]
 mod tests;
 
 /// The part of `path` after its last separator (either slash).

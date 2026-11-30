@@ -1,4 +1,4 @@
-use super::*;
+use turbonop_verify::elf::*;
 
 /// A symbol of a test image: name, value, size, binding and type, section.
 struct Sym {

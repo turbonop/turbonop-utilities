@@ -3,4 +3,5 @@
 use turbonop_global_alloc as _;
 
 mod analyze;
+mod macho;
 mod units;

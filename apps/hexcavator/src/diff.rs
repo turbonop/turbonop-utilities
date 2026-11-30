@@ -333,4 +333,5 @@ pub(crate) fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result
 }
 
 #[cfg(test)]
+#[path = "diff_tests.rs"]
 mod tests;

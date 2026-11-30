@@ -1,8 +1,15 @@
-use super::*;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use turbonop_fold::macho::*;
+use turbonop_fold::{Input, Options, Pull};
+use turbonop_macho::nlist::{N_WEAK_DEF, N_WEAK_REF};
 use turbonop_macho::{
     CpuSubtype, CpuType, FileType, SymbolType, header_flags, magic, nlist, section_flags,
 };
 use turbonop_macho_object::Endian;
+use turbonop_macho_object::{
+    Command, Contents, Header, Object, Relocation, Section, SectionId, Segment, Symbol, name_field,
+};
 
 const RET: [u8; 4] = [0xC0, 0x03, 0x5F, 0xD6];
 const BL: [u8; 4] = [0x00, 0x00, 0x00, 0x94];

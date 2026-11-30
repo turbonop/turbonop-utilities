@@ -2528,4 +2528,5 @@ fn abandon(inputs: &[Input<'_>], mut report: Report) -> (Vec<Output>, Report) {
 }
 
 #[cfg(test)]
+#[path = "elf_tests.rs"]
 mod tests;

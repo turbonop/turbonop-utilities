@@ -204,7 +204,8 @@ impl<'data> Object<'data> {
     /// the regular form's last 2 bytes after it). Fails, changing nothing,
     /// if a byte to drop isn't zero, or if the object has a
     /// header field the format lacks (a big-obj header has no
-    /// characteristics or optional header).
+    /// characteristics or optional header; a regular header has none of
+    /// [`BigObjHeader`]'s, which must be their defaults to leave).
     pub fn set_format(&mut self, format: Format) -> turbonop_core::Result<()> {
         use turbonop_core::{Error, ErrorKind};
         if format == self.format {
@@ -215,6 +216,9 @@ impl<'data> Object<'data> {
             && (self.characteristics != 0 || !self.optional_header.is_empty())
         {
             return unsupported("a big-obj header has no characteristics or optional header");
+        }
+        if format == Format::Regular && self.bigobj != BigObjHeader::default() {
+            return unsupported("a regular header has no big-obj version, flags, or metadata");
         }
         let from = self.format.record_size();
         let to = format.record_size();

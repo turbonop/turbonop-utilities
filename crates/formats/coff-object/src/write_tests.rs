@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::object::{Relocation, Section, Symbol};
+use crate::object::{BigObjHeader, Relocation, Section, Symbol};
 use crate::testutil::{ids, round_trip, same_content, sample, testdata};
 
 /// The little-endian `u16` at `b[o..]`, which the caller has checked is
@@ -237,6 +237,25 @@ fn converting_between_formats() {
         ErrorKind::Unsupported
     );
     assert_eq!(lossy, before);
+    // Nor when the big-obj header's own fields aren't their defaults: a
+    // regular header has nowhere to keep them (coff-model's finding:
+    // `Flags` 0x40000, lost on the way there and back).
+    for edit in [
+        |h: &mut BigObjHeader| h.version = 3,
+        |h: &mut BigObjHeader| h.size_of_data = 1,
+        |h: &mut BigObjHeader| h.flags = 0x4_0000,
+        |h: &mut BigObjHeader| h.meta_data_size = 1,
+        |h: &mut BigObjHeader| h.meta_data_offset = 1,
+    ] {
+        let mut flagged = Object::parse(&b).unwrap();
+        edit(&mut flagged.bigobj);
+        let before = flagged.clone();
+        assert_eq!(
+            flagged.set_format(Format::Regular).unwrap_err().kind,
+            ErrorKind::Unsupported
+        );
+        assert_eq!(flagged, before);
+    }
     // Setting the format an object has changes nothing.
     let mut same = Object::parse(&b).unwrap();
     same.set_format(Format::BigObj).unwrap();

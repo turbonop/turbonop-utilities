@@ -1201,6 +1201,60 @@ fn contents_write_back() {
     assert!(Contents::read(&Archive::parse(&data[..data.len() - 3]).unwrap()).is_err());
 }
 
+/// BSD's and Darwin's names that couldn't be read back as they were:
+/// readers end a `#1/<L>` name at its first NUL (the padding's), and take
+/// one that starts `__.SYMDEF` for the index. (archive-write's finding: a
+/// GNU member named with a NUL, written as BSD's, read back cut short.)
+#[test]
+fn bsd_names_that_cant_be_stored() {
+    for dialect in [Dialect::Bsd, Dialect::Darwin] {
+        for name in [&b"a b"[..], b"#1  ", b"__.SYMDEF", b"__.SYMDEF_64 SORTED"] {
+            let members = [
+                NewMember {
+                    entry: Entry {
+                        name: b"ok.txt",
+                        origin: None,
+                        fields: det(),
+                        size: 3,
+                    },
+                    data: b"abc",
+                },
+                NewMember {
+                    entry: Entry {
+                        name,
+                        origin: None,
+                        fields: det(),
+                        size: 3,
+                    },
+                    data: b"abc",
+                },
+            ];
+            assert_eq!(
+                write(&members, None, &Options::new(LLVM, dialect)),
+                Err(turbonop_archive::unix::WriteError::BadName { member: 1 }),
+                "{dialect:?} {name:?}"
+            );
+        }
+    }
+    // A GNU archive whose member has such a name reads, and is written
+    // again as GNU's, but not as BSD's.
+    let gnu_member = [NewMember {
+        entry: Entry {
+            name: b"#1 x",
+            origin: None,
+            fields: det(),
+            size: 3,
+        },
+        data: b"abc",
+    }];
+    let data = write(&gnu_member, None, &Options::new(LLVM, Dialect::Gnu)).unwrap();
+    let mut c = Contents::read(&Archive::parse(&data).unwrap()).unwrap();
+    assert_eq!(c.members[0].entry.name, b"#1 x");
+    assert_eq!(c.write(LLVM).unwrap(), data);
+    c.options.dialect = Dialect::Bsd;
+    assert!(c.write(LLVM).is_err());
+}
+
 /// A member opened as a model, edited, written in its place, and the index
 /// made again from the members.
 #[test]

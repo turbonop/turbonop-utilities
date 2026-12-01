@@ -409,6 +409,31 @@ fn extended_numbering() {
 }
 
 #[test]
+fn section_0_has_no_contents_whatever_its_type() {
+    // (elf-model's findings: section 0 typed, with a size and offset that
+    // span the file, read as contents and written back with size 0.)
+    let o = object(Class::Elf64, Endian::Little, 62);
+    let mut bytes = o.write().unwrap();
+    let shoff = usize::try_from(u64::from_le_bytes(bytes[40..48].try_into().unwrap())).unwrap();
+    for kind in [SectionType::PROGBITS, SectionType::SYMTAB_SHNDX, SectionType(0x14)] {
+        bytes[shoff + 4..shoff + 8].copy_from_slice(&kind.0.to_le_bytes());
+        // sh_size: e_shnum isn't 0, so it isn't the count.
+        bytes[shoff + 32..shoff + 40].copy_from_slice(&0xf0u64.to_le_bytes());
+        let read = Object::parse(&bytes).unwrap();
+        let s0 = &read.sections[0];
+        assert_eq!((s0.kind, &s0.data, s0.nobits_size), (kind, &Data::NoBits, 0xf0));
+        assert!(read.keeps_layout());
+        assert_eq!(read.write().unwrap(), bytes);
+        let mut fresh = read.clone();
+        fresh.forget_layout();
+        let again = fresh.write().unwrap();
+        let back = Object::parse(&again).unwrap();
+        assert_eq!(back.sections[0], read.sections[0]);
+        assert_eq!(back.write().unwrap(), again);
+    }
+}
+
+#[test]
 fn remove_sections_renumbers() {
     let o = object(Class::Elf64, Endian::Little, 62);
     let bytes = o.write().unwrap();

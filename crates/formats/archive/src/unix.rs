@@ -169,7 +169,8 @@ pub enum WriteError {
     Dialect,
     /// A member's name can't be stored (it is empty, as the index's would
     /// be, holds a newline or a NUL, which end a long name, or is too long
-    /// for the header).
+    /// for the header; BSD's and Darwin's: holds a NUL, or starts
+    /// `__.SYMDEF`, as the index's does).
     BadName {
         /// The member's position.
         member: usize,

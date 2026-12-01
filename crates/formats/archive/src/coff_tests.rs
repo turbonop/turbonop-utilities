@@ -501,6 +501,16 @@ fn limits() {
         Layout::new(&[newline], &none, style, SizeLimit::FourGiB).unwrap_err(),
         WriteError::BadName { member: 0 }
     );
+    // And a long name's last `/` is taken for GNU's terminator (archive-write's
+    // finding: `ASE=0x1000.dll/`, a GNU short name, read back without it).
+    let slash = MemberHeader {
+        name: b"ASE=0x1000.dll/",
+        ..header(0)
+    };
+    assert_eq!(
+        Layout::new(&[slash], &none, style, SizeLimit::FourGiB).unwrap_err(),
+        WriteError::BadName { member: 0 }
+    );
     let bad = Index {
         symbols: vec![sym(b"ok", 0), sym(b"n\0ul", 0)],
         ..Index::default()

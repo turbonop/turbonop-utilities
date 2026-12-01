@@ -1173,7 +1173,6 @@ fn fold<'d>(
         &inputs,
         &turbonop_fold::Options {
             pull,
-            weak_externals: false,
             fold: match (settings.fold, settings.pick) {
                 (Fold::None, _) => turbonop_fold::Fold::None,
                 (Fold::Identical, _) => turbonop_fold::Fold::Identical,

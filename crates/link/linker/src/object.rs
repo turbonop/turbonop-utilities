@@ -138,15 +138,19 @@ pub struct Symbol {
 }
 
 impl Symbol {
-    /// Whether the symbol is external (in the link's symbol table).
+    /// Whether the symbol is external (in the link's symbol table). An
+    /// absolute symbol is external only by its storage class: `@feat.00`
+    /// and `@comp.id` are static, a PCH object's `__@@_PchSym_` (cl's
+    /// `/Yc`, turbolib's precompiled-types member) is external.
     pub fn is_external(&self) -> bool {
-        matches!(
-            self.kind,
+        match self.kind {
             SymbolKind::Defined { .. }
-                | SymbolKind::Undefined
-                | SymbolKind::Common(_)
-                | SymbolKind::Weak { .. }
-        )
+            | SymbolKind::Undefined
+            | SymbolKind::Common(_)
+            | SymbolKind::Weak { .. } => true,
+            SymbolKind::Absolute(_) => self.class == StorageClass::EXTERNAL,
+            SymbolKind::Aux | SymbolKind::Local { .. } | SymbolKind::Other => false,
+        }
     }
 }
 

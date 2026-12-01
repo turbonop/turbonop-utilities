@@ -149,12 +149,6 @@ pub enum Unfoldable {
     /// A symbol it defines is defined elsewhere in the library with other
     /// code, or not by a unit (`--pull=preserve`).
     OtherDefinitions,
-    /// Its first copy's member has side effects and keeps it, and there
-    /// are too few other copies to save anything (`--pull=preserve`).
-    SideEffectsTooFewCopies,
-    /// Its first copy's member has side effects, so folding it could
-    /// change which members a link loads (`--pull=preserve`).
-    SideEffects,
     /// Its debug information can't be carried into a synthesized member
     /// (see [`debug`]).
     DebugInfo,
@@ -208,10 +202,6 @@ impl Unfoldable {
             Unfoldable::CopyUnfoldable => "another copy can't be folded",
             Unfoldable::OtherDefinitions => {
                 "its symbols are defined elsewhere with other code (--pull=preserve)"
-            }
-            Unfoldable::SideEffects => "its first definer has side effects (--pull=preserve)",
-            Unfoldable::SideEffectsTooFewCopies => {
-                "kept by a member with side effects, too few other copies"
             }
             Unfoldable::DebugInfo => "debug information turbolib can't carry",
             Unfoldable::PrecompMissing => "its PCH is neither named nor in the library",
@@ -300,8 +290,6 @@ pub struct Report {
     /// Groups of copies folded, and copies removed from members.
     pub groups: u64,
     pub copies_removed: u64,
-    /// Groups whose first copy stayed in its member for its side effects.
-    pub kept_for_side_effects: u64,
     /// Members rewritten, and members synthesized.
     pub rewritten: u64,
     pub synthesized: u64,
@@ -467,24 +455,6 @@ pub struct TypesReport {
     pub time: std::time::Duration,
     /// Under `--precomp=clustered`, each machine's grouping.
     pub clusters: Vec<precomp::Clusters>,
-}
-
-/// How a member gives up one copy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Removal {
-    /// Its symbols become undefined externals.
-    Undefined,
-    /// Its symbols become weak externals (no library search) whose default
-    /// is the renamed copy.
-    Weak,
-}
-
-/// The name a renamed copy's symbol has: no compiler makes names with `$`
-/// after `__turbolib`.
-pub fn renamed(name: &[u8]) -> Vec<u8> {
-    let mut v = b"__turbolib$".to_vec();
-    v.extend_from_slice(name);
-    v
 }
 
 struct Parsed<'a> {
@@ -954,14 +924,13 @@ fn definers<'p>(
     )
 }
 
-/// A synthesized member's contents: the surviving copies, and whether each
-/// is a renamed copy.
+/// A synthesized member's contents: the surviving copies.
 struct Synth {
     environment: u128,
     /// The members that gave copies, in order.
     givers: Vec<usize>,
-    /// (member, unit, renamed), in member and unit order.
-    units: Vec<(usize, usize, bool)>,
+    /// (member, unit), in member and unit order.
+    units: Vec<(usize, usize)>,
     /// The locals its units reach, copied (`--locals=copy`).
     copies: Vec<LocalCopy>,
 }
@@ -1199,7 +1168,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         pending = p;
         let unit = |(m, u): (usize, usize)| &parsed[m].facts.units[u];
         for g in &unfolded {
-            let n = g.removed.len() as u64 + u64::from(g.renamed);
+            let n = g.removed.len() as u64;
             *report.not_folded.entry(Unfoldable::Budget).or_default() += n;
             *report
                 .not_folded_bytes
@@ -1375,7 +1344,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
             report.locals.absorbed += list.len() as u64;
             for v in list {
                 report.locals.absorbed_bytes += parsed[m].facts.units[v].size;
-                removals[m].push((v, Removal::Undefined));
+                removals[m].push(v);
             }
         }
         for s in &synths {
@@ -1411,7 +1380,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         // Its shared types, if any (not of the sections it gives up).
         let edit = plan.as_ref().and_then(|plan| {
             let mut removed = vec![false; object.sections.len()];
-            for &(u, _) in &removals[m] {
+            for &u in &removals[m] {
                 for s in &parsed[m].facts.units[u].sections {
                     removed[s.index()] = true;
                 }
@@ -1565,7 +1534,7 @@ struct Decider<'d, 'p, 'a> {
     one_key: &'d NameMap<'p, Option<u128>>,
     report: &'d mut Report,
     /// Each member's units that move, and how.
-    removals: Vec<Vec<(usize, Removal)>>,
+    removals: Vec<Vec<usize>>,
     /// Each member's units that move whose copy is the survivor's code (so
     /// the synthesized member holds the same locals they reach).
     same: Vec<Vec<usize>>,
@@ -1621,59 +1590,27 @@ impl<'a> Decider<'_, '_, 'a> {
         }
     }
 
-    /// Whether member `m`'s name `n`'s first definer (which the archive
-    /// index names) has side effects.
-    fn definer_has_side_effects(&self, x: (usize, usize)) -> bool {
-        self.unit(x).externals.iter().any(|n| {
-            self.first_definer
-                .get(n.as_ref())
-                .is_some_and(|&m| self.parsed[m].facts.side_effects)
-        })
-    }
-
     /// Copies with the same identity (`--fold=identical`, and what
     /// select-any leaves).
     fn identical(&mut self, c: &[(usize, usize)]) {
         let first = c[0];
-        let mut why = None;
         // Under Preserve, a link must get the same code for each name, from
         // the same members. Which copy a link keeps depends on which members
         // it loads and in what order, so a name folds only if every
         // definition of it in the library is a unit with the same code;
-        // then any copy is the same. And the member the index named for it
-        // must have had no side effects (see `Pull::Preserve`).
+        // then any copy is the same. Which members load doesn't change,
+        // whatever they do when loaded: every member keeps each name it gave
+        // up defined, as an alias, so the index sends every name to the
+        // member it sent it to (see `Pull::Preserve`).
         if self.options.pull == Pull::Preserve
             && self.unit(first).externals.iter().any(|n| {
                 self.one_code.get(n.as_ref()).copied().flatten() != Some(self.unit(first).code)
             })
         {
-            why = Some(Unfoldable::OtherDefinitions);
-        }
-        // Under Preserve, a group whose first copy's member has side effects
-        // isn't folded: the weak-external technique (that member keeps its
-        // copy, the others get NOLIBRARY weak externals whose default is a
-        // renamed copy) fails in link.exe 14.52 when a strong reference to
-        // the name reaches the link from a library member after the weak
-        // externals (measured; see docs/turbolib.md). `weak_externals`
-        // turns it on, for study.
-        let side_effects =
-            self.options.pull == Pull::Preserve && self.definer_has_side_effects(first);
-        let keep_first = side_effects && self.options.weak_externals;
-        if why.is_none() && side_effects && !self.options.weak_externals {
-            why = Some(Unfoldable::SideEffects);
-        }
-        if why.is_none() && keep_first && c.len() < 3 {
-            why = Some(Unfoldable::SideEffectsTooFewCopies);
-        }
-        if let Some(w) = why {
-            self.not_folded(c, w);
+            self.not_folded(c, Unfoldable::OtherDefinitions);
             return;
         }
-        if keep_first {
-            self.fold(first, &c[1..], true, false);
-        } else {
-            self.fold(first, c, false, false);
-        }
+        self.fold(first, c, false);
     }
 
     /// Copies of one name, selection, and environment, under select-any:
@@ -1770,28 +1707,19 @@ impl<'a> Decider<'_, '_, 'a> {
                     why = Some(Unfoldable::DifferingReferences);
                 }
             }
-            if why.is_none() && self.definer_has_side_effects(first) {
-                why = Some(Unfoldable::SideEffects);
-            }
         }
         if let Some(w) = why {
             self.not_folded(c, w);
             return;
         }
-        self.fold(survivor, c, false, !all_same);
+        self.fold(survivor, c, !all_same);
     }
 
     /// Folds `removed` (the copies that move, in member order) into the
     /// synthesized member for their members, holding `survivor`: as a
     /// pending group, which [`apply`] applies once every group is
     /// decided and its synthesized member is known to save enough.
-    fn fold(
-        &mut self,
-        survivor: (usize, usize),
-        removed: &[(usize, usize)],
-        renamed: bool,
-        differing: bool,
-    ) {
+    fn fold(&mut self, survivor: (usize, usize), removed: &[(usize, usize)], differing: bool) {
         let mut givers: Vec<usize> = removed.iter().map(|&(m, _)| m).collect();
         givers.dedup();
         // (And the PCH its CodeView names, if any: see debug::key.)
@@ -1811,7 +1739,7 @@ impl<'a> Decider<'_, '_, 'a> {
             });
             synths.len() - 1
         });
-        self.synths[s].units.push((survivor.0, survivor.1, renamed));
+        self.synths[s].units.push(survivor);
         let taken = if self.options.pull == Pull::Relaxed {
             self.unit(survivor)
                 .externals
@@ -1831,7 +1759,6 @@ impl<'a> Decider<'_, '_, 'a> {
             synth: s,
             survivor,
             removed: removed.to_vec(),
-            renamed,
             differing,
             taken,
         });
@@ -1846,7 +1773,7 @@ fn apply(
     report: &mut Report,
     pending: Vec<Pending>,
     place: &[Option<usize>],
-    removals: &mut [Vec<(usize, Removal)>],
+    removals: &mut [Vec<usize>],
     same: &mut [Vec<usize>],
 ) {
     let unit = |(m, u): (usize, usize)| &parsed[m].facts.units[u];
@@ -1856,7 +1783,7 @@ fn apply(
         if place[p.synth].is_none() {
             // As the groups that don't fold for other reasons are counted:
             // every copy, and what all but one would save.
-            let n = p.removed.len() as u64 + u64::from(p.renamed);
+            let n = p.removed.len() as u64;
             *report
                 .not_folded
                 .entry(Unfoldable::SmallMember)
@@ -1875,16 +1802,10 @@ fn apply(
                 hazards.entry(m).or_default().push(n);
             }
         }
-        report.kept_for_side_effects += u64::from(p.renamed);
         report.differing_groups += u64::from(p.differing);
-        let how = if p.renamed {
-            Removal::Weak
-        } else {
-            Removal::Undefined
-        };
         let identity = unit(p.survivor).identity;
         for &(m, u) in &p.removed {
-            removals[m].push((u, how));
+            removals[m].push(u);
             if parsed[m].facts.units[u].identity == identity {
                 same[m].push(u);
             }
@@ -1911,8 +1832,6 @@ struct Pending {
     survivor: (usize, usize),
     /// The copies that move, in member order.
     removed: Vec<(usize, usize)>,
-    /// The first copy stays (renamed in the synthesized member).
-    renamed: bool,
     /// Its copies' code differs (`--fold=select-any`).
     differing: bool,
     /// Under [`Pull::Relaxed`], the index entries its synthesized member
@@ -1972,7 +1891,7 @@ fn absorb(facts: &units::Facts, same: &[usize]) -> Vec<usize> {
 fn local_copies(s: &Synth, parsed: &[Parsed<'_>], mode: Locals) -> Vec<LocalCopy> {
     let mut out: Vec<LocalCopy> = Vec::new();
     let mut seen: HashMap<(u8, u128), ()> = HashMap::default();
-    for &(m, u, _) in &s.units {
+    for &(m, u) in &s.units {
         let facts = &parsed[m].facts;
         for &node in facts.units[u].closure().iter().skip(1) {
             let key = match (mode, node) {
@@ -2101,7 +2020,7 @@ fn anchor_name(n: usize, s: &Synth, inputs: &[Input<'_>], parsed: &[Parsed<'_>])
         h.u64(inputs[m].name.len() as u64);
         h.bytes(inputs[m].name);
     }
-    for &(m, u, _) in &s.units {
+    for &(m, u) in &s.units {
         h.u128(parsed[m].facts.units[u].identity);
     }
     format!("__turbolib$anchor${:032x}", h.finish()).into_bytes()
@@ -2180,14 +2099,14 @@ fn may_have_legacy_alias_default(data: &[u8]) -> bool {
 fn strip<'a>(
     mut object: Object<'a>,
     parsed: &Parsed<'a>,
-    removals: &[(usize, Removal)],
+    removals: &[usize],
     anchors: &[&[u8]],
     edit: Option<&precomp::Edit>,
 ) -> Skeleton<'a> {
     let as_read = AsRead::of(&object);
     let facts = &parsed.facts;
     let mut removed = vec![false; object.sections.len()];
-    for &(u, _) in removals {
+    for &u in removals {
         for s in &facts.units[u].sections {
             removed[s.index()] = true;
         }
@@ -2207,27 +2126,21 @@ fn strip<'a>(
     }
     // The side tables, from the symbols as read.
     let fields = tables::strip(&mut object, &facts.tables, &removed);
-    // The symbols that become weak externals, and their defaults' names
-    // and search: made after the edit, since an auxiliary record moves the
-    // symbol table indices the side tables hold.
-    let mut weak: Vec<(SymbolId, Vec<u8>, u32)> = Vec::new();
+    // The symbols that become alias weak externals: made after the edit,
+    // since an auxiliary record moves the symbol table indices the side
+    // tables hold.
+    let mut weak: Vec<SymbolId> = Vec::new();
     // (And the aliases a library folded before has, in the new form.)
     renew_alias_default(&mut object);
-    let default = alias_default(object.machine);
-    for &(u, how) in removals {
+    for &u in removals {
         let unit = &facts.units[u];
         for &id in &unit.symbols {
             if !object.symbols[id.index()].is_external() {
                 continue;
             }
-            let name = object.symbols[id.index()].name.as_bytes();
             // A moved copy's name stays defined here, as an alias (see
             // `alias_default`).
-            if how == Removal::Weak {
-                weak.push((id, renamed(name), weak_search::NOLIBRARY));
-            } else {
-                weak.push((id, default.to_vec(), weak_search::ALIAS));
-            }
+            weak.push(id);
             let s = &mut object.symbols[id.index()];
             s.section = SectionNumber::Undefined;
             s.value = 0;
@@ -2238,50 +2151,46 @@ fn strip<'a>(
         .remove_sections(|id, _| removed[id.index()])
         .expect("a foldable unit is referred to only by external symbols");
     let before = object.symbol_table_indices();
-    let mut defaults: HashMap<Vec<u8>, SymbolId> = HashMap::default();
+    let mut tag = None;
     // (Alias record, the plain record the relocations now name.)
     let mut retarget: Vec<(SymbolId, SymbolId)> = Vec::new();
-    for (id, default, search) in weak {
+    for id in weak {
         let id = renumbering
             .symbol(id)
             .expect("a unit's external symbols stay, undefined");
-        let kind = if search == weak_search::ALIAS {
-            0
-        } else {
-            object.symbols[id.index()].kind
-        };
-        let tag = *defaults.entry(default.clone()).or_insert_with(|| {
+        let tag = *tag.get_or_insert_with(|| {
             object.push_symbol(Symbol::new(
-                Name::new(default),
+                Name::new(alias_default(object.machine).to_vec()),
                 0,
                 SectionNumber::Undefined,
-                kind,
+                0,
                 StorageClass::EXTERNAL,
             ))
         });
-        if search == weak_search::ALIAS {
-            // Two records of the name: the alias first, then a plain
-            // undefined external, which the relocations name. link.exe's ICF
-            // takes a reference through a weak external for another target
-            // than one to the name, so with the alias alone, code calling a
-            // moved function stopped folding with identical code elsewhere
-            // (measured: 4,870 more functions in llvm-nm under /OPT:REF).
-            // And lld-link reads the records in order: a plain undefined
-            // name first loads the member the index names for it (95 more
-            // in llvm-nm), while after the alias it loads nothing.
-            let s = &object.symbols[id.index()];
-            let plain = Symbol::new(
-                s.name.clone(),
-                0,
-                SectionNumber::Undefined,
-                s.kind,
-                StorageClass::EXTERNAL,
-            );
-            retarget.push((id, object.push_symbol(plain)));
-        }
+        // Two records of the name: the alias first, then a plain undefined
+        // external, which the relocations name. link.exe's ICF takes a
+        // reference through a weak external for another target than one to
+        // the name, so with the alias alone, code calling a moved function
+        // stopped folding with identical code elsewhere (measured: 4,870
+        // more functions in llvm-nm under /OPT:REF). And lld-link reads the
+        // records in order: a plain undefined name first loads the member
+        // the index names for it (95 more in llvm-nm), while after the alias
+        // it loads nothing.
+        let s = &object.symbols[id.index()];
+        let plain = Symbol::new(
+            s.name.clone(),
+            0,
+            SectionNumber::Undefined,
+            s.kind,
+            StorageClass::EXTERNAL,
+        );
+        retarget.push((id, object.push_symbol(plain)));
         let s = &mut object.symbols[id.index()];
         s.storage_class = StorageClass::WEAK_EXTERNAL;
-        s.aux = Aux::WeakExternal(WeakExternal { tag, search });
+        s.aux = Aux::WeakExternal(WeakExternal {
+            tag,
+            search: weak_search::ALIAS,
+        });
     }
     if !retarget.is_empty() {
         let mut to: Vec<Option<SymbolId>> = vec![None; object.symbols.len()];
@@ -2388,7 +2297,7 @@ fn one_at_a_time_members<'a>(
     let mut several: Vec<usize> = Vec::new();
     for (n, s) in synths.iter().enumerate().filter(|&(n, _)| make[n]) {
         let m0 = s.units[0].0;
-        if s.units.iter().all(|&(m, _, _)| m == m0) {
+        if s.units.iter().all(|&(m, _)| m == m0) {
             home[m0].push(n);
         } else {
             several.push(n);
@@ -2404,7 +2313,7 @@ fn one_at_a_time_members<'a>(
             bytes += synths[n]
                 .units
                 .iter()
-                .map(|&(m, u, _)| parsed[m].facts.units[u].size)
+                .map(|&(m, u)| parsed[m].facts.units[u].size)
                 .sum::<u64>();
             if bytes >= CHUNK {
                 work.push((m, Some(std::mem::take(&mut chunk)), bytes));
@@ -2493,11 +2402,12 @@ fn one_at_a_time_members<'a>(
         }
     }
     // Those whose units are several members' (folding identical copies,
-    // only those kept for side effects: each one's other survivors are the
-    // first copies, all its first giver's), each with its members' objects.
+    // none: every group's survivor is its first copy, of the set's first
+    // giver; `select-any`'s largest pick and copied locals can), each with
+    // its members' objects.
     let rest = turbonop_par::map_balanced(&several, 1, |&n| {
         let mut held: Vec<(usize, Object<'a>)> = Vec::new();
-        for &(m, _, _) in &synths[n].units {
+        for &(m, _) in &synths[n].units {
             if !held.iter().any(|h| h.0 == m) {
                 held.push((m, read(m)));
             }
@@ -2651,7 +2561,7 @@ fn synthesize<'a>(
     anchor: &[u8],
     name: &[u8],
 ) -> Skeleton<'a> {
-    let (m0, _, _) = s.units[0];
+    let (m0, _) = s.units[0];
     let first = objects.get(m0);
     let facts0 = &parsed[m0].facts;
     let mut o = Object::new(Format::Regular, first.machine);
@@ -2704,13 +2614,13 @@ fn synthesize<'a>(
 
     // What is placed as a unit: the folded units, then the copies of the
     // local units they reach (`--locals=copy`).
-    let mut placements: Vec<(usize, usize, bool)> = s.units.clone();
+    let mut placements: Vec<(usize, usize)> = s.units.clone();
     // Each copy's placement, or its piece's symbol here once made.
     let mut copy_at: Vec<usize> = vec![usize::MAX; s.copies.len()];
     for (i, c) in s.copies.iter().enumerate() {
         if let locals::Node::Unit(v) = c.node {
             copy_at[i] = placements.len();
-            placements.push((c.member, v as usize, false));
+            placements.push((c.member, v as usize));
         }
     }
     let folded = s.units.len();
@@ -2720,15 +2630,14 @@ fn synthesize<'a>(
     let mut debug = debug::Builder::new(parsed, objects, plan);
     debug.begin(&mut o, &placements);
 
-    // The units: their sections and symbols, with names renamed where the
-    // copy is a renamed one. Relocations are filled in after, once every
+    // The units: their sections and symbols. Relocations are filled in after, once every
     // unit's symbols are in.
     let mut placed: Vec<Placed> = Vec::with_capacity(placements.len());
     let mut defined: HashMap<Vec<u8>, SymbolId> = HashMap::default();
     // The local COMDAT symbols' names of the local units copied, which two
     // copies mustn't share.
     let mut local_comdats: HashMap<Vec<u8>, u32> = HashMap::default();
-    for (k, &(m, u, renamed_copy)) in placements.iter().enumerate() {
+    for (k, &(m, u)) in placements.iter().enumerate() {
         let object = objects.get(m);
         let unit = &parsed[m].facts.units[u];
         let mut p = Placed {
@@ -2776,9 +2685,6 @@ fn synthesize<'a>(
                 Aux::Function(_) => Aux::None,
                 other => other.clone(),
             };
-            if renamed_copy && sym.is_external() {
-                copy.name = Name::new(renamed(sym.name.as_bytes()));
-            }
             // A copied local unit's COMDAT symbol: another copy's name gets
             // a suffix, as one object can't have two COMDATs of one name.
             if k >= folded
@@ -2862,7 +2768,7 @@ fn synthesize<'a>(
         undefined: HashMap::default(),
         weak: HashMap::default(),
     };
-    for (k, &(m, u, _)) in placements.iter().enumerate() {
+    for (k, &(m, u)) in placements.iter().enumerate() {
         let object = objects.get(m);
         let unit = &parsed[m].facts.units[u];
         for &id in &unit.sections {
@@ -2917,7 +2823,7 @@ fn synthesize<'a>(
         objects,
         &placed,
         &mut |o, k, old| {
-            let (m, u, _) = placements[k];
+            let (m, u) = placements[k];
             let object = objects.get(m);
             match copies.local(m, parsed[m].facts.units[u].edges(), old, &placed) {
                 Some(copy) => copy,
@@ -2946,8 +2852,8 @@ fn synthesize<'a>(
 /// Where a synthesized member's copies of locals went.
 struct Copies<'c, 'p, 'a> {
     parsed: &'p [Parsed<'a>],
-    /// What is placed as a unit (member, unit, renamed).
-    placements: &'c [(usize, usize, bool)],
+    /// What is placed as a unit (member, unit).
+    placements: &'c [(usize, usize)],
     /// Each copy's placement (a local unit) or position in `pieces`.
     copy_at: &'c [usize],
     /// The pieces made: (copy, section, symbol).
@@ -2972,7 +2878,7 @@ impl Copies<'_, '_, '_> {
         match e.node {
             locals::Node::Unit(_) => {
                 let k = self.copy_at[i];
-                let (cm, cu, _) = self.placements[k];
+                let (cm, cu) = self.placements[k];
                 let source = *self.parsed[cm].facts.units[cu]
                     .symbols
                     .get(e.position as usize)?;

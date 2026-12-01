@@ -75,14 +75,12 @@ fn links_passes_what_full_passes() {
     let lib = fixture("verify.lib");
     both(&lib, &lib, Pull::Preserve, &[]);
     both(&lib, &archive(&members(), None), Pull::Preserve, &[]);
-    for pull in [Pull::Relaxed, Pull::Preserve] {
-        both(&lib, &archive(&folded(), None), pull, &[]);
-    }
+    both(&lib, &archive(&folded(), None), Pull::Relaxed, &[]);
     both(
         &lib,
-        &archive(&folded_preserving(), None),
+        &archive(&folded(), None),
         Pull::Preserve,
-        &[],
+        &["symbols the index sends to another member (--pull=preserve)"],
     );
     // The engine's aliases, of the new default and of the old (a library
     // folded before), and the old renewed.
@@ -106,7 +104,7 @@ fn links_passes_what_full_passes() {
     let mut m = folded();
     let s = m.pop().unwrap();
     m.insert(0, s);
-    both(&lib, &archive(&m, None), Pull::Preserve, &[]);
+    both(&lib, &archive(&m, None), Pull::Relaxed, &[]);
 }
 
 #[test]
@@ -268,7 +266,7 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
         ],
     );
     // A weak external of the wrong form.
-    let mut m = folded_preserving();
+    let mut m = folded_with_aliases(alias_default(Machine::AMD64));
     let a = find(&m, b"a.obj");
     let mut o = Object::parse(&m[a].1).unwrap().into_owned();
     for s in &mut o.symbols {
@@ -279,9 +277,9 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
     m[a].1 = o.write().unwrap();
     both(
         &lib,
-        &archive(&m, None),
+        &archive(&m, Some(engine_index(&m))),
         Pull::Preserve,
-        &["weak externals that aren't NOLIBRARY with the renamed copy as default"],
+        &["moved symbols left weak externals that aren't aliases"],
     );
     // An alias with another default.
     let m = folded_with_aliases(b"__turbolib$other");

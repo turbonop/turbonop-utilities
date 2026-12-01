@@ -29,8 +29,9 @@
 //! names its own translation unit's `$SG12345` matches a copy that names
 //! the synthesized member's copy of the same bytes.
 //!
-//! Names are compared without the prefix of turbolib's renamed copies
-//! ([`RENAMED`]), so a renamed copy matches the copy it was made from.
+//! Names are compared without turbolib's prefix ([`RENAMED`]), which a
+//! renamed copy of the weak-external technique (studied, never shipped)
+//! would have had.
 //! Debug sections aren't part of a fingerprint: under phase 2.4 the
 //! synthesized member's `.debug$S` refers to other type indices, and PDBs
 //! are compared by `compare-images`.
@@ -47,9 +48,9 @@ use turbonop_hash::Map;
 use super::pch;
 use crate::hash::H128;
 
-/// The prefix of turbolib's renamed copies under `--pull=preserve` (and
-/// of the symbols it makes, such as each synthesized member's anchor): no
-/// compiler makes a name that starts with it.
+/// The prefix of the symbols turbolib makes (each synthesized member's
+/// anchor; the weak-external technique's renamed copies): no compiler
+/// makes a name that starts with it.
 pub const RENAMED: &[u8] = b"__turbolib$";
 
 /// `name` without [`RENAMED`].

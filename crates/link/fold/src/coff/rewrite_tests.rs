@@ -54,7 +54,6 @@ fn inputs<'a>(members: &[(&'a [u8], &'a [u8])]) -> Vec<Input<'a>> {
 
 const RELAXED: Options = Options {
     pull: Pull::Relaxed,
-    weak_externals: false,
     min_saving: 0,
     max_members: None,
     fold: crate::Fold::Identical,
@@ -65,7 +64,6 @@ const RELAXED: Options = Options {
 };
 const PRESERVE: Options = Options {
     pull: Pull::Preserve,
-    weak_externals: false,
     min_saving: 0,
     max_members: None,
     fold: crate::Fold::Identical,
@@ -529,19 +527,71 @@ fn with_initializer(data: &[u8]) -> Vec<u8> {
     o.write().unwrap()
 }
 
+/// A member for [`index_of`]: its name, bytes, and the names the index
+/// lists for it if not those it defines.
+type Indexed<'a> = (&'a [u8], Vec<u8>, Option<Vec<Vec<u8>>>);
+
+/// The archive index `lib.exe` builds for `members` (each name to its
+/// first member in archive order), with each synthesized member listed
+/// for its [`OutputMember::index_only`] names, as turbolib writes it: each
+/// name, and its member's name.
+fn index_of(members: &[Indexed<'_>]) -> HashMap<Vec<u8>, Vec<u8>> {
+    use turbonop_archive::coff::Tool;
+    use turbonop_archive::coff::symbols::member_symbols;
+    let mut out = HashMap::new();
+    for (name, data, only) in members {
+        let listed: Vec<Vec<u8>> = match only {
+            Some(names) => names.clone(),
+            None => member_symbols(data, Tool::LibExe, false)
+                .unwrap()
+                .symbols
+                .iter()
+                .map(|s| s.name.to_vec())
+                .collect(),
+        };
+        for n in listed {
+            out.entry(n).or_insert_with(|| name.to_vec());
+        }
+    }
+    out
+}
+
+/// A first definer with side effects folds under preserve as any other:
+/// every name it gave up stays defined in it, as an alias, so the index
+/// sends every name of the original to the member it sent it to, and a
+/// link that loaded it for one of them still does.
 #[test]
-fn preserve_holds_back_groups_whose_first_definer_has_side_effects() {
+fn preserve_folds_groups_whose_first_definer_has_side_effects_and_keeps_the_index() {
     let (a, b) = pair();
     let a = with_initializer(&a);
-    let first = inputs(&[(b"a.obj", &a), (b"b.obj", &b)]);
-    let out = rewrite(&first, PRESERVE);
-    assert_eq!(out.report.groups, 0);
-    assert!(out.report.not_folded.contains_key(&Unfoldable::SideEffects));
-    // With the side effects second, the first definer has none.
-    let second = inputs(&[(b"b.obj", &b), (b"a.obj", &a)]);
-    assert!(rewrite(&second, PRESERVE).report.groups > 0);
-    // Relaxed folds regardless.
-    assert!(rewrite(&first, RELAXED).report.groups > 0);
+    for order in [[0, 1], [1, 0]] {
+        let named: [(&[u8], &[u8]); 2] = [(b"a.obj", &a), (b"b.obj", &b)];
+        let i = inputs(&[named[order[0]], named[order[1]]]);
+        let out = rewrite(&i, PRESERVE);
+        assert!(out.report.groups > 0, "{order:?}");
+        // As many groups as relaxed, which folds regardless.
+        assert_eq!(out.report.groups, rewrite(&i, RELAXED).report.groups);
+        let before: Vec<Indexed<'_>> = i.iter().map(|m| (m.name, m.data.to_vec(), None)).collect();
+        let after: Vec<Indexed<'_>> = out
+            .members
+            .iter()
+            .map(|m| (&m.name[..], m.data.to_vec(), m.index_only.clone()))
+            .collect();
+        let (before, after) = (index_of(&before), index_of(&after));
+        for (n, m) in &before {
+            assert_eq!(
+                after.get(n),
+                Some(m),
+                "{order:?}: {}",
+                String::from_utf8_lossy(n)
+            );
+        }
+        // The first definer's moved names are aliases of the default.
+        let first = object(&out.members[0].data);
+        assert!(first.symbols.iter().any(|s| s.storage_class
+            == turbonop_coff::StorageClass::WEAK_EXTERNAL
+            && matches!(s.aux, Aux::WeakExternal(w) if w.search == turbonop_coff::weak_search::ALIAS)));
+    }
 }
 
 #[test]

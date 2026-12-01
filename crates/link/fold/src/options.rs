@@ -26,11 +26,15 @@ pub struct PchFile<'a> {
 /// Whether which members a link loads may change (`--pull`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pull {
-    /// A link gets the same code for each name as before, and no member with
-    /// side effects loads or stops loading: a group is folded only if every
-    /// definition of its symbols in the library is a unit with the same code
-    /// (COFF's environments may differ), and the member the index named for
-    /// them (its first definer) has no side effects.
+    /// A link gets the same code for each name as before, and loads the
+    /// same members: a group is folded only if every definition of its
+    /// symbols in the library is a unit with the same code (COFF's
+    /// environments may differ). On COFF, every member keeps each name it
+    /// gave up defined, as an alias, so the index sends every name to the
+    /// member it sent it to, and members with side effects fold too. ELF and
+    /// Mach-O have no aliases: a giver's names become references there, the
+    /// index sends them to the synthesized member, so the member the index
+    /// named for them (their first definer) must have no side effects.
     Preserve,
     /// Fold regardless.
     Relaxed,
@@ -86,10 +90,6 @@ pub enum Locals {
 #[derive(Clone, Copy, Debug)]
 pub struct Options<'a> {
     pub pull: Pull,
-    /// Under [`Pull::Preserve`], fold groups whose first copy's member has
-    /// side effects with the weak-external technique (COFF's). Off: it
-    /// isn't safe in link.exe (see `coff::rewrite`'s notes in the code).
-    pub weak_externals: bool,
     pub fold: Fold,
     pub locals: Locals,
     /// Shared CodeView types (`--precomp`, COFF's).
@@ -141,7 +141,6 @@ impl Options<'_> {
     /// named is.
     pub const DEFAULT: Options<'static> = Options {
         pull: Pull::Preserve,
-        weak_externals: false,
         fold: Fold::Identical,
         locals: Locals::Keep,
         precomp: Precomp::None,

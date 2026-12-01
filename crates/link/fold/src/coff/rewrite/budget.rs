@@ -215,14 +215,14 @@ fn members_of(p: &Pending) -> Vec<u32> {
 
 /// Whether a group may fold into a subset of its set.
 fn flexible(p: &Pending) -> bool {
-    !p.renamed && !p.differing && p.removed.first() == Some(&p.survivor)
+    !p.differing && p.removed.first() == Some(&p.survivor)
 }
 
 /// The estimated saving of one more copy of group `p` removed: its first
 /// copy's saving in its member, less what its member gains.
 fn weight(parsed: &[Parsed<'_>], p: &Pending) -> i64 {
     let (m, u) = p.removed[0];
-    let c = cost::copy(parsed, m, u, p.renamed);
+    let c = cost::copy(parsed, m, u);
     (c.saved_least - c.givers_most).max(0)
 }
 
@@ -466,9 +466,7 @@ pub(super) fn choose(
         }
         stats.estimate_after += weights[i] * (cand.key.members.len() as i64 - 1);
         p.synth = s;
-        out_synths[s]
-            .units
-            .push((p.survivor.0, p.survivor.1, p.renamed));
+        out_synths[s].units.push(p.survivor);
         out.push(p);
     }
     stats.chosen = out_synths.len() as u64;

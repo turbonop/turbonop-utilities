@@ -744,13 +744,13 @@ struct Building {
 /// Puts a synthesized member's table entries in: renumbers the tables its
 /// units brought, and makes its own tables for the entries of the givers'
 /// tables outside COMDATs that go with its units. `units` are the units
-/// placed (member, unit, renamed), `placed` is where each one's sections
+/// placed (member, unit), `placed` is where each one's sections
 /// and symbols went, and `outside` gives the symbol for a target outside a
 /// unit (the unit's position, the target), as relocations get one. Indices
 /// are written by [`finish`], once the symbol table is complete.
 pub(super) fn place<'d>(
     o: &mut Object<'d>,
-    units: &[(usize, usize, bool)],
+    units: &[(usize, usize)],
     parsed: &[Parsed<'d>],
     objects: super::Objects<'_, 'd>,
     placed: &[Placed],
@@ -759,7 +759,7 @@ pub(super) fn place<'d>(
     let mut fields = Fields::default();
     let mut building: Vec<Building> = Vec::new();
     let mut by_name: HashMap<Vec<u8>, usize> = HashMap::default();
-    for (k, &(m, u, _)) in units.iter().enumerate() {
+    for (k, &(m, u)) in units.iter().enumerate() {
         let object = objects.get(m);
         let facts = &parsed[m].facts;
         let unit = &facts.units[u];

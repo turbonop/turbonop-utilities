@@ -53,9 +53,9 @@ fn the_same_object_twice_folds_completely() {
     assert_eq!(c.saved[0].total(), expected);
     // Nothing reaches locals but the strong definitions, so keeping or
     // copying locals saves the same.
-    assert_eq!(c.saved[2].total(), expected);
+    assert_eq!(c.saved[1].total(), expected);
     // Select-any saves as much as identical when the copies are identical.
-    assert_eq!(c.saved[3].total(), c.saved[2].total());
+    assert_eq!(c.saved[2].total(), c.saved[1].total());
     // The types: nearly every record is shared.
     let t = &s.types;
     assert_eq!(t.members, 2);
@@ -65,7 +65,7 @@ fn the_same_object_twice_folds_completely() {
     assert_eq!(t.distinct_records, t.shared_records + 4 + ids, "{t:?}");
     assert!(t.unshareable_duplicate_bytes > 0);
     assert!(t.saved > 0 && t.after < t.bytes);
-    assert_eq!(s.saved, c.saved[1].total() + t.saved);
+    assert_eq!(s.saved, c.saved[0].total() + t.saved);
 }
 
 #[test]

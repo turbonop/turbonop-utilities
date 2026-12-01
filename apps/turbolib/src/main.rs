@@ -220,14 +220,13 @@ fn print_summary(s: &Summary) {
     println!(
         "COMDATs: {} units, {} names; {} names in more than one member ({} of them strong \
          definitions, never folded); {} names whose copies differ in one environment; \
-         {} units reach internal-linkage symbols; {} names' archive-index definer has side effects",
+         {} units reach internal-linkage symbols",
         c.units,
         c.names,
         c.duplicated_names,
         c.strong_duplicates,
         c.differing_names,
         c.reaching_locals,
-        c.pull_hazards
     );
     println!(
         "  COMDAT bytes: {} ({} of the libraries)",

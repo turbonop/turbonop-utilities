@@ -1501,9 +1501,9 @@ fn comdat_sections(library: &[u8], name: &[u8]) -> Vec<(String, usize)> {
 /// their members, in their places. cl's inline variables' dynamic
 /// initializers are `static` functions in COMDATs of their own, which the
 /// entries name, so they move only under `locals=copy` (clang-cl's are in
-/// the variable's COMDAT); and cl writes an `/INCLUDE` of each such
-/// variable, which gives its member side effects, so under `preserve`
-/// they stay even so.
+/// the variable's COMDAT). cl writes an `/INCLUDE` of each such
+/// variable, which gives its member side effects; under `preserve` they
+/// fold even so, the index unchanged.
 #[test]
 fn declared_sections_on_real_objects() {
     const DECLARED: &str = "--sections=.myinit$*:initializers,.myreg$*:data";
@@ -1561,14 +1561,13 @@ fn declared_sections_on_real_objects() {
                 init.iter()
                     .all(|(m, n)| !m.starts_with("turbolib") && *n == 1)
             );
-            // The registry's moved, but cl's unless copying locals, and
-            // under preserve.
+            // The registry's moved, but cl's unless copying locals.
             let reg = comdat_sections(&out, b".myreg$m");
             let moved = reg
                 .iter()
                 .filter(|(m, _)| m.starts_with("turbolib"))
                 .count();
-            let stays = compiler == "cl" && pull != "relaxed copy";
+            let stays = compiler == "cl" && locals == "keep";
             assert_eq!(
                 (moved, reg.len()),
                 if stays { (0, 2) } else { (1, 1) },

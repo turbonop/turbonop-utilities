@@ -42,7 +42,6 @@ fn main() {
             &inputs,
             Options {
                 pull: Pull::Preserve,
-                weak_externals: false,
                 min_saving,
                 max_members: Some(MaxMembers::Count(0)),
                 fold: Fold::Identical,

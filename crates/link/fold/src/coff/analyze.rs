@@ -6,9 +6,6 @@
 //!
 //! - `identical`: equal identities in one environment, leaving out units
 //!   that reach internal-linkage symbols (`--locals=keep`);
-//! - `identical, pull=preserve`: as `identical`, but a copy in the
-//!   archive index's first definer that has side effects stays where it
-//!   is, so the synthesized member holds a second copy;
 //! - `identical, locals=copy`: as `identical`, units reaching locals
 //!   included;
 //! - `select-any, locals=copy`: by the COMDAT's selection rule in one
@@ -42,9 +39,8 @@ impl Serialize for Bytes {
 }
 
 /// The folding modes the analyzer reports, in order.
-pub const MODES: [&str; 4] = [
+pub const MODES: [&str; 3] = [
     "identical",
-    "identical, pull=preserve",
     "identical, locals=copy",
     "select-any, locals=copy",
 ];
@@ -84,9 +80,6 @@ pub struct Comdats {
     /// one member: duplicate-symbol errors waiting for a link that loads
     /// both. Never folded.
     pub strong_duplicates: u64,
-    /// Names whose archive-index definer has side effects (so
-    /// `--pull=preserve` keeps a second copy).
-    pub pull_hazards: u64,
 }
 
 impl Comdats {
@@ -116,7 +109,6 @@ impl Comdats {
         }
         self.reaching_locals += o.reaching_locals;
         self.strong_duplicates += o.strong_duplicates;
-        self.pull_hazards += o.pull_hazards;
     }
 }
 
@@ -181,8 +173,7 @@ pub struct Summary {
     pub bytes: Bytes,
     pub comdats: Comdats,
     pub types: TypeSummary,
-    /// The conservative default's saving: `identical, pull=preserve` plus
-    /// shared types.
+    /// The conservative default's saving: `identical` plus shared types.
     pub saved: u64,
 }
 
@@ -287,7 +278,7 @@ pub fn library(
         ));
     }
     s.types = types(&facts);
-    s.saved = s.comdats.saved[1].total() + s.types.saved;
+    s.saved = s.comdats.saved[0].total() + s.types.saved;
     Library {
         path: path.to_owned(),
         summary: s,
@@ -361,15 +352,13 @@ fn group(copies: &[Copy<'_>], c: &mut Comdats) {
         return;
     }
     c.duplicated_names += 1;
-    let (_, first_member, first_unit) = copies[0];
+    let (_, _, first_unit) = copies[0];
     // A strong definition (`/Gy` puts every function in a COMDAT): its
     // copies are a duplicate-symbol error, which folding must keep.
     if first_unit.selection == ComdatSelection::NODUPLICATES {
         c.strong_duplicates += 1;
         return;
     }
-    let hazard = first_member.side_effects;
-    c.pull_hazards += u64::from(hazard);
 
     // Identical: by (environment, identity).
     let mut by_identity: Vec<(u64, u128, usize)> = copies
@@ -386,16 +375,9 @@ fn group(copies: &[Copy<'_>], c: &mut Comdats) {
             rest.add_all(&copies[i].2.bytes);
         }
         // locals=copy
-        c.saved[2].add_all(&rest);
+        c.saved[1].add_all(&rest);
         if !survivor.reaches_locals {
             c.saved[0].add_all(&rest);
-            // pull=preserve: the definer's copy stays, and the synthesized
-            // member needs one of its own.
-            let mut preserved = rest;
-            if hazard && run.iter().any(|&(_, _, i)| i == 0) {
-                preserved.sub_all(&first_unit.bytes);
-            }
-            c.saved[1].add_all(&preserved);
         }
     }
     for env_run in by_identity.chunk_by(|a, b| a.0 == b.0) {
@@ -433,7 +415,7 @@ fn group(copies: &[Copy<'_>], c: &mut Comdats) {
         };
         for &(_, _, i) in run {
             if i != keep {
-                c.saved[3].add_all(&copies[i].2.bytes);
+                c.saved[2].add_all(&copies[i].2.bytes);
             }
         }
     }

@@ -64,7 +64,14 @@
 //!   defaults fails: link.exe refuses two weak externals of one name with
 //!   different defaults (LNK1227).
 //!
-//! What it can't prove: anything about debug information (see
+//! - **Types** (under [`Depth::Full`](crate::Depth::Full)): each original
+//!   member whose type records changed (shared types) reads the same
+//!   through them: every `.debug$S` it keeps names the same records, by
+//!   structure, through whatever PCH object it names, as before (see
+//!   [`types`]). Its original may name a PCH object outside the library
+//!   (`--pch`), which [`verify_with`] is given.
+//!
+//! What it can't prove: anything else about debug information (see
 //! `compare-images`), and anything a linker does beyond loading members
 //! by the index and choosing among COMDAT copies, which the plan's spikes
 //! measured.
@@ -72,6 +79,7 @@
 pub mod index;
 pub mod member;
 pub mod pch;
+mod types;
 
 /// The default of the alias weak externals that keep moved symbols defined
 /// in their original members (as `turbonop_fold::coff::rewrite::alias_default`
@@ -212,10 +220,23 @@ fn open<'a>(data: &'a [u8], what: &str) -> Result<(Archive<'a>, Files<'a>), Stri
 /// Checks that `rewritten` is equivalent to `original` (see the module's
 /// documentation), reading every member on every core.
 pub fn verify(original: &[u8], rewritten: &[u8], options: &Options) -> Result<Report, String> {
+    verify_with(original, rewritten, options, &[])
+}
+
+/// [`verify`], with the PCH objects outside the library that folding was
+/// given (`--pch`): `pch_files`, each an object or an archive of them.
+/// Under [`Depth::Full`](crate::Depth::Full), the members whose types
+/// changed are read through them (see [`types`]).
+pub fn verify_with(
+    original: &[u8],
+    rewritten: &[u8],
+    options: &Options,
+    pch_files: &[&[u8]],
+) -> Result<Report, String> {
     let (oa, of) = open(original, "the original library")?;
     let o = Read(Library::read(&oa, of, reading(options)));
     let r = read_rewritten(rewritten, options)?;
-    Ok(compare(&o, &r, options))
+    Ok(compare_with(&o, &r, options, pch_files))
 }
 
 /// One member of a library laid out but not written: its name, its
@@ -295,7 +316,18 @@ pub fn read_rewritten<'a>(rewritten: &'a [u8], options: &Options) -> Result<Read
 /// Checks that `rewritten` is equivalent to `original` (both read with
 /// `options`).
 pub fn compare(original: &Read<'_>, rewritten: &Read<'_>, options: &Options) -> Report {
-    check(&original.0, &rewritten.0, options)
+    compare_with(original, rewritten, options, &[])
+}
+
+/// [`compare`], with the PCH objects outside the library (as for
+/// [`verify_with`]).
+pub fn compare_with(
+    original: &Read<'_>,
+    rewritten: &Read<'_>,
+    options: &Options,
+    pch_files: &[&[u8]],
+) -> Report {
+    check(&original.0, &rewritten.0, options, pch_files)
 }
 
 /// The pairing of the two libraries' members.
@@ -447,7 +479,7 @@ fn report_sorted(mut findings: Findings, report: &mut Report) {
     }
 }
 
-fn check(o: &Library<'_>, r: &Library<'_>, options: &Options) -> Report {
+fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]]) -> Report {
     let mut report = Report::new();
     if !options.contents() {
         report.unchecked(
@@ -803,6 +835,9 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options) -> Report {
     report.merge(b);
     check_pull(o, r, &p, options, &mut report);
     check_pch(r, &mut report);
+    if options.contents() {
+        types::check(o, r, &p, &types::objects_in(pch_files), &mut report);
+    }
     report
 }
 
@@ -1208,7 +1243,7 @@ fn check_member(
     }
     if oc.debug {
         rep.unchecked(
-            "debug sections (.debug$S, .debug$T) of original members (compare-images compares PDBs)",
+            "debug sections (.debug$S, .debug$T) of original members, but through their types where those changed (compare-images compares PDBs)",
             name,
         );
     }
@@ -1597,4 +1632,4 @@ fn check_pch(r: &Library<'_>, rep: &mut Report) {
 
 #[cfg(test)]
 #[path = "library_tests.rs"]
-mod tests;
+pub(crate) mod tests;

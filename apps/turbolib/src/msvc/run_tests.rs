@@ -1361,6 +1361,113 @@ fn the_size_guard_writes_the_unfolded_library_when_folding_would_grow_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `pch=<path>`: PCH objects outside the library, here an archive of them
+/// at a path with a colon, a comma, and spaces, given on the command line,
+/// in a response file, in `TURBOLIB_OPTIONS`, and relative to the current
+/// directory: the same library each time, smaller than without, and
+/// without the PCH objects in it. One that can't be read is a warning (an
+/// error under `strict`), and the library is what it is without it.
+#[test]
+fn pch_objects_outside_the_library() {
+    let dir = scratch("pch");
+    let objects = ["xa1.obj", "xa2.obj", "xa3.obj", "xb1.obj", "xb2.obj"];
+    for o in objects {
+        std::fs::copy(testdata(&format!("coff/fold/{o}")), dir.join(o)).unwrap();
+    }
+    let sub = dir.join("PCHs, all of them");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::copy(testdata("coff/fold/xpch.lib"), sub.join("p c h.lib")).unwrap();
+    let pch = sub.join("p c h.lib").display().to_string();
+    // (A colon too, where paths have drive letters.)
+    assert!(pch.contains(',') && pch.contains(' '));
+    assert!(!cfg!(windows) || pch.contains(':'));
+    let lib = |flavor: Flavor, out: &str, extra: &[String], env: &Env| -> Vec<u8> {
+        // (/Brepro: the members' dates would differ between runs; llvm-lib
+        // writes none.)
+        let mut a = w(&["/nologo", &format!("/OUT:{out}"), "/TURBOLIB:compact"]);
+        if flavor == Flavor::Lib {
+            a.push("/Brepro".into());
+        }
+        a.extend(objects.iter().map(ToString::to_string));
+        a.extend(extra.iter().cloned());
+        let o = run(flavor, &a, env);
+        assert_eq!(o.exit, 0, "{o:?}");
+        std::fs::read(dir.join(out)).unwrap()
+    };
+    let env = env_in(&dir);
+    let without = lib(Flavor::Lib, "without.lib", &[], &env);
+    let given = lib(
+        Flavor::Lib,
+        "given.lib",
+        &[format!("/TURBOLIB:pch={pch}")],
+        &env,
+    );
+    assert!(
+        given.len() < without.len(),
+        "{} {}",
+        given.len(),
+        without.len()
+    );
+    let archive = turbonop_archive::Archive::parse(&given).unwrap();
+    assert!(archive.files().all(|m| !m.name.starts_with(b"xpch")));
+    std::fs::write(dir.join("args.rsp"), format!("\"/TURBOLIB:pch={pch}\"\r\n")).unwrap();
+    assert_eq!(lib(Flavor::Lib, "rsp.lib", &w(&["@args.rsp"]), &env), given);
+    let mut from_env = env_in(&dir);
+    from_env.turbolib_options = Some(format!("--pch=\"{pch}\""));
+    assert_eq!(lib(Flavor::Lib, "env.lib", &[], &from_env), given);
+    assert_eq!(
+        lib(
+            Flavor::Lib,
+            "relative.lib",
+            &[format!(
+                "/TURBOLIB:pch=PCHs, all of them{}p c h.lib",
+                std::path::MAIN_SEPARATOR
+            )],
+            &env
+        ),
+        given
+    );
+    // Twice, and with a file of no use, the same.
+    assert_eq!(
+        lib(
+            Flavor::Lib,
+            "twice.lib",
+            &[
+                format!("/TURBOLIB:pch={pch}"),
+                "/TURBOLIB:pch=xa1.obj".into(),
+                format!("/turbolib:PCH={pch}"),
+            ],
+            &env
+        ),
+        given
+    );
+    // llvm-lib's personality takes it too.
+    let llvm_without = lib(Flavor::LlvmLib, "llvm-without.lib", &[], &env);
+    let llvm = lib(
+        Flavor::LlvmLib,
+        "llvm.lib",
+        &[format!("/turbolib:pch={pch}")],
+        &env,
+    );
+    assert!(llvm.len() < llvm_without.len());
+    // A path that can't be read.
+    let mut a = w(&[
+        "/nologo",
+        "/Brepro",
+        "/OUT:missing.lib",
+        "/TURBOLIB:compact",
+    ]);
+    a.extend(objects.iter().map(ToString::to_string));
+    a.push("/TURBOLIB:pch=no such.lib".into());
+    let o = run(Flavor::Lib, &a, &env);
+    assert_eq!(o.exit, 0, "{o:?}");
+    assert!(o.stdout.contains("pch=no such.lib can't be read"), "{o:?}");
+    assert_eq!(std::fs::read(dir.join("missing.lib")).unwrap(), without);
+    a.push("/TURBOLIB:strict".into());
+    let o = run(Flavor::Lib, &a, &env);
+    assert_ne!(o.exit, 0, "{o:?}");
+}
+
 /// The members of `library` holding a COMDAT section named `name`, by
 /// member name: (member, how many such sections).
 fn comdat_sections(library: &[u8], name: &[u8]) -> Vec<(String, usize)> {

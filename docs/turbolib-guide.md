@@ -87,6 +87,7 @@ for the less conservative modes.
 | `precomp=none\|library\|clustered[=n]` | `none` | `library` moves the type records two or more members share into one precompiled-types member, which the others refer to as `/Yu` objects refer to a PCH |
 | `min-saving=<bytes>` | `4096` | a synthesized member is made only if it saves at least this many bytes of the library, net: what it removes from the members that gave up copies, less everything it adds (its own bytes and headers, the records each giver gains, its index entries), counted so the saving is never overstated. The copies of one that would save less stay where they are. Each synthesized member a link loads is a module of the program's PDB, a stream of at least one 4 KiB block, so a smaller one costs every PDB more than it saves in the library. `0` makes every one, even one that makes the library larger |
 | `max-members=auto[,min=<bytes>][,cap=<p>%]`, `none` | `none` (`auto` under `compact`) | fewer synthesized members, each worth making: `auto` makes only those that save at least 256 KiB each, and no more than half as many as the library has members. `min=` changes the minimum (`64k`, `1m`), `cap=` the cap (`100%`, `none`). A group of copies whose own set of members gets no member folds into the member of a subset of that set (the others keep their copies) or doesn't fold; no link loads, defines, or keeps anything it didn't. On LLVM's Debug build `auto` keeps about two thirds of folding's saving with a thirtieth of the members (the plan's 2.9). `none`: one member for each set of members that share copies |
+| `pch=<path>` | none | an object, or a library of objects, holding PCH objects (`/Yc`) the library's `/Yu` members use but the library doesn't hold; repeatable. See [PCH objects in another library](#pch-objects-in-another-library) |
 | `size-guard=on\|off` | `on` | after folding, if the folded library wouldn't be smaller than the unfolded one, write the unfolded one (`lib.exe`'s library) instead. Nothing is printed (`stats` says so), and it isn't a failure, under `strict` too. `off` writes the folded library whatever its size. COFF and ELF; off by default for Mach-O, and on there under `compact`. The `ar`, `llvm-ar`, and `libtool` personalities take `--size-guard=` too, on the command line or in `TURBOLIB_OPTIONS` |
 | `verify=full\|links\|off` | `full` | after folding, check the written library against the unfolded one (`turbolib verify`'s checks, in the same process); if the check fails, write the unfolded library instead. `full` (also spelled `on`, or `verify` alone) is every check; `links` is lighter and proves less (see [Checking a library](#checking-a-library)); `off` checks nothing |
 | `strict` | off | a fold that fails is an error (`LNK1000`) and nothing is written, instead of the unfolded library: for testing turbolib, not for builds |
@@ -126,6 +127,81 @@ library is `lib.exe`'s, byte for byte apart from member dates: with
 `/Brepro`, byte for byte. This is tested on every change
 (`apps/turbolib/src/defaults.rs`, against archives the real tools made,
 and in CI against the runner's own `lib.exe` and GNU `ar`).
+
+## PCH objects in another library
+
+A build that precompiles headers often archives its PCH objects (the
+`/Yc` objects, which hold the PCH's types) apart from the libraries
+whose `/Yu` objects use them: all of them in one library of their own,
+say. turbolib can't share a `/Yu` member's types (`precomp`) without its
+PCH object's records, and can't fold the units of a member built with
+`/Yl-` (which doesn't name its PCH's symbol) at all, so by default those
+members keep everything. `pch=<path>` gives turbolib those PCH objects:
+
+    lib /OUT:x.lib <objects> /TURBOLIB:compact /TURBOLIB:pch=C:\build\pch\all-pchs.lib
+
+- **What it takes.** An object, or a library (archive) of objects, whose
+  members are searched. Repeat it for several; their order doesn't
+  matter, and a file given twice, or one holding nothing a member uses,
+  changes nothing. Only the PCH objects a member names are read past
+  their section headers.
+- **How a PCH object is matched.** As the linkers match a `/Yu` object
+  with its PCH: the signature in the member's `LF_PRECOMP` is the PCH
+  object's, and the member's type count ends where the PCH object's
+  records do (and the machine is the same). Two different PCH objects
+  with one signature are no one's. A PCH object the library holds
+  itself is used from there.
+- **What it does with one.** Under `precomp` (and so `compact`), its
+  users' types are shared with the rest of the library's, as if the PCH
+  object were in the library: the PCH's records they use go into the
+  library's precompiled-types member once. Without `precomp`, the units
+  of its `/Yl-` users fold, their synthesized members holding copies of
+  the PCH's records they use. **The PCH object itself is never added to
+  the library**, and members that name its symbol still do (a link still
+  loads it, as before).
+- **Only if it pays.** Before anything is written, each PCH object found
+  is weighed: what it costs (the bytes of its records the library's
+  precompiled-types member gains; without `precomp`, the bytes of the
+  records its users' units would copy) against what it saves (the bytes
+  its users' and the other members' types lose; and an estimate of what
+  folding gains, which is an upper bound). It is used only if it saves at
+  least `min-saving` bytes, net (4096 by default; at least 1 byte with
+  `min-saving=0`); otherwise its users are left as they are without
+  `pch=`. The size guard still applies to the whole library. `stats`
+  prints a line for each PCH object a member names:
+
+      turbolib: pch: signature 0x05ac5575, C:\build\pch\all-pchs.lib(xpch-a.obj): 3 user(s) (3 naming it, 0 /Yl-); its records 54684 bytes; cost 9780 bytes, saving 25212 bytes (0 of it folding's, estimated), net 15432; used: its users' types shared with the library's
+
+- **The path** is the rest of the option, as given: colons, commas, and
+  `=` are part of it. Quote it if it has spaces, as the command line or
+  the response file quotes any argument: `"/TURBOLIB:pch=C:\My PCHs\all.lib"`,
+  or in `TURBOLIB_OPTIONS`, `--pch="C:\My PCHs\all.lib"`. A relative path
+  is from the archiver's current directory. A file that can't be read is
+  a warning, and folding goes on without it (under `strict`, an error).
+- **The self-check** reads every member whose types changed through the
+  PCH objects, those given included (see
+  [Checking a library](#checking-a-library)).
+- **ELF and Mach-O** (`ar`, `llvm-ar`, `ranlib`, `libtool`): `--pch=<path>`
+  is accepted, on the command line, in a response file, and in
+  `TURBOLIB_OPTIONS`, and does nothing: it is CodeView's, as `precomp` is.
+
+**Buck2 must see the PCH library as an input of the archive action.**
+Buck2 tracks the artifacts that appear in an action's command line, and
+only those: it makes them available to the action (locally and on remote
+execution) and part of the action's cache key. So the PCH library (or
+object) has to be an artifact in the archiver's own arguments, on the
+command line or in the response file Buck2 writes from them, as the
+`/TURBOLIB:pch=` argument: not found through a directory the action
+searches, and not in `TURBOLIB_OPTIONS`, which Buck2 neither tracks nor
+passes to remote execution. Otherwise the action may run without the
+file (turbolib then warns and leaves those users as they are) or be
+served from the cache after the PCH library changed. How the archiver's
+arguments are added depends on the toolchain rules a build uses. As an
+illustration only (a sketch, not checked against any particular
+prelude): a rule that makes the archive action itself would put the PCH
+library's artifact into that argument, something like
+`cmd_args(pch_lib, format = "/TURBOLIB:pch={}")`, so that the command
+line holds the artifact, not a string of its path.
 
 ## Sections of your own
 
@@ -217,6 +293,7 @@ library before it replaces the output. To check one by hand:
 
     lib /OUT:plain.lib <the same inputs>                       (real lib.exe, or turbolib without options)
     turbolib verify plain.lib folded.lib                       (--check=links for the lighter check)
+    turbolib verify --pch=<path> plain.lib folded.lib          (with pch=: the same files, for the types check)
 
 It prints what it checked and any failure by category, and exits with 1
 if anything failed.
@@ -234,13 +311,19 @@ others accept the option in `TURBOLIB_OPTIONS` and have no self-check):
 | both archive indexes right; under `pull=preserve`, every name loads the member it loaded before | yes | yes | no |
 | each `/Z7` user of a precompiled-types member pairs with it as link.exe pairs them (path, signature, type count) | yes | yes | no |
 | the moved COMDAT is **identical** to the copy that stands for it (bytes, relocations, symbols) | yes | no: the same shape only (each section's name, characteristics, size, and the checksum its object records, which `links` doesn't compute) | no |
+| each member whose types changed (shared types) **reads the same through them**: every `.debug$S` it keeps names the same records, by structure, through its PCH objects (those of `pch=` too) | yes | no | no |
 | what each member keeps (its COMDATs, its sections outside them) is **unchanged byte for byte** | yes | no: the same shape only | no |
 
 So `links` still catches a missing or misplaced definition, a wrong
 index, a changed load order, and a broken precompiled-types reference,
 but not a copy (or a kept section) with other bytes of the same size and
-recorded checksum. Neither mode checks debug information beyond the
-precompiled-types pairing (`compare-images` compares PDBs). With
+recorded checksum. Beyond the precompiled-types pairing and, in `full`,
+the members whose types changed, neither checks debug information
+(`compare-images` compares PDBs). `links` reads no debug information, so
+it needs no PCH objects: sharing types leaves every member's references,
+the PCH objects' symbols included, as they were. A member whose types
+changed but whose original PCH object wasn't given (`turbolib verify`
+without `--pch`) is reported unchecked, not failed. With
 `locals=copy` or `merge`, `links` is `full` (those modes' units are keyed
 by content). `turbolib compare-images a.exe a.pdb b.exe b.pdb`
 compares two programs linked against the two libraries (functions, data,

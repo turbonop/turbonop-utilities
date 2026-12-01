@@ -651,9 +651,37 @@ fn build(
     // that goes wrong in it is caught, and the library is then written
     // unfolded (see `guard`).
     clock.lap("order");
+    // The PCH objects outside the library (pch=), mapped: of each, only
+    // what the members' PCH users name is read.
+    let mut pch_maps: Vec<(String, turbonop_mmap::Mmap)> = Vec::new();
+    if folding {
+        for p in &settings.pch {
+            match turbonop_mmap::Mmap::open(env.cwd.join(p)) {
+                Ok(m) => pch_maps.push((p.clone(), m)),
+                Err(e) if settings.strict => {
+                    let text = format!("turbolib: pch={p}: can't be read: {e}");
+                    return r.report(match flavor {
+                        Flavor::Lib => Diag::fatal(1000, text),
+                        Flavor::LlvmLib => Diag::llvm(Kind::Fatal, text),
+                    });
+                }
+                Err(e) => r.lines.push(format!(
+                    "turbolib: warning: pch={p} can't be read ({e}), so it isn't used"
+                )),
+            }
+        }
+    }
+    let pch_files: Vec<turbonop_fold::PchFile<'_>> = pch_maps
+        .iter()
+        .map(|(p, m)| turbonop_fold::PchFile {
+            path: p.as_bytes(),
+            data: m,
+        })
+        .collect();
+    let pch_datas: Vec<&[u8]> = pch_files.iter().map(|f| f.data).collect();
     let mut fell_back: Option<String> = None;
     let folded = if folding {
-        match crate::guard::catch(|| fold(&members, settings)) {
+        match crate::guard::catch(|| fold(&members, settings, &pch_files)) {
             Ok(f) => Some(f),
             Err(why) => {
                 fell_back = Some(why);
@@ -906,8 +934,8 @@ fn build(
             let written = written.map_err(Attempt::Io)?;
             if let Some((read, originals)) = read {
                 let read = read.map_err(Attempt::Unusable)?;
-                let times =
-                    self_check(&read, &written, &options, settings).map_err(Attempt::Unusable)?;
+                let times = self_check(&read, &written, &options, settings, &pch_datas)
+                    .map_err(Attempt::Unusable)?;
                 checked.set(Some((start.elapsed(), originals, times)));
             }
             Ok(Some(written))
@@ -1120,7 +1148,11 @@ enum Attempt<'d> {
 }
 
 /// Folds `members` as `settings` say.
-fn fold<'d>(members: &'d [Placed<'_>], settings: &Settings) -> rewrite::Output<'d> {
+fn fold<'d>(
+    members: &'d [Placed<'_>],
+    settings: &'d Settings,
+    pch_files: &'d [turbonop_fold::PchFile<'d>],
+) -> rewrite::Output<'d> {
     if settings.inject == Some(Inject::Panic) {
         // On worker threads, as a panic in folding would be.
         let items = [0u8; 64];
@@ -1169,6 +1201,7 @@ fn fold<'d>(members: &'d [Placed<'_>], settings: &Settings) -> rewrite::Output<'
                 },
                 Precomp::None => rewrite::Precomp::None,
             },
+            pch_files,
             sections: settings.sections(),
             unknown_sections: settings.stats || settings.diagnose,
             ..turbonop_fold::Options::DEFAULT
@@ -1416,6 +1449,7 @@ fn self_check(
     written: &output::Temp,
     options: &turbonop_verify::Options,
     settings: &Settings,
+    pch_files: &[&[u8]],
 ) -> Result<(std::time::Duration, std::time::Duration), String> {
     use turbonop_verify::coff::library as v;
     let start = std::time::Instant::now();
@@ -1423,7 +1457,7 @@ fn self_check(
         .map_err(|e| format!("the folded library can't be read back: {e}"))?;
     let rewritten = v::read_rewritten(&map, options)?;
     let read = start.elapsed();
-    let report = v::compare(original, &rewritten, options);
+    let report = v::compare_with(original, &rewritten, options, pch_files);
     let compared = start.elapsed() - read;
     if settings.inject == Some(Inject::Verify) {
         return Err("the self-check failed: injected failure".into());
@@ -1634,6 +1668,42 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
                 model(&c.library),
                 model(&c.none),
                 tried.join("; ")
+            ));
+        }
+    }
+    let x = &r.external;
+    if x.files > 0 {
+        out.push(format!(
+            "turbolib: pch: {} file(s), {} object(s) in them; {} PCH object(s) a member names, {} used",
+            x.files,
+            x.objects,
+            x.pchs.len(),
+            x.pchs.iter().filter(|p| p.decision.used()).count()
+        ));
+        for f in &x.unreadable {
+            out.push(format!(
+                "turbolib: pch: {}: neither an object nor a library",
+                text(f)
+            ));
+        }
+        for p in &x.pchs {
+            out.push(format!(
+                "turbolib: pch: signature {:#010x}, {}{}: {} user(s) ({} naming it, {} /Yl-); its records {} bytes; cost {} bytes, saving {} bytes ({} of it folding's, estimated), net {}; {}",
+                p.signature,
+                text(&p.file),
+                p.member
+                    .as_ref()
+                    .map(|m| format!("({})", text(m)))
+                    .unwrap_or_default(),
+                p.named_users + p.unnamed_users,
+                p.named_users,
+                p.unnamed_users,
+                p.bytes,
+                p.cost,
+                p.saving,
+                p.fold_saving,
+                p.net(),
+                p.decision.describe()
             ));
         }
     }

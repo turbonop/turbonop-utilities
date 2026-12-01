@@ -1171,6 +1171,23 @@ fn pch(
     }
 }
 
+/// What a plan's types come to ([`Plan::types_size`]): the
+/// precompiled-types members', and the library's members' `.debug$T`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TypesSize {
+    pub pchs: u64,
+    pub members: u64,
+}
+
+impl TypesSize {
+    pub(super) fn total(self) -> u64 {
+        self.pchs + self.members
+    }
+}
+
+/// An archive member's header.
+const ARCHIVE_HEADER: u64 = 60;
+
 /// What sharing changes in one member: new contents for some of its
 /// sections (by their numbers in the member as read), and the PCH symbol
 /// it refers to.
@@ -1343,6 +1360,90 @@ impl Plan {
         })
     }
 
+    /// What [`edit`](Self::edit) would make member `m`'s `.debug$T`, in
+    /// bytes, if it would change it: its `LF_PRECOMP` and the records it
+    /// keeps.
+    fn edited_size(&self, parsed: &[Parsed<'_>], m: usize) -> Option<u64> {
+        let mem = &self.members[m];
+        if mem.role != Role::Sharer {
+            return None;
+        }
+        let p = &parsed[m];
+        let pch = self.pch(mem.group?)?;
+        let (data, _, offsets) = records(p)?;
+        let mut size = 4 + 2 + pch.precomp.len() as u64;
+        let mut any = false;
+        if let Some(s) = p.debug.pch {
+            let sm = &self.members[s];
+            for &j in &mem.reached {
+                let shared = (sm.flags[j as usize] & SHAREABLE != 0)
+                    .then(|| self.lookup.get(pch.group, sm.hashes[j as usize]))
+                    .flatten();
+                match shared {
+                    Some(_) => any = true,
+                    None => size += debug::record(parsed, s, FIRST + j).len() as u64,
+                }
+            }
+        }
+        for (i, &at) in offsets.iter().enumerate() {
+            let f = mem.flags[i];
+            let shared = (f & SHAREABLE != 0 && f & BUILD == 0)
+                .then(|| self.lookup.get(pch.group, mem.hashes[i]))
+                .flatten();
+            match shared {
+                Some(_) => any = true,
+                None => {
+                    let at = at as usize;
+                    size += 2 + u64::from(u16::from_le_bytes([data[at], data[at + 1]]));
+                }
+            }
+        }
+        any.then_some(size)
+    }
+
+    /// What the library's types come to under this plan, before anything
+    /// is written (for weighing a PCH object outside the library: see
+    /// [`super::external`]): the precompiled-types members (their bytes,
+    /// archive headers, names, and index entries), and the `.debug$T` of
+    /// the first `library` members, each as [`edit`](Self::edit) would
+    /// leave it (with the symbol a member that shares refers to).
+    pub(super) fn types_size(&self, parsed: &[Parsed<'_>], library: usize) -> TypesSize {
+        let members: u64 = turbonop_par::map_range(library, 64, |m| {
+            let before = match parsed[m].debug.types {
+                Types::Records { .. } if parsed[m].is_object => parsed[m].types.len() as u64,
+                _ => 0,
+            };
+            let symbol = self.members[m]
+                .group
+                .and_then(|g| self.pch(g))
+                .map_or(0, |p| p.symbol.len() as u64);
+            match self.edited_size(parsed, m) {
+                Some(after) if after < before => after + 18 + symbol + 1,
+                _ => before,
+            }
+        })
+        .into_iter()
+        .sum();
+        let mut seen: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
+        let pchs = self
+            .pchs
+            .iter()
+            .filter(|p| seen.insert(&p.name))
+            .map(|p| {
+                let symbol = p.symbol.len() as u64 + 1;
+                Plan::member(p).bytes.len() as u64
+                    + ARCHIVE_HEADER
+                    + p.name.len() as u64
+                    + 1
+                    + 3 * symbol
+                    + 4
+                    + 6
+                    + 2
+            })
+            .sum();
+        TypesSize { pchs, members }
+    }
+
     /// The precompiled-types member `pch`: `.debug$S` with its `S_OBJNAME`,
     /// `.debug$P` with the records and `LF_ENDPRECOMP`, and the symbol.
     pub(super) fn member(pch: &Pch) -> Skeleton<'static> {
@@ -1387,6 +1488,39 @@ impl Plan {
         o.write_skeleton(usize::MAX)
             .expect("a precompiled-types member fits its format")
     }
+}
+
+/// The bytes of the records of PCH object `pch` (among `parsed`) that the
+/// `.debug$S` of `users` name ([`Scan`]'s reach), with what those name in
+/// turn: what a synthesized member holding all their units would copy of
+/// it, at most.
+pub(super) fn reached_bytes(parsed: &[Parsed<'_>], pch: usize, users: &[usize]) -> u64 {
+    let source = hash_member(parsed, pch, Role::Source, None);
+    let n = source.hashes.len();
+    let mut reach = vec![false; n];
+    for &m in users {
+        for &j in &parsed[m].scan.reach {
+            if let Some(r) = reach.get_mut(j as usize) {
+                *r = true;
+            }
+        }
+    }
+    for j in (0..n).rev() {
+        if !reach[j] {
+            continue;
+        }
+        let (a, b) = (
+            source.child_starts[j] as usize,
+            source.child_starts[j + 1] as usize,
+        );
+        for &c in &source.children[a..b] {
+            reach[c as usize] = true;
+        }
+    }
+    (0..n)
+        .filter(|&j| reach[j])
+        .map(|j| debug::record(parsed, pch, FIRST + j as u32).len() as u64)
+        .sum()
 }
 
 /// A member's index `v`'s new number: built-in types stay; its own records
@@ -1436,4 +1570,4 @@ fn push(o: &mut Object<'_>, name: &[u8], characteristics: u32, data: Vec<u8>) ->
 
 #[cfg(test)]
 #[path = "precomp_tests.rs"]
-mod tests;
+pub(crate) mod tests;

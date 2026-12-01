@@ -492,3 +492,47 @@ fn thin() {
         }
     }
 }
+
+/// `--pch=<path>` (COFF's) is taken by every personality, and changes
+/// nothing for their archives: from the command line, a response file,
+/// and `TURBOLIB_OPTIONS`.
+#[test]
+fn pch_is_taken_and_changes_nothing() {
+    for tool in ["ar", "llvm-ar", "ranlib", "llvm-ranlib"] {
+        let d = Dir::new(&format!("pch-{tool}"));
+        abc(&d, if tool.ends_with("ranlib") { "ar" } else { tool });
+        let want = d.read("t.a");
+        // (Quoted: response files split words at spaces.)
+        d.write("rsp", br#""--pch=C:/My PCHs,1/p.lib""#);
+        let runs: [&[&str]; 2] = if tool.ends_with("ranlib") {
+            [&[r"--pch=C:\My PCHs,1\p.lib", "t.a"], &["@rsp", "t.a"]]
+        } else {
+            [
+                &[r"--pch=C:\My PCHs,1\p.lib", "qc", "u.a", "a", "b", "c"],
+                &["@rsp", "qc", "v.a", "a", "b", "c"],
+            ]
+        };
+        for args in runs {
+            if tool == "llvm-ranlib" && args[0] == "@rsp" {
+                // (llvm-ranlib reads no response files.)
+                continue;
+            }
+            let o = d.run(tool, args);
+            assert_eq!(o.exit, 0, "{tool} {args:?}: {}", o.stderr);
+        }
+        if !tool.ends_with("ranlib") {
+            assert_eq!(d.read("u.a"), want, "{tool}");
+            assert_eq!(d.read("v.a"), want, "{tool}");
+        }
+        let mut env = d.env(None);
+        env.turbolib_options = Some(r#"--compact --pch="C:\My PCHs,1\p.lib""#.into());
+        let f = flavor(tool).unwrap();
+        let args: Vec<String> = if tool.ends_with("ranlib") {
+            vec!["t.a".into()]
+        } else {
+            ["qc", "w.a", "a", "b", "c"].map(String::from).to_vec()
+        };
+        let o = run(f, tool, &args, &env);
+        assert_eq!(o.exit, 0, "{tool}: {}", o.stderr);
+    }
+}

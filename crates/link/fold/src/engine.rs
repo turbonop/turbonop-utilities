@@ -24,7 +24,7 @@ pub trait Engine {
 
     /// Folds the library `inputs` as `options` say (each engine reads what
     /// applies to its format: see [`Options`]).
-    fn fold<'a>(inputs: &[Input<'a>], options: &Options<'_>) -> Self::Folded<'a>;
+    fn fold<'a>(inputs: &[Input<'a>], options: &Options<'a>) -> Self::Folded<'a>;
 }
 
 /// COFF's engine ([`crate::coff::rewrite`]): `lib.exe`'s libraries.
@@ -44,7 +44,7 @@ pub struct MachO;
 impl Engine for Coff {
     type Folded<'a> = crate::coff::rewrite::Output<'a>;
 
-    fn fold<'a>(inputs: &[Input<'a>], options: &Options<'_>) -> Self::Folded<'a> {
+    fn fold<'a>(inputs: &[Input<'a>], options: &Options<'a>) -> Self::Folded<'a> {
         crate::coff::rewrite::rewrite(inputs, *options)
     }
 }
@@ -52,7 +52,7 @@ impl Engine for Coff {
 impl Engine for Elf {
     type Folded<'a> = (Vec<crate::elf::Output>, crate::elf::Report);
 
-    fn fold<'a>(inputs: &[Input<'a>], options: &Options<'_>) -> Self::Folded<'a> {
+    fn fold<'a>(inputs: &[Input<'a>], options: &Options<'a>) -> Self::Folded<'a> {
         crate::elf::fold_parts(inputs, options, &|_, _| None)
     }
 }
@@ -60,12 +60,12 @@ impl Engine for Elf {
 impl Engine for MachO {
     type Folded<'a> = (Vec<crate::macho::Output>, crate::macho::Report);
 
-    fn fold<'a>(inputs: &[Input<'a>], options: &Options<'_>) -> Self::Folded<'a> {
+    fn fold<'a>(inputs: &[Input<'a>], options: &Options<'a>) -> Self::Folded<'a> {
         crate::macho::fold(inputs, options)
     }
 }
 
 /// Folds the library `inputs` with format `E`'s engine.
-pub fn fold<'a, E: Engine>(inputs: &[Input<'a>], options: &Options<'_>) -> E::Folded<'a> {
+pub fn fold<'a, E: Engine>(inputs: &[Input<'a>], options: &Options<'a>) -> E::Folded<'a> {
     E::fold(inputs, options)
 }

@@ -48,6 +48,7 @@
 pub mod budget;
 mod cost;
 pub mod debug;
+pub mod external;
 pub mod locals;
 pub mod precomp;
 pub mod tables;
@@ -334,6 +335,8 @@ pub struct Report {
     pub odr: Vec<OdrFinding>,
     /// What `--max-members` chose ([`budget`]).
     pub budget: Option<budget::Stats>,
+    /// The PCH objects outside the library (`--pch`, [`external`]).
+    pub external: external::ExternalReport,
     /// Under [`Options::unknown_sections`](crate::Options::unknown_sections):
     /// each section name that kept members from folding, most bytes first.
     pub unknown_sections: Vec<UnknownSections>,
@@ -550,7 +553,9 @@ impl<'s> Needs<'s> {
                 structural: options.odr,
                 sections: options.sections,
             },
-            precomp: !matches!(options.precomp, Precomp::None),
+            // (With PCH objects outside the library, what their users'
+            // .debug$S reach of them, for weighing them.)
+            precomp: !matches!(options.precomp, Precomp::None) || !options.pch_files.is_empty(),
             clustered: matches!(options.precomp, Precomp::Clustered { .. }),
             references: matches!(options.fold, Fold::SelectAny(_))
                 && options.pull == Pull::Preserve,
@@ -972,7 +977,7 @@ struct LocalCopy {
 /// Rewrites `inputs` (a library's members, in archive order). The output is
 /// the synthesized members, then the members in the same order, rewritten
 /// where they gave up copies.
-pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
+pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     let mut clock = std::time::Instant::now();
     let mut times = [std::time::Duration::ZERO; 5];
     let mut lap = |k: usize| {
@@ -989,9 +994,75 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
         |m| inputs[m].data.len() as u64,
         |m| parse(&inputs[m], needs),
     );
-    // PCH users' PCH objects (their units' types are there).
-    let library = !matches!(options.precomp, Precomp::None);
-    debug::resolve(&mut parsed, library);
+    // PCH objects outside the library (--pch), after its members: those
+    // users take (see `external`).
+    let library = inputs.len();
+    let mut outside =
+        (!options.pch_files.is_empty()).then(|| external::read(options.pch_files, &parsed));
+    let found: Vec<Option<usize>>;
+    if let Some(read) = &mut outside {
+        parsed.append(&mut read.parsed);
+        let first = debug::find_pchs(&parsed, library, &read.ambiguous);
+        // Only those some user takes stay.
+        let taken: Vec<bool> = (library..parsed.len())
+            .map(|e| first.contains(&Some(e)))
+            .collect();
+        if taken.iter().any(|t| !t) {
+            let mut k = 0;
+            parsed.retain(|_| {
+                k += 1;
+                k <= library || taken[k - 1 - library]
+            });
+            let mut k = 0;
+            read.entries.retain(|e| {
+                k += 1;
+                if !taken[k - 1] {
+                    read.report.pchs.push(e.clone());
+                }
+                taken[k - 1]
+            });
+        }
+        found = debug::find_pchs(&parsed, library, &read.ambiguous);
+    } else {
+        found = debug::find_pchs(&parsed, library, &turbonop_hash::Set::default());
+    }
+    let defs: Vec<Vec<Cow<'a, [u8]>>> = parsed
+        .iter_mut()
+        .map(|p| std::mem::take(&mut p.definitions))
+        .collect();
+    let clustering = match options.precomp {
+        Precomp::Clustered { max, weight, .. } => Some(precomp::Clustering {
+            tries: Precomp::tries(max),
+            weight,
+            definitions: &defs,
+        }),
+        _ => None,
+    };
+    // PCH users' PCH objects (their units' types are there): the
+    // library's, and those outside it worth using.
+    let absorbing = !matches!(options.precomp, Precomp::None);
+    let mut external_report = external::ExternalReport::default();
+    let take: Vec<bool> = match &mut outside {
+        Some(read) if parsed.len() > library => external::choose(
+            &mut parsed,
+            library,
+            &found,
+            &options,
+            clustering.as_ref(),
+            &mut read.entries,
+        ),
+        _ => Vec::new(),
+    };
+    if let Some(read) = outside {
+        external_report = read.report;
+        external_report.pchs.extend(read.entries);
+        external_report.pchs.sort_by(|a, b| {
+            (a.signature, &a.file, &a.member).cmp(&(b.signature, &b.file, &b.member))
+        });
+    }
+    debug::resolve(&mut parsed, absorbing, library, &found, &|e| {
+        take.get(e - library).copied().unwrap_or(false)
+    });
     if mode.copy_locals {
         // A unit that reaches a local unit whose debug information can't be
         // carried doesn't fold.
@@ -1002,9 +1073,10 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
     let mut report = Report {
         members: inputs.len() as u64,
         bytes_in: inputs.iter().map(|i| i.data.len() as u64).sum(),
+        external: external_report,
         ..Default::default()
     };
-    for p in &parsed {
+    for p in &parsed[..library] {
         if let Some(why) = p.passed {
             *report.passed_through.entry(why).or_default() += 1;
         }
@@ -1015,10 +1087,6 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
     }
 
     lap(0);
-    let defs: Vec<Vec<Cow<'a, [u8]>>> = parsed
-        .iter_mut()
-        .map(|p| std::mem::take(&mut p.definitions))
-        .collect();
     // The shared types, while the definers are found (on one thread).
     let types_clock = std::time::Instant::now();
     let (plan, (first_definer, one_code, one_key)) = turbonop_par::join(
@@ -1027,17 +1095,10 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
                 precomp::plan(&parsed, min.max(1), None),
                 types_clock.elapsed(),
             )),
-            Precomp::Clustered { min, max, weight } => {
-                let c = precomp::Clustering {
-                    tries: Precomp::tries(max),
-                    weight,
-                    definitions: &defs,
-                };
-                Some((
-                    precomp::plan(&parsed, min.max(2), Some(&c)),
-                    types_clock.elapsed(),
-                ))
-            }
+            Precomp::Clustered { min, .. } => Some((
+                precomp::plan(&parsed, min.max(2), clustering.as_ref()),
+                types_clock.elapsed(),
+            )),
             Precomp::None => None,
         },
         || definers(&parsed, &defs, matches!(options.fold, Fold::SelectAny(_))),
@@ -1123,6 +1184,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
     } = d;
     // What deciding needed, let go before the members are made.
     drop((first_definer, one_code, one_key, groups, copies, named));
+    drop(clustering);
     drop(defs);
     // --max-members: the members chosen, the groups in them (some
     // partially), and the groups none fits, unfolded.
@@ -1308,7 +1370,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
     // refer to go too (their copies are in the synthesized members).
     if options.locals != Locals::Keep {
         let absorbed: Vec<Vec<usize>> =
-            turbonop_par::map_range(parsed.len(), 16, |m| absorb(&parsed[m].facts, &same[m]));
+            turbonop_par::map_range(library, 16, |m| absorb(&parsed[m].facts, &same[m]));
         for (m, list) in absorbed.into_iter().enumerate() {
             report.locals.absorbed += list.len() as u64;
             for v in list {
@@ -1397,7 +1459,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
             sizes,
         )
     };
-    let rewrites: Vec<bool> = turbonop_par::map_range(parsed.len(), 64, |m| {
+    let rewrites: Vec<bool> = turbonop_par::map_range(library, 64, |m| {
         !removals[m].is_empty()
             || plan.as_ref().is_some_and(|p| p.may_edit(m))
             || (parsed[m].is_object
@@ -2017,7 +2079,7 @@ pub struct Output<'a> {
 /// (Tests) [`rewrite`], with each member's bytes gathered, holes and all,
 /// so that tests read the members as files.
 #[cfg(test)]
-pub(crate) fn gathered<'a>(inputs: &[Input<'a>], options: Options) -> Output<'a> {
+pub(crate) fn gathered<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     let mut out = rewrite(inputs, options);
     for m in &mut out.members {
         if !m.holes.is_empty() {
@@ -2333,7 +2395,8 @@ fn one_at_a_time_members<'a>(
         }
     }
     let mut work: Vec<(usize, Option<Vec<usize>>, u64)> = Vec::new();
-    for m in 0..parsed.len() {
+    // (The members: not the PCH objects outside the library after them.)
+    for m in 0..inputs.len() {
         let mut chunk = Vec::new();
         let mut bytes = 0;
         for &n in &home[m] {
@@ -2416,7 +2479,7 @@ fn one_at_a_time_members<'a>(
             }
         },
     );
-    let mut members: Vec<Option<Rewritten<'a>>> = (0..parsed.len()).map(|_| None).collect();
+    let mut members: Vec<Option<Rewritten<'a>>> = (0..inputs.len()).map(|_| None).collect();
     let mut made: Vec<Option<OutputMember<'a>>> = (0..synths.len()).map(|_| None).collect();
     for ((m, job, _), out) in work.iter().zip(done) {
         match (job, out) {

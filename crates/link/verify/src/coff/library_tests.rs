@@ -48,7 +48,10 @@ fn first_definers(members: &[(Vec<u8>, Vec<u8>)]) -> Vec<(Vec<u8>, usize)> {
 /// (from `index`, as (name, member number), or else
 /// [`first_definers`]), the long names, and the members. A `/GL`
 /// member's names come from the fixture's own index.
-fn archive(members: &[(Vec<u8>, Vec<u8>)], index: Option<Vec<(Vec<u8>, usize)>>) -> Vec<u8> {
+pub(crate) fn archive(
+    members: &[(Vec<u8>, Vec<u8>)],
+    index: Option<Vec<(Vec<u8>, usize)>>,
+) -> Vec<u8> {
     let index = index.unwrap_or_else(|| {
         let mut index = first_definers(members);
         if let Some(gl) = members.iter().position(|(n, _)| n == b"gl.obj") {
@@ -148,7 +151,7 @@ fn verify_with(original: &[u8], rewritten: &[u8], pull: Pull) -> Report {
 }
 
 /// Asserts that the report fails exactly the categories `want`.
-fn fails(report: &Report, want: &[&str]) {
+pub(crate) fn fails(report: &Report, want: &[&str]) {
     let got: Vec<&str> = report
         .findings()
         .filter(|(s, _, _)| *s == crate::report::Severity::Failure)

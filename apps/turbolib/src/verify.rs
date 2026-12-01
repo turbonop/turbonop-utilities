@@ -43,6 +43,11 @@ options:
                    identical to the copy kept, nor that what each member
                    keeps is unchanged byte for byte (COFF libraries only;
                    with --locals=copy or merge, the check is full)
+  --pch=<path>     a PCH object outside the library, or a library of them,
+                   that folding was given (pch=): with --check=full, the
+                   members whose types changed are read through their PCH
+                   objects, and those outside the library are among these
+                   (repeatable; COFF libraries only)
   --sections=<pattern>:<kind>[,...]
                    the sections folding was told of (sections=): COFF
                    members' sections declared initializers are side
@@ -88,6 +93,8 @@ struct Common {
     options: Options<'static>,
     sections: Vec<turbonop_fold::SectionDeclaration>,
     paths: Vec<String>,
+    /// `--pch=<path>` (verify's).
+    pch: Vec<String>,
 }
 
 impl Common {
@@ -106,6 +113,7 @@ fn parse(args: &[String], pull: bool) -> Result<Common, String> {
         options: Options::default(),
         sections: Vec::new(),
         paths: Vec::new(),
+        pch: Vec::new(),
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -134,6 +142,9 @@ fn parse(args: &[String], pull: bool) -> Result<Common, String> {
             "--locals=copy" | "--locals=merge" if pull => c.options.locals = true,
             "--check=full" if pull => c.options.depth = Depth::Full,
             "--check=links" if pull => c.options.depth = Depth::Links,
+            s if pull && s.starts_with("--pch=") && s.len() > "--pch=".len() => {
+                c.pch.push(s["--pch=".len()..].to_string());
+            }
             s if pull && s.starts_with("--sections=") => {
                 let text = &s["--sections=".len()..];
                 c.sections
@@ -186,7 +197,10 @@ pub fn verify(args: &[String]) -> ExitCode {
             }
             return turbonop_verify::macho::library::verify(&a, &b, &c.options());
         }
-        turbonop_verify::coff::library::verify(&a, &b, &c.options())
+        let pchs: Vec<turbonop_mmap::Mmap> =
+            c.pch.iter().map(|p| map(p)).collect::<Result<_, _>>()?;
+        let pchs: Vec<&[u8]> = pchs.iter().map(|m| &m[..]).collect();
+        turbonop_verify::coff::library::verify_with(&a, &b, &c.options(), &pchs)
     };
     finish(run(), c.stats, start)
 }

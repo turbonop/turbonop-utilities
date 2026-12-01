@@ -102,6 +102,7 @@ const OPTIONS: &[&str] = &[
     "diagnose",
     "stats",
     "size-guard",
+    "pch",
     "sections",
 ];
 
@@ -1179,6 +1180,7 @@ mod tests {
             "4",
             "-j2",
             "--thin",
+            r"--pch=C:\My Dir\p,1.lib",
             "--sections=.MyInit$*:initializers",
             "--",
             "--stats",
@@ -1189,6 +1191,7 @@ mod tests {
                 "fold=identical",
                 "threads=4",
                 "threads=2",
+                r"pch=C:\My Dir\p,1.lib",
                 "sections=.MyInit$*:initializers"
             ]
         );

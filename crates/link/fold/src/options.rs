@@ -14,6 +14,15 @@ pub struct Input<'a> {
     pub data: &'a [u8],
 }
 
+/// A file of PCH objects outside the library (`--pch`, COFF's): a COFF
+/// object, or an archive whose members are searched. Its `path` is what
+/// reports name it by.
+#[derive(Clone, Copy, Debug)]
+pub struct PchFile<'a> {
+    pub path: &'a [u8],
+    pub data: &'a [u8],
+}
+
 /// Whether which members a link loads may change (`--pull`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pull {
@@ -72,8 +81,8 @@ pub enum Locals {
 /// - ELF ([`crate::elf`]) and Mach-O ([`crate::macho`]): `pull`, and Mach-O
 ///   `salt` and `debug_types`. They fold identical copies whatever `fold`
 ///   says, keep units that reach locals whatever `locals` says (turbolib
-///   refuses the others for them), and have no CodeView (`precomp`), no
-///   ODR report, and no member budget.
+///   refuses the others for them), and have no CodeView (`precomp`,
+///   `pch_files`), no ODR report, and no member budget.
 #[derive(Clone, Copy, Debug)]
 pub struct Options<'a> {
     pub pull: Pull,
@@ -108,6 +117,11 @@ pub struct Options<'a> {
     /// How a synthesized member describes the classes its moved code names
     /// (`--debug-types`, Mach-O's).
     pub debug_types: DebugTypes,
+    /// PCH objects outside the library (`--pch`, COFF's): the PCH objects
+    /// of members whose `/Yc` object the library doesn't hold (see
+    /// [`crate::coff::rewrite::external`]). Their order doesn't matter,
+    /// and none is ever written to the library.
+    pub pch_files: &'a [PchFile<'a>],
     /// The sections the user declared (`--sections`): what sections
     /// turbolib has no rule for hold, so that their members can fold
     /// ([`crate::sections`]). Each format reads them where it has such
@@ -136,6 +150,7 @@ impl Options<'_> {
         max_members: None,
         salt: b"",
         debug_types: DebugTypes::Complete,
+        pch_files: &[],
         sections: Sections::NONE,
         unknown_sections: false,
     };

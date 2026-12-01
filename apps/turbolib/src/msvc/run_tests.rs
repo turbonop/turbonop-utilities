@@ -1658,3 +1658,49 @@ fn preserve_folds_a_definer_with_initializers_and_keeps_the_index() {
     .unwrap();
     assert!(report.passed(), "{}", report.text());
 }
+
+/// clang-cl's `??_E` (a weak alias of `??_G`) in three members
+/// (testdata/turbolib/defaults: `lib.exe` sends it to the last): folded
+/// under `preserve`, every name, `??_E` too, stays sent where `lib.exe`'s
+/// index sent it, and the fold verifies.
+#[test]
+fn folding_keeps_the_entries_of_aliases_in_several_members() {
+    let dir = scratch("aliases");
+    std::fs::copy(
+        testdata("turbolib/defaults/coff/lib-aliases.lib"),
+        dir.join("in.lib"),
+    )
+    .unwrap();
+    let original = std::fs::read(dir.join("in.lib")).unwrap();
+    let before = index_members(&original);
+    let alias = &b"??_E?$Box@H@@UEAAPEAXI@Z"[..];
+    assert_eq!(before[alias], "d.obj", "the last of f, e, d");
+    let env = Env {
+        turbolib_options: Some("--fold=identical --strict --stats".into()),
+        ..env_in(&dir)
+    };
+    let o = run(
+        Flavor::Lib,
+        &w(&["/nologo", "/out:out.lib", "in.lib"]),
+        &env,
+    );
+    assert_eq!(o.exit, 0, "{o:?}");
+    assert!(!o.stdout.contains(" 0 groups folded"), "{o:?}");
+    let out = std::fs::read(dir.join("out.lib")).unwrap();
+    let after = index_members(&out);
+    for (name, member) in &before {
+        assert_eq!(
+            after.get(name),
+            Some(member),
+            "{}",
+            String::from_utf8_lossy(name)
+        );
+    }
+    let report = turbonop_verify::coff::library::verify(
+        &original,
+        &out,
+        &turbonop_verify::Options::default(),
+    )
+    .unwrap();
+    assert!(report.passed(), "{}", report.text());
+}

@@ -4230,7 +4230,7 @@ Synthesized members are indexed for their anchors alone (under
 - **Archived again by `lib.exe`, the index changes.** `lib.exe` lets a
   later member's definition take an alias's index entry (measured: an
   alias then a definition, COMDAT or not, sends the name to the
-  definition; see `tools/turbolib/aliases` once that lands). So
+  definition; see `tools/turbolib/aliases`). So
   `lib.exe` combining a folded library with anything else sends each
   moved name to the synthesized member that defines it (on
   `testdata/turbolib/preserve` folded, then archived with one more

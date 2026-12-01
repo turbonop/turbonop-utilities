@@ -112,15 +112,18 @@ jobs:
       - run: cargo fetch
       - run: cargo xtask test --target x86_64-unknown-linux-musl
 
-  # The fuzzer: its self-test (each kind of failure caught), then two
-  # minutes over every target (blind; the nightly run is guided).
+  # The fuzzer: its self-test (each kind of failure caught), then three
+  # batches of every target, blind, with a fixed seed: the same inputs each
+  # run, so that it fails on what a change does, not on a bug it happened
+  # upon (the nightly run, guided, with a seed of its own, looks further).
+  # (-seconds: a cap, should the runner be slow.)
   fuzz-smoke:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo build --release -p turbonop-fuzz
       - run: target/release/turbonop-fuzz selftest
-      - run: target/release/turbonop-fuzz run all -seconds 120 -batch 500
+      - run: target/release/turbonop-fuzz run all -seed 1 -batches 3 -batch 500 -seconds 600
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1,9 +1,13 @@
 //! Hexcavator's fuzzer.
 //!
 //!     turbonop-fuzz list
-//!     turbonop-fuzz run <target>... [-seconds N] [-seed S] [-batch N] [-timeout S]
+//!     turbonop-fuzz run <target>... [-seconds N] [-batches N] [-seed S] [-batch N] [-timeout S]
 //!     turbonop-fuzz replay <target> <file>
 //!     turbonop-fuzz minimize <target> <file>
+//!
+//! A run's seed (`-seed`, or one of its own, which it prints) and a batch's
+//! number make the batch's mutations: blind, with a seed and a count of
+//! batches (`-batches`), a run tries the same inputs every time.
 //!
 //! `run` mutates the corpus's inputs (the repository's `testdata`, each file
 //! seeding the targets that read its kind) and runs each in a child process,
@@ -460,8 +464,8 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
     let mut kept = Vec::new();
     files(&corpus_dir(t), &mut kept);
     pool.extend(kept.iter().filter_map(|p| std::fs::read(p).ok()));
-    let mut rng =
-        Rng::new(seed ^ batch.wrapping_mul(0x1000_0000_01B3) ^ u64::from(std::process::id()));
+    // (The run's seed and the batch's number: the same mutations each time.)
+    let mut rng = Rng::new(seed ^ batch.wrapping_mul(0x1000_0000_01B3));
     let scratch = Scratch { dir: scratch_dir() };
     let mut seen = Seen::new();
     // What the pool reaches already isn't new.
@@ -534,8 +538,14 @@ fn child_file(t: &Target, path: &Path) -> ExitCode {
 
 struct Options {
     targets: Vec<&'static Target>,
-    seconds: u64,
-    seed: u64,
+    /// How long to run (by default, a minute; with `batches`, until they
+    /// are done).
+    seconds: Option<u64>,
+    /// How many batches of each target to run (by default, until the
+    /// time is up).
+    batches: Option<u64>,
+    /// The mutations' seed (by default, one of the run's own).
+    seed: Option<u64>,
     batch: u64,
     timeout: Duration,
     jobs: usize,
@@ -646,7 +656,18 @@ struct Totals {
 
 fn run(o: &Options) -> ExitCode {
     let exe = std::env::current_exe().expect("this program's path");
-    let deadline = Instant::now() + Duration::from_secs(o.seconds);
+    let seconds = match (o.seconds, o.batches) {
+        (Some(s), _) => Some(s),
+        (None, Some(_)) => None,
+        (None, None) => Some(60),
+    };
+    let deadline = seconds.map(|s| Instant::now() + Duration::from_secs(s));
+    let seed = o.seed.unwrap_or_else(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        nanos ^ u64::from(std::process::id()).rotate_left(32)
+    });
     let totals: Vec<std::sync::Mutex<Totals>> = o
         .targets
         .iter()
@@ -658,14 +679,22 @@ fn run(o: &Options) -> ExitCode {
     std::thread::scope(|s| {
         for _ in 0..o.jobs.max(1) {
             s.spawn(|| {
-                while Instant::now() < deadline {
-                    let k = next.fetch_add(1, Ordering::Relaxed) % o.targets.len();
-                    let t = o.targets[k];
-                    let batch = {
+                while deadline.is_none_or(|d| Instant::now() < d) {
+                    // The next target with batches to run (in turn), and
+                    // its next batch's number; none: all done.
+                    let claimed = (0..o.targets.len()).find_map(|_| {
+                        let k = next.fetch_add(1, Ordering::Relaxed) % o.targets.len();
                         let mut tot = totals[k].lock().expect("the totals");
+                        if o.batches.is_some_and(|n| tot.batches >= n) {
+                            return None;
+                        }
                         tot.batches += 1;
-                        tot.batches
+                        Some((k, tot.batches))
+                    });
+                    let Some((k, batch)) = claimed else {
+                        break;
                     };
+                    let t = o.targets[k];
                     let current = tmp.join(format!(
                         "turbonop-fuzz-current-{}-{k}-{batch}.bin",
                         std::process::id()
@@ -673,7 +702,7 @@ fn run(o: &Options) -> ExitCode {
                     let args = [
                         "child".to_string(),
                         t.name.to_string(),
-                        o.seed.to_string(),
+                        seed.to_string(),
                         batch.to_string(),
                         o.batch.to_string(),
                         current.to_string_lossy().into_owned(),
@@ -711,7 +740,7 @@ fn run(o: &Options) -> ExitCode {
         findings += tot.findings;
     }
     println!(
-        "{findings} findings{}",
+        "{findings} findings, seed {seed}{}",
         if cfg!(feature = "coverage") {
             ""
         } else {
@@ -893,7 +922,7 @@ fn selftest() -> ExitCode {
 
 const USAGE: &str = "usage:
   turbonop-fuzz list
-  turbonop-fuzz run <target>...|all [-seconds N] [-seed S] [-batch N] [-timeout S] [-jobs N]
+  turbonop-fuzz run <target>...|all [-seconds N] [-batches N] [-seed S] [-batch N] [-timeout S] [-jobs N]
   turbonop-fuzz replay <target> <file>       (in a capped, timed child)
   turbonop-fuzz replay-here <target> <file>  (in this process, capped: to debug)
   turbonop-fuzz minimize <target> <file>     (a panic's input shrunk: <file>.min)
@@ -969,8 +998,9 @@ fn main() -> ExitCode {
         Some("run") => {
             let mut o = Options {
                 targets: Vec::new(),
-                seconds: 60,
-                seed: 1,
+                seconds: None,
+                batches: None,
+                seed: None,
                 batch: 2000,
                 timeout: Duration::from_secs(20),
                 jobs: std::thread::available_parallelism().map_or(4, |n| n.get() / 2),
@@ -986,8 +1016,9 @@ fn main() -> ExitCode {
                     v
                 };
                 match a {
-                    "-seconds" => o.seconds = num("-seconds").unwrap_or(o.seconds),
-                    "-seed" => o.seed = num("-seed").unwrap_or(o.seed),
+                    "-seconds" => o.seconds = num("-seconds").or(o.seconds),
+                    "-batches" => o.batches = num("-batches").or(o.batches),
+                    "-seed" => o.seed = num("-seed").or(o.seed),
                     "-batch" => o.batch = num("-batch").unwrap_or(o.batch).max(1),
                     "-timeout" => o.timeout = Duration::from_secs(num("-timeout").unwrap_or(20)),
                     "-jobs" => o.jobs = num("-jobs").unwrap_or(1) as usize,

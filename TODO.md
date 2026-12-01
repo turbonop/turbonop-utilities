@@ -1812,6 +1812,28 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     bytes, so the member passes through), and GNU ld, which refuses CREL
     (gold accepts it and applies none of its relocations). A synthesized
     member's DWARF relocations are RELA even when its units' are CREL.
+- **Smaller ELF and Mach-O libraries beyond folding** (measured in the
+  plan's "What else could make ELF and Mach-O libraries smaller"; tools in
+  `tools/turbolib/unix-size`). In order:
+  1. **Compressed `.debug_*` in members** (`SHF_COMPRESSED`, zstd by
+     default, zlib as an option): 42.4% of the gcc corpus, 31.9% of
+     clang's. GNU ld, gold, lld, mold, gdb, and binutils accept it, and
+     links give byte-identical images. Rewrite members as parts and
+     compress on every core. About 1 agent-day.
+  2. **Opt-in CREL** for lld and mold: another 21.6% and 16.6%. Never by
+     default: GNU ld refuses it, and gold links a crashing program
+     silently. Warn loudly.
+  3. **One tail-merged `.strtab` for GNU `as` objects** (section names
+     in it): 2.6% of gcc's.
+  4. **ELF givers' leftover DWARF pruned** (7.5's prune for ELF): about
+     1.5% more than folding.
+  - Not worth building:
+    - type units (a net loss even fully folded);
+    - a cross-member `.debug_str`;
+    - Mach-O compression (LLVM's Mach-O reader doesn't decompress).
+  - Open: a dsymutil-safe deduplication of Mach-O type definitions
+    (ceiling 39% of the arm64 corpus; unsolved: dsymutil keeps a
+    definition only through its own object's live DIEs).
 - **Plain archiving's speed (ELF and Mach-O; the plan's 7.7).** Mach-O's
   default is plain archiving, byte for byte `llvm-ar`'s and
   `llvm-libtool-darwin`'s (160 of 160 corpus archives), in 0.59 to 0.75×

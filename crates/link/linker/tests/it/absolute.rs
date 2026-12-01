@@ -18,11 +18,11 @@ fn n32(n: usize) -> u32 {
 /// A symbol: its name, section number (1 the object's `.text`, 0
 /// undefined, -1 absolute), value, and storage class (2 external, 3
 /// static).
-struct Sym<'a>(&'a str, i16, u32, u8);
+pub(crate) struct Sym<'a>(pub &'a str, pub i16, pub u32, pub u8);
 
 /// An x64 object of one `.text` section (`text`, a REL32 relocation at
 /// each `(offset, symbol index)`) and the symbols `syms`.
-fn object(text: &[u8], relocations: &[(u32, u32)], syms: &[Sym<'_>]) -> Vec<u8> {
+pub(crate) fn object(text: &[u8], relocations: &[(u32, u32)], syms: &[Sym<'_>]) -> Vec<u8> {
     let mut strings = Vec::new();
     let mut records = Vec::new();
     for Sym(name, section, value, class) in syms {
@@ -79,7 +79,7 @@ fn object(text: &[u8], relocations: &[(u32, u32)], syms: &[Sym<'_>]) -> Vec<u8> 
 
 /// An archive of `members` (short names, each indexed for the names
 /// given), with both linker members.
-fn archive(members: &[(&str, &[u8], &[&str])]) -> Vec<u8> {
+pub(crate) fn archive(members: &[(&str, &[u8], &[&str])]) -> Vec<u8> {
     let header = |name: &str, size: usize| {
         format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 644).into_bytes()
     };

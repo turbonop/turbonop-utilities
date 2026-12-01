@@ -3555,6 +3555,380 @@ Against `llvm-ar` on ELF turbolib is level in wall time but takes more
 CPU and private memory (the index reads every ELF symbol table on every
 core); not profiled.
 
+## What else could make ELF and Mach-O libraries smaller (2026-12-01)
+
+Folding saves 1.0 to 2.4% on ELF and nothing on Mach-O, because DWARF
+isn't per function. This study measured where the bytes of the ELF and
+Mach-O corpora are, and what could remove them. It implemented nothing in
+turbolib. The tools are in `tools/turbolib/unix-size` (WSL, this laptop).
+**Measured** means the bytes were counted, or the transformation was
+done and its output measured. **Estimated** means computed from measured
+parts, with the assumption stated.
+
+### Where the bytes are
+
+`elfscan.py` and `machoscan.py` count every byte of every member: each
+section, the ELF headers and section header tables, padding, and the
+archive's index and headers. For ELF the corpora are all 265 libraries
+of each build (6.1, 6.6). For Mach-O it is the 32 `llvm-ar` arm64
+archives (7.1). x86-64 is within a point of arm64 everywhere.
+
+| Share of library bytes | gcc (23.74 GB) | clang (7.98 GB) | Mach-O arm64 (764 MB) |
+|---|---|---|---|
+| `.debug_*` / `__DWARF` (with Apple's tables) | 54.4% (`.debug_str` 35.9, `.debug_info` 16.5, `.debug_line` 1.2) | 39.7% (`.debug_str` 24.1, `.debug_info` 9.4, `.debug_line` 3.4, `.debug_str_offsets` 1.5) | 77.0% (`__debug_str` 45.8, `__debug_info` 22.9, `__apple_*` 5.2, `__debug_line` 2.8) |
+| debug relocations | 24.8% (`.rela.debug_info` 23.1; 92% of them name `.debug_str`) | 12.6% (`.rela.debug_str_offsets` and `.rela.debug_addr`) | 0.6% |
+| code, and its relocations | 2.0%, 1.6% | 5.3%, 4.4% | 5.1%, 1.3% |
+| data, and its relocations | 0.5%, 0.0% | 1.4%, 0.3% | 2.1%, 0.0% |
+| `.eh_frame` / `__compact_unwind`, with relocations | 1.3% | 3.7% | 2.2% |
+| symbol table | 1.4% | 3.6% | 1.2% |
+| string tables (`.strtab`, `.shstrtab`) | 6.8% (3.9 and 2.9) | 9.1% (one shared table) | 5.4% |
+| section headers | 4.1% (15.2 million sections) | 11.6% | 0.1% (load commands) |
+| `.group` sections | 0.2% | 0.7% | none |
+| `.comment`, `.note.*`, `.llvm_addrsig` | 0.0% | 0.1% | none |
+| padding | 0.0% | 0.5% | 0.0% |
+| archive index | 2.9% | 6.9% | 4.9% |
+
+Most of the bytes are debug information and its relocations: 79% (gcc),
+52% (clang), 78% (Mach-O). Code and data are under 11% everywhere. Under
+`-ffunction-sections`, each function costs 2 to 3 section headers and a
+group.
+
+### The candidates
+
+A ranking by what each would save, as a share of library bytes. "Saving"
+is against the plain library. The rows aren't additive except where the
+text says so.
+
+| Candidate | gcc | clang | Mach-O | Kind | Who accepts the result |
+|---|---|---|---|---|---|
+| 1. Compress `.debug_*` in the members (`SHF_COMPRESSED`, zstd level 3) | **42.4%** (zlib 6: 41.2%) | **31.9%** (zlib 6: 31.8%) | 58.5% if it were readable: it isn't | measured | ELF: GNU ld 2.46, gold 2.46, lld 21.1, mold 2.40.4, gdb 17.1, binutils' readelf, objdump, addr2line, nm -l 2.46, hexcavator. Mach-O: nothing (below) |
+| 2. CREL for every relocation section | **21.6%** (debug's 19.8%) | **16.6%** (debug's 11.3%) | no counterpart | measured (encoded size), checked on clang's own CREL output | lld 21.1, mold 2.40.4, LLVM's tools only. GNU ld refuses it, and **gold links a program that crashes**. Binutils' readelf, objdump, and addr2line, gdb on the object, and hexcavator's DWARF view don't apply CREL relocations |
+| 1 and 2 together (disjoint sections) | **64.0%** | **48.5%** | | measured, added | lld and mold only |
+| 3. Type units (`-fdebug-types-section`) folded | worse: the build grows 44.7%, and folding every duplicate leaves it about 1.7% *larger* than without type units | worse: +12.7%, and about +3.6% | not available for Darwin | measured; the fold's result estimated | a compiler flag; turbolib folds none of them today |
+| 4. Duplicate type definitions removed across members (a DWARF rewriter) | ceiling 31.8% (DIEs 6.9, their relocations 10.2, strings only they name 14.6) | ceiling 5.5% (DIEs 1.7, strings 3.8) | ceiling 39.4% (DIEs 12.1, strings 27.3) | estimated (subset) | a declaration's definition must reach the image. For Mach-O, dsymutil keeps only what the object's own live DIEs reach (7.6) |
+| ... after 1 and 2 | about 6.8% more | about 1% more | | estimated | |
+| 5. Folded functions' leftover DWARF pruned from givers (ELF's counterpart of 7.5) | about 1.6% more than folding's 1.2% | about 1.5% more than folding's 1.6% | done (7.5) | estimated (subset) | as folding |
+| 6a. One tail-merged string table for GNU `as` objects (`.shstrtab` names inside `.strtab`, as LLVM writes it) | 2.6% | 0 (already) | none | measured (subset) | every linker and tool (it is LLVM's own layout) |
+| 6b. `.debug_str` shared across members | 28.7% duplicated (11.1% clang) | | 34.6% duplicated | measured duplication | no format lets a member's string offsets name another member's strings. Only a relocation to a symbol in a shared string member could, which no compiler writes. After 1, only about a sixth of it is left (`.debug_str` compresses to 0.17) |
+| 6c. Symbol names duplicated across members (`.strtab`) | 2.3% | 3.2% | 2.0% | measured duplication | the same: no cross-member string table |
+| 6d. `.eh_frame` CIEs, `.comment`, `.note.GNU-stack`, `.note.gnu.property`, padding | under 0.01% (one CIE per object: 3,755 CIEs, 90 KB) | 0.1% | | measured | nothing worth doing |
+| 6e. Section headers, `.group`s, the archive index | 4.1%, 0.2%, 2.9% | 11.6%, 0.7%, 6.9% | 0.1%, none, 4.9% | measured | inherent to `-ffunction-sections` and COMDATs. A smaller index changes which members load |
+| 7. Mach-O synthesized members' DWARF cut to the minimum | | | ceiling about 2.3%; about 1% while staying correct for dsymutil | estimated from 7.3 to 7.6 | ld64.lld, dsymutil |
+| 9. Mach-O `__compact_unwind` | | | 2.2% with relocations: 32 bytes per function, per object; only folding removes any | measured | |
+
+The subset estimates come from the 32 libraries that `llvm-nm` and
+`llvm-readobj` link (717 objects; the Mach-O corpus's libraries), taken
+from each ELF build or recompiled from its `compile_commands.json`
+(`subbuild.py`): gcc 1.21 GB, clang 0.55 GB.
+
+#### 1. Compressed debug sections (measured)
+
+`elfscan.py` compresses each `.debug_*` section of every member alone,
+as `SHF_COMPRESSED` does, with the 24-byte `Elf64_Chdr`. A section is
+compressed only when that makes it smaller.
+
+| Codec | gcc: debug bytes after | saving | clang: after | saving |
+|---|---|---|---|---|
+| zstd 1 | 25.1% | 40.8% | 21.0% | 31.3% |
+| zstd 3 | 22.2% | 42.4% | 19.7% | 31.9% |
+| zstd 9 | 19.2% | 44.0% | 18.2% | 32.5% |
+| zlib 1 | 30.4% | 37.9% | 22.4% | 30.8% |
+| zlib 6 | 24.3% | 41.2% | 19.7% | 31.8% |
+
+`.debug_str` compresses to 0.11 to 0.17 and `.debug_info` to 0.34 to 0.44.
+Under RELA, clang's `.debug_str_offsets` and `.debug_addr` are all zeros,
+because the addends are in the relocations. **The relocation sections
+can't be compressed**: no linker decompresses `SHT_RELA`.
+
+`zcomp.py` writes such archives: each member is laid out afresh, then
+archived by `llvm-ar`. On the gcc subset its archives are 36.9% smaller
+(zstd 3), and `elfscan.py` predicted 37.0%. Every linker loads them.
+**`llvm-nm` and `llvm-readobj` linked against them (gcc build) are byte
+for byte the programs linked against the plain libraries, with all four
+linkers.**
+
+| Link (`linktime.py`: median of 3, variants interleaved, inputs in the page cache, machine idle) | plain | zstd 3 | zlib 6 |
+|---|---|---|---|
+| `llvm-nm`, GNU ld 2.46 | 5.39 s, 1,185 MiB | 4.94 s, 1,185 MiB | 5.95 s, 1,185 MiB |
+| gold 2.46 | 5.07 s, 2,248 MiB | 6.10 s, 1,918 MiB | 6.55 s, 1,917 MiB |
+| lld 21.1 | 0.70 s, 1,894 MiB | 0.96 s, 1,686 MiB | 0.87 s, 1,679 MiB |
+| mold 2.40.4 (`--no-fork`) | 0.69 s, 1,970 MiB | 0.88 s, 1,849 MiB | 0.82 s, 1,793 MiB |
+| `llvm-readobj`, GNU ld | 4.20 s, 1,036 MiB | 4.28 s | 4.98 s |
+| gold | 4.08 s, 1,869 MiB | 4.39 s, 1,615 MiB | 5.08 s, 1,615 MiB |
+| lld | 0.55 s, 1,491 MiB | 0.61 s, 1,368 MiB | 0.69 s, 1,363 MiB |
+| mold | 0.53 s, 1,506 MiB | 0.65 s, 1,414 MiB | 0.67 s, 1,406 MiB |
+
+zstd costs GNU ld nothing measurable. It costs gold 8 to 20%, and lld and
+mold 0.1 to 0.3 s (11 to 37%). Peak memory falls by 5 to 15%, because
+less input is mapped. zlib is slower than zstd everywhere but lld's
+`llvm-nm`. CPU time grows more than wall time, because lld and mold
+decompress on every core: lld's user time on `llvm-nm` went from 2.09 s
+to 2.95 s.
+
+**The cost of archiving** (`compbench.py`, one core, `libLLVMCore.a`'s
+debug sections, measured on a loaded machine). zstd 3 compresses 315 to
+406 MB/s and decompresses at 1.0 to 1.2 GB/s. zlib 6 compresses at 39 to
+58 MB/s. zstd 1 is about as fast as zstd 3 and 1 to 2 points bigger.
+Estimated for turbolib: the gcc corpus's 12.9 GB of debug sections cost
+32 to 41 core-seconds at zstd 3, or 4 to 5 s on this laptop's 8 cores,
+next to 7.7's plain archiving (8.5 s for 7.41 GiB). The output is 42%
+smaller, which is less to write, but each member must be rewritten
+rather than copied by the kernel. Existing tools: GNU `objcopy
+--compress-debug-sections` took 51 CPU-seconds for the gcc subset
+(1.21 GB) and 15 for the clang subset. **GNU objcopy 2.46 writes zlib
+when asked for `zstd`**: its output's `ch_type` is 1. This corpus's
+`llvm-objcopy` was built without zlib and zstd, so `zcomp.py` writes
+zstd itself.
+
+**Who reads compressed members** (`support.sh`: small C++ objects from gcc
+and clang, compressed, archived, and linked):
+
+- **The four linkers** accept zstd and zlib. Each program is byte for byte
+  the plain link's, and gdb 17.1 debugs it the same.
+- **Tools on the members themselves**:
+  - binutils 2.46's `readelf --debug-dump`, `objdump --dwarf` and `-dl`,
+    `addr2line -j`, and `nm -l`, and gdb 17.1 on the object, give the
+    plain object's output;
+  - hexcavator reads them;
+  - LLVM's tools read them only if built with zlib and zstd, which this
+    corpus's LLVM build wasn't. Its `llvm-dwarfdump` and
+    `llvm-symbolizer` fail with "LLVM was not built with
+    LLVM_ENABLE_ZSTD".
+
+  Debuggers and profilers read linked images, which the linker writes
+  uncompressed (unless asked to compress). perf and lldb aren't
+  installed here.
+
+#### 2. CREL (measured)
+
+`elfscan.py` encodes every `SHT_RELA` section as LLVM's `encodeCrel` does
+(`MCELFExtras.h`; with addends) and counts the bytes. The estimate
+matches: the clang subset recompiled with `-Wa,--crel` (`subbuild.py
+clang crel`) has CREL sections of 13,083,386 bytes, exactly what
+`elfscan.py` computed from the RELA build. That library is 18.3%
+smaller, as predicted.
+
+| | RELA | as CREL |
+|---|---|---|
+| gcc: `.rela.debug_info` (strings' 216 million relocations) | 5.47 GB | 1.13 GB (0.21) |
+| gcc: all | 6.39 GB | 1.25 GB: 21.6% of the libraries |
+| clang: `.rela.debug_str_offsets`, `.rela.debug_addr`, and others | 1.00 GB | 0.10 GB |
+| clang: all | 1.50 GB | 0.18 GB: 16.6% |
+
+Support, from the same small programs: lld 21.1 and mold 2.40.4 link CREL
+members to the same image. GNU ld 2.46 refuses them ("unknown
+architecture of input file"). **gold 2.46 links them without a word, and
+the program crashes (SIGSEGV)**: gold applies none of the relocations.
+binutils 2.46's `readelf -r` and `objdump -dr` show no relocations. Its
+DWARF dumps read the debug sections without them, which leaves wrong
+strings, and `objdump --dwarf=decodedline` gives 0 rows where the plain
+object has 16. gdb on the object fails ("DW_AT_rnglists_base is smaller
+than header size"). hexcavator's `dump -relocations` lists none of them,
+and its DWARF view shows wrong strings. LLVM's tools read them. So
+turbolib could write CREL only on request, for lld and mold users, and
+never by default.
+
+#### 3. Type units (measured, with an estimated fold)
+
+The subset was recompiled with `-fdebug-types-section` (gcc 15.2 and
+clang 21.1, DWARF 5: type units in `.debug_info` sections in COMDAT
+groups), and `dwarfscan.py types` measured the result.
+
+| | gcc | clang |
+|---|---|---|
+| libraries, without and with type units | 1,206 MB, 1,745 MB (+44.7%) | 550 MB, 620 MB (+12.7%) |
+| type units | 509,938: 260 MB, and 15.4 million relocations (370 MB as RELA) | 158,118: 41 MB, and 0.47 million relocations |
+| duplicates within a library | 345,232: 177 MB, and 10.6 million relocations (255 MB) | 90,679: 24 MB, and 0.27 million relocations (6.5 MB) |
+| turbolib `--fold=identical` today | folds none of them (−0.8%: other units) | none (−0.3%) |
+
+Folding every duplicate type unit would remove the duplicates' bytes and
+relocations, plus about 250 bytes each of section headers, group, and
+names (estimated). That leaves gcc's libraries about 1.7% larger than
+without type units, and clang's about 3.6% larger. A type unit pays for
+its signature, unit header, group, and per-section overhead in every
+object that has a copy, and gcc's relocations are 24 bytes each. **Type
+units don't pay in archives, even with a perfect fold.** They also need a
+compile flag that users must add.
+
+#### 4. Duplicate type definitions, without type units (estimated ceiling)
+
+`dwarfscan.py types` takes every named class, structure, union, or
+enumeration definition at namespace scope (anonymous namespaces left
+out). Two definitions are the same when they have the same tag and
+qualified name and the same subtree. A subtree is compared by its tags
+and attributes, with strings resolved and references inside it by
+offset. A reference outside it compares by the target's tag and name,
+and `DW_AT_decl_file` is left out. All but the first such definition in
+a library count as duplicates, with:
+
+- the relocations inside them;
+- the strings only they name in their member.
+
+| Subset | definitions (bytes) | duplicate definitions: DIEs | their relocations | strings only they name | ceiling |
+|---|---|---|---|---|---|
+| gcc (1,206 MB) | 143 MB | 83.2 MB (by name only: 114 MB) | 5.15 million (123.5 MB as RELA) | 176.4 MB | 31.8% |
+| clang (550 MB) | 29 MB | 9.2 MB (16.4) | none: clang uses `DW_FORM_strx` | 20.8 MB | 5.5% (plus their `.debug_str_offsets` entries and relocations, not counted) |
+| Mach-O arm64 (764 MB) | 125 MB | 92.4 MB (101.9) | none | 208.8 MB | 39.4% |
+
+This is a ceiling. A definition removed from a member must become a
+declaration, as `-fno-standalone-debug` writes it: a name, a flag, and
+the member declarations its own DIEs name. And another member's
+definition must reach every image that links the member:
+
+- **gcc**: removing duplicates moves gcc's DWARF toward clang's default.
+  After compression and CREL, what's left of the gcc ceiling is about 82
+  MB of the 1,206 (6.8%, estimated with the measured ratios: DIEs 0.34,
+  strings 0.17, relocations 0.19).
+- **Mach-O**: Darwin's clang defaults to `-fstandalone-debug`, so each
+  object carries every type it uses. The duplicate definitions and the
+  strings only they name are 39% of the library. But dsymutil keeps an
+  object's definition only through that object's own live DIEs (7.6). A
+  definition left in one member reaches the dSYM only when that member
+  is linked and its code reaching the type is live.
+  - Possible: a synthesized "types" member that keeps every definition.
+    dsymutil always keeps `DW_TAG_imported_declaration` and the
+    namespaces `DW_TAG_imported_module` names, which could force that.
+    It would have to be in the debug map, and it would be loaded by
+    anchors as 3.3's precompiled types are.
+  - Not tried. It is an invention with dsymutil, lldb, and `-dead_strip`
+    risks.
+  - The simple alternative is a compiler flag Mac users can already set
+    (`-fno-standalone-debug`).
+
+#### 5. Folded functions' leftover DWARF (estimated)
+
+`dwarfscan.py lost` compares each subset library with its fold by
+today's turbolib, by member. In each giver, it counts what still
+describes the code it gave up:
+
+- the subprogram DIE subtrees whose `DW_AT_low_pc` is in a lost section,
+  and the relocations inside them;
+- the line-table sequences that start at a lost section;
+- the other debug relocations that name lost sections.
+
+| Subset | folded today | subprograms left | their relocations (less the `low_pc` one, which folding removes) | line sequences | `.debug_aranges`, `.debug_rnglists`, `.debug_addr` entries | estimated total |
+|---|---|---|---|---|---|---|
+| gcc | 1,206 to 1,191 MB (1.2%) | 116k, 7.3 MB | 161k, 3.9 MB | 116k, 5.1 MB | 116k + 116k: about 3.1 MB | about 19 MB: 1.6% |
+| clang | 550 to 542 MB (1.6%) | 81k, 3.5 MB | none | 81k, 3.5 MB | 90k `.debug_addr`: about 1 MB | about 8 MB: 1.5% |
+
+Pruning them as 7.5 prunes Mach-O givers would roughly double what
+folding saves on ELF: about 3% instead of 1.0 to 2.4%. It is small next
+to 1 and 2.
+
+#### 6. Other redundancy across members (measured)
+
+- **`.debug_str` duplicates** (all but the first copy of each string
+  across a library's members):
+  - 28.7% of the gcc libraries, 11.1% of clang's, 34.6% of Mach-O's.
+  - No format lets one member's strings serve another's offsets. On ELF,
+    a relocation to a global symbol in a shared string member's
+    mergeable section might; no compiler writes that, and the shared
+    member would have to be loaded as 3.3's precompiled types are.
+  - On Mach-O, string offsets aren't relocated, so there is no way at
+    all.
+  - Compression (1) already takes about five sixths of these bytes.
+- **String tables**:
+  - Symbol names are duplicated across members: 2.3%, 3.2%, and 2.0%.
+  - Within a member, GNU `as` writes section names (`.text.<symbol>`,
+    `.rela.text.<symbol>`) in a `.shstrtab` of their own. One table
+    shared and tail-merged, as LLVM writes it, makes the gcc subset 2.6%
+    smaller (`tailmerge.py`, measured), and every linker and tool reads
+    that layout. Cheap, safe, and gcc-only.
+- **Per-object boilerplate**:
+  - `.eh_frame` CIEs: one per object (90 KB in all).
+  - `.comment`, `.note.GNU-stack`, `.note.gnu.property`: 0.7 MB of
+    section headers.
+  - Padding: 0.0 to 0.5%.
+  - Nothing to win.
+- **Section headers and groups**: 4.1% plus 1.5% (gcc), and 11.6% plus
+  4.5% (clang). This is the price of `-ffunction-sections` and COMDATs,
+  and it can't be removed without merging sections, which changes what a
+  linker can discard.
+- **The archive index**: 2.9%, 6.9%, and 4.9%. It is mostly COMDAT and
+  weak definitions' names. Leaving them out would change which members a
+  link loads.
+
+#### Mach-O
+
+- **Compression: not possible.** ld64 and ld64.lld don't copy DWARF:
+  dsymutil (and lldb without a dSYM) reads it from each object through
+  the debug map. LLVM's Mach-O reader says no section is compressed
+  (`MachOObjectFile::isSectionCompressed` returns false), and
+  `DWARFContext` decompresses only sections that say they are, so
+  dsymutil would read compressed bytes as DWARF. LLVM's `llvm-objcopy
+  --compress-debug-sections` is ELF-only. Apple's dsymutil and ld64
+  weren't available to try.
+- **Synthesized members' DWARF (7)**, estimated from 7.3 to 7.6:
+  - 7.3's fold without DWARF in synthesized members made the `llvm-ar`
+    archives 1.0% smaller.
+  - Givers' pruning removes 24.8 MB per architecture (7.5).
+  - The smallest correct synthesized DWARF is about 14.9 MB per
+    architecture: declarations only (7.4). But that loses class
+    definitions dsymutil needs, and `shared` (40 MB) is correct only
+    without `-dead_strip`.
+  - Best case: about 2.3% smaller. Realistic while correct: about 1%
+    (`shared` gives 0.95%).
+- **Duplicate types (8)**: above, 4. The ceiling is 39%, but making it
+  safe for dsymutil is unsolved.
+- **Tables (9)**:
+  - `__compact_unwind` and its relocations: 2.2%.
+  - Symbol and string tables: 6.6%.
+  - The index: 4.9%.
+  - None is shared across members. Only folding removes any of them.
+
+### Recommendation
+
+**Build compressed debug sections first** (`--compress-debug=zstd`, or
+part of `compact` for ELF). It is the only candidate that is:
+
+- large: 42% (gcc) and 32% (clang) of library bytes, measured;
+- accepted by every ELF linker and debugger here;
+- cheap to write, about 1 agent-day:
+  - members rewritten as parts, their debug sections compressed in
+    parallel;
+  - the writer and the ELF object model exist;
+  - the tests: the four linkers, byte-identical images, gdb.
+
+The costs: at most 0.3 s more per link with lld and mold, up to 20% more
+with gold, and about 4 to 5 s of CPU per 13 GB of debug sections when
+archiving (estimated). zstd should be the default codec and zlib an
+option.
+
+**Then**:
+
+- **Opt-in CREL** for lld and mold users (about half a day: the encoder
+  exists). It adds 17 to 22%. It must never be the default (GNU ld
+  refuses it, and gold miscompiles silently), and it needs a loud
+  warning.
+- **The shared, tail-merged string table** for GNU `as` objects (about
+  half a day, 2.6% for gcc).
+- **ELF givers' DWARF pruning** (about 2 days, about 1.5% more on top of
+  folding).
+
+**Don't build**:
+
+- type units (a net loss);
+- a cross-member `.debug_str`;
+- Mach-O compression (unsupported).
+
+A DWARF type deduplicator (several agent-days, high risk) is worth it
+only for Mach-O, if a dsymutil-safe design is found. Its 39% ceiling is
+the one large Mach-O number. On ELF, what's left after compression and
+CREL is about 7% for gcc and about 1% for clang.
+
+What wasn't measured:
+
+- archiving time with compression inside turbolib (estimated from
+  `compbench.py` only);
+- the links of the clang build against compressed libraries (only the
+  small programs);
+- perf and lldb;
+- Apple's ld64 and dsymutil;
+- the type-deduplication ceiling on the whole corpora (subsets only);
+- the strings and accelerator-table entries a Mach-O type deduplication
+  frees beyond `__debug_str`;
+- earlier versions of the linkers and tools.
+
 ## Decisions
 
 | | Decision |

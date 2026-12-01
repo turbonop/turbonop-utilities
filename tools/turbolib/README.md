@@ -216,3 +216,27 @@ and why a member loads in one and not the other. `link` runs a link
 command both ways, `ninja` every link of a CMake Ninja build, and `fold`
 makes folded copies of a directory of libraries. The plan's
 "`--pull=relaxed` on LLVM" has what it found.
+
+## `unix-size`: what else could make ELF and Mach-O libraries smaller
+
+The measurements in docs/turbolib.md's "What else could make ELF and
+Mach-O libraries smaller", run in WSL against the ELF and Mach-O corpora
+(`elf-corpus`, `macho-corpus`; `~/tlcorpus`). Python 3.14 (for
+`compression.zstd`). Each script's docstring has its usage:
+
+- `elfscan.py` / `summarize.py`: every byte of ELF libraries by kind, the
+  debug sections compressed, every RELA section's size as CREL, and the
+  strings duplicated across members.
+- `machoscan.py`: the same for Mach-O libraries.
+- `dwarfscan.py`: duplicate type definitions and type units across
+  members (`types`), and folded functions' leftover DWARF in givers
+  (`lost`, against turbolib's fold).
+- `tailmerge.py`: `.strtab` and `.shstrtab` as one tail-merged table.
+- `zcomp.py`: archives with their members' debug sections compressed
+  (zstd or zlib).
+- `compbench.py`: what compressing them costs.
+- `linktime.py`: link times and peak memory with each linker.
+- `subbuild.py`: the `llvm-nm`/`llvm-readobj` subset recompiled with other
+  flags (type units, CREL).
+- `support.sh`: which linkers and tools accept compressed and CREL
+  members.

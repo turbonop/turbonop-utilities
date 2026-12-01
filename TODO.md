@@ -1380,13 +1380,14 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   has the evidence, `tools/turbolib/preserve/run.py` the adversarial
   links. Open: ELF and Mach-O keep the rule, having no aliases; and
   whether `relaxed` is still worth having, for 0.2% more saving.)
-- **`preserve` doesn't survive `lib.exe` archiving a folded library
-  with other inputs.** `lib.exe` lets a later definition take an alias's
-  index entry, so every moved name goes to its synthesized member (the
-  plan's "The alias technique"). Since the side-effects rule is gone,
-  that can drop a member with initializers from a link. Options: document
-  "archive folded libraries with turbolib"; or find a giver record that
-  `lib.exe` indexes as a definition and the linkers resolve as an alias.
+- **`preserve` doesn't survive archiving a folded library with other
+  inputs unfolded** (`lib.exe`, or turbolib without `compact`): the
+  synthesized members' definitions take the givers' aliases' index
+  entries (the plan's "The alias technique"). Since the side-effects rule
+  is gone, that can drop a member with initializers from a link. Options:
+  find a giver record that `lib.exe` indexes as a definition and the
+  linkers resolve as an alias; or have turbolib's `lib` keep a folded
+  input's index (no longer `lib.exe`'s bytes for such inputs).
 - **The rest of phase 0 of [the plan](docs/turbolib.md).**
   - Whether incremental linking uses `.chks64`: neither linker checks it
     in a full link.

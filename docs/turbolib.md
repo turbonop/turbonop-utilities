@@ -4216,9 +4216,11 @@ Synthesized members are indexed for their anchors alone (under
   `testdata/turbolib/preserve` folded, then archived with one more
   object: 20 of its 29 names), and a link that loaded a giver only for
   such a name no longer does; archiving the folded library alone copies
-  it, index and all. turbolib's own `lib` personality archiving a folded
-  library again keeps the entries (folding again, `preserve` keeps them
-  by construction). Measured on 2026-11-30; open (TODO.md).
+  it, index and all. turbolib's own `lib` personality archiving it again
+  with other inputs without folding does the same as `lib.exe` (a
+  library's members go in last first, so the synthesized members come
+  before the givers); folding again, `preserve` keeps the entries by
+  construction. Measured on 2026-11-30; open (TODO.md).
 - **A direct index entry for the synthesized member** isn't an option:
   link.exe refuses an entry for a member that doesn't define the name
   (LNK1377, "symbol not found in object; the containing library is

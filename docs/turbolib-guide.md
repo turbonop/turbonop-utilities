@@ -373,13 +373,13 @@ does, and its atoms stay. The linkers' own (`.init_array`, `.ctors`,
 
 ## Known limitations
 
-- **Archive folded libraries with turbolib, not `lib.exe`.** `lib.exe`
-  combining a folded library with other inputs lets the synthesized
-  members take the index entries of the names they hold, so a link may
-  stop loading a member it loaded only for such a name (and its
-  initializers stop running): `pull=preserve`'s promise is for the
-  library turbolib writes. (`lib.exe` copying a folded library alone is
-  fine, and so is turbolib archiving it again, folded or not.)
+- **Combine folded libraries with `compact` on.** Archiving a folded
+  library together with other inputs without folding (`lib.exe`, or
+  turbolib without `compact`) lets the synthesized members take the index
+  entries of the names they hold, so a link may stop loading a member it
+  loaded only for such a name (and its initializers stop running):
+  `pull=preserve`'s promise is for the library turbolib folds. Copying a
+  folded library alone is fine, and so is folding it again with others.
 - **`min-saving=0` breaks very large `/INCREMENTAL` links (`LNK1140`).**
   Each synthesized member a link loads is a module in the PDB. Before
   `min-saving` (every synthesized member made, as `min-saving=0` does

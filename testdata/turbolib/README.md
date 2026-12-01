@@ -37,3 +37,14 @@ lld-link, from the sources beside it:
   and Mach-O (`macho/`), and the archives the real tools made of them, by
   the commands of `archives.txt`. `defaults.rs` (the defaults test) makes
   each again with turbolib, without options, and compares the bytes.
+- `winrt/winrt.lib`, built by `tools/turbolib/winrt/run.py --testdata`:
+  lib.exe's library (14.52, `/Brepro`) of two of windows-rs's C++/WinRT
+  interop clients (`strings` and `class`, their `test` renamed for the
+  fixture) and its harness's `main`, compiled by cl 14.52 (`/Od /Z7
+  /std:c++20 /EHsc /permissive- /W4 /WX`) against cppwinrt's projections;
+  each member holds its own copies of C++/WinRT's inline functions and
+  types. The `lib` personality's `winrt` tests take its members out,
+  archive them again (lib.exe's bytes, without options; compacted, folded
+  and verified), and resolve programs against both libraries with
+  turbolink's resolver. windows-rs is MIT-licensed
+  (`winrt/LICENSE-windows-rs`).

@@ -8,7 +8,9 @@ rem so llvm-ar's ELF archives are of its objects.
 rem
 rem   coff\a.obj b.obj c.obj   cl /O1 /Gy /Z7 /Brepro, x64
 rem   coff\gl.obj              cl /GL
-rem   coff\d.obj               clang-cl /O1 /Gy /Z7 /Brepro of d.cpp
+rem   coff\d.obj e.obj f.obj   clang-cl /O1 /Gy /Z7 /Brepro (e and f have
+rem                            d's Box<int> too: its ??_E is a weak alias
+rem                            in each)
 rem   macho\{a,b,c}-{arm64,x86_64}.o   clang++ -O1 -g, macOS 13
 rem
 rem LLVM_BIN is where clang and LLVM's archivers are (the default is a
@@ -31,7 +33,8 @@ set CL_FLAGS=/nologo /c /std:c++17 /O1 /Gy /Z7 /GS- /GR- /Brepro
 cl %CL_FLAGS% "%SRC%a.cpp" "%SRC%b.cpp" "%SRC%c.cpp" || exit /b 1
 cl /nologo /c /O1 /GL /GS- /Brepro "%SRC%gl.cpp" || exit /b 1
 "%LLVM_BIN%\clang-cl.exe" %CL_FLAGS% "%SRC%d.cpp" /Fo:d.obj || exit /b 1
-for %%f in (a b c gl d) do copy /y %%f.obj "%OUT%\coff" >nul || exit /b 1
+for %%f in (e f) do "%LLVM_BIN%\clang-cl.exe" %CL_FLAGS% "%SRC%%%f.cpp" /Fo:%%f.obj || exit /b 1
+for %%f in (a b c gl d e f) do copy /y %%f.obj "%OUT%\coff" >nul || exit /b 1
 for %%a in (arm64 x86_64) do (
   for %%s in (a b c) do (
     "%LLVM_BIN%\clang++.exe" --target=%%a-apple-macos13 -std=c++17 -O1 -g -c "%SRC%%%s.cpp" -o "%OUT%\macho\%%s-%%a.o" || exit /b 1

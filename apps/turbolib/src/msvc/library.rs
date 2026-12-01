@@ -18,7 +18,7 @@
 use super::args::Flavor;
 use super::diag::{Diag, Kind};
 use std::borrow::Cow;
-use turbonop_archive::coff::{Index, MemberSymbol, MemberSymbols, Tool};
+use turbonop_archive::coff::{Definer, Index, MemberSymbol, MemberSymbols, Tool};
 
 /// The tool whose index to build.
 pub fn tool(flavor: Flavor) -> Tool {
@@ -117,7 +117,14 @@ pub fn ltcg_symbols(data: &[u8]) -> Option<MemberSymbols<'_>> {
         } else {
             Cow::Borrowed(s.name)
         };
-        symbols.push(MemberSymbol { name, common });
+        symbols.push(MemberSymbol {
+            name,
+            definer: if common {
+                Definer::Common
+            } else {
+                Definer::Defined
+            },
+        });
     }
     Some(MemberSymbols {
         symbols,
@@ -172,6 +179,10 @@ pub fn member_symbols<'d>(
         }
         s
     });
+    let listed = listed.map(|mut s| {
+        own_aliases_as_definitions(&mut s, data, symbol_table);
+        s
+    });
     match listed {
         Ok(s) => Ok(s),
         Err(SymbolsError::Ltcg) => ltcg_symbols(data).ok_or_else(|| match flavor {
@@ -180,6 +191,53 @@ pub fn member_symbols<'d>(
         }),
         // Resource files and anything else stored whole define nothing.
         Err(_) => Ok(MemberSymbols::default()),
+    }
+}
+
+/// Indexes turbolib's own aliases (a folded library's moved names: each
+/// an alias whose default is `turbonop_fold::coff::rewrite::alias_default`,
+/// or the old `__turbolib$alias`) as definitions: never superseded, so each
+/// name stays sent to the member the index named before folding, though
+/// `lib.exe` lets a later definition take an alias's entry (a deviation
+/// from `lib.exe`, for libraries turbolib folded alone: `lib.exe`
+/// combining such a library with anything else sends each moved name to
+/// its synthesized member, which `--pull=preserve` exists to prevent).
+/// No compiler writes such aliases (clang-cl's `??_E` aliases name `??_G`),
+/// so every other library's index is `lib.exe`'s. Reads the symbol table
+/// only for a member with aliases.
+fn own_aliases_as_definitions(s: &mut MemberSymbols<'_>, data: &[u8], symbol_table: Option<u32>) {
+    use turbonop_coff_object::ObjectFile;
+    use turbonop_object::{ObjectView, WeakSearch};
+    let has_alias = |l: &[MemberSymbol<'_>]| l.iter().any(|m| m.definer == Definer::Alias);
+    if !has_alias(&s.symbols) && !has_alias(&s.ec_symbols) {
+        return;
+    }
+    let file = match symbol_table {
+        Some(at) => ObjectFile::parse_at(data, at),
+        None => ObjectFile::parse(data),
+    };
+    let Ok(file) = file else { return };
+    let names: std::collections::HashMap<usize, &[u8]> = ObjectView::symbols(&file)
+        .map(|x| (x.index, x.name))
+        .collect();
+    let machine = file.machine();
+    let own: std::collections::HashSet<&[u8]> = file
+        .external_symbols()
+        .filter(|x| {
+            x.weak_external.is_some_and(|w| {
+                w.search == WeakSearch::Alias
+                    && names.get(&w.default).is_some_and(|d| {
+                        *d == turbonop_fold::coff::rewrite::alias_default(machine)
+                            || *d == turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT
+                    })
+            })
+        })
+        .map(|x| x.name)
+        .collect();
+    for m in s.symbols.iter_mut().chain(s.ec_symbols.iter_mut()) {
+        if m.definer == Definer::Alias && own.contains(&*m.name) {
+            m.definer = Definer::Defined;
+        }
     }
 }
 
@@ -319,7 +377,7 @@ pub fn index<'d>(flavor: Flavor, mut symbols: Vec<MemberSymbols<'d>>, ec: bool) 
             }
         });
     }
-    one_of_each(&mut symbols, tool(flavor) == Tool::LibExe);
+    one_of_each(&mut symbols, tool(flavor));
     Index::build(
         // Member numbers fit: the writer refuses more than 65,535 members.
         (0u32..).zip(symbols),
@@ -330,14 +388,15 @@ pub fn index<'d>(flavor: Flavor, mut symbols: Vec<MemberSymbols<'d>>, ec: bool) 
 
 /// Leaves each name in the members' symbols (not their EC symbols) once,
 /// as `Index::build` would keep it: its first definition, or with
-/// `lib.exe`, the first that isn't a common symbol (a common symbol is
-/// superseded by any later definition: the last of them, if all are). The
+/// `lib.exe`, the first not superseded (`Definer::yields_to`: an alias by
+/// any later definer, a common symbol by a later definition or common
+/// one). The
 /// work split across the threads by the names' hashes; `Index::build` then
 /// meets each name once. (A library of many objects that each define the
 /// same inline functions lists millions of names for an index of some
 /// thousands: one thread took 0.13 s for clangSema.lib's.)
 #[allow(clippy::cast_possible_truncation)] // positions below 2^32; shards below the threads
-fn one_of_each(members: &mut [MemberSymbols<'_>], lib_exe: bool) {
+fn one_of_each(members: &mut [MemberSymbols<'_>], tool: Tool) {
     let total: usize = members.iter().map(|m| m.symbols.len()).sum();
     let shards = turbonop_par::threads();
     if total < 1 << 16 || shards < 2 {
@@ -366,7 +425,7 @@ fn one_of_each(members: &mut [MemberSymbols<'_>], lib_exe: bool) {
         let members = &*members;
         let hashes = &hashes;
         turbonop_par::map_range(shards, 1, |shard| {
-            let mut first: turbonop_hash::Map<&[u8], (u32, u32, bool)> =
+            let mut first: turbonop_hash::Map<&[u8], (u32, u32, Definer)> =
                 turbonop_hash::map_with_capacity(total / shards / 8);
             for (m, (member, hs)) in members.iter().zip(hashes).enumerate() {
                 for (k, (s, &h)) in member.symbols.iter().zip(hs).enumerate() {
@@ -374,11 +433,11 @@ fn one_of_each(members: &mut [MemberSymbols<'_>], lib_exe: bool) {
                         continue;
                     }
                     // (Members and their symbols number below 2^32.)
-                    let at = (m as u32, k as u32, s.common);
+                    let at = (m as u32, k as u32, s.definer);
                     first
                         .entry(&s.name)
                         .and_modify(|w| {
-                            if lib_exe && w.2 {
+                            if w.2.yields_to(at.2, tool) {
                                 *w = at;
                             }
                         })
@@ -416,8 +475,8 @@ fn one_of_each(members: &mut [MemberSymbols<'_>], lib_exe: bool) {
 /// on one thread went from 113 MiB to 82). Each window's members are
 /// listed on every thread and sorted (`lib.exe`), then their names checked
 /// against the ones kept so far by shards of their hashes, a shard a
-/// thread. With `lib.exe`, a common symbol kept is let go when a later
-/// member defines its name. The first error, in member order, is
+/// thread. With `lib.exe`, an alias or a common symbol kept is let go when
+/// a later member takes its name (`Definer::yields_to`). The first error, in member order, is
 /// returned, as listing the members one by one would.
 #[allow(clippy::cast_possible_truncation)] // positions below 2^32; shards below 2^16
 pub fn unique_symbol_lists<'d, E: Send>(
@@ -428,15 +487,16 @@ pub fn unique_symbol_lists<'d, E: Send>(
 ) -> Result<Vec<MemberSymbols<'d>>, E> {
     use std::hash::BuildHasher;
     /// The names one thread checks: each kept so far (its member, its
-    /// position in that member's list as made, whether it is common), and
+    /// position in that member's list as made, how it defines the name), and
     /// this window's kept and let go.
     struct Shard {
         number: u16,
-        kept: turbonop_hash::Map<Box<[u8]>, (u32, u32, bool)>,
+        kept: turbonop_hash::Map<Box<[u8]>, (u32, u32, Definer)>,
         taken: Vec<(u32, u32)>,
         dropped: Vec<(u32, u32)>,
     }
-    let lib_exe = tool(flavor) == Tool::LibExe;
+    let tool = tool(flavor);
+    let lib_exe = tool == Tool::LibExe;
     let threads = turbonop_par::threads();
     let window = (threads * 2).max(1);
     let shards = threads.clamp(1, 1 << 12);
@@ -490,13 +550,13 @@ pub fn unique_symbol_lists<'d, E: Send>(
                         if id != shard.number {
                             continue;
                         }
-                        let at = (m, k as u32, x.common);
+                        let at = (m, k as u32, x.definer);
                         match shard.kept.get_mut(&*x.name) {
                             None => {
                                 shard.kept.insert(Box::from(&*x.name), at);
                                 shard.taken.push((at.0, at.1));
                             }
-                            Some(w) if lib_exe && w.2 => {
+                            Some(w) if w.2.yields_to(at.2, tool) => {
                                 shard.dropped.push((w.0, w.1));
                                 *w = at;
                                 shard.taken.push((at.0, at.1));

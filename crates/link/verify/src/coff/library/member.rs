@@ -135,6 +135,10 @@ pub enum Class {
     /// A symbol of a member passed through without being read (a `/GL`
     /// object): what the original library's index says it defines.
     Indexed,
+    /// An alias weak external (search `IMAGE_WEAK_EXTERN_SEARCH_ALIAS`),
+    /// which the index lists as a definition (in the index's model alone:
+    /// no member's definitions have it).
+    Alias,
 }
 
 /// A definition's kind: its class, and its COMDAT selection (0 outside a
@@ -156,6 +160,7 @@ impl Kind {
             Class::Common => "common",
             Class::Import => "an import",
             Class::Indexed => "an indexed symbol of a member not read",
+            Class::Alias => "an alias",
         };
         match self.selection {
             ComdatSelection(0) => class.to_string(),

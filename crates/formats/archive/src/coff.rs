@@ -209,19 +209,51 @@ pub struct MemberHeader<'a> {
 pub struct MemberSymbol<'a> {
     /// Its name.
     pub name: Cow<'a, [u8]>,
-    /// Whether it is a common symbol (external and undefined, with its
-    /// size as its value), which a later member supersedes in `lib.exe`'s
-    /// index.
-    pub common: bool,
+    /// How the member defines it, which decides whether a later member
+    /// takes the name's entry in `lib.exe`'s index ([`Definer::yields_to`]).
+    pub definer: Definer,
 }
 
 impl<'a> MemberSymbol<'a> {
-    /// A symbol the member defines (not a common one).
+    /// A symbol the member defines (neither a common one nor an alias).
     pub fn defined(name: impl Into<Cow<'a, [u8]>>) -> Self {
         Self {
             name: name.into(),
-            common: false,
+            definer: Definer::Defined,
         }
+    }
+}
+
+/// How a member defines a symbol the index lists for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Definer {
+    /// A definition: in a section (a COMDAT's too) or absolute, external
+    /// or weak.
+    Defined,
+    /// A common symbol (external and undefined, with its size as its
+    /// value), or a weak external with a value, which `lib.exe` lists and
+    /// treats as one.
+    Common,
+    /// A weak external whose search is `IMAGE_WEAK_EXTERN_SEARCH_ALIAS`,
+    /// undefined (as clang-cl writes `??_E` vector deleting destructors,
+    /// aliases of `??_G`, and turbolib a moved name in the member that gave
+    /// it up).
+    Alias,
+}
+
+impl Definer {
+    /// Whether, in `tool`'s index, a name whose entry names a member that
+    /// defines it as `self` goes to a later member that defines it as
+    /// `later` (see [`Tool`]): with `lib.exe`, an alias yields to any later
+    /// definer, and a common one to a later definition or common one (not
+    /// to an alias); `llvm-lib` keeps the first.
+    pub fn yields_to(self, later: Definer, tool: Tool) -> bool {
+        tool == Tool::LibExe
+            && match self {
+                Definer::Defined => false,
+                Definer::Common => later != Definer::Alias,
+                Definer::Alias => true,
+            }
     }
 }
 
@@ -241,12 +273,21 @@ pub struct MemberSymbols<'a> {
 /// | | `lib.exe` | `llvm-lib` |
 /// |---|---|---|
 /// | each member's symbols in the first linker member | sorted by name | in its symbol table's order |
-/// | a name more than one member defines | the first member's, but that a common symbol yields to any later member's (so of commons only, the last) | the first member's |
+/// | a name more than one member defines | the first member's, but that an alias yields to any later member's, and a common symbol to a later member's definition or common one (so of aliases only, the last; of commons only, the last) | the first member's |
 ///
-/// (Measured on objects defining, and holding as common, the same names
-/// in different orders: a common of 8 bytes then one of 16, 16 then 8, a
-/// common before a definition and after one. Measured for the linker
-/// members; `/<ECSYMBOLS>/` likely the same, untested.)
+/// (Measured with MSVC 14.52 and LLVM 24 on objects defining, holding as
+/// common, and holding as an alias the same names in different orders: a
+/// common of 8 bytes then one of 16, 16 then 8, a common before a
+/// definition and after one; an alias in two and three members, with
+/// members between; an alias before and after a definition, a COMDAT one,
+/// and a common one, and between two; aliases whose member also has a
+/// plain undefined record of the name, as turbolib's givers do; weak
+/// externals in a section and absolute, which count as definitions, and
+/// with a value, which counts as a common symbol. x64, x86, and
+/// ARM64, and in an ARM64X archive, the linker members' and
+/// `/<ECSYMBOLS>/`'s each by the same rule. `tools/turbolib/aliases`.
+/// lib.exe refuses aliases of one name with different defaults, LNK1227;
+/// llvm-lib takes them.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
     /// `lib.exe`.
@@ -321,8 +362,7 @@ fn name_hash(name: &[u8]) -> u64 {
 }
 
 /// `symbols` (each with its member) with each name once: the first's, or
-/// with `lib.exe`, the first not superseded (a common symbol is, by any
-/// later one).
+/// with `lib.exe`, the first not superseded ([`Definer::yields_to`]).
 #[allow(clippy::cast_possible_truncation)] // a hash's low bits; positions below 2^32
 fn one_of_each<'a>(symbols: Vec<(MemberSymbol<'a>, u32)>, tool: Tool) -> Vec<IndexSymbol<'a>> {
     // Each name's winner so far, in an open-addressed table of positions
@@ -344,7 +384,7 @@ fn one_of_each<'a>(symbols: Vec<(MemberSymbol<'a>, u32)>, tool: Tool) -> Vec<Ind
             }
             let w = w as usize;
             if symbols[w].0.name == s.name {
-                if tool == Tool::LibExe && symbols[w].0.common {
+                if symbols[w].0.definer.yields_to(s.definer, tool) {
                     keep[w] = false;
                     keep[i] = true;
                     slots[at] = i as u32;

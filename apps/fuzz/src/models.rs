@@ -968,7 +968,11 @@ fn coff_recipe(how: u8, m: &Members) {
                 .iter()
                 .map(|n| MemberSymbol {
                     name: Cow::Borrowed(&n[..]),
-                    common: n.first() == Some(&b'C'),
+                    definer: match n.first() {
+                        Some(b'C') => turbonop_archive::coff::Definer::Common,
+                        Some(b'A') => turbonop_archive::coff::Definer::Alias,
+                        _ => turbonop_archive::coff::Definer::Defined,
+                    },
                 })
                 .collect();
             let ec_symbols = if ec {

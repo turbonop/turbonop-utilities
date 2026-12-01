@@ -1583,23 +1583,14 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     fold of clang-cl objects with one failed the self-check and was
     written unfolded. Older fixtures still use `-fno-addrsig`;
     `testdata/turbolib/sections`' clang-cl objects have the table.)
-  - **Bug: turbolib's index of clang-cl objects isn't `lib.exe`'s.**
-    `lib.exe` sends a name that several members define as a weak alias
-    (clang-cl's `??_E` vector deleting destructors, aliases of `??_G`) to
-    the last member that has it (`??_EShape@@UEAAPEAXI@Z` in
-    `testdata/turbolib/sections/clang.lib`, member 3 of 4), turbolib's
-    writer to the first, as for other names (`one_of_each` lets only
-    commons be superseded). So turbolib's unfolded library of those
-    objects isn't `lib.exe`'s byte for byte (against the defaults), and
-    `turbolib verify` of `lib.exe`'s library fails even against itself
-    ("original index entries naming a member other than the first
-    definer"; the in-process self-check, whose original turbolib lays
-    out, passes). Measure `lib.exe`'s rule (alias then alias, alias then
-    strong, strong then alias; cl's objects have none: their `??_E` are
-    undefined weak externals) and make `one_of_each` and verify's index
-    model follow it; then check whether `--pull=preserve`'s promise holds
-    for such names when `lib.exe` archives a folded library again (each
-    giver's moved name is an alias too).
+  - (Done 2026-11-30: turbolib's index of clang-cl objects is
+    `lib.exe`'s. `lib.exe` lets a later member take an alias's entry (any
+    definer) and a common symbol's (a definition or common one); the
+    writer, the self-check's and verify's index model follow it, and the
+    defaults test has clang-cl objects whose `??_E` is an alias in three
+    members. Folding keeps every entry (turbolib indexes its own aliases
+    as definitions). Open: `lib.exe` refuses two aliases of one name with
+    different defaults (LNK1227), turbolib's `lib` takes them.)
   - Untested: x86 frame data and cross-scope imports and exports in a
     COMDAT's `.debug$S` (renumbered, but no compiler seen writing them
     there), `/Zi` objects in a link, and clang-cl's PCHs.

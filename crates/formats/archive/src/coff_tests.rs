@@ -311,7 +311,7 @@ fn ec_symbols() {
 fn building_the_index() {
     let common = |n: &'static [u8]| MemberSymbol {
         name: Cow::Borrowed(n),
-        common: true,
+        definer: Definer::Common,
     };
     let d = |n: &'static [u8]| MemberSymbol::defined(n);
     let members = || {
@@ -374,6 +374,68 @@ fn building_the_index() {
     // (cc: member 2's common, superseded by member 1's, then member 0's.)
     assert_eq!(names(&i)[..2], [s("z", 2), s("a", 1)]);
     assert!(names(&i).contains(&s("cc", 0)));
+}
+
+/// `lib.exe` lets a later member take an alias's entry (any later
+/// definer) and a common one's (a later definition or common one, not an
+/// alias), in the linker members and `/<ECSYMBOLS>/` alike; `llvm-lib`
+/// keeps the first (measured: `tools/turbolib/aliases`).
+#[test]
+fn aliases_in_the_index() {
+    let of = |definer: Definer| {
+        move |n: &'static [u8]| MemberSymbol {
+            name: Cow::Borrowed(n),
+            definer,
+        }
+    };
+    let (alias, common, d) = (
+        of(Definer::Alias),
+        of(Definer::Common),
+        of(Definer::Defined),
+    );
+    let members = || {
+        vec![
+            (
+                0,
+                MemberSymbols {
+                    symbols: vec![alias(b"aa"), alias(b"ac"), common(b"ca"), alias(b"ad")],
+                    ec_symbols: vec![alias(b"e")],
+                },
+            ),
+            (
+                1,
+                MemberSymbols {
+                    symbols: vec![alias(b"aa"), common(b"ac"), alias(b"ca"), d(b"ad")],
+                    ec_symbols: vec![alias(b"e")],
+                },
+            ),
+            (
+                2,
+                MemberSymbols {
+                    symbols: vec![alias(b"aa"), alias(b"ad")],
+                    ec_symbols: vec![],
+                },
+            ),
+        ]
+    };
+    let of_name = |i: &[IndexSymbol<'_>]| -> Vec<(String, u32)> {
+        let mut v: Vec<(String, u32)> = i.iter().map(|s| (text(&s.name), s.member)).collect();
+        v.sort();
+        v
+    };
+    let s = |n: &str, m: u32| (String::from(n), m);
+    let lib = Index::build(members(), Tool::LibExe, true);
+    assert_eq!(
+        of_name(&lib.symbols),
+        [s("aa", 2), s("ac", 1), s("ad", 1), s("ca", 0)]
+    );
+    assert_eq!(of_name(lib.ec_symbols.as_ref().unwrap()), [s("e", 1)]);
+    let llvm = Index::build(members(), Tool::LlvmLib, true);
+    assert_eq!(
+        of_name(&llvm.symbols),
+        [s("aa", 0), s("ac", 0), s("ad", 0), s("ca", 0)]
+    );
+    assert_eq!(of_name(llvm.ec_symbols.as_ref().unwrap()), [s("e", 0)]);
 }
 
 #[test]

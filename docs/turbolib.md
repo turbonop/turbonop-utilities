@@ -220,8 +220,28 @@ definer that the original index names. When acting as `lib`, it uses
 `turbonop_archive::coff` and `coff::symbols`):
 
 - `lib.exe` lets a later member supersede a common symbol (undefined,
-  with a size), common or not, so of commons only the last wins.
-  `llvm-lib` keeps the first.
+  with a size) by its definition or common symbol (not by an alias), so
+  of commons only the last wins; and an alias (an undefined weak external
+  with `IMAGE_WEAK_EXTERN_SEARCH_ALIAS`, as clang-cl writes each `??_E`
+  vector deleting destructor, an alias of `??_G`) by anything, so a name
+  every member has as an alias goes to the last of them, and a definition
+  anywhere after an alias takes it. A weak external with a section or
+  absolute counts as a definition, one with a value as a common symbol;
+  the linker members and `/<ECSYMBOLS>/` follow the rule each on its own.
+  `llvm-lib` keeps the first. (Measured 2026-11-30, MSVC 14.52 and LLVM
+  24, x64, x86, ARM64, ARM64X: `tools/turbolib/aliases/measure.py`.
+  `lib.exe` refuses two aliases of one name with different defaults,
+  LNK1227; `llvm-lib` and turbolib take them.) turbolib's writer
+  followed the first-definer rule for aliases until then, so its library
+  of clang-cl objects with `??_E` in several members wasn't `lib.exe`'s,
+  and `turbolib verify` failed `lib.exe`'s against itself; the defaults
+  test has such objects since (`coff/lib-aliases*.lib`). The exception is
+  turbolib's own aliases (a giver's moved names, whose default is
+  `__ImageBase`): its writer indexes them as definitions, so that a fold
+  keeps every name with the member the index named before; no compiler
+  writes them, and `lib.exe` combining a folded library with others gives
+  the same bytes (a library's members go in last first, so its
+  synthesized members' definitions come before the givers' aliases).
 - Libraries on `lib.exe`'s command line keep their order, each one's
   members reversed: `lib one.lib two.lib` writes one.lib's members last
   first, then two.lib's.

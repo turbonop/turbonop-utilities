@@ -833,9 +833,15 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
 }
 
 /// The names each member puts in the archive index, with their definers:
-/// its [`indexed`] names and its alias weak externals.
+/// its [`indexed`] names and its alias weak externals ([`Class::Alias`];
+/// but turbolib's own, whose default is the alias default, which turbolib
+/// indexes as definitions: `turbolib`'s `own_aliases_as_definitions`).
 fn index_names<'s>(lib: &'s Library<'_>, indexed: &'s [Indexed<'s>]) -> Definitions<'s> {
     let alias = Kind {
+        class: Class::Alias,
+        selection: ComdatSelection(0),
+    };
+    let own = Kind {
         class: Class::Indexed,
         selection: ComdatSelection(0),
     };
@@ -848,7 +854,14 @@ fn index_names<'s>(lib: &'s Library<'_>, indexed: &'s [Indexed<'s>]) -> Definiti
                     c.weak
                         .iter()
                         .filter(|w| w.search == turbonop_coff::weak_search::ALIAS)
-                        .map(|w| (w.name, (i, alias))),
+                        .map(|w| {
+                            let k = if is_alias_default(w.alternate, c.machine) {
+                                own
+                            } else {
+                                alias
+                            };
+                            (w.name, (i, k))
+                        }),
                 );
             }
         },
@@ -1377,10 +1390,33 @@ fn check_synthesized(r: &Library<'_>, j: usize, facts: &Facts<'_>, rep: &mut Rep
     }
 }
 
-/// Checks `lib`'s index against its members' index names (`defs`). The
-/// names of members `optional` says may go unlisted, so an entry may send
-/// past them to the next definer, and a name only they have may be missing
-/// (but not their anchors).
+/// The member `lib.exe`'s index names for a name whose definers (in
+/// member order, but those `skip` says) are `d`: the first, but that an
+/// alias yields to any later definer and a common symbol to a later
+/// definition or common one (`turbonop_archive::coff::Definer`).
+fn lib_exe_definer(d: &[(usize, Kind)], skip: &dyn Fn(usize) -> bool) -> Option<usize> {
+    use turbonop_archive::coff::{Definer, Tool};
+    let definer = |k: Kind| match k.class {
+        Class::Alias => Definer::Alias,
+        Class::Common => Definer::Common,
+        _ => Definer::Defined,
+    };
+    let mut winner: Option<(usize, Definer)> = None;
+    for &(m, k) in d.iter().filter(|&&(m, _)| !skip(m)) {
+        match winner {
+            Some((_, w)) if !w.yields_to(definer(k), Tool::LibExe) => {}
+            _ => winner = Some((m, definer(k))),
+        }
+    }
+    winner.map(|w| w.0)
+}
+
+/// Checks `lib`'s index against its members' index names (`defs`): each
+/// entry naming the member `llvm-lib` names (the first definer) or the one
+/// `lib.exe` names ([`lib_exe_definer`]: they differ for aliases and common
+/// symbols defined more than once). The names of members `optional` says
+/// may go unlisted, so an entry may send past them to the next definer, and
+/// a name only they have may be missing (but not their anchors).
 fn check_index(
     lib: &Library<'_>,
     defs: &Definitions<'_>,
@@ -1414,13 +1450,16 @@ fn check_index(
                 f.push((0, false, show(name)));
                 continue;
             };
-            let want = d[0].0;
+            let want = lib_exe_definer(d, &|_| false).unwrap_or(d[0].0);
             // The definers an entry may name: the first, and each after
-            // optional ones only.
+            // optional ones only; and lib.exe's, with the optional ones or
+            // without them.
             let allowed = |at: usize| {
                 d.iter()
                     .take_while(|&&(m, _)| m == at || optional(m))
                     .any(|&(m, _)| m == at)
+                    || lib_exe_definer(d, &|_| false) == Some(at)
+                    || lib_exe_definer(d, optional) == Some(at)
             };
             match lib.by_offset.get(&offset) {
                 Some(&at) if allowed(at) => {}

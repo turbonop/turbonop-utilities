@@ -196,8 +196,16 @@ fn macho_is_llvm_ars_and_llvm_libtool_darwins() {
 
 /// The archives whose folded form would be larger, so that `compact`'s
 /// size guard writes the tool's archive: clang's ELF members and x86-64
-/// Mach-O ones (whose units with FDEs don't fold) are too small to gain.
-const GUARDED: &[&str] = &["elf/ar-clang.a", "elf/llvm-ar-clang.a", "macho/libtool.a"];
+/// Mach-O ones (whose units with FDEs don't fold) are too small to gain,
+/// and so are clang-cl's d, e, and f with cl's a.
+const GUARDED: &[&str] = &[
+    "elf/ar-clang.a",
+    "elf/llvm-ar-clang.a",
+    "macho/libtool.a",
+    "coff/lib-aliases.lib",
+    "coff/lib-aliases-again.lib",
+    "coff/llvm-lib-aliases.lib",
+];
 
 /// The fixtures are ones folding changes: `compact` writes other bytes
 /// for every archive but [`GUARDED`]'s. So the tests above would see a

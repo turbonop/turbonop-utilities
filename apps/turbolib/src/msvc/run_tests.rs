@@ -1576,3 +1576,85 @@ fn declared_sections_on_real_objects() {
         }
     }
 }
+
+/// Each name of `library`'s index, and its member's name.
+fn index_members(library: &[u8]) -> std::collections::BTreeMap<Vec<u8>, String> {
+    let archive = turbonop_archive::Archive::parse(library).unwrap();
+    let names: std::collections::HashMap<u64, String> = archive
+        .files()
+        .map(|m| {
+            (
+                m.header_offset,
+                String::from_utf8_lossy(&m.name).into_owned(),
+            )
+        })
+        .collect();
+    archive
+        .symbols()
+        .into_iter()
+        .map(|s| (s.name.to_vec(), names[&s.member].clone()))
+        .collect()
+}
+
+/// `--pull=preserve` on real objects (testdata/turbolib/preserve, from
+/// tools/turbolib/preserve: cl's, the first member, which the index names
+/// for every shared name, with a dynamic initializer): the groups whose
+/// first definer has side effects fold as under `relaxed`, and the index
+/// sends every name to the member it sent it to, where `relaxed` sends the
+/// folded names to synthesized members. (tools/turbolib/preserve/run.py
+/// links programs that reach the initializer's member only through those
+/// names.)
+#[test]
+fn preserve_folds_a_definer_with_initializers_and_keeps_the_index() {
+    let dir = scratch("preserve");
+    std::fs::copy(
+        testdata("turbolib/preserve/preserve.lib"),
+        dir.join("in.lib"),
+    )
+    .unwrap();
+    let original = index_members(&std::fs::read(dir.join("in.lib")).unwrap());
+    assert_eq!(original[&b"?get@?$Box@H@@SAHH@Z"[..]], "a_init.obj");
+    let fold = |pull: &str| {
+        let env = Env {
+            turbolib_options: Some(format!("--fold=identical --strict --stats --pull={pull}")),
+            ..env_in(&dir)
+        };
+        let o = run(
+            Flavor::Lib,
+            &w(&["/nologo", "/out:out.lib", "in.lib"]),
+            &env,
+        );
+        assert_eq!(o.exit, 0, "{pull}: {o:?}");
+        (o.stdout, std::fs::read(dir.join("out.lib")).unwrap())
+    };
+    let (relaxed, relaxed_lib) = fold("relaxed");
+    let (stats, out) = fold("preserve");
+    let groups = |s: &str| {
+        s.lines()
+            .find(|l| l.contains("groups folded"))
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(groups(&stats), groups(&relaxed), "{stats}");
+    assert!(!stats.contains("side effects"), "{stats}");
+    // Every name to its member, as lib.exe's index sends it; the folded
+    // names' entries under relaxed to synthesized members.
+    let now = index_members(&out);
+    for (name, member) in &original {
+        assert_eq!(
+            now.get(name),
+            Some(member),
+            "{}",
+            String::from_utf8_lossy(name)
+        );
+    }
+    assert!(index_members(&relaxed_lib)[&b"?get@?$Box@H@@SAHH@Z"[..]].starts_with("turbolib"));
+    // And from outside: verify finds every index entry where it was.
+    let report = turbonop_verify::coff::library::verify(
+        &std::fs::read(dir.join("in.lib")).unwrap(),
+        &out,
+        &turbonop_verify::Options::default(),
+    )
+    .unwrap();
+    assert!(report.passed(), "{}", report.text());
+}

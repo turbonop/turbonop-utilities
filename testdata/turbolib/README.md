@@ -25,6 +25,10 @@ lld-link, from the sources beside it:
   constants; `link-retarget`: a relocation of shared_all sent to a
   function of the same code). `image::tests::equiv` changes the folded
   programs as faults could and checks that compare-images catches each.
+- `preserve/preserve.lib`, built by `tools/turbolib/preserve/build.cmd`:
+  six cl objects (`/Od /Z7 /Gy`) archived by lib.exe, the first, which
+  the index names for every shared COMDAT name, with a dynamic
+  initializer; see that directory's `run.py`.
 - `defaults/`, built by `tools/turbolib/defaults/build.sh` (g++ and
   clang++ in Linux; GNU ar and ranlib 2.46) and `build.cmd` (cl 14.52,
   clang-cl and clang++ of LLVM 24; lib.exe 14.52 `/Brepro`, llvm-lib,

@@ -122,10 +122,13 @@ fn coff_objects() {
         ]
     );
     assert!(lib.ec_symbols.is_empty());
-    let common: Vec<bool> = lib.symbols.iter().map(|s| s.common).collect();
+    use turbonop_archive::coff::Definer::{Alias, Common, Defined};
+    let definers: Vec<_> = lib.symbols.iter().map(|s| s.definer).collect();
     assert_eq!(
-        common,
-        [false, true, false, false, false, false, false, false]
+        definers,
+        [
+            Defined, Common, Defined, Alias, Defined, Defined, Common, Defined
+        ]
     );
     let llvm = member_symbols(&data, Tool::LlvmLib, false).unwrap();
     assert_eq!(

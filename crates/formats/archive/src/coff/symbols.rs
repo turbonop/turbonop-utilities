@@ -63,7 +63,7 @@ use turbonop_coff_object::import_object::{ImportObject, ImportType};
 use turbonop_coff_object::ltcg::LtcgObject;
 use turbonop_object::{Binding, Definition, ObjectSymbol, ObjectView, WeakSearch};
 
-use crate::coff::{Contents, Index, MemberSymbol, MemberSymbols, Tool};
+use crate::coff::{Contents, Definer, Index, MemberSymbol, MemberSymbols, Tool};
 
 /// Why a member's symbols weren't computed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,7 +155,15 @@ pub fn object_symbols<'d, O: ObjectView<'d>>(
         if lists(tool, &s)? {
             symbols.push(MemberSymbol {
                 name: Cow::Borrowed(s.name),
-                common: matches!(s.definition, Definition::Common { .. }),
+                definer: match s.definition {
+                    Definition::Common { .. } => Definer::Common,
+                    // (A listed symbol that is undefined is a weak
+                    // external: with a value, which lib.exe treats as a
+                    // common one, or an alias.)
+                    Definition::Undefined if s.value != 0 => Definer::Common,
+                    Definition::Undefined => Definer::Alias,
+                    _ => Definer::Defined,
+                },
             });
         }
     }

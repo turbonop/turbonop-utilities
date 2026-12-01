@@ -121,12 +121,20 @@ fn unique_symbol_lists_index_as_all_at_once() {
                 };
                 symbols.push(MemberSymbol {
                     name: Cow::Owned(name.into_bytes()),
-                    common: (k + m) % 11 == 0,
+                    definer: match (k + m) % 11 {
+                        0 => Definer::Common,
+                        1 | 5 => Definer::Alias,
+                        _ => Definer::Defined,
+                    },
                 });
             }
             symbols.push(MemberSymbol {
                 name: Cow::Owned(b"commons".to_vec()),
-                common: true,
+                definer: Definer::Common,
+            });
+            symbols.push(MemberSymbol {
+                name: Cow::Owned(b"aliases".to_vec()),
+                definer: Definer::Alias,
             });
             MemberSymbols {
                 symbols,

@@ -19,6 +19,11 @@ coff/lib-machine.lib | live | lib /nologo /Brepro /machine:x64 /out:{out} c.obj 
 coff/lib-gl.lib | golden | lib /nologo /Brepro /out:{out} a.obj gl.obj b.obj
 coff/lib-again.lib | live | lib /nologo /Brepro /out:first.lib a.obj b.obj ; lib /nologo /Brepro /out:{out} first.lib c.obj d.obj
 coff/llvm-lib.lib | live | llvm-lib /out:{out} a.obj b.obj c.obj d.obj
+# clang-cl's d, e, and f each have Box<int>'s ??_E as a weak alias: lib.exe
+# sends it to the last of them in archive order, llvm-lib to the first.
+coff/lib-aliases.lib | live | lib /nologo /Brepro /out:{out} a.obj d.obj e.obj f.obj
+coff/lib-aliases-again.lib | live | lib /nologo /Brepro /out:first.lib d.obj e.obj ; lib /nologo /Brepro /out:{out} first.lib f.obj a.obj
+coff/llvm-lib-aliases.lib | live | llvm-lib /out:{out} a.obj d.obj e.obj f.obj
 
 # ELF: g++ -O1 -g objects (x86-64) and clang++'s (aarch64).
 elf/ar-gcc.a | live | ar rcsD {out} gcc-a.o gcc-b.o gcc-c.o

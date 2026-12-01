@@ -1341,3 +1341,20 @@ fn declared_sections_are_checked_as_folding_took_them() {
         ..reading
     }));
 }
+
+/// `lib.exe`'s and `llvm-lib`'s libraries of clang-cl objects whose `??_E`
+/// is an alias in three members (testdata/turbolib/defaults): `lib.exe`
+/// sends it to the last of them, `llvm-lib` to the first, and each library
+/// verifies against itself.
+#[test]
+fn aliases_in_several_members_verify_against_themselves() {
+    for name in [
+        "defaults/coff/lib-aliases.lib",
+        "defaults/coff/lib-aliases-again.lib",
+        "defaults/coff/llvm-lib-aliases.lib",
+    ] {
+        let lib = fixture(name);
+        let r = verify_with(&lib, &lib, Pull::Preserve);
+        fails(&r, &[]);
+    }
+}

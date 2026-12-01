@@ -199,6 +199,14 @@ shows the cases tell. `build.cmd` builds `testdata/turbolib/preserve`
 `preserve_folds_a_definer_with_initializers_and_keeps_the_index` test).
 The plan's "`--pull=relaxed` on LLVM" has the results.
 
+## `aliases`: the index entry of a name several members alias
+
+`measure.py` makes objects defining one name as an alias (clang-cl's
+`??_E` form), a definition, a COMDAT, a common symbol, and other weak
+externals, in different orders and machines, archives each case with
+lib.exe and llvm-lib, and prints which member each index table names.
+The plan's phase 1 notes have lib.exe's rule.
+
 ## `loads`: which members a link loads
 
 `loads.py` compares two `/VERBOSE` logs of one link (link.exe's, or

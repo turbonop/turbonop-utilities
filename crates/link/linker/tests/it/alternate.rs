@@ -43,8 +43,14 @@ fn alternate_targets_load_in_the_order_of_the_names_they_stand_for() {
     std::fs::write(dir.join("real.lib"), &lib).unwrap();
     let p = |f: &str| dir.join(f).display().to_string();
     for directives in [
-        ["/ALTERNATENAME:my_sleep=real_sleep", "/ALTERNATENAME:my_tick=real_tick"],
-        ["/ALTERNATENAME:my_tick=real_tick", "/ALTERNATENAME:my_sleep=real_sleep"],
+        [
+            "/ALTERNATENAME:my_sleep=real_sleep",
+            "/ALTERNATENAME:my_tick=real_tick",
+        ],
+        [
+            "/ALTERNATENAME:my_tick=real_tick",
+            "/ALTERNATENAME:my_sleep=real_sleep",
+        ],
     ] {
         let argv = [
             "/ENTRY:main",

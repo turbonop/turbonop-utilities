@@ -49,6 +49,21 @@ a finding**: one, run unguarded, once grew to 71 GB.
 `selftest` checks the supervisor catches each kind of failure, with a
 target that fails on purpose.
 
+## The same inputs each time
+
+A batch's mutations come from the run's seed and the batch's number. A
+run prints its seed (one of its own, unless `-seed` gives one), so that
+it can be run again; and blind, with a seed and a count of batches for
+each target (`-batches`, rather than `-seconds`), it tries the same
+inputs every time:
+
+    cargo run --release -p turbonop-fuzz -- run all -seed 1 -batches 3 -batch 500
+
+CI's `fuzz-smoke` runs so, so that it fails only on what a change does
+(to the code, or to the seeds under `testdata`), never on a bug it
+happened upon this time; the nightly run, guided, with a seed of its own,
+looks further.
+
 ## Coverage
 
 Built with coverage, the fuzzer is guided: a child reads LLVM's profiling

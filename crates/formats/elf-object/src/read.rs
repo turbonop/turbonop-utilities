@@ -223,7 +223,8 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
 
     // The extended index tables, by the symbol table they serve.
     let mut shndx_of: Vec<Option<&[u8]>> = alloc::vec![None; raws.len()];
-    for r in &raws {
+    // (Section 0 is never one, whatever its type: see below.)
+    for r in raws.iter().skip(1) {
         if r.kind == SectionType::SYMTAB_SHNDX
             && let Some(slot) = shndx_of.get_mut(r.link as usize)
         {
@@ -239,10 +240,15 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
         } else {
             string(names, r.name).unwrap_or(&[])
         };
-        let bytes = contents(r)?;
+        // (Section 0 is reserved: it has no contents, whatever its type
+        // says, and its size field holds the extended section count. Read
+        // as contents, it couldn't be written back: the writer writes
+        // section 0's size from the count, or as it was read.)
+        let bytes = if i == 0 { &[][..] } else { contents(r)? };
         let data = match r.kind {
+            _ if i == 0 => Data::NoBits,
             // (An inactive section, `SHT_NULL`, has no contents either,
-            // whatever its size says: section 0's holds an extended count.)
+            // whatever its size says.)
             SectionType::NULL | SectionType::NOBITS => Data::NoBits,
             SectionType::SYMTAB | SectionType::DYNSYM
                 if r.entsize == symsize && r.size % symsize == 0 =>

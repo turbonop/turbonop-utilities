@@ -465,8 +465,9 @@ pub enum WriteError {
         /// The member's position.
         member: usize,
     },
-    /// A member's name is empty (it would be `/`, a linker member's), or
-    /// holds a NUL or a newline, which end a long name.
+    /// A member's name is empty (it would be `/`, a linker member's), or,
+    /// long, holds a NUL or a newline, which end it, or ends with a `/`,
+    /// which readers take for GNU's terminator.
     BadName {
         /// The member's position.
         member: usize,
@@ -716,8 +717,9 @@ impl<'a> Layout<'a> {
                 fields.push(NameField::Short);
                 continue;
             }
-            // (Readers end a long name at a NUL, or at GNU's `\n`.)
-            if m.name.contains(&0) || m.name.contains(&b'\n') {
+            // (Readers end a long name at a NUL, or at GNU's `\n`, and take
+            // a `/` that ends it for GNU's terminator.)
+            if m.name.contains(&0) || m.name.contains(&b'\n') || m.name.ends_with(b"/") {
                 return Err(WriteError::BadName { member: i });
             }
             let at = *seen.entry(m.name).or_insert_with(|| {

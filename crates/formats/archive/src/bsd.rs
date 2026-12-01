@@ -58,6 +58,11 @@ pub(super) fn layout(
     let mut members = Vec::with_capacity(entries.len());
     let mut at = 0u64;
     for (i, e) in entries.iter().enumerate() {
+        // (Readers end a name at its first NUL, the padding's, and take a
+        // member whose name starts `__.SYMDEF` for the index.)
+        if e.name.contains(&0) || e.name.starts_with(b"__.SYMDEF") {
+            return Err(WriteError::BadName { member: i });
+        }
         let fields = match &dates {
             Some(d) => darwin::dated(&e.fields, d[i]),
             None => e.fields,

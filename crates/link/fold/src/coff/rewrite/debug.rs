@@ -854,11 +854,11 @@ impl<'p, 'a> Builder<'p, 'a> {
     }
 
     /// Adds the per-object `.debug$S` to `o` (filled in by [`finish`](Self::finish)),
-    /// if any of `units` (member, unit, renamed) has debug sections.
-    pub(super) fn begin(&mut self, o: &mut Object<'_>, units: &[(usize, usize, bool)]) {
+    /// if any of `units` (member, unit) has debug sections.
+    pub(super) fn begin(&mut self, o: &mut Object<'_>, units: &[(usize, usize)]) {
         let parsed = self.parsed;
         let mut m0 = None;
-        for &(m, u, _) in units {
+        for &(m, u) in units {
             let object = self.objects.get(m);
             if parsed[m].facts.units[u]
                 .sections
@@ -877,9 +877,10 @@ impl<'p, 'a> Builder<'p, 'a> {
         {
             self.base = p.start + p.count;
             self.precomp = Some((record.clone(), symbol.clone()));
-        } else if let Some(pch) = self.plan.and_then(|plan| {
-            plan.pch_for_units(parsed[m0].machine, units.iter().map(|&(m, _, _)| m))
-        }) {
+        } else if let Some(pch) = self
+            .plan
+            .and_then(|plan| plan.pch_for_units(parsed[m0].machine, units.iter().map(|&(m, _)| m)))
+        {
             // The library's shared types: its records that are shared are
             // the precompiled-types member's.
             self.base = FIRST + pch.count;

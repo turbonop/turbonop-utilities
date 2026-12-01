@@ -27,7 +27,6 @@ fn main() {
             &inputs,
             Options {
                 pull,
-                weak_externals: false,
                 min_saving: 0,
                 max_members: None,
                 fold: turbonop_fold::Fold::Identical,

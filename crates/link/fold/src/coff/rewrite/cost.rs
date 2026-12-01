@@ -17,8 +17,6 @@
 //! - in each giver, for each moved name: the alias weak external's
 //!   auxiliary record (the symbol stays), and the plain undefined record
 //!   the relocations name, with its long name under MSVC's string table;
-//!   for a copy kept for side effects instead, the renamed default's
-//!   record and name;
 //! - in each giver: the reference to the synthesized member's anchor (a
 //!   record and its 51-byte name), the aliases' default (`__ImageBase`, a
 //!   record and its name), what a fresh layout of the giver adds over the
@@ -52,7 +50,7 @@
 
 use super::tables::Kind;
 use super::units::{Facts, Unit};
-use super::{Parsed, Pending, Synth, alias_default, renamed as renamed_name};
+use super::{Parsed, Pending, Synth, alias_default};
 use turbonop_coff_object::{Object, Style};
 
 /// An archive member's header.
@@ -185,9 +183,9 @@ pub(super) fn member_most(len: u64, name: u64, long_names: bool) -> u64 {
 }
 
 /// What removing member `m`'s copy `u` saves in its member, and adds to
-/// it (a renamed copy's default under `renamed`): the copy's part of
-/// [`Bounds`], without the giver's own costs or the member's.
-pub(super) fn copy(parsed: &[Parsed<'_>], m: usize, u: usize, renamed: bool) -> Bounds {
+/// it: the copy's part of [`Bounds`], without the giver's own costs or the
+/// member's.
+pub(super) fn copy(parsed: &[Parsed<'_>], m: usize, u: usize) -> Bounds {
     let mut b = Bounds::default();
     let mb = &parsed[m].bytes;
     let x = &parsed[m].facts.units[u];
@@ -204,17 +202,10 @@ pub(super) fn copy(parsed: &[Parsed<'_>], m: usize, u: usize, renamed: bool) -> 
     b.givers_most += aux;
     b.givers_least += aux;
     for n in &x.externals {
-        if renamed {
-            // The renamed default's record and name.
-            let name = long(&renamed_name(n)) as i64;
-            b.givers_most += stride + name;
-            b.givers_least += stride + if mb.llvm { 0 } else { name };
-        } else {
-            // The plain undefined record, of the same name.
-            let name = long(n) as i64;
-            b.givers_most += stride + if mb.llvm { 0 } else { name };
-            b.givers_least += stride + if mb.llvm { 0 } else { name };
-        }
+        // The plain undefined record, of the same name.
+        let name = long(n) as i64;
+        b.givers_most += stride + if mb.llvm { 0 } else { name };
+        b.givers_least += stride + if mb.llvm { 0 } else { name };
     }
     b
 }
@@ -229,7 +220,7 @@ pub(super) fn bounds<'p>(
     let unit = |m: usize, u: usize| -> &Unit<'_> { &parsed[m].facts.units[u] };
     for p in pending {
         for &(m, u) in &p.removed {
-            let c = copy(parsed, m, u, p.renamed);
+            let c = copy(parsed, m, u);
             b.saved_least += c.saved_least;
             b.saved_most += c.saved_most;
             b.givers_most += c.givers_most;
@@ -251,7 +242,7 @@ pub(super) fn bounds<'p>(
     let copied: u64 = s
         .units
         .iter()
-        .map(|&(m, u, _)| {
+        .map(|&(m, u)| {
             let ub = &unit(m, u).bytes;
             ub.sections - ub.debug_sections
         })

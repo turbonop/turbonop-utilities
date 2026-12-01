@@ -665,10 +665,8 @@ fn the_analyzer_reads_declared_sections() {
         plain(o, b".mydata", 8);
     });
     let m = read_with(&data, Sections::NONE);
-    assert!(!m.side_effects);
     assert_eq!(m.unknown_sections.len(), 2);
     let d = declared(".myinit$*:initializers,.mydata:data");
     let m = read_with(&data, Sections::new(&d));
-    assert!(m.side_effects);
     assert!(m.unknown_sections.is_empty());
 }

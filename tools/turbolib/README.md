@@ -178,6 +178,27 @@ against each with link.exe and lld-link, `/OPT:REF` and `/OPT:NOREF`:
 its output, the members loaded (`loads`), and `compare-images` against
 lib.exe's library's. The plan's "Sections of your own" has the results.
 
+## `preserve`: members with initializers reached through folded names
+
+Red-teams `--pull=preserve` (which folds groups whatever their first
+definer does when loaded: the index is the original's). A library of six
+cl members (rt.h: an inline function's guarded static, a template's
+function and static data members, a class's vftable and virtual
+functions; two members with initializers, two that refer to the
+template's function without a copy, `extern template`), in two orders
+and as two libraries in both orders. `run.py <turbolib.exe>` folds each
+with `preserve` and `relaxed` and links programs that reach the library
+only through a folded name (each such name by `/INCLUDE`, the template's
+function by `extern template`, each member's function) with link.exe
+(`/OPT:REF`, `/OPT:NOREF`, `/INCREMENTAL`) and lld-link (`/OPT:REF`,
+`/OPT:NOREF`), at `/Od` and `/O2`: under `preserve` each must print what
+it prints against lib.exe's libraries (the initializers that ran, in
+order) and load the same members in the same order (`loads`); `relaxed`
+shows the cases tell. `build.cmd` builds `testdata/turbolib/preserve`
+(the `lib` personality's
+`preserve_folds_a_definer_with_initializers_and_keeps_the_index` test).
+The plan's "`--pull=relaxed` on LLVM" has the results.
+
 ## `loads`: which members a link loads
 
 `loads.py` compares two `/VERBOSE` logs of one link (link.exe's, or

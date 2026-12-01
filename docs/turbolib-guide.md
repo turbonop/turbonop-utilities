@@ -95,7 +95,7 @@ for the less conservative modes.
 | `diagnose` | off | say what was passed through, and why |
 | `threads=N` | one per core, at most 16, shared with the other turbolib processes running | `N` threads; `1` creates none. The output is the same for every `N` |
 | `sections=<pattern>:<kind>[,...]` | none | what sections of your own hold, so that the members holding them fold (see [Sections of your own](#sections-of-your-own)): `data` or `initializers`, for each name or `start*` pattern (`.myinit$*:initializers,.mytable:data`). Section names keep their case. Given again, adds to the list; `sections=none` empties it. Every personality takes it (`--sections=` for `ar`, `llvm-ar`, `libtool`, and in `TURBOLIB_OPTIONS`), and `turbolib verify --sections=` checks with it |
-| `pull`, `locals`, `pick`, `report=odr`, `extract-whole` | | less conservative modes and reports: see turbolib.md |
+| `pull`, `locals`, `pick`, `report=odr`, `extract-whole` | | less conservative modes and reports: see turbolib.md. `pull=relaxed` lets a link stop loading a member it loaded only for a folded name, for little more saving than the default `pull=preserve` now (on LLVM's Debug build, 0.2% more of `compact`'s saving) |
 
 **Tuning `compact`.** An option that is named wins over what `compact`
 implies, before or after it, and whether each is on the command line or
@@ -216,7 +216,7 @@ fold. `sections=` says what such sections hold:
 | Kind | For | Outside a COMDAT | In a COMDAT (or associative to one) |
 |---|---|---|---|
 | `data` | contents the linker only concatenates: tables whose order doesn't matter, code of a `code_seg` of your own | stays in its member, as all such data does | part of its COMDAT's unit, and moves with it into a synthesized member, as `.pdata` does |
-| `initializers` | entries of a table your code runs in order, as the C runtime runs `.CRT$XC*`: `#pragma init_seg(".mine$m")`, or `.mine$a` to `.mine$z` that a loop walks | an initializer: loading the member runs it, so it has side effects (under `pull=preserve` the names it is the first to define don't fold) | the COMDAT stays where it is, in its object's place in the table's order |
+| `initializers` | entries of a table your code runs in order, as the C runtime runs `.CRT$XC*`: `#pragma init_seg(".mine$m")`, or `.mine$a` to `.mine$z` that a loop walks | an initializer: loading the member runs it, so it has side effects (which `pull=preserve` keeps: a link loads the member exactly when it did) | the COMDAT stays where it is, in its object's place in the table's order |
 
 A pattern is a section's exact name, or the start of names followed by
 `*`: `.myinit$*` is `.myinit$a`, `.myinit$m`, and `.myinit$z`. Names are
@@ -243,10 +243,7 @@ Then decide each one's kind from what your code does with it, and add
 `/TURBOLIB:sections=...` to the archiver's flags; the self-check checks
 the folded library with the same declarations (and `turbolib verify
 --sections=...` by hand). `turbolib analyze --sections=...` takes them
-too. (cl writes an `/INCLUDE` of each inline variable whose initializer
-`#pragma init_seg` puts in a section of your own, which gives its member
-side effects: under `pull=preserve` the names such members are the first
-to define don't fold; clang-cl writes none.)
+too.
 
 ## What it prints
 
@@ -376,6 +373,13 @@ does, and its atoms stay. The linkers' own (`.init_array`, `.ctors`,
 
 ## Known limitations
 
+- **Combine folded libraries with `compact` on.** Archiving a folded
+  library together with other inputs without folding (`lib.exe`, or
+  turbolib without `compact`) lets the synthesized members take the index
+  entries of the names they hold, so a link may stop loading a member it
+  loaded only for such a name (and its initializers stop running):
+  `pull=preserve`'s promise is for the library turbolib folds. Copying a
+  folded library alone is fine, and so is folding it again with others.
 - **`min-saving=0` breaks very large `/INCREMENTAL` links (`LNK1140`).**
   Each synthesized member a link loads is a module in the PDB. Before
   `min-saving` (every synthesized member made, as `min-saving=0` does

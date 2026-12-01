@@ -580,8 +580,11 @@ What doesn't fold, and why (`--diagnose` will say it per unit;
   vftable refers to `??_E` (the vector deleting destructor), a weak
   external whose default is `??_G`. The synthesized member makes the weak
   external again.
-- **Side effects** under `--pull=preserve`: see the weak-external
-  technique's failure above.
+- **Side effects** under `--pull=preserve`: none of the engine's
+  concern since 2026-11-30. The weak-external technique failed in
+  link.exe (above), so groups whose first definer had side effects
+  stayed; with [the alias technique](#the-alias-technique) the index is
+  the original's, and they fold (see "`--pull=relaxed` on LLVM").
 - **Initializer entries.** A unit holding a `.CRT$X*` section (an inline
   variable's or a template static member's dynamic initializer, which cl
   writes as a COMDAT `.CRT$XCU` associative to the variable; terminators;
@@ -986,8 +989,7 @@ it out (`turbonop_fold::coff::rewrite::cost`):
 - **What it adds to each giver**, at most: for each moved name, its alias's
   auxiliary record (the symbol stays) and the plain undefined record the
   relocations name, with its long name under MSVC's table (LLVM's merges it
-  with the alias's); for a copy kept for side effects, the renamed default's
-  record and name; the anchor's record and its 51-byte name; the aliases'
+  with the alias's); the anchor's record and its 51-byte name; the aliases'
   default (`__ImageBase`); what a fresh layout of the giver adds over the
   file as read (`Object::fresh_len`: nothing for cl's and LLVM's objects);
   4 bytes per `.llvm_addrsig` entry (a ULEB128 index that may grow); and a
@@ -1114,8 +1116,7 @@ Each group goes to the largest chosen subset of its set; sets whose groups
 then save less than `--min-saving` (by the estimate) are dropped and the
 choice made again (up to 4 rounds); `--min-saving`'s exact accounting
 still decides which chosen members are made. A group whose copies' code
-differs (`select-any`) or whose first copy stays for side effects folds
-whole or not at all. The groups no chosen set fits, and the copies partial
+differs (`select-any`) folds whole or not at all. The groups no chosen set fits, and the copies partial
 folds keep, are reported as not folded (`no synthesized member chosen
 holds it (--max-members)`), and `--stats` prints a `max-members:` line.
 
@@ -3882,10 +3883,11 @@ COMDAT associative to the variable; cl 14.52 and clang-cl, `/O1 /Gy /Z7
 /MT`). Declared `.myinit$*:initializers,.myreg$*:data` and folded under
 each of `pull=preserve|relaxed` and `locals=keep|copy` (`--strict`: the
 self-check passes), the registry's COMDAT entry moves into a synthesized
-member (clang-cl's under every mode; cl's under `relaxed` with
-`locals=copy` alone: cl's inline variables' initializers are `static`
-functions in COMDATs of their own, which the entries name, and cl writes
-an `/INCLUDE` of each such variable, a side effect), and the initializers'
+member (clang-cl's under every mode; cl's under `locals=copy` alone:
+cl's inline variables' initializers are `static` functions in COMDATs of
+their own, which the entries name; until 2026-11-30 only under
+`relaxed`, since cl writes an `/INCLUDE` of each such variable, a side
+effect), and the initializers'
 entries never move. Linked with link.exe and lld-link, `/OPT:REF` and
 `/OPT:NOREF`, every program prints what the same program linked against
 `lib.exe`'s library prints (the initializers in the same order, the same
@@ -4064,8 +4066,7 @@ references, so a synthesized member then needs nothing its members didn't,
 and the same members load as before (`turbolib verify` checks this
 statically for every synthesized member under `preserve`: the names it
 refers to are names each member anchoring it referred to or defined).
-The member the index names must still have no side effects, as for
-`identical`. Copies that refer to other names (an inline function whose
+Copies that refer to other names (an inline function whose
 `#if` calls another function in each translation unit) stay, reported as
 "copies with other code refer to other names".
 
@@ -4084,11 +4085,14 @@ has side effects, they leave that link:
 
 | Mode | Behavior |
 |---|---|
-| `preserve` (default) | Nothing about which members load changes ([the alias technique](#the-alias-technique)). A group is folded only if every definition of its names in the library is a copy with the same code (so whichever copy a link keeps is the same; under `select-any`, a copy of the same kind that refers to the same names: see "What `select-any` gives up"), and not if the member the index names for them has side effects. The weak-external technique below was meant for those, but it fails in `link.exe` (phase 2's results), so they aren't folded. |
+| `preserve` (default) | Nothing about which members load changes ([the alias technique](#the-alias-technique)): the index sends every name to the member it sent it to. A group is folded only if every definition of its names in the library is a copy with the same code (so whichever copy a link keeps is the same; under `select-any`, a copy of the same kind that refers to the same names: see "What `select-any` gives up"), whatever the member the index names for them does when loaded (on COFF; ELF and Mach-O, which have no aliases, hold back groups whose first definer has side effects). |
 | `relaxed` | Fold regardless, and report the members whose loading may change. |
 
-**The weak-external technique.** This is for COFF. Phase 0 proved it in
-both `link.exe` and `lld-link` (see [Phase 0 results](#phase-0-results)):
+**The weak-external technique** (history: it was meant for groups whose
+first definer has side effects, failed in link.exe, and is gone from the
+engine; the alias technique below covers those groups). This is for COFF.
+Phase 0 proved it in both `link.exe` and `lld-link` (see [Phase 0
+results](#phase-0-results)):
 
 - F stays defined in A, the member the archive index names for it.
 - In every other member, F becomes a weak external with
@@ -4112,18 +4116,26 @@ included, though the renamed copy is in the library. Phase 0's spike
 passed because its strong reference came from an object on the command
 line, which the linker reads before searching libraries. Reproduced with
 three objects (an inline `F`, an inline `G` calling it, and a member with
-a dynamic initializer first). So the engine doesn't use it
-(`rewrite::Options::weak_externals` turns it on, for study), and such
-groups aren't folded under `preserve`. Making all of a library's
-references to F weak too might rescue it; that is untested.
+a dynamic initializer first). So the engine never used it, and until
+2026-11-30 such groups weren't folded under `preserve`: the first
+version of the alias technique below left a moved name undefined in its
+member, so the index sent it to the synthesized member, and a member with
+side effects that a link loaded only for that name wouldn't load. With
+the name kept defined in its member as an alias, the index is the
+original's, and the rule had nothing left to protect; it is gone (see
+"`--pull=relaxed` on LLVM" for the evidence, and `tools/turbolib/preserve`
+for the adversarial links).
 
-What counts as a side effect: non-COMDAT dynamic initializers,
+What counts as a side effect (what `--pull=relaxed` reports, and what
+holds a group back under ELF's and Mach-O's `preserve`): non-COMDAT dynamic initializers,
 terminators, and TLS callbacks (`.CRT$XC*`, `.CRT$XI*`, `.CRT$XL*`,
 `.CRT$XP*`, `.CRT$XT*`, and sections declared `initializers`:
 [`--sections`](#sections-of-your-own---sections)), and `/INCLUDE`
-directives, except a PCH user's `/INCLUDE` of its PCH symbol. Still to decide: `/DEFAULTLIB` directives
-that differ from the rest of the library's. A member loaded only for F
-could be the only one that adds some library to the link.
+directives, except a PCH user's `/INCLUDE` of its PCH symbol. Under
+`relaxed`, `/DEFAULTLIB` directives that differ from the rest of the
+library's would count too: a member loaded only for F could be the only
+one that adds some library to the link (undecided; `preserve` loads the
+same members, so it doesn't matter there).
 
 The anchor references from step 5 are always added. They make the keep
 and discard behavior under `/OPT:NOREF` exact in every mode.
@@ -4195,6 +4207,20 @@ Synthesized members are indexed for their anchors alone (under
   first loads the member the index names for it (95 more members in
   `llvm-nm`, the plain record first), while after the alias it loads
   nothing.
+- **Archived again by `lib.exe`, the index changes.** `lib.exe` lets a
+  later member's definition take an alias's index entry (measured: an
+  alias then a definition, COMDAT or not, sends the name to the
+  definition; see `tools/turbolib/aliases` once that lands). So
+  `lib.exe` combining a folded library with anything else sends each
+  moved name to the synthesized member that defines it (on
+  `testdata/turbolib/preserve` folded, then archived with one more
+  object: 20 of its 29 names), and a link that loaded a giver only for
+  such a name no longer does; archiving the folded library alone copies
+  it, index and all. turbolib's own `lib` personality archiving it again
+  with other inputs without folding does the same as `lib.exe` (a
+  library's members go in last first, so the synthesized members come
+  before the givers); folding again, `preserve` keeps the entries by
+  construction. Measured on 2026-11-30; open (TODO.md).
 - **A direct index entry for the synthesized member** isn't an option:
   link.exe refuses an entry for a member that doesn't define the name
   (LNK1377, "symbol not found in object; the containing library is
@@ -4252,20 +4278,28 @@ MSVC 14.52), each library folded again by itself with `compact` (and
 `stats diagnose`) and with `compact pull=relaxed`, then every link of the
 build (229 executables and DLLs: 127 in `bin`, 76 unit tests, 10 more)
 run against `lib.exe`'s libraries and against each fold, `loads.py ninja
---fast`:
+--fast`. `preserve` before is with its side-effects rule (gone since; see
+below), `preserve` now without it (`tools/turbolib/loads` folds, then
+`turbolib verify` of each library against `lib.exe`'s):
 
-| | `compact` (`preserve`) | `compact pull=relaxed` |
-|---|---|---|
-| libraries' bytes | 13,003,422,696 (15.5% saved) | 12,821,788,120 (16.7% saved) |
-| groups folded, copies removed | 344,739, 1,650,482 | 408,598, 1,947,571 |
-| copies kept for their first definer's side effects | 577,207 | 0 |
-| index entries taken by synthesized members | 0 | 408,598 names, from 1,328 members in 138 libraries |
-| ... from members with side effects | | 201 members, in 45 libraries (`LLVMCodeGen` 48, `LLVMTransformUtils` 18, `LLVMAnalysis` 10, `LLVMipo` 10, ...) |
-| link.exe: programs loading the same original members in the same order | 213 of 213 | 213 of 213 |
-| lld-link (the build's own, a Debug build): the same | | 213 of 213 (`clang.exe` 2,711 members, `lld.exe` 1,753) |
+| | `compact` (`preserve`), before | `compact` (`preserve`), now | `compact pull=relaxed` |
+|---|---|---|---|
+| libraries' bytes | 13,003,422,696 (15.5% saved) | 12,827,400,230 (16.7% saved) | 12,821,788,120 (16.7% saved) |
+| groups folded, copies removed | 344,739, 1,650,482 | 408,327, 1,940,727 | 408,598, 1,947,571 |
+| copies kept for their first definer's side effects | 577,207 | 0 | 0 |
+| copies kept because their names have other definitions (`preserve`'s other rule) | 10,321 | 10,321 | 0 |
+| index entries taken by synthesized members | 0 | 0 | 408,598 names, from 1,328 members in 138 libraries |
+| ... from members with side effects | | | 201 members, in 45 libraries (`LLVMCodeGen` 48, `LLVMTransformUtils` 18, `LLVMAnalysis` 10, `LLVMipo` 10, ...) |
+| `turbolib verify` against `lib.exe`'s library (every index entry where it was) | | 289 of 289 pass | |
+| link.exe: programs loading the same original members in the same order | 213 of 213 | 213 of 213 | 213 of 213 |
+| lld-link (the build's own, a Debug build): the same | | 213 of 213 (`clang.exe` 2,711 members, `lld.exe` 1,753) | 213 of 213 (`clang.exe` 2,711 members, `lld.exe` 1,753) |
 
-So `relaxed` saves 181,634,576 bytes (173 MiB) more than `preserve`, 7.6%
-more saving (1.2% of the libraries). Every program links and loads the
+So `relaxed` saved 181,634,576 bytes (173 MiB) more than `preserve` with
+its side-effects rule, 7.6% more saving (1.2% of the libraries); without
+the rule, `preserve` saves 2,562,496,298 bytes, 99.8% of `relaxed`'s
+saving (5,612,110 bytes less: what `preserve`'s other rule holds back,
+names with other definitions in the library, and the budget's choices
+that follow), and 176,022,466 bytes more than before. Every program links and loads the
 same original members, in the same order, against both: `clang.exe`
 (2,721 members), `lld.exe` (1,762), `opt.exe` (1,522), `llc.exe` (1,521),
 `llvm-objdump.exe` (658), `llvm-nm.exe` (637), and all the others. None of
@@ -4281,17 +4315,38 @@ data member defined in one object) would lose that member; `stats` under
 `relaxed` lists exactly the members for which that can happen, and
 `loads.py` shows whether it does.
 
-**An experiment: `preserve` without its side-effects rule.** The rule
-dates from the weak-external technique; with the alias technique the
-index is the original's, so a link loads a definer with side effects
-exactly as before. A turbolib with the rule removed (one line, not
-merged: `side_effects` false in `Decider::identical`) folded the same 289
-libraries with `compact` to 12,827,400,230 bytes (408,327 groups,
-1,940,727 copies: 99.8% of `relaxed`'s saving), every library passed the
-self-check (which checks under `preserve` that every name still loads the
-member it loaded), and all 213 programs loaded the same original members
-in the same order. That is evidence for removing the rule (TODO.md), but
-one build's.
+**`preserve`'s side-effects rule is gone (2026-11-30).** It dated from
+the weak-external technique (above), and then from the first alias
+technique's undefined names, which moved index entries. With the alias
+technique the index is the original's: every name the index sent to a
+member it still sends there (the self-check, and `turbolib verify`, now
+require exactly that under `preserve`), so a link that loaded a definer
+with side effects for one of its names loads it as before, whatever
+folded. What showed it, besides LLVM's links above:
+
+- **Adversarial links** (`tools/turbolib/preserve/run.py`): a library of
+  cl objects (an inline function's guarded static and guard variable, a
+  template's function and static data members, a class's vftable and
+  virtual functions, in every member that uses them; two members with
+  initializers; two members referring to the template's function without
+  a copy, `extern template`, one with an initializer), in two orders and
+  as two libraries both defining the shared names in both orders, at
+  `/Od` and `/O2`, folded with `preserve` and with `relaxed`. Programs
+  reaching the library only through a folded name: each of the 20 (21 at
+  `/O2`) names two or more members define, by `/INCLUDE`; the template's
+  function by `extern template`; each member's function (b_plain's calls
+  d_ref's, whose strong reference to the folded function comes after the
+  giver's alias: the link.exe 14.52 failure of the weak-external
+  technique). Linked with link.exe (`/OPT:REF`, `/OPT:NOREF`,
+  `/INCREMENTAL`) and lld-link (`/OPT:REF`, `/OPT:NOREF`): 1,140 links
+  against `lib.exe`'s libraries, 935 of which run a member's initializer.
+  Against `preserve`'s folds, every one links, prints the same
+  initializers in the same order, and loads the same original members in
+  the same order (`loads`); against `relaxed`'s, 668 differ (a program
+  calling d_ref's function no longer loads a_init, the member the index
+  named for the function, and its initializer doesn't run), so the cases
+  tell.
+- **The self-check and `verify`** passed every fold (`--strict`).
 
 ### `--precomp`: shared types (phase 3)
 
@@ -4419,7 +4474,7 @@ if measurements say it pays.
   whose units are its own and then its rewriting, which edits it in place
   when nothing else holds it, and let go once they are made. A
   synthesized member whose units are several members' (select-any's
-  largest pick, copies kept for side effects) reads them on its own.
+  largest pick, copied locals) reads them on its own.
   A rewritten or synthesized member is held as its bytes but its section
   data (holes, which are the inputs' bytes).
 - **Write:** on Windows, through writable 8 MiB views of the new file
@@ -4623,7 +4678,7 @@ sections. Precisely:
 - **It proves, as `full` does:** the members (every original one there,
   in order; every added one synthesized; passed-through members byte for
   byte); every original definition still defined with its kind, and no
-  new names but anchors and renamed copies; each member's directives,
+  new names but anchors; each member's directives,
   environment, undefined references, weak externals, and side-table
   entries changed only as folding changes them; each moved COMDAT
   foldable and held by a synthesized member that the member anchors, in
@@ -4702,15 +4757,15 @@ names without turbolib's `__turbolib$` prefix. It checks:
   and anything unreadable byte-identical;
 - definitions: every name the original defines still defined, with each of
   its kinds (code, data, uninitialized, absolute, common; COMDAT
-  selection); no new names but anchors and renamed copies;
+  selection); no new names but anchors;
 - each original member against itself: its directives, environment, and
   sections outside COMDATs unchanged (but debug sections, side tables, and
   `.chks64`); every unit it keeps unchanged; every unit it lost foldable
   (not `NODUPLICATES`) and held, in the member's environment, by a
-  synthesized member it anchors; each lost definition now undefined (and
-  defined elsewhere) or a `NOLIBRARY` weak external whose default is the
-  renamed copy; its undefined symbols the original's plus the moved ones,
-  anchors, and renamed copies' names; its side-table entries (`/guard`
+  synthesized member it anchors; each lost definition now an alias of
+  `__ImageBase` that an anchored synthesized member defines, or undefined
+  (and defined elsewhere); its undefined symbols the original's plus the
+  moved ones and anchors; its side-table entries (`/guard`
   tables, `.sxdata`, `.voltbl`) still its own or those of a synthesized
   member it anchors;
 - synthesized members: each unit matches a copy some original member held
@@ -4722,9 +4777,10 @@ names without turbolib's `__turbolib$` prefix. It checks:
   250 libraries (each verified against itself: 37.8 s for 13.7 GiB, read
   twice).
 - `--pull=preserve` (the default): every symbol of the original's index
-  still sends to the same member, or to a synthesized member when the
-  original definer has no side effects (non-COMDAT `.CRT$X*`, `/INCLUDE`).
-  `--pull=relaxed` lists the symbols sent elsewhere, as expected. Under
+  still sends to the same member, whatever that member does when loaded
+  (until 2026-11-30, one from a definer without side effects could go to a
+  synthesized member). `--pull=relaxed` lists the symbols sent elsewhere,
+  as expected. Under
   `preserve` too (phase 4): each synthesized member a member anchors
   refers to no name that member didn't refer to or define, so loading it
   loads nothing new; a compiler PCH object's symbol is the known exception,
@@ -4742,8 +4798,8 @@ names without turbolib's `__turbolib$` prefix. It checks:
   side-table entries are compared without their names.
 
 What `verify` can't prove: anything about debug information (that is
-`compare-images`'s); that a definer without side effects of its own loads
-nothing that has some (it doesn't follow references); that hashes equal
+`compare-images`'s); that a link loads the same members in the same order
+(it doesn't follow references: `tools/turbolib/loads` measures that); that hashes equal
 mean bytes equal (a collision of two 128-bit keyed hashes, about 2^-128 a
 pair, would pass); and anything a linker does other than load members by
 the index and choose among COMDAT copies, which the phase 0 spikes

@@ -211,16 +211,23 @@ fn declared_initializers_keep_their_order() {
         assert_eq!(sections_named(&m.data, b".myinit$m"), [true]);
     }
 
-    // A non-COMDAT section declared initializers is a side effect: under
-    // preserve, the groups a's member is the first definer of stay.
+    // A non-COMDAT section declared initializers is a side effect, which
+    // doesn't keep its member's groups from folding under preserve (the
+    // index is the original's: the alias technique), as under relaxed,
+    // where the index entries taken from it are reported.
     let a2 = with_sections(&fixture("objects.obj"), &[b".myinit$a"], &leader, &[]);
     let b2 = fixture("objects-big.obj");
     let i = inputs(&[(b"a.obj", &a2), (b"b.obj", &b2)]);
     let r = rewrite(&i, with(PRESERVE, &as_initializers)).report;
-    assert_eq!(r.groups, 0);
-    assert!(r.not_folded.contains_key(&Unfoldable::SideEffects));
-    let r = rewrite(&i, with(PRESERVE, &as_data)).report;
     assert!(r.groups > 0);
+    assert_eq!(
+        r.groups,
+        rewrite(&i, with(PRESERVE, &as_data)).report.groups
+    );
+    let r = rewrite(&i, with(RELAXED, &as_initializers)).report;
+    assert_eq!(r.index_changes.with_side_effects.len(), 1);
+    let r = rewrite(&i, with(RELAXED, &as_data)).report;
+    assert!(r.index_changes.with_side_effects.is_empty());
 }
 
 #[test]

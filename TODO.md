@@ -1373,15 +1373,21 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     addresses lld-link `/OPT:NOREF` images "differ" in line blocks
     (`tools/turbolib/sections/run.py`); likely a pairing to fix in
     compare-images, not shown.
-- **`--pull=preserve`'s side-effects rule.** It dates from the
-  weak-external technique, which failed in link.exe; with the alias
-  technique the index doesn't change, so a link loads the same members
-  whatever the first definer's side effects (the plan's "`--pull=relaxed`
-  on LLVM" has the measurements). Without the rule, on LLVM's Debug
-  build `compact` folds 99.8% of what `relaxed` does (the 577,207 copies
-  it keeps now, but for the budget's choices), every library passes the
-  self-check, and all 213 programs load the same members in the same
-  order. Decide whether to drop it (an experiment, not merged).
+- (Done 2026-11-30: `--pull=preserve`'s side-effects rule is gone on
+  COFF, with the weak-external technique's remains (the `weak_externals`
+  option, renamed copies, their accounting); the self-check now requires
+  every index entry where it was. The plan's "`--pull=relaxed` on LLVM"
+  has the evidence, `tools/turbolib/preserve/run.py` the adversarial
+  links. Open: ELF and Mach-O keep the rule, having no aliases; and
+  whether `relaxed` is still worth having, for 0.2% more saving.)
+- **`preserve` doesn't survive archiving a folded library with other
+  inputs unfolded** (`lib.exe`, or turbolib without `compact`): the
+  synthesized members' definitions take the givers' aliases' index
+  entries (the plan's "The alias technique"). Since the side-effects rule
+  is gone, that can drop a member with initializers from a link. Options:
+  find a giver record that `lib.exe` indexes as a definition and the
+  linkers resolve as an alias; or have turbolib's `lib` keep a folded
+  input's index (no longer `lib.exe`'s bytes for such inputs).
 - **The rest of phase 0 of [the plan](docs/turbolib.md).**
   - Whether incremental linking uses `.chks64`: neither linker checks it
     in a full link.

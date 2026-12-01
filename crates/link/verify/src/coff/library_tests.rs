@@ -407,7 +407,15 @@ fn partially_folded() -> Vec<(Vec<u8>, Vec<u8>)> {
 #[test]
 fn a_merge_of_two_sets_is_caught_and_a_partial_fold_passes() {
     let lib = fixture("verify.lib");
-    for pull in [Pull::Relaxed, Pull::Preserve] {
+    // (Under preserve, these folds' undefined names change the index too.)
+    let r = verify_with(&lib, &archive(&merged(), None), Pull::Preserve);
+    assert!(
+        r.failed("synthesized members' COMDATs a member anchoring them didn't have"),
+        "{}",
+        r.text()
+    );
+    {
+        let pull = Pull::Relaxed;
         let r = verify_with(&lib, &archive(&merged(), None), pull);
         fails(
             &r,
@@ -430,11 +438,12 @@ fn a_merge_of_two_sets_is_caught_and_a_partial_fold_passes() {
     }
 }
 
-/// The same fold under `--pull=preserve`: c.obj, the definer the index
-/// names for `shared_add`, keeps its copy, and so does b.obj, the
-/// definer of `twice<int>`; the others get weak externals whose default
-/// is the synthesized member's renamed copy.
-fn folded_preserving() -> Vec<(Vec<u8>, Vec<u8>)> {
+/// The weak-external technique, which turbolib never shipped (it failed
+/// in link.exe): c.obj, the definer the index names for `shared_add`,
+/// keeps its copy, and so does b.obj, the definer of `twice<int>`; the
+/// others get `NOLIBRARY` weak externals whose default is the synthesized
+/// member's renamed copy.
+fn folded_with_weak_externals() -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut m = members();
     let b = find(&m, b"b.obj");
     let s = synthesized(&m[b].1, &[SHARED_ADD, TWICE], true, ANCHOR);
@@ -459,7 +468,7 @@ fn the_fixture_is_equivalent_to_itself_and_to_our_archive_of_it() {
 }
 
 #[test]
-fn a_correct_fold_passes_and_definers_without_side_effects_may_move() {
+fn a_correct_fold_passes_and_preserve_keeps_every_index_entry() {
     let lib = fixture("verify.lib");
     let ours = archive(&folded(), None);
     let r = verify_with(&lib, &ours, Pull::Relaxed);
@@ -473,27 +482,38 @@ fn a_correct_fold_passes_and_definers_without_side_effects_may_move() {
         )
         .is_some()
     );
-    // Under preserve too: the index now sends shared_add and twice<int>
-    // to the synthesized member, but their definers (c.obj and b.obj)
-    // have no side effects.
+    // Under preserve, the index must send shared_add and twice<int> where
+    // it did (c.obj and b.obj), though neither has side effects.
     let r = verify_with(&lib, &ours, Pull::Preserve);
-    fails(&r, &[]);
+    fails(
+        &r,
+        &["symbols the index sends to another member (--pull=preserve)"],
+    );
     let f = r
         .finding(
-            crate::report::Severity::Expected,
-            "symbols the index sends to a synthesized member, from a definer without side effects (--pull=preserve allows it)",
+            crate::report::Severity::Failure,
+            "symbols the index sends to another member (--pull=preserve)",
         )
         .unwrap();
     assert_eq!(f.count, 2);
 }
 
 #[test]
-fn synthesized_members_may_come_first() {
+fn synthesized_members_may_come_first_or_last() {
     let lib = fixture("verify.lib");
-    let mut m = folded();
-    let s = m.pop().unwrap();
-    m.insert(0, s);
-    fails(&verify_with(&lib, &archive(&m, None), Pull::Preserve), &[]);
+    let mut m = folded_with_aliases(alias_default(Machine::AMD64));
+    fails(
+        &verify_with(&lib, &archive(&m, Some(engine_index(&m))), Pull::Preserve),
+        &[],
+    );
+    let s = m.remove(0);
+    m.push(s);
+    let s = m.remove(0);
+    m.push(s);
+    fails(
+        &verify_with(&lib, &archive(&m, Some(engine_index(&m))), Pull::Preserve),
+        &[],
+    );
 }
 
 #[test]
@@ -523,14 +543,20 @@ fn moving_a_definer_with_side_effects_fails_preserve() {
     );
 }
 
+/// The weak-external technique's renamed copies and `NOLIBRARY` weak
+/// externals aren't turbolib's form.
 #[test]
-fn a_correct_preserving_fold_passes() {
+fn the_weak_external_technique_fails() {
     let lib = fixture("verify.lib");
-    let ours = archive(&folded_preserving(), None);
+    let ours = archive(&folded_with_weak_externals(), None);
     let r = verify_with(&lib, &ours, Pull::Preserve);
-    fails(&r, &[]);
-    assert_eq!(r.checked_count("COMDATs moved out of original members"), 3);
-    assert_eq!(r.checked_count("COMDATs in synthesized members"), 2);
+    fails(
+        &r,
+        &[
+            "moved symbols left weak externals that aren't aliases",
+            "symbols defined that the original doesn't define",
+        ],
+    );
 }
 
 #[test]
@@ -771,7 +797,7 @@ fn changes_to_an_original_members_other_parts_are_caught() {
 #[test]
 fn a_weak_external_of_the_wrong_form_is_caught() {
     let lib = fixture("verify.lib");
-    let mut m = folded_preserving();
+    let mut m = folded_with_aliases(alias_default(Machine::AMD64));
     let a = find(&m, b"a.obj");
     let mut o = Object::parse(&m[a].1).unwrap().into_owned();
     for s in &mut o.symbols {
@@ -780,10 +806,10 @@ fn a_weak_external_of_the_wrong_form_is_caught() {
         }
     }
     m[a].1 = o.write().unwrap();
-    let r = verify_with(&lib, &archive(&m, None), Pull::Preserve);
+    let r = verify_with(&lib, &archive(&m, Some(engine_index(&m))), Pull::Preserve);
     fails(
         &r,
-        &["weak externals that aren't NOLIBRARY with the renamed copy as default"],
+        &["moved symbols left weak externals that aren't aliases"],
     );
 }
 
@@ -881,7 +907,14 @@ fn engine_index(members: &[(Vec<u8>, Vec<u8>)]) -> Vec<(Vec<u8>, usize)> {
 /// synthesized member, and `twice<int>` out of a.obj and b.obj into
 /// another, first in the archive, each leader left an alias of `default`.
 fn folded_with_aliases(default: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut m = members();
+    folded_with_aliases_of(members(), default)
+}
+
+/// [`folded_with_aliases`] of the fixture's members `m`, in their order.
+fn folded_with_aliases_of(
+    mut m: Vec<(Vec<u8>, Vec<u8>)>,
+    default: &[u8],
+) -> Vec<(Vec<u8>, Vec<u8>)> {
     let b = find(&m, b"b.obj");
     let c = find(&m, b"c.obj");
     let mut s = synthesized(&m[b].1, &[SHARED_ADD], false, ANCHOR);
@@ -938,6 +971,33 @@ fn the_alias_default_is_the_engines() {
     assert_eq!(
         LEGACY_ALIAS_DEFAULT,
         turbonop_fold::coff::rewrite::LEGACY_ALIAS_DEFAULT
+    );
+}
+
+/// A first definer with side effects (a.obj, with a dynamic initializer,
+/// first): its names fold as any other's under preserve, as aliases, and
+/// the index sends each where the original's did.
+#[test]
+fn the_engines_alias_fold_of_a_definer_with_side_effects_passes_preserve() {
+    let mut m = members();
+    let a = find(&m, b"a.obj");
+    let x = m.remove(a);
+    let first = find(&m, b"c.obj");
+    m.insert(first, x);
+    let original = archive(&m, None);
+    let f = folded_with_aliases_of(m, alias_default(Machine::AMD64));
+    let r = verify_with(
+        &original,
+        &archive(&f, Some(engine_index(&f))),
+        Pull::Preserve,
+    );
+    fails(&r, &[]);
+    assert_eq!(r.checked_count("COMDATs moved out of original members"), 5);
+    assert!(
+        r.findings()
+            .all(|(s, _, _)| s != crate::report::Severity::Expected),
+        "{}",
+        r.text()
     );
 }
 

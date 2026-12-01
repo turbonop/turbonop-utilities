@@ -26,7 +26,6 @@ fn object(data: &[u8]) -> Object<'_> {
 fn options(fold: Fold, locals: Locals, pull: Pull) -> Options<'static> {
     Options {
         pull,
-        weak_externals: false,
         min_saving: 0,
         max_members: None,
         fold,

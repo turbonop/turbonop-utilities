@@ -116,12 +116,6 @@ impl Bytes {
             *a += b;
         }
     }
-
-    pub fn sub_all(&mut self, other: &Bytes) {
-        for (a, b) in self.0.iter_mut().zip(other.0) {
-            *a = a.saturating_sub(b);
-        }
-    }
 }
 
 /// A COMDAT and everything that moves with it.
@@ -204,9 +198,6 @@ pub struct Member {
     pub bytes: Bytes,
     pub units: Vec<Unit>,
     pub types: Types,
-    /// It has non-COMDAT dynamic initializers, terminators, or TLS
-    /// callbacks, or `/INCLUDE` directives: loading it does something.
-    pub side_effects: bool,
     /// Section names no rule here knows, and the user didn't declare (for
     /// `--diagnose`).
     pub unknown_sections: Vec<Vec<u8>>,
@@ -224,7 +215,6 @@ impl Member {
             bytes,
             units: Vec::new(),
             types: Types::None,
-            side_effects: false,
             unknown_sections: Vec::new(),
         }
     }
@@ -384,30 +374,18 @@ fn coff(pe: &ObjectFile<'_>, size: u64, sections_declared: Sections<'_>) -> Memb
         .bytes
         .add(Category::Other, size.saturating_sub(counted));
 
-    // Directives and side effects.
+    // Directives.
     let mut mismatches: Vec<&[u8]> = Vec::new();
     for s in 1..=n {
-        let name = names[s - 1];
         let h = &sections[s - 1];
-        if name == b".drectve" {
+        if names[s - 1] == b".drectve" {
             for d in directives(pe.section_data(h)) {
                 let lower = d.to_ascii_lowercase();
                 if lower.starts_with(b"/failifmismatch:") || lower.starts_with(b"-failifmismatch:")
                 {
                     mismatches.push(d);
-                } else if (lower.starts_with(b"/include:") || lower.starts_with(b"-include:"))
-                    // A PCH user's reference to its PCH object, which
-                    // brings in the PCH object's types, not code of its own.
-                    && !lower[9..].starts_with(b"__@@_pchsym_")
-                {
-                    member.side_effects = true;
                 }
             }
-        } else if !comdat(s)
-            && units::initializers(name, sections_declared, true)
-            && h.size_of_raw_data.get() > 0
-        {
-            member.side_effects = true;
         }
     }
     mismatches.sort_unstable();

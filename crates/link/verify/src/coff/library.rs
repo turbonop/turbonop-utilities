@@ -5,8 +5,7 @@
 //! folding does (see `docs/turbolib.md`, "How it works"): COMDAT units move
 //! out of original members into synthesized members, the symbols they
 //! defined become alias weak externals whose default is [`alias_default`]
-//! (or undefined, or `NOLIBRARY` weak externals whose default is a renamed
-//! copy), and each member that gave units away refers to the anchor of each
+//! (or undefined, under `--pull=relaxed`), and each member that gave units away refers to the anchor of each
 //! synthesized member holding them. What is checked:
 //!
 //! - **Members.** Every original member is still there, under its name,
@@ -18,10 +17,8 @@
 //!   unrecognized) are byte-identical.
 //! - **Definitions.** Every external the original defines is still
 //!   defined by some member, with the same kind (code, data, ...; COMDAT
-//!   selection). A weak external, even `NOLIBRARY` with a defined
-//!   default, doesn't count: it isn't indexed and loads nothing. The only
-//!   new definitions are anchors and renamed copies (each of a symbol the
-//!   original defines, of its kind).
+//!   selection). A weak external doesn't count. The only new definitions
+//!   are anchors.
 //! - **Each original member**, against itself: its directives, its
 //!   sections outside COMDATs (except debug sections, side tables, and
 //!   `.chks64`), and its environment are unchanged; each COMDAT it keeps is
@@ -30,8 +27,7 @@
 //!   refers to. Each symbol it defined is still defined, or (moved) now an
 //!   alias weak external whose default is [`alias_default`] and that a
 //!   synthesized member it anchors defines, or undefined and defined
-//!   elsewhere, or a `NOLIBRARY` weak external whose default is the
-//!   renamed copy. Its undefined symbols are the original's
+//!   elsewhere. Its undefined symbols are the original's
 //!   plus the moved ones and anchors; its weak externals the original's
 //!   plus the moved ones. Its side-table entries (`/guard` tables,
 //!   `.sxdata`, `.voltbl`) are each still its own or a synthesized
@@ -49,12 +45,11 @@
 //!   names the original definers), and [`LEGACY_ALIAS_DEFAULT`] is never
 //!   listed. Under
 //!   `--pull=preserve`, every symbol of the original's index sends to the
-//!   same member as in the original, or (reported as expected) to a
-//!   synthesized member when the original definer has no side effects of
-//!   its own (initializers, terminators, TLS callbacks, `/INCLUDE`), as the
-//!   engine folds them. That doesn't show that loading the definer had no
-//!   effect through what it refers to (which may load members that have
-//!   side effects); nothing here follows references.
+//!   same member as in the original, whatever that member does when it is
+//!   loaded (the engine keeps each moved name defined in its member, as an
+//!   alias, so that nothing about which members a link loads changes).
+//!   Nothing here follows references: that a link loads the same members
+//!   in the same order is what `tools/turbolib/loads` measures.
 //!
 //! - **Libraries folded before** ([`LEGACY_ALIAS_DEFAULT`]): a library an
 //!   earlier turbolib folded is accepted in its own form (every alias's
@@ -600,26 +595,22 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
     report_sorted(found.into_iter().flatten().collect(), &mut report);
     let found = turbonop_par::map_balanced(r_defs.shards(), 1, |shard| {
         let mut f = Findings::new();
-        for (name, now) in shard {
-            // (A precompiled-types member's symbol is new, as anchors are.)
-            if o_defs.contains(name) || name.starts_with(PCH_SYMBOL) {
+        for name in shard.keys() {
+            // (A precompiled-types member's symbol is new, as anchors are,
+            // and so is the old alias default, which a library folded
+            // before defines in every synthesized member.)
+            if o_defs.contains(name)
+                || name.starts_with(PCH_SYMBOL)
+                || is_anchor(name)
+                || *name == LEGACY_ALIAS_DEFAULT
+            {
                 continue;
             }
-            if !name.starts_with(RENAMED) {
-                f.push((
-                    name.to_vec(),
-                    "symbols defined that the original doesn't define",
-                    show(name),
-                ));
-            } else if let Some(was) = o_defs.get(&canonical(name))
-                && let Some((_, k)) = now.iter().find(|(_, k)| !was.iter().any(|(_, w)| w == k))
-            {
-                f.push((
-                    name.to_vec(),
-                    "renamed copies of another kind than their symbol",
-                    format!("{}: {}", show(name), k.describe()),
-                ));
-            }
+            f.push((
+                name.to_vec(),
+                "symbols defined that the original doesn't define",
+                show(name),
+            ));
         }
         f
     });
@@ -1318,12 +1309,15 @@ fn check_moved(
         );
         return;
     }
-    // An alias first (whether or not the name also has a plain undefined
-    // record, as the engine writes it), then undefined.
-    if let Some(w) = s.r_weak
-        && w.search == turbonop_coff::weak_search::ALIAS
-    {
-        if !is_alias_default(w.alternate, machine) {
+    // An alias (whether or not the name also has a plain undefined record,
+    // as the engine writes it), or undefined.
+    if let Some(w) = s.r_weak {
+        if w.search != turbonop_coff::weak_search::ALIAS {
+            rep.fail(
+                "moved symbols left weak externals that aren't aliases",
+                || format!("{}: {}", name(), show(d.name)),
+            );
+        } else if !is_alias_default(w.alternate, machine) {
             rep.fail(
                 "alias weak externals whose default isn't __ImageBase (or the old __turbolib$alias)",
                 || format!("{}: {}", name(), show(d.name)),
@@ -1343,23 +1337,6 @@ fn check_moved(
             rep.fail("moved symbols that no member defines", || {
                 format!("{}: {}", name(), show(d.name))
             });
-        }
-    } else if let Some(w) = s.r_weak {
-        let renamed = [RENAMED, d.name].concat();
-        if w.search != turbonop_coff::weak_search::NOLIBRARY || *w.alternate != *renamed {
-            rep.fail(
-                "weak externals that aren't NOLIBRARY with the renamed copy as default",
-                || format!("{}: {}", name(), show(d.name)),
-            );
-        } else if !facts
-            .synthesized_definitions
-            .get(w.alternate)
-            .is_some_and(|s| s.iter().any(|s| synthesized.binary_search(s).is_ok()))
-        {
-            rep.fail(
-                "weak externals whose renamed copy no anchored synthesized member defines",
-                || format!("{}: {}", name(), show(w.alternate)),
-            );
         }
     } else {
         rep.fail(
@@ -1475,7 +1452,7 @@ fn check_index(
         let mut f = Findings::new();
         for (name, d) in shard {
             let only_optional = d.iter().all(|&(m, _)| optional(m));
-            if !indexed.contains(name) && !(only_optional && !name.starts_with(RENAMED)) {
+            if !indexed.contains(name) && !only_optional {
                 f.push((name.to_vec(), "", show(name)));
             }
         }
@@ -1505,7 +1482,9 @@ fn check_index(
 }
 
 /// Under `--pull=preserve`, every symbol of the original's index sends
-/// to the same member in the rewritten's.
+/// to the same member in the rewritten's (whether or not that member has
+/// side effects: under the alias technique, the index is the original's).
+/// Under `--pull=relaxed`, those that don't are reported as expected.
 fn check_pull(o: &Library<'_>, r: &Library<'_>, p: &Pairing, options: &Options, rep: &mut Report) {
     let entries = r.index.entries();
     let now: Sharded<&[u8], u64> = Sharded::build(
@@ -1521,8 +1500,7 @@ fn check_pull(o: &Library<'_>, r: &Library<'_>, p: &Pairing, options: &Options, 
         .div_ceil(turbonop_par::threads() * 4)
         .max(1024);
     let found = turbonop_par::map_range(entries.len().div_ceil(chunk), 1, |c| {
-        // (Whether the original definer has side effects, and the example.)
-        let mut f: Vec<(bool, String)> = Vec::new();
+        let mut f: Vec<String> = Vec::new();
         for &(name, offset) in &entries[c * chunk..entries.len().min((c + 1) * chunk)] {
             // (lib.exe indexes the absolute `__turbolib$alias` of the
             // synthesized members of a library an earlier turbolib folded
@@ -1539,31 +1517,18 @@ fn check_pull(o: &Library<'_>, r: &Library<'_>, p: &Pairing, options: &Options, 
             let want = p.of_original[i];
             let got = now.get(&name).and_then(|off| r.by_offset.get(off)).copied();
             if got.is_none() || got != want {
-                // A definer that the original had for a symbol now
-                // defined by a synthesized member: allowed under
-                // preserve when loading the definer does nothing.
-                let to_synthesized = got.is_some_and(|g| p.of_rewritten[g].is_none());
-                let hazard =
-                    !to_synthesized || o.members[i].body.coff().is_none_or(|c| c.side_effects);
-                f.push((
-                    hazard,
-                    format!(
-                        "{}: was {}, now {}",
-                        show(name),
-                        o.name(i),
-                        got.map_or_else(|| "none".into(), |g| r.name(g))
-                    ),
+                f.push(format!(
+                    "{}: was {}, now {}",
+                    show(name),
+                    o.name(i),
+                    got.map_or_else(|| "none".into(), |g| r.name(g))
                 ));
             }
         }
         f
     });
-    for (hazard, example) in found.into_iter().flatten() {
+    for example in found.into_iter().flatten() {
         match options.pull {
-            Pull::Preserve if !hazard => rep.expect(
-                "symbols the index sends to a synthesized member, from a definer without side effects (--pull=preserve allows it)",
-                || example,
-            ),
             Pull::Preserve => rep.fail(
                 "symbols the index sends to another member (--pull=preserve)",
                 || example,

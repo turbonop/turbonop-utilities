@@ -765,8 +765,20 @@ mod tests {
             parse(w(&["-static", "-o"])).unwrap_err(),
             "-o: missing argument"
         );
-        let c = parse(w(&["-static", "--fold=identical", "-j", "3", "a.o"])).unwrap();
-        assert_eq!(c.turbolib, ["fold=identical", "threads=3"]);
+        let c = parse(w(&[
+            "-static",
+            "--fold=identical",
+            "-j",
+            "3",
+            "--pch=/My PCHs,1/p.lib",
+            "a.o",
+        ]))
+        .unwrap();
+        assert_eq!(
+            c.turbolib,
+            ["fold=identical", "threads=3", "pch=/My PCHs,1/p.lib"]
+        );
+        assert_eq!(c.inputs, ["a.o"]);
     }
 
     #[test]

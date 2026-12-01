@@ -52,7 +52,7 @@ fn loose(prefix: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
-fn run<'m>(members: &'m [(Vec<u8>, Vec<u8>)], o: Options<'_>) -> Output<'m> {
+fn run<'m>(members: &'m [(Vec<u8>, Vec<u8>)], o: Options<'m>) -> Output<'m> {
     let inputs: Vec<Input<'_>> = members
         .iter()
         .map(|(name, data)| Input { name, data })

@@ -15,7 +15,7 @@ use turbonop_codeview::symbols::kind as sym;
 use turbonop_coff_object::File;
 use turbonop_hash::Set as HashSet;
 
-const LIBRARY: Options = Options {
+pub(crate) const LIBRARY: Options = Options {
     fold: crate::Fold::None,
     locals: crate::Locals::Keep,
     odr: false,
@@ -23,23 +23,23 @@ const LIBRARY: Options = Options {
     ..RELAXED
 };
 
-const FOLD_LIBRARY: Options = Options {
+pub(crate) const FOLD_LIBRARY: Options = Options {
     fold: crate::Fold::Identical,
     locals: crate::Locals::Keep,
     odr: false,
     ..LIBRARY
 };
 
-fn run<'a>(names: &'a [&str], datas: &'a [Vec<u8>], options: Options) -> Output<'a> {
+pub(crate) fn run<'a>(names: &'a [&str], datas: &'a [Vec<u8>], options: Options<'a>) -> Output<'a> {
     rewrite(&inputs(names, datas), options)
 }
 
-fn datas(names: &[&str]) -> Vec<Vec<u8>> {
+pub(crate) fn datas(names: &[&str]) -> Vec<Vec<u8>> {
     names.iter().map(|n| fixture(n)).collect()
 }
 
 /// The output's precompiled-types members.
-fn pchs<'o>(out: &'o Output<'_>) -> Vec<&'o [u8]> {
+pub(crate) fn pchs<'o>(out: &'o Output<'_>) -> Vec<&'o [u8]> {
     out.members
         .iter()
         .filter(|m| m.synthesized && m.name.starts_with(b"turbolib-types-"))
@@ -48,7 +48,7 @@ fn pchs<'o>(out: &'o Output<'_>) -> Vec<&'o [u8]> {
 }
 
 /// The output's members that were inputs, in order.
-fn originals<'o, 'a>(out: &'o Output<'a>) -> &'o [OutputMember<'a>] {
+pub(crate) fn originals<'o, 'a>(out: &'o Output<'a>) -> &'o [OutputMember<'a>] {
     let first = out.members.iter().take_while(|m| m.synthesized).count();
     &out.members[first..]
 }
@@ -120,16 +120,40 @@ fn check_pch(data: &[u8], name: &[u8]) -> (Vec<u8>, u32, usize) {
 /// Shares `names`' types and checks every member: what it was and what
 /// it is name the same records everywhere. The number of members that
 /// share.
-fn check_members(names: &[&str], datas: &[Vec<u8>], pch: Option<&str>, options: Options) -> usize {
+pub(crate) fn check_members<'a>(
+    names: &'a [&str],
+    datas: &'a [Vec<u8>],
+    pch: Option<&str>,
+    options: Options<'a>,
+) -> usize {
     check_members_in(names, datas, pch, options, 1)
 }
 
 /// As [`check_members`], with `pchs` precompiled-types members made.
-fn check_members_in(
-    names: &[&str],
-    datas: &[Vec<u8>],
+fn check_members_in<'a>(
+    names: &'a [&str],
+    datas: &'a [Vec<u8>],
     pch: Option<&str>,
-    options: Options,
+    options: Options<'a>,
+    want: usize,
+) -> usize {
+    let pch_data = pch.map(fixture);
+    check_members_through(
+        names,
+        datas,
+        &pch_data.into_iter().collect::<Vec<_>>(),
+        options,
+        want,
+    )
+}
+
+/// As [`check_members_in`], the members' PCH objects (wherever they are)
+/// among `pchs`.
+pub(crate) fn check_members_through<'a>(
+    names: &'a [&str],
+    datas: &'a [Vec<u8>],
+    pchs_given: &[Vec<u8>],
+    options: Options<'a>,
     want: usize,
 ) -> usize {
     let out = run(names, datas, options);
@@ -153,8 +177,8 @@ fn check_members_in(
         facts.len(),
         "distinct PCHs, distinct signatures"
     );
-    let pch_data = pch.map(fixture);
-    let olds = pch_streams(pch_data.as_deref(), &[]);
+    let given: Vec<&[u8]> = pchs_given.iter().map(Vec::as_slice).collect();
+    let olds = pch_streams(None, &given);
     let news = pch_streams(None, &made);
     let mut sharing = 0;
     for (k, m) in originals(&out).iter().enumerate() {

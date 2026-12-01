@@ -24,7 +24,7 @@ items leave TODO.md as they ship.
 | 0 Measurements and linker spikes | Mostly done (see [Phase 0 results](#phase-0-results)): `turbolib analyze`, both corpora's numbers, and the PCH, weak-external, size-limit, and `.chks64` spikes. Not yet: incremental linking and `.chks64`, sanitizers. |
 | 1 Writers, round trips, and `lib.exe` without folding | In progress (see [Phase 1 results](#phase-1-results)). Done: 1.1, `turbonop-coff-object`, which every corpus object round-trips through byte-identically; 1.2, the archive writer, import objects, and `.def` files, which every library tried writes back through byte for byte; 1.3, CodeView's fields, C13 subsections, and renumbering, clean on both corpora; 1.4, the `lib` and `llvm-lib` personalities, which remake all 245 libraries of each corpus build as the tool did. 1.2's `/DEF` too: import libraries and export files as `lib.exe` and `llvm-lib` write them. Not yet: thin libraries. |
 | 2 Identical folding (COFF) | In progress (see [Phase 2 results](#phase-2-results)). Done: 2.1 and 2.2, the engine (`turbonop_fold::coff::rewrite`) in the `lib` personality (`/TURBOLIB:fold=identical`), the side tables (2.3), and `--pull=preserve` and `relaxed` with `--locals=keep` (2.5). 2.4, folded units' debug information (see [2.4](#debug-information-24)). Done too: the link-equivalence checks (2.6: `turbolib verify`, `compare-images`); `--min-saving` (2.7), counting the net saving, and the size guard (2.8): no library larger than the unfolded one unless asked. `--max-members=auto` (2.9, which `compact` implies): partial folds to a budget of the synthesized members that save at least 256 KiB, at most half the library's member count, exact; merging members of different sets shown unsafe. |
-| 3 Shared types: a synthesized precompiled-types object | In progress (see [Phase 3 results](#phase-3-results)): 3.1 to 3.4 done, as `--precomp=library` (opt-in, as all compaction is: part of `compact`); 3.5 done, as `--precomp=clustered[=<n>]` (opt-in; see [Phase 3.5 results](#phase-35-results-clustered)). |
+| 3 Shared types: a synthesized precompiled-types object | In progress (see [Phase 3 results](#phase-3-results)): 3.1 to 3.4 done, as `--precomp=library` (opt-in, as all compaction is: part of `compact`); 3.5 done, as `--precomp=clustered[=<n>]` (opt-in; see [Phase 3.5 results](#phase-35-results-clustered)); PCH objects outside the library, `pch=<path>` (opt-in; see [3.6](#phase-36-results-pch-objects-outside-the-library-pch)). |
 | 4 Less conservative folding | Done (see [Phase 4 results](#phase-4-results)): `--fold=select-any` with `--pick`, `--locals=copy` and `merge`, `--report odr`, and `verify`'s modes for them; opt-in (the defaults are unchanged). On LLVM they save little more than `identical` (0.15% of `build-z7` under `preserve`). |
 | 5 Speed | In progress (see [Phase 5](#phase-5-speed)): on the 20 largest libraries, turbolib takes 0.50× `lib.exe`'s time without folding, about 1.0× with it, and 1.06× with folding and shared types (0.92× on `build-z7-nopch`). Memory (2026-11-27): folding clangSema.lib peaks at 1.69 GiB of commit, from 2.39; 8 libraries at once share the cores (slots). Round 2 (2026-11-28): every mode reads its objects one at a time; with shared types clangSema.lib peaks at 1.33 GiB, from 1.97 (836 MiB on one thread, from 1,581). |
 | 6 ELF, with split DWARF | **Experimental: a proof of concept, not profitable** (folding saves 1.0% on the gcc build, 2.4% on the clang build; DWARF isn't per function as CodeView is). In progress (see [Phase 6 results](#phase-6-results)). Done: 6.1, the GNU and BSD archive writers (every archive of the gcc corpus written back byte for byte) and the `ar`, `llvm-ar`, and `ranlib` personalities (60 of 60 command lines as GNU `ar` and `llvm-ar` behave; all 265 libraries of the gcc build remade by its own commands, in 0.27× GNU `ar`'s time); 6.2, `turbonop-elf-object`, which every corpus object round-trips through byte-identically; 6.3, `--fold=identical` for ELF (`llvm-nm` and `llvm-readobj` link to the same members, symbols, and outputs with GNU ld, gold, lld, and mold); 6.4, ELF `verify` and `compare-images`; 6.5, folded functions' DWARF in synthesized members (DWARF 4 and 5, split DWARF 5 described unsplit): all 265 libraries of the gcc build folded (1.0% smaller, every folded function with DWARF) and verified; in the relinked programs every function and table equivalent and every subprogram described, 7 to 22 per program by another unit's copy; gdb sessions in folded functions the same; GNU's split DWARF 4 too; initializer entries in groups kept from folding; the original members loaded in the original order by all four linkers; the clang corpus (relib byte for byte, folded 2.4% smaller, verified, relinked; see 6.6); every differing description proven another unit's copy; folding the 20 largest libraries in 0.34× GNU `ar`'s time, 1.88× a Release `llvm-ar`'s (6.8, from 3.46×; noisy measurements); `compare-images` reading the clang corpus's last differences; CREL objects read, written, and folded (6.7). Not yet: `select-any` and `--locals` for ELF. |
@@ -1444,7 +1444,8 @@ these choices and findings:
   user in another library may name it, and it can't name a PCH itself.
   Its users keep their `/INCLUDE` of its symbol, so it is still loaded as
   before. A user whose PCH object isn't in the library keeps its types:
-  it can name only one `LF_PRECOMP`. (A PCH that names another PCH
+  it can name only one `LF_PRECOMP` (unless `pch=` gives turbolib that
+  PCH object: [3.6](#phase-36-results-pch-objects-outside-the-library-pch)). (A PCH that names another PCH
   would let those users share too; lld-link reads a `.debug$P` as plain
   records, judging by its source (`InputFiles.cpp`), so it would likely
   not work there. Not tried.)
@@ -1700,6 +1701,195 @@ differently, so getting the same bytes again isn't promised. The weight
 and the numbers tried have no option. The seeds are single members, not
 real links: a link that loads many members of a library touches more
 groups than the model's average.
+
+### Phase 3.6 results: PCH objects outside the library (`pch=`)
+
+A build that precompiles headers may archive its PCH objects (the `/Yc`
+objects) apart from the libraries whose `/Yu` objects use them: one large
+project archives all ten of its PCH objects into one library. Then, under
+`--precomp=library`, no user is absorbed (3.4 absorbs a user only when its
+PCH object is in the library); and a user built with `/Yl-` (which doesn't
+name its PCH's symbol) can't fold its units with debug information at all
+(`Unfoldable::PrecompMissing`). `pch=<path>` (repeatable; an object, or an
+archive whose members are searched) names those PCH objects
+(`turbonop_fold::coff::rewrite::external`):
+
+- **Matching.** A user takes a PCH object outside the library as 3.4
+  takes one in it (`debug::find_pchs`): its `LF_PRECOMP`'s signature is
+  the object's `LF_ENDPRECOMP`'s, its count ends where the object's
+  records do, and (outside the library) its machine is the object's. A
+  signature that two different PCH objects have, among the files or one
+  of them and one in the library, is no one's. A PCH object the library
+  holds (the same records) is used from the library.
+- **Reading only what is needed.** The signatures the library's users
+  name are gathered first. The files are mapped; each object (each
+  archive member) is looked at only as far as its section headers and its
+  `.debug$P`'s record lengths up to `LF_ENDPRECOMP`, on every core; only
+  an object whose signature a user names is read whole, and only one a
+  user takes stays (as a member after the library's, whose types alone
+  count: no units, no definitions, never written).
+- **Order and repeats.** The objects kept are ordered by signature (then
+  records, then path and member name), so the files' order, a file given
+  twice, or an object in two files changes nothing; an object no user
+  takes changes no byte (the tests: every order and repeat of the
+  fixtures' files gives the same members, and files no user's PCH is in
+  give the library without `pch=`).
+- **Weighing.** Before anything is written, each PCH object a user takes
+  is weighed (`external::choose`), and used only if it saves at least
+  `--min-saving` bytes of the library, net, and at least 1 (`--min-saving`
+  is the one threshold the user already sets for what folding is worth;
+  4096, a PDB block, by default). Under `--precomp`, the shared types are
+  planned without any outside PCH object, and with each alone; each
+  plan's types are what it leaves the library before anything is written
+  (`precomp::Plan::types_size`: the precompiled-types members' bytes,
+  archive headers, names, and index entries, and every member's
+  `.debug$T` as `Plan::edit` would leave it, with the symbol it would
+  refer to). The *cost* is what the precompiled-types members grow by
+  (the PCH's records that become shared); the *saving* is the rest of the
+  difference (the users' and the other members' records shared), plus
+  folding's gain from the PCH's `/Yl-` users. Without `--precomp`, only
+  `/Yl-` users change: their units fold, their synthesized members holding
+  copies of the PCH records they reach (2.4's in-library path); the cost
+  is the bytes of the PCH records their `.debug$S` reach, with what those
+  name (what one synthesized member holding all their units would copy).
+  Folding's gain is an estimate and an upper bound: for each group of
+  identical units, the copies the PCH's users add to those that could
+  fold without it, times the unit's size (synthesized members are then
+  still made only if each saves `--min-saving`, and `--max-members`
+  chooses among them). A PCH object that doesn't pay leaves its users as
+  they are without `pch=`; the library-wide size guard applies on top.
+  Each PCH object is weighed alone against none, so what users of two
+  PCHs would share with each other isn't counted for either (the
+  estimate errs low there).
+- **Using one.** As one in the library (3.4, 2.4): under `--precomp` its
+  users are absorbed (their indices into it hash as its records, which
+  count as theirs, kept or shared); without, its `/Yl-` users resolve to
+  it and their units' types are copied from it. A user that names the
+  PCH's symbol keeps its `/INCLUDE`, so its links still load the PCH
+  object, as before.
+- **The report** (`stats`), a line for each PCH object a user names: its
+  signature, file and member, users (naming it, and `/Yl-`), its records'
+  bytes, cost, saving (and folding's part), net, and whether it was used
+  and why not (`external::Decision`: absorbed, copied, unprofitable, not
+  needed, in the library, ambiguous, no user's count matching).
+- **The self-check** (`verify=full`) now reads each member whose type
+  records changed through them (`turbonop_verify::coff::library::types`):
+  every `.debug$S` the rewritten member keeps must be one the original
+  had, in a canonical form (its bytes with every index blanked, and each
+  index's record as a structural hash through whatever PCH object it
+  names). The original's PCH object is found among the library's members
+  and the `pch=` files (`verify_with`; `turbolib verify --pch=`); one not
+  found is reported unchecked. This covers every sharing member, not only
+  absorbed users. `verify=links` reads no debug information, and sharing
+  changes no reference (a named user keeps its PCH's `/INCLUDE`), so it
+  needs nothing more.
+- **Syntax.** The path is the rest of the option as given (its case,
+  colons, commas, `=`), in every spelling: `/TURBOLIB:pch=C:\...`,
+  `--pch=` in the `ar`, `llvm-ar`, `ranlib`, and `libtool` personalities
+  (taken and ignored: CodeView's, as `precomp` is) and in
+  `TURBOLIB_OPTIONS` (whose words may now be double-quoted, for spaces),
+  and in response files with their own quoting. Relative paths are from
+  the current directory. A file that can't be read is a warning (an
+  error under `strict`). For Buck2, the PCH library has to be an artifact
+  in the archive action's arguments (Buck2 tracks those, not the
+  environment): the guide says so.
+
+**Tests.** `external_tests.rs` (cl-built fixtures, `tools/turbolib/debug/
+external-pch.cmd`: PCH A with three named users that share `heavy.h`'s
+records, PCH B with two `/Yl-` users, PCH C, a large type graph whose two
+users share nothing, and `xpch.lib` of the three and 2.4's `msvc-pch.obj`):
+an outside object absorbed, every member reading the same through the
+shared types, and never written; an archive searched (4 objects looked
+at, 2 read); `/Yl-` users folding with copies; named users without
+`--precomp` unchanged; PCH C unprofitable and PCH A once `--min-saving`
+exceeds its net; a signature no user names; a count that doesn't match;
+two PCHs with one signature (outside, and outside and in); the output
+the same in every order and repeat of the files, and files of no use
+changing nothing. `verify`'s `types_tests.rs`: users of outside and
+in-library PCH objects read the same; without the files, unchecked; a
+changed shared record fails. The app's tests: the option's spellings
+(`/TURBOLIB:`, a response file, `TURBOLIB_OPTIONS`, a relative path, a
+path with a colon, a comma, and spaces, `llvm-lib`), a file that can't be
+read, and every `ar` and `ranlib` personality and `libtool` taking it.
+
+**Links of the fixtures** (`xmain.obj` and the seven users, lib.exe's
+library against `compact pch=xpch.lib`'s and against it with every set
+folded, `max-members=none min-saving=0`; link.exe 14.52 and lld-link,
+`/DEBUG:FULL`, each in one directory with one command line): `compare-images`
+finds all six equivalent (and the control, lib.exe's library linked
+twice), with the same 10,704 TPI and 4,460 IPI records (link.exe) and
+12,964 and 5,727 (lld-link), the same 3,445 and 3,464 procedures, and
+publics, globals, and lines. hexcavator's view of the PDBs is the same:
+`types -n 0` (every structure's layout and padding), `about use_xb1` (an
+absorbed `/Yl-` user's function), and `pdb -find` of `heavy::Layer<24>`
+and `ConfigB` (members, offsets, and methods) are the same text but the
+type indices.
+
+**On LLVM** (the Threadripper's Debug `/Z7` PCH build, `tlproof2\build-base`,
+whose 8 PCH objects, `cmake_pch.cxx.obj` but the NATIVE subbuild's, were
+archived into one library, `pchs.lib`, 142 MB, as a build that keeps them
+apart has them; each of its 273 libraries archived again by its own
+archiver command, `tools/turbolib/corpus/pchlib.py`, 8 at a time with 2
+threads each; 2026-11-30):
+
+| Libraries | Bytes | Against `lib.exe` |
+|---|---|---|
+| The build's (`lib.exe`) | 14.332 GiB | |
+| `compact` | 12.110 GiB | 15.5% smaller |
+| `compact pch=pchs.lib` | 10.211 GiB | 28.8% smaller (15.7% smaller than `compact`) |
+
+Each archived in under a minute for all 273 (57 s and 63 s wall); every
+library passed the self-check (no warning, no fallback). The largest:
+`clangSema.lib` 1,058 MB, 858 MB with `compact`, 544 MB with `pch=` too
+(its 88 members all users of `clangAST`'s PCH: 347 MiB of `.debug$T` to
+35 MiB); `clangStaticAnalyzerCheckers.lib` 680, 588, 291 MB;
+`MLIRCIRTransforms.lib` 294, 288, 99 MB. Its time grows with the
+weighing and the larger shared set: `clangSema.lib`, 2 threads, 25.8 s to
+28.3 s, of which the self-check 7.1 s to 8.0 s (the types check reading
+its 88 members, about 1.9 s).
+
+Per PCH object (`pchlib.py report`, summed over the libraries whose users
+name it): of 265 libraries naming one, 132 hold it themselves (in-library,
+3.4); 67 used an outside one and 66 found one unprofitable.
+
+| PCH (its target) | Libraries naming it | Used in | Users | Its records | Cost | Saving | Net, where used |
+|---|---|---|---|---|---|---|---|
+| `clangAST` | 34 | 28 | 577 | 16.6 MB | 117.5 MB | 1,222.7 MB | 1,105.3 MB |
+| `LLVMSupport` | 85 | 15 | 336 | 1.8 MB | 39.7 MB | 496.2 MB | 456.6 MB |
+| `MLIRIR` | 60 | 17 | 169 | 4.3 MB | 62.2 MB | 380.0 MB | 318.1 MB |
+| `MLIRLLVMDialect` | 14 | 4 | 48 | 21.5 MB | 25.5 MB | 130.2 MB | 105.1 MB |
+| `LLVMCodeGen` | 23 | 1 | 13 | 12.4 MB | 5.2 MB | 37.9 MB | 32.7 MB |
+| `LLVMCore` | 47 | 2 | 5 | 6.8 MB | 11.9 MB | 24.1 MB | 12.3 MB |
+
+(Cost and saving are summed over every library whose users name it, used
+or not; the unprofitable ones together would have lost 0.9 MB. LLVM's
+users all name their PCH: none is `/Yl-`, so folding's estimate is 0
+throughout. `clangCIR`'s and `clangCodeGen`'s PCH objects have no users
+outside their own libraries.)
+
+**Determinism on LLVM**: `clangSema`, `clangFrontend`, `MLIRAnalysis`,
+and `LLVMTableGenBasic` (each using an outside PCH object) archived again
+with the 8 PCH objects given one by one in reverse order and `pchs.lib`
+twice, on 8 threads, and with `pchs.lib` once on 1 thread: the same bytes
+as the run above in all 8 (but the members' dates: LLVM's archiver
+command has no `/Brepro`).
+
+**Links** (`pchlib.py link`: `clang.exe` and `lld.exe` linked as the build
+links them, link.exe 14.52 `/DEBUG:FULL /INCREMENTAL:NO`, in one
+directory with one command line, `lib` a junction to each set of
+libraries): `compare-images` against the build's libraries finds, for
+both programs, the same 5,163,188 TPI and 1,796,923 IPI records (2,640,229
+and 820,887 for `lld.exe`), the same 1,452,523 procedures and 1,148,803
+publics, and two failures: one module's own records (the `.res`
+module's, whose `S_COMPILE3` or temporary `S_OBJNAME` differs in every
+link: the control, the build's libraries linked twice, fails the same
+way) and one `S_UDT` source line (`<lambda_9>`, a pick among same-named
+records), which `compact` without `pch=` has too. The expected
+categories are folding's (records of discarded copies, another
+translation unit's copy kept) and the same counts as `compact`'s. With
+`pch=`, `clang.exe`'s link took 87 s and peaked at 7.6 GiB of commit, against
+98 s and 10.0 GiB with the build's libraries and 103 s and 8.7 GiB with
+`compact` (one run each, beside other work).
 
 ## Phase 4 results
 
@@ -4111,6 +4301,9 @@ one build's.
 | `library` (written; `compact`'s, for COFF) | One precompiled-types member for the whole library (see [Phase 3 results](#phase-3-results)). |
 | `clustered`, `clustered=<n>` (written) | Up to *n* precompiled-types members (16 without *n*), each for a group of members, the groups chosen by a cost model of what links load (see [Phase 3.5 results](#phase-35-results-clustered)). |
 
+With `pch=<path>`, users of PCH objects outside the library share too, for
+each PCH object that pays ([3.6](#phase-36-results-pch-objects-outside-the-library-pch)).
+
 ### `--debug-types`: a Mach-O synthesized member's classes (7.6)
 
 | Mode | Behavior |
@@ -4178,7 +4371,8 @@ turbolib makes a PCH object that no compiler ever made:
    [Phase 3 results](#phase-3-results).) If their PCH object is in the
    library, its types join the shared set and the old PCH object becomes
    an ordinary member. If it isn't, those members keep their
-   `LF_PRECOMP`, because an object can name only one.
+   `LF_PRECOMP`, because an object can name only one, unless `pch=`
+   names the PCH object ([3.6](#phase-36-results-pch-objects-outside-the-library-pch)).
 
 **The trade-off.** A linker merges all of a precompiled-types object's
 records into the PDB, used or not. Neither linker prunes the types that no

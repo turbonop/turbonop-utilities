@@ -50,6 +50,7 @@ fn options_in_any_case() {
             strict: true,
             size_guard: Some(false),
             inject: Some(Inject::Panic),
+            pch: Vec::new(),
             sections: Vec::new(),
             named_fold: true,
             named_precomp: true,
@@ -380,6 +381,40 @@ fn a_named_member_budget_wins_over_compact() {
     }
     // Folding nothing, compact implies no budget either.
     assert_eq!(read("", &["compact", "fold=none"], c).max_members, None);
+}
+
+/// `pch=<path>`: the path as given (its case, colons, commas, `=`, and
+/// spaces), each time given, from the command line and
+/// `TURBOLIB_OPTIONS` (whose words may be quoted); alone it turns nothing
+/// on.
+#[test]
+fn pch_paths_as_given() {
+    let mut s = Settings::default();
+    s.apply(r"pch=C:\Some Dir\A,b=c.lib").unwrap();
+    s.apply(r#"PCH="C:\q d\x.obj""#).unwrap();
+    s.apply_env(r#"--pch="C:\My PCHs\p.lib" --pch=rel/x.lib --stats "--pch=D:\a b\c.obj""#)
+        .unwrap();
+    s.apply(r"pch=C:\Some Dir\A,b=c.lib").unwrap();
+    assert_eq!(
+        s.pch,
+        [
+            r"C:\Some Dir\A,b=c.lib",
+            r"C:\q d\x.obj",
+            r"C:\My PCHs\p.lib",
+            "rel/x.lib",
+            r"D:\a b\c.obj",
+            r"C:\Some Dir\A,b=c.lib",
+        ]
+    );
+    assert!(s.stats);
+    for bad in ["pch", "pch=", r#"pch="""#] {
+        assert!(Settings::default().apply(bad).is_err(), "{bad}");
+    }
+    assert!(Settings::default().apply_env(r#"--pch="C:\x"#).is_err());
+    let mut t = Settings::default();
+    t.apply("pch=x.lib").unwrap();
+    t.finish(Format::Coff).unwrap();
+    assert_eq!((t.fold, t.precomp), (Fold::None, Precomp::None));
 }
 
 /// `sections`: patterns keep their case (section names are

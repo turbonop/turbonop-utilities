@@ -204,7 +204,7 @@ fn is_comdat(s: &Section<'_>) -> bool {
 /// Reads `data` (a `.debug$T` or `.debug$P`, signature first) as a type
 /// stream: every record's index fields must name a built-in type, an
 /// earlier record, or the PCH's records.
-fn read_types(section: SectionId, data: &[u8]) -> Types {
+pub(super) fn read_types(section: SectionId, data: &[u8]) -> Types {
     if data.len() < 4 || le32(data, 0) != CV_SIGNATURE_C13 {
         return Types::Bad("no C13 signature".into());
     }
@@ -553,7 +553,53 @@ fn string(table: &[u8], offset: u32) -> Option<&[u8]> {
 /// Under `--precomp=library` (`absorb`), every PCH user whose PCH object is
 /// in the library, named or not, is resolved to it, and absorbed: its
 /// types are shared with the library's, through its PCH object's records.
-pub(super) fn resolve(parsed: &mut [Parsed<'_>], absorb: bool) {
+///
+/// The members from `library` on are PCH objects outside the library
+/// (`--pch`, see [`super::external`]); a user is resolved to one only if
+/// `allowed` says so of it.
+pub(super) fn resolve(
+    parsed: &mut [Parsed<'_>],
+    absorb: bool,
+    library: usize,
+    found: &[Option<usize>],
+    allowed: &dyn Fn(usize) -> bool,
+) {
+    for m in assign(parsed, absorb, library, found, allowed) {
+        let Types::Records {
+            precomp: Some(p), ..
+        } = parsed[m].debug.types
+        else {
+            continue;
+        };
+        let has_debug = parsed[m].debug.has_debug.clone();
+        for (u, has) in parsed[m].facts.units.iter_mut().zip(has_debug) {
+            let why = || {
+                format!(
+                    "its PCH (signature {:#010x}) isn't in the library",
+                    p.signature
+                )
+            };
+            if has && u.unfoldable.is_none() {
+                u.unfoldable = Some(Unfoldable::PrecompMissing);
+                u.detail = Some(why());
+            } else if has && u.pure_local() && u.blocked().is_none() {
+                u.block(Unfoldable::PrecompMissing, why());
+            }
+        }
+    }
+}
+
+/// Each member's PCH object, if it is a PCH user whose PCH object is among
+/// `parsed` (the library's members, then from `library` on those outside
+/// it): the one whose `LF_ENDPRECOMP` has its `LF_PRECOMP`'s signature,
+/// whose records end where the user's count does, and (outside the
+/// library) whose machine is the user's. A signature two different PCHs
+/// have (or one of `ambiguous`) is no one's.
+pub(super) fn find_pchs(
+    parsed: &[Parsed<'_>],
+    library: usize,
+    ambiguous: &HashSet<u32>,
+) -> Vec<Option<usize>> {
     // PCH objects by signature; a signature two different PCHs have is
     // no one's.
     let mut pchs: HashMap<u32, Option<usize>> = HashMap::default();
@@ -575,20 +621,51 @@ pub(super) fn resolve(parsed: &mut [Parsed<'_>], absorb: bool) {
                 .or_insert(Some(m));
         }
     }
-    for m in 0..parsed.len() {
+    (0..parsed.len())
+        .map(|m| {
+            let Types::Records {
+                precomp: Some(p), ..
+            } = parsed[m].debug.types
+            else {
+                return None;
+            };
+            if m >= library || ambiguous.contains(&p.signature) {
+                return None;
+            }
+            pchs.get(&p.signature).copied().flatten().filter(|&pch| {
+                matches!(parsed[pch].debug.types,
+                    Types::Records { end_precomp: Some((_, end)), .. } if end == p.start + p.count)
+                    && (pch < library || parsed[pch].machine == parsed[m].machine)
+            })
+        })
+        .collect()
+}
+
+/// Sets each PCH user's PCH object (`found`, by [`find_pchs`]; one outside
+/// the library only if `allowed`) and whether it is absorbed, as
+/// [`resolve`] does: the users whose units with debug information then
+/// can't fold.
+pub(super) fn assign(
+    parsed: &mut [Parsed<'_>],
+    absorb: bool,
+    library: usize,
+    found: &[Option<usize>],
+    allowed: &dyn Fn(usize) -> bool,
+) -> Vec<usize> {
+    let mut missing = Vec::new();
+    for m in 0..library {
         let Types::Records {
-            precomp: Some(p), ..
+            precomp: Some(_), ..
         } = parsed[m].debug.types
         else {
             continue;
         };
+        parsed[m].debug.pch = None;
+        parsed[m].debug.absorbed = false;
         if parsed[m].debug.named().is_some() && !absorb {
             continue;
         }
-        let found = pchs.get(&p.signature).copied().flatten().filter(|&pch| {
-            matches!(parsed[pch].debug.types,
-                Types::Records { end_precomp: Some((_, end)), .. } if end == p.start + p.count)
-        });
+        let found = found[m].filter(|&pch| pch < library || allowed(pch));
         if parsed[m].debug.named().is_some() && found.is_none() {
             // It names its PCH, which synthesized members name too.
             continue;
@@ -598,22 +675,16 @@ pub(super) fn resolve(parsed: &mut [Parsed<'_>], absorb: bool) {
             parsed[m].debug.absorbed = absorb;
             continue;
         }
-        let has_debug = parsed[m].debug.has_debug.clone();
-        for (u, has) in parsed[m].facts.units.iter_mut().zip(has_debug) {
-            let why = || {
-                format!(
-                    "its PCH (signature {:#010x}) isn't in the library",
-                    p.signature
-                )
-            };
-            if has && u.unfoldable.is_none() {
-                u.unfoldable = Some(Unfoldable::PrecompMissing);
-                u.detail = Some(why());
-            } else if has && u.pure_local() && u.blocked().is_none() {
-                u.block(Unfoldable::PrecompMissing, why());
-            }
-        }
+        missing.push(m);
     }
+    missing
+}
+
+/// Whether a PCH user names its PCH object's symbol (`/Yl`, the default),
+/// so that its units fold naming its PCH whether or not its object is
+/// found.
+pub(super) fn names_its_pch(p: &Parsed<'_>) -> bool {
+    p.debug.pch_symbol.is_some()
 }
 
 /// The part of a member's debug information its environment key holds:

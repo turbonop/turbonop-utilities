@@ -1668,10 +1668,29 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     GiB made). Project what the engine does: through in-library PCH
     objects' records, and not for users of other libraries' PCHs.
   - Users of a PCH in another library keep their types (most of what
-    `build-z7` doesn't save). A precompiled-types member that itself
-    names their PCH might let them share; likely not readable by
-    lld-link (it reads `.debug$P` as plain records). Spike it with both
-    linkers before writing anything.
+    `build-z7` doesn't save) unless `pch=` names its PCH object (3.6,
+    done). Without it, a precompiled-types member that itself names their
+    PCH might let them share; likely not readable by lld-link (it reads
+    `.debug$P` as plain records). Spike it with both linkers before
+    writing anything.
+  - `pch=` (3.6) follow-ups:
+    - Folding's gain in a PCH object's weighing is an upper bound: it
+      doesn't know what `--max-members` and `--min-saving` will leave
+      unmade (under `compact`'s budget, a PCH object whose types alone
+      don't pay can be taken for folding that then doesn't happen; the
+      size guard still holds the library). Weigh folding with the budget's
+      choice, or count it only once the members are chosen.
+    - Each PCH object is weighed alone against none: what two PCHs'
+      users would share with each other isn't counted (the estimate errs
+      low), and weighing k objects plans the shared types k + 2 times.
+      Try a greedy pass (all at once, then drop the worst) if libraries
+      with many outside PCHs show up.
+    - Not tried: clang-cl's PCH objects (`-Yc`) with `pch=`, ARM64 and x86,
+      `/Zi` neighbors, and the clustered mode on a real build (the tests
+      cover `library` and folding alone).
+    - `verify=full`'s types check reads every member whose types changed
+      (not only absorbed users): about 1.9 s of `clangSema.lib`'s 28 s on
+      2 threads (the plan's 3.6); measure it again on a quiet machine.
   - An option for the threshold (`min`, 2 now). The PDB cost per link is
     measured (`corpus/linkcost.py`; lld-link only, 2 to 17% more TPI
     records with `library`); the analyzer could project it too.

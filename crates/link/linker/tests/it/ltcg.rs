@@ -35,6 +35,8 @@ fn a_stand_in_defines_and_refers_as_the_il_does() {
             public("__imp___stdio_common_vfprintf", 1, None),
         ],
         directives: b"/DEFAULTLIB:\"MSVCRT\" /DEFAULTLIB:\"OLDNAMES\"".to_vec(),
+
+        token: 0,
     };
     let bytes: &'static [u8] = Box::leak(turbonop_linker::ltcg::stand_in(&il).into_boxed_slice());
     let object = Object::parse(bytes).expect("a valid COFF object");
@@ -234,6 +236,7 @@ impl Ltcg for FakeBackEnd {
         let il = IlObject {
             publics,
             directives: Vec::new(),
+            token: 0,
         };
         Ok(Box::leak(
             turbonop_linker::ltcg::stand_in(&il).into_boxed_slice(),

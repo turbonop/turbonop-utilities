@@ -248,6 +248,19 @@ pub struct Resolved {
     pub library_order: Vec<u32>,
     /// Whether the link had `/GL` objects (their code generated).
     pub ltcg: bool,
+    /// The `/GL` objects there were, where each was in the link.
+    pub ltcg_objects: Vec<IlPlace>,
+}
+
+/// Where a `/GL` object was in the link before its code was generated
+/// (its stand-in has left `files`).
+#[derive(Clone, Copy, Debug)]
+pub struct IlPlace {
+    /// The library it was a member of, and the member's offset.
+    pub library: Option<u32>,
+    pub member: Option<u64>,
+    /// How many of `files` came before it (the generated object aside).
+    pub after: u32,
 }
 
 /// Maps `path`, for the rest of the process (inputs are never unmapped:
@@ -328,6 +341,8 @@ struct Linker {
     stand_ins: Vec<u32>,
     /// Whether code was generated for `/GL` objects.
     generated: bool,
+    /// The `/GL` objects there were, where each was.
+    ltcg_objects: Vec<IlPlace>,
     /// Time spent: reading libraries' indexes, parsing members, adding
     /// files' symbols.
     t_index: std::time::Duration,
@@ -904,12 +919,11 @@ impl Linker {
         match stand_in {
             Ok(object) => {
                 if self.stand_ins.is_empty() && !self.config.ltcg {
-                    // As link.exe restarts such a link with /LTCG.
-                    self.errors.push(LinkError::warning(
-                        4197,
-                        "/GL objects found; linking with /LTCG: add /LTCG to the link command line"
-                            .into(),
-                    ));
+                    // As link.exe restarts such a link with /LTCG, and
+                    // says so (on its output, with no number).
+                    println!(
+                        "{name} : MSIL .netmodule or module compiled with /GL found; restarting link with /LTCG; add /LTCG to the link command line to improve linker performance"
+                    );
                 }
                 self.stand_ins.push(place);
                 self.add_file(name, LoadedKind::Object(object));
@@ -989,6 +1003,20 @@ impl Linker {
                 next += 1;
             }
         }
+        self.ltcg_objects = self
+            .stand_ins
+            .iter()
+            .map(|&f| IlPlace {
+                library: self.files[f as usize].library,
+                member: self.files[f as usize].member,
+                // (The kept files before it are numbered 1 to `after`.)
+                after: new_place[..f as usize]
+                    .iter()
+                    .rev()
+                    .find(|&&p| p != NONE)
+                    .map_or(0, |&p| p),
+            })
+            .collect();
         self.renumber_files(&new_place);
         self.stand_ins.clear();
         // What the files left refer to is wanted (by the first of them to
@@ -1679,6 +1707,7 @@ pub fn resolve_with(
         ltcg,
         stand_ins: Vec::new(),
         generated: false,
+        ltcg_objects: Vec::new(),
         t_index: std::time::Duration::ZERO,
         t_members: std::time::Duration::ZERO,
         t_add: std::time::Duration::ZERO,
@@ -1810,6 +1839,7 @@ pub fn resolve_with(
     times.push(("  libraries' indexes", lap.elapsed()));
     lap = std::time::Instant::now();
     l.search_libraries();
+    let no_code_generation = l.stand_ins.is_empty() && l.config.ltcg;
     if !l.stand_ins.is_empty() {
         times.push(("  library search (before code generation)", lap.elapsed()));
         lap = std::time::Instant::now();
@@ -2030,6 +2060,12 @@ pub fn resolve_with(
     if errors.iter().any(|e| !e.warning) {
         return None;
     }
+    if no_code_generation {
+        // (link.exe's note, on its output, once the symbols are resolved.)
+        println!(
+            "LINK : /LTCG specified but no code generation required; remove /LTCG from the link command line to improve linker performance"
+        );
+    }
     let library_order = (0..l.libraries.len())
         .filter(|&i| !l.libraries[i].default)
         .chain((0..l.libraries.len()).filter(|&i| l.libraries[i].default))
@@ -2037,6 +2073,7 @@ pub fn resolve_with(
         .collect();
     Some(Resolved {
         ltcg: l.generated,
+        ltcg_objects: std::mem::take(&mut l.ltcg_objects),
         library_order,
         files: l.files,
         globals: l.globals,

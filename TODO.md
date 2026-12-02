@@ -2155,19 +2155,22 @@ same but for the PDB's GUID, age, and name.
     code-generation switches (`-GA`/`-GD` only so far; the DLL test's
     `-ThrowingNew`; `/GUARD`, CET, `/DYNAMICBASE`...), learned with the
     probe. `Init`'s (`-optref`, `-msilDebug`) are done.
-  - **Byte identity with `link.exe`:** 208 to 2,580 bytes differ in the
-    first four test images, 8,000 to 12,000 in the C++ library and
-    `/DEBUG` ones. In `hello`, one generated function's code and place
-    differ (`.text` 0x1010), and link.exe writes an `LTCG` debug
-    directory entry that turbolink doesn't. Diff the generated objects
-    first.
+  - **Byte identity with `link.exe`:** with `/Brepro`, one object, two,
+    `/GL` with a native object, the C `/GL` library (native object first
+    or not) and the no-`/LTCG` restart are link.exe's images. Still off:
+    C++ (538 bytes: where link.exe puts COMDATs whose native copy won,
+    a generated `.bss` variable after native data; maps in the private
+    data, `lm-cpp.map` and `tm-cpp.map`), `/DEBUG` (1,686 to 2,170), the
+    C++ library (7,411; 16,506 with `/DEBUG`). Also: the map names the
+    generated object where link.exe names each function's original
+    object.
   - **"Largest" COMDATs against native copies:** a stand-in's sections
     are empty, so a native copy of an IL vtable (which also holds the
     RTTI locator) always wins. link.exe roots the IL's copy either way,
     as turbolink now does; which copy its image keeps isn't checked
     (`IPublicSym3::Size` is read for it).
-  - **"Generating code" / "Finished generating code":** link.exe prints
-    them on every LTCG link; turbolink doesn't.
+  - **Line endings on the output:** link.exe ends its messages' lines
+    with CR LF (`Generating code`, warnings, errors); turbolink with LF.
   - **Kind 6 (weak aliases) in stand-ins:** a `??_E` vector deleting
     destructor isn't defined by its stand-in, so a native reference to
     one wouldn't find it before code generation.

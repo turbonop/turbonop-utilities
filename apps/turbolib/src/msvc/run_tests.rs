@@ -1039,6 +1039,9 @@ fn one_library_alone_is_copied() {
 #[path = "run_links_tests.rs"]
 mod links;
 
+#[path = "run_winrt_tests.rs"]
+mod winrt;
+
 /// Folds `objects` (of testdata/coff/tables) with the self-check under
 /// `strict`, so a fold the self-check rejects fails the test; gives the
 /// library's members' names.

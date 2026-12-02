@@ -3929,6 +3929,103 @@ What wasn't measured:
   frees beyond `__debug_str`;
 - earlier versions of the linkers and tools.
 
+## C++/WinRT: windows-rs's interop fixtures (2026-12-01)
+
+C++/WinRT's projections are header-only templates: every object holds
+its own copies of the same inline functions, vftables, and `/Z7` types.
+`tools/turbolib/winrt/run.py` builds windows-rs's interop fixtures
+(`crates/tests/interop`, MIT: 32 fixtures' `client.cpp`, composition's
+C++ `component.cpp`, the harness's `main.cpp` and `activation.cpp`) with
+cl 14.52 (the tests' `/std:c++20 /EHsc /permissive- /W4 /WX`, and `/Z7
+/Brepro`) at `/Od` and `/O2`, each without and with a PCH (`pch.h`: base,
+Windows.Foundation, and its collections), and archives them per fixture
+(`f_<fixture>`: the client and main), all together (`all`: every client
+and the component, and `pch.obj` in PCH builds), and the harness
+(`harness`: main, activation, `pch.obj`). Per mode: 34 libraries, each
+made by lib.exe (`/Brepro`), turbolib without options (`plain`), with
+`compact` (`strict`, so a failed self-check is an error), `compact` with
+`pch=<lib.exe's harness.lib>` (PCH builds), and `compact` folding
+everything (`min-saving=0 size-guard=off max-members=none`). Each client
+and composition's DLL is linked against each kind by link.exe and
+turbolink (`/DEBUG /Brepro /INCREMENTAL:NO`, `windowsapp.lib`), from the
+per-fixture libraries and from `all` (66 links per kind and linker), all
+links of a fixture in one directory so that only the libraries' contents
+differ; and each client is run against its component (windows-rs's Rust
+component, or composition's DLL linked the same way).
+
+**Results** (4 modes × 66 links; "proved" for what the tools checked):
+
+| Mode | Libraries plain = lib.exe | Plain links = lib.exe's | Compact libraries (`strict`) | Clients run (every kind, both linkers) | compare-images proves compact links: link.exe / turbolink (`compact`, `compact-all`) | turbolink's images = link.exe's (every kind) |
+|---|---|---|---|---|---|---|
+| `/Od` | 34/34 | 132/132 | 68/68 | 512/512 | 14, 37 / 32, 32 of 66 | 264/264 |
+| `/O2` | 34/34 | 132/132 | 68/68 | 512/512 | 3, 2 / 31, 5 of 66 | 264/264 |
+| `/Od` PCH | 34/34 | 132/132 | 102/102 | 640/640 | 39, 30 / 53, 52 of 66 (`compact-pch` 39 / 53) | 330/330 |
+| `/O2` PCH | 34/34 | 132/132 | 102/102 | 640/640 | 25, 1 / 31, 5 of 66 (`compact-pch` 22 / 31) | 330/330 |
+
+The link.exe column moves from run to run (the same programs linked again
+gave `/O2` `compact` 20 of 66 in the run before): link.exe writes other
+PDBs for the same inputs (which module's `LF_UDT_MOD_SRC_LINE`, inlinees'
+lines), and some of those differences fail compare-images. turbolink's
+PDBs don't vary.
+
+- **Plain is lib.exe, proved**: all 136 libraries byte for byte; all 528
+  links against them byte for byte the links against lib.exe's (images;
+  turbolink's PDBs too; link.exe's PDBs differ from one link of the same
+  inputs to the next, which `LF_UDT_MOD_SRC_LINE` and `S_CONSTANT`'s type
+  it keeps).
+- **Compact**: every library made under `strict` (the self-check passed);
+  every client runs and passes its tests (2,304 runs). `compare-images`
+  proves some of the compact links equivalent (the table); the rest fail on
+  the classes in TODO.md ("compare-images on C++/WinRT"), each a false
+  positive where examined (the RTTI of every vftable walked by hand in
+  `threading`: the same; CRT types' source lines picked from another
+  unchanged module).
+- **turbolink**: its images are link.exe's byte for byte for every link
+  against lib.exe's and plain libraries (528 of 528) and all 660 links
+  against compact ones (after fix 4); its PDBs are not yet logically
+  link.exe's (TODO.md's turbolink "Agreement").
+
+**Bugs found** (each fixed, with a test):
+
+1. turbolink: a library's PCH symbol (an external absolute symbol) left
+   undefined: every link of a compact library failed (#151, fixed by
+   #152, before this run; the `lib` personality's `winrt` test fails
+   without it).
+2. turbolink: `/ALTERNATENAME` targets were searched for in the
+   directives' order; link.exe searches in the order of the names they
+   stand for. C++/WinRT names its imports `WINRT_IMPL_X=X` in every
+   object, so any program of two objects imported in another order than
+   link.exe's (0 of 66 images identical, then 66 of 66).
+3. turbolink: a `/Zi` library member's type server wasn't looked for
+   beside its library, where link.exe finds the Visual C++ libraries'
+   (`libcmt.amd64.pdb` beside `LIBCMT.lib`): every `/MT` program's PDB
+   lacked the CRT's types (LNK4099 for each member); and a module's
+   library was named as given (`libs/x.lib`, LIB's doubled backslashes),
+   not by its full path.
+4. turbolink: the VC_FEATURE debug entry didn't count turbolib's
+   precompiled-types member (`@feat.00` 0x80010190, no `@comp.id`), which
+   link.exe counts as C/C++: every link of a compact library differed
+   (and so its `/Brepro` GUID). The rule without `@comp.id`, measured with
+   18 values, is in `write::vc_feature_counts`.
+5. compare-images: two overloads' exception funclets share a name in the
+   PDB (`` `Box::Box'::`1'::dtor$0 ``), so their labels carry their
+   module; folding moves them, and they matched nothing (fixture:
+   `tools/turbolib/winrt/funclets`, 19 failures, now none). And
+   contributions told apart by ordinals within a module, which folding
+   shifts (`__CxxFrameHandler4`'s tables, the same bytes in the object
+   for many functions), now named by content. Together: /Od compact links
+   proved 22 → 30 of 66 (`compact`) and 22 → 33 (`compact-all`) with
+   link.exe, rechecking the same programs (no change at `/O2`).
+
+**The permanent test**: `testdata/turbolib/winrt/winrt.lib` (3.0 MB:
+`strings`' and `class`'s clients and main, /Od, no PCH) and the `lib`
+personality's `winrt` tests: the members archived again are lib.exe's
+bytes; compacted (37.5% smaller), the library passes `strict`'s
+self-check and `verify`, and resolves with turbolink's resolver as
+lib.exe's does: the same original members in the same order, the same
+names left to the default libraries, turbolib's PCH symbol and anchors
+defined.
+
 ## Decisions
 
 | | Decision |

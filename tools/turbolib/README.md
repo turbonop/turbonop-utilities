@@ -240,3 +240,25 @@ Mach-O libraries smaller", run in WSL against the ELF and Mach-O corpora
   flags (type units, CREL).
 - `support.sh`: which linkers and tools accept compressed and CREL
   members.
+
+## `winrt`: C++/WinRT, windows-rs's interop fixtures
+
+Not a spike: a regression run for turbolib and turbolink on C++/WinRT,
+whose template-heavy code duplicates COMDATs and `/Z7` types in every
+object. `run.py <turbolib.exe> <turbolink.exe> <hexcavator.exe>
+--windows-rs <checkout>` (see its docstring) builds windows-rs's
+`crates/tests/interop` fixtures (MIT; a clone of its own, cargo builds in
+it) with cl 14.52 and `/Z7`, at `/Od` and `/O2`, without and with a PCH
+(`pch.h`); archives them per fixture, all together, and the harness, with
+lib.exe and turbolib (plain, `compact`, `compact` with `pch=`, and
+`compact` folding everything); links each client and composition's DLL
+with link.exe and turbolink; and checks plain libraries and links against
+lib.exe's byte for byte, compact links with `compare-images` and
+`hexcavator diff`, turbolink's images against link.exe's byte for byte,
+and runs every client. `--testdata DIR` writes
+`testdata/turbolib/winrt/winrt.lib` (the `lib` personality's `winrt`
+tests). `funclets/run.cmd` builds `testdata/turbolib/funclets`, the
+smallest fold on which `compare-images` failed though `hexcavator diff`
+found it the same (two funclets of one name moved by folding), for
+`compare-images`'s funclets test. The plan's
+"C++/WinRT" notes have the results.

@@ -1966,6 +1966,30 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   scales 3.2× from 1 thread to 8 on this PC. Its shards now read only
   their own units and records. Measure again, and profile with
   Stackrabbit.
+- **compare-images on C++/WinRT** (`tools/turbolib/winrt`, the plan's
+  "C++/WinRT"): compact links it can't prove equivalent, though they run
+  and hexcavator finds their functions and data the same by name. Each
+  class a false positive so far, none reduced to a fixture yet:
+  - UDTs' source lines from unchanged CRT modules (`_LARGE_INTEGER`:
+    winnt.h in one, ntdef.h in the other; `__crt_seh_guarded_call<int>`):
+    link.exe picks another module's `LF_UDT_MOD_SRC_LINE` once the types
+    come from a precompiled-types member;
+  - RTTI's base class arrays "naming other" descriptors (every vftable's
+    complete object locator, hierarchy, and base classes walked in both
+    images of `threading`: the same);
+  - line blocks naming the same header in another directory (composition's
+    client and component use two cppwinrt outputs, identical files);
+  - `std::vector<...>::_Emplace_reallocate` and other procedures "whose
+    symbols differ" (another client's copy kept: what differs?);
+  - the ordinals fix (`name_by_content`) has no small fixture: the
+    funclets one passes without it;
+  - an RVA whose bytes read as text isn't taken for one: in an image
+    under 0x8000 bytes, most of `.text`'s (the funclets fixture links with
+    `/ALIGN:0x40000` for that).
+- **hexcavator diff on folded layouts** (`-only functions`, the C++/WinRT
+  run's second opinion): a switch's jump table of image-relative offsets
+  differs when its function moved; data at the end of `.data` without
+  file bytes differs from the same zeros with them.
 
 ## turbolink
 
@@ -2047,6 +2071,13 @@ same but for the PDB's GUID, age, and name.
   - **Agreement:** about 20 more ids than link.exe's (it keeps fewer
     `LF_UDT_MOD_SRC_LINE`s: which?), and with `/Zi` 7 fewer types (what
     link.exe roots that turbolink doesn't).
+    On a `/MT` program (`hexcavator diff` of the PDBs, after the CRT's
+    type servers are found beside their libraries): 74 fewer ids (the
+    `LF_UDT_MOD_SRC_LINE`s), section contributions without their CRCs
+    (and 1,500 more of them), three more `KERNEL32.dll` modules, globals
+    (`S_CONSTANT`s link.exe leaves out, `S_LPROCREF`s it has), and publics
+    (`*_$fo_default$`, which link.exe doesn't write; `__volatile_metadata`,
+    which it does).
   - **Not written:** `/LinkInfo`, `/TMCache`, `/UDTSRCLINEUNDONE`; x86
     FPO (only `FRAMEDATA`); incremental PDBs; page sizes over 4 KB (a PDB
     whose directory needs more than one block's list).

@@ -211,3 +211,6 @@ fn not_images_are_errors() {
 
 #[path = "image_equiv_tests.rs"]
 mod equiv;
+
+#[path = "image_funclets_tests.rs"]
+mod funclets;

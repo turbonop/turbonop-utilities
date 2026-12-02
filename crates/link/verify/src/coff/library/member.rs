@@ -349,6 +349,7 @@ pub fn read_with(data: &[u8], structural: bool) -> Body<'_> {
             structural,
             contents: true,
             sections: turbonop_fold::Sections::NONE,
+            largest_as_any: false,
         },
     )
 }
@@ -366,6 +367,11 @@ pub struct Reading<'s> {
     pub contents: bool,
     /// The sections the user declared (`--sections`).
     pub sections: turbonop_fold::Sections<'s>,
+    /// COMDAT selection `largest` read as `any` (a library folded with
+    /// `--moved-names=copies`: the synthesized members' copies are
+    /// `largest`, beside the givers' one-byte copies, so that link.exe keeps
+    /// them; the originals' were `any`).
+    pub largest_as_any: bool,
 }
 
 /// Reads a member's data as `reading` says.
@@ -614,6 +620,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading<'_>) -> Coff<'d> {
         definition[at]
             .and_then(|i| o.symbols[i].section_definition())
             .copied()
+            .map(|d| as_any(d, reading.largest_as_any))
     };
     // Each COMDAT section's root: associations followed to a COMDAT that
     // isn't associative.
@@ -834,6 +841,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading<'_>) -> Coff<'d> {
             &leader,
             (&sections_of, &starts),
             &unit_of,
+            reading.largest_as_any,
         );
         retpoline_entries(o, &mut c, &retpolines, &unit_of, &roots, &leader, &piece_of);
         finish(o, &mut c, structural);
@@ -1070,6 +1078,17 @@ fn coff<'d>(o: &Object<'d>, reading: Reading<'_>) -> Coff<'d> {
 /// `verify=links`'s units and pieces: each fingerprinted by its shape (see
 /// [`shape`]), in the order [`coff`] makes them (unit u's sections are
 /// `sections_of[starts[u]..starts[u + 1]]`).
+/// `d`, its selection `any` if it is `largest` and `largest_as_any`.
+fn as_any(
+    mut d: turbonop_coff_object::SectionDefinition,
+    largest_as_any: bool,
+) -> turbonop_coff_object::SectionDefinition {
+    if largest_as_any && d.selection == ComdatSelection::LARGEST {
+        d.selection = ComdatSelection::ANY;
+    }
+    d
+}
+
 fn shapes<'d>(
     o: &Object<'d>,
     c: &mut Coff<'d>,
@@ -1078,12 +1097,17 @@ fn shapes<'d>(
     leader: &[Option<usize>],
     (sections_of, starts): (&[usize], &[usize]),
     unit_of: &[Option<u32>],
+    largest_as_any: bool,
 ) -> Vec<Option<usize>> {
     let mut piece_of: Vec<Option<usize>> = vec![None; o.sections.len()];
     // Each section's definition.
     let definitions: Vec<Option<turbonop_coff_object::SectionDefinition>> = definition
         .iter()
-        .map(|d| d.and_then(|i| o.symbols[i].section_definition()).copied())
+        .map(|d| {
+            d.and_then(|i| o.symbols[i].section_definition())
+                .copied()
+                .map(|d| as_any(d, largest_as_any))
+        })
         .collect();
     let is_debug = |s: usize| borrowed(&o.sections[s].name).starts_with(b".debug$");
     c.units.reserve_exact(roots.len());

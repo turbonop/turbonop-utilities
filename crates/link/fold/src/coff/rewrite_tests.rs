@@ -45,6 +45,14 @@ fn pair() -> (Vec<u8>, Vec<u8>) {
     (fixture("objects.obj"), fixture("objects-big.obj"))
 }
 
+/// Three members with the same code: [`pair`], and objects.obj again (to
+/// be named otherwise). Under Preserve, the first keeps its copies (the
+/// index names it for their names) and the other two fold.
+fn trio() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (a, b) = pair();
+    (a.clone(), b, a)
+}
+
 fn inputs<'a>(members: &[(&'a [u8], &'a [u8])]) -> Vec<Input<'a>> {
     members
         .iter()
@@ -82,9 +90,9 @@ fn members_with_holes() {
     use turbonop_archive::coff::Tool;
     use turbonop_archive::coff::symbols::{member_symbols, object_symbols};
     use turbonop_coff_object::ObjectFile;
-    let (a, b) = pair();
+    let (a, b, c) = trio();
     for options in [PRESERVE, RELAXED] {
-        let i = inputs(&[(b"a.obj", &a), (b"b.obj", &b)]);
+        let i = inputs(&[(b"a.obj", &a), (b"b.obj", &b), (b"c.obj", &c)]);
         let out = super::rewrite(&i, options);
         let whole = rewrite(&i, options);
         let mut holes = 0;
@@ -158,8 +166,13 @@ fn fixture_sets() -> Vec<Vec<(Vec<u8>, Vec<u8>)>> {
             })
             .collect()
     };
+    // (objects.obj a second time, named otherwise: under Preserve, the
+    // first member keeps its copies, and two copies of each would fold
+    // nothing.)
+    let mut objects = set(&["objects.obj", "objects-big.obj"]);
+    objects.push((b"objects-copy.obj".to_vec(), fixture("objects.obj")));
     vec![
-        set(&["objects.obj", "objects-big.obj"]),
+        objects,
         set(&[
             "fold/msvc-a.obj",
             "fold/msvc-b.obj",
@@ -248,7 +261,9 @@ fn the_net_saving_is_at_most_the_librarys() {
             checked += 1;
         }
     }
-    assert!(checked >= 8, "{checked}");
+    // (Under Preserve, a set whose copies come in twos folds nothing: the
+    // first definer keeps its copy, and the other is left alone.)
+    assert!(checked >= 6, "{checked}");
 }
 
 /// `--min-saving`: a synthesized member is made exactly when its net
@@ -256,12 +271,13 @@ fn the_net_saving_is_at_most_the_librarys() {
 /// one that isn't leaves its groups' copies where they were.
 #[test]
 fn a_synthesized_member_that_saves_too_little_isnt_made() {
-    let (a, b) = pair();
-    let i = inputs(&[(b"a.obj", &a), (b"b.obj", &b)]);
+    let (a, b, c) = trio();
+    let i = inputs(&[(b"a.obj", &a), (b"b.obj", &b), (b"c.obj", &c)]);
     let all = rewrite(&i, PRESERVE);
     let r = &all.report;
     assert_eq!(r.synthesized, 1);
-    // Two copies of each group: each saves one copy.
+    // Two copies of each group move (the first member keeps its own): each
+    // group saves one copy.
     assert_eq!(r.copies_removed, 2 * r.groups);
     let gross = r.removed_bytes / 2;
     assert!(gross > 0);
@@ -311,9 +327,10 @@ fn a_synthesized_member_that_saves_too_little_isnt_made() {
     assert_eq!(q.net_saving, 0);
     assert_eq!(q.not_folded[&Unfoldable::SmallMember], r.copies_removed);
     assert_eq!(q.not_folded_bytes[&Unfoldable::SmallMember], gross);
-    assert_eq!(above.members.len(), 2);
+    assert_eq!(above.members.len(), 3);
     assert_eq!(&*above.members[0].data, &a[..]);
     assert_eq!(&*above.members[1].data, &b[..]);
+    assert_eq!(&*above.members[2].data, &c[..]);
 
     // Far above anything it could save: not even made to be measured.
     let far = rewrite(
@@ -404,25 +421,31 @@ fn members_after_one_not_made_keep_their_names_and_bytes() {
 
 #[test]
 fn identical_copies_fold_into_one_synthesized_member() {
-    let (a, b) = pair();
-    let out = rewrite(&inputs(&[(b"a.obj", &a), (b"b.obj", &b)]), PRESERVE);
+    let (a, b, c) = trio();
+    let i = inputs(&[(b"a.obj", &a), (b"b.obj", &b), (b"c.obj", &c)]);
+    let out = rewrite(&i, PRESERVE);
     let r = &out.report;
     assert!(r.groups > 0, "{r:?}");
+    // The first member keeps its copies (the index names it for their
+    // names); the other two give theirs up.
     assert_eq!(r.copies_removed, 2 * r.groups);
     assert_eq!(r.rewritten, 2);
-    assert_eq!(r.synthesized, 1, "one member set: both members");
+    assert_eq!(r.synthesized, 1, "one member set: b.obj and c.obj");
     assert!(r.bytes_out < r.bytes_in);
-    assert_eq!(out.members.len(), 3);
+    assert_eq!(out.members.len(), 4);
     assert_eq!(&*out.members[0].name, b"a.obj");
+    assert_eq!(&*out.members[0].data, &a[..], "the first definer, unchanged");
     assert_eq!(&*out.members[1].name, b"b.obj");
-    assert!(out.members[2].synthesized, "synthesized members last");
-    // Under Relaxed, first.
-    let relaxed = rewrite(&inputs(&[(b"a.obj", &a), (b"b.obj", &b)]), RELAXED);
+    assert_eq!(&*out.members[2].name, b"c.obj");
+    assert!(out.members[3].synthesized, "synthesized members last");
+    // Under Relaxed, first, and every copy moves.
+    let relaxed = rewrite(&i, RELAXED);
     assert!(relaxed.members[0].synthesized);
+    assert_eq!(relaxed.report.copies_removed, 3 * relaxed.report.groups);
 
     // Every name defined before is defined after, and a folded one only in
-    // the synthesized member.
-    let before = defined(&[&a, &b]);
+    // the synthesized member and the first definer.
+    let before = defined(&[&a, &b, &c]);
     let datas: Vec<&[u8]> = out.members.iter().map(|m| &*m.data).collect();
     let after = defined(&datas);
     for name in before.keys() {
@@ -433,24 +456,25 @@ fn identical_copies_fold_into_one_synthesized_member() {
         );
     }
     for (name, members) in &after {
-        if members.contains(&2) {
+        if members.contains(&3) && !name.starts_with(b"__turbolib$anchor$") {
             assert_eq!(
                 members,
-                &[2],
+                &[0, 3],
                 "{} folded once",
                 String::from_utf8_lossy(name)
             );
         }
     }
-    // Each rewritten member refers to the synthesized member's anchor.
-    let synth = object(&out.members[2].data);
+    // Each member that gave copies up refers to the synthesized member's
+    // anchor.
+    let synth = object(&out.members[3].data);
     let anchor: Vec<u8> = synth
         .symbols
         .iter()
         .find(|s| s.name.as_bytes().starts_with(b"__turbolib$anchor$"))
         .map(|s| s.name.as_bytes().to_vec())
         .expect("an anchor");
-    for m in &out.members[..2] {
+    for m in &out.members[1..3] {
         assert!(undefined(&m.data).contains(&anchor));
     }
     for m in &out.members {
@@ -463,9 +487,13 @@ fn identical_copies_fold_into_one_synthesized_member() {
 /// and its weak externals' defaults and relocations survive the insertion.
 #[test]
 fn anchors_come_before_every_other_external_record() {
-    let (a, b) = pair();
-    let out = rewrite(&inputs(&[(b"a.obj", &a), (b"b.obj", &b)]), PRESERVE);
-    for (m, original) in out.members[..2].iter().zip([&a, &b]) {
+    let (a, b, c) = trio();
+    let out = rewrite(
+        &inputs(&[(b"a.obj", &a), (b"b.obj", &b), (b"c.obj", &c)]),
+        PRESERVE,
+    );
+    // (The first member keeps its copies: no anchors.)
+    for (m, original) in out.members[1..3].iter().zip([&b, &c]) {
         let o = object(&m.data);
         let is_anchor = |s: &Symbol<'_>| s.name.as_bytes().starts_with(b"__turbolib$anchor$");
         let external =
@@ -560,17 +588,18 @@ fn index_of(members: &[Indexed<'_>]) -> HashMap<Vec<u8>, Vec<u8>> {
     out
 }
 
-/// A first definer with side effects folds under preserve as any other:
-/// every name it gave up stays defined in it, as an alias, so the index
-/// sends every name of the original to the member it sent it to, and a
-/// link that loaded it for one of them still does.
+/// Groups fold under preserve whatever their first definer does when
+/// loaded (side effects included): the first definer keeps its copies,
+/// every other member that gave a name up keeps it defined, as an alias,
+/// and the index sends every name of the original to the member it sent it
+/// to, so a link that loaded a member for one of them still does.
 #[test]
 fn preserve_folds_groups_whose_first_definer_has_side_effects_and_keeps_the_index() {
-    let (a, b) = pair();
+    let (a, b, c) = trio();
     let a = with_initializer(&a);
-    for order in [[0, 1], [1, 0]] {
-        let named: [(&[u8], &[u8]); 2] = [(b"a.obj", &a), (b"b.obj", &b)];
-        let i = inputs(&[named[order[0]], named[order[1]]]);
+    for order in [[0, 1, 2], [1, 0, 2], [1, 2, 0]] {
+        let named: [(&[u8], &[u8]); 3] = [(b"a.obj", &a), (b"b.obj", &b), (b"c.obj", &c)];
+        let i = inputs(&order.map(|k| named[k]));
         let out = rewrite(&i, PRESERVE);
         assert!(out.report.groups > 0, "{order:?}");
         // As many groups as relaxed, which folds regardless.
@@ -590,21 +619,26 @@ fn preserve_folds_groups_whose_first_definer_has_side_effects_and_keeps_the_inde
                 String::from_utf8_lossy(n)
             );
         }
-        // The first definer's moved names are aliases of the default.
-        let first = object(&out.members[0].data);
-        assert!(first.symbols.iter().any(|s| s.storage_class
-            == turbonop_coff::StorageClass::WEAK_EXTERNAL
-            && matches!(s.aux, Aux::WeakExternal(w) if w.search == turbonop_coff::weak_search::ALIAS)));
+        // The first definer keeps its copies, unchanged; the others' moved
+        // names are aliases of the default.
+        assert_eq!(&*out.members[0].data, i[0].data, "{order:?}");
+        let is_alias = |s: &Symbol<'_>| {
+            s.storage_class == turbonop_coff::StorageClass::WEAK_EXTERNAL
+                && matches!(s.aux, Aux::WeakExternal(w) if w.search == turbonop_coff::weak_search::ALIAS)
+        };
+        for m in &out.members[1..3] {
+            assert!(object(&m.data).symbols.iter().any(is_alias), "{order:?}");
+        }
     }
 }
 
 #[test]
 fn preserve_holds_back_names_defined_differently_elsewhere() {
-    let (a, b) = pair();
-    let two = rewrite(&inputs(&[(b"a.obj", &a), (b"b.obj", &b)]), PRESERVE)
-        .report
-        .groups;
-    // A third member defining one of the folded names differently: a copy
+    let (a, b, d) = trio();
+    let three = inputs(&[(b"a.obj", &a), (b"b.obj", &b), (b"d.obj", &d)]);
+    let folded = rewrite(&three, PRESERVE).report.groups;
+    assert!(folded > 0);
+    // A fourth member defining one of the folded names differently: a copy
     // of a.obj with one COMDAT's first code byte changed.
     let mut o = object(&a).into_owned();
     let text = o
@@ -621,34 +655,41 @@ fn preserve_holds_back_names_defined_differently_elsewhere() {
     }
     let c = o.write().unwrap();
     // Wherever the different copy is, its name stays: which copy a link
-    // keeps depends on which members it loads, and in what order.
+    // keeps depends on which members it loads, and in what order. (First,
+    // it is the first definer of the others too, which keeps its copies:
+    // the other three fold.)
     for order in [
-        [(&b"a.obj"[..], &a), (b"b.obj", &b), (b"c.obj", &c)],
-        [(&b"c.obj"[..], &c), (b"a.obj", &a), (b"b.obj", &b)],
+        [(&b"a.obj"[..], &a), (b"b.obj", &b), (b"d.obj", &d), (b"c.obj", &c)],
+        [(&b"c.obj"[..], &c), (b"a.obj", &a), (b"b.obj", &b), (b"d.obj", &d)],
     ] {
-        let three = inputs(&order.map(|(n, d)| (n, d.as_slice())));
-        let preserve = rewrite(&three, PRESERVE);
+        let four = inputs(&order.map(|(n, d)| (n, d.as_slice())));
+        let preserve = rewrite(&four, PRESERVE);
         assert!(
             preserve
                 .report
                 .not_folded
                 .contains_key(&Unfoldable::OtherDefinitions)
         );
-        assert_eq!(preserve.report.groups, two - 1);
+        assert_eq!(preserve.report.groups, folded - 1);
         // Relaxed folds the identical copies anyway.
-        assert_eq!(rewrite(&three, RELAXED).report.groups, two);
+        assert_eq!(rewrite(&four, RELAXED).report.groups, folded);
     }
 }
 
 #[test]
 fn preserve_folds_copies_whose_environments_alone_differ() {
-    let (a, b) = pair();
-    let two = rewrite(&inputs(&[(b"a.obj", &a), (b"b.obj", &b)]), PRESERVE)
-        .report
-        .groups;
-    // A third member with the same code but another /FAILIFMISMATCH: its
-    // copies are another environment's, alone there, but the same code, so
-    // the other two still fold.
+    let (a, b, d) = trio();
+    let folded = rewrite(
+        &inputs(&[(b"d.obj", &d), (b"a.obj", &a), (b"b.obj", &b)]),
+        PRESERVE,
+    )
+    .report
+    .groups;
+    assert!(folded > 0);
+    // In d.obj's place, a member with the same code but another
+    // /FAILIFMISMATCH: its copies are another environment's, alone there,
+    // but the same code, so the other two still fold (and it, the first
+    // definer, keeps its copies, as d.obj did).
     let mut o = object(&a).into_owned();
     o.push_section(Section::new(
         Name::new(b".drectve".to_vec()),
@@ -657,12 +698,12 @@ fn preserve_folds_copies_whose_environments_alone_differ() {
     ));
     let c = o.write().unwrap();
     let three = inputs(&[(b"c.obj", &c), (b"a.obj", &a), (b"b.obj", &b)]);
-    assert_eq!(rewrite(&three, PRESERVE).report.groups, two);
+    assert_eq!(rewrite(&three, PRESERVE).report.groups, folded);
 }
 
 #[test]
 fn passed_through_members_are_unchanged() {
-    let (a, b) = pair();
+    let (a, b, c) = trio();
     let imports = fixture("imports.lib");
     let archive = turbonop_archive::Archive::parse(&imports).unwrap();
     let import = archive
@@ -676,6 +717,7 @@ fn passed_through_members_are_unchanged() {
             (b"a.obj", &a),
             (b"l.obj", &ltcg),
             (b"b.obj", &b),
+            (b"c.obj", &c),
         ]),
         PRESERVE,
     );

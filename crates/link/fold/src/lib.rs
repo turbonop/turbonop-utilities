@@ -28,5 +28,5 @@ mod options;
 pub mod sections;
 
 pub use engine::{Coff, Elf, Engine, MachO, fold};
-pub use options::{Fold, Input, Locals, MIN_SAVING, Options, PchFile, Pick, Pull};
+pub use options::{Fold, Input, Locals, MIN_SAVING, MovedNames, Options, PchFile, Pick, Pull};
 pub use sections::{SectionDeclaration, SectionKind, Sections};

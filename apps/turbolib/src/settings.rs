@@ -175,6 +175,8 @@ pub struct Settings {
     pub max_members: Option<turbonop_fold::coff::rewrite::budget::MaxMembers>,
     /// `partial-folds=on|off` (COFF's; `turbonop_fold::Options::partial_folds`).
     pub partial_folds: bool,
+    /// `moved-names=copies|aliases` (COFF's; `turbonop_fold::MovedNames`).
+    pub moved_names: turbonop_fold::MovedNames,
     /// Check the folded library (`turbonop_verify`) before it is put in
     /// place, and write the unfolded one if the check fails.
     pub verify: Verify,
@@ -197,8 +199,6 @@ pub struct Settings {
     named_precomp: bool,
     /// Whether an option named `max-members`.
     named_max_members: bool,
-    /// Whether an option named `partial-folds`.
-    named_partial_folds: bool,
 }
 
 /// The member budget `compact` implies for COFF (see
@@ -219,9 +219,6 @@ pub struct Compact {
     pub size_guard: bool,
     /// `max-members` (COFF's only; [`COMPACT_MAX_MEMBERS`]).
     pub max_members: Option<turbonop_fold::coff::rewrite::budget::MaxMembers>,
-    /// `partial-folds` (COFF's only: off, so that link.exe relinks the
-    /// library incrementally; see `turbonop_fold::Options::partial_folds`).
-    pub partial_folds: bool,
 }
 
 /// `verify`: how the folded library is checked before it is put in place
@@ -266,6 +263,7 @@ impl Default for Settings {
             min_saving: turbonop_fold::MIN_SAVING,
             max_members: None,
             partial_folds: true,
+            moved_names: turbonop_fold::MovedNames::Aliases,
             verify: Verify::Full,
             strict: false,
             size_guard: None,
@@ -275,7 +273,6 @@ impl Default for Settings {
             named_fold: false,
             named_precomp: false,
             named_max_members: false,
-            named_partial_folds: false,
         }
     }
 }
@@ -338,13 +335,16 @@ impl Settings {
                 self.max_members =
                     Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(rule));
             }
-            ("partial-folds", Some("on")) => {
-                self.partial_folds = true;
-                self.named_partial_folds = true;
+            ("partial-folds", Some("on")) => self.partial_folds = true,
+            ("partial-folds", Some("off")) => self.partial_folds = false,
+            ("moved-names", Some("copies")) => {
+                self.moved_names = turbonop_fold::MovedNames::Copies;
             }
-            ("partial-folds", Some("off")) => {
-                self.partial_folds = false;
-                self.named_partial_folds = true;
+            ("moved-names", Some("commons")) => {
+                self.moved_names = turbonop_fold::MovedNames::Commons;
+            }
+            ("moved-names", Some("aliases")) => {
+                self.moved_names = turbonop_fold::MovedNames::Aliases;
             }
             ("verify", None | Some("on" | "full")) => self.verify = Verify::Full,
             ("verify", Some("links")) => self.verify = Verify::Links,
@@ -425,7 +425,6 @@ impl Settings {
                 Format::Coff => COMPACT_MAX_MEMBERS,
                 Format::Elf | Format::MachO => None,
             },
-            partial_folds: format != Format::Coff,
         }
     }
 
@@ -449,9 +448,6 @@ impl Settings {
                 self.size_guard.get_or_insert(c.size_guard);
                 if !self.named_max_members {
                     self.max_members = c.max_members;
-                }
-                if !self.named_partial_folds {
-                    self.partial_folds = c.partial_folds;
                 }
             }
         }

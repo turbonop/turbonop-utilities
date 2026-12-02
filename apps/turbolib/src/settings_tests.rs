@@ -41,6 +41,7 @@ fn options_in_any_case() {
             report_odr: true,
             min_saving: 1024,
             partial_folds: true,
+            moved_names: turbonop_fold::MovedNames::Aliases,
             max_members: Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(
                 turbonop_fold::coff::rewrite::budget::Auto {
                     min_bytes: 1 << 20,
@@ -56,7 +57,6 @@ fn options_in_any_case() {
             named_fold: true,
             named_precomp: true,
             named_max_members: true,
-            named_partial_folds: false,
         }
     );
     s.apply("verify").unwrap();
@@ -258,7 +258,6 @@ fn compact_per_format() {
             precomp: Precomp::Library,
             size_guard: true,
             max_members: COMPACT_MAX_MEMBERS,
-            partial_folds: false,
         }
     );
     let unix = Compact {
@@ -266,7 +265,6 @@ fn compact_per_format() {
         precomp: Precomp::None,
         size_guard: true,
         max_members: None,
-        partial_folds: true,
     };
     assert_eq!(Settings::compact_for(Format::Elf), unix);
     // (The `ar` and `libtool` personalities finish as ELF: the same.)

@@ -23,6 +23,37 @@ pub struct PchFile<'a> {
     pub data: &'a [u8],
 }
 
+/// How a COFF member that gave a copy up keeps the copy's names
+/// (`--moved-names`; see `docs/turbolib.md`, "Incremental linking").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MovedNames {
+    /// Defined by a one-byte copy of the unit's leader, selection
+    /// `largest`, beside the synthesized member's whole copy (also
+    /// `largest`), which a link always loads with it and keeps instead.
+    /// Every member that used a name still defines it, which link.exe's
+    /// incremental relinks need: reading again a module that only refers
+    /// to a COMDAT links in full whenever the index names a member whose
+    /// copy the image doesn't use. And the archive index is lib.exe's own.
+    /// But a `largest` copy wins over `any` ones: where another library
+    /// holds a copy with other code (an ODR violation), the copy kept can
+    /// differ from the one lib.exe's library gives.
+    Copies,
+    /// Defined as a common symbol (an undefined external whose value, 1,
+    /// is a size): a definition that never wins over a real one, and
+    /// gives the COMDAT no other selection. The synthesized member's copy
+    /// keeps its selection. Every member that used a name still defines
+    /// it, and the archive index is lib.exe's own.
+    Commons,
+    /// Defined as an alias weak external (`IMAGE_WEAK_EXTERN_SEARCH_ALIAS`)
+    /// of `__ImageBase`, with a plain undefined record the relocations
+    /// name; the index sends each name to the member it sent it to. The
+    /// copy a link keeps is lib.exe's library's whatever other libraries
+    /// hold, but link.exe relinks incrementally only while the members read
+    /// again define what they use.
+    #[default]
+    Aliases,
+}
+
 /// Whether which members a link loads may change (`--pull`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pull {
@@ -138,11 +169,10 @@ pub struct Options<'a> {
     /// under the budget ([`crate::coff::rewrite::budget`]), or for the
     /// copies that can move while one that can't stays. Off, a group folds
     /// for every member holding it or not at all, so that no member keeps a
-    /// copy of a name another member of the library gave up (link.exe's
-    /// incremental links can't read again a member with an alias of a name
-    /// another member of its library defines: "multiple definitions
-    /// found"; see the plan's "Incremental linking").
+    /// copy of a name another member of the library gave up.
     pub partial_folds: bool,
+    /// How a member that gave a copy up keeps its names (COFF's).
+    pub moved_names: MovedNames,
 }
 
 /// The default [`Options::min_saving`]: one PDB block.
@@ -165,6 +195,7 @@ impl Options<'_> {
         sections: Sections::NONE,
         unknown_sections: false,
         partial_folds: true,
+        moved_names: MovedNames::Aliases,
     };
 }
 

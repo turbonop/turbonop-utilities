@@ -119,12 +119,28 @@ fn select_any_folds_copies_whose_code_differs() {
 fn select_any_under_preserve_keeps_copies_that_refer_to_other_names() {
     let members = loose("msvc-od");
     let out = run(&members, options(SELECT_ANY, Locals::Keep, Pull::Preserve));
-    // variant() refers to nothing else: it folds.
+    // variant() refers to nothing else: it folds, but for a.obj's copy,
+    // which stays (the index names a.obj for it, its first definer).
     let d = definers(&out, VARIANT);
-    assert_eq!(d.len(), 1);
-    assert!(out.members[d[0]].synthesized);
-    // refers() calls ext_one in a and ext_two in b and c: keeping one
-    // copy for all could load other members, so none moves.
+    assert_eq!(d.len(), 2, "{d:?}");
+    assert_eq!(&*out.members[d[0]].name, b"a.obj");
+    assert!(out.members[d[1]].synthesized);
+    // refers() calls ext_one in a and ext_two in b and c. a's copy stays
+    // (its first definer's); b's and c's refer to the same names, so one
+    // copy serves both.
+    let d = definers(&out, REFERS);
+    assert_eq!(d.len(), 2, "{d:?}");
+    assert_eq!(&*out.members[d[0]].name, b"a.obj");
+    assert!(out.members[d[1]].synthesized);
+    readable(&out);
+    // b first: then the copies that would move are a's and c's, which refer
+    // to other names; keeping one copy for both could load other members,
+    // so none moves.
+    let reordered = vec![members[1].clone(), members[0].clone(), members[2].clone()];
+    let out = run(
+        &reordered,
+        options(SELECT_ANY, Locals::Keep, Pull::Preserve),
+    );
     let d = definers(&out, REFERS);
     assert_eq!(d.len(), 3, "{d:?}");
     assert!(d.iter().all(|&i| !out.members[i].synthesized));
@@ -266,29 +282,43 @@ fn locals_copy_folds_units_that_reach_locals() {
         for name in [LOOKUP, DOUBLED, TRIPLED, BUMP] {
             assert_eq!(definers(&keep, name).len(), 3);
         }
+        // Under preserve, a.obj (the first definer, which the index names)
+        // keeps its copies, and its locals with them.
+        let first_keeps = pull == Pull::Preserve;
         for locals in [Locals::Copy, Locals::Merge] {
             let out = run(&members, options(Fold::Identical, locals, pull));
             readable(&out);
             for name in [LOOKUP, DOUBLED, TRIPLED] {
                 let d = definers(&out, name);
-                assert_eq!(d.len(), 1, "{}", String::from_utf8_lossy(name));
-                assert!(out.members[d[0]].synthesized);
+                let what = String::from_utf8_lossy(name);
+                if first_keeps {
+                    assert_eq!(d.len(), 2, "{what}");
+                    assert_eq!(&*out.members[d[0]].name, b"a.obj", "{what}");
+                    assert!(out.members[d[1]].synthesized, "{what}");
+                } else {
+                    assert_eq!(d.len(), 1, "{what}");
+                    assert!(out.members[d[0]].synthesized, "{what}");
+                }
             }
             // What reaches writable data stays.
             let d = definers(&out, BUMP);
             assert_eq!(d.len(), 3);
             // The static inline function went with what reached it: the
-            // members have none of it left, and a synthesized member has a
-            // copy that doubled() calls.
+            // members that gave their copies up have none of it left, and a
+            // synthesized member has a copy that doubled() calls.
             let r = &out.report.locals;
-            assert!(r.absorbed >= 6, "twice and thrice in each: {r:?}");
+            let givers = if first_keeps { 2 } else { 3 };
+            assert!(
+                r.absorbed >= 2 * givers,
+                "twice and thrice in each giver: {r:?}"
+            );
             assert!(r.units_copied >= 2 && r.pieces_copied >= 1, "{r:?}");
             for (i, m) in out.members.iter().enumerate() {
-                if !m.synthesized {
+                if !m.synthesized && !(first_keeps && &*m.name == b"a.obj") {
                     assert_eq!(statics(&out, i, TWICE), 0, "{i}");
                 }
             }
-            let s = definers(&out, DOUBLED)[0];
+            let s = *definers(&out, DOUBLED).last().unwrap();
             assert_eq!(statics(&out, s, TWICE), 1);
             let o = object(&out.members[s].data);
             let doubled = o
@@ -303,7 +333,7 @@ fn locals_copy_folds_units_that_reach_locals() {
             assert_eq!(called.name, TWICE);
             assert!(called.section.id().is_some(), "the copy, defined here");
             // kTable's bytes, copied for lookup().
-            let s = definers(&out, LOOKUP)[0];
+            let s = *definers(&out, LOOKUP).last().unwrap();
             let o = object(&out.members[s].data);
             let table: Vec<u8> = [2u32, 3, 5, 7, 11, 13]
                 .iter()
@@ -509,19 +539,26 @@ fn local_units_that_call_each_other_go_together() {
             reloc(o, t2, 1, h1);
         })
     };
-    let members = pair(member(b"h1a", b"h2a"), member(b"h1b", b"h2b"));
+    // Three members: under preserve, the first (the index names it for f)
+    // keeps its copy, and the other two give theirs up.
+    let mut members = pair(member(b"h1a", b"h2a"), member(b"h1b", b"h2b"));
+    members.push((b"z.obj".to_vec(), member(b"h1c", b"h2c")));
     let out = run(
         &members,
         options(Fold::Identical, Locals::Merge, Pull::Preserve),
     );
     readable(&out);
-    assert_eq!(definers(&out, b"f").len(), 1);
+    let d = definers(&out, b"f");
+    assert_eq!(d.len(), 2, "{d:?}");
+    assert_eq!(&*out.members[d[0]].name, b"x.obj");
     assert_eq!(out.report.locals.absorbed, 4);
     assert_eq!(out.report.locals.units_copied, 2);
-    let s = definers(&out, b"f")[0];
+    let s = d[1];
+    assert!(out.members[s].synthesized);
     let o = object(&out.members[s].data);
-    // Each copy's call names the other copy, defined here.
-    for name in [b"h1a".as_slice(), b"h2a"] {
+    // Each copy's call names the other copy, defined here (the survivor's:
+    // y.obj's).
+    for name in [b"h1b".as_slice(), b"h2b"] {
         let sym = o.symbols.iter().find(|x| x.name == name).unwrap();
         let sec = &o.sections[sym.section.id().unwrap().index()];
         let callee = &o.symbols[sec.relocations[0].symbol.index()];

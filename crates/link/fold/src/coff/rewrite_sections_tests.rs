@@ -53,10 +53,11 @@ const DATA: u32 = 0x4030_0040;
 const COMDAT: u32 = 0x1000;
 
 /// A name that `objects.obj` and `objects-big.obj` both define in a unit
-/// that folds (a vftable or inline function).
+/// that folds (a vftable or inline function). (Relaxed: under Preserve,
+/// two copies fold nothing, the first definer keeping its own.)
 fn folding_name() -> Vec<u8> {
     let (a, b) = (fixture("objects.obj"), fixture("objects-big.obj"));
-    let out = rewrite(&inputs(&[(b"a.obj", &a), (b"b.obj", &b)]), PRESERVE);
+    let out = rewrite(&inputs(&[(b"a.obj", &a), (b"b.obj", &b)]), RELAXED);
     let synth = out.members.iter().find(|m| m.synthesized).unwrap();
     let o = object(&synth.data);
     o.symbols
@@ -135,23 +136,26 @@ fn declared_data_sections_fold_and_associative_ones_move() {
     let (a, b) = (fixture("objects.obj"), fixture("objects-big.obj"));
     let a = with_sections(&a, &[b".mydata"], &leader, &[b".mymeta$x"]);
     let b = with_sections(&b, &[b".mydata"], &leader, &[b".mymeta$x"]);
-    let i = inputs(&[(b"a.obj", &a), (b"b.obj", &b)]);
+    // (A third member, a.obj's copy: under preserve, a.obj, the first
+    // definer, keeps its copies, and the other two fold.)
+    let c = a.clone();
+    let i = inputs(&[(b"a.obj", &a), (b"b.obj", &b), (b"c.obj", &c)]);
 
-    // Undeclared: both members pass through, and the report says why.
+    // Undeclared: every member passes through, and the report says why.
     let out = rewrite(&i, with(PRESERVE, &[]));
     let r = &out.report;
     assert_eq!(r.groups, 0);
-    assert_eq!(r.passed_through[&Unfoldable::UnknownSection], 2);
+    assert_eq!(r.passed_through[&Unfoldable::UnknownSection], 3);
     let names: Vec<&[u8]> = r.unknown_sections.iter().map(|u| &u.name[..]).collect();
     assert_eq!(names.len(), 2);
     assert!(names.contains(&&b".mydata"[..]) && names.contains(&&b".mymeta$x"[..]));
     for u in &r.unknown_sections {
-        assert_eq!((u.members, u.alone), (2, 0), "{u:?}");
+        assert_eq!((u.members, u.alone), (3, 0), "{u:?}");
         assert!(u.bytes > 0, "{u:?}");
     }
-    // What a declaration would let fold is about what it does fold: the
-    // copies of a's units (b's, first, stay; but the first copy of all is
-    // a's, so its own count goes to b).
+    // What a declaration would let fold is what it does fold: of each
+    // group's three copies, a's stays (its first definer's), b's and c's
+    // move, and the synthesized member holds one: one copy saved.
     let declared = parse(".mydata:data,.mymeta$*:data").unwrap();
     let folded = rewrite(&i, with(PRESERVE, &declared));
     let f = &folded.report;
@@ -161,14 +165,15 @@ fn declared_data_sections_fold_and_associative_ones_move() {
     assert_eq!(r.unknown_sections[0].bytes, f.removed_bytes / 2);
 
     // The associative section moved with its leader, into the synthesized
-    // member; the plain one stayed in each member, as all non-COMDAT data
-    // does.
+    // member, from b and c; a kept its unit, and the section with it. The
+    // plain one stayed in each member, as all non-COMDAT data does.
     let synth = folded.members.iter().find(|m| m.synthesized).unwrap();
     assert_eq!(sections_named(&synth.data, b".mymeta$x"), [true]);
     assert!(sections_named(&synth.data, b".mydata").is_empty());
     for m in folded.members.iter().filter(|m| !m.synthesized) {
         assert_eq!(sections_named(&m.data, b".mydata"), [false]);
-        assert!(sections_named(&m.data, b".mymeta$x").is_empty());
+        let kept = if &*m.name == b"a.obj" { &[true][..] } else { &[] };
+        assert_eq!(sections_named(&m.data, b".mymeta$x"), kept);
     }
 
     // Declaring only one of the two names folds nothing, and says which
@@ -178,7 +183,7 @@ fn declared_data_sections_fold_and_associative_ones_move() {
     assert_eq!(r.groups, 0);
     assert_eq!(r.unknown_sections.len(), 1);
     assert_eq!(r.unknown_sections[0].name, b".mymeta$x");
-    assert_eq!(r.unknown_sections[0].alone, 2);
+    assert_eq!(r.unknown_sections[0].alone, 3);
 }
 
 #[test]
@@ -188,7 +193,10 @@ fn declared_initializers_keep_their_order() {
     // The unit holding `leader` has an entry in `.myinit$m`.
     let a = with_sections(&a, &[], &leader, &[b".myinit$m"]);
     let b = with_sections(&b, &[], &leader, &[b".myinit$m"]);
-    let i = inputs(&[(b"a.obj", &a), (b"b.obj", &b)]);
+    // (Three members: under preserve, a.obj keeps its copies, the first
+    // definer's, and the other two fold.)
+    let c = a.clone();
+    let i = inputs(&[(b"a.obj", &a), (b"b.obj", &b), (b"c.obj", &c)]);
     let as_data = parse(".myinit$*:data").unwrap();
     let as_initializers = parse(".myinit$*:initializers").unwrap();
     let data = rewrite(&i, with(PRESERVE, &as_data));
@@ -206,18 +214,20 @@ fn declared_initializers_keep_their_order() {
     assert_eq!(in_synth(&init), 0);
     assert!(init.report.groups > 0);
     assert_eq!(init.report.groups + 1, data.report.groups);
-    assert_eq!(init.report.not_folded[&Unfoldable::Initializer], 2);
+    assert_eq!(init.report.not_folded[&Unfoldable::Initializer], 3);
     for m in init.members.iter().filter(|m| !m.synthesized) {
         assert_eq!(sections_named(&m.data, b".myinit$m"), [true]);
     }
 
     // A non-COMDAT section declared initializers is a side effect, which
     // doesn't keep its member's groups from folding under preserve (the
-    // index is the original's: the alias technique), as under relaxed,
-    // where the index entries taken from it are reported.
+    // index is the original's: its first definer keeps its copies, the
+    // others alias them), as under relaxed, where the index entries taken
+    // from it are reported.
     let a2 = with_sections(&fixture("objects.obj"), &[b".myinit$a"], &leader, &[]);
     let b2 = fixture("objects-big.obj");
-    let i = inputs(&[(b"a.obj", &a2), (b"b.obj", &b2)]);
+    let c2 = fixture("objects.obj");
+    let i = inputs(&[(b"a.obj", &a2), (b"b.obj", &b2), (b"c.obj", &c2)]);
     let r = rewrite(&i, with(PRESERVE, &as_initializers)).report;
     assert!(r.groups > 0);
     assert_eq!(

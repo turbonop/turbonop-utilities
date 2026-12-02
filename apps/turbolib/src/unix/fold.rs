@@ -185,6 +185,7 @@ fn verify_options(s: &settings::Settings) -> turbonop_verify::Options<'_> {
         locals: false,
         depth: v::Depth::Full,
         sections: s.sections(),
+        moved_names: turbonop_fold::MovedNames::Aliases,
     }
 }
 

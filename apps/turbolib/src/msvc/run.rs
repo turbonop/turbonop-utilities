@@ -770,6 +770,7 @@ fn build(
             symbol_table: None,
             place: Cow::Borrowed(&m.place),
             index_only: None,
+            index_defined: &[],
         })
         .collect();
     let out = output_path(opts, &read);
@@ -1197,6 +1198,7 @@ fn fold<'d>(
             min_saving: settings.min_saving,
             max_members: settings.max_members,
             partial_folds: settings.partial_folds,
+            moved_names: settings.moved_names,
             precomp: match settings.precomp {
                 Precomp::Library => rewrite::Precomp::Library { min: 2 },
                 Precomp::Clustered(max) => rewrite::Precomp::Clustered {
@@ -1239,6 +1241,7 @@ fn folded_finals<'d>(
                 holes: &m.holes,
                 symbol_table: m.symbol_table,
                 index_only: m.index_only.as_deref(),
+                index_defined: &m.index_defined,
                 place: from.map_or_else(
                     || Cow::Owned(text(&m.name)),
                     |f| Cow::Borrowed(f.place.as_ref()),
@@ -1289,6 +1292,15 @@ fn member_symbol_list<'d>(
     m: &Final<'d>,
 ) -> Result<MemberSymbols<'d>, Diag> {
     let mut s = library::member_symbols(flavor, &m.place, m.data, m.symbol_table, ec)?;
+    if !m.index_defined.is_empty() {
+        let defined: std::collections::HashSet<&[u8]> =
+            m.index_defined.iter().map(Vec::as_slice).collect();
+        for x in s.symbols.iter_mut().chain(s.ec_symbols.iter_mut()) {
+            if defined.contains(&*x.name) {
+                x.definer = turbonop_archive::coff::Definer::Defined;
+            }
+        }
+    }
     if let Some(names) = m.index_only {
         s.symbols = names
             .iter()
@@ -1443,6 +1455,7 @@ fn verify_options(settings: &Settings) -> turbonop_verify::Options<'_> {
             Verify::Full | Verify::Off => v::Depth::Full,
         },
         sections: settings.sections(),
+        moved_names: settings.moved_names,
     }
 }
 
@@ -1549,6 +1562,9 @@ struct Final<'d> {
     place: Cow<'d, str>,
     /// The index's names for it, if not those it defines (folding's).
     index_only: Option<&'d [Vec<u8>]>,
+    /// Names the index lists for it as definitions, whatever its records
+    /// say (folding's: `turbonop_fold::coff::rewrite::OutputMember::index_defined`).
+    index_defined: &'d [Vec<u8>],
 }
 
 impl<'d> Final<'d> {

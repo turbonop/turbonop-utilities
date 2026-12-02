@@ -1128,6 +1128,60 @@ def probes(kind):
                         return {"libs": {"l.lib": lib, "o.lib": o}, "main": m_37}
                     out[f"option 2: p {p_sel}, other library {other}, {bumped} read again"] = (
                         state37(None), state37(bumped))
+        # 38. Option 2 with an object on the command line (main.obj) that
+        # holds its own copy of X (any), as a program's objects hold the
+        # inline functions they use: every giver small, the synthesized
+        # member whole, all largest; a giver, the synthesized member, or
+        # main.obj read again. And the same with lib.exe's library.
+        for layout in ("option 2", "option 2, whole copy any", "lib.exe"):
+            for bumped in ("q", "s", "main"):
+                def state38(b, layout=layout):
+                    m = main_obj([P, Q, R_, K] + FILLER + ([X] if kind == "code" else []),
+                                 [] if kind == "code" else [X], stamp=1 + (b == "main"))
+                    m.comdat(kind, X)
+                    if layout == "lib.exe":
+                        lib = [("p.obj", mem(10, strong=[X], own=P, uses=[X])),
+                               ("q.obj", mem(20 + (b == "q"), strong=[X], own=Q, uses=[X])),
+                               ("r.obj", mem(50, strong=[X], own=R_, uses=[X])), k_alone]
+                    else:
+                        lib = [("p.obj", small(10, P)), ("q.obj", small(20 + (b == "q"), Q)),
+                               ("r.obj", small(50, R_)), k_alone,
+                               ("s.obj", mem(40 + (b == "s"), strong=[X], absolutes=[(A, 0)],
+                                             selection=ANY if "any" in layout else LARGE))]
+                    return {"libs": {"l.lib": lib}, "main": m}
+                if layout == "lib.exe" and bumped == "s":
+                    continue
+                out[f"{layout}, main.obj holds a copy too, {bumped} read again"] = (
+                    state38(None), state38(bumped))
+    # 39. Givers keep each moved name as a common symbol (undefined, its
+    # value a size: a definition that never wins over a real one), the
+    # synthesized member its whole copy (any); main.obj with a copy of its
+    # own (any) or not; another library's copy or not; each member read
+    # again.
+    def common(stamp, own):
+        o = probes_obj(stamp)
+        o.undefined(A)
+        o.symbol(X, 1, 0, EXTERNAL, 0x20 if kind == "code" else 0)
+        t = o.section(b".text", CODE, b"\x48\x8D\x05\0\0\0\0\x31\xC0\xC3",
+                      relocations=[(3, X, REL32)])
+        o.symbol(own, 0, t, EXTERNAL, 0x20)
+        return o
+    for main_copy in (False, True):
+        for other in ("none", "after"):
+            for bumped in ("p", "q", "s", "main"):
+                def state39(b, main_copy=main_copy, other=other):
+                    m = main_obj([P, Q, R_, K, O] + FILLER, [], stamp=1 + (b == "main"))
+                    if main_copy:
+                        m.comdat(kind, X)
+                    lib = [("p.obj", common(10 + (b == "p"), P)),
+                           ("q.obj", common(20 + (b == "q"), Q)),
+                           ("r.obj", common(50, R_)), k_alone,
+                           ("s.obj", mem(40 + (b == "s"), strong=[X], absolutes=[(A, 0)]))]
+                    o = [("o.obj", mem(70, strong=[X] if other != "none" else [], own=O,
+                                       uses=[X] if other != "none" else []))]
+                    return {"libs": {"l.lib": lib, "o.lib": o}, "main": m}
+                out[f"commons, main.obj copy {main_copy}, other library {other}, "
+                    f"{bumped} read again"] = (state39(None), state39(bumped))
     return out
 
 

@@ -66,6 +66,13 @@ pub struct Options<'a> {
     /// neither known nor declared, must not move (nor must any COMDAT of a
     /// member with such a section).
     pub sections: turbonop_fold::Sections<'a>,
+    /// How folding kept the moved names in the members that gave them up
+    /// (`--moved-names`). Under `copies`, a COMDAT of selection `largest`
+    /// is read as `any` (the synthesized members' copies are `largest`),
+    /// and an original member's one-byte copy of a COMDAT it gave up stands
+    /// for the moved COMDAT, as an alias would; under `commons`, a common
+    /// symbol of a moved name does.
+    pub moved_names: turbonop_fold::MovedNames,
 }
 
 impl Options<'_> {

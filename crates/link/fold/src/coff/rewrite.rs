@@ -66,7 +66,7 @@ use turbonop_coff_object::{
 use turbonop_hash::Map as HashMap;
 use units::{Facts, is_debug};
 
-use crate::{Fold, Input, Locals, Options, Pick, Pull};
+use crate::{Fold, Input, Locals, MovedNames, Options, Pick, Pull};
 
 /// Shared types (`--precomp`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,6 +180,15 @@ pub enum Unfoldable {
     /// into the same synthesized member (`partial-folds=off`: see
     /// [`one_definition_per_name`]).
     NameElsewhere,
+    /// Its member is the one the archive index names for one of its names
+    /// (the name's first definer), which keeps its copy (`--pull=preserve`:
+    /// link.exe's incremental relink refuses a member read again when the
+    /// index names an alias for a name another member defines; see
+    /// `docs/turbolib.md`, "Incremental linking").
+    IndexedHere,
+    /// Its selection is neither `any` nor `largest`, which a one-byte copy
+    /// of selection `largest` would change (`--moved-names=copies`).
+    Selection,
 }
 
 impl Unfoldable {
@@ -226,6 +235,12 @@ impl Unfoldable {
             Unfoldable::NameElsewhere => {
                 "another definition of one of its names stays where it is (partial-folds=off)"
             }
+            Unfoldable::IndexedHere => {
+                "the index names its member for its names, which keeps it (--pull=preserve)"
+            }
+            Unfoldable::Selection => {
+                "its selection is neither any nor largest (--moved-names=copies)"
+            }
         }
     }
 }
@@ -257,6 +272,12 @@ pub struct OutputMember<'a> {
     /// for its anchor alone, so that each folded name stays listed for the
     /// member it was listed for (see [`Pull::Preserve`]).
     pub index_only: Option<Vec<Vec<u8>>>,
+    /// Names the archive index lists for this member as definitions,
+    /// whatever its records say: under [`MovedNames::Commons`], the common
+    /// symbols it keeps of the names it gave up, which `lib.exe` would let
+    /// a later definition, or a later common, take (so the index stays
+    /// the original's).
+    pub index_defined: Vec<Vec<u8>>,
 }
 
 impl OutputMember<'_> {
@@ -679,36 +700,59 @@ fn parse<'a>(input: &Input<'a>, needs: Needs<'_>) -> Parsed<'a> {
 }
 
 /// What each section name of unknown kind kept from folding (see
-/// [`UnknownSections`]), most bytes first.
-fn unknown_sections(parsed: &[Parsed<'_>]) -> Vec<UnknownSections> {
+/// [`UnknownSections`]), most bytes first. Under `preserve`, each copy's
+/// first member (its names' first definer) keeps it ([`Unfoldable::IndexedHere`]).
+fn unknown_sections(parsed: &[Parsed<'_>], preserve: bool) -> Vec<UnknownSections> {
     if parsed.iter().all(|p| p.unknown.is_none()) {
         return Vec::new();
     }
     // Each identity's foldable copies: in the members that fold, and in
-    // those passed through for their sections.
+    // those passed through for their sections; and under `preserve`, its
+    // first member, and whether that one was passed through.
     let mut copies: HashMap<u128, (u32, u32)> = HashMap::default();
-    for p in parsed {
+    let mut first: HashMap<u128, (usize, bool)> = HashMap::default();
+    for (m, p) in parsed.iter().enumerate() {
         for u in p.facts.units.iter().filter(|u| u.unfoldable.is_none()) {
             copies.entry(u.identity).or_default().0 += 1;
+            if preserve {
+                first.entry(u.identity).or_insert((m, false));
+            }
         }
         if let Some(x) = &p.unknown {
             for &(identity, _, foldable) in &x.units {
                 if foldable {
                     copies.entry(identity).or_default().1 += 1;
+                    if preserve {
+                        first.entry(identity).or_insert((m, true));
+                    }
                 }
             }
         }
     }
     let mut first_taken: turbonop_hash::Set<u128> = turbonop_hash::Set::default();
     let mut by_name: BTreeMap<&[u8], UnknownSections> = BTreeMap::new();
-    for x in parsed.iter().filter_map(|p| p.unknown.as_deref()) {
+    let unknown = parsed
+        .iter()
+        .enumerate()
+        .filter_map(|(m, p)| p.unknown.as_deref().map(|x| (m, x)));
+    for (m, x) in unknown {
         let mut bytes = 0;
         for &(identity, size, foldable) in &x.units {
-            let (folding, unknown) = copies.get(&identity).copied().unwrap_or_default();
-            if !foldable || folding + unknown < 2 {
+            let (mut folding, unknown) = copies.get(&identity).copied().unwrap_or_default();
+            let mut copies_that_move = folding + unknown;
+            if preserve && let Some(&(at, passed)) = first.get(&identity) {
+                // The first member's copy stays.
+                if at == m {
+                    continue;
+                }
+                copies_that_move -= 1;
+                folding -= u32::from(!passed);
+            }
+            if !foldable || copies_that_move < 2 {
                 continue;
             }
-            // (With no copy in a member that folds, the first copy stays.)
+            // (With no copy that moves in a member that folds, the first
+            // that moves is the synthesized member's.)
             if folding == 0 && first_taken.insert(identity) {
                 continue;
             }
@@ -1063,7 +1107,10 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         report.units += p.facts.units.len() as u64;
     }
     if needs.unknown_sections {
-        report.unknown_sections = unknown_sections(&parsed);
+        report.unknown_sections = unknown_sections(
+            &parsed,
+            options.pull == Pull::Preserve && options.moved_names == MovedNames::Aliases,
+        );
     }
 
     lap(0);
@@ -1199,7 +1246,12 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         report.budget = Some(stats);
     }
     if !options.partial_folds && options.fold != Fold::None {
-        let (s, p, dropped) = one_definition_per_name(&parsed[..library], synths, pending);
+        let (s, p, dropped) = one_definition_per_name(
+            &parsed[..library],
+            synths,
+            pending,
+            options.pull == Pull::Preserve && options.moved_names == MovedNames::Aliases,
+        );
         synths = s;
         pending = p;
         let unit = |(m, u): (usize, usize)| &parsed[m].facts.units[u];
@@ -1312,13 +1364,21 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         (anchors, names)
     };
     let synthesized = |s: &Synth, anchor: &[u8], name: &[u8], objects: Objects<'_, 'a>| {
-        let mut skeleton = synthesize(s, objects, &parsed, plan.as_ref(), anchor, name);
+        let mut skeleton = synthesize(
+            s,
+            objects,
+            &parsed,
+            plan.as_ref(),
+            anchor,
+            name,
+            options.moved_names,
+        );
         // Its stamp, from what it holds and not from the shared types'
         // numbering (which an edit of any member can change): the member
         // as it would be without them, whose records are numbered by what
         // its units reach alone. See `giver_stamp`.
         let hash = match plan {
-            Some(_) => skeleton_hash(&synthesize(s, objects, &parsed, None, anchor, name)),
+            Some(_) => skeleton_hash(&synthesize(s, objects, &parsed, None, anchor, name, options.moved_names)),
             None => skeleton_hash(&skeleton),
         };
         set_stamp(&mut skeleton.bytes, precomp::nonzero_stamp(hash));
@@ -1329,6 +1389,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
             symbol_table: Some(skeleton.symbol_table),
             synthesized: true,
             index_only: (options.pull == Pull::Preserve).then(|| vec![anchor.to_vec()]),
+            index_defined: Vec::new(),
         }
     };
     let (mut anchors, mut names) = naming(&list);
@@ -1475,6 +1536,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
                     symbol_table: Some(skeleton.symbol_table),
                     synthesized: false,
                     index_only: None,
+                    index_defined: Vec::new(),
                 },
                 None,
             );
@@ -1490,7 +1552,14 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         if !removals[m].is_empty() {
             object.time_date_stamp = giver_stamp(input, &removals[m], &refers, false);
         }
-        let skeleton = strip(object, &parsed[m], &removals[m], &refers, edit.as_ref());
+        let skeleton = strip(
+            object,
+            &parsed[m],
+            &removals[m],
+            &refers,
+            edit.as_ref(),
+            options.moved_names,
+        );
         (
             m,
             OutputMember {
@@ -1500,6 +1569,15 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
                 symbol_table: Some(skeleton.symbol_table),
                 synthesized: false,
                 index_only: None,
+                index_defined: if options.moved_names == MovedNames::Commons {
+                    removals[m]
+                        .iter()
+                        .flat_map(|&u| parsed[m].facts.units[u].externals.iter())
+                        .map(|n| n.to_vec())
+                        .collect()
+                } else {
+                    Vec::new()
+                },
             },
             sizes,
         )
@@ -1565,6 +1643,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
                     symbol_table: None,
                     synthesized: true,
                     index_only: Some(vec![pch.symbol.clone()]),
+                    index_defined: Vec::new(),
                 })
                 .collect()
         })
@@ -1644,18 +1723,56 @@ impl<'a> Decider<'_, '_, 'a> {
             return;
         }
         // The copies that can move; the first of them survives. A copy that
-        // can't stays where it is.
-        let movable: Vec<(usize, usize)> = c
+        // can't stays where it is. Under Preserve, so does the copy in the
+        // member the index names for one of its names (its first definer):
+        // with an alias there, link.exe's incremental relink refuses any
+        // giver read again ("multiple definitions found"), while a copy
+        // kept there beside the others' aliases relinks.
+        // (Under Copies, every giver keeps a one-byte copy of what it gave
+        // up: the first definer's is a definition the index can name.)
+        let preserve = self.options.pull == Pull::Preserve
+            && self.options.moved_names == MovedNames::Aliases;
+        let copies = self.options.moved_names == MovedNames::Copies;
+        let indexed_here: Vec<bool> = c
             .iter()
-            .copied()
-            .filter(|&x| self.unit(x).unfoldable.is_none())
+            .map(|&x| {
+                preserve
+                    && self
+                        .unit(x)
+                        .externals
+                        .iter()
+                        .any(|n| self.first_definer.get(n.as_ref()) == Some(&x.0))
+            })
             .collect();
-        for &x in c {
+        let mut kept_indexed: usize = 0;
+        let mut movable: Vec<(usize, usize)> = Vec::with_capacity(c.len());
+        for (&x, &indexed) in c.iter().zip(&indexed_here) {
+            let selection = self.unit(x).selection;
             if let Some(w) = self.unit(x).unfoldable {
                 *self.report.not_folded.entry(w).or_default() += 1;
+            } else if copies
+                && selection != ComdatSelection::ANY
+                && selection != ComdatSelection::LARGEST
+            {
+                *self
+                    .report
+                    .not_folded
+                    .entry(Unfoldable::Selection)
+                    .or_default() += 1;
+            } else if indexed {
+                kept_indexed += 1;
+            } else {
+                movable.push(x);
             }
         }
-        if !self.options.partial_folds && movable.len() < c.len() {
+        if kept_indexed > 0 {
+            *self
+                .report
+                .not_folded
+                .entry(Unfoldable::IndexedHere)
+                .or_default() += kept_indexed as u64;
+        }
+        if !self.options.partial_folds && movable.len() + kept_indexed < c.len() {
             // A copy that can't move would stay beside the others' aliases.
             for &x in &movable {
                 let _ = x;
@@ -1669,8 +1786,12 @@ impl<'a> Decider<'_, '_, 'a> {
         }
         if movable.len() < 2 {
             if movable.len() == 1 {
+                // Alone: the others stay, all for the index (the first
+                // definer's copy, of two), or some because they can't move.
                 let w = if c.len() < 2 {
                     Unfoldable::Single
+                } else if movable.len() + kept_indexed == c.len() {
+                    Unfoldable::IndexedHere
                 } else {
                     Unfoldable::CopyUnfoldable
                 };
@@ -2163,31 +2284,39 @@ fn giver_stamp(input: &Input<'_>, removals: &[usize], refers: &[&[u8]], renewed:
 }
 
 /// The groups (of `parsed`, the library's members) whose every name is
-/// defined, in the library, only by copies
-/// moving into one synthesized member (`partial-folds=off`), the
-/// synthesized members holding them (those left with none gone), and the
-/// groups that don't fold.
+/// defined, in the library, only by copies moving into one synthesized
+/// member (`partial-folds=off`), but for the copy the index names under
+/// `preserve` (`indexed_stays`: the first definer's, which stays where it
+/// is), the synthesized members holding them (those left with none gone),
+/// and the groups that don't fold.
 ///
-/// link.exe can't read again, in an incremental link, a member keeping a
-/// name it gave up as an alias when another member of its library (or a
-/// second synthesized member) still defines the name: "multiple
-/// definitions found", a full link (see the plan's "Incremental
-/// linking", C1). A group's own copies all move (`partial-folds=off`
-/// folds no group partially), but a name may have other definitions: a
-/// group of other code, or of the same code in another environment, which
-/// doesn't fold or folds elsewhere. Every group defining such a name stays
-/// where it is; that can leave another name short, so it repeats until
-/// nothing changes.
+/// A group's own copies all move (`partial-folds=off` folds no group
+/// partially), but a name may have other definitions: a group of other
+/// code, or of the same code in another environment, which doesn't fold
+/// or folds elsewhere. Every group defining such a name stays where it is;
+/// that can leave another name short, so it repeats until nothing changes.
+/// (This was for incremental links, when link.exe seemed to refuse any
+/// copy kept beside an alias in one library; measured under the index
+/// turbolib writes, only the first definer's alias matters, and it keeps
+/// its copy: see `docs/turbolib.md`, "Incremental linking".)
 fn one_definition_per_name(
     parsed: &[Parsed<'_>],
     synths: Vec<Synth>,
     pending: Vec<Pending>,
+    indexed_stays: bool,
 ) -> (Vec<Synth>, Vec<Pending>, Vec<Pending>) {
-    // Every definition of each name in the library, by any unit.
+    // Every definition of each name in the library, by any unit; under
+    // `preserve`, but the first definer's (a name folds only if every
+    // definition of it is a unit, so its first unit's member is the one
+    // the index names).
     let mut definitions: HashMap<&[u8], u64> = HashMap::default();
+    let mut seen: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
     for p in parsed {
         for unit in &p.facts.units {
             for name in &unit.externals {
+                if indexed_stays && seen.insert(name.as_ref()) {
+                    continue;
+                }
                 *definitions.entry(name.as_ref()).or_default() += 1;
             }
         }
@@ -2369,21 +2498,69 @@ fn may_have_legacy_alias_default(data: &[u8]) -> bool {
     memchr::memmem::find(data, LEGACY_ALIAS_DEFAULT).is_some()
 }
 
+/// Turns the leader section of each unit of `removals` into a one-byte
+/// copy (`MovedNames::Copies`): one byte (`int3` for code, 0 for data;
+/// uninitialized data stays uninitialized), no relocations or line
+/// numbers, selection `largest` (the synthesized member's whole copy is
+/// `largest` too, so link.exe keeps it: a link that loads this member
+/// loads that one through the anchor), and every symbol defined in it at
+/// offset 0. The names stay defined here, so the archive index is the
+/// original's and no member only refers to a name it used.
+fn small_copies(object: &mut Object<'_>, facts: &units::Facts<'_>, removals: &[usize]) {
+    const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020;
+    for &u in removals {
+        let unit = &facts.units[u];
+        let leader = unit.leader;
+        let s = &mut object.sections[leader.index()];
+        s.data = match s.data {
+            SectionData::Uninitialized(_) => SectionData::Uninitialized(1),
+            SectionData::Bytes(_) if s.characteristics & IMAGE_SCN_CNT_CODE != 0 => {
+                SectionData::Bytes(Cow::Borrowed(&[0xCC]))
+            }
+            SectionData::Bytes(_) => SectionData::Bytes(Cow::Borrowed(&[0])),
+        };
+        s.relocations.clear();
+        s.line_numbers.clear();
+        for &id in &unit.symbols {
+            let sym = &mut object.symbols[id.index()];
+            if sym.section != SectionNumber::Section(leader) {
+                continue;
+            }
+            sym.value = 0;
+            if let Aux::Section(d) = &mut sym.aux {
+                d.selection = ComdatSelection::LARGEST;
+                d.length = 1;
+                d.relocations = 0;
+                d.line_numbers = 0;
+                d.checksum = 0;
+            }
+        }
+    }
+    object.forget_layout();
+}
+
 /// A member (its `object`, as read, edited in place) with the copies it
-/// gives up removed.
+/// gives up removed: under [`MovedNames::Copies`], each unit's leader
+/// section kept as a one-byte copy (see [`small_copies`]), its associated
+/// sections removed; under [`MovedNames::Aliases`], every section of the
+/// unit removed and its names aliases.
 fn strip<'a>(
     mut object: Object<'a>,
     parsed: &Parsed<'a>,
     removals: &[usize],
     anchors: &[&[u8]],
     edit: Option<&precomp::Edit>,
+    moved_names: MovedNames,
 ) -> Skeleton<'a> {
     let as_read = AsRead::of(&object);
     let facts = &parsed.facts;
+    let copies = moved_names == MovedNames::Copies;
+    let commons = moved_names == MovedNames::Commons;
     let mut removed = vec![false; object.sections.len()];
     for &u in removals {
-        for s in &facts.units[u].sections {
-            removed[s.index()] = true;
+        let unit = &facts.units[u];
+        for s in &unit.sections {
+            removed[s.index()] = !(copies && *s == unit.leader);
         }
     }
     // With its types shared, its precomputed type hashes (lld's .debug$H)
@@ -2409,7 +2586,25 @@ fn strip<'a>(
     let mut weak: Vec<SymbolId> = Vec::new();
     // (And the aliases a library folded before has, in the new form.)
     renew_alias_default(&mut object);
-    for &u in removals {
+    if copies {
+        small_copies(&mut object, facts, removals);
+    }
+    if commons {
+        // Each moved name a common symbol of size 1 (see `MovedNames`):
+        // the relocations naming it stay as they are.
+        for &u in removals {
+            for &id in &facts.units[u].symbols {
+                let s = &mut object.symbols[id.index()];
+                if !s.is_external() {
+                    continue;
+                }
+                s.section = SectionNumber::Undefined;
+                s.value = 1;
+                s.aux = Aux::None;
+            }
+        }
+    }
+    for &u in removals.iter().filter(|_| !copies && !commons) {
         let unit = &facts.units[u];
         for &id in &unit.symbols {
             if !object.symbols[id.index()].is_external() {
@@ -2733,6 +2928,7 @@ fn passed_through<'a>(input: &Input<'a>) -> OutputMember<'a> {
         symbol_table: None,
         synthesized: false,
         index_only: None,
+        index_defined: Vec::new(),
     }
 }
 
@@ -2844,7 +3040,8 @@ const IMAGE_SCN_ALIGN_1BYTES: u32 = 0x0010_0000;
 /// The most sections a regular object can have; past it, big-obj.
 const MAX_REGULAR_SECTIONS: usize = 65_279;
 
-/// A synthesized member, named `name`.
+/// A synthesized member, named `name`. Under [`MovedNames::Copies`], the
+/// folded units' leaders are selection `largest` (see [`small_copies`]).
 fn synthesize<'a>(
     s: &Synth,
     objects: Objects<'_, 'a>,
@@ -2852,6 +3049,7 @@ fn synthesize<'a>(
     plan: Option<&precomp::Plan>,
     anchor: &[u8],
     name: &[u8],
+    moved_names: MovedNames,
 ) -> Skeleton<'a> {
     let (m0, _) = s.units[0];
     let first = objects.get(m0);
@@ -2970,6 +3168,13 @@ fn synthesize<'a>(
                     } else {
                         None
                     };
+                    if moved_names == MovedNames::Copies
+                        && k < folded
+                        && old == unit.leader
+                        && d.selection != ComdatSelection::ASSOCIATIVE
+                    {
+                        d.selection = ComdatSelection::LARGEST;
+                    }
                     Aux::Section(d)
                 }
                 // Function definitions' links to .bf and line numbers don't

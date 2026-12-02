@@ -134,6 +134,7 @@ fn reading<'s>(options: &Options<'s>) -> member::Reading<'s> {
         sections: options.sections,
         structural: options.locals,
         contents: options.contents(),
+        largest_as_any: options.moved_names == turbonop_fold::MovedNames::Copies,
     }
 }
 
@@ -975,9 +976,27 @@ fn check_member(
         }
     }
     // COMDATs kept and lost.
-    let kept: Set<u128> = rc.units.iter().map(|u| u.id).collect();
     let had: Set<u128> = oc.units.iter().map(|u| u.id).collect();
-    for u in &rc.units {
+    // Under `--moved-names=copies`, a one-byte copy of a COMDAT the member
+    // gave up (of at most a byte, of a leader an original unit had)
+    // stands for it, as an alias would: the COMDAT moved.
+    let small: Vec<bool> = if facts.options.moved_names == turbonop_fold::MovedNames::Copies {
+        let leaders: Set<&[u8]> = oc.units.iter().map(|u| u.leader).collect();
+        rc.units
+            .iter()
+            .map(|u| u.size <= 1 && !u.local && !had.contains(&u.id) && leaders.contains(u.leader))
+            .collect()
+    } else {
+        vec![false; rc.units.len()]
+    };
+    let kept: Set<u128> = rc
+        .units
+        .iter()
+        .zip(&small)
+        .filter(|(_, small)| !**small)
+        .map(|(u, _)| u.id)
+        .collect();
+    for (u, _) in rc.units.iter().zip(&small).filter(|(_, small)| !**small) {
         if !had.contains(&u.id) {
             rep.fail("COMDATs of original members changed or added", || {
                 format!("{}: {}", name(), show(u.leader))
@@ -1099,7 +1118,25 @@ fn check_member(
             if s.r_def.is_none() && d.name == LEGACY_ALIAS_DEFAULT {
                 continue;
             }
-            if let Some(now) = s.r_def {
+            // (A moved name's one-byte copy, or its common symbol.)
+            if let Some(now) = s.r_def
+                && (now.unit.is_some_and(|u| small.get(u as usize) == Some(&true))
+                    || (facts.options.moved_names == turbonop_fold::MovedNames::Commons
+                        && now.kind.class == Class::Common
+                        && d.kind.class != Class::Common))
+            {
+                s.moved = true;
+                check_moved(
+                    d,
+                    s,
+                    rc.machine,
+                    &synthesized,
+                    lost_units.as_slice(),
+                    facts,
+                    rep,
+                    &name,
+                );
+            } else if let Some(now) = s.r_def {
                 if now.kind != d.kind {
                     rep.fail("definitions of original members changed kind", || {
                         format!(
@@ -1322,9 +1359,22 @@ fn check_moved(
         );
         return;
     }
-    // An alias (whether or not the name also has a plain undefined record,
-    // as the engine writes it), or undefined.
-    if let Some(w) = s.r_weak {
+    // A one-byte copy (`--moved-names=copies`), an alias (whether or not
+    // the name also has a plain undefined record, as the engine writes it),
+    // or undefined.
+    if s.r_def.is_some() {
+        rep.checked("moved symbols defined by one-byte copies or commons", 1);
+        if !facts
+            .synthesized_definitions
+            .get(d.name)
+            .is_some_and(|s| s.iter().any(|s| synthesized.binary_search(s).is_ok()))
+        {
+            rep.fail(
+                "one-byte copies or commons of moved symbols that no anchored synthesized member defines",
+                || format!("{}: {}", name(), show(d.name)),
+            );
+        }
+    } else if let Some(w) = s.r_weak {
         if w.search != turbonop_coff::weak_search::ALIAS {
             rep.fail(
                 "moved symbols left weak externals that aren't aliases",

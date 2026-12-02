@@ -1328,6 +1328,7 @@ fn declared_sections_are_checked_as_folding_took_them() {
         structural: false,
         contents: true,
         sections: turbonop_fold::Sections::new(&d),
+        largest_as_any: false,
     };
     let a = Archive::parse(&original).unwrap();
     let first = a.files().next().unwrap();

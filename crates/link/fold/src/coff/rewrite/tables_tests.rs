@@ -202,14 +202,17 @@ fn every_fixture_s_tables_read() {
     }
 }
 
-/// Folds a configuration's pair, and checks what every fold must keep:
-/// every table still reads; every entry there was is still somewhere, and
-/// none is made up; a set's entry for an external stays in its member;
-/// each member keeps its `@feat.00` (and `@comp.id` and `@vol.md`), and a
-/// synthesized member has the same. Gives the output members: the two rewritten ones, then the
-/// synthesized ones.
+/// Folds a configuration's pair, with the first again (three members:
+/// under preserve, the first keeps its copies, the first definer's, and
+/// the other two fold), and checks what every fold must keep: every table
+/// still reads; every entry there was is still somewhere, and none is made
+/// up; a set's entry for an external stays in its member; each member
+/// keeps its `@feat.00` (and `@comp.id` and `@vol.md`), and a synthesized
+/// member has the same. Gives the output members: the three inputs'
+/// (rewritten or not), then the synthesized ones.
 fn check_folded(config: &str, options: Options) -> Vec<Vec<u8>> {
     let (a, b) = pair(config);
+    let c = a.clone();
     let out = rewrite(
         &[
             Input {
@@ -220,6 +223,10 @@ fn check_folded(config: &str, options: Options) -> Vec<Vec<u8>> {
                 name: b"two.obj",
                 data: &b,
             },
+            Input {
+                name: b"three.obj",
+                data: &c,
+            },
         ],
         options,
     );
@@ -229,14 +236,14 @@ fn check_folded(config: &str, options: Options) -> Vec<Vec<u8>> {
         !r.not_folded.contains_key(&Unfoldable::SideTables),
         "{config}: {r:?}"
     );
-    assert!(out.members.len() > 2, "{config}: a synthesized member");
+    assert!(out.members.len() > 3, "{config}: a synthesized member");
     // The rewritten members (in input order), then the synthesized ones,
     // wherever the output puts them.
     let datas: Vec<Vec<u8>> = (out.members.iter().filter(|m| !m.synthesized))
         .chain(out.members.iter().filter(|m| m.synthesized))
         .map(|m| m.data.to_vec())
         .collect();
-    assert!(out.members.iter().filter(|m| !m.synthesized).count() == 2);
+    assert!(out.members.iter().filter(|m| !m.synthesized).count() == 3);
     for d in &datas {
         let o = object(d);
         find(&o).unwrap_or_else(|e| panic!("{config}: {e}"));
@@ -249,18 +256,21 @@ fn check_folded(config: &str, options: Options) -> Vec<Vec<u8>> {
         );
     }
 
-    let before: BTreeSet<Described> = [&a, &b].iter().flat_map(|d| described(d)).collect();
+    let before: BTreeSet<Described> = [&a, &b, &c].iter().flat_map(|d| described(d)).collect();
     let after: BTreeSet<Described> = datas.iter().flat_map(|d| described(d)).collect();
     let lost: Vec<_> = before.difference(&after).collect();
     let made: Vec<_> = after.difference(&before).collect();
     assert!(lost.is_empty(), "{config}: lost {lost:#?}");
     assert!(made.is_empty(), "{config}: made {made:#?}");
 
-    let volatile_before: BTreeSet<_> = [&a, &b].iter().flat_map(|d| volatile_bytes(d)).collect();
+    let volatile_before: BTreeSet<_> = [&a, &b, &c]
+        .iter()
+        .flat_map(|d| volatile_bytes(d))
+        .collect();
     let volatile_after: BTreeSet<_> = datas.iter().flat_map(|d| volatile_bytes(d)).collect();
     assert_eq!(volatile_before, volatile_after, "{config}");
 
-    for (i, input) in [&a, &b].into_iter().enumerate() {
+    for (i, input) in [&a, &b, &c].into_iter().enumerate() {
         let o = object(input);
         let kept: BTreeSet<Described> = described(&datas[i]).into_iter().collect();
         let mut was = described(input).into_iter();
@@ -278,7 +288,7 @@ fn check_folded(config: &str, options: Options) -> Vec<Vec<u8>> {
         }
         assert_eq!(feat00(&datas[i]), feat00(input), "{config}");
     }
-    for d in &datas[2..] {
+    for d in &datas[3..] {
         assert_eq!(feat00(d), feat00(&a), "{config}: synthesized");
     }
     datas
@@ -292,10 +302,10 @@ fn folding_keeps_every_entry() {
     }
 }
 
-/// The entries of the synthesized members (those after the two rewritten
-/// ones), as (table, target).
+/// The entries of the synthesized members (those after the three
+/// inputs'), as (table, target).
 fn synthesized_entries(datas: &[Vec<u8>]) -> BTreeSet<(String, String)> {
-    datas[2..]
+    datas[3..]
         .iter()
         .flat_map(|d| described(d))
         .map(|(t, n, _)| (t, n))
@@ -342,7 +352,7 @@ fn msvc_entries_move_with_their_functions() {
     // With /Gy, the synthesized member's tables are COMDATs associated
     // with their functions, as they were.
     let datas = check_folded("msvc-x64-cf", RELAXED);
-    let o = object(&datas[2]);
+    let o = object(&datas[3]);
     assert!(find(&o).unwrap().tables.iter().all(|t| t.comdat));
 }
 
@@ -373,7 +383,7 @@ fn one_table_per_object_is_split() {
         assert!(one.contains(&e), "{e:?} kept");
     }
     // The synthesized member's tables are outside COMDATs, as clang's are.
-    let o = object(&datas[2]);
+    let o = object(&datas[3]);
     assert!(find(&o).unwrap().tables.iter().all(|t| !t.comdat));
 }
 
@@ -420,7 +430,7 @@ fn volatile_and_retpoline_records_move_with_their_code() {
     let one = names(&datas[0]);
     assert!(one.contains(&entry(".retplne", "section ?one@@YAHH@Z")));
     assert!(!one.contains(&entry(".retplne", "section ?pick@@YAHH@Z")));
-    let o = object(&datas[2]);
+    let o = object(&datas[3]);
     let t = &find(&o).unwrap().tables[0];
     assert_eq!(
         &o.sections[t.section.index()].bytes()[..RETPOLINE_MAGIC.len()],

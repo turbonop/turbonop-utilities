@@ -992,6 +992,46 @@ fn delay_loading_diagnostics() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `/DELAYLOAD` names an import's archive member, not the DLL in the
+/// import object: x.dll's imports in members named `z.dll` are delay-loaded
+/// by `/DELAYLOAD:z.dll` (case aside), and `/DELAYLOAD:x.dll` loads none of
+/// them (LNK4199). (As link.exe 14.52 does.)
+#[test]
+fn delay_loading_names_the_archive_member() {
+    let dir = scratch("delay-member");
+    delay_inputs(&dir);
+    let z = archive(&[
+        ("z.dll", import("x.dll", "f", 7), &["f", "__imp_f"]),
+        ("z.dll", import("x.dll", "g", 9), &["g", "__imp_g"]),
+    ]);
+    std::fs::write(dir.join("z.lib"), z).unwrap();
+    let link = |delay: &str| {
+        run_with_warnings(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                delay,
+                "main.obj",
+                "z.lib",
+                "delay.lib",
+            ],
+        )
+    };
+    let (image, warnings) = link("/DELAYLOAD:Z.DLL");
+    let image = image.expect("links");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(directory(&image, 13).1, 64, "x.dll delay-loaded");
+    assert_eq!(directory(&image, 1), (0, 0), "no ordinary imports");
+    let (image, warnings) = link("/DELAYLOAD:x.dll");
+    let image = image.expect("links");
+    assert_eq!(warnings, [4199]);
+    assert_eq!(directory(&image, 13), (0, 0), "nothing delay-loaded");
+    assert_ne!(directory(&image, 1), (0, 0), "x.dll imported");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An x64 object: `main` (`lea rax, [x]` for each of `names`, then `ret`),
 /// and per name a COMDAT (any) 8-byte `.rdata` section, `name` its symbol,
 /// holding `main`'s address: pairs of identical data, told apart by name.

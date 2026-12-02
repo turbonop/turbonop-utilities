@@ -2078,14 +2078,6 @@ same but for the PDB's GUID, age, and name.
   0x104, where turbolink lists them the other way round; seen with
   `start.obj` from ml64, then cl's objects). llvm-tblgen, llc, opt,
   llvm-mc, llvm-ar, llvm-nm and llvm-objdump are link.exe's images.
-- **Delay loading by archive member name:** link.exe matches
-  `/DELAYLOAD` against an import's archive member name, not the DLL
-  name in the import object. With x.dll's members renamed z.dll,
-  `/DELAYLOAD:x.dll` leaves x.dll an ordinary import and
-  `/DELAYLOAD:z.dll` delay-loads it (its descriptor still names x.dll).
-  turbolink matches the DLL name. The two names are the same in every
-  import library lib.exe or link.exe makes. The delay tables' sort uses
-  the member name, as link.exe does.
 - **link.exe's behavior to check, not assumed:** `/OPT:ICF`'s default
   under `/DEBUG` with `/OPT:REF`; the Rich
   header's walk when a library is searched in several passes (each pass's

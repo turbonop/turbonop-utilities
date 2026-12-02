@@ -1194,8 +1194,7 @@ pub fn layout(
     // loaded; the name, unload and address tables in link.exe's sort of
     // them (`delay_tables`).
     let mut delay_name_offsets = Map::default();
-    let (delay_table_dlls, delay_tables, delay_room) =
-        delay_tables(r, &live.imports, &delay_dlls);
+    let (delay_table_dlls, delay_tables, delay_room) = delay_tables(r, &live.imports, &delay_dlls);
     for (d, table) in delay_tables.iter().enumerate() {
         for (k, &f) in table.iter().enumerate() {
             delay_slots.insert(f, (crate::n32(d), crate::n32(k)));

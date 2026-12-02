@@ -53,6 +53,7 @@ KINDS = {
     "rdata": (RDATA, b"probe string\0\0\0\0", 0),
     "data": (DATA, b"\x01\x02\x03\x04\x05\x06\x07\x08", 0),
     "bss": (BSS, None, 0),
+    "dyninit": None,
 }
 
 
@@ -98,6 +99,17 @@ class Obj:
         return n
 
     def comdat(self, kind, name, selection=ANY, extra=b""):
+        if kind == "dyninit":
+            # Data with a dynamic initializer: the data, then (associative)
+            # its initializer and the .CRT$XCU entry that points to it.
+            n = self.comdat("data", name, selection, extra)
+            init = self.section(b".text$di", CODE, b"\xC3" + b"\xCC" * 15,
+                                selection=ASSOCIATIVE, associate=n)
+            init_name = b"??__E" + name
+            self.symbol(init_name, 0, init, STATIC, 0x20)
+            self.section(b".CRT$XCU", RDATA, b"\0" * 8, selection=ASSOCIATIVE, associate=n,
+                         relocations=[(0, init_name, ADDR64)])
+            return n
         characteristics, data, type_ = KINDS[kind]
         if data is None:
             data = 8

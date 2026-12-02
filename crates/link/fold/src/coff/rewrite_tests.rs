@@ -328,13 +328,12 @@ fn a_synthesized_member_that_saves_too_little_isnt_made() {
     assert_eq!(f.synthesized, 0);
 }
 
-/// A synthesized member not made, among several: the ones after it are
-/// named and anchored as the members made count (made again if measuring
-/// named them otherwise), so the library is the one it would be had that
-/// member never been a candidate; and the members kept are the same bytes
-/// as without the accounting.
+/// A synthesized member not made, among several: the others keep their
+/// names, anchors, and bytes, which don't depend on which members are made
+/// (only on the library and the set of members each is for), so the
+/// members kept are the same bytes as without the accounting.
 #[test]
-fn members_after_one_not_made_are_named_as_if_it_never_was() {
+fn members_after_one_not_made_keep_their_names_and_bytes() {
     let mut checked = 0;
     for set in fixture_sets() {
         let i = set_inputs(&set);
@@ -365,11 +364,17 @@ fn members_after_one_not_made_are_named_as_if_it_never_was() {
             let mut last = counted;
             loop {
                 let names = synthesized(&last);
-                for (k, name) in names.iter().enumerate() {
+                for m in last.members.iter().filter(|m| m.synthesized) {
+                    let name = String::from_utf8_lossy(&m.name);
+                    assert!(name.starts_with("turbolib0-"), "{name}");
+                    let same = all
+                        .members
+                        .iter()
+                        .find(|a| a.name == m.name)
+                        .unwrap_or_else(|| panic!("{name} is made without the accounting"));
                     assert!(
-                        name.starts_with(format!("turbolib{k}-").as_bytes()),
-                        "{:?}",
-                        String::from_utf8_lossy(name)
+                        same.data == m.data && same.holes == m.holes,
+                        "{name}: the same bytes"
                     );
                 }
                 if names.is_empty() {
@@ -388,9 +393,8 @@ fn members_after_one_not_made_are_named_as_if_it_never_was() {
                         },
                     );
                 }
-                if next.report.remade > 0 {
-                    checked += 1;
-                }
+                checked += 1;
+                assert_eq!(next.report.remade, 0, "nothing named otherwise");
                 last = next;
             }
         }

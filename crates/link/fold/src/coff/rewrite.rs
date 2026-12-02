@@ -927,6 +927,9 @@ fn definers<'p>(
 /// A synthesized member's contents: the surviving copies.
 struct Synth {
     environment: u128,
+    /// The debug key ([`debug::key`]) of its units' members: units of
+    /// members that name different PCHs go to different members.
+    debug: u64,
     /// The members that gave copies, in order.
     givers: Vec<usize>,
     /// (member, unit), in member and unit order.
@@ -956,6 +959,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     };
     let needs = Needs::of(&options);
     let mode = needs.mode;
+    let identity = library_identity(inputs);
     // Largest first, a member a thread: one member can be a hundred
     // times another, and the largest, met last, held the others idle.
     let mut parsed: Vec<Parsed<'a>> = turbonop_par::map_costed(
@@ -1061,11 +1065,11 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     let (plan, (first_definer, one_code, one_key)) = turbonop_par::join(
         || match options.precomp {
             Precomp::Library { min } => Some((
-                precomp::plan(&parsed, min.max(1), None),
+                precomp::plan(&parsed, identity, min.max(1), None),
                 types_clock.elapsed(),
             )),
             Precomp::Clustered { min, .. } => Some((
-                precomp::plan(&parsed, min.max(2), clustering.as_ref()),
+                precomp::plan(&parsed, identity, min.max(2), clustering.as_ref()),
                 types_clock.elapsed(),
             )),
             Precomp::None => None,
@@ -1220,31 +1224,55 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     lap(2);
     // Names and anchors, of the members in `list`.
     //
+    // Both are made from what an edit of a member's source leaves as it
+    // was: the library (its members' names, `identity`) and the set of
+    // members the synthesized member is for, never its contents or its
+    // place among the others. link.exe's incremental links find a library
+    // member again by its name: one renamed between two links (a name made
+    // from contents changes with every edit that changes what it holds)
+    // fails the link (LNK1236), and members that kept their stamps keep
+    // referring to an anchor that is gone (a full link). See the plan's
+    // "Incremental linking".
+    //
     // `turbolib<n>-<the end of its anchor's hash>.obj`: a name no other
     // library's synthesized members have, so that a library made of folded
     // libraries (or lib.exe's combination of them) has no two members of
     // one name, which is one too many (lib.exe replaces one with the other
     // when it archives the library again with an object of that name).
-    // Should an input member have the name anyway, the next `n` is taken.
+    // `n` is 0 unless an input member, or a member made before it, has the
+    // name: then the next is taken.
     let taken: std::collections::HashSet<Vec<u8>> =
         inputs.iter().map(|i| i.name.to_ascii_lowercase()).collect();
     let naming = |list: &[usize]| -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        let mut used: turbonop_hash::Set<Vec<u8>> = turbonop_hash::Set::default();
         let anchors: Vec<Vec<u8>> = list
             .iter()
-            .enumerate()
-            .map(|(n, &k)| anchor_name(n, &synths[k], inputs, &parsed))
+            .map(|&k| {
+                // (Two members for one set, which the budget's rigid and
+                // flexible members could give, get the next salt.)
+                let mut salt = 0;
+                loop {
+                    let a = anchor_name(identity, salt, &synths[k], inputs);
+                    if used.insert(a.clone()) {
+                        break a;
+                    }
+                    salt += 1;
+                }
+            })
             .collect();
-        let mut k = 0usize;
+        let mut names_used: turbonop_hash::Set<Vec<u8>> = turbonop_hash::Set::default();
         let names = anchors
             .iter()
             .map(|anchor| {
                 let tag = &anchor[anchor.len().saturating_sub(12)..];
+                let mut k = 0usize;
                 loop {
                     let mut name = format!("turbolib{k}-").into_bytes();
                     name.extend_from_slice(tag);
                     name.extend_from_slice(b".obj");
                     k += 1;
-                    if !taken.contains(&name) {
+                    let lower = name.to_ascii_lowercase();
+                    if !taken.contains(&lower) && names_used.insert(lower) {
                         break name;
                     }
                 }
@@ -1253,7 +1281,16 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         (anchors, names)
     };
     let synthesized = |s: &Synth, anchor: &[u8], name: &[u8], objects: Objects<'_, 'a>| {
-        let skeleton = synthesize(s, objects, &parsed, plan.as_ref(), anchor, name);
+        let mut skeleton = synthesize(s, objects, &parsed, plan.as_ref(), anchor, name);
+        // Its stamp, from what it holds and not from the shared types'
+        // numbering (which an edit of any member can change): the member
+        // as it would be without them, whose records are numbered by what
+        // its units reach alone. See `giver_stamp`.
+        let hash = match plan {
+            Some(_) => skeleton_hash(&synthesize(s, objects, &parsed, None, anchor, name)),
+            None => skeleton_hash(&skeleton),
+        };
+        set_stamp(&mut skeleton.bytes, precomp::nonzero_stamp(hash));
         OutputMember {
             name: Cow::Owned(name.to_vec()),
             data: Cow::Owned(skeleton.bytes),
@@ -1394,6 +1431,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
             if !renew_alias_default(&mut object) {
                 return (m, passed_through(input), None);
             }
+            object.time_date_stamp = giver_stamp(input, &[], &[], true);
             let skeleton = object
                 .write_skeleton(HOLE)
                 .expect("a member renamed in place fits its format");
@@ -1414,6 +1452,13 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
             .iter()
             .map(|&n| anchors[n].as_slice())
             .collect();
+        // A member that only shares types keeps its stamp: its records are
+        // renumbered, but they are the same records, so a link that has it
+        // already needn't read it again. One that gives up copies has a
+        // stamp of its own (see `giver_stamp`).
+        if !removals[m].is_empty() {
+            object.time_date_stamp = giver_stamp(input, &removals[m], &refers, false);
+        }
         let skeleton = strip(object, &parsed[m], &removals[m], &refers, edit.as_ref());
         (
             m,
@@ -1724,15 +1769,13 @@ impl<'a> Decider<'_, '_, 'a> {
         givers.dedup();
         // (And the PCH its CodeView names, if any: see debug::key.)
         let environment = self.parsed[survivor.0].facts.environment;
-        let key = (
-            environment,
-            debug::key(&self.parsed[survivor.0]),
-            givers.clone(),
-        );
+        let debug = debug::key(&self.parsed[survivor.0]);
+        let key = (environment, debug, givers.clone());
         let synths = &mut self.synths;
         let s = *self.synth_of.entry(key).or_insert_with(|| {
             synths.push(Synth {
                 environment,
+                debug,
                 givers,
                 units: Vec::new(),
                 copies: Vec::new(),
@@ -2012,18 +2055,93 @@ pub(crate) fn gathered<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output
 
 /// A synthesized member's anchor: a name no other library's anchor has,
 /// from the members that refer to it and what it holds.
-fn anchor_name(n: usize, s: &Synth, inputs: &[Input<'_>], parsed: &[Parsed<'_>]) -> Vec<u8> {
+fn anchor_name(identity: u128, salt: u64, s: &Synth, inputs: &[Input<'_>]) -> Vec<u8> {
     let mut h = H128::new();
-    h.u64(n as u64);
+    h.u64(0x414E_4348_4F52); // "ANCHOR"
+    h.u128(identity);
+    h.u64(salt);
     h.u128(s.environment);
+    h.u64(s.debug);
+    h.u64(s.givers.len() as u64);
     for &m in &s.givers {
-        h.u64(inputs[m].name.len() as u64);
         h.bytes(inputs[m].name);
     }
-    for &(m, u) in &s.units {
-        h.u128(parsed[m].facts.units[u].identity);
-    }
     format!("__turbolib$anchor${:032x}", h.finish()).into_bytes()
+}
+
+/// The stamp of a member rewritten to give up copies (`removals`, its
+/// units), referring to the synthesized members' anchors `refers` (or
+/// `renewed`: rewritten for the aliases' default alone): made from what
+/// it was (its stamp and contents) and what it gave up, never from how
+/// its types were renumbered.
+///
+/// link.exe's incremental links read a library member again only when its
+/// COFF header's stamp changed (measured with link.exe 14.52: a change to
+/// its contents, size, place, or archive date under the same stamp goes
+/// unnoticed; see the plan's "Incremental linking"). So the stamp changes
+/// whenever what the member holds does: when its source does, or when an
+/// edit elsewhere changes which of its copies fold, which would otherwise
+/// leave the link with both the old copy and the synthesized member's
+/// ("multiple definitions found"). And it stays when only the shared
+/// types' numbering changed, which an edit of any member can do.
+fn giver_stamp(input: &Input<'_>, removals: &[usize], refers: &[&[u8]], renewed: bool) -> u32 {
+    let mut h = H128::new();
+    h.u64(0x4749_5645_52); // "GIVER"
+    h.bytes(input.data);
+    h.u64(u64::from(renewed));
+    let mut units = removals.to_vec();
+    units.sort_unstable();
+    h.u64(units.len() as u64);
+    for u in units {
+        h.u64(u as u64);
+    }
+    let mut anchors = refers.to_vec();
+    anchors.sort_unstable();
+    h.u64(anchors.len() as u64);
+    for a in anchors {
+        h.bytes(a);
+    }
+    precomp::nonzero_stamp(h.finish())
+}
+
+/// A hash of a member's bytes, holes included.
+fn skeleton_hash(skeleton: &Skeleton<'_>) -> u128 {
+    let mut h = H128::new();
+    h.u64(0x5359_4E54_48); // "SYNTH"
+    h.bytes(&skeleton.bytes);
+    for &(at, bytes) in &skeleton.holes {
+        h.u64(at as u64);
+        h.bytes(bytes);
+    }
+    h.finish()
+}
+
+/// Sets the COFF header's stamp of a member written as `bytes` (a regular
+/// object, or a big-obj, whose header starts with 0, 0xFFFF).
+fn set_stamp(bytes: &mut [u8], stamp: u32) {
+    let at = if bytes.len() >= 4 && bytes[0..2] == [0, 0] && bytes[2..4] == [0xFF, 0xFF] {
+        8
+    } else {
+        4
+    };
+    bytes[at..at + 4].copy_from_slice(&stamp.to_le_bytes());
+}
+
+/// A library's identity, for the names of the members turbolib makes in
+/// it ([`anchor_name`], the precompiled-types member's): its members'
+/// names, in order. An edit of a member's source leaves it as it was, so
+/// the names stay the same from one build to the next (which incremental
+/// links need: see the plan's "Incremental linking"), and two libraries
+/// differ in it unless their members have the same names in the same
+/// order.
+fn library_identity(inputs: &[Input<'_>]) -> u128 {
+    let mut h = H128::new();
+    h.u64(0x4C49_4252_4152_59); // "LIBRARY"
+    h.u64(inputs.len() as u64);
+    for i in inputs {
+        h.bytes(i.name);
+    }
+    h.finish()
 }
 
 /// The default of the alias weak externals that keep each moved copy's names

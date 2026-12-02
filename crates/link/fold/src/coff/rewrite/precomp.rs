@@ -139,6 +139,9 @@ pub(super) struct Pch {
     pub count: u32,
     pub records: Vec<u8>,
     pub signature: u32,
+    /// Its COFF header's stamp, from its records: link.exe's incremental
+    /// links read a library member again only when its stamp changed.
+    pub stamp: u32,
     /// The symbol it defines, which every member that uses it refers to.
     pub symbol: Vec<u8>,
     /// Its name in the archive, which the users' `LF_PRECOMP` names.
@@ -585,7 +588,12 @@ fn shards() -> u64 {
 /// Finds the shared types of `parsed` (a library's members): the records
 /// at least `min` members of a group hold. With `clustering`, the groups
 /// are chosen ([`cluster`]); without, there is one for each machine.
-pub(super) fn plan(parsed: &[Parsed<'_>], min: u32, clustering: Option<&Clustering<'_>>) -> Plan {
+pub(super) fn plan(
+    parsed: &[Parsed<'_>],
+    identity: u128,
+    min: u32,
+    clustering: Option<&Clustering<'_>>,
+) -> Plan {
     // A library folded before, folded again: where it holds a
     // precompiled-types member turbolib made, the members of that machine
     // keep their types as they are, and no other such member is made for
@@ -777,6 +785,7 @@ pub(super) fn plan(parsed: &[Parsed<'_>], min: u32, clustering: Option<&Clusteri
             pchs.push(pch(
                 parsed,
                 &members,
+                identity,
                 group_machine[group as usize],
                 group,
                 (end - start) as u32,
@@ -1113,6 +1122,14 @@ fn clustered(
     }
 }
 
+/// A member's stamp from a hash: never 0 (which looks unset).
+pub(super) fn nonzero_stamp(hash: u128) -> u32 {
+    match hash as u32 {
+        0 => 1,
+        s => s,
+    }
+}
+
 /// A chunk of the PCH's records, renumbered, and the (group, hash) of
 /// those naming a record that isn't shared.
 type Built = (Vec<u8>, Vec<(u32, u128)>);
@@ -1126,11 +1143,14 @@ fn base_of(parsed: &[Parsed<'_>], c: &Candidate) -> u32 {
 fn pch(
     parsed: &[Parsed<'_>],
     members: &[Member],
+    identity: u128,
     machine: Machine,
     group: u32,
     count: u32,
     records: Vec<u8>,
 ) -> Pch {
+    // The signature (and the stamp: see `Plan::member`) from the records:
+    // they change when the records do.
     let mut h = H128::new();
     h.u64(u64::from(machine.0));
     h.u64(u64::from(count));
@@ -1140,9 +1160,20 @@ fn pch(
         0 => 1,
         s => s,
     };
+    // The name and the symbol from the library and the group, which an
+    // edit of a member's source leaves as they were: link.exe's
+    // incremental links find the member again by its name, and fail
+    // (LNK1236) when it was renamed (see the plan's "Incremental
+    // linking").
+    let mut n = H128::new();
+    n.u64(0x5459_5045_53); // "TYPES"
+    n.u128(identity);
+    n.u64(u64::from(machine.0));
+    n.u64(u64::from(group));
+    let named = n.finish();
     let mut symbol = PCH_SYMBOL_PREFIX.to_vec();
-    symbol.extend_from_slice(format!("{hash:032x}").as_bytes());
-    let name = format!("turbolib-types-{:016x}.obj", (hash >> 64) as u64).into_bytes();
+    symbol.extend_from_slice(format!("{named:032x}").as_bytes());
+    let name = format!("turbolib-types-{:016x}.obj", (named >> 64) as u64).into_bytes();
     let mut precomp = Vec::new();
     write::precomp(FIRST, count, signature, &name)
         .write_type(&mut precomp)
@@ -1164,6 +1195,7 @@ fn pch(
         count,
         records,
         signature,
+        stamp: nonzero_stamp(hash >> 32),
         symbol,
         name,
         precomp,
@@ -1448,6 +1480,7 @@ impl Plan {
     /// `.debug$P` with the records and `LF_ENDPRECOMP`, and the symbol.
     pub(super) fn member(pch: &Pch) -> Skeleton<'static> {
         let mut o = Object::new(Format::Regular, pch.machine);
+        o.time_date_stamp = pch.stamp;
         if let Some(v) = pch.feat00 {
             o.push_symbol(Symbol::new(
                 Name::new(b"@feat.00".to_vec()),

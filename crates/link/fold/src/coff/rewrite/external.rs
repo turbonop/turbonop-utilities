@@ -446,7 +446,7 @@ pub(super) fn choose(
         debug::assign(parsed, true, library, found, &|pch| {
             Some(pch - library) == only
         });
-        precomp::plan(parsed, min, clustering).types_size(parsed, library)
+        precomp::plan(parsed, 0, min, clustering).types_size(parsed, library)
     };
     let base = precomp.then(|| plan_size(parsed, None));
     for e in 0..n {

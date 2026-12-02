@@ -447,6 +447,7 @@ pub(super) fn choose(
                 }
                 None => Synth {
                     environment: cand.key.environment,
+                    debug: cand.key.debug,
                     givers: cand.key.members.iter().map(|&m| m as usize).collect(),
                     units: Vec::new(),
                     copies: Vec::new(),

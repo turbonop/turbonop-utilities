@@ -182,8 +182,32 @@ Facts this rests on [obs]:
   three-slot vtable, whose native copy's section is 32 bytes (the RTTI
   locator's pointer before it).
 
-`/GL` objects without `/LTCG` are linked with LTCG anyway, with warning
-`LNK4197`, as `link.exe` does (it restarts the link). `/LTCG:STATUS` and
+`/GL` objects without `/LTCG` are linked with LTCG anyway, as `link.exe`
+does: it restarts the link and says so on its output, with no number
+(`x.obj : MSIL .netmodule or module compiled with /GL found; restarting
+link with /LTCG; add /LTCG to the link command line to improve linker
+performance`). Every LTCG link prints `Generating code` and `Finished
+generating code`, and `/LTCG` with no `/GL` object prints `/LTCG
+specified but no code generation required; remove /LTCG from the link
+command line to improve linker performance`, as link.exe does.
+
+**Byte identity.** With `/Brepro`, turbolink's image is link.exe's byte
+for byte for one `/GL` object, two, `/GL` with a native object after
+it, a `/GL` library with a native object before it, and without `/LTCG`
+(the private tests check these). What that took, each [obs] against
+link.exe 14.52:
+- the generated object's sections in each `/GL` object's source order
+  (the `TkFile` token each generated symbol names), the generated
+  commons after the rest;
+- the COFF-groups debug directory entry signed `LTCG`, not `PGU`;
+- the Rich header counting the generated object's tool once per `/GL`
+  object, at each one's place: on the command line where it was, and
+  in a library's member walk where its member was.
+
+Still off: C++ (538 bytes: where link.exe puts COMDATs whose native copy
+won, and a generated `.bss` variable after native data), `/DEBUG`
+(1,686 to 2,170 bytes) and the C++ library (7,411; 16,506 with
+`/DEBUG`, the dead list's gap among them). `/LTCG:STATUS` and
 `NOSTATUS` are accepted. `/LTCG:INCREMENTAL`, PGO and `/LTCGOUT` are
 still "not yet". If `c2.dll` cannot be found or fails, the link stops
 with `LNK1257` and the back end's messages.
@@ -198,7 +222,7 @@ with `LNK1257` and the back end's messages.
   probe's `-ThrowingNew`, and the rest of the matrix);
 - incremental LTCG and PGO;
 - `/cgthreads`;
-- byte-identical images;
+- byte-identical images for C++, `/DEBUG`, and the C++ library (above);
 - the overlap of native work with `CodeGen6`;
 - reading the `ICOFFObj` directly, instead of writing it and reading it
   back;

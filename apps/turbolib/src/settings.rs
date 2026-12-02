@@ -43,7 +43,7 @@
 //! (Buck2) sees the file only if it is there, on the command line or in
 //! a response file made from them, not in `TURBOLIB_OPTIONS`.
 //! | `previous` | no value (the output's own path), or a path: the library this one was folded into before, folded from incrementally (COFF's; see below) |
-//! | `previous-waste` | a percentage (default 10): the members written unfolded, as a share of the inputs' bytes, above which `previous` folds afresh |
+//! | `previous-waste` | a percentage (default 50): the share of the library's saving the members written unfolded may give back before `previous` folds afresh |
 //! | `sections` | `<pattern>:<kind>[,<pattern>:<kind>...]`: what sections turbolib has no rule for hold (`data`, `initializers`; a pattern is a name, or its start and `*`), so that their members fold; given again, adds to the list; `none` empties it (see `turbonop_fold::sections`) |
 //!
 //! **`previous`** (or **`previous=<path>`**) folds incrementally, for builds that link
@@ -201,8 +201,9 @@ pub struct Settings {
     /// `previous[=<path>]` (COFF's): the library folded before, to fold
     /// from incrementally (`turbonop_fold::coff::rewrite::previous`).
     pub previous: Option<Previous>,
-    /// `previous-waste=<percent>`: the unfolded members' share of the
-    /// inputs' bytes above which the library is folded afresh.
+    /// `previous-waste=<percent>`: the share of the library's saving the
+    /// unfolded members may give back (what they saved when last folded)
+    /// before the library is folded afresh.
     pub previous_waste: u32,
     /// Check the folded library (`turbonop_verify`) before it is put in
     /// place, and write the unfolded one if the check fails.
@@ -238,9 +239,11 @@ pub enum Previous {
 }
 
 /// `previous-waste`'s default: the library is folded afresh once the
-/// members written unfolded since the last fresh fold hold more than 10%
-/// of the inputs' bytes.
-pub const PREVIOUS_WASTE: u32 = 10;
+/// members written unfolded since the last fresh fold have given back half
+/// of its saving (what they saved then, against what every member did). A
+/// fresh fold changes fold decisions, which costs every program linking
+/// the library a full link; an unfolded member costs only size.
+pub const PREVIOUS_WASTE: u32 = 50;
 
 /// The member budget `compact` implies for COFF (see
 /// [`Settings::compact_for`]): `max-members=auto`, its default rule

@@ -696,7 +696,7 @@ fn build(
         .as_ref()
         .map(|_| rewrite::previous::Incremental {
             previous: previous.as_deref(),
-            fingerprint: fingerprint(settings, &pch_files),
+            fingerprint: fingerprint(settings),
             max_waste_percent: settings.previous_waste,
         });
     let mut fell_back: Option<String> = None;
@@ -1664,13 +1664,15 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
             Some(why) => format!("turbolib: previous: folded afresh ({})", why.describe()),
             None => format!(
                 "turbolib: previous: {} members kept, {} written unfolded ({} changed or \
-                 new), {} removed, {} synthesized dropped; unfolded {:.1}% of the inputs' bytes",
+                 new), {} removed, {} synthesized dropped; unfolded {:.1}% of the inputs' \
+                 bytes, giving back {:.1}% of the saving",
                 i.reused,
                 i.hot_new + i.hot_kept,
                 i.hot_new,
                 i.removed,
                 i.dropped,
-                100.0 * i.hot_bytes as f64 / i.input_bytes.max(1) as f64
+                100.0 * i.hot_bytes as f64 / i.input_bytes.max(1) as f64,
+                100.0 * i.given_back as f64 / i.saving.max(1) as f64
             ),
         });
     }
@@ -1970,12 +1972,16 @@ fn file_time(path: &Path) -> (u64, bool) {
     (mtime, meta.permissions().readonly())
 }
 
-/// What a library folded with `previous=` depends on besides its inputs:
+/// What a library folded with `previous` depends on besides its inputs:
 /// turbolib itself (its version, and its executable's size and time, so
-/// that another build of it folds afresh), the settings that shape the
-/// output, and the PCH files' bytes. A previous library whose state has
-/// another is folded afresh.
-fn fingerprint(settings: &Settings, pch_files: &[turbonop_fold::PchFile<'_>]) -> u128 {
+/// that another build of it folds afresh), and the settings that shape the
+/// output (the PCH files' paths among them). Not the PCH files' bytes: a
+/// member compiled against a PCH that changed since is recompiled, and so
+/// written unfolded, naming the new PCH; one that wasn't still names the
+/// records the library's precompiled-types member took from the old one.
+/// A previous library whose state has another fingerprint is folded
+/// afresh.
+fn fingerprint(settings: &Settings) -> u128 {
     use std::hash::{Hash, Hasher};
     // (Those that don't change the output left out.)
     let mut shaping = settings.clone();
@@ -2000,10 +2006,6 @@ fn fingerprint(settings: &Settings, pch_files: &[turbonop_fold::PchFile<'_>]) ->
         env!("CARGO_PKG_VERSION").hash(&mut h);
         exe.hash(&mut h);
         format!("{shaping:?}").hash(&mut h);
-        for f in pch_files {
-            f.path.hash(&mut h);
-            f.data.hash(&mut h);
-        }
         h.finish()
     };
     (u128::from(half(1)) << 64) | u128::from(half(2))

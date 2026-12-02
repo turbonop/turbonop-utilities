@@ -19,6 +19,7 @@ fn entry(name: &str, kind: Kind, hot: bool) -> Entry {
         index_only: (kind == Kind::Made).then(|| vec![b"__turbolib$anchor$x".to_vec()]),
         index_defined: vec![b"a".to_vec(), b"bb".to_vec()],
         names: vec![b"c".to_vec()],
+        saved: 77,
         moved: vec![b"d".to_vec()],
     }
 }
@@ -53,7 +54,7 @@ fn a_damaged_state_is_none() {
     longer.push(0);
     assert_eq!(read_state(&object(0x8664, &longer)), None);
     let mut other = write_state(&state);
-    other[16] = 3;
+    other[16] = 4;
     assert_eq!(read_state(&object(0x8664, &other)), None);
 }
 

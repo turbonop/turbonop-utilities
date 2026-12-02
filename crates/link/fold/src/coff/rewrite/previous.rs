@@ -29,8 +29,12 @@
 //! A hot member stays hot until the library is folded afresh, which it is
 //! when the previous library is missing, unreadable, not turbolib's, or
 //! folded with other settings (its state's fingerprint), when two inputs
-//! share a name, or when the hot members hold more than the waste limit's
-//! share of the inputs' bytes: what folding afresh would save again.
+//! share a name, when a synthesized member still loaded may hold a stale
+//! copy, or when the hot members gave back more than the waste limit's
+//! share of the library's saving (what each saved when last folded, against
+//! what every member did): what folding afresh would save again. A fresh
+//! fold changes fold decisions, which costs every program linking the
+//! library a full link, so the limit is generous.
 //!
 //! The state is a member of its own, `turbolib-state-<hash>.obj` (the hash
 //! of the library's salt, so that libraries combined keep theirs): a COFF
@@ -49,19 +53,20 @@ pub const STATE_PREFIX: &[u8] = b"turbolib-state-";
 /// The state's section name.
 const SECTION: &[u8; 8] = b".tlstate";
 const MAGIC: &[u8; 16] = b"TURBOLIB-STATE\0\0";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// How to fold incrementally ([`crate::Options::incremental`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Incremental<'a> {
     /// The previous library's bytes, if there is one.
     pub previous: Option<&'a [u8]>,
-    /// What the output depends on besides the inputs (turbolib's version
-    /// and settings, the PCH files): a previous library folded with
-    /// another is folded afresh.
+    /// What the output depends on besides the inputs (turbolib's build,
+    /// the settings that shape the output): a previous library folded
+    /// with another is folded afresh.
     pub fingerprint: u128,
-    /// The hot members' share of the inputs' bytes, in percent, above
-    /// which the library is folded afresh.
+    /// The share of the library's saving, in percent, that its hot members
+    /// may give back before it is folded afresh: what they saved when last
+    /// folded, against what every member saved.
     pub max_waste_percent: u32,
 }
 
@@ -81,7 +86,8 @@ pub enum Fresh {
     MissingMember,
     /// Two inputs share a name.
     DuplicateNames,
-    /// The hot members hold more than the waste limit allows.
+    /// The hot members gave back more of the saving than the waste limit
+    /// allows.
     Waste,
     /// A synthesized member that kept members still load holds a copy of a
     /// name that none of them gave up: every member that gave it up
@@ -98,7 +104,9 @@ impl Fresh {
             Fresh::Mismatch => "the previous library was folded with other settings",
             Fresh::MissingMember => "the previous library lacks a member its state names",
             Fresh::DuplicateNames => "two members share a name",
-            Fresh::Waste => "the unfolded members passed the waste limit",
+            Fresh::Waste => {
+                "the unfolded members gave back more of the saving than previous-waste allows"
+            }
             Fresh::StaleCopies => {
                 "a synthesized member still loaded holds copies that every member giving them up changed"
             }
@@ -122,6 +130,10 @@ pub struct Report {
     /// The hot members' bytes, and all inputs'.
     pub hot_bytes: u64,
     pub input_bytes: u64,
+    /// What the hot members saved when last folded (given back now), and
+    /// what every member did: the waste limit's measure.
+    pub given_back: u64,
+    pub saving: u64,
 }
 
 /// A state entry's kind.
@@ -148,6 +160,10 @@ struct Entry {
     /// A member turbolib made: the external names it defines. An input:
     /// the anchors it refers to.
     names: Vec<Vec<u8>>,
+    /// An input: the bytes it saved when the library was last folded
+    /// afresh (its input's size less its member's), which written
+    /// unfolded it gives back.
+    saved: u64,
     /// An input that gave up copies: the names it keeps of them (its
     /// commons, or its aliases' weak externals). Copies' one-byte COMDATs
     /// aren't told from the member's own: under `moved-names=copies` a
@@ -217,10 +233,13 @@ pub(super) fn reuse<'a>(
     let mut report = Report::default();
     let mut members: Vec<OutputMember<'a>> = Vec::with_capacity(inputs.len());
     let mut hot = vec![false; inputs.len()];
+    let mut saved = vec![0u64; inputs.len()];
     let mut seen = 0;
     for (m, input) in inputs.iter().enumerate() {
         report.input_bytes += input.data.len() as u64;
         let key = input.name.to_ascii_lowercase();
+        // (A member changed saves, folded, about what it did.)
+        saved[m] = entries.get(&key).map_or(0, |e| e.saved);
         let same = entries
             .get(&key)
             .filter(|e| e.hash == hashes[m] && e.size == input.data.len() as u64);
@@ -248,12 +267,14 @@ pub(super) fn reuse<'a>(
                 members.push(passed_through(input));
             }
         }
+        report.saving += saved[m];
         if hot[m] {
             report.hot_bytes += input.data.len() as u64;
+            report.given_back += saved[m];
         }
     }
     report.removed = (entries.len() - seen) as u64;
-    if report.hot_bytes * 100 > report.input_bytes * u64::from(incremental.max_waste_percent) {
+    if report.given_back * 100 > report.saving * u64::from(incremental.max_waste_percent) {
         return Err(Fresh::Waste);
     }
     // The members turbolib made that a kept member still refers to, by
@@ -337,8 +358,7 @@ pub(super) fn reuse<'a>(
     let state_member = state_member(
         inputs,
         &output,
-        &hashes,
-        &hot,
+        (&hashes, &hot, &saved),
         incremental.fingerprint,
         salt,
     );
@@ -354,13 +374,13 @@ fn has_duplicates(inputs: &[Input<'_>]) -> bool {
 }
 
 /// The state member of `output` (made of `inputs`, whose members are
-/// `output`'s unsynthesized ones in order; `hot`, those written unfolded
-/// since the last fresh fold), named after the library's salt.
+/// `output`'s unsynthesized ones in order), with each input's hash,
+/// whether it is hot (written unfolded since the last fresh fold), and
+/// what it saved then; named after the library's salt.
 pub(super) fn state_member<'a>(
     inputs: &[Input<'_>],
     output: &Output<'_>,
-    hashes: &[u128],
-    hot: &[bool],
+    (hashes, hot, saved): (&[u128], &[bool], &[u64]),
     fingerprint: u128,
     salt: &[u8],
 ) -> OutputMember<'a> {
@@ -378,6 +398,7 @@ pub(super) fn state_member<'a>(
                 index_only: o.index_only.clone(),
                 index_defined: o.index_defined.clone(),
                 names: externals.defined,
+                saved: 0,
                 moved: Vec::new(),
             });
         } else {
@@ -394,6 +415,7 @@ pub(super) fn state_member<'a>(
                     .into_iter()
                     .filter(|n| n.starts_with(ANCHOR_PREFIX))
                     .collect(),
+                saved: saved[m],
                 moved: externals.kept,
             });
             m += 1;
@@ -422,7 +444,8 @@ pub(super) fn state_member<'a>(
     }
 }
 
-/// The state of a fresh fold: every member's entry, none hot.
+/// The state of a fresh fold: every member's entry, none hot, each saving
+/// what its member is smaller than its input.
 pub(super) fn fresh_state<'a>(
     inputs: &[Input<'_>],
     output: &Output<'_>,
@@ -431,7 +454,14 @@ pub(super) fn fresh_state<'a>(
 ) -> OutputMember<'a> {
     let hashes = hashes(inputs);
     let hot = vec![false; inputs.len()];
-    state_member(inputs, output, &hashes, &hot, fingerprint, salt)
+    let saved: Vec<u64> = output
+        .members
+        .iter()
+        .filter(|o| !o.synthesized)
+        .zip(inputs)
+        .map(|(o, i)| (i.data.len() as u64).saturating_sub(o.len() as u64))
+        .collect();
+    state_member(inputs, output, (&hashes, &hot, &saved), fingerprint, salt)
 }
 
 /// The inputs' machine: the first regular object's (a big object's too).
@@ -599,6 +629,7 @@ fn write_state(state: &State) -> Vec<u8> {
         w.push(u8::from(e.hot));
         w.extend_from_slice(&e.hash.to_le_bytes());
         w.extend_from_slice(&e.size.to_le_bytes());
+        w.extend_from_slice(&e.saved.to_le_bytes());
         match &e.index_only {
             None => w.push(0),
             Some(list) => {
@@ -676,6 +707,7 @@ fn read_state(member: &[u8]) -> Option<State> {
         };
         let hash = r.u128()?;
         let size = r.u64()?;
+        let saved = r.u64()?;
         let index_only = match r.u8()? {
             0 => None,
             1 => Some(r.names()?),
@@ -693,6 +725,7 @@ fn read_state(member: &[u8]) -> Option<State> {
             index_only,
             index_defined,
             names,
+            saved,
             moved,
         });
     }

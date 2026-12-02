@@ -21,6 +21,8 @@ fn options_in_any_case() {
         "strict",
         "Size-Guard=OFF",
         "inject-failure=panic",
+        r"Previous=Out\Old.lib",
+        "previous-waste=25%",
     ] {
         s.apply(o).unwrap();
     }
@@ -43,6 +45,8 @@ fn options_in_any_case() {
             partial_folds: true,
             moved_names: turbonop_fold::MovedNames::Aliases,
             max_commons: None,
+            previous: Some(r"Out\Old.lib".into()),
+            previous_waste: 25,
             max_members: Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(
                 turbonop_fold::coff::rewrite::budget::Auto {
                     min_bytes: 1 << 20,
@@ -469,4 +473,31 @@ fn sections_keep_their_case_and_add_up() {
     c.finish(Format::Coff).unwrap();
     assert_eq!(c.fold, Fold::Identical);
     assert_eq!(c.sections.len(), 1);
+}
+
+/// `previous=<path>` keeps the path as given; `previous-waste` is a
+/// percentage, with or without `%`, at most 100.
+#[test]
+fn previous_and_its_waste_limit() {
+    let mut s = Settings::default();
+    assert_eq!(
+        (s.previous.as_deref(), s.previous_waste),
+        (None, PREVIOUS_WASTE)
+    );
+    s.apply(r#"previous="C:\My Libs\a.lib""#).unwrap();
+    assert_eq!(s.previous.as_deref(), Some(r"C:\My Libs\a.lib"));
+    for (v, want) in [("0", 0), ("100", 100), ("7%", 7)] {
+        s.apply(&format!("previous-waste={v}")).unwrap();
+        assert_eq!(s.previous_waste, want);
+    }
+    for bad in [
+        "previous=",
+        "previous",
+        "previous-waste=101",
+        "previous-waste=-1",
+        "previous-waste=x",
+        "previous-waste",
+    ] {
+        assert!(s.apply(bad).is_err(), "{bad}");
+    }
 }

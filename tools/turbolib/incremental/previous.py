@@ -1,0 +1,139 @@
+"""Incremental archiving (`previous=`), end to end: a library built by
+turbolib with previous=<itself> after each of a series of edits, and a
+program linked against it incrementally (link.exe /INCREMENTAL) after each,
+beside the same program linked against lib.exe's library of the same
+objects. The units share an inline function (which folds), an inline
+variable and a template's static data member with dynamic initializers,
+and each has a static initializer that prints its name, so the program's
+output shows the initialization order. At each step:
+
+- the relink against turbolib's library is incremental (no "performing
+  full link"), but where lib.exe's needs a full link too;
+- the program prints what lib.exe's prints;
+- the incremental image's initializer tables (.CRT$X*) name what lib.exe's
+  image's do, in the same order;
+- turbolib's stats say which members were kept and which written unfolded,
+  or why it folded afresh, as the step expects.
+
+    python previous.py TURBOLIB [OPTIONS]
+"""
+import argparse
+import os
+import shutil
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import run as fixture  # noqa: E402
+from initorder import TABLES, tables  # noqa: E402
+
+HEADER = r'''#include <string>
+inline std::string greeting = std::to_string(42) + " greetings";
+template <class T> struct Holder { static std::string value; };
+template <class T> std::string Holder<T>::value = std::to_string(sizeof(T)) + " bytes";
+inline int twice(int x) { return x * TIMES + (int)greeting.size(); }
+'''
+UNIT = '''#include <cstdio>
+#include "init.h"
+static int registered = (std::printf("init {n}\\n"), 0);
+int f{n}() {{ return twice({k}) + (int)Holder<int>::value.size() + (int)Holder<char>::value.size(); }}
+'''
+MAIN = r'''#include <cstdio>
+#include "init.h"
+{decls}
+int main() {{ std::printf("{fmt} %s %s\n", {calls} greeting.c_str(), Holder<int>::value.c_str()); }}
+'''
+
+
+def sources(units, times=2):
+    s = {"init.h": HEADER.replace("TIMES", str(times))}
+    for n, k in units.items():
+        s[f"{n}.cpp"] = UNIT.format(n=n, k=k)
+    names = sorted(units)
+    s["main.cpp"] = MAIN.format(decls=" ".join(f"int f{n}();" for n in names),
+                                fmt=" ".join("%d" for _ in names),
+                                calls="".join(f"f{n}(), " for n in names))
+    return s
+
+
+# (label, units {name: constant}, header's multiplier, what the stats say:
+# "fresh", or (members kept from the previous library, members written
+# unfolded: changed now or before, removed)).
+STEPS = [
+    ("first build", {"a": 1, "b": 2, "c": 3}, 2, "fresh"),
+    ("nothing changed", {"a": 1, "b": 2, "c": 3}, 2, (3, 0, 0)),
+    ("b edited", {"a": 1, "b": 20, "c": 3}, 2, (2, 1, 0)),
+    ("b edited again", {"a": 1, "b": 21, "c": 3}, 2, (2, 1, 0)),
+    ("a and c edited", {"a": 10, "b": 21, "c": 30}, 2, (1, 3, 0)),
+    ("a header edit: every unit recompiled", {"a": 10, "b": 21, "c": 30}, 3, (0, 3, 0)),
+    ("d added", {"a": 10, "b": 21, "c": 30, "d": 4}, 3, (3, 4, 0)),
+    ("c removed", {"a": 10, "b": 21, "d": 4}, 3, (3, 3, 1)),
+]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("turbolib")
+    ap.add_argument("options", nargs="?", default="--compact --moved-names=commons")
+    a = ap.parse_args()
+    env = fixture.vs_env(fixture.vs_path(), "amd64")
+    d = os.path.join(fixture.WORK, "previous")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    written = {}
+    cl = ["cl", "/nologo", "/c", "/Z7", "/EHsc", "/std:c++17", "/MT", "/Od", "/Gy"]
+    for label, units, times, want in STEPS:
+        # Each source written if it changed; each unit compiled if it or
+        # the header did (as a build would).
+        text = sources(units, times)
+        changed = {n for n, t in text.items() if written.get(n) != t}
+        for n, t in text.items():
+            with open(os.path.join(d, n), "w") as f:
+                f.write(t)
+        written = dict(text)
+        compile_ = [n for n in text if n.endswith(".cpp")
+                    and (n in changed or "init.h" in changed)]
+        if compile_:
+            fixture.run(cl + compile_, d, env)
+        objs = [f"{u}.obj" for u in sorted(units)]
+        fixture.run(["lib", "/nologo", "/OUT:A.lib"] + objs, d, env)
+        e = dict(env)
+        e["TURBOLIB_OPTIONS"] = (a.options + " --min-saving=0 --max-members=none --size-guard=off --stats"
+                                 " --previous=B.lib --previous-waste=100")
+        out = fixture.run([a.turbolib, "lib", "/nologo", "/OUT:B.lib"] + objs, d, e)
+        said = next((l.strip() for l in out.splitlines() if "turbolib: previous:" in l), "")
+        if want == "fresh":
+            ok = "folded afresh" in said
+        else:
+            ok = (f"{want[0]} members kept, {want[1]} written unfolded" in said
+                  and f"{want[2]} removed" in said)
+        fixture.check(ok, f"{label}: {said}", f"wanted {want}")
+        warned = [l.strip() for l in out.splitlines() if "warning" in l]
+        fixture.check(not warned, f"{label}: turbolib folded, no warning", "; ".join(warned))
+        got = {}
+        for side in ("A", "B"):
+            r = fixture.run(["link", "/nologo", "/DEBUG", "/INCREMENTAL", "/VERBOSE:INCR",
+                             f"/OUT:{side}.exe", f"/MAP:{side}.map", "main.obj",
+                             f"{side}.lib"], d, env)
+            full = [l.strip() for l in r.splitlines() if "performing full link" in l]
+            got[side] = (full, fixture.program_output(d, f"{side}.exe"),
+                         tables(os.path.join(d, f"{side}.exe"), os.path.join(d, f"{side}.map")))
+        (fa, pa, ta), (fb, pb, tb) = got["A"], got["B"]
+        if label != "first build":
+            fixture.check(not fb or bool(fa), f"{label}: the relink is incremental"
+                          + (f" (lib.exe's library: full: {fa[0][:80]})" if fa else ""),
+                          fb[0] if fb else "")
+        fixture.check(pa == pb, f"{label}: prints lib.exe's ({pb.strip()!r})",
+                      f"{pb!r} != {pa!r}")
+        for t in TABLES:
+            fixture.check(ta[t] == tb[t], f"{label}: .CRT$X{t[1].upper()}* as lib.exe's "
+                          f"({len(ta[t] or [])} entries)", f"{ta[t]} != {tb[t]}")
+        # (A changed member's new stamp must be newer than the last link.)
+        time.sleep(1.5)
+    print("all passed" if not fixture.failures else f"{len(fixture.failures)} failed")
+    sys.exit(1 if fixture.failures else 0)
+
+
+if __name__ == "__main__":
+    main()

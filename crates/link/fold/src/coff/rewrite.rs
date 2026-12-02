@@ -51,6 +51,7 @@ pub mod debug;
 pub mod external;
 pub mod locals;
 pub mod precomp;
+pub mod previous;
 pub mod tables;
 pub mod units;
 
@@ -307,6 +308,8 @@ impl OutputMember<'_> {
 /// What a rewrite did.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
+    /// Incremental archiving's (`previous=`), if asked for.
+    pub incremental: Option<previous::Report>,
     /// Members read, and passed through whole (with why).
     pub members: u64,
     pub passed_through: BTreeMap<Unfoldable, u64>,
@@ -1004,6 +1007,32 @@ struct LocalCopy {
 /// the synthesized members, then the members in the same order, rewritten
 /// where they gave up copies.
 pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
+    let Some(incremental) = options.incremental else {
+        return rewrite_fresh(inputs, options);
+    };
+    // Incremental archiving: the previous library's members kept, the
+    // changed ones written unfolded; or, failing that, a fresh fold. Each
+    // with the state the next one reads (see `previous`).
+    let fresh = match previous::reuse(inputs, &incremental, options.salt) {
+        Ok((mut output, report)) => {
+            output.report.incremental = Some(report);
+            return output;
+        }
+        Err(why) => why,
+    };
+    let mut output = rewrite_fresh(inputs, options);
+    let state = previous::fresh_state(inputs, &output, incremental.fingerprint, options.salt);
+    output.members.push(state);
+    output.report.incremental = Some(previous::Report {
+        fresh: Some(fresh),
+        input_bytes: inputs.iter().map(|i| i.data.len() as u64).sum(),
+        ..previous::Report::default()
+    });
+    output
+}
+
+/// [`rewrite`], folding afresh.
+fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     let mut clock = std::time::Instant::now();
     let mut times = [std::time::Duration::ZERO; 5];
     let mut lap = |k: usize| {

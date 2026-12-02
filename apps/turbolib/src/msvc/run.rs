@@ -679,13 +679,31 @@ fn build(
         })
         .collect();
     let pch_datas: Vec<&[u8]> = pch_files.iter().map(|f| f.data).collect();
+    // The previous library (previous=), read whole: the output written
+    // may replace it, and its members are kept from these bytes. One that
+    // can't be read is folded afresh (no previous library).
+    let previous: Option<Vec<u8>> = settings
+        .previous
+        .as_ref()
+        .filter(|_| folding)
+        .and_then(|p| std::fs::read(env.cwd.join(p)).ok());
+    let incremental =
+        settings
+            .previous
+            .as_ref()
+            .filter(|_| folding)
+            .map(|_| rewrite::previous::Incremental {
+                previous: previous.as_deref(),
+                fingerprint: fingerprint(settings, &pch_files),
+                max_waste_percent: settings.previous_waste,
+            });
     let mut fell_back: Option<String> = None;
     // What tells this library from another, for the names of the members
     // turbolib makes: its file name, which an edit of a member (or a
     // member added or removed) leaves as it was.
     let salt = library_salt(&output_path(opts, &read));
     let folded = if folding {
-        match crate::guard::catch(|| fold(&members, settings, &pch_files, &salt)) {
+        match crate::guard::catch(|| fold(&members, settings, &pch_files, &salt, incremental)) {
             Ok(f) => Some(f),
             Err(why) => {
                 fell_back = Some(why);
@@ -1158,6 +1176,7 @@ fn fold<'d>(
     settings: &'d Settings,
     pch_files: &'d [turbonop_fold::PchFile<'d>],
     salt: &'d [u8],
+    incremental: Option<rewrite::previous::Incremental<'d>>,
 ) -> rewrite::Output<'d> {
     if settings.inject == Some(Inject::Panic) {
         // On worker threads, as a panic in folding would be.
@@ -1213,6 +1232,7 @@ fn fold<'d>(
             salt,
             sections: settings.sections(),
             unknown_sections: settings.stats || settings.diagnose,
+            incremental,
             ..turbonop_fold::Options::DEFAULT
         },
     )
@@ -1637,6 +1657,21 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
             100.0 * (1.0 - r.bytes_out as f64 / (r.bytes_in.max(1)) as f64)
         ),
     ];
+    if let Some(i) = &r.incremental {
+        out.push(match i.fresh {
+            Some(why) => format!("turbolib: previous: folded afresh ({})", why.describe()),
+            None => format!(
+                "turbolib: previous: {} members kept, {} written unfolded ({} changed or \
+                 new), {} removed, {} synthesized dropped; unfolded {:.1}% of the inputs' bytes",
+                i.reused,
+                i.hot_new + i.hot_kept,
+                i.hot_new,
+                i.removed,
+                i.dropped,
+                100.0 * i.hot_bytes as f64 / i.input_bytes.max(1) as f64
+            ),
+        });
+    }
     let t = &r.times;
     out.push(format!(
         "turbolib: fold: read {:.3} definers {:.3} group {:.3} rewrite {:.3} synthesize {:.3}",
@@ -1931,6 +1966,45 @@ fn file_time(path: &Path) -> (u64, bool) {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
     (mtime, meta.permissions().readonly())
+}
+
+/// What a library folded with `previous=` depends on besides its inputs:
+/// turbolib itself (its version, and its executable's size and time, so
+/// that another build of it folds afresh), the settings that shape the
+/// output, and the PCH files' bytes. A previous library whose state has
+/// another is folded afresh.
+fn fingerprint(settings: &Settings, pch_files: &[turbonop_fold::PchFile<'_>]) -> u128 {
+    use std::hash::{Hash, Hasher};
+    // (Those that don't change the output left out.)
+    let mut shaping = settings.clone();
+    shaping.previous = None;
+    shaping.previous_waste = 0;
+    shaping.threads = None;
+    shaping.diagnose = false;
+    shaping.stats = false;
+    shaping.verify = Verify::Off;
+    shaping.strict = false;
+    shaping.report_odr = false;
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|p| {
+            let len = std::fs::metadata(&p).map_or(0, |m| m.len());
+            (len, file_time(&p).0)
+        })
+        .unwrap_or_default();
+    let half = |salt: u64| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        salt.hash(&mut h);
+        env!("CARGO_PKG_VERSION").hash(&mut h);
+        exe.hash(&mut h);
+        format!("{shaping:?}").hash(&mut h);
+        for f in pch_files {
+            f.path.hash(&mut h);
+            f.data.hash(&mut h);
+        }
+        h.finish()
+    };
+    (u128::from(half(1)) << 64) | u128::from(half(2))
 }
 
 /// A library's file name (of `path`), in lower case (Windows names

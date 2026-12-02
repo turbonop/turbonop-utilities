@@ -1,0 +1,691 @@
+//! Incremental archiving (`/TURBOLIB:previous=<path>`): a library folded
+//! again from the one folded before, so that a link that loaded the old one
+//! relinks incrementally against the new one.
+//!
+//! link.exe's incremental relink reads a library member again when its
+//! COFF stamp changed, and gives up (a full link) on a member whose fold
+//! decisions changed under it: a copy given up that wasn't, or the other
+//! way round with a common ("previously initialized and is now common"); a
+//! synthesized member renamed; a precompiled-types member moved within the
+//! old library's size (LNK1235). Folding afresh makes such changes after
+//! any edit: a member recompiled changes which copies fold where. So with
+//! the previous library at hand, turbolib keeps everything it made as it
+//! was, and writes only what changed:
+//!
+//! - a member whose input is the same (name, size, and hash as the state
+//!   recorded) is the previous library's member, byte for byte, and its
+//!   index entries the same: nothing is parsed;
+//! - a member recompiled, or new, is written unfolded (*hot*): it keeps
+//!   its own copies, so its names are defined by real COMDATs, as in the
+//!   input. The members that gave up copies keep their commons, and the
+//!   synthesized members their bodies (measured: link.exe accepts a member
+//!   read again going from a common of a name to its own copy, in every
+//!   load order, and relinks it incrementally: `tools/turbolib/incremental/
+//!   commons.py`'s "hot" transitions);
+//! - the synthesized and precompiled-types members stay where they were,
+//!   with their names, bytes and index entries;
+//! - a member removed is left out.
+//!
+//! A hot member stays hot until the library is folded afresh, which it is
+//! when the previous library is missing, unreadable, not turbolib's, or
+//! folded with other settings (its state's fingerprint), when two inputs
+//! share a name, or when the hot members hold more than the waste limit's
+//! share of the inputs' bytes: what folding afresh would save again.
+//!
+//! The state is a member of its own, `turbolib-state-<hash>.obj` (the hash
+//! of the library's salt, so that libraries combined keep theirs): a COFF
+//! object with one `LNK_INFO | LNK_REMOVE` section and no symbols, so that
+//! no archive index lists it and no link loads it.
+
+use super::{Input, Output, OutputMember, passed_through};
+use crate::hash::H128;
+use std::borrow::Cow;
+
+/// The start of a synthesized member's anchor's name.
+const ANCHOR_PREFIX: &[u8] = b"__turbolib$anchor$";
+
+/// The start of the state member's name.
+pub const STATE_PREFIX: &[u8] = b"turbolib-state-";
+/// The state's section name.
+const SECTION: &[u8; 8] = b".tlstate";
+const MAGIC: &[u8; 16] = b"TURBOLIB-STATE\0\0";
+const VERSION: u32 = 1;
+
+/// How to fold incrementally ([`crate::Options::incremental`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Incremental<'a> {
+    /// The previous library's bytes, if there is one.
+    pub previous: Option<&'a [u8]>,
+    /// What the output depends on besides the inputs (turbolib's version
+    /// and settings, the PCH files): a previous library folded with
+    /// another is folded afresh.
+    pub fingerprint: u128,
+    /// The hot members' share of the inputs' bytes, in percent, above
+    /// which the library is folded afresh.
+    pub max_waste_percent: u32,
+}
+
+/// Why a library was folded afresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fresh {
+    /// No previous library.
+    NoPrevious,
+    /// The previous library isn't an archive.
+    Unreadable,
+    /// It has no state (turbolib didn't make it with `previous=`, or the
+    /// size guard wrote it unfolded).
+    NoState,
+    /// Its state is of another version, or another fingerprint.
+    Mismatch,
+    /// A member the state names isn't in it.
+    MissingMember,
+    /// Two inputs share a name.
+    DuplicateNames,
+    /// The hot members hold more than the waste limit allows.
+    Waste,
+    /// A synthesized member that kept members still load holds a copy of a
+    /// name that none of them gave up: every member that gave it up
+    /// changed (or went), so the copy may be stale.
+    StaleCopies,
+}
+
+impl Fresh {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Fresh::NoPrevious => "no previous library",
+            Fresh::Unreadable => "the previous library can't be read",
+            Fresh::NoState => "the previous library has no state",
+            Fresh::Mismatch => "the previous library was folded with other settings",
+            Fresh::MissingMember => "the previous library lacks a member its state names",
+            Fresh::DuplicateNames => "two members share a name",
+            Fresh::Waste => "the unfolded members passed the waste limit",
+            Fresh::StaleCopies => {
+                "a synthesized member still loaded holds copies that every member giving them up changed"
+            }
+        }
+    }
+}
+
+/// What an incremental fold did.
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    /// Folded afresh, and why; or folded from the previous library.
+    pub fresh: Option<Fresh>,
+    /// Members whose previous bytes were kept; written unfolded because
+    /// they changed (or were new) this time; hot from before; and removed.
+    pub reused: u64,
+    pub hot_new: u64,
+    pub hot_kept: u64,
+    pub removed: u64,
+    /// Synthesized members left out: no member kept refers to them.
+    pub dropped: u64,
+    /// The hot members' bytes, and all inputs'.
+    pub hot_bytes: u64,
+    pub input_bytes: u64,
+}
+
+/// A state entry's kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// One of the inputs (rewritten, passed through, or hot).
+    Input = 0,
+    /// Made by turbolib (a synthesized or precompiled-types member).
+    Made = 1,
+}
+
+/// One member of the library, as the state records it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Entry {
+    name: Vec<u8>,
+    kind: Kind,
+    /// The input's hash and size (inputs only).
+    hash: u128,
+    size: u64,
+    /// Written unfolded since the last fresh fold.
+    hot: bool,
+    index_only: Option<Vec<Vec<u8>>>,
+    index_defined: Vec<Vec<u8>>,
+    /// A member turbolib made: the external names it defines. An input:
+    /// the anchors it refers to.
+    names: Vec<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct State {
+    fingerprint: u128,
+    entries: Vec<Entry>,
+}
+
+/// An input's hash.
+pub(super) fn input_hash(data: &[u8]) -> u128 {
+    let mut h = H128::new();
+    h.u64(0x0049_4E50_5554); // "INPUT"
+    h.bytes(data);
+    h.finish()
+}
+
+fn hashes(inputs: &[Input<'_>]) -> Vec<u128> {
+    turbonop_par::map_range(inputs.len(), 4, |m| input_hash(inputs[m].data))
+}
+
+/// The library folded from the previous one, or why it must be folded
+/// afresh.
+pub(super) fn reuse<'a>(
+    inputs: &[Input<'a>],
+    incremental: &Incremental<'a>,
+    salt: &[u8],
+) -> Result<(Output<'a>, Report), Fresh> {
+    let previous = incremental.previous.ok_or(Fresh::NoPrevious)?;
+    if has_duplicates(inputs) {
+        return Err(Fresh::DuplicateNames);
+    }
+    let archive = turbonop_archive::Archive::parse(previous).map_err(|_| Fresh::Unreadable)?;
+    let mut by_name: turbonop_hash::Map<Vec<u8>, &'a [u8]> = turbonop_hash::Map::default();
+    let mut state = None;
+    for m in archive.members() {
+        if m.kind != turbonop_archive::MemberKind::File {
+            continue;
+        }
+        if m.name.starts_with(STATE_PREFIX) {
+            state = read_state(m.data);
+            continue;
+        }
+        // (A name twice: neither is taken.)
+        if by_name
+            .insert(m.name.to_ascii_lowercase(), m.data)
+            .is_some()
+        {
+            return Err(Fresh::DuplicateNames);
+        }
+    }
+    let state = state.ok_or(Fresh::NoState)?;
+    if state.fingerprint != incremental.fingerprint {
+        return Err(Fresh::Mismatch);
+    }
+    let hashes = hashes(inputs);
+    let entries: turbonop_hash::Map<Vec<u8>, &Entry> = state
+        .entries
+        .iter()
+        .filter(|e| e.kind == Kind::Input)
+        .map(|e| (e.name.to_ascii_lowercase(), e))
+        .collect();
+    let mut report = Report::default();
+    let mut members: Vec<OutputMember<'a>> = Vec::with_capacity(inputs.len());
+    let mut hot = vec![false; inputs.len()];
+    let mut seen = 0;
+    for (m, input) in inputs.iter().enumerate() {
+        report.input_bytes += input.data.len() as u64;
+        let key = input.name.to_ascii_lowercase();
+        let same = entries
+            .get(&key)
+            .filter(|e| e.hash == hashes[m] && e.size == input.data.len() as u64);
+        match same {
+            Some(e) => {
+                seen += 1;
+                let data = *by_name.get(&key).ok_or(Fresh::MissingMember)?;
+                hot[m] = e.hot;
+                report.reused += 1;
+                report.hot_kept += u64::from(e.hot);
+                members.push(OutputMember {
+                    name: Cow::Borrowed(input.name),
+                    data: Cow::Borrowed(data),
+                    holes: Vec::new(),
+                    symbol_table: None,
+                    synthesized: false,
+                    index_only: e.index_only.clone(),
+                    index_defined: e.index_defined.clone(),
+                });
+            }
+            None => {
+                seen += usize::from(entries.contains_key(&key));
+                hot[m] = true;
+                report.hot_new += 1;
+                members.push(passed_through(input));
+            }
+        }
+        if hot[m] {
+            report.hot_bytes += input.data.len() as u64;
+        }
+    }
+    report.removed = (entries.len() - seen) as u64;
+    if report.hot_bytes * 100 > report.input_bytes * u64::from(incremental.max_waste_percent) {
+        return Err(Fresh::Waste);
+    }
+    // The members turbolib made that a kept member still refers to, by
+    // anchor: the others are left out (nothing would load them). Each one
+    // kept defines only names a kept member gave up (has a common of): a
+    // copy whose givers all changed or went may be stale, and the library
+    // is folded afresh.
+    let mut anchors: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
+    let mut moved: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
+    for (m, input) in inputs.iter().enumerate() {
+        if hot[m] {
+            continue;
+        }
+        if let Some(e) = entries.get(&input.name.to_ascii_lowercase()) {
+            anchors.extend(e.names.iter().map(Vec::as_slice));
+            moved.extend(e.index_defined.iter().map(Vec::as_slice));
+        }
+    }
+    let mut keep = vec![true; state.entries.len()];
+    for (k, e) in state.entries.iter().enumerate() {
+        if e.kind != Kind::Made {
+            continue;
+        }
+        let Some(anchor) = e
+            .index_only
+            .iter()
+            .flatten()
+            .find(|n| n.starts_with(ANCHOR_PREFIX))
+        else {
+            continue;
+        };
+        if !anchors.contains(anchor.as_slice()) {
+            keep[k] = false;
+            report.dropped += 1;
+            continue;
+        }
+        if e.names
+            .iter()
+            .any(|n| n != anchor && !moved.contains(n.as_slice()))
+        {
+            return Err(Fresh::StaleCopies);
+        }
+    }
+    // The members turbolib made, where they were: those before the first
+    // input's member, the inputs, and those after.
+    let first_input = state.entries.iter().position(|e| e.kind == Kind::Input);
+    let made = |e: &Entry| -> Result<OutputMember<'a>, Fresh> {
+        let data = *by_name
+            .get(&e.name.to_ascii_lowercase())
+            .ok_or(Fresh::MissingMember)?;
+        Ok(OutputMember {
+            name: Cow::Owned(e.name.clone()),
+            data: Cow::Borrowed(data),
+            holes: Vec::new(),
+            symbol_table: None,
+            synthesized: true,
+            index_only: e.index_only.clone(),
+            index_defined: e.index_defined.clone(),
+        })
+    };
+    let mut out = Vec::with_capacity(state.entries.len() + members.len());
+    let split = first_input.unwrap_or(state.entries.len());
+    let kept = |range: std::ops::Range<usize>| {
+        range.filter(|&k| state.entries[k].kind == Kind::Made && keep[k])
+    };
+    for k in kept(0..split) {
+        out.push(made(&state.entries[k])?);
+    }
+    out.extend(members);
+    for k in kept(split..state.entries.len()) {
+        out.push(made(&state.entries[k])?);
+    }
+    let mut output = Output {
+        members: out,
+        report: super::Report::default(),
+    };
+    output.report.members = inputs.len() as u64;
+    output.report.bytes_in = report.input_bytes;
+    output.report.bytes_out = output.members.iter().map(|m| m.len() as u64).sum();
+    output.report.synthesized = output.members.iter().filter(|m| m.synthesized).count() as u64;
+    let state_member = state_member(
+        inputs,
+        &output,
+        &hashes,
+        &hot,
+        incremental.fingerprint,
+        salt,
+    );
+    output.members.push(state_member);
+    Ok((output, report))
+}
+
+fn has_duplicates(inputs: &[Input<'_>]) -> bool {
+    let mut names: turbonop_hash::Set<Vec<u8>> = turbonop_hash::Set::default();
+    inputs
+        .iter()
+        .any(|i| !names.insert(i.name.to_ascii_lowercase()))
+}
+
+/// The state member of `output` (made of `inputs`, whose members are
+/// `output`'s unsynthesized ones in order; `hot`, those written unfolded
+/// since the last fresh fold), named after the library's salt.
+pub(super) fn state_member<'a>(
+    inputs: &[Input<'_>],
+    output: &Output<'_>,
+    hashes: &[u128],
+    hot: &[bool],
+    fingerprint: u128,
+    salt: &[u8],
+) -> OutputMember<'a> {
+    let mut entries = Vec::with_capacity(output.members.len());
+    let mut m = 0;
+    for o in &output.members {
+        let externals = externals(&o.file());
+        if o.synthesized {
+            entries.push(Entry {
+                name: o.name.to_vec(),
+                kind: Kind::Made,
+                hash: 0,
+                size: 0,
+                hot: false,
+                index_only: o.index_only.clone(),
+                index_defined: o.index_defined.clone(),
+                names: externals.defined,
+            });
+        } else {
+            entries.push(Entry {
+                name: o.name.to_vec(),
+                kind: Kind::Input,
+                hash: hashes[m],
+                size: inputs[m].data.len() as u64,
+                hot: hot[m],
+                index_only: o.index_only.clone(),
+                index_defined: o.index_defined.clone(),
+                names: externals
+                    .undefined
+                    .into_iter()
+                    .filter(|n| n.starts_with(ANCHOR_PREFIX))
+                    .collect(),
+            });
+            m += 1;
+        }
+    }
+    let state = State {
+        fingerprint,
+        entries,
+    };
+    let mut h = H128::new();
+    h.u64(0x0053_5441_5445); // "STATE"
+    h.bytes(salt);
+    let name = format!(
+        "{}{:016x}.obj",
+        String::from_utf8_lossy(STATE_PREFIX),
+        (h.finish() >> 64) as u64
+    );
+    OutputMember {
+        name: Cow::Owned(name.into_bytes()),
+        data: Cow::Owned(object(machine(inputs), &write_state(&state))),
+        holes: Vec::new(),
+        symbol_table: None,
+        synthesized: true,
+        index_only: Some(Vec::new()),
+        index_defined: Vec::new(),
+    }
+}
+
+/// The state of a fresh fold: every member's entry, none hot.
+pub(super) fn fresh_state<'a>(
+    inputs: &[Input<'_>],
+    output: &Output<'_>,
+    fingerprint: u128,
+    salt: &[u8],
+) -> OutputMember<'a> {
+    let hashes = hashes(inputs);
+    let hot = vec![false; inputs.len()];
+    state_member(inputs, output, &hashes, &hot, fingerprint, salt)
+}
+
+/// The inputs' machine: the first regular object's (a big object's too).
+fn machine(inputs: &[Input<'_>]) -> u16 {
+    inputs
+        .iter()
+        .find_map(|i| {
+            let d = i.data;
+            if d.len() < 20 {
+                return None;
+            }
+            let first = u16::from_le_bytes([d[0], d[1]]);
+            let second = u16::from_le_bytes([d[2], d[3]]);
+            match (first, second) {
+                // An import object, or a big object (its machine at 6).
+                (0, 0xFFFF) => (d.len() >= 8 && u16::from_le_bytes([d[4], d[5]]) >= 2)
+                    .then(|| u16::from_le_bytes([d[6], d[7]]))
+                    .filter(|&m| m != 0),
+                (0, _) => None,
+                (m, _) => Some(m),
+            }
+        })
+        .unwrap_or(0)
+}
+
+/// An object's external names: those it defines (in a section, or
+/// absolute), and those
+/// it refers to (undefined, not common or weak).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Externals {
+    defined: Vec<Vec<u8>>,
+    undefined: Vec<Vec<u8>>,
+}
+
+/// [`Externals`] of a COFF object (regular or big), read from its symbol
+/// table alone; none of anything else.
+fn externals(data: &[u8]) -> Externals {
+    read_externals(data).unwrap_or_default()
+}
+
+fn read_externals(d: &[u8]) -> Option<Externals> {
+    let u16_at = |at: usize| Some(u16::from_le_bytes(d.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?));
+    let (big, table, count, record) = match (u16_at(0)?, u16_at(2)?) {
+        (0, 0xFFFF) => {
+            // An import object has no symbol table; a big object's
+            // version is 2.
+            if u16_at(4)? < 2 {
+                return None;
+            }
+            (true, u32_at(48)? as usize, u32_at(52)? as usize, 20)
+        }
+        _ => (false, u32_at(8)? as usize, u32_at(12)? as usize, 18),
+    };
+    let strings = table.checked_add(count.checked_mul(record)?)?;
+    let mut out = Externals::default();
+    let mut i = 0;
+    while i < count {
+        let at = table + i * record;
+        let raw = d.get(at..at + 8)?;
+        let name = if raw[..4] == [0; 4] {
+            let off = strings + u32::from_le_bytes(raw[4..8].try_into().ok()?) as usize;
+            let rest = d.get(off..)?;
+            &rest[..rest.iter().position(|&b| b == 0)?]
+        } else {
+            &raw[..raw.iter().position(|&b| b == 0).unwrap_or(8)]
+        };
+        let value = u32_at(at + 8)?;
+        let (section, class, aux) = if big {
+            (
+                i32::from_le_bytes(d.get(at + 12..at + 16)?.try_into().ok()?),
+                *d.get(at + 18)?,
+                *d.get(at + 19)?,
+            )
+        } else {
+            (
+                i32::from(i16::from_le_bytes(
+                    d.get(at + 12..at + 14)?.try_into().ok()?,
+                )),
+                *d.get(at + 16)?,
+                *d.get(at + 17)?,
+            )
+        };
+        // IMAGE_SYM_CLASS_EXTERNAL (a weak external's class is 105).
+        // (A synthesized member's anchor is absolute: section -1.)
+        if class == 2 {
+            if section > 0 || section == -1 {
+                out.defined.push(name.to_vec());
+            } else if section == 0 && value == 0 {
+                out.undefined.push(name.to_vec());
+            }
+        }
+        i += 1 + usize::from(aux);
+    }
+    Some(out)
+}
+
+/// A COFF object holding `data` in one section that links drop.
+fn object(machine: u16, data: &[u8]) -> Vec<u8> {
+    const HEADER: usize = 20;
+    const SECTION_HEADER: usize = 40;
+    // IMAGE_SCN_LNK_INFO | IMAGE_SCN_LNK_REMOVE | IMAGE_SCN_ALIGN_1BYTES.
+    const CHARACTERISTICS: u32 = 0x0000_0200 | 0x0000_0800 | 0x0010_0000;
+    let mut o = Vec::with_capacity(HEADER + SECTION_HEADER + data.len());
+    o.extend_from_slice(&machine.to_le_bytes());
+    o.extend_from_slice(&1u16.to_le_bytes()); // sections
+    o.extend_from_slice(&0u32.to_le_bytes()); // stamp
+    o.extend_from_slice(&0u32.to_le_bytes()); // symbol table
+    o.extend_from_slice(&0u32.to_le_bytes()); // symbols
+    o.extend_from_slice(&0u16.to_le_bytes()); // optional header
+    o.extend_from_slice(&0u16.to_le_bytes()); // characteristics
+    o.extend_from_slice(SECTION);
+    o.extend_from_slice(&0u32.to_le_bytes()); // virtual size
+    o.extend_from_slice(&0u32.to_le_bytes()); // virtual address
+    o.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    o.extend_from_slice(&((HEADER + SECTION_HEADER) as u32).to_le_bytes());
+    o.extend_from_slice(&0u32.to_le_bytes()); // relocations
+    o.extend_from_slice(&0u32.to_le_bytes()); // line numbers
+    o.extend_from_slice(&0u16.to_le_bytes());
+    o.extend_from_slice(&0u16.to_le_bytes());
+    o.extend_from_slice(&CHARACTERISTICS.to_le_bytes());
+    o.extend_from_slice(data);
+    o
+}
+
+/// The state section's bytes in a state member, if it is one.
+fn section_data(member: &[u8]) -> Option<&[u8]> {
+    if member.len() < 60 || u16::from_le_bytes([member[2], member[3]]) != 1 {
+        return None;
+    }
+    let h = &member[20..60];
+    if &h[..8] != SECTION {
+        return None;
+    }
+    let size = u32::from_le_bytes(h[16..20].try_into().ok()?) as usize;
+    let at = u32::from_le_bytes(h[20..24].try_into().ok()?) as usize;
+    member.get(at..at.checked_add(size)?)
+}
+
+fn write_state(state: &State) -> Vec<u8> {
+    let mut w = Vec::new();
+    let bytes = |w: &mut Vec<u8>, b: &[u8]| {
+        w.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        w.extend_from_slice(b);
+    };
+    let names = |w: &mut Vec<u8>, list: &[Vec<u8>]| {
+        w.extend_from_slice(&(list.len() as u32).to_le_bytes());
+        for n in list {
+            bytes(w, n);
+        }
+    };
+    w.extend_from_slice(MAGIC);
+    w.extend_from_slice(&VERSION.to_le_bytes());
+    w.extend_from_slice(&state.fingerprint.to_le_bytes());
+    w.extend_from_slice(&(state.entries.len() as u32).to_le_bytes());
+    for e in &state.entries {
+        bytes(&mut w, &e.name);
+        w.push(e.kind as u8);
+        w.push(u8::from(e.hot));
+        w.extend_from_slice(&e.hash.to_le_bytes());
+        w.extend_from_slice(&e.size.to_le_bytes());
+        match &e.index_only {
+            None => w.push(0),
+            Some(list) => {
+                w.push(1);
+                names(&mut w, list);
+            }
+        }
+        names(&mut w, &e.index_defined);
+        names(&mut w, &e.names);
+    }
+    w
+}
+
+/// A reader of the state's fields; `None` past its end.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Some(a)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    fn u128(&mut self) -> Option<u128> {
+        Some(u128::from_le_bytes(self.take(16)?.try_into().ok()?))
+    }
+    fn bytes(&mut self) -> Option<Vec<u8>> {
+        let n = self.u32()? as usize;
+        Some(self.take(n)?.to_vec())
+    }
+    fn names(&mut self) -> Option<Vec<Vec<u8>>> {
+        let n = self.u32()? as usize;
+        // (Each name at least its length's four bytes.)
+        if n > self.0.len() / 4 {
+            return None;
+        }
+        (0..n).map(|_| self.bytes()).collect()
+    }
+}
+
+fn read_state(member: &[u8]) -> Option<State> {
+    let mut r = Reader(section_data(member)?);
+    if r.take(16)? != MAGIC || r.u32()? != VERSION {
+        return None;
+    }
+    let fingerprint = r.u128()?;
+    let n = r.u32()? as usize;
+    if n > r.0.len() {
+        return None;
+    }
+    let mut entries = Vec::with_capacity(n);
+    for _ in 0..n {
+        let name = r.bytes()?;
+        let kind = match r.u8()? {
+            0 => Kind::Input,
+            1 => Kind::Made,
+            _ => return None,
+        };
+        let hot = match r.u8()? {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        let hash = r.u128()?;
+        let size = r.u64()?;
+        let index_only = match r.u8()? {
+            0 => None,
+            1 => Some(r.names()?),
+            _ => return None,
+        };
+        let index_defined = r.names()?;
+        let names = r.names()?;
+        entries.push(Entry {
+            name,
+            kind,
+            hash,
+            size,
+            hot,
+            index_only,
+            index_defined,
+            names,
+        });
+    }
+    r.0.is_empty().then_some(State {
+        fingerprint,
+        entries,
+    })
+}
+
+#[cfg(test)]
+#[path = "previous_tests.rs"]
+mod tests;

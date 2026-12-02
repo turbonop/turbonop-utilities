@@ -51,25 +51,27 @@ def show(label, side, what, d):
 
 def main():
     label = sys.argv[1] if len(sys.argv) > 1 else "hot"
-    os.makedirs(OUT, exist_ok=True)
+    # The same file names (turbolib names its own members from them).
+    os.makedirs(os.path.join(OUT, "L0"), exist_ok=True)
+    os.makedirs(os.path.join(OUT, "L1"), exist_ok=True)
     for lib, member in timing.CHANGED.items():
-        fold(lib, os.path.join(OUT, "L0-" + lib))
+        fold(lib, os.path.join(OUT, "L0", lib))
         if os.environ.get("SPLICE"):
             # The hot member's original object spliced into L0: the
             # synthesized members, the other givers, the types member and
             # the index exactly as before.
             subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "splice.py"),
-                            os.path.join(OUT, "L0-" + lib), os.path.join(A, "lib", lib), member,
-                            os.path.join(OUT, "L1-" + lib)], check=True)
+                            os.path.join(OUT, "L0", lib), os.path.join(A, "lib", lib), member,
+                            os.path.join(OUT, "L1", lib)], check=True)
         else:
-            fold(lib, os.path.join(OUT, "L1-" + lib), member)
-        print(f"{lib}: L0 {os.path.getsize(os.path.join(OUT, 'L0-' + lib))}, "
-              f"L1 {os.path.getsize(os.path.join(OUT, 'L1-' + lib))}", flush=True)
+            fold(lib, os.path.join(OUT, "L1", lib), member)
+        print(f"{lib}: L0 {os.path.getsize(os.path.join(OUT, 'L0', lib))}, "
+              f"L1 {os.path.getsize(os.path.join(OUT, 'L1', lib))}", flush=True)
     for side in ("A", "B"):
         d = os.path.join(W, side)
         if side == "B":
             for lib in timing.CHANGED:
-                shutil.copyfile(os.path.join(OUT, "L0-" + lib), os.path.join(d, "lib", lib))
+                shutil.copyfile(os.path.join(OUT, "L0", lib), os.path.join(d, "lib", lib))
         for n in ("opt.exe", "opt.ilk", "opt.pdb"):
             p = os.path.join(d, "bin", n)
             if os.path.exists(p):
@@ -80,7 +82,7 @@ def main():
             for lib, member in timing.CHANGED.items():
                 path = os.path.join(d, "lib", lib)
                 if side == "B" and k == 0:
-                    shutil.copyfile(os.path.join(OUT, "L1-" + lib), path)
+                    shutil.copyfile(os.path.join(OUT, "L1", lib), path)
                 else:
                     timing.bump(path, member)
             show(label, side, f"edit {k + 1}", d)

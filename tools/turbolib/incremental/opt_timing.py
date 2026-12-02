@@ -29,7 +29,13 @@ CHANGED = {"LLVMAsmPrinter.lib": "AsmPrinter.cpp.obj", "LLVMMC.lib": "DXContaine
 
 
 def copy(side):
-    src, dst = SRC[side], os.path.join(W, side)
+    # Both from A's build: B's libraries are turbolib's folds of A's (put
+    # in place after), and the command line's objects (opt.cpp.obj, the
+    # PCH objects) must be those A's members were compiled with: a PCH's
+    # symbol names its build directory, so B's own would leave A's members'
+    # /INCLUDE of A's unresolved, and the link would load the library's
+    # copy of the PCH object, which A's doesn't.
+    src, dst = SRC["A"], os.path.join(W, side)
     shutil.rmtree(dst, ignore_errors=True)
     os.makedirs(os.path.join(dst, "bin"))
     rsp = open(os.path.join(src, "campaign-opt.exe.rsp")).read()

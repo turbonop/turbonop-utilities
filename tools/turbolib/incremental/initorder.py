@@ -81,7 +81,7 @@ def loaded(text):
 
 def link(build, rsp_text, out_dir, linker, opt, env):
     words = [w for w in shlex.split(rsp_text, posix=False)
-             if not re.match(r"(?i)[/-](out|pdb|implib|incremental|ilk|map|verbose)", w)]
+             if not re.match(r"(?i)[/-](out|pdb|implib|incremental|ilk|map|verbose|time)", w)]
     os.makedirs(out_dir, exist_ok=True)
     exe = os.path.join(out_dir, "p.exe")
     args = words + ["/INCREMENTAL:NO", f"/OPT:{opt}", f"/OUT:{exe}",

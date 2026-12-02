@@ -524,7 +524,20 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
             && name != LEGACY_ALIAS_DEFAULT
             && !o_defs.contains(&canonical(name))
     };
+    // turbolib's state (`previous=`): an object that defines and refers
+    // to nothing, and so is never listed in the index or loaded.
+    let is_state = |j: usize| {
+        r.members[j].name.starts_with(b"turbolib-state-")
+            && r.members[j].body.coff().is_some_and(|c| {
+                c.definitions.is_empty()
+                    && c.undefined.is_empty()
+                    && c.weak.is_empty()
+                    && c.directives.is_empty()
+                    && !c.side_effects
+            })
+    };
     let mut synthesized = Vec::new();
+    let mut states = 0;
     for &j in &added {
         let anchored = r.members[j]
             .body
@@ -532,6 +545,8 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
             .is_some_and(|c| c.definitions.iter().any(|d| is_anchor(d.name)));
         if anchored {
             synthesized.push(j);
+        } else if is_state(j) {
+            states += 1;
         } else {
             report.fail("added members that aren't synthesized (no anchor)", || {
                 format!("{}: {}", r.name(j), r.members[j].body.describe())
@@ -539,6 +554,9 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
         }
     }
     report.checked("synthesized members", synthesized.len() as u64);
+    if states > 0 {
+        report.checked("state members (previous=)", states);
+    }
     // One alias default across the library: of the old form or the new,
     // not both (link.exe's LNK1227 for a name with both).
     let forms = turbonop_par::map(&r.members, 64, |m| {

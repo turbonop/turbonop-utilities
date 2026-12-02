@@ -26,7 +26,7 @@ def linked(side, d):
             os.remove(p)
     if side == "B":
         for lib in timing.CHANGED:
-            shutil.copyfile(os.path.join(OUT, "L0-" + lib), os.path.join(d, "lib", lib))
+            shutil.copyfile(os.path.join(OUT, "L0", lib), os.path.join(d, "lib", lib))
 
     def go():
         r = timing.subprocess.run([timing.link, "@opt-map.rsp"], cwd=d, env=timing.env,
@@ -38,7 +38,7 @@ def linked(side, d):
     for lib, member in timing.CHANGED.items():
         path = os.path.join(d, "lib", lib)
         if side == "B":
-            shutil.copyfile(os.path.join(OUT, "L1-" + lib), path)
+            shutil.copyfile(os.path.join(OUT, "L1", lib), path)
         else:
             timing.bump(path, member)
     go()

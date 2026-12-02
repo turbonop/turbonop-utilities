@@ -180,6 +180,10 @@ pub struct Options<'a> {
     /// to how many members of the link hold each of its commons (measured:
     /// `tools/turbolib/incremental/commons_cost.py`). `None`: no limit.
     pub max_commons: Option<u32>,
+    /// Incremental archiving (COFF's, `/TURBOLIB:previous=<path>`): fold
+    /// from the previous library, keeping what it made and writing the
+    /// members that changed unfolded ([`crate::coff::rewrite::previous`]).
+    pub incremental: Option<crate::coff::rewrite::previous::Incremental<'a>>,
 }
 
 /// The default [`Options::min_saving`]: one PDB block.
@@ -204,6 +208,7 @@ impl Options<'_> {
         partial_folds: true,
         moved_names: MovedNames::Aliases,
         max_commons: None,
+        incremental: None,
     };
 }
 

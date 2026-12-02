@@ -53,6 +53,10 @@ pub(crate) struct Section<'a> {
     pub data: &'a [u8],
 }
 
+/// A label qualified with its module: (RVA, the label's name, the name
+/// alone).
+pub(crate) type Qualified = (u32, Box<[u8]>, Box<[u8]>);
+
 /// A section contribution.
 #[derive(Clone, Debug)]
 pub(crate) struct Contribution {
@@ -94,7 +98,7 @@ pub(crate) struct Linked<'a> {
     /// The procedures' and data's labels qualified with their module (a
     /// name that labels more than one address): (RVA, the label's name,
     /// the name alone).
-    pub qualified: Vec<(u32, Box<[u8]>, Box<[u8]>)>,
+    pub qualified: Vec<Qualified>,
     pub contributions: Vec<Contribution>,
     /// Each module's name, and its object (or library) name.
     pub modules: Vec<(Vec<u8>, Vec<u8>)>,

@@ -1628,9 +1628,18 @@ impl<'a> Decider<'_, '_, 'a> {
     /// One group of copies: by identity, or (`by_name`) by name under
     /// select-any.
     fn group(&mut self, c: &[(usize, usize)], by_name: bool) {
-        // (A debugging aid, to bisect what folds: see `fold_filter`.)
+        // (Debugging aids, to bisect what folds: see `fold_filter`.)
         if let Some((mask, value)) = fold_filter()
             && self.unit(c[0]).identity & mask != value
+        {
+            return;
+        }
+        if let Some(only) = fold_only()
+            && !self
+                .unit(c[0])
+                .externals
+                .iter()
+                .any(|n| only.contains(n.as_ref()))
         {
             return;
         }
@@ -3282,4 +3291,22 @@ fn fold_filter() -> Option<(u128, u128)> {
             u128::from_str_radix(value, 16).ok()?,
         ))
     })
+}
+
+/// `TURBOLIB_FOLD_ONLY=<file>`, read once: a debugging aid that folds only
+/// the groups one of whose names is a line of the file.
+fn fold_only() -> Option<&'static std::collections::HashSet<Vec<u8>>> {
+    static ONLY: std::sync::OnceLock<Option<std::collections::HashSet<Vec<u8>>>> =
+        std::sync::OnceLock::new();
+    ONLY.get_or_init(|| {
+        let path = std::env::var_os("TURBOLIB_FOLD_ONLY")?;
+        let text = std::fs::read(path).ok()?;
+        Some(
+            text.split(|&b| b == b'\n')
+                .map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec())
+                .filter(|l| !l.is_empty())
+                .collect(),
+        )
+    })
+    .as_ref()
 }

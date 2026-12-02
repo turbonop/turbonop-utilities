@@ -142,11 +142,49 @@ def compare(before_lib, after_lib, before_in, after_in):
         for sym in sa.keys() & sb.keys():
             if sa[sym] != sb[sym]:
                 flips.append((name, sym.decode("latin-1"), sb[sym], sa[sym]))
+    # C1: an alias of a name another original member, or a second
+    # synthesized member, of the library defines (link.exe can't read
+    # such a member again incrementally: "multiple definitions found").
+    strong_by = {}
+    sym_a = {name: symbols(data) for name, data in a.items()}
+    for name, syms in sym_a.items():
+        for sym, how in syms.items():
+            if how == "strong":
+                strong_by.setdefault(sym, []).append(name)
+    c1_members = set()
+    c1_names = 0
+    for name, syms in sym_a.items():
+        if name.startswith("turbolib"):
+            continue
+        for sym, how in syms.items():
+            if how != "weak":
+                continue
+            definers = strong_by.get(sym, [])
+            made = [d for d in definers if d.startswith("turbolib")]
+            others = [d for d in definers if not d.startswith("turbolib")]
+            if others or len(made) > 1:
+                c1_members.add(name)
+                c1_names += 1
+    # C2: a name a new synthesized member defines that was defined (by
+    # anyone) before: link.exe doesn't count a new member among the
+    # modified objects that may take a name over.
+    sym_b = {name: symbols(data) for name, data in b.items()}
+    defined_before = {sym for syms in sym_b.values() for sym, how in syms.items()
+                      if how == "strong"}
+    c2 = 0
+    for name in set(a) - set(b):
+        if name.startswith("turbolib"):
+            c2 += sum(1 for sym, how in sym_a[name].items()
+                      if how == "strong" and sym in defined_before)
     made_b = {n for n in b if n.startswith("turbolib")}
     made_a = {n for n in a if n.startswith("turbolib")}
     made_changed = sorted(n for n in made_a & made_b if as_.get(n) != bs.get(n))
     return {
         "recompiled": len(recompiled),
+        "c1_members": len(c1_members),
+        "c1_names": c1_names,
+        "c1_recompiled": len(c1_members & recompiled),
+        "c2_names": c2,
         "flips": len(flips),
         "flipping_members": len({f[0] for f in flips}),
         "flips_in_recompiled": sum(1 for f in flips if f[0] in recompiled),
@@ -194,6 +232,9 @@ def main():
         "steps": len(steps),
         "steps_with_flips": steps_with_flips,
         "flips": sum(r["flips"] for r in rows),
+        "c1_members": sum(r["c1_members"] for r in rows),
+        "steps_with_c1_recompiled": len({r["step"] for r in rows if r["c1_recompiled"]}),
+        "steps_with_c2": len({r["step"] for r in rows if r["c2_names"]}),
         "churn": sum(r["churn"] for r in rows),
         "made_added": sum(r["made_added"] for r in rows),
         "made_removed": sum(r["made_removed"] for r in rows),

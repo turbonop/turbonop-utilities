@@ -659,7 +659,7 @@ def report(a):
     out["churn"] = churn
     text = json.dumps(out, indent=1)
     print(text)
-    if a.json:
+    if a is not None and a.json:
         with open(a.json, "w") as f:
             f.write(text)
 

@@ -35,6 +35,8 @@ Prints one line for each check and exits with 1 if any failed.
 import argparse
 import os
 import re
+import shutil
+import struct
 import sys
 import time
 
@@ -170,16 +172,123 @@ def one(config, turbolib, diadump):
          may_flip=True)
 
 
+# Issue #156's repro: link.exe's incremental relinks against a library of
+# sources using iostreams, the static CRT included.
+ISSUE_156 = {
+    "shared.h": "#include <sstream>\n#include <string>\n"
+                "inline std::string fmt(int v) { std::ostringstream s; s << v; return s.str(); }\n"
+                "template <int N> int scaled(int x) { return x * N; }\n",
+    "main.cpp": "#include <cstdio>\n#include <string>\n"
+                "std::string fa(int); std::string fb(int); std::string fd(int); "
+                "std::string fe(int); int fc();\n"
+                "int main() { std::printf(\"%s %s %s %s %d\\n\", fa(1).c_str(), fb(2).c_str(), "
+                "fd(3).c_str(), fe(4).c_str(), fc()); }\n",
+    "c.cpp": "int fc() { return 1; }\n",
+}
+for _n in "abde":
+    ISSUE_156[f"{_n}.cpp"] = (f'#include "shared.h"\nstd::string f{_n}(int v) {{ return fmt(v) + '
+                              f'fmt(scaled<2>(v)) + fmt(scaled<3>(v)); }}\n')
+
+
+def raise_stamp(path, pick):
+    """Raises the COFF stamp of the members of the archive at `path` that
+    `pick` (given their names) chooses, in place: link.exe reads them
+    again."""
+    data = bytearray(open(path, "rb").read())
+    pos, long_names = 8, b""
+    while pos + 60 <= len(data):
+        name = data[pos:pos + 16].decode("latin-1").rstrip()
+        size = int(data[pos + 48:pos + 58].decode().strip())
+        body = pos + 60
+        if name == "//":
+            long_names = bytes(data[body:body + size])
+        elif name.startswith("/") and name[1:].isdigit():
+            o = int(name[1:])
+            name = long_names[o:long_names.find(b"\0", o)].decode("latin-1")
+        name = os.path.basename(name.rstrip("/"))
+        if name and not name.startswith("/") and pick(name):
+            at = body + (8 if data[body + 2:body + 4] == b"\xff\xff" else 4)
+            v = struct.unpack_from("<I", data, at)[0]
+            struct.pack_into("<I", data, at, (v + 1) & 0xFFFFFFFF)
+        pos = body + size + (size & 1)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def issue_156(turbolib, options):
+    """Issue #156's repro, folded with `options`, with the static CRT
+    (/MT) and the DLL one (/MD), linked /INCREMENTAL, then relinked after
+    an edit of c.cpp (which folds nothing), after a giver (a.obj) is read
+    again, and after the synthesized member is read again (its stamp
+    raised): each relink is incremental where lib.exe's library's is, and
+    the program prints what lib.exe's prints."""
+    env = fixture.vs_env(fixture.vs_path(), "amd64")
+    for crt in ("/MT", "/MD"):
+        tag = f"issue 156 {crt} {options}"
+        print(f"== {tag}")
+        for case in ("c.cpp edited", "a giver read again", "the synthesized member read again"):
+            row = {}
+            for archiver in ("lib.exe", "turbolib"):
+                d = os.path.join(fixture.WORK, "issue156",
+                                 "".join(c if c.isalnum() else "-" for c in
+                                         f"{crt}-{options}-{case}-{archiver}"))
+                shutil.rmtree(d, ignore_errors=True)
+                os.makedirs(d)
+                for n, text in ISSUE_156.items():
+                    with open(os.path.join(d, n), "w") as f:
+                        f.write(text)
+                cl = ["cl", "/nologo", "/c", "/Z7", "/EHsc", crt, "/Od", "/Gy"]
+                fixture.run(cl + ["a.cpp", "b.cpp", "c.cpp", "d.cpp", "e.cpp", "main.cpp"], d,
+                            env)
+                objs = ["a.obj", "b.obj", "c.obj", "d.obj", "e.obj"]
+
+                def archive(d=d, archiver=archiver):
+                    if archiver == "lib.exe":
+                        fixture.run(["lib", "/nologo", "/Brepro", "/OUT:lib.lib"] + objs, d, env)
+                    else:
+                        e = dict(env)
+                        e["TURBOLIB_OPTIONS"] = options
+                        fixture.run([turbolib, "lib", "/nologo", "/Brepro", "/OUT:lib.lib"] + objs,
+                                    d, e)
+                archive()
+                inc = ["/DEBUG", "/INCREMENTAL", "/VERBOSE:INCR"]
+                fixture.link(d, env, "X64", "app", ["main.obj", "lib.lib"], inc)
+                time.sleep(1.5)
+                if case == "c.cpp edited":
+                    with open(os.path.join(d, "c.cpp"), "w") as f:
+                        f.write("int fc() { return 2; }\n")
+                    fixture.run(cl + ["c.cpp"], d, env)
+                    archive()
+                elif case == "a giver read again":
+                    raise_stamp(os.path.join(d, "lib.lib"), lambda n: n == "a.obj")
+                elif archiver == "turbolib":
+                    raise_stamp(os.path.join(d, "lib.lib"),
+                                lambda n: n.startswith("turbolib") and "types" not in n)
+                got = facts(fixture.link(d, env, "X64", "app", ["main.obj", "lib.lib"], inc))
+                row[archiver] = (got, fixture.program_output(d, "app.exe"))
+            (base, base_out), (got, out) = row["lib.exe"], row["turbolib"]
+            fixture.check(out == base_out, f"{tag}: {case}: the program prints lib.exe's",
+                          f"{out!r} != {base_out!r}")
+            if base["incremental"]:
+                fixture.check(got["incremental"], f"{tag}: {case}: an incremental relink, as "
+                              f"against lib.exe's library", str(got["full"]))
+            print(f"     {case}: turbolib {got}, lib.exe {base}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--turbolib", default=os.path.join(fixture.ROOT, "target", "release",
                                                        "turbolib.exe"))
     ap.add_argument("--config", nargs="+", choices=list(fixture.CONFIGS), default=["od", "o2"])
+    ap.add_argument("--issue-156", nargs="*", default=["--compact", "--fold=identical"],
+                    help="TURBOLIB_OPTIONS to fold issue #156's repro with, each in turn")
     a = ap.parse_args()
     os.makedirs(fixture.WORK, exist_ok=True)
     diadump = fixture.build_diadump(fixture.vs_env(fixture.vs_path(), "amd64"))
     for config in a.config:
         one(config, os.path.abspath(a.turbolib), diadump)
+    for options in a.issue_156:
+        issue_156(os.path.abspath(a.turbolib), options)
     print("all passed" if not fixture.failures else f"{len(fixture.failures)} failed")
     sys.exit(1 if fixture.failures else 0)
 

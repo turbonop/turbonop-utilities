@@ -189,6 +189,8 @@ pub enum Unfoldable {
     /// Its selection is neither `any` nor `largest`, which a one-byte copy
     /// of selection `largest` would change (`--moved-names=copies`).
     Selection,
+    /// Its group already moves as many copies as `--max-commons` allows.
+    MaxCommons,
 }
 
 impl Unfoldable {
@@ -241,6 +243,7 @@ impl Unfoldable {
             Unfoldable::Selection => {
                 "its selection is neither any nor largest (--moved-names=copies)"
             }
+            Unfoldable::MaxCommons => "its group moves as many copies as allowed (--max-commons)",
         }
     }
 }
@@ -1378,7 +1381,15 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         // as it would be without them, whose records are numbered by what
         // its units reach alone. See `giver_stamp`.
         let hash = match plan {
-            Some(_) => skeleton_hash(&synthesize(s, objects, &parsed, None, anchor, name, options.moved_names)),
+            Some(_) => skeleton_hash(&synthesize(
+                s,
+                objects,
+                &parsed,
+                None,
+                anchor,
+                name,
+                options.moved_names,
+            )),
             None => skeleton_hash(&skeleton),
         };
         set_stamp(&mut skeleton.bytes, precomp::nonzero_stamp(hash));
@@ -1501,6 +1512,26 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
             anchors_of[m].push(n);
         }
     }
+    // An experiment (`TURBOLIB_DEBUG_HOT=<member,...>`, by file name): the
+    // members named keep their copies (written unfolded), the groups and
+    // the synthesized members staying as folded: the library a "hot
+    // members unfold" rule would write after those members' edit.
+    if let Some(hot) = std::env::var_os("TURBOLIB_DEBUG_HOT") {
+        let hot = hot.to_string_lossy().into_owned();
+        let hot: Vec<&str> = hot.split(',').filter(|h| !h.is_empty()).collect();
+        for m in 0..parsed.len() {
+            let name = String::from_utf8_lossy(inputs[m].name);
+            let base = name
+                .trim_end_matches('/')
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("");
+            if hot.contains(&base) {
+                removals[m].clear();
+                anchors_of[m].clear();
+            }
+        }
+    }
 
     // A member that gives up copies or shares types, rewritten from its
     // object (read again).
@@ -1549,10 +1580,32 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         // renumbered, but they are the same records, so a link that has it
         // already needn't read it again. One that gives up copies has a
         // stamp of its own (see `giver_stamp`).
+        // Under Commons, from what it is once rewritten (but for how its
+        // types are numbered: as written without the shared types), so that
+        // a recompiled member whose rewrite is the same keeps its stamp and
+        // isn't read again: after a header edit, its moved copies changed
+        // and the rest of it didn't, and the synthesized member read again
+        // alone relinks incrementally, where the members read again with it
+        // didn't (measured: `tools/turbolib/incremental/commons.py`).
+        let by_output = !removals[m].is_empty() && options.moved_names == MovedNames::Commons;
         if !removals[m].is_empty() {
-            object.time_date_stamp = giver_stamp(input, &removals[m], &refers, false);
+            object.time_date_stamp = if by_output {
+                0
+            } else {
+                giver_stamp(input, &removals[m], &refers, false)
+            };
         }
-        let skeleton = strip(
+        let plain = (by_output && edit.is_some()).then(|| {
+            strip(
+                object.clone(),
+                &parsed[m],
+                &removals[m],
+                &refers,
+                None,
+                options.moved_names,
+            )
+        });
+        let mut skeleton = strip(
             object,
             &parsed[m],
             &removals[m],
@@ -1560,6 +1613,10 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
             edit.as_ref(),
             options.moved_names,
         );
+        if by_output {
+            let hash = skeleton_hash(plain.as_ref().unwrap_or(&skeleton));
+            set_stamp(&mut skeleton.bytes, precomp::nonzero_stamp(hash));
+        }
         (
             m,
             OutputMember {
@@ -1735,8 +1792,8 @@ impl<'a> Decider<'_, '_, 'a> {
         // kept there beside the others' aliases relinks.
         // (Under Copies, every giver keeps a one-byte copy of what it gave
         // up: the first definer's is a definition the index can name.)
-        let preserve = self.options.pull == Pull::Preserve
-            && self.options.moved_names == MovedNames::Aliases;
+        let preserve =
+            self.options.pull == Pull::Preserve && self.options.moved_names == MovedNames::Aliases;
         let copies = self.options.moved_names == MovedNames::Copies;
         let indexed_here: Vec<bool> = c
             .iter()
@@ -1776,6 +1833,28 @@ impl<'a> Decider<'_, '_, 'a> {
                 .not_folded
                 .entry(Unfoldable::IndexedHere)
                 .or_default() += kept_indexed as u64;
+        }
+        // Under Commons, at most `max_commons` copies move: the first ones,
+        // in member order; the rest stay (a partial fold).
+        if self.options.moved_names == MovedNames::Commons
+            && let Some(cap) = self.options.max_commons
+            && movable.len() > cap as usize
+        {
+            // (An experiment: the whole group stays, not the copies past
+            // the cap.)
+            let keep = if std::env::var_os("TURBOLIB_DEBUG_COMMONS_SKIP").is_some() {
+                0
+            } else {
+                cap as usize
+            };
+            let over = movable.len() - keep;
+            movable.truncate(keep);
+            *self
+                .report
+                .not_folded
+                .entry(Unfoldable::MaxCommons)
+                .or_default() += over as u64;
+            kept_indexed += over;
         }
         if !self.options.partial_folds && movable.len() + kept_indexed < c.len() {
             // A copy that can't move would stay beside the others' aliases.

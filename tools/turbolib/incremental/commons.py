@@ -79,6 +79,9 @@ def state(p="whole", q="whole", r="whole", s=None, anchor=A1, stamps=(10, 20, 30
     elif s == "xy":
         out.append((name, member(stamps[3], None, "whole", defines_anchor=anchor,
                                  extra=b"probe_Y")))
+    if os.environ.get("SYNTH_FIRST") and out[-1][0] in ("s.obj", "t.obj"):
+        # The synthesized member first in the archive.
+        out = [out[-1]] + out[:-1]
     return out
 
 
@@ -101,9 +104,34 @@ TRANSITIONS = {
     "a header edit: every giver and the synthesized member read again, its body B": (
         state(p="common", q="common", r="common", s="x"),
         state(p="common", q="common", r="common", s="x B", stamps=(11, 21, 31, 41))),
+    "the synthesized member alone read again, its body B": (
+        state(p="common", q="common", r="common", s="x"),
+        state(p="common", q="common", r="common", s="x B", stamps=(10, 20, 30, 41))),
     "every copy folded, p too": (state(q="common", r="common", s="x"),
                                  state(p="common", q="common", r="common", s="x",
                                        stamps=(11, 20, 30, 40))),
+    # Hot members unfold: a recompiled giver is written with its own copy
+    # again; the other givers keep their commons, the synthesized member
+    # its body.
+    "hot: q unfolds, p and r keep commons": (
+        state(p="common", q="common", r="common", s="x"),
+        state(p="common", q="whole", r="common", s="x", stamps=(10, 21, 30, 40))),
+    "hot: q edited again, still unfolded": (
+        state(p="common", q="whole", r="common", s="x"),
+        state(p="common", q="whole", r="common", s="x", stamps=(10, 22, 30, 40))),
+    "hot: q and r unfold, p keeps its common": (
+        state(p="common", q="common", r="common", s="x"),
+        state(p="common", q="whole", r="whole", s="x", stamps=(10, 21, 31, 40))),
+    "hot: every giver unfolds, the synthesized member stays": (
+        state(p="common", q="common", r="common", s="x"),
+        state(p="whole", q="whole", r="whole", s="x", stamps=(11, 21, 31, 40))),
+    "hot: q unfolds with its own body B (ODR-differing)": (
+        state(p="common", q="common", r="common", s="x"),
+        state(p="common", q="whole B", r="common", s="x", stamps=(10, 21, 30, 40))),
+    # The baseline: lib.exe's plain library (every member its own copy, no
+    # synthesized member), q's body becoming B.
+    "baseline (plain): q recompiled with its own body B (ODR-differing)": (
+        state(), state(q="whole B", stamps=(10, 21, 30, 40))),
 }
 
 
@@ -175,6 +203,8 @@ def main():
     refused = 0
     for kind in ("code", "data"):
         for label, (before, after) in TRANSITIONS.items():
+            if os.environ.get("ONLY") and os.environ["ONLY"] not in label:
+                continue
             for order in ("pqrk", "qrpk", "rk", "k"):
                 for main_copy in (False, True):
                     for mode in ("incremental", "full REF", "full NOREF"):
@@ -204,8 +234,11 @@ def main():
                         rc2, said2, full, changed = link(d, env, flags)
                         x2 = x_bytes(d) if rc2 == 0 else ("relink failed", "")
                         runs += 1
-                        want = "B" if label.startswith("a header edit") and not main_copy                             else "A"
-                        ok = x1[0] == "A" and x2[0] == want and not said1 and not said2
+                        want = "B" if "its body B" in label and not main_copy else "A"
+                        # ODR-differing: either copy is lib.exe-like; which
+                        # one link.exe keeps is reported, not judged.
+                        wants = ("A", "B") if "ODR-differing" in label else (want,)
+                        ok = x1[0] == "A" and x2[0] in wants and not said1 and not said2
                         bad += not ok
                         if mode == "incremental":
                             incremental_runs += 1

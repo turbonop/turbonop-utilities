@@ -175,8 +175,10 @@ pub struct Settings {
     pub max_members: Option<turbonop_fold::coff::rewrite::budget::MaxMembers>,
     /// `partial-folds=on|off` (COFF's; `turbonop_fold::Options::partial_folds`).
     pub partial_folds: bool,
-    /// `moved-names=copies|aliases` (COFF's; `turbonop_fold::MovedNames`).
+    /// `moved-names=copies|commons|aliases` (COFF's; `turbonop_fold::MovedNames`).
     pub moved_names: turbonop_fold::MovedNames,
+    /// `max-commons=<n>|none` (COFF's; `turbonop_fold::Options::max_commons`).
+    pub max_commons: Option<u32>,
     /// Check the folded library (`turbonop_verify`) before it is put in
     /// place, and write the unfolded one if the check fails.
     pub verify: Verify,
@@ -264,6 +266,7 @@ impl Default for Settings {
             max_members: None,
             partial_folds: true,
             moved_names: turbonop_fold::MovedNames::Aliases,
+            max_commons: None,
             verify: Verify::Full,
             strict: false,
             size_guard: None,
@@ -342,6 +345,10 @@ impl Settings {
             }
             ("moved-names", Some("commons")) => {
                 self.moved_names = turbonop_fold::MovedNames::Commons;
+            }
+            ("max-commons", Some("none")) => self.max_commons = None,
+            ("max-commons", Some(v)) => {
+                self.max_commons = Some(v.parse().map_err(|_| bad())?);
             }
             ("moved-names", Some("aliases")) => {
                 self.moved_names = turbonop_fold::MovedNames::Aliases;

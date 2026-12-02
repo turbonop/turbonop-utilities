@@ -42,6 +42,7 @@ fn options_in_any_case() {
             min_saving: 1024,
             partial_folds: true,
             moved_names: turbonop_fold::MovedNames::Aliases,
+            max_commons: None,
             max_members: Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(
                 turbonop_fold::coff::rewrite::budget::Auto {
                     min_bytes: 1 << 20,

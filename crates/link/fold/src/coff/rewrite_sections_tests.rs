@@ -172,7 +172,11 @@ fn declared_data_sections_fold_and_associative_ones_move() {
     assert!(sections_named(&synth.data, b".mydata").is_empty());
     for m in folded.members.iter().filter(|m| !m.synthesized) {
         assert_eq!(sections_named(&m.data, b".mydata"), [false]);
-        let kept = if &*m.name == b"a.obj" { &[true][..] } else { &[] };
+        let kept = if &*m.name == b"a.obj" {
+            &[true][..]
+        } else {
+            &[]
+        };
         assert_eq!(sections_named(&m.data, b".mymeta$x"), kept);
     }
 

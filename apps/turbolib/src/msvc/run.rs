@@ -1199,6 +1199,7 @@ fn fold<'d>(
             max_members: settings.max_members,
             partial_folds: settings.partial_folds,
             moved_names: settings.moved_names,
+            max_commons: settings.max_commons,
             precomp: match settings.precomp {
                 Precomp::Library => rewrite::Precomp::Library { min: 2 },
                 Precomp::Clustered(max) => rewrite::Precomp::Clustered {

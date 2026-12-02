@@ -434,7 +434,11 @@ fn identical_copies_fold_into_one_synthesized_member() {
     assert!(r.bytes_out < r.bytes_in);
     assert_eq!(out.members.len(), 4);
     assert_eq!(&*out.members[0].name, b"a.obj");
-    assert_eq!(&*out.members[0].data, &a[..], "the first definer, unchanged");
+    assert_eq!(
+        &*out.members[0].data,
+        &a[..],
+        "the first definer, unchanged"
+    );
     assert_eq!(&*out.members[1].name, b"b.obj");
     assert_eq!(&*out.members[2].name, b"c.obj");
     assert!(out.members[3].synthesized, "synthesized members last");
@@ -659,8 +663,18 @@ fn preserve_holds_back_names_defined_differently_elsewhere() {
     // it is the first definer of the others too, which keeps its copies:
     // the other three fold.)
     for order in [
-        [(&b"a.obj"[..], &a), (b"b.obj", &b), (b"d.obj", &d), (b"c.obj", &c)],
-        [(&b"c.obj"[..], &c), (b"a.obj", &a), (b"b.obj", &b), (b"d.obj", &d)],
+        [
+            (&b"a.obj"[..], &a),
+            (b"b.obj", &b),
+            (b"d.obj", &d),
+            (b"c.obj", &c),
+        ],
+        [
+            (&b"c.obj"[..], &c),
+            (b"a.obj", &a),
+            (b"b.obj", &b),
+            (b"d.obj", &d),
+        ],
     ] {
         let four = inputs(&order.map(|(n, d)| (n, d.as_slice())));
         let preserve = rewrite(&four, PRESERVE);

@@ -1120,7 +1120,9 @@ fn check_member(
             }
             // (A moved name's one-byte copy, or its common symbol.)
             if let Some(now) = s.r_def
-                && (now.unit.is_some_and(|u| small.get(u as usize) == Some(&true))
+                && (now
+                    .unit
+                    .is_some_and(|u| small.get(u as usize) == Some(&true))
                     || (facts.options.moved_names == turbonop_fold::MovedNames::Commons
                         && now.kind.class == Class::Common
                         && d.kind.class != Class::Common))
@@ -1266,8 +1268,15 @@ fn check_member(
             let Some(sc) = r.members[sm].body.coff() else {
                 continue;
             };
-            for d in sc.definitions.iter().filter(|d| d.kind.class == Class::Common) {
-                rep.checked("commons of synthesized members their anchoring members define", 1);
+            for d in sc
+                .definitions
+                .iter()
+                .filter(|d| d.kind.class == Class::Common)
+            {
+                rep.checked(
+                    "commons of synthesized members their anchoring members define",
+                    1,
+                );
                 if !defines.contains(d.name) {
                     rep.fail(
                         "commons of synthesized members that a member anchoring them doesn't define (a link could make storage of them)",

@@ -173,6 +173,13 @@ pub struct Options<'a> {
     pub partial_folds: bool,
     /// How a member that gave a copy up keeps its names (COFF's).
     pub moved_names: MovedNames,
+    /// Under [`MovedNames::Commons`], at most this many copies of a group
+    /// move (the rest stay where they are): each copy that moves leaves a
+    /// common of each of its names in its member, and link.exe's
+    /// incremental relink of a member read again takes time in proportion
+    /// to how many members of the link hold each of its commons (measured:
+    /// `tools/turbolib/incremental/commons_cost.py`). `None`: no limit.
+    pub max_commons: Option<u32>,
 }
 
 /// The default [`Options::min_saving`]: one PDB block.
@@ -196,6 +203,7 @@ impl Options<'_> {
         unknown_sections: false,
         partial_folds: true,
         moved_names: MovedNames::Aliases,
+        max_commons: None,
     };
 }
 

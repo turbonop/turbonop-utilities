@@ -4147,16 +4147,119 @@ precompiled-types member instead (their PCH's records absorbed into it),
 which link.exe relinks: there, compact links incrementally where lib.exe's
 library doesn't.
 
-**A strong definition that becomes weak**: an edit that changes which
-copies fold changes members whose sources didn't change. In the last row
-`twice<__int64>` was c.obj's alone; with a.obj holding it too, it folds,
-and c.obj gives up its copy, keeping the name as an alias (a weak
-external). link.exe can't relink a module one of whose names went from
-strong to weak (or back), and links in full:
+**A copy folded into a new synthesized member**: an edit that changes
+which copies fold changes members whose sources didn't change. In the
+last row `twice<__int64>` was c.obj's alone; with a.obj holding it too,
+it folds into a synthesized member made for the two, and c.obj gives up
+its copy, keeping the name as an alias (a weak external). link.exe links
+in full:
 
+    symbol '"__int64 __cdecl twice<__int64>(__int64)"' not defined by modified objects but referenced by non-modified objects; performing full link
     symbol '"__int64 __cdecl twice<__int64>(__int64)"' was previously strong but is now weak; performing full link
 
-How often real edits do that is the campaign's question (below).
+The probes below show which part it refuses: not the change from strong to
+weak, but the new member taking the name over (C2).
+
+### link.exe's rules, transition by transition (measured)
+
+`tools/turbolib/incremental/probes.py` writes x64 objects itself
+(sections, COMDATs, strong, weak-alias, and absolute symbols, stamps),
+archives them with lib.exe, links them with a `main.obj` (no CRT, 60
+unchanging filler members so that few modules change), changes one thing,
+archives again, and relinks with `/INCREMENTAL /VERBOSE:INCR`. A name is a
+COMDAT of one of five kinds: code, a string literal's `.rdata`, data, bss,
+and data with a dynamic initializer (the data, and associative to it its
+initializer and a `.CRT$XCU` entry, as `std::num_put<...>::id`). "Alias" is
+turbolib's giver: a weak external (search kind 3, default `__ImageBase`)
+and a plain undefined record of the name; a "synthesized member" defines
+the copy and an absolute anchor its givers refer to. Every kind gave the
+same answers (bss also ran out of the tiny probes' padding where a section
+moved, an artifact of their size).
+
+| Between two links | link.exe 14.52 |
+|---|---|
+| a COMDAT moves from one changed member to another | incremental |
+| a changed member drops its copy, an unchanged member holds one too | **full**: `symbol not defined by modified objects but referenced by non-modified objects` (lib.exe's libraries too) |
+| a changed member gains a copy another holds | incremental |
+| copies folded into a **new** synthesized member (strong to weak) | **full**: `not defined by modified objects ...` and `was previously strong but is now weak` |
+| copies folded into a synthesized member the last link **loaded** (and that changed) | incremental |
+| copies folded into a synthesized member the library held but the last link **didn't load** | **full**: as into a new one |
+| folded copies unfolded (weak to strong) | incremental |
+| one member folds its copy, another member of the library keeps one | **full** |
+| an alias read again; another member, or a second synthesized member, **of its library** defines the name | **full**: `multiple definitions found for X` |
+| an alias read again; another **library**'s member or synthesized member defines it | incremental |
+| an alias read again, its synthesized member the only definition in the library | incremental |
+| a synthesized member read again | incremental |
+| a copy moves to another synthesized member the last link loaded (givers anchored again, still aliases) | incremental |
+| a changed member gains an alias, or loses one | incremental |
+| a synthesized member no longer loaded (no giver refers to it) | incremental |
+| an anchor's (absolute symbol's) value changes | **full**: `found multiply defined symbol` |
+| a member added and loaded; a member no longer loaded and removed | incremental |
+| a loaded member renamed | **full**: `unexpected condition encountered` |
+| a COMDAT's selection changes | **full**: `attributes for COMDAT changed across links` |
+| a COMDAT's size changes | incremental |
+
+So beyond stable names and stamps (and anchors and selections that don't
+change, which turbolib's never do), a compact library relinks
+incrementally only if:
+
+- **C1: one definition per library for every name a member gave up.**
+  Within a library, a name some member keeps as an alias may be defined
+  by its one synthesized member and by nothing else: no other member may
+  keep a copy, and no second synthesized member may hold one. Other
+  libraries don't matter. Otherwise every relink that reads such a member
+  again (an edit of it, or of anything that changes its stamp) is a full
+  link (`multiple definitions found`). The member budget's partial folds
+  break it: a group folds for the members of a chosen set, and the
+  group's other holders keep their copies.
+- **C2: names move only into synthesized members the last link loaded.**
+  A copy may move into a synthesized member that the previous link
+  loaded, and members may stop being loaded, but a synthesized member that
+  is new to the link (new to the library, or there but not loaded) can't
+  take a name over. Under the budget, a set of members chosen anew after
+  an edit is such a member.
+
+Strong to weak and weak to strong, which link.exe names in its messages,
+are accepted whenever C1 and C2 hold: the refusals came with a new
+synthesized member's.
+
+A fixed set of synthesized members ("buckets", a group's by a hash of its
+name) wouldn't meet C2 (a bucket the last link didn't load is new to it),
+and under `--pull=preserve` it can't be: a synthesized member's units must
+be held by every member that refers to its anchor, or a link that loads one
+of them gets copies (and their references, and so maybe more members and
+their initializers) it never had; groups held by different sets of members
+can't share one.
+
+### The LLVM replay, before C1 and C2 (the stamps and names fixed)
+
+`tools/turbolib/incremental/campaign.py` (LLVM at c74b358f44c3, Debug,
+`/Z7`, LLVM's precompiled headers; build A archives with lib.exe, build B
+with `/TURBOLIB:compact` and `pch=` naming Support's, IR's, and
+CodeGen's PCH objects; each step a consecutive `llvm/lib` or
+`llvm/include` commit, both builds compiled at once, then archived and
+linked one at a time on an idle machine, alternately; the ThreadRipper):
+
+| Step (commit) | A: opt | B (compact): opt | B's reason |
+|---|---|---|---|
+| 7 (b0d8cf41) | incremental, 18 modules, 5.1 s | full, 17.9 s | four sets chosen anew (C2), and a member's copy now an alias |
+| 8 (933717ef) | incremental, 66, 13.9 s | full, 22.9 s | C1 (`std::_Find_arg_cast<unsigned char,char>`) |
+| 9 (66cb135f) | incremental, 3, 10.0 s | full, 26.7 s | C1 (a string literal) |
+| 11 (2ae5a023) | incremental, 15, 8.5 s | full, 19.9 s | C1 |
+| 12 (f5257414) | incremental, 3, 9.8 s | full, 27.5 s | C1 |
+| 13 (d5c981bc) | full, 28.6 s: too many modules changed | full, 21.2 s | the same |
+| 14 (038bad33) | full, 36.6 s: `not defined by modified objects` | full, 28.1 s | the same |
+| 15 (76ccb80c) | incremental, 3, 5.1 s | full, 18.4 s | C1 |
+
+(llvm-readobj relinked incrementally in both, but for one C1 in step
+13.) Every one of B's own fallbacks is C1 or C2, not a stamp: on a copy
+of step 13's build, raising only `AsmPrinter.cpp.obj`'s stamp (its bytes
+as they were) gives `multiple definitions found`, while raising a member
+whose aliases' names no other member of its library defines relinks
+incrementally. `decisions.py` (each step's two versions of each library
+compacted again, compared without links): over steps 12 to 16, 54
+libraries, compact is 18.8% smaller than lib.exe's, and every step has
+members breaking C1 (1,025); no strength changes and no C2 there.
 
 ## Decisions
 

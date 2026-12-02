@@ -51,6 +51,10 @@ sys.path.insert(0, os.path.join(HERE, "..", "proof"))
 import proof  # noqa: E402  (vs_env, tool, run_in_job's structures)
 
 PROGRAMS = ("bin/opt.exe", "bin/llvm-readobj.exe")
+# The PCH objects LLVM's libraries share (relative to a build directory).
+PCH_OBJECTS = (r"lib\Support\CMakeFiles\LLVMSupport.dir\cmake_pch.cxx.obj",
+               r"lib\IR\CMakeFiles\LLVMCore.dir\cmake_pch.cxx.obj",
+               r"lib\CodeGen\CMakeFiles\LLVMCodeGen.dir\cmake_pch.cxx.obj")
 BUILDS = ("A", "B")
 
 
@@ -170,8 +174,11 @@ def configure(work, build, env):
             "-DCMAKE_EXE_LINKER_FLAGS_DEBUG=/debug /INCREMENTAL /verbose:incr"]
     if build == "B":
         archiver = os.path.join(p["bin"], "lib.exe")
+        # As a build that archives its PCH objects apart passes them: LLVM's
+        # libraries reuse the PCH objects of Support, IR, and CodeGen.
+        pchs = " ".join(f"/TURBOLIB:pch={os.path.join(p[build], x)}" for x in PCH_OBJECTS)
         args += ["-DCMAKE_AR=" + archiver,
-                 "-DCMAKE_STATIC_LINKER_FLAGS=/machine:x64 /TURBOLIB:compact"]
+                 f"-DCMAKE_STATIC_LINKER_FLAGS=/machine:x64 /TURBOLIB:compact {pchs}"]
     r = subprocess.run(args, env=env)
     if r.returncode:
         raise SystemExit(f"cmake {build}: exit {r.returncode}")

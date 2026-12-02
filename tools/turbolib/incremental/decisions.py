@@ -74,8 +74,7 @@ def symbols(obj):
     if big:
         if len(obj) < 56:
             return {}
-        count = struct.unpack_from("<I", obj, 48)[0]
-        table = struct.unpack_from("<I", obj, 44)[0]
+        table, count = struct.unpack_from("<II", obj, 48)
         record = 20
     else:
         if obj[0:2] == b"\0\0":

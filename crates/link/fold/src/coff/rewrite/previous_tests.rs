@@ -16,11 +16,9 @@ fn entry(name: &str, kind: Kind, hot: bool) -> Entry {
         hash: 0x0123_4567_89AB_CDEF_0011_2233_4455_6677,
         size: 1234,
         hot,
-        index_only: (kind == Kind::Made).then(|| vec![b"__turbolib$anchor$x".to_vec()]),
-        index_defined: vec![b"a".to_vec(), b"bb".to_vec()],
-        names: vec![b"c".to_vec()],
         saved: 77,
-        moved: vec![b"d".to_vec()],
+        index_only: kind == Kind::Made,
+        index_defined: kind == Kind::Input && !hot,
     }
 }
 
@@ -54,7 +52,7 @@ fn a_damaged_state_is_none() {
     longer.push(0);
     assert_eq!(read_state(&object(0x8664, &longer)), None);
     let mut other = write_state(&state);
-    other[16] = 4;
+    other[16] = 5;
     assert_eq!(read_state(&object(0x8664, &other)), None);
 }
 
@@ -333,64 +331,79 @@ fn when_it_folds_afresh() {
 }
 
 /// A synthesized member still loaded (a kept member refers to it) that
-/// holds a name no kept member gave up: folded afresh.
+/// holds a name no kept member gave up: folded afresh. One no kept member
+/// refers to: left out. One without an anchor (the types member): kept.
 #[test]
-fn a_stale_copy_folds_afresh() {
-    let datas = datas();
-    let first = fold(&datas, &NAMES, None, 100);
-    // The state, with a name added to what the synthesized member defines
-    // (as a member whose givers all changed would have).
-    let mut members = files(&first);
-    let (_, data) = members
-        .iter_mut()
-        .find(|(n, _)| n.starts_with("turbolib-state-"))
-        .unwrap();
-    let mut state = read_state(data).unwrap();
-    let synth = state
-        .entries
-        .iter_mut()
-        .find(|e| e.name.starts_with(b"turbolib0-"))
-        .unwrap();
-    synth.names.push(b"?stale@@YAXXZ".to_vec());
-    *data = object(0x8664, &write_state(&state));
-    let previous = archive(&members);
-    let r = fold(&datas, &NAMES, Some(&previous), 100);
-    assert_eq!(incremental(&r).fresh, Some(Fresh::StaleCopies));
+fn which_made_members_stay() {
+    let set = |names: &[&'static [u8]]| -> turbonop_hash::Set<&'static [u8]> {
+        names.iter().copied().collect()
+    };
+    let a: &[u8] = b"__turbolib$anchor$a";
+    let b: &[u8] = b"__turbolib$anchor$b";
+    let defined_a = vec![a.to_vec(), b"x".to_vec(), b"y".to_vec()];
+    let defined_b = vec![b.to_vec(), b"z".to_vec()];
+    let types = vec![b"__@@_PchSym_turbolib_1".to_vec()];
+    let made = [
+        (Some(a), defined_a.as_slice()),
+        (Some(b), defined_b.as_slice()),
+        (None, types.as_slice()),
+    ];
+    // a referred to, x and y given up; b referred to by no kept member.
+    assert_eq!(
+        kept_made(&made, &set(&[a]), &set(&[b"x", b"y"])),
+        Ok(vec![true, false, true])
+    );
+    // y given up by no kept member: stale.
+    assert_eq!(
+        kept_made(&made, &set(&[a]), &set(&[b"x"])),
+        Err(Fresh::StaleCopies)
+    );
 }
 
-/// The state records what each member turbolib made defines, and the
-/// anchors each giver refers to.
+/// What the state no longer records is read back from the members: a
+/// synthesized member's anchor and definitions, a giver's anchors and the
+/// commons it keeps (not its input's), and the index names they give.
 #[test]
-fn the_state_names_definitions_and_anchors() {
+fn folds_read_back_from_the_members() {
     let datas = datas();
     let first = fold(&datas, &NAMES, None, 100);
-    let state = read_state(&first.members.last().unwrap().file()).unwrap();
-    let synth = state
-        .entries
+    let synth = first
+        .members
         .iter()
-        .find(|e| e.name.starts_with(b"turbolib0-"))
+        .find(|m| m.name.starts_with(b"turbolib0-"))
         .unwrap();
-    let anchor = synth
-        .index_only
-        .as_ref()
-        .unwrap()
-        .iter()
-        .find(|n| n.starts_with(ANCHOR_PREFIX))
-        .unwrap();
-    assert!(synth.names.contains(anchor), "it defines its anchor");
-    assert!(synth.names.len() > 1, "and the copies it holds");
-    let givers: Vec<&Entry> = state
-        .entries
-        .iter()
-        .filter(|e| e.kind == Kind::Input && e.names.contains(anchor))
-        .collect();
-    assert!(givers.len() >= 2, "its givers refer to it");
-    for g in givers {
-        assert!(
-            !g.index_defined.is_empty(),
-            "a giver's commons are indexed as definitions"
-        );
+    let (anchor, defined) = made_names(&synth.file());
+    let anchor = anchor.expect("an anchor");
+    assert!(defined.len() > 1, "the copies it holds");
+    assert_eq!(own_index_names(&defined), vec![anchor.clone()]);
+    assert_eq!(synth.index_only.as_deref(), Some(&[anchor.clone()][..]));
+    let mut givers = 0;
+    for (k, name) in NAMES.iter().enumerate() {
+        let m = first
+            .members
+            .iter()
+            .find(|m| &*m.name == name.as_bytes())
+            .unwrap();
+        let g = giver(&m.file(), &datas[k]);
+        if g.anchors.contains(&anchor) {
+            givers += 1;
+            let mut want = m.index_defined.clone();
+            let mut got = g.commons.clone();
+            want.sort();
+            got.sort();
+            assert_eq!(got, want, "{name}: its commons are what the index lists");
+            assert!(!got.is_empty());
+        }
     }
+    assert!(givers >= 2, "its givers refer to it");
+    // And the state is small: no names but the members'.
+    let state = first.members.last().unwrap().file();
+    let names: usize = first.members.iter().map(|m| m.name.len()).sum();
+    assert!(
+        state.len() < 200 + names + 64 * first.members.len(),
+        "{}",
+        state.len()
+    );
 }
 
 /// Under aliases too: a giver's moved names are its aliases' weak

@@ -4470,10 +4470,12 @@ library is missing, unreadable, made without `previous` or by the size
 guard's unfolded path (no state), or with another fingerprint (turbolib's
 build, the settings that shape the output, the PCH files' paths); when two
 inputs share a name; when the hot members have given back more than
-`previous-waste` (half, by default) of the library's saving (what each
-saved when the library was last folded afresh, against what every member
-did: a fresh fold changes fold decisions, which costs every program a
-full link, so the limit is generous); and when a synthesized member that
+`previous-waste` of the library's saving (what each saved when the
+library was last folded afresh, against what every member did; by
+default never: a fresh fold changes fold decisions, which costs every
+program a full link, and on the LLVM replay at 50% `LLVMVectorize`, whose
+saving is in a few members edited often, folded afresh at an edit of
+them); and when a synthesized member that
 kept members still load holds a copy no kept member gave up (all its
 givers changed: the copy may be stale). The state is a member of its
 own, `turbolib-state-<hash of the library's name>.obj`: an object with

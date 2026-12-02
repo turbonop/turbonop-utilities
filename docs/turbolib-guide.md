@@ -91,7 +91,7 @@ for the less conservative modes.
 | `moved-names=commons\|aliases\|copies` | `commons` | how a member that gave up a copy keeps the copy's names: as common symbols (`commons`), which link.exe relinks incrementally (see [Incremental linking](#incremental-linking)); as alias weak externals (`aliases`, the form before commons), whose members' relinks are full links unless the first definer of each name keeps its copy, so less folds; or as one-byte `LARGEST` copies (`copies`, for measurement: with copies that differ, link.exe can keep another copy than with lib.exe's library) |
 | `max-commons=<n>\|none` | `none` | at most `n` copies of a group move (the rest stay where they are): each copy that moves leaves commons in its member, and link.exe's incremental relink of a member takes time in proportion to how many members of the program hold each of its commons. Gives up much of the saving for little time (see turbolib.md); `previous` is the better answer |
 | `previous`, `previous=<path>` | off | fold from the library folded before, so that link.exe relinks against the new one incrementally: the members whose inputs didn't change keep their bytes, the ones that changed are written unfolded (see [Incremental linking](#incremental-linking)). Alone, the previous library is the output itself (`/OUT`, read before it is replaced), so one option in the flags every library gets does it for all of them; a path is quoted as `pch=`'s is. Without it, turbolib never reads the output |
-| `previous-waste=<percent>` | `50` | with `previous`, fold afresh once the members written unfolded have given back this share of the library's saving (what they saved when it was last folded afresh, against what every member did) |
+| `previous-waste=<percent>` | `100` (never) | with `previous`, fold afresh once the members written unfolded have given back more than this share of the library's saving (what they saved when it was last folded afresh, against what every member did). A fresh fold makes the next link of every program a full one, so the default never does it for size alone |
 | `pch=<path>` | none | an object, or a library of objects, holding PCH objects (`/Yc`) the library's `/Yu` members use but the library doesn't hold; repeatable. See [PCH objects in another library](#pch-objects-in-another-library) |
 | `size-guard=on\|off` | `on` | after folding, if the folded library wouldn't be smaller than the unfolded one, write the unfolded one (`lib.exe`'s library) instead. Nothing is printed (`stats` says so), and it isn't a failure, under `strict` too. `off` writes the folded library whatever its size. COFF and ELF; off by default for Mach-O, and on there under `compact`. The `ar`, `llvm-ar`, and `libtool` personalities take `--size-guard=` too, on the command line or in `TURBOLIB_OPTIONS` |
 | `verify=full\|links\|off` | `full` | after folding, check the written library against the unfolded one (`turbolib verify`'s checks, in the same process); if the check fails, write the unfolded library instead. `full` (also spelled `on`, or `verify` alone) is every check; `links` is lighter and proves less (see [Checking a library](#checking-a-library)); `off` checks nothing |
@@ -399,11 +399,11 @@ byte, and the members turbolib made stay as they were. A member whose
 object changed is written unfolded, with its own copies of the functions
 and data it shares with others. link.exe then reads again only the
 members that changed, and reads them without a full link. Each member
-written unfolded costs a little size until the library is folded afresh,
-which turbolib does by itself once such members have given back half of
-the library's saving (`previous-waste`), or when the previous library is
-missing or was made with other options; that relink is then a full one,
-as after a fresh build.
+written unfolded costs a little size until the library is folded afresh:
+when the previous library is missing (a clean build) or was made with
+other options, or, if you set `previous-waste`, once such members have
+given back that share of the library's saving. That relink is then a full
+one, as after a fresh build.
 
 Without `previous`, compact libraries still link incrementally when
 nothing they fold changes, but any edit can change what folds where, and

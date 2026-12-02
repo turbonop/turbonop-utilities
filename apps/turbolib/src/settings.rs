@@ -43,7 +43,7 @@
 //! (Buck2) sees the file only if it is there, on the command line or in
 //! a response file made from them, not in `TURBOLIB_OPTIONS`.
 //! | `previous` | no value (the output's own path), or a path: the library this one was folded into before, folded from incrementally (COFF's; see below) |
-//! | `previous-waste` | a percentage (default 50): the share of the library's saving the members written unfolded may give back before `previous` folds afresh |
+//! | `previous-waste` | a percentage (default 100: never): the share of the library's saving the members written unfolded may give back before `previous` folds afresh |
 //! | `sections` | `<pattern>:<kind>[,<pattern>:<kind>...]`: what sections turbolib has no rule for hold (`data`, `initializers`; a pattern is a name, or its start and `*`), so that their members fold; given again, adds to the list; `none` empties it (see `turbonop_fold::sections`) |
 //!
 //! **`previous`** (or **`previous=<path>`**) folds incrementally, for builds that link
@@ -238,12 +238,15 @@ pub enum Previous {
     Path(String),
 }
 
-/// `previous-waste`'s default: the library is folded afresh once the
-/// members written unfolded since the last fresh fold have given back half
-/// of its saving (what they saved then, against what every member did). A
-/// fresh fold changes fold decisions, which costs every program linking
-/// the library a full link; an unfolded member costs only size.
-pub const PREVIOUS_WASTE: u32 = 50;
+/// `previous-waste`'s default: never by waste. A fresh fold changes fold
+/// decisions, which costs every program linking the library a full link,
+/// while an unfolded member costs only size; and a library whose saving
+/// is in a few members that are edited often (LLVM's `LLVMVectorize`:
+/// `LoopVectorize.cpp`, the `VPlan` files) would pass any lower limit at
+/// each of their edits, and link in full every time (measured on the LLVM
+/// replay at 50%). It is still folded afresh when its previous library is
+/// missing or made otherwise, or a copy may be stale.
+pub const PREVIOUS_WASTE: u32 = 100;
 
 /// The member budget `compact` implies for COFF (see
 /// [`Settings::compact_for`]): `max-members=auto`, its default rule

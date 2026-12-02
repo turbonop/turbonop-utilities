@@ -264,6 +264,10 @@ fn own_index_names(defined: &[Vec<u8>]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// A member turbolib made, as [`kept_made`] reads it: its anchor (if it
+/// is a synthesized member) and the names it defines.
+type MadeView<'m> = (Option<&'m [u8]>, &'m [Vec<u8>]);
+
 /// Which members turbolib made stay: each that a kept member still refers
 /// to by anchor (the others are left out: nothing would load them), as
 /// long as every name it defines but its anchor is one a kept member gave
@@ -271,7 +275,7 @@ fn own_index_names(defined: &[Vec<u8>]) -> Vec<Vec<u8>> {
 /// folded afresh. A member without an anchor (the precompiled-types
 /// member) stays.
 fn kept_made(
-    made: &[(Option<&[u8]>, &[Vec<u8>])],
+    made: &[MadeView<'_>],
     anchors: &turbonop_hash::Set<&[u8]>,
     moved: &turbonop_hash::Set<&[u8]>,
 ) -> Result<Vec<bool>, Fresh> {
@@ -410,7 +414,7 @@ pub(super) fn reuse<'a>(
         anchors.extend(g.anchors.iter().map(Vec::as_slice));
         moved.extend(g.moved.iter().map(Vec::as_slice));
     }
-    let views: Vec<(Option<&[u8]>, &[Vec<u8>])> = made
+    let views: Vec<MadeView<'_>> = made
         .iter()
         .map(|(a, d)| (a.as_deref(), d.as_slice()))
         .collect();

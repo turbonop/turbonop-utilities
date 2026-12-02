@@ -2452,6 +2452,10 @@ fn strip<'a>(
         // the index names for it (95 more in llvm-nm), while after the alias
         // it loads nothing.
         let debug_alias = std::env::var("TURBOLIB_DEBUG_ALIAS").unwrap_or_default();
+        if debug_alias == "undefined" {
+            // (The name a plain undefined external, no alias.)
+            continue;
+        }
         let s = &object.symbols[id.index()];
         let kind = if debug_alias == "untyped" { 0 } else { s.kind };
         let plain = Symbol::new(

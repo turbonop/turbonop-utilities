@@ -251,6 +251,14 @@ def ninja_log_since(build_dir, offset):
     return entries
 
 
+def archiver_hash(work):
+    """The first 16 hex digits of the SHA-256 of B's archiver (turbolib as
+    lib.exe), so that a stale build of it shows in the records."""
+    import hashlib
+    with open(os.path.join(work_paths(work)["bin"], "lib.exe"), "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()[:16]
+
+
 def file_size(path):
     return os.path.getsize(path) if os.path.exists(path) else 0
 
@@ -479,6 +487,7 @@ def run_step(work, label, apply, env):
                       "library_ms": per_library, "load_before": load,
                       "previous": previous_lines(r["output"]),
                       "sizes": {x: file_size(os.path.join(p[b], x)) for x in libraries[b]},
+                      "archiver": archiver_hash(work) if b == "B" else None,
                       **{k: v for k, v in r.items() if k != "output"}})
         lap("bookkeeping")
 

@@ -528,3 +528,12 @@ fn moved_names_are_commons_unless_named() {
     let s = read("--moved-names=copies", &["compact"], Format::Coff);
     assert_eq!(s.moved_names, turbonop_fold::MovedNames::Copies);
 }
+
+/// `previous` never folds afresh for waste unless asked (a fresh fold
+/// costs every program a full link), and folds afresh past 30% of the
+/// members changed.
+#[test]
+fn previous_defaults() {
+    let s = Settings::default();
+    assert_eq!((s.previous_waste, s.previous_changes), (100, 30));
+}

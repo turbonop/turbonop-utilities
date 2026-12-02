@@ -449,3 +449,26 @@ fn many_changed_folds_afresh() {
     );
     assert_eq!(incremental(&rewrite(&i, with(50))).fresh, None);
 }
+
+/// At a waste limit of 100%, every member hot (all the saving given back)
+/// still keeps the previous library's decisions: a fresh fold would turn
+/// their own copies back into commons, which link.exe refuses for a member
+/// it reads again ("previously initialized and is now common": the LLVM
+/// replay's steps 161 and 162, run with a 50% limit). Past 99%, folded
+/// afresh.
+#[test]
+fn every_member_hot_isnt_waste_at_100() {
+    let datas = datas();
+    let first = fold(&datas, &NAMES, None, 100);
+    let previous = written(&first);
+    let mut edited = datas.clone();
+    for d in &mut edited {
+        d[4] ^= 1;
+    }
+    let r = fold(&edited, &NAMES, Some(&previous), 100);
+    let i = incremental(&r);
+    assert_eq!(i.fresh, None, "{i:?}");
+    assert!(i.saving > 0 && i.given_back == i.saving, "{i:?}");
+    let r = fold(&edited, &NAMES, Some(&previous), 99);
+    assert_eq!(incremental(&r).fresh, Some(Fresh::Waste));
+}

@@ -1628,6 +1628,12 @@ impl<'a> Decider<'_, '_, 'a> {
     /// One group of copies: by identity, or (`by_name`) by name under
     /// select-any.
     fn group(&mut self, c: &[(usize, usize)], by_name: bool) {
+        // (A debugging aid, to bisect what folds: see `fold_filter`.)
+        if let Some((mask, value)) = fold_filter()
+            && self.unit(c[0]).identity & mask != value
+        {
+            return;
+        }
         // The copies that can move; the first of them survives. A copy that
         // can't stays where it is.
         let movable: Vec<(usize, usize)> = c
@@ -3262,3 +3268,18 @@ mod sections_tests;
 #[cfg(test)]
 #[path = "rewrite_tests.rs"]
 mod tests;
+
+/// `TURBOLIB_FOLD_FILTER=mask:value` (hex), read once: a debugging aid
+/// that folds only the groups whose first copy's identity has
+/// `identity & mask == value`, to bisect which folds a problem comes of.
+fn fold_filter() -> Option<(u128, u128)> {
+    static FILTER: std::sync::OnceLock<Option<(u128, u128)>> = std::sync::OnceLock::new();
+    *FILTER.get_or_init(|| {
+        let text = std::env::var("TURBOLIB_FOLD_FILTER").ok()?;
+        let (mask, value) = text.split_once(':')?;
+        Some((
+            u128::from_str_radix(mask, 16).ok()?,
+            u128::from_str_radix(value, 16).ok()?,
+        ))
+    })
+}

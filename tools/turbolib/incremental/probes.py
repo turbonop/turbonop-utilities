@@ -45,6 +45,8 @@ COMDAT = 0x00001000
 INFO = 0x00000A00  # LNK_INFO | LNK_REMOVE (.drectve)
 
 EXTERNAL, STATIC, WEAK = 2, 3, 105
+# Write big-obj objects (/bigobj, as LLVM's), not regular ones (--bigobj).
+BIGOBJ = False
 ANY, LARGEST, ASSOCIATIVE = 2, 6, 5
 REL32, ADDR64 = 4, 1
 
@@ -75,9 +77,11 @@ class Obj:
             if s[0] == name and s[2] != 0 and s[4] != WEAK:
                 return i
             i += 1 + len(s[5])
+        # (Not the weak record: a giver's relocations name its plain
+        # undefined record.)
         i = 0
         for s in self.symbols:
-            if s[0] == name:
+            if s[0] == name and s[4] != WEAK:
                 return i
             i += 1 + len(s[5])
         return self.undefined(name)
@@ -142,7 +146,8 @@ class Obj:
             return struct.pack("<II", 0, off)
 
         n = len(self.sections)
-        at = 20 + 40 * n
+        big = BIGOBJ
+        at = (56 if big else 20) + 40 * n
         headers, body = bytearray(), bytearray()
         for name, characteristics, data, relocations in self.sections:
             if isinstance(data, int):
@@ -161,16 +166,27 @@ class Obj:
         table = bytearray()
         count = 0
         for name, value, section, type_, klass, aux in self.symbols:
-            if section < 0:
-                section &= 0xFFFF
-            table.extend(put_name(name) + struct.pack("<IHHBB", value, section, type_, klass,
-                                                      len(aux)))
+            if big:
+                if section == 0xFFFF:
+                    section = -1
+                table.extend(put_name(name) + struct.pack("<IiHBB", value, section, type_, klass,
+                                                          len(aux)))
+            else:
+                if section < 0:
+                    section &= 0xFFFF
+                table.extend(put_name(name) + struct.pack("<IHHBB", value, section, type_,
+                                                          klass, len(aux)))
             count += 1
             for a in aux:
-                table.extend(a.ljust(18, b"\0"))
+                table.extend(a.ljust(20 if big else 18, b"\0"))
                 count += 1
         struct.pack_into("<I", strings, 0, len(strings))
-        header = struct.pack("<HHIIIHH", 0x8664, n, self.stamp, table_at, count, 0, 0)
+        if big:
+            class_id = bytes.fromhex("c7a1bad1eebaa94baf20faf66aa4dcb8")
+            header = struct.pack("<HHHHI", 0, 0xFFFF, 2, 0x8664, self.stamp) + class_id + \
+                struct.pack("<IIIIIII", 0, 0, 0, 0, n, table_at, count)
+        else:
+            header = struct.pack("<HHIIIHH", 0x8664, n, self.stamp, table_at, count, 0, 0)
         return bytes(header + headers + body + table + strings)
 
 
@@ -195,10 +211,12 @@ def main_obj(code_refs, data_refs, stamp=1):
 
 
 def member(stamp, kind, strong=(), aliases=(), refs=(), absolutes=(), own=None,
-           selection=ANY, extra=b""):
+           selection=ANY, extra=b"", uses=()):
     """A library member: COMDAT definitions (`strong`), turbolib's aliases,
     undefined references, absolute symbols, and a non-COMDAT function of
-    its own (`own`) that main calls, so that a link loads it."""
+    its own (`own`) that main calls, so that a link loads it, and that
+    refers to `uses` (through their last records: a giver's plain
+    undefined one)."""
     o = Obj(stamp)
     for name in strong:
         o.comdat(kind, name, selection=selection, extra=extra)
@@ -209,7 +227,13 @@ def member(stamp, kind, strong=(), aliases=(), refs=(), absolutes=(), own=None,
     for name, value in absolutes:
         o.absolute(name, value)
     if own:
-        n = o.section(b".text", CODE, b"\x31\xC0\xC3")
+        text = bytearray()
+        relocations = []
+        for name in uses:
+            relocations.append((len(text) + 3, name, REL32))
+            text.extend(b"\x48\x8D\x05\0\0\0\0")
+        text.extend(b"\x31\xC0\xC3")
+        n = o.section(b".text", CODE, bytes(text), relocations=relocations)
         o.symbol(own, 0, n, EXTERNAL, 0x20)
     return o
 
@@ -374,6 +398,123 @@ def probes(kind):
         {"libs": {"l.lib": [("p.obj", mem(12, aliases=[X], refs=[A], own=P)), k_alone,
                             partial[3]],
                   "o.lib": [("q.obj", mem(20, strong=[X], own=Q))]}, "main": m})
+    # 8b. The same, the other library searched first (its copy is the one
+    # the link keeps).
+    out["alias read again, a library searched before keeps the copy taken"] = (
+        {"libs": {"o.lib": [("q.obj", mem(20, strong=[X], own=Q))],
+                  "l.lib": [partial[0], k_alone, partial[3]]}, "main": m},
+        {"libs": {"o.lib": [("q.obj", mem(20, strong=[X], own=Q))],
+                  "l.lib": [("p.obj", mem(12, aliases=[X], refs=[A], own=P)), k_alone,
+                            partial[3]]}, "main": m})
+    # 8c. Copies kept in two libraries searched first, and the giver's code
+    # refers to the name (through its plain undefined record, as
+    # turbolib's givers' relocations do).
+    out["alias read again, its code uses it, two libraries before keep copies"] = (
+        {"libs": {"o.lib": [("q.obj", mem(20, strong=[X], own=Q))],
+                  "o2.lib": [("k.obj", mem(30, strong=[X], own=K))],
+                  "l.lib": [("p.obj", mem(11, aliases=[X], refs=[A], own=P, uses=[X])),
+                            partial[3]]}, "main": m},
+        {"libs": {"o.lib": [("q.obj", mem(20, strong=[X], own=Q))],
+                  "o2.lib": [("k.obj", mem(30, strong=[X], own=K))],
+                  "l.lib": [("p.obj", mem(12, aliases=[X], refs=[A], own=P, uses=[X])),
+                            partial[3]]}, "main": m})
+    # 8d. The same, one library before.
+    out["alias read again, its code uses it, a library before keeps a copy"] = (
+        {"libs": {"o.lib": [("q.obj", mem(20, strong=[X], own=Q))],
+                  "l.lib": [("p.obj", mem(11, aliases=[X], refs=[A], own=P, uses=[X])),
+                            k_alone, partial[3]]}, "main": m},
+        {"libs": {"o.lib": [("q.obj", mem(20, strong=[X], own=Q))],
+                  "l.lib": [("p.obj", mem(12, aliases=[X], refs=[A], own=P, uses=[X])),
+                            k_alone, partial[3]]}, "main": m})
+    # 8e. The giver's code uses it, nothing else defines it.
+    out["alias read again, its code uses it, every copy folded"] = (
+        {"libs": {"l.lib": [("p.obj", mem(11, aliases=[X], refs=[A], own=P, uses=[X])),
+                            folded[1], k_alone, folded[3]]}, "main": m},
+        {"libs": {"l.lib": [("p.obj", mem(12, aliases=[X], refs=[A], own=P, uses=[X])),
+                            folded[1], k_alone, folded[3]]}, "main": m})
+    # 8f. A copy read again (its member's stamp changes) while a member of
+    # another library holds an alias of the name; each order.
+    for first, label in ((True, "searched before"), (False, "searched after")):
+        before = {"o.lib": [("q.obj", mem(20, strong=[X], own=Q, uses=[X]))],
+                  "l.lib": [("p.obj", mem(11, aliases=[X], refs=[A], own=P, uses=[X])),
+                            k_alone, partial[3]]}
+        after = {"o.lib": [("q.obj", mem(21, strong=[X], own=Q, uses=[X]))],
+                 "l.lib": before["l.lib"]}
+        order = ["o.lib", "l.lib"] if first else ["l.lib", "o.lib"]
+        out[f"a copy read again, an alias in another library, the copy's library {label}"] = (
+            {"libs": {k: before[k] for k in order}, "main": m},
+            {"libs": {k: after[k] for k in order}, "main": m})
+    # 8g. Several libraries, each with an alias of X and a synthesized
+    # member defining it, and a library with a plain copy; one member read
+    # again: the plain copy, or an alias.
+    def lib_with_alias(i, stamp):
+        anchor = f"__turbolib$anchor$probe{i}".encode()
+        own = f"own_l{i}".encode()
+        return [(f"p{i}.obj", mem(stamp, aliases=[X], refs=[anchor], own=own, uses=[X])),
+                (f"s{i}.obj", mem(70 + i, strong=[X], absolutes=[(anchor, 0)]))]
+    m_many = refs_main(kind, [b"own_l1", b"own_l2", b"own_l3"])
+    for count in (2, 3):
+        for reread in ("copy", "alias"):
+            plain_p = ("pp.obj", mem(5, own=P))
+            before = {"o.lib": [("q.obj", mem(20, strong=[X], own=Q, uses=[X])), k_alone,
+                                plain_p]}
+            after = {"o.lib": [("q.obj", mem(21 if reread == "copy" else 20, strong=[X], own=Q,
+                                             uses=[X])), k_alone, plain_p]}
+            for i in range(1, count + 1):
+                before[f"l{i}.lib"] = lib_with_alias(i, 10 * i)
+                after[f"l{i}.lib"] = lib_with_alias(i, 10 * i + (1 if reread == "alias" and i == 1
+                                                                 else 0))
+            if count == 2:
+                before["l3.lib"] = [("p3.obj", mem(33, own=b"own_l3"))]
+                after["l3.lib"] = before["l3.lib"]
+            out[f"{count} libraries with an alias and a synthesized member, a {reread} read again"] = (
+                {"libs": before, "main": m_many}, {"libs": after, "main": m_many})
+    # 8h. At scale: a library of many givers of X and its synthesized
+    # member, another library of many copies; one giver read again.
+    for givers, copies in ((42, 20), (42, 0), (2, 20)):
+        own_g = [f"own_g{i}".encode() for i in range(givers)]
+        own_c = [f"own_c{i}".encode() for i in range(copies)]
+        m_scale = refs_main(kind, own_g + own_c)
+        lib_g = [(f"g{i}.obj", mem(200 + i, aliases=[X], refs=[A], own=own_g[i]))
+                 for i in range(givers)] + [partial[3]]
+        lib_c = [(f"c{i}.obj", mem(400 + i, strong=[X], own=own_c[i])) for i in range(copies)]
+        before = {"g.lib": lib_g, "o.lib": [k_alone, ("pp.obj", mem(5, own=P)),
+                                            ("qq.obj", mem(6, own=Q))] + lib_c}
+        after = {"g.lib": [(f"g0.obj", mem(299, aliases=[X], refs=[A], own=own_g[0]))]
+                 + lib_g[1:], "o.lib": before["o.lib"]}
+        out[f"at scale, {givers} givers, {copies} copies in another library, a giver read again"] = (
+            {"libs": before, "main": m_scale}, {"libs": after, "main": m_scale})
+    # 8i. main.obj (an object on the command line, not a library member)
+    # holds a copy too; a giver read again.
+    m_with = main_obj([P, Q, K] + FILLER + ([X] if kind == "code" else []),
+                      [] if kind == "code" else [X])
+    m_with.comdat(kind, X)
+    out["alias read again, an object on the command line holds a copy"] = (
+        {"libs": {"l.lib": folded}, "main": m_with},
+        {"libs": {"l.lib": [("p.obj", mem(12, aliases=[X], refs=[A], own=P))] + folded[1:]},
+         "main": m_with})
+    # 8j. Copies in many libraries, each its own; a giver read again.
+    for libraries in (5, 40):
+        own_c = [f"own_c{i}".encode() for i in range(libraries)]
+        m_many = refs_main(kind, own_c)
+        before = {f"c{i}.lib": [(f"c{i}.obj", mem(400 + i, strong=[X], own=own_c[i]))]
+                  for i in range(libraries)}
+        before["l.lib"] = folded
+        after = dict(before)
+        after["l.lib"] = [("p.obj", mem(12, aliases=[X], refs=[A], own=P))] + folded[1:]
+        out[f"alias read again, copies in {libraries} libraries"] = (
+            {"libs": before, "main": m_many}, {"libs": after, "main": m_many})
+    # 8k. One giver of many names (as a big object of LLVM's gives
+    # thousands), each also copied in another library.
+    for count in (100, 3000):
+        many = [f"probe_X{i}".encode() for i in range(count)]
+        m_n = main_obj([P, Q, K] + FILLER, [])
+        giver = lambda stamp: ("p.obj", member(stamp, kind, aliases=many, refs=[A], own=P))
+        synth = ("s.obj", member(40, kind, strong=many, absolutes=[(A, 0)]))
+        other = ("q.obj", member(20, kind, strong=many, own=Q))
+        out[f"alias read again, {count} names aliased, copies in another library"] = (
+            {"libs": {"o.lib": [other, k_alone], "l.lib": [giver(10), synth]}, "main": m_n},
+            {"libs": {"o.lib": [other, k_alone], "l.lib": [giver(11), synth]}, "main": m_n})
     # 9. Folded completely, an alias read again.
     out["alias read again, every copy folded"] = (
         {"libs": {"l.lib": folded}, "main": m},
@@ -502,7 +643,10 @@ def main():
     ap.add_argument("--only", nargs="*")
     ap.add_argument("--kinds", nargs="+", default=list(KINDS))
     ap.add_argument("--json")
+    ap.add_argument("--bigobj", action="store_true")
     a = ap.parse_args()
+    global BIGOBJ
+    BIGOBJ = a.bigobj
     env = fixture.vs_env(fixture.vs_path(), "amd64")
     rows = []
     for kind in a.kinds:

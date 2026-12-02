@@ -1,4 +1,4 @@
-//! The opcode-table types. `build.rs` compiles `tables/*.txt` into static
+//! The opcode-table types. `tools/isa-gen` compiles `tables/*.txt` into static
 //! arrays of these.
 
 /// Where an operand comes from.
@@ -143,7 +143,7 @@ pub(crate) struct OpSpec {
     pub size: Size,
     /// The memory size, for operands that can be memory.
     pub msize: Size,
-    /// For `Loc::Fixed`: the register, as `RegClass as u16` << 8 | index.
+    /// For `Loc::Fixed`: the register, as `RegisterClass as u16` << 8 | index.
     pub fixed: u16,
 }
 
@@ -344,7 +344,7 @@ pub(crate) struct AccessSpec {
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImpKind {
-    /// Register `b` of class `a` (`RegClass as u8`).
+    /// Register `b` of class `a` (`RegisterClass as u8`).
     Reg,
     /// General-purpose register `a`, of the operand size.
     GprOs,

@@ -213,8 +213,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ============================================================================
-hexcavator, turbonop-arm64, turbonop-demangle, turbonop-dwarf, turbonop-elf,
-turbonop-loongarch, turbonop-mips, turbonop-powerpc, turbonop-riscv,
+hexcavator, turbonop-archive, turbonop-arm64, turbonop-bitcode,
+turbonop-coff, turbonop-coff-object, turbonop-core, turbonop-demangle,
+turbonop-dwarf, turbonop-elf, turbonop-elf-object, turbonop-llvm-ir,
+turbonop-loongarch, turbonop-macho, turbonop-macho-image,
+turbonop-macho-object, turbonop-mips, turbonop-powerpc, turbonop-riscv,
 turbonop-x86: derived in part from the LLVM Project (Apache-2.0 WITH
 LLVM-exception)
 ============================================================================

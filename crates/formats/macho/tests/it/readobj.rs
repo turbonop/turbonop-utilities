@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use turbonop_macho::consts::*;
+use turbonop_macho::{LoadCommandType, nlist, vm_protection};
 use turbonop_macho::{MachO, fat_archs};
 
 fn testdata(name: &str) -> PathBuf {
@@ -97,9 +97,9 @@ fn get<'b>(b: &'b Block, k: &str) -> &'b str {
 
 fn prot(v: &str) -> u32 {
     let b = v.as_bytes();
-    u32::from(b[0] == b'r') * VM_PROT_READ
-        + u32::from(b[1] == b'w') * VM_PROT_WRITE
-        + u32::from(b[2] == b'x') * VM_PROT_EXECUTE
+    u32::from(b[0] == b'r') * vm_protection::VM_PROT_READ
+        + u32::from(b[1] == b'w') * vm_protection::VM_PROT_WRITE
+        + u32::from(b[2] == b'x') * vm_protection::VM_PROT_EXECUTE
 }
 
 fn check(file: &str) {
@@ -109,8 +109,8 @@ fn check(file: &str) {
     let m = MachO::parse(&data).unwrap();
     let h = m.header();
     let hd = &dump["MachHeader"][0];
-    assert_eq!(u64::from(h.cputype), num(get(hd, "CpuType")), "{file}");
-    assert_eq!(u64::from(h.filetype), num(get(hd, "FileType")), "{file}");
+    assert_eq!(u64::from(h.cputype.0), num(get(hd, "CpuType")), "{file}");
+    assert_eq!(u64::from(h.filetype.0), num(get(hd, "FileType")), "{file}");
     assert_eq!(
         u64::from(h.ncmds),
         num(get(hd, "NumOfLoadCommands")),
@@ -166,7 +166,7 @@ fn check(file: &str) {
             "{ctx}"
         );
         assert_eq!(u64::from(s.nreloc), num(get(b, "RelocationCount")), "{ctx}");
-        assert_eq!(u64::from(s.kind()), num(get(b, "Type")), "{ctx}");
+        assert_eq!(u64::from(s.kind().0), num(get(b, "Type")), "{ctx}");
         // readobj shows the attribute bits shifted down past the type.
         assert_eq!(u64::from(s.flags >> 8), num(get(b, "Attributes")), "{ctx}");
         assert_eq!(u64::from(s.reserved1), num(get(b, "Reserved1")), "{ctx}");
@@ -190,13 +190,17 @@ fn check(file: &str) {
         let ty = if s.is_stab() {
             s.n_type
         } else {
-            s.n_type & (N_TYPE | 0xE0)
+            s.n_type & (nlist::N_TYPE | 0xE0)
         };
         assert_eq!(u64::from(ty), num(get(b, "Type")), "{ctx}");
         if !s.is_stab() {
-            assert_eq!(s.n_type & N_EXT != 0, b.contains_key("Extern"), "{ctx}");
             assert_eq!(
-                s.n_type & N_PEXT != 0,
+                s.n_type & nlist::N_EXT != 0,
+                b.contains_key("Extern"),
+                "{ctx}"
+            );
+            assert_eq!(
+                s.n_type & nlist::N_PEXT != 0,
                 b.contains_key("PrivateExtern"),
                 "{ctx}"
             );
@@ -270,21 +274,24 @@ fn load_commands_match_llvm_objdump() {
             theirs.push((cmd, size));
         }
     }
-    let names: HashMap<u32, &str> = [
-        (LC_SEGMENT_64, "LC_SEGMENT_64"),
-        (LC_SYMTAB, "LC_SYMTAB"),
-        (LC_DYSYMTAB, "LC_DYSYMTAB"),
-        (LC_LOAD_DYLINKER, "LC_LOAD_DYLINKER"),
-        (LC_UUID, "LC_UUID"),
-        (LC_BUILD_VERSION, "LC_BUILD_VERSION"),
-        (LC_MAIN, "LC_MAIN"),
-        (LC_FUNCTION_STARTS, "LC_FUNCTION_STARTS"),
-        (LC_DATA_IN_CODE, "LC_DATA_IN_CODE"),
-        (LC_CODE_SIGNATURE, "LC_CODE_SIGNATURE"),
-        (LC_DYLD_CHAINED_FIXUPS, "LC_DYLD_CHAINED_FIXUPS"),
-        (LC_DYLD_EXPORTS_TRIE, "LC_DYLD_EXPORTS_TRIE"),
-        (LC_SOURCE_VERSION, "LC_SOURCE_VERSION"),
-        (LC_DYLD_INFO_ONLY, "LC_DYLD_INFO_ONLY"),
+    let names: HashMap<LoadCommandType, &str> = [
+        (LoadCommandType::SEGMENT_64, "LC_SEGMENT_64"),
+        (LoadCommandType::SYMTAB, "LC_SYMTAB"),
+        (LoadCommandType::DYSYMTAB, "LC_DYSYMTAB"),
+        (LoadCommandType::LOAD_DYLINKER, "LC_LOAD_DYLINKER"),
+        (LoadCommandType::UUID, "LC_UUID"),
+        (LoadCommandType::BUILD_VERSION, "LC_BUILD_VERSION"),
+        (LoadCommandType::MAIN, "LC_MAIN"),
+        (LoadCommandType::FUNCTION_STARTS, "LC_FUNCTION_STARTS"),
+        (LoadCommandType::DATA_IN_CODE, "LC_DATA_IN_CODE"),
+        (LoadCommandType::CODE_SIGNATURE, "LC_CODE_SIGNATURE"),
+        (
+            LoadCommandType::DYLD_CHAINED_FIXUPS,
+            "LC_DYLD_CHAINED_FIXUPS",
+        ),
+        (LoadCommandType::DYLD_EXPORTS_TRIE, "LC_DYLD_EXPORTS_TRIE"),
+        (LoadCommandType::SOURCE_VERSION, "LC_SOURCE_VERSION"),
+        (LoadCommandType::DYLD_INFO_ONLY, "LC_DYLD_INFO_ONLY"),
     ]
     .into_iter()
     .collect();
@@ -293,9 +300,10 @@ fn load_commands_match_llvm_objdump() {
         .iter()
         .map(|c| {
             (
-                names
-                    .get(&c.cmd)
-                    .map_or_else(|| format!("{:#x}", c.cmd), std::string::ToString::to_string),
+                names.get(&c.cmd).map_or_else(
+                    || format!("{:#x}", c.cmd.0),
+                    std::string::ToString::to_string,
+                ),
                 c.size,
             )
         })
@@ -305,19 +313,19 @@ fn load_commands_match_llvm_objdump() {
     // Every link-edit table lies within __LINKEDIT.
     let le = m
         .segments()
-        .into_iter()
+        .iter()
         .find(|s| s.name == b"__LINKEDIT")
         .unwrap();
     for c in m.load_commands() {
         if let Some((off, size)) = matches!(
             c.cmd,
-            LC_FUNCTION_STARTS
-                | LC_DATA_IN_CODE
-                | LC_CODE_SIGNATURE
-                | LC_DYLD_CHAINED_FIXUPS
-                | LC_DYLD_EXPORTS_TRIE
+            LoadCommandType::FUNCTION_STARTS
+                | LoadCommandType::DATA_IN_CODE
+                | LoadCommandType::CODE_SIGNATURE
+                | LoadCommandType::DYLD_CHAINED_FIXUPS
+                | LoadCommandType::DYLD_EXPORTS_TRIE
         )
-        .then(|| m.linkedit_data(&c))
+        .then(|| m.linkedit_data(c))
         .flatten()
         {
             assert!(
@@ -348,7 +356,7 @@ fn universal_headers_match_llvm_objdump() {
     );
     let names: Vec<String> = archs
         .iter()
-        .map(|a| turbonop_macho::arch_name(a.cputype, a.cpusubtype))
+        .map(|a| a.cputype.arch_name(a.cpusubtype))
         .collect();
     assert_eq!(names, ["x86_64", "arm64"]);
     // Each slice is the thin file.

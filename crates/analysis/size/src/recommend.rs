@@ -42,6 +42,8 @@
 
 use crate::findings::DuplicateData;
 use crate::xref::{Kept, Xref};
+use turbonop_elf::SectionType;
+use turbonop_image::ImageView;
 
 /// One recommendation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,12 +88,12 @@ impl Toolchain {
     /// carries MinGW's marks (DWARF sections, a COFF symbol table); wasm-ld
     /// for WebAssembly; else GCC's and Clang's.
     pub fn of(
-        image: &turbonop_image::Image<'_>,
+        image: &turbonop_image::AnyImage<'_>,
         debug: Option<&turbonop_debuginfo::DebugInfo<'_>>,
     ) -> Self {
         if let Some(m) = image.macho() {
             if m.linker()
-                .is_some_and(|t| t.tool == turbonop_macho::consts::TOOL_LD)
+                .is_some_and(|t| t.tool == turbonop_macho::Tool::LD)
             {
                 Toolchain::AppleLd
             } else {
@@ -99,7 +101,7 @@ impl Toolchain {
             }
         } else if image.wasm().is_some() {
             Toolchain::Wasm
-        } else if let Some(pe) = image.pe() {
+        } else if let Some(pe) = image.coff() {
             let gnu = match debug {
                 Some(d) => d.pdb().is_none(),
                 None => {
@@ -242,7 +244,7 @@ impl Link {
     /// `-O0` or `-O1`: it's taken to have, unless every object whose
     /// options are recorded was compiled so (`compiled`).
     pub fn evidence(
-        image: &turbonop_image::Image<'_>,
+        image: &turbonop_image::AnyImage<'_>,
         debug: &turbonop_debuginfo::DebugInfo<'_>,
         compiled: &crate::compiled::Compiled,
     ) -> Link {
@@ -308,14 +310,14 @@ impl Link {
 
 /// Whether a Mach-O image's symbol table has functions of different names
 /// at one address (ICF folded them).
-fn macho_folded(image: &turbonop_image::Image<'_>) -> bool {
+fn macho_folded(image: &turbonop_image::AnyImage<'_>) -> bool {
     use turbonop_image::{SymbolKind, SymbolSource};
     let mut at: rustc_hash::FxHashMap<u64, &[u8]> = rustc_hash::FxHashMap::default();
     for s in image.symbols() {
         if s.kind != SymbolKind::Function || s.source != SymbolSource::SymbolTable {
             continue;
         }
-        match at.entry(s.addr) {
+        match at.entry(s.address) {
             std::collections::hash_map::Entry::Occupied(e) if *e.get() != s.name => return true,
             std::collections::hash_map::Entry::Occupied(_) => {}
             std::collections::hash_map::Entry::Vacant(e) => {
@@ -329,14 +331,16 @@ fn macho_folded(image: &turbonop_image::Image<'_>) -> bool {
 /// The names of the functions an image's full symbol table defines (its
 /// own, or its debug file's if it has none; a Mach-O image's less the `_`
 /// prefix C names take), if it has one: of any format (see
-/// [`turbonop_image::Image::symbols`]).
+/// [`turbonop_image::AnyImage::symbols`]).
 fn defined_functions(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
 ) -> Option<rustc_hash::FxHashSet<Vec<u8>>> {
     use turbonop_image::{SymbolKind, SymbolSource};
-    let of = |image: &turbonop_image::Image<'_>| -> Option<rustc_hash::FxHashSet<Vec<u8>>> {
-        let macho = image.macho().is_some();
+    let of = |image: &turbonop_image::AnyImage<'_>| -> Option<rustc_hash::FxHashSet<Vec<u8>>> {
+        // (A C name as its source has it: a Mach-O one less its `_`, and
+        // a Mach-O name without one isn't C's.)
+        let c_prefix = image.symbol_prefix().as_bytes();
         let names: rustc_hash::FxHashSet<Vec<u8>> = image
             .symbols()
             .into_iter()
@@ -344,13 +348,7 @@ fn defined_functions(
                 s.kind == SymbolKind::Function
                     && matches!(s.source, SymbolSource::SymbolTable | SymbolSource::Names)
             })
-            .filter_map(|s| {
-                if macho {
-                    s.name.strip_prefix(b"_")
-                } else {
-                    Some(s.name)
-                }
-            })
+            .filter_map(|s| s.name.strip_prefix(c_prefix))
             .filter(|n| !n.is_empty())
             .map(<[u8]>::to_vec)
             .collect();
@@ -359,7 +357,7 @@ fn defined_functions(
     of(image).or_else(|| {
         // (A stripped ELF image: its debug file's symbol table.)
         let data = debug.dwarf()?.file_data();
-        of(&turbonop_image::Image::parse(data).ok()?)
+        of(&turbonop_image::AnyImage::parse(data).ok()?)
     })
 }
 
@@ -669,7 +667,7 @@ fn examples(x: &Xref, nodes: &[u32]) -> Vec<(String, u64)> {
 ///   producers, DWARF, source map links): a module is downloaded whole.
 /// - Mach-O: rebase and bind opcodes where chained fixups would be
 ///   smaller (`-fixup_chains`).
-pub fn structural(image: &turbonop_image::Image<'_>) -> Vec<Recommendation> {
+pub fn structural(image: &turbonop_image::AnyImage<'_>) -> Vec<Recommendation> {
     let mut out = Vec::new();
     if let Some(elf) = image.elf() {
         elf_relr(elf, &mut out);
@@ -678,7 +676,7 @@ pub fn structural(image: &turbonop_image::Image<'_>) -> Vec<Recommendation> {
     if let Some(m) = image.wasm() {
         wasm_custom(m, &mut out);
     }
-    if let Some(m) = image.macho() {
+    if let Some(m) = image.macho_image() {
         macho_chained(m, &mut out);
     }
     out.retain(|r| r.saving >= MIN_SAVING);
@@ -724,19 +722,22 @@ pub fn unused_libraries(
 /// chained fixups don't), less the chained fixups' (see
 /// [`chained_fixups_size`]). Only for x86-64 and ARM64 images whose
 /// fixups are all word-aligned (a chain links words).
-fn macho_chained(m: &turbonop_macho::MachO<'_>, out: &mut Vec<Recommendation>) {
-    use turbonop_macho::consts::*;
+fn macho_chained(m: &turbonop_macho_image::ImageFile<'_>, out: &mut Vec<Recommendation>) {
+    use turbonop_macho::{CpuType, LoadCommandType};
     let cpu = m.header().cputype;
-    if m.is_object() || !(cpu == CPU_TYPE_ARM64 || cpu == CPU_TYPE_X86_64) {
+    if !(cpu == CpuType::ARM64 || cpu == CpuType::X86_64) {
         return;
     }
     let commands = m.load_commands();
-    if commands.iter().any(|c| c.cmd == LC_DYLD_CHAINED_FIXUPS) {
+    if commands
+        .iter()
+        .any(|c| c.cmd == LoadCommandType::DYLD_CHAINED_FIXUPS)
+    {
         return;
     }
     let Some(info) = commands
         .iter()
-        .find(|c| c.cmd == LC_DYLD_INFO || c.cmd == LC_DYLD_INFO_ONLY)
+        .find(|c| c.cmd == LoadCommandType::DYLD_INFO || c.cmd == LoadCommandType::DYLD_INFO_ONLY)
         .and_then(|c| m.dyld_info(c))
     else {
         return;
@@ -749,16 +750,16 @@ fn macho_chained(m: &turbonop_macho::MachO<'_>, out: &mut Vec<Recommendation>) {
     if fixups.is_empty()
         || fixups
             .iter()
-            .any(|f| f.addr % u64::from(f.width.max(1)) != 0)
+            .any(|f| f.address % u64::from(f.width.max(1)) != 0)
     {
         return;
     }
-    let page = if cpu == CPU_TYPE_ARM64 {
+    let page = if cpu == CpuType::ARM64 {
         0x4000
     } else {
         0x1000
     };
-    let chained = chained_fixups_size(&m.segments(), &fixups, page);
+    let chained = chained_fixups_size(m.segments(), &fixups, page);
     let helper: u64 = if info.lazy_bind.1 > 0 {
         m.sections()
             .iter()
@@ -798,16 +799,16 @@ fn macho_chained(m: &turbonop_macho::MachO<'_>, out: &mut Vec<Recommendation>) {
 /// each symbol bound (by library, name, and weakness); and their names.
 pub fn chained_fixups_size(
     segments: &[turbonop_macho::Segment<'_>],
-    fixups: &[turbonop_macho::Fixup<'_>],
+    fixups: &[turbonop_macho_image::Fixup<'_>],
     page: u64,
 ) -> u64 {
-    use turbonop_macho::FixupKind;
+    use turbonop_macho_image::FixupKind;
     let align8 = |n: u64| n.next_multiple_of(8);
     let mut size = align8(28) + align8(4 + 4 * segments.len() as u64);
     for s in segments {
         let has = fixups
             .iter()
-            .any(|f| f.addr >= s.vmaddr && f.addr - s.vmaddr < s.vmsize);
+            .any(|f| f.address >= s.vmaddr && f.address - s.vmaddr < s.vmsize);
         if has {
             let pages = s.vmsize.div_ceil(page.max(1));
             size += align8(22 + 2 * pages);
@@ -996,7 +997,7 @@ pub fn pointer_tables(
 ///   (`-fmerge-constants`, MSVC's `/GF`) would merge; `named` says whether
 ///   an address is in named data (an array, not merged).
 pub fn strings(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     toolchain: Toolchain,
     named: &dyn Fn(u64) -> bool,
     rust: bool,
@@ -1298,29 +1299,15 @@ pub fn near_identical(
     })
 }
 
-/// The relative relocation type of `machine`.
-fn relative_type(machine: u16) -> Option<u32> {
-    use turbonop_elf::consts::*;
-    Some(match machine {
-        EM_X86_64 | EM_386 => 8,
-        EM_AARCH64 => 1027,
-        EM_ARM => 23,
-        EM_RISCV => 3,
-        EM_PPC64 => 22,
-        _ => return None,
-    })
-}
-
-fn elf_relr(elf: &turbonop_elf::ElfFile<'_>, out: &mut Vec<Recommendation>) {
-    use turbonop_elf::consts::*;
-    let Some(relative) = relative_type(elf.header().machine) else {
+fn elf_relr(elf: &turbonop_elf::Elf<'_>, out: &mut Vec<Recommendation>) {
+    let Some(relative) = crate::relocations::relative_type(elf.header().machine) else {
         return;
     };
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     if elf.is_object()
         || sections
             .iter()
-            .any(|s| s.kind == SHT_RELR || s.kind == 0x6FFF_FF00)
+            .any(|s| s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR)
     {
         return;
     }
@@ -1333,16 +1320,16 @@ fn elf_relr(elf: &turbonop_elf::ElfFile<'_>, out: &mut Vec<Recommendation>) {
     let mut bytes = 0u64;
     for s in sections
         .iter()
-        .filter(|s| (s.kind == SHT_RELA || s.kind == SHT_REL) && s.is_alloc())
+        .filter(|s| (s.kind == SectionType::RELA || s.kind == SectionType::REL) && s.is_alloc())
     {
         let entry = if s.entsize != 0 {
             s.entsize
-        } else if s.kind == SHT_RELA {
+        } else if s.kind == SectionType::RELA {
             3 * word
         } else {
             2 * word
         };
-        for r in elf.relocations(s) {
+        for r in elf.relocations_in(s) {
             // (Only word-aligned ones: RELR encodes words.)
             if r.kind == relative && r.offset % word == 0 {
                 offsets.push(r.offset);
@@ -1399,12 +1386,11 @@ pub fn relr_size(offsets: &[u64], word: u64) -> u64 {
     entries * word
 }
 
-fn elf_hash(elf: &turbonop_elf::ElfFile<'_>, out: &mut Vec<Recommendation>) {
-    use turbonop_elf::consts::*;
-    let sections: Vec<_> = elf.sections().collect();
+fn elf_hash(elf: &turbonop_elf::Elf<'_>, out: &mut Vec<Recommendation>) {
+    let sections = elf.sections();
     let (Some(hash), true) = (
-        sections.iter().find(|s| s.kind == SHT_HASH),
-        sections.iter().any(|s| s.kind == SHT_GNU_HASH),
+        sections.iter().find(|s| s.kind == SectionType::HASH),
+        sections.iter().any(|s| s.kind == SectionType::GNU_HASH),
     ) else {
         return;
     };

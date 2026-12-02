@@ -2,8 +2,10 @@
 //! (`hexcavator size ...` is `run(&["size", ...])`). The binary is a thin
 //! `main` around it; the fuzzer drives every command through it.
 
+use turbonop_elf::{DynamicTag, FileType, SegmentType};
 #[cfg(test)]
 use turbonop_global_alloc as _;
+use turbonop_image::ImageView;
 
 #[macro_use]
 mod out;
@@ -39,6 +41,7 @@ mod xref;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
 
 const USAGE: &str = "\
@@ -117,8 +120,8 @@ where the linker ran; archive members too).";
 struct Global {
     /// `--cache <path>`: the last given.
     cache: Option<PathBuf>,
-    /// `--arch <name>`: the last given.
-    arch: Option<String>,
+    /// `--arch <name>`: the last given (a universal file's image to read).
+    slice: SliceChoice,
     /// `--symbol-server`, `--debuginfod`, `--symbol-cache`.
     servers: turbonop_program::server::Servers,
 }
@@ -153,6 +156,7 @@ fn server_option<'a>(
 fn global_options(args: &[String]) -> Result<(Vec<String>, Global), String> {
     let mut rest = Vec::with_capacity(args.len());
     let mut global = Global::default();
+    let mut arch = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--" {
@@ -173,10 +177,10 @@ fn global_options(args: &[String]) -> Result<(Vec<String>, Global), String> {
                 _ => s.cache = Some(PathBuf::from(value)),
             }
         } else if let Some(name) = a.strip_prefix("--arch=") {
-            global.arch = Some(name.to_string());
+            arch = Some(name.to_string());
         } else if a == "--arch" {
             let name = it.next().ok_or("--arch: expected an architecture's name")?;
-            global.arch = Some(name.clone());
+            arch = Some(name.clone());
         } else {
             rest.push(a.clone());
         }
@@ -188,16 +192,21 @@ fn global_options(args: &[String]) -> Result<(Vec<String>, Global), String> {
     {
         return Err("--cache: expected a file or directory".into());
     }
-    if let Some(name) = &global.arch
-        && !turbonop_macho::set_preferred_arch(Some(name))
-    {
-        let known: Vec<String> = turbonop_macho::arch_names().collect();
-        return Err(format!(
-            "--arch: no architecture named '{name}' (the names are {})",
-            known.join(", ")
-        ));
+    if let Some(name) = &arch {
+        global.slice = arch_option(name)?;
     }
     Ok((rest, global))
+}
+
+/// The universal files' image `--arch <name>` chooses.
+fn arch_option(name: &str) -> Result<SliceChoice, String> {
+    SliceChoice::named(name).ok_or_else(|| {
+        let known: Vec<String> = SliceChoice::names().collect();
+        format!(
+            "--arch: no architecture named '{name}' (the names are {})",
+            known.join(", ")
+        )
+    })
 }
 
 /// Runs the command `args` names (without the program's name), with
@@ -234,51 +243,51 @@ fn run_as(args: &[String], one_shot: bool) -> ExitCode {
     }
     turbonop_program::server::set_servers(servers);
     match args.first().map(String::as_str) {
-        Some("mcp") => mcp::run(&args[1..]),
-        Some("serve") => serve::run(&args[1..]),
+        Some("mcp") => mcp::run(&args[1..], global.slice),
+        Some("serve") => serve::run(&args[1..], global.slice),
         _ => {
             if one_shot {
                 out::one_shot();
             }
-            command(&args)
+            command(&args, global.slice)
         }
     }
 }
 
 /// Runs the command `args` names: one of those that answer once (not the
 /// servers).
-fn command(args: &[String]) -> ExitCode {
+fn command(args: &[String], slice: SliceChoice) -> ExitCode {
     let Some((command, rest)) = args.split_first() else {
         ereport!("{USAGE}");
         return ExitCode::from(2);
     };
     match command.as_str() {
-        "about" => about::run(rest),
-        "data" => data::run(rest),
-        "deps" => deps::run(rest),
-        "diff" => diff::run(rest),
+        "about" => about::run(rest, slice),
+        "data" => data::run(rest, slice),
+        "deps" => deps::run(rest, slice),
+        "diff" => diff::run(rest, slice),
         "dump" => dump::run(rest),
-        "pdb" => pdbdump::run(rest),
-        "dwarf" => dwarfdump::run(rest),
+        "pdb" => pdbdump::run(rest, slice),
+        "dwarf" => dwarfdump::run(rest, slice),
         "ltcg" => ltcg::run(rest),
-        "checksec" => checksec::run(rest),
+        "checksec" => checksec::run(rest, slice),
         "signature" => signature::run(rest),
-        "size" => size::run(rest),
-        "linkerlog" => linkerlog::run(rest),
-        "xref" => xref::run(rest),
-        "query" => query::run(rest),
-        "recommend" => recommend::run(rest),
-        "relocations" | "relocs" => relocations::run(rest),
-        "resources" => resources::run(rest),
-        "vtables" => vtables::run(rest),
-        "types" => types::run(rest),
-        "inlines" => lines::run_inlines(rest),
-        "sourcefiles" => lines::run_sourcefiles(rest),
-        "symbolize" => symbolize::run(rest),
-        "annotations" => lines::run_annotations(rest),
-        "batch" => batch::run(rest),
-        "info" => info(rest),
-        "init" => init::run(rest),
+        "size" => size::run(rest, slice),
+        "linkerlog" => linkerlog::run(rest, slice),
+        "xref" => xref::run(rest, slice),
+        "query" => query::run(rest, slice),
+        "recommend" => recommend::run(rest, slice),
+        "relocations" | "relocs" => relocations::run(rest, slice),
+        "resources" => resources::run(rest, slice),
+        "vtables" => vtables::run(rest, slice),
+        "types" => types::run(rest, slice),
+        "inlines" => lines::run_inlines(rest, slice),
+        "sourcefiles" => lines::run_sourcefiles(rest, slice),
+        "symbolize" => symbolize::run(rest, slice),
+        "annotations" => lines::run_annotations(rest, slice),
+        "batch" => batch::run(rest, slice),
+        "info" => info(rest, slice),
+        "init" => init::run(rest, slice),
         "licenses" => {
             // THIRD_PARTY_NOTICES.txt (generated by the licenses test from
             // the crates linked in), compressed by build.rs: 247 KB of
@@ -307,7 +316,7 @@ fn command(args: &[String]) -> ExitCode {
 /// its Rich header names, its certificates, overlay, and bound imports.
 /// A COFF object's: its sections and symbols, and whether it has DWARF
 /// (clang's, or MinGW's) or CodeView.
-fn coff_details(o: &turbonop_pe::PeFile<'_>) -> Vec<String> {
+fn coff_details(o: &turbonop_coff_object::ObjectFile<'_>) -> Vec<String> {
     let names: Vec<&[u8]> = o.sections().iter().map(|s| o.section_name(s)).collect();
     let symbols = o.symbols().ok().flatten().map_or(0, |t| t.len());
     let mut out = vec![format!("{} sections, {symbols} symbols", names.len())];
@@ -329,7 +338,114 @@ fn coff_details(o: &turbonop_pe::PeFile<'_>) -> Vec<String> {
 
 /// What `hexcavator info` adds for an LTCG object: what its IL holds (`hexcavator
 /// ltcg` dumps it).
-fn ltcg_details(o: &turbonop_pe::ltcg::LtcgObject<'_>) -> Vec<String> {
+/// A bitcode file's modules (triple, source, producer, data layout, what
+/// they define, their instructions), or another bitstream's blocks.
+fn bitcode_details(data: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(bc) = turbonop_llvm_ir::Bitcode::parse(data) else {
+        if let Ok(s) = turbonop_bitcode::Stream::new(data) {
+            out.push(format!("{} top-level blocks", s.top_blocks().len()));
+        }
+        return out;
+    };
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let several = bc.modules.len() > 1;
+    for (i, m) in bc.modules.iter().enumerate() {
+        let indent = if several {
+            out.push(format!("module {}:", i + 1));
+            "  "
+        } else {
+            ""
+        };
+        let mut line = format!("{indent}target {}", text(&m.triple));
+        if !m.source_filename.is_empty() {
+            line += &format!(", from {}", text(&m.source_filename));
+        }
+        if let Some(id) = &m.identification {
+            line += &format!(" ({})", text(&id.producer));
+        }
+        out.push(line);
+        if !m.datalayout.is_empty() {
+            out.push(format!("{indent}data layout: {}", text(&m.datalayout)));
+        }
+        let defined = m.functions.iter().filter(|f| !f.is_declaration).count();
+        let aliases = m
+            .aliases
+            .iter()
+            .filter(|a| a.kind == turbonop_llvm_ir::AliasKind::Alias)
+            .count();
+        out.push(format!(
+            "{indent}{defined} functions defined, {} declared; {} globals, {aliases} aliases, {} ifuncs, {} comdats",
+            m.functions.len() - defined,
+            m.globals.len(),
+            m.aliases.len() - aliases,
+            m.comdats.len()
+        ));
+        let instructions: usize = m.bodies.iter().map(|b| b.instructions.len()).sum();
+        let blocks: u64 = m.bodies.iter().map(|b| b.blocks).sum();
+        let bits: u64 = m.bodies.iter().map(|b| b.bits).sum();
+        out.push(format!(
+            "{indent}{instructions} instructions in {blocks} basic blocks; function bodies {} bytes of the module's {}",
+            bits / 8,
+            m.bits / 8
+        ));
+        let units = m.metadata.compile_units();
+        if let Some(u) = units.first() {
+            out.push(format!(
+                "{indent}debug information: {} compile unit{} ({})",
+                units.len(),
+                if units.len() == 1 { "" } else { "s" },
+                text(u.producer)
+            ));
+        }
+        if let Some(id) = m.summary {
+            out.push(format!(
+                "{indent}{} summary",
+                if id == turbonop_bitcode::tables::GLOBALVAL_SUMMARY_BLOCK_ID {
+                    "ThinLTO"
+                } else {
+                    "full LTO"
+                }
+            ));
+        }
+    }
+    if let Some(st) = bc.symtab {
+        // (The symbols LTO links: llvm-nm's and llvm-lto2's.)
+        use turbonop_bitcode::symtab::flags;
+        let symbols = st
+            .symbols()
+            .iter()
+            .filter(|s| s.has(flags::GLOBAL) && !s.has(flags::FORMAT_SPECIFIC))
+            .count();
+        out.push(format!("symbol table: {symbols} symbols"));
+    }
+    out
+}
+
+/// Bitcode an object embeds (`-fembed-bitcode`, fat LTO objects).
+fn embedded_bitcode(data: &[u8]) -> Vec<String> {
+    turbonop_bitcode_embedded::find(data)
+        .iter()
+        .filter(|e| e.container != turbonop_bitcode_embedded::Container::File)
+        .map(|e| {
+            let triple = turbonop_llvm_ir::Bitcode::parse(e.data)
+                .ok()
+                .and_then(|b| {
+                    b.modules
+                        .first()
+                        .map(|m| String::from_utf8_lossy(&m.triple).into_owned())
+                })
+                .unwrap_or_else(|| "unreadable".to_string());
+            format!(
+                "embedded bitcode: {}, {} bytes ({triple})",
+                String::from_utf8_lossy(e.section.as_deref().unwrap_or_default()),
+                e.data.len()
+            )
+        })
+        .collect()
+}
+
+fn ltcg_details(o: &turbonop_coff_object::ltcg::LtcgObject<'_>) -> Vec<String> {
     let mut out = Vec::new();
     if let Ok(g) = o.globals() {
         let defined = g
@@ -350,8 +466,8 @@ fn ltcg_details(o: &turbonop_pe::ltcg::LtcgObject<'_>) -> Vec<String> {
     out
 }
 
-fn pe_details(pe: &turbonop_pe::PeFile<'_>) -> Vec<String> {
-    use turbonop_pe::extras::{
+fn pe_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
+    use turbonop_pe_image::extras::{
         COMIMAGE_FLAGS_32BITREQUIRED, COMIMAGE_FLAGS_ILONLY, COMIMAGE_FLAGS_STRONGNAMESIGNED,
     };
     let mut out = Vec::new();
@@ -411,7 +527,7 @@ fn pe_details(pe: &turbonop_pe::PeFile<'_>) -> Vec<String> {
 /// What `hexcavator info` adds for a managed image: the assembly (or
 /// module), its references, its metadata tables' row counts, and a
 /// ReadyToRun header.
-fn clr_details(pe: &turbonop_pe::PeFile<'_>) -> Vec<String> {
+fn clr_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
     use turbonop_clr::TableId;
     let cli = match turbonop_clr::CliImage::parse(pe) {
         Ok(Some(c)) => c,
@@ -465,7 +581,7 @@ fn clr_details(pe: &turbonop_pe::PeFile<'_>) -> Vec<String> {
 
 /// What `hexcavator info` adds for a Mach-O image: its Objective-C metadata,
 /// function starts, compact unwind, and code signature.
-fn macho_details(m: &turbonop_macho::MachO<'_>) -> Vec<String> {
+fn macho_details(m: &turbonop_macho_image::ImageFile<'_>) -> Vec<String> {
     let mut out = Vec::new();
     let objc = m.objc();
     if !objc.classes.is_empty() || !objc.categories.is_empty() || !objc.protocols.is_empty() {
@@ -504,8 +620,8 @@ fn macho_details(m: &turbonop_macho::MachO<'_>) -> Vec<String> {
     if let Some(u) = m.unwind_info() {
         out.push(format!(
             "compact unwind: {} entries, {} personalities",
-            u.entries.len(),
-            u.personalities.len()
+            u.entries().len(),
+            u.personalities().count()
         ));
     }
     if let Some(sig) = m.code_signature() {
@@ -527,22 +643,29 @@ fn macho_details(m: &turbonop_macho::MachO<'_>) -> Vec<String> {
 
 /// What `hexcavator info` adds for an ELF file: its kind, interpreter, the
 /// libraries it needs and its own name, search paths, and debug links.
-fn elf_details(e: &turbonop_elf::ElfFile<'_>) -> Vec<String> {
-    use turbonop_elf::consts::*;
+/// (`image`: what it has as an image, unless it is an object: its segments
+/// and dynamic section.)
+fn elf_details(
+    e: &turbonop_elf::Elf<'_>,
+    image: Option<&turbonop_elf_image::ImageFile<'_>>,
+) -> Vec<String> {
     let mut out = Vec::new();
+    let segments: Vec<_> = image.iter().flat_map(|i| i.segments()).collect();
     let kind = match e.header().kind {
-        ET_REL => "relocatable object",
-        ET_EXEC => "executable",
-        ET_DYN if e.segments().any(|s| s.kind == PT_INTERP) => "position-independent executable",
-        ET_DYN => "shared object",
-        ET_CORE => "core dump",
-        _ => "unknown kind",
+        FileType::Relocatable => "relocatable object",
+        FileType::Executable => "executable",
+        FileType::SharedObject if segments.iter().any(|s| s.kind == SegmentType::INTERP) => {
+            "position-independent executable"
+        }
+        FileType::SharedObject => "shared object",
+        FileType::Core => "core dump",
+        FileType::Other(_) => "unknown kind",
     };
     match e.header().entry {
         0 => out.push(kind.to_string()),
         entry => out.push(format!("{kind}, entry {entry:#x}")),
     }
-    if let Some(interp) = e.segments().find(|s| s.kind == PT_INTERP) {
+    if let Some(interp) = segments.iter().find(|s| s.kind == SegmentType::INTERP) {
         let data = e.data();
         let path = usize::try_from(interp.offset)
             .ok()
@@ -551,12 +674,14 @@ fn elf_details(e: &turbonop_elf::ElfFile<'_>) -> Vec<String> {
         let path = path.split(|&b| b == 0).next().unwrap_or_default();
         out.push(format!("interpreter: {}", String::from_utf8_lossy(path)));
     }
-    let dynamic = e.dynamic();
+    let dynamic = image
+        .map(turbonop_elf_image::ImageFile::dynamic)
+        .unwrap_or_default();
     // Dynamic strings: offsets into the table at DT_STRTAB.
     let strtab = dynamic
         .iter()
-        .find(|d| d.tag == DT_STRTAB)
-        .and_then(|d| e.vaddr_to_offset(d.value))
+        .find(|d| d.tag == DynamicTag::STRTAB)
+        .and_then(|d| image?.address_to_offset(d.value))
         .and_then(|o| usize::try_from(o).ok());
     let string = |offset: u64| -> String {
         let bytes = strtab
@@ -566,9 +691,9 @@ fn elf_details(e: &turbonop_elf::ElfFile<'_>) -> Vec<String> {
         String::from_utf8_lossy(bytes.split(|&b| b == 0).next().unwrap_or_default()).into_owned()
     };
     for (tag, label) in [
-        (DT_SONAME, "soname"),
-        (DT_RPATH, "rpath"),
-        (DT_RUNPATH, "runpath"),
+        (DynamicTag::SONAME, "soname"),
+        (DynamicTag::RPATH, "rpath"),
+        (DynamicTag::RUNPATH, "runpath"),
     ] {
         for d in dynamic.iter().filter(|d| d.tag == tag) {
             out.push(format!("{label}: {}", string(d.value)));
@@ -576,7 +701,7 @@ fn elf_details(e: &turbonop_elf::ElfFile<'_>) -> Vec<String> {
     }
     let needed: Vec<String> = dynamic
         .iter()
-        .filter(|d| d.tag == DT_NEEDED)
+        .filter(|d| d.tag == DynamicTag::NEEDED)
         .map(|d| string(d.value))
         .collect();
     if !needed.is_empty() {
@@ -593,8 +718,8 @@ fn elf_details(e: &turbonop_elf::ElfFile<'_>) -> Vec<String> {
             link.crc
         ));
     }
-    let sections = e.sections().count();
-    let symbols = e.all_symbols().len();
+    let sections = e.sections().iter().count();
+    let symbols = e.symbols().len();
     out.push(format!("{sections} sections, {symbols} symbols"));
     out
 }
@@ -708,7 +833,7 @@ fn legacy_details(data: &[u8]) -> Vec<String> {
 /// (`linked`, `object`, `dump`, `debug`), its architectures, the debug
 /// information found for it (or why none was), and the tools that apply
 /// (see [`tools_for`]).
-fn info_json(path: &str) -> serde_json::Value {
+fn info_json(path: &str, slice: turbonop_macho::SliceChoice) -> serde_json::Value {
     use serde_json::json;
     let map = match Mmap::open(path) {
         Ok(m) => m,
@@ -718,50 +843,46 @@ fn info_json(path: &str) -> serde_json::Value {
     let description = detect::describe(data);
     let archive = turbonop_archive::Archive::is_archive(data);
     let fat = turbonop_macho::fat_archs(data);
-    let image = turbonop_image::Image::parse(data).ok();
+    let image = turbonop_image::AnyImage::parse_with(data, slice).ok();
     // (A COFF object is a PE file of kind object, as an ELF or Mach-O
     // object is of its format.)
     let coff = image.is_none() && size::is_object_input(data);
-    let format = match &image {
+    let format = match image.as_ref().map(turbonop_image::AnyImage::format) {
         _ if archive => "archive",
-        Some(turbonop_image::Image::Pe(_)) => "pe",
-        Some(turbonop_image::Image::Elf(_)) => "elf",
-        Some(turbonop_image::Image::MachO(_)) => "macho",
-        Some(turbonop_image::Image::Wasm(_)) => "wasm",
-        Some(_) => "other",
+        Some(turbonop_image::Format::Pe | turbonop_image::Format::Coff) => "pe",
+        Some(turbonop_image::Format::Elf) => "elf",
+        Some(turbonop_image::Format::MachO) => "macho",
+        Some(turbonop_image::Format::Wasm) => "wasm",
         None if coff => "pe",
         None => "other",
     };
-    let kind = match image.as_ref().map(turbonop_image::Image::kind) {
+    let kind = match image.as_ref().map(turbonop_image::AnyImage::kind) {
         _ if archive => "object",
-        Some(turbonop_image::Kind::Linked) => "linked",
-        Some(turbonop_image::Kind::Object) => "object",
-        Some(turbonop_image::Kind::Dump) => "dump",
-        Some(turbonop_image::Kind::Debug) => "debug",
-        Some(_) => "other",
+        Some(turbonop_image::FileType::Linked) => "linked",
+        Some(turbonop_image::FileType::Object) => "object",
+        Some(turbonop_image::FileType::Dump) => "dump",
+        Some(turbonop_image::FileType::Debug) => "debug",
         None if coff => "object",
         None => "other",
     };
     let archs: Vec<String> = match (&fat, &image) {
         (Some(archs), _) => archs
             .iter()
-            .map(|a| turbonop_macho::arch_name(a.cputype, a.cpusubtype))
+            .map(|a| a.cputype.arch_name(a.cpusubtype))
             .collect(),
         (None, Some(i)) => vec![i.arch().name().to_string()],
         (None, None) => Vec::new(),
     };
-    let arch = image.as_ref().map(|i| match i {
-        turbonop_image::Image::MachO(m) => {
-            turbonop_macho::arch_name(m.header().cputype, m.header().cpusubtype)
-        }
-        other => other.arch().name().to_string(),
+    let arch = image.as_ref().map(|i| match i.macho() {
+        Some(m) => m.header().cputype.arch_name(m.header().cpusubtype),
+        None => i.arch().name().to_string(),
     });
     // Debug information: linked images only (objects' needs relocating).
     let (debug, debug_error) = match &image {
         Some(i) if kind == "linked" => {
-            match turbonop_program::find_debug(Path::new(path), i, None) {
+            match turbonop_program::find_debug(Path::new(path), i, None, slice) {
                 Ok((p, m)) => {
-                    let what = match turbonop_debuginfo::DebugInfo::parse(&m) {
+                    let what = match turbonop_debuginfo::DebugInfo::parse_with(&m, slice) {
                         Ok(turbonop_debuginfo::DebugInfo::Pdb(_)) => "pdb",
                         Ok(_) => "dwarf",
                         Err(_) => "unreadable",
@@ -772,7 +893,7 @@ fn info_json(path: &str) -> serde_json::Value {
                         None,
                     )
                 }
-                Err(e) => match turbonop_program::Opened::open(Path::new(path), None) {
+                Err(e) => match turbonop_program::Opened::open_with(Path::new(path), None, slice) {
                     // A Mach-O image's debug map: its objects' DWARF.
                     Ok(o) if o.is_debug_map() => (
                         Some(json!({
@@ -794,7 +915,8 @@ fn info_json(path: &str) -> serde_json::Value {
     let has_dwarf = debug
         .as_ref()
         .is_some_and(|d| d["kind"] == "dwarf" || d["kind"] == "debugmap")
-        || (kind != "linked" && turbonop_debuginfo::dwarf_backend::DwarfInfo::parse(data).is_ok());
+        || (kind != "linked"
+            && turbonop_debuginfo::dwarf_backend::DwarfInfo::parse_with(data, slice).is_ok());
     json!({
         "path": path,
         "description": description,
@@ -897,7 +1019,7 @@ fn tools_for(
     t
 }
 
-fn info(args: &[String]) -> ExitCode {
+fn info(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let json = args.iter().any(|a| a == "-json" || a == "/json");
     let paths: Vec<&String> = args
         .iter()
@@ -908,7 +1030,7 @@ fn info(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     if json {
-        let all: Vec<serde_json::Value> = paths.iter().map(|p| info_json(p)).collect();
+        let all: Vec<serde_json::Value> = paths.iter().map(|p| info_json(p, slice)).collect();
         return out::print(format!("{}\n", serde_json::Value::Array(all)).as_bytes());
     }
     let mut status = ExitCode::SUCCESS;
@@ -923,32 +1045,54 @@ fn info(args: &[String]) -> ExitCode {
                     detect::describe(&map),
                     map.len()
                 );
-                if let Ok(pe) = turbonop_pe::PeFile::parse_image(&map) {
+                let bitstream = turbonop_bitcode::is_bitcode(&map)
+                    || [b"DIAG", b"RMRK", b"CPCH"]
+                        .iter()
+                        .any(|m| map.starts_with(*m));
+                if bitstream {
+                    for line in bitcode_details(&map) {
+                        let _ = writeln!(out, "  {line}");
+                    }
+                } else if let Ok(pe) = turbonop_pe_image::ImageFile::parse(&map) {
                     for line in pe_details(&pe) {
                         let _ = writeln!(out, "  {line}");
                     }
                 } else if let Ok(m) = turbonop_macho::MachO::parse(&map) {
-                    for line in macho_details(&m) {
-                        let _ = writeln!(out, "  {line}");
+                    // (An object has none of these.)
+                    if let Ok(image) = turbonop_macho_image::ImageFile::new(m) {
+                        for line in macho_details(&image) {
+                            let _ = writeln!(out, "  {line}");
+                        }
                     }
-                } else if let Ok(e) = turbonop_elf::ElfFile::parse(&map) {
-                    for line in elf_details(&e) {
+                } else if let Ok(e) = turbonop_elf::Elf::parse(&map) {
+                    // (An object has no program headers.)
+                    let parsed = turbonop_elf_image::ImageFile::from_elf(e);
+                    let (e, image) = match &parsed {
+                        Ok(image) => (image.elf(), Some(image)),
+                        Err(object) => (object, None),
+                    };
+                    for line in elf_details(e, image) {
                         let _ = writeln!(out, "  {line}");
                     }
                 } else if let Ok(m) = turbonop_wasm::Module::parse(&map) {
                     for line in wasm_details(&m) {
                         let _ = writeln!(out, "  {line}");
                     }
-                } else if let Ok(o) = turbonop_pe::ltcg::LtcgObject::parse(&map) {
+                } else if let Ok(o) = turbonop_coff_object::ltcg::LtcgObject::parse(&map) {
                     for line in ltcg_details(&o) {
                         let _ = writeln!(out, "  {line}");
                     }
-                } else if let Ok(o) = turbonop_pe::PeFile::parse_object(&map) {
+                } else if let Ok(o) = turbonop_coff_object::ObjectFile::parse(&map) {
                     for line in coff_details(&o) {
                         let _ = writeln!(out, "  {line}");
                     }
                 } else {
                     for line in legacy_details(&map) {
+                        let _ = writeln!(out, "  {line}");
+                    }
+                }
+                if !bitstream {
+                    for line in embedded_bitcode(&map) {
                         let _ = writeln!(out, "  {line}");
                     }
                 }

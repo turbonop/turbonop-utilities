@@ -61,7 +61,7 @@ pub(crate) trait Addresses: Sync {
 impl Addresses for Program<'_> {
     fn section_kind(&self, addr: u64) -> Option<bool> {
         self.section_at(addr)
-            .map(|s| s.flags & turbonop_elf::consts::SHF_EXECINSTR != 0)
+            .map(|s| s.flags & turbonop_elf::section_flags::EXECINSTR != 0)
     }
     fn name(&self, addr: u64) -> Option<(&[u8], u32)> {
         Program::name(self, addr)
@@ -114,7 +114,7 @@ fn sections<'a>(p: &Program<'a>, rep: &mut Report) -> Sections<'a> {
         let Some(name) = sec.name.strip_prefix(b".debug_") else {
             continue;
         };
-        if sec.flags & turbonop_elf::consts::SHF_COMPRESSED != 0 {
+        if sec.flags & turbonop_elf::section_flags::COMPRESSED != 0 {
             rep.unchecked("compressed debug sections", || show(sec.name));
             continue;
         }
@@ -1147,7 +1147,7 @@ fn read_split_unit<'d>(
     let Some((sk, id, _)) = skeleton(p, s, offset) else {
         return unread;
     };
-    let Ok(file) = turbonop_elf::ElfFile::parse(dwo) else {
+    let Ok(file) = turbonop_elf::Elf::parse(dwo) else {
         return unread;
     };
     let mut d = Sections::new(s.endian);
@@ -1167,7 +1167,7 @@ fn read_split_unit<'d>(
             continue;
         };
         if !matches!(name, b"line" | b"addr" | b"line_str") {
-            d.set(name, file.section_data(&sec));
+            d.set(name, file.section_data(sec));
         }
     }
     let Some(u) = Unit::iter(d, UnitSection::Info, 0).find(|u| match sk.gnu {

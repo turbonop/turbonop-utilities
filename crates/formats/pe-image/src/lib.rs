@@ -1,0 +1,92 @@
+//! PE images (`.exe`, `.dll`, `.sys`, `.efi`, ...), read in place.
+//!
+//! [`ImageFile`] is a borrowed view over an image's bytes: its MZ stub
+//! (read by `turbonop-mz`), its file and optional headers, its data
+//! directories, and its section table, with RVAs and VAs mapped to file
+//! offsets. Parsing reads only those; the tables an image holds are
+//! located on demand: imports and delay-load imports ([`imports`]),
+//! exports ([`exports`]), base relocations and dynamic relocations
+//! ([`relocation`]), the load config (Guard CF, CHPE and ARM64EC metadata,
+//! volatile metadata, enclaves: [`load_config`]), exception and unwind
+//! data ([`exception`]), C++ EH and SEH handler data ([`eh`], [`eh4`]),
+//! TLS ([`tls`]), the debug directory (CodeView, POGO, `/Brepro`), the
+//! Rich header, certificates, the CLR header, bound imports, and the
+//! overlay ([`extras`]), resources and their contents ([`resources`],
+//! [`resource_data`], [`version`]), and API set schemas ([`apiset`]).
+//!
+//! What images share with COFF objects (the definitions, the section
+//! table, the symbol and string tables) is `turbonop-coff`'s
+//! ([`ImageFile::coff`]); objects are `turbonop-coff-object`'s. The named
+//! values of an image's own header fields are at the top ([`magic`],
+//! [`subsystem`], [`dll_characteristics`], [`directory`], [`debug_type`]),
+//! as `turbonop-coff`'s definitions are.
+//!
+//! # Evidence
+//!
+//! Covers PE32 and PE32+ images of every machine, read in place, and the
+//! tables above. Leaves out: writing images (it reads them; an editable
+//! model is to come), objects (`turbonop-coff-object`'s), PDBs
+//! (turbonop-pdb's), .NET metadata past the CLR header (turbonop-clr's),
+//! verifying signatures (turbonop-signature's), and typed kinds where the
+//! set is open (base relocation and debug directory types are numbers).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - `dumpbin` (MSVC 14.52): hexcavator's `tests/it/snapshot.rs` (CI)
+//!   checks `hexcavator dump` of testdata's images, read with this crate,
+//!   against committed `dumpbin` output: headers, exports, imports, load
+//!   config, base relocations, and unwind information
+//!   (`dump_matches_dumpbin_snapshot`,
+//!   `unwind_with_pdb_matches_dumpbin_snapshot`,
+//!   `arm32_unwind_matches_dumpbin_snapshot`), and symbol tables
+//!   (`symbols_match_dumpbin_snapshots`).
+//! - SizeBench's test binaries (MSVC- and lld-linked) and a managed DLL:
+//!   `tests/extras.rs` (CI) checks their Rich headers' checksums
+//!   (`rich_headers_check_out`), the CLR header against `dumpbin
+//!   /clrheader` (`a_managed_images_clr_header`), overlays and bound
+//!   imports (`overlays_and_bound_imports`).
+//! - `rc.exe`'s resources: hexcavator's `tests/it/resources.rs` (CI) lists
+//!   tools/resources' program's, one of each kind; the unit tests decode
+//!   each kind (string and message tables, dialogs, menus, accelerators,
+//!   icons, version information) and API set schemas (versions 2, 4, 6).
+//! - Headers and RVA mapping: `tests/image_file.rs` (CI, a synthetic
+//!   image).
+//! - Damage: `damaged_headers_do_not_panic`, `malformed_images` (CI), and
+//!   the `pe` (every dump, `size`, `info`, `checksec`, `signature`, `deps`),
+//!   `images` (every table, read directly), and `manifest` fuzz targets,
+//!   their fixed findings replayed by apps/fuzz's `regressions` test (CI).
+
+#![no_std]
+
+#[cfg(test)]
+use turbonop_global_alloc as _;
+
+extern crate alloc;
+
+pub mod apiset;
+mod debug;
+mod definitions;
+pub mod eh;
+pub mod eh4;
+pub mod exception;
+pub mod exports;
+pub mod extras;
+mod file;
+pub mod imports;
+pub mod load_config;
+pub mod raw;
+pub mod relocation;
+pub mod resource_data;
+pub mod resources;
+#[cfg(test)]
+mod testutil;
+pub mod tls;
+pub mod version;
+
+pub use debug::{CodeView, CoffGroup, DebugEntry, Pogo};
+pub use definitions::{debug_type, directory, dll_characteristics, magic, subsystem};
+pub use file::{ImageFile, OptionalHeader};
+pub use load_config::{
+    CodeKind, CodeRange, EnclaveConfig, EnclaveImport, GuardEntry, GuardTable, HybridMetadata,
+    LoadConfig, VolatileMetadata,
+};

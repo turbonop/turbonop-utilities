@@ -17,6 +17,7 @@ use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use turbonop_macho::SliceChoice;
 
 use turbonop_size::index::{Key, decode, encode};
 use turbonop_size::symbols::Symbol;
@@ -67,11 +68,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// What is built from `files` (an image first, then its debug files) by
 /// this program depends on: their sizes and modification times.
-fn key(files: &[&Path]) -> Option<Key> {
+fn key(files: &[&Path], slice: SliceChoice) -> Option<Key> {
     let mut key = Key::default();
     key.bytes(env!("CARGO_PKG_VERSION").as_bytes());
     // (A universal file's image is the architecture chosen.)
-    key.bytes(&turbonop_macho::preferred_arch_key().to_le_bytes());
+    key.bytes(&slice.key().to_le_bytes());
     // The executable itself: a rebuilt program may build differently.
     key.file(&std::fs::metadata(std::env::current_exe().ok()?).ok()?);
     for f in files {
@@ -82,10 +83,10 @@ fn key(files: &[&Path]) -> Option<Key> {
 
 /// `what` (a name for the thing, and anything else it is built from) of
 /// `files`, by their full paths.
-fn identity(files: &[&Path], what: &str) -> Option<Vec<u8>> {
+fn identity(files: &[&Path], what: &str, slice: SliceChoice) -> Option<Vec<u8>> {
     let mut id = Key::default();
     id.bytes(what.as_bytes());
-    id.bytes(&turbonop_macho::preferred_arch_key().to_le_bytes());
+    id.bytes(&slice.key().to_le_bytes());
     for f in files {
         let full = std::fs::canonicalize(f).ok()?;
         id.bytes(full.as_os_str().as_encoded_bytes());
@@ -93,7 +94,8 @@ fn identity(files: &[&Path], what: &str) -> Option<Vec<u8>> {
     Some(id.0)
 }
 
-/// `what` built from `files` (an image first, then its debug files): the
+/// `what` built from `files` (an image first, then its debug files; of a
+/// universal file, the image `slice` chose): the
 /// one kept in memory, if what is built is kept (see [`keep_in_memory`])
 /// and the files are unchanged; else `build`'s (then kept, if things are).
 /// Two requests for the same thing at once wait for one build.
@@ -106,6 +108,7 @@ fn identity(files: &[&Path], what: &str) -> Option<Vec<u8>> {
 /// `build`'s.
 pub fn remember<T: Send + Sync + 'static, E>(
     files: &[&Path],
+    slice: SliceChoice,
     what: &str,
     build: impl FnOnce() -> Result<T, E>,
 ) -> Result<Arc<T>, E> {
@@ -113,7 +116,7 @@ pub fn remember<T: Send + Sync + 'static, E>(
         return build().map(Arc::new);
     }
     let what = format!("{what}\0{}", std::any::type_name::<T>());
-    let (Some(id), Some(key)) = (identity(files, &what), key(files)) else {
+    let (Some(id), Some(key)) = (identity(files, &what, slice), key(files, slice)) else {
         return build().map(Arc::new);
     };
     let slot = {
@@ -181,6 +184,7 @@ pub fn index_path(image: &Path) -> Option<PathBuf> {
 pub fn indexed<E>(
     image: &Path,
     debug: &[&Path],
+    slice: SliceChoice,
     build: impl FnOnce() -> Result<Vec<Symbol>, E>,
 ) -> Result<Vec<Symbol>, E> {
     let Some(path) = index_path(image) else {
@@ -188,7 +192,7 @@ pub fn indexed<E>(
     };
     let mut files = vec![image];
     files.extend(debug);
-    let Some(key) = key(&files) else {
+    let Some(key) = key(&files, slice) else {
         return build();
     };
     if let Ok(data) = std::fs::read(&path)

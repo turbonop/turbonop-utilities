@@ -8,6 +8,7 @@
 //!
 //! | Option | Values |
 //! |---|---|
+//! | `compact` | compaction on, in its complete, recommended mode (see below) |
 //! | `fold` | `none`, `identical`, `select-any` |
 //! | `pick` | `first`, `largest` (with `select-any`) |
 //! | `pull` | `preserve`, `relaxed` |
@@ -19,18 +20,80 @@
 //! | `diagnose` | say what was passed through, and why |
 //! | `stats` | report what was done, when the library is written |
 //! | `extract-whole` | `/EXTRACT` re-inlines folded units |
-//! | `verify` | `on` (or no value), `off`: check the folded library before it replaces the output |
+//! | `verify` | `full` (or `on`, or no value), `links`, `off`: check the folded library before it replaces the output, in full or its names and links alone |
 //! | `strict` | a fold that fails is an error, not the unfolded library (for testing) |
+//! | `max-members` | `auto` (members that save at least 256 KiB each, at most half the library's member count; `compact` implies it), `auto,min=<bytes>[k|m],cap=<p>%|none` (either knob alone too), `none` (one COFF synthesized member for each set of members) |
+//! | `size-guard` | `on`, `off`: write the unfolded library if the folded one wouldn't be smaller (on by default, but for Mach-O without `compact`) |
 //! | `inject-failure` | `panic`, `verify`, `layout`: make folding fail, to test the fallback |
+//! | `pch` | a path: an object, or a library (archive) of objects, holding PCH objects (`/Yc`) that the library's members use but it doesn't hold; repeatable, in any order (COFF's; see below) |
+//!
+//! **`pch=<path>`** names PCH objects outside the library: a build that
+//! archives its PCH objects together, apart from the libraries that use
+//! them, passes that library (or each object). The path is the rest of the
+//! option, as it is: it may hold colons (`C:\...`), commas, and `=`; with
+//! spaces, quote it as the personality's command line or response file
+//! quotes an argument (`"/TURBOLIB:pch=C:\My PCHs\pch.lib"`, or in
+//! `TURBOLIB_OPTIONS`, `--pch="C:\My PCHs\pch.lib"`). A relative path is
+//! from the current directory. Each PCH object found is used only if it
+//! saves `min-saving` bytes, net (`turbonop_fold::coff::rewrite::external`);
+//! none is ever written to the library. A path that can't be opened is a
+//! warning (under `strict`, an error), and folding goes on without it.
+//! ELF and Mach-O take it, and ignore it (it is CodeView's, as `precomp`
+//! is). A build system that tracks inputs by the archiver's arguments
+//! (Buck2) sees the file only if it is there, on the command line or in
+//! a response file made from them, not in `TURBOLIB_OPTIONS`.
+//! | `sections` | `<pattern>:<kind>[,<pattern>:<kind>...]`: what sections turbolib has no rule for hold (`data`, `initializers`; a pattern is a name, or its start and `*`), so that their members fold; given again, adds to the list; `none` empties it (see `turbonop_fold::sections`) |
+//!
+//! Every option's name and value are read in any case but `sections`'
+//! patterns, which are section names (case matters to the linkers).
 //!
 //! Folding never breaks a build: if it panics, if what it made can't be
 //! laid out, or (under `verify`) if the check finds the folded library not
 //! equivalent, the library is written unfolded, as `lib.exe` writes it,
 //! with one warning line saying why (`strict` makes that an error).
 //!
-//! The default folding is still `none` (`identical` is the plan's default,
-//! once the build systems using turbolib choose it). `pick` matters only
-//! with `select-any`, and `locals` only when something folds.
+//! **The defaults are the tool turbolib replaces, permanently.** With no
+//! options, in every personality and for every member format, nothing
+//! folds and the library is byte for byte what `lib.exe`, `llvm-lib`,
+//! `ar`, `llvm-ar`, `ranlib`, or `llvm-libtool-darwin` writes (with
+//! `/Brepro` or deterministic mode where those need it). Compaction is
+//! always opt-in; there is no plan to make any of it the default. `pick`
+//! matters only with `select-any`, and `locals`, `pull`, `min-saving`,
+//! `size-guard`, and `verify` only when something folds. The `defaults`
+//! tests (`src/defaults.rs`) hold this against archives the real tools
+//! made (testdata/turbolib/defaults).
+//!
+//! **`compact`** is the one option that turns compaction on, in its
+//! complete, recommended mode for the library's format
+//! ([`Settings::finish`]):
+//!
+//! | Format | `compact` means |
+//! |---|---|
+//! | COFF (`lib`, `llvm-lib`) | `fold=identical precomp=library max-members=auto` |
+//! | ELF (`ar`, `llvm-ar`, `ranlib`) | `fold=identical` (`precomp` is CodeView's) |
+//! | Mach-O (`ar`, `llvm-ar`, `ranlib`, `libtool`) | `fold=identical size-guard=on`: experimental, and not profitable (the plan's 7.7), so the guard writes the plain archive whenever folding wouldn't make it smaller |
+//!
+//! with the safe defaults of everything else (`pull=preserve`,
+//! `locals=keep`, `min-saving=4096`, `size-guard=on`, `verify=full`).
+//! An option that is named wins over what `compact` implies, wherever each
+//! is given (`TURBOLIB_OPTIONS` or the command line) and in whatever order:
+//! `compact` only fills in what no option names. So `compact precomp=none`
+//! folds without shared types, and `compact fold=none` turns compaction off
+//! (nothing folds, and `compact` implies no `precomp` either; a named
+//! `precomp` still applies). Among named options the usual rule holds: the
+//! last one wins, and the command line's come after `TURBOLIB_OPTIONS`'s.
+
+/// The size guard's default for Mach-O archives (see
+/// [`Settings::size_guard`]).
+pub const MACHO_SIZE_GUARD: bool = false;
+
+/// A library's object format, for the defaults that differ by format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Coff,
+    Elf,
+    MachO,
+}
 
 /// `fold`: which copies count as the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +151,9 @@ pub enum Precomp {
 /// turbolib's options.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
+    /// `compact`: compaction on, in its recommended mode, for what no
+    /// option names ([`Settings::finish`]).
+    pub compact: bool,
     pub fold: Fold,
     pub pick: Pick,
     pub pull: Pull,
@@ -100,13 +166,68 @@ pub struct Settings {
     pub extract_whole: bool,
     /// `report=odr`.
     pub report_odr: bool,
+    /// `min-saving=<bytes>`: a COFF synthesized member is made only if it
+    /// saves at least this many bytes (`turbonop_fold::Options`).
+    pub min_saving: u64,
+    /// `max-members=auto[,min=..][,cap=..]|none`: fewer COFF synthesized
+    /// members (`turbonop_fold::coff::rewrite::budget`); `None` (one for each
+    /// set of members) unless named or `compact` implies it.
+    pub max_members: Option<turbonop_fold::coff::rewrite::budget::MaxMembers>,
     /// Check the folded library (`turbonop_verify`) before it is put in
     /// place, and write the unfolded one if the check fails.
-    pub verify: bool,
+    pub verify: Verify,
     /// A failed fold is an error rather than the unfolded library.
     pub strict: bool,
+    /// `size-guard`: write the unfolded library if the folded one would
+    /// be no smaller (`None`: the format's default, see
+    /// [`Settings::size_guard`]).
+    pub size_guard: Option<bool>,
     /// A failure to make on purpose, to test the fallback.
     pub inject: Option<Inject>,
+    /// `pch=<path>`, each time given: files holding PCH objects outside
+    /// the library (COFF's).
+    pub pch: Vec<String>,
+    /// `sections`: the sections the user declared, in the order given.
+    pub sections: Vec<turbonop_fold::SectionDeclaration>,
+    /// Whether an option named `fold` (which `compact` then leaves alone).
+    named_fold: bool,
+    /// Whether an option named `precomp`.
+    named_precomp: bool,
+    /// Whether an option named `max-members`.
+    named_max_members: bool,
+}
+
+/// The member budget `compact` implies for COFF (see
+/// [`Settings::compact_for`]): `max-members=auto`, its default rule
+/// (members that save at least 256 KiB each, at most half the library's
+/// member count; the plan's 2.9). A named `max-members` wins, `none`
+/// included (one synthesized member for each set of members).
+pub const COMPACT_MAX_MEMBERS: Option<turbonop_fold::coff::rewrite::budget::MaxMembers> =
+    Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(
+        turbonop_fold::coff::rewrite::budget::Auto::DEFAULT,
+    ));
+
+/// What `compact` sets, for one format ([`Settings::compact_for`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Compact {
+    pub fold: Fold,
+    pub precomp: Precomp,
+    pub size_guard: bool,
+    /// `max-members` (COFF's only; [`COMPACT_MAX_MEMBERS`]).
+    pub max_members: Option<turbonop_fold::coff::rewrite::budget::MaxMembers>,
+}
+
+/// `verify`: how the folded library is checked before it is put in place
+/// (see `turbonop_verify::Depth`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verify {
+    /// Not checked.
+    Off,
+    /// Every check, contents included (the default; `on`).
+    Full,
+    /// Every check of names, references, the index, and loading, without
+    /// the contents' fingerprints.
+    Links,
 }
 
 /// `inject-failure`: where folding is made to fail.
@@ -123,6 +244,7 @@ pub enum Inject {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
+            compact: false,
             fold: Fold::None,
             pick: Pick::First,
             pull: Pull::Preserve,
@@ -134,9 +256,17 @@ impl Default for Settings {
             stats: false,
             extract_whole: false,
             report_odr: false,
-            verify: true,
+            min_saving: turbonop_fold::MIN_SAVING,
+            max_members: None,
+            verify: Verify::Full,
             strict: false,
+            size_guard: None,
             inject: None,
+            pch: Vec::new(),
+            sections: Vec::new(),
+            named_fold: false,
+            named_precomp: false,
+            named_max_members: false,
         }
     }
 }
@@ -150,6 +280,11 @@ impl Settings {
         };
         let lower = value.map(str::to_ascii_lowercase);
         let bad = || format!("{option}: not one of turbolib's options");
+        match name.to_ascii_lowercase().as_str() {
+            "fold" => self.named_fold = true,
+            "precomp" => self.named_precomp = true,
+            _ => {}
+        }
         match (name.to_ascii_lowercase().as_str(), lower.as_deref()) {
             ("fold", Some("none")) => self.fold = Fold::None,
             ("fold", Some("identical")) => self.fold = Fold::Identical,
@@ -178,25 +313,55 @@ impl Settings {
                 let n: usize = v.parse().ok().filter(|&n| n > 0).ok_or_else(bad)?;
                 self.threads = Some(n);
             }
+            ("compact", None) => self.compact = true,
             ("diagnose", None) => self.diagnose = true,
             ("stats", None) => self.stats = true,
             ("extract-whole", None) => self.extract_whole = true,
             ("report", Some("odr")) => self.report_odr = true,
-            ("verify", None | Some("on")) => self.verify = true,
-            ("verify", Some("off")) => self.verify = false,
+            ("min-saving", Some(v)) => self.min_saving = v.parse().map_err(|_| bad())?,
+            ("max-members", Some("none")) => {
+                self.max_members = None;
+                self.named_max_members = true;
+            }
+            ("max-members", Some(v)) => {
+                self.named_max_members = true;
+                let rule = parse_auto(v).ok_or_else(bad)?;
+                self.max_members =
+                    Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(rule));
+            }
+            ("verify", None | Some("on" | "full")) => self.verify = Verify::Full,
+            ("verify", Some("links")) => self.verify = Verify::Links,
+            ("verify", Some("off")) => self.verify = Verify::Off,
             ("strict", None) => self.strict = true,
+            ("size-guard", Some("on")) => self.size_guard = Some(true),
+            ("size-guard", Some("off")) => self.size_guard = Some(false),
             ("inject-failure", Some("panic")) => self.inject = Some(Inject::Panic),
             ("inject-failure", Some("verify")) => self.inject = Some(Inject::Verify),
             ("inject-failure", Some("layout")) => self.inject = Some(Inject::Layout),
+            // (The path as given: not lowercased.)
+            ("pch", Some(_)) => match value.map(unquote) {
+                Some(path) if !path.is_empty() => self.pch.push(path),
+                _ => return Err(bad()),
+            },
+            ("sections", Some("none")) => self.sections.clear(),
+            ("sections", Some(_)) => {
+                let text = value.unwrap_or_default();
+                let declared =
+                    turbonop_fold::sections::parse(text).map_err(|e| format!("{option}: {e}"))?;
+                self.sections.extend(declared);
+            }
             _ => return Err(bad()),
         }
         Ok(())
     }
 
     /// Applies `TURBOLIB_OPTIONS`'s words: `--name[=value]`, and `-j N` or
-    /// `-jN`.
+    /// `-jN`. Words are separated by white space, but within double quotes
+    /// (which are removed), so that a value can hold spaces:
+    /// `--pch="C:\My PCHs\pch.lib"`. A backslash is a backslash.
     pub fn apply_env(&mut self, text: &str) -> Result<(), String> {
-        let mut words = text.split_whitespace();
+        let words = env_words(text)?;
+        let mut words = words.iter().map(String::as_str);
         while let Some(w) = words.next() {
             if w == "-j" {
                 let n = words.next().ok_or("-j needs a number")?;
@@ -212,12 +377,125 @@ impl Settings {
         Ok(())
     }
 
-    /// The modes asked for that turbolib can't do yet, as an error (none,
-    /// now).
-    pub fn check_supported(&self) -> Result<(), String> {
+    /// The declared sections, as folding and the self-check take them.
+    pub fn sections(&self) -> turbonop_fold::Sections<'_> {
+        turbonop_fold::Sections::new(&self.sections)
+    }
+
+    /// Whether the size guard applies to a library of `format`: as asked
+    /// (`compact` asks for it), or the format's default (on for COFF and
+    /// ELF; off for Mach-O, whose default `debug-types=complete` makes
+    /// folded archives larger on purpose: [`MACHO_SIZE_GUARD`]).
+    pub fn size_guard(&self, format: Format) -> bool {
+        self.size_guard.unwrap_or(match format {
+            Format::Coff | Format::Elf => true,
+            Format::MachO => MACHO_SIZE_GUARD,
+        })
+    }
+
+    /// What `compact` means for a library of `format`: the complete,
+    /// recommended compaction (see the module's documentation).
+    pub fn compact_for(format: Format) -> Compact {
+        Compact {
+            fold: Fold::Identical,
+            precomp: match format {
+                Format::Coff => Precomp::Library,
+                // (CodeView's only: DWARF has no counterpart.)
+                Format::Elf | Format::MachO => Precomp::None,
+            },
+            size_guard: true,
+            max_members: match format {
+                Format::Coff => COMPACT_MAX_MEMBERS,
+                Format::Elf | Format::MachO => None,
+            },
+        }
+    }
+
+    /// Completes the settings once every option is applied (all of
+    /// `TURBOLIB_OPTIONS`'s and the command line's), for a personality
+    /// whose libraries are of `format` (`Format::Elf` for the `ar` and
+    /// `libtool` personalities: `compact` means the same for ELF and
+    /// Mach-O). `compact` sets what no option named: `fold`, then, if
+    /// something folds, `precomp`, `size-guard`, and `max-members`. Then the modes asked
+    /// for that turbolib can't do yet are an error (none, now).
+    pub fn finish(&mut self, format: Format) -> Result<(), String> {
+        if self.compact {
+            let c = Settings::compact_for(format);
+            if !self.named_fold {
+                self.fold = c.fold;
+            }
+            if self.fold != Fold::None {
+                if !self.named_precomp {
+                    self.precomp = c.precomp;
+                }
+                self.size_guard.get_or_insert(c.size_guard);
+                if !self.named_max_members {
+                    self.max_members = c.max_members;
+                }
+            }
+        }
         Ok(())
     }
 }
 
+/// `TURBOLIB_OPTIONS`'s words (see [`Settings::apply_env`]).
+fn env_words(text: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    for c in text.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_with(String::new);
+            }
+            c if c.is_whitespace() && !quoted => words.extend(word.take()),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    if quoted {
+        return Err("a double quote isn't closed".into());
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+/// A path as an option's value: without the double quotes around it, if
+/// the whole of it is quoted (as a response file line may leave it).
+fn unquote(v: &str) -> String {
+    v.strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(v)
+        .to_string()
+}
+
+/// `auto[,min=<bytes>][,cap=<percent>%|cap=none]` (lowercase): `auto`'s
+/// default rule ([`turbonop_fold::coff::rewrite::budget::Auto::DEFAULT`]), with
+/// what is named changed. `<bytes>` may end in `k` or `m` (KiB, MiB).
+fn parse_auto(v: &str) -> Option<turbonop_fold::coff::rewrite::budget::Auto> {
+    let mut rule = turbonop_fold::coff::rewrite::budget::Auto::DEFAULT;
+    let mut words = v.split(',');
+    if words.next()? != "auto" {
+        return None;
+    }
+    for w in words {
+        if let Some(b) = w.strip_prefix("min=") {
+            let (n, unit) = match b.as_bytes().last()? {
+                b'k' => (&b[..b.len() - 1], 1024),
+                b'm' => (&b[..b.len() - 1], 1024 * 1024),
+                _ => (b, 1),
+            };
+            rule.min_bytes = n.parse::<u64>().ok()?.checked_mul(unit)?;
+        } else if w == "cap=none" {
+            rule.cap_percent = None;
+        } else {
+            let c = w.strip_prefix("cap=")?;
+            rule.cap_percent = Some(c.strip_suffix('%')?.parse().ok()?);
+        }
+    }
+    Some(rule)
+}
+
 #[cfg(test)]
+#[path = "settings_tests.rs"]
 mod tests;

@@ -47,14 +47,13 @@
 //!   plain name; a name that can't be demangled is an error.
 //! - The hint is the ordinal, or 0.
 
-use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use turbonop_archive::symbols::ec_demangle;
-use turbonop_archive::write::Tool;
-use turbonop_pe::consts::machine;
-use turbonop_pe::import_object::{ImportNameType, ImportObject, ImportType};
+use turbonop_archive::coff::Tool;
+use turbonop_coff::Machine;
+use turbonop_coff::arm64ec;
+use turbonop_coff_object::import_object::{ImportNameType, ImportObject, ImportType};
 
 use crate::descriptors::{Descriptors, Stamp};
 use crate::library::Members;
@@ -548,7 +547,7 @@ impl<'a> Parser<'a> {
 
 /// Reads `text` as `parseCOFFModuleDefinition(text, machine)` does (not
 /// MinGW's), with underscores added on x86.
-pub fn parse(text: &[u8], machine: u16) -> Result<LlvmDefinition, LlvmParseError> {
+pub fn parse(text: &[u8], machine: Machine) -> Result<LlvmDefinition, LlvmParseError> {
     let mut p = Parser {
         lex: Lexer { buf: text },
         tok: Token {
@@ -556,7 +555,7 @@ pub fn parse(text: &[u8], machine: u16) -> Result<LlvmDefinition, LlvmParseError
             value: b"",
         },
         stack: Vec::new(),
-        add_underscores: machine == machine::I386,
+        add_underscores: machine == Machine::I386,
         info: LlvmDefinition::default(),
     };
     loop {
@@ -593,7 +592,7 @@ pub struct LlvmWriteError(pub String);
 /// (`__imp_` both, if `imp`), for `machine`: one empty `.drectve`, and
 /// `@comp.id`, `@feat.00`, the symbol, and the weak external (searching
 /// for an alias), every name of both in the string table.
-pub fn weak_external(symbol: &[u8], weak: &[u8], imp: bool, machine: u16) -> Vec<u8> {
+pub fn weak_external(symbol: &[u8], weak: &[u8], imp: bool, machine: Machine) -> Vec<u8> {
     let prefix: &[u8] = if imp { b"__imp_" } else { b"" };
     let a = [prefix, symbol].concat();
     let b = [prefix, weak].concat();
@@ -601,7 +600,7 @@ pub fn weak_external(symbol: &[u8], weak: &[u8], imp: bool, machine: u16) -> Vec
     let p16 = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_le_bytes());
     let p32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
     // The header: one section, the symbols after its header.
-    p16(&mut o, machine);
+    p16(&mut o, machine.0);
     p16(&mut o, 1);
     p32(&mut o, 0);
     p32(&mut o, 20 + 40);
@@ -643,53 +642,21 @@ pub fn weak_external(symbol: &[u8], weak: &[u8], imp: bool, machine: u16) -> Vec
     o
 }
 
-/// LLVM's `getArm64ECMangledFunctionName`, with `insertion` finding where
-/// `$$h` goes in a C++ name (LLVM asks its demangler: after the qualified
-/// name).
-fn llvm_ec_mangle(name: &[u8], insertion: &dyn Fn(&[u8]) -> Option<usize>) -> Option<Vec<u8>> {
-    if name.first() != Some(&b'?') {
-        if name.first() == Some(&b'#') {
-            return None;
-        }
-        return Some([b"#", name].concat());
-    }
-    if name.windows(3).any(|w| w == b"$$h") {
-        return None;
-    }
-    let at = insertion(name)?;
-    Some([&name[..at], b"$$h", &name[at..]].concat())
-}
-
-/// LLVM's `getArm64ECDemangledFunctionName`.
-fn llvm_ec_demangle(name: &[u8]) -> Option<Vec<u8>> {
-    if let Some(rest) = name.strip_prefix(b"#") {
-        return Some(rest.to_vec());
-    }
-    if name.first() != Some(&b'?') {
-        return None;
-    }
-    let at = name.windows(3).position(|w| w == b"$$h")?;
-    let rest = &name[at + 3..];
-    if rest.is_empty() {
-        return None;
-    }
-    Some([&name[..at], rest].concat())
-}
-
 /// The import library `llvm-lib /def` writes: `writeImportLibrary(dll,
 /// exports, machine)`, with an ARM64X library's `native` exports.
 /// `insertion` finds where `$$h` goes in a C++ name (see
-/// [`llvm_ec_mangle`]'s caller; [`ec_insertion`] is a stand-in).
+/// `turbonop_coff::arm64ec::llvm_mangle`; `arm64ec::insertion` is a
+/// stand-in).
 pub fn members(
     output_file: &[u8],
     exports: &[ShortExport],
-    lib_machine: u16,
+    lib_machine: Machine,
     native: &[ShortExport],
     insertion: &dyn Fn(&[u8]) -> Option<usize>,
 ) -> Result<Members, LlvmWriteError> {
-    let ec = matches!(lib_machine, machine::ARM64EC | machine::ARM64X);
+    let ec = matches!(lib_machine, Machine::ARM64EC | Machine::ARM64X);
     let (machine_ec, native_machine) = if ec {
-        (machine::ARM64EC, machine::ARM64)
+        (Machine::ARM64EC, Machine::ARM64)
     } else {
         (lib_machine, lib_machine)
     };
@@ -721,7 +688,7 @@ fn short_import(
     kind: ImportType,
     t: ImportNameType,
     export_name: &[u8],
-    m: u16,
+    m: Machine,
     dll: &[u8],
 ) -> Vec<u8> {
     let o = ImportObject::new(
@@ -739,12 +706,12 @@ fn short_import(
 fn add_exports(
     data: &mut Vec<Vec<u8>>,
     exports: &[ShortExport],
-    m: u16,
-    machine: u16,
+    m: Machine,
+    machine: Machine,
     dll: &[u8],
     insertion: &dyn Fn(&[u8]) -> Option<usize>,
 ) -> Result<(), LlvmWriteError> {
-    let ec_m = matches!(m, machine::ARM64EC | machine::ARM64X);
+    let ec_m = matches!(m, Machine::ARM64EC | Machine::ARM64X);
     let mut regular: alloc::collections::BTreeMap<Vec<u8>, Vec<u8>> =
         alloc::collections::BTreeMap::new();
     let mut renames: Vec<(Vec<u8>, ImportType, &ShortExport)> = Vec::new();
@@ -773,11 +740,11 @@ fn add_exports(
             t = ImportNameType::ExportAs;
             export_name.clone_from(&e.export_as);
         } else if !e.import_name.is_empty() {
-            if machine == machine::I386
+            if machine == Machine::I386
                 && apply_name_type(ImportNameType::Undecorate, &name) == &e.import_name[..]
             {
                 t = ImportNameType::Undecorate;
-            } else if machine == machine::I386
+            } else if machine == Machine::I386
                 && apply_name_type(ImportNameType::NoPrefix, &name) == &e.import_name[..]
             {
                 t = ImportNameType::NoPrefix;
@@ -794,21 +761,21 @@ fn add_exports(
             // getNameType(SymbolName, E.Name): the same name.
             t = if symbol_name.first() == Some(&b'_') && symbol_name.contains(&b'@') {
                 ImportNameType::Name
-            } else if m == machine::I386 && symbol_name.first() == Some(&b'_') {
+            } else if m == Machine::I386 && symbol_name.first() == Some(&b'_') {
                 ImportNameType::NoPrefix
             } else {
                 ImportNameType::Name
             };
         }
         if kind == ImportType::Code && ec_m {
-            if let Some(mangled) = llvm_ec_mangle(&name, insertion) {
+            if let Some(mangled) = arm64ec::llvm_mangle(&name, insertion) {
                 if !e.noname && export_name.is_empty() {
                     t = ImportNameType::ExportAs;
                     export_name = core::mem::take(&mut name);
                 }
                 name = mangled;
             } else if !e.noname && export_name.is_empty() {
-                let Some(plain) = llvm_ec_demangle(&name) else {
+                let Some(plain) = arm64ec::llvm_demangle(&name) else {
                     return Err(LlvmWriteError(alloc::format!(
                         "Invalid ARM64EC function name '{}'",
                         text(&name)
@@ -879,20 +846,6 @@ fn replace(s: &[u8], from: &[u8], to: &[u8]) -> Result<Vec<u8>, LlvmWriteError> 
     Ok([&s[..p], to, &s[p + from.len()..]].concat())
 }
 
-/// Where `$$h` goes in a C++ name, as this crate guesses it: after the
-/// first `@@` that an upper-case letter follows (what
-/// `turbonop_archive::symbols::ec_mangle` does). LLVM asks its demangler;
-/// a caller that has one should use it.
-pub fn ec_insertion(name: &[u8]) -> Option<usize> {
-    let at = name.windows(2).position(|w| w == b"@@")? + 2;
-    name.get(at)?.is_ascii_uppercase().then_some(at)
-}
-
-/// LLVM's demangled name of an ARM64EC symbol, as the index lists it
-/// (re-exported for the app).
-pub fn plain_name(name: &[u8]) -> Cow<'_, [u8]> {
-    ec_demangle(name)
-}
-
 #[cfg(test)]
+#[path = "llvm_tests.rs"]
 mod tests;

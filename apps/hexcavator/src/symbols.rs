@@ -8,7 +8,8 @@ use std::path::Path;
 use turbonop_codeview::symbols::Symbol;
 use turbonop_mmap::Mmap;
 use turbonop_pdb::Pdb;
-use turbonop_pe::{CodeView, PeFile};
+use turbonop_pe_image::CodeView;
+use turbonop_pe_image::ImageFile;
 
 /// Symbols by address (VA).
 #[derive(Default)]
@@ -22,7 +23,7 @@ pub struct SymbolMap {
 impl SymbolMap {
     /// Loads the symbols for `file` (read from `path`) from its PDB, if it
     /// can be found.
-    pub fn for_image(file: &PeFile<'_>, path: &Path) -> Option<Self> {
+    pub fn for_image(file: &ImageFile<'_>, path: &Path) -> Option<Self> {
         let CodeView::Rsds {
             guid,
             age,
@@ -53,7 +54,7 @@ impl SymbolMap {
         None
     }
 
-    fn from_pdb(pdb: &Pdb<'_>, file: &PeFile<'_>) -> Self {
+    fn from_pdb(pdb: &Pdb<'_>, file: &ImageFile<'_>) -> Self {
         use turbonop_codeview::symbols::kind::{
             S_GPROC32, S_GPROC32_ID, S_LPROC32, S_LPROC32_DPC, S_LPROC32_DPC_ID, S_LPROC32_ID,
         };
@@ -68,7 +69,7 @@ impl SymbolMap {
                     | S_LPROC32_DPC_ID
             )
         };
-        let base = file.optional_header().map_or(0, |h| h.image_base().get());
+        let base = file.optional_header().image_base().get();
         let Ok(sections) = pdb.sections() else {
             return Self::default();
         };
@@ -178,11 +179,5 @@ impl SymbolMap {
         let i = self.entries.binary_search_by_key(&address, |e| e.0).ok()?;
         let e = &self.entries[i];
         e.2.then_some(e.1.as_str())
-    }
-}
-
-impl turbonop_x86::format::Symbols for SymbolMap {
-    fn name_at(&self, address: u64) -> Option<&str> {
-        self.public_at(address)
     }
 }

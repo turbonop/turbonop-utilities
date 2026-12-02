@@ -36,7 +36,8 @@ use std::sync::Arc;
 
 pub use error::Error;
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::{AnyImage, ImageView};
+use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
 use turbonop_size::symbols::{self, Symbol};
 use turbonop_size::{Model, model};
@@ -48,10 +49,11 @@ use turbonop_size::{Model, model};
 /// `symbol_dirs`), that matches it; and its path.
 pub fn find_debug(
     image_path: &Path,
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     given: Option<&Path>,
+    slice: SliceChoice,
 ) -> Result<(PathBuf, Mmap), Error> {
-    let (path, file) = find_debug_file(image_path, image, given)?;
+    let (path, file) = find_debug_file(image_path, image, given, slice)?;
     let map = file.into_mmap().map_err(Error::io(&path))?;
     Ok((path, map))
 }
@@ -98,10 +100,11 @@ impl DebugFile {
         }
     }
 
-    /// Its debug information, parsed.
-    pub fn parse(&self) -> turbonop_core::Result<DebugInfo<'_>> {
+    /// Its debug information, parsed (of a universal dSYM, the image
+    /// `slice` chooses).
+    pub fn parse(&self, slice: SliceChoice) -> turbonop_core::Result<DebugInfo<'_>> {
         match self {
-            Self::Mapped(m) => DebugInfo::parse(m),
+            Self::Mapped(m) => DebugInfo::parse_with(m, slice),
             Self::Read(r) => DebugInfo::parse_source(r),
         }
     }
@@ -131,8 +134,9 @@ impl DebugFile {
 /// As [`find_debug`].
 pub fn find_debug_file(
     image_path: &Path,
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     given: Option<&Path>,
+    slice: SliceChoice,
 ) -> Result<(PathBuf, DebugFile), Error> {
     if let Some(p) = given {
         let map = DebugFile::open(p, false).map_err(Error::io(p))?;
@@ -168,7 +172,7 @@ pub fn find_debug_file(
                 tried.push(format!("{} (not found)", candidate.display()));
                 continue;
             };
-            let matched = match map.parse() {
+            let matched = match map.parse(slice) {
                 Ok(d) if d.matches(id) => Ok(true),
                 Ok(_) => Ok(false),
                 Err(e) => Err(e),
@@ -188,7 +192,7 @@ pub fn find_debug_file(
                 continue;
             };
             let found = cached.unwrap_or_else(|| PathBuf::from(&url));
-            match DebugInfo::parse(&map) {
+            match DebugInfo::parse_with(&map, slice) {
                 Ok(d) if d.matches(id) => return Ok((found, DebugFile::Mapped(map))),
                 Ok(_) => tried.push(format!("{url} (does not match)")),
                 Err(e) => tried.push(format!("{url} ({e})")),
@@ -196,7 +200,7 @@ pub fn find_debug_file(
         }
     }
     // (PE images name PDBs; the others' debug information is DWARF.)
-    let what = if image.pe().is_some() {
+    let what = if image.coff().is_some() {
         "PDB"
     } else {
         "debug information"
@@ -374,8 +378,9 @@ fn path_of_bytes(bytes: &[u8]) -> PathBuf {
 }
 
 /// Opens the object files `image`'s debug map names (those found).
-fn open_debug_map(image_path: &Path, image: &Image<'_>) -> Vec<MapObject> {
-    let Some(macho) = image.macho() else {
+fn open_debug_map(image_path: &Path, image: &AnyImage<'_>) -> Vec<MapObject> {
+    // (An object has no debug map: a linker leaves it.)
+    let Some(macho) = image.macho_image() else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -434,6 +439,8 @@ pub struct Opened {
     /// The object files of a Mach-O image's debug map, when its DWARF is
     /// read from them (no dSYM found).
     objects: Vec<MapObject>,
+    /// A universal file's image: the one chosen.
+    slice: SliceChoice,
 }
 
 impl Opened {
@@ -445,8 +452,18 @@ impl Opened {
     /// If a file can't be read, the image isn't one, or no debug
     /// information for it is found.
     pub fn open(path: &Path, debug: Option<&Path>) -> Result<Self, Error> {
+        Self::open_with(path, debug, SliceChoice::Host)
+    }
+
+    /// [`Opened::open`], of a universal file the image `slice` chooses
+    /// (and of a universal dSYM, that image's).
+    ///
+    /// # Errors
+    ///
+    /// As [`Opened::open`].
+    pub fn open_with(path: &Path, debug: Option<&Path>, slice: SliceChoice) -> Result<Self, Error> {
         let data = Mmap::open(path).map_err(Error::io(path))?;
-        Self::open_mapped(path, data, debug)
+        Self::open_mapped_with(path, data, debug, slice)
     }
 
     /// [`Opened::open`], of an image already read: `data`, from `path` (a
@@ -457,9 +474,24 @@ impl Opened {
     ///
     /// As [`Opened::open`].
     pub fn open_mapped(path: &Path, data: Mmap, debug: Option<&Path>) -> Result<Self, Error> {
-        let image = Image::parse(&data).map_err(Error::format(path))?;
+        Self::open_mapped_with(path, data, debug, SliceChoice::Host)
+    }
+
+    /// [`Opened::open_mapped`], of a universal file the image `slice`
+    /// chooses.
+    ///
+    /// # Errors
+    ///
+    /// As [`Opened::open`].
+    pub fn open_mapped_with(
+        path: &Path,
+        data: Mmap,
+        debug: Option<&Path>,
+        slice: SliceChoice,
+    ) -> Result<Self, Error> {
+        let image = AnyImage::parse_with(&data, slice).map_err(Error::format(path))?;
         let given = debug.is_some();
-        let (debug_path, debug) = match find_debug_file(path, &image, debug) {
+        let (debug_path, debug) = match find_debug_file(path, &image, debug, slice) {
             Ok(found) => found,
             // A Mach-O image without a dSYM: the DWARF of the objects its
             // debug map names, if any are found.
@@ -477,12 +509,13 @@ impl Opened {
                     debug: DebugFile::Mapped(again),
                     splits: Vec::new(),
                     objects,
+                    slice,
                 });
             }
             Err(e) => return Err(e),
         };
         let splits = debug
-            .parse()
+            .parse(slice)
             .map(|d| open_splits(path, &debug_path, &d))
             .unwrap_or_default();
         Ok(Self {
@@ -492,23 +525,24 @@ impl Opened {
             debug,
             splits,
             objects: Vec::new(),
+            slice,
         })
     }
 
     /// The debug information read from the objects of the image's debug
     /// map (see [`Opened::open`]).
-    fn debug_map_info(&self, image: &Image<'_>) -> Result<DebugInfo<'_>, Error> {
+    fn debug_map_info(&self, image: &AnyImage<'_>) -> Result<DebugInfo<'_>, Error> {
         use turbonop_debuginfo::dwarf_backend::DwarfInfo;
         // (The debug map's image: always mapped, as the image itself.)
         let debug = self.debug.bytes().unwrap_or_default();
-        let image_data = match turbonop_macho::preferred_slice(debug) {
+        let image_data = match turbonop_macho::fat_slice(debug, self.slice) {
             Some((_, slice)) => slice,
             None => debug,
         };
         let mut d = DwarfInfo::from_debug_map(image_data).map_err(Error::format(&self.path))?;
         let map = image
-            .macho()
-            .map(turbonop_macho::MachO::debug_map)
+            .macho_image()
+            .map(turbonop_macho_image::ImageFile::debug_map)
             .unwrap_or_default();
         for o in &self.objects {
             let Some(entry) = map.get(o.entry) else {
@@ -531,7 +565,8 @@ impl Opened {
     /// If the debug information can't be read, or doesn't go with the
     /// image (or the image can't be analyzed).
     pub fn program(&self) -> Result<Program<'_>, Error> {
-        let image = Image::parse(&self.data).map_err(Error::format(&self.path))?;
+        let image =
+            AnyImage::parse_with(&self.data, self.slice).map_err(Error::format(&self.path))?;
         let debug = self.debug_info_of(&image)?;
         model::check(&image, &debug).map_err(|why| Error::Unsupported {
             path: self.path.clone(),
@@ -543,6 +578,7 @@ impl Opened {
             split_paths: self.split_paths().collect(),
             image,
             debug,
+            slice: self.slice,
             model: OnceCell::new(),
             symbols: OnceCell::new(),
         })
@@ -555,20 +591,26 @@ impl Opened {
     ///
     /// If the image or the debug information can't be read.
     pub fn debug_info(&self) -> Result<DebugInfo<'_>, Error> {
-        let image = Image::parse(&self.data).map_err(Error::format(&self.path))?;
+        let image =
+            AnyImage::parse_with(&self.data, self.slice).map_err(Error::format(&self.path))?;
         self.debug_info_of(&image)
     }
 
-    fn debug_info_of(&self, image: &Image<'_>) -> Result<DebugInfo<'_>, Error> {
+    fn debug_info_of(&self, image: &AnyImage<'_>) -> Result<DebugInfo<'_>, Error> {
         let mut debug = if self.objects.is_empty() {
             self.debug
-                .parse()
+                .parse(self.slice)
                 .map_err(Error::format(&self.debug_path))?
         } else {
             self.debug_map_info(image)?
         };
         add_splits(&mut debug, &self.splits);
         Ok(debug)
+    }
+
+    /// The image of a universal file it reads: the one chosen.
+    pub fn slice(&self) -> SliceChoice {
+        self.slice
     }
 
     /// Whether the debug information is read from the objects of a Mach-O
@@ -633,9 +675,11 @@ pub struct Program<'a> {
     /// The split DWARF files read with it.
     pub split_paths: Vec<&'a Path>,
     /// The image, parsed.
-    pub image: Image<'a>,
+    pub image: AnyImage<'a>,
     /// Its debug information, parsed.
     pub debug: DebugInfo<'a>,
+    /// A universal file's image: the one chosen.
+    pub slice: SliceChoice,
     model: OnceCell<Arc<Model>>,
     symbols: OnceCell<Arc<Vec<Symbol>>>,
 }
@@ -687,7 +731,7 @@ impl Program<'_> {
         }
         let build =
             || model::model(&self.image, &self.debug).map_err(Error::format(self.debug_path));
-        let m = cache::remember(&self.files(), "model", build)?;
+        let m = cache::remember(&self.files(), self.slice, "model", build)?;
         Ok(self.model.get_or_init(|| m))
     }
 
@@ -702,14 +746,14 @@ impl Program<'_> {
         }
         let model = self.model()?;
         let build = || {
-            cache::indexed(self.path, &self.debug_files(), || {
+            cache::indexed(self.path, &self.debug_files(), self.slice, || {
                 symbols::build(&self.image, &self.debug, model)
                     .map_err(Error::format(self.debug_path))
             })
         };
         // (The model is built first: building symbols must not wait for it
         // while holding their place.)
-        let s = cache::remember(&self.files(), "symbols", build)?;
+        let s = cache::remember(&self.files(), self.slice, "symbols", build)?;
         Ok(self.symbols.get_or_init(|| s))
     }
 

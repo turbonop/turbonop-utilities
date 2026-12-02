@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{Abbrevs, Sections, Unit, UnitSection, Value, aranges};
-use turbonop_elf::ElfFile;
+use turbonop_elf::Elf;
 
 fn testdata(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -196,11 +196,11 @@ fn ours(s: Sections<'_>) -> Vec<Die> {
     out
 }
 
-fn sections<'d>(elf: &ElfFile<'d>) -> Sections<'d> {
+fn sections<'d>(elf: &Elf<'d>) -> Sections<'d> {
     let mut s = Sections::new(elf.endian());
     for sec in elf.sections() {
         if let Some(name) = sec.name.strip_prefix(b".debug_") {
-            s.set(name, elf.section_data(&sec));
+            s.set(name, elf.section_data(sec));
         }
     }
     s
@@ -215,7 +215,7 @@ fn matches_llvm_dwarfdump() {
         "dwarf5-aarch64_be-linux-gnu",
     ] {
         let data = std::fs::read(testdata(f)).unwrap();
-        let elf = ElfFile::parse(&data).unwrap();
+        let elf = Elf::parse(&data).unwrap();
         let s = sections(&elf);
         let (dies, their_aranges) =
             theirs(&std::fs::read_to_string(testdata(&format!("{f}.dwarfdump.txt"))).unwrap());
@@ -263,7 +263,7 @@ fn line_tables_match_llvm_dwarfdump() {
         "dwarf5-aarch64_be-linux-gnu",
     ] {
         let data = std::fs::read(testdata(f)).unwrap();
-        let elf = ElfFile::parse(&data).unwrap();
+        let elf = Elf::parse(&data).unwrap();
         let s = sections(&elf);
         let text = std::fs::read_to_string(testdata(&format!("{f}.lines.txt"))).unwrap();
         // (offset, files, rows): rows as (address, line, column, file, end_sequence).

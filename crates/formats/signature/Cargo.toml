@@ -10,7 +10,7 @@ repository.workspace = true
 
 [dependencies]
 turbonop-core.workspace = true
-turbonop-pe.workspace = true
+turbonop-pe-image.workspace = true
 turbonop-macho.workspace = true
 # The cryptography (never ours): RustCrypto's.
 sha1.workspace = true

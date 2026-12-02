@@ -194,4 +194,5 @@ impl Reporter {
 }
 
 #[cfg(test)]
+#[path = "diag_tests.rs"]
 mod tests;

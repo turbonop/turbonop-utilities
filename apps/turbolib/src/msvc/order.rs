@@ -205,4 +205,5 @@ pub fn llvm_order(inputs: &[Input]) -> Ordered {
 }
 
 #[cfg(test)]
+#[path = "order_tests.rs"]
 mod tests;

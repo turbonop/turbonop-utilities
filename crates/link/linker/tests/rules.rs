@@ -236,11 +236,11 @@ fn n32(v: usize) -> u32 {
 }
 
 fn u16_at(d: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([d[o], d[o + 1]])
+    turbonop_core::u16_le_at(d, o).unwrap()
 }
 
 fn u32_at(d: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(d[o..o + 4].try_into().unwrap())
+    turbonop_core::u32_le_at(d, o).unwrap()
 }
 
 /// The image's sections: (name, virtual size, RVA, raw size, file offset).

@@ -3,24 +3,13 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::*;
+use turbonop_core::leb128::write_unsigned;
 
-fn uleb(n: u64, out: &mut Vec<u8>) {
-    let mut n = n;
-    loop {
-        let b = (n & 0x7F) as u8;
-        n >>= 7;
-        if n == 0 {
-            out.push(b);
-            return;
-        }
-        out.push(b | 0x80);
-    }
-}
+use super::*;
 
 fn section(id: u8, body: &[u8], out: &mut Vec<u8>) {
     out.push(id);
-    uleb(body.len() as u64, out);
+    write_unsigned(out, body.len() as u64);
     out.extend_from_slice(body);
 }
 
@@ -107,7 +96,7 @@ fn rejects_and_survives_damage() {
 
 fn custom(name: &[u8], payload: &[u8], out: &mut Vec<u8>) {
     let mut body = Vec::new();
-    uleb(name.len() as u64, &mut body);
+    write_unsigned(&mut body, name.len() as u64);
     body.extend_from_slice(name);
     body.extend_from_slice(payload);
     section(SECTION_CUSTOM, &body, out);
@@ -177,11 +166,11 @@ fn needed_libraries() {
     // WASM_DYLINK_NEEDED (2): libfoo.so, libbar.so.
     let mut needed = vec![2];
     for lib in [&b"libfoo.so"[..], b"libbar.so"] {
-        uleb(lib.len() as u64, &mut needed);
+        write_unsigned(&mut needed, lib.len() as u64);
         needed.extend_from_slice(lib);
     }
     body.push(2);
-    uleb(needed.len() as u64, &mut body);
+    write_unsigned(&mut body, needed.len() as u64);
     body.extend_from_slice(&needed);
     section(SECTION_CUSTOM, &body, &mut m);
     let module = Module::parse(&m).unwrap();

@@ -37,7 +37,7 @@ fn main() {
         } else {
             for d in turbonop_unwind::windows_x86::FrameData::parse(&s) {
                 if d.start.abs_diff(rva) < 0x80 {
-                    println!("  {d:?} {:?}", names.get_str(d.program));
+                    println!("  {d:?} {:?}", names.string(d.program));
                 }
             }
         }

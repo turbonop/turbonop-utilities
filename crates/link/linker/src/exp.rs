@@ -32,8 +32,8 @@ pub struct Inputs<'a> {
     /// What the `.def` file says to link with (` /DLL /OUT:x.dll` for
     /// `LIBRARY x`, ` /OUT:x.exe` for `NAME x`): `.drectve`'s.
     pub directives: Option<&'a str>,
-    /// The machine (its `IMAGE_FILE_MACHINE_` number) and CodeView's.
-    pub machine: u16,
+    /// The machine (and through it CodeView's).
+    pub machine: turbonop_coff::Machine,
     /// The `.def` file and its contents, if the exports came from one.
     pub def: Option<(&'a std::path::Path, &'a [u8])>,
     /// The directory the link ran in, and the linker's path.
@@ -192,7 +192,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     let count = crate::n32(symbols.len() / 18);
 
     let mut out = Vec::new();
-    out.extend_from_slice(&x.machine.to_le_bytes());
+    out.extend_from_slice(&x.machine.0.to_le_bytes());
     out.extend_from_slice(&sections.to_le_bytes());
     out.extend_from_slice(&u32::MAX.to_le_bytes());
     out.extend_from_slice(&crate::n32(symbols_at).to_le_bytes());
@@ -245,11 +245,15 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         );
     }
     out.extend_from_slice(&edata);
-    let addr32nb: u16 = match x.machine {
-        0x8664 => 3,
-        0x014C => 7,
-        0xAA64 => 2,
-        _ => 3,
+    // (x64's for ARM64EC: its exports' tables are x64's.)
+    let addr32nb: u16 = {
+        use turbonop_coff::Machine;
+        use turbonop_coff::relocation::{amd64, arm64, i386};
+        match x.machine {
+            Machine::I386 => i386::DIR32NB,
+            Machine::ARM64 => arm64::ADDR32NB,
+            _ => amd64::ADDR32NB,
+        }
     };
     for (at, sym) in relocations {
         out.extend_from_slice(&at.to_le_bytes());
@@ -292,9 +296,10 @@ fn debug_s(
     record(0x1101, &b);
     // S_COMPILE3: LINK, the machine, version 0.0.0.0 / 14.52.37029.0.
     let mut b = vec![0x07, 0x00, 0x08, 0x00];
+    // (CodeView's CPU, `CV_CFL_*`.)
     let cv_machine: u16 = match x.machine {
-        0x014C => 0x03,
-        0xAA64 => 0xF6,
+        turbonop_coff::Machine::I386 => 0x03,
+        turbonop_coff::Machine::ARM64 => 0xF6,
         _ => 0xD0,
     };
     b.extend_from_slice(&cv_machine.to_le_bytes());

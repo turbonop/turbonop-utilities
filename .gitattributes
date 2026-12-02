@@ -3,6 +3,8 @@
 *.bat text eol=crlf
 # Compared byte for byte (the xz streams hold text.txt as it is).
 testdata/xz/* -text
+# Compared byte for byte with what the tools wrote (LF), and binary.
+testdata/bitcode/* -text
 # Run by Linux shells (WSL), which misread CR line ends.
 *.sh text eol=lf
 # Hashed into lib /DEF's export files (their SHA-256), so the fixtures hold
@@ -12,3 +14,15 @@ tools/coff/imports/*.def -text
 tools/coff/archives/def/*.def text eol=crlf
 # Embedded and hashed into testdata/clr/Sample.dll as committed (CRLF).
 tools/clr/*.txt -text
+# Generated decode tables (tools/isa-gen, tools/<isa>/extract.py): collapsed in
+# reviews and diffs on GitHub.
+crates/isa/*/src/generated/** linguist-generated=true
+# Compared byte for byte with what the real archivers wrote.
+testdata/turbolib/defaults/*/* -text
+testdata/turbolib/winrt/*.lib -text
+testdata/turbolib/funclets/* -text
+# The object models' goldens (their dumps too), compared byte for byte.
+testdata/elf/model/* -text
+testdata/macho/model/* -text
+# The fuzzer's fixed findings, replayed as they are.
+testdata/fuzz/** -text

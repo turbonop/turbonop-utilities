@@ -215,6 +215,3 @@ pub fn show(bytes: &[u8]) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

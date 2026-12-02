@@ -541,7 +541,7 @@ impl Image<'_> {
                 // of those.)
                 // (Nor one in an empty section: MASM's `$xdatasym` in the
                 // empty `.xdata` it starts with.)
-                if sym.class != 3
+                if sym.class != turbonop_coff::StorageClass::STATIC
                     || sym.aux != 0
                     || object
                         .sections

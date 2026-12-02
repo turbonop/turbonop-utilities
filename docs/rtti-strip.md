@@ -224,7 +224,7 @@ index (`dbi.rs`) but doesn't parse it yet.
 
 ## Phase 1: pad mode
 
-- Read the PE (`crates/formats/pe`), the PDB, and the imported runtime
+- Read the PE (`crates/formats/pe-image`), the PDB, and the imported runtime
   DLLs; find the descriptors; compute the preserved set; assign names;
   write them in place with the rest of each slot zeroed; recompute the
   checksum. In parallel throughout (descriptor discovery and hashing per

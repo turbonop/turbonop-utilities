@@ -13,22 +13,25 @@ turbonop-archive.workspace = true
 turbonop-arm64.workspace = true
 turbonop-codeview.workspace = true
 turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
 turbonop-core.workspace = true
 turbonop-dwarf.workspace = true
 turbonop-elf.workspace = true
+turbonop-elf-image.workspace = true
 turbonop-elf-object.workspace = true
 turbonop-macho.workspace = true
+turbonop-macho-image.workspace = true
 turbonop-macho-object.workspace = true
 turbonop-hash.workspace = true
+turbonop-fold.workspace = true
 turbonop-par.workspace = true
 turbonop-pdb.workspace = true
-turbonop-pe.workspace = true
+turbonop-pe-image.workspace = true
 turbonop-x86.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-turbonop-fold.workspace = true
 turbonop-global-alloc.workspace = true
 turbonop-mmap.workspace = true

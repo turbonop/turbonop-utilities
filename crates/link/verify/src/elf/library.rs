@@ -53,18 +53,20 @@
 //!   `--pull=relaxed` lists those sent elsewhere as expected.
 
 use std::collections::{BTreeMap, BTreeSet};
+use turbonop_elf::{
+    FileType, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility, group_flags,
+    section_flags, section_index,
+};
 
 use turbonop_archive::Archive;
 use turbonop_archive::unix::Archiver;
 use turbonop_archive::unix::symbols::member_symbols;
-use turbonop_elf_object::{Data, Endian, Object, Relocation, SHN_ABS, SHN_UNDEF, Symbol, shf, sht};
+use turbonop_elf_object::{Data, Endian, Object, Relocation, Symbol};
 
 use super::tables::ANCHOR;
 use crate::hash::H128;
-use crate::library::{Options, Pull};
 use crate::report::{Report, show};
-
-const GRP_COMDAT: u32 = 1;
+use crate::{Options, Pull};
 
 /// Whether `data` is a GNU or BSD archive whose first object is ELF.
 pub fn is_elf_archive(data: &[u8]) -> bool {
@@ -114,7 +116,7 @@ struct Member<'a> {
     /// Definitions: name, (binding, type), unit.
     defs: Vec<Definition>,
     /// Undefined names: name, (binding, type).
-    undefs: BTreeMap<Vec<u8>, (u8, u8)>,
+    undefs: BTreeMap<Vec<u8>, (SymbolBinding, SymbolType)>,
     /// The anchor it defines (a synthesized member).
     anchor: Option<Vec<u8>>,
     /// Each section's relocation sections.
@@ -124,7 +126,7 @@ struct Member<'a> {
 }
 
 /// A definition: its name, (binding, type), and unit.
-type Definition = (Vec<u8>, (u8, u8), Option<usize>);
+type Definition = (Vec<u8>, (SymbolBinding, SymbolType), Option<usize>);
 
 fn is_debug(name: &[u8]) -> bool {
     name.starts_with(b".debug_")
@@ -162,15 +164,6 @@ fn relocations<'o>(data: &'o Data<'_>) -> impl Iterator<Item = Relocation> + Clo
     .flatten()
 }
 
-fn read_u32(b: &[u8], at: usize, big: bool) -> Option<u32> {
-    let x: [u8; 4] = b.get(at..at + 4)?.try_into().ok()?;
-    Some(if big {
-        u32::from_be_bytes(x)
-    } else {
-        u32::from_le_bytes(x)
-    })
-}
-
 /// A relocation's target, canonical: by name for globals and undefined
 /// symbols, by place and value inside the unit `unit`, else by its
 /// section's name and its name and value.
@@ -190,7 +183,7 @@ fn target_key(
         h.u64(0);
         return;
     }
-    if s.bind() != 0 || s.shndx == SHN_UNDEF {
+    if s.bind() != SymbolBinding::LOCAL || s.shndx == section_index::UNDEF {
         h.u64(1);
         h.bytes(&s.name);
         return;
@@ -209,7 +202,7 @@ fn target_key(
             h.u64(2);
             h.u64(place.map_or(u64::MAX, |p| p as u64));
             h.u64(s.value);
-            h.u64(u64::from(s.kind()));
+            h.u64(u64::from(s.kind().0));
         }
         _ => {
             h.u64(3);
@@ -228,14 +221,14 @@ fn environment(obj: &Object<'_>) -> u128 {
     let mut h = H128::new();
     h.bytes(&obj.header.ident[4..7]);
     h.u64(u64::from(obj.header.ident[8]));
-    h.u64(u64::from(obj.header.machine));
+    h.u64(u64::from(obj.header.machine.0));
     h.u64(u64::from(obj.header.flags));
     for name in ENV_SECTIONS {
         match obj.sections.iter().find(|s| &*s.name == name) {
             Some(s) => {
                 h.u64(1);
                 h.u64(s.flags);
-                h.u64(u64::from(s.kind));
+                h.u64(u64::from(s.kind.0));
                 h.bytes(bytes(&s.data));
             }
             None => h.u64(0),
@@ -244,22 +237,45 @@ fn environment(obj: &Object<'_>) -> u128 {
     h.finish()
 }
 
-fn has_side_effects(name: &[u8], kind: u32, flags: u64) -> bool {
-    let registration = matches!(kind, sht::INIT_ARRAY | sht::FINI_ARRAY | sht::PREINIT_ARRAY)
-        || [
-            &b".init_array"[..],
-            b".fini_array",
-            b".preinit_array",
-            b".ctors",
-            b".dtors",
-            b".gnu.warning",
-        ]
-        .iter()
-        .any(|p| name.starts_with(p));
-    registration || is_c_identifier(name) || flags & shf::GNU_RETAIN != 0
+/// Whether a section outside groups gives its member side effects: an
+/// initializer or terminator table (by type or name), `.gnu.warning`, a
+/// retained section, or a table its users find by `__start_` and `__stop_`
+/// (a C identifier's section) unless the user declared it data
+/// (`--sections`); and a section declared initializers.
+fn has_side_effects(
+    name: &[u8],
+    kind: SectionType,
+    flags: u64,
+    sections: turbonop_fold::Sections<'_>,
+) -> bool {
+    let registration = matches!(
+        kind,
+        SectionType::INIT_ARRAY | SectionType::FINI_ARRAY | SectionType::PREINIT_ARRAY
+    ) || [
+        &b".init_array"[..],
+        b".fini_array",
+        b".preinit_array",
+        b".ctors",
+        b".dtors",
+        b".gnu.warning",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p));
+    let table = match sections.kind(name) {
+        _ if registration || name.starts_with(b".debug_") => false,
+        Some(turbonop_fold::SectionKind::Initializers) => true,
+        Some(turbonop_fold::SectionKind::Data) => false,
+        None => is_c_identifier(name),
+    };
+    registration || table || flags & section_flags::GNU_RETAIN != 0
 }
 
-fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a> {
+fn read_member<'a>(
+    name: &[u8],
+    data: &'a [u8],
+    header_offset: u64,
+    sections: turbonop_fold::Sections<'_>,
+) -> Member<'a> {
     let mut m = Member {
         name: name.to_vec(),
         data,
@@ -288,13 +304,13 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
             return m;
         }
     };
-    if obj.header.kind != 1 {
+    if obj.header.kind != FileType::Relocatable {
         m.unread = Some("not a relocatable object".into());
         return m;
     }
     let n = obj.sections.len();
     let symtab = obj.symtab();
-    m.strtab = symtab.map(|t| obj.sections[t].link as usize);
+    m.strtab = symtab.map(|t| obj.sections[t.index()].link as usize);
     for (i, s) in obj.sections.iter().enumerate() {
         if s.is_relocations() {
             m.rels_for.entry(s.info as usize).or_default().push(i);
@@ -304,13 +320,13 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
     let mut owner: Vec<Option<usize>> = vec![None; n];
     for (i, s) in obj.sections.iter().enumerate() {
         if let Data::Group(g) = &s.data
-            && g.flags & GRP_COMDAT != 0
-            && Some(s.link as usize) == symtab
+            && g.flags & group_flags::COMDAT != 0
+            && Some(s.link as usize) == symtab.map(turbonop_elf_object::SectionId::index)
         {
             let u = m.units.len();
             let mut sections = Vec::new();
             for &x in &g.members {
-                let x = x as usize;
+                let x = x.index();
                 if x < n && owner[x].is_none() {
                     owner[x] = Some(u);
                     sections.push(x);
@@ -336,7 +352,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
         }
     }
     for (i, s) in obj.sections.iter().enumerate() {
-        if owner[i].is_none() && has_side_effects(&s.name, s.kind, s.flags) {
+        if owner[i].is_none() && has_side_effects(&s.name, s.kind, s.flags, sections) {
             m.side_effects = true;
         }
     }
@@ -344,14 +360,17 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
     // Symbols.
     for s in obj.symbols().iter().skip(1) {
         let class = (s.bind(), s.kind());
-        if s.bind() == 0 {
+        if s.bind() == SymbolBinding::LOCAL {
             continue;
         }
-        if s.shndx == SHN_UNDEF {
+        if s.shndx == section_index::UNDEF {
             m.undefs.insert(s.name.to_vec(), class);
             continue;
         }
-        if s.name.starts_with(ANCHOR) && s.shndx == SHN_ABS && s.bind() == 2 && s.visibility() == 2
+        if s.name.starts_with(ANCHOR)
+            && s.shndx == section_index::ABS
+            && s.bind() == SymbolBinding::WEAK
+            && s.visibility() == SymbolVisibility::HIDDEN
         {
             m.anchor = Some(s.name.to_vec());
         }
@@ -386,7 +405,7 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
         for &sec in &unit.sections {
             let s = &obj.sections[sec];
             h.bytes(&s.name);
-            h.u64(u64::from(s.kind));
+            h.u64(u64::from(s.kind.0));
             h.u64(s.flags);
             h.u64(s.addralign);
             h.u64(s.entsize);
@@ -409,8 +428,15 @@ fn read_member<'a>(name: &[u8], data: &'a [u8], header_offset: u64) -> Member<'a
                     );
                     for r in rs {
                         h.u64(r.offset);
-                        h.u64(u64::from(obj.reloc_type(r)));
-                        target_key(&m, &obj, symbols, Some(u), obj.reloc_symbol(r), &mut h);
+                        h.u64(u64::from(obj.relocation_type(r)));
+                        target_key(
+                            &m,
+                            &obj,
+                            symbols,
+                            Some(u),
+                            obj.relocation_symbol(r).0,
+                            &mut h,
+                        );
                         h.u64(r.addend as u64);
                     }
                 }
@@ -449,7 +475,7 @@ fn read_eh_frame(m: &mut Member<'_>, obj: &Object<'_>) {
     let Some(eh) = obj.sections.iter().position(|s| &*s.name == b".eh_frame") else {
         return;
     };
-    let big = obj.endian() == Endian::Big;
+    let endian = obj.endian();
     let data = bytes(&obj.sections[eh].data);
     let mut rels: Vec<Relocation> = obj
         .sections
@@ -460,12 +486,12 @@ fn read_eh_frame(m: &mut Member<'_>, obj: &Object<'_>) {
     rels.sort_by_key(|r| r.offset);
     let mut at = 0usize;
     let mut starts: BTreeMap<usize, usize> = BTreeMap::new();
-    while let Some(len) = read_u32(data, at, big) {
+    while let Some(len) = turbonop_core::u32_at(data, at, endian) {
         if len == 0 || len == u32::MAX {
             break;
         }
         let end = at + 4 + len as usize;
-        let Some(id) = read_u32(data, at + 4, big) else {
+        let Some(id) = turbonop_core::u32_at(data, at + 4, endian) else {
             break;
         };
         if end > data.len() {
@@ -491,9 +517,9 @@ fn read_eh_frame(m: &mut Member<'_>, obj: &Object<'_>) {
         if m.records[k].cie.is_some()
             && let Some(r) = rels[lo..hi].iter().find(|r| r.offset as usize == start + 8)
         {
-            let s = symbols.get(obj.reloc_symbol(r) as usize);
+            let s = symbols.get(obj.relocation_symbol(r).index());
             unit = s
-                .filter(|s| s.bind() == 0 && s.in_section())
+                .filter(|s| s.bind() == SymbolBinding::LOCAL && s.in_section())
                 .and_then(|s| m.owner.get(s.shndx as usize).copied().flatten());
         }
         let mut h = H128::new();
@@ -501,8 +527,8 @@ fn read_eh_frame(m: &mut Member<'_>, obj: &Object<'_>) {
         h.bytes(&data[(start + 8).min(end)..end]);
         for r in &rels[lo..hi] {
             h.u64(r.offset - start as u64);
-            h.u64(u64::from(obj.reloc_type(r)));
-            target_key(m, obj, symbols, unit, obj.reloc_symbol(r), &mut h);
+            h.u64(u64::from(obj.relocation_type(r)));
+            target_key(m, obj, symbols, unit, obj.relocation_symbol(r).0, &mut h);
             h.u64(r.addend as u64);
         }
         m.records[k].unit = unit;
@@ -527,14 +553,19 @@ struct Library<'a> {
     unindexed: usize,
 }
 
-fn read_library<'a>(data: &'a [u8], what: &str) -> Result<Library<'a>, String> {
+fn read_library<'a>(
+    data: &'a [u8],
+    what: &str,
+    sections: turbonop_fold::Sections<'_>,
+) -> Result<Library<'a>, String> {
     let a = Archive::parse(data).map_err(|e| format!("{what}: {e}"))?;
     if a.is_thin() {
         return Err(format!("{what}: thin archives aren't verified"));
     }
     let files: Vec<_> = a.files().collect();
-    let members =
-        turbonop_par::map_balanced(&files, 1, |f| read_member(&f.name, f.data, f.header_offset));
+    let members = turbonop_par::map_balanced(&files, 1, |f| {
+        read_member(&f.name, f.data, f.header_offset, sections)
+    });
     let by_offset: BTreeMap<u64, usize> = members
         .iter()
         .enumerate()
@@ -564,11 +595,15 @@ fn tombstone(section: &[u8]) -> u64 {
 }
 
 /// The size of a debug section's absolute relocation.
-fn debug_reloc_size(machine: u16, kind: u32) -> Option<usize> {
+fn debug_reloc_size(machine: Machine, kind: u32) -> Option<usize> {
+    use turbonop_elf::relocation::{aarch64::*, i386::*, x86_64::*};
     match (machine, kind) {
-        (62, 1 | 17) | (183, 257) => Some(8),
-        (62, 10 | 11 | 21) | (183, 258) | (3, 1 | 32) => Some(4),
-        (183, 259) => Some(2),
+        (Machine::X86_64, R_X86_64_64 | R_X86_64_DTPOFF64)
+        | (Machine::AARCH64, R_AARCH64_ABS64) => Some(8),
+        (Machine::X86_64, R_X86_64_32 | R_X86_64_32S | R_X86_64_DTPOFF32)
+        | (Machine::AARCH64, R_AARCH64_ABS32)
+        | (Machine::I386, R_386_32 | R_386_TLS_LDO_32) => Some(4),
+        (Machine::AARCH64, R_AARCH64_ABS16) => Some(2),
         _ => None,
     }
 }
@@ -608,8 +643,8 @@ fn reloc_list(m: &Member<'_>, obj: &Object<'_>, target: usize) -> Vec<(u64, u128
         .flat_map(|&s| relocations(&obj.sections[s].data))
         .map(|r| {
             let mut h = H128::new();
-            h.u64(u64::from(obj.reloc_type(r)));
-            target_key(m, obj, symbols, None, obj.reloc_symbol(r), &mut h);
+            h.u64(u64::from(obj.relocation_type(r)));
+            target_key(m, obj, symbols, None, obj.relocation_symbol(r).0, &mut h);
             h.u64(r.addend as u64);
             (r.offset, h.finish())
         })
@@ -627,9 +662,12 @@ fn own_section(m: &Member<'_>, obj: &Object<'_>, i: usize) -> bool {
         && !s.is_relocations()
         && !matches!(
             s.kind,
-            sht::SYMTAB | sht::SYMTAB_SHNDX | sht::GROUP | sht::LLVM_ADDRSIG
+            SectionType::SYMTAB
+                | SectionType::SYMTAB_SHNDX
+                | SectionType::GROUP
+                | SectionType::LLVM_ADDRSIG
         )
-        && !(s.kind == sht::STRTAB && i as u32 == obj.shstrndx)
+        && !(s.kind == SectionType::STRTAB && i as u32 == obj.shstrndx)
         && m.strtab != Some(i)
 }
 
@@ -720,7 +758,7 @@ fn compare_member(o: &Member<'_>, n: &Member<'_>, rep: &mut Report) -> Vec<(u128
             }
             continue;
         }
-        if is_debug(&si.name) && si.flags & shf::ALLOC == 0 {
+        if is_debug(&si.name) && si.flags & section_flags::ALLOC == 0 {
             compare_debug(o, oo, i, n, no, j, &lost_set, rep, &name);
             continue;
         }
@@ -740,13 +778,13 @@ fn compare_member(o: &Member<'_>, n: &Member<'_>, rep: &mut Report) -> Vec<(u128
         }
     }
     // Definitions.
-    let ndefs: BTreeMap<&[u8], (u8, u8)> =
+    let ndefs: BTreeMap<&[u8], (SymbolBinding, SymbolType)> =
         n.defs.iter().map(|(x, c, _)| (x.as_slice(), *c)).collect();
     for (d, class, u) in &o.defs {
         rep.checked("definitions", 1);
         if u.is_some_and(|u| lost_set.contains(&u)) {
             match n.undefs.get(d.as_slice()) {
-                Some(&(bind, kind)) if bind == 2 && kind == class.1 => {}
+                Some(&(bind, kind)) if bind == SymbolBinding::WEAK && kind == class.1 => {}
                 Some(_) => rep.fail(
                     "moved definitions that aren't weak references of their type",
                     || format!("{name}: {}", show(d)),
@@ -806,10 +844,10 @@ fn compare_debug(
         .flatten()
         .flat_map(|&s| relocations(&oo.sections[s].data))
     {
-        let k = oo.reloc_symbol(r) as usize;
+        let k = oo.relocation_symbol(r).index();
         let to_lost = symbols.get(k).is_some_and(|s| {
             k != 0
-                && s.bind() == 0
+                && s.bind() == SymbolBinding::LOCAL
                 && s.in_section()
                 && o.owner
                     .get(s.shndx as usize)
@@ -820,7 +858,7 @@ fn compare_debug(
         if !to_lost {
             continue;
         }
-        let Some(size) = debug_reloc_size(oo.header.machine, oo.reloc_type(r)) else {
+        let Some(size) = debug_reloc_size(oo.header.machine, oo.relocation_type(r)) else {
             rep.fail(
                 "debug relocations to lost units that can't be tombstoned",
                 || format!("{name}: {sname}"),
@@ -880,7 +918,10 @@ fn synthesized_sections(m: &Member<'_>, rep: &mut Report) {
         let ok = ENV_SECTIONS.contains(&&*s.name)
             || &*s.name == b".eh_frame"
             || (s.is_relocations() && target.is_some_and(|t| &*t.name == b".eh_frame"))
-            || matches!(s.kind, sht::SYMTAB | sht::STRTAB | sht::SYMTAB_SHNDX);
+            || matches!(
+                s.kind,
+                SectionType::SYMTAB | SectionType::STRTAB | SectionType::SYMTAB_SHNDX
+            );
         if !ok {
             rep.fail("synthesized members' sections outside their units", || {
                 format!("{}: {}", show(&m.name), show(&s.name))
@@ -899,8 +940,8 @@ fn synthesized_sections(m: &Member<'_>, rep: &mut Report) {
 /// documentation), on every core.
 pub fn verify(a: &[u8], b: &[u8], options: &Options) -> Result<Report, String> {
     let (la, lb) = turbonop_par::join(
-        || read_library(a, "the original library"),
-        || read_library(b, "the rewritten library"),
+        || read_library(a, "the original library", options.sections),
+        || read_library(b, "the rewritten library", options.sections),
     );
     let (la, lb) = (la?, lb?);
     let mut rep = Report::new();
@@ -993,7 +1034,7 @@ pub fn verify(a: &[u8], b: &[u8], options: &Options) -> Result<Report, String> {
         let mine: BTreeSet<usize> = n
             .undefs
             .iter()
-            .filter(|(x, cl)| x.starts_with(ANCHOR) && cl.0 == 1)
+            .filter(|(x, cl)| x.starts_with(ANCHOR) && cl.0 == SymbolBinding::GLOBAL)
             .filter_map(|(x, _)| anchors.get(x.as_slice()).copied())
             .collect();
         if n.undefs
@@ -1131,4 +1172,5 @@ fn pull(
 }
 
 #[cfg(test)]
+#[path = "library_tests.rs"]
 mod tests;

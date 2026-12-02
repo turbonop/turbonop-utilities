@@ -1,4 +1,4 @@
-"""Writes crates/isa/mips/src/tables.rs: MIPS's instructions as LLVM's
+"""Writes crates/isa/mips/src/generated/tables.rs: MIPS's instructions as LLVM's
 TableGen describes them (`llvm-tblgen --dump-json` of
 llvm/lib/Target/Mips/Mips.td; see tools/tablegen/tablegen.py): those
 LLVM's disassembler decodes in its standard encoding (MIPS I to MIPS64
@@ -91,6 +91,174 @@ class Mips(tablegen.Extractor):
         if m:
             return f"FromEnd({m[1]})"
         return super().print_name(method)
+
+    # How control leaves an instruction (MIPS's and microMIPS's alike: one
+    # list, one numbering).
+    GROUPS = [
+        "j",  # j: a jump
+        "jal",  # jal, jalx, bal, balc: a call
+        "bc",  # bc, b16: a jump
+        "beq",  # beq: a jump if both registers are $zero, else conditional
+        "bgezal",  # bgezal: a call if its register is $zero, else conditional
+        "call_if",  # bltzal, bgezall, the compact *zalc: conditional calls
+        "jr",  # jr: a return through $ra, else an indirect jump
+        "jalr",  # jalr: to $zero, a return through $ra or a jump; else a call
+        "jic",  # jic: a return through $ra with no offset, else a jump
+        "call_register",  # jialc, 16-bit jalr: an indirect call
+        "return",  # eret, deret, jraddiusp
+        "trap",  # break, sdbbp
+        "trap_if",  # teq, tge, ...: on a condition
+        "system_call",  # syscall
+    ]
+
+    # What the integer instructions compute: (operation, a, b, computed
+    # in bits; a 32-bit one's result sign-extended on MIPS64). Shifts by
+    # an immediate only.
+    OPERATIONS_BY_NAME = {
+        "ADDiu": ("Add", "rs", "imm16", 32),
+        "DADDiu": ("Add", "rs", "imm16", 0),
+        "ADDu": ("Add", "rs", "rt", 32),
+        "DADDu": ("Add", "rs", "rt", 0),
+        "SUBu": ("Subtract", "rs", "rt", 32),
+        "DSUBu": ("Subtract", "rs", "rt", 0),
+        "AND": ("And", "rs", "rt", 0),
+        "OR": ("Or", "rs", "rt", 0),
+        "XOR": ("Xor", "rs", "rt", 0),
+        "ANDi": ("And", "rs", "imm16", 0),
+        "ORi": ("Or", "rs", "imm16", 0),
+        "XORi": ("Xor", "rs", "imm16", 0),
+        "SLL": ("ShiftLeft", "rt", "shamt", 32),
+        "SRL": ("ShiftRightLogical", "rt", "shamt", 32),
+        "SRA": ("ShiftRightArithmetic", "rt", "shamt", 32),
+        "DSLL": ("ShiftLeft", "rt", "shamt", 0),
+        "DSRL": ("ShiftRightLogical", "rt", "shamt", 0),
+        "DSRA": ("ShiftRightArithmetic", "rt", "shamt", 0),
+        "DSLL32": ("ShiftLeft", "rt", ("shamt", 0, 32), 0),
+        "DSRL32": ("ShiftRightLogical", "rt", ("shamt", 0, 32), 0),
+        "DSRA32": ("ShiftRightArithmetic", "rt", ("shamt", 0, 32), 0),
+        # (`lui`: its 16 bits shifted into place, the 32 sign-extended.)
+        "LUi": ("Term", ("imm16", 16), None, 32),
+        "LUi64": ("Term", ("imm16", 16), None, 32),
+    }
+
+    def operation(self, name):
+        return self.OPERATIONS_BY_NAME.get(name)
+
+    # The integer loads' extension (`lb`, `lh`, `lw` sign-extend; `lbu`,
+    # `lhu`, `lwu` don't; `ld` is a register's width), and the
+    # PC-relative ones'.
+    LOADS = {
+        "LB": "sign", "LH": "sign", "LW": "sign", "LB64": "sign", "LH64": "sign",
+        "LW64": "sign", "LWPC": "sign",
+        "LBu": "zero", "LHu": "zero", "LWu": "zero", "LBu64": "zero", "LHu64": "zero",
+        "LWUPC": "zero",
+        "LD": "full", "LDPC": "full",
+    }
+
+    def load_extension(self, name):
+        return self.LOADS.get(name)
+
+    def links(self, name):
+        """The calls' return addresses: past their delay slots (8 bytes
+        on), or a compact one's (4)."""
+        return {
+            "JAL": ("R31", 8),
+            "BGEZAL": ("R31", 8),
+            "BLTZAL": ("R31", 8),
+            "JALR": ("rd", 8),
+            "JALR64": ("rd", 8),
+            "BALC": ("R31", 4),
+        }.get(name)
+
+    def jumps_to(self, name):
+        """`jr`'s and `jalr`'s targets: their register."""
+        if name in ("JR", "JR64", "JALR", "JALR64"):
+            return ("Term", "rs", None)
+        return None
+
+    # Release 6's PC-relative instructions, MIPS's and microMIPS's: (their
+    # immediate, its shift, the low bits of the PC cleared, sign-extended
+    # from 32 bits; the loads' sizes, which LLVM's records don't mark as
+    # loads). (`addiupc`'s, `lwpc`'s, and `ldpc`'s immediates are decoded
+    # scaled; `ldpc` is from its doubleword, microMIPS's `addiupc` from
+    # its word.)
+    PC_RELATIVE = {
+        "AUIPC": ("imm", 16, 0, True),
+        "AUIPC_MMR6": ("imm", 16, 0, True),
+        "ALUIPC": ("imm", 16, 16, True),
+        "ALUIPC_MMR6": ("imm", 16, 16, True),
+        "ADDIUPC": ("imm", 0, 0, False),
+        "ADDIUPC_MM": ("imm", 0, 2, False),
+        "ADDIUPC_MMR6": ("imm", 0, 2, False),
+        "LWPC": ("imm", 0, 0, False, 4),
+        "LWPC_MMR6": ("imm", 0, 0, False, 4),
+        "LWUPC": ("imm", 0, 0, False, 4),
+        "LDPC": ("imm", 0, 3, False, 8),
+    }
+
+    def pc_relative(self, name):
+        return self.PC_RELATIVE.get(name)
+
+    def attributes(self, name):
+        """LL and SC are atomic and may order; SYNC orders; coprocessor 0's
+        moves, the TLB's, CACHE, WAIT, EI and DI, and the exception
+        returns are privileged; the branch-likelies' delay slots run only
+        if they're taken."""
+        base = re.sub(r"(_MMR6|_MMR2|_MM|_R6|64|16)+$", "", name)
+        a = 0
+        if re.fullmatch(r"(LL|SC|LLD|SCD|LLE|SCE|LLWP|SCWP|LLDP|SCDP)", base):
+            a |= 1 | 2
+        if base in ("SYNC", "SYNCI"):
+            a |= 2
+        if re.fullmatch(r"(D?M[FT]H?C0|TLB[A-Z]*|CACHE|CACHEE|WAIT|EI|DI|ERET|ERETNC|DERET|RDPGPR|WRPGPR)", base):
+            a |= 4
+        if re.fullmatch(r"B(EQ|NE|LEZ|GTZ|LTZ|GEZ|LTZAL|GEZAL)L|BC[12][TF]L", base):
+            a |= 16
+        return a
+
+    def memory_size(self, name):
+        """The loads' and stores' sizes, by their names (`LW` 4, `LBU16_MM`
+        1, `LDC1` 8); the unaligned halves' (`LWL`), and MSA's, aren't
+        known."""
+        # (microMIPS's `LWSP_MM` and `LWGP_MM`: `lw`'s, from `$sp` or `$gp`.)
+        base = re.sub(r"(?:_MMR6|_MMR2|_MM|_R6|_E|E|64|16|SP|GP)+$", "", name)
+        m = re.fullmatch(r"(?:L|S)([BHWD])U?(?:X|XC1)?", base) or re.fullmatch(
+            r"(?:LL|SC)(D?)", base
+        )
+        if m:
+            k = m.group(1)
+            return {"B": 1, "H": 2, "W": 4, "D": 8, "": 4}[k]
+        m = re.fullmatch(r"(?:L|S)([WD])C[123]", base)
+        if m:
+            return 4 if m.group(1) == "W" else 8
+        return 0
+
+    def group(self, name):
+        base = re.sub(r"(?:_MMR6|_MMR2|_MM|_R6|_HB|64)+$", "", name)
+        groups = {
+            "J": "j",
+            "JAL": "jal", "JALS": "jal", "JALX": "jal", "BAL": "jal", "BALC": "jal",
+            "BC": "bc", "B16": "bc", "BC16": "bc",
+            "BEQ": "beq",
+            "BGEZAL": "bgezal", "BGEZALS": "bgezal",
+            "BLTZAL": "call_if", "BLTZALS": "call_if", "BGEZALL": "call_if", "BLTZALL": "call_if",
+            "BEQZALC": "call_if", "BNEZALC": "call_if", "BLEZALC": "call_if",
+            "BGEZALC": "call_if", "BGTZALC": "call_if", "BLTZALC": "call_if",
+            "JR": "jr", "JR16": "jr", "JRC16": "jr",
+            "JALR": "jalr", "JALRS": "jalr", "JALRC": "jalr",
+            "JIC": "jic",
+            "JIALC": "call_register", "JALR16": "call_register", "JALRS16": "call_register",
+            "JALRC16": "call_register",
+            "ERET": "return", "ERETNC": "return", "DERET": "return",
+            "JRADDIUSP": "return", "JRCADDIUSP": "return",
+            "BREAK": "trap", "BREAK16": "trap", "SDBBP": "trap", "SDBBP16": "trap",
+            "SYSCALL": "system_call",
+        }
+        if base in groups:
+            return groups[base]
+        if re.fullmatch(r"T(EQ|GE|GEU|LT|LTU|NE)I?(U)?", base):
+            return "trap_if"
+        return None
 
     def reg_of(self, name):
         r = self.d.get(name)
@@ -239,7 +407,11 @@ class Mips(tablegen.Extractor):
 class MicroMips(Mips):
     """microMIPS's instructions: LLVM's microMIPS decoder tables, which it
     tries (each of 16-bit instructions, then of 32-bit ones) in this
-    order."""
+    order. Its opcodes are numbered from 0x8000 (MIPS's below), its
+    operand names as MIPS's go on."""
+
+    OPCODE_BASE = 0x8000
+    CONTINUES_OPERAND_NAMES = True
 
     NAMESPACES = [
         "MicroMipsR6",
@@ -259,6 +431,63 @@ class MicroMips(Mips):
     KEY32 = [26, 27, 28, 29, 30, 31, 0, 1, 2, 3, 4, 5]
     KEY16 = [10, 11, 12, 13, 14, 15]
     PRINTS = dict(Mips.PRINTS, printRegisterList="RegList")
+
+    # (Its forms' MIPS names: `ADDiu_MM` is `ADDiu`'s; `LW16_MM`,
+    # `LWSP_MM`, and `LWGP_MM` are `LW`'s, their base `$sp` or `$gp`.)
+    @staticmethod
+    def mips_name(name, load=False):
+        # (A load's `SP` and `GP` forms are its base's; elsewhere,
+        # `ADDIUSP` is its own.)
+        pattern = r"(?:16)?(?:SP|GP)?_MM(?:R6)?$" if load else r"_MM(?:R6)?$"
+        base = re.sub(pattern, "", name)
+        if base == name:
+            return None
+        return base
+
+    def by_mips_name(self, table, name, load=False):
+        base = self.mips_name(name, load)
+        if base is None:
+            return None
+        for k, v in table.items():
+            if k.upper() == base.upper():
+                return v
+        return None
+
+    def operation(self, name):
+        # (The 16-bit forms' operands are named apart, `rd` and `rt` as
+        # their encodings have them: their own entries.)
+        own = self.MICROMIPS_OPERATIONS.get(name)
+        if own is not None:
+            return own
+        if re.search(r"16_MM", name):
+            return None
+        return self.by_mips_name(self.OPERATIONS_BY_NAME, name)
+
+    # The 16-bit forms whose operands' names differ from their MIPS forms'.
+    MICROMIPS_OPERATIONS = {
+        "LI16_MM": ("Term", "imm", None, 0),
+        "LI16_MMR6": ("Term", "imm", None, 0),
+        "MOVE16_MM": ("Term", "rs", None, 0),
+        "MOVE16_MMR6": ("Term", "rs", None, 0),
+        "ADDU16_MM": ("Add", "rs", "rt", 32),
+        "ADDU16_MMR6": ("Add", "rs", "rt", 32),
+        "SUBU16_MM": ("Subtract", "rs", "rt", 32),
+        "ADDIUS5_MM": ("Add", "rd", "imm", 32),
+        "ADDIUR2_MM": ("Add", "rs", "imm", 32),
+        "AND16_MM": ("And", "rt", "rs", 0),
+        "OR16_MM": ("Or", "rt", "rs", 0),
+        "XOR16_MM": ("Xor", "rt", "rs", 0),
+        "SLL16_MM": ("ShiftLeft", "rt", "shamt", 32),
+    }
+
+    def load_extension(self, name):
+        return self.by_mips_name(self.LOADS, name, load=True)
+
+    def links(self, name):
+        return None
+
+    def jumps_to(self, name):
+        return None
 
     def emit_more(self, w):
         # (Its registers' names are the standard tables'.)

@@ -17,6 +17,8 @@
 
 use std::hash::Hasher;
 
+use turbonop_core::{Reader, leb128};
+
 use crate::Size;
 use crate::symbols::{Symbol, SymbolKind};
 
@@ -54,18 +56,6 @@ impl Key {
     }
 }
 
-fn uleb(out: &mut Vec<u8>, mut v: u64) {
-    loop {
-        let b = (v & 0x7F) as u8;
-        v >>= 7;
-        if v == 0 {
-            out.push(b);
-            return;
-        }
-        out.push(b | 0x80);
-    }
-}
-
 fn checksum(data: &[u8]) -> u64 {
     let mut h = rustc_hash::FxHasher::default();
     h.write(data);
@@ -93,9 +83,9 @@ pub fn encode(key: &Key, symbols: &[Symbol]) -> Vec<u8> {
     let mut out = Vec::with_capacity(packed.len() + key.0.len() + 64);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
-    uleb(&mut out, key.0.len() as u64);
+    leb128::write_unsigned(&mut out, key.0.len() as u64);
     out.extend_from_slice(&key.0);
-    uleb(&mut out, payload.len() as u64);
+    leb128::write_unsigned(&mut out, payload.len() as u64);
     out.extend_from_slice(&packed);
     let sum = checksum(&out);
     out.extend_from_slice(&sum.to_le_bytes());
@@ -105,16 +95,16 @@ pub fn encode(key: &Key, symbols: &[Symbol]) -> Vec<u8> {
 /// The symbols, before deflating: a count, then each symbol.
 fn symbols_payload(symbols: &[Symbol]) -> Vec<u8> {
     let mut out = Vec::with_capacity(symbols.len() * 48 + 16);
-    uleb(&mut out, symbols.len() as u64);
+    leb128::write_unsigned(&mut out, symbols.len() as u64);
     let mut prev = 0u64;
     let mut prev_name = "";
     for s in symbols {
         // Addresses mostly ascend: store the difference (zigzag).
         let delta = s.addr.wrapping_sub(prev) as i64;
-        uleb(&mut out, ((delta << 1) ^ (delta >> 63)) as u64);
+        leb128::write_unsigned(&mut out, ((delta << 1) ^ (delta >> 63)) as u64);
         prev = s.addr;
-        uleb(&mut out, s.size.file);
-        uleb(&mut out, s.size.vm);
+        leb128::write_unsigned(&mut out, s.size.file);
+        leb128::write_unsigned(&mut out, s.size.vm);
         out.push(s.kind as u8);
         let mut flags = 0;
         if s.folded {
@@ -128,46 +118,21 @@ fn symbols_payload(symbols: &[Symbol]) -> Vec<u8> {
         }
         out.push(flags);
         if let Some(c) = s.compiland {
-            uleb(&mut out, u64::from(c));
+            leb128::write_unsigned(&mut out, u64::from(c));
         }
         // The name: what it shares with the previous one, then the rest.
         let shared = shared_prefix(prev_name, &s.name);
-        uleb(&mut out, shared as u64);
-        uleb(&mut out, (s.name.len() - shared) as u64);
+        leb128::write_unsigned(&mut out, shared as u64);
+        leb128::write_unsigned(&mut out, (s.name.len() - shared) as u64);
         out.extend_from_slice(&s.name.as_bytes()[shared..]);
         prev_name = &s.name;
     }
     out
 }
 
-struct Reader<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let end = self.pos.checked_add(n)?;
-        let s = self.data.get(self.pos..end)?;
-        self.pos = end;
-        Some(s)
-    }
-
-    fn byte(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
-    }
-
-    fn uleb(&mut self) -> Option<u64> {
-        let mut v = 0u64;
-        for shift in (0..64).step_by(7) {
-            let b = self.byte()?;
-            v |= u64::from(b & 0x7F).checked_shl(shift)?;
-            if b & 0x80 == 0 {
-                return Some(v);
-            }
-        }
-        None
-    }
+/// A LEB128 number of at most ten bytes.
+fn number(r: &mut Reader<'_>) -> Option<u64> {
+    r.unsigned_leb128_bounded(leb128::MAX_LEN_64).ok()
 }
 
 /// The symbols of an index built from what `key` describes, or `None` if
@@ -177,18 +142,18 @@ pub fn decode(data: &[u8], key: &Key) -> Option<Vec<Symbol>> {
     if checksum(body) != u64::from_le_bytes(sum.try_into().ok()?) {
         return None;
     }
-    let mut r = Reader { data: body, pos: 0 };
-    if r.take(8)? != MAGIC || r.take(4)? != VERSION.to_le_bytes() {
+    let mut r = Reader::new(body);
+    if r.bytes(8).ok()? != MAGIC || r.bytes(4).ok()? != VERSION.to_le_bytes() {
         return None;
     }
-    let key_len = usize::try_from(r.uleb()?).ok()?;
-    if r.take(key_len)? != key.0 {
+    let key_len = usize::try_from(number(&mut r)?).ok()?;
+    if r.bytes(key_len).ok()? != key.0 {
         return None;
     }
     // The symbols' size, which inflating must give exactly. (Deflate
     // expands at most about 1032 times: a bound on what to allocate.)
-    let size = usize::try_from(r.uleb()?).ok()?;
-    let packed = &body[r.pos..];
+    let size = usize::try_from(number(&mut r)?).ok()?;
+    let packed = r.remaining();
     if size > packed.len().saturating_mul(1032).saturating_add(64) {
         return None;
     }
@@ -214,37 +179,34 @@ fn inflate_exactly(packed: &[u8], size: usize) -> Option<Vec<u8>> {
 
 /// The symbols of an index's (inflated) payload.
 fn decode_symbols(payload: &[u8]) -> Option<Vec<Symbol>> {
-    let mut r = Reader {
-        data: payload,
-        pos: 0,
-    };
+    let mut r = Reader::new(payload);
     let body = payload;
-    let count = usize::try_from(r.uleb()?).ok()?;
+    let count = usize::try_from(number(&mut r)?).ok()?;
     // Each symbol takes at least 7 bytes: a bound on what to allocate.
     let mut out: Vec<Symbol> = Vec::with_capacity(count.min(body.len() / 7));
     let mut addr = 0u64;
     for _ in 0..count {
-        let z = r.uleb()?;
+        let z = number(&mut r)?;
         let delta = ((z >> 1) as i64) ^ -((z & 1) as i64);
         addr = addr.wrapping_add(delta as u64);
-        let file = r.uleb()?;
-        let vm = r.uleb()?;
-        let kind = *SymbolKind::ALL.get(usize::from(r.byte()?))?;
-        let flags = r.byte()?;
+        let file = number(&mut r)?;
+        let vm = number(&mut r)?;
+        let kind = *SymbolKind::ALL.get(usize::from(r.u8().ok()?))?;
+        let flags = r.u8().ok()?;
         if flags & !(FOLDED | FILE_STATIC | COMPILAND) != 0 {
             return None;
         }
         let compiland = if flags & COMPILAND != 0 {
-            Some(u32::try_from(r.uleb()?).ok()?)
+            Some(u32::try_from(number(&mut r)?).ok()?)
         } else {
             None
         };
-        let shared = usize::try_from(r.uleb()?).ok()?;
-        let len = usize::try_from(r.uleb()?).ok()?;
+        let shared = usize::try_from(number(&mut r)?).ok()?;
+        let len = usize::try_from(number(&mut r)?).ok()?;
         let prev = out.last().map_or("", |s| s.name.as_str());
         let mut name = String::with_capacity(shared.saturating_add(len).min(body.len()));
         name.push_str(prev.get(..shared)?);
-        name.push_str(std::str::from_utf8(r.take(len)?).ok()?);
+        name.push_str(std::str::from_utf8(r.bytes(len).ok()?).ok()?);
         out.push(Symbol {
             addr,
             size: Size::new(file, vm),
@@ -255,7 +217,7 @@ fn decode_symbols(payload: &[u8]) -> Option<Vec<Symbol>> {
             file_static: flags & FILE_STATIC != 0,
         });
     }
-    (r.pos == body.len()).then_some(out)
+    r.is_empty().then_some(out)
 }
 
 #[cfg(test)]
@@ -330,7 +292,7 @@ mod tests {
         // An index holding `payload` (deflated), saying it is `size` bytes.
         let index = |payload: &[u8], size: u64| {
             let mut b = head.clone();
-            uleb(&mut b, size);
+            leb128::write_unsigned(&mut b, size);
             b.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(payload, LEVEL));
             seal(b)
         };

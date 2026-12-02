@@ -29,7 +29,7 @@ use super::inputs::{self, InputKind, MachineCheck};
 use super::options::Options;
 use super::run::{Env, now, read_input, resolve, write_file};
 use std::borrow::Cow;
-use turbonop_archive::write::{Style, Tool};
+use turbonop_archive::coff::{Style, Tool};
 use turbonop_moduledef::descriptors::Stamp;
 use turbonop_moduledef::exp::{DefFile, ExportFile, directives, greatest_given};
 use turbonop_moduledef::exports::{
@@ -52,12 +52,13 @@ pub fn run(flavor: Flavor, opts: &Options, env: &Env, r: &mut Reporter) -> Resul
 /// ([`turbonop_moduledef::llvm`]), inputs are ignored, and no export file
 /// is written.
 fn llvm(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
-    use turbonop_moduledef::llvm::{ec_insertion, members, parse};
+    use turbonop_coff::arm64ec::insertion;
+    use turbonop_moduledef::llvm::{members, parse};
     let fail = |r: &mut Reporter, text: String| r.report(Diag::llvm(Kind::Fatal, text));
     let Some(out) = &opts.out else {
         return fail(r, "no output path given".into());
     };
-    let Some(m) = opts.machine.map(super::options::Machine::number) else {
+    let Some(m) = opts.machine.map(super::options::Machine::coff) else {
         return fail(r, "/def option requires /machine to be specified".into());
     };
     let read = |name: &str| {
@@ -90,8 +91,10 @@ fn llvm(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
     };
     let mut output_file = def.output_file.clone();
     let mut native = Vec::new();
-    if matches!(m, inputs::ARM64EC | inputs::ARM64X)
-        && let Some(n) = &opts.def_arm64_native
+    if matches!(
+        m,
+        turbonop_coff::Machine::ARM64EC | turbonop_coff::Machine::ARM64X
+    ) && let Some(n) = &opts.def_arm64_native
     {
         let text = match read(n) {
             Ok(t) => t,
@@ -100,7 +103,7 @@ fn llvm(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
         if text.is_empty() {
             return fail(r, "native definition file empty".into());
         }
-        let Ok(nd) = parse(&text, inputs::ARM64) else {
+        let Ok(nd) = parse(&text, turbonop_coff::Machine::ARM64) else {
             return fail(
                 r,
                 format!(
@@ -112,7 +115,7 @@ fn llvm(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
         native = nd.exports;
         output_file = nd.output_file;
     }
-    let written = members(&output_file, &def.exports, m, &native, &ec_insertion)
+    let written = members(&output_file, &def.exports, m, &native, &insertion)
         .map_err(|e| e.0)
         .and_then(|ms| {
             ms.write(Style::LlvmLib, Tool::LlvmLib)
@@ -304,7 +307,7 @@ struct ObjectExports {
 }
 
 fn object_exports(name: &str, data: &[u8]) -> Option<ObjectExports> {
-    let o = turbonop_coff::Object::parse(data).ok()?;
+    let o = turbonop_coff_object::Object::parse(data).ok()?;
     let defined = o
         .symbols
         .iter()
@@ -426,10 +429,7 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
             Err(d) => return r.report(d),
         }
     }
-    let mut check = MachineCheck::new(
-        opts.machine.map(super::options::Machine::number),
-        Flavor::Lib,
-    );
+    let mut check = MachineCheck::new(opts.machine.map(super::options::Machine::coff), Flavor::Lib);
     let mut objects = Vec::new();
     let mut libraries = 0;
     for i in &read {
@@ -463,7 +463,7 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
                 4068,
                 "/MACHINE not specified; defaulting to X64",
             ))?;
-            inputs::X64
+            turbonop_coff::Machine::AMD64
         }
     };
     // (Measured: LNK4068 comes first.)
@@ -505,7 +505,8 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
     // ARM64X: the DLL the native .def file names (measured).
     let dll = match (&native, &native_text) {
         (Some(n), Some(t))
-            if machine == inputs::ARM64X && n.module.as_ref().is_some_and(|m| m.name.is_some()) =>
+            if machine == turbonop_coff::Machine::ARM64X
+                && n.module.as_ref().is_some_and(|m| m.name.is_some()) =>
         {
             n.file_name(stem(file_name(&t.name)).as_bytes())
         }
@@ -513,8 +514,8 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
     };
 
     // Each export resolved.
-    let ec_machine = if machine == inputs::ARM64X {
-        inputs::ARM64EC
+    let ec_machine = if machine == turbonop_coff::Machine::ARM64X {
+        turbonop_coff::Machine::ARM64EC
     } else {
         machine
     };
@@ -538,7 +539,7 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
                 .into_iter()
                 .map(|e| (e, Origin::Definition))
                 .collect();
-            resolve_exports(&given, inputs::ARM64, None).unwrap_or_default()
+            resolve_exports(&given, turbonop_coff::Machine::ARM64, None).unwrap_or_default()
         }
         None => Vec::new(),
     };
@@ -554,10 +555,10 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
         machine,
         dll: dll.clone(),
         imports: ImportLibrary::imports_of(&resolved, ec_machine),
-        native: ImportLibrary::imports_of(&native_resolved, inputs::ARM64),
+        native: ImportLibrary::imports_of(&native_resolved, turbonop_coff::Machine::ARM64),
         holes,
     };
-    if machine != inputs::ARM64X {
+    if machine != turbonop_coff::Machine::ARM64X {
         plan.native.clear();
     }
     let time = u32::try_from(now()).unwrap_or(u32::MAX);
@@ -589,7 +590,7 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
     }
     // ARM64EC and ARM64X: a second export file for the native exports
     // (with none for ARM64EC), the tables sized for both.
-    let ec = ec_machine == inputs::ARM64EC;
+    let ec = ec_machine == turbonop_coff::Machine::ARM64EC;
     let both = count(resolved.len() + native_resolved.len());
     let file = ExportFile {
         machine: ec_machine,
@@ -615,7 +616,7 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
     if ec {
         let name = with_extension(&out, "a64n.exp");
         let native_file = ExportFile {
-            machine: inputs::ARM64,
+            machine: turbonop_coff::Machine::ARM64,
             exports: &native_resolved,
             directives: &[],
             name: name.as_bytes(),
@@ -694,4 +695,5 @@ fn count(n: usize) -> u32 {
 }
 
 #[cfg(test)]
+#[path = "def_tests.rs"]
 mod tests;

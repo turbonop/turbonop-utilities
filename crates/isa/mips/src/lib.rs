@@ -16,17 +16,150 @@
 
 #![no_std]
 
-#[cfg(test)]
-use turbonop_global_alloc as _;
-
 extern crate alloc;
 
+// (Its feature and system register ids are MIPS's, the same numbers.)
+#[allow(dead_code)]
+#[path = "generated/micromips.rs"]
 mod micromips;
+// (Its operand names and groups are microMIPS's, which continue them.)
+#[allow(dead_code)]
+#[path = "generated/tables.rs"]
 mod tables;
 
-pub mod format;
+/// The microMIPS tables number the features as MIPS's do (one [`Features`]
+/// serves both): checked as it builds.
+const _: () = {
+    const fn same(a: &str, b: &str) -> bool {
+        let (a, b) = (a.as_bytes(), b.as_bytes());
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut k = 0;
+        while k < a.len() {
+            if a[k] != b[k] {
+                return false;
+            }
+            k += 1;
+        }
+        true
+    }
+    let (a, b) = (tables::FEATURES, micromips::FEATURES);
+    assert!(a.len() == b.len());
+    let mut k = 0;
+    while k < a.len() {
+        assert!(same(a[k].name, b[k].name));
+        k += 1;
+    }
+};
 
-pub use turbonop_tablegen::{Inst, Instruction, Op, Operand, Reg};
+pub mod format;
+mod isa;
+
+pub use isa::{Mips, Register, Syntax};
+pub use micromips::{groups, operand_names};
+pub use tables::feature_ids;
+pub use turbonop_isa::DecodeError;
+pub use turbonop_tablegen::{Inst, Op, Operand, Reg};
+
+turbonop_tablegen::numbers!();
+
+/// Every opcode: MIPS's (from 0) and, in [`opcodes::micromips`],
+/// microMIPS's (from 0x8000), named for their instructions in LLVM's
+/// records (each target has some of the same names: MIPS's tables have
+/// some microMIPS R6 instructions too).
+pub mod opcodes {
+    pub use crate::tables::opcodes::*;
+    /// microMIPS's opcodes.
+    pub mod micromips {
+        pub use crate::micromips::opcodes::*;
+    }
+}
+
+/// What microMIPS's opcodes are numbered from (MIPS's below).
+const MICROMIPS: u16 = 0x8000;
+
+/// A decoded instruction: its bytes (4, or a 16-bit microMIPS
+/// instruction's 2) and what they decode to (the engine's
+/// [`turbonop_tablegen::Instruction`], whose methods it has).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Instruction {
+    inner: turbonop_tablegen::Instruction,
+    bytes: [u8; 4],
+}
+
+impl core::ops::Deref for Instruction {
+    type Target = turbonop_tablegen::Instruction;
+
+    #[inline]
+    fn deref(&self) -> &turbonop_tablegen::Instruction {
+        &self.inner
+    }
+}
+
+impl core::hash::Hash for Instruction {
+    fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
+        self.opcode().hash(h);
+        self.bytes.hash(h);
+    }
+}
+
+impl Instruction {
+    fn new(inner: turbonop_tablegen::Instruction, bytes: &[u8]) -> Self {
+        let mut b = [0; 4];
+        let n = usize::from(inner.size);
+        b[..n].copy_from_slice(&bytes[..n]);
+        Instruction { inner, bytes: b }
+    }
+
+    /// Which instruction it is (a microMIPS one's from 0x8000).
+    #[inline]
+    pub fn opcode(&self) -> Opcode {
+        let micro = if is_micromips(self) { MICROMIPS } else { 0 };
+        Opcode(self.inner.index() | micro)
+    }
+
+    /// Its bytes, as encoded (in the code's byte order).
+    #[inline]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.inner.size)]
+    }
+
+    /// Its operand named `name`, if it has one.
+    #[inline]
+    pub fn operand(&self, name: OperandName) -> Option<Operand> {
+        self.inner.operand(name.0)
+    }
+
+    /// Its group (how control leaves it), if it's in one.
+    #[inline]
+    pub fn group(&self) -> Option<Group> {
+        let g = self.inner.inst().group;
+        (g != 0).then_some(Group(g))
+    }
+}
+
+impl Opcode {
+    fn inst(self) -> &'static Inst {
+        let t = if self.0 & MICROMIPS != 0 {
+            &micromips::TARGET
+        } else {
+            &tables::TARGET
+        };
+        &t.instructions[usize::from(self.0 & !MICROMIPS)]
+    }
+
+    /// Its name in LLVM's records (`ADDIU`, `ADDIU_MM`).
+    pub fn name(self) -> &'static str {
+        self.inst().name()
+    }
+
+    /// Its mnemonic, as LLVM's syntax writes it.
+    pub fn mnemonic(self) -> &'static str {
+        let asm = self.inst().asm();
+        asm.split(['\t', ' ']).next().unwrap_or(asm)
+    }
+}
 
 /// The register files (as the tables number them).
 pub mod files {
@@ -122,139 +255,170 @@ impl Features {
         Self::of(&names)
     }
 
-    /// Whether a feature (by name) is on.
+    /// Whether a feature named so (as LLVM names it: input's) is on;
+    /// [`Features::has`] asks by number.
     pub fn contains(&self, name: &str) -> bool {
         self.0.contains(&tables::TARGET, name)
+    }
+
+    /// Whether feature `f` is on.
+    #[inline]
+    pub fn has(&self, f: FeatureId) -> bool {
+        self.0.has(usize::from(f.0))
     }
 }
 
 /// The table a decoded instruction is from, as an index (to go on past).
-fn space_of(i: &Instruction) -> u8 {
+fn space_of(i: &turbonop_tablegen::Instruction) -> u8 {
     i.inst().space
 }
 
 /// The instruction at the start of `bytes` (big-endian if `big`), with
 /// `features` on: a word's, or with `micromips` on, a microMIPS
-/// instruction's ([`decode_micromips`]); `None` if it isn't one, or is
-/// MIPS16 code (which isn't decoded), or `bytes` is too short.
-pub fn decode(bytes: &[u8], big: bool, features: &Features) -> Option<Instruction> {
-    if features.contains("micromips") {
+/// instruction's ([`decode_micromips`]).
+///
+/// # Errors
+///
+/// [`DecodeError::Truncated`]: `bytes` is shorter than the instruction;
+/// [`DecodeError::Undefined`]: no instruction (with `features` on) is
+/// encoded so; [`DecodeError::Unsupported`]: MIPS16 code (not decoded).
+pub fn decode(bytes: &[u8], big: bool, features: &Features) -> Result<Instruction, DecodeError> {
+    if features.has(feature_ids::MICROMIPS) {
         return decode_micromips(bytes, big, features);
     }
-    if features.contains("mips16") {
-        return None;
+    if features.has(feature_ids::MIPS16) {
+        return Err(DecodeError::Unsupported);
     }
-    let b: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
+    let b = bytes
+        .first_chunk::<4>()
+        .ok_or(DecodeError::Truncated { needed: 4 })?;
     let w = if big {
-        u32::from_be_bytes(b)
+        u32::from_be_bytes(*b)
     } else {
-        u32::from_le_bytes(b)
+        u32::from_le_bytes(*b)
     };
     let t = &tables::TARGET;
     let mut first = 0u8;
     loop {
         let i =
-            turbonop_tablegen::decode_from(t, u64::from(w), 4, &features.0, first, false, false)?;
+            turbonop_tablegen::decode_from(t, u64::from(w), 4, &features.0, first, false, false)
+                .ok_or(DecodeError::Undefined)?;
         match by_hand(&i, w) {
-            Some(Some(j)) => return Some(j),
+            Some(Some(j)) => return Ok(Instruction::new(j, bytes)),
             Some(None) => first = space_of(&i) + 1,
-            None => return Some(i),
+            None => return Ok(Instruction::new(i, bytes)),
         }
     }
+}
+
+/// Whether `i` is one of `ops` (MIPS's).
+fn is(i: &turbonop_tablegen::Instruction, ops: &[Opcode]) -> bool {
+    ops.iter().any(|o| o.0 == i.index())
 }
 
 /// What LLVM's decoder does by hand for `i` (decoded from `w`): `Some` of
 /// the instruction it is instead, or of `None` if it isn't one here (LLVM
 /// goes on to its next table); `None` if it decodes as the tables say.
-fn by_hand(i: &Instruction, w: u32) -> Option<Option<Instruction>> {
+fn by_hand(
+    i: &turbonop_tablegen::Instruction,
+    w: u32,
+) -> Option<Option<turbonop_tablegen::Instruction>> {
+    use opcodes as op;
     let t = &tables::TARGET;
     let rs = (w >> 21) & 31;
     let rt = (w >> 16) & 31;
-    let as_ = |name: &str| turbonop_tablegen::decode_as(t, name, u64::from(w), false, false);
+    let as_ = |o: Opcode| turbonop_tablegen::decode_as(t, o.0, u64::from(w), false, false);
     // Release 6's compact branches: each group's encoding, its fields
     // compared (LLVM's Decode*GroupBranch).
-    let group = match i.name() {
-        "BOVC" | "BEQZALC" | "BEQC" | "BEQC64" => Some(if rs >= rt {
-            "BOVC"
+    let group = if is(i, &[op::BOVC, op::BEQZALC, op::BEQC, op::BEQC64]) {
+        Some(if rs >= rt {
+            op::BOVC
         } else if rs != 0 {
-            "BEQC"
+            op::BEQC
         } else {
-            "BEQZALC"
-        }),
-        "BNVC" | "BNEZALC" | "BNEC" | "BNEC64" => Some(if rs >= rt {
-            "BNVC"
+            op::BEQZALC
+        })
+    } else if is(i, &[op::BNVC, op::BNEZALC, op::BNEC, op::BNEC64]) {
+        Some(if rs >= rt {
+            op::BNVC
         } else if rs != 0 {
-            "BNEC"
+            op::BNEC
         } else {
-            "BNEZALC"
-        }),
-        "BLEZC" | "BGEZC" | "BGEC" | "BLEZC64" | "BGEZC64" | "BGEC64" => {
-            if rt == 0 {
-                return Some(None);
-            }
-            Some(if rs == 0 {
-                "BLEZC"
-            } else if rs == rt {
-                "BGEZC"
-            } else {
-                "BGEC"
-            })
+            op::BNEZALC
+        })
+    } else if is(
+        i,
+        &[op::BLEZC, op::BGEZC, op::BGEC, op::BLEZC64, op::BGEC64],
+    ) {
+        if rt == 0 {
+            return Some(None);
         }
-        "BGTZC" | "BLTZC" | "BLTC" | "BGTZC64" | "BLTZC64" | "BLTC64" => {
-            if rt == 0 {
-                return Some(None);
-            }
-            Some(if rs == 0 {
-                "BGTZC"
-            } else if rs == rt {
-                "BLTZC"
-            } else {
-                "BLTC"
-            })
-        }
-        "BLEZALC" | "BGEZALC" | "BGEUC" | "BGEUC64" => {
-            if rt == 0 {
-                return Some(None);
-            }
-            Some(if rs == 0 {
-                "BLEZALC"
-            } else if rs == rt {
-                "BGEZALC"
-            } else {
-                "BGEUC"
-            })
-        }
-        "BGTZALC" | "BLTZALC" | "BLTUC" | "BLTUC64" => Some(if rt == 0 {
-            "BGTZ"
-        } else if rs == 0 {
-            "BGTZALC"
+        Some(if rs == 0 {
+            op::BLEZC
         } else if rs == rt {
-            "BLTZALC"
+            op::BGEZC
         } else {
-            "BLTUC"
-        }),
-        _ => None,
+            op::BGEC
+        })
+    } else if is(
+        i,
+        &[op::BGTZC, op::BLTZC, op::BLTC, op::BGTZC64, op::BLTC64],
+    ) {
+        if rt == 0 {
+            return Some(None);
+        }
+        Some(if rs == 0 {
+            op::BGTZC
+        } else if rs == rt {
+            op::BLTZC
+        } else {
+            op::BLTC
+        })
+    } else if is(i, &[op::BLEZALC, op::BGEZALC, op::BGEUC, op::BGEUC64]) {
+        if rt == 0 {
+            return Some(None);
+        }
+        Some(if rs == 0 {
+            op::BLEZALC
+        } else if rs == rt {
+            op::BGEZALC
+        } else {
+            op::BGEUC
+        })
+    } else if is(i, &[op::BGTZALC, op::BLTZALC, op::BLTUC, op::BLTUC64]) {
+        Some(if rt == 0 {
+            op::BGTZ
+        } else if rs == 0 {
+            op::BGTZALC
+        } else if rs == rt {
+            op::BLTZALC
+        } else {
+            op::BLTUC
+        })
+    } else {
+        None
     };
-    if let Some(name) = group {
-        return Some(as_(name));
+    if let Some(o) = group {
+        return Some(as_(o));
     }
     // `dext` and `dins` and their forms for high bits: always written as
     // `dext` and `dins`, their position and size computed (LLVM's
     // DecodeDEXT and DecodeDINS).
     let msbd = i64::from((w >> 11) & 31);
     let lsb = i64::from((w >> 6) & 31);
-    let (name, pos, size) = match i.name() {
-        "DEXT" => ("DEXT", lsb, msbd + 1),
-        "DEXTM" => ("DEXT", lsb, msbd + 33),
-        "DEXTU" => ("DEXT", lsb + 32, msbd + 1),
-        "DINS" => ("DINS", lsb, msbd + 1 - lsb),
-        "DINSM" => ("DINS", lsb, msbd + 33 - lsb),
-        "DINSU" => ("DINS", lsb + 32, msbd + 33 - (lsb + 32)),
+    let (o, pos, size) = match i.index() {
+        x if x == op::DEXT.0 => (op::DEXT, lsb, msbd + 1),
+        x if x == op::DEXTM.0 => (op::DEXT, lsb, msbd + 33),
+        x if x == op::DEXTU.0 => (op::DEXT, lsb + 32, msbd + 1),
+        x if x == op::DINS.0 => (op::DINS, lsb, msbd + 1 - lsb),
+        x if x == op::DINSM.0 => (op::DINS, lsb, msbd + 33 - lsb),
+        x if x == op::DINSU.0 => (op::DINS, lsb + 32, msbd + 33 - (lsb + 32)),
         _ => return None,
     };
     Some(turbonop_tablegen::build(
         t,
-        name,
+        o.0,
+        u64::from(w),
         4,
         &[
             Operand::Reg(r(u8::try_from(rt).ok()?)),
@@ -268,9 +432,17 @@ fn by_hand(i: &Instruction, w: u32) -> Option<Option<Instruction>> {
 /// The microMIPS instruction at the start of `bytes` (big-endian if
 /// `big`), with `features` on, as LLVM decodes microMIPS code: a 16-bit
 /// instruction, if the first halfword is one; else a 32-bit one, its
-/// first halfword its high one. `None` if it is neither (LLVM goes on 2
-/// bytes later), or `bytes` is too short.
-pub fn decode_micromips(bytes: &[u8], big: bool, features: &Features) -> Option<Instruction> {
+/// first halfword its high one.
+///
+/// # Errors
+///
+/// [`DecodeError::Truncated`]: `bytes` is shorter than the instruction;
+/// [`DecodeError::Undefined`]: it is neither (LLVM goes on 2 bytes later).
+pub fn decode_micromips(
+    bytes: &[u8],
+    big: bool,
+    features: &Features,
+) -> Result<Instruction, DecodeError> {
     let half = |k: usize| -> Option<u64> {
         let b: [u8; 2] = bytes.get(k..k + 2)?.try_into().ok()?;
         Some(u64::from(if big {
@@ -280,18 +452,19 @@ pub fn decode_micromips(bytes: &[u8], big: bool, features: &Features) -> Option<
         }))
     };
     let t = &micromips::TARGET;
-    let high = half(0)?;
+    let high = half(0).ok_or(DecodeError::Truncated { needed: 2 })?;
     if let Some(i) = turbonop_tablegen::decode_from(t, high, 2, &features.0, 0, false, false) {
-        return Some(i);
+        return Ok(Instruction::new(i, bytes));
     }
-    let w = high << 16 | half(2)?;
+    let w = high << 16 | half(2).ok_or(DecodeError::Truncated { needed: 4 })?;
     let mut first = 0u8;
     loop {
-        let i = turbonop_tablegen::decode_from(t, w, 4, &features.0, first, false, false)?;
+        let i = turbonop_tablegen::decode_from(t, w, 4, &features.0, first, false, false)
+            .ok_or(DecodeError::Undefined)?;
         match micromips_by_hand(&i, w) {
-            Some(Some(j)) => return Some(j),
+            Some(Some(j)) => return Ok(Instruction::new(j, bytes)),
             Some(None) => first = space_of(&i) + 1,
-            None => return Some(i),
+            None => return Ok(Instruction::new(i, bytes)),
         }
     }
 }
@@ -300,45 +473,58 @@ pub fn decode_micromips(bytes: &[u8], big: bool, features: &Features) -> Option<
 /// 32 bits `w`): Release 6's compact branches, by their fields (its
 /// Decode*GroupBranchMMR6), their offsets in halfwords or words as it
 /// has them. As [`by_hand`] says.
-fn micromips_by_hand(i: &Instruction, w: u64) -> Option<Option<Instruction>> {
+fn micromips_by_hand(
+    i: &turbonop_tablegen::Instruction,
+    w: u64,
+) -> Option<Option<turbonop_tablegen::Instruction>> {
+    use opcodes::micromips as op;
     let t = &micromips::TARGET;
     let rt = u8::try_from((w >> 21) & 31).ok()?;
     let rs = u8::try_from((w >> 16) & 31).ok()?;
     let offset = i64::from((w & 0xFFFF) as u16 as i16);
     let (half, word) = (Operand::Imm(offset * 2 + 4), Operand::Imm(offset * 4 + 4));
     let (rt_, rs_) = (Operand::Reg(r(rt)), Operand::Reg(r(rs)));
-    let build =
-        |name: &str, ops: &[Operand]| Some(Some(turbonop_tablegen::build(t, name, 4, ops)?));
-    let name = i.name();
-    let either = |a: &str, b: &str, c: &str| name == a || name == b || name == c;
-    if either("BOVC_MMR6", "BEQC_MMR6", "BEQZALC_MMR6")
-        || either("BNVC_MMR6", "BNEC_MMR6", "BNEZALC_MMR6")
-    {
-        let eq = name.starts_with("BOVC") || name.starts_with("BEQ");
+    let build = |o: Opcode, ops: &[Operand]| {
+        Some(Some(turbonop_tablegen::build(
+            t,
+            o.0 & !MICROMIPS,
+            w,
+            4,
+            ops,
+        )?))
+    };
+    let me = i.index() | MICROMIPS;
+    let either = |a: Opcode, b: Opcode, c: Opcode| me == a.0 || me == b.0 || me == c.0;
+    let eq = either(op::BOVC_MMR6, op::BEQC_MMR6, op::BEQZALC_MMR6);
+    if eq || either(op::BNVC_MMR6, op::BNEC_MMR6, op::BNEZALC_MMR6) {
         return if rs >= rt {
             build(
-                if eq { "BOVC_MMR6" } else { "BNVC_MMR6" },
+                if eq { op::BOVC_MMR6 } else { op::BNVC_MMR6 },
                 &[rt_, rs_, half],
             )
         } else if rs != 0 {
             build(
-                if eq { "BEQC_MMR6" } else { "BNEC_MMR6" },
+                if eq { op::BEQC_MMR6 } else { op::BNEC_MMR6 },
                 &[rs_, rt_, word],
             )
         } else {
             build(
-                if eq { "BEQZALC_MMR6" } else { "BNEZALC_MMR6" },
+                if eq {
+                    op::BEQZALC_MMR6
+                } else {
+                    op::BNEZALC_MMR6
+                },
                 &[rt_, half],
             )
         };
     }
     // (Each group: its form without rs, with rs equal to rt, and with
     // both; none if rt is 0.)
-    let groups: [(&str, &str, &str, bool); 4] = [
-        ("BGTZC_MMR6", "BLTZC_MMR6", "BLTC_MMR6", false),
-        ("BLEZC_MMR6", "BGEZC_MMR6", "BGEC_MMR6", false),
-        ("BLEZALC_MMR6", "BGEZALC_MMR6", "BGEUC_MMR6", true),
-        ("BGTZALC_MMR6", "BLTZALC_MMR6", "BLTUC_MMR6", true),
+    let groups: [(Opcode, Opcode, Opcode, bool); 4] = [
+        (op::BGTZC_MMR6, op::BLTZC_MMR6, op::BLTC_MMR6, false),
+        (op::BLEZC_MMR6, op::BGEZC_MMR6, op::BGEC_MMR6, false),
+        (op::BLEZALC_MMR6, op::BGEZALC_MMR6, op::BGEUC_MMR6, true),
+        (op::BGTZALC_MMR6, op::BLTZALC_MMR6, op::BLTUC_MMR6, true),
     ];
     let &(none, same, both, linked) = groups.iter().find(|g| either(g.0, g.1, g.2))?;
     // (A linking one's single register offset is in halfwords.)
@@ -348,14 +534,17 @@ fn micromips_by_hand(i: &Instruction, w: u64) -> Option<Option<Instruction>> {
     } else if rs == 0 {
         build(none, &[rt_, one])
     } else if rs == rt {
-        build(same, &[if none == "BGTZALC_MMR6" { rs_ } else { rt_ }, one])
+        build(
+            same,
+            &[if none == op::BGTZALC_MMR6 { rs_ } else { rt_ }, one],
+        )
     } else {
         build(both, &[rs_, rt_, word])
     }
 }
 
 /// Whether `i` is a microMIPS instruction (from [`decode_micromips`]).
-pub fn is_micromips(i: &Instruction) -> bool {
+pub fn is_micromips(i: &turbonop_tablegen::Instruction) -> bool {
     core::ptr::eq(i.target(), &micromips::TARGET)
 }
 
@@ -410,6 +599,3 @@ pub fn branch_target(i: &Instruction, address: u64) -> Option<u64> {
         }
     })
 }
-
-#[cfg(test)]
-mod tests;

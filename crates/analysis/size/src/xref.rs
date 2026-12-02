@@ -25,15 +25,18 @@
 //!   block), and the initializer groups, whose entries the CRT calls
 //!   between bounds it names, not entry by entry.
 
+use turbonop_coff::Machine;
 use turbonop_core::Rva;
-use turbonop_pe::PeFile;
-use turbonop_pe::consts::{directory, machine};
-use turbonop_pe::exception::RuntimeFunction;
-use turbonop_pe::reloc::base_reloc;
+use turbonop_image::ImageView;
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::directory;
+use turbonop_pe_image::exception::RuntimeFunction;
+use turbonop_pe_image::relocation::base_relocation_type;
 use turbonop_xref::{Arch, Builder, Edge, Graph, Node, Reach};
 
 use crate::Model;
 use crate::symbols::{Symbol, SymbolKind};
+use turbonop_elf::{SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index};
 
 /// Why a node is a root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,20 +229,23 @@ fn is_initializer_group(name: &str) -> bool {
     name.starts_with(".CRT$X") || name.starts_with(".rtc$")
 }
 
-/// The graph of `file`, with its debug information and the model and
-/// symbols built from it.
+/// The graph of a PE image or a COFF object, with its debug information
+/// and the model and symbols built from it. (An object has only what its
+/// symbols and data give: no code at RVAs, relocations, or tables.)
 pub fn pe(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
 ) -> Result<Xref, String> {
-    let file: &PeFile<'_> = image.pe().ok_or("not a PE image")?;
-    let arch = match file.machine() {
-        machine::AMD64 => Arch::X64,
-        machine::I386 => Arch::X86,
-        machine::ARM64 | machine::ARM64X => Arch::Arm64,
-        machine::ARMNT | machine::THUMB => Arch::Arm,
+    let coff = image.coff().ok_or("not a PE image")?;
+    let file = image.pe();
+    let bytes_at = |rva: u32, len: u32| file.and_then(|f| f.bytes_at_rva(Rva(rva), len).ok());
+    let arch = match coff.machine() {
+        Machine::AMD64 => Arch::X64,
+        Machine::I386 => Arch::X86,
+        Machine::ARM64 | Machine::ARM64X => Arch::Arm64,
+        Machine::ARMNT | Machine::THUMB => Arch::Arm,
         m => return Err(format!("no cross-references for machine {m:#06x}")),
     };
     let executable = |addr: u64| {
@@ -271,10 +277,11 @@ pub fn pe(
     }
     // The base relocations: (slot, width).
     let relocs: Vec<(u64, u32)> = file
-        .base_relocs()
+        .into_iter()
+        .flat_map(ImageFile::base_relocations)
         .filter_map(|r| match r.kind {
-            base_reloc::DIR64 => Some((u64::from(r.rva.0), 8)),
-            base_reloc::HIGHLOW => Some((u64::from(r.rva.0), 4)),
+            base_relocation_type::DIR64 => Some((u64::from(r.rva.0), 8)),
+            base_relocation_type::HIGHLOW => Some((u64::from(r.rva.0), 4)),
             _ => None,
         })
         .collect();
@@ -283,7 +290,8 @@ pub fn pe(
     // Nodes are at RVAs: the image starts at 0, and an absolute address
     // code builds (32-bit ARM's) is its preferred base more.
     b.image_base(0);
-    b.absolute_bias(file.optional_header().map_or(0, |h| h.image_base().get()));
+    let base = file.map_or(0, |f| f.optional_header().image_base().get());
+    b.absolute_bias(base);
 
     // Code (scanned on every core).
     let mut code: Vec<(u32, &[u8])> = Vec::new();
@@ -296,9 +304,9 @@ pub fn pe(
         let Ok(rva) = u32::try_from(n.start) else {
             continue;
         };
-        if let Ok(bytes) = file.bytes_at_rva(Rva(rva), len).or_else(|_| {
+        if let Some(bytes) = bytes_at(rva, len).or_else(|| {
             // A function's last bytes can lie past its section's file data.
-            file.bytes_at_rva(Rva(rva), 0).map(|_| &[][..])
+            bytes_at(rva, 0).map(|_| &[][..])
         }) {
             code.push((i, bytes));
         }
@@ -306,10 +314,7 @@ pub fn pe(
     b.code_all(arch, &code, &|_| None);
 
     // Each vtable's RTTI slot: the pointer just before it.
-    let pointer_size: u64 = if file
-        .optional_header()
-        .is_some_and(turbonop_pe::OptionalHeader::is_64)
-    {
+    let pointer_size: u64 = if file.is_some_and(|f| f.optional_header().is_64()) {
         8
     } else {
         4
@@ -325,9 +330,8 @@ pub fn pe(
     }
 
     // Pointers, from the base relocations.
-    let base = file.optional_header().map_or(0, |h| h.image_base().get());
     for &(slot, width) in &relocs {
-        let Ok(bytes) = file.bytes_at_rva(Rva(slot as u32), width) else {
+        let Some(bytes) = bytes_at(slot as u32, width) else {
             continue;
         };
         let value = if width == 8 {
@@ -368,7 +372,7 @@ pub fn pe(
 
     // Exception data: functions own their .pdata entries, which own their
     // unwind data.
-    for e in file.runtime_functions() {
+    for e in file.into_iter().flat_map(ImageFile::runtime_functions) {
         let entry = u64::from(e.rva.0);
         let (Some(func), Some(pdata)) =
             (b.node_at(u64::from(e.function.begin().0)), b.node_at(entry))
@@ -388,7 +392,7 @@ pub fn pe(
     // table's entries up to and including the zero that ends it): the
     // delay-load helper reads it, as the loader reads imports.
     let mut delay_data: Vec<u32> = Vec::new();
-    for dll in file.delay_imports() {
+    for dll in file.into_iter().flat_map(ImageFile::delay_imports) {
         let d = dll.descriptor;
         if let Some(h) = dll.rva(d.module_handle.get())
             && let Some(n) = b.node_at(u64::from(h.0))
@@ -410,7 +414,7 @@ pub fn pe(
                 let Ok(rva) = u32::try_from(at) else {
                     break;
                 };
-                let Ok(entry) = file.bytes_at_rva(Rva(rva), pointer_size as u32) else {
+                let Some(entry) = bytes_at(rva, pointer_size as u32) else {
                     break;
                 };
                 if let Some(n) = b.node_at(at) {
@@ -445,7 +449,7 @@ pub fn pe(
         let (Ok(rva), Ok(len)) = (u32::try_from(n.start), u32::try_from(n.end - n.start)) else {
             continue;
         };
-        let Ok(bytes) = file.bytes_at_rva(Rva(rva), len) else {
+        let Some(bytes) = bytes_at(rva, len) else {
             continue;
         };
         for w in bytes.windows(4) {
@@ -458,14 +462,14 @@ pub fn pe(
 
     // Roots.
     let mut roots: Vec<(u32, Root)> = Vec::new();
-    if let Some(h) = file.optional_header()
+    if let Some(h) = file.map(ImageFile::optional_header)
         && let Some(n) = b.node_at(u64::from(h.address_of_entry_point()))
     {
         roots.push((n, Root::EntryPoint));
     }
-    if let Some(exports) = file.exports() {
+    if let Some(exports) = file.and_then(ImageFile::exports) {
         for e in exports.iter() {
-            if let turbonop_pe::exports::ExportTarget::Rva(rva) = e.target
+            if let turbonop_pe_image::exports::ExportTarget::Rva(rva) = e.target
                 && let Some(n) = b.node_at(u64::from(rva.0))
             {
                 let name = e.name.map_or_else(
@@ -485,7 +489,7 @@ pub fn pe(
         (directory::DEBUG, "debug"),
         (directory::DELAY_IMPORT, "delay-load import"),
     ] {
-        if let Some(d) = file.data_directory(index) {
+        if let Some(d) = file.and_then(|f| f.data_directory(index)) {
             let start = u64::from(d.virtual_address.get());
             let end = start + u64::from(d.size.get());
             let mut inside = within(&b, start, end);
@@ -499,7 +503,7 @@ pub fn pe(
     }
     // Thread-local data: code reaches it by offsets from the thread's
     // block, which no relocation or address shows.
-    if let Some(t) = file.tls() {
+    if let Some(t) = file.and_then(ImageFile::tls) {
         let start = t.start_of_raw_data.get().wrapping_sub(base);
         let end = t.end_of_raw_data.get().wrapping_sub(base) + u64::from(t.size_of_zero_fill);
         if start < end {
@@ -671,13 +675,13 @@ fn builder(mut nodes: Vec<(Node, Info)>) -> (Builder, Vec<Info>) {
 /// its LSDA (what is in it, to the next LSDA or its section's end: its
 /// type table's slots, which point to type information) and its
 /// personality routine (or the pointer to it).
-fn attach_exception_data(b: &mut Builder, image: &turbonop_image::Image<'_>) {
+fn attach_exception_data(b: &mut Builder, image: &turbonop_image::AnyImage<'_>) {
     let frames = crate::frames::frames(image);
     let tables: Vec<(u64, u64)> = image
         .sections()
         .iter()
         .filter(|s| s.name == b".gcc_except_table" || s.name == b"__gcc_except_tab")
-        .map(|s| (s.addr, s.addr + s.vm_size))
+        .map(|s| (s.address, s.address + s.vm_size))
         .collect();
     let mut lsdas: Vec<u64> = frames.iter().filter_map(|f| f.lsda).collect();
     lsdas.sort_unstable();
@@ -799,12 +803,12 @@ fn finish(
 /// The cross-reference graph of an image: PE's (see [`pe`]) or ELF's
 /// (see [`elf`]).
 pub fn build(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
 ) -> Result<Xref, String> {
-    if image.pe().is_some() {
+    if image.coff().is_some() {
         return pe(image, debug, model, symbols);
     }
     if image.elf().is_some() {
@@ -824,7 +828,7 @@ pub fn build(
 /// references, and the pointers the image's slots hold. The builder, the
 /// nodes' names, and the slots.
 fn common(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     model: &Model,
     symbols: &[Symbol],
     arch: Arch,
@@ -837,7 +841,7 @@ fn common(
     };
     let mut nodes = symbol_nodes(symbols, &executable);
     let slots = image.pointer_slots();
-    unlabeled_data(&mut nodes, slots.iter().map(|s| s.addr), model);
+    unlabeled_data(&mut nodes, slots.iter().map(|s| s.address), model);
     let (mut b, infos) = builder(nodes);
     b.mode(crate::disasm::code_mode(image));
     got_entries(&mut b, image, model, &slots);
@@ -849,7 +853,7 @@ fn common(
         if !executable(at) {
             return None;
         }
-        let w = file_bytes_in(image, &sections, at, width);
+        let w = file_bytes_in(image, sections, at, width);
         (w.len() as u64 == width).then(|| {
             if big {
                 w.iter().fold(0u64, |v, &x| (v << 8) | u64::from(x))
@@ -862,13 +866,13 @@ fn common(
         .filter(|&i| b.nodes()[i as usize].code)
         .map(|i| {
             let n = b.nodes()[i as usize];
-            (i, file_bytes_in(image, &sections, n.start, n.end - n.start))
+            (i, file_bytes_in(image, sections, n.start, n.end - n.start))
         })
         .collect();
     b.code_all(arch, &code, &literal);
     for s in &slots {
         if let Some(to) = s.target {
-            pointer_edge(&mut b, s.addr, to);
+            pointer_edge(&mut b, s.address, to);
         }
     }
     (b, infos, slots)
@@ -879,7 +883,7 @@ fn common(
 /// code that loads them (see [`Builder::through`]).
 fn got_entries(
     b: &mut Builder,
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     model: &Model,
     slots: &[turbonop_image::PointerSlot],
 ) {
@@ -890,7 +894,7 @@ fn got_entries(
     let big = image.endian() == turbonop_core::Endian::Big;
     let relocated: rustc_hash::FxHashMap<u64, u64> = slots
         .iter()
-        .filter_map(|s| Some((s.addr, s.target?)))
+        .filter_map(|s| Some((s.address, s.target?)))
         .collect();
     // (32-bit PowerPC's PIC code's entries are `.got2`'s.)
     for s in model
@@ -916,32 +920,33 @@ fn got_entries(
 }
 
 /// The file's bytes at an address: as many as its section has there.
-fn file_bytes<'d>(image: &turbonop_image::Image<'d>, start: u64, len: u64) -> &'d [u8] {
-    file_bytes_in(image, &image.sections(), start, len)
+fn file_bytes<'d>(image: &turbonop_image::AnyImage<'d>, start: u64, len: u64) -> &'d [u8] {
+    file_bytes_in(image, image.sections(), start, len)
 }
 
 /// [`file_bytes`], of `sections` (the image's, listed once: a
 /// WebAssembly module's take reading its names).
 fn file_bytes_in<'d>(
-    image: &turbonop_image::Image<'d>,
+    image: &turbonop_image::AnyImage<'d>,
     sections: &[turbonop_image::Section<'d>],
     start: u64,
     len: u64,
 ) -> &'d [u8] {
     let Some(s) = sections
         .iter()
-        .find(|s| s.file_size > 0 && start >= s.addr && start - s.addr < s.file_size)
+        .find(|s| s.file_size > 0 && start >= s.address && start - s.address < s.file_size)
     else {
         return &[];
     };
-    let len = len.min(s.file_size - (start - s.addr));
+    let len = len.min(s.file_size - (start - s.address));
     image.bytes_at(start, len).unwrap_or(&[])
 }
 
-/// The functions the loader calls (see [`crate::loader_lists`]): roots,
+/// The functions the loader calls (see
+/// [`turbonop_image::ImageView::initializers`]): roots,
 /// with what is in their lists' sections.
-fn loader_roots(b: &Builder, image: &turbonop_image::Image<'_>, roots: &mut Vec<(u32, Root)>) {
-    for l in crate::loader_lists::lists(image) {
+fn loader_roots(b: &Builder, image: &turbonop_image::AnyImage<'_>, roots: &mut Vec<(u32, Root)>) {
+    for l in image.initializers() {
         for &(_, to) in &l.entries {
             if let Some(n) = b.node_at(to) {
                 roots.push((n, Root::Initializers(l.full_name.clone())));
@@ -963,7 +968,7 @@ fn loader_roots(b: &Builder, image: &turbonop_image::Image<'_>, roots: &mut Vec<
 /// image's preferred base, or in a module's linear memory), as pointers.
 fn data_words(
     b: &mut Builder,
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     model: &Model,
     width: u64,
     target: impl Fn(u64) -> Option<u64>,
@@ -1048,12 +1053,12 @@ fn units_of_data(x: &mut Xref, symbols: &[Symbol], comdat: impl Fn(u32) -> bool)
 /// aren't: `-dead_strip` drops them). Contributions are
 /// compile units', taken as atoms `-dead_strip` could drop alone.
 pub fn macho(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
 ) -> Result<Xref, String> {
-    use turbonop_macho::consts::*;
+    use turbonop_macho::{FileType, SectionType};
     let m = image.macho().ok_or("not a Mach-O image")?;
     let arch = image.arch();
     if !matches!(arch, Arch::X64 | Arch::X86 | Arch::Arm64 | Arch::Arm) {
@@ -1063,15 +1068,22 @@ pub fn macho(
     attach_exception_data(&mut b, image);
 
     let mut roots: Vec<(u32, Root)> = Vec::new();
-    if let Some(n) = m.entry().and_then(|e| b.node_at(e)) {
+    let mi = image.macho_image();
+    if let Some(n) = mi
+        .and_then(turbonop_macho_image::ImageFile::entry)
+        .and_then(|e| b.node_at(e))
+    {
         roots.push((n, Root::EntryPoint));
     }
     // An executable exports its global symbols, but they aren't roots:
     // -dead_strip drops what nothing reaches of them (unless linked with
     // -export_dynamic, which the image doesn't record). A dylib's or a
     // bundle's are.
-    if m.header().filetype != MH_EXECUTE {
-        for e in m.exports() {
+    if m.header().filetype != FileType::EXECUTE {
+        for e in mi
+            .map(turbonop_macho_image::ImageFile::exports)
+            .unwrap_or_default()
+        {
             if let Some(n) = e.address.and_then(|a| b.node_at(a)) {
                 roots.push((
                     n,
@@ -1096,8 +1108,8 @@ pub fn macho(
                 roots.push((n, Root::Kept(why.clone())));
             }
             if s.sectname.starts_with(b"__objc_") {
-                let i = slots.partition_point(|p| p.addr < start);
-                for p in slots[i..].iter().take_while(|p| p.addr < end) {
+                let i = slots.partition_point(|p| p.address < start);
+                for p in slots[i..].iter().take_while(|p| p.address < end) {
                     if let Some(n) = p.target.and_then(|t| b.node_at(t)) {
                         roots.push((n, Root::Kept(why.clone())));
                     }
@@ -1118,10 +1130,10 @@ pub fn macho(
             continue;
         }
         match s.kind() {
-            S_THREAD_LOCAL_REGULAR
-            | S_THREAD_LOCAL_ZEROFILL
-            | S_THREAD_LOCAL_VARIABLES
-            | S_THREAD_LOCAL_VARIABLE_POINTERS => {
+            SectionType::THREAD_LOCAL_REGULAR
+            | SectionType::THREAD_LOCAL_ZEROFILL
+            | SectionType::THREAD_LOCAL_VARIABLES
+            | SectionType::THREAD_LOCAL_VARIABLE_POINTERS => {
                 for n in within(&b, start, end) {
                     roots.push((n, Root::LoaderData("thread-local data")));
                 }
@@ -1144,7 +1156,7 @@ pub fn macho(
 /// it (its classes, categories, and protocols), or Swift's (its types,
 /// protocols, conformances, and dynamic replacements).
 fn macho_kept(sectname: &[u8], flags: u32) -> Option<&'static str> {
-    use turbonop_macho::consts::S_ATTR_NO_DEAD_STRIP;
+    use turbonop_macho::section_flags::S_ATTR_NO_DEAD_STRIP;
     let kept = match sectname {
         b"__objc_classlist" | b"__objc_nlclslist" => {
             Some("an Objective-C class, which the runtime registers from its list")
@@ -1182,7 +1194,7 @@ fn macho_kept(sectname: &[u8], flags: u32) -> Option<&'static str> {
 /// wasm-ld, which drops functions and data as ELF linkers drop sections
 /// (`--gc-sections`).
 pub fn wasm(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
@@ -1289,8 +1301,8 @@ pub fn wasm(
     for s in image.symbols() {
         if s.kind == turbonop_image::SymbolKind::Data
             && s.source == turbonop_image::SymbolSource::Exported
-            && let Some(n) = b.node_at(s.addr)
-            && b.nodes()[n as usize].start == s.addr
+            && let Some(n) = b.node_at(s.address)
+            && b.nodes()[n as usize].start == s.address
         {
             roots.push((
                 n,
@@ -1331,12 +1343,11 @@ pub fn wasm(
 /// DWARF doesn't record: each is taken as one the linker could drop alone
 /// (as `-ffunction-sections` and `--gc-sections` make them).
 pub fn elf(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
 ) -> Result<Xref, String> {
-    use turbonop_elf::consts::*;
     let file = image.elf().ok_or("not an ELF image")?;
     let arch = image.arch();
     if !matches!(
@@ -1371,12 +1382,16 @@ pub fn elf(
     }
     for sym in file
         .sections()
-        .filter(|s| s.kind == SHT_DYNSYM)
-        .flat_map(|t| file.symbols(&t))
+        .iter()
+        .filter(|s| s.kind == SectionType::DYNSYM)
+        .flat_map(|t| file.symbols_in(t))
     {
-        let exported = sym.shndx != u32::from(SHN_UNDEF)
-            && matches!(sym.bind, STB_GLOBAL | STB_WEAK)
-            && matches!(sym.visibility, 0 | 3);
+        let exported = sym.shndx != section_index::UNDEF
+            && matches!(sym.bind, SymbolBinding::GLOBAL | SymbolBinding::WEAK)
+            && matches!(
+                sym.visibility,
+                SymbolVisibility::DEFAULT | SymbolVisibility::PROTECTED
+            );
         if exported
             && !sym.name.is_empty()
             && let Some(n) = b.node_at(sym.value)
@@ -1392,7 +1407,12 @@ pub fn elf(
     loader_roots(&b, image, &mut roots);
     // Thread-local data: code reaches it by offsets from the thread's
     // block, which no relocation or address shows.
-    for p in file.segments().filter(|p| p.kind == PT_TLS) {
+    for p in image
+        .elf_image()
+        .iter()
+        .flat_map(|i| i.segments())
+        .filter(|p| p.kind == SegmentType::TLS)
+    {
         for n in within(&b, p.vaddr, p.vaddr.saturating_add(p.memsz)) {
             roots.push((n, Root::LoaderData("thread-local data")));
         }
@@ -1404,11 +1424,16 @@ pub fn elf(
     // whole output section, `.text` say, if one input section had it.)
     let starts_of: std::collections::HashSet<Vec<u8>> = file
         .sections()
-        .filter(|s| s.kind == SHT_SYMTAB || s.kind == SHT_DYNSYM)
-        .flat_map(|t| file.symbols(&t))
+        .iter()
+        .filter(|s| s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM)
+        .flat_map(|t| file.symbols_in(t))
         .filter_map(|s| s.name.strip_prefix(b"__start_").map(<[u8]>::to_vec))
         .collect();
-    for s in file.sections().filter(|s| s.is_alloc() && s.size > 0) {
+    for s in file
+        .sections()
+        .iter()
+        .filter(|s| s.is_alloc() && s.size > 0)
+    {
         let name = String::from_utf8_lossy(s.name).into_owned();
         if !starts_of.contains(s.name) {
             continue;

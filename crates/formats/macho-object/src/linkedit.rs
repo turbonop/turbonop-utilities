@@ -5,6 +5,8 @@
 
 use alloc::vec::Vec;
 
+use turbonop_core::leb128;
+
 use crate::Endian;
 
 /// A data-in-code entry (`data_in_code_entry`): a run of data in code.
@@ -78,35 +80,6 @@ pub struct Hint {
     pub args: Vec<u64>,
 }
 
-fn uleb(data: &[u8], at: &mut usize) -> Option<u64> {
-    let mut v = 0u64;
-    let mut shift = 0u32;
-    loop {
-        let b = *data.get(*at)?;
-        *at += 1;
-        if shift >= 64 {
-            return None;
-        }
-        v |= u64::from(b & 0x7F) << shift;
-        shift += 7;
-        if b & 0x80 == 0 {
-            return Some(v);
-        }
-    }
-}
-
-fn put_uleb(out: &mut Vec<u8>, mut v: u64) {
-    loop {
-        let b = (v & 0x7F) as u8;
-        v >>= 7;
-        if v == 0 {
-            out.push(b);
-            return;
-        }
-        out.push(b | 0x80);
-    }
-}
-
 /// The hints of `LC_LINKER_OPTIMIZATION_HINT`'s data: each its kind, its
 /// count, and its addresses, as ULEB128s, then zeros to the pointer size
 /// (`None` if it doesn't decode).
@@ -117,14 +90,14 @@ pub fn decode_hints(data: &[u8]) -> Option<Vec<Hint>> {
         if data[at..].iter().all(|&b| b == 0) {
             break;
         }
-        let kind = uleb(data, &mut at)?;
-        let n = uleb(data, &mut at)?;
+        let kind = leb128::read_unsigned_bounded(data, &mut at, leb128::MAX_LEN_64).ok()?;
+        let n = leb128::read_unsigned_bounded(data, &mut at, leb128::MAX_LEN_64).ok()?;
         if n > (data.len() - at) as u64 {
             return None;
         }
         let mut args = Vec::with_capacity(n as usize);
         for _ in 0..n {
-            args.push(uleb(data, &mut at)?);
+            args.push(leb128::read_unsigned_bounded(data, &mut at, leb128::MAX_LEN_64).ok()?);
         }
         out.push(Hint { kind, args });
     }
@@ -136,10 +109,10 @@ pub fn decode_hints(data: &[u8]) -> Option<Vec<Hint>> {
 pub fn encode_hints(hints: &[Hint], wide: bool) -> Vec<u8> {
     let mut out = Vec::new();
     for h in hints {
-        put_uleb(&mut out, h.kind);
-        put_uleb(&mut out, h.args.len() as u64);
+        leb128::write_unsigned(&mut out, h.kind);
+        leb128::write_unsigned(&mut out, h.args.len() as u64);
         for &a in &h.args {
-            put_uleb(&mut out, a);
+            leb128::write_unsigned(&mut out, a);
         }
     }
     let align = if wide { 8 } else { 4 };

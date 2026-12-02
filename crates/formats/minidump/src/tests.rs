@@ -68,16 +68,12 @@ fn words(ws: &[u32]) -> Vec<u8> {
     ws.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-fn le64(v: u64) -> [u8; 8] {
-    v.to_le_bytes()
-}
-
 /// An x64 context with RIP and RSP.
 fn amd64_context(rip: u64, rsp: u64) -> Vec<u8> {
     let mut c = vec![0u8; 0x4D0];
     c[0x30..0x34].copy_from_slice(&(context::CONTEXT_AMD64 | 0x1F).to_le_bytes());
-    c[0x98..0xA0].copy_from_slice(&le64(rsp));
-    c[0xF8..0x100].copy_from_slice(&le64(rip));
+    c[0x98..0xA0].copy_from_slice(&u64::to_le_bytes(rsp));
+    c[0xF8..0x100].copy_from_slice(&u64::to_le_bytes(rip));
     c[0x1A0..0x1B0].copy_from_slice(&0x1111_2222_3333_4444_5555_6666_7777_8888u128.to_le_bytes());
     c
 }
@@ -89,8 +85,8 @@ fn sample() -> Vec<u8> {
     let ctx = amd64_context(0x7FF6_0000_1234, 0x1000);
     let ctx_rva = w.put(&ctx);
     let mut threads = words(&[1, 7, 2, 0x20, 8]);
-    threads.extend(le64(0x7FF0_0000));
-    threads.extend(le64(0x1000));
+    threads.extend(u64::to_le_bytes(0x7FF0_0000));
+    threads.extend(u64::to_le_bytes(0x1000));
     threads.extend(words(&[16, stack, ctx.len() as u32, ctx_rva]));
     w.stream(stream::THREAD_LIST, &threads);
 
@@ -102,7 +98,7 @@ fn sample() -> Vec<u8> {
     cv.extend(b"app.pdb\0");
     let cv_rva = w.put(&cv);
     let mut m = 1u32.to_le_bytes().to_vec();
-    m.extend(le64(0x7FF6_0000_0000));
+    m.extend(u64::to_le_bytes(0x7FF6_0000_0000));
     m.extend(words(&[0x5000, 0xC0FFEE, 0x6000_0000, name]));
     // VS_FIXEDFILEINFO: signature, struct version, file 10.0.26100.1,
     // product 10.0.0.0, flags mask, flags, OS, type, subtype, date.
@@ -128,25 +124,25 @@ fn sample() -> Vec<u8> {
     // Memory: 8 bytes at 0x2000 (memory list), 4 + 4 at 0x2008 (64).
     let mem = w.put(&[1, 2, 3, 4, 5, 6, 7, 8]);
     let mut ml = 1u32.to_le_bytes().to_vec();
-    ml.extend(le64(0x2000));
+    ml.extend(u64::to_le_bytes(0x2000));
     ml.extend(words(&[8, mem]));
     w.stream(stream::MEMORY_LIST, &ml);
     let base = w.put(&[9, 10, 11, 12, 13, 14, 15, 16]);
-    let mut m64 = le64(2).to_vec();
-    m64.extend(le64(u64::from(base)));
+    let mut m64 = u64::to_le_bytes(2).to_vec();
+    m64.extend(u64::to_le_bytes(u64::from(base)));
     for (start, size) in [(0x2008u64, 4u64), (0x200C, 4)] {
-        m64.extend(le64(start));
-        m64.extend(le64(size));
+        m64.extend(u64::to_le_bytes(start));
+        m64.extend(u64::to_le_bytes(size));
     }
     w.stream(stream::MEMORY64_LIST, &m64);
 
     // An access violation on thread 7.
     let mut e = words(&[7, 0, 0xC000_0005, 0]);
-    e.extend(le64(0));
-    e.extend(le64(0x7FF6_0000_1234));
+    e.extend(u64::to_le_bytes(0));
+    e.extend(u64::to_le_bytes(0x7FF6_0000_1234));
     e.extend(words(&[2, 0]));
-    e.extend(le64(1));
-    e.extend(le64(0xDEAD));
+    e.extend(u64::to_le_bytes(1));
+    e.extend(u64::to_le_bytes(0xDEAD));
     e.extend([0; 13 * 8]);
     e.extend(words(&[ctx.len() as u32, ctx_rva]));
     w.stream(stream::EXCEPTION, &e);
@@ -168,24 +164,24 @@ fn sample() -> Vec<u8> {
     // Thread names; an unloaded module; thread info; memory info.
     let tname = w.string("worker");
     let mut tn = words(&[1, 7]);
-    tn.extend(le64(u64::from(tname)));
+    tn.extend(u64::to_le_bytes(u64::from(tname)));
     w.stream(stream::THREAD_NAMES, &tn);
     let uname = w.string("gone.dll");
     let mut um = words(&[12, 24, 1]);
-    um.extend(le64(0x1800_0000));
+    um.extend(u64::to_le_bytes(0x1800_0000));
     um.extend(words(&[0x1000, 1, 2, uname]));
     w.stream(stream::UNLOADED_MODULE_LIST, &um);
     let mut ti = words(&[12, 64, 1, 7, 0, 0, 0]);
     for v in [10u64, 0, 3, 4, 0x7FF6_0000_1000, 0xFF] {
-        ti.extend(le64(v));
+        ti.extend(u64::to_le_bytes(v));
     }
     w.stream(stream::THREAD_INFO_LIST, &ti);
     let mut mi = words(&[16, 48]);
-    mi.extend(le64(1));
-    mi.extend(le64(0x1000));
-    mi.extend(le64(0x1000));
+    mi.extend(u64::to_le_bytes(1));
+    mi.extend(u64::to_le_bytes(0x1000));
+    mi.extend(u64::to_le_bytes(0x1000));
     mi.extend(words(&[4, 0]));
-    mi.extend(le64(0x1000));
+    mi.extend(u64::to_le_bytes(0x1000));
     mi.extend(words(&[0x1000, 4, 0x2_0000, 0]));
     w.stream(stream::MEMORY_INFO_LIST, &mi);
 
@@ -260,11 +256,11 @@ fn modules() {
     assert_eq!(m[0].version.file_version, [10, 0, 26100, 1]);
     assert_eq!(m[0].version.file_type, 1);
     assert_eq!(
-        m[0].code_view(),
-        Some(CodeView::Pdb70 {
+        m[0].codeview(),
+        Some(CodeView::Rsds {
             guid: [0x11; 16],
             age: 3,
-            name: b"app.pdb"
+            path: b"app.pdb"
         })
     );
     let u = d.unloaded_modules().unwrap();
@@ -359,7 +355,7 @@ fn breakpad_and_crashpad_streams() {
     let name = w.string("/usr/lib/libc.so.6");
     let cv = w.put(b"LEpB\x01\x02\x03\x04");
     let mut m = 1u32.to_le_bytes().to_vec();
-    m.extend(le64(0x7F00_0000_0000));
+    m.extend(u64::to_le_bytes(0x7F00_0000_0000));
     m.extend(words(&[0x1000, 0, 0, name]));
     m.extend([0; 52]);
     m.extend(words(&[8, cv, 0, 0]));
@@ -379,7 +375,7 @@ fn breakpad_and_crashpad_streams() {
         b"processor : 0\n"
     );
     assert_eq!(
-        d.modules().unwrap()[0].code_view(),
+        d.modules().unwrap()[0].codeview(),
         Some(CodeView::Elf {
             build_id: &[1, 2, 3, 4]
         })
@@ -401,7 +397,7 @@ fn contexts_of_each_architecture() {
     arm[..4].copy_from_slice(&(context::CONTEXT_ARM | 7).to_le_bytes());
     arm[0x38..0x3C].copy_from_slice(&0x1000u32.to_le_bytes());
     arm[0x40..0x44].copy_from_slice(&0x2000u32.to_le_bytes());
-    arm[0x50 + 64..0x50 + 72].copy_from_slice(&le64(0x88));
+    arm[0x50 + 64..0x50 + 72].copy_from_slice(&u64::to_le_bytes(0x88));
     let Context::Arm(a) = Context::parse(&arm, Some(cpu::ARM)) else {
         panic!()
     };
@@ -411,7 +407,7 @@ fn contexts_of_each_architecture() {
     bp[..4].copy_from_slice(&(context::BREAKPAD_ARM | 6).to_le_bytes());
     bp[4 + 4 * 15..4 + 4 * 16].copy_from_slice(&0x3000u32.to_le_bytes());
     bp[68..72].copy_from_slice(&0x10u32.to_le_bytes());
-    bp[80 + 8..80 + 16].copy_from_slice(&le64(0x11));
+    bp[80 + 8..80 + 16].copy_from_slice(&u64::to_le_bytes(0x11));
     let Context::Arm(b) = Context::parse(&bp, Some(cpu::ARM)) else {
         panic!()
     };
@@ -420,9 +416,9 @@ fn contexts_of_each_architecture() {
     // ARM64: X0, SP, PC, V31.
     let mut a64 = vec![0u8; 0x390];
     a64[..4].copy_from_slice(&(context::CONTEXT_ARM64 | 7).to_le_bytes());
-    a64[8..16].copy_from_slice(&le64(0xA0));
-    a64[0x100..0x108].copy_from_slice(&le64(0x5000));
-    a64[0x108..0x110].copy_from_slice(&le64(0x6000));
+    a64[8..16].copy_from_slice(&u64::to_le_bytes(0xA0));
+    a64[0x100..0x108].copy_from_slice(&u64::to_le_bytes(0x5000));
+    a64[0x108..0x110].copy_from_slice(&u64::to_le_bytes(0x6000));
     a64[0x110 + 16 * 31..0x110 + 16 * 32].copy_from_slice(&[0xCD; 16]);
     let Context::Arm64(c) = Context::parse(&a64, Some(cpu::ARM64)) else {
         panic!()
@@ -478,10 +474,10 @@ fn malformed() {
     let mut w = Writer::new();
     w.stream(stream::THREAD_LIST, &words(&[0xFFFF_FFFF]));
     w.stream(stream::MODULE_LIST, &words(&[1000]));
-    let mut m64 = le64(u64::MAX).to_vec();
-    m64.extend(le64(0xFFFF_FFFF_0000));
-    m64.extend(le64(0));
-    m64.extend(le64(0x10));
+    let mut m64 = u64::to_le_bytes(u64::MAX).to_vec();
+    m64.extend(u64::to_le_bytes(0xFFFF_FFFF_0000));
+    m64.extend(u64::to_le_bytes(0));
+    m64.extend(u64::to_le_bytes(0x10));
     w.stream(stream::MEMORY64_LIST, &m64);
     w.stream(stream::EXCEPTION, &[0; 8]);
     w.stream(stream::MEMORY_INFO_LIST, &words(&[2, 1, 0, 0]));
@@ -525,7 +521,7 @@ fn hostile_dumps_never_panic() {
             let _ = Context::parse(t.context, arch);
         }
         for m in d.modules().unwrap_or_default() {
-            let _ = m.code_view();
+            let _ = m.codeview();
         }
         if let Ok(mem) = d.memory() {
             let _ = mem.read(0x2000, &mut [0u8; 16]);
@@ -563,17 +559,17 @@ fn full_memory_stacks() {
         (4, 0x4004, 8),
     ] {
         threads.extend(words(&[id, 0, 0, 0]));
-        threads.extend(le64(0));
-        threads.extend(le64(start));
+        threads.extend(u64::to_le_bytes(0));
+        threads.extend(u64::to_le_bytes(start));
         threads.extend(words(&[size, 0, ctx.len() as u32, ctx_rva]));
     }
     w.stream(stream::THREAD_LIST, &threads);
     let base = w.put(&(1..=24).collect::<Vec<u8>>());
-    let mut m64 = le64(3).to_vec();
-    m64.extend(le64(u64::from(base)));
+    let mut m64 = u64::to_le_bytes(3).to_vec();
+    m64.extend(u64::to_le_bytes(u64::from(base)));
     for (start, size) in [(0x3000u64, 8u64), (0x3008, 8), (0x4000, 8)] {
-        m64.extend(le64(start));
-        m64.extend(le64(size));
+        m64.extend(u64::to_le_bytes(start));
+        m64.extend(u64::to_le_bytes(size));
     }
     w.stream(stream::MEMORY64_LIST, &m64);
     let data = w.finish();
@@ -596,18 +592,18 @@ fn many_stacks_many_ranges() {
     let mut threads = words(&[N]);
     for i in 0..N {
         threads.extend(words(&[i, 0, 0, 0]));
-        threads.extend(le64(0));
+        threads.extend(u64::to_le_bytes(0));
         // (Each stack is the second half of its own range.)
-        threads.extend(le64(0x10_0000 + u64::from(i) * 0x100 + 8));
+        threads.extend(u64::to_le_bytes(0x10_0000 + u64::from(i) * 0x100 + 8));
         threads.extend(words(&[8, 0, 0, 0]));
     }
     w.stream(stream::THREAD_LIST, &threads);
-    let mut m64 = le64(u64::from(N)).to_vec();
-    m64.extend(le64(u64::from(base)));
+    let mut m64 = u64::to_le_bytes(u64::from(N)).to_vec();
+    m64.extend(u64::to_le_bytes(u64::from(base)));
     // (In reverse order: the index sorts them.)
     for i in (0..N).rev() {
-        m64.extend(le64(0x10_0000 + u64::from(i) * 0x100));
-        m64.extend(le64(16));
+        m64.extend(u64::to_le_bytes(0x10_0000 + u64::from(i) * 0x100));
+        m64.extend(u64::to_le_bytes(16));
     }
     w.stream(stream::MEMORY64_LIST, &m64);
     let data = w.finish();

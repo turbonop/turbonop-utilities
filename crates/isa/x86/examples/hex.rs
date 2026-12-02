@@ -19,8 +19,8 @@ fn main() {
         let bytes: Vec<u8> = (0..hex.len() / 2)
             .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap_or(0))
             .collect();
-        match decode(&bytes, mode, 0) {
-            Ok(i) => println!("{a:<36} {} [{}]", format::to_string(&i), i.len()),
+        match decode(&bytes, mode) {
+            Ok(i) => println!("{a:<36} {} [{}]", format::format(&i, 0), i.len()),
             Err(e) => println!("{a:<36} <{e:?}>"),
         }
     }

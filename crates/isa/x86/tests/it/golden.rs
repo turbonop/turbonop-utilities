@@ -34,8 +34,8 @@ fn golden() {
             .collect();
         // The listing slot was padded with int3.
         bytes.resize(32, 0xCC);
-        let actual = match decode(&bytes, mode, address) {
-            Ok(inst) => (format::to_string(&inst), inst.len()),
+        let actual = match decode(&bytes, mode) {
+            Ok(inst) => (format::format(&inst, address), inst.len()),
             Err(_) => (String::new(), 0),
         };
         let expected = (text.to_string(), len.parse::<usize>().unwrap());

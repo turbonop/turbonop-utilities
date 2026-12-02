@@ -28,15 +28,17 @@
 //! sections in `.shstrtab`, are kept: a few bytes each.
 
 use turbonop_archive::{Archive, MemberKind};
-use turbonop_elf::ElfFile;
-use turbonop_elf::consts::*;
+use turbonop_coff::Coff;
+use turbonop_coff_object::ObjectFile;
+use turbonop_elf::Elf;
+use turbonop_elf::{SectionType, SymbolType, section_flags};
 use turbonop_macho::MachO;
-use turbonop_macho::consts::{MH_EXECUTE, MH_OBJECT, N_EXT, N_TYPE, N_UNDF, S_ATTR_DEBUG};
-use turbonop_pe::{FileKind, PeFile};
+use turbonop_macho::{FileType, nlist};
+use turbonop_pe_image::ImageFile;
 
-/// `n_desc`'s `REFERENCED_DYNAMICALLY`: a symbol `strip` keeps in an
-/// executable (`__mh_execute_header`).
-const REFERENCED_DYNAMICALLY: u16 = 0x10;
+// (`n_desc`'s `REFERENCED_DYNAMICALLY`: a symbol `strip` keeps in an
+// executable, `__mh_execute_header`.)
+use turbonop_macho::nlist::REFERENCED_DYNAMICALLY;
 
 /// The file ranges, `[start, end)`, sorted and disjoint, that stripping the
 /// file (`data`) removes; empty if it is of a format with nothing to strip.
@@ -63,32 +65,36 @@ pub fn ranges(data: &[u8]) -> Vec<(u64, u64)> {
         if Archive::is_archive(data) {
             if let Ok(ar) = Archive::parse(data) {
                 for m in ar.files() {
-                    if let Ok(e) = ElfFile::parse(m.data) {
+                    if let Ok(e) = Elf::parse(m.data) {
                         elf(&e, m.data_offset, &mut out);
                     }
                 }
             }
-        } else if let Ok(e) = ElfFile::parse(data) {
+        } else if let Ok(e) = Elf::parse(data) {
             elf(&e, 0, &mut out);
         }
     } else if Archive::is_archive(data) {
         // A COFF library's objects.
         if let Ok(ar) = Archive::parse(data) {
             for m in ar.files() {
-                if let Ok(p) = PeFile::parse_object(m.data) {
-                    pe(&p, m.data_offset, &mut out);
+                if let Ok(p) = ObjectFile::parse(m.data) {
+                    pe(p.coff(), m.data_offset, true, &mut out);
                 }
             }
         }
-    } else if let Ok(p) = PeFile::parse(data) {
-        pe(&p, 0, &mut out);
+    } else if data.starts_with(b"MZ") {
+        if let Ok(p) = ImageFile::parse(data) {
+            pe(p.coff(), 0, false, &mut out);
+        }
+    } else if let Ok(p) = ObjectFile::parse(data) {
+        pe(p.coff(), 0, true, &mut out);
     }
     merged(out)
 }
 
 /// A PE image's or COFF object's (at `offset` in the file): its DWARF
 /// sections, and an image's symbol and string tables.
-fn pe(p: &PeFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
+fn pe(p: &Coff<'_>, offset: u64, object: bool, out: &mut Vec<(u64, u64)>) {
     let len = p.data().len() as u64;
     for s in p.sections() {
         let name = p.section_name(s);
@@ -98,7 +104,7 @@ fn pe(p: &PeFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
             out.push(clamped(offset, len, at, size));
         }
     }
-    if p.kind() == FileKind::Object {
+    if object {
         // (Linking needs an object's symbols.)
         return;
     }
@@ -149,15 +155,16 @@ fn elf_debug_name(name: &[u8]) -> bool {
 }
 
 /// What stripping removes of the ELF file `e`, at `offset` in the input.
-fn elf(e: &ElfFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
-    let sections: Vec<_> = e.sections().collect();
-    let object = e.header().kind == ET_REL;
+fn elf(e: &Elf<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
+    let sections = e.sections();
+    let object = e.header().kind == turbonop_elf::FileType::Relocatable;
     let shstrndx = e.header().shstrndx as usize;
     let kept_anyway =
-        |s: &turbonop_elf::Section<'_>| s.flags & SHF_ALLOC != 0 || !s.has_file_data();
+        |s: &turbonop_elf::Section<'_>| s.flags & section_flags::ALLOC != 0 || !s.has_file_data();
     let mut gone = vec![false; sections.len()];
-    for s in &sections {
-        if !kept_anyway(s) && (elf_debug_name(s.name) || (!object && s.kind == SHT_SYMTAB)) {
+    for s in sections {
+        if !kept_anyway(s) && (elf_debug_name(s.name) || (!object && s.kind == SectionType::SYMTAB))
+        {
             gone[s.index] = true;
         }
     }
@@ -165,7 +172,7 @@ fn elf(e: &ElfFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
     // then relocations of what is removed, or against its symbols.
     let tables: Vec<usize> = sections
         .iter()
-        .filter(|s| gone[s.index] && s.kind == SHT_SYMTAB)
+        .filter(|s| gone[s.index] && s.kind == SectionType::SYMTAB)
         .map(|s| s.link as usize)
         .collect();
     for t in tables {
@@ -175,15 +182,15 @@ fn elf(e: &ElfFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
         if t != shstrndx
             && !used
             && let Some(s) = sections.get(t)
-            && s.kind == SHT_STRTAB
+            && s.kind == SectionType::STRTAB
             && !kept_anyway(s)
         {
             gone[t] = true;
         }
     }
-    for s in &sections {
+    for s in sections {
         let on_gone = |i: u32| gone.get(i as usize).copied().unwrap_or(false);
-        if matches!(s.kind, SHT_REL | SHT_RELA)
+        if matches!(s.kind, SectionType::REL | SectionType::RELA)
             && !kept_anyway(s)
             && (on_gone(s.info) || on_gone(s.link))
         {
@@ -207,15 +214,17 @@ fn elf(e: &ElfFile<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
     // removed.
     for t in sections
         .iter()
-        .filter(|s| s.kind == SHT_SYMTAB && !gone[s.index])
+        .filter(|s| s.kind == SectionType::SYMTAB && !gone[s.index])
     {
         let stride = match (t.entsize, e.class()) {
             (0, turbonop_elf::Class::Elf32) => 16,
             (0, turbonop_elf::Class::Elf64) => 24,
             (n, _) => n,
         };
-        for sym in e.symbols(t) {
-            if sym.kind == STT_SECTION && gone.get(sym.shndx as usize).copied().unwrap_or(false) {
+        for sym in e.symbols_in(t) {
+            if sym.kind == SymbolType::SECTION
+                && gone.get(sym.shndx as usize).copied().unwrap_or(false)
+            {
                 out.push(clamped(
                     offset,
                     len,
@@ -282,7 +291,8 @@ fn macho(m: &MachO<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
     let (command, header) = if m.header().is64 { (72, 80) } else { (56, 68) };
     for seg in m.segments() {
         for (j, s) in seg.sections.iter().enumerate() {
-            if s.segname == b"__DWARF" || s.flags & S_ATTR_DEBUG != 0 {
+            if s.segname == b"__DWARF" || s.flags & turbonop_macho::section_flags::S_ATTR_DEBUG != 0
+            {
                 if s.offset != 0 {
                     out.push(clamped(offset, len, u64::from(s.offset), s.size));
                 }
@@ -310,12 +320,14 @@ fn macho(m: &MachO<'_>, offset: u64, out: &mut Vec<(u64, u64)>) {
             return false;
         }
         match filetype {
-            MH_OBJECT => true,
-            MH_EXECUTE => {
-                (n.n_type & N_TYPE == N_UNDF && n.n_type & N_EXT != 0)
+            FileType::OBJECT => true,
+            FileType::EXECUTE => {
+                (turbonop_macho::SymbolType::from_n_type(n.n_type)
+                    == turbonop_macho::SymbolType::UNDF
+                    && n.n_type & nlist::N_EXT != 0)
                     || n.n_desc & REFERENCED_DYNAMICALLY != 0
             }
-            _ => n.n_type & N_EXT != 0,
+            _ => n.n_type & nlist::N_EXT != 0,
         }
     };
     let size = m.nlist_size();

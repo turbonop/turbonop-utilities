@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-use crate::consts::*;
+use crate::*;
 use crate::{Reader, Sections};
 
 const MAX: usize = 1 << 20;

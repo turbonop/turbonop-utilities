@@ -1,0 +1,24 @@
+[package]
+name = "turbonop-cil"
+description = "CIL, .NET's instruction set (ECMA-335 III): every opcode and its operand, a decoder of method bodies' code on turbonop-isa's interface, with text output, metadata tokens named by the caller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-isa.workspace = true
+# (Only for `metadata`: tokens named from a .NET assembly's metadata.)
+turbonop-clr = { workspace = true, optional = true }
+
+[features]
+# `MetadataNames`: turbonop-isa's `Resolver` over turbonop-clr's metadata.
+metadata = ["dep:turbonop-clr"]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

@@ -9,15 +9,20 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-isa.workspace = true
 turbonop-core.workspace = true
 turbonop-archive.workspace = true
 turbonop-linkmap.workspace = true
 turbonop-image.workspace = true
 turbonop-debuginfo.workspace = true
-turbonop-pe.workspace = true
+turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
+turbonop-pe-image.workspace = true
 turbonop-elf.workspace = true
+turbonop-elf-image.workspace = true
 turbonop-dwarf.workspace = true
 turbonop-macho.workspace = true
+turbonop-macho-image.workspace = true
 turbonop-wasm.workspace = true
 turbonop-wasm-isa.workspace = true
 turbonop-demangle.workspace = true

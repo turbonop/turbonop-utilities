@@ -37,18 +37,29 @@ Each tool is released on its own, with tags named for it
 |---|---|
 | `crates/base/core` (`turbonop-core`) | Endian types, `Pod` overlays, bounds-checked readers, typed addresses, a bump arena |
 | `crates/base/mmap` (`turbonop-mmap`) | Read-only file mapping (Win32 / POSIX `mmap`) |
-| `crates/formats/archive` (`turbonop-archive`) | `ar` archives (`.lib`, `.a`) in their GNU, Microsoft, and BSD forms, and thin archives: members, long names, symbol tables |
-| `crates/formats/elf` (`turbonop-elf`) | ELF files of either class and byte order: headers (extended numbering), segments, sections, symbols, notes and build IDs, relocations, `.eh_frame`/`.eh_frame_hdr` |
+| `crates/formats/archive` (`turbonop-archive`) | `ar` archives (`.lib`, `.a`) in their GNU, Microsoft, BSD, and Darwin dialects, and thin archives: members, long names, symbol tables, written as `lib.exe`, `llvm-lib`, GNU `ar`, and `llvm-ar` write them, their indexes computed from the members' object views (members opened as models and replaced) |
+| `crates/formats/bitcode` (`turbonop-bitcode`) | LLVM bitcode's container: any bitstream, read and written, `llvm-bcanalyzer`'s dump, LLVM's record codes, the identification, string, and LTO symbol tables, and bitcode as an object on `turbonop-object`'s view |
+| `crates/formats/bitcode-embedded` (`turbonop-bitcode-embedded`) | LLVM bitcode where it's kept: objects' and images' sections (ELF, Mach-O, COFF, WebAssembly), universal files' slices, archives' members |
+| `crates/formats/clr` (`turbonop-clr`) | .NET assemblies (ECMA-335 metadata): the CLI header, metadata streams and every table, signatures and names as IL spells them, method bodies' headers and exception clauses, what tokens name, custom attributes, managed resources, portable PDBs, ReadyToRun headers |
+| `crates/formats/coff` (`turbonop-coff`) | COFF's definitions (machines, flags, storage classes, COMDAT selections, relocation types) and what PE images and COFF objects share: file header, section table, symbol and string tables, relocations; which kind of COFF file a file is; ARM64EC's manglings |
+| `crates/formats/coff-object` (`turbonop-coff-object`) | COFF objects, regular and big-obj: read in place, and an editable model written back byte for byte; short import objects; Visual C++ LTCG (`/GL`) objects' IL |
+| `crates/formats/elf` (`turbonop-elf`) | ELF's definitions (machines, file kinds, section and segment types, symbol bindings and types, dynamic tags, flags, each machine's relocation types) and what every kind of ELF file shares, of either class and byte order: header (extended numbering), sections, symbols, notes and build IDs, relocations, groups, `.eh_frame`; which kind of ELF file a file is |
+| `crates/formats/elf-image` (`turbonop-elf-image`) | ELF images (executables, shared objects, core files): segments, the dynamic section, virtual address mapping, RELR, symbol versions and hash lookups, and core files' threads, registers, memory, and mapped files |
+| `crates/formats/elf-object` (`turbonop-elf-object`) | ELF relocatable objects: read in place (with the layout a linker would give their sections), and an editable model written back byte for byte, of either class and byte order (CREL included) |
 | `crates/formats/etl` (`turbonop-etl`) | Reader for Windows event trace log (ETL) files |
-| `crates/formats/image` (`turbonop-image`) | A format-independent view of executables and objects: architecture, sections, debug identity |
+| `crates/formats/image` (`turbonop-image`) | The common view of executables and objects (PE/COFF, ELF, Mach-O, WebAssembly), `ImageView`, and `Image`, any of them: architecture, sections and their contents, load layout, code and debug identity, symbols, imports, exports, libraries, initializers, unwind tables |
+| `crates/formats/object` (`turbonop-object`) | The common view of relocatable objects, `ObjectView`: sections, symbols (with what archivers' indexes read: COFF weak externals' search, format-specific symbols, GCC's LTO symbols), relocations, COMDAT groups, the machine; COFF's, ELF's, Mach-O's, and LLVM bitcode's object readers implement it, and the models |
+| `crates/formats/object-any` (`turbonop-object-any`) | `AnyObject`: a COFF, ELF, or Mach-O object or LLVM bitcode, detected (any ELF or Mach-O file read as one too), on `turbonop-object`'s interface, and generic code run on it; `AnyModel`, its model; a file's format by its signature |
 | `crates/formats/linkerlog` (`turbonop-linkerlog`) | The MSVC linker's `/VERBOSE` output: why each library member was linked, what `/OPT:REF` discarded and `/OPT:ICF` folded |
 | `crates/formats/linkmap` (`turbonop-linkmap`) | Linker maps (MSVC `/MAP` so far): COFF groups, and every symbol with its object and library |
 | `crates/formats/lx` (`turbonop-lx`) | LE and LX (linear executable) files: VxDs, DOS extenders, and 32-bit OS/2 modules |
-| `crates/formats/macho` (`turbonop-macho`) | Mach-O files of either width and byte order, and universal files: load commands, segments, sections, symbols, link-edit tables |
+| `crates/formats/macho` (`turbonop-macho`) | Mach-O's definitions (CPU types and subtypes, file types, load commands, section, symbol, and stab types, platforms and tools, flags, each CPU's relocation types) and what every kind of Mach-O file shares, of either width and byte order: header, load commands, segments and sections, symbols, relocations; universal files; which kind of Mach-O file a file is |
+| `crates/formats/macho-image` (`turbonop-macho-image`) | Mach-O images (executables, dylibs, bundles, dSYMs, core files): the dylibs they link and their run paths, fixups (chained, and dyld's opcodes), exports, the entry point, function starts, the code signature, compact unwind, the debug map, Objective-C metadata, address mapping, and core files' threads and memory |
+| `crates/formats/macho-object` (`turbonop-macho-object`) | Mach-O relocatable objects: read in place, and an editable model written back byte for byte, or laid out afresh as LLVM does |
 | `crates/formats/minidump` (`turbonop-minidump`) | Minidumps (MDMP): Windows, Breakpad, and Crashpad crash dumps (threads, modules, memory, exception, system information) |
 | `crates/formats/mz` (`turbonop-mz`) | MS-DOS MZ headers; dispatch to PE/NE/LE/LX new headers |
 | `crates/formats/ne` (`turbonop-ne`) | 16-bit NE (New Executable) files: Windows 1.x-3.x and OS/2 1.x modules and fonts |
-| `crates/formats/pe` (`turbonop-pe`) | PE images and COFF objects: headers, sections, symbols, RVA mapping, debug directory, imports, exports, relocations, load config (Guard CF, DVRT, CHPE/ARM64EC metadata), exception and unwind data, C++ EH and SEH handler data, TLS; Visual C++ LTCG (`/GL`) objects' IL |
+| `crates/formats/pe-image` (`turbonop-pe-image`) | PE images: headers, RVA mapping, debug directory, imports, exports, base and dynamic relocations, load config (Guard CF, DVRT, CHPE/ARM64EC metadata), exception and unwind data, C++ EH and SEH handler data, TLS, resources |
 | `crates/formats/signature` (`turbonop-signature`) | Code signatures, verified the same on every platform: DER, X.509, CMS, Authenticode (nested signatures, RFC 3161 and PKCS #9 timestamps), and Apple code signing (code directories, page hashes, requirements, entitlements); the cryptography is RustCrypto's, trust a bundled set of roots |
 | `crates/formats/wasm` (`turbonop-wasm`) | WebAssembly modules: sections, the name section, imports, globals, function bodies, data segments |
 | `crates/symbols/codeview` (`turbonop-codeview`) | CodeView records, as cvinfo.h defines them: symbols, types (with a C++-style formatter and type layouts), C13 line and checksum subsections, inline annotations, register numbers |
@@ -64,6 +75,8 @@ Each tool is released on its own, with tags named for it
 | `crates/isa/mips` (`turbonop-mips`) | MIPS instruction decoder (MIPS I to MIPS64 Release 6, big- and little-endian; MSA, DSP, Octeon; microMIPS, its 16- and 32-bit instructions and Release 6's), from LLVM's TableGen records, written as llvm-objdump writes it |
 | `crates/isa/tablegen` (`turbonop-tablegen`) | Instruction decoding by tables generated from LLVM's TableGen records (`tools/tablegen`): the decoder, aliases, complex operands, and compressed instructions' full forms that the RISC-V, LoongArch, PowerPC, and MIPS crates share |
 | `crates/isa/arm64` (`turbonop-arm64`) | AArch64 decoder (base, FP, AdvSIMD, SVE/SVE2, SME/SME2, ...) generated from Arm's AARCHMRS and LLVM's AArch64 target, with a dumpbin-style formatter, typed operands, and each instruction's reads and writes |
+| `crates/isa/cil` (`turbonop-cil`) | CIL, .NET's instruction set: every opcode, a decoder of method bodies' code on `turbonop-isa`'s interface (control flow, `switch` tables), and IL text with tokens named from metadata |
+| `crates/isa/llvm-ir` (`turbonop-llvm-ir`) | LLVM IR decoded from bitcode's record stream: modules (types, globals, functions, aliases, comdats, constants, metadata and debug information) and every function body's instructions, on every core, with opcodes, control flow, and attributes in `turbonop-isa`'s vocabulary |
 | `crates/isa/wasm` (`turbonop-wasm-isa`) | The WebAssembly instruction decoder (the whole instruction set, through GC, threads, and relaxed SIMD) with text output |
 | `crates/isa/x86` (`turbonop-x86`) | x86/x86-64 decoder (legacy, x87, SSE, AVX, AVX-512, AMX, ...), what each instruction reads and writes, and dumpbin-style formatter |
 | `crates/debug/abi` (`turbonop-abi`) | Calling conventions for each platform: which registers a call preserves, argument, result, and return-address registers, red zones, home space, and DWARF register numbers |
@@ -110,7 +123,12 @@ path).
 once (`cargo test` runs them one after another): about five seconds once
 built. Arguments go to `cargo test` (`-p turbonop-x86`), and after
 `--` to the test binaries (a name filter). Each crate's integration
-tests are one binary, `tests/it`, a module per file.
+tests are one binary, `tests/it`, a module per file (each binary links
+the crate again). Tests of the public API are integration tests; tests
+of private items are a module's own: a module file `foo.rs`'s are its
+sibling `foo_tests.rs` (`#[cfg(test)] #[path = "foo_tests.rs"] mod
+tests;`), a crate root's or a `mod.rs`'s its sibling `tests.rs`, or
+inline when short. No directory holds only tests.
 
 The tests are hermetic: it reads nothing outside this repository (not
 the system's files, not installed tools), so it gives the same answer on
@@ -213,7 +231,8 @@ catch-all fallbacks, table entries charged to the symbols they describe),
 with its bugs classified and not copied (see `crates/analysis/size/src/elf.rs`).
 `testdata/elf` holds clang/ld.lld output for x86-64, i386, AArch64 (both
 byte orders), and big-endian ARM, built by `tools/elf/build.cmd` with the
-`llvm-readobj` dumps that `turbonop-elf` is checked against field by field.
+`llvm-readobj` dumps that `turbonop-elf` and `turbonop-elf-image` are
+checked against field by field.
 
 ## License
 

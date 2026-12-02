@@ -7,7 +7,9 @@ fn main() {
         let data = std::fs::read(&path).unwrap();
         let ar = turbonop_archive::Archive::parse(&data).unwrap();
         for m in ar.files() {
-            let Ok(turbonop_coff::File::Object(o)) = turbonop_coff::File::parse(m.data) else {
+            let Ok(turbonop_coff_object::File::Object(o)) =
+                turbonop_coff_object::File::parse(m.data)
+            else {
                 continue;
             };
             if let Some(s) = o.symbols.iter().find(|s| s.name.as_bytes() == b"@feat.00") {

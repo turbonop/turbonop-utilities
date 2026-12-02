@@ -11,7 +11,7 @@
 use alloc::vec::Vec;
 
 use turbonop_core::Endian;
-use turbonop_image::{Image, PointerSlot};
+use turbonop_image::{AnyImage, ImageView, PointerSlot};
 
 /// A run of an image's file bytes: `len` bytes at image address `addr`
 /// (see `turbonop_image`'s addresses: RVAs for PE), from file offset
@@ -45,77 +45,23 @@ impl<'a> LoadedImage<'a> {
     /// `image` as loaded at `base` (where its first byte, its headers, is
     /// in memory). None for an object, a WebAssembly module, or an image
     /// with nothing to load.
-    pub fn new(image: &Image<'a>, base: u64) -> Option<LoadedImage<'a>> {
-        let mut pieces = Vec::new();
-        let (bias, size) = match image {
-            Image::Pe(pe) => {
-                let header = pe.optional_header()?;
-                let headers = u64::from(header.size_of_headers());
-                pieces.push(Piece {
-                    addr: 0,
-                    len: headers,
-                    offset: 0,
-                });
-                for s in image.sections() {
-                    // (A PE section's file data may be padded past its
-                    // size in memory.)
-                    let len = if s.vm_size == 0 {
-                        s.file_size
-                    } else {
-                        s.file_size.min(s.vm_size)
-                    };
-                    if len > 0 {
-                        pieces.push(Piece {
-                            addr: s.addr,
-                            len,
-                            offset: s.file_offset,
-                        });
-                    }
-                }
-                (base, u64::from(header.size_of_image()))
-            }
-            Image::Elf(elf) => {
-                use turbonop_elf::consts::PT_LOAD;
-                let loads: Vec<_> = elf.segments().filter(|s| s.kind == PT_LOAD).collect();
-                // The address the file's first byte is linked at: its
-                // first loaded segment's, less that segment's offset.
-                let first = loads.iter().min_by_key(|s| s.vaddr)?;
-                let link = first.vaddr.wrapping_sub(first.offset);
-                let mut end = link;
-                for s in &loads {
-                    if s.filesz > 0 {
-                        pieces.push(Piece {
-                            addr: s.vaddr,
-                            len: s.filesz,
-                            offset: s.offset,
-                        });
-                    }
-                    end = end.max(s.vaddr.saturating_add(s.memsz));
-                }
-                (base.wrapping_sub(link), end - link)
-            }
-            Image::MachO(m) => {
-                let segments = m.segments();
-                let text = segments.iter().find(|s| s.fileoff == 0 && s.filesize > 0)?;
-                let link = text.vmaddr;
-                let mut end = link;
-                for s in &segments {
-                    if s.filesize > 0 {
-                        pieces.push(Piece {
-                            addr: s.vmaddr,
-                            len: s.filesize.min(s.vmsize),
-                            offset: s.fileoff,
-                        });
-                    }
-                    // (Not __PAGEZERO, below the image.)
-                    if s.vmaddr >= link {
-                        end = end.max(s.vmaddr.saturating_add(s.vmsize));
-                    }
-                }
-                (base.wrapping_sub(link), end - link)
-            }
-            _ => return None,
-        };
+    pub fn new(image: &AnyImage<'a>, base: u64) -> Option<LoadedImage<'a>> {
+        // What the loader maps (a PE image's headers and sections, an ELF
+        // image's loaded segments, a Mach-O image's segments), and where the
+        // file's first byte goes.
+        let mapping = image.mapping()?;
+        let bias = base.wrapping_sub(mapping.file_address);
+        let size = mapping.size;
+        let mut pieces: Vec<Piece> = image
+            .segments()
+            .iter()
+            .filter(|s| s.file_size > 0)
+            .map(|s| Piece {
+                addr: s.address,
+                len: s.file_size,
+                offset: s.file_offset,
+            })
+            .collect();
         pieces.retain(|p| {
             p.offset
                 .checked_add(p.len)
@@ -126,7 +72,7 @@ impl<'a> LoadedImage<'a> {
             return None;
         }
         let mut slots = image.pointer_slots();
-        slots.sort_unstable_by_key(|s| s.addr);
+        slots.sort_unstable_by_key(|s| s.address);
         // A slot's target is an image address: in memory, it's the load
         // address (and a PE image's targets are RVAs, as its addresses
         // are).
@@ -194,13 +140,13 @@ impl<'a> LoadedImage<'a> {
         let end = at + n as u64;
         let first = self
             .slots
-            .partition_point(|s| s.addr.saturating_add(u64::from(s.width)) <= at);
+            .partition_point(|s| s.address.saturating_add(u64::from(s.width)) <= at);
         for s in &self.slots[first..] {
-            if s.addr >= end {
+            if s.address >= end {
                 break;
             }
             let Some(target) = s.target else {
-                n = usize::try_from(s.addr.saturating_sub(at)).unwrap_or(0);
+                n = usize::try_from(s.address.saturating_sub(at)).unwrap_or(0);
                 break;
             };
             let value = target.wrapping_add(self.target_bias);
@@ -221,12 +167,12 @@ impl<'a> LoadedImage<'a> {
                     b
                 }
                 _ => {
-                    n = usize::try_from(s.addr.saturating_sub(at)).unwrap_or(0);
+                    n = usize::try_from(s.address.saturating_sub(at)).unwrap_or(0);
                     break;
                 }
             };
             // The part of the slot in the range.
-            for (a, &b) in (s.addr..).zip(&bytes[..width]) {
+            for (a, &b) in (s.address..).zip(&bytes[..width]) {
                 if a >= at && a < end {
                     buf[usize::try_from(a - at).unwrap_or(0)] = b;
                 }
@@ -245,12 +191,12 @@ impl<'a> LoadedImage<'a> {
         {
             let first = self
                 .slots
-                .partition_point(|s| s.addr.saturating_add(u64::from(s.width)) <= at);
+                .partition_point(|s| s.address.saturating_add(u64::from(s.width)) <= at);
             if let Some(s) = self.slots.get(first)
                 && s.target.is_none()
-                && s.addr <= at
+                && s.address <= at
             {
-                let after = s.addr + u64::from(s.width);
+                let after = s.address + u64::from(s.width);
                 if after - p.addr < p.len {
                     return Some(after.wrapping_add(self.bias));
                 }

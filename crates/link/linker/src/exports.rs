@@ -440,4 +440,5 @@ pub struct ExportTable {
 }
 
 #[cfg(test)]
+#[path = "exports_tests.rs"]
 mod tests;

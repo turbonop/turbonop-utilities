@@ -14,6 +14,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use serde_json::{Value as Json, json};
+use turbonop_elf::{DynamicTag, FileType, Machine, SectionType, SegmentType, segment_flags};
 use turbonop_mmap::Mmap;
 
 const USAGE: &str = "\
@@ -45,7 +46,7 @@ struct Options {
     files: Vec<String>,
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let mut o = Options::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -74,7 +75,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut all = Vec::new();
     let mut text = String::new();
     for f in &o.files {
-        match check(f, &o) {
+        match check(f, &o, slice) {
             Ok(report) => {
                 if o.json {
                     all.push(report.json());
@@ -182,23 +183,30 @@ pub struct Report {
     pub audit_note: Option<String>,
 }
 
-fn check(path: &str, o: &Options) -> Result<Report, String> {
+fn check(path: &str, o: &Options, slice: turbonop_macho::SliceChoice) -> Result<Report, String> {
     let map = Mmap::open(path).map_err(|e| format!("{path}: {e}"))?;
-    let image = turbonop_image::Image::parse(&map).map_err(|e| format!("{path}: {e}"))?;
+    let image =
+        turbonop_image::AnyImage::parse_with(&map, slice).map_err(|e| format!("{path}: {e}"))?;
     let (format, checks) = match &image {
-        turbonop_image::Image::Pe(pe) => ("pe", pe_checks(pe)),
-        turbonop_image::Image::Elf(elf) => ("elf", elf_checks(elf)),
-        turbonop_image::Image::MachO(m) => ("macho", macho_checks(m)),
-        turbonop_image::Image::Wasm(m) => ("wasm", wasm_checks(m)),
-        _ => {
-            return Err(format!(
-                "{path}: checksec reads PE, ELF, Mach-O, and WebAssembly images"
-            ));
+        turbonop_image::AnyImage::Pe(pe) => ("pe", pe_checks(pe.file())),
+        turbonop_image::AnyImage::CoffObject(_) => (
+            "pe",
+            vec![c("image", State::Info, "an object, not an image")],
+        ),
+        turbonop_image::AnyImage::Elf(elf) => {
+            ("elf", elf_checks(elf.file().elf(), Some(elf.file())))
         }
+        turbonop_image::AnyImage::ElfObject(o) => ("elf", elf_checks(o.file().elf(), None)),
+        turbonop_image::AnyImage::MachO(image) => (
+            "macho",
+            macho_checks(image.file().macho(), Some(image.file())),
+        ),
+        turbonop_image::AnyImage::MachOObject(o) => ("macho", macho_checks(o.file().macho(), None)),
+        turbonop_image::AnyImage::Wasm(m) => ("wasm", wasm_checks(m.file())),
     };
     let (builds, linker, audit_note) = if o.audit {
         let mut linker = image_record(&image);
-        match audit(path, o.pdb.as_deref()) {
+        match audit(path, o.pdb.as_deref(), slice) {
             Ok((b, l)) => {
                 linker.extend(l);
                 (Some(b), linker, None)
@@ -294,16 +302,8 @@ fn target_features(m: &turbonop_wasm::Module<'_>) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let mut at = 0usize;
     let uleb = |at: &mut usize| -> Option<u64> {
-        let mut v = 0u64;
-        for shift in (0..64).step_by(7) {
-            let b = *data.get(*at)?;
-            *at += 1;
-            v |= u64::from(b & 0x7F) << shift;
-            if b & 0x80 == 0 {
-                return Some(v);
-            }
-        }
-        None
+        turbonop_core::leb128::read_unsigned_bounded(data, at, turbonop_core::leb128::MAX_LEN_64)
+            .ok()
     };
     let count = uleb(&mut at)?;
     for _ in 0..count.min(256) {
@@ -331,20 +331,17 @@ fn on_off(b: bool) -> State {
 
 // --------------------------------------------------------------------- PE
 
-fn pe_checks(pe: &turbonop_pe::PeFile<'_>) -> Vec<Check> {
-    use turbonop_pe::consts::dll_characteristics as dc;
-    use turbonop_pe::consts::file_characteristics as fc;
-    use turbonop_pe::load_config::{field, guard_flags as gf};
+fn pe_checks(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<Check> {
+    use turbonop_coff::file_characteristics as fc;
+    use turbonop_pe_image::dll_characteristics as dc;
+    use turbonop_pe_image::load_config::{field, guard_flags as gf};
     let mut out = Vec::new();
-    let Some(h) = pe.optional_header() else {
-        out.push(c("image", State::Info, "an object, not an image"));
-        return out;
-    };
+    let h = pe.optional_header();
     let dll = h.dll_characteristics();
     let file = pe.file_header().characteristics.get();
     let is64 = h.is_64();
     let machine = pe.machine();
-    let x86 = machine == turbonop_pe::consts::machine::I386;
+    let x86 = machine == turbonop_coff::Machine::I386;
     let relocs = pe.data_directory(5).is_some_and(|d| d.size.get() != 0);
     let dynamic = dll & dc::DYNAMIC_BASE != 0;
     out.push(
@@ -383,7 +380,7 @@ fn pe_checks(pe: &turbonop_pe::PeFile<'_>) -> Vec<Check> {
     let lc = pe.load_config();
     let flags = lc
         .as_ref()
-        .map_or(0, turbonop_pe::load_config::LoadConfig::guard_flags);
+        .map_or(0, turbonop_pe_image::load_config::LoadConfig::guard_flags);
     let cfg = dll & dc::GUARD_CF != 0 && flags & gf::CF_INSTRUMENTED != 0;
     out.push(c(
         "Control Flow Guard",
@@ -541,25 +538,31 @@ fn pe_checks(pe: &turbonop_pe::PeFile<'_>) -> Vec<Check> {
 
 // -------------------------------------------------------------------- ELF
 
-fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
-    use turbonop_elf::consts::*;
+/// An ELF file's checks: an image's (`image`), or an object's (`None`: it
+/// has no segments or dynamic section).
+fn elf_checks(
+    elf: &turbonop_elf::Elf<'_>,
+    image: Option<&turbonop_elf_image::ImageFile<'_>>,
+) -> Vec<Check> {
     let mut out = Vec::new();
     if elf.is_object() {
         out.push(c("image", State::Info, "a relocatable object, not linked"));
     }
-    let segs: Vec<_> = elf.segments().collect();
-    let dynamic = elf.dynamic();
-    let has = |tag: u64| dynamic.iter().find(|d| d.tag == tag).map(|d| d.value);
-    let flags = has(DT_FLAGS).unwrap_or(0);
-    let flags1 = has(DT_FLAGS_1).unwrap_or(0);
-    let interp = segs.iter().any(|s| s.kind == PT_INTERP);
-    let dyn_type = elf.header().kind == ET_DYN;
+    let segs: Vec<_> = image.iter().flat_map(|i| i.segments()).collect();
+    let dynamic = image
+        .map(turbonop_elf_image::ImageFile::dynamic)
+        .unwrap_or_default();
+    let has = |tag: DynamicTag| dynamic.iter().find(|d| d.tag == tag).map(|d| d.value);
+    let flags = has(DynamicTag::FLAGS).unwrap_or(0);
+    let flags1 = has(DynamicTag::FLAGS_1).unwrap_or(0);
+    let interp = segs.iter().any(|s| s.kind == SegmentType::INTERP);
+    let dyn_type = elf.header().kind == FileType::SharedObject;
     // PIE: a shared object that is an executable (DF_1_PIE, or an
     // interpreter), or a library (always position-independent).
     out.push(if !dyn_type {
         c(
             "PIE",
-            if elf.header().kind == ET_EXEC {
+            if elf.header().kind == FileType::Executable {
                 State::Off
             } else {
                 State::NotApplicable
@@ -575,8 +578,8 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             "a shared library (position-independent)",
         )
     });
-    let relro = segs.iter().any(|s| s.kind == PT_GNU_RELRO);
-    let now = flags & 0x8 != 0 || flags1 & 0x1 != 0 || has(DT_BIND_NOW).is_some();
+    let relro = segs.iter().any(|s| s.kind == SegmentType::GNU_RELRO);
+    let now = flags & 0x8 != 0 || flags1 & 0x1 != 0 || has(DynamicTag::BIND_NOW).is_some();
     out.push(match (relro, now || dynamic.is_empty()) {
         (true, true) if dynamic.is_empty() => c(
             "RELRO",
@@ -603,11 +606,11 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             "no PT_GNU_RELRO",
         ),
     });
-    match segs.iter().find(|s| s.kind == PT_GNU_STACK) {
+    match segs.iter().find(|s| s.kind == SegmentType::GNU_STACK) {
         Some(s) => out.push(c(
             "NX stack",
-            on_off(s.flags & PF_X == 0),
-            if s.flags & PF_X == 0 {
+            on_off(s.flags & segment_flags::X == 0),
+            if s.flags & segment_flags::X == 0 {
                 "PT_GNU_STACK not executable"
             } else {
                 "PT_GNU_STACK executable"
@@ -621,7 +624,11 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
     }
     let wx: Vec<String> = segs
         .iter()
-        .filter(|s| s.kind == PT_LOAD && s.flags & PF_W != 0 && s.flags & PF_X != 0)
+        .filter(|s| {
+            s.kind == SegmentType::LOAD
+                && s.flags & segment_flags::W != 0
+                && s.flags & segment_flags::X != 0
+        })
         .map(|s| format!("{:#x}", s.vaddr))
         .collect();
     out.push(if wx.is_empty() {
@@ -638,7 +645,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
         )
     });
     // Symbols: the canary's and FORTIFY's (dynamic, and the symbol table's).
-    let names: Vec<&[u8]> = elf.all_symbols().iter().map(|s| s.name).collect();
+    let names: Vec<&[u8]> = elf.symbols().iter().map(|s| s.name).collect();
     let named = |n: &[u8]| names.contains(&n);
     let canary = named(b"__stack_chk_fail")
         || named(b"__stack_chk_guard")
@@ -727,7 +734,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
     // GNU properties: x86's IBT and SHSTK, AArch64's BTI and PAC.
     let (x86, arm) = gnu_properties(elf);
     let machine = elf.header().machine;
-    if machine == EM_X86_64 || machine == EM_386 {
+    if machine == Machine::X86_64 || machine == Machine::I386 {
         out.push(c(
             "CET IBT",
             on_off(x86 & 1 != 0),
@@ -746,7 +753,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
                 "not marked SHSTK (every object must be)"
             },
         ));
-    } else if machine == EM_AARCH64 {
+    } else if machine == Machine::AARCH64 {
         out.push(c(
             "BTI",
             on_off(arm & 1 != 0),
@@ -766,7 +773,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             },
         ));
     }
-    let text_rel = has(DT_TEXTREL).is_some() || flags & 0x4 != 0;
+    let text_rel = has(DynamicTag::TEXTREL).is_some() || flags & 0x4 != 0;
     out.push(c(
         "No text relocations",
         on_off(!text_rel),
@@ -776,7 +783,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             "none"
         },
     ));
-    let strtab = has(DT_STRTAB).and_then(|a| elf.vaddr_to_offset(a));
+    let strtab = has(DynamicTag::STRTAB).and_then(|a| image?.address_to_offset(a));
     let dstr = |off: u64| -> String {
         let Some(base) = strtab else {
             return String::new();
@@ -795,14 +802,21 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             .min(4096);
         String::from_utf8_lossy(&rest[..end]).into_owned()
     };
-    for (tag, name) in [(DT_RPATH, "RPATH"), (DT_RUNPATH, "RUNPATH")] {
+    for (tag, name) in [
+        (DynamicTag::RPATH, "RPATH"),
+        (DynamicTag::RUNPATH, "RUNPATH"),
+    ] {
         if let Some(v) = has(tag) {
             let p = dstr(v);
             let risky = p.split(':').any(|e| {
                 e.is_empty() || e == "." || !e.starts_with('/') && !e.starts_with("$ORIGIN")
             });
             out.push(c(
-                if tag == DT_RPATH { "RPATH" } else { "RUNPATH" },
+                if tag == DynamicTag::RPATH {
+                    "RPATH"
+                } else {
+                    "RUNPATH"
+                },
                 if risky { State::Off } else { State::Info },
                 format!(
                     "{name} {p}{}",
@@ -815,7 +829,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
             ));
         }
     }
-    let stripped = !elf.sections().any(|s| s.kind == SHT_SYMTAB);
+    let stripped = !elf.sections().iter().any(|s| s.kind == SectionType::SYMTAB);
     out.push(c(
         "Symbols",
         State::Info,
@@ -825,7 +839,7 @@ fn elf_checks(elf: &turbonop_elf::ElfFile<'_>) -> Vec<Check> {
 }
 
 /// The image's GNU properties: x86's and AArch64's feature bits.
-fn gnu_properties(elf: &turbonop_elf::ElfFile<'_>) -> (u32, u32) {
+fn gnu_properties(elf: &turbonop_elf::Elf<'_>) -> (u32, u32) {
     let (mut x86, mut arm) = (0u32, 0u32);
     let word = if elf.class() == turbonop_elf::Class::Elf64 {
         8
@@ -843,10 +857,13 @@ fn gnu_properties(elf: &turbonop_elf::ElfFile<'_>) -> (u32, u32) {
     };
     for s in elf
         .sections()
-        .filter(|s| s.kind == turbonop_elf::consts::SHT_NOTE)
+        .iter()
+        .filter(|s| s.kind == turbonop_elf::SectionType::NOTE)
     {
-        for n in elf.notes(elf.section_data(&s)) {
-            if n.kind != 5 || n.name != b"GNU\0" && n.name != b"GNU" {
+        for n in elf.notes_in(elf.section_data(s)) {
+            if n.kind != turbonop_elf::note_type::GNU_PROPERTY_TYPE_0
+                || n.name != b"GNU\0" && n.name != b"GNU"
+            {
                 continue;
             }
             let d = n.desc;
@@ -875,16 +892,19 @@ fn gnu_properties(elf: &turbonop_elf::ElfFile<'_>) -> (u32, u32) {
 
 // ----------------------------------------------------------------- Mach-O
 
-fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
-    use turbonop_macho::consts::*;
+fn macho_checks(
+    m: &turbonop_macho::MachO<'_>,
+    image: Option<&turbonop_macho_image::ImageFile<'_>>,
+) -> Vec<Check> {
+    use turbonop_macho::{CpuSubtype, CpuType, FileType, LoadCommandType, header_flags};
     let mut out = Vec::new();
     let h = m.header();
-    let exec = h.filetype == MH_EXECUTE;
+    let exec = h.filetype == FileType::EXECUTE;
     out.push(if exec {
         c(
             "PIE",
-            on_off(h.flags & MH_PIE != 0),
-            if h.flags & MH_PIE != 0 {
+            on_off(h.flags & header_flags::MH_PIE != 0),
+            if h.flags & header_flags::MH_PIE != 0 {
                 "MH_PIE"
             } else {
                 "not MH_PIE: loaded at a fixed address"
@@ -896,8 +916,8 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
     out.push(if exec {
         c(
             "NX stack",
-            on_off(h.flags & MH_ALLOW_STACK_EXECUTION == 0),
-            if h.flags & MH_ALLOW_STACK_EXECUTION != 0 {
+            on_off(h.flags & header_flags::MH_ALLOW_STACK_EXECUTION == 0),
+            if h.flags & header_flags::MH_ALLOW_STACK_EXECUTION != 0 {
                 "MH_ALLOW_STACK_EXECUTION"
             } else {
                 "the stack is not executable"
@@ -906,7 +926,7 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
     } else {
         c("NX stack", State::NotApplicable, "not an executable")
     });
-    if exec && h.flags & MH_NO_HEAP_EXECUTION != 0 {
+    if exec && h.flags & header_flags::MH_NO_HEAP_EXECUTION != 0 {
         out.push(c("NX heap", State::On, "MH_NO_HEAP_EXECUTION"));
     }
     let syms = m.symbols();
@@ -934,9 +954,9 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
             },
         ));
     }
-    let arm64 = h.cputype == CPU_TYPE_ARM64;
+    let arm64 = h.cputype == CpuType::ARM64;
     out.push(if arm64 {
-        let e = h.cpusubtype & !CPU_SUBTYPE_MASK == CPU_SUBTYPE_ARM64E;
+        let e = h.cpusubtype.without_capabilities() == CpuSubtype::ARM64E;
         c(
             "Pointer authentication",
             on_off(e),
@@ -945,7 +965,8 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
     } else {
         c("Pointer authentication", State::NotApplicable, "not ARM64")
     });
-    match m.code_signature() {
+    // (An object has no code signature.)
+    match image.and_then(turbonop_macho_image::ImageFile::code_signature) {
         Some(sig) => {
             let flags = sig.directory.as_ref().map_or(0, |d| d.flags);
             let adhoc = flags & 0x2 != 0;
@@ -977,7 +998,7 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
             if flags & 0x2000 != 0 {
                 out.push(c("Library validation", State::On, "CS_REQUIRE_LV"));
             }
-            let ents = entitlements(m);
+            let ents = image.map(entitlements).unwrap_or_default();
             if ents.contains("get-task-allow") {
                 out.push(c(
                     "No get-task-allow",
@@ -999,10 +1020,9 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
         None => out.push(c("Code signature", State::Off, "unsigned")),
     }
     let lcs = m.load_commands();
-    if let Some(enc) = lcs
-        .iter()
-        .find(|l| l.cmd == LC_ENCRYPTION_INFO || l.cmd == LC_ENCRYPTION_INFO_64)
-    {
+    if let Some(enc) = lcs.iter().find(|l| {
+        l.cmd == LoadCommandType::ENCRYPTION_INFO || l.cmd == LoadCommandType::ENCRYPTION_INFO_64
+    }) {
         let id = enc
             .data
             .get(16..20)
@@ -1037,7 +1057,9 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
             "restricted: DYLD_ environment variables ignored",
         ));
     }
-    let chained = lcs.iter().any(|l| l.cmd == LC_DYLD_CHAINED_FIXUPS);
+    let chained = lcs
+        .iter()
+        .any(|l| l.cmd == LoadCommandType::DYLD_CHAINED_FIXUPS);
     out.push(c(
         "Chained fixups",
         State::Info,
@@ -1051,18 +1073,18 @@ fn macho_checks(m: &turbonop_macho::MachO<'_>) -> Vec<Check> {
 }
 
 /// The entitlements in a Mach-O image's code signature, as text.
-fn entitlements(m: &turbonop_macho::MachO<'_>) -> String {
+fn entitlements(m: &turbonop_macho_image::ImageFile<'_>) -> String {
     let Some(sig) = m.code_signature() else {
         return String::new();
     };
     let Some(lc) = m
         .load_commands()
-        .into_iter()
-        .find(|l| l.cmd == turbonop_macho::consts::LC_CODE_SIGNATURE)
+        .iter()
+        .find(|l| l.cmd == turbonop_macho::LoadCommandType::CODE_SIGNATURE)
     else {
         return String::new();
     };
-    let Some((off, size)) = m.linkedit_data(&lc) else {
+    let Some((off, size)) = m.linkedit_data(lc) else {
         return String::new();
     };
     let data = m.data();
@@ -1070,7 +1092,7 @@ fn entitlements(m: &turbonop_macho::MachO<'_>) -> String {
         return String::new();
     };
     for b in &sig.blobs {
-        if b.magic == turbonop_macho::info::CSMAGIC_EMBEDDED_ENTITLEMENTS {
+        if b.magic == turbonop_macho_image::info::CSMAGIC_EMBEDDED_ENTITLEMENTS {
             let s = b.offset as usize + 8;
             let e = (b.offset as usize)
                 .saturating_add(b.length as usize)
@@ -1089,8 +1111,12 @@ fn entitlements(m: &turbonop_macho::MachO<'_>) -> String {
 /// (a PDB's modules: S_COMPILE3, and the command line S_BUILDINFO names;
 /// DWARF's units, a dSYM's or a debug map's objects', split units'
 /// too), and a PDB's record of the link (`S_ENVBLOCK`).
-fn audit(path: &str, debug: Option<&str>) -> Result<(Vec<Build>, Environment), String> {
-    let opened = turbonop_program::Opened::open(Path::new(path), debug.map(Path::new))
+fn audit(
+    path: &str,
+    debug: Option<&str>,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<(Vec<Build>, Environment), String> {
+    let opened = turbonop_program::Opened::open_with(Path::new(path), debug.map(Path::new), slice)
         .map_err(|e| e.to_string())?;
     let info = opened.debug_info().map_err(|e| e.to_string())?;
     if let Some(p) = info.pdb() {
@@ -1107,26 +1133,27 @@ fn audit(path: &str, debug: Option<&str>) -> Result<(Vec<Build>, Environment), S
 /// image's linker version; an ELF image's `.comment` (each tool's); a
 /// Mach-O image's `LC_BUILD_VERSION` (its platform, minimum OS, and SDK,
 /// and each tool's version); a WebAssembly module's `producers`.
-fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
-    use turbonop_image::Image;
+fn image_record(image: &turbonop_image::AnyImage<'_>) -> Environment {
+    use turbonop_image::AnyImage;
     let mut out = Vec::new();
     match image {
-        Image::Pe(pe) => {
-            if let Some(h) = pe.optional_header() {
-                out.push((
-                    "linker version".into(),
-                    format!(
-                        "{}.{:02}",
-                        h.major_linker_version(),
-                        h.minor_linker_version()
-                    ),
-                ));
-            }
+        AnyImage::Pe(pe) => {
+            let h = pe.file().optional_header();
+            out.push((
+                "linker version".into(),
+                format!(
+                    "{}.{:02}",
+                    h.major_linker_version(),
+                    h.minor_linker_version()
+                ),
+            ));
         }
-        Image::Elf(e) => {
-            if let Some(s) = e.section_by_name(b".comment") {
+        AnyImage::Elf(_) | AnyImage::ElfObject(_) => {
+            if let Some(e) = image.elf()
+                && let Some(s) = e.section_by_name(b".comment")
+            {
                 let mut tools: Vec<String> = Vec::new();
-                for t in e.section_data(&s).split(|&b| b == 0).take(256) {
+                for t in e.section_data(s).split(|&b| b == 0).take(256) {
                     let t = String::from_utf8_lossy(t).trim().to_string();
                     if !t.is_empty() && !tools.contains(&t) {
                         tools.push(t);
@@ -1137,9 +1164,13 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 }
             }
         }
-        Image::MachO(m) => {
+        AnyImage::MachO(_) | AnyImage::MachOObject(_) => {
             use turbonop_macho::version_string;
-            for b in m.build_versions().into_iter().take(16) {
+            let versions = image
+                .macho()
+                .map(turbonop_macho::MachO::build_versions)
+                .unwrap_or_default();
+            for b in versions.into_iter().take(16) {
                 let mut platform = format!("{} {}", b.platform_name(), version_string(b.minos));
                 if b.sdk != 0 {
                     let _ = write!(platform, " (SDK {})", version_string(b.sdk));
@@ -1148,12 +1179,13 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 for t in b.tools.iter().take(64) {
                     let name = t
                         .name()
-                        .map_or_else(|| format!("tool {}", t.tool), str::to_string);
+                        .map_or_else(|| format!("tool {}", t.tool.0), str::to_string);
                     out.push((name, version_string(t.version)));
                 }
             }
         }
-        Image::Wasm(m) => {
+        AnyImage::Wasm(m) => {
+            let m = m.file();
             if let Some(s) = m.custom(b"producers") {
                 let data = m.data();
                 let start = usize::try_from(s.data_offset).unwrap_or(usize::MAX);
@@ -1163,7 +1195,8 @@ fn image_record(image: &turbonop_image::Image<'_>) -> Environment {
                 ));
             }
         }
-        _ => {}
+        // (An object records no link.)
+        AnyImage::CoffObject(_) => {}
     }
     out
 }

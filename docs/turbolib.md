@@ -4026,6 +4026,138 @@ lib.exe's does: the same original members in the same order, the same
 names left to the default libraries, turbolib's PCH symbol and anchors
 defined.
 
+## Incremental linking (2026-12-01)
+
+A Debug build relinks its programs incrementally (`/INCREMENTAL`, with
+`/DEBUG` link.exe's default): link.exe reads again only the modules that
+changed and patches the image and PDB in place. Against compact
+libraries it didn't: at work, the main program's incremental link went
+from 9 s to 56 s, because link.exe fell back to a full link
+(`multiple definitions found for "public: static class std::locale::id
+std::num_put<char,...>::id"`), and in this campaign's first test an
+edit of one member made the next relink fail outright:
+
+    compact1.lib(turbolib-types-4f90d1f4c4a9189b.obj) : fatal error LNK1236: corrupt or invalid COFF sections
+
+### How link.exe tells that a library member changed (measured)
+
+link.exe 14.52, a library's member patched in place and the program
+relinked with `/INCREMENTAL /VERBOSE:INCR` (`tools/turbolib/incremental`;
+lib.exe's library, `/MD /O2 /Z7`):
+
+| Changed in the member, nothing else | The relink |
+|---|---|
+| the archive member header's date | 0 modules changed |
+| a byte of code (`.text$mn`) | 0 modules changed: the program keeps the old code |
+| a byte of `.debug$S`, of `.debug$T` | 0 modules changed |
+| one `.chks64` entry, or all of them zeroed | 0 modules changed |
+| its size (bytes added at the end), and so every later member's place | 0 modules changed |
+| **the COFF header's time stamp** | **1 module changed** |
+| a `/Yu` member's stamp (a compact library's) | 2: it and the precompiled-types member, as a `/Yu` object brings its PCH object |
+| the precompiled-types member's stamp alone | 1 |
+
+So a member is read again **when, and only when, its COFF header's stamp
+changed** (a stamp of 0 is no different), and a member is found again
+**by its name**: one that was renamed (a new member at the old one's
+place) fails the link with LNK1236, and link.exe then deletes the
+`.ilk` (the next link is a full one). `.chks64` plays no part in it.
+
+And a race in link.exe, seen once: a relink against lib.exe's library,
+rewritten about a second after the link before it with one member
+edited (a new stamp), read no module again (`0 modules changed`), and
+the program kept the old code. Most likely link.exe compares the
+library's time with the last link's at one-second resolution (not
+proven). A real build is slower than that; the tests wait 1.5 s before
+each relink.
+
+### What compact libraries did wrong
+
+- **Names from contents.** The precompiled-types member was
+  `turbolib-types-<the records' hash>.obj`, its PCH symbol
+  `__@@_PchSym_turbolib_<the same hash>`, a synthesized member
+  `turbolib<n>-<its anchor's hash>.obj` and its anchor a hash of its
+  units (and `n` its place among those made). An edit of any member that
+  changes the shared types, or what a synthesized member holds, renamed
+  them: LNK1236.
+- **Stamps kept.** A member that gave up copies kept its input's stamp
+  (and synthesized members had 0, the types member 0). When an edit
+  elsewhere changed which copies fold (a copy a member held alone is now
+  also in another, and moves to a synthesized member), the member that
+  gave it up kept its stamp: link.exe kept its old contribution, copy
+  and all, beside the synthesized member's, and fell back to a full link
+  (`multiple definitions found`). Most likely work's case.
+- And the other way, every member whose types were only renumbered
+  (all of them, when the shared set changes) has new bytes: had their
+  stamps changed with their bytes, every edit would have made link.exe
+  read the whole library again.
+
+### The design
+
+- **Names** come from what an edit leaves as it was: the library's file
+  name (`/OUT`'s, lower case; `turbonop_fold::Options::salt`), and for
+  a synthesized member and its anchor, the names of the members it is
+  for (its environment and debug key too). Not its contents, and not
+  its place among the others. The precompiled-types member and its PCH
+  symbol: the library's name, the machine, and the group. So a member
+  edited, added, or removed renames nothing. (Without a file name, as
+  `turbolib analyze` folds, the members' names stand in.) Two libraries
+  linked together get other names unless they have the same file name
+  and their members the same names: CMake's and Buck2's member names are
+  paths.
+- **Stamps** change when what a member holds changes, and only then:
+  - a member that gives up copies: a hash of its input (its bytes, so its
+    own stamp too), the units it gives up, and the anchors it refers to;
+  - a member that only shares types keeps its input's stamp: its types
+    are renumbered into the precompiled-types member's, but they are the
+    same types, and the PDB link.exe keeps has them;
+  - a synthesized member: a hash of its bytes as written without the
+    shared types (its own records, numbered by what its units reach), so
+    neither the shared set nor its numbering changes it, while its
+    units, their debug information (lines, symbols), and the records
+    they reach do;
+  - the precompiled-types member: from its records;
+  - never 0 for any of these.
+- The LF_PRECOMP signature stays a hash of the records: a member whose
+  types are renumbered has the new signature, and link.exe doesn't read
+  it again.
+
+### Results
+
+`tools/turbolib/incremental/relinks.py` (in CI): run.py's fixture (a
+library of a PCH object and its `/Yu` users, another object, a `/Zi`
+one, and an import library, folding everything), x64, `/Od` and `/O2`,
+relinked after one edit at a time:
+
+| Edit | lib.exe's library | compact (fixed) | compact (before) |
+|---|---|---|---|
+| main.cpp | incremental, 1 module (`/O2`: full, a `__xmm` constant moved, both) | the same | 4 modules |
+| c.cpp's body | incremental, 1 | incremental, 1 | 4 |
+| b.cpp's body (`/Yu`; its PCH object in the library) | **full**: `precompiled types found` | **incremental, 1** | 4 |
+| nothing (archived again) | 0 | 0 | 3 |
+| a.cpp: an instantiation c.cpp also has | **fails, LNK1235** | full (below) | **fails, LNK1236** |
+
+Every program prints what a full link against lib.exe's library prints,
+and its PDB reads the same through DIA. Without the fix the test fails
+(the modules read again, and LNK1236).
+
+**`precompiled types found`**: link.exe can't relink a `/Yu` member
+incrementally when its PCH object is a member of a library (lib.exe's
+library, the edit of b.cpp). A compact library's `/Yu` members name the
+precompiled-types member instead (their PCH's records absorbed into it),
+which link.exe relinks: there, compact links incrementally where lib.exe's
+library doesn't.
+
+**A strong definition that becomes weak**: an edit that changes which
+copies fold changes members whose sources didn't change. In the last row
+`twice<__int64>` was c.obj's alone; with a.obj holding it too, it folds,
+and c.obj gives up its copy, keeping the name as an alias (a weak
+external). link.exe can't relink a module one of whose names went from
+strong to weak (or back), and links in full:
+
+    symbol '"__int64 __cdecl twice<__int64>(__int64)"' was previously strong but is now weak; performing full link
+
+How often real edits do that is the campaign's question (below).
+
 ## Decisions
 
 | | Decision |

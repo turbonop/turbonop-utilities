@@ -1353,6 +1353,25 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   - `report=odr`, `extract-whole`, `diagnose`: accepted and ignored;
   - `debug-types` is Mach-O's only (ignored for COFF and ELF);
   - `compact` is `fold=identical` with the size guard on (no `precomp`).
+- **Incremental linking (the plan's "Incremental linking").** Done
+  2026-12-02: moved names are commons (rule H: a member read again that
+  refers to a name without defining it); precompiled-types members first
+  (LNK1235); `previous` (incremental archiving: unchanged members kept,
+  changed ones unfolded, a fresh fold past `previous-waste`). Open:
+  - a hot member keeps its own types: share them (the precompiled-types
+    member appended to, its records kept where they are; 2.5 MB of opt's
+    three edited libraries' 3.4 MB);
+  - after a header edit, every giver of a synthesized member written
+    unfolded, against the synthesized member's body replaced in place
+    (the givers keeping their commons, when their new copies are all
+    alike): measure both on the replay's header edits;
+  - the LLVM replay with `previous` (52 steps), its fallbacks, and the
+    DIA check of the programs' PDBs against full links;
+  - an ODR violation in the edited file alone keeps the old copy in an
+    incremental relink and takes the edited one in a full link (lib.exe's
+    library: the first loaded, both);
+  - `max-commons` measured as a curve (turbolib.md): keep it, or drop it
+    now that `previous` keeps edited members free of commons.
 - **Sections of your own (`sections=`, the plan's "Sections of your
   own").** Done 2026-11-30: `data` and `initializers` by name or prefix,
   in every personality, the self-check, `turbolib verify`, and `turbolib

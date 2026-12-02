@@ -82,12 +82,16 @@ for the less conservative modes.
 
 | Option | Default | What it does |
 |---|---|---|
-| `compact` | off | compaction on, in its complete, recommended mode: `fold=identical precomp=library max-members=auto partial-folds=off`, with the safe defaults of the rest (`pull=preserve`, `locals=keep`, `min-saving=4096`, `size-guard=on`, `verify=full`) |
+| `compact` | off | compaction on, in its complete, recommended mode: `fold=identical precomp=library max-members=auto`, with the safe defaults of the rest (`pull=preserve`, `locals=keep`, `moved-names=commons`, `min-saving=4096`, `size-guard=on`, `verify=full`) |
 | `fold=none\|identical\|select-any` | `none` | `identical` keeps one copy of each COMDAT whose copies are identical; the library links as the original does. `select-any` is less conservative (see turbolib.md) |
 | `precomp=none\|library\|clustered[=n]` | `none` | `library` moves the type records two or more members share into one precompiled-types member, which the others refer to as `/Yu` objects refer to a PCH |
 | `min-saving=<bytes>` | `4096` | a synthesized member is made only if it saves at least this many bytes of the library, net: what it removes from the members that gave up copies, less everything it adds (its own bytes and headers, the records each giver gains, its index entries), counted so the saving is never overstated. The copies of one that would save less stay where they are. Each synthesized member a link loads is a module of the program's PDB, a stream of at least one 4 KiB block, so a smaller one costs every PDB more than it saves in the library. `0` makes every one, even one that makes the library larger |
 | `max-members=auto[,min=<bytes>][,cap=<p>%]`, `none` | `none` (`auto` under `compact`) | fewer synthesized members, each worth making: `auto` makes only those that save at least 256 KiB each, and no more than half as many as the library has members. `min=` changes the minimum (`64k`, `1m`), `cap=` the cap (`100%`, `none`). A group of copies whose own set of members gets no member folds into the member of a subset of that set (the others keep their copies) or doesn't fold; no link loads, defines, or keeps anything it didn't. On LLVM's Debug build `auto` keeps about two thirds of folding's saving with a thirtieth of the members (the plan's 2.9). `none`: one member for each set of members that share copies |
-| `partial-folds=on\|off` | `on` (`off` under `compact`) | whether a group of copies may fold for some of its members only: into the member of a subset of its set under `max-members`, or for the copies that can move while one that can't stays. `off` folds a group for every member holding it or not at all, and a name only if every copy of it in the library moves into one synthesized member, so that link.exe relinks the programs incrementally (see [Incremental linking](#incremental-linking)). `on` saves more (LLVM's Debug libraries: 22.4% smaller than lib.exe's, against 18.0% `off`) but makes link.exe link in full whenever it reads again a member that gave up a name another member of its library still holds |
+| `partial-folds=on\|off` | `on` | whether a group of copies may fold for some of its members only: into the member of a subset of its set under `max-members`, or for the copies that can move while one that can't stays. `off` folds a group for every member holding it or not at all. With commons (`moved-names`), partial folds relink incrementally too |
+| `moved-names=commons\|aliases\|copies` | `commons` | how a member that gave up a copy keeps the copy's names: as common symbols (`commons`), which link.exe relinks incrementally (see [Incremental linking](#incremental-linking)); as alias weak externals (`aliases`, the form before commons), whose members' relinks are full links unless the first definer of each name keeps its copy, so less folds; or as one-byte `LARGEST` copies (`copies`, for measurement: with copies that differ, link.exe can keep another copy than with lib.exe's library) |
+| `max-commons=<n>\|none` | `none` | at most `n` copies of a group move (the rest stay where they are): each copy that moves leaves commons in its member, and link.exe's incremental relink of a member takes time in proportion to how many members of the program hold each of its commons. Gives up much of the saving for little time (see turbolib.md); `previous` is the better answer |
+| `previous`, `previous=<path>` | off | fold from the library folded before, so that link.exe relinks against the new one incrementally: the members whose inputs didn't change keep their bytes, the ones that changed are written unfolded (see [Incremental linking](#incremental-linking)). Alone, the previous library is the output itself (`/OUT`, read before it is replaced), so one option in the flags every library gets does it for all of them; a path is quoted as `pch=`'s is. Without it, turbolib never reads the output |
+| `previous-waste=<percent>` | `10` | with `previous`, fold afresh once the members written unfolded hold more than this share of the inputs' bytes |
 | `pch=<path>` | none | an object, or a library of objects, holding PCH objects (`/Yc`) the library's `/Yu` members use but the library doesn't hold; repeatable. See [PCH objects in another library](#pch-objects-in-another-library) |
 | `size-guard=on\|off` | `on` | after folding, if the folded library wouldn't be smaller than the unfolded one, write the unfolded one (`lib.exe`'s library) instead. Nothing is printed (`stats` says so), and it isn't a failure, under `strict` too. `off` writes the folded library whatever its size. COFF and ELF; off by default for Mach-O, and on there under `compact`. The `ar`, `llvm-ar`, and `libtool` personalities take `--size-guard=` too, on the command line or in `TURBOLIB_OPTIONS` |
 | `verify=full\|links\|off` | `full` | after folding, check the written library against the unfolded one (`turbolib verify`'s checks, in the same process); if the check fails, write the unfolded library instead. `full` (also spelled `on`, or `verify` alone) is every check; `links` is lighter and proves less (see [Checking a library](#checking-a-library)); `off` checks nothing |
@@ -372,6 +376,46 @@ member side effects unless declared `data`; one declared `initializers`
 does, and its atoms stay. The linkers' own (`.init_array`, `.ctors`,
 `__mod_init_func`, ...) keep their rules.
 
+## Incremental linking
+
+Debug builds that link with `/INCREMENTAL` (link.exe's default with
+`/DEBUG`) relink against compact libraries incrementally when the
+libraries are made with **`/TURBOLIB:previous`**:
+
+    set TURBOLIB_OPTIONS=--previous
+    (or /TURBOLIB:compact /TURBOLIB:previous in the archiver's flags)
+
+- **CMake**: `CMAKE_STATIC_LINKER_FLAGS` (`/TURBOLIB:compact
+  /TURBOLIB:previous`), or `TURBOLIB_OPTIONS=--previous` in the
+  environment of the build.
+- **MSBuild**: the library's `Lib` `AdditionalOptions`.
+- **Buck2**: the toolchain's archiver flags. A remote cache keys an
+  action by its inputs, and the previous library isn't one: use
+  `previous` for local, incremental builds only.
+
+How it works: turbolib reads the library it is about to replace. Members
+whose objects didn't change are copied from it as they were, byte for
+byte, and the members turbolib made stay as they were. A member whose
+object changed is written unfolded, with its own copies of the functions
+and data it shares with others. link.exe then reads again only the
+members that changed, and reads them without a full link. Each member
+written unfolded costs a little size until the library is folded afresh,
+which turbolib does by itself once such members hold more than 10% of the
+library (`previous-waste`), or when the previous library is missing or was
+made with other options; that relink is then a full one, as after a
+fresh build.
+
+Without `previous`, compact libraries still link incrementally when
+nothing they fold changes, but any edit can change what folds where, and
+link.exe then links in full (`was previously initialized and is now
+common`, or `multiple definitions found`).
+
+Measured on LLVM's opt (Debug, `/Z7`): a relink after three members of
+three libraries changed takes 4.0 s with `previous` (3.4 s when they are
+edited again) against 3.2 to 3.4 s with lib.exe's libraries. The size
+cost is the edited members' own copies and types: 3.4 MB of those three
+libraries' 213 MB.
+
 ## Known limitations
 
 - **Combine folded libraries with `compact` on.** Archiving a folded
@@ -393,6 +437,12 @@ does, and its atoms stay. The linkers' own (`.init_array`, `.ctors`,
   streams a module and stream numbers are 16 bits. With the default
   `min-saving=4096` the same build links every program incrementally.
   Keep the default for programs of that size.
+- **An ODR violation in the edited file alone** (its copy of an inline
+  function or a template differs from the other members' copies): with
+  `previous`, an incremental relink keeps the copy the program had, and
+  a full link the edited member's; with lib.exe's library both keep the
+  first copy loaded. A header edit recompiles every member that includes
+  it, so copies change together and this doesn't arise.
 - **Switching an incremental build to turbolib, or to another version of
   it, or between `compact` and other options**: delete the programs'
   `.ilk` files (or the programs), so that their next link is a full one.

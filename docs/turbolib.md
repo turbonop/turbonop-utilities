@@ -4333,6 +4333,189 @@ the `.ilk`; the next link is a full one. The guide says to delete the
 programs' `.ilk` files when switching to turbolib, to another version of
 it, or between options.
 
+### The cause: a member read again that refers to a name it doesn't define (2026-12-02)
+
+Reduced further (`tools/turbolib/incremental/probes.py`, probes 25 to
+39, and issue #156's repro, `relinks.py --issue-156`), the rule is:
+
+**When link.exe reads again a module that refers to a name X without
+defining it, the relink is full (`multiple definitions found for X`)
+unless the index of the first library listing X names the member whose
+copy of X the image uses.** A module that defines X itself (a COMDAT
+copy, a common) is spared. lib.exe's libraries meet it by construction:
+the index names the first definer in archive order, and the image keeps
+the first copy loaded. A compact library's giver (aliases: a weak
+external and an undefined record) refers to X without defining it, and
+the index names a member that no longer holds the copy the image uses:
+the synthesized member's. The four functions of the reduction were the
+four of `Metadata.cpp.obj`'s names whose first definer (in archive order)
+was a giver; any three left one whose index entry the first definer kept.
+
+So the names a member gives up must stay *defined* in it, in a form that
+never wins over the synthesized member's copy. Three forms
+(`moved-names`), measured:
+
+| | `aliases` (before) | `copies` | `commons` (the default) |
+|---|---|---|---|
+| a giver keeps X as | a weak external (search kind 3, default `__ImageBase`) and an undefined record | its own COMDAT, one byte, selection `LARGEST`; the synthesized member's copy `LARGEST` too | a common symbol (undefined, value 1) |
+| rule H | met only if the first definer keeps its copy (`IndexedHere`: 18.97% smaller than lib.exe's, LLVM's 63 libraries) | met | met |
+| saving (the 63 libraries, against lib.exe's) | 18.97% | 21.61% | 23.02% |
+| X's bytes in the image, identical copies | lib.exe's | lib.exe's (360 of 360 links) | lib.exe's (360 of 360) |
+| ODR-differing copies in other libraries, link.exe | lib.exe's | **differ** in 108 of 216 links (a `LARGEST` copy beats `ANY` copies) | lib.exe's (216 of 216: a common never wins over a definition) |
+| the same, lld-link | lib.exe's | differ | differ in 48 of 144 |
+| `main.obj` holds an `ANY` copy, a giver read again | | **full**: `attributes for COMDAT changed across links` | incremental |
+| warnings under `/WX`, associative sections, PDB publics | none; the winner's; identical | | none; the winner's; identical |
+| left in the image | nothing | a dead one-byte contribution per giver loaded | nothing |
+
+`largest.py` and `commons.py` have the proofs (synthetic objects: link.exe
+incremental and full, lld-link, map files, PDBs, associative sections).
+Two facts about commons matter:
+
+- **A common with no definition anywhere becomes zeroed storage**,
+  silently (link exit 0, no warning: `commons.py`'s control). turbolib
+  never writes one without the definition: the self-check requires each
+  moved name's common to be defined by a synthesized member its member
+  anchors, and each common of a synthesized member's own (a name its
+  body refers to that every giver of the member also gave up) to be
+  defined by each member anchoring it.
+- **link.exe refuses a member read again whose copy became a common**:
+  `symbol X was previously initialized and is now common; performing
+  full link`. That is a change of fold decision under an unchanged
+  source, which incremental archiving (below) avoids. The other way,
+  a common becoming the member's own copy again, is accepted (below).
+
+Commons are the default (`moved-names=commons`); `aliases` opts out, and
+`copies` stays for measurement. The ODR trade-off: for names whose
+copies differ (an ODR violation), link.exe keeps lib.exe's copy under
+commons, and lld-link may keep the synthesized member's (it differed in
+48 of 144 synthetic links), as it does under aliases.
+
+**LNK1235 (`corrupt or invalid COFF symbol table`) on relinks of a library
+that grew.** Found with cdb and public symbols: an incremental relink
+reads a changed member's PCH (the precompiled-types member) again
+(`CObjFileT<IMAGE_FILE>::ReadSymbolTable`, from `MOD::Pass2` in
+`IncrBuildImage`) at its offset in the new library but bounded by the
+old library's size: a types member at the end of a library that grew is
+read past that bound. The precompiled-types members are now first in the
+library (`pull=preserve`), where their offset doesn't move.
+
+### Initialization order: unchanged (measured)
+
+The order of the C runtime's initializer tables is the order in which
+link.exe loads the members, so a fold that changed which members load, or
+when, would reorder global constructors. It must never change.
+
+- No synthesized member holds an initializer: a unit with a `.CRT$XC`,
+  `XI`, `XL`, `XP` or `XT` section (its leader's or an associative one)
+  never moves (`Unfoldable::Initializer`).
+- opt and llvm-readobj (`initorder.py`): every entry of `.CRT$XC*` (934
+  and 62), `XI*`, `XP*`, `XT*`, `XL*` names the same function in the same
+  order as with lib.exe's libraries, with link.exe and lld-link,
+  `/OPT:REF` and `/OPT:NOREF`; the members link.exe loads (`/VERBOSE`):
+  1,813 and 838, the same list in the same order.
+- `initfixture.py`: an inline variable and a template's static data
+  member with dynamic initializers, held by three units that share an
+  inline function that folds (127 groups), and issue #156's repro (587
+  groups): the same tables and output as lib.exe's, both linkers.
+
+### What a relink costs with commons (measured)
+
+With commons, opt's relinks after the three members of step 132 change
+(`AsmPrinter.cpp.obj`, `DXContainerInfo.cpp.obj`, `IRSymtab.cpp.obj`)
+took 5.7 to 6.1 s against lib.exe's libraries' 3.2 to 3.4 s
+(`opt_timing.py`). Not the PDB, not the shared types: xperf shows
+`link.exe!DelExtFromList` taking the difference. Reading a member again
+removes each of its externals from a list of the members holding the
+name, and a common's list holds every member of the link holding that
+common: the cost is the sum, over the member's commons, of the members
+holding each (AsmPrinter's 961 commons: 158,787 holders), about 10 to
+17 µs a pair. The names worth folding (the STL's, LLVM's own inline
+utilities) are held by hundreds of members across a program's libraries.
+
+Limiting the copies that move, per library (`max-commons=<n>`: the first
+n copies move; the skip rule, whole groups over n stay, measured with a
+debugging switch), against the saving:
+
+| Rule, per library | Saving (the 63 libraries) | B relink | over A's |
+|---|---|---|---|
+| no limit | 23.02% | 5.65 to 6.06 s | +2.7 s |
+| at most 50 copies | 22.10% | 5.83 to 5.95 s | +2.6 s |
+| at most 10 copies | 18.49% | 4.50 to 4.66 s | +1.4 s |
+| groups over 50 stay | 21.33% | 5.56 to 6.09 s | +2.6 s |
+| groups over 10 stay | 16.70% | 4.21 to 4.43 s | +1.1 s |
+| groups over 3 stay | 13.93% | 3.46 to 3.65 s | +0.3 s |
+
+Each library sees only its own holders, so a per-library limit buys the
+time back only by giving up most of the folding. What does: a member read
+again that holds no commons. That is what incremental archiving gives
+the members a developer edits.
+
+### Incremental archiving: `previous` (2026-12-02)
+
+`/TURBOLIB:previous` (the output's own path) or `previous=<path>` folds
+from the library folded before (`turbonop_fold::coff::rewrite::previous`):
+
+- a member whose input is unchanged (name, size, and a hash of its bytes,
+  as the state recorded) is the previous library's member, byte for
+  byte, with its index entries: nothing is parsed, nothing renumbered;
+- a member recompiled, or new, is written **unfolded** (*hot*): its own
+  copies, as compiled. It stays hot until the library is folded afresh;
+- the synthesized and precompiled-types members stay as they were, in
+  place; one that no kept member refers to (all its givers changed or
+  went) is left out;
+- a member removed is left out.
+
+It folds afresh (the plain fold, with a new state) when the previous
+library is missing, unreadable, made without `previous` or by the size
+guard's unfolded path (no state), or with another fingerprint (turbolib's
+build, the settings that shape the output, the PCH files); when two
+inputs share a name; when the hot members hold more than `previous-waste`
+(10% by default) of the inputs' bytes; and when a synthesized member that
+kept members still load holds a copy no kept member gave up (all its
+givers changed: the copy may be stale). The state is a member of its
+own, `turbolib-state-<hash of the library's name>.obj`: an object with
+one `LNK_INFO | LNK_REMOVE` section and no symbols, which no index lists
+and no link loads, and which the self-check accepts.
+
+What it rests on (`commons.py`, the "hot" transitions; link.exe,
+incremental and full, code and data, every load order, with and without
+a copy in `main.obj`):
+
+| Between two links | link.exe |
+|---|---|
+| a giver read again holds its own copy where it held a common; the other givers keep theirs, the synthesized member its body | incremental, 32 of 32; X lib.exe's copy in 96 of 96 |
+| the same member edited again | incremental |
+| two givers, then every giver, back to their own copies | incremental |
+| the synthesized member no longer loaded (every giver its own copy) | incremental |
+
+One difference from lib.exe's library, for an ODR violation confined to
+the edited file (its copy of X differs from the others'): with
+lib.exe's library a relink keeps the first loaded copy, incremental or
+full alike; here an incremental relink keeps the synthesized member's
+copy and a full link the edited member's (4 of 8 load orders differ from
+lib.exe's). A header edit recompiles every member that includes it, so
+every copy changes together and this doesn't arise.
+
+On opt (`opt_hot.py`, the three members of step 132 unfolded; A
+lib.exe's libraries):
+
+| | A | B, the member written by turbolib (types shared) | B, its original object |
+|---|---|---|---|
+| first edit (commons to its own copies) | 3.30 s | 3.72 s, incremental (3 modules) | 3.97 s, incremental |
+| the same member edited again | 3.18 to 3.19 s | 3.49 s | 3.40 to 3.44 s |
+| initializer tables, members loaded (link.exe, lld-link, REF and NOREF; and the incremental image) | | lib.exe's | lib.exe's |
+| the three libraries' size | | +0.9 MB of 213 MB | +3.4 MB |
+
+(The time left over A's, 0.2 to 0.3 s, is the commons the other,
+unedited members hold.) A hot member is written as its input, with its
+own types, for now: sharing its types needs the precompiled-types member
+appended to (its records kept where they are), which is the next step.
+
+`previous.py`: a program relinked incrementally after each of a series of
+edits (one member twice, two, a header edit, a member added, one
+removed): every relink incremental, the program printing what lib.exe's
+library's prints, its initializer tables lib.exe's.
+
 ## Decisions
 
 | | Decision |

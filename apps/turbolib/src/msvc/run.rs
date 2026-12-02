@@ -679,24 +679,26 @@ fn build(
         })
         .collect();
     let pch_datas: Vec<&[u8]> = pch_files.iter().map(|f| f.data).collect();
-    // The previous library (previous=), read whole: the output written
-    // may replace it, and its members are kept from these bytes. One that
-    // can't be read is folded afresh (no previous library).
-    let previous: Option<Vec<u8>> = settings
+    // The previous library (previous: the output's own path, or one
+    // given), read whole: the output written may replace it, and its
+    // members are kept from these bytes. One that can't be read is folded
+    // afresh (no previous library).
+    let previous_path = settings
         .previous
         .as_ref()
         .filter(|_| folding)
-        .and_then(|p| std::fs::read(env.cwd.join(p)).ok());
-    let incremental =
-        settings
-            .previous
-            .as_ref()
-            .filter(|_| folding)
-            .map(|_| rewrite::previous::Incremental {
-                previous: previous.as_deref(),
-                fingerprint: fingerprint(settings, &pch_files),
-                max_waste_percent: settings.previous_waste,
-            });
+        .map(|p| match p {
+            crate::settings::Previous::Output => resolve(&env.cwd, &output_path(opts, &read)),
+            crate::settings::Previous::Path(p) => env.cwd.join(p),
+        });
+    let previous: Option<Vec<u8>> = previous_path.as_ref().and_then(|p| std::fs::read(p).ok());
+    let incremental = previous_path
+        .as_ref()
+        .map(|_| rewrite::previous::Incremental {
+            previous: previous.as_deref(),
+            fingerprint: fingerprint(settings, &pch_files),
+            max_waste_percent: settings.previous_waste,
+        });
     let mut fell_back: Option<String> = None;
     // What tells this library from another, for the names of the members
     // turbolib makes: its file name, which an edit of a member (or a

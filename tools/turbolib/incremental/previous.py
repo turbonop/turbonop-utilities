@@ -100,7 +100,7 @@ def main():
         fixture.run(["lib", "/nologo", "/OUT:A.lib"] + objs, d, env)
         e = dict(env)
         e["TURBOLIB_OPTIONS"] = (a.options + " --min-saving=0 --max-members=none --size-guard=off --stats"
-                                 " --previous=B.lib --previous-waste=100")
+                                 " --previous --previous-waste=100")
         out = fixture.run([a.turbolib, "lib", "/nologo", "/OUT:B.lib"] + objs, d, e)
         said = next((l.strip() for l in out.splitlines() if "turbolib: previous:" in l), "")
         if want == "fresh":

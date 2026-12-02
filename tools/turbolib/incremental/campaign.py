@@ -264,6 +264,10 @@ def link_facts(output):
             break
         if re.search(r"\bwarning LNK\d+", line):
             facts["warnings"].append(line.strip())
+    if "ninja: no work to do" in output:
+        facts["incremental"] = None  # nothing changed: no link
+        facts["full_link"] = []
+        return facts
     if facts["errors"]:
         facts["incremental"] = False
     elif facts["full_link"]:
@@ -274,6 +278,62 @@ def link_facts(output):
         facts["incremental"] = False  # no .ilk: a first, full link
         facts["full_link"].append("(no incremental state: a full link)")
     return facts
+
+
+def member_stamps(lib_path):
+    """A COFF library's members, in order: (name, COFF header stamp), the
+    stamp being what link.exe's incremental links compare."""
+    out = []
+    if not os.path.exists(lib_path):
+        return out
+    with open(lib_path, "rb") as f:
+        if f.read(8) != b"!<arch>\n":
+            return out
+        long_names = b""
+        pos = 8
+        size_all = os.fstat(f.fileno()).st_size
+        while pos + 60 <= size_all:
+            f.seek(pos)
+            header = f.read(60)
+            name = header[:16].decode("latin-1").rstrip()
+            size = int(header[48:58].decode().strip() or 0)
+            body = pos + 60
+            if name == "//":
+                long_names = f.read(size)
+            elif name not in ("/", "/<ECSYMBOLS>/"):
+                if name.startswith("/") and name[1:].isdigit():
+                    off = int(name[1:])
+                    end = long_names.find(b"\0", off)
+                    name = long_names[off:end if end >= 0 else None].decode("latin-1")
+                name = name.rstrip("/")
+                head = f.read(12)
+                stamp = None
+                if len(head) >= 12:
+                    if head[0:2] == b"\0\0" and head[2:4] == b"\xff\xff":
+                        stamp = int.from_bytes(head[8:12], "little")  # big-obj, import
+                    else:
+                        stamp = int.from_bytes(head[4:8], "little")
+                out.append((name, stamp))
+            pos = body + size + (size & 1)
+    return out
+
+
+def stamp_changes(before, after):
+    """Members whose stamp changed, and those added and removed, by name
+    (a name twice counts in order)."""
+    def keyed(members):
+        seen = {}
+        out = {}
+        for name, stamp in members:
+            k = seen.get(name, 0)
+            seen[name] = k + 1
+            out[(name, k)] = stamp
+        return out
+    b, a = keyed(before), keyed(after)
+    changed = sorted(k[0] for k in a if k in b and a[k] != b[k])
+    added = sorted(k[0] for k in a if k not in b)
+    removed = sorted(k[0] for k in b if k not in a)
+    return changed, added, removed
 
 
 def record(work, entry):
@@ -322,6 +382,7 @@ def run_step(work, label, apply, env):
     for b in order:
         load = wait_idle()
         before = mtimes(p[b], libraries[b])
+        stamps_before = {x: member_stamps(os.path.join(p[b], x)) for x in libraries[b]}
         mark = log_size(p[b])
         r = run_measured([ninja(env), "-C", p[b], *libraries[b]], env)
         if r["exit"]:
@@ -329,8 +390,13 @@ def run_step(work, label, apply, env):
         after = mtimes(p[b], libraries[b])
         archived = sorted(x for x in libraries[b] if before[x] != after[x])
         per_library = {o: ms for o, ms in ninja_log_since(p[b], mark) if o.lower().endswith(".lib")}
+        members = {}
+        for x in archived:
+            changed, added, removed = stamp_changes(stamps_before[x],
+                                                    member_stamps(os.path.join(p[b], x)))
+            members[x] = {"changed": changed, "added": added, "removed": removed}
         record(work, {"step": n, "label": label, "build": b, "phase": "archive",
-                      "compiled": compiled[b], "archived": archived,
+                      "compiled": compiled[b], "archived": archived, "members": members,
                       "library_ms": per_library, "load_before": load,
                       **{k: v for k, v in r.items() if k != "output"}})
 
@@ -508,32 +574,97 @@ def report(a):
             f.write(text)
 
 
+def dia_view(diadump, pdb):
+    """What DIA reads in a PDB, without addresses: the functions, each
+    one's (line, file) pairs, the user-defined types with their sizes, and
+    the data."""
+    text = subprocess.run([diadump, pdb], capture_output=True, text=True, errors="replace",
+                          timeout=7200).stdout
+    funcs, lines, udts, data = [], [], set(), set()
+    for line in text.splitlines():
+        if line.startswith("FUNC "):
+            _, rva, length, name = line.split(" ", 3)
+            funcs.append((int(rva, 16), int(length, 16), name))
+        elif line.startswith("LINE "):
+            _, rva, _length, number, file = line.split(" ", 4)
+            lines.append((int(rva, 16), int(number), os.path.basename(file).lower()))
+        elif line.startswith("UDT "):
+            _, size, name = line.split(" ", 2)
+            udts.add((name, size))
+        elif line.startswith("DATA "):
+            data.add(line.split(" ", 2)[2])
+    funcs.sort()
+    lines.sort()
+    import bisect
+    starts = [f[0] for f in funcs]
+    by_func = {}
+    for rva, number, file in lines:
+        i = bisect.bisect_right(starts, rva) - 1
+        if i >= 0 and rva < funcs[i][0] + max(funcs[i][1], 1):
+            by_func.setdefault(funcs[i][2], set()).add((number, file))
+    names = {}
+    for _, _, name in funcs:
+        names[name] = names.get(name, 0) + 1
+    return {"functions": names, "lines": by_func, "types": udts, "data": data}
+
+
+def compare_views(x, y):
+    """How two PDBs' views differ (counts, and the first few of each)."""
+    fx, fy = set(x["functions"]), set(y["functions"])
+    count_differs = sorted(f for f in fx & fy if x["functions"][f] != y["functions"][f])
+    lines_differ = sorted(f for f in fx & fy if x["lines"].get(f) != y["lines"].get(f))
+    out = {
+        "functions": (len(fx), len(fy)),
+        "only_first": sorted(fx - fy), "only_second": sorted(fy - fx),
+        "copies_differ": count_differs,
+        "lines_differ": lines_differ,
+        "types_only_first": sorted(x["types"] - y["types"]),
+        "types_only_second": sorted(y["types"] - x["types"]),
+        "data_only_first": sorted(x["data"] - y["data"]),
+        "data_only_second": sorted(y["data"] - x["data"]),
+    }
+    same = not any(out[k] for k in out if k != "functions")
+    summary = {k: (len(v) if isinstance(v, list) else v) for k, v in out.items()}
+    examples = {k: v[:10] for k, v in out.items() if isinstance(v, list) and v}
+    return same, summary, examples
+
+
 def check(a):
-    """Each program's PDB, linked incrementally, against a full link of the
-    same libraries: the functions, their lines, the types, and the data
-    must read the same through DIA (tools/diadump)."""
-    import run as fixture  # tools/turbolib/incremental/run.py's diadump
+    """Each program's PDB, as the campaign's incremental links left it,
+    against a full link (/INCREMENTAL:NO) of the same libraries: what DIA
+    reads (tools/diadump: every function and its lines, the user-defined
+    types and their sizes, the data) must be the same. And the compact
+    build's against lib.exe's build's."""
+    import run as fixture  # tools/turbolib/incremental/run.py: diadump
     env = proof.vs_env()
     p = work_paths(a.work)
     state = load_state(a.work)
-    diadump = fixture.build_diadump(env) if hasattr(fixture, "build_diadump") else None
-    if diadump is None:
-        raise SystemExit("run.py has no build_diadump")
-    for b in BUILDS:
-        for program in state["programs"]:
-            name = os.path.splitext(os.path.basename(program))[0]
+    os.makedirs(fixture.WORK, exist_ok=True)
+    diadump = fixture.build_diadump(env)
+    for program in state["programs"]:
+        name = os.path.splitext(os.path.basename(program))[0]
+        views = {}
+        for b in BUILDS:
             full_dir = os.path.join(a.work, "full", b)
             r = subprocess.run([sys.executable, os.path.join(HERE, "..", "proof", "proof.py"),
-                                "relink", p[b], full_dir, program, "--link-opt",
-                                "/INCREMENTAL:NO"], env=env)
+                                "relink", p[b], full_dir, program,
+                                "--link-opt=/INCREMENTAL:NO"], env=env,
+                               capture_output=True, text=True)
             if r.returncode:
-                raise SystemExit(f"{b} {program}: full link failed")
-            inc = os.path.join(p[b], "bin", name + ".pdb")
-            full = os.path.join(full_dir, name + ".pdb")
-            same = fixture.compare_pdbs(diadump, inc, full, env)
-            print(f"{b} {program}: {'same' if same else 'DIFFERENT'}", flush=True)
-            record(a.work, {"step": state["step"], "phase": "check", "build": b,
-                            "program": program, "same": same})
+                raise SystemExit(f"{b} {program}: full link failed:\n{r.stdout}{r.stderr}")
+            views[b, "incremental"] = dia_view(diadump, os.path.join(p[b], "bin", name + ".pdb"))
+            views[b, "full"] = dia_view(diadump, os.path.join(full_dir, name + ".pdb"))
+        pairs = [(("A", "incremental"), ("A", "full")), (("B", "incremental"), ("B", "full")),
+                 (("A", "incremental"), ("B", "incremental")), (("A", "full"), ("B", "full"))]
+        for x, y in pairs:
+            same, summary, examples = compare_views(views[x], views[y])
+            what = f"{program}: {x[0]} {x[1]} vs {y[0]} {y[1]}"
+            print(f"{'same' if same else 'DIFFERENT'} {what}: {json.dumps(summary)}", flush=True)
+            if not same:
+                print(f"   {json.dumps(examples)[:3000]}", flush=True)
+            record(a.work, {"step": state["step"], "phase": "check", "program": program,
+                            "first": list(x), "second": list(y), "same": same,
+                            "summary": summary, "examples": examples})
 
 
 def main():

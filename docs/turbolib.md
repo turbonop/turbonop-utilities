@@ -4031,8 +4031,8 @@ defined.
 Issue #151 (turbolink not resolving a `compact` library's
 `__@@_PchSym_turbolib_<hash>`, fixed by #152) was found "testing
 windows-rs", which cargo builds without `lib.exe`; one likely path was
-`.rlib`s archived again with `compact` and linked with turbolink (the
-other, its C++ interop fixtures, is the section above). So:
+`.rlib`s archived again with `compact` and linked with turbolink (and
+another, its C++ interop fixtures, is the section above). So:
 microsoft/windows-rs (`dba7bd6d`) built for `x86_64-pc-windows-msvc`
 with rustc 1.100.0 (8 samples, 8 test packages: 136 test programs, 385
 tests), its `.rlib`s archived again with turbolib, and the programs

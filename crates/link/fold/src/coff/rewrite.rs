@@ -3329,6 +3329,9 @@ fn synthesize<'a>(
         },
     );
     debug.finish(&mut o, m0, name);
+    if moved_names == MovedNames::Commons {
+        referred_commons(&mut o, s, parsed);
+    }
     o.push_symbol(Symbol::new(
         Name::new(anchor.to_vec()),
         0,
@@ -3344,6 +3347,47 @@ fn synthesize<'a>(
     o.sync_section_definitions();
     o.write_skeleton(HOLE)
         .expect("a synthesized member fits its format")
+}
+
+/// Under [`MovedNames::Commons`]: each name a synthesized member `o` only
+/// refers to, which every member that gave it copies defines in a COMDAT,
+/// becomes a common symbol of size 1 (a definition that never wins over a
+/// real one). link.exe relinks a module read again that only refers to a
+/// COMDAT in full whenever the index names another member than the one
+/// whose copy the image uses ("multiple definitions found"); a module that
+/// defines the name is spared. A link loads a synthesized member only
+/// through a giver's anchor, and each giver defines the name, by a copy of
+/// its own or a common its synthesized member's copy stands behind, so a
+/// real definition is always there.
+fn referred_commons(o: &mut Object<'_>, s: &Synth, parsed: &[Parsed<'_>]) {
+    let mut every: Option<turbonop_hash::Set<&[u8]>> = None;
+    for &g in &s.givers {
+        let names: turbonop_hash::Set<&[u8]> = parsed[g]
+            .facts
+            .units
+            .iter()
+            .flat_map(|u| u.externals.iter().map(|n| n.as_ref()))
+            .collect();
+        every = Some(match every {
+            None => names,
+            Some(e) => e.intersection(&names).copied().collect(),
+        });
+    }
+    let Some(every) = every else { return };
+    let mut changed = false;
+    for sym in &mut o.symbols {
+        if sym.is_external()
+            && sym.section == SectionNumber::Undefined
+            && sym.value == 0
+            && every.contains(sym.name.as_bytes())
+        {
+            sym.value = 1;
+            changed = true;
+        }
+    }
+    if changed {
+        o.forget_layout();
+    }
 }
 
 /// Where a synthesized member's copies of locals went.

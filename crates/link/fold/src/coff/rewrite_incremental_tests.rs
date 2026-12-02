@@ -270,3 +270,113 @@ fn a_member_added_keeps_the_names() {
     let v = run(&names4, &four, FOLD_LIBRARY);
     assert_ne!(types(&u), types(&v));
 }
+
+/// `fixture` with `/FAILIFMISMATCH:turbolib_probe=1` added to its
+/// directives: another environment, so its copies of names the others hold
+/// are groups of their own (as an LLVM object that doesn't include
+/// `abi-breaking.h`).
+fn in_other_environment(fixture_name: &str) -> Vec<u8> {
+    use std::borrow::Cow;
+    use turbonop_coff_object::SectionData;
+    let data = fixture(fixture_name);
+    let mut o = super::debug::tests::object(&data);
+    let directive: &[u8] = b" /FAILIFMISMATCH:\"turbolib_probe=1\"";
+    let s = o
+        .sections
+        .iter_mut()
+        .find(|s| s.name.as_bytes() == b".drectve")
+        .expect("a .drectve");
+    let mut bytes = s.bytes().to_vec();
+    bytes.extend_from_slice(directive);
+    s.data = SectionData::Bytes(Cow::Owned(bytes));
+    o.sync_section_definitions();
+    o.write().unwrap()
+}
+
+/// The names that break C1 in `out`: names an original member keeps as an
+/// alias (a weak external) that another original member, or more than one
+/// synthesized member, defines.
+fn c1_breaches(out: &Output<'_>) -> Vec<String> {
+    use turbonop_coff::StorageClass;
+    use turbonop_coff_object::SectionNumber;
+    let files: Vec<(bool, Vec<u8>)> = out
+        .members
+        .iter()
+        .map(|m| (m.synthesized, m.file().into_owned()))
+        .collect();
+    let mut strong: std::collections::HashMap<Vec<u8>, (u32, u32)> = Default::default();
+    let mut weak: Vec<Vec<u8>> = Vec::new();
+    for (made, data) in &files {
+        let Ok(turbonop_coff_object::File::Object(o)) = turbonop_coff_object::File::parse(data)
+        else {
+            continue;
+        };
+        for s in &o.symbols {
+            let name = s.name.as_bytes().to_vec();
+            if s.storage_class == StorageClass::WEAK_EXTERNAL && !made {
+                weak.push(name);
+            } else if s.storage_class == StorageClass::EXTERNAL
+                && !matches!(
+                    s.section,
+                    SectionNumber::Undefined | SectionNumber::Absolute | SectionNumber::Debug
+                )
+            {
+                let e = strong.entry(name).or_default();
+                if *made {
+                    e.0 += 1;
+                } else {
+                    e.1 += 1;
+                }
+            }
+        }
+    }
+    weak.sort();
+    weak.dedup();
+    weak.into_iter()
+        .filter(|n| {
+            strong
+                .get(n)
+                .is_some_and(|&(made, original)| made > 1 || original > 0)
+        })
+        .map(|n| String::from_utf8_lossy(&n).into_owned())
+        .collect()
+}
+
+/// C1: with partial folds off, no member keeps an alias of a name another
+/// member of the library (or a second synthesized member) still defines,
+/// though one member's copies of the shared names are groups of their own;
+/// with them on, some do (what link.exe can't relink incrementally).
+#[test]
+fn one_definition_per_name_in_the_library() {
+    let datas = vec![
+        fixture("msvc-a.obj"),
+        fixture("msvc-b.obj"),
+        in_other_environment("msvc-a.obj"),
+        fixture("msvc-d.obj"),
+    ];
+    let names = ["a.obj", "b.obj", "c.obj", "d.obj"];
+    let fold = Options {
+        precomp: Precomp::None,
+        ..FOLD_LIBRARY
+    };
+    let whole = run(
+        &names,
+        &datas,
+        Options {
+            partial_folds: false,
+            ..fold
+        },
+    );
+    assert_eq!(c1_breaches(&whole), Vec::<String>::new());
+    assert!(
+        whole
+            .report
+            .not_folded
+            .contains_key(&super::Unfoldable::NameElsewhere),
+        "{:?}",
+        whole.report.not_folded
+    );
+    let partial = run(&names, &datas, fold);
+    assert!(partial.report.groups > 0, "partial folds fold");
+    assert!(!c1_breaches(&partial).is_empty(), "the check sees a breach");
+}

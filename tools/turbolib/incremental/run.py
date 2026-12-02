@@ -56,6 +56,8 @@ ARCHES = {"x64": ("amd64", "X64"), "x86": ("amd64_x86", "X86"), "arm64": ("amd64
 CONFIGS = {"od": ["/Od", "/Ob0"], "o2": ["/O2"]}
 # More compiler options for every object (an experiment's).
 CL_EXTRA = []
+# turbolib's options for the folded library.
+FOLD_OPTIONS = "--fold=identical --precomp=library --strict --min-saving=0"
 
 failures = []
 knowns = []
@@ -130,7 +132,7 @@ def compile_all(d, env, config, version=1, main_version=1, only=None):
 def archive(d, env, machine, turbolib, out, members, fold):
     if fold:
         e = dict(env)
-        e["TURBOLIB_OPTIONS"] = "--fold=identical --precomp=library --strict --min-saving=0"
+        e["TURBOLIB_OPTIONS"] = FOLD_OPTIONS
         text = run([turbolib, "lib", "/nologo", f"/MACHINE:{machine}", f"/OUT:{out}"] + members, d, e)
     else:
         text = run(["lib", "/nologo", f"/MACHINE:{machine}", f"/OUT:{out}"] + members, d, env)

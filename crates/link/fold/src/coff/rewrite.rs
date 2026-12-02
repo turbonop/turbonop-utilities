@@ -2393,7 +2393,9 @@ fn strip<'a>(
     let sections = object.sections.len();
     for (i, s) in object.sections.iter().enumerate() {
         let name = s.name.as_bytes();
-        if (name == b".chks64" && s.size() as usize != 8 * sections)
+        if (name == b".chks64"
+            && (s.size() as usize != 8 * sections
+                || std::env::var("TURBOLIB_DEBUG_CHKS64").as_deref() == Ok("drop")))
             || (edit.is_some() && name == b".debug$H")
         {
             removed[i] = true;

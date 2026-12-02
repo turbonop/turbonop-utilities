@@ -575,6 +575,24 @@ def probes(kind):
             {"libs": {"o.lib": [other_n, k_alone],
                       "l.lib": [("p.obj", member(11, kind, aliases=xs, refs=[A], own=P,
                                                  uses=xs)), synth_n]}, "main": m_c})
+    # 8n. As the real case reduced: names only the synthesized member
+    # defines (the givers' alone), and one copied elsewhere too; two givers.
+    for unique, calls in ((3, True), (3, False), (1, True)):
+        only = [f"probe_U{i}".encode() for i in range(unique)]
+        xs = only + [X]
+        m_u = main_obj([P, Q, K] + FILLER + xs, [])
+        s_u = ("s.obj", member(40, kind, strong=xs, absolutes=[(A, 0)]))
+
+        def giver_u(stamp, own, xs=xs, calls=calls):
+            return member(stamp, kind, aliases=xs, refs=[A], own=own,
+                          uses=xs if calls else ())
+        out[f"alias read again, {unique} names only folded, one copied elsewhere, calls {calls}"] = (
+            {"libs": {"o.lib": [("q.obj", member(20, kind, strong=[X], own=Q)), k_alone],
+                      "l.lib": [("p.obj", giver_u(10, P)), ("r.obj", giver_u(50, b"own_r")), s_u]},
+             "main": main_obj([P, Q, K, b"own_r"] + FILLER + xs, [])},
+            {"libs": {"o.lib": [("q.obj", member(20, kind, strong=[X], own=Q)), k_alone],
+                      "l.lib": [("p.obj", giver_u(11, P)), ("r.obj", giver_u(50, b"own_r")), s_u]},
+             "main": main_obj([P, Q, K, b"own_r"] + FILLER + xs, [])})
     # 9. Folded completely, an alias read again.
     out["alias read again, every copy folded"] = (
         {"libs": {"l.lib": folded}, "main": m},

@@ -176,6 +176,10 @@ pub enum Unfoldable {
     /// members (see [`budget`]); or, for the copies a partial fold keeps,
     /// its members aren't in the member chosen.
     Budget,
+    /// Another definition of one of its names in the library doesn't move
+    /// into the same synthesized member (`partial-folds=off`: see
+    /// [`one_definition_per_name`]).
+    NameElsewhere,
 }
 
 impl Unfoldable {
@@ -219,6 +223,9 @@ impl Unfoldable {
                 "its synthesized member would save too little, net (--min-saving)"
             }
             Unfoldable::Budget => "no synthesized member chosen holds it (--max-members)",
+            Unfoldable::NameElsewhere => {
+                "another definition of one of its names stays where it is (partial-folds=off)"
+            }
         }
     }
 }
@@ -1191,6 +1198,23 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         }
         report.budget = Some(stats);
     }
+    if !options.partial_folds && options.fold != Fold::None {
+        let (s, p, dropped) = one_definition_per_name(&parsed[..library], synths, pending);
+        synths = s;
+        pending = p;
+        let unit = |(m, u): (usize, usize)| &parsed[m].facts.units[u];
+        for g in &dropped {
+            let n = g.removed.len() as u64;
+            *report
+                .not_folded
+                .entry(Unfoldable::NameElsewhere)
+                .or_default() += n;
+            *report
+                .not_folded_bytes
+                .entry(Unfoldable::NameElsewhere)
+                .or_default() += unit(g.survivor).size * n.saturating_sub(1);
+        }
+    }
     for s in &mut synths {
         s.units.sort_unstable();
     }
@@ -2121,6 +2145,99 @@ fn giver_stamp(input: &Input<'_>, removals: &[usize], refers: &[&[u8]], renewed:
         h.bytes(a);
     }
     precomp::nonzero_stamp(h.finish())
+}
+
+/// The groups (of `parsed`, the library's members) whose every name is
+/// defined, in the library, only by copies
+/// moving into one synthesized member (`partial-folds=off`), the
+/// synthesized members holding them (those left with none gone), and the
+/// groups that don't fold.
+///
+/// link.exe can't read again, in an incremental link, a member keeping a
+/// name it gave up as an alias when another member of its library (or a
+/// second synthesized member) still defines the name: "multiple
+/// definitions found", a full link (see the plan's "Incremental
+/// linking", C1). A group's own copies all move (`partial-folds=off`
+/// folds no group partially), but a name may have other definitions: a
+/// group of other code, or of the same code in another environment, which
+/// doesn't fold or folds elsewhere. Every group defining such a name stays
+/// where it is; that can leave another name short, so it repeats until
+/// nothing changes.
+fn one_definition_per_name(
+    parsed: &[Parsed<'_>],
+    synths: Vec<Synth>,
+    pending: Vec<Pending>,
+) -> (Vec<Synth>, Vec<Pending>, Vec<Pending>) {
+    // Every definition of each name in the library, by any unit.
+    let mut definitions: HashMap<&[u8], u64> = HashMap::default();
+    for p in parsed {
+        for unit in &p.facts.units {
+            for name in &unit.externals {
+                *definitions.entry(name.as_ref()).or_default() += 1;
+            }
+        }
+    }
+    let names = |p: &Pending| -> &[Cow<'_, [u8]>] {
+        &parsed[p.survivor.0].facts.units[p.survivor.1].externals
+    };
+    let mut keep = vec![true; pending.len()];
+    loop {
+        // Each name's copies moving, and the synthesized members they go to.
+        let mut moving: HashMap<&[u8], (u64, Option<usize>, bool)> = HashMap::default();
+        for (i, p) in pending.iter().enumerate() {
+            if !keep[i] {
+                continue;
+            }
+            for name in names(p) {
+                let e = moving
+                    .entry(name.as_ref())
+                    .or_insert((0, Some(p.synth), true));
+                e.0 += p.removed.len() as u64;
+                if e.1 != Some(p.synth) {
+                    e.2 = false;
+                }
+            }
+        }
+        let mut changed = false;
+        for (i, p) in pending.iter().enumerate() {
+            if !keep[i] {
+                continue;
+            }
+            let whole = names(p).iter().all(|name| {
+                let (count, _, one) = moving[name.as_ref()];
+                one && definitions.get(name.as_ref()).copied() == Some(count)
+            });
+            if !whole {
+                keep[i] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // The synthesized members left, numbered again, with their survivors.
+    let mut renumber: Vec<Option<usize>> = vec![None; synths.len()];
+    let mut out_synths: Vec<Synth> = Vec::new();
+    let mut old: Vec<Option<Synth>> = synths.into_iter().map(Some).collect();
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    for (i, mut p) in pending.into_iter().enumerate() {
+        if !keep[i] {
+            dropped.push(p);
+            continue;
+        }
+        let s = *renumber[p.synth].get_or_insert_with(|| {
+            let mut s = old[p.synth].take().expect("each synthesized member once");
+            s.units.clear();
+            out_synths.push(s);
+            out_synths.len() - 1
+        });
+        out_synths[s].units.push(p.survivor);
+        p.synth = s;
+        kept.push(p);
+    }
+    (out_synths, kept, dropped)
 }
 
 /// A hash of a member's bytes, holes included.

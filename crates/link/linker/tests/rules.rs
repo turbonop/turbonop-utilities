@@ -988,7 +988,8 @@ fn delay_loading_diagnostics() {
     assert!(image.is_ok());
     assert_eq!(warnings, [4199]);
     let (image, _) = run_with_warnings(&dir, &[&base[..], &["main.obj", "x.lib"]].concat());
-    assert_eq!(image, Err(vec![2001]));
+    // (Then link.exe's summary, LNK1120.)
+    assert_eq!(image, Err(vec![2001, 1120]));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -4256,10 +4256,82 @@ linked one at a time on an idle machine, alternately; the ThreadRipper):
 of step 13's build, raising only `AsmPrinter.cpp.obj`'s stamp (its bytes
 as they were) gives `multiple definitions found`, while raising a member
 whose aliases' names no other member of its library defines relinks
-incrementally. `decisions.py` (each step's two versions of each library
-compacted again, compared without links): over steps 12 to 16, 54
-libraries, compact is 18.8% smaller than lib.exe's, and every step has
-members breaking C1 (1,025); no strength changes and no C2 there.
+incrementally.
+
+### C1 kept: `partial-folds=off`, part of `compact`
+
+`compact` now folds no group partially (`partial-folds=off`): a group
+folds for every member holding it, into the synthesized member of exactly
+that set of members, or not at all; and a name folds only if every
+definition of it in the library (every group of that name: the same code
+in another environment, a `/FAILIFMISMATCH` directive more, is another
+group) moves into one synthesized member (`one_definition_per_name`). The
+budget is the same (`max-members=auto`): with no partial folds a set's
+gain doesn't depend on the others', so its ranking matters only through
+the cap, which LLVM's libraries don't reach.
+
+`decisions.py` (each step's two versions of each library compacted again
+and compared without links; steps 12 to 16, 54 libraries):
+
+| | lib.exe's libraries | members breaking C1 | steps with C2 | strength changes | size |
+|---|---|---|---|---|---|
+| `compact` with partial folds | 6.35 GB | 1,512, in every step | 0 | 2 | 4.93 GB, **22.4%** smaller |
+| `compact` (`partial-folds=off`) | 6.35 GB | 0 | 0 | 0 | 5.21 GB, **18.0%** smaller |
+| the same, `max-members=auto,cap=none` | 6.35 GB | 0 | 0 | 0 | 5.20 GB, 18.1% smaller |
+
+(An earlier version of this section gave 18.8% and 1,025 for `compact`
+with partial folds: that run was `partial-folds=off` without the one
+definition per name.)
+
+### The replay with C1 kept: still `multiple definitions found`
+
+The same replay from step 6's commit, the new design archived (every
+program linked in full first), opt.exe (llvm-readobj relinked
+incrementally in both at every step):
+
+| Step | A: opt | B (compact, C1 kept): opt |
+|---|---|---|
+| b0d8cf41 | incremental, 18 modules, 4.5 s | full, 13.8 s: `multiple definitions found` (a string literal) |
+| 933717ef | incremental, 66, 10.3 s | full, 13.8 s: the same |
+| 66cb135f | incremental, 3, 3.4 s | full, 12.9 s: the same (`_Allocate_at_least_helper`) |
+| abcbd442 | incremental, 14, 3.9 s | full, 13.6 s: the same |
+| 2ae5a023 | incremental, 4, 4.4 s | full, 29.1 s: the same |
+| f5257414 | incremental, 3, 3.4 s | full, 14.0 s: the same |
+| d5c981bc | full, 20.8 s: too many modules changed | full, 14.9 s: the same |
+
+So C1 isn't the whole rule. What is known (open; see TODO.md):
+
+- It is folding's: LLVMCore compacted (every other library lib.exe's),
+  raising `Metadata.cpp.obj`'s stamp alone gives it, with or without
+  shared types, the budget, or `--pull=preserve`; lib.exe's LLVMCore
+  doesn't.
+- Not the aliases: with the moved names left as plain undefined externals
+  (no weak external at all), or with weak externals of search kind 1 or
+  2, it is the same. Not big objects (the probes pass as big objects
+  too).
+- Reduced (delta debugging over what folds, `TURBOLIB_FOLD_ONLY`) to
+  four functions `Metadata.cpp.obj` and `DebugInfoMetadata.cpp.obj` hold
+  (two `DenseMapStorage<...>::getNumBuckets`, `GenericDINode::getRawHeader`,
+  `DILocation::getRawScope`): folding the four, the giver's relink is
+  full; folding any three, incremental. Their COMDATs' sizes, checksums,
+  and selections are the originals'.
+- Not reproduced by the probes: many givers, copies in up to 40 other
+  libraries, thousands of aliases, a giver whose code calls the folded
+  names, folded copies that call COMDATs the giver keeps.
+
+### link.exe crashes switching an `.ilk`'s libraries to another design
+
+Build B's `llvm-tblgen.exe`, linked incrementally against libraries of
+the design before C1, relinked against the same libraries made with
+`partial-folds=off` (every member's contents different, names the same):
+
+    LINK : fatal error LNK1000: Internal error during IncrBuildImage.Pass1 (access violation)
+
+and a library changed to `fold=none` under an `.ilk` of its compact form
+gave `LNK1235: corrupt or invalid COFF symbol table`. link.exe deletes
+the `.ilk`; the next link is a full one. The guide says to delete the
+programs' `.ilk` files when switching to turbolib, to another version of
+it, or between options.
 
 ## Decisions
 

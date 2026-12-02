@@ -291,8 +291,14 @@ lists every COFF group with its address and size) and by experiment:
   function, at link+0xf1304 in 14.52.37029, compares the modules' file
   names, then piece flags that set the table end apart. Checked against
   link.exe on about 150 links of 1 to 7 DLLs, 0 to 20 imports each, dead
-  imports, `/OPT:ICF`, `/DELAY:UNLOAD`, `/DELAY:NOBIND`.) A `/DELAYLOAD`
-  DLL nothing imports from is LNK4199.
+  imports, `/OPT:ICF`, `/DELAY:UNLOAD`, `/DELAY:NOBIND`.) `/DELAYLOAD`
+  names an import's archive member (case aside), not the DLL in the
+  import object: with x.dll's imports in members named `z.dll`,
+  `/DELAYLOAD:z.dll` delay-loads them (the descriptor still names x.dll)
+  and `/DELAYLOAD:x.dll` leaves them ordinary imports. The two names are
+  the same in every import library lib.exe or link.exe makes; an import
+  object given on the command line goes by its DLL. A `/DELAYLOAD` name
+  no import goes by is LNK4199.
 - **`/GUARD:CF`'s tables**, groups of `.rdata` after `.CRT`'s: `.gfids`
   (the function table: what the kept `.gfids$y` sections name, the entry
   point, `__delayLoadHelper2` with delay loading, and each exported

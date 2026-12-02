@@ -68,6 +68,13 @@ pub struct Incremental<'a> {
     /// may give back before it is folded afresh: what they saved when last
     /// folded, against what every member saved.
     pub max_waste_percent: u32,
+    /// The share of the library's members, in percent, that may have
+    /// changed (or come, or gone) since the previous library before it is
+    /// folded afresh: a change that large (a sync, a header that many
+    /// members include) is one link.exe relinks in full anyway ("too many
+    /// modules have changed", past about 30% of a program's modules), so
+    /// folding afresh then costs no link, and gets the saving back.
+    pub max_changed_percent: u32,
 }
 
 /// Why a library was folded afresh.
@@ -93,6 +100,8 @@ pub enum Fresh {
     /// name that none of them gave up: every member that gave it up
     /// changed (or went), so the copy may be stale.
     StaleCopies,
+    /// More of the library's members changed than the limit allows.
+    ManyChanged,
 }
 
 impl Fresh {
@@ -107,6 +116,7 @@ impl Fresh {
             Fresh::Waste => {
                 "the unfolded members gave back more of the saving than previous-waste allows"
             }
+            Fresh::ManyChanged => "more of its members changed than previous-changes allows",
             Fresh::StaleCopies => {
                 "a synthesized member still loaded holds copies that every member giving them up changed"
             }
@@ -274,6 +284,10 @@ pub(super) fn reuse<'a>(
         }
     }
     report.removed = (entries.len() - seen) as u64;
+    let changed = report.hot_new + report.removed;
+    if changed * 100 > (inputs.len() as u64).max(1) * u64::from(incremental.max_changed_percent) {
+        return Err(Fresh::ManyChanged);
+    }
     if report.given_back * 100 > report.saving * u64::from(incremental.max_waste_percent) {
         return Err(Fresh::Waste);
     }

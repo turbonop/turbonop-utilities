@@ -152,6 +152,7 @@ fn options(previous: Option<&[u8]>, waste: u32) -> Options<'_> {
             previous,
             fingerprint: FINGERPRINT,
             max_waste_percent: waste,
+            max_changed_percent: 100,
         }),
         ..FOLD_LIBRARY
     }
@@ -300,6 +301,7 @@ fn when_it_folds_afresh() {
             previous: Some(&previous),
             fingerprint: FINGERPRINT + 1,
             max_waste_percent: 10,
+            max_changed_percent: 100,
         }),
         ..options(None, 10)
     };
@@ -411,4 +413,39 @@ fn aliases_keep_every_member_too() {
     let r = incremental(&second);
     assert_eq!((r.fresh, r.reused), (None, 3));
     assert_eq!(files(&second), files(&first));
+}
+
+/// More members changed than `max_changed_percent` allows: folded afresh
+/// (a change link.exe relinks in full anyway); at the limit, kept.
+#[test]
+fn many_changed_folds_afresh() {
+    let datas = datas();
+    let first = fold(&datas, &NAMES, None, 100);
+    let previous = written(&first);
+    let mut edited = datas.clone();
+    edited[0][4] ^= 1;
+    let with = |limit| Options {
+        incremental: Some(Incremental {
+            previous: Some(&previous),
+            fingerprint: FINGERPRINT,
+            max_waste_percent: 100,
+            max_changed_percent: limit,
+        }),
+        ..options(None, 100)
+    };
+    let i = inputs(&NAMES, &edited);
+    // One of three changed: 33%.
+    assert_eq!(
+        incremental(&rewrite(&i, with(30))).fresh,
+        Some(Fresh::ManyChanged)
+    );
+    assert_eq!(incremental(&rewrite(&i, with(34))).fresh, None);
+    // A member removed counts as changed.
+    let two = ["a.obj", "b.obj"];
+    let i = inputs(&two, &datas[..2]);
+    assert_eq!(
+        incremental(&rewrite(&i, with(40))).fresh,
+        Some(Fresh::ManyChanged)
+    );
+    assert_eq!(incremental(&rewrite(&i, with(50))).fresh, None);
 }

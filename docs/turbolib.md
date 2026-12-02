@@ -4469,7 +4469,12 @@ It folds afresh (the plain fold, with a new state) when the previous
 library is missing, unreadable, made without `previous` or by the size
 guard's unfolded path (no state), or with another fingerprint (turbolib's
 build, the settings that shape the output, the PCH files' paths); when two
-inputs share a name; when the hot members have given back more than
+inputs share a name; when more than `previous-changes` (30%) of its
+members changed since the previous library (a sync, a widely included
+header: link.exe gives up on an incremental relink past 30.5% of a
+program's modules changed, 7 of 20 to 244 of 800, `toomany.py`, so the
+fresh fold costs no link then, and recovers the saving that edits'
+unfolded members gave back); when the hot members have given back more than
 `previous-waste` of the library's saving (what each saved when the
 library was last folded afresh, against what every member did; by
 default never: a fresh fold changes fold decisions, which costs every

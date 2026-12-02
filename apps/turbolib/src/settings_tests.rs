@@ -47,6 +47,7 @@ fn options_in_any_case() {
             max_commons: None,
             previous: Some(Previous::Path(r"Out\Old.lib".into())),
             previous_waste: 25,
+            previous_changes: PREVIOUS_CHANGES,
             max_members: Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(
                 turbonop_fold::coff::rewrite::budget::Auto {
                     min_bytes: 1 << 20,

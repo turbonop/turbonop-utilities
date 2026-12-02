@@ -43,6 +43,7 @@
 //! (Buck2) sees the file only if it is there, on the command line or in
 //! a response file made from them, not in `TURBOLIB_OPTIONS`.
 //! | `previous` | no value (the output's own path), or a path: the library this one was folded into before, folded from incrementally (COFF's; see below) |
+//! | `previous-changes` | a percentage (default 30): the share of the library's members that may have changed since the previous library before `previous` folds afresh (where link.exe relinks in full anyway) |
 //! | `previous-waste` | a percentage (default 100: never): the share of the library's saving the members written unfolded may give back before `previous` folds afresh |
 //! | `sections` | `<pattern>:<kind>[,<pattern>:<kind>...]`: what sections turbolib has no rule for hold (`data`, `initializers`; a pattern is a name, or its start and `*`), so that their members fold; given again, adds to the list; `none` empties it (see `turbonop_fold::sections`) |
 //!
@@ -205,6 +206,10 @@ pub struct Settings {
     /// unfolded members may give back (what they saved when last folded)
     /// before the library is folded afresh.
     pub previous_waste: u32,
+    /// `previous-changes=<percent>`: the share of the library's members
+    /// that may have changed since the previous library before it is
+    /// folded afresh.
+    pub previous_changes: u32,
     /// Check the folded library (`turbonop_verify`) before it is put in
     /// place, and write the unfolded one if the check fails.
     pub verify: Verify,
@@ -237,6 +242,15 @@ pub enum Previous {
     /// A path (`previous=<path>`).
     Path(String),
 }
+
+/// `previous-changes`' default: a library more than 30% of whose members
+/// changed since the previous one is folded afresh. That is where
+/// link.exe's incremental relink gives up anyway ("too many modules have
+/// changed": past 30% to 35% of a program's modules, measured by
+/// `tools/turbolib/incremental/toomany.py`), so the fresh fold costs no
+/// link, and gets the saving back after a sync or an edit of a header
+/// many members include.
+pub const PREVIOUS_CHANGES: u32 = 30;
 
 /// `previous-waste`'s default: never by waste. A fresh fold changes fold
 /// decisions, which costs every program linking the library a full link,
@@ -314,6 +328,7 @@ impl Default for Settings {
             max_commons: None,
             previous: None,
             previous_waste: PREVIOUS_WASTE,
+            previous_changes: PREVIOUS_CHANGES,
             verify: Verify::Full,
             strict: false,
             size_guard: None,
@@ -403,6 +418,11 @@ impl Settings {
                 Some(path) if !path.is_empty() => self.previous = Some(Previous::Path(path)),
                 _ => return Err(bad()),
             },
+            ("previous-changes", Some(v)) => {
+                let v = v.strip_suffix('%').unwrap_or(v);
+                self.previous_changes =
+                    v.parse().ok().filter(|&p: &u32| p <= 100).ok_or_else(bad)?;
+            }
             ("previous-waste", Some(v)) => {
                 let v = v.strip_suffix('%').unwrap_or(v);
                 self.previous_waste = v.parse().ok().filter(|&p: &u32| p <= 100).ok_or_else(bad)?;

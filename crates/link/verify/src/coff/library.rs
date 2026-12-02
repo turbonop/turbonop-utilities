@@ -1512,6 +1512,24 @@ fn lib_exe_definer(d: &[(usize, Kind)], skip: &dyn Fn(usize) -> bool) -> Option<
     winner.map(|w| w.0)
 }
 
+/// Whether member `at` holds a common of a name whose definers are `d`,
+/// and every definer before it a common too (or is one `optional` says may
+/// go unlisted): an entry turbolib may write under `--moved-names=commons`,
+/// which indexes the commons a member keeps of the names it gave up as
+/// definitions, so that the entry names the member the original's did
+/// (where lib.exe would let a later definition take it).
+fn commons_up_to(d: &[(usize, Kind)], optional: &dyn Fn(usize) -> bool, at: usize) -> bool {
+    for &(m, k) in d {
+        if k.class != Class::Common && !optional(m) {
+            return false;
+        }
+        if m == at {
+            return k.class == Class::Common;
+        }
+    }
+    false
+}
+
 /// Checks `lib`'s index against its members' index names (`defs`): each
 /// entry naming the member `llvm-lib` names (the first definer) or the one
 /// `lib.exe` names ([`lib_exe_definer`]: they differ for aliases and common
@@ -1561,6 +1579,7 @@ fn check_index(
                     .any(|&(m, _)| m == at)
                     || lib_exe_definer(d, &|_| false) == Some(at)
                     || lib_exe_definer(d, optional) == Some(at)
+                    || commons_up_to(d, optional, at)
             };
             match lib.by_offset.get(&offset) {
                 Some(&at) if allowed(at) => {}

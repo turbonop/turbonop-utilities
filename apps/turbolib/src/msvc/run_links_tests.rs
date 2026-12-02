@@ -113,7 +113,7 @@ fn a_broken_precompiled_types_reference_fails_both_depths() {
             lib,
             &turbonop_verify::Options {
                 depth,
-                ..turbonop_verify::Options::default()
+                ..super::checking()
             },
         )
         .unwrap()

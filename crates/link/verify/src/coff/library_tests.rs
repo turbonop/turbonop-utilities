@@ -1260,7 +1260,10 @@ fn declared_fold(declared: &str) -> (Vec<u8>, Vec<u8>) {
         .collect();
     let out = turbonop_fold::coff::rewrite::rewrite(
         &inputs,
+        // (Relaxed: with two members, preserve's aliases keep the first
+        // definer's copies, and nothing would fold.)
         turbonop_fold::Options {
+            pull: turbonop_fold::Pull::Relaxed,
             min_saving: 0,
             sections: turbonop_fold::Sections::new(&d),
             ..turbonop_fold::Options::DEFAULT
@@ -1294,6 +1297,7 @@ fn declared_sections_are_checked_as_folding_took_them() {
             &original,
             &folded,
             &Options {
+                pull: Pull::Relaxed,
                 sections: turbonop_fold::Sections::new(&d),
                 ..Options::default()
             },
@@ -1305,7 +1309,7 @@ fn declared_sections_are_checked_as_folding_took_them() {
     // Told nothing of them, the check finds COMDATs moved out of members
     // folding would have passed through.
     fails(
-        &verify_with(&original, &folded, Pull::Preserve),
+        &verify_with(&original, &folded, Pull::Relaxed),
         &[
             "COMDATs moved from members with sections of unknown kinds (not declared with sections=)",
         ],

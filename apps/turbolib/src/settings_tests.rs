@@ -43,7 +43,7 @@ fn options_in_any_case() {
             report_odr: true,
             min_saving: 1024,
             partial_folds: true,
-            moved_names: turbonop_fold::MovedNames::Aliases,
+            moved_names: turbonop_fold::MovedNames::Commons,
             max_commons: None,
             previous: Some(Previous::Path(r"Out\Old.lib".into())),
             previous_waste: 25,
@@ -499,4 +499,31 @@ fn previous_and_its_waste_limit() {
     ] {
         assert!(s.apply(bad).is_err(), "{bad}");
     }
+}
+
+/// Moved names are commons unless `moved-names` says otherwise (`aliases`
+/// opts out), with `compact` or without.
+#[test]
+fn moved_names_are_commons_unless_named() {
+    for options in [&[][..], &["compact"][..], &["fold=identical"][..]] {
+        let s = read("", options, Format::Coff);
+        assert_eq!(
+            s.moved_names,
+            turbonop_fold::MovedNames::Commons,
+            "{options:?}"
+        );
+    }
+    for options in [
+        &["compact", "moved-names=aliases"][..],
+        &["moved-names=aliases", "compact"][..],
+    ] {
+        let s = read("", options, Format::Coff);
+        assert_eq!(
+            s.moved_names,
+            turbonop_fold::MovedNames::Aliases,
+            "{options:?}"
+        );
+    }
+    let s = read("--moved-names=copies", &["compact"], Format::Coff);
+    assert_eq!(s.moved_names, turbonop_fold::MovedNames::Copies);
 }

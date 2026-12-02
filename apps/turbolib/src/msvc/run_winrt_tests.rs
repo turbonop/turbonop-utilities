@@ -132,12 +132,8 @@ fn winrt_compacts_verifies_and_resolves_as_lib_exe_s_library() {
         original.len()
     );
     // From outside: verify finds the compact library equivalent.
-    let report = turbonop_verify::coff::library::verify(
-        &original,
-        &compact,
-        &turbonop_verify::Options::default(),
-    )
-    .unwrap();
+    let report =
+        turbonop_verify::coff::library::verify(&original, &compact, &super::checking()).unwrap();
     assert!(report.passed(), "{}", report.text());
     // Links resolve against it as against lib.exe's: the same original
     // members load, in the same order, and the same names are left to the

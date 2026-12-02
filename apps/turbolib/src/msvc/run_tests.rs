@@ -1,6 +1,15 @@
 use super::*;
 use turbonop_coff::{Machine, StorageClass};
 
+/// The self-check's options for turbolib's defaults (moved names as
+/// commons), as tests that check a library again ask for them.
+fn checking() -> turbonop_verify::Options<'static> {
+    turbonop_verify::Options {
+        moved_names: turbonop_fold::MovedNames::Commons,
+        ..turbonop_verify::Options::default()
+    }
+}
+
 fn testdata(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata")
@@ -353,7 +362,7 @@ fn less_conservative_modes_verify() {
             pull: VPull::Preserve,
             fold: VFold::SelectAny,
             locals: false,
-            ..turbonop_verify::Options::default()
+            ..checking()
         },
     )
     .unwrap();
@@ -412,7 +421,7 @@ fn less_conservative_modes_verify() {
                 pull,
                 fold,
                 locals,
-                ..turbonop_verify::Options::default()
+                ..checking()
             };
             library::verify(&original, &folded, &options).unwrap()
         };
@@ -713,7 +722,9 @@ fn a_folded_library_archived_again() {
     let o = lib_in(&dir, "x.lib", "--fold=identical --precomp=library");
     assert_eq!(o.exit, 0, "{o:?}");
     let mut env = env_in(&dir);
-    env.turbolib_options = Some("--fold=identical --precomp=library --strict".into());
+    env.turbolib_options = Some(
+        "--fold=identical --precomp=library --pull=relaxed --moved-names=aliases --strict".into(),
+    );
     for (out, inputs) in [
         ("y.lib", &["x.lib", "c.obj"][..]),
         ("z.lib", &["y.lib"][..]),
@@ -733,8 +744,12 @@ fn a_folded_library_archived_again() {
         if out == "y.lib" {
             assert_ne!(folded, original, "{out} folded");
         }
-        let report =
-            library::verify(&original, &folded, &turbonop_verify::Options::default()).unwrap();
+        let aliases = turbonop_verify::Options {
+            pull: turbonop_verify::Pull::Relaxed,
+            moved_names: turbonop_fold::MovedNames::Aliases,
+            ..turbonop_verify::Options::default()
+        };
+        let report = library::verify(&original, &folded, &aliases).unwrap();
         assert!(report.passed(), "{out}: {}", report.text());
         let archive = turbonop_archive::Archive::parse(&folded).unwrap();
         let mut names: Vec<String> = archive
@@ -895,7 +910,11 @@ fn archive_unfolded(dir: &Path, out: &str, members: &[String]) {
 #[test]
 fn a_folded_library_defines_nothing_twice() {
     let dir = loose_dir("defines-once");
-    let o = lib_in(&dir, "x.lib", "--fold=identical --strict");
+    let o = lib_in(
+        &dir,
+        "x.lib",
+        "--fold=identical --pull=relaxed --moved-names=aliases --strict",
+    );
     assert_eq!(o.exit, 0, "{o:?}");
     let folded = std::fs::read(dir.join("x.lib")).unwrap();
     let archive = turbonop_archive::Archive::parse(&folded).unwrap();
@@ -959,8 +978,7 @@ fn a_library_folded_in_the_old_form_folds_again() {
         archive_unfolded(&old, &plain, &inputs);
         let folded = std::fs::read(old.join(out)).unwrap();
         let original = std::fs::read(old.join(&plain)).unwrap();
-        let report =
-            library::verify(&original, &folded, &turbonop_verify::Options::default()).unwrap();
+        let report = library::verify(&original, &folded, &checking()).unwrap();
         assert!(report.passed(), "{out}: {}", report.text());
         assert_new_alias_form(&folded, out);
     }
@@ -1661,7 +1679,7 @@ fn preserve_folds_a_definer_with_initializers_and_keeps_the_index() {
     let report = turbonop_verify::coff::library::verify(
         &std::fs::read(dir.join("in.lib")).unwrap(),
         &out,
-        &turbonop_verify::Options::default(),
+        &checking(),
     )
     .unwrap();
     assert!(report.passed(), "{}", report.text());
@@ -1704,11 +1722,6 @@ fn folding_keeps_the_entries_of_aliases_in_several_members() {
             String::from_utf8_lossy(name)
         );
     }
-    let report = turbonop_verify::coff::library::verify(
-        &original,
-        &out,
-        &turbonop_verify::Options::default(),
-    )
-    .unwrap();
+    let report = turbonop_verify::coff::library::verify(&original, &out, &checking()).unwrap();
     assert!(report.passed(), "{}", report.text());
 }

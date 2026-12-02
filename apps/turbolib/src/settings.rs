@@ -191,7 +191,10 @@ pub struct Settings {
     pub max_members: Option<turbonop_fold::coff::rewrite::budget::MaxMembers>,
     /// `partial-folds=on|off` (COFF's; `turbonop_fold::Options::partial_folds`).
     pub partial_folds: bool,
-    /// `moved-names=copies|commons|aliases` (COFF's; `turbonop_fold::MovedNames`).
+    /// `moved-names=commons|aliases|copies` (COFF's; `turbonop_fold::MovedNames`):
+    /// commons unless named, which link.exe's incremental relinks read
+    /// again without a full link where aliases' don't; `aliases` opts out
+    /// (see `docs/turbolib.md`, "Incremental linking").
     pub moved_names: turbonop_fold::MovedNames,
     /// `max-commons=<n>|none` (COFF's; `turbonop_fold::Options::max_commons`).
     pub max_commons: Option<u32>,
@@ -301,7 +304,7 @@ impl Default for Settings {
             min_saving: turbonop_fold::MIN_SAVING,
             max_members: None,
             partial_folds: true,
-            moved_names: turbonop_fold::MovedNames::Aliases,
+            moved_names: turbonop_fold::MovedNames::Commons,
             max_commons: None,
             previous: None,
             previous_waste: PREVIOUS_WASTE,

@@ -91,6 +91,10 @@ pub(crate) struct Linked<'a> {
     /// Every symbol name (public, procedure, datum) at each address that
     /// has more than one, sorted.
     pub aliases: Map<u32, Vec<Box<[u8]>>>,
+    /// The procedures' and data's labels qualified with their module (a
+    /// name that labels more than one address): (RVA, the label's name,
+    /// the name alone).
+    pub qualified: Vec<(u32, Box<[u8]>, Box<[u8]>)>,
     pub contributions: Vec<Contribution>,
     /// Each module's name, and its object (or library) name.
     pub modules: Vec<(Vec<u8>, Vec<u8>)>,
@@ -164,6 +168,7 @@ impl<'a> Linked<'a> {
             pdb_sections,
             labels: Vec::new(),
             aliases: Map::default(),
+            qualified: Vec::new(),
             contributions: Vec::new(),
             modules,
             code: Vec::new(),
@@ -254,6 +259,24 @@ impl<'a> Linked<'a> {
             && l.priority == priority::CONTRIBUTION
         {
             l.name = name;
+        }
+    }
+
+    /// Gives the label `from` at `rva` (a procedure's or datum's, and so
+    /// any alias of the address it is) the name `to`.
+    pub fn rename_label(&mut self, rva: u32, from: &[u8], to: Box<[u8]>) {
+        let i = self.labels.partition_point(|l| l.rva < rva);
+        if let Some(l) = self.labels.get_mut(i)
+            && l.rva == rva
+            && *l.name == *from
+        {
+            l.name = to.clone();
+        }
+        if let Some(names) = self.aliases.get_mut(&rva) {
+            for n in names.iter_mut().filter(|n| ***n == *from) {
+                *n = to.clone();
+            }
+            names.sort_unstable();
         }
     }
 
@@ -452,6 +475,7 @@ impl<'a> Linked<'a> {
             }
         }
         let mut code = Vec::new();
+        let mut qualified = Vec::new();
         for (m, list) in found.iter().enumerate() {
             for (rva, p, name, _, len) in list {
                 if name.is_empty() {
@@ -466,6 +490,7 @@ impl<'a> Linked<'a> {
                 if addresses.get(name.as_slice()).is_some_and(|a| a.1) {
                     let q = [name.as_slice(), b" (", &self.modules[m].0, b")"].concat();
                     push(&mut labels, *rva, *p, &q);
+                    qualified.push((*rva, canonical(&q).into(), canonical(name).into()));
                 } else {
                     push(&mut labels, *rva, *p, name);
                 }
@@ -540,6 +565,7 @@ impl<'a> Linked<'a> {
             }
         }
         self.aliases = aliases;
+        self.qualified = qualified;
         labels.dedup_by(|b, a| a.rva == b.rva);
         self.labels = labels;
         self.contributions = contributions;

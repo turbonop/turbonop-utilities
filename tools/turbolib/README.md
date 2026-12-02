@@ -257,7 +257,8 @@ lib.exe's byte for byte, compact links with `compare-images` and
 `hexcavator diff`, turbolink's images against link.exe's byte for byte,
 and runs every client. `--testdata DIR` writes
 `testdata/turbolib/winrt/winrt.lib` (the `lib` personality's `winrt`
-tests). `funclets/run.cmd` is the smallest program on which
-`compare-images` reports a fold that `hexcavator diff` finds the same
-(two funclets of one name moved by folding). The plan's
+tests). `funclets/run.cmd` builds `testdata/turbolib/funclets`, the
+smallest fold on which `compare-images` failed though `hexcavator diff`
+found it the same (two funclets of one name moved by folding), for
+`compare-images`'s funclets test. The plan's
 "C++/WinRT" notes have the results.

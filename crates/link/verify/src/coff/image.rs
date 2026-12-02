@@ -49,6 +49,13 @@ pub fn compare(a: Program<'_>, b: Program<'_>) -> Result<Report, String> {
     );
     let (mut la, mut lb) = (la?, lb?);
     let mut report = Report::new();
+    let moved = pair_moved_statics(&la, &mut lb);
+    if moved > 0 {
+        report.expect(
+            "procedures and data of a name several modules have, in another module (folded functions' funclets move), paired in address order",
+            || format!("{moved} labels"),
+        );
+    }
     let named = name_by_content(&mut la, &mut lb);
     if named > 0 {
         report.expect(
@@ -73,6 +80,65 @@ pub fn compare(a: Program<'_>, b: Program<'_>) -> Result<Report, String> {
     report.merge(contents);
     report.merge(pdbs);
     Ok(report)
+}
+
+/// A contribution's label without its ordinal (`[module chars size CRCs`
+/// of `[module chars size CRCs #n]`): the contributions an ordinal tells
+/// apart.
+fn ordinal_group(label: &[u8]) -> &[u8] {
+    label
+        .iter()
+        .rposition(|&c| c == b'#')
+        .map_or(label, |p| &label[..p])
+}
+
+/// Pairs the labels qualified with a module that name nothing in the
+/// other program, and renames the second's to the first's.
+///
+/// A procedure or datum whose name labels several addresses is labeled
+/// with its module too (`program`). The PDB names an exception funclet by
+/// its function's name without the signature, so two overloads' funclets
+/// (`` `Box::Box'::`1'::dtor$0 ``) are such names; folding moves them with
+/// their functions into a synthesized member, and their labels then name
+/// nothing in the other program (nor do the unwind data and functions that
+/// refer to them match). Those of one name that one program alone has,
+/// as many in each, pair in address order (the order folding keeps them
+/// in). A wrong pairing is no false proof: what pairs is then compared,
+/// bytes, references, and unwind data, as anything else. Returns how many
+/// were renamed.
+fn pair_moved_statics(a: &Linked<'_>, b: &mut Linked<'_>) -> usize {
+    let names = |p: &Linked<'_>| -> turbonop_hash::Set<Box<[u8]>> {
+        p.qualified.iter().map(|q| q.1.clone()).collect()
+    };
+    let (in_a, in_b) = (names(a), names(b));
+    // The lone ones of each name, in each program, by address.
+    type Lone = (Vec<(u32, Box<[u8]>)>, Vec<(u32, Box<[u8]>)>);
+    let mut lone: Map<Box<[u8]>, Lone> = Map::default();
+    for (rva, q, n) in &a.qualified {
+        if !in_b.contains(q) {
+            lone.entry(n.clone()).or_default().0.push((*rva, q.clone()));
+        }
+    }
+    for (rva, q, n) in &b.qualified {
+        if !in_a.contains(q) {
+            lone.entry(n.clone()).or_default().1.push((*rva, q.clone()));
+        }
+    }
+    let mut renames = Vec::new();
+    for (_, (mut x, mut y)) in lone {
+        if x.len() != y.len() {
+            continue;
+        }
+        x.sort_unstable();
+        y.sort_unstable();
+        for ((_, qa), (rb, qb)) in x.into_iter().zip(y) {
+            renames.push((rb, qb, qa));
+        }
+    }
+    for (rva, from, to) in &renames {
+        b.rename_label(*rva, from, to.clone());
+    }
+    renames.len()
 }
 
 fn headers(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
@@ -346,16 +412,34 @@ fn name_by_content(a: &mut Linked<'_>, b: &mut Linked<'_>) -> usize {
         return 0;
     }
     // Named by content: at first those whose labels the other program
-    // lacks; then also each with the content of one so named.
+    // lacks, and those whose labels' ordinals don't say which is which (a
+    // module with another number of contributions of their kind, size,
+    // and CRCs in the other program: folding moved some, and each one
+    // after a moved one has the next one's ordinal; `__CxxFrameHandler4`'s
+    // tables of several functions are the same bytes in the object, their
+    // RVAs not yet relocated); then also each with the content of one so
+    // named.
     let lone = |p: &Linked<'_>, which: &[usize], other: &Linked<'_>| -> Vec<bool> {
         let theirs: turbonop_hash::Set<&[u8]> = other
             .contributions
             .iter()
             .map(|c| key(other, c).0)
             .collect();
+        fn groups<'q>(q: &'q Linked<'_>) -> Map<&'q [u8], usize> {
+            let mut m: Map<&[u8], usize> = Map::default();
+            for c in &q.contributions {
+                *m.entry(ordinal_group(&c.label)).or_default() += 1;
+            }
+            m
+        }
+        let (mine, others) = (groups(p), groups(other));
         which
             .iter()
-            .map(|&i| !theirs.contains(&*p.contributions[i].label))
+            .map(|&i| {
+                let label = &*p.contributions[i].label;
+                let group = ordinal_group(label);
+                !theirs.contains(label) || mine.get(group) != others.get(group)
+            })
             .collect()
     };
     let mut named: Vec<bool> = lone(a, &ca, b);

@@ -48,3 +48,9 @@ lld-link, from the sources beside it:
   and verified), and resolve programs against both libraries with
   turbolink's resolver. windows-rs is MIT-licensed
   (`winrt/LICENSE-windows-rs`).
+- `funclets/`, built by `tools/turbolib/winrt/funclets/run.cmd`: a program
+  (cl 14.52 `/Od /Z7 /EHsc /MD`; link.exe `/ALIGN:0x40000`) whose library's
+  two members both hold a class's two constructors, each with an
+  exception funclet of one name in the PDB, linked against lib.exe's
+  library (`lib`) and against it compacted (`fold`, where the funclets
+  moved into turbolib's synthesized member). `image::tests::funclets`.

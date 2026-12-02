@@ -272,6 +272,14 @@ pub struct Resolved {
     pub ltcg: bool,
     /// The `/GL` objects there were, where each was in the link.
     pub ltcg_objects: Vec<IlPlace>,
+    /// Where the generated object joined the link: the first of `files`
+    /// loaded after code generation (the files before it, the generated
+    /// object aside, were loaded before).
+    pub ltcg_join: u32,
+    /// For each of the generated object's symbol records, the `/GL` object
+    /// its definition came from: its name in the link and whether it was a
+    /// library's member.
+    pub ltcg_origins: Vec<Option<(String, bool)>>,
 }
 
 /// Where a `/GL` object was in the link before its code was generated
@@ -365,6 +373,10 @@ struct Linker {
     generated: bool,
     /// The `/GL` objects there were, where each was.
     ltcg_objects: Vec<IlPlace>,
+    /// Where the generated object joined the link (see [`Resolved`]).
+    ltcg_join: u32,
+    /// The generated object's symbols' objects (see [`Resolved`]).
+    ltcg_origins: Vec<Option<(String, bool)>>,
     /// Time spent: reading libraries' indexes, parsing members, adding
     /// files' symbols.
     t_index: std::time::Duration,
@@ -984,15 +996,26 @@ impl Linker {
         let code = ltcg.generate(&view);
         // (The back end is done with: released.)
         drop(ltcg);
-        let object = match code.and_then(|code| {
-            Object::parse(code).map_err(|e| {
+        let object = match code.and_then(|(code, places)| {
+            Object::parse(code).map(|o| (o, places)).map_err(|e| {
                 vec![LinkError::error(
                     1257,
                     format!("the generated code: {}", e.0),
                 )]
             })
         }) {
-            Ok(o) => o,
+            Ok((o, places)) => {
+                // (What the map names each generated symbol's object by.)
+                self.ltcg_origins = places
+                    .iter()
+                    .map(|&p| {
+                        self.files
+                            .get(p as usize)
+                            .map(|f| (f.name.clone(), f.library.is_some()))
+                    })
+                    .collect();
+                o
+            }
             Err(mut e) => {
                 self.errors.append(&mut e);
                 return;
@@ -1049,6 +1072,7 @@ impl Linker {
             })
             .collect();
         self.renumber_files(&new_place);
+        self.ltcg_join = crate::n32(self.files.len());
         self.stand_ins.clear();
         // What the files left refer to is wanted (by the first of them to
         // name it), as are the command line's names.
@@ -1208,8 +1232,9 @@ impl Linker {
             }
             if !loaded_any && !self.resolve_aliases() {
                 // Once nothing more is needed, link.exe looks for the load
-                // configuration (a last round, if a library has it).
-                if !self.load_config_wanted {
+                // configuration (a last round, if a library has it); with
+                // /GL objects, once their code is generated.
+                if !self.load_config_wanted && self.stand_ins.is_empty() {
                     self.load_config_wanted = true;
                     let g = self.intern(b"_load_config_used");
                     let global = &mut self.globals[g as usize];
@@ -1429,12 +1454,17 @@ pub trait Ltcg {
     ) -> Result<&'static [u8], String>;
 
     /// Generates code for the `/GL` objects, from the link as resolved:
-    /// a COFF object.
+    /// a COFF object, and for each of its symbol records the place (in
+    /// `link.files`) of the `/GL` object its definition came from, or
+    /// [`NONE`] (an empty list: none known).
     ///
     /// # Errors
     ///
     /// When code generation fails.
-    fn generate(&mut self, link: &LtcgView<'_>) -> Result<&'static [u8], Vec<LinkError>>;
+    fn generate(
+        &mut self,
+        link: &LtcgView<'_>,
+    ) -> Result<(&'static [u8], Vec<u32>), Vec<LinkError>>;
 }
 
 /// The link as resolved before code generation, for [`Ltcg::generate`].
@@ -1739,6 +1769,8 @@ pub fn resolve_with(
         stand_ins: Vec::new(),
         generated: false,
         ltcg_objects: Vec::new(),
+        ltcg_join: 0,
+        ltcg_origins: Vec::new(),
         t_index: std::time::Duration::ZERO,
         t_members: std::time::Duration::ZERO,
         t_add: std::time::Duration::ZERO,
@@ -2112,6 +2144,8 @@ pub fn resolve_with(
     Some(Resolved {
         ltcg: l.generated,
         ltcg_objects: std::mem::take(&mut l.ltcg_objects),
+        ltcg_join: l.ltcg_join,
+        ltcg_origins: std::mem::take(&mut l.ltcg_origins),
         library_order,
         files: l.files,
         globals: l.globals,

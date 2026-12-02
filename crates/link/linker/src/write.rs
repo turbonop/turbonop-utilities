@@ -807,11 +807,18 @@ impl<'a> Image<'a> {
             let FileKind::Object { object, .. } = &f.kind else {
                 continue;
             };
+            // (The code generated for /GL objects counts once for each, as
+            // link.exe counts it.)
+            let times = if f.name == crate::resolve::LTCG_FILE {
+                crate::n32(self.r.ltcg_objects.len()).max(1)
+            } else {
+                1
+            };
             for (total, n) in v
                 .iter_mut()
                 .zip(vc_feature_counts(object.comp_id, object.feat_00))
             {
-                *total += n;
+                *total += n * times;
             }
         }
         v

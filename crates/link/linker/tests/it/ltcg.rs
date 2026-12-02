@@ -246,7 +246,7 @@ impl Ltcg for FakeBackEnd {
     fn generate(
         &mut self,
         link: &LtcgView<'_>,
-    ) -> Result<&'static [u8], Vec<turbonop_linker::resolve::LinkError>> {
+    ) -> Result<(&'static [u8], Vec<u32>), Vec<turbonop_linker::resolve::LinkError>> {
         // Before it: lib_f from the library member's stand-in, native_g
         // from the native library; late_h unheard of.
         let def = |n: &str| link.globals[link.names[n.as_bytes()] as usize].def;
@@ -258,7 +258,7 @@ impl Ltcg for FakeBackEnd {
             &[(1, 2), (6, 3)],
             &[("main", 1), ("lib_f", 1), ("native_g", 0), ("late_h", 0)],
         );
-        Ok(Box::leak(code.into_boxed_slice()))
+        Ok((Box::leak(code.into_boxed_slice()), Vec::new()))
     }
 }
 
@@ -337,5 +337,11 @@ fn a_librarys_gl_member_is_generated_with_the_rest() {
     assert_eq!(file_of("lib_f"), resolve::LTCG_FILE);
     assert!(file_of("native_g").ends_with("(g.obj)"));
     assert!(file_of("late_h").ends_with("(h.obj)"));
+    // Where the generated object joined the link (its data is laid out
+    // there): after g.obj, loaded before code generation, at h.obj, loaded
+    // after.
+    let join = resolved.ltcg_join as usize;
+    assert!(names[join - 1].ends_with("(g.obj)"), "{names:?} {join}");
+    assert!(names[join].ends_with("(h.obj)"), "{names:?} {join}");
     let _ = std::fs::remove_dir_all(&dir);
 }

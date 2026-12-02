@@ -293,8 +293,8 @@ def link_facts(output):
 def keep_history(work, step, archived):
     """lib.exe's libraries, kept for experiments without links (fold the
     two versions of a library with a turbolib and compare its decisions):
-    history\current holds every library as it is, and history\<step>
-    \before and \after each one this step archived again."""
+    history/current holds every library as it is, and history/<step>/before
+    and history/<step>/after each one this step archived again."""
     p = work_paths(work)
     current = os.path.join(work, "history", "current")
     if not os.path.exists(current):

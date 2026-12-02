@@ -244,8 +244,11 @@ fn giver(member: &[u8], input: &[u8]) -> Giver {
 }
 
 /// A member turbolib made: its anchor, if it is a synthesized member, and
-/// the external names it defines, read from its symbol table.
-fn made_names(member: &[u8]) -> (Option<Vec<u8>>, Vec<Vec<u8>>) {
+/// the external names it defines.
+type MadeNames = (Option<Vec<u8>>, Vec<Vec<u8>>);
+
+/// [`MadeNames`] of a member turbolib made, read from its symbol table.
+fn made_names(member: &[u8]) -> MadeNames {
     let defined = externals(member).defined;
     let anchor = defined
         .iter()
@@ -406,7 +409,7 @@ pub(super) fn reuse<'a>(
                 .ok_or(Fresh::MissingMember)
         })
         .collect::<Result<_, _>>()?;
-    let made: Vec<(Option<Vec<u8>>, Vec<Vec<u8>>)> =
+    let made: Vec<MadeNames> =
         turbonop_par::map_range(made_datas.len(), 1, |k| made_names(made_datas[k]));
     let mut anchors: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
     let mut moved: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();

@@ -1,9 +1,12 @@
 """Hot members unfold, timed on opt: B's three libraries folded with
-commons (L0), then each written again with the member a commit changes
-unfolded (L1, TURBOLIB_DEBUG_HOT): a first link with L0, the first edit
-(L1 in place: the member read again goes from commons to its own copies),
-then two more edits of the same member (its stamp bumped: no commons
-left). A (lib.exe's libraries) gets the same first link and three bumps.
+commons and `previous` (L0, folded afresh), then folded again with
+`previous` from L0 after the member a commit changes was recompiled (its
+input's stamp bumped: L1, that member written unfolded, everything else
+L0's): a first link with L0, the first edit (L1 in place: the member read
+again goes from commons to its own copies), then two more edits of the same
+member (its stamp bumped: no commons left). A (lib.exe's libraries) gets
+the same first link and three bumps. SPLICE=1 makes L1 by splicing the
+member's original object into L0 instead (`splice.py`).
 
     python opt_hot.py [LABEL]
 """
@@ -27,18 +30,23 @@ FLAGS = ["/TURBOLIB:compact", "/TURBOLIB:moved-names=commons"] + \
 OUT = os.path.join(W, "hot-libs")
 
 
-def fold(lib, out, hot=None):
-    e = dict(timing.env)
-    e.pop("TURBOLIB_DEBUG_HOT", None)
-    if hot:
-        e["TURBOLIB_DEBUG_HOT"] = hot
+def fold(lib, out, edited=None, previous=None):
+    """`lib` (A's) folded into `out`; with `edited`, that member's stamp
+    bumped first (a copy of the library), folded from `previous`."""
+    source = os.path.join(A, "lib", lib)
+    if edited:
+        source = os.path.join(OUT, "edited-" + lib)
+        shutil.copyfile(os.path.join(A, "lib", lib), source)
+        timing.bump(source, edited)
     if os.path.exists(out):
         os.remove(out)
-    r = subprocess.run([TL, "lib", "/nologo", "/OUT:" + out, os.path.join(A, "lib", lib)] + FLAGS,
-                       env=e, capture_output=True, text=True, errors="replace")
-    if r.returncode:
-        print(f"turbolib {lib} hot={hot}: {r.returncode} {(r.stdout + r.stderr)[-2000:]}",
-              flush=True)
+    flags = FLAGS + ([f"/TURBOLIB:previous={previous}"] if previous else
+                     ["/TURBOLIB:previous"])
+    r = subprocess.run([TL, "lib", "/nologo", "/OUT:" + out, source] + flags,
+                       env=timing.env, capture_output=True, text=True, errors="replace")
+    if r.returncode or "warning" in r.stdout:
+        print(f"turbolib {lib} edited={edited}: {r.returncode} "
+              f"{(r.stdout + r.stderr)[-2000:]}", flush=True)
         sys.exit(1)
 
 
@@ -64,7 +72,7 @@ def main():
                             os.path.join(OUT, "L0", lib), os.path.join(A, "lib", lib), member,
                             os.path.join(OUT, "L1", lib)], check=True)
         else:
-            fold(lib, os.path.join(OUT, "L1", lib), member)
+            fold(lib, os.path.join(OUT, "L1", lib), member, os.path.join(OUT, "L0", lib))
         print(f"{lib}: L0 {os.path.getsize(os.path.join(OUT, 'L0', lib))}, "
               f"L1 {os.path.getsize(os.path.join(OUT, 'L1', lib))}", flush=True)
     for side in ("A", "B"):

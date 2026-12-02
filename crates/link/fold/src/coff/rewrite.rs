@@ -1541,27 +1541,6 @@ fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
             anchors_of[m].push(n);
         }
     }
-    // An experiment (`TURBOLIB_DEBUG_HOT=<member,...>`, by file name): the
-    // members named keep their copies (written unfolded), the groups and
-    // the synthesized members staying as folded: the library a "hot
-    // members unfold" rule would write after those members' edit.
-    if let Some(hot) = std::env::var_os("TURBOLIB_DEBUG_HOT") {
-        let hot = hot.to_string_lossy().into_owned();
-        let hot: Vec<&str> = hot.split(',').filter(|h| !h.is_empty()).collect();
-        for m in 0..parsed.len() {
-            let name = String::from_utf8_lossy(inputs[m].name);
-            let base = name
-                .trim_end_matches('/')
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or("");
-            if hot.contains(&base) {
-                removals[m].clear();
-                anchors_of[m].clear();
-            }
-        }
-    }
-
     // A member that gives up copies or shares types, rewritten from its
     // object (read again).
     let rewrite_member = |m: usize, mut object: Object<'a>| -> Rewritten<'a> {
@@ -1869,13 +1848,7 @@ impl<'a> Decider<'_, '_, 'a> {
             && let Some(cap) = self.options.max_commons
             && movable.len() > cap as usize
         {
-            // (An experiment: the whole group stays, not the copies past
-            // the cap.)
-            let keep = if std::env::var_os("TURBOLIB_DEBUG_COMMONS_SKIP").is_some() {
-                0
-            } else {
-                cap as usize
-            };
+            let keep = cap as usize;
             let over = movable.len() - keep;
             movable.truncate(keep);
             *self
@@ -2683,9 +2656,7 @@ fn strip<'a>(
     let sections = object.sections.len();
     for (i, s) in object.sections.iter().enumerate() {
         let name = s.name.as_bytes();
-        if (name == b".chks64"
-            && (s.size() as usize != 8 * sections
-                || std::env::var("TURBOLIB_DEBUG_CHKS64").as_deref() == Ok("drop")))
+        if (name == b".chks64" && s.size() as usize != 8 * sections)
             || (edit.is_some() && name == b".debug$H")
         {
             removed[i] = true;
@@ -2761,13 +2732,8 @@ fn strip<'a>(
         // records in order: a plain undefined name first loads the member
         // the index names for it (95 more in llvm-nm), while after the alias
         // it loads nothing.
-        let debug_alias = std::env::var("TURBOLIB_DEBUG_ALIAS").unwrap_or_default();
-        if debug_alias == "undefined" {
-            // (The name a plain undefined external, no alias.)
-            continue;
-        }
         let s = &object.symbols[id.index()];
-        let kind = if debug_alias == "untyped" { 0 } else { s.kind };
+        let kind = s.kind;
         let plain = Symbol::new(
             s.name.clone(),
             0,
@@ -2775,21 +2741,12 @@ fn strip<'a>(
             kind,
             StorageClass::EXTERNAL,
         );
-        if debug_alias != "weak-only" {
-            retarget.push((id, object.push_symbol(plain)));
-        }
+        retarget.push((id, object.push_symbol(plain)));
         let s = &mut object.symbols[id.index()];
-        if debug_alias == "untyped" {
-            s.kind = 0;
-        }
         s.storage_class = StorageClass::WEAK_EXTERNAL;
         s.aux = Aux::WeakExternal(WeakExternal {
             tag,
-            search: match debug_alias.as_str() {
-                "search=1" => 1,
-                "search=2" => 2,
-                _ => weak_search::ALIAS,
-            },
+            search: weak_search::ALIAS,
         });
     }
     if !retarget.is_empty() {

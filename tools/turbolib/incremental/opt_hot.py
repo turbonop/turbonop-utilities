@@ -58,9 +58,7 @@ def show(label, side, what, d):
     # members read again drop their commons, and the edits after it).
     if what != "first link":
         for name, _ in phases:
-            if any(k in name for k in ("Pass1", "Pass2", "IncrPass", "Total", "DelExt",
-                                       "IncrBuildImage", "Final")):
-                print(f"      {name}", flush=True)
+            print(f"      {name}", flush=True)
     return rc
 
 

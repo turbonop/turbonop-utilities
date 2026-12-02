@@ -58,6 +58,10 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: cargo build --release -p turbonop-turbolib
       - run: ${{ matrix.python }} tools/turbolib/defaults/archives.py check --turbolib target/release/turbolib --require ${{ matrix.require }}
+      # Incremental links against compact libraries: link.exe relinks them
+      # as it relinks lib.exe's (tools/turbolib/incremental/relinks.py).
+      - if: runner.os == 'Windows'
+        run: python tools/turbolib/incremental/relinks.py --turbolib target/release/turbolib.exe
 
   # Hosts without memory mapping (WebAssembly) read files into memory
   # instead; check that everything still builds for one.

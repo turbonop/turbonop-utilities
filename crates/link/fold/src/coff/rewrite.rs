@@ -3436,7 +3436,7 @@ fn referred_commons(o: &mut Object<'_>, s: &Synth, parsed: &[Parsed<'_>]) {
             .facts
             .units
             .iter()
-            .flat_map(|u| u.externals.iter().map(|n| n.as_ref()))
+            .flat_map(|u| u.externals.iter().map(AsRef::as_ref))
             .collect();
         every = Some(match every {
             None => names,

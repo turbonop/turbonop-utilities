@@ -836,8 +836,7 @@ fn coff<'d>(o: &Object<'d>, reading: Reading<'_>) -> Coff<'d> {
         let piece_of = shapes(
             o,
             &mut c,
-            &definition,
-            &roots,
+            (&definition, &roots),
             &leader,
             (&sections_of, &starts),
             &unit_of,
@@ -1092,8 +1091,7 @@ fn as_any(
 fn shapes<'d>(
     o: &Object<'d>,
     c: &mut Coff<'d>,
-    definition: &[Option<usize>],
-    roots: &[usize],
+    (definition, roots): (&[Option<usize>], &[usize]),
     leader: &[Option<usize>],
     (sections_of, starts): (&[usize], &[usize]),
     unit_of: &[Option<u32>],

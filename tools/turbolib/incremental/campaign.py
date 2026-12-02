@@ -379,6 +379,22 @@ def record(work, entry):
         f.write(json.dumps(entry) + "\n")
 
 
+def previous_lines(output):
+    """Each library's `turbolib: previous:` line (with --stats in
+    TURBOLIB_OPTIONS): what turbolib kept and wrote unfolded, or why it
+    folded afresh. Ninja prints a command's output after its description
+    line ("Linking CXX static library lib/X.lib")."""
+    out = {}
+    library = None
+    for line in output.splitlines():
+        m = re.search(r"static library (\S+\.lib)", line)
+        if m:
+            library = os.path.basename(m.group(1))
+        elif "turbolib: previous:" in line and library:
+            out[library] = line.split("turbolib: previous:", 1)[1].strip()
+    return out
+
+
 def run_step(work, label, apply, env):
     state = load_state(work)
     state["step"] += 1
@@ -438,6 +454,7 @@ def run_step(work, label, apply, env):
         record(work, {"step": n, "label": label, "build": b, "phase": "archive",
                       "compiled": compiled[b], "archived": archived, "members": members,
                       "library_ms": per_library, "load_before": load,
+                      "previous": previous_lines(r["output"]),
                       **{k: v for k, v in r.items() if k != "output"}})
 
     # 4. The programs, one build at a time: link.exe run as the build runs

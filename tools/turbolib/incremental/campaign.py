@@ -577,6 +577,27 @@ def report(a):
                     out["fallbacks"].append({"step": s, "label": r["label"], "build": b,
                                              "program": program, "exit": r["exit"],
                                              "full_link": r["full_link"], "errors": r["errors"]})
+    # Each step's members whose stamps changed: A's are the recompiled ones;
+    # B's beyond those are turbolib's own members and givers whose fold
+    # decisions changed though their sources didn't.
+    churn = []
+    for s in steps:
+        a, b = arch["A"].get(s), arch["B"].get(s)
+        if not a or not b:
+            continue
+        recompiled = {(lib, m) for lib, d in a.get("members", {}).items()
+                      for m in d["changed"] + d["added"]}
+        made, givers = [], []
+        for lib, d in b.get("members", {}).items():
+            for m in d["changed"] + d["added"]:
+                if m.startswith("turbolib"):
+                    made.append(f"{lib}({m})")
+                elif (lib, m) not in recompiled:
+                    givers.append(f"{lib}({m})")
+        churn.append({"step": s, "label": b["label"], "recompiled": len(recompiled),
+                      "turbolib_members": len(made), "other_givers": len(givers),
+                      "examples": (made + givers)[:12]})
+    out["churn"] = churn
     text = json.dumps(out, indent=1)
     print(text)
     if a.json:

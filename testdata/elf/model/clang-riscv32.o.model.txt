@@ -1,0 +1,172 @@
+header class=Elf32 endian=Little type=1 machine=EM_RISCV version=1 entry=0x0 flags=0x5 shstrndx=1
+section 0 "" name@0 type=SHT_NULL flags=0x0 addr=0x0 link=0 info=0 align=0 entsize=0
+  nobits 0
+section 1 ".strtab" name@291 type=SHT_STRTAB flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 555 crc32=e1bf3eb5
+section 2 ".text" name@9 type=SHT_PROGBITS flags=0x6 addr=0x0 link=0 info=0 align=2 entsize=0
+  bytes 234 crc32=30f8e74d
+section 3 ".rela.text" name@4 type=SHT_RELA flags=0x40 addr=0x0 link=17 info=2 align=4 entsize=12
+  relocation offset=0x6 type=R_RISCV_BRANCH (16) symbol=3 addend=0
+  relocation offset=0xc type=R_RISCV_PCREL_HI20 (23) symbol=5 addend=0
+  relocation offset=0xc type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x10 type=R_RISCV_PCREL_LO12_I (24) symbol=4 addend=0
+  relocation offset=0x10 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x20 type=R_RISCV_PCREL_HI20 (23) symbol=8 addend=0
+  relocation offset=0x20 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x24 type=R_RISCV_PCREL_LO12_I (24) symbol=7 addend=0
+  relocation offset=0x24 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x2a type=R_RISCV_CALL_PLT (19) symbol=43 addend=0
+  relocation offset=0x2a type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x32 type=R_RISCV_PCREL_HI20 (23) symbol=11 addend=4
+  relocation offset=0x32 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x36 type=R_RISCV_PCREL_LO12_I (24) symbol=10 addend=0
+  relocation offset=0x36 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x3e type=R_RISCV_GOT_HI20 (20) symbol=44 addend=0
+  relocation offset=0x42 type=R_RISCV_PCREL_LO12_I (24) symbol=13 addend=0
+  relocation offset=0x42 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x46 type=R_RISCV_TPREL_HI20 (29) symbol=45 addend=0
+  relocation offset=0x46 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x4a type=R_RISCV_TPREL_ADD (32) symbol=45 addend=0
+  relocation offset=0x4a type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x50 type=R_RISCV_TPREL_LO12_I (30) symbol=45 addend=0
+  relocation offset=0x50 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x54 type=R_RISCV_RVC_JUMP (45) symbol=14 addend=0
+  relocation offset=0x5c type=R_RISCV_CALL_PLT (19) symbol=41 addend=0
+  relocation offset=0x5c type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x64 type=R_RISCV_TPREL_HI20 (29) symbol=46 addend=0
+  relocation offset=0x64 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x68 type=R_RISCV_TPREL_ADD (32) symbol=46 addend=0
+  relocation offset=0x68 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x6c type=R_RISCV_TPREL_LO12_I (30) symbol=46 addend=0
+  relocation offset=0x6c type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x8c type=R_RISCV_PCREL_HI20 (23) symbol=17 addend=0
+  relocation offset=0x8c type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x96 type=R_RISCV_PCREL_HI20 (23) symbol=11 addend=0
+  relocation offset=0x96 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0x9a type=R_RISCV_PCREL_LO12_I (24) symbol=16 addend=0
+  relocation offset=0x9a type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0xa4 type=R_RISCV_PCREL_LO12_I (24) symbol=18 addend=0
+  relocation offset=0xa4 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0xa8 type=R_RISCV_CALL_PLT (19) symbol=43 addend=0
+  relocation offset=0xa8 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0xb0 type=R_RISCV_PCREL_HI20 (23) symbol=47 addend=0
+  relocation offset=0xb0 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0xb4 type=R_RISCV_PCREL_HI20 (23) symbol=48 addend=0
+  relocation offset=0xb4 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0xb8 type=R_RISCV_PCREL_LO12_I (24) symbol=20 addend=0
+  relocation offset=0xb8 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0xbc type=R_RISCV_PCREL_LO12_I (24) symbol=21 addend=0
+  relocation offset=0xbc type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0xc4 type=R_RISCV_PCREL_HI20 (23) symbol=49 addend=0
+  relocation offset=0xc4 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0xc8 type=R_RISCV_PCREL_LO12_I (24) symbol=24 addend=0
+  relocation offset=0xc8 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0xd0 type=R_RISCV_PCREL_LO12_S (25) symbol=24 addend=0
+  relocation offset=0xd0 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0xe0 type=R_RISCV_PCREL_HI20 (23) symbol=11 addend=0
+  relocation offset=0xe0 type=R_RISCV_RELAX (51) symbol=0 addend=0
+  relocation offset=0xe4 type=R_RISCV_PCREL_LO12_I (24) symbol=27 addend=0
+  relocation offset=0xe4 type=R_RISCV_RELAX (51) symbol=0 addend=0
+section 4 ".rodata" name@319 type=SHT_PROGBITS flags=0x2 addr=0x0 link=0 info=0 align=4 entsize=0
+  bytes 44 crc32=c09af9a6
+section 5 ".rela.rodata" name@314 type=SHT_RELA flags=0x40 addr=0x0 link=17 info=4 align=4 entsize=12
+  relocation offset=0x0 type=R_RISCV_ADD32 (35) symbol=22 addend=0
+  relocation offset=0x0 type=R_RISCV_SUB32 (39) symbol=5 addend=0
+  relocation offset=0x4 type=R_RISCV_ADD32 (35) symbol=6 addend=0
+  relocation offset=0x4 type=R_RISCV_SUB32 (39) symbol=5 addend=0
+  relocation offset=0x8 type=R_RISCV_ADD32 (35) symbol=12 addend=0
+  relocation offset=0x8 type=R_RISCV_SUB32 (39) symbol=5 addend=0
+  relocation offset=0xc type=R_RISCV_ADD32 (35) symbol=15 addend=0
+  relocation offset=0xc type=R_RISCV_SUB32 (39) symbol=5 addend=0
+  relocation offset=0x10 type=R_RISCV_ADD32 (35) symbol=9 addend=0
+  relocation offset=0x10 type=R_RISCV_SUB32 (39) symbol=5 addend=0
+  relocation offset=0x14 type=R_RISCV_ADD32 (35) symbol=19 addend=0
+  relocation offset=0x14 type=R_RISCV_SUB32 (39) symbol=5 addend=0
+  relocation offset=0x18 type=R_RISCV_ADD32 (35) symbol=23 addend=0
+  relocation offset=0x18 type=R_RISCV_SUB32 (39) symbol=5 addend=0
+section 6 ".tdata" name@307 type=SHT_PROGBITS flags=0x403 addr=0x0 link=0 info=0 align=4 entsize=0
+  bytes 4 crc32=bc93e7a5
+section 7 ".custom_data" name@327 type=SHT_PROGBITS flags=0x3 addr=0x0 link=0 info=0 align=4 entsize=0
+  bytes 4 crc32=f645581d
+section 8 ".data" name@364 type=SHT_PROGBITS flags=0x3 addr=0x0 link=0 info=0 align=4 entsize=0
+  bytes 12 crc32=16fd8fe8
+section 9 ".data.rel.ro" name@130 type=SHT_PROGBITS flags=0x3 addr=0x0 link=0 info=0 align=4 entsize=0
+  bytes 32 crc32=190a55ad
+section 10 ".rela.data.rel.ro" name@125 type=SHT_RELA flags=0x40 addr=0x0 link=17 info=9 align=4 entsize=12
+  relocation offset=0x0 type=R_RISCV_32 (1) symbol=33 addend=0
+  relocation offset=0x4 type=R_RISCV_32 (1) symbol=8 addend=0
+  relocation offset=0x8 type=R_RISCV_32 (1) symbol=34 addend=0
+  relocation offset=0xc type=R_RISCV_32 (1) symbol=35 addend=0
+  relocation offset=0x10 type=R_RISCV_32 (1) symbol=36 addend=0
+  relocation offset=0x14 type=R_RISCV_32 (1) symbol=42 addend=0
+  relocation offset=0x18 type=R_RISCV_32 (1) symbol=41 addend=0
+  relocation offset=0x1c type=R_RISCV_32 (1) symbol=26 addend=0
+section 11 ".tbss" name@37 type=SHT_NOBITS flags=0x403 addr=0x0 link=0 info=0 align=4 entsize=0
+  nobits 4
+section 12 ".bss" name@43 type=SHT_NOBITS flags=0x3 addr=0x0 link=0 info=0 align=4 entsize=0
+  nobits 4
+section 13 ".rodata.str1.1" name@514 type=SHT_PROGBITS flags=0x32 addr=0x0 link=0 info=0 align=1 entsize=1
+  bytes 31 crc32=48f7e107
+section 14 ".note.GNU-stack" name@212 type=SHT_PROGBITS flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 0 crc32=00000000
+section 15 ".riscv.attributes" name@65 type=SHT_RISCV_ATTRIBUTES flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 111 crc32=14750ad6
+section 16 ".llvm_addrsig" name@228 type=SHT_LLVM_ADDRSIG flags=0x80000000 addr=0x0 link=17 info=0 align=1 entsize=0
+  bytes 5 crc32=c3b2ba86
+section 17 ".symtab" name@299 type=SHT_SYMTAB flags=0x0 addr=0x0 link=1 info=41 align=4 entsize=16
+  symbol 0 "" name@0 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 1 "objects.c" name@281 value=0x0 size=0 bind=LOCAL type=FILE visibility=DEFAULT other=0x0 shndx=65521
+  symbol 2 "$x" name@1 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 3 ".L0 " name@550 value=0x78 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 4 ".Lpcrel_hi0" name@529 value=0xc size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 5 ".LJTI1_0" name@541 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=4
+  symbol 6 ".L0 " name@550 value=0x20 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 7 ".Lpcrel_hi1" name@493 value=0x20 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 8 ".L.str.1" name@505 value=0x6 size=5 bind=LOCAL type=OBJECT visibility=DEFAULT other=0x0 shndx=13
+  symbol 9 ".L0 " name@550 value=0x32 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 10 ".Lpcrel_hi3" name@451 value=0x32 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 11 ".L_MergedGlobals" name@48 value=0x4 size=8 bind=LOCAL type=OBJECT visibility=DEFAULT other=0x0 shndx=8
+  symbol 12 ".L0 " name@550 value=0x3e size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 13 ".Lpcrel_hi2" name@472 value=0x3e size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 14 ".L0 " name@550 value=0xc0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 15 ".L0 " name@550 value=0x56 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 16 ".Lpcrel_hi7" name@394 value=0x8c size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 17 "names" name@83 value=0x0 size=20 bind=LOCAL type=OBJECT visibility=DEFAULT other=0x0 shndx=9
+  symbol 18 ".Lpcrel_hi8" name@382 value=0x96 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 19 ".L0 " name@550 value=0xb0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 20 ".Lpcrel_hi4" name@430 value=0xb0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 21 ".Lpcrel_hi5" name@418 value=0xb4 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 22 ".L0 " name@550 value=0xc2 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 23 ".L0 " name@550 value=0xc4 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 24 ".Lpcrel_hi6" name@406 value=0xc4 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 25 "$d" name@278 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=4
+  symbol 26 "helper" name@102 value=0xd6 size=10 bind=LOCAL type=FUNC visibility=DEFAULT other=0x0 shndx=2
+  symbol 27 ".Lpcrel_hi9" name@370 value=0xe0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 28 "$d" name@278 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=6
+  symbol 29 "$d" name@278 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=7
+  symbol 30 "" name@0 value=0x0 size=0 bind=LOCAL type=SECTION visibility=DEFAULT other=0x0 shndx=8
+  symbol 31 "$d" name@278 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=8
+  symbol 32 "$d" name@278 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=9
+  symbol 33 ".L.str" name@95 value=0x0 size=6 bind=LOCAL type=OBJECT visibility=DEFAULT other=0x0 shndx=13
+  symbol 34 ".L.str.2" name@484 value=0xb size=6 bind=LOCAL type=OBJECT visibility=DEFAULT other=0x0 shndx=13
+  symbol 35 ".L.str.3" name@463 value=0x11 size=6 bind=LOCAL type=OBJECT visibility=DEFAULT other=0x0 shndx=13
+  symbol 36 ".L.str.4" name@442 value=0x17 size=8 bind=LOCAL type=OBJECT visibility=DEFAULT other=0x0 shndx=13
+  symbol 37 "$d" name@278 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=11
+  symbol 38 "$d" name@278 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=12
+  symbol 39 "$d" name@278 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=13
+  symbol 40 "$d" name@278 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=15
+  symbol 41 "weak_function" name@161 value=0x0 size=4 bind=WEAK type=FUNC visibility=DEFAULT other=0x0 shndx=2
+  symbol 42 "pick" name@207 value=0x4 size=210 bind=GLOBAL type=FUNC visibility=DEFAULT other=0x0 shndx=2
+  symbol 43 "external_function" name@143 value=0x0 size=0 bind=GLOBAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 44 "external_data" name@340 value=0x0 size=0 bind=GLOBAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 45 "per_thread" name@267 value=0x0 size=4 bind=GLOBAL type=TLS visibility=DEFAULT other=0x0 shndx=6
+  symbol 46 "per_thread_zero" name@109 value=0x0 size=4 bind=GLOBAL type=TLS visibility=DEFAULT other=0x0 shndx=11
+  symbol 47 "in_custom_section" name@175 value=0x0 size=4 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=7
+  symbol 48 "weak_data" name@354 value=0x0 size=4 bind=WEAK type=OBJECT visibility=DEFAULT other=0x0 shndx=8
+  symbol 49 "zeroed" name@260 value=0x0 size=4 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=12
+  symbol 50 "alias_target" name@24 value=0xe0 size=10 bind=GLOBAL type=FUNC visibility=DEFAULT other=0x0 shndx=2
+  symbol 51 "constant" name@15 value=0x1c size=16 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=4
+  symbol 52 "table" name@242 value=0x14 size=12 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=9
+  symbol 53 "alias" name@89 value=0xe0 size=10 bind=GLOBAL type=FUNC visibility=DEFAULT other=0x0 shndx=2
+  symbol 54 "initialized" name@248 value=0x4 size=4 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=8
+  symbol 55 "hidden_symbol" name@193 value=0x8 size=4 bind=GLOBAL type=OBJECT visibility=HIDDEN other=0x2 shndx=8

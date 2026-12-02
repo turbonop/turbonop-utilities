@@ -16,3 +16,41 @@ lld-link, from the sources beside it:
   addresses), `link-broken` (against broken.lib), `lld-1`, `lld-order`, and
   `lld-ghash` (`/DEBUG:GHASH`). Each is an `.exe` and its `.pdb`, for the
   `image` and `pdb` tests.
+- `equiv/`, built by `tools/turbolib/equiv/build.cmd`: a Debug program
+  (`cl /Od /Z7 /RTC1 /EHsc /MDd`; switch tables, inline thread_locals, a
+  lambda, exceptions, RTTI, two functions of the same code) linked by
+  link.exe and lld-link against a library (`*-original`) and against it
+  folded by turbolib (`*-folded`); and by link.exe against the folded
+  library broken by `breakfold.py` (`link-broken`: one of classify's
+  constants; `link-retarget`: a relocation of shared_all sent to a
+  function of the same code). `image::tests::equiv` changes the folded
+  programs as faults could and checks that compare-images catches each.
+- `preserve/preserve.lib`, built by `tools/turbolib/preserve/build.cmd`:
+  six cl objects (`/Od /Z7 /Gy`) archived by lib.exe, the first, which
+  the index names for every shared COMDAT name, with a dynamic
+  initializer; see that directory's `run.py`.
+- `defaults/`, built by `tools/turbolib/defaults/build.sh` (g++ and
+  clang++ in Linux; GNU ar and ranlib 2.46) and `build.cmd` (cl 14.52,
+  clang-cl and clang++ of LLVM 24; lib.exe 14.52 `/Brepro`, llvm-lib,
+  llvm-ar, llvm-ranlib, llvm-libtool-darwin): objects of
+  `tools/turbolib/defaults`' sources for COFF (`coff/`), ELF (`elf/`),
+  and Mach-O (`macho/`), and the archives the real tools made of them, by
+  the commands of `archives.txt`. `defaults.rs` (the defaults test) makes
+  each again with turbolib, without options, and compares the bytes.
+- `winrt/winrt.lib`, built by `tools/turbolib/winrt/run.py --testdata`:
+  lib.exe's library (14.52, `/Brepro`) of two of windows-rs's C++/WinRT
+  interop clients (`strings` and `class`, their `test` renamed for the
+  fixture) and its harness's `main`, compiled by cl 14.52 (`/Od /Z7
+  /std:c++20 /EHsc /permissive- /W4 /WX`) against cppwinrt's projections;
+  each member holds its own copies of C++/WinRT's inline functions and
+  types. The `lib` personality's `winrt` tests take its members out,
+  archive them again (lib.exe's bytes, without options; compacted, folded
+  and verified), and resolve programs against both libraries with
+  turbolink's resolver. windows-rs is MIT-licensed
+  (`winrt/LICENSE-windows-rs`).
+- `funclets/`, built by `tools/turbolib/winrt/funclets/run.cmd`: a program
+  (cl 14.52 `/Od /Z7 /EHsc /MD`; link.exe `/ALIGN:0x40000`) whose library's
+  two members both hold a class's two constructors, each with an
+  exception funclet of one name in the PDB, linked against lib.exe's
+  library (`lib`) and against it compacted (`fold`, where the funclets
+  moved into turbolib's synthesized member). `image::tests::funclets`.

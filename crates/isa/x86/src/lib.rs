@@ -7,15 +7,15 @@
 //! discard the results.
 //!
 //! The opcode tables live in `tables/*.txt`, in a compact notation based on
-//! the Intel SDM's opcode maps; `build.rs` compiles them.
+//! the Intel SDM's opcode maps; `tools/isa-gen` compiles them.
 //!
 //! [`format`] renders instructions in the MASM-style syntax of Microsoft's
 //! `dumpbin /disasm`.
 //!
 //! [`Instruction::accesses`] says what an instruction reads and writes: each
-//! operand's [`Rw`], its implicit operands (`rdx` for `mul`, the stack for
+//! operand's [`Access`], its implicit operands (`rdx` for `mul`, the stack for
 //! `push`), and its [`Flags`]; [`Instruction::written_registers`] is the
-//! complete set of registers it may write, as a [`RegSet`]. The data comes
+//! complete set of registers it may write, as a [`RegisterSet`]. The data comes
 //! from `tables/access.rules` and is checked against Intel XED.
 
 #![no_std]
@@ -27,9 +27,11 @@ use turbonop_global_alloc as _;
 extern crate alloc;
 
 mod access;
+mod assignment;
 mod decode;
 pub mod format;
 mod instruction;
+mod isa;
 mod operand;
 mod register;
 #[allow(dead_code)]
@@ -38,7 +40,7 @@ mod spec;
 #[allow(clippy::all)]
 mod tables {
     use crate::spec::{AccessSpec, Entry, Imp, ImpKind, Loc, OpSpec, Size, Tuple, attr};
-    include!(concat!(env!("OUT_DIR"), "/tables.rs"));
+    include!("generated/tables.rs");
 
     impl Mnemonic {
         /// The mnemonic's name, in lowercase.
@@ -46,13 +48,17 @@ mod tables {
             MNEMONIC_NAMES[self as usize]
         }
     }
+
+    /// How many mnemonics there are.
+    pub(crate) const MNEMONIC_COUNT: usize = MNEMONIC_NAMES.len();
 }
 
-pub use access::{Access, Accesses, FlagAccess, Flags, RegSet, Rw};
+pub use access::{Access, FlagAccess, Flags, OperandAccess, OperandAccesses, RegisterSet};
 pub use decode::{DecodeError, MAX_LENGTH, Mode, decode};
-pub use instruction::{Encoding, Flow, Instruction, Rounding, prefix};
-pub use operand::{Immediate, MemSize, Memory, Operand};
-pub use register::{RegClass, Register};
+pub use instruction::{Encoding, Instruction, Rounding, prefix};
+pub use isa::{Syntax, X86};
+pub use operand::{Immediate, Memory, MemorySize, Operand, Relative};
+pub use register::{Register, RegisterClass};
 pub use tables::Mnemonic;
 
 /// The number of opcode table forms (for tests and table tools).

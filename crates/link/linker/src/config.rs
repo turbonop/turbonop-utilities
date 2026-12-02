@@ -41,14 +41,15 @@ impl Machine {
         })
     }
 
-    /// The COFF machine number.
-    pub fn number(self) -> u16 {
+    /// The COFF machine (ARM64's for ARM64X).
+    pub fn coff(self) -> turbonop_coff::Machine {
+        use turbonop_coff::Machine as M;
         match self {
-            Machine::X64 => 0x8664,
-            Machine::X86 => 0x14C,
-            Machine::Arm64 | Machine::Arm64X => 0xAA64,
-            Machine::Arm64Ec => 0xA641,
-            Machine::Arm => 0x1C4,
+            Machine::X64 => M::AMD64,
+            Machine::X86 => M::I386,
+            Machine::Arm64 | Machine::Arm64X => M::ARM64,
+            Machine::Arm64Ec => M::ARM64EC,
+            Machine::Arm => M::ARMNT,
         }
     }
 

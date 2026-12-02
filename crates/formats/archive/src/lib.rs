@@ -21,8 +21,64 @@
 //! Everything is read lazily and bounds-checked: a damaged archive yields
 //! fewer (or stranger) members, never a panic.
 //!
-//! [`write`] writes the Microsoft dialect as `lib.exe` and `llvm-lib` do,
-//! and [`symbols`] computes the symbols they index for each member.
+//! The dialects are peers, each a module: [`coff`] (Microsoft's, which
+//! `lib.exe` and `llvm-lib` write, and the symbols they index for each
+//! member, [`coff::symbols`]), [`gnu`] (and thin archives), [`bsd`], and
+//! [`darwin`] (BSD's, as Darwin's tools write it). [`unix`] is the GNU
+//! `ar` and `llvm-ar` way of writing any of them (and `llvm-ar`'s COFF
+//! one), with the symbols those tools index ([`unix::symbols`]). What
+//! every dialect's members have ([`Fields`], and the index's
+//! [`IndexSymbol`]s) is here, with the reader.
+//!
+//! The container (reading, laying out, and writing archives) knows no
+//! object format: it is given its members' bytes and the index's symbols.
+//! The index rules compute those symbols from the members through the
+//! common object view (`turbonop_object::ObjectView`), generic over it, so
+//! that a member read in place, or a model of it being edited
+//! (`turbonop_object_any::AnyModel`), is indexed alike; a member's bytes
+//! are read with `turbonop-object-any` (`AnyObject`), and COFF's import
+//! and LTCG objects, the Microsoft dialect's own kinds of member, with
+//! `turbonop-coff-object`. Both dialects' `Contents` make their index again
+//! from their members (`reindex`, `set_index`), after a member is
+//! replaced.
+//!
+//! # Evidence
+//!
+//! Covers reading every dialect (GNU, Microsoft, BSD, Darwin, thin),
+//! writing each as `lib.exe`, `llvm-lib`, GNU `ar`, and `llvm-ar` write it,
+//! and each tool's index computed from the members. Leaves out: reading
+//! the members themselves (the object crates' work, through the view),
+//! WebAssembly members in `llvm-ar`'s index (refused: "not modeled"), and
+//! LTCG objects' IL symbols in `lib.exe`'s (turbolib's).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - `lib.exe` and `dumpbin` (MSVC): `tests/tools.rs` (CI) reads testdata's
+//!   libraries as `lib /list` and `dumpbin /linkermember:2`, saved beside
+//!   them, say (`libraries_read_as_lib_and_dumpbin_say`,
+//!   `import_library_members_name_their_dll`); `tests/write.rs` (CI)
+//!   writes the libraries that `lib.exe` (with and without `/Brepro`) and
+//!   `llvm-lib` made back byte for byte, each with the index the tool that
+//!   made it computes (`every_library_writes_back_as_it_was`,
+//!   `reindexed_libraries_are_as_they_were`, and a test a fact).
+//! - GNU `ar` and `llvm-ar`: `tests/unix.rs` (CI) checks the claims of
+//!   docs/clean-room/ar-format.md (the bytes each tool writes and the
+//!   symbols it indexes, measured by tools/clean-room/ar's experiments), a
+//!   test per group of claims (`f1_f3_f15_f17_headers_names_and_order`
+//!   and on).
+//! - Every library the tools wrote: `examples/roundtrip.rs` and
+//!   `examples/roundtrip_unix.rs` (private: the LLVM corpora's, the
+//!   Windows SDK's and MSVC 14.52's 1,851 libraries, the clang build's 265
+//!   archives; see docs/turbolib.md) write each back byte for byte and
+//!   compute its index from the members; turbolib's comparisons with the
+//!   tools themselves are in TODO.md's step 7 (private).
+//! - The reader's and writers' parts: the unit tests (`src/tests.rs`,
+//!   `src/coff/tests.rs`, `src/coff/symbols/tests.rs`).
+//! - Damage: the `archive-write` fuzz target (archives read and written
+//!   again in each dialect, and built from a recipe and read back), and
+//!   `archive`, `coff-model`, `elf-model`, `macho-model`, and `object-view`
+//!   (which read archives' members), their fixed findings replayed by
+//!   apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 #![warn(missing_docs)]
@@ -32,9 +88,11 @@ use turbonop_global_alloc as _;
 
 extern crate alloc;
 
-pub mod symbols;
+pub mod bsd;
+pub mod coff;
+pub mod darwin;
+pub mod gnu;
 pub mod unix;
-pub mod write;
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
@@ -104,6 +162,109 @@ impl Member<'_> {
         let end = self.data_offset + self.data.len() as u64;
         end + (end & 1)
     }
+}
+
+/// A member header's date, owner, group, and mode fields: the text each
+/// holds, left-aligned and padded with spaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Fields {
+    date: [u8; 12],
+    uid: [u8; 6],
+    gid: [u8; 6],
+    mode: [u8; 8],
+}
+
+fn field<const N: usize>(text: &[u8]) -> Option<[u8; N]> {
+    if text.len() > N {
+        return None;
+    }
+    let mut f = [b' '; N];
+    f[..text.len()].copy_from_slice(text);
+    Some(f)
+}
+
+/// `n` in decimal (or, with `radix` 8, octal).
+pub(crate) fn number(n: u64, radix: u64) -> ([u8; 20], usize) {
+    let mut buf = [0u8; 20];
+    let mut at = buf.len();
+    let mut n = n;
+    loop {
+        at -= 1;
+        // (A digit is less than the radix, at most 10.)
+        buf[at] = b'0' + u8::try_from(n % radix).unwrap_or(0);
+        n /= radix;
+        if n == 0 {
+            break;
+        }
+    }
+    let len = buf.len() - at;
+    buf.copy_within(at.., 0);
+    (buf, len)
+}
+
+impl Fields {
+    /// Every field blank, as `llvm-lib` writes the long names' header.
+    pub const BLANK: Fields = Fields {
+        date: [b' '; 12],
+        uid: [b' '; 6],
+        gid: [b' '; 6],
+        mode: [b' '; 8],
+    };
+
+    /// The fields holding this text; `None` if one is too long for its
+    /// field (12, 6, 6, and 8 bytes).
+    pub fn new(date: &[u8], uid: &[u8], gid: &[u8], mode: &[u8]) -> Option<Self> {
+        Some(Self {
+            date: field(date)?,
+            uid: field(uid)?,
+            gid: field(gid)?,
+            mode: field(mode)?,
+        })
+    }
+
+    /// A date in seconds since 1970, blank owner and group, and a mode (in
+    /// octal), as `lib.exe` writes them.
+    pub fn dated(date: u64, mode: u32) -> Self {
+        let (d, dl) = number(date, 10);
+        let (m, ml) = number(u64::from(mode), 8);
+        // (20 digits don't fit a date's 12; such a date is cut.)
+        Self::new(&d[..dl.min(12)], b"", b"", &m[..ml.min(8)]).unwrap_or(Self::BLANK)
+    }
+
+    /// The fields a member read from an archive has (which the reader gives
+    /// trimmed of their padding).
+    pub fn of(member: &Member<'_>) -> Option<Self> {
+        Self::new(member.date, member.uid, member.gid, member.mode)
+    }
+
+    /// The date field's text, without its padding.
+    pub fn date(&self) -> &[u8] {
+        trim(&self.date)
+    }
+
+    /// The owner field's text.
+    pub fn uid(&self) -> &[u8] {
+        trim(&self.uid)
+    }
+
+    /// The group field's text.
+    pub fn gid(&self) -> &[u8] {
+        trim(&self.gid)
+    }
+
+    /// The mode field's text.
+    pub fn mode(&self) -> &[u8] {
+        trim(&self.mode)
+    }
+}
+
+/// One symbol of the index, and the member that defines it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct IndexSymbol<'a> {
+    /// The symbol's name.
+    pub name: Cow<'a, [u8]>,
+    /// Its member's position among the archive's members, from 0.
+    pub member: u32,
 }
 
 /// An archive.

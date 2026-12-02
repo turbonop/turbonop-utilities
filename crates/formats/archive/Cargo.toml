@@ -1,22 +1,25 @@
 [package]
 name = "turbonop-archive"
-description = "ar archives (.lib, .a): members, long names, and symbol tables, in their GNU, BSD, and Microsoft forms"
+description = "ar archives (.lib, .a): members, long names, and symbol tables, in their GNU, BSD, Darwin, and Microsoft dialects, written as lib.exe, llvm-lib, GNU ar, and llvm-ar write them, their indexes computed from the members' object views"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception"
 authors.workspace = true
 repository.workspace = true
 
 [dependencies]
 turbonop-core.workspace = true
-turbonop-elf.workspace = true
-turbonop-macho.workspace = true
-turbonop-pe.workspace = true
+turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
+turbonop-object.workspace = true
+turbonop-object-any.workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true
+turbonop-elf.workspace = true
 turbonop-elf-object.workspace = true
+turbonop-macho.workspace = true
 turbonop-mmap.workspace = true
 turbonop-par.workspace = true
 

@@ -25,6 +25,8 @@ pub fn reg_name(r: Reg, class: &str) -> String {
     match r.file {
         VS if n >= 32 && !VSX_CLASSES.contains(&class) => alloc::format!("{}", n - 32),
         VSP => alloc::format!("{}", 2 * n),
+        // (`ZERO`, r0 read as 0: written as r0 is.)
+        R if r.n == crate::ZERO => String::from("0"),
         _ if r.is_none() => String::new(),
         _ => alloc::format!("{n}"),
     }
@@ -57,7 +59,9 @@ fn operand(out: &mut String, i: &Instruction, k: usize) {
 /// A base register as LLVM writes it: `r0` as 0 (which it reads as).
 fn base(out: &mut String, i: &Instruction, k: usize) {
     match i.operands().get(k) {
-        Some(Operand::Reg(r)) if r.file == files::R && r.n == 0 => out.push('0'),
+        Some(Operand::Reg(r)) if r.file == files::R && (r.n == 0 || r.n == crate::ZERO) => {
+            out.push('0');
+        }
         _ => operand(out, i, k),
     }
 }
@@ -144,7 +148,7 @@ fn by_hand(out: &mut String, i: &Instruction, features: &Features) -> bool {
                 out.push('t');
             }
             out.push(' ');
-            let booke = features.contains("booke");
+            let booke = features.has(crate::feature_ids::BOOKE);
             if booke && th != 0 && th != 16 {
                 let _ = write!(out, "{th}, ");
             }

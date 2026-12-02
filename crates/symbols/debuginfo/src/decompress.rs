@@ -9,9 +9,10 @@
 //! Also xz ([`xz`]), for ELF's MiniDebugInfo (`.gnu_debugdata`): the
 //! container is read here, its LZMA2 data by `lzma-rust2`.
 
-use turbonop_elf::consts::{ELFCOMPRESS_ZLIB, ELFCOMPRESS_ZSTD, SHF_COMPRESSED};
-use turbonop_elf::{ElfFile, Section};
-use turbonop_pe::PeFile;
+use turbonop_coff_object::ObjectFile;
+use turbonop_core::{leb128, u32_le_at};
+use turbonop_elf::{CompressionType, Machine, SectionType, section_flags};
+use turbonop_elf::{Elf, Section};
 
 /// A debug section: its name without its prefix (`info` for
 /// `.debug_info`), its contents (decompressed if they were compressed),
@@ -74,15 +75,11 @@ pub fn xz(data: &[u8], limit: u64) -> Option<Vec<u8>> {
 
 const XZ_MAGIC: &[u8; 6] = b"\xFD7zXZ\0";
 
-fn le32(b: &[u8]) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(..4)?.try_into().ok()?))
-}
-
 /// One xz stream's blocks into `out`; what follows its footer.
 fn xz_stream<'d>(data: &'d [u8], limit: u64, out: &mut Vec<u8>) -> Option<&'d [u8]> {
-    use crate::dwarf_backend::crc32;
+    use turbonop_core::crc32::checksum as crc32;
     let header = data.get(..12)?;
-    if &header[..6] != XZ_MAGIC || header[6] != 0 || le32(&header[8..])? != crc32(&header[6..8]) {
+    if &header[..6] != XZ_MAGIC || header[6] != 0 || u32_le_at(header, 8)? != crc32(&header[6..8]) {
         return None;
     }
     let check = header[7] & 0x0F;
@@ -106,7 +103,7 @@ fn xz_stream<'d>(data: &'d [u8], limit: u64, out: &mut Vec<u8>) -> Option<&'d [u
         let header_size = (usize::from(size_byte) + 1) * 4;
         let bh = data.get(at..at + header_size)?;
         let (body, crc) = bh.split_at(header_size - 4);
-        if le32(crc)? != crc32(body) {
+        if u32_le_at(crc, 0)? != crc32(body) {
             return None;
         }
         let flags = body[1];
@@ -182,18 +179,18 @@ fn xz_stream<'d>(data: &'d [u8], limit: u64, out: &mut Vec<u8>) -> Option<&'d [u
         }
         p += 1;
     }
-    if le32(data.get(p..)?)? != crc32(&data[index_start..p]) {
+    if u32_le_at(data, p)? != crc32(&data[index_start..p]) {
         return None;
     }
     p += 4;
     let footer = data.get(p..p + 12)?;
     if &footer[10..12] != b"YZ"
         || footer[8..10] != header[6..8]
-        || le32(footer)? != crc32(&footer[4..10])
+        || u32_le_at(footer, 0)? != crc32(&footer[4..10])
     {
         return None;
     }
-    let backward = (u64::from(le32(&footer[4..])?) + 1) * 4;
+    let backward = (u64::from(u32_le_at(footer, 4)?) + 1) * 4;
     if backward != (p - index_start) as u64 {
         return None;
     }
@@ -203,16 +200,10 @@ fn xz_stream<'d>(data: &'d [u8], limit: u64, out: &mut Vec<u8>) -> Option<&'d [u
 /// An xz multibyte integer at `*p` (at most nine bytes, in its shortest
 /// form).
 fn varint(data: &[u8], p: &mut usize) -> Option<u64> {
-    let mut v = 0u64;
-    for i in 0..9 {
-        let b = *data.get(*p)?;
-        *p += 1;
-        v |= u64::from(b & 0x7F) << (7 * i);
-        if b & 0x80 == 0 {
-            return (i == 0 || b != 0).then_some(v);
-        }
-    }
-    None
+    let start = *p;
+    let v = leb128::read_unsigned_bounded(data, p, 9).ok()?;
+    // (A last byte of 0 after others is a longer form than needed.)
+    (*p - start == 1 || data[*p - 1] != 0).then_some(v)
 }
 
 /// LZMA2's dictionary size from its property byte (at most [`MAX_DICT`]).
@@ -294,21 +285,23 @@ pub fn debug_name<'a>(name: &'a [u8], plain: &[u8], gnu: &[u8]) -> Option<(&'a [
 /// its name (prefix stripped), contents, and, if the contents are the
 /// file's own bytes, where they start in the input (`file_offset` plus
 /// the section's offset).
-pub fn elf_dwarf_sections<'d>(
-    elf: &ElfFile<'d>,
-    file_offset: Option<u64>,
-) -> Vec<DebugSection<'d>> {
+pub fn elf_dwarf_sections<'d>(elf: &Elf<'d>, file_offset: Option<u64>) -> Vec<DebugSection<'d>> {
     let mut out = Vec::new();
+    // (An object's, to relocate its sections: made once.)
+    let object = elf
+        .is_object()
+        .then(|| turbonop_elf_object::ObjectFile::new(elf.clone()).ok())
+        .flatten();
     for sec in elf.sections() {
         let Some((name, gnu)) = debug_name(sec.name, b".debug_", b".zdebug_") else {
             continue;
         };
-        let data = elf.section_data(&sec);
+        let data = elf.section_data(sec);
         let mut section: DebugSection<'d> = if gnu {
             let Some(d) = gnu_zdebug(data) else { continue };
             (name, d.into(), None)
-        } else if sec.flags & SHF_COMPRESSED != 0 {
-            let Some(d) = elf_compressed(elf, &sec, data) else {
+        } else if sec.flags & section_flags::COMPRESSED != 0 {
+            let Some(d) = elf_compressed(elf, sec, data) else {
                 continue;
             };
             (name, d.into(), None)
@@ -318,14 +311,14 @@ pub fn elf_dwarf_sections<'d>(
         // An object's: with its relocations applied, as a linker would
         // (its string offsets and addresses are their addends, in RELA
         // objects).
-        if elf.is_object()
-            && elf.sections().any(|r| {
+        if let Some(object) = &object
+            && elf.sections().iter().any(|r| {
                 matches!(
                     r.kind,
-                    turbonop_elf::consts::SHT_REL | turbonop_elf::consts::SHT_RELA
+                    turbonop_elf::SectionType::REL | turbonop_elf::SectionType::RELA
                 ) && r.info as usize == sec.index
             })
-            && relocate(elf, sec.index, section.1.to_mut())
+            && relocate(object, sec.index, section.1.to_mut())
         {
             section.2 = None;
         }
@@ -338,45 +331,40 @@ pub fn elf_dwarf_sections<'d>(
 /// absolute value (an address, an offset into another section: its
 /// symbol's value and the addend) to `data`, its contents. Whether any
 /// were.
-fn relocate(elf: &ElfFile<'_>, index: usize, data: &mut [u8]) -> bool {
-    use turbonop_elf::consts::{EM_386, EM_AARCH64, EM_ARM, EM_PPC64, EM_RISCV, EM_X86_64};
-    use turbonop_elf::consts::{SHT_REL, SHT_RELA};
+fn relocate(object: &turbonop_elf_object::ObjectFile<'_>, index: usize, data: &mut [u8]) -> bool {
+    use turbonop_elf::relocation::{aarch64::*, arm::*, i386::*, ppc64::*, riscv::*, x86_64::*};
+    let elf = object.elf();
     let machine = elf.header().machine;
     // The width an absolute relocation writes, by machine and type.
     let width = |kind: u32| -> Option<usize> {
         Some(match (machine, kind) {
-            // R_X86_64_64, _DTPOFF64; R_X86_64_32, _32S, _DTPOFF32.
-            (EM_X86_64, 1 | 17) => 8,
-            (EM_X86_64, 10 | 11 | 21) => 4,
-            // R_AARCH64_ABS64, _ABS32.
-            (EM_AARCH64, 257) => 8,
-            (EM_AARCH64, 258) => 4,
-            // R_386_32, R_386_TLS_LDO_32; R_ARM_ABS32, R_ARM_TLS_LDO32.
-            (EM_386, 1 | 32) | (EM_ARM, 2 | 106) => 4,
-            // R_RISCV_32, _64.
-            (EM_RISCV, 1) => 4,
-            (EM_RISCV, 2) => 8,
-            // R_PPC64_ADDR32, _ADDR64.
-            (EM_PPC64, 1) => 4,
-            (EM_PPC64, 38) => 8,
+            (Machine::X86_64, R_X86_64_64 | R_X86_64_DTPOFF64) => 8,
+            (Machine::X86_64, R_X86_64_32 | R_X86_64_32S | R_X86_64_DTPOFF32) => 4,
+            (Machine::AARCH64, R_AARCH64_ABS64) => 8,
+            (Machine::AARCH64, R_AARCH64_ABS32) => 4,
+            (Machine::I386, R_386_32 | R_386_TLS_LDO_32)
+            | (Machine::ARM, R_ARM_ABS32 | R_ARM_TLS_LDO32) => 4,
+            (Machine::RISCV, R_RISCV_32) => 4,
+            (Machine::RISCV, R_RISCV_64) => 8,
+            (Machine::PPC64, R_PPC64_ADDR32) => 4,
+            (Machine::PPC64, R_PPC64_ADDR64) => 8,
             _ => return None,
         })
     };
     let big = elf.endian() == turbonop_core::Endian::Big;
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     // (Where a linker would lay the sections out: so the object's
     // addresses don't overlap, as its image's sections don't.)
-    let addresses = elf.section_addresses();
+    let addresses = object.section_addresses();
     let mut any = false;
-    for rel in sections
-        .iter()
-        .filter(|s| matches!(s.kind, SHT_REL | SHT_RELA) && s.info as usize == index)
-    {
+    for rel in sections.iter().filter(|s| {
+        matches!(s.kind, SectionType::REL | SectionType::RELA) && s.info as usize == index
+    }) {
         let symbols = sections
             .get(rel.link as usize)
-            .map(|t| elf.symbols(t))
+            .map(|t| elf.symbols_in(t))
             .unwrap_or_default();
-        for r in elf.relocations(rel) {
+        for r in elf.relocations_in(rel) {
             let Some(w) = width(r.kind) else { continue };
             let (Ok(at), Some(sym)) = (usize::try_from(r.offset), symbols.get(r.symbol as usize))
             else {
@@ -394,7 +382,7 @@ fn relocate(elf: &ElfFile<'_>, index: usize, data: &mut [u8]) -> bool {
             };
             // (REL: the addend is the bytes it patches.)
             let addend = r.addend.map_or_else(|| read(place), i64::cast_unsigned);
-            let value = elf.symbol_address(sym, &addresses).wrapping_add(addend);
+            let value = object.symbol_address(sym, &addresses).wrapping_add(addend);
             let bytes = if big {
                 value.to_be_bytes()
             } else {
@@ -412,41 +400,43 @@ fn relocate(elf: &ElfFile<'_>, index: usize, data: &mut [u8]) -> bool {
 /// Applies the relocations of a COFF object's section `index` (0-based)
 /// that write an absolute value to `data`, its contents: an address
 /// (`ADDR64`, `ADDR32`, `ADDR32NB`: its symbol's, as the object's sections
-/// are laid out, see [`PeFile::section_addresses`]), an offset in a
-/// section (`SECREL`), or a section's number (`SECTION`); each address
-/// and offset plus the bytes it patches (COFF's addend). Whether any were.
-pub fn coff_relocate(pe: &PeFile<'_>, index: usize, data: &mut [u8]) -> bool {
-    use turbonop_pe::consts::machine as m;
+/// are laid out, `addresses`: see [`ObjectFile::section_addresses`]), an
+/// offset in a section (`SECREL`), or a section's number (`SECTION`); each
+/// address and offset plus the bytes it patches (COFF's addend). Whether
+/// any were.
+pub fn coff_relocate(
+    pe: &ObjectFile<'_>,
+    addresses: &[u64],
+    index: usize,
+    data: &mut [u8],
+) -> bool {
+    use turbonop_coff::relocation::{Types, amd64, arm, arm64, i386};
     #[derive(Clone, Copy)]
     enum Write {
         Address(usize),
         SectionOffset,
         Section,
     }
-    let machine = pe.machine();
+    let Some(types) = Types::of(pe.machine()) else {
+        return false;
+    };
     let write = |kind: u16| -> Option<Write> {
-        Some(match (machine, kind) {
-            (m::AMD64, 1) | (m::ARM64 | m::ARM64EC | m::ARM64X, 0x0E) => Write::Address(8),
-            (m::AMD64, 2 | 3)
-            | (m::I386, 6 | 7)
-            | (m::ARM64 | m::ARM64EC | m::ARM64X | m::ARM | m::ARMNT | m::THUMB, 1 | 2) => {
-                Write::Address(4)
-            }
-            (m::AMD64 | m::I386, 0x0B)
-            | (m::ARM64 | m::ARM64EC | m::ARM64X, 0x08)
-            | (m::ARM | m::ARMNT | m::THUMB, 0x0F) => Write::SectionOffset,
-            (m::AMD64 | m::I386, 0x0A)
-            | (m::ARM64 | m::ARM64EC | m::ARM64X, 0x0D)
-            | (m::ARM | m::ARMNT | m::THUMB, 0x0E) => Write::Section,
+        Some(match (types, kind) {
+            (Types::Amd64, amd64::ADDR64) | (Types::Arm64, arm64::ADDR64) => Write::Address(8),
+            (Types::Amd64, amd64::ADDR32 | amd64::ADDR32NB)
+            | (Types::I386, i386::DIR32 | i386::DIR32NB)
+            | (Types::Arm64, arm64::ADDR32 | arm64::ADDR32NB)
+            | (Types::Arm, arm::ADDR32 | arm::ADDR32NB) => Write::Address(4),
+            _ if kind == types.secrel() => Write::SectionOffset,
+            _ if kind == types.section() => Write::Section,
             _ => return None,
         })
     };
     let (Some(header), Ok(Some(symbols))) = (pe.sections().get(index), pe.symbols()) else {
         return false;
     };
-    let addresses = pe.section_addresses();
     let mut any = false;
-    for r in pe.section_relocations(header) {
+    for r in pe.relocations(header) {
         let Some(w) = write(r.kind.get()) else {
             continue;
         };
@@ -486,12 +476,12 @@ pub fn coff_relocate(pe: &PeFile<'_>, index: usize, data: &mut [u8]) -> bool {
     any
 }
 
-fn elf_compressed(elf: &ElfFile<'_>, sec: &Section<'_>, data: &[u8]) -> Option<Vec<u8>> {
+fn elf_compressed(elf: &Elf<'_>, sec: &Section<'_>, data: &[u8]) -> Option<Vec<u8>> {
     let c = elf.compression(sec)?;
     let body = data.get(usize::try_from(c.data_offset).ok()?..)?;
     match c.kind {
-        ELFCOMPRESS_ZLIB => zlib(body, c.size),
-        ELFCOMPRESS_ZSTD => zstd(body, c.size),
+        CompressionType::ZLIB => zlib(body, c.size),
+        CompressionType::ZSTD => zstd(body, c.size),
         _ => None,
     }
 }

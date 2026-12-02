@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use serde_json::{Value, json};
 use turbonop_debuginfo::{DebugInfo, Frame, Locator};
-use turbonop_image::{Image, ImageSymbol};
+use turbonop_image::{AnyImage, ImageSymbol, ImageView};
 use turbonop_mmap::Mmap;
 
 pub const USAGE: &str = "\
@@ -46,9 +46,9 @@ options:
                    it names)
   -json            each address and its frames as JSON";
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     match parse(args) {
-        Ok(o) => symbolize(&o),
+        Ok(o) => symbolize(&o, slice),
         Err(e) => {
             ereport!("hexcavator symbolize: {e}\n\n{USAGE}");
             ExitCode::from(2)
@@ -158,7 +158,7 @@ impl Opened {
 struct Module<'a> {
     /// Its file name.
     name: String,
-    image: Image<'a>,
+    image: AnyImage<'a>,
     /// Its extent in memory (as its tools have addresses), if it has one.
     extent: Option<(u64, u64)>,
     /// Where it was loaded.
@@ -211,37 +211,41 @@ enum Address {
     Loaded(u64),
 }
 
-fn symbolize(o: &Options) -> ExitCode {
-    let done = with_modules(o, |modules, demangler| {
-        if !o.addresses.is_empty() {
-            return addresses(o, modules, demangler);
-        }
-        // Text: from a file, or standard input (not a server's: it is its
-        // requests).
-        let mut out = io::BufWriter::new(crate::out::stdout());
-        let result = match &o.input {
-            Some(path) => match std::fs::File::open(path) {
-                Ok(f) => filter(io::BufReader::new(f), &mut out, modules, o.ret, demangler),
-                Err(e) => {
-                    ereport!("hexcavator symbolize: {path}: {e}");
-                    return ExitCode::FAILURE;
+fn symbolize(o: &Options, slice: turbonop_macho::SliceChoice) -> ExitCode {
+    let done = with_modules(
+        o,
+        |modules, demangler| {
+            if !o.addresses.is_empty() {
+                return addresses(o, modules, demangler);
+            }
+            // Text: from a file, or standard input (not a server's: it is its
+            // requests).
+            let mut out = io::BufWriter::new(crate::out::stdout());
+            let result = match &o.input {
+                Some(path) => match std::fs::File::open(path) {
+                    Ok(f) => filter(io::BufReader::new(f), &mut out, modules, o.ret, demangler),
+                    Err(e) => {
+                        ereport!("hexcavator symbolize: {path}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                },
+                None if crate::out::capturing() => {
+                    ereport!("hexcavator symbolize: no addresses or -input given");
+                    return ExitCode::from(2);
                 }
-            },
-            None if crate::out::capturing() => {
-                ereport!("hexcavator symbolize: no addresses or -input given");
-                return ExitCode::from(2);
+                None => filter(io::stdin().lock(), &mut out, modules, o.ret, demangler),
+            };
+            match result.and_then(|()| out.flush()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+                Err(e) => {
+                    ereport!("hexcavator symbolize: {e}");
+                    ExitCode::FAILURE
+                }
             }
-            None => filter(io::stdin().lock(), &mut out, modules, o.ret, demangler),
-        };
-        match result.and_then(|()| out.flush()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-            Err(e) => {
-                ereport!("hexcavator symbolize: {e}");
-                ExitCode::FAILURE
-            }
-        }
-    });
+        },
+        slice,
+    );
     done.unwrap_or_else(|e| {
         ereport!("hexcavator symbolize: {e}");
         ExitCode::FAILURE
@@ -251,7 +255,11 @@ fn symbolize(o: &Options) -> ExitCode {
 /// `text` (a log, a stack trace) with where each address in it is added
 /// after it, in the images `images` (paths, each `path@base` if loaded at
 /// a base): what `hexcavator symbolize` without addresses writes.
-pub(crate) fn annotate_text(images: &[String], text: &str) -> Result<String, String> {
+pub(crate) fn annotate_text(
+    images: &[String],
+    text: &str,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<String, String> {
     let o = Options {
         images: images
             .iter()
@@ -267,12 +275,16 @@ pub(crate) fn annotate_text(images: &[String], text: &str) -> Result<String, Str
     if o.images.is_empty() {
         return Err("no image given".into());
     }
-    with_modules(&o, |modules, demangler| {
-        let mut out = Vec::new();
-        filter(io::Cursor::new(text), &mut out, modules, false, demangler)
-            .map_err(|e| e.to_string())?;
-        String::from_utf8(out).map_err(|e| e.to_string())
-    })?
+    with_modules(
+        &o,
+        |modules, demangler| {
+            let mut out = Vec::new();
+            filter(io::Cursor::new(text), &mut out, modules, false, demangler)
+                .map_err(|e| e.to_string())?;
+            String::from_utf8(out).map_err(|e| e.to_string())
+        },
+        slice,
+    )?
 }
 
 /// Opens the images `o` names (each with its debug information, if it is
@@ -280,11 +292,12 @@ pub(crate) fn annotate_text(images: &[String], text: &str) -> Result<String, Str
 fn with_modules<R>(
     o: &Options,
     f: impl FnOnce(&mut [Module<'_>], &mut Demangler) -> R,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<R, String> {
     let mut opened = Vec::with_capacity(o.images.len());
     for (i, (path, _)) in o.images.iter().enumerate() {
         let pdb = o.pdb.as_deref().filter(|_| i == 0).map(Path::new);
-        match turbonop_program::Opened::open(Path::new(path), pdb) {
+        match turbonop_program::Opened::open_with(Path::new(path), pdb, slice) {
             Ok(x) => opened.push(Opened::Debug(x)),
             Err(e) if pdb.is_some() => return Err(e.to_string()),
             Err(_) => match Mmap::open(path) {
@@ -302,7 +315,7 @@ fn with_modules<R>(
         .collect();
     let mut modules = Vec::with_capacity(opened.len());
     for ((x, d), (path, base)) in opened.iter().zip(&debug).zip(&o.images) {
-        let image = Image::parse(x.data()).map_err(|e| format!("{path}: {e}"))?;
+        let image = AnyImage::parse_with(x.data(), slice).map_err(|e| format!("{path}: {e}"))?;
         let name = Path::new(path)
             .file_name()
             .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
@@ -355,7 +368,7 @@ fn frames_at(m: &mut Module<'_>, at: Address, ret: bool, demangler: &mut Demangl
         .as_mut()
         .map(|l| l.frames(look))
         .unwrap_or_default();
-    if frames.is_empty() && !(m.locator.is_some() && m.image.pe().is_some()) {
+    if frames.is_empty() && !(m.locator.is_some() && m.image.coff().is_some()) {
         frames.extend(image_symbol(m, look));
     }
     frames
@@ -364,7 +377,7 @@ fn frames_at(m: &mut Module<'_>, at: Address, ret: bool, demangler: &mut Demangl
             let name = if f.function.is_empty() {
                 "??".to_string()
             } else if f.decorated {
-                demangler.name(&f.function, m.image.macho().is_some())
+                demangler.name(&f.function, m.image.symbol_prefix())
             } else {
                 f.function.clone()
             };
@@ -409,27 +422,27 @@ impl Shown {
 fn image_symbol(m: &mut Module<'_>, addr: u64) -> Option<Frame> {
     let image = &m.image;
     let symbols = m.symbols.get_or_insert_with(|| image.symbols());
-    let i = symbols.partition_point(|s| s.addr <= addr);
+    let i = symbols.partition_point(|s| s.address <= addr);
     let s = symbols.get(i.checked_sub(1)?)?;
     let within = match s.size {
-        Some(n) => addr - s.addr < n,
+        Some(n) => addr - s.address < n,
         None => {
             let sections = image.sections();
             let section = |a: u64| {
                 sections
                     .iter()
-                    .position(|x| x.vm_size > 0 && a >= x.addr && a - x.addr < x.vm_size)
+                    .position(|x| x.vm_size > 0 && a >= x.address && a - x.address < x.vm_size)
             };
-            let next = symbols.get(i).map(|n| n.addr);
+            let next = symbols.get(i).map(|n| n.address);
             section(addr).is_some()
-                && section(addr) == section(s.addr)
+                && section(addr) == section(s.address)
                 && next.is_none_or(|n| addr < n)
         }
     };
     within.then(|| Frame {
         function: String::from_utf8_lossy(s.name).into_owned(),
         decorated: true,
-        start: Some(s.addr),
+        start: Some(s.address),
         ..Frame::default()
     })
 }
@@ -440,10 +453,11 @@ struct Demangler(turbonop_demangle::Demangler);
 
 impl Demangler {
     /// `name` demangled: a Microsoft C++ name's qualified name, another's
-    /// in full; a C name as is (a Mach-O one without its leading `_`).
-    fn name(&mut self, name: &str, macho: bool) -> String {
+    /// in full; a C name as is, without `c_prefix` (its image's
+    /// `symbol_prefix`: a Mach-O one's leading `_`).
+    fn name(&mut self, name: &str, c_prefix: &str) -> String {
         self.0
-            .source_name(name, turbonop_demangle::msvc::flags::NAME_ONLY, macho)
+            .source_name(name, turbonop_demangle::msvc::flags::NAME_ONLY, c_prefix)
     }
 }
 

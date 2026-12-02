@@ -95,7 +95,7 @@ fn same_model(a: &Object<'_>, b: &Object<'_>) -> Result<(), String> {
                     return Err(format!("section {i}'s symbols"));
                 }
             }
-            (Data::Bytes(_), Data::Bytes(_)) if x.kind == 3 => {}
+            (Data::Bytes(_), Data::Bytes(_)) if x.kind == turbonop_elf::SectionType::STRTAB => {}
             (p, q) if p != q => return Err(format!("section {i}'s contents")),
             _ => {}
         }
@@ -134,7 +134,7 @@ fn check_object(name: &str, data: &[u8], relayout: bool, r: &mut Report) {
     }
     if relayout {
         let mut fresh = o.clone();
-        fresh.relayout();
+        fresh.forget_layout();
         match fresh.write() {
             Ok(out) => match Object::parse(&out) {
                 Ok(back) => match same_model(&o, &back) {

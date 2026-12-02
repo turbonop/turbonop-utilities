@@ -5,7 +5,7 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
-use turbonop_verify::library::{self, Fold, Pull};
+use turbonop_verify::{Depth, Fold, Options, Pull};
 
 const VERIFY_USAGE: &str = "\
 usage: turbolib verify [options] <original library> <rewritten library>
@@ -34,6 +34,25 @@ options:
   --locals=copy, --locals=merge
                    by content, and local COMDATs may be copied into any
                    number of synthesized members
+  --check=full     compare COMDATs and sections by their whole contents
+                   (bytes and relocations; the default)
+  --check=links    compare them by their shape alone (each section's name,
+                   characteristics, size, and recorded checksum): the
+                   names defined, referred to, indexed, and loaded are
+                   checked as in full, but not that a moved COMDAT is
+                   identical to the copy kept, nor that what each member
+                   keeps is unchanged byte for byte (COFF libraries only;
+                   with --locals=copy or merge, the check is full)
+  --pch=<path>     a PCH object outside the library, or a library of them,
+                   that folding was given (pch=): with --check=full, the
+                   members whose types changed are read through their PCH
+                   objects, and those outside the library are among these
+                   (repeatable; COFF libraries only)
+  --sections=<pattern>:<kind>[,...]
+                   the sections folding was told of (sections=): COFF
+                   members' sections declared initializers are side
+                   effects, as .CRT$X*'s are, and COMDATs holding them,
+                   or sections neither known nor declared, must not move
   -j N             use N threads (1: no threads but this one)
   --examples=N     list N examples of each failure (0: all; default 5)
   --stats          say how long it took
@@ -70,15 +89,31 @@ options:
 /// The options both commands share, and the paths given.
 struct Common {
     stats: bool,
-    options: library::Options,
+    /// The options, but the sections declared (see [`Common::options`]).
+    options: Options<'static>,
+    sections: Vec<turbonop_fold::SectionDeclaration>,
     paths: Vec<String>,
+    /// `--pch=<path>` (verify's).
+    pch: Vec<String>,
+}
+
+impl Common {
+    /// The check's options.
+    fn options(&self) -> Options<'_> {
+        Options {
+            sections: turbonop_fold::Sections::new(&self.sections),
+            ..self.options
+        }
+    }
 }
 
 fn parse(args: &[String], pull: bool) -> Result<Common, String> {
     let mut c = Common {
         stats: false,
-        options: library::Options::default(),
+        options: Options::default(),
+        sections: Vec::new(),
         paths: Vec::new(),
+        pch: Vec::new(),
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -105,6 +140,16 @@ fn parse(args: &[String], pull: bool) -> Result<Common, String> {
             "--fold=select-any" if pull => c.options.fold = Fold::SelectAny,
             "--locals=keep" if pull => c.options.locals = false,
             "--locals=copy" | "--locals=merge" if pull => c.options.locals = true,
+            "--check=full" if pull => c.options.depth = Depth::Full,
+            "--check=links" if pull => c.options.depth = Depth::Links,
+            s if pull && s.starts_with("--pch=") && s.len() > "--pch=".len() => {
+                c.pch.push(s["--pch=".len()..].to_string());
+            }
+            s if pull && s.starts_with("--sections=") => {
+                let text = &s["--sections=".len()..];
+                c.sections
+                    .extend(turbonop_fold::sections::parse(text).map_err(|e| format!("{s}: {e}"))?);
+            }
             "-j" => threads(it.next().ok_or("-j needs a number")?)?,
             s if s.starts_with("-j") && s.len() > 2 => threads(&s[2..])?,
             s if s.starts_with('-') => return Err(format!("{s}: unknown option")),
@@ -136,13 +181,26 @@ pub fn verify(args: &[String]) -> ExitCode {
     let run = || -> Result<turbonop_verify::report::Report, String> {
         let a = map(&c.paths[0])?;
         let b = map(&c.paths[1])?;
+        let coff_only = || {
+            (c.options.depth == Depth::Links)
+                .then_some(Err("--check=links: COFF libraries only".to_string()))
+        };
         if turbonop_verify::elf::library::is_elf_archive(&a) {
-            return turbonop_verify::elf::library::verify(&a, &b, &c.options);
+            if let Some(e) = coff_only() {
+                return e;
+            }
+            return turbonop_verify::elf::library::verify(&a, &b, &c.options());
         }
-        if turbonop_verify::macho::is_macho_archive(&a) {
-            return turbonop_verify::macho::verify(&a, &b, &c.options);
+        if turbonop_verify::macho::library::is_macho_archive(&a) {
+            if let Some(e) = coff_only() {
+                return e;
+            }
+            return turbonop_verify::macho::library::verify(&a, &b, &c.options());
         }
-        library::verify(&a, &b, &c.options)
+        let pchs: Vec<turbonop_mmap::Mmap> =
+            c.pch.iter().map(|p| map(p)).collect::<Result<_, _>>()?;
+        let pchs: Vec<&[u8]> = pchs.iter().map(|m| &m[..]).collect();
+        turbonop_verify::coff::library::verify_with(&a, &b, &c.options(), &pchs)
     };
     finish(run(), c.stats, start)
 }
@@ -168,7 +226,7 @@ pub fn compare_images(args: &[String]) -> ExitCode {
         if files.len() == 2
             && files
                 .iter()
-                .all(|f| turbonop_verify::macho_image::is_macho_image(f))
+                .all(|f| turbonop_verify::macho::image::is_macho_image(f))
         {
             // Each image's dSYM, where dsymutil puts it.
             let dsym = |p: &str| -> Option<turbonop_mmap::Mmap> {
@@ -183,7 +241,7 @@ pub fn compare_images(args: &[String]) -> ExitCode {
                 (Some(x), Some(y)) => Some((&x[..], &y[..])),
                 _ => None,
             };
-            return turbonop_verify::macho_image::compare(&files[0], &files[1], dsyms);
+            return turbonop_verify::macho::image::compare(&files[0], &files[1], dsyms);
         }
         if files.len() == 2 {
             if !files.iter().all(|f| turbonop_verify::elf::is_elf(f)) {
@@ -191,12 +249,12 @@ pub fn compare_images(args: &[String]) -> ExitCode {
             }
             return turbonop_verify::elf::compare(&files[0], &files[1]);
         }
-        turbonop_verify::image::compare(
-            turbonop_verify::image::Program {
+        turbonop_verify::coff::image::compare(
+            turbonop_verify::coff::image::Program {
                 image: &files[0],
                 pdb: &files[1],
             },
-            turbonop_verify::image::Program {
+            turbonop_verify::coff::image::Program {
                 image: &files[2],
                 pdb: &files[3],
             },
@@ -230,5 +288,27 @@ fn finish(
             eprintln!("turbolib: {e}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(w: &[&str]) -> Vec<String> {
+        w.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn check_depths() {
+        let c = parse(&words(&["a.lib", "b.lib"]), true).unwrap();
+        assert_eq!(c.options.depth, Depth::Full);
+        let c = parse(&words(&["--check=links", "a.lib", "b.lib"]), true).unwrap();
+        assert_eq!(c.options.depth, Depth::Links);
+        let c = parse(&words(&["--check=links", "--check=full", "a", "b"]), true).unwrap();
+        assert_eq!(c.options.depth, Depth::Full);
+        assert!(parse(&words(&["--check=names", "a", "b"]), true).is_err());
+        // compare-images takes no --check.
+        assert!(parse(&words(&["--check=links", "a", "b"]), false).is_err());
     }
 }

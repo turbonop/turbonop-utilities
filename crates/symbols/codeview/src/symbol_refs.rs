@@ -607,4 +607,5 @@ pub fn refs(
 }
 
 #[cfg(test)]
+#[path = "symbol_refs_tests.rs"]
 mod tests;

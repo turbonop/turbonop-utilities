@@ -16,6 +16,8 @@
 //! ways) only make a synthesized member carry a definition it could have
 //! left out.
 
+use turbonop_core::{leb128, u16_le_at, u32_le_at};
+
 use crate::hash::H128;
 
 /// The key of the unit (the root of every chain).
@@ -46,17 +48,14 @@ pub(crate) fn of(
 /// `comp_dir`. `None` if the header doesn't read, or is DWARF 5's.
 pub(crate) fn files(line: &[u8], off: u64, comp_dir: &[u8]) -> Option<Vec<u128>> {
     let mut at = usize::try_from(off).ok()?;
-    let u32_at = |at: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(line.get(at..at + 4)?.try_into().ok()?))
-    };
-    let len = u32_at(at)? as usize;
+    let len = u32_le_at(line, at)? as usize;
     if len >= 0xFFFF_FFF0 {
         return None;
     }
     let end = at.checked_add(4)?.checked_add(len)?;
     let b = line.get(..end)?;
     at += 4;
-    let version = u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?);
+    let version = u16_le_at(b, at)?;
     if !(2..=4).contains(&version) {
         return None;
     }
@@ -74,21 +73,7 @@ pub(crate) fn files(line: &[u8], off: u64, comp_dir: &[u8]) -> Option<Vec<u128>>
         *at += z + 1;
         Some(&rest[..z])
     };
-    let uleb = |at: &mut usize| -> Option<u64> {
-        let mut v = 0u64;
-        let mut shift = 0;
-        loop {
-            let c = *b.get(*at)?;
-            *at += 1;
-            if shift < 64 {
-                v |= u64::from(c & 0x7F) << shift;
-            }
-            if c & 0x80 == 0 {
-                return Some(v);
-            }
-            shift += 7;
-        }
-    };
+    let uleb = |at: &mut usize| leb128::read_unsigned(b, at).ok();
     let mut dirs: Vec<&[u8]> = vec![comp_dir];
     loop {
         let d = cstr(&mut at)?;

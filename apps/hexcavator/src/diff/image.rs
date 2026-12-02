@@ -1,6 +1,7 @@
 //! Comparing two PE images (see `diff`'s module documentation).
 
-use turbonop_pe::{PeFile, consts::machine};
+use turbonop_coff::Machine;
+use turbonop_pe_image::ImageFile;
 
 use super::symbols::{self, Names};
 use super::{Options, Part, Report};
@@ -8,7 +9,7 @@ use super::{Options, Part, Report};
 /// An image read for comparing.
 pub(super) struct Side<'d> {
     data: &'d [u8],
-    pub(super) pe: PeFile<'d>,
+    pub(super) pe: ImageFile<'d>,
     /// The names both images have (to describe addresses alike).
     names: Names,
     /// Every name this image has.
@@ -33,11 +34,10 @@ impl<'d> Side<'d> {
         path: &std::path::Path,
         debug: Option<&std::path::Path>,
         map: Option<&std::path::Path>,
+        slice: turbonop_macho::SliceChoice,
     ) -> Result<Side<'d>, String> {
-        let pe = PeFile::parse_image(data).map_err(|e| format!("{}: {e}", path.display()))?;
-        let opt = pe
-            .optional_header()
-            .ok_or_else(|| format!("{}: no optional header", path.display()))?;
+        let pe = ImageFile::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
+        let opt = pe.optional_header();
         let base = opt.image_base().0;
         let sections: Vec<(u32, u32, u32, u32, String)> = pe
             .sections()
@@ -53,11 +53,13 @@ impl<'d> Side<'d> {
             })
             .collect();
         let spans: Vec<(u32, u32)> = sections.iter().map(|s| (s.0, s.1.max(s.3))).collect();
-        let names = symbols::load(path, debug, map, base, &spans)?;
+        let names = symbols::load(path, debug, map, base, &spans, slice)?;
         let optional = usize::try_from(pe.file_header_offset()).unwrap_or(0) + 20;
         let mut lengths = turbonop_hash::Map::default();
         for e in pe.runtime_functions() {
-            if let turbonop_pe::exception::RuntimeFunction::X64 { begin, end, .. } = e.function {
+            if let turbonop_pe_image::exception::RuntimeFunction::X64 { begin, end, .. } =
+                e.function
+            {
                 lengths
                     .entry(begin.0)
                     .or_insert(end.0.saturating_sub(begin.0));
@@ -146,22 +148,15 @@ impl<'d> Side<'d> {
     }
 
     fn u16_at(&self, off: usize) -> Option<u16> {
-        self.data
-            .get(off..off + 2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        turbonop_core::u16_le_at(self.data, off)
     }
 
     fn u32_at(&self, off: usize) -> Option<u32> {
-        self.data
-            .get(off..off + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        turbonop_core::u32_le_at(self.data, off)
     }
 
     fn u64_at(&self, off: usize) -> Option<u64> {
-        self.data
-            .get(off..off + 8)
-            .and_then(|b| b.try_into().ok())
-            .map(u64::from_le_bytes)
+        turbonop_core::u64_le_at(self.data, off)
     }
 
     fn value(&self, off: usize, width: u8) -> Option<u64> {
@@ -574,11 +569,11 @@ fn imports(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("imports", "Imports", o.rows);
     type Dll = (String, Vec<String>, (u32, u32, u32, u32));
     let read = |s: &Side<'_>, delay: bool| -> Vec<Dll> {
-        let name = |t: &turbonop_pe::imports::ImportThunk<'_>| match t.import {
-            turbonop_pe::imports::ImportName::Name { hint, name } => {
+        let name = |t: &turbonop_pe_image::imports::ImportThunk<'_>| match t.import {
+            turbonop_pe_image::imports::ImportName::Name { hint, name } => {
                 format!("{} (hint {hint})", String::from_utf8_lossy(name))
             }
-            turbonop_pe::imports::ImportName::Ordinal(n) => format!("#{n}"),
+            turbonop_pe_image::imports::ImportName::Ordinal(n) => format!("#{n}"),
         };
         if delay {
             s.pe.delay_imports()
@@ -669,8 +664,8 @@ fn exports(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             .iter()
             .map(|x| {
                 let target = match x.target {
-                    turbonop_pe::exports::ExportTarget::Rva(r) => s.names.describe(r.0),
-                    turbonop_pe::exports::ExportTarget::Forwarder(f) => {
+                    turbonop_pe_image::exports::ExportTarget::Rva(r) => s.names.describe(r.0),
+                    turbonop_pe_image::exports::ExportTarget::Forwarder(f) => {
                         format!("-> {}", String::from_utf8_lossy(f))
                     }
                 };
@@ -724,13 +719,13 @@ fn exports(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
 fn relocations(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("relocations", "Base relocations", o.rows);
     let read = |s: &Side<'_>| -> Vec<(u32, u8)> {
-        s.pe.base_relocs()
+        s.pe.base_relocations()
             .filter(|r| r.kind != 0)
             .map(|r| (r.rva.0, r.kind))
             .collect()
     };
     let (ra, rb) = (read(a), read(b));
-    let blocks = |s: &Side<'_>| s.pe.base_reloc_blocks().count();
+    let blocks = |s: &Side<'_>| s.pe.base_relocation_blocks().count();
     if ra.len() != rb.len() || blocks(a) != blocks(b) {
         p.add(format!(
             "{} relocations in {} pages | {} in {}",
@@ -777,7 +772,7 @@ fn exceptions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let read = |s: &Side<'_>| -> Vec<Entry> {
         s.pe.runtime_functions()
             .map(|e| match e.function {
-                turbonop_pe::exception::RuntimeFunction::X64 { begin, end, unwind } => {
+                turbonop_pe_image::exception::RuntimeFunction::X64 { begin, end, unwind } => {
                     let info =
                         s.pe.x64_unwind_info(unwind)
                             .map_or(&[][..], |u| s.bytes(unwind.0, u.size()));
@@ -787,7 +782,7 @@ fn exceptions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                         info.to_vec(),
                     )
                 }
-                turbonop_pe::exception::RuntimeFunction::Arm { begin, unwind } => (
+                turbonop_pe_image::exception::RuntimeFunction::Arm { begin, unwind } => (
                     s.names.describe(begin.0),
                     0,
                     if unwind & 3 != 0 {
@@ -828,7 +823,7 @@ fn exceptions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
 }
 
 fn load_config(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
-    use turbonop_pe::load_config::field as f;
+    use turbonop_pe_image::load_config::field as f;
     let mut p = Part::new("loadconfig", "Load configuration", o.rows);
     let (ca, cb) = (a.pe.load_config(), b.pe.load_config());
     let (Some(ca), Some(cb)) = (ca, cb) else {
@@ -838,7 +833,7 @@ fn load_config(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         return p;
     };
     // (name, field, whether it holds an address)
-    let fields: &[(&str, turbonop_pe::load_config::Field, bool)] = &[
+    let fields: &[(&str, turbonop_pe_image::load_config::Field, bool)] = &[
         ("Size", f::SIZE, false),
         ("TimeDateStamp", f::TIME_DATE_STAMP, false),
         ("MajorVersion", f::MAJOR_VERSION, false),
@@ -1026,12 +1021,13 @@ fn load_config(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         ),
     ];
     for (name, x, y) in tables {
-        let set =
-            |s: &Side<'_>, t: &turbonop_pe::GuardTable<'_>| -> std::collections::BTreeSet<String> {
-                t.iter()
-                    .map(|e| format!("{} [{:#x}]", s.names.describe(e.rva.0), e.flags))
-                    .collect()
-            };
+        let set = |s: &Side<'_>,
+                   t: &turbonop_pe_image::GuardTable<'_>|
+         -> std::collections::BTreeSet<String> {
+            t.iter()
+                .map(|e| format!("{} [{:#x}]", s.names.describe(e.rva.0), e.flags))
+                .collect()
+        };
         let (sx, sy) = (set(a, &x), set(b, &y));
         if sx != sy {
             p.add(format!("{name}: {} | {} entries", sx.len(), sy.len()));
@@ -1071,7 +1067,7 @@ fn tls(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             }
             p.field("SizeOfZeroFill", x.size_of_zero_fill, y.size_of_zero_fill);
             p.field("Characteristics", x.characteristics, y.characteristics);
-            let size = |t: &turbonop_pe::tls::TlsDirectory| {
+            let size = |t: &turbonop_pe_image::tls::TlsDirectory| {
                 t.end_of_raw_data.0.saturating_sub(t.start_of_raw_data.0)
             };
             p.field("template size", size(&x), size(&y));
@@ -1091,7 +1087,7 @@ fn tls(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
 }
 
 fn resources(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
-    use turbonop_pe::resources::ResourceTarget;
+    use turbonop_pe_image::resources::ResourceTarget;
     let mut p = Part::new("resources", "Resources", o.rows);
     // Each resource, by its path (type/name/language): its size and data.
     let read = |s: &Side<'_>| -> std::collections::BTreeMap<String, Vec<u8>> {
@@ -1164,11 +1160,11 @@ fn debug(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         20 => "EX_DLLCHARACTERISTICS".into(),
         k => format!("type {k}"),
     };
-    fn read<'d>(s: &Side<'d>) -> Vec<turbonop_pe::DebugEntry<'d>> {
+    fn read<'d>(s: &Side<'d>) -> Vec<turbonop_pe_image::DebugEntry<'d>> {
         s.pe.debug_entries().collect()
     }
     let (ea, eb) = (read(a), read(b));
-    let kinds = |e: &[turbonop_pe::DebugEntry<'_>]| {
+    let kinds = |e: &[turbonop_pe_image::DebugEntry<'_>]| {
         e.iter()
             .map(|x| kind_name(x.kind()))
             .collect::<Vec<_>>()
@@ -1204,7 +1200,7 @@ fn debug(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         }
         match (x.codeview(), y.codeview()) {
             (Some(cx), Some(cy)) => {
-                let fmt = |c: &turbonop_pe::CodeView<'_>| format!("{c:?}");
+                let fmt = |c: &turbonop_pe_image::CodeView<'_>| format!("{c:?}");
                 if fmt(&cx) != fmt(&cy) {
                     p.add(format!("{k}: {} | {}", fmt(&cx), fmt(&cy)));
                 }
@@ -1327,7 +1323,7 @@ fn coff_groups(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
 
 fn rich(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("rich", "Rich header", o.rows);
-    let show = |r: &Option<turbonop_pe::extras::Rich>| match r {
+    let show = |r: &Option<turbonop_pe_image::extras::Rich>| match r {
         None => "none".to_owned(),
         Some(r) => r
             .entries
@@ -1384,7 +1380,7 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
         }
     }
     let ptr = if a.is64 { 8 } else { 4 };
-    let x64 = a.pe.machine() == machine::AMD64;
+    let x64 = a.pe.machine() == Machine::AMD64;
     let mut i = 0;
     let mut padded = false;
     let mut unnamed = false;
@@ -1624,9 +1620,14 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
 }
 
 /// Compares the images `a` and `b`.
-pub(crate) fn compare(a: &[u8], b: &[u8], o: &Options) -> Result<Report, String> {
-    let mut sa = Side::open(a, &o.a, o.debug[0].as_deref(), o.map[0].as_deref())?;
-    let mut sb = Side::open(b, &o.b, o.debug[1].as_deref(), o.map[1].as_deref())?;
+pub(crate) fn compare(
+    a: &[u8],
+    b: &[u8],
+    o: &Options,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<Report, String> {
+    let mut sa = Side::open(a, &o.a, o.debug[0].as_deref(), o.map[0].as_deref(), slice)?;
+    let mut sb = Side::open(b, &o.b, o.debug[1].as_deref(), o.map[1].as_deref(), slice)?;
     // Addresses are described by the names both have (a map's statics,
     // say, that the other image's names lack, would otherwise split its
     // functions differently).

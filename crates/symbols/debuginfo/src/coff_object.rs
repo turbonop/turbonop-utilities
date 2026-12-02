@@ -4,7 +4,7 @@
 //!
 //! The PDB is the one a linker would write for a program of the object
 //! alone, at the addresses its sections would have
-//! ([`PeFile::section_addresses`]): one module, whose symbols are the
+//! ([`ObjectFile::section_addresses`]): one module, whose symbols are the
 //! object's, with their relocations applied (each `section:offset` is a
 //! section of the object and an offset in it), their scopes linked (their
 //! parent and end offsets, which an object leaves 0), and procedures
@@ -24,8 +24,8 @@
 
 use turbonop_codeview::lines::subsection;
 use turbonop_codeview::symbols::kind;
+use turbonop_coff_object::ObjectFile;
 use turbonop_core::Reader;
-use turbonop_pe::{FileKind, PeFile};
 
 /// `CV_SIGNATURE_C13`: what `.debug$S` and `.debug$T` start with.
 const SIGNATURE: u32 = 4;
@@ -58,10 +58,7 @@ pub fn pdb_of(data: &[u8]) -> Option<Vec<u8>> {
 /// `.debug$T`'s `LF_TYPESERVER2`): its GUID, age, and path, as the
 /// compiler recorded them.
 pub fn type_server(data: &[u8]) -> Option<([u8; 16], u32, &[u8])> {
-    let pe = PeFile::parse(data).ok()?;
-    if pe.kind() != FileKind::Object {
-        return None;
-    }
+    let pe = ObjectFile::parse(data).ok()?;
     let t = pe
         .sections()
         .iter()
@@ -70,14 +67,12 @@ pub fn type_server(data: &[u8]) -> Option<([u8; 16], u32, &[u8])> {
     let mut r = Reader::new(t.get(4..)?);
     let len = usize::from(r.u16_le().ok()?);
     let body = r.bytes(len).ok()?;
-    if u16::from_le_bytes([*body.first()?, *body.get(1)?]) != LF_TYPESERVER2 {
-        return None;
-    }
-    let guid: [u8; 16] = body.get(2..18)?.try_into().ok()?;
-    let age = u32::from_le_bytes(body.get(18..22)?.try_into().ok()?);
-    let name = body.get(22..)?;
-    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    Some((guid, age, &name[..end]))
+    let record = turbonop_codeview::TypeRecord {
+        kind: u16::from_le_bytes([*body.first()?, *body.get(1)?]),
+        data: &body[2..],
+    };
+    let server = record.type_server()?;
+    Some((server.guid, server.age, server.name))
 }
 
 /// [`pdb_of`], the types and ids of an object compiled with `/Zi` from
@@ -85,10 +80,7 @@ pub fn type_server(data: &[u8]) -> Option<([u8; 16], u32, &[u8])> {
 /// it is one: its type and id streams, as they are (the object's symbols
 /// index them).
 pub fn pdb_of_with(data: &[u8], server: Option<&[u8]>) -> Option<Vec<u8>> {
-    let pe = PeFile::parse(data).ok()?;
-    if pe.kind() != FileKind::Object {
-        return None;
-    }
+    let pe = ObjectFile::parse(data).ok()?;
     let sections = pe.sections();
     let addresses = pe.section_addresses();
     let named = |name: &'static [u8]| {
@@ -203,15 +195,15 @@ pub fn pdb_of_with(data: &[u8], server: Option<&[u8]>) -> Option<Vec<u8>> {
 /// The symbol records of the object's publics, as a linker makes them
 /// (an `S_PUB32` for each external symbol it defines), and the publics
 /// stream: their hash, and their address map.
-fn publics(pe: &PeFile<'_>) -> (Vec<u8>, Vec<u8>) {
-    use turbonop_pe::consts::storage_class;
+fn publics(pe: &ObjectFile<'_>) -> (Vec<u8>, Vec<u8>) {
+    use turbonop_coff::StorageClass;
     let mut records = Vec::new();
     // (Offset, section, offset in it, name) of each.
     let mut publics: Vec<(u32, u16, u32, Vec<u8>)> = Vec::new();
     let sections = pe.sections();
     if let Ok(Some(symbols)) = pe.symbols() {
         for sym in symbols.iter() {
-            if sym.storage_class != storage_class::EXTERNAL || sym.section < 1 {
+            if sym.storage_class != StorageClass::EXTERNAL || sym.section < 1 {
                 continue;
             }
             let (Ok(section), Some(name)) = (u16::try_from(sym.section), symbols.name(&sym)) else {
@@ -317,7 +309,10 @@ mod stream {
 }
 
 /// A section's bytes, if it starts with the CodeView signature (after it).
-fn section_bytes<'d>(pe: &PeFile<'d>, s: &turbonop_pe::raw::SectionHeader) -> Option<&'d [u8]> {
+fn section_bytes<'d>(
+    pe: &ObjectFile<'d>,
+    s: &turbonop_coff::raw::SectionHeader,
+) -> Option<&'d [u8]> {
     let at = usize::try_from(s.pointer_to_raw_data.get()).ok()?;
     let len = usize::try_from(s.size_of_raw_data.get()).ok()?;
     let bytes = pe.data().get(at..at.checked_add(len)?)?;
@@ -328,22 +323,18 @@ fn section_bytes<'d>(pe: &PeFile<'d>, s: &turbonop_pe::raw::SectionHeader) -> Op
 /// uses to `data`, its contents: each `SECREL` (a symbol's offset in its
 /// section, added to the bytes it patches) and `SECTION` (its section's
 /// number).
-fn relocate(pe: &PeFile<'_>, index: usize, data: &mut [u8]) {
-    use turbonop_pe::consts::machine as m;
+fn relocate(pe: &ObjectFile<'_>, index: usize, data: &mut [u8]) {
     let Some(header) = pe.sections().get(index) else {
         return;
     };
     let Ok(Some(symbols)) = pe.symbols() else {
         return;
     };
-    // (SECTION, SECREL) by machine.
-    let (section, secrel) = match pe.machine() {
-        m::I386 | m::AMD64 => (0x0A, 0x0B),
-        m::ARM64 | m::ARM64EC | m::ARM64X => (0x0D, 0x08),
-        m::ARM | m::ARMNT | m::THUMB => (0x0E, 0x0F),
-        _ => return,
+    let Some(types) = turbonop_coff::relocation::Types::of(pe.machine()) else {
+        return;
     };
-    for r in pe.section_relocations(header) {
+    let (section, secrel) = (types.section(), types.secrel());
+    for r in pe.relocations(header) {
         let Some(sym) = symbols.get(r.symbol_table_index.get() as usize) else {
             continue;
         };
@@ -677,7 +668,7 @@ fn type_stream(types: &[&[u8]], hash_stream: u16) -> (Vec<u8>, Vec<u8>) {
 /// The DBI stream: its header, the one module, its contributions, its
 /// files, and the optional debug header (the section headers' stream).
 fn dbi_stream(
-    pe: &PeFile<'_>,
+    pe: &ObjectFile<'_>,
     module: &Module,
     object_name: &[u8],
     contributions: &[Contribution],
@@ -770,7 +761,7 @@ fn dbi_stream(
             0,
         ],
     );
-    u16s(&mut out, &[0, pe.machine()]);
+    u16s(&mut out, &[0, pe.machine().0]);
     u32s(&mut out, &[0]);
     out.extend_from_slice(&modules);
     out.extend_from_slice(&contribs);
@@ -909,7 +900,7 @@ mod tests {
         let data = pdb_of(&object).unwrap();
         let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
         let dbi = pdb.dbi().unwrap();
-        assert_eq!(dbi.machine(), turbonop_pe::consts::machine::AMD64);
+        assert_eq!(dbi.machine(), turbonop_coff::Machine::AMD64.0);
         let modules = dbi.modules();
         assert_eq!(modules.len(), 1);
         assert_eq!(modules[0].name, br"R:\testdata\coff\objects.obj");
@@ -962,7 +953,7 @@ mod tests {
         assert_eq!(files[0], br"R:\tools\coff\objects.cpp");
         assert!(files[1].ends_with(br"\include\stdint.h"), "{files:?}");
         // The sections where the object's are laid out.
-        let pe = PeFile::parse(&object).unwrap();
+        let pe = ObjectFile::parse(&object).unwrap();
         let addresses: Vec<u32> = pdb.sections().unwrap().iter().map(|s| s.0).collect();
         let expected: Vec<u32> = pe
             .section_addresses()

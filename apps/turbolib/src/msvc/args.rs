@@ -230,4 +230,5 @@ pub fn split_windows(text: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
+#[path = "args_tests.rs"]
 mod tests;

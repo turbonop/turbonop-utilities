@@ -24,9 +24,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use turbonop_archive::Archive;
+use turbonop_archive::IndexSymbol;
 use turbonop_archive::unix::symbols::member_symbols;
 use turbonop_archive::unix::{Archiver, Contents};
-use turbonop_archive::write::IndexSymbol;
 
 fn find(path: &Path, out: &mut Vec<PathBuf>) {
     if path.is_dir() {
@@ -86,7 +86,7 @@ fn computed_index<'a>(
             Ok(s) => {
                 objects |= s.object;
                 out.extend(s.symbols.into_iter().map(|name| IndexSymbol {
-                    name: name.into(),
+                    name,
                     member: i as u32,
                 }));
             }
@@ -131,7 +131,12 @@ fn check_universal(data: &[u8], only: Option<Archiver>) -> Report {
         r.failure = Some("a universal file whose header doesn't read".into());
         return r;
     };
-    let shape: Vec<(u32, u32, u64, u32)> = archs
+    let shape: Vec<(
+        turbonop_macho::CpuType,
+        turbonop_macho::CpuSubtype,
+        u64,
+        u32,
+    )> = archs
         .iter()
         .map(|a| (a.cputype, a.cpusubtype, a.size, a.align))
         .collect();
@@ -165,10 +170,10 @@ fn check_universal(data: &[u8], only: Option<Archiver>) -> Report {
             r.writers = slice.writers;
         }
         if let Some(f) = slice.failure {
-            r.failure = Some(format!("slice {}: {f}", a.cputype));
+            r.failure = Some(format!("slice {}: {f}", a.cputype.0));
         }
         if let Some(i) = slice.index {
-            r.index = Some(format!("slice {}: {i}", a.cputype));
+            r.index = Some(format!("slice {}: {i}", a.cputype.0));
         }
     }
     r

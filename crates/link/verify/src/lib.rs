@@ -1,15 +1,18 @@
 //! Proving that turbolib's output is equivalent to its input.
 //!
-//! - [`library`]: `turbolib verify`, the static check: a rewritten
-//!   library against the original, from the two files alone.
-//! - [`image`]: `turbolib compare-images`, the link check: two programs
-//!   (an image and its PDB each), linked from the original and the
+//! For each format a peer, each with both checks:
+//!
+//! - [`coff`]: `turbolib verify`, the static check ([`coff::library`]: a
+//!   rewritten library against the original, from the two files alone),
+//!   and `turbolib compare-images`, the link check ([`coff::image`]: two
+//!   programs, an image and its PDB each, linked from the original and the
 //!   rewritten libraries, compared structurally, since folding changes
-//!   addresses.
-//! - [`pdb`]: the structural comparison of two PDBs that `compare-images`
-//!   makes, by content rather than by index.
-//! - [`elf`]: both, for ELF programs and GNU and BSD archives.
-//! - [`report`]: what each found, by category, in plain words.
+//!   addresses; [`coff::pdb`], the structural comparison of their PDBs);
+//! - [`elf`]: both, for GNU and BSD archives and ELF programs;
+//! - [`macho`]: both, for Darwin archives and Mach-O images.
+//!
+//! What they share: their [`Options`], and [`report`], what each found, by
+//! category, in plain words.
 //!
 //! See `docs/turbolib.md` ("Verification") for what each can and can't
 //! prove.
@@ -20,12 +23,13 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+pub(crate) mod bytes;
+pub mod coff;
 pub mod elf;
 mod hash;
-pub mod image;
-pub mod library;
 pub mod macho;
-pub mod macho_image;
-pub mod pdb;
+mod options;
 pub mod report;
 mod shard;
+
+pub use options::{Depth, Fold, Options, Pull};

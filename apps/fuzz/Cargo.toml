@@ -22,26 +22,42 @@ test = false
 [dependencies]
 hexcavator = { path = "../hexcavator" }
 turbonop-arm64.workspace = true
+turbonop-isa.workspace = true
 turbonop-arm32.workspace = true
 turbonop-wasm.workspace = true
+turbonop-bitcode.workspace = true
+turbonop-bitcode-embedded.workspace = true
+turbonop-llvm-ir.workspace = true
 turbonop-clr.workspace = true
+turbonop-cil = { workspace = true, features = ["metadata"] }
 turbonop-code.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-image.workspace = true
 turbonop-demangle.workspace = true
 turbonop-elf.workspace = true
+turbonop-elf-image.workspace = true
+turbonop-elf-object.workspace = true
+turbonop-archive.workspace = true
+turbonop-coff.workspace = true
+turbonop-core.workspace = true
+turbonop-macho.workspace = true
+turbonop-macho-object.workspace = true
+turbonop-moduledef.workspace = true
+turbonop-object.workspace = true
+turbonop-object-any.workspace = true
 turbonop-etl.workspace = true
 turbonop-etw.workspace = true
 turbonop-trace.workspace = true
 turbonop-trace-analysis.workspace = true
 turbonop-linkerlog.workspace = true
 turbonop-linkmap.workspace = true
-turbonop-macho.workspace = true
+turbonop-macho-image.workspace = true
 turbonop-mz.workspace = true
 turbonop-ne.workspace = true
 turbonop-lx.workspace = true
 turbonop-pdb.workspace = true
-turbonop-pe.workspace = true
+turbonop-coff-object.workspace = true
+turbonop-pe-image.workspace = true
 turbonop-query.workspace = true
 turbonop-signature.workspace = true
 turbonop-size.workspace = true
@@ -51,6 +67,9 @@ turbonop-riscv.workspace = true
 turbonop-loongarch.workspace = true
 turbonop-powerpc.workspace = true
 turbonop-mips.workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true
 
 [features]
 # Coverage-guided fuzzing: build with RUSTFLAGS="-C instrument-coverage"

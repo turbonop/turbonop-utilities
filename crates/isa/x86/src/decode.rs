@@ -11,7 +11,7 @@
 use crate::instruction::{Encoding, Instruction, Rounding, prefix};
 use crate::spec::{Entry, Loc, OpSpec, Size, Tuple, attr, map};
 use crate::tables::{ENTRIES, HAS_MODRM, INDEX};
-use crate::{Immediate, MemSize, Memory, Mnemonic, Operand, RegClass, Register};
+use crate::{Immediate, Memory, MemorySize, Mnemonic, Operand, Register, RegisterClass, Relative};
 
 /// The processor mode, which sets default operand and address sizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -24,24 +24,35 @@ pub enum Mode {
     Bits64,
 }
 
-/// Why an instruction could not be decoded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum DecodeError {
-    /// The bytes end before the instruction does.
-    Truncated,
-    /// The bytes do not encode a valid instruction (or one we do not know).
-    Invalid,
-}
+pub use turbonop_isa::DecodeError;
 
 /// The maximum length of an instruction.
 pub const MAX_LENGTH: usize = 15;
 
-/// Decodes one instruction at the start of `bytes`, which is at `address`.
-pub fn decode(bytes: &[u8], mode: Mode, address: u64) -> Result<Instruction, DecodeError> {
+/// Decodes one instruction at the start of `bytes` (more may follow).
+///
+/// # Errors
+///
+/// [`DecodeError::Truncated`]: `bytes` ends before the instruction does;
+/// [`DecodeError::Undefined`]: no instruction is encoded so (or one
+/// longer than [`MAX_LENGTH`] would be).
+pub fn decode(bytes: &[u8], mode: Mode) -> Result<Instruction, DecodeError> {
     let bytes = &bytes[..bytes.len().min(MAX_LENGTH)];
-    let mut d = Decoder::new(bytes, mode, address);
+    let mut d = Decoder::new(bytes, mode);
     d.run()
+}
+
+/// Why `needed` bytes (from the instruction's start) weren't there: the
+/// bytes ended, or the instruction would be longer than any is.
+#[allow(clippy::cast_possible_truncation)] // At most MAX_LENGTH + 8.
+fn short(needed: usize) -> DecodeError {
+    if needed > MAX_LENGTH {
+        DecodeError::Undefined
+    } else {
+        DecodeError::Truncated {
+            needed: needed as u8,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -53,8 +64,8 @@ struct ModRm {
     base: Option<u8>,
     index: Option<u8>,
     scale: u8,
-    disp: i64,
-    disp_size: u8,
+    displacement: i64,
+    displacement_size: u8,
     rip: bool,
     /// The SIB index field (with extensions), even when it means "none":
     /// VSIB uses it unconditionally.
@@ -65,7 +76,6 @@ struct Decoder<'a> {
     bytes: &'a [u8],
     pos: usize,
     mode: Mode,
-    address: u64,
 
     lock: bool,
     /// The last of F2/F3, if any.
@@ -104,12 +114,11 @@ struct Decoder<'a> {
 }
 
 impl<'a> Decoder<'a> {
-    fn new(bytes: &'a [u8], mode: Mode, address: u64) -> Self {
+    fn new(bytes: &'a [u8], mode: Mode) -> Self {
         Self {
             bytes,
             pos: 0,
             mode,
-            address,
             lock: false,
             rep: 0,
             has_66: false,
@@ -147,7 +156,7 @@ impl<'a> Decoder<'a> {
         self.bytes
             .get(self.pos)
             .copied()
-            .ok_or(DecodeError::Truncated)
+            .ok_or_else(|| short(self.pos + 1))
     }
 
     #[inline]
@@ -159,10 +168,7 @@ impl<'a> Decoder<'a> {
 
     fn read_le(&mut self, size: usize) -> Result<u64, DecodeError> {
         let end = self.pos + size;
-        let slice = self
-            .bytes
-            .get(self.pos..end)
-            .ok_or(DecodeError::Truncated)?;
+        let slice = self.bytes.get(self.pos..end).ok_or_else(|| short(end))?;
         self.pos = end;
         Ok(slice
             .iter()
@@ -222,7 +228,7 @@ impl<'a> Decoder<'a> {
             }
             self.pos += 1;
             if self.pos >= MAX_LENGTH {
-                return Err(DecodeError::Invalid);
+                return Err(DecodeError::Undefined);
             }
         }
     }
@@ -234,7 +240,7 @@ impl<'a> Decoder<'a> {
         match b {
             0xD5 if self.is64() => {
                 if self.rex {
-                    return Err(DecodeError::Invalid);
+                    return Err(DecodeError::Undefined);
                 }
                 let p = self.next()?;
                 self.encoding = Encoding::Rex2;
@@ -246,7 +252,7 @@ impl<'a> Decoder<'a> {
                 self.map = if p & 0x80 != 0 { map::M0F } else { map::LEGACY };
                 self.opcode = self.next()?;
                 if rex2_invalid(self.map, self.opcode) {
-                    return Err(DecodeError::Invalid);
+                    return Err(DecodeError::Undefined);
                 }
                 // A1 with REX2 is JMPABS, which takes no REX2.W and no
                 // 66, 67, F2, or F3.
@@ -254,7 +260,7 @@ impl<'a> Decoder<'a> {
                     && self.opcode == 0xA1
                     && (self.w || self.has_66 || self.has_67 || self.rep != 0)
                 {
-                    return Err(DecodeError::Invalid);
+                    return Err(DecodeError::Undefined);
                 }
             }
             0xC5 if self.is64() || next_is_reg(self) => {
@@ -282,7 +288,7 @@ impl<'a> Decoder<'a> {
                     3 => map::VEX0F3A,
                     5 => map::VEX5,
                     7 => map::VEX7,
-                    _ => return Err(DecodeError::Invalid),
+                    _ => return Err(DecodeError::Undefined),
                 };
                 self.w = p1 & 0x80 != 0;
                 self.vvvv = !p1 >> 3 & 0xF;
@@ -302,7 +308,7 @@ impl<'a> Decoder<'a> {
                 self.x = (!p0 >> 6 & 1) | (!p1 >> 2 & 1) << 1;
                 self.b = (!p0 >> 5 & 1) | (p0 >> 3 & 1) << 1;
                 if !self.is64() && (p0 & 0x08 != 0 || p1 & 0x04 == 0) {
-                    return Err(DecodeError::Invalid);
+                    return Err(DecodeError::Undefined);
                 }
                 self.map = match p0 & 0x07 {
                     1 => map::EVEX0F,
@@ -312,7 +318,7 @@ impl<'a> Decoder<'a> {
                     5 => map::EVEX5,
                     6 => map::EVEX6,
                     7 => map::EVEX7,
-                    _ => return Err(DecodeError::Invalid),
+                    _ => return Err(DecodeError::Undefined),
                 };
                 self.w = p1 & 0x80 != 0;
                 self.vvvv = (!p1 >> 3 & 0xF) | (!p2 >> 3 & 1) << 4;
@@ -338,7 +344,7 @@ impl<'a> Decoder<'a> {
                     8 => map::XOP8,
                     9 => map::XOP9,
                     0x0A => map::XOPA,
-                    _ => return Err(DecodeError::Invalid),
+                    _ => return Err(DecodeError::Undefined),
                 };
                 self.w = p1 & 0x80 != 0;
                 self.vvvv = !p1 >> 3 & 0xF;
@@ -346,7 +352,7 @@ impl<'a> Decoder<'a> {
                 self.pp = p1 & 3;
                 // XOP has no implied prefixes.
                 if self.pp != 0 {
-                    return Err(DecodeError::Invalid);
+                    return Err(DecodeError::Undefined);
                 }
                 self.opcode = self.next()?;
             }
@@ -394,7 +400,7 @@ impl<'a> Decoder<'a> {
     /// VEX and EVEX may not follow 66, F2, F3, F0, or REX.
     fn vex_prefix_check(&self) -> Result<(), DecodeError> {
         if self.has_66 || self.rep != 0 || self.lock || self.rex {
-            return Err(DecodeError::Invalid);
+            return Err(DecodeError::Undefined);
         }
         Ok(())
     }
@@ -435,16 +441,16 @@ impl<'a> Decoder<'a> {
         match m.md {
             0 if m.rm == 6 => {
                 m.base = None;
-                m.disp = i64::from(self.read_le(2)? as u16 as i16);
-                m.disp_size = 2;
+                m.displacement = i64::from(self.read_le(2)? as u16 as i16);
+                m.displacement_size = 2;
             }
             1 => {
-                m.disp = i64::from(self.next()? as i8);
-                m.disp_size = 1;
+                m.displacement = i64::from(self.next()? as i8);
+                m.displacement_size = 1;
             }
             2 => {
-                m.disp = i64::from(self.read_le(2)? as u16 as i16);
-                m.disp_size = 2;
+                m.displacement = i64::from(self.read_le(2)? as u16 as i16);
+                m.displacement_size = 2;
             }
             _ => {}
         }
@@ -462,25 +468,25 @@ impl<'a> Decoder<'a> {
             base = sib & 7;
             if base == 5 && m.md == 0 {
                 m.base = None;
-                m.disp = i64::from(self.read_le(4)? as u32 as i32);
-                m.disp_size = 4;
+                m.displacement = i64::from(self.read_le(4)? as u32 as i32);
+                m.displacement_size = 4;
                 return Ok(());
             }
         } else if m.rm == 5 && m.md == 0 {
-            m.disp = i64::from(self.read_le(4)? as u32 as i32);
-            m.disp_size = 4;
+            m.displacement = i64::from(self.read_le(4)? as u32 as i32);
+            m.displacement_size = 4;
             m.rip = self.is64();
             return Ok(());
         }
         m.base = Some(base | self.b << 3);
         match m.md {
             1 => {
-                m.disp = i64::from(self.next()? as i8);
-                m.disp_size = 1;
+                m.displacement = i64::from(self.next()? as i8);
+                m.displacement_size = 1;
             }
             2 => {
-                m.disp = i64::from(self.read_le(4)? as u32 as i32);
-                m.disp_size = 4;
+                m.displacement = i64::from(self.read_le(4)? as u32 as i32);
+                m.displacement_size = 4;
             }
             _ => {}
         }
@@ -676,7 +682,7 @@ impl<'a> Decoder<'a> {
                     && m.md != 3
                     && self.mandatory_prefix() == 1
                 {
-                    return Err(DecodeError::Invalid);
+                    return Err(DecodeError::Undefined);
                 }
             }
         }
@@ -699,14 +705,14 @@ impl<'a> Decoder<'a> {
         let found = candidates
             .iter()
             .position(|e| self.matches(e))
-            .ok_or(DecodeError::Invalid)?;
+            .ok_or(DecodeError::Undefined)?;
         let entry = &candidates[found];
         let form = start + found as u16;
 
         // dumpbin treats conflicting mandatory prefixes on SIMD instructions
         // as invalid (it shows the earlier prefix as a lone byte).
         if entry.pfx != 0 && self.encoding == Encoding::Legacy && self.seen_simd.count_ones() > 1 {
-            return Err(DecodeError::Invalid);
+            return Err(DecodeError::Undefined);
         }
         // EVEX.U (X4) only extends a memory operand's index: it must be
         // clear in register forms.
@@ -714,7 +720,7 @@ impl<'a> Decoder<'a> {
             && self.x & 2 != 0
             && self.modrm.is_none_or(|m| m.md == 3)
         {
-            return Err(DecodeError::Invalid);
+            return Err(DecodeError::Undefined);
         }
         let mut apx = Apx::default();
         if entry.attrs & attr::APX != 0 {
@@ -728,7 +734,7 @@ impl<'a> Decoder<'a> {
                 && entry.attrs & (attr::ER | attr::SAE) != 0)
             && entry.attrs & attr::LIG == 0
         {
-            return Err(DecodeError::Invalid);
+            return Err(DecodeError::Undefined);
         }
         // VEX/EVEX.vvvv (and EVEX.V') must be 1111b when the instruction has
         // no operand there. With VSIB, EVEX.V' extends the index instead.
@@ -751,7 +757,7 @@ impl<'a> Decoder<'a> {
                 0x1F
             };
             if self.vvvv & unused != 0 {
-                return Err(DecodeError::Invalid);
+                return Err(DecodeError::Undefined);
             }
         }
         // (The instruction is built in place: returned as it is, not
@@ -766,7 +772,7 @@ impl<'a> Decoder<'a> {
         let p2 = self.evex_p2;
         // z and L'L must be 0; so must the opmask bits that aren't NF.
         if p2 & 0xE0 != 0 {
-            return Err(DecodeError::Invalid);
+            return Err(DecodeError::Undefined);
         }
         let mut apx = Apx::default();
         if e.attrs & attr::SCC != 0 {
@@ -775,7 +781,7 @@ impl<'a> Decoder<'a> {
             apx.dfv = !self.vvvv & 0x0F;
         } else {
             if p2 & 0x03 != 0 {
-                return Err(DecodeError::Invalid);
+                return Err(DecodeError::Undefined);
             }
             let nf = p2 & 0x04 != 0;
             if nf && e.attrs & attr::NF != 0 {
@@ -835,7 +841,7 @@ impl<'a> Decoder<'a> {
         let elem = self.element_size(e);
         let broadcast = is_evex && self.evex_b && self.modrm.is_some_and(|m| m.md != 3);
         if broadcast && e.attrs & attr::BCST == 0 {
-            return Err(DecodeError::Invalid);
+            return Err(DecodeError::Undefined);
         }
 
         let w64 = self.w && self.is64();
@@ -870,32 +876,32 @@ impl<'a> Decoder<'a> {
                 _ => 16,
             }
         };
-        let mem_size = move |size: Size| -> MemSize {
+        let mem_size = move |size: Size| -> MemorySize {
             match size {
-                Size::None => MemSize::None,
-                Size::B => MemSize::Byte,
-                Size::W => MemSize::Word,
-                Size::D => MemSize::Dword,
-                Size::Q => MemSize::Qword,
-                Size::Mm => MemSize::Mmword,
-                Size::O => MemSize::Oword,
-                Size::X => MemSize::Xmmword,
-                Size::Y => MemSize::Ymmword,
-                Size::Z => MemSize::Zmmword,
-                Size::T => MemSize::Tbyte,
-                Size::F => MemSize::Fword,
+                Size::None => MemorySize::None,
+                Size::B => MemorySize::Byte,
+                Size::W => MemorySize::Word,
+                Size::D => MemorySize::Dword,
+                Size::Q => MemorySize::Qword,
+                Size::Mm => MemorySize::Mmword,
+                Size::O => MemorySize::Oword,
+                Size::X => MemorySize::Xmmword,
+                Size::Y => MemorySize::Ymmword,
+                Size::Z => MemorySize::Zmmword,
+                Size::T => MemorySize::Tbyte,
+                Size::F => MemorySize::Fword,
                 Size::V | Size::Z4 | Size::Yw | Size::A => {
-                    MemSize::from_bytes(u16::from(gpr_size(size)))
+                    MemorySize::from_bytes(u16::from(gpr_size(size)))
                 }
                 Size::P => match os {
-                    2 => MemSize::Dword,
-                    4 => MemSize::Fword,
-                    _ => MemSize::Tbyte,
+                    2 => MemorySize::Dword,
+                    4 => MemorySize::Fword,
+                    _ => MemorySize::Tbyte,
                 },
-                Size::Pair => MemSize::from_bytes(u16::from(os) * 2),
-                Size::Zw => MemSize::Zword,
-                Size::Tile => MemSize::Tile,
-                Size::Vl => MemSize::from_bytes(vl),
+                Size::Pair => MemorySize::from_bytes(u16::from(os) * 2),
+                Size::Zw => MemorySize::Zword,
+                Size::Tile => MemorySize::Tile,
+                Size::Vl => MemorySize::from_bytes(vl),
                 Size::VlHalf => vector_part(vl / 2),
                 Size::VlQuarter => vector_part(vl / 4),
                 Size::VlEighth => vector_part(vl / 8),
@@ -912,14 +918,19 @@ impl<'a> Decoder<'a> {
             modrm.reg | (self.r & 1) << 3
         };
         let rm_index = modrm.rm | self.b << 3;
-        let segment = self.segment.map(|s| Register::new(RegClass::Segment, s));
+        let segment = self
+            .segment
+            .map(|s| Register::new(RegisterClass::Segment, s));
 
         // The memory operand, if the ModRM byte encodes one.
-        let memory = |d: &Self, size: MemSize, vsib: Option<u16>| -> Memory {
+        let memory = |d: &Self, size: MemorySize, vsib: Option<u16>| -> Memory {
             let gpr = |i: u8| Register::gpr(asz, i, true);
             let (base, index) = if modrm.rip {
                 (
-                    Some(Register::new(RegClass::Ip, if asz == 8 { 0 } else { 1 })),
+                    Some(Register::new(
+                        RegisterClass::Ip,
+                        if asz == 8 { 0 } else { 1 },
+                    )),
                     None,
                 )
             } else if let Some(width) = vsib {
@@ -947,8 +958,8 @@ impl<'a> Decoder<'a> {
                 base,
                 index,
                 scale: if index.is_some() { modrm.scale } else { 1 },
-                disp: modrm.disp,
-                disp_size: modrm.disp_size,
+                displacement: modrm.displacement,
+                displacement_size: modrm.displacement_size,
                 size,
                 address_size: asz,
                 broadcast: 0,
@@ -968,29 +979,29 @@ impl<'a> Decoder<'a> {
                 Loc::None => unreachable!(),
                 Loc::GprRm | Loc::GprRmReg | Loc::Mem if modrm.md != 3 => {
                     if spec.loc == Loc::GprRmReg {
-                        return Err(DecodeError::Invalid);
+                        return Err(DecodeError::Undefined);
                     }
                     // A tile in memory needs a SIB byte (XED: RM=100b SIB).
                     if spec.msize == Size::Tile && modrm.sib_index.is_none() {
-                        return Err(DecodeError::Invalid);
+                        return Err(DecodeError::Undefined);
                     }
                     mem_index = Some(count);
-                    Operand::Mem(memory(self, mem_size(spec.msize), None))
+                    Operand::Memory(memory(self, mem_size(spec.msize), None))
                 }
                 Loc::GprRm | Loc::GprRmReg => {
                     let size = gpr_size(spec.size);
-                    Operand::Reg(Register::gpr(size, rm_index, rex_byte_regs))
+                    Operand::Register(Register::gpr(size, rm_index, rex_byte_regs))
                 }
-                Loc::Mem => return Err(DecodeError::Invalid),
+                Loc::Mem => return Err(DecodeError::Undefined),
                 Loc::GprReg => {
-                    Operand::Reg(Register::gpr(gpr_size(spec.size), reg_index, rex_byte_regs))
+                    Operand::Register(Register::gpr(gpr_size(spec.size), reg_index, rex_byte_regs))
                 }
                 Loc::GprVvvv => {
                     // (EVEX.V' is APX's V4.)
                     let index = if is_evex { self.vvvv } else { self.vvvv & 0xF };
-                    Operand::Reg(Register::gpr(gpr_size(spec.size), index, true))
+                    Operand::Register(Register::gpr(gpr_size(spec.size), index, true))
                 }
-                Loc::GprOpcode => Operand::Reg(Register::gpr(
+                Loc::GprOpcode => Operand::Register(Register::gpr(
                     gpr_size(spec.size),
                     opcode & 7 | self.b << 3,
                     rex_byte_regs,
@@ -998,11 +1009,11 @@ impl<'a> Decoder<'a> {
                 Loc::Imm => {
                     let size = gpr_size(spec.size);
                     let value = self.read_le(usize::from(size))?;
-                    Operand::Imm(Immediate { value, size })
+                    Operand::Immediate(Immediate { value, size })
                 }
                 Loc::ImmSx8 => {
                     let value = i64::from(self.next()? as i8) as u64;
-                    Operand::Imm(Immediate {
+                    Operand::Immediate(Immediate {
                         value: truncate(value, os),
                         size: os,
                     })
@@ -1015,22 +1026,19 @@ impl<'a> Decoder<'a> {
                     } else {
                         i64::from(raw as u32 as i32) as u64
                     };
-                    Operand::Imm(Immediate {
+                    Operand::Immediate(Immediate {
                         value: truncate(value, os),
                         size: os,
                     })
                 }
                 Loc::Imm2 => {
                     let value = self.next()?;
-                    Operand::Imm(Immediate {
+                    Operand::Immediate(Immediate {
                         value: value.into(),
                         size: 1,
                     })
                 }
-                Loc::Abs64 => {
-                    let target = self.read_le(8)?;
-                    Operand::Rel(target)
-                }
+                Loc::Abs64 => Operand::Absolute(self.read_le(8)?),
                 Loc::Rel => {
                     let size = gpr_size(spec.size);
                     let raw = self.read_le(usize::from(size))?;
@@ -1040,17 +1048,17 @@ impl<'a> Decoder<'a> {
                         _ => i64::from(raw as u32 as i32),
                     };
                     rel = Some((count, disp));
-                    Operand::Rel(0)
+                    Operand::None
                 }
                 Loc::Moffs => {
                     let value = self.read_le(usize::from(asz))?;
-                    Operand::Mem(Memory {
+                    Operand::Memory(Memory {
                         segment,
                         base: None,
                         index: None,
                         scale: 1,
-                        disp: value as i64,
-                        disp_size: asz,
+                        displacement: value as i64,
+                        displacement_size: asz,
                         size: mem_size(spec.msize),
                         address_size: asz,
                         broadcast: 0,
@@ -1069,79 +1077,83 @@ impl<'a> Decoder<'a> {
                 }
                 Loc::StrSrc | Loc::StrDst => {
                     let src = spec.loc == Loc::StrSrc;
-                    Operand::Mem(Memory {
+                    Operand::Memory(Memory {
                         // Outside 64-bit mode the destination is shown as es:[edi].
                         segment: if src {
                             segment
                         } else if self.is64() {
                             None
                         } else {
-                            Some(Register::new(RegClass::Segment, 0))
+                            Some(Register::new(RegisterClass::Segment, 0))
                         },
                         base: Some(Register::gpr(asz, if src { 6 } else { 7 }, true)),
                         index: None,
                         scale: 1,
-                        disp: 0,
-                        disp_size: 0,
+                        displacement: 0,
+                        displacement_size: 0,
                         size: mem_size(spec.msize),
                         address_size: asz,
                         broadcast: 0,
                         moffs: false,
                     })
                 }
-                Loc::Xlat => Operand::Mem(Memory {
+                Loc::Xlat => Operand::Memory(Memory {
                     segment,
                     base: Some(Register::gpr(asz, 3, true)),
                     index: None,
                     scale: 1,
-                    disp: 0,
-                    disp_size: 0,
-                    size: MemSize::Byte,
+                    displacement: 0,
+                    displacement_size: 0,
+                    size: MemorySize::Byte,
                     address_size: asz,
                     broadcast: 0,
                     moffs: false,
                 }),
                 Loc::Fixed => {
                     let class = fixed_class(spec.fixed >> 8);
-                    Operand::Reg(Register::new(class, (spec.fixed & 0xFF) as u8))
+                    Operand::Register(Register::new(class, (spec.fixed & 0xFF) as u8))
                 }
                 Loc::FixedGpr => {
-                    Operand::Reg(Register::gpr(gpr_size(spec.size), spec.fixed as u8, true))
+                    Operand::Register(Register::gpr(gpr_size(spec.size), spec.fixed as u8, true))
                 }
-                Loc::One => Operand::Imm(Immediate {
+                Loc::One => Operand::Immediate(Immediate {
                     value: u64::from(spec.fixed.max(1)),
                     size: 1,
                 }),
-                Loc::StRm => Operand::Reg(Register::new(RegClass::St, modrm.rm)),
-                Loc::MmxReg => Operand::Reg(Register::new(RegClass::Mmx, modrm.reg)),
+                Loc::StRm => Operand::Register(Register::new(RegisterClass::St, modrm.rm)),
+                Loc::MmxReg => Operand::Register(Register::new(RegisterClass::Mmx, modrm.reg)),
                 Loc::MmxRm | Loc::MmxRmReg if modrm.md == 3 => {
-                    Operand::Reg(Register::new(RegClass::Mmx, modrm.rm))
+                    Operand::Register(Register::new(RegisterClass::Mmx, modrm.rm))
                 }
                 Loc::MmxRm => {
                     mem_index = Some(count);
-                    Operand::Mem(memory(self, mem_size(spec.msize), None))
+                    Operand::Memory(memory(self, mem_size(spec.msize), None))
                 }
-                Loc::MmxRmReg => return Err(DecodeError::Invalid),
-                Loc::VecReg => Operand::Reg(Register::vector(vec_width(spec.size), vec_reg_index)),
-                Loc::VecVvvv => Operand::Reg(Register::vector(vec_width(spec.size), self.vvvv)),
+                Loc::MmxRmReg => return Err(DecodeError::Undefined),
+                Loc::VecReg => {
+                    Operand::Register(Register::vector(vec_width(spec.size), vec_reg_index))
+                }
+                Loc::VecVvvv => {
+                    Operand::Register(Register::vector(vec_width(spec.size), self.vvvv))
+                }
                 Loc::VecRm | Loc::VecRmReg if modrm.md == 3 => {
                     // A vector register: B3 and (EVEX) X3 extend it; B4
                     // is for general-purpose registers only.
                     let index =
                         modrm.rm | (self.b & 1) << 3 | if is_evex { (self.x & 1) << 4 } else { 0 };
-                    Operand::Reg(Register::vector(vec_width(spec.size), index))
+                    Operand::Register(Register::vector(vec_width(spec.size), index))
                 }
                 Loc::VecRm => {
                     mem_index = Some(count);
                     let mut m = memory(self, mem_size(spec.msize), None);
                     if broadcast {
-                        m.size = MemSize::from_bytes(elem);
+                        m.size = MemorySize::from_bytes(elem);
                         m.broadcast = (vl / elem) as u8;
                     }
-                    Operand::Mem(m)
+                    Operand::Memory(m)
                 }
-                Loc::VecRmReg => return Err(DecodeError::Invalid),
-                Loc::Is4Low => Operand::Imm(Immediate {
+                Loc::VecRmReg => return Err(DecodeError::Undefined),
+                Loc::Is4Low => Operand::Immediate(Immediate {
                     value: u64::from(is4 & 3),
                     size: 1,
                 }),
@@ -1149,58 +1161,58 @@ impl<'a> Decoder<'a> {
                     let imm = self.next()?;
                     is4 = imm;
                     let index = if self.is64() { imm >> 4 } else { imm >> 4 & 7 };
-                    Operand::Reg(Register::vector(vec_width(spec.size), index))
+                    Operand::Register(Register::vector(vec_width(spec.size), index))
                 }
-                Loc::SegReg if modrm.reg > 5 => return Err(DecodeError::Invalid),
-                Loc::SegReg => Operand::Reg(Register::new(RegClass::Segment, modrm.reg)),
+                Loc::SegReg if modrm.reg > 5 => return Err(DecodeError::Undefined),
+                Loc::SegReg => Operand::Register(Register::new(RegisterClass::Segment, modrm.reg)),
                 // (There are no control or debug registers 16-31.)
-                Loc::CrReg | Loc::DrReg if reg_index >= 16 => return Err(DecodeError::Invalid),
-                Loc::CrReg => Operand::Reg(Register::new(RegClass::Control, reg_index)),
-                Loc::DrReg => Operand::Reg(Register::new(RegClass::Debug, reg_index)),
-                Loc::TrReg => Operand::Reg(Register::new(RegClass::Test, modrm.reg)),
+                Loc::CrReg | Loc::DrReg if reg_index >= 16 => return Err(DecodeError::Undefined),
+                Loc::CrReg => Operand::Register(Register::new(RegisterClass::Control, reg_index)),
+                Loc::DrReg => Operand::Register(Register::new(RegisterClass::Debug, reg_index)),
+                Loc::TrReg => Operand::Register(Register::new(RegisterClass::Test, modrm.reg)),
                 // An opmask register in ModRM.reg takes no REX/VEX/EVEX.R
                 // or R' (#UD otherwise: XED's MASK_R).
-                Loc::KReg if self.r != 0 => return Err(DecodeError::Invalid),
-                Loc::KReg => Operand::Reg(Register::new(RegClass::Mask, modrm.reg)),
+                Loc::KReg if self.r != 0 => return Err(DecodeError::Undefined),
+                Loc::KReg => Operand::Register(Register::new(RegisterClass::Mask, modrm.reg)),
                 Loc::KRm | Loc::KRmReg if modrm.md == 3 => {
-                    Operand::Reg(Register::new(RegClass::Mask, modrm.rm))
+                    Operand::Register(Register::new(RegisterClass::Mask, modrm.rm))
                 }
                 Loc::KRm => {
                     mem_index = Some(count);
-                    Operand::Mem(memory(self, mem_size(spec.msize), None))
+                    Operand::Memory(memory(self, mem_size(spec.msize), None))
                 }
-                Loc::KRmReg => return Err(DecodeError::Invalid),
+                Loc::KRmReg => return Err(DecodeError::Undefined),
                 // Nor in vvvv, whose fourth bit must be clear (MASK_N).
-                Loc::KVvvv if self.vvvv & 0x18 != 0 => return Err(DecodeError::Invalid),
-                Loc::KVvvv => Operand::Reg(Register::new(RegClass::Mask, self.vvvv & 7)),
+                Loc::KVvvv if self.vvvv & 0x18 != 0 => return Err(DecodeError::Undefined),
+                Loc::KVvvv => Operand::Register(Register::new(RegisterClass::Mask, self.vvvv & 7)),
                 // Likewise a tile register in an EVEX form (XED's TMM_R3).
-                Loc::TmmReg if is_evex && self.r != 0 => return Err(DecodeError::Invalid),
-                Loc::TmmReg => Operand::Reg(Register::new(RegClass::Tmm, modrm.reg)),
+                Loc::TmmReg if is_evex && self.r != 0 => return Err(DecodeError::Undefined),
+                Loc::TmmReg => Operand::Register(Register::new(RegisterClass::Tmm, modrm.reg)),
                 // And in rm, EVEX.B and X must be clear (XED's TMM_B3).
                 Loc::TmmRmReg if is_evex && (self.b | self.x) & 1 != 0 => {
-                    return Err(DecodeError::Invalid);
+                    return Err(DecodeError::Undefined);
                 }
-                Loc::TmmRmReg => Operand::Reg(Register::new(RegClass::Tmm, modrm.rm)),
-                Loc::TmmVvvv => Operand::Reg(Register::new(RegClass::Tmm, self.vvvv & 7)),
-                Loc::BndReg if modrm.reg > 3 => return Err(DecodeError::Invalid),
-                Loc::BndReg => Operand::Reg(Register::new(RegClass::Bound, modrm.reg)),
-                Loc::BndRm if modrm.md == 3 && modrm.rm > 3 => return Err(DecodeError::Invalid),
+                Loc::TmmRmReg => Operand::Register(Register::new(RegisterClass::Tmm, modrm.rm)),
+                Loc::TmmVvvv => Operand::Register(Register::new(RegisterClass::Tmm, self.vvvv & 7)),
+                Loc::BndReg if modrm.reg > 3 => return Err(DecodeError::Undefined),
+                Loc::BndReg => Operand::Register(Register::new(RegisterClass::Bound, modrm.reg)),
+                Loc::BndRm if modrm.md == 3 && modrm.rm > 3 => return Err(DecodeError::Undefined),
                 Loc::BndRm if modrm.md == 3 => {
-                    Operand::Reg(Register::new(RegClass::Bound, modrm.rm))
+                    Operand::Register(Register::new(RegisterClass::Bound, modrm.rm))
                 }
                 Loc::BndRm => {
                     mem_index = Some(count);
-                    Operand::Mem(memory(self, mem_size(spec.msize), None))
+                    Operand::Memory(memory(self, mem_size(spec.msize), None))
                 }
                 Loc::Vsib => {
                     if modrm.md == 3 || modrm.sib_index.is_none() {
-                        return Err(DecodeError::Invalid);
+                        return Err(DecodeError::Undefined);
                     }
                     mem_index = Some(count);
                     let width = vec_width(spec.size);
                     let mut m = memory(self, mem_size(spec.msize), Some(width));
                     m.scale = modrm.scale;
-                    Operand::Mem(m)
+                    Operand::Memory(m)
                 }
             };
             ops[count] = op;
@@ -1209,7 +1221,7 @@ impl<'a> Decoder<'a> {
 
         // A compare whose immediate selects the mnemonic drops the immediate.
         if e.attrs & attr::CMP_PSEUDO != 0
-            && let Some(Operand::Imm(imm)) = ops[..count].last()
+            && let Some(Operand::Immediate(imm)) = ops[..count].last()
         {
             let limit = if self.encoding == Encoding::Vex {
                 32
@@ -1224,9 +1236,7 @@ impl<'a> Decoder<'a> {
         }
 
         let len = self.pos;
-        let next = self.address.wrapping_add(len as u64);
-        if let Some((i, disp)) = rel {
-            let target = next.wrapping_add(disp as u64);
+        if let Some((i, displacement)) = rel {
             // In 64-bit mode an operand-size prefix truncates the target to
             // 16 bits (as AMD processors do, and as dumpbin shows it), though
             // rel32 branches still read four bytes.
@@ -1235,18 +1245,23 @@ impl<'a> Decoder<'a> {
                 Mode::Bits64 => 8,
                 _ => os.max(2),
             };
-            ops[i] = Operand::Rel(truncate(target, width));
+            ops[i] = Operand::Relative(Relative {
+                displacement,
+                width,
+            });
         }
+        let mut bytes = [0; MAX_LENGTH];
+        bytes[..len].copy_from_slice(&self.bytes[..len]);
 
         // EVEX: compressed displacements, masking, rounding.
         let mut rounding = None;
         let mut sae = false;
         if is_evex {
             if let Some(i) = mem_index
-                && let Operand::Mem(m) = &mut ops[i]
-                && m.disp_size == 1
+                && let Operand::Memory(m) = &mut ops[i]
+                && m.displacement_size == 1
             {
-                m.disp *= i64::from(self.disp8_scale(e, vl, elem, broadcast));
+                m.displacement *= i64::from(self.disp8_scale(e, vl, elem, broadcast));
             }
             if self.evex_b && modrm.md == 3 {
                 if e.attrs & attr::ER != 0 {
@@ -1259,25 +1274,23 @@ impl<'a> Decoder<'a> {
                 } else if e.attrs & attr::SAE != 0 {
                     sae = true;
                 } else {
-                    return Err(DecodeError::Invalid);
+                    return Err(DecodeError::Undefined);
                 }
             }
             if self.evex_aaa != 0 && e.attrs & attr::MASK == 0 {
-                return Err(DecodeError::Invalid);
+                return Err(DecodeError::Undefined);
             }
             if self.evex_z && (e.attrs & attr::ZERO == 0 || self.evex_aaa == 0) {
-                return Err(DecodeError::Invalid);
+                return Err(DecodeError::Undefined);
             }
             // A store takes no zero-masking (or broadcast) into memory.
             if e.attrs & attr::STORE != 0 && mem_index.is_some() && (self.evex_z || broadcast) {
-                return Err(DecodeError::Invalid);
+                return Err(DecodeError::Undefined);
             }
             if e.attrs & attr::MASK_REQ != 0 && self.evex_aaa == 0 {
-                return Err(DecodeError::Invalid);
+                return Err(DecodeError::Undefined);
             }
         }
-        // RIP-relative displacements are relative to the next instruction.
-        let _ = next;
 
         // Like dumpbin, show `lock` wherever it appears; whether it is valid
         // (a lockable instruction with a memory destination) is separate.
@@ -1319,13 +1332,13 @@ impl<'a> Decoder<'a> {
         if e.attrs & attr::NORSP != 0 {
             let rsp = operands
                 .iter()
-                .any(|o| matches!(o, Operand::Reg(r) if r.index() == 4));
+                .any(|o| matches!(o, Operand::Register(r) if r.index() == 4));
             // (POP2 into one register twice is #UD.)
             let same = operands.first() == operands.get(1)
                 && e.mnemonic != Mnemonic::Push2
                 && e.mnemonic != Mnemonic::Push2p;
             if rsp || same {
-                return Err(DecodeError::Invalid);
+                return Err(DecodeError::Undefined);
             }
         }
         // `{evex}` where another encoding would do: one without NF or ND
@@ -1353,7 +1366,7 @@ impl<'a> Decoder<'a> {
             rounding,
             sae,
             attrs: e.attrs,
-            address: self.address,
+            bytes,
             vector_length: if matches!(
                 self.encoding,
                 Encoding::Vex | Encoding::Evex | Encoding::Xop
@@ -1420,12 +1433,17 @@ fn uses_egpr(operands: &[Operand]) -> bool {
     let egpr = |r: &Register| {
         matches!(
             r.class(),
-            RegClass::Gpr8 | RegClass::Gpr16 | RegClass::Gpr32 | RegClass::Gpr64
+            RegisterClass::Gpr8
+                | RegisterClass::Gpr16
+                | RegisterClass::Gpr32
+                | RegisterClass::Gpr64
         ) && r.index() >= 16
     };
     operands.iter().any(|o| match o {
-        Operand::Reg(r) => egpr(r),
-        Operand::Mem(m) => m.base.as_ref().is_some_and(egpr) || m.index.as_ref().is_some_and(egpr),
+        Operand::Register(r) => egpr(r),
+        Operand::Memory(m) => {
+            m.base.as_ref().is_some_and(egpr) || m.index.as_ref().is_some_and(egpr)
+        }
         _ => false,
     })
 }
@@ -1449,14 +1467,14 @@ fn rex2_invalid(map: usize, opcode: u8) -> bool {
     }
 }
 
-fn vector_part(bytes: u16) -> MemSize {
+fn vector_part(bytes: u16) -> MemorySize {
     match bytes {
-        8 => MemSize::Mmword,
-        b => MemSize::from_bytes(b),
+        8 => MemorySize::Mmword,
+        b => MemorySize::from_bytes(b),
     }
 }
 
-fn truncate(value: u64, size: u8) -> u64 {
+pub(crate) fn truncate(value: u64, size: u8) -> u64 {
     match size {
         1 => value & 0xFF,
         2 => value & 0xFFFF,
@@ -1465,17 +1483,17 @@ fn truncate(value: u64, size: u8) -> u64 {
     }
 }
 
-fn fixed_class(class: u16) -> RegClass {
+fn fixed_class(class: u16) -> RegisterClass {
     match class {
-        0 => RegClass::Gpr8,
-        1 => RegClass::Gpr8High,
-        2 => RegClass::Gpr16,
-        3 => RegClass::Gpr32,
-        4 => RegClass::Gpr64,
-        5 => RegClass::Segment,
-        8 => RegClass::St,
-        10 => RegClass::Xmm,
-        _ => RegClass::Gpr64,
+        0 => RegisterClass::Gpr8,
+        1 => RegisterClass::Gpr8High,
+        2 => RegisterClass::Gpr16,
+        3 => RegisterClass::Gpr32,
+        4 => RegisterClass::Gpr64,
+        5 => RegisterClass::Segment,
+        8 => RegisterClass::St,
+        10 => RegisterClass::Xmm,
+        _ => RegisterClass::Gpr64,
     }
 }
 

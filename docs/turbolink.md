@@ -17,8 +17,10 @@ as the rest of this repository is.
   2. **LTCG** (`docs/turbolink-c2.md`): the interface between
      `link.exe` and `c2.dll`, learned from Microsoft's public symbols
      and a logging stand-in for `c2.dll`. turbolink now drives `c2.dll`
-     itself: `/GL` objects linked with `/LTCG` run as `link.exe`'s LTCG
-     builds do (one or two objects, C++, `/GL` with a native object).
+     itself: `/GL` objects linked with `/LTCG`, on the command line or in
+     libraries, run as `link.exe`'s LTCG builds do (C, C++ with
+     exceptions and virtual calls, `/GL` with native objects, a `/GL`
+     DLL).
 
 ## Scope
 
@@ -228,7 +230,14 @@ lists every COFF group with its address and size) and by experiment:
   C runtime's `qsort` and `CompareIdataPCON`, which compares the DLLs'
   file names (case-sensitive), then section and module flags, and
   otherwise returns 0 (so `qsort`, not stable, decides). turbolink sorts
-  the same array with a port of the UCRT's `qsort`.
+  the same array with a port of the UCRT's `qsort`. The array holds every
+  import that loaded and every null thunk, of every DLL, in load order.
+  That includes a DLL none of whose imports `/OPT:REF` keeps (llvm-nm's
+  USER32, OLEAUT32 and api-ms-win-crt-time): its pieces are sorted and
+  then dropped with it, and their places change where the other DLLs'
+  imports land. (Seen under cdb: link.exe's llvm-nm sort has 318 pieces;
+  leaving out those 13 changed MSVCP140's, VCRUNTIME140's and seven
+  api-ms-win-crt DLLs' orders.)
 - **The Rich header** (link.exe's `CbBuildProdidBlock`): link.exe's own
   entry (0x102, build 37029) first in a list to whose front each new
   `@comp.id` goes, walking the command line's objects from the last to
@@ -493,7 +502,8 @@ lists every COFF group with its address and size) and by experiment:
 3. **The PDB**: written by turbolink, in parallel; checked with DIA,
    WinDbg, and this repository's PDB reader.
 4. **Speed**: large links measured and made faster.
-5. **LTCG**, from what prong 2 learns. Started: `/GL` objects link and
-   run (`docs/turbolink-c2.md`, "turbolink's LTCG"); libraries of `/GL`
-   objects, the switch mapping, and byte identity remain.
+5. **LTCG**, from what prong 2 learns. Started: `/GL` objects and
+   libraries of them link and run, with `CodeGen6`'s three lists as
+   link.exe makes them (`docs/turbolink-c2.md`, "turbolink's LTCG"); the
+   code-generation switches and byte identity remain.
 6. **Other machines**: x86, ARM64, ARM64EC, ARM64X.

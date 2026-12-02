@@ -136,7 +136,7 @@ fn symbols_of(resources: &[Res]) -> Vec<Sym> {
     let contents = tree(resources);
     let size = contents.len() as u32;
     let data = image(true, &contents, &[(2, SECTION_RVA, size)]);
-    let pe = PeFile::parse(&data).unwrap();
+    let pe = ImageFile::parse(&data).unwrap();
     symbols(&pe)
         .into_iter()
         .map(|s| (s.addr - u64::from(SECTION_RVA), s.size.file, s.kind, s.name))
@@ -379,7 +379,7 @@ fn cycles_and_garbage_end() {
     b.u16(14, 1).u32(16, 1).u32(20, 0x8000_0000);
     b.bytes(0x100, &[0]);
     let data = image(true, &b.0, &[(2, SECTION_RVA, 0x100)]);
-    let s = symbols(&PeFile::parse(&data).unwrap());
+    let s = symbols(&ImageFile::parse(&data).unwrap());
     assert_eq!(s.len(), 1);
     assert_eq!(s[0].kind, SymbolKind::RsrcDirectory);
     // A data entry whose data lies outside the image: shown by its
@@ -394,7 +394,7 @@ fn cycles_and_garbage_end() {
         .u32(0x30 + 20, 0x48);
     b.u32(0x48, 0xFFFF_0000).u32(0x4C, 0x10);
     let data = image(true, &b.0, &[(2, SECTION_RVA, 0x58)]);
-    let s = symbols(&PeFile::parse(&data).unwrap());
+    let s = symbols(&ImageFile::parse(&data).unwrap());
     assert!(s.iter().any(|x| x.kind == SymbolKind::RsrcDataEntry));
     assert!(
         s.iter()
@@ -409,9 +409,9 @@ fn cycles_and_garbage_end() {
             .u32(at + 20, 0x8000_0000 | ((level + 1) * 0x18));
     }
     let data = image(true, &b.0, &[(2, SECTION_RVA, 0x90)]);
-    let s = symbols(&PeFile::parse(&data).unwrap());
+    let s = symbols(&ImageFile::parse(&data).unwrap());
     assert_eq!(s.len(), 3);
     // No resource directory.
     let data = image(true, &b.0, &[]);
-    assert!(symbols(&PeFile::parse(&data).unwrap()).is_empty());
+    assert!(symbols(&ImageFile::parse(&data).unwrap()).is_empty());
 }

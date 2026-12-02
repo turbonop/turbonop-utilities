@@ -155,7 +155,7 @@ pub fn analyze(
         .iter()
         .map(|i| {
             let off = usize::try_from(i.address - start).ok()?;
-            turbonop_x86::decode(&code[off..], Mode::Bits64, i.address).ok()
+            turbonop_x86::decode(&code[off..], Mode::Bits64).ok()
         })
         .collect();
     let blocks = turbonop_code::blocks(&insns);
@@ -394,7 +394,7 @@ fn by_values(
                     Way::Unknown,
                     format!(
                         "its flags are set by an instruction not modeled ({})",
-                        turbonop_x86::format::to_string(i)
+                        turbonop_x86::format::format(i, insns[k].address)
                     ),
                 );
             }
@@ -455,8 +455,8 @@ fn by_values(
     }
     // The setter's operands' values, if they survive.
     let width = set.operands().iter().find_map(|o| match o {
-        Operand::Reg(r) => u8::try_from(r.size()).ok(),
-        Operand::Mem(m) => u8::try_from(m.size.bytes()).ok(),
+        Operand::Register(r) => u8::try_from(r.size()).ok(),
+        Operand::Memory(m) => u8::try_from(m.size.bytes()).ok(),
         _ => None,
     });
     let Some(width) = width.filter(|w| *w > 0 && *w <= 8) else {
@@ -464,8 +464,8 @@ fn by_values(
     };
     let value = |o: &Operand| -> Result<u64, String> {
         match o {
-            Operand::Imm(i) => Ok(i.value),
-            Operand::Reg(r) => {
+            Operand::Immediate(i) => Ok(i.value),
+            Operand::Register(r) => {
                 let d = x64::dwarf(*r).ok_or("a register that isn't general")?;
                 if written.all || written.registers & (1 << d) != 0 {
                     return Err(format!("{} may be written on the way to the PC", r.name()));
@@ -473,7 +473,7 @@ fn by_values(
                 match registers.get(d) {
                     Some(RegState::Known { value, .. }) => {
                         // (AH..BH: bits 8 to 15.)
-                        let v = if r.class() == turbonop_x86::RegClass::Gpr8High {
+                        let v = if r.class() == turbonop_x86::RegisterClass::Gpr8High {
                             value >> 8
                         } else {
                             value
@@ -484,11 +484,11 @@ fn by_values(
                     _ => Err(format!("{} isn't known at the PC", r.name())),
                 }
             }
-            Operand::Mem(m) => {
+            Operand::Memory(m) => {
                 if written.memory || written.all {
                     return Err("memory may be written on the way to the PC".into());
                 }
-                let mut addr = m.disp.cast_unsigned();
+                let mut addr = m.displacement.cast_unsigned();
                 for r in [m.base, m.index].into_iter().flatten() {
                     let d = x64::dwarf(r).ok_or("an address register that isn't general")?;
                     if written.registers & (1 << d) != 0 {
@@ -523,7 +523,7 @@ fn by_values(
         .iter()
         .filter(|o| !matches!(o, Operand::None))
         .collect();
-    let text = turbonop_x86::format::to_string(set);
+    let text = turbonop_x86::format::format(set, insns[si].address);
     let inputs = match how {
         FlagSetter::Compare | FlagSetter::Test => match (ops.first(), ops.get(1)) {
             (Some(a), Some(b)) => (value(a), value(b)),

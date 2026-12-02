@@ -5,7 +5,7 @@
 //! contents, so here the code section has an extent in memory: at address
 //! 0, of its contents' size. Linear memory, where data segments go, is
 //! another address space, which DWARF's variables' addresses are in: here
-//! it is at [`MEMORY`], above every code offset, and each data segment of
+//! it is at [`WASM_MEMORY`], above every code offset, and each data segment of
 //! a linked module is a section there, named as the `name` section names
 //! it (wasm-ld's `.rodata`, `.data`, `.tdata`): an active one at its
 //! offset, a passive one (shared memory's) where `__wasm_init_memory`
@@ -15,22 +15,23 @@
 
 use alloc::vec::Vec;
 
+use turbonop_core::leb128;
 use turbonop_wasm::{
     Init, Module, NAME_DATA_SEGMENT, SECTION_CODE, SECTION_CUSTOM, SECTION_DATA, SegmentOffset,
 };
 
 /// Where a module's linear memory is in its addresses: the data at memory
-/// address `a` is at `MEMORY + a`. (A code section is smaller than 4 GiB:
+/// address `a` is at `WASM_MEMORY + a`. (A code section is smaller than 4 GiB:
 /// its offsets are all below.)
-pub const MEMORY: u64 = 1 << 32;
+pub const WASM_MEMORY: u64 = 1 << 32;
 
 /// An active data segment, where it goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Placed {
     /// Its index in the data section.
     pub index: u32,
-    /// Its address (in linear memory, at [`MEMORY`]).
-    pub addr: u64,
+    /// Its address (in linear memory, at [`WASM_MEMORY`]).
+    pub address: u64,
     /// Where its contents are in the file, and their size.
     pub file_offset: u64,
     pub size: u64,
@@ -110,7 +111,7 @@ fn placed_segments_with(m: &Module<'_>, init: &InitMemory) -> Vec<Placed> {
         };
         out.push(Placed {
             index: piece.index,
-            addr: MEMORY.wrapping_add(at),
+            address: WASM_MEMORY.wrapping_add(at),
             file_offset,
             size: d.size,
         });
@@ -269,47 +270,31 @@ impl InitCode<'_> {
         Some(b)
     }
 
+    /// A ULEB128 of at most ten bytes.
     fn uleb(&mut self) -> Option<u64> {
-        let mut v = 0u64;
-        for shift in (0..64).step_by(7) {
-            let b = self.byte()?;
-            v |= u64::from(b & 0x7F) << shift;
-            if b & 0x80 == 0 {
-                return Some(v);
-            }
-        }
-        None
+        leb128::read_unsigned_bounded(self.data, &mut self.at, leb128::MAX_LEN_64).ok()
     }
 
+    /// A SLEB128 of at most eleven bytes.
     fn sleb(&mut self) -> Option<i64> {
-        let mut v = 0i64;
-        let mut shift = 0;
-        loop {
-            let b = self.byte()?;
-            if shift < 64 {
-                v |= i64::from(b & 0x7F) << shift;
-            }
-            shift += 7;
-            if b & 0x80 == 0 {
-                if shift < 64 && b & 0x40 != 0 {
-                    v |= -1i64 << shift;
-                }
-                return Some(v);
-            }
-            if shift > 70 {
-                return None;
-            }
-        }
+        leb128::read_signed_bounded(self.data, &mut self.at, 11).ok()
     }
 }
 
-use crate::{DebugId, Kind, Section, SectionFlags};
+use turbonop_core::Endian;
 
-pub(crate) fn kind(m: &Module<'_>) -> Kind {
+use crate::view::{CodeId, Export, ExportTarget, InitializerList, Library, LibraryKind};
+use crate::view::{Mapping, Segment, UnwindTable};
+use crate::{
+    Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, PointerSlot,
+    Section, SectionFlags,
+};
+
+fn kind(m: &Module<'_>) -> FileType {
     if m.is_object() {
-        Kind::Object
+        FileType::Object
     } else {
-        Kind::Linked
+        FileType::Linked
     }
 }
 
@@ -326,7 +311,7 @@ pub(crate) fn flags(id: u8) -> SectionFlags {
     })
 }
 
-pub(crate) fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
+fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
     let mut out: Vec<Section<'data>> = m
         .sections()
         .iter()
@@ -337,7 +322,8 @@ pub(crate) fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
             Section {
                 index,
                 name: s.name,
-                addr: 0,
+                segment: b"",
+                address: 0,
                 vm_size: if s.id == SECTION_CODE {
                     s.contents_size
                 } else {
@@ -374,7 +360,8 @@ pub(crate) fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
         out.push(Section {
             index: first + i,
             name,
-            addr: p.addr,
+            segment: b"",
+            address: p.address,
             vm_size: p.size,
             file_offset: p.file_offset,
             file_size: p.size,
@@ -388,7 +375,8 @@ pub(crate) fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
             out.push(Section {
                 index: out.len(),
                 name: b".bss",
-                addr: MEMORY.wrapping_add(dst),
+                segment: b"",
+                address: WASM_MEMORY.wrapping_add(dst),
                 vm_size: size,
                 file_offset: 0,
                 file_size: 0,
@@ -400,7 +388,7 @@ pub(crate) fn sections<'data>(m: &Module<'data>) -> Vec<Section<'data>> {
     out
 }
 
-pub(crate) fn debug_ids<'data>(m: &Module<'data>) -> Vec<DebugId<'data>> {
+fn debug_ids<'data>(m: &Module<'data>) -> Vec<DebugId<'data>> {
     let mut out = Vec::new();
     if let Some(id) = m.build_id() {
         out.push(DebugId::BuildId(id));
@@ -428,16 +416,16 @@ pub(crate) fn function_range(m: &Module<'_>, f: &turbonop_wasm::Piece) -> Option
 }
 
 /// Bytes of the code section, by offset into its contents; or of a data
-/// segment, by its address in linear memory (see [`MEMORY`]).
-pub(crate) fn bytes_at<'data>(m: &Module<'data>, addr: u64, len: u64) -> Option<&'data [u8]> {
-    if addr >= MEMORY {
+/// segment, by its address in linear memory (see [`WASM_MEMORY`]).
+fn bytes_at<'data>(m: &Module<'data>, addr: u64, len: u64) -> Option<&'data [u8]> {
+    if addr >= WASM_MEMORY {
         let p = *placed_segments(m)
             .iter()
-            .find(|p| addr >= p.addr && addr - p.addr < p.size)?;
-        if len > p.size - (addr - p.addr) {
+            .find(|p| addr >= p.address && addr - p.address < p.size)?;
+        if len > p.size - (addr - p.address) {
             return None;
         }
-        let start = usize::try_from(p.file_offset + (addr - p.addr)).ok()?;
+        let start = usize::try_from(p.file_offset + (addr - p.address)).ok()?;
         return m
             .data()
             .get(start..start.checked_add(usize::try_from(len).ok()?)?);
@@ -450,6 +438,200 @@ pub(crate) fn bytes_at<'data>(m: &Module<'data>, addr: u64, len: u64) -> Option<
     m.data()
         .get(start..start.checked_add(usize::try_from(len).ok()?)?)
 }
+
+/// A WebAssembly module's view (see [`ImageView`]): its reader, and what
+/// the view makes of it, once.
+#[derive(Clone, Debug)]
+pub struct WasmModule<'data> {
+    module: Module<'data>,
+    sections: std::sync::OnceLock<Vec<Section<'data>>>,
+}
+
+impl<'data> WasmModule<'data> {
+    pub(crate) fn new(module: Module<'data>) -> Self {
+        Self {
+            module,
+            sections: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The module's reader.
+    pub fn file(&self) -> &Module<'data> {
+        &self.module
+    }
+}
+
+impl<'data> ImageView<'data> for WasmModule<'data> {
+    fn data(&self) -> &'data [u8] {
+        self.module.data()
+    }
+
+    fn format(&self) -> Format {
+        Format::Wasm
+    }
+
+    fn kind(&self) -> FileType {
+        kind(&self.module)
+    }
+
+    fn arch(&self) -> Arch {
+        if self.module.is_memory64() {
+            Arch::Wasm64
+        } else {
+            Arch::Wasm32
+        }
+    }
+
+    fn hybrid(&self) -> Option<Hybrid> {
+        None
+    }
+
+    fn endian(&self) -> Endian {
+        Endian::Little
+    }
+
+    fn symbol_prefix(&self) -> &'static str {
+        ""
+    }
+
+    fn sections(&self) -> &[Section<'data>] {
+        self.sections.get_or_init(|| sections(&self.module))
+    }
+
+    fn section_alignment(&self) -> Option<u64> {
+        None
+    }
+
+    fn file_alignment(&self) -> Option<u64> {
+        None
+    }
+
+    fn image_base(&self) -> u64 {
+        0
+    }
+
+    fn shown_address(&self, addr: u64) -> u64 {
+        if addr >= WASM_MEMORY {
+            addr - WASM_MEMORY
+        } else {
+            addr
+        }
+    }
+
+    fn pointer_base(&self) -> u64 {
+        WASM_MEMORY.wrapping_neg()
+    }
+
+    fn bytes_at(&self, addr: u64, len: u64) -> Option<&'data [u8]> {
+        bytes_at(&self.module, addr, len)
+    }
+
+    fn address_to_offset(&self, addr: u64) -> Option<u64> {
+        crate::common::section_offset(self.sections(), addr)
+    }
+
+    fn entry(&self) -> Option<u64> {
+        if self.kind() != FileType::Linked {
+            return None;
+        }
+        let m = &self.module;
+        let index = m.start_function().or_else(|| {
+            m.exports()
+                .into_iter()
+                .find(|e| e.kind == EXPORT_FUNCTION && e.name == b"_start")
+                .map(|e| e.index)
+        })?;
+        function_address(m, index)
+    }
+
+    fn segments(&self) -> &[Segment<'data>] {
+        &[]
+    }
+
+    fn mapping(&self) -> Option<Mapping> {
+        None
+    }
+
+    fn extent(&self) -> Option<(u64, u64)> {
+        if self.kind() == FileType::Object {
+            return crate::common::object_extent(self.sections());
+        }
+        let code = self.sections().iter().find(|s| s.vm_size > 0)?;
+        Some((0, code.vm_size))
+    }
+
+    fn code_id(&self) -> Option<CodeId<'data>> {
+        self.module.build_id().map(CodeId::BuildId)
+    }
+
+    fn debug_ids(&self) -> Vec<DebugId<'data>> {
+        debug_ids(&self.module)
+    }
+
+    fn symbols(&self) -> Vec<ImageSymbol<'data>> {
+        crate::symbols::finish(self, crate::symbols::wasm_symbols(&self.module))
+    }
+
+    fn libraries(&self) -> Vec<Library<'data>> {
+        let mut out: Vec<Library<'data>> = Vec::new();
+        for i in self.module.imports() {
+            if !out.iter().any(|l| l.name == i.module) {
+                out.push(Library {
+                    name: i.module,
+                    kind: LibraryKind::ImportModule,
+                });
+            }
+        }
+        out.extend(self.module.needed().into_iter().map(|name| Library {
+            name,
+            kind: LibraryKind::Needed,
+        }));
+        out
+    }
+
+    fn exports(&self) -> Vec<Export<'data>> {
+        let m = &self.module;
+        m.exports()
+            .into_iter()
+            .map(|e| Export {
+                name: Some(alloc::borrow::Cow::Borrowed(e.name)),
+                ordinal: None,
+                target: match (e.kind == EXPORT_FUNCTION)
+                    .then(|| function_address(m, e.index))
+                    .flatten()
+                {
+                    Some(at) => ExportTarget::Address(at),
+                    None => ExportTarget::Index(e.index),
+                },
+            })
+            .collect()
+    }
+
+    fn import_slots(&self) -> Vec<ImportSlot<'data>> {
+        // (A module's imports are functions and globals by index, not
+        // slots in its memory.)
+        Vec::new()
+    }
+
+    fn pointer_slots(&self) -> Vec<PointerSlot> {
+        Vec::new()
+    }
+
+    fn initializers(&self) -> Vec<InitializerList> {
+        Vec::new()
+    }
+
+    fn tls_callbacks(&self) -> Vec<u64> {
+        Vec::new()
+    }
+
+    fn unwind_tables(&self) -> &[UnwindTable<'data>] {
+        &[]
+    }
+}
+
+/// An export's kind: a function.
+const EXPORT_FUNCTION: u8 = 0;
 
 #[cfg(test)]
 mod tests {

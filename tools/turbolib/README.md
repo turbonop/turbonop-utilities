@@ -132,3 +132,133 @@ each of six combinations of `--fold=select-any`, `--pick`, `--locals`,
 `--pull`, and `--precomp`, with link.exe and lld-link, under `/OPT:REF` and
 `/OPT:NOREF`, runs both programs and compares what they print, and runs
 `turbolib verify` with the mode's options on each folded library.
+
+## `defaults`: with no options, the real tools' archives
+
+Not a spike: the sources of the defaults test (turbolib's promise that,
+with no options, it writes byte for byte what `lib.exe`, `llvm-lib`, GNU
+`ar` and `ranlib`, `llvm-ar`, `llvm-ranlib`, and `llvm-libtool-darwin`
+write). `build.sh` (in Linux, first) compiles `a.cpp`, `b.cpp`, and
+`c.cpp` (which share `shared.h`'s COMDATs) with g++ and clang++ for ELF;
+`build.cmd` compiles them with cl and clang-cl (`d.cpp`; and `gl.cpp`
+with `/GL`) for COFF and with clang++ for Mach-O. Each then runs
+`archives.py make`, which makes the archives of
+`testdata/turbolib/defaults/archives.txt` with the real tools.
+`archives.py check --turbolib <turbolib>` runs every command with
+turbolib and compares its archives with the committed ones and, where
+the real tool is here (lib.exe by vswhere, GNU `ar` on PATH, LLVM's tools
+from `LLVM_BIN`), with the tool's; CI's `turbolib-defaults` job runs it
+with the runner's lib.exe and GNU `ar`. `cargo test` compares with the
+committed archives alone (`apps/turbolib/src/defaults.rs`).
+
+## `budget`: `--max-members` and merging synthesized members (2.9)
+
+`run.py <turbolib.exe>` folds p1.cpp to p5.cpp (inline functions held by
+nested sets of members; their initializers in i1.cpp to i5.cpp) at several
+`--max-members` budgets, checks each with `turbolib verify`, and links
+seven programs against each with link.exe and lld-link, `/OPT:REF` and
+`/OPT:NOREF`: the output, the original members loaded and their order
+(`/VERBOSE`), and `compare-images` must match lib.exe's library's. Then
+`merge/` shows what a synthesized member holding two giver sets' COMDATs
+would do (hand-made, as objects): an unresolved reference, an extra member
+loaded with its initializer, the extra code kept under `/OPT:NOREF`, and a
+member that no longer loads. The plan's 2.9 has the results.
+
+## `sections`: sections of your own (`--sections`)
+
+Sources of a program whose own initializer vector (`.myinit$a` to `$z`,
+run in order) and registry (`.myreg$a` to `$z`, sorted) are filled by
+`#pragma init_seg`. `build.cmd` builds `testdata/turbolib/sections` (cl's
+and clang-cl's objects, and lib.exe's libraries of them; the `lib`
+personality's `declared_sections_on_real_objects` test folds them).
+`run.py <turbolib.exe>` folds them declared
+`.myinit$*:initializers,.myreg$*:data` under each `pull` and `locals`,
+checks each with `turbolib verify --sections=`, and links the program
+against each with link.exe and lld-link, `/OPT:REF` and `/OPT:NOREF`:
+its output, the members loaded (`loads`), and `compare-images` against
+lib.exe's library's. The plan's "Sections of your own" has the results.
+
+## `preserve`: members with initializers reached through folded names
+
+Red-teams `--pull=preserve` (which folds groups whatever their first
+definer does when loaded: the index is the original's). A library of six
+cl members (rt.h: an inline function's guarded static, a template's
+function and static data members, a class's vftable and virtual
+functions; two members with initializers, two that refer to the
+template's function without a copy, `extern template`), in two orders
+and as two libraries in both orders. `run.py <turbolib.exe>` folds each
+with `preserve` and `relaxed` and links programs that reach the library
+only through a folded name (each such name by `/INCLUDE`, the template's
+function by `extern template`, each member's function) with link.exe
+(`/OPT:REF`, `/OPT:NOREF`, `/INCREMENTAL`) and lld-link (`/OPT:REF`,
+`/OPT:NOREF`), at `/Od` and `/O2`: under `preserve` each must print what
+it prints against lib.exe's libraries (the initializers that ran, in
+order) and load the same members in the same order (`loads`); `relaxed`
+shows the cases tell. `build.cmd` builds `testdata/turbolib/preserve`
+(the `lib` personality's
+`preserve_folds_a_definer_with_initializers_and_keeps_the_index` test).
+The plan's "`--pull=relaxed` on LLVM" has the results.
+
+## `aliases`: the index entry of a name several members alias
+
+`measure.py` makes objects defining one name as an alias (clang-cl's
+`??_E` form), a definition, a COMDAT, a common symbol, and other weak
+externals, in different orders and machines, archives each case with
+lib.exe and llvm-lib, and prints which member each index table names.
+The plan's phase 1 notes have lib.exe's rule.
+
+## `loads`: which members a link loads
+
+`loads.py` compares two `/VERBOSE` logs of one link (link.exe's, or
+lld-link's `/verbose`), one against lib.exe's libraries and one against
+folded ones: the original library members each loaded and their order,
+and why a member loads in one and not the other. `link` runs a link
+command both ways, `ninja` every link of a CMake Ninja build, and `fold`
+makes folded copies of a directory of libraries. The plan's
+"`--pull=relaxed` on LLVM" has what it found.
+
+## `unix-size`: what else could make ELF and Mach-O libraries smaller
+
+The measurements in docs/turbolib.md's "What else could make ELF and
+Mach-O libraries smaller", run in WSL against the ELF and Mach-O corpora
+(`elf-corpus`, `macho-corpus`; `~/tlcorpus`). Python 3.14 (for
+`compression.zstd`). Each script's docstring has its usage:
+
+- `elfscan.py` / `summarize.py`: every byte of ELF libraries by kind, the
+  debug sections compressed, every RELA section's size as CREL, and the
+  strings duplicated across members.
+- `machoscan.py`: the same for Mach-O libraries.
+- `dwarfscan.py`: duplicate type definitions and type units across
+  members (`types`), and folded functions' leftover DWARF in givers
+  (`lost`, against turbolib's fold).
+- `tailmerge.py`: `.strtab` and `.shstrtab` as one tail-merged table.
+- `zcomp.py`: archives with their members' debug sections compressed
+  (zstd or zlib).
+- `compbench.py`: what compressing them costs.
+- `linktime.py`: link times and peak memory with each linker.
+- `subbuild.py`: the `llvm-nm`/`llvm-readobj` subset recompiled with other
+  flags (type units, CREL).
+- `support.sh`: which linkers and tools accept compressed and CREL
+  members.
+
+## `winrt`: C++/WinRT, windows-rs's interop fixtures
+
+Not a spike: a regression run for turbolib and turbolink on C++/WinRT,
+whose template-heavy code duplicates COMDATs and `/Z7` types in every
+object. `run.py <turbolib.exe> <turbolink.exe> <hexcavator.exe>
+--windows-rs <checkout>` (see its docstring) builds windows-rs's
+`crates/tests/interop` fixtures (MIT; a clone of its own, cargo builds in
+it) with cl 14.52 and `/Z7`, at `/Od` and `/O2`, without and with a PCH
+(`pch.h`); archives them per fixture, all together, and the harness, with
+lib.exe and turbolib (plain, `compact`, `compact` with `pch=`, and
+`compact` folding everything); links each client and composition's DLL
+with link.exe and turbolink; and checks plain libraries and links against
+lib.exe's byte for byte, compact links with `compare-images` and
+`hexcavator diff`, turbolink's images against link.exe's byte for byte,
+and runs every client. `--testdata DIR` writes
+`testdata/turbolib/winrt/winrt.lib` (the `lib` personality's `winrt`
+tests). `funclets/run.cmd` builds `testdata/turbolib/funclets`, the
+smallest fold on which `compare-images` failed though `hexcavator diff`
+found it the same (two funclets of one name moved by folding), for
+`compare-images`'s funclets test. The plan's
+"C++/WinRT" notes have the results.

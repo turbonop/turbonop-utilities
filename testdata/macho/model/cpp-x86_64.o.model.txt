@@ -1,0 +1,178 @@
+header magic=0xfeedfacf endian=Little cpu=X86-64 (0x1000007) subtype=0x3 type=Relocatable flags=0x2000 reserved=0
+segment "" vmaddr=0x0 maxprot=0x7 initprot=0x7 flags=0x0
+  section "__TEXT","__text" addr=0x0 align=4 type=Regular flags=0x80000400 reserved=0,0,0 bytes 719 crc32=0ed8c86e
+    relocation address=0x2c7 symbol=7 pcrel=1 length=2 type=X86_64_RELOC_TLV (9)
+    relocation address=0x2b7 symbol=6 pcrel=1 length=2 type=X86_64_RELOC_TLV (9)
+    relocation address=0x2a7 section=5 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x291 symbol=54 pcrel=1 length=2 type=X86_64_RELOC_GOT_LOAD (3)
+    relocation address=0x287 symbol=54 pcrel=1 length=2 type=X86_64_RELOC_GOT (4)
+    relocation address=0x261 section=3 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x22e symbol=0 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x208 symbol=5 pcrel=1 length=2 type=X86_64_RELOC_TLV (9)
+    relocation address=0x1f9 symbol=1 pcrel=1 length=2 type=X86_64_RELOC_TLV (9)
+    relocation address=0x1eb symbol=5 pcrel=1 length=2 type=X86_64_RELOC_TLV (9)
+    relocation address=0x1ce symbol=0 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x1c4 symbol=5 pcrel=1 length=2 type=X86_64_RELOC_TLV (9)
+    relocation address=0x1ae symbol=7 pcrel=1 length=2 type=X86_64_RELOC_TLV (9)
+    relocation address=0x1a1 symbol=6 pcrel=1 length=2 type=X86_64_RELOC_TLV (9)
+    relocation address=0x195 symbol=1 pcrel=1 length=2 type=X86_64_RELOC_TLV (9)
+    relocation address=0x187 symbol=5 pcrel=1 length=2 type=X86_64_RELOC_TLV (9)
+    relocation address=0x16d symbol=53 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x15e symbol=4 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x142 symbol=47 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x139 symbol=46 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x12f symbol=48 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x125 symbol=43 pcrel=1 length=2 type=X86_64_RELOC_GOT_LOAD (3)
+    relocation address=0x11c symbol=44 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0xf9 symbol=48 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0xef symbol=43 pcrel=1 length=2 type=X86_64_RELOC_GOT_LOAD (3)
+    relocation address=0xe6 symbol=44 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0xae symbol=2 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x90 section=3 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x88 section=3 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x71 symbol=53 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x69 section=6 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x51 symbol=53 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x49 section=6 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x33 symbol=53 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x2c section=6 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x13 symbol=53 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0xc section=6 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+  section "__TEXT","__StaticInit" addr=0x2d0 align=4 type=Regular flags=0x80000400 reserved=0,0,0 bytes 115 crc32=3a79a8b5
+    relocation address=0x6f symbol=45 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x69 symbol=49 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x62 symbol=33 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x5b symbol=39 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x54 symbol=39 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x4e symbol=53 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x47 section=6 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x32 symbol=51 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x29 symbol=49 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x22 symbol=33 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+    relocation address=0x17 symbol=1 pcrel=1 length=2 type=X86_64_RELOC_TLV (9)
+    relocation address=0xe symbol=53 pcrel=1 length=2 type=X86_64_RELOC_BRANCH (2)
+    relocation address=0x7 section=6 pcrel=1 length=2 type=X86_64_RELOC_SIGNED (1)
+  section "__TEXT","__literal8" addr=0x348 align=3 type=8ByteLiterals flags=0x4 reserved=0,0,0 bytes 24 crc32=7412efbd
+  section "__TEXT","__gcc_except_tab" addr=0x360 align=2 type=Regular flags=0x0 reserved=0,0,0 bytes 24 crc32=27543a28
+    relocation address=0x14 symbol=43 pcrel=1 length=2 type=X86_64_RELOC_GOT (4)
+  section "__TEXT","__literal16" addr=0x380 align=4 type=16ByteLiterals flags=0xe reserved=0,0,0 bytes 16 crc32=c82df712
+  section "__TEXT","__cstring" addr=0x390 align=0 type=CStringLiterals flags=0x2 reserved=0,0,0 bytes 29 crc32=add76308
+  section "__DATA","__common" addr=0xa28 align=2 type=ZeroFill flags=0x1 reserved=0,0,0 zerofill 4
+  section "__DATA","__thread_bss" addr=0xa2c align=2 type=ThreadLocalZerofill flags=0x12 reserved=0,0,0 zerofill 9
+  section "__DATA","__thread_vars" addr=0x3ad align=0 type=ThreadLocalVariables flags=0x13 reserved=0,0,0 bytes 96 crc32=baf465ae
+    relocation address=0x58 symbol=21 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x48 symbol=52 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x40 symbol=12 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x30 symbol=52 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x28 symbol=11 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x18 symbol=52 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x10 symbol=10 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x0 symbol=52 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+  section "__DATA","__thread_data" addr=0x410 align=2 type=ThreadLocalRegular flags=0x11 reserved=0,0,0 bytes 4 crc32=bc93e7a5
+  section "__DATA","__bss" addr=0xa40 align=4 type=ZeroFill flags=0x1 reserved=0,0,0 zerofill 4096
+  section "__TEXT","__const" addr=0x414 align=2 type=Regular flags=0x0 reserved=0,0,0 bytes 76 crc32=62bfbac1
+    relocation address=0x48 symbol=4 pcrel=0 length=2 type=X86_64_RELOC_SUBTRACTOR (5)
+    relocation address=0x48 symbol=20 pcrel=0 length=2 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x44 symbol=4 pcrel=0 length=2 type=X86_64_RELOC_SUBTRACTOR (5)
+    relocation address=0x44 symbol=19 pcrel=0 length=2 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x40 symbol=4 pcrel=0 length=2 type=X86_64_RELOC_SUBTRACTOR (5)
+    relocation address=0x40 symbol=18 pcrel=0 length=2 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x3c symbol=4 pcrel=0 length=2 type=X86_64_RELOC_SUBTRACTOR (5)
+    relocation address=0x3c symbol=17 pcrel=0 length=2 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x38 symbol=4 pcrel=0 length=2 type=X86_64_RELOC_SUBTRACTOR (5)
+    relocation address=0x38 symbol=16 pcrel=0 length=2 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x34 symbol=4 pcrel=0 length=2 type=X86_64_RELOC_SUBTRACTOR (5)
+    relocation address=0x34 symbol=15 pcrel=0 length=2 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x30 symbol=4 pcrel=0 length=2 type=X86_64_RELOC_SUBTRACTOR (5)
+    relocation address=0x30 symbol=14 pcrel=0 length=2 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x2c symbol=4 pcrel=0 length=2 type=X86_64_RELOC_SUBTRACTOR (5)
+    relocation address=0x2c symbol=13 pcrel=0 length=2 type=X86_64_RELOC_UNSIGNED (0)
+  section "__DATA","__data" addr=0x460 align=4 type=Regular flags=0x0 reserved=0,0,0 bytes 40 crc32=c3af3f35
+    relocation address=0x18 symbol=8 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x10 section=6 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x8 section=6 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x0 section=6 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+  section "__DATA","__mod_init_func" addr=0x488 align=3 type=ModInitFuncPointers flags=0x9 reserved=0,0,0 bytes 8 crc32=6522df69
+    relocation address=0x0 symbol=9 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+  section "__LD","__compact_unwind" addr=0x490 align=3 type=Regular flags=0x2000000 reserved=0,0,0 bytes 608 crc32=3e023eaf
+    relocation address=0x240 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x220 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x200 section=2 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x1e0 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x1c0 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x1a0 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x180 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x160 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x140 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x120 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x118 section=4 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x110 symbol=50 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x100 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0xe0 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0xc0 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0xa0 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x80 section=2 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x60 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x40 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x20 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+    relocation address=0x0 section=1 pcrel=0 length=3 type=X86_64_RELOC_UNSIGNED (0)
+  section "__TEXT","__eh_frame" addr=0x6f0 align=3 type=Coalesced flags=0x6800000b reserved=0,0,0 bytes 824 crc32=fbadb88b
+    relocation address=0x2fb symbol=50 pcrel=1 length=2 type=X86_64_RELOC_GOT (4)
+command 0x32 bytes 16 crc32=b72d5174
+symtab
+dysymtab locals=0+22 external=22+21 undefined=43+12
+symbol 0 "___cxx_global_var_init.2" name@751 type=0x0e sect=2 desc=0x0000 value=0x2d0
+symbol 1 "_tls_counter" name@260 type=0x0e sect=9 desc=0x0000 value=0x3ad
+symbol 2 "__ZL6zeroes" name@248 type=0x0e sect=11 desc=0x0000 value=0xa40
+symbol 3 "GCC_except_table8" name@679 type=0x0e sect=4 desc=0x0000 value=0x360
+symbol 4 "l_switch.table._Z4jumpi.rel" name@445 type=0x0e sect=12 desc=0x0000 value=0x440
+symbol 5 "___tls_guard" name@644 type=0x0e sect=9 desc=0x0000 value=0x3f5
+symbol 6 "_tls_plain" name@418 type=0x0e sect=9 desc=0x0000 value=0x3c5
+symbol 7 "_tls_zero" name@367 type=0x0e sect=9 desc=0x0000 value=0x3dd
+symbol 8 "__ZL11static_funci" name@537 type=0x0e sect=1 desc=0x0000 value=0x270
+symbol 9 "__GLOBAL__sub_I_tricky.cpp" name@320 type=0x0e sect=2 desc=0x0000 value=0x310
+symbol 10 "_tls_counter$tlv$init" name@159 type=0x0e sect=8 desc=0x0000 value=0xa2c
+symbol 11 "_tls_plain$tlv$init" name@200 type=0x0e sect=10 desc=0x0000 value=0x410
+symbol 12 "_tls_zero$tlv$init" name@181 type=0x0e sect=8 desc=0x0000 value=0xa30
+symbol 13 "l_.str.3" name@742 type=0x0e sect=12 desc=0x0000 value=0x414
+symbol 14 "l_.str.4" name@733 type=0x0e sect=12 desc=0x0000 value=0x416
+symbol 15 "l_.str.5" name@724 type=0x0e sect=12 desc=0x0000 value=0x419
+symbol 16 "l_.str.6" name@715 type=0x0e sect=12 desc=0x0000 value=0x41d
+symbol 17 "l_.str.7" name@706 type=0x0e sect=12 desc=0x0000 value=0x422
+symbol 18 "l_.str.8" name@697 type=0x0e sect=12 desc=0x0000 value=0x428
+symbol 19 "l_.str.9" name@670 type=0x0e sect=12 desc=0x0000 value=0x42f
+symbol 20 "l_.str.10" name@798 type=0x0e sect=12 desc=0x0000 value=0x437
+symbol 21 "___tls_guard$tlv$init" name@220 type=0x0e sect=8 desc=0x0000 value=0xa34
+symbol 22 "__Z10use_inlinei" name@520 type=0x0f sect=1 desc=0x0000 value=0xa0
+symbol 23 "__Z15use_weak_importv" name@14 type=0x0f sect=1 desc=0x0000 value=0x280
+symbol 24 "__Z2tmii" name@511 type=0x0f sect=1 desc=0x0000 value=0x250
+symbol 25 "__Z3vecDv4_f" name@617 type=0x0f sect=1 desc=0x0000 value=0x2a0
+symbol 26 "__Z4jumpi" name@501 type=0x0f sect=1 desc=0x0000 value=0x150
+symbol 27 "__Z7catcheri" name@488 type=0x0f sect=1 desc=0x0000 value=0x100
+symbol 28 "__Z7literald" name@657 type=0x0f sect=1 desc=0x0000 value=0x80
+symbol 29 "__Z9may_throwi" name@473 type=0x0f sect=1 desc=0x0000 value=0xd0
+symbol 30 "__Z9touch_tlsv" name@36 type=0x0f sect=1 desc=0x0000 value=0x180
+symbol 31 "__ZN7CounterC1Ev" name@102 type=0x0f sect=1 desc=0x0000 value=0x20
+symbol 32 "__ZN7CounterC2Ev" name@68 type=0x0f sect=1 desc=0x0000 value=0x0
+symbol 33 "__ZN7CounterD1Ev" name@85 type=0x0f sect=1 desc=0x0000 value=0x60
+symbol 34 "__ZN7CounterD2Ev" name@51 type=0x0f sect=1 desc=0x0000 value=0x40
+symbol 35 "__ZTW11tls_counter" name@273 type=0x0f sect=1 desc=0x0000 value=0x1e0
+symbol 36 "__ZTW8tls_zero" name@377 type=0x0f sect=1 desc=0x0000 value=0x2c0
+symbol 37 "__ZTW9tls_plain" name@429 type=0x0f sect=1 desc=0x0000 value=0x2b0
+symbol 38 "_fp" name@347 type=0x0f sect=13 desc=0x0000 value=0x478
+symbol 39 "_global_counter" name@292 type=0x0f sect=7 desc=0x0000 value=0xa28
+symbol 40 "_hidden_var" name@308 type=0x1f sect=13 desc=0x0000 value=0x484
+symbol 41 "_strs" name@242 type=0x0f sect=13 desc=0x0000 value=0x460
+symbol 42 "_weak_def" name@607 type=0x0f sect=13 desc=0x0080 value=0x480
+symbol 43 "__ZTIi" name@556 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 44 "___cxa_allocate_exception" name@392 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 45 "___cxa_atexit" name@145 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 46 "___cxa_begin_catch" name@563 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 47 "___cxa_end_catch" name@582 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 48 "___cxa_throw" name@1 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 49 "___dso_handle" name@630 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 50 "___gxx_personality_v0" name@776 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 51 "__tlv_atexit" name@132 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 52 "__tlv_bootstrap" name@351 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 53 "_printf" name@599 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 54 "_weak_import" name@119 type=0x01 sect=0 desc=0x0040 value=0x0

@@ -14,12 +14,12 @@ turbonop-mmap.workspace = true
 turbonop-image.workspace = true
 turbonop-demangle.workspace = true
 turbonop-macho.workspace = true
+turbonop-macho-image.workspace = true
 turbonop-archive.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-size.workspace = true
 turbonop-core.workspace = true
 turbonop-pdb.workspace = true
-turbonop-pe.workspace = true
 turbonop-par.workspace = true
 rustc-hash.workspace = true
 

@@ -27,6 +27,8 @@
 
 extern crate alloc;
 
+use turbonop_image::ImageView;
+
 pub mod any;
 pub mod apple_compact;
 pub mod arm_ehabi;
@@ -52,7 +54,7 @@ pub trait Image {
     fn bytes(&self, address: u64, len: u64) -> Option<&[u8]>;
 }
 
-impl Image for turbonop_pe::PeFile<'_> {
+impl Image for turbonop_pe_image::ImageFile<'_> {
     fn bytes(&self, address: u64, len: u64) -> Option<&[u8]> {
         let rva = u32::try_from(address).ok()?;
         let len = u32::try_from(len).ok()?;
@@ -60,7 +62,7 @@ impl Image for turbonop_pe::PeFile<'_> {
     }
 }
 
-impl Image for turbonop_image::Image<'_> {
+impl Image for turbonop_image::AnyImage<'_> {
     fn bytes(&self, address: u64, len: u64) -> Option<&[u8]> {
         self.bytes_at(address, len)
     }

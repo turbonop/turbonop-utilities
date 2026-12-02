@@ -7,6 +7,7 @@
 
 use turbonop_debuginfo::TypeRef;
 use turbonop_debuginfo::value::{self, Limits, Value};
+use turbonop_image::ImageView;
 use turbonop_size::symbols::{Symbol, SymbolKind};
 
 use crate::Program;
@@ -16,7 +17,7 @@ use crate::Program;
 #[derive(Clone, Debug, Default)]
 pub struct AddressNames {
     /// What a pointer's value is less its address in the image (see
-    /// `turbonop_image::Image::pointer_base`): the names are of
+    /// `turbonop_image::AnyImage::pointer_base`): the names are of
     /// pointers' values.
     base: u64,
     /// (rva, size, name), by address.
@@ -196,9 +197,9 @@ impl Program<'_> {
         let names = AddressNames::new(base, syms);
         let mut pointers = Vec::new();
         let slots = self.image.pointer_slots();
-        let first = slots.partition_point(|p| p.addr < rva);
+        let first = slots.partition_point(|p| p.address < rva);
         for slot in &slots[first..] {
-            let (at, w) = (slot.addr, u64::from(slot.width));
+            let (at, w) = (slot.address, u64::from(slot.width));
             if at.saturating_add(w) > rva + read {
                 break;
             }

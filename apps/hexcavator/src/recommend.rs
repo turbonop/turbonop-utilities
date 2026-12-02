@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use turbonop_image::ImageView;
 
 use serde_json::json;
 use turbonop_size::findings;
@@ -48,7 +49,7 @@ options:
                 for more)
   -json         as JSON";
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let mut pdb = None;
     let mut json = false;
     let mut importers = Vec::new();
@@ -72,7 +73,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let Some(image) = image else {
         return usage("no image given");
     };
-    match report(&image, pdb.as_deref(), json, &importers) {
+    match report(&image, pdb.as_deref(), json, &importers, slice) {
         Ok(text) => crate::out::print(text.as_bytes()),
         Err(e) => {
             ereport!("hexcavator recommend: {e}");
@@ -91,20 +92,21 @@ fn report(
     pdb: Option<&Path>,
     json: bool,
     importers: &[PathBuf],
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<String, String> {
     let show = |p: &Path| p.display().to_string();
-    let opened = match turbonop_program::Opened::open(path, pdb) {
+    let opened = match turbonop_program::Opened::open_with(path, pdb, slice) {
         Ok(o) => o,
         // No debug information to be found: what the image's structure
         // shows, which needs none.
         Err(turbonop_program::Error::NoDebug { .. }) if pdb.is_none() => {
             let map =
                 turbonop_mmap::Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
-            let image =
-                turbonop_image::Image::parse(&map).map_err(|e| format!("{}: {e}", show(path)))?;
+            let image = turbonop_image::AnyImage::parse_with(&map, slice)
+                .map_err(|e| format!("{}: {e}", show(path)))?;
             let mut r = structural_only(&image);
             with_exports(&mut r, &image, path, importers);
-            with_libraries(&mut r, &image, path);
+            with_libraries(&mut r, &image, path, slice);
             return Ok(if json { as_json(&r) } else { as_text(&r) });
         }
         Err(e) => return Err(e.to_string()),
@@ -115,9 +117,9 @@ fn report(
     let syms = program.symbols()?;
     let x = turbonop_size::xref::build(image, debug, model, syms)
         .map_err(|e| format!("{}: {e}", show(path)))?;
-    let mut r = recommendations(image, debug, model, &x, syms);
+    let mut r = recommendations(image, debug, model, &x, syms, slice);
     with_exports(&mut r, image, path, importers);
-    with_libraries(&mut r, image, path);
+    with_libraries(&mut r, image, path, slice);
     let out = if json { as_json(&r) } else { as_text(&r) };
     // (Freeing a big program's analyses takes seconds: left to the exit.)
     crate::out::dispose(x);
@@ -133,7 +135,12 @@ fn report(
 /// image's dylibs (not re-exported or upward ones) none of its binds name,
 /// unless it binds any by flat namespace (which any library could
 /// satisfy). Largest saving first with the rest.
-pub(crate) fn with_libraries(r: &mut Recommended, image: &turbonop_image::Image<'_>, path: &Path) {
+pub(crate) fn with_libraries(
+    r: &mut Recommended,
+    image: &turbonop_image::AnyImage<'_>,
+    path: &Path,
+    slice: turbonop_macho::SliceChoice,
+) {
     use turbonop_deps::DepKind;
     if r.toolchain.as_needed_option().is_none()
         || (image.elf().is_none() && image.macho().is_none())
@@ -142,6 +149,7 @@ pub(crate) fn with_libraries(r: &mut Recommended, image: &turbonop_image::Image<
     }
     let options = turbonop_deps::Options {
         max_modules: 256,
+        slice,
         ..turbonop_deps::Options::default()
     };
     let Ok(graph) = turbonop_deps::analyze(path, &options) else {
@@ -167,10 +175,11 @@ pub(crate) fn with_libraries(r: &mut Recommended, image: &turbonop_image::Image<
                 unused.push((d.name.clone(), entry + d.name.len() as u64 + 1));
             }
         }
-    } else if let Some(m) = image.macho()
-        && root.unresolved.is_empty()
-    {
-        let dylibs = m.dylibs();
+    } else if image.macho().is_some() && root.unresolved.is_empty() {
+        let dylibs = image
+            .macho_image()
+            .map(turbonop_macho_image::ImageFile::dylibs)
+            .unwrap_or_default();
         for d in &root.deps {
             let kind = matches!(
                 d.kind,
@@ -196,7 +205,7 @@ pub(crate) fn with_libraries(r: &mut Recommended, image: &turbonop_image::Image<
 /// it, if any are given; largest saving first with the rest.
 pub(crate) fn with_exports(
     r: &mut Recommended,
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     path: &Path,
     importers: &[PathBuf],
 ) {
@@ -207,13 +216,13 @@ pub(crate) fn with_exports(
     let file_name = path.file_name().map(|n| n.as_encoded_bytes().to_vec());
     let name = ex.name.map(<[u8]>::to_vec).or(file_name);
     let imports = (!importers.is_empty()).then(|| scan_importers(importers, name.as_deref()));
-    let macho = image.macho().is_some();
+    let c_prefix = image.symbol_prefix();
     // (By whichever scheme mangled it; a Mach-O C name without its `_`.)
     let demangle = |n: &[u8]| -> String {
         turbonop_demangle::Demangler::new().source_name(
             &String::from_utf8_lossy(n),
             turbonop_demangle::msvc::flags::NO_PTR64,
-            macho,
+            c_prefix,
         )
     };
     r.recs
@@ -323,7 +332,7 @@ const EH_FUNCTIONS: usize = 500;
 /// a string in `symbols` (data, by start) being in named data unless the
 /// symbol is a string literal's (a PDB's `` `string' ``).
 fn string_recommendations(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     toolchain: Toolchain,
     symbols: &[(u64, u64, String)],
     rust: bool,
@@ -339,7 +348,7 @@ fn string_recommendations(
 
 /// The recommendations for an image without debug information: what its
 /// structure shows ([`turbonop_size::recommend::structural`]).
-pub(crate) fn structural_only(image: &turbonop_image::Image<'_>) -> Recommended {
+pub(crate) fn structural_only(image: &turbonop_image::AnyImage<'_>) -> Recommended {
     let mut recs = turbonop_size::recommend::structural(image);
     let toolchain = Toolchain::of(image, None);
     let own =
@@ -359,11 +368,12 @@ pub(crate) fn structural_only(image: &turbonop_image::Image<'_>) -> Recommended 
 }
 
 pub(crate) fn recommendations(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &turbonop_size::Model,
     x: &turbonop_size::xref::Xref,
     syms: &[turbonop_size::symbols::Symbol],
+    slice: turbonop_macho::SliceChoice,
 ) -> Recommended {
     let toolchain = Toolchain::of(image, Some(debug));
     // (A Rust program's advice is in Rust's terms.)
@@ -428,7 +438,7 @@ pub(crate) fn recommendations(
         let data = turbonop_size::relocations::merge_symbols(
             turbonop_size::relocations::merge_symbols(
                 data,
-                crate::relocations::debug_file_symbols(debug),
+                crate::relocations::debug_file_symbols(debug, slice),
             ),
             crate::relocations::demangled(turbonop_size::relocations::image_symbols(image), image),
         );

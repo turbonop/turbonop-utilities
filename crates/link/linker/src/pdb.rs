@@ -129,16 +129,56 @@ enum Types {
     Server(usize),
 }
 
-/// Reads a type server (a `/Zi` object's `LF_TYPESERVER2` names it) as a
-/// source: its TPI and IPI records, copied.
-fn read_server(name: &[u8], object_path: &str) -> Result<Source<'static>, String> {
-    let name = String::from_utf8_lossy(name).into_owned();
-    let mut candidates = vec![PathBuf::from(&name)];
-    if let Some(dir) = Path::new(object_path).parent()
-        && let Some(file) = Path::new(&name).file_name()
-    {
+/// A file's path as link.exe names a module's object or library: absolute,
+/// its separators as the system writes them (`LIB`'s
+/// `...\Windows Kits\10\\lib\...`, as vcvars sets it, and a relative
+/// `libs/x.lib` become what `GetFullPathNameW` makes of them).
+fn full_path(path: &str) -> String {
+    std::path::absolute(path).map_or_else(|_| path.to_owned(), |p| p.to_string_lossy().into_owned())
+}
+
+/// The library a member's file name (`x.lib(member.obj)`) names: the
+/// longest prefix before a `(` that is a file (a library's path may hold
+/// parentheses, `C:\Program Files (x86)\...`, and so may a member's name).
+fn library_path(file_name: &str) -> Option<&str> {
+    let member = file_name.strip_suffix(')')?;
+    member
+        .match_indices('(')
+        .map(|(p, _)| &member[..p])
+        .rfind(|lib| Path::new(lib).is_file())
+}
+
+/// Where a type server named `name` may be, for an object named
+/// `object_path` (a library's member: `x.lib(member.obj)`), in the order
+/// they are tried: the path it names; then the object's directory, or a
+/// member's library's, where link.exe finds the Visual C++ libraries' type
+/// servers (`LIBCMT.lib`'s members name
+/// `F:\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb`, which is beside
+/// it).
+fn server_candidates(name: &str, object_path: &str, member: bool) -> Vec<PathBuf> {
+    let mut candidates = vec![PathBuf::from(name)];
+    // (Its file name by either separator: the path is the compiler's
+    // machine's, whatever this one's.)
+    let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    if file.is_empty() {
+        return candidates;
+    }
+    let object = if member {
+        library_path(object_path)
+    } else {
+        Some(object_path)
+    };
+    if let Some(dir) = object.and_then(|o| Path::new(o).parent()) {
         candidates.push(dir.join(file));
     }
+    candidates
+}
+
+/// Reads a type server (a `/Zi` object's `LF_TYPESERVER2` names it) as a
+/// source: its TPI and IPI records, copied.
+fn read_server(name: &[u8], object_path: &str, member: bool) -> Result<Source<'static>, String> {
+    let name = String::from_utf8_lossy(name).into_owned();
+    let candidates = server_candidates(&name, object_path, member);
     let path = candidates
         .into_iter()
         .find(|p| p.is_file())
@@ -286,14 +326,16 @@ pub fn build(
             // LF_TYPESERVER2: GUID, age, name.
             Some(0x1515) => {
                 let rec = t[0];
-                let name = rec
-                    .get(24..)
-                    .map(|b| &b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())])
-                    .unwrap_or_default();
+                let name = turbonop_codeview::TypeRecord {
+                    kind: 0x1515,
+                    data: rec.get(4..).unwrap_or_default(),
+                }
+                .type_server()
+                .map_or(&[][..], |server| server.name);
                 let key = name.to_ascii_lowercase();
                 let s = match servers.get(&key) {
                     Some(&s) => Some(s),
-                    None => match read_server(name, &file.name) {
+                    None => match read_server(name, &file.name, file.library.is_some()) {
                         Ok(src) => {
                             sources.push(src);
                             servers.insert(key, sources.len() - 1);
@@ -569,11 +611,10 @@ pub fn build(
         let (module_name, obj_name) = match file.name.rfind('(') {
             Some(p) if file.name.ends_with(')') => (
                 file.name[p + 1..file.name.len() - 1].to_owned(),
-                file.name[..p].to_owned(),
+                full_path(&file.name[..p]),
             ),
             _ => {
-                let abs = std::path::absolute(&file.name)
-                    .map_or_else(|_| file.name.clone(), |p| p.to_string_lossy().into_owned());
+                let abs = full_path(&file.name);
                 (abs.clone(), abs)
             }
         };
@@ -695,10 +736,7 @@ pub fn build(
     };
     let library_of = |f: u32| -> Vec<u8> {
         let n = &r.files[f as usize].name;
-        n.rfind('(')
-            .map_or(n.as_str(), |p| &n[..p])
-            .as_bytes()
-            .to_vec()
+        full_path(n.rfind('(').map_or(n.as_str(), |p| &n[..p])).into_bytes()
     };
     let mut import_modules = Vec::with_capacity(2 * dlls);
     for dll in &l.dlls {
@@ -1090,7 +1128,8 @@ pub fn build(
             .config
             .machine
             .unwrap_or(crate::config::Machine::X64)
-            .number(),
+            .coff()
+            .0,
         age: 1,
         signature: crate::write::timestamp(&r.config),
         merged,
@@ -1109,4 +1148,37 @@ pub fn build(
     lap("streams and MSF");
 
     Ok((written, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A library's member's type server is looked for beside the library
+    /// (as link.exe finds the Visual C++ libraries'), whatever parentheses
+    /// the library's path and the member's name hold.
+    #[test]
+    fn a_members_type_server_is_looked_for_beside_its_library() {
+        let dir =
+            std::env::temp_dir().join(format!("turbolink-server (x86)-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = dir.join("LIBCMT (1).lib");
+        std::fs::write(&lib, b"!<arch>\n").unwrap();
+        let lib = lib.display().to_string();
+        let member = format!(r"{lib}(F:\1\s\objr\amd64\cpu_disp (2).obj)");
+        assert_eq!(library_path(&member), Some(lib.as_str()));
+        assert_eq!(library_path("a.obj"), None);
+        let server = r"F:\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb";
+        assert_eq!(
+            server_candidates(server, &member, true),
+            [PathBuf::from(server), dir.join("libcmt.amd64.pdb")]
+        );
+        // An object of the command line: its own directory.
+        let object = dir.join("a.obj").display().to_string();
+        assert_eq!(
+            server_candidates(server, &object, false),
+            [PathBuf::from(server), dir.join("libcmt.amd64.pdb")]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

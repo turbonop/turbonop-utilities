@@ -76,41 +76,27 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use turbonop_elf::{
+    Machine, SectionType, SymbolBinding, SymbolType, group_flags, section_flags, section_index,
+    symbol_info,
+};
 
 use turbonop_elf_object::{
-    Class, Data, Endian, Group, Header, Object, Relocation, SHN_ABS, SHN_UNDEF, Section, Symbol,
-    shf, sht,
+    Class, Data, Endian, Group, Header, Object, Relocation, Section, SectionId, Symbol, SymbolId,
 };
+
+use turbonop_core::leb128;
+use turbonop_object::{Binding, Definition, ObjectSymbol, ObjectView};
 
 use crate::hash::H128;
 
 use crate::dwarf;
+use crate::sections::{SectionKind, Sections};
+use crate::{Input, Options, Pull};
 pub(crate) mod eh_frame;
 
 /// A map only looked up (its order is never seen).
 type Map<K, V> = std::collections::HashMap<K, V, turbonop_hash::State>;
-
-/// `--pull`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pull {
-    /// Fold no unit whose first definer has side effects.
-    Preserve,
-    /// Fold regardless.
-    Relaxed,
-}
-
-/// How to fold.
-#[derive(Clone, Copy, Debug)]
-pub struct Options {
-    pub pull: Pull,
-}
-
-/// A member of the library.
-#[derive(Clone, Copy, Debug)]
-pub struct Input<'a> {
-    pub name: &'a [u8],
-    pub data: &'a [u8],
-}
 
 /// A member of the library written.
 #[derive(Clone, Debug)]
@@ -174,27 +160,35 @@ impl Written {
 }
 
 /// What an archive's index takes from a rewritten member: what the member
-/// read back would give (`turbonop_elf::ElfFile`'s view).
+/// read back would give, its symbols on the object view (as the archive's
+/// index rules read them: `turbonop_archive::unix::symbols::lists`).
 #[derive(Clone, Debug, Default)]
 pub struct Index {
-    pub machine: u16,
-    /// Whether a section's name starts `.gnu.lto_` (GCC's LTO objects).
+    /// Whether a section's name starts `.gnu.lto_` (GCC's LTO objects, whose
+    /// index GNU `ar` takes from their LTO symbol table: the member's bytes
+    /// are read for it).
     pub lto: bool,
     /// The symbols, in order, but those neither archiver lists (undefined
-    /// ones, and locals outside `SHN_COMMON` and `SHN_X86_64_LCOMMON`).
+    /// ones, and locals but commons).
     pub symbols: Vec<IndexSymbol>,
 }
 
-/// A symbol for [`Index`].
+/// A symbol for [`Index`]: its name, and the rest of its view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexSymbol {
     pub name: Vec<u8>,
-    pub bind: u8,
-    pub kind: u8,
-    /// Its section index (an extended one resolved).
-    pub shndx: u32,
-    /// Whether its index is in `SHT_SYMTAB_SHNDX` (and not 0 there).
-    pub extended: bool,
+    /// Its view (its name empty: it is [`name`](Self::name)).
+    pub symbol: ObjectSymbol<'static>,
+}
+
+impl IndexSymbol {
+    /// Its view, named.
+    pub fn view(&self) -> ObjectSymbol<'_> {
+        ObjectSymbol {
+            name: &self.name,
+            ..self.symbol
+        }
+    }
 }
 
 /// What folding did.
@@ -236,17 +230,15 @@ pub struct Report {
 
 /// The machines whose debug relocations can be tombstoned: the size of
 /// each absolute relocation type a debug section uses.
-pub(crate) fn debug_reloc_size(machine: u16, kind: u32) -> Option<usize> {
+pub(crate) fn debug_reloc_size(machine: Machine, kind: u32) -> Option<usize> {
+    use turbonop_elf::relocation::{aarch64::*, i386::*, x86_64::*};
     match (machine, kind) {
-        // R_X86_64_64, _32, _32S, _DTPOFF64, _DTPOFF32.
-        (62, 1 | 17) => Some(8),
-        (62, 10 | 11 | 21) => Some(4),
-        // R_AARCH64_ABS64, _ABS32, _ABS16.
-        (183, 257) => Some(8),
-        (183, 258) => Some(4),
-        (183, 259) => Some(2),
-        // R_386_32, R_386_TLS_LDO_32.
-        (3, 1 | 32) => Some(4),
+        (Machine::X86_64, R_X86_64_64 | R_X86_64_DTPOFF64) => Some(8),
+        (Machine::X86_64, R_X86_64_32 | R_X86_64_32S | R_X86_64_DTPOFF32) => Some(4),
+        (Machine::AARCH64, R_AARCH64_ABS64) => Some(8),
+        (Machine::AARCH64, R_AARCH64_ABS32) => Some(4),
+        (Machine::AARCH64, R_AARCH64_ABS16) => Some(2),
+        (Machine::I386, R_386_32 | R_386_TLS_LDO_32) => Some(4),
         _ => None,
     }
 }
@@ -260,8 +252,6 @@ fn tombstone(section: &[u8]) -> u64 {
         _ => 0,
     }
 }
-
-const GRP_COMDAT: u32 = 1;
 
 /// A unit of one member.
 #[derive(Clone, Debug)]
@@ -409,7 +399,7 @@ fn is_registration(s: &Section<'_>) -> bool {
     let name = &*s.name;
     matches!(
         s.kind,
-        sht::INIT_ARRAY | sht::FINI_ARRAY | sht::PREINIT_ARRAY
+        SectionType::INIT_ARRAY | SectionType::FINI_ARRAY | SectionType::PREINIT_ARRAY
     ) || name.starts_with(b".init_array")
         || name.starts_with(b".fini_array")
         || name.starts_with(b".preinit_array")
@@ -420,6 +410,17 @@ fn is_registration(s: &Section<'_>) -> bool {
 
 fn is_debug(name: &[u8]) -> bool {
     name.starts_with(b".debug_")
+}
+
+/// What the user declared a section (`--sections`), if anything: by its
+/// name, for the sections whose meaning isn't the linkers' by name or type
+/// ([`is_registration`]'s are).
+fn declared(s: &Section<'_>, sections: Sections<'_>) -> Option<SectionKind> {
+    if is_registration(s) || is_debug(&s.name) {
+        None
+    } else {
+        sections.kind(&s.name)
+    }
 }
 
 /// The relocation sections of `obj`: (section, target section).
@@ -456,7 +457,7 @@ fn environment(obj: &Object<'_>) -> u128 {
     // symbols (a synthesized member gets it by its own symbols).
     h.bytes(&obj.header.ident[4..7]);
     h.u64(u64::from(obj.header.ident[8]));
-    h.u64(u64::from(obj.header.machine));
+    h.u64(u64::from(obj.header.machine.0));
     h.u64(u64::from(obj.header.flags));
     for name in [
         &b".note.gnu.property"[..],
@@ -471,7 +472,7 @@ fn environment(obj: &Object<'_>) -> u128 {
             Some(s) => {
                 h.u64(1);
                 h.u64(s.flags);
-                h.u64(u64::from(s.kind));
+                h.u64(u64::from(s.kind.0));
                 h.bytes(section_bytes(s));
             }
             None => h.u64(0),
@@ -500,21 +501,21 @@ fn unit_hash(p: &Parsed<'_>, ui: usize) -> u128 {
             h.u64(u64::MAX);
             return;
         };
-        if sym.bind() != 0 || si == 0 {
+        if sym.bind() != SymbolBinding::LOCAL || si == 0 {
             h.u64(1);
             h.bytes(&sym.name);
-            h.u64(u64::from(sym.bind()));
+            h.u64(u64::from(sym.bind().0));
         } else {
             h.u64(2);
             h.u64(place(sym.shndx as usize).map_or(u64::MAX, |x| x as u64));
             h.u64(sym.value);
-            h.u64(u64::from(sym.kind()));
+            h.u64(u64::from(sym.kind().0));
         }
     };
     for &sec in unit_sections {
         let s = &obj.sections[sec];
         h.bytes(&s.name);
-        h.u64(u64::from(s.kind));
+        h.u64(u64::from(s.kind.0));
         h.u64(s.flags);
         h.u64(s.addralign);
         h.u64(s.entsize);
@@ -526,8 +527,8 @@ fn unit_hash(p: &Parsed<'_>, ui: usize) -> u128 {
                 for r in rs {
                     let r = &r;
                     h.u64(r.offset);
-                    h.u64(u64::from(obj.reloc_type(r)));
-                    key(&mut h, obj.reloc_symbol(r));
+                    h.u64(u64::from(obj.relocation_type(r)));
+                    key(&mut h, obj.relocation_symbol(r).0);
                     h.u64(r.addend as u64);
                 }
             }
@@ -551,8 +552,8 @@ fn unit_hash(p: &Parsed<'_>, ui: usize) -> u128 {
             h.bytes(&b[rec.id_at + 4..]);
             for rel in eh.rels(k) {
                 h.u64(rel.offset - rec.start as u64);
-                h.u64(u64::from(obj.reloc_type(rel)));
-                key(h, obj.reloc_symbol(rel));
+                h.u64(u64::from(obj.relocation_type(rel)));
+                key(h, obj.relocation_symbol(rel).0);
                 h.u64(rel.addend as u64);
             }
         };
@@ -567,7 +568,7 @@ fn unit_hash(p: &Parsed<'_>, ui: usize) -> u128 {
 }
 
 /// Reads one member and finds its units.
-fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
+fn parse<'a>(input: &Input<'a>, sections: Sections<'_>) -> Parsed<'a> {
     let mut p = Parsed {
         obj: None,
         why_not: None,
@@ -594,12 +595,21 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         let coff = data.len() >= 20
             && data[16..18] == [0, 0]
             && matches!(
-                u16::from_le_bytes([data[0], data[1]]),
-                0x014C | 0x8664 | 0xAA64
+                turbonop_coff::Machine(u16::from_le_bytes([data[0], data[1]])),
+                turbonop_coff::Machine::I386
+                    | turbonop_coff::Machine::AMD64
+                    | turbonop_coff::Machine::ARM64
             );
         p.opaque = data.starts_with(b"BC\xC0\xDE")
             || data.starts_with(b"\0asm")
-            || matches!(le(data), Some(0x0B17_C0DE | 0xFEED_FACE | 0xFEED_FACF))
+            || matches!(
+                le(data),
+                Some(
+                    0x0B17_C0DE
+                        | turbonop_macho::magic::MH_MAGIC
+                        | turbonop_macho::magic::MH_MAGIC_64
+                )
+            )
             || coff;
         p.why_not = Some("not ELF".into());
         return p;
@@ -609,10 +619,12 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         Err(e) => {
             // Its definitions, as an index lists them, so that no name it
             // defines folds.
-            match turbonop_elf::ElfFile::parse(data) {
+            match turbonop_elf::Elf::parse(data) {
                 Ok(f) => {
-                    for s in f.all_symbols().iter().skip(1) {
-                        if s.bind != 0 && s.shndx != 0 {
+                    for s in f.symbols().iter().skip(1) {
+                        if s.bind != turbonop_elf::SymbolBinding::LOCAL
+                            && s.shndx != turbonop_elf::section_index::UNDEF
+                        {
                             p.defs.push((Cow::Owned(s.name.to_vec()), None));
                         }
                     }
@@ -623,7 +635,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
             return p;
         }
     };
-    if obj.header.kind != 1 {
+    if obj.header.kind != turbonop_elf::FileType::Relocatable {
         p.why_not = Some("not a relocatable object".into());
         return p;
     }
@@ -631,7 +643,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
     // as relocations when they decode into entries with addends (LLVM's
     // assembler always writes those); others leave the member as it is.
     if obj.sections.iter().any(|s| {
-        s.kind == sht::CREL
+        s.kind == SectionType::CREL
             && !matches!(&s.data, Data::Relocations(r) if r.crel_addends() == Some(true))
     }) {
         p.why_not = Some("CREL relocations that don't decode, or without addends".into());
@@ -640,14 +652,14 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
     if obj
         .sections
         .iter()
-        .filter(|s| s.kind == sht::SYMTAB)
+        .filter(|s| s.kind == SectionType::SYMTAB)
         .count()
         != 1
     {
         p.why_not = Some("not exactly one symbol table".into());
         return p;
     }
-    let symtab = obj.symtab().unwrap_or(0);
+    let symtab = obj.symtab().map_or(0, SectionId::index);
     let symbols = obj.symbols();
     let n = obj.sections.len();
     p.env = environment(&obj);
@@ -663,14 +675,14 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
     let mut units: Vec<Unit<'a>> = Vec::new();
     for (i, s) in obj.sections.iter().enumerate() {
         if let Data::Group(g) = &s.data
-            && g.flags & GRP_COMDAT != 0
+            && g.flags & group_flags::COMDAT != 0
             && s.link as usize == symtab
         {
             let u = units.len();
             let mut members = Vec::with_capacity(g.members.len());
             let mut ok = true;
             for &m in &g.members {
-                let m = m as usize;
+                let m = m.index();
                 if m >= n || owner[m].is_some() {
                     ok = false;
                     break;
@@ -715,17 +727,24 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
             // the initializers of one object keep their order. And loading
             // the member runs it, so the member has side effects.
             // (The reason is given after the others, so that it wins.)
-            if is_registration(s) {
+            if is_registration(s) || declared(s, sections) == Some(SectionKind::Initializers) {
                 registers[u] = true;
                 p.side_effects = true;
             }
             continue;
         }
         let name = &*s.name;
-        if is_registration(s) || is_c_identifier(name) || s.flags & shf::GNU_RETAIN != 0 {
+        // (A C identifier's section is a table its users find by
+        // `__start_` and `__stop_`, unless the user declared it data.)
+        let table = match declared(s, sections) {
+            Some(SectionKind::Initializers) => true,
+            Some(SectionKind::Data) => false,
+            None => is_c_identifier(name),
+        };
+        if is_registration(s) || table || s.flags & section_flags::GNU_RETAIN != 0 {
             p.side_effects = true;
         }
-        if s.flags & shf::LINK_ORDER != 0
+        if s.flags & section_flags::LINK_ORDER != 0
             && let Some(Some(u)) = owner.get(s.link as usize)
         {
             units[*u].stays = Some("a section outside it is linked to one of its");
@@ -740,7 +759,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         }
     };
     for s in symbols.iter().skip(1) {
-        if s.bind() != 0 && s.shndx != SHN_UNDEF {
+        if s.bind() != SymbolBinding::LOCAL && s.shndx != section_index::UNDEF {
             let u = sym_owner(s);
             p.defs.push((s.name.clone(), u));
             if let Some(u) = u {
@@ -753,11 +772,11 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
     for (r, target) in relocation_sections(&obj) {
         let from = owner[r];
         let target_name = obj.sections.get(target).map_or(&b""[..], |s| &*s.name);
-        let debug = is_debug(target_name) && obj.sections[target].flags & shf::ALLOC == 0;
+        let debug = is_debug(target_name) && obj.sections[target].flags & section_flags::ALLOC == 0;
         let eh = target_name == b".eh_frame";
         for rel in relocations(&obj.sections[r]) {
             let rel = &rel;
-            let si = obj.reloc_symbol(rel) as usize;
+            let si = obj.relocation_symbol(rel).index();
             let Some(sym) = symbols.get(si) else {
                 if let Some(u) = from {
                     units[u].stays = Some("a relocation names no symbol");
@@ -767,7 +786,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
             if si == 0 {
                 continue;
             }
-            if sym.bind() != 0 {
+            if sym.bind() != SymbolBinding::LOCAL {
                 // A name another unit of this member defines: it must move
                 // too, or this unit stays (see `fold`).
                 if let (Some(a), Some(b)) = (from, sym_owner(sym))
@@ -782,7 +801,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                 (Some(a), Some(b)) if a == b => {}
                 (Some(a), _) => units[a].stays = Some("it reaches a local symbol outside it"),
                 (None, Some(b)) if debug => {
-                    if debug_reloc_size(obj.header.machine, obj.reloc_type(rel)).is_none() {
+                    if debug_reloc_size(obj.header.machine, obj.relocation_type(rel)).is_none() {
                         units[b].stays =
                             Some("debug information refers to it in a way not tombstoned");
                     }
@@ -824,8 +843,10 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     let mut others = Vec::new();
                     for rel in &rels[ranges[k].clone()] {
                         let at = rel.offset as usize;
-                        let sym = symbols.get(obj.reloc_symbol(rel) as usize);
-                        let to = sym.filter(|s| s.bind() == 0).and_then(&sym_owner);
+                        let sym = symbols.get(obj.relocation_symbol(rel).index());
+                        let to = sym
+                            .filter(|s| s.bind() == SymbolBinding::LOCAL)
+                            .and_then(&sym_owner);
                         if at == rec.pc_begin() {
                             unit = to;
                         } else {
@@ -879,7 +900,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         for &sec in &u.sections {
             let s = &obj.sections[sec];
             k.bytes(&s.name);
-            k.u64(u64::from(s.kind));
+            k.u64(u64::from(s.kind.0));
             k.u64(s.flags);
             match &s.data {
                 Data::Bytes(b) => {
@@ -1045,15 +1066,15 @@ fn rewrite(
         let Some(target) = obj.sections.get(t) else {
             continue;
         };
-        if !is_debug(&target.name) || target.flags & shf::ALLOC != 0 || removed[t] {
+        if !is_debug(&target.name) || target.flags & section_flags::ALLOC != 0 || removed[t] {
             continue;
         }
         let value = tombstone(&target.name);
         let hit = |rel: &Relocation| {
-            let si = obj0.reloc_symbol(rel) as usize;
+            let si = obj0.relocation_symbol(rel).index();
             symbols
                 .get(si)
-                .is_some_and(|s| s.bind() == 0 && si != 0 && in_removed(s))
+                .is_some_and(|s| s.bind() == SymbolBinding::LOCAL && si != 0 && in_removed(s))
         };
         // (No pass first to see whether any is hit: renumbering the
         // symbols copies every relocation section anyway.)
@@ -1070,7 +1091,7 @@ fn rewrite(
             if !hit(rel) {
                 return true;
             }
-            match debug_reloc_size(machine, obj0.reloc_type(rel)) {
+            match debug_reloc_size(machine, obj0.relocation_type(rel)) {
                 Some(size) => {
                     // (As `put` does: a tombstone past the end isn't.)
                     let at = rel.offset as usize;
@@ -1095,7 +1116,7 @@ fn rewrite(
             if i == 0 || !in_removed(s) {
                 continue;
             }
-            if s.bind() == 0 {
+            if s.bind() == SymbolBinding::LOCAL {
                 keep_symbols[i] = false;
             } else {
                 // A weak reference, of its type (STT_TLS must stay). Weak,
@@ -1106,10 +1127,10 @@ fn rewrite(
                 // mold ranks a lazy definition by its file's place, and
                 // lld meets the reference before the synthesized member,
                 // at the archive's end, is known.)
-                s.info = (2 << 4) | s.kind();
+                s.info = symbol_info(SymbolBinding::WEAK, s.kind());
                 s.value = 0;
                 s.size = 0;
-                s.set_special(SHN_UNDEF);
+                s.set_special(section_index::UNDEF);
             }
         }
         for a in anchors {
@@ -1121,15 +1142,21 @@ fn rewrite(
                 // Strong: a weak reference loads nothing.
                 info: 1 << 4,
                 other: 2,
-                shndx: SHN_UNDEF,
+                shndx: section_index::UNDEF,
                 xindex: false,
             });
             keep_symbols.push(true);
         }
     }
-    let keep: Vec<bool> = removed.iter().map(|&r| !r).collect();
-    let section_map = obj.retain_sections(&keep);
-    let kept = obj.retain_symbols(&keep_symbols);
+    // (What stays refers to nothing removed: a unit's locals are named
+    // from outside it only by `.eh_frame`'s FDEs and the debug sections'
+    // relocations, which went above.)
+    let renumbering = obj
+        .retain(
+            |id, _| !removed[id.index()],
+            |id, _| keep_symbols[id.index()],
+        )
+        .map_err(|e| e.to_string())?;
     // The anchors first among the globals: lld and mold take an archive
     // member the moment a loaded object's undefined symbol meets a lazy
     // one, in symbol-table order, and the first library on the command line
@@ -1138,38 +1165,32 @@ fn rewrite(
     // another library's copy of one of those names could be taken.
     let t = obj.symtab().ok_or("no symbol table")?;
     let count = obj.symbols().len();
-    let first_global = (obj.sections[t].info as usize).min(count);
+    let first_global = (obj.sections[t.index()].info as usize).min(count);
     let from = count - anchors.len();
-    let order: Vec<usize> = (0..first_global)
+    let order: Vec<SymbolId> = (0..first_global)
         .chain(from..count)
         .chain(first_global..from)
+        .map(|i| SymbolId(i as u32))
         .collect();
-    let mut moved_to = vec![None; count];
-    for (new, &old) in order.iter().enumerate() {
-        moved_to[old] = Some(new as u32);
-    }
-    if let Some(table) = obj.symbols_mut() {
-        let old = std::mem::take(table);
-        let mut slots: Vec<Option<Symbol<'_>>> = old.into_iter().map(Some).collect();
-        *table = order.iter().filter_map(|&i| slots[i].take()).collect();
-    }
-    obj.renumber_symbols(t, &moved_to);
-    let map: Vec<Option<u32>> = kept
-        .iter()
-        .map(|k| k.and_then(|k| moved_to.get(k as usize).copied().flatten()))
-        .collect();
+    let moved = obj.reorder_symbols(&order).map_err(|e| e.to_string())?;
+    // Each old symbol's new index.
+    let map = |old: u64| {
+        let old = SymbolId(u32::try_from(old).ok()?);
+        moved.symbol(renumbering.symbol(old)?)
+    };
     // .llvm_addrsig: symbol indexes (ULEB128), renumbered.
     for s in &mut obj.sections {
-        if s.kind == sht::LLVM_ADDRSIG
+        if s.kind == SectionType::LLVM_ADDRSIG
             && let Data::Bytes(b) = &s.data
         {
             let mut out = Vec::with_capacity(b.len());
             let mut at = 0;
             while at < b.len() {
-                let (v, n) = uleb(&b[at..]).ok_or("a malformed .llvm_addrsig")?;
-                at += n;
-                if let Some(Some(new)) = map.get(v as usize) {
-                    put_uleb(&mut out, u64::from(*new));
+                // (At most ten bytes.)
+                let v = leb128::read_unsigned_bounded(b, &mut at, leb128::MAX_LEN_64)
+                    .map_err(|_| "a malformed .llvm_addrsig")?;
+                if let Some(new) = map(v) {
+                    leb128::write_unsigned(&mut out, u64::from(new.0));
                 }
             }
             s.data = Data::Bytes(Cow::Owned(out));
@@ -1182,29 +1203,23 @@ fn rewrite(
     let readable = obj.sections.len() < 1 << 24
         && obj.symbols().len() < 1 << 24
         && obj.symtab().is_some_and(|t| {
-            matches!(obj.sections[t].entsize, 0) || obj.sections[t].entsize == standard
+            let entsize = obj.sections[t.index()].entsize;
+            entsize == 0 || entsize == standard
         });
     let index = readable.then(|| Index {
-        machine: obj.header.machine,
         lto: obj
             .sections
             .iter()
             .any(|s| s.name.starts_with(b".gnu.lto_")),
-        symbols: obj
-            .symbols()
-            .iter()
-            .skip(1)
-            .filter_map(|s| {
-                let extended = s.xindex && s.shndx != 0;
-                let common =
-                    !extended && matches!(s.shndx, turbonop_elf_object::SHN_COMMON | 0xFF02);
-                (s.shndx != SHN_UNDEF && (s.bind() != 0 || common)).then(|| IndexSymbol {
-                    name: s.name.to_vec(),
-                    bind: s.bind(),
-                    kind: s.kind(),
-                    shndx: s.shndx,
-                    extended,
-                })
+        symbols: ObjectView::symbols(&&obj)
+            .filter(|s| {
+                s.definition != Definition::Undefined
+                    && (s.binding != Binding::Local
+                        || matches!(s.definition, Definition::Common { .. }))
+            })
+            .map(|s| IndexSymbol {
+                name: s.name.to_vec(),
+                symbol: ObjectSymbol { name: &[], ..s },
             })
             .collect(),
     });
@@ -1212,12 +1227,10 @@ fn rewrite(
     // The tombstones at their places in the member.
     let mut at_member: Vec<(u64, usize, u64)> = Vec::with_capacity(tombstones.len());
     for &(t, at, size, value) in &tombstones {
-        let new = section_map
-            .get(t)
-            .copied()
-            .flatten()
+        let new = renumbering
+            .section(SectionId(t as u32))
             .ok_or("a tombstone in a section removed")?;
-        at_member.push((parts.offsets[new as usize] + at as u64, size, value));
+        at_member.push((parts.offsets[new.index()] + at as u64, size, value));
     }
     Ok(patched(input, parts, &at_member, endian, index))
 }
@@ -1369,29 +1382,6 @@ fn patched(
     w
 }
 
-fn uleb(b: &[u8]) -> Option<(u64, usize)> {
-    let mut v = 0u64;
-    for (i, &x) in b.iter().enumerate().take(10) {
-        v |= u64::from(x & 0x7F) << (7 * i);
-        if x & 0x80 == 0 {
-            return Some((v, i + 1));
-        }
-    }
-    None
-}
-
-pub(crate) fn put_uleb(out: &mut Vec<u8>, mut v: u64) {
-    loop {
-        let b = (v & 0x7F) as u8;
-        v >>= 7;
-        if v == 0 {
-            out.push(b);
-            break;
-        }
-        out.push(b | 0x80);
-    }
-}
-
 /// What a synthesized member's DWARF came to.
 #[derive(Clone, Debug, Default)]
 struct Debugged {
@@ -1428,7 +1418,7 @@ fn synthesize<'a>(
     let mut sections: Vec<Section<'a>> = vec![Section {
         name: Cow::Borrowed(b""),
         name_offset: 0,
-        kind: sht::NULL,
+        kind: SectionType::NULL,
         flags: 0,
         addr: 0,
         link: 0,
@@ -1456,7 +1446,7 @@ fn synthesize<'a>(
         let obj = parsed[m].obj.as_ref().ok_or("unread")?;
         for &s in &parsed[m].units[u].sections {
             let sec = &obj.sections[s];
-            if sec.flags & shf::LINK_ORDER != 0 {
+            if sec.flags & section_flags::LINK_ORDER != 0 {
                 let to = *placed
                     .get(&(m, sec.link as usize))
                     .ok_or("SHF_LINK_ORDER to a section not copied")?;
@@ -1516,8 +1506,8 @@ fn synthesize<'a>(
             sections.push(Section {
                 name: Cow::Borrowed(b".rela.eh_frame"),
                 name_offset: 0,
-                kind: sht::RELA,
-                flags: shf::INFO_LINK,
+                kind: SectionType::RELA,
+                flags: section_flags::INFO_LINK,
                 addr: 0,
                 link: 0,
                 info: eh as u32,
@@ -1567,9 +1557,9 @@ fn synthesize<'a>(
             sections.push(Section {
                 name: Cow::Borrowed(s.name),
                 name_offset: 0,
-                kind: sht::PROGBITS,
+                kind: SectionType::PROGBITS,
                 flags: if s.strings {
-                    shf::MERGE | shf::STRINGS
+                    section_flags::MERGE | section_flags::STRINGS
                 } else {
                     0
                 },
@@ -1592,8 +1582,8 @@ fn synthesize<'a>(
             sections.push(Section {
                 name: Cow::Owned(name),
                 name_offset: 0,
-                kind: sht::RELA,
-                flags: shf::INFO_LINK,
+                kind: SectionType::RELA,
+                flags: section_flags::INFO_LINK,
                 addr: 0,
                 link: 0,
                 info: at as u32,
@@ -1609,7 +1599,7 @@ fn synthesize<'a>(
     sections.push(Section {
         name: Cow::Borrowed(b".symtab"),
         name_offset: 0,
-        kind: sht::SYMTAB,
+        kind: SectionType::SYMTAB,
         flags: 0,
         addr: 0,
         link: (symtab + 1) as u32,
@@ -1622,7 +1612,7 @@ fn synthesize<'a>(
     sections.push(Section {
         name: Cow::Borrowed(b".strtab"),
         name_offset: 0,
-        kind: sht::STRTAB,
+        kind: SectionType::STRTAB,
         flags: 0,
         addr: 0,
         link: 0,
@@ -1635,7 +1625,7 @@ fn synthesize<'a>(
     sections.push(Section {
         name: Cow::Borrowed(b".shstrtab"),
         name_offset: 0,
-        kind: sht::STRTAB,
+        kind: SectionType::STRTAB,
         flags: 0,
         addr: 0,
         link: 0,
@@ -1672,9 +1662,9 @@ fn synthesize<'a>(
             let s = &all[i];
             let new_sec = placed[&(m, s.shndx as usize)] as u32;
             let mut c = s.clone();
-            c.set_section(new_sec);
-            if s.bind() == 0 {
-                if s.kind() == 3 {
+            c.set_section(SectionId(new_sec));
+            if s.bind() == SymbolBinding::LOCAL {
+                if s.kind() == SymbolType::SECTION {
                     let at = *section_symbol.entry(new_sec as usize).or_insert_with(|| {
                         locals.push(c.clone());
                         locals.len() - 1
@@ -1702,7 +1692,7 @@ fn synthesize<'a>(
                 info: 3,
                 other: 0,
                 shndx: sec as u32,
-                xindex: sec as u32 >= turbonop_elf_object::SHN_LORESERVE,
+                xindex: sec as u32 >= turbonop_elf::section_index::LORESERVE,
             });
             locals.len() - 1
         })
@@ -1723,10 +1713,10 @@ fn synthesize<'a>(
         if si == 0 {
             return Ok((true, 0));
         }
-        if s.bind() == 0 {
+        if s.bind() == SymbolBinding::LOCAL {
             // A section symbol of a copied section (a local symbol of a
             // unit is mapped already).
-            if s.kind() == 3
+            if s.kind() == SymbolType::SECTION
                 && let Some(&sec) = placed.get(&(m, s.shndx as usize))
             {
                 return Ok((true, section_sym(locals, sec)));
@@ -1744,14 +1734,14 @@ fn synthesize<'a>(
         {
             // Moved into another synthesized member: a weak reference,
             // and that member's anchor (as a giver refers to it).
-            u.info = (2 << 4) | s.kind();
+            u.info = symbol_info(SymbolBinding::WEAK, s.kind());
             deps.insert(k);
-        } else if s.shndx != SHN_UNDEF {
+        } else if s.shndx != section_index::UNDEF {
             // Defined in its member but not moved: a strong reference, so
             // that it loads that member (a weak one wouldn't).
-            u.info = (1 << 4) | s.kind();
+            u.info = symbol_info(SymbolBinding::GLOBAL, s.kind());
         }
-        u.set_special(SHN_UNDEF);
+        u.set_special(section_index::UNDEF);
         global_of.insert(s.name.to_vec(), globals.len());
         globals.push(u);
         Ok((false, globals.len() - 1))
@@ -1766,7 +1756,12 @@ fn synthesize<'a>(
             if let Data::Relocations(rs) = &sec.data {
                 let mut out = Vec::with_capacity(rs.len());
                 for r in rs {
-                    let t = target(&mut locals, &mut globals, m, obj.reloc_symbol(r) as usize)?;
+                    let t = target(
+                        &mut locals,
+                        &mut globals,
+                        m,
+                        obj.relocation_symbol(r).index(),
+                    )?;
                     out.push((r, m, t));
                 }
                 fix_ups.push((placed[&(m, s)], m, out));
@@ -1820,7 +1815,12 @@ fn synthesize<'a>(
             let e = parsed[m].eh.as_ref().ok_or("no records")?;
             let start = e.records[rec].start as u64;
             for rel in e.rels(rec) {
-                let tgt = target(&mut locals, &mut globals, m, obj.reloc_symbol(rel) as usize)?;
+                let tgt = target(
+                    &mut locals,
+                    &mut globals,
+                    m,
+                    obj.relocation_symbol(rel).index(),
+                )?;
                 eh_relocs.push((
                     Relocation {
                         offset: rel.offset - start + starts[k] as u64,
@@ -1866,8 +1866,8 @@ fn synthesize<'a>(
                                 let mut u = sym.clone();
                                 u.value = 0;
                                 u.size = 0;
-                                u.info = (2 << 4) | sym.kind();
-                                u.set_special(SHN_UNDEF);
+                                u.info = symbol_info(SymbolBinding::WEAK, sym.kind());
+                                u.set_special(section_index::UNDEF);
                                 global_of.insert(sym.name.to_vec(), globals.len());
                                 globals.push(u);
                                 (false, globals.len() - 1)
@@ -1896,7 +1896,7 @@ fn synthesize<'a>(
         size: 0,
         info: (2 << 4),
         other: 2,
-        shndx: SHN_ABS,
+        shndx: section_index::ABS,
         xindex: false,
     });
     // The anchors of the synthesized members this one's units refer into,
@@ -1910,7 +1910,7 @@ fn synthesize<'a>(
             size: 0,
             info: 1 << 4,
             other: 2,
-            shndx: SHN_UNDEF,
+            shndx: section_index::UNDEF,
             xindex: false,
         })
         .collect();
@@ -1930,7 +1930,7 @@ fn synthesize<'a>(
     let gnu = locals
         .iter()
         .chain(&globals)
-        .any(|s| s.bind() == 10 || s.kind() == 10);
+        .any(|s| s.bind() == SymbolBinding::GNU_UNIQUE || s.kind() == SymbolType::GNU_IFUNC);
     if gnu {
         header.ident[7] = 3;
     } else if header.ident[7] == 3 {
@@ -1949,14 +1949,14 @@ fn synthesize<'a>(
                 // Members renumbered (each copied right after its group).
                 let base = sec as u32;
                 let n = members.len() as u32;
-                *members = (1..=n).map(|k| base + k).collect();
+                *members = (1..=n).map(|k| SectionId(base + k)).collect();
             }
             continue;
         }
         let mut out = Vec::with_capacity(rels.len());
         for (r, _, t) in rels {
             let mut r = r;
-            obj.set_reloc_symbol(&mut r, index(t));
+            obj.set_relocation_symbol(&mut r, SymbolId(index(t)));
             out.push(r);
         }
         obj.sections[sec].data = Data::Relocations(out.into());
@@ -1979,7 +1979,7 @@ fn synthesize<'a>(
         let mut out = Vec::with_capacity(eh_relocs.len());
         for (rel, t) in eh_relocs {
             let mut rel = rel;
-            obj.set_reloc_symbol(&mut rel, index(t));
+            obj.set_relocation_symbol(&mut rel, SymbolId(index(t)));
             out.push(rel);
         }
         obj.sections[r].data = Data::Relocations(out.into());
@@ -2000,14 +2000,18 @@ pub type Dwo<'r> = &'r (dyn Fn(&[u8], &[u8]) -> Option<Vec<u8>> + Sync);
 
 /// Folds the library `inputs` (split units' `.dwo` files not read: their
 /// folded functions' synthesized members have no debug information).
-pub fn fold(inputs: &[Input<'_>], options: &Options) -> (Vec<Output>, Report) {
+pub fn fold(inputs: &[Input<'_>], options: &Options<'_>) -> (Vec<Output>, Report) {
     fold_with(inputs, options, &|_, _| None)
 }
 
 /// Folds the library `inputs`, reading split units' `.dwo` files with
 /// `dwo`, so that synthesized members describe folded functions of split
 /// units too (unsplit).
-pub fn fold_with(inputs: &[Input<'_>], options: &Options, dwo: Dwo<'_>) -> (Vec<Output>, Report) {
+pub fn fold_with(
+    inputs: &[Input<'_>],
+    options: &Options<'_>,
+    dwo: Dwo<'_>,
+) -> (Vec<Output>, Report) {
     let (mut out, report) = fold_parts(inputs, options, dwo);
     for o in &mut out {
         if let (Some(w), Some(m)) = (o.written.take(), o.input) {
@@ -2020,7 +2024,11 @@ pub fn fold_with(inputs: &[Input<'_>], options: &Options, dwo: Dwo<'_>) -> (Vec<
 /// [`fold_with`], each rewritten member given as parts
 /// ([`Output::written`]): most of a member's bytes are its input's, and
 /// are written from there.
-pub fn fold_parts(inputs: &[Input<'_>], options: &Options, dwo: Dwo<'_>) -> (Vec<Output>, Report) {
+pub fn fold_parts(
+    inputs: &[Input<'_>],
+    options: &Options<'_>,
+    dwo: Dwo<'_>,
+) -> (Vec<Output>, Report) {
     let mut report = Report {
         members: inputs.len(),
         ..Report::default()
@@ -2034,7 +2042,7 @@ pub fn fold_parts(inputs: &[Input<'_>], options: &Options, dwo: Dwo<'_>) -> (Vec
     // (Members' sizes differ a thousandfold: the largest are taken first.)
     let size = |m: usize| inputs[m].data.len() as u64;
     let parsed: Vec<Parsed<'_>> =
-        turbonop_par::map_costed(inputs.len(), size, |m| parse(&inputs[m]));
+        turbonop_par::map_costed(inputs.len(), size, |m| parse(&inputs[m], options.sections));
     // Hashes, of the units another member has a unit of the same key of
     // (only those can have copies elsewhere); the rest get hashes of their
     // own, of their places. On every core, in shards of keys.
@@ -2539,4 +2547,5 @@ fn abandon(inputs: &[Input<'_>], mut report: Report) -> (Vec<Output>, Report) {
 }
 
 #[cfg(test)]
+#[path = "elf_tests.rs"]
 mod tests;

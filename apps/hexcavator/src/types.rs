@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::layout::{Layout, Part, PartKind};
-use turbonop_image::Image;
+use turbonop_image::AnyImage;
 use turbonop_mmap::Mmap;
 
 pub const USAGE: &str = "\
@@ -147,7 +147,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     if args.is_empty() {
         ereport!("{USAGE}");
         return ExitCode::from(2);
@@ -159,7 +159,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match report(&o) {
+    match report(&o, slice) {
         Ok(text) => crate::out::print(text.as_bytes()),
         Err(e) => {
             ereport!("hexcavator types: {e}");
@@ -174,16 +174,17 @@ pub(crate) fn with_layouts<R>(
     path: &Path,
     pdb: Option<&Path>,
     f: impl FnOnce(&DebugInfo<'_>, &Catalog, &Code<'_>) -> Result<R, String>,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<R, String> {
     let show = |p: &Path| p.display().to_string();
     let data = Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
     // An image (but a PDB, or a file of DWARF given as one): its debug
     // information, found.
-    let image =
-        Image::parse(&data).is_ok() && (pdb.is_some() || turbonop_pdb::check(&data).is_err());
+    let image = AnyImage::parse_with(&data, slice).is_ok()
+        && (pdb.is_some() || turbonop_pdb::check(&data).is_err());
     if image {
         drop(data);
-        let opened = turbonop_program::Opened::open(path, pdb)?;
+        let opened = turbonop_program::Opened::open_with(path, pdb, slice)?;
         let debug = opened.debug_info()?;
         let mut files = vec![opened.path(), opened.debug_path()];
         files.extend(opened.split_paths());
@@ -191,14 +192,14 @@ pub(crate) fn with_layouts<R>(
             opened: Some(&opened),
             files: files.clone(),
         };
-        return layouts_of(&debug, &files, |d, c| f(d, c, &code));
+        return layouts_of(&debug, &files, |d, c| f(d, c, &code), slice);
     }
-    let debug = DebugInfo::parse(&data).map_err(|e| format!("{}: {e}", show(path)))?;
+    let debug = DebugInfo::parse_with(&data, slice).map_err(|e| format!("{}: {e}", show(path)))?;
     let code = Code {
         opened: None,
         files: vec![path],
     };
-    layouts_of(&debug, &[path], |d, c| f(d, c, &code))
+    layouts_of(&debug, &[path], |d, c| f(d, c, &code), slice)
 }
 
 /// `with_layouts`, the debug information read (from `files`: the image
@@ -208,9 +209,10 @@ fn layouts_of<R>(
     debug: &DebugInfo<'_>,
     files: &[&Path],
     f: impl FnOnce(&DebugInfo<'_>, &Catalog) -> Result<R, String>,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<R, String> {
     let show = |p: &Path| p.display().to_string();
-    let catalog = turbonop_program::cache::remember(files, "type catalog", || {
+    let catalog = turbonop_program::cache::remember(files, slice, "type catalog", || {
         let mut all = debug.layouts().map_err(|e| {
             format!(
                 "{}: {e}",
@@ -271,80 +273,85 @@ impl std::ops::Deref for Catalog {
     }
 }
 
-fn report(o: &Options) -> Result<String, String> {
-    with_layouts(&o.input, o.pdb.as_deref(), |debug, all, code| {
-        if let Some(base) = &o.base {
-            let old = with_layouts(base, None, |_, old, _| Ok(old.to_vec()))?;
-            return Ok(diff(&old, all, o.rows, o.json));
-        }
-        if let Some(name) = &o.refs {
-            let found = find(all, name)?;
-            return Ok(refs(debug, all, found, o.json));
-        }
-        if let Some(name) = &o.definition {
-            let found = find(all, name)?;
-            let (file, line) = debug.type_definition(found.ty).ok_or_else(|| {
-                format!(
-                    "{}: the debug information doesn't say where it is defined",
-                    found.name
-                )
-            })?;
-            return Ok(if o.json {
-                pretty(&serde_json::json!({ "name": found.name, "file": file, "line": line }))
-            } else {
-                format!("{file}:{line}\n")
-            });
-        }
-        // One type's layout: by its name, or (-ty) by its reference.
-        let one = match (&o.layout, o.ty) {
-            (_, Some(ty)) => Some(
-                debug
-                    .layout(turbonop_debuginfo::TypeRef(ty))
-                    .ok_or_else(|| format!("type {ty} has no layout here"))?,
-            ),
-            (Some(name), None) => {
-                let found = find(all, name)?;
-                Some(debug.layout(found.ty).unwrap_or_else(|| found.clone()))
+fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
+    with_layouts(
+        &o.input,
+        o.pdb.as_deref(),
+        |debug, all, code| {
+            if let Some(base) = &o.base {
+                let old = with_layouts(base, None, |_, old, _| Ok(old.to_vec()), slice)?;
+                return Ok(diff(&old, all, o.rows, o.json));
             }
-            (None, None) => None,
-        };
-        if let Some(l) = one {
-            // With -code, what it owns: its symbols, and what it declares
-            // that has no code here. (Nothing more, for a PDB alone.)
-            let owned = match o.code.then(|| code.get(all)) {
-                Some(Ok(found)) => {
-                    let at = all.iter().position(|x| x.ty == l.ty);
-                    let owned = at
-                        .and_then(|i| found.owned.get(i))
-                        .and_then(Option::as_ref)
-                        .cloned();
-                    let absent = absent_methods(debug, &l, owned.as_ref());
-                    Some((owned, absent))
+            if let Some(name) = &o.refs {
+                let found = find(all, name)?;
+                return Ok(refs(debug, all, found, o.json));
+            }
+            if let Some(name) = &o.definition {
+                let found = find(all, name)?;
+                let (file, line) = debug.type_definition(found.ty).ok_or_else(|| {
+                    format!(
+                        "{}: the debug information doesn't say where it is defined",
+                        found.name
+                    )
+                })?;
+                return Ok(if o.json {
+                    pretty(&serde_json::json!({ "name": found.name, "file": file, "line": line }))
+                } else {
+                    format!("{file}:{line}\n")
+                });
+            }
+            // One type's layout: by its name, or (-ty) by its reference.
+            let one = match (&o.layout, o.ty) {
+                (_, Some(ty)) => Some(
+                    debug
+                        .layout(turbonop_debuginfo::TypeRef(ty))
+                        .ok_or_else(|| format!("type {ty} has no layout here"))?,
+                ),
+                (Some(name), None) => {
+                    let found = find(all, name)?;
+                    Some(debug.layout(found.ty).unwrap_or_else(|| found.clone()))
                 }
-                _ => None,
+                (None, None) => None,
             };
-            return Ok(if o.json {
-                let mut v = layout_json(debug, &l);
-                if let Some((owned, absent)) = &owned {
-                    v["owns"] = owned_json(owned.as_ref(), absent);
-                }
-                pretty(&v)
-            } else {
-                let mut text = layout_text(&l);
-                if let Some((owned, absent)) = &owned {
-                    text.push_str(&owned_text(owned.as_ref(), absent, o.rows));
-                }
-                text
-            });
-        }
-        if o.code {
-            return Ok(code_list(all, &*code.get(all)?, o));
-        }
-        if o.json && (o.filter.is_some() || o.sort.is_some() || o.from > 0) {
-            return page(all, code, o);
-        }
-        Ok(list(all, o.rows, o.json))
-    })
+            if let Some(l) = one {
+                // With -code, what it owns: its symbols, and what it declares
+                // that has no code here. (Nothing more, for a PDB alone.)
+                let owned = match o.code.then(|| code.get(all, slice)) {
+                    Some(Ok(found)) => {
+                        let at = all.iter().position(|x| x.ty == l.ty);
+                        let owned = at
+                            .and_then(|i| found.owned.get(i))
+                            .and_then(Option::as_ref)
+                            .cloned();
+                        let absent = absent_methods(debug, &l, owned.as_ref());
+                        Some((owned, absent))
+                    }
+                    _ => None,
+                };
+                return Ok(if o.json {
+                    let mut v = layout_json(debug, &l);
+                    if let Some((owned, absent)) = &owned {
+                        v["owns"] = owned_json(owned.as_ref(), absent);
+                    }
+                    pretty(&v)
+                } else {
+                    let mut text = layout_text(&l);
+                    if let Some((owned, absent)) = &owned {
+                        text.push_str(&owned_text(owned.as_ref(), absent, o.rows));
+                    }
+                    text
+                });
+            }
+            if o.code {
+                return Ok(code_list(all, &*code.get(all, slice)?, o));
+            }
+            if o.json && (o.filter.is_some() || o.sort.is_some() || o.from > 0) {
+                return page(all, code, o, slice);
+            }
+            Ok(list(all, o.rows, o.json))
+        },
+        slice,
+    )
 }
 
 /// A row of a page: name, mangled name, size, waste, union, incomplete,
@@ -368,10 +375,15 @@ type PageRow<'a> = (
 /// size, or waste; `-desc` for largest or last first), `-n` of them from
 /// `-from`: `{"types", "matched", "from", "list": [[name, mangled, size,
 /// waste, union, incomplete], ...]}`.
-fn page(cat: &Catalog, code: &Code<'_>, o: &Options) -> Result<String, String> {
+fn page(
+    cat: &Catalog,
+    code: &Code<'_>,
+    o: &Options,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<String, String> {
     let all = &cat.all;
     // (What each owns, if the input is an image; the page without, else.)
-    let owned = code.get(cat).ok();
+    let owned = code.get(cat, slice).ok();
     let owns = |i: usize| {
         owned
             .as_ref()
@@ -500,11 +512,15 @@ pub(crate) struct TypeCode {
 impl Code<'_> {
     /// What each type of `cat` owns (made once per image, and kept as
     /// the catalog is).
-    fn get(&self, cat: &Catalog) -> Result<Arc<TypeCode>, String> {
+    fn get(
+        &self,
+        cat: &Catalog,
+        slice: turbonop_macho::SliceChoice,
+    ) -> Result<Arc<TypeCode>, String> {
         let opened = self
             .opened
             .ok_or("what types' code is needs the image, not its debug information alone")?;
-        turbonop_program::cache::remember(&self.files, "type code", || {
+        turbonop_program::cache::remember(&self.files, slice, "type code", || {
             let program = opened.program().map_err(|e| e.to_string())?;
             let symbols = program.symbols().map_err(|e| e.to_string())?;
             let names: Vec<&str> = cat.all.iter().map(|l| l.name.as_str()).collect();

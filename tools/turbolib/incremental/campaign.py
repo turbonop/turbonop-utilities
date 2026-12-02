@@ -250,6 +250,10 @@ def ninja_log_since(build_dir, offset):
     return entries
 
 
+def file_size(path):
+    return os.path.getsize(path) if os.path.exists(path) else 0
+
+
 def log_size(build_dir):
     path = os.path.join(build_dir, ".ninja_log")
     return os.path.getsize(path) if os.path.exists(path) else 0
@@ -473,6 +477,7 @@ def run_step(work, label, apply, env):
                       "compiled": compiled[b], "archived": archived, "members": members,
                       "library_ms": per_library, "load_before": load,
                       "previous": previous_lines(r["output"]),
+                      "sizes": {x: file_size(os.path.join(p[b], x)) for x in libraries[b]},
                       **{k: v for k, v in r.items() if k != "output"}})
         lap("bookkeeping")
 

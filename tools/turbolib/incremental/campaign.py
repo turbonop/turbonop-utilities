@@ -402,7 +402,18 @@ def run_step(work, label, apply, env):
     save_state(work, state)
     p = work_paths(work)
     print(f"== step {n}: {label}", flush=True)
+    # Where the step's time goes (wall seconds by stage), printed and
+    # recorded at its end.
+    stages = {}
+    mark = [time.perf_counter()]
+
+    def lap(stage):
+        now = time.perf_counter()
+        stages[stage] = stages.get(stage, 0.0) + now - mark[0]
+        mark[0] = now
+
     apply()
+    lap("apply")
     order = BUILDS if n % 2 else tuple(reversed(BUILDS))
     programs = state["programs"]
 
@@ -412,6 +423,7 @@ def run_step(work, label, apply, env):
                            text=True, errors="replace")
         if r.returncode:
             raise SystemExit(f"{b}: regenerating: {r.stdout[-3000:]}")
+    lap("regenerate")
 
     # 2. The objects, both builds at once.
     libraries = {}
@@ -432,18 +444,24 @@ def run_step(work, label, apply, env):
             raise SystemExit(f"{b}: compiling failed:\n{text[-5000:]}")
         compiled[b] = len(re.findall(r"^\[\d+/\d+\] Building", text, re.M))
 
+    lap("compile")
+
     # 3. The libraries, one build at a time, on an idle machine.
     for b in order:
         load = wait_idle()
+        lap("wait")
         before = mtimes(p[b], libraries[b])
         stamps_before = {x: member_stamps(os.path.join(p[b], x)) for x in libraries[b]}
-        mark = log_size(p[b])
+        log_mark = log_size(p[b])
+        lap("bookkeeping")
         r = run_measured([ninja(env), "-C", p[b], *libraries[b]], env)
+        lap("archive")
         if r["exit"]:
             raise SystemExit(f"{b}: archiving failed:\n{r['output'][-5000:]}")
         after = mtimes(p[b], libraries[b])
         archived = sorted(x for x in libraries[b] if before[x] != after[x])
-        per_library = {o: ms for o, ms in ninja_log_since(p[b], mark) if o.lower().endswith(".lib")}
+        per_library = {o: ms for o, ms in ninja_log_since(p[b], log_mark)
+                       if o.lower().endswith(".lib")}
         members = {}
         for x in archived:
             changed, added, removed = stamp_changes(stamps_before[x],
@@ -456,15 +474,19 @@ def run_step(work, label, apply, env):
                       "library_ms": per_library, "load_before": load,
                       "previous": previous_lines(r["output"]),
                       **{k: v for k, v in r.items() if k != "output"}})
+        lap("bookkeeping")
 
     # 4. The programs, one build at a time: link.exe run as the build runs
     # it, but directly (CMake's vs_link_exe keeps link.exe's output to
     # itself, and with it /VERBOSE:INCR's).
     links = {b: link_commands(p[b], programs, env) for b in BUILDS}
+    lap("bookkeeping")
     for program in programs:
         for b in order:
             load = wait_idle()
+            lap("wait")
             r = run_measured(links[b][program], env, cwd=p[b])
+            lap("link")
             facts = link_facts(r["output"])
             entry = {"step": n, "label": label, "build": b, "phase": "link",
                      "program": program, "load_before": load,
@@ -486,6 +508,12 @@ def run_step(work, label, apply, env):
                 if again["exit"]:
                     raise SystemExit(f"{b} {program}: relink failed too:\n"
                                      f"{again['output'][-5000:]}")
+                lap("link")
+    lap("bookkeeping")
+    record(work, {"step": n, "label": label, "phase": "timing",
+                  **{k: round(v, 1) for k, v in stages.items()}})
+    print("   time: " + ", ".join(f"{k} {v:.0f} s" for k, v in stages.items())
+          + f"; {sum(stages.values()):.0f} s in all", flush=True)
 
 
 def link_commands(build_dir, programs, env):

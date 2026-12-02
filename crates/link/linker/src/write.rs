@@ -156,7 +156,7 @@ impl<'a> Image<'a> {
                 }),
                 // (With /FORCE, as link.exe resolves it: the image base.)
                 Def::Undefined if self.r.config.force_unresolved => Target::Rva(0),
-                Def::Undefined => Target::None,
+                Def::Undefined | Def::Dropped => Target::None,
             };
         }
         Target::None
@@ -262,7 +262,18 @@ impl<'a> Image<'a> {
                         continue;
                     }
                     if let Err(m) = self.relocate(out, at, kind, target, chunk.rva) {
-                        problems.push(format!("{}: {m}", self.r.files[f as usize].name));
+                        // (Which symbol, from which section.)
+                        let symbol = object
+                            .symbols
+                            .get(rel.symbol_table_index.get() as usize)
+                            .map_or_else(String::new, |s| {
+                                String::from_utf8_lossy(s.name).into_owned()
+                            });
+                        problems.push(format!(
+                            "{}: {m} ({symbol}, from {})",
+                            self.r.files[f as usize].name,
+                            String::from_utf8_lossy(sec.name)
+                        ));
                     }
                 }
             }

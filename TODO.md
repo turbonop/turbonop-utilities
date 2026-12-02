@@ -2139,19 +2139,25 @@ same but for the PDB's GUID, age, and name.
   libraries, link and run as `link.exe /LTCG`'s builds do, with
   `CodeGen6`'s three lists and `Init`'s switches as link.exe's. Still to
   do:
-  - **The dead list's gap:** a definition that refers to a handle no
-    object listed turns it off (the C++ library test's `main`, after two
-    empty references, in a `try`/`catch`): what that handle is. link.exe
-    lists the three turbolink finds if it skips the handle; the image is
-    the same there, but a bigger program may differ.
+  - **The dead list, at scale:** for `llvm-min-tblgen` (LLVM built with
+    `/GL`; scripts and probe logs in the private data, `llvm-ltcg`),
+    roots, imports and switches are link.exe's; the dead list is 3,612
+    against 3,655, about 250 and 300 apart each way, all through
+    handles a definition's own object doesn't list. Find how link.exe
+    resolves those (the probe's `RgISymRefs` calls, or another
+    enumerator), then byte identity for the tool.
+  - **The back end's crash:** c2.dll fails with an access violation in
+    `Process::GetPseudoRandomNumber` (LLVM's `Process.cpp` with `/GL`;
+    link.exe reports `fatal error C1001` and stops). turbolink dies
+    with 0xC0000005 instead of reporting it: catch it (or see what c2's
+    handler calls back into) and stop with C1001's message.
   - **The switch mapping:** link options to the back end's
     code-generation switches (`-GA`/`-GD`, `-ThrowingNew` done; `/GUARD`,
     CET, `/DYNAMICBASE`...), learned with the probe. `Init`'s
     (`-optref`, `-msilDebug`) are done.
-  - **Byte identity at scale:** the eleven test programs (C, C++, `/GL`
-    libraries, `/DEBUG`) are link.exe's images, outputs and maps; next, a
-    real LTCG build (LLVM with `-flto`-style `/GL`, or a CMake project
-    with `INTERPROCEDURAL_OPTIMIZATION`).
+  - **More of LLVM with `/GL`:** `llvm-min-tblgen` links (with
+    `Process.cpp` native, for the back end's crash) and runs as
+    link.exe's; next `llvm-tblgen`, `llvm-nm`, `llc`.
   - **The map's statics of discarded sections:** link.exe lists some at
     negative offsets (`0002:ffffc000`, an unused DLL's `.idata$6`, import
     objects' `.debug$S` and the CRT's `__guard_fids_*` with `/DEBUG`);

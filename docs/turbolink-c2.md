@@ -136,16 +136,29 @@ All [obs], from `/VERBOSE` and the probe, for the test programs above:
 ### The three lists
 
 `CodeGen6`'s three input buffers are arrays of handles. What link.exe
-puts in them, as observed [obs] and as turbolink now makes them (the
-same lists in all eleven links compared):
+puts in them, as observed [obs] and as turbolink now makes them: the
+same lists in all eleven test links, and for `llvm-min-tblgen` (an LLVM
+tool built with `/GL`, about 30 `/GL` objects) the same roots, imports
+and switches, with dead lists of 3,612 against link.exe's 3,655.
+turbolink makes all three from one walk of what is reachable before code
+generation, across the native objects' sections and the IL's definitions
+(`RgISymRefs`). It starts from the entry point, the exports and the
+`/INCLUDE`s, the native sections `/OPT:REF` keeps anyway (not COMDATs;
+all of them without `/OPT:REF`), and the IL's statics (kind 8) and its
+definitions that aren't COMDATs. A live native section leads to what its
+relocations name (an undefined weak external to its default) and to its
+associative sections; an IL definition to what it refers to.
 
-1. **The roots:** the IL definitions that a native object names (an
-   undefined symbol, or a copy of a COMDAT of its own, even one that
-   won: link.exe roots the IL's vtables and RTTI when a native library
-   member also has them), the entry point, the exports (`dllexport`s
-   among them) and the `/INCLUDE`s. It goes by name: the IL's copy that
-   won, else its first. A DLL with nothing exported and no entry point
-   has none, and link.exe goes on.
+1. **The roots:** the IL definitions that the walk reaches from a native
+   section, the entry point, an export (`dllexport`s among them) or an
+   `/INCLUDE`; the IL's copy of a COMDAT whose native copy won and is
+   live, or whose native copy lost in a file that has a live section
+   (link.exe roots the IL's vtables and RTTI when a native library
+   member also has them); and a live IL definition that any native
+   section refers to, live or not (`SplitString`, which only a function
+   nothing calls refers to, but not `fs::equivalent`, which the IL
+   doesn't reach either) [obs, `llvm-min-tblgen`]. A DLL with nothing
+   exported and no entry point has none, and link.exe goes on.
 2. **The imports called directly:** the IL's references (kind 1) that
    resolved to an import's thunk, a function imported without
    `__declspec(dllimport)` (`GetCurrentProcessId`, and vcruntime's
@@ -155,11 +168,13 @@ same lists in all eleven links compared):
    `__imp_` references aren't listed.
 3. **The dead,** with `/OPT:REF` only (empty with `/OPT:NOREF`, and
    with `/DEBUG` unless `/OPT:REF` is given): the IL's COMDATs and its
-   data (kind 4) that nothing reaches from the roots and the other
-   definitions (non-COMDAT functions and data, kind 2, and statics,
-   kind 8). Reaching goes through what each definition refers to
-   (`RgISymRefs`). A weak alias (kind 6) leads to its default, and a
-   reference to the copy that won. Examples:
+   data (kind 4) that won and that the walk doesn't reach; never a
+   static (kind 8: link.exe keeps `getProgramName`, a static COMDAT, and
+   the strings only it uses). A weak alias (kind 6) leads to its default,
+   and a reference to the copy that won. A handle a definition lists that
+   its object doesn't is looked for in the others (a COMDAT's body may be
+   another copy's), though handles repeat across objects, so that can
+   keep more than link.exe does. Examples:
    - `la_also` and `lib_b_unused` (unreferenced functions in loaded
      members);
    - `dead_leaf`, called only by the dead `dead_root`: so it is
@@ -232,12 +247,19 @@ still "not yet". If `c2.dll` cannot be found or fails, the link stops
 with `LNK1257` and the back end's messages.
 
 **Not yet done:**
-- **The dead list, in one case.** In the C++ library test, `main` refers
-  to a handle (its last reference, after two empty ones, in a
-  `try`/`catch`) that no object's publics list. turbolink then passes
-  no dead list, which is safe: the back end keeps what link.exe would
-  have it drop. link.exe lists three there, the three turbolink finds
-  if it skips that handle; the image is link.exe's either way there.
+- **The dead list's last few hundred.** For `llvm-min-tblgen`, about
+  250 names are dead for turbolink that link.exe keeps (reached in
+  link.exe through a handle the referring definition's object doesn't
+  list: `main` to `InitLLVM` to `PrintStackTraceOnErrorSignal`), and
+  about 300 the other way (reached for turbolink only through a handle
+  that another object happens to share). How link.exe resolves a handle
+  an object doesn't list is the question; the image's size differs by
+  512 bytes there, and it runs the same.
+- **What the back end leaves out:** a name a `/GL` object defined that
+  the generated code doesn't (dead, and not a root) is *dropped*: not
+  looked for in libraries, not unresolved, as link.exe has it (a native
+  function nothing calls may still refer to it). Only a section in the
+  image that refers to it is an error.
 - **Code-generation switches** beyond `-GA`/`-GD`/`-ThrowingNew` (the
   rest of the matrix: `/GUARD`, CET, ...);
 - incremental LTCG and PGO;

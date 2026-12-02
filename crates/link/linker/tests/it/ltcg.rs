@@ -230,7 +230,11 @@ impl Ltcg for FakeBackEnd {
             .unwrap()
             .push((path.to_path_buf(), offset, data.len()));
         let publics = match data[32] {
-            1 => vec![public("main", 2, None), public("lib_f", 1, None)],
+            1 => vec![
+                public("main", 2, None),
+                public("lib_f", 1, None),
+                public("il_only", 2, None),
+            ],
             _ => vec![public("lib_f", 2, None), public("native_g", 1, None)],
         };
         let il = IlObject {
@@ -282,7 +286,12 @@ fn a_librarys_gl_member_is_generated_with_the_rest() {
     std::fs::write(dir.join("main.obj"), il(1)).unwrap();
     std::fs::write(
         dir.join("first.obj"),
-        object(&[0xC3], &[], &[("first_f", 1)]),
+        // (first_f calls il_only, which the generated code leaves out.)
+        object(
+            &[0xE8, 0, 0, 0, 0, 0xC3],
+            &[(1, 1)],
+            &[("first_f", 1), ("il_only", 0)],
+        ),
     )
     .unwrap();
     std::fs::write(dir.join("gl.lib"), &gl).unwrap();
@@ -337,6 +346,12 @@ fn a_librarys_gl_member_is_generated_with_the_rest() {
     assert_eq!(file_of("lib_f"), resolve::LTCG_FILE);
     assert!(file_of("native_g").ends_with("(g.obj)"));
     assert!(file_of("late_h").ends_with("(h.obj)"));
+    // What the generated code left out is dropped: not unresolved, not
+    // looked for in the libraries (as link.exe has it).
+    assert_eq!(
+        resolved.globals[resolved.names[&b"il_only"[..]] as usize].def,
+        Def::Dropped
+    );
     // Where the generated object joined the link (its data is laid out
     // there): after g.obj, loaded before code generation, at h.obj, loaded
     // after.

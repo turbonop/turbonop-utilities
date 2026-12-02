@@ -191,6 +191,12 @@ pub enum Def {
     /// imported symbol, LNK4217): a pointer to global `x` the linker
     /// adds to `.rdata`.
     LocalImport(u32),
+    /// Defined by a `/GL` object, but left out of the code generated for
+    /// it (the back end was told it was dead, or found it so): not looked
+    /// for in libraries and not unresolved, as link.exe has it; a section
+    /// in the image that refers to it is an error when the image is
+    /// written.
+    Dropped,
 }
 
 /// What the linker defines itself.
@@ -599,7 +605,7 @@ impl Linker {
     fn define_import(&mut self, g: u32, def: Def, file: &str) {
         let global = &mut self.globals[g as usize];
         match global.def {
-            Def::Undefined | Def::Synthetic(_) => global.def = def,
+            Def::Undefined | Def::Dropped | Def::Synthetic(_) => global.def = def,
             // An import beside a definition: the definition wins, with
             // link.exe's warning (LNK4049 or LNK4217 are for the other
             // way around); the import is unused.
@@ -646,7 +652,7 @@ impl Linker {
                 }
             }
             SymbolKind::Common(size) => match global.def {
-                Def::Undefined | Def::Synthetic(_) => {
+                Def::Undefined | Def::Dropped | Def::Synthetic(_) => {
                     global.def = Def::Common { file: place, size }
                 }
                 Def::Common { size: old, .. } if size > old => {
@@ -655,7 +661,11 @@ impl Linker {
                 _ => {}
             },
             SymbolKind::Absolute(v) => match global.def {
-                Def::Undefined | Def::Synthetic(_) | Def::Common { .. } | Def::Alias(_) => {
+                Def::Undefined
+                | Def::Dropped
+                | Def::Synthetic(_)
+                | Def::Common { .. }
+                | Def::Alias(_) => {
                     global.def = Def::Absolute(u64::from(v));
                 }
                 Def::Absolute(old) if old == u64::from(v) => {}
@@ -675,7 +685,11 @@ impl Linker {
                     value,
                 };
                 match global.def {
-                    Def::Undefined | Def::Synthetic(_) | Def::Common { .. } | Def::Alias(_) => {
+                    Def::Undefined
+                    | Def::Dropped
+                    | Def::Synthetic(_)
+                    | Def::Common { .. }
+                    | Def::Alias(_) => {
                         global.def = new;
                     }
                     Def::Section {
@@ -1021,8 +1035,10 @@ impl Linker {
                 return;
             }
         };
-        // What the stand-ins defined is undefined again, and what only they
-        // referred to is no longer wanted.
+        // What the stand-ins defined is dropped until the generated object
+        // defines it (what it leaves out isn't looked for again, as
+        // link.exe doesn't), and what only they referred to is no longer
+        // wanted.
         let mut stand_in = vec![false; self.files.len()];
         for &f in &self.stand_ins {
             stand_in[f as usize] = true;
@@ -1031,7 +1047,7 @@ impl Linker {
         for g in &mut self.globals {
             match g.def {
                 Def::Section { file, .. } | Def::Common { file, .. } if gone(file) => {
-                    g.def = Def::Undefined;
+                    g.def = Def::Dropped;
                 }
                 _ => {}
             }

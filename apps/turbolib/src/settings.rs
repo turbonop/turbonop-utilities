@@ -197,6 +197,8 @@ pub struct Settings {
     named_precomp: bool,
     /// Whether an option named `max-members`.
     named_max_members: bool,
+    /// Whether an option named `partial-folds`.
+    named_partial_folds: bool,
 }
 
 /// The member budget `compact` implies for COFF (see
@@ -217,6 +219,9 @@ pub struct Compact {
     pub size_guard: bool,
     /// `max-members` (COFF's only; [`COMPACT_MAX_MEMBERS`]).
     pub max_members: Option<turbonop_fold::coff::rewrite::budget::MaxMembers>,
+    /// `partial-folds` (COFF's only: off, so that link.exe relinks the
+    /// library incrementally; see `turbonop_fold::Options::partial_folds`).
+    pub partial_folds: bool,
 }
 
 /// `verify`: how the folded library is checked before it is put in place
@@ -270,6 +275,7 @@ impl Default for Settings {
             named_fold: false,
             named_precomp: false,
             named_max_members: false,
+            named_partial_folds: false,
         }
     }
 }
@@ -332,8 +338,14 @@ impl Settings {
                 self.max_members =
                     Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(rule));
             }
-            ("partial-folds", Some("on")) => self.partial_folds = true,
-            ("partial-folds", Some("off")) => self.partial_folds = false,
+            ("partial-folds", Some("on")) => {
+                self.partial_folds = true;
+                self.named_partial_folds = true;
+            }
+            ("partial-folds", Some("off")) => {
+                self.partial_folds = false;
+                self.named_partial_folds = true;
+            }
             ("verify", None | Some("on" | "full")) => self.verify = Verify::Full,
             ("verify", Some("links")) => self.verify = Verify::Links,
             ("verify", Some("off")) => self.verify = Verify::Off,
@@ -413,6 +425,7 @@ impl Settings {
                 Format::Coff => COMPACT_MAX_MEMBERS,
                 Format::Elf | Format::MachO => None,
             },
+            partial_folds: format != Format::Coff,
         }
     }
 
@@ -436,6 +449,9 @@ impl Settings {
                 self.size_guard.get_or_insert(c.size_guard);
                 if !self.named_max_members {
                     self.max_members = c.max_members;
+                }
+                if !self.named_partial_folds {
+                    self.partial_folds = c.partial_folds;
                 }
             }
         }

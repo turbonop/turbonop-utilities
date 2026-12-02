@@ -122,7 +122,7 @@ fn winrt_compacts_verifies_and_resolves_as_lib_exe_s_library() {
     ] {
         assert!(o.stdout.contains(line), "{line}\n{}", o.stdout);
     }
-    assert!(!o.stdout.contains(" 0 groups folded"), "{}", o.stdout);
+    assert!(!o.stdout.contains("; 0 groups folded,"), "{}", o.stdout);
     let original = std::fs::read(dir.join("lib.lib")).unwrap();
     let compact = std::fs::read(dir.join("compact.lib")).unwrap();
     assert!(

@@ -1693,7 +1693,7 @@ fn folding_keeps_the_entries_of_aliases_in_several_members() {
         &env,
     );
     assert_eq!(o.exit, 0, "{o:?}");
-    assert!(!o.stdout.contains(" 0 groups folded"), "{o:?}");
+    assert!(!o.stdout.contains("; 0 groups folded,"), "{o:?}");
     let out = std::fs::read(dir.join("out.lib")).unwrap();
     let after = index_members(&out);
     for (name, member) in &before {

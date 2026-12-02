@@ -82,11 +82,12 @@ for the less conservative modes.
 
 | Option | Default | What it does |
 |---|---|---|
-| `compact` | off | compaction on, in its complete, recommended mode: `fold=identical precomp=library max-members=auto`, with the safe defaults of the rest (`pull=preserve`, `locals=keep`, `min-saving=4096`, `size-guard=on`, `verify=full`) |
+| `compact` | off | compaction on, in its complete, recommended mode: `fold=identical precomp=library max-members=auto partial-folds=off`, with the safe defaults of the rest (`pull=preserve`, `locals=keep`, `min-saving=4096`, `size-guard=on`, `verify=full`) |
 | `fold=none\|identical\|select-any` | `none` | `identical` keeps one copy of each COMDAT whose copies are identical; the library links as the original does. `select-any` is less conservative (see turbolib.md) |
 | `precomp=none\|library\|clustered[=n]` | `none` | `library` moves the type records two or more members share into one precompiled-types member, which the others refer to as `/Yu` objects refer to a PCH |
 | `min-saving=<bytes>` | `4096` | a synthesized member is made only if it saves at least this many bytes of the library, net: what it removes from the members that gave up copies, less everything it adds (its own bytes and headers, the records each giver gains, its index entries), counted so the saving is never overstated. The copies of one that would save less stay where they are. Each synthesized member a link loads is a module of the program's PDB, a stream of at least one 4 KiB block, so a smaller one costs every PDB more than it saves in the library. `0` makes every one, even one that makes the library larger |
 | `max-members=auto[,min=<bytes>][,cap=<p>%]`, `none` | `none` (`auto` under `compact`) | fewer synthesized members, each worth making: `auto` makes only those that save at least 256 KiB each, and no more than half as many as the library has members. `min=` changes the minimum (`64k`, `1m`), `cap=` the cap (`100%`, `none`). A group of copies whose own set of members gets no member folds into the member of a subset of that set (the others keep their copies) or doesn't fold; no link loads, defines, or keeps anything it didn't. On LLVM's Debug build `auto` keeps about two thirds of folding's saving with a thirtieth of the members (the plan's 2.9). `none`: one member for each set of members that share copies |
+| `partial-folds=on\|off` | `on` (`off` under `compact`) | whether a group of copies may fold for some of its members only: into the member of a subset of its set under `max-members`, or for the copies that can move while one that can't stays. `off` folds a group for every member holding it or not at all, and a name only if every copy of it in the library moves into one synthesized member, so that link.exe relinks the programs incrementally (see [Incremental linking](#incremental-linking)). `on` saves more (LLVM's Debug libraries: 22.4% smaller than lib.exe's, against 18.0% `off`) but makes link.exe link in full whenever it reads again a member that gave up a name another member of its library still holds |
 | `pch=<path>` | none | an object, or a library of objects, holding PCH objects (`/Yc`) the library's `/Yu` members use but the library doesn't hold; repeatable. See [PCH objects in another library](#pch-objects-in-another-library) |
 | `size-guard=on\|off` | `on` | after folding, if the folded library wouldn't be smaller than the unfolded one, write the unfolded one (`lib.exe`'s library) instead. Nothing is printed (`stats` says so), and it isn't a failure, under `strict` too. `off` writes the folded library whatever its size. COFF and ELF; off by default for Mach-O, and on there under `compact`. The `ar`, `llvm-ar`, and `libtool` personalities take `--size-guard=` too, on the command line or in `TURBOLIB_OPTIONS` |
 | `verify=full\|links\|off` | `full` | after folding, check the written library against the unfolded one (`turbolib verify`'s checks, in the same process); if the check fails, write the unfolded library instead. `full` (also spelled `on`, or `verify` alone) is every check; `links` is lighter and proves less (see [Checking a library](#checking-a-library)); `off` checks nothing |
@@ -392,22 +393,25 @@ does, and its atoms stay. The linkers' own (`.init_array`, `.ctors`,
   streams a module and stream numbers are 16 bits. With the default
   `min-saving=4096` the same build links every program incrementally.
   Keep the default for programs of that size.
-- **Switching an incremental build to turbolib**: the first incremental
-  relink of a program whose libraries' `/Yu` members changed can fail
-  with `LNK1236` (seen on 5 of 58 LLVM programs); link.exe has then
-  deleted the `.ilk`, and the next build links in full and succeeds.
-  Deleting the `.ilk` files (or the programs) when switching avoids it.
+- **Switching an incremental build to turbolib, or to another version of
+  it, or between `compact` and other options**: delete the programs'
+  `.ilk` files (or the programs), so that their next link is a full one.
+  The first incremental relink against libraries made another way can
+  fail: `LNK1236` (seen on 5 of 58 LLVM programs, switching from
+  `lib.exe`), and once, switching a Debug LLVM build's `llvm-tblgen.exe`
+  from the turbolib before 0.0.1's incremental-linking fixes to the
+  fixed one, link.exe crashed (`LNK1000: Internal error during
+  IncrBuildImage.Pass1`). link.exe has then deleted the `.ilk`, and the
+  next link is a full one and succeeds.
 - **COFF only for folding in this personality**; `/GL` (LTCG) objects,
   import objects, resources, and anything turbolib doesn't recognize pass
   through untouched (the library still links).
 - **`/EXTRACT`** of a member of a folded library gives the object without
   the COMDATs that moved to a synthesized member.
 - **Thin libraries** (`/llvmlibthin`) aren't written.
-- **`/DEBUG:FASTLINK` and incremental linking** were checked on small
-  programs only (`tools/turbolib/incremental/run.py`: x64, x86, ARM64),
-  not on large ones. link.exe 14.52's incremental relink can fail after a
-  `/Yu` member of a library changes (LNK1235 with `lib.exe`'s library,
-  LNK1236 with a folded one); the next link is a full one and is right.
+- **`/DEBUG:FASTLINK`** was checked on small programs only
+  (`tools/turbolib/incremental/run.py`: x64, x86, ARM64), not on large
+  ones. Incremental linking: see [Incremental linking](#incremental-linking).
 - **Libraries of folded libraries** fold again (a library folded before,
   alone or with more objects, and two folded libraries together):
   copies in the inputs' synthesized members fold with other copies, and

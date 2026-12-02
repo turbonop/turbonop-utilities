@@ -515,6 +515,66 @@ def probes(kind):
         out[f"alias read again, {count} names aliased, copies in another library"] = (
             {"libs": {"o.lib": [other, k_alone], "l.lib": [giver(10), synth]}, "main": m_n},
             {"libs": {"o.lib": [other, k_alone], "l.lib": [giver(11), synth]}, "main": m_n})
+    # 8l. The synthesized member's copy of X refers to Y, a COMDAT the
+    # giver keeps (and another library has both); the giver read again.
+    Y = b"probe_Y"
+
+    def with_use(stamp, strong=(), aliases=(), refs=(), absolutes=(), own=None, calls=()):
+        o = member(stamp, kind, aliases=aliases, refs=refs, absolutes=absolutes, own=own)
+        for name in strong:
+            if name == X and calls:
+                n = o.section(b".text$mn", CODE, b"\xE8\0\0\0\0\xC3", selection=ANY,
+                              relocations=[(1, c, REL32) for c in calls])
+                o.symbol(X, 0, n, EXTERNAL, 0x20)
+            else:
+                o.comdat("code", name)
+        return o
+    for count in (1, 4):
+        xs = [X] + [f"probe_X{i}".encode() for i in range(1, count)]
+        ys = [Y] + [f"probe_Y{i}".encode() for i in range(1, count)]
+
+        def synth_s(stamp):
+            o = member(stamp, kind, absolutes=[(A, 0)])
+            for x, y in zip(xs, ys):
+                n = o.section(b".text$mn", CODE, b"\xE8\0\0\0\0\xC3", selection=ANY,
+                              relocations=[(1, y, REL32)])
+                o.symbol(x, 0, n, EXTERNAL, 0x20)
+            return o
+
+        def giver(stamp):
+            o = member(stamp, kind, aliases=xs, refs=[A], own=P)
+            for y in ys:
+                o.comdat("code", y)
+            return o
+
+        def holder(stamp):
+            o = member(stamp, kind, own=Q)
+            for x, y in zip(xs, ys):
+                n = o.section(b".text$mn", CODE, b"\xE8\0\0\0\0\xC3", selection=ANY,
+                              relocations=[(1, y, REL32)])
+                o.symbol(x, 0, n, EXTERNAL, 0x20)
+                o.comdat("code", y)
+            return o
+        m_xy = main_obj([P, Q, K] + FILLER + xs, [])
+        out[f"alias read again, the copy refers to a COMDAT the giver keeps, {count} names"] = (
+            {"libs": {"o.lib": [("q.obj", holder(20)), k_alone],
+                      "l.lib": [("p.obj", giver(10)), ("s.obj", synth_s(40))]}, "main": m_xy},
+            {"libs": {"o.lib": [("q.obj", holder(20)), k_alone],
+                      "l.lib": [("p.obj", giver(11)), ("s.obj", synth_s(40))]}, "main": m_xy})
+    # 8m. The giver's own code calls several folded names, each copied in
+    # another library too.
+    for count in (1, 3, 4, 8):
+        xs = [f"probe_X{i}".encode() for i in range(count)]
+        m_c = main_obj([P, Q, K] + FILLER + xs, [])
+        synth_n = ("s.obj", member(40, kind, strong=xs, absolutes=[(A, 0)]))
+        other_n = ("q.obj", member(20, kind, strong=xs, own=Q))
+        out[f"alias read again, its code calls {count} folded names copied elsewhere"] = (
+            {"libs": {"o.lib": [other_n, k_alone],
+                      "l.lib": [("p.obj", member(10, kind, aliases=xs, refs=[A], own=P,
+                                                 uses=xs)), synth_n]}, "main": m_c},
+            {"libs": {"o.lib": [other_n, k_alone],
+                      "l.lib": [("p.obj", member(11, kind, aliases=xs, refs=[A], own=P,
+                                                 uses=xs)), synth_n]}, "main": m_c})
     # 9. Folded completely, an alias read again.
     out["alias read again, every copy folded"] = (
         {"libs": {"l.lib": folded}, "main": m},

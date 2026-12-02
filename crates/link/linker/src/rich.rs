@@ -63,27 +63,37 @@ pub fn entries(r: &Resolved, resources: Option<&crate::resources::Rsrc>) -> Vec<
     if !r.config.exports.is_empty() {
         walk.push(EXPORT_COMP_ID);
     }
-    // The command line's objects, the last first. The code generated for
-    // /GL objects is the last of them (it joins the link last, though it
-    // is laid out first), and counts once for each /GL object, as link.exe
-    // counts it.
-    let generated = |f: &&crate::resolve::File| f.name == crate::resolve::LTCG_FILE;
-    if let Some(f) = r.files.iter().find(generated) {
-        walk.extend(std::iter::repeat_n(id(f), r.ltcg_objects.max(1) as usize));
+    // The command line's objects, the last first, then the libraries as
+    // they are searched (the command line's first, each one's members the
+    // last first). Each /GL object counts as the code generated for it,
+    // where it was (as link.exe counts it).
+    let generated = |f: &crate::resolve::File| f.name == crate::resolve::LTCG_FILE;
+    let generated_id = r.files.iter().find(|f| generated(f)).map(id);
+    let il = |library: Option<u32>| r.ltcg_objects.iter().filter(move |p| p.library == library);
+    let mut after = vec![0usize; r.files.len()];
+    for p in il(None) {
+        after[p.after as usize] += 1;
     }
-    walk.extend(
-        r.files
-            .iter()
-            .rev()
-            .filter(|f| f.library.is_none() && !generated(f))
-            .map(id),
-    );
-    // The libraries as they are searched: the command line's first.
+    for (i, f) in r.files.iter().enumerate().rev() {
+        if let Some(g) = generated_id {
+            walk.extend(std::iter::repeat_n(g, after[i]));
+        }
+        if f.library.is_none() && !generated(f) {
+            walk.push(id(f));
+        }
+    }
     for &lib in &r.library_order {
-        let mut members: Vec<&crate::resolve::File> =
-            r.files.iter().filter(|f| f.library == Some(lib)).collect();
-        members.sort_by_key(|f| std::cmp::Reverse(f.member));
-        walk.extend(members.into_iter().map(id));
+        let mut members: Vec<(Option<u64>, u32)> = r
+            .files
+            .iter()
+            .filter(|f| f.library == Some(lib))
+            .map(|f| (f.member, id(f)))
+            .collect();
+        if let Some(g) = generated_id {
+            members.extend(il(Some(lib)).map(|p| (p.member, g)));
+        }
+        members.sort_by_key(|&(member, _)| std::cmp::Reverse(member));
+        walk.extend(members.into_iter().map(|(_, v)| v));
     }
     let mut seen: Vec<(u32, u32)> = Vec::new();
     for v in walk {

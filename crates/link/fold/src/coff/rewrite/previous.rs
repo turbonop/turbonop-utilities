@@ -49,7 +49,7 @@ pub const STATE_PREFIX: &[u8] = b"turbolib-state-";
 /// The state's section name.
 const SECTION: &[u8; 8] = b".tlstate";
 const MAGIC: &[u8; 16] = b"TURBOLIB-STATE\0\0";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// How to fold incrementally ([`crate::Options::incremental`]).
 #[derive(Clone, Copy, Debug)]
@@ -148,6 +148,11 @@ struct Entry {
     /// A member turbolib made: the external names it defines. An input:
     /// the anchors it refers to.
     names: Vec<Vec<u8>>,
+    /// An input that gave up copies: the names it keeps of them (its
+    /// commons, or its aliases' weak externals). Copies' one-byte COMDATs
+    /// aren't told from the member's own: under `moved-names=copies` a
+    /// synthesized member's copies look stale, and it folds afresh.
+    moved: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,7 +269,7 @@ pub(super) fn reuse<'a>(
         }
         if let Some(e) = entries.get(&input.name.to_ascii_lowercase()) {
             anchors.extend(e.names.iter().map(Vec::as_slice));
-            moved.extend(e.index_defined.iter().map(Vec::as_slice));
+            moved.extend(e.moved.iter().map(Vec::as_slice));
         }
     }
     let mut keep = vec![true; state.entries.len()];
@@ -373,6 +378,7 @@ pub(super) fn state_member<'a>(
                 index_only: o.index_only.clone(),
                 index_defined: o.index_defined.clone(),
                 names: externals.defined,
+                moved: Vec::new(),
             });
         } else {
             entries.push(Entry {
@@ -388,6 +394,7 @@ pub(super) fn state_member<'a>(
                     .into_iter()
                     .filter(|n| n.starts_with(ANCHOR_PREFIX))
                     .collect(),
+                moved: externals.kept,
             });
             m += 1;
         }
@@ -451,12 +458,13 @@ fn machine(inputs: &[Input<'_>]) -> u16 {
 }
 
 /// An object's external names: those it defines (in a section, or
-/// absolute), and those
-/// it refers to (undefined, not common or weak).
+/// absolute), those it refers to (undefined, not common or weak), and
+/// those it keeps as commons or as weak externals (a giver's moved names).
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Externals {
     defined: Vec<Vec<u8>>,
     undefined: Vec<Vec<u8>>,
+    kept: Vec<Vec<u8>>,
 }
 
 /// [`Externals`] of a COFF object (regular or big), read from its symbol
@@ -515,7 +523,12 @@ fn read_externals(d: &[u8]) -> Option<Externals> {
                 out.defined.push(name.to_vec());
             } else if section == 0 && value == 0 {
                 out.undefined.push(name.to_vec());
+            } else if section == 0 {
+                out.kept.push(name.to_vec());
             }
+        } else if class == 105 {
+            // IMAGE_SYM_CLASS_WEAK_EXTERNAL.
+            out.kept.push(name.to_vec());
         }
         i += 1 + usize::from(aux);
     }
@@ -595,6 +608,7 @@ fn write_state(state: &State) -> Vec<u8> {
         }
         names(&mut w, &e.index_defined);
         names(&mut w, &e.names);
+        names(&mut w, &e.moved);
     }
     w
 }
@@ -669,6 +683,7 @@ fn read_state(member: &[u8]) -> Option<State> {
         };
         let index_defined = r.names()?;
         let names = r.names()?;
+        let moved = r.names()?;
         entries.push(Entry {
             name,
             kind,
@@ -678,6 +693,7 @@ fn read_state(member: &[u8]) -> Option<State> {
             index_only,
             index_defined,
             names,
+            moved,
         });
     }
     r.0.is_empty().then_some(State {

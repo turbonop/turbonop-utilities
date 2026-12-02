@@ -19,6 +19,7 @@ fn entry(name: &str, kind: Kind, hot: bool) -> Entry {
         index_only: (kind == Kind::Made).then(|| vec![b"__turbolib$anchor$x".to_vec()]),
         index_defined: vec![b"a".to_vec(), b"bb".to_vec()],
         names: vec![b"c".to_vec()],
+        moved: vec![b"d".to_vec()],
     }
 }
 
@@ -52,7 +53,7 @@ fn a_damaged_state_is_none() {
     longer.push(0);
     assert_eq!(read_state(&object(0x8664, &longer)), None);
     let mut other = write_state(&state);
-    other[16] = 2;
+    other[16] = 3;
     assert_eq!(read_state(&object(0x8664, &other)), None);
 }
 
@@ -387,4 +388,26 @@ fn the_state_names_definitions_and_anchors() {
             "a giver's commons are indexed as definitions"
         );
     }
+}
+
+/// Under aliases too: a giver's moved names are its aliases' weak
+/// externals, recorded as given up, so nothing changed keeps every member
+/// (not a stale copy).
+#[test]
+fn aliases_keep_every_member_too() {
+    let datas = datas();
+    let names = NAMES;
+    let aliases = |previous| Options {
+        pull: Pull::Relaxed,
+        moved_names: MovedNames::Aliases,
+        ..options(previous, 10)
+    };
+    let i = inputs(&names, &datas);
+    let first = rewrite(&i, aliases(None));
+    assert!(synthesized(&first) > 0, "something folded");
+    let previous = written(&first);
+    let second = rewrite(&i, aliases(Some(&previous)));
+    let r = incremental(&second);
+    assert_eq!((r.fresh, r.reused), (None, 3));
+    assert_eq!(files(&second), files(&first));
 }

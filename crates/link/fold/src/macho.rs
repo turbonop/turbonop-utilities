@@ -119,25 +119,19 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
-use turbonop_macho_object::consts::{
-    LC_BUILD_VERSION, LC_LINKER_OPTION, LC_VERSION_MIN_IPHONEOS, LC_VERSION_MIN_MACOSX,
-    LC_VERSION_MIN_TVOS, LC_VERSION_MIN_WATCHOS, MH_OBJECT, N_ABS, N_EXT, N_PEXT, N_SECT, N_TYPE,
-    N_UNDF, S_ATTR_DEBUG, S_INIT_FUNC_OFFSETS, S_MOD_INIT_FUNC_POINTERS, S_MOD_TERM_FUNC_POINTERS,
-    S_THREAD_LOCAL_INIT_FUNCTION_POINTERS,
+use turbonop_macho::{
+    CpuType, FileType, LoadCommandType, SectionType, SymbolType, header_flags, nlist,
 };
 use turbonop_macho_object::{
-    Command, Contents, Header, MH_SUBSECTIONS_VIA_SYMBOLS, Object, Relocation, Section, Segment,
-    Symbol, name_field, reloc,
+    Command, Contents, Header, Object, Relocation, Section, SectionId, Segment, Symbol, SymbolId,
+    name_field, relocation,
 };
 
 use crate::hash::H128;
+use crate::sections::{SectionKind, Sections};
+use crate::{Input, Options, Pull};
 
-/// `N_WEAK_REF`: an undefined name that may stay undefined.
-pub const N_WEAK_REF: u16 = 0x40;
-/// `N_WEAK_DEF`: a definition the linker may coalesce.
-pub const N_WEAK_DEF: u16 = 0x80;
-/// `N_ALT_ENTRY`: a symbol that doesn't start an atom.
-pub const N_ALT_ENTRY: u16 = 0x200;
+use turbonop_macho::nlist::{N_ALT_ENTRY, N_WEAK_DEF, N_WEAK_REF};
 /// The prefix of anchors' names: `~` sorts after the names compilers make
 /// (`_`, letters, `l`, `L`), so a member's anchors come after its other
 /// undefined names in LLVM's order.
@@ -146,25 +140,6 @@ pub const ANCHOR_PREFIX: &[u8] = b"~turbolib.anchor.";
 /// The local label of an alignment gap between a synthesized member's
 /// units (an atom of its own).
 pub const PAD: &[u8] = b"l_turbolib.pad";
-
-/// `--pull`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pull {
-    /// Fold no unit whose first definer has side effects.
-    Preserve,
-    /// Fold regardless.
-    Relaxed,
-}
-
-/// How to fold.
-#[derive(Clone, Copy, Debug)]
-pub struct Options<'a> {
-    pub pull: Pull,
-    /// What tells this library's anchors from another's (its file name):
-    /// part of each anchor's name.
-    pub salt: &'a [u8],
-    pub debug_types: DebugTypes,
-}
 
 /// `--debug-types`: how a synthesized member describes the classes its
 /// moved code names (and those it is a member of).
@@ -179,13 +154,6 @@ pub enum DebugTypes {
     /// than half, but dsymutil may then keep another unit's version of a
     /// class (see the plan's 7.6).
     Shared,
-}
-
-/// A member of the library.
-#[derive(Clone, Copy, Debug)]
-pub struct Input<'a> {
-    pub name: &'a [u8],
-    pub data: &'a [u8],
 }
 
 /// A member of the library written.
@@ -253,8 +221,8 @@ pub struct Report {
 
 /// Sections no unit is taken from.
 fn unit_section(s: &Section<'_>) -> bool {
-    use turbonop_macho_object::consts::{S_REGULAR, S_ZEROFILL};
-    if s.is_debug() || s.flags & S_ATTR_DEBUG != 0 {
+    use turbonop_macho::{SectionType, section_flags};
+    if s.is_debug() || s.flags & section_flags::S_ATTR_DEBUG != 0 {
         return false;
     }
     let name = s.name();
@@ -264,7 +232,7 @@ fn unit_section(s: &Section<'_>) -> bool {
     ) {
         return false;
     }
-    matches!(s.kind(), S_REGULAR | S_ZEROFILL)
+    matches!(s.kind(), SectionType::REGULAR | SectionType::ZEROFILL)
 }
 
 /// Sections the linkers give a meaning (others could be collected by
@@ -310,20 +278,23 @@ fn known_section(seg: &[u8], name: &[u8]) -> bool {
     )
 }
 
-/// A member's side effects of loading (`--pull=preserve`), if any.
-fn side_effects(o: &Object<'_>) -> Option<&'static str> {
+/// A member's side effects of loading (`--pull=preserve`), if any. A
+/// section the linkers give no meaning is one (others could collect it by
+/// `section$start$` symbols), unless the user declared it data
+/// (`--sections`, by its section name); declared initializers, it is one.
+fn side_effects(o: &Object<'_>, sections: Sections<'_>) -> Option<&'static str> {
     for c in &o.commands {
-        if c.cmd() == LC_LINKER_OPTION {
+        if c.cmd() == LoadCommandType::LINKER_OPTION {
             return Some("LC_LINKER_OPTION");
         }
     }
     for s in o.sections() {
         if matches!(
             s.kind(),
-            S_MOD_INIT_FUNC_POINTERS
-                | S_MOD_TERM_FUNC_POINTERS
-                | S_INIT_FUNC_OFFSETS
-                | S_THREAD_LOCAL_INIT_FUNCTION_POINTERS
+            SectionType::MOD_INIT_FUNC_POINTERS
+                | SectionType::MOD_TERM_FUNC_POINTERS
+                | SectionType::INIT_FUNC_OFFSETS
+                | SectionType::THREAD_LOCAL_INIT_FUNCTION_POINTERS
         ) {
             return Some("initializers");
         }
@@ -331,7 +302,11 @@ fn side_effects(o: &Object<'_>) -> Option<&'static str> {
             return Some("Objective-C metadata");
         }
         if !known_section(s.segment_name(), s.name()) {
-            return Some("a section of its own");
+            match sections.kind(s.name()) {
+                Some(SectionKind::Data) => {}
+                Some(SectionKind::Initializers) => return Some("initializers (declared)"),
+                None => return Some("a section of its own"),
+            }
         }
     }
     None
@@ -427,22 +402,22 @@ fn h128(h: &H128) -> u128 {
 /// The environment of `o`.
 fn environment(o: &Object<'_>) -> (u128, Vec<Command<'static>>) {
     let mut h = H128::new();
-    h.u64(u64::from(o.header.cputype));
-    h.u64(u64::from(o.header.cpusubtype));
+    h.u64(u64::from(o.header.cputype.0));
+    h.u64(u64::from(o.header.cpusubtype.0));
     h.u64(u64::from(o.header.flags));
     let mut keep = Vec::new();
     for c in &o.commands {
         if let Command::Other { cmd, body } = c
             && matches!(
                 *cmd,
-                LC_BUILD_VERSION
-                    | LC_VERSION_MIN_MACOSX
-                    | LC_VERSION_MIN_IPHONEOS
-                    | LC_VERSION_MIN_TVOS
-                    | LC_VERSION_MIN_WATCHOS
+                LoadCommandType::BUILD_VERSION
+                    | LoadCommandType::VERSION_MIN_MACOSX
+                    | LoadCommandType::VERSION_MIN_IPHONEOS
+                    | LoadCommandType::VERSION_MIN_TVOS
+                    | LoadCommandType::VERSION_MIN_WATCHOS
             )
         {
-            h.u64(u64::from(*cmd));
+            h.u64(u64::from(cmd.0));
             h.bytes(body);
             keep.push(Command::Other {
                 cmd: *cmd,
@@ -539,9 +514,11 @@ fn function_length(
     unwind: &[(u64, Option<(usize, u64)>)],
     unwind_bytes: &[u8],
 ) -> u64 {
-    use turbonop_macho_object::consts::{S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS};
+    use turbonop_macho::section_flags;
     let full = a.range.end - a.range.start;
-    if s.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) == 0 {
+    if s.flags & (section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS)
+        == 0
+    {
         return full;
     }
     let [(e, _)] = unwind else { return full };
@@ -563,7 +540,7 @@ fn function_length(
 }
 
 /// Reads a member.
-fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
+fn parse<'a>(input: &Input<'a>, sections_declared: Sections<'_>) -> Parsed<'a> {
     let mut p = Parsed {
         obj: None,
         why_not: None,
@@ -579,28 +556,28 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         p.why_not = Some("not a Mach-O object turbolib reads".into());
         return p;
     };
-    if o.header.filetype != MH_OBJECT {
+    if o.header.filetype != FileType::OBJECT {
         p.why_not = Some("not an object (MH_OBJECT)".into());
         return p;
     }
     let cputype = o.header.cputype;
-    let arm64 = cputype == turbonop_macho_object::consts::CPU_TYPE_ARM64;
-    let x86_64 = cputype == turbonop_macho_object::consts::CPU_TYPE_X86_64;
-    let subsections = o.header.flags & MH_SUBSECTIONS_VIA_SYMBOLS != 0;
+    let arm64 = cputype == turbonop_macho::CpuType::ARM64;
+    let x86_64 = cputype == turbonop_macho::CpuType::X86_64;
+    let subsections = o.header.flags & header_flags::MH_SUBSECTIONS_VIA_SYMBOLS != 0;
     // Definitions (every member's: they decide what folds).
     let defs_of = |o: &Object<'_>| -> Vec<(Vec<u8>, Option<usize>)> {
         o.symbols
             .iter()
-            .filter(|y| {
-                y.is_external()
-                    && !y.is_undefined()
-                    && y.n_type & N_TYPE != turbonop_macho_object::N_INDR
-            })
+            .filter(|y| y.is_external() && !y.is_undefined() && y.symbol_type() != SymbolType::INDR)
             .map(|y| (y.name.to_vec(), None))
             .chain(
                 o.symbols
                     .iter()
-                    .filter(|y| y.is_external() && y.n_type & N_TYPE == N_UNDF && y.n_value != 0)
+                    .filter(|y| {
+                        y.is_external()
+                            && SymbolType::from_n_type(y.n_type) == SymbolType::UNDF
+                            && y.n_value != 0
+                    })
                     .map(|y| (y.name.to_vec(), None)),
             )
             .collect()
@@ -616,7 +593,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
     }
     let (env, _) = environment(&o);
     p.env = env;
-    p.side_effects = side_effects(&o);
+    p.side_effects = side_effects(&o, sections_declared);
     let endian = o.endian();
     let sections: Vec<&Section<'_>> = o.sections().collect();
     let find = |seg: &[u8], name: &[u8]| {
@@ -732,7 +709,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         let is_lsda = Some(si) == ls;
         let debug = s.segment_name() == b"__DWARF";
         let units_here = unit_section(s);
-        for fx in reloc::fixups(cputype, &s.relocations) {
+        for fx in relocation::fixups(cputype, &s.relocations) {
             let first = s.relocations[fx.start];
             let place = u64::from(first.address);
             if is_unwind && place % UNWIND_ENTRY >= 16 {
@@ -758,7 +735,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     }
                     continue;
                 }
-                if arm64 && r.kind == reloc::arm64::ADDEND {
+                if arm64 && r.kind == turbonop_macho::relocation::arm64::ARM64_RELOC_ADDEND {
                     continue;
                 }
                 if r.external {
@@ -807,11 +784,11 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                 if let Some(l) = lsda_owner {
                     lsda_bad[l] = true;
                 }
-                if !reloc::names_section(cputype, &r) {
+                if !relocation::names_section(cputype, &r) {
                     continue;
                 }
                 let Some(addr) =
-                    turbonop_macho_object::reloc::local_address(cputype, endian, s, ri)
+                    turbonop_macho_object::relocation::local_address(cputype, endian, s, ri)
                 else {
                     opaque.insert(r.symbolnum as usize - 1);
                     continue;
@@ -847,6 +824,15 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
     for u in &mut units {
         if opaque.contains(&u.main().section) && u.blocked.is_none() {
             u.blocked = Some("a relocation into its section isn't decoded");
+        }
+        // An entry of a table the user declared initializers keeps its
+        // place in its object's order.
+        let s = sections[u.main().section];
+        if !known_section(s.segment_name(), s.name())
+            && sections_declared.kind(s.name()) == Some(SectionKind::Initializers)
+            && u.blocked.is_none()
+        {
+            u.blocked = Some("an entry of a section declared initializers");
         }
     }
     if ls.is_some_and(|x| opaque.contains(&x)) {
@@ -886,7 +872,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                             Some((l, y.n_value.wrapping_sub(base).wrapping_add(addend)))
                         })
                     } else {
-                        turbonop_macho_object::reloc::local_address(cputype, endian, s, ri)
+                        turbonop_macho_object::relocation::local_address(cputype, endian, s, ri)
                             .and_then(|a| {
                                 let lsec = ls?;
                                 if r.symbolnum as usize != lsec + 1 {
@@ -921,7 +907,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
         let s = sections[ei];
         let bytes = s.bytes().unwrap_or(&[]);
         let records = crate::elf::eh_frame::records(bytes, false);
-        let ptrs = turbonop_macho_object::ehframe::pointers(bytes, true, endian);
+        let ptrs = turbonop_macho_object::eh_frame::pointers(bytes, true, endian);
         match (records, ptrs) {
             (Some(records), Some(ptrs)) => {
                 // Relocations by record.
@@ -931,7 +917,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     let k = records.partition_point(|x| x.start <= a).saturating_sub(1);
                     rels_of.entry(k).or_default().push(ri);
                 }
-                let mut by_record: BTreeMap<usize, Vec<&turbonop_macho_object::ehframe::Pointer>> =
+                let mut by_record: BTreeMap<usize, Vec<&turbonop_macho_object::eh_frame::Pointer>> =
                     BTreeMap::new();
                 for ptr in &ptrs {
                     by_record.entry(ptr.record.0).or_default().push(ptr);
@@ -941,7 +927,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     let fields = by_record.get(&rec.start).cloned().unwrap_or_default();
                     let Some(pc) = fields
                         .iter()
-                        .find(|f| f.kind == turbonop_macho_object::ehframe::PointerKind::PcBegin)
+                        .find(|f| f.kind == turbonop_macho_object::eh_frame::PointerKind::PcBegin)
                     else {
                         continue;
                     };
@@ -969,7 +955,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                         continue;
                     };
                     let target = match pc.encoding & 0x70 {
-                        turbonop_macho_object::ehframe::DW_EH_PE_PCREL => {
+                        turbonop_macho_object::eh_frame::DW_EH_PE_PCREL => {
                             s.addr.wrapping_add(at).wrapping_add(v as u64)
                         }
                         0 => v as u64,
@@ -986,7 +972,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     let Some(t) = unit_at(ts, toff) else { continue };
                     let len = le(bytes, at + u64::from(pc.size), pc.size).unwrap_or(u64::MAX);
                     let u = units[t].main();
-                    if pc.encoding & 0x70 != turbonop_macho_object::ehframe::DW_EH_PE_PCREL
+                    if pc.encoding & 0x70 != turbonop_macho_object::eh_frame::DW_EH_PE_PCREL
                         || pc.encoding & 0x80 != 0
                         || toff.checked_add(len).is_none_or(|e| e > u.range.end)
                     {
@@ -1004,7 +990,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                     let mut lsda = None;
                     if let Some(lp) = fields
                         .iter()
-                        .find(|f| f.kind == turbonop_macho_object::ehframe::PointerKind::Lsda)
+                        .find(|f| f.kind == turbonop_macho_object::eh_frame::PointerKind::Lsda)
                     {
                         let at = lp.offset as u64;
                         let v = eh_value(bytes, at, lp.size, lp.encoding).unwrap_or(0);
@@ -1017,7 +1003,7 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
                         match found {
                             Some((a, off))
                                 if lp.encoding & 0x70
-                                    == turbonop_macho_object::ehframe::DW_EH_PE_PCREL
+                                    == turbonop_macho_object::eh_frame::DW_EH_PE_PCREL
                                     && lp.encoding & 0x80 == 0 =>
                             {
                                 lsda_users[a].insert(t);
@@ -1120,12 +1106,12 @@ fn parse<'a>(input: &Input<'a>) -> Parsed<'a> {
     for c in &o.commands {
         if let Command::LinkeditData { cmd, data } = c {
             let addrs: Vec<u64> = match *cmd {
-                turbonop_macho_object::consts::LC_DATA_IN_CODE => {
+                turbonop_macho::LoadCommandType::DATA_IN_CODE => {
                     turbonop_macho_object::linkedit::decode_data_in_code(data, endian)
                         .map(|v| v.iter().map(|e| u64::from(e.offset)).collect())
                         .unwrap_or_default()
                 }
-                turbonop_macho_object::consts::LC_LINKER_OPTIMIZATION_HINT => {
+                turbonop_macho::LoadCommandType::LINKER_OPTIMIZATION_HINT => {
                     turbonop_macho_object::linkedit::decode_hints(data)
                         .map(|v| v.iter().flat_map(|h| h.args.clone()).collect())
                         .unwrap_or_default()
@@ -1303,7 +1289,8 @@ pub fn fold(inputs: &[Input<'_>], options: &Options<'_>) -> (Vec<Output>, Report
         clock = now;
     };
     // (Members' costs differ widely: threads take them as they finish.)
-    let parsed: Vec<Parsed<'_>> = turbonop_par::map_balanced(inputs, 1, parse);
+    let parsed: Vec<Parsed<'_>> =
+        turbonop_par::map_balanced(inputs, 1, |i| parse(i, options.sections));
     lap(&mut report, "reading");
     for p in &parsed {
         if let Some(w) = &p.why_not {
@@ -1764,15 +1751,15 @@ fn put_u64(b: &mut [u8], at: usize, v: u64) {
 
 /// Pads `b` to `len` bytes: with NOPs in code (as LLVM pads it: x86-64's
 /// one-byte `nop`, arm64's `nop`), with zeros elsewhere.
-fn pad_to(b: &mut Vec<u8>, len: usize, flags: u32, cputype: u32) {
-    use turbonop_macho_object::consts::{
-        CPU_TYPE_ARM64, CPU_TYPE_X86_64, S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS,
-    };
-    let code = flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0;
+fn pad_to(b: &mut Vec<u8>, len: usize, flags: u32, cputype: CpuType) {
+    use turbonop_macho::{CpuType, section_flags};
+    let code = flags
+        & (section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS)
+        != 0;
     while b.len() < len {
         match cputype {
-            CPU_TYPE_X86_64 if code => b.push(0x90),
-            CPU_TYPE_ARM64 if code && b.len().is_multiple_of(4) && len - b.len() >= 4 => {
+            CpuType::X86_64 if code => b.push(0x90),
+            CpuType::ARM64 if code && b.len().is_multiple_of(4) && len - b.len() >= 4 => {
                 b.extend_from_slice(&[0x1f, 0x20, 0x03, 0xd5]);
             }
             _ => b.push(0),
@@ -1841,7 +1828,7 @@ fn build_synth(
         symbols.push(Symbol {
             name: Cow::Owned(n.to_vec()),
             name_offset: 0,
-            n_type: N_UNDF | N_EXT,
+            n_type: SymbolType::UNDF.0 | nlist::N_EXT,
             n_sect: 0,
             n_desc: if weak { N_WEAK_REF } else { 0 },
             n_value: 0,
@@ -1860,7 +1847,9 @@ fn build_synth(
         let u = &parsed[m].units[k];
         let mut here = Vec::with_capacity(u.atoms.len());
         for (ai, atom) in u.atoms.iter().enumerate() {
-            let src = o.section(atom.section).ok_or("no section")?;
+            let src = o
+                .section(SectionId(atom.section as u32))
+                .ok_or("no section")?;
             let key = (src.segname, src.sectname, src.flags);
             let si = match key_of.iter().position(|k| *k == key) {
                 Some(i) => i,
@@ -1923,7 +1912,9 @@ fn build_synth(
             let p = &placed[pi];
             let o = parsed[p.member].obj.as_ref().ok_or("no object")?;
             let atom = &parsed[p.member].units[p.unit].atoms[p.atom];
-            let src = o.section(atom.section).ok_or("no section")?;
+            let src = o
+                .section(SectionId(atom.section as u32))
+                .ok_or("no section")?;
             for &yi in &atom.symbols {
                 let y = &o.symbols[yi as usize];
                 let off = y.n_value.wrapping_sub(src.addr) - atom.range.start + p.offset;
@@ -1949,7 +1940,7 @@ fn build_synth(
         symbols.push(Symbol {
             name: Cow::Borrowed(PAD),
             name_offset: 0,
-            n_type: N_SECT,
+            n_type: SymbolType::SECT.0,
             n_sect: (si + 1) as u8,
             n_desc: 0,
             n_value: off,
@@ -1968,7 +1959,9 @@ fn build_synth(
         for &pi in &unit_placed[ui] {
             let p = &placed[pi];
             let atom = &u.atoms[p.atom];
-            let src = o.section(atom.section).ok_or("no section")?;
+            let src = o
+                .section(SectionId(atom.section as u32))
+                .ok_or("no section")?;
             for &ri in &atom.relocations {
                 let mut r = src.relocations[ri];
                 r.address = u32::try_from(u64::from(r.address) - atom.range.start + p.offset)
@@ -1997,9 +1990,13 @@ fn build_synth(
             }
         }
         let main = u.main();
-        let src = o.section(main.section).ok_or("no section")?;
+        let src = o
+            .section(SectionId(main.section as u32))
+            .ok_or("no section")?;
         if let Some(ui_sec) = parsed[m].unwind_section {
-            let us = o.section(ui_sec).ok_or("no unwind section")?;
+            let us = o
+                .section(SectionId(ui_sec as u32))
+                .ok_or("no unwind section")?;
             let b = us.bytes().unwrap_or(&[]);
             for &(e, lsda) in &u.unwind {
                 let e = e as usize;
@@ -2025,7 +2022,7 @@ fn build_synth(
         if let Some(ei) = parsed[m].eh_section
             && !u.fdes.is_empty()
         {
-            let es = o.section(ei).ok_or("no __eh_frame")?;
+            let es = o.section(SectionId(ei as u32)).ok_or("no __eh_frame")?;
             eh_template.get_or_insert((es.align, es.flags));
             let b = es.bytes().unwrap_or(&[]);
             for f in &u.fdes {
@@ -2080,7 +2077,7 @@ fn build_synth(
     symbols.push(Symbol {
         name: Cow::Owned(s.anchor.clone()),
         name_offset: 0,
-        n_type: N_ABS | N_EXT | N_PEXT,
+        n_type: SymbolType::ABS.0 | nlist::N_EXT | nlist::N_PEXT,
         n_sect: 0,
         n_desc: 0,
         n_value: 0,
@@ -2092,12 +2089,12 @@ fn build_synth(
     } else {
         let us = parsed[m0]
             .unwind_section
-            .and_then(|ui| base.section(ui))
+            .and_then(|ui| base.section(SectionId(ui as u32)))
             .or_else(|| {
                 s.units.iter().find_map(|&(m, _)| {
                     parsed[m]
                         .unwind_section
-                        .and_then(|ui| parsed[m].obj.as_ref()?.section(ui))
+                        .and_then(|ui| parsed[m].obj.as_ref()?.section(SectionId(ui as u32)))
                 })
             })
             .ok_or("no unwind section to copy")?;
@@ -2210,7 +2207,7 @@ fn build_synth(
         new_of[k] = n;
     }
     for y in &mut symbols {
-        if y.n_type & N_TYPE == N_SECT {
+        if SymbolType::from_n_type(y.n_type) == SymbolType::SECT {
             y.n_sect = (new_of[usize::from(y.n_sect) - 1] + 1) as u8;
         }
     }
@@ -2246,7 +2243,7 @@ fn build_synth(
         addr += s.size();
     }
     for y in &mut symbols {
-        if y.n_type & N_TYPE == N_SECT {
+        if SymbolType::from_n_type(y.n_type) == SymbolType::SECT {
             y.n_value += sections[usize::from(y.n_sect) - 1].addr;
         }
     }
@@ -2356,7 +2353,7 @@ fn build_synth(
         name_to.get(y.name.as_ref()).is_some_and(|&t| t != i)
     });
     obj.update_dysymtab();
-    obj.relayout();
+    obj.forget_layout();
     obj.write().map(|b| (b, stats)).map_err(|e| e.to_string())
 }
 
@@ -2369,16 +2366,9 @@ fn move_last(o: &mut Object<'_>, late: impl Fn(&Symbol<'_>) -> bool) {
     if order.iter().enumerate().all(|(n, &i)| n == i) {
         return;
     }
-    let mut map = vec![None; order.len()];
-    for (new, &old) in order.iter().enumerate() {
-        map[old] = Some(new as u32);
-    }
-    let mut slots: Vec<Option<Symbol<'_>>> = core::mem::take(&mut o.symbols)
-        .into_iter()
-        .map(Some)
-        .collect();
-    o.symbols = order.iter().filter_map(|&i| slots[i].take()).collect();
-    o.renumber_symbols(&map);
+    let order: Vec<SymbolId> = order.into_iter().map(|i| SymbolId(i as u32)).collect();
+    o.reorder_symbols(&order)
+        .expect("a sort is an order of the symbols");
 }
 
 /// Member `p` without its units `gone`, referring to the synthesized
@@ -2405,7 +2395,7 @@ fn rewrite_giver(
         .iter()
         .flat_map(|&k| p.units[k].atoms.iter())
         .map(|u| {
-            let a = o.section(u.section).map_or(0, |s| s.addr);
+            let a = o.section(SectionId(u.section as u32)).map_or(0, |s| s.addr);
             (
                 u.section,
                 u.range.clone(),
@@ -2443,7 +2433,9 @@ fn rewrite_giver(
     let mut gone_info: BTreeSet<u32> = BTreeSet::new();
     let nsec = o.section_count();
     for si in 0..nsec {
-        let Some(s) = o.section(si) else { continue };
+        let Some(s) = o.section(SectionId(si as u32)) else {
+            continue;
+        };
         if s.segment_name() != b"__DWARF" || s.name() == b"__debug_line" {
             // (The line program is encoded again below, without the rows
             // of what goes.)
@@ -2453,8 +2445,8 @@ fn rewrite_giver(
         for (ri, r) in s.relocations.iter().enumerate() {
             let hit = if r.external {
                 gone_syms.contains(&r.symbolnum) && !o.symbols[r.symbolnum as usize].is_external()
-            } else if reloc::names_section(cputype, r) {
-                reloc::local_address(cputype, endian, s, ri)
+            } else if relocation::names_section(cputype, r) {
+                relocation::local_address(cputype, endian, s, ri)
                     .is_some_and(|a| in_gone(r.symbolnum as usize - 1, a))
             } else {
                 false
@@ -2467,7 +2459,7 @@ fn rewrite_giver(
             continue;
         }
         // (Whole fixups.)
-        let fx = reloc::fixups(cputype, &s.relocations);
+        let fx = relocation::fixups(cputype, &s.relocations);
         let mut all = BTreeSet::new();
         for f in fx {
             if f.clone().any(|i| drop.contains(&i)) {
@@ -2529,6 +2521,10 @@ fn rewrite_giver(
     let mut pruned = None;
     let mut supplies = None;
     let old: Vec<(u64, u64)> = o.sections().map(|s| (s.addr, s.size())).collect();
+    let cuts: Vec<(SectionId, Vec<Range<u64>>)> = cuts
+        .into_iter()
+        .map(|(s, v)| (SectionId(s as u32), v))
+        .collect();
     let cut = o.cut(&cuts).map_err(|e| e.to_string())?;
     if !cut.dangling.is_empty() {
         return Err("a relocation still reaches what was cut".into());
@@ -2539,7 +2535,7 @@ fn rewrite_giver(
     if let Some(plan) = plan {
         let mut per = vec![Vec::new(); old.len()];
         for (s, v) in &cuts {
-            per[*s].clone_from(v);
+            per[s.index()].clone_from(v);
         }
         let map = adjust::AddressMap {
             old,
@@ -2569,29 +2565,30 @@ fn rewrite_giver(
     // go; the anchors are added.
     let mut keep = vec![true; o.symbols.len()];
     for &(i, now) in &cut.orphaned_symbols {
-        let y = &mut o.symbols[i as usize];
+        let y = &mut o.symbols[i.index()];
         if section_label(y) {
             y.n_value = now;
             continue;
         }
-        if !gone_syms.contains(&i) {
+        if !gone_syms.contains(&i.0) {
             return Err("a symbol in a cut range outside the units".into());
         }
         if y.is_external() {
-            y.n_type = N_UNDF | N_EXT;
+            y.n_type = SymbolType::UNDF.0 | nlist::N_EXT;
             y.n_sect = 0;
             y.n_value = 0;
             y.n_desc = N_WEAK_REF;
         } else {
-            keep[i as usize] = false;
+            keep[i.index()] = false;
         }
     }
-    o.retain_symbols(&keep);
+    o.remove_symbols(|id, _| !keep[id.index()])
+        .map_err(|e| e.to_string())?;
     for &a in anchors {
         o.symbols.push(Symbol {
             name: Cow::Owned(synth[a].anchor.clone()),
             name_offset: 0,
-            n_type: N_UNDF | N_EXT,
+            n_type: SymbolType::UNDF.0 | nlist::N_EXT,
             n_sect: 0,
             n_desc: 0,
             n_value: 0,
@@ -2607,7 +2604,7 @@ fn rewrite_giver(
         .collect();
     move_last(&mut o, |y| moved.contains(y.name.as_ref()));
     o.update_dysymtab();
-    o.relayout();
+    o.forget_layout();
     let data = o.write().map_err(|e| e.to_string())?;
     Ok((data, tomb, removed, pruned, supplies))
 }
@@ -2618,5 +2615,3 @@ mod debug;
 #[doc(hidden)]
 pub mod prune;
 mod reach;
-#[cfg(test)]
-mod tests;

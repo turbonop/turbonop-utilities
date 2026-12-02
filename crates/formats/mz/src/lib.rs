@@ -5,6 +5,21 @@
 //! 0x3C (`e_lfanew`) to a "new" header, identified by its signature. This
 //! crate parses the MZ header itself and tells you which new header, if any,
 //! follows; the PE, NE, and LE/LX readers take it from there.
+//!
+//! # Evidence
+//!
+//! Covers the MZ header, its relocation table and load module, and which
+//! new header follows it. Leaves out: the new headers
+//! (`turbonop-pe-image`'s, `turbonop-ne`'s, `turbonop-lx`'s), and a DOS
+//! program's code (nothing is loaded or run).
+//!
+//! No oracle test: the unit tests (CI) read a plain DOS program's header
+//! and each new header's signature, built inline, and malformed headers
+//! (`plain_dos_program`, `new_headers`, `malformed`); every PE image the
+//! tests read (pe-image's and hexcavator's, CI) and ne's and lx's samples
+//! go through it. Damage: the `legacy` fuzz target (which picks its seeds
+//! with it) and `pe`, their fixed findings replayed by apps/fuzz's
+//! `regressions` test (CI).
 
 #![no_std]
 #![warn(missing_docs)]

@@ -14,16 +14,83 @@
 
 #![no_std]
 
-#[cfg(test)]
-use turbonop_global_alloc as _;
-
 extern crate alloc;
 
+#[path = "generated/tables.rs"]
 mod tables;
 
 pub mod format;
+mod isa;
 
-pub use turbonop_tablegen::{Inst, Instruction, Op, Operand, Reg};
+pub use isa::{Register, RiscV, Syntax};
+pub use tables::{feature_ids, opcodes, operand_names};
+pub use turbonop_isa::DecodeError;
+pub use turbonop_tablegen::{Inst, Op, Operand, Reg};
+
+turbonop_tablegen::numbers!();
+
+/// A decoded instruction: its bytes (2 or 4) and what they decode to (the
+/// engine's [`turbonop_tablegen::Instruction`], whose methods it has).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Instruction {
+    inner: turbonop_tablegen::Instruction,
+    bytes: [u8; 4],
+}
+
+impl core::ops::Deref for Instruction {
+    type Target = turbonop_tablegen::Instruction;
+
+    #[inline]
+    fn deref(&self) -> &turbonop_tablegen::Instruction {
+        &self.inner
+    }
+}
+
+impl core::hash::Hash for Instruction {
+    fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
+        self.inner.index().hash(h);
+        self.bytes.hash(h);
+    }
+}
+
+impl Instruction {
+    fn new(inner: turbonop_tablegen::Instruction) -> Self {
+        #[allow(clippy::cast_possible_truncation)] // 2 or 4 bytes.
+        let bytes = (inner.word as u32).to_le_bytes();
+        Instruction { inner, bytes }
+    }
+
+    /// Which instruction it is.
+    #[inline]
+    pub fn opcode(&self) -> Opcode {
+        Opcode(self.inner.index())
+    }
+
+    /// Its bytes, as encoded.
+    #[inline]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.inner.size)]
+    }
+
+    /// Its operand named `name`, if it has one.
+    #[inline]
+    pub fn operand(&self, name: OperandName) -> Option<Operand> {
+        self.inner.operand(name.0)
+    }
+}
+
+impl Opcode {
+    /// Its name in LLVM's records (`ADDI`, `C_ADDI`).
+    pub fn name(self) -> &'static str {
+        tables::TARGET.instructions[usize::from(self.0)].name()
+    }
+
+    /// Its mnemonic, as LLVM's syntax writes it.
+    pub fn mnemonic(self) -> &'static str {
+        let asm = tables::TARGET.instructions[usize::from(self.0)].asm();
+        asm.split(['\t', ' ']).next().unwrap_or(asm)
+    }
+}
 
 /// The integer registers' file.
 pub const X: u8 = 0;
@@ -227,54 +294,80 @@ impl Features {
     /// What LLVM's ISA strings imply beyond the features' own
     /// implications: C with F on RV32 is Zcf too, C with D is Zcd.
     fn complete(&mut self) {
-        let c = self.contains("c");
-        let rv64 = self.rv64();
-        if c && self.contains("f") && !rv64 {
+        use feature_ids as f;
+        let c = self.has(f::C);
+        let rv64 = self.is_64_bit();
+        if c && self.has(f::F) && !rv64 {
             self.0.add_named(&tables::TARGET, "zcf");
         }
-        if c && self.contains("d") {
+        if c && self.has(f::D) {
             self.0.add_named(&tables::TARGET, "zcd");
         }
     }
 
-    /// Whether a feature (by name) is on.
+    /// Whether a feature named so (as LLVM names it: input's, a command
+    /// line's) is on; [`Features::has`] asks by number.
     pub fn contains(&self, name: &str) -> bool {
         self.0.contains(&tables::TARGET, name)
     }
 
+    /// Whether feature `f` is on.
+    #[inline]
+    pub fn has(&self, f: FeatureId) -> bool {
+        self.0.has(usize::from(f.0))
+    }
+
     /// Whether the code is RV64's.
-    pub fn rv64(&self) -> bool {
-        self.contains("64bit")
+    #[inline]
+    pub fn is_64_bit(&self) -> bool {
+        self.has(feature_ids::_64BIT)
     }
 
+    #[inline]
     fn rve(&self) -> bool {
-        self.contains("e")
+        self.has(feature_ids::E)
     }
 
-    fn has(&self, i: usize) -> bool {
+    #[inline]
+    fn has_index(&self, i: usize) -> bool {
         self.0.has(i)
     }
 }
 
 /// The instruction at the start of `bytes` (little-endian), with
-/// `features` on: 16 bits if its low two bits aren't 11, else 32. `None`
-/// if it isn't one (or `bytes` is too short); longer encodings (48 bits
-/// and up) aren't decoded.
-pub fn decode(bytes: &[u8], features: &Features) -> Option<Instruction> {
-    let b0 = *bytes.first()?;
-    let (w, size) = if b0 & 3 == 3 {
-        (u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?), 4)
+/// `features` on: 16 bits if its low two bits aren't 11, else 32.
+///
+/// # Errors
+///
+/// [`DecodeError::Truncated`]: `bytes` ends before it does;
+/// [`DecodeError::Undefined`]: no instruction (with `features` on) is
+/// encoded so, or a longer one (48 bits and up, not decoded) is.
+pub fn decode(bytes: &[u8], features: &Features) -> Result<Instruction, DecodeError> {
+    let b0 = *bytes.first().ok_or(DecodeError::Truncated { needed: 1 })?;
+    let size: u8 = match length(b0, bytes.get(1).copied().unwrap_or(0)) {
+        Some(2) => 2,
+        Some(4) => 4,
+        _ if bytes.len() < 2 => return Err(DecodeError::Truncated { needed: 2 }),
+        _ => return Err(DecodeError::Undefined),
+    };
+    let b = bytes
+        .get(..usize::from(size))
+        .ok_or(DecodeError::Truncated { needed: size })?;
+    let w = if size == 4 {
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]])
     } else {
-        (u32::from(u16::from_le_bytes([b0, *bytes.get(1)?])), 2)
+        u32::from(u16::from_le_bytes([b[0], b[1]]))
     };
     turbonop_tablegen::decode(
         &tables::TARGET,
         u64::from(w),
         size,
         &features.0,
-        features.rv64(),
+        features.is_64_bit(),
         features.rve(),
     )
+    .map(Instruction::new)
+    .ok_or(DecodeError::Undefined)
 }
 
 /// The size of the instruction whose first bytes are `b0` and `b1` (as
@@ -300,8 +393,8 @@ pub fn length(b0: u8, b1: u8) -> Option<usize> {
 /// runs): `c.addi a0, 1` is `addi a0, a0, 1`. `None` for an instruction
 /// that isn't compressed (or has no full form).
 pub fn uncompress(i: &Instruction, features: &Features) -> Option<Instruction> {
-    turbonop_tablegen::uncompress(i, &features.0)
+    turbonop_tablegen::uncompress(i, &features.0).map(|inner| Instruction {
+        inner,
+        bytes: i.bytes,
+    })
 }
-
-#[cfg(test)]
-mod tests;

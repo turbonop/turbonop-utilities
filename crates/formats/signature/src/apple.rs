@@ -4,6 +4,7 @@
 //! file; its requirements and entitlements; and its CMS signature (a
 //! Developer ID's, or Apple's), checked as Authenticode's are.
 
+use turbonop_core::{u32_be_at, u64_be_at};
 use turbonop_macho::MachO;
 
 use crate::authenticode::{Signature, summarize, unreadable};
@@ -67,18 +68,6 @@ pub struct Directory {
     pub cdhash: String,
 }
 
-fn be32(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(
-        d.get(at..at.checked_add(4)?)?.try_into().ok()?,
-    ))
-}
-
-fn be64(d: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_be_bytes(
-        d.get(at..at.checked_add(8)?)?.try_into().ok()?,
-    ))
-}
-
 fn cd_hash(kind: u8) -> Option<(Hash, &'static str)> {
     Some(match kind {
         1 => (Hash::Sha1, "SHA-1"),
@@ -120,25 +109,26 @@ const EXEC_FLAGS: &[(u64, &str)] = &[
 pub fn macho(m: &MachO<'_>, arch: String) -> Option<CodeSignature> {
     let lc = m
         .load_commands()
-        .into_iter()
-        .find(|c| c.cmd == turbonop_macho::consts::LC_CODE_SIGNATURE)?;
-    let (off, size) = m.linkedit_data(&lc)?;
+        .iter()
+        .find(|c| c.cmd == turbonop_macho::LoadCommandType::CODE_SIGNATURE)?;
+    let (off, size) = m.linkedit_data(lc)?;
     let image = m.data();
     let Some(sig) = image.get(off as usize..(off as usize).checked_add(size as usize)?) else {
         return Some(broken(arch, "the signature lies past the end of the file"));
     };
-    if be32(sig, 0) != Some(CSMAGIC_EMBEDDED_SIGNATURE) {
+    if u32_be_at(sig, 0) != Some(CSMAGIC_EMBEDDED_SIGNATURE) {
         return Some(broken(arch, "not an embedded signature (its magic)"));
     }
     // The blobs, by slot.
-    let count = be32(sig, 8).unwrap_or(0) as usize;
+    let count = u32_be_at(sig, 8).unwrap_or(0) as usize;
     let mut blobs: Vec<(u32, &[u8])> = Vec::new();
     for i in 0..count.min(64) {
-        let (Some(slot), Some(at)) = (be32(sig, 12 + i * 8), be32(sig, 16 + i * 8)) else {
+        let (Some(slot), Some(at)) = (u32_be_at(sig, 12 + i * 8), u32_be_at(sig, 16 + i * 8))
+        else {
             break;
         };
         let at = at as usize;
-        let Some(len) = be32(sig, at + 4) else {
+        let Some(len) = u32_be_at(sig, at + 4) else {
             continue;
         };
         if let Some(b) = sig.get(at..at.saturating_add(len as usize))
@@ -152,7 +142,7 @@ pub fn macho(m: &MachO<'_>, arch: String) -> Option<CodeSignature> {
         .iter()
         .filter(|(s, b)| {
             (*s == 0 || (CSSLOT_ALTERNATE..CSSLOT_ALTERNATE + 5).contains(s))
-                && be32(b, 0) == Some(CSMAGIC_CODEDIRECTORY)
+                && u32_be_at(b, 0) == Some(CSMAGIC_CODEDIRECTORY)
         })
         .map(|(_, b)| *b)
         .collect();
@@ -186,20 +176,24 @@ pub fn macho(m: &MachO<'_>, arch: String) -> Option<CodeSignature> {
     };
     // The primary directory: who and how.
     let cd = primary;
-    out.version = be32(cd, 8).unwrap_or(0);
-    out.flags = be32(cd, 12).unwrap_or(0);
+    out.version = u32_be_at(cd, 8).unwrap_or(0);
+    out.flags = u32_be_at(cd, 12).unwrap_or(0);
     out.flag_names = FLAGS
         .iter()
         .filter(|(b, _)| out.flags & b != 0)
         .map(|(_, n)| *n)
         .collect();
-    out.identifier = be32(cd, 20).and_then(|o| string(cd, o)).unwrap_or_default();
+    out.identifier = u32_be_at(cd, 20)
+        .and_then(|o| string(cd, o))
+        .unwrap_or_default();
     out.platform = cd.get(38).copied().unwrap_or(0);
     if out.version >= 0x20200 {
-        out.team = be32(cd, 48).filter(|&o| o != 0).and_then(|o| string(cd, o));
+        out.team = u32_be_at(cd, 48)
+            .filter(|&o| o != 0)
+            .and_then(|o| string(cd, o));
     }
     if out.version >= 0x20400
-        && let Some(f) = be64(cd, 80)
+        && let Some(f) = u64_be_at(cd, 80)
     {
         out.exec_segment = EXEC_FLAGS
             .iter()
@@ -209,7 +203,7 @@ pub fn macho(m: &MachO<'_>, arch: String) -> Option<CodeSignature> {
     }
     if out.version >= 0x20500
         && out.flags & 0x10000 != 0
-        && let Some(r) = be32(cd, 88)
+        && let Some(r) = u32_be_at(cd, 88)
     {
         out.runtime = Some(format!("{}.{}.{}", r >> 16, (r >> 8) & 0xFF, r & 0xFF));
     }
@@ -223,17 +217,17 @@ pub fn macho(m: &MachO<'_>, arch: String) -> Option<CodeSignature> {
         out.directories.push(d);
     }
     // Requirements, entitlements.
-    if let Some(r) = blob(2).filter(|b| be32(b, 0) == Some(CSMAGIC_REQUIREMENTS)) {
+    if let Some(r) = blob(2).filter(|b| u32_be_at(b, 0) == Some(CSMAGIC_REQUIREMENTS)) {
         out.requirements = crate::requirement::decode_set(r);
     }
-    if let Some(e) = blob(5).filter(|b| be32(b, 0) == Some(CSMAGIC_ENTITLEMENTS)) {
+    if let Some(e) = blob(5).filter(|b| u32_be_at(b, 0) == Some(CSMAGIC_ENTITLEMENTS)) {
         out.entitlements = Some(String::from_utf8_lossy(&e[8..]).into_owned());
-    } else if blob(7).is_some_and(|b| be32(b, 0) == Some(CSMAGIC_DER_ENTITLEMENTS)) {
+    } else if blob(7).is_some_and(|b| u32_be_at(b, 0) == Some(CSMAGIC_DER_ENTITLEMENTS)) {
         out.entitlements = Some("(DER entitlements only)".into());
     }
     // The CMS signature: of the primary directory.
-    let cms =
-        blob(CSSLOT_SIGNATURE).filter(|b| be32(b, 0) == Some(CSMAGIC_BLOBWRAPPER) && b.len() > 8);
+    let cms = blob(CSSLOT_SIGNATURE)
+        .filter(|b| u32_be_at(b, 0) == Some(CSMAGIC_BLOBWRAPPER) && b.len() > 8);
     match cms {
         Some(b) => out.signature = Some(cms_signature(&b[8..], primary, &out.directories)),
         None => {
@@ -286,16 +280,16 @@ fn directory(
     blobs: &[(u32, &[u8])],
     checks: &mut Vec<Check>,
 ) -> Option<Directory> {
-    let version = be32(cd, 8)?;
-    let hash_offset = be32(cd, 16)? as usize;
-    let special_slots = be32(cd, 24)?;
-    let code_slots = be32(cd, 28)?;
-    let mut code_limit = u64::from(be32(cd, 32)?);
+    let version = u32_be_at(cd, 8)?;
+    let hash_offset = u32_be_at(cd, 16)? as usize;
+    let special_slots = u32_be_at(cd, 24)?;
+    let code_slots = u32_be_at(cd, 28)?;
+    let mut code_limit = u64::from(u32_be_at(cd, 32)?);
     let hash_size = usize::from(*cd.get(36)?);
     let (hash, name) = cd_hash(*cd.get(37)?)?;
     let page_log = *cd.get(39)?;
     if version >= 0x20300
-        && let Some(l) = be64(cd, 56).filter(|&l| l != 0)
+        && let Some(l) = u64_be_at(cd, 56).filter(|&l| l != 0)
     {
         code_limit = l;
     }

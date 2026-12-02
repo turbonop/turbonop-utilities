@@ -3,9 +3,15 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
+use turbonop_elf::{
+    FileType, Machine, SectionType, endian_from_identification, identification, section_index,
+};
+
+use turbonop_core::{Error, ErrorKind, Result};
+
 use crate::{
-    Class, Data, Endian, Group, Header, Object, Original, ReadError, RelocationForm, Relocations,
-    SHN_XINDEX, Section, Symbol, sht,
+    Class, Data, Endian, Group, Header, Object, Original, RelocationForm, Relocations, Section,
+    SectionId, Symbol, SymbolId,
 };
 
 /// A cursor over the file's fields in its class and byte order.
@@ -27,27 +33,15 @@ impl Fields<'_> {
     }
 
     pub fn u16(&self, at: u64) -> Option<u16> {
-        let b = self.bytes(at)?;
-        Some(match self.endian {
-            Endian::Little => u16::from_le_bytes(b),
-            Endian::Big => u16::from_be_bytes(b),
-        })
+        turbonop_core::u16_at(self.data, usize::try_from(at).ok()?, self.endian)
     }
 
     pub fn u32(&self, at: u64) -> Option<u32> {
-        let b = self.bytes(at)?;
-        Some(match self.endian {
-            Endian::Little => u32::from_le_bytes(b),
-            Endian::Big => u32::from_be_bytes(b),
-        })
+        turbonop_core::u32_at(self.data, usize::try_from(at).ok()?, self.endian)
     }
 
     pub fn u64(&self, at: u64) -> Option<u64> {
-        let b = self.bytes(at)?;
-        Some(match self.endian {
-            Endian::Little => u64::from_le_bytes(b),
-            Endian::Big => u64::from_be_bytes(b),
-        })
+        turbonop_core::u64_at(self.data, usize::try_from(at).ok()?, self.endian)
     }
 
     /// A class-sized word.
@@ -60,7 +54,7 @@ impl Fields<'_> {
 }
 
 /// The NUL-terminated string at `at` in `table` (to its end if none).
-fn string(table: &[u8], at: u32) -> Option<&[u8]> {
+pub(crate) fn string(table: &[u8], at: u32) -> Option<&[u8]> {
     let rest = table.get(at as usize..)?;
     let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
     Some(&rest[..end])
@@ -69,7 +63,7 @@ fn string(table: &[u8], at: u32) -> Option<&[u8]> {
 /// A raw section header.
 struct Raw {
     name: u32,
-    kind: u32,
+    kind: SectionType,
     flags: u64,
     addr: u64,
     offset: u64,
@@ -84,7 +78,7 @@ fn section_header(f: &Fields<'_>, at: u64) -> Option<Raw> {
     Some(match f.class {
         Class::Elf32 => Raw {
             name: f.u32(at)?,
-            kind: f.u32(at + 4)?,
+            kind: SectionType(f.u32(at + 4)?),
             flags: u64::from(f.u32(at + 8)?),
             addr: u64::from(f.u32(at + 12)?),
             offset: u64::from(f.u32(at + 16)?),
@@ -96,7 +90,7 @@ fn section_header(f: &Fields<'_>, at: u64) -> Option<Raw> {
         },
         Class::Elf64 => Raw {
             name: f.u32(at)?,
-            kind: f.u32(at + 4)?,
+            kind: SectionType(f.u32(at + 4)?),
             flags: f.u64(at + 8)?,
             addr: f.u64(at + 16)?,
             offset: f.u64(at + 24)?,
@@ -118,35 +112,34 @@ pub(crate) fn sizes(class: Class) -> (u64, u64, u64, u64, u64) {
     }
 }
 
-pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
-    if !data.starts_with(b"\x7fELF") || data.len() < 16 {
-        return Err(ReadError::NotElf);
+pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
+    let not_elf = |at| Error::new(ErrorKind::BadMagic, at, "an ELF identification");
+    if !data.starts_with(&identification::ELFMAG) || data.len() < identification::EI_NIDENT {
+        return Err(not_elf(0));
     }
-    let class = match data[4] {
-        1 => Class::Elf32,
-        2 => Class::Elf64,
-        _ => return Err(ReadError::NotElf),
-    };
-    let endian = match data[5] {
-        1 => Endian::Little,
-        2 => Endian::Big,
-        _ => return Err(ReadError::NotElf),
-    };
+    let class = Class::from_identification(data[identification::EI_CLASS])
+        .ok_or(not_elf(identification::EI_CLASS as u64))?;
+    let endian = endian_from_identification(data[identification::EI_DATA])
+        .ok_or(not_elf(identification::EI_DATA as u64))?;
     let f = Fields {
         data,
         class,
         endian,
     };
     let (ehsize_std, shentsize_std, symsize, relsize, relasize) = sizes(class);
-    let bad = |what| ReadError::Malformed(what);
+    // (Each failure is at the offset of what it reads: the file header's
+    // fields at 0, a section's at its header or its contents.)
+    let bad = |what| Error::new(ErrorKind::Malformed, 0, what);
+    let bad_at = |at: u64, what| Error::new(ErrorKind::Malformed, at, what);
+    let unsupported = |at: u64, what| Error::new(ErrorKind::Unsupported, at, what);
     let w = match class {
         Class::Elf32 => 4,
         Class::Elf64 => 8,
     };
     let mut ident = [0u8; 16];
     ident.copy_from_slice(&data[..16]);
-    let kind = f.u16(16).ok_or(bad("header"))?;
-    let machine = f.u16(18).ok_or(bad("header"))?;
+    let kind = FileType::from_value(f.u16(16).ok_or(bad("header"))?);
+    let machine = Machine(f.u16(18).ok_or(bad("header"))?);
     let version = f.u32(20).ok_or(bad("header"))?;
     let entry = f.word(24).ok_or(bad("header"))?;
     let phoff = f.word(24 + w).ok_or(bad("header"))?;
@@ -160,16 +153,17 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
     let shnum_raw = f.u16(rest + 12).ok_or(bad("header"))?;
     let shstrndx_raw = f.u16(rest + 14).ok_or(bad("header"))?;
     if phnum != 0 {
-        return Err(ReadError::Unsupported("program headers"));
+        return Err(unsupported(rest + 8, "program headers"));
     }
     if u64::from(ehsize) != ehsize_std {
-        return Err(ReadError::Unsupported("a header size not the standard one"));
+        return Err(unsupported(rest + 4, "a header size not the standard one"));
     }
     if shoff == 0 {
-        return Err(ReadError::Unsupported("no section headers"));
+        return Err(unsupported(24 + 2 * w, "no section headers"));
     }
     if u64::from(shentsize) != shentsize_std {
-        return Err(ReadError::Unsupported(
+        return Err(unsupported(
+            rest + 10,
             "a section header size not the standard one",
         ));
     }
@@ -183,42 +177,55 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
     };
 
     // Section 0 holds the extended count and string table index.
-    let s0 = section_header(&f, shoff).ok_or(bad("section header 0"))?;
+    let s0 = section_header(&f, shoff).ok_or_else(|| bad_at(shoff, "section header 0"))?;
     let shnum = if shnum_raw == 0 {
         s0.size
     } else {
         u64::from(shnum_raw)
     };
-    let shstrndx = if shstrndx_raw == SHN_XINDEX {
+    let shstrndx = if u32::from(shstrndx_raw) == section_index::XINDEX {
         s0.link
     } else {
         u32::from(shstrndx_raw)
     };
+    // (No sections at all, not even section 0: as without a section
+    // header table, which the model always has.)
+    if shnum == 0 {
+        return Err(unsupported(rest + 12, "no section headers"));
+    }
     if shnum > (data.len() as u64) / shentsize_std {
-        return Err(bad("section count"));
+        return Err(bad_at(rest + 12, "section count"));
     }
-    let mut raws = Vec::with_capacity(usize::try_from(shnum).map_err(|_| bad("section count"))?);
+    let mut raws =
+        Vec::with_capacity(usize::try_from(shnum).map_err(|_| bad_at(rest + 12, "section count"))?);
     for i in 0..shnum {
-        raws.push(section_header(&f, shoff + i * shentsize_std).ok_or(bad("section headers"))?);
+        let at = shoff + i * shentsize_std;
+        raws.push(section_header(&f, at).ok_or_else(|| bad_at(at, "section headers"))?);
     }
-    let contents = |r: &Raw| -> Result<&[u8], ReadError> {
-        if r.kind == sht::NOBITS || r.kind == sht::NULL {
+    let contents = |r: &Raw| -> Result<&[u8]> {
+        if r.kind == SectionType::NOBITS || r.kind == SectionType::NULL {
             return Ok(&[]);
         }
-        let start = usize::try_from(r.offset).map_err(|_| bad("section offset"))?;
-        let len = usize::try_from(r.size).map_err(|_| bad("section size"))?;
-        data.get(start..start.checked_add(len).ok_or(bad("section size"))?)
-            .ok_or(bad("a section past the file"))
+        let start = usize::try_from(r.offset).map_err(|_| bad_at(r.offset, "section offset"))?;
+        let len = usize::try_from(r.size).map_err(|_| bad_at(r.offset, "section size"))?;
+        data.get(
+            start
+                ..start
+                    .checked_add(len)
+                    .ok_or_else(|| bad_at(r.offset, "section size"))?,
+        )
+        .ok_or_else(|| Error::new(ErrorKind::Truncated, r.offset, "a section past the file"))
     };
     let names: &[u8] = match raws.get(shstrndx as usize) {
-        Some(r) if shstrndx != 0 && r.kind != sht::NOBITS => contents(r)?,
+        Some(r) if shstrndx != 0 && r.kind != SectionType::NOBITS => contents(r)?,
         _ => &[],
     };
 
     // The extended index tables, by the symbol table they serve.
     let mut shndx_of: Vec<Option<&[u8]>> = alloc::vec![None; raws.len()];
-    for r in &raws {
-        if r.kind == sht::SYMTAB_SHNDX
+    // (Section 0 is never one, whatever its type: see below.)
+    for r in raws.iter().skip(1) {
+        if r.kind == SectionType::SYMTAB_SHNDX
             && let Some(slot) = shndx_of.get_mut(r.link as usize)
         {
             *slot = Some(contents(r)?);
@@ -233,11 +240,19 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
         } else {
             string(names, r.name).unwrap_or(&[])
         };
-        let bytes = contents(r)?;
+        // (Section 0 is reserved: it has no contents, whatever its type
+        // says, and its size field holds the extended section count. Read
+        // as contents, it couldn't be written back: the writer writes
+        // section 0's size from the count, or as it was read.)
+        let bytes = if i == 0 { &[][..] } else { contents(r)? };
         let data = match r.kind {
-            sht::NULL if i == 0 => Data::NoBits,
-            sht::NOBITS => Data::NoBits,
-            sht::SYMTAB | 11 if r.entsize == symsize && r.size % symsize == 0 => {
+            _ if i == 0 => Data::NoBits,
+            // (An inactive section, `SHT_NULL`, has no contents either,
+            // whatever its size says.)
+            SectionType::NULL | SectionType::NOBITS => Data::NoBits,
+            SectionType::SYMTAB | SectionType::DYNSYM
+                if r.entsize == symsize && r.size % symsize == 0 =>
+            {
                 let strings: &[u8] = match raws.get(r.link as usize) {
                     Some(s) if r.link != 0 => contents(s)?,
                     _ => &[],
@@ -273,16 +288,17 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
                         Some(shndx),
                     ) = (name_offset, value, size, info, other, shndx)
                     else {
-                        return Err(bad("symbols"));
+                        return Err(bad_at(at, "symbols"));
                     };
-                    let xindex = shndx == SHN_XINDEX;
+                    let xindex = u32::from(shndx) == section_index::XINDEX;
                     let shndx = if xindex {
-                        let table = ext.ok_or(bad("SHN_XINDEX without SHT_SYMTAB_SHNDX"))?;
-                        let at = usize::try_from(k * 4).map_err(|_| bad("symbols"))?;
+                        let table =
+                            ext.ok_or_else(|| bad_at(at, "SHN_XINDEX without SHT_SYMTAB_SHNDX"))?;
+                        let i = usize::try_from(k * 4).map_err(|_| bad_at(at, "symbols"))?;
                         let b: [u8; 4] = table
-                            .get(at..at + 4)
+                            .get(i..i + 4)
                             .and_then(|b| b.try_into().ok())
-                            .ok_or(bad("SHT_SYMTAB_SHNDX"))?;
+                            .ok_or_else(|| bad_at(at, "SHT_SYMTAB_SHNDX"))?;
                         match endian {
                             Endian::Little => u32::from_le_bytes(b),
                             Endian::Big => u32::from_be_bytes(b),
@@ -294,7 +310,8 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
                         name: Cow::Borrowed(if name_offset == 0 && k == 0 {
                             &[][..]
                         } else {
-                            string(strings, name_offset).ok_or(bad("a symbol's name"))?
+                            string(strings, name_offset)
+                                .ok_or_else(|| bad_at(at, "a symbol's name"))?
                         }),
                         name_offset,
                         value,
@@ -310,7 +327,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
             // CREL: decoded as read (its entries' sizes vary), the bytes
             // kept to write back while nothing changes them; left as bytes
             // where the entries don't fit a `Relocation`'s `r_info`.
-            sht::CREL => {
+            SectionType::CREL => {
                 let probe = Object {
                     header,
                     sections: Vec::new(),
@@ -323,7 +340,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
                         .map(|e| {
                             Some(crate::Relocation {
                                 offset: e.offset,
-                                info: probe.crel_info(e.symbol, e.kind)?,
+                                info: probe.crel_info(SymbolId(e.symbol), e.kind)?,
                                 addend: e.addend,
                             })
                         })
@@ -337,8 +354,8 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
                     None => Data::Bytes(Cow::Borrowed(bytes)),
                 }
             }
-            sht::REL | sht::RELA => {
-                let rela = r.kind == sht::RELA;
+            SectionType::REL | SectionType::RELA => {
+                let rela = r.kind == SectionType::RELA;
                 let entry = if rela { relasize } else { relsize };
                 let form = RelocationForm {
                     class,
@@ -353,18 +370,19 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>, ReadError> {
                     _ => Data::Bytes(Cow::Borrowed(bytes)),
                 }
             }
-            sht::GROUP if r.size >= 4 && r.size % 4 == 0 => {
-                let flags = f.u32(r.offset).ok_or(bad("a group"))?;
+            SectionType::GROUP if r.size >= 4 && r.size % 4 == 0 => {
+                let flags = f.u32(r.offset).ok_or_else(|| bad_at(r.offset, "a group"))?;
                 let mut members = Vec::with_capacity((r.size / 4 - 1) as usize);
                 for k in 1..r.size / 4 {
-                    members.push(f.u32(r.offset + k * 4).ok_or(bad("a group"))?);
+                    let at = r.offset + k * 4;
+                    members.push(SectionId(f.u32(at).ok_or_else(|| bad_at(at, "a group"))?));
                 }
                 Data::Group(Group { flags, members })
             }
-            sht::SYMTAB_SHNDX
-                if raws
-                    .get(r.link as usize)
-                    .is_some_and(|t| t.kind == sht::SYMTAB && r.size == t.size / symsize * 4) =>
+            SectionType::SYMTAB_SHNDX
+                if raws.get(r.link as usize).is_some_and(|t| {
+                    t.kind == SectionType::SYMTAB && r.size == t.size / symsize * 4
+                }) =>
             {
                 Data::SymtabShndx
             }

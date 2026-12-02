@@ -1,0 +1,65 @@
+header class=Elf64 endian=Little type=1 machine=EM_X86_64 version=1 entry=0x0 flags=0x0 shstrndx=30
+section 0 "" name@0 type=SHT_NULL flags=0x0 addr=0x0 link=0 info=0 align=0 entsize=0
+  nobits 0
+section 1 ".text" name@27 type=SHT_PROGBITS flags=0x6 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 0 crc32=00000000
+section 2 ".data" name@33 type=SHT_PROGBITS flags=0x3 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 0 crc32=00000000
+section 3 ".bss" name@39 type=SHT_NOBITS flags=0x3 addr=0x0 link=0 info=0 align=1 entsize=0
+  nobits 0
+section 4 ".gnu.lto_.profile.d0043422e5bf9bc8" name@44 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 15 crc32=8db5cff5
+section 5 ".gnu.lto_.icf.d0043422e5bf9bc8" name@79 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 137 crc32=24c38d27
+section 6 ".gnu.lto_.ipa_sra.d0043422e5bf9bc8" name@110 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 48 crc32=ad8da45a
+section 7 ".gnu.lto_.inline.d0043422e5bf9bc8" name@145 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 224 crc32=53ee2120
+section 8 ".gnu.lto_.jmpfuncs.d0043422e5bf9bc8" name@179 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 92 crc32=81159191
+section 9 ".gnu.lto_.pureconst.d0043422e5bf9bc8" name@215 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 31 crc32=93d7876e
+section 10 ".gnu.lto_.ipa_modref.d0043422e5bf9bc8" name@252 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 57 crc32=df158c5e
+section 11 ".gnu.lto_.lto.d0043422e5bf9bc8" name@290 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 8 crc32=d6f94844
+section 12 ".gnu.lto_constant.2.d0043422e5bf9bc8" name@321 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 65 crc32=908e7b09
+section 13 ".gnu.lto_names.9.d0043422e5bf9bc8" name@358 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 174 crc32=3574020f
+section 14 ".gnu.lto_weak_function.10.d0043422e5bf9bc8" name@392 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 203 crc32=97f72983
+section 15 ".gnu.lto_helper.11.d0043422e5bf9bc8" name@435 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 249 crc32=5aac002a
+section 16 ".gnu.lto_pick.12.d0043422e5bf9bc8" name@471 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 944 crc32=3396bd67
+section 17 ".gnu.lto_table.13.d0043422e5bf9bc8" name@505 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 90 crc32=af7be8a4
+section 18 ".gnu.lto_alias_target.14.d0043422e5bf9bc8" name@540 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 198 crc32=4a54d1aa
+section 19 ".gnu.lto_startup.16.d0043422e5bf9bc8" name@582 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 204 crc32=0f364922
+section 20 ".gnu.lto_.symbol_nodes.d0043422e5bf9bc8" name@619 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 213 crc32=950bedf6
+section 21 ".gnu.lto_.refs.d0043422e5bf9bc8" name@659 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 76 crc32=c1f4f69b
+section 22 ".gnu.lto_.decls.d0043422e5bf9bc8" name@691 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 2172 crc32=7c5db766
+section 23 ".gnu.lto_.symtab.d0043422e5bf9bc8" name@724 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 398 crc32=ef3b14f2
+section 24 ".gnu.lto_.ext_symtab.d0043422e5bf9bc8" name@758 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 31 crc32=fa1ccbb3
+section 25 ".gnu.lto_.opts" name@796 type=SHT_PROGBITS flags=0x80000000 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 239 crc32=83fa420d
+section 26 ".note.GNU-stack" name@811 type=SHT_PROGBITS flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 0 crc32=00000000
+section 27 ".note.gnu.property" name@827 type=SHT_NOTE flags=0x2 addr=0x0 link=0 info=0 align=8 entsize=0
+  bytes 32 crc32=f12f79c8
+section 28 ".symtab" name@1 type=SHT_SYMTAB flags=0x0 addr=0x0 link=29 info=2 align=8 entsize=24
+  symbol 0 "" name@0 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 1 "objects.c" name@1 value=0x0 size=0 bind=LOCAL type=FILE visibility=DEFAULT other=0x0 shndx=65521
+  symbol 2 "__gnu_lto_slim" name@11 value=0x1 size=1 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=65522
+section 29 ".strtab" name@9 type=SHT_STRTAB flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 26 crc32=16f290d9
+section 30 ".shstrtab" name@17 type=SHT_STRTAB flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 846 crc32=c3895525

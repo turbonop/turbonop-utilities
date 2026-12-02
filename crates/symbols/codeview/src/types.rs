@@ -430,7 +430,31 @@ fn ti(r: &mut Reader<'_>) -> Result<TypeIndex> {
     r.u32_le().map(TypeIndex)
 }
 
+/// The PDB an `LF_TYPESERVER2` record names (a `/Zi` object's
+/// `.debug$T`): its GUID, its age, and its path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypeServer<'a> {
+    pub guid: [u8; 16],
+    pub age: u32,
+    /// The path, up to its NUL.
+    pub name: &'a [u8],
+}
+
 impl<'a> TypeRecord<'a> {
+    /// The type server an `LF_TYPESERVER2` record names (`None` for
+    /// another kind of record, or one too short): the one parser of the
+    /// record.
+    pub fn type_server(&self) -> Option<TypeServer<'a>> {
+        if self.kind != leaf::LF_TYPESERVER2 {
+            return None;
+        }
+        let guid = self.data.get(..16)?.try_into().ok()?;
+        let age = u32::from_le_bytes(self.data.get(16..20)?.try_into().ok()?);
+        let rest = &self.data[20..];
+        let name = &rest[..rest.iter().position(|&b| b == 0).unwrap_or(rest.len())];
+        Some(TypeServer { guid, age, name })
+    }
+
     /// Reads a length-prefixed record.
     pub fn read(r: &mut Reader<'a>) -> Result<Self> {
         let len = usize::from(r.u16_le()?);

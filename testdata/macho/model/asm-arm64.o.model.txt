@@ -1,0 +1,40 @@
+header magic=0xfeedfacf endian=Little cpu=Arm64 (0x100000c) subtype=0x0 type=Relocatable flags=0x2000 reserved=0
+segment "" vmaddr=0x0 maxprot=0x7 initprot=0x7 flags=0x0
+  section "__TEXT","__text" addr=0x0 align=2 type=Regular flags=0x80000400 reserved=0,0,0 bytes 48 crc32=373f5cc4
+    relocation address=0x24 symbol=7 pcrel=0 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGEOFF12 (9)
+    relocation address=0x20 symbol=7 pcrel=1 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGE21 (8)
+    relocation address=0x1c symbol=4 pcrel=0 length=2 type=ARM64_RELOC_GOT_LOAD_PAGEOFF12 (6)
+    relocation address=0x18 symbol=4 pcrel=1 length=2 type=ARM64_RELOC_GOT_LOAD_PAGE21 (5)
+    relocation address=0x14 section=8 pcrel=0 length=2 type=ARM64_RELOC_ADDEND (10)
+    relocation address=0x14 symbol=6 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x10 symbol=6 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0xc section=16 pcrel=0 length=2 type=ARM64_RELOC_ADDEND (10)
+    relocation address=0xc symbol=5 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x8 section=16 pcrel=0 length=2 type=ARM64_RELOC_ADDEND (10)
+    relocation address=0x8 symbol=5 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x4 symbol=5 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x0 symbol=5 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+  section "__DATA","__data" addr=0x30 align=3 type=Regular flags=0x0 reserved=0,0,0 bytes 32 crc32=432e43d1
+    relocation address=0x18 symbol=3 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x10 symbol=4 pcrel=1 length=2 type=ARM64_RELOC_POINTER_TO_GOT (7)
+    relocation address=0x8 symbol=5 pcrel=0 length=3 type=ARM64_RELOC_SUBTRACTOR (1)
+    relocation address=0x8 symbol=3 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x0 symbol=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+  section "__DATA","__nl_symbol_ptr" addr=0x50 align=3 type=NonLazySymbolPointers flags=0x6 reserved=0,0,0 bytes 8 crc32=6522df69
+  section "__DWARF","__debug_info" addr=0x58 align=0 type=Regular flags=0x2000000 reserved=0,0,0 bytes 12 crc32=95842933
+    relocation address=0x4 section=2 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x0 section=2 pcrel=0 length=2 type=ARM64_RELOC_UNSIGNED (0)
+command 0x32 bytes 16 crc32=b72d5174
+command 0x29 bytes 8 crc32=76af5da5
+command 0x2e bytes 8 crc32=1532576a
+symtab
+dysymtab locals=0+3 external=3+1 undefined=4+4
+symbol 0 "ltmp0" name@32 type=0x0e sect=1 desc=0x0000 value=0x0
+symbol 1 "ltmp1" name@26 type=0x0e sect=2 desc=0x0000 value=0x30
+symbol 2 "ltmp2" name@20 type=0x0e sect=3 desc=0x0000 value=0x50
+symbol 3 "_f" name@17 type=0x0f sect=1 desc=0x0000 value=0x0
+symbol 4 "_ext" name@6 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 5 "_g" name@14 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 6 "_h" name@11 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 7 "_tlv" name@1 type=0x01 sect=0 desc=0x0000 value=0x0
+indirect symbols 0x4

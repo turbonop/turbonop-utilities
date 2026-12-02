@@ -8,6 +8,7 @@ use turbonop_codeview::registers;
 use turbonop_core::Arch;
 use turbonop_debuginfo::layout::{self, FlatField};
 use turbonop_debuginfo::{Place, TypeRef};
+use turbonop_image::ImageView;
 
 use crate::Program;
 

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::rollup::Rollup;
 use crate::testimage::Buf;
-use turbonop_pe::consts::storage_class;
+use turbonop_coff::{ComdatSelection, StorageClass};
 
 const AMD64: u16 = 0x8664;
 
@@ -28,14 +28,14 @@ fn symbol(
     name: &[u8],
     value: u32,
     section: i16,
-    class: u8,
+    class: StorageClass,
     aux: u8,
 ) {
     let o = table + 18 * i;
     b.bytes(o, name)
         .u32(o + 8, value)
         .u16(o + 12, section as u16)
-        .bytes(o + 16, &[class, aux]);
+        .bytes(o + 16, &[class.0, aux]);
 }
 
 /// A section definition aux record.
@@ -46,13 +46,13 @@ fn definition(
     length: u32,
     relocs: u16,
     number: u16,
-    selection: u8,
+    selection: ComdatSelection,
 ) {
     let o = table + 18 * i;
     b.u32(o, length)
         .u16(o + 4, relocs)
         .u16(o + 12, number)
-        .bytes(o + 14, &[selection]);
+        .bytes(o + 14, &[selection.0]);
 }
 
 const TEXT: u32 = scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ | 0x0050_0000 | scn::LNK_COMDAT;
@@ -85,8 +85,8 @@ fn object() -> Vec<u8> {
             .u16(0x24C + 10 * k + 8, 3);
     }
     let t = 0x290;
-    symbol(&mut b, t, 0, b".text$mn", 0, 1, storage_class::STATIC, 1);
-    definition(&mut b, t, 1, 0x20, 2, 0, comdat_select::ANY);
+    symbol(&mut b, t, 0, b".text$mn", 0, 1, StorageClass::STATIC, 1);
+    definition(&mut b, t, 1, 0x20, 2, 0, ComdatSelection::ANY);
     symbol(
         &mut b,
         t,
@@ -94,30 +94,21 @@ fn object() -> Vec<u8> {
         &[0, 0, 0, 0, 4, 0, 0, 0],
         0,
         1,
-        storage_class::EXTERNAL,
+        StorageClass::EXTERNAL,
         0,
     );
-    symbol(&mut b, t, 3, b".pdata", 0, 2, storage_class::STATIC, 1);
-    definition(&mut b, t, 4, 12, 3, 1, comdat_select::ASSOCIATIVE);
-    symbol(&mut b, t, 5, b"$pdata$f", 0, 2, storage_class::STATIC, 0);
-    symbol(&mut b, t, 6, b".data", 0, 3, storage_class::STATIC, 1);
-    definition(&mut b, t, 7, 0x10, 0, 0, 0);
-    symbol(&mut b, t, 8, b"a", 0, 3, storage_class::EXTERNAL, 0);
-    symbol(&mut b, t, 9, b"b", 8, 3, storage_class::STATIC, 0);
-    symbol(&mut b, t, 10, b"$LN3", 4, 1, storage_class::STATIC, 0);
-    symbol(&mut b, t, 11, b".bss", 0, 4, storage_class::STATIC, 1);
-    definition(&mut b, t, 12, 0x40, 0, 0, 0);
-    symbol(&mut b, t, 13, b"big", 0x10, 4, storage_class::EXTERNAL, 0);
-    symbol(
-        &mut b,
-        t,
-        14,
-        b"undefined",
-        0,
-        0,
-        storage_class::EXTERNAL,
-        0,
-    );
+    symbol(&mut b, t, 3, b".pdata", 0, 2, StorageClass::STATIC, 1);
+    definition(&mut b, t, 4, 12, 3, 1, ComdatSelection::ASSOCIATIVE);
+    symbol(&mut b, t, 5, b"$pdata$f", 0, 2, StorageClass::STATIC, 0);
+    symbol(&mut b, t, 6, b".data", 0, 3, StorageClass::STATIC, 1);
+    definition(&mut b, t, 7, 0x10, 0, 0, ComdatSelection(0));
+    symbol(&mut b, t, 8, b"a", 0, 3, StorageClass::EXTERNAL, 0);
+    symbol(&mut b, t, 9, b"b", 8, 3, StorageClass::STATIC, 0);
+    symbol(&mut b, t, 10, b"$LN3", 4, 1, StorageClass::STATIC, 0);
+    symbol(&mut b, t, 11, b".bss", 0, 4, StorageClass::STATIC, 1);
+    definition(&mut b, t, 12, 0x40, 0, 0, ComdatSelection(0));
+    symbol(&mut b, t, 13, b"big", 0x10, 4, StorageClass::EXTERNAL, 0);
+    symbol(&mut b, t, 14, b"undefined", 0, 0, StorageClass::EXTERNAL, 0);
     let strings = t + 18 * 15;
     let names = b"\0\0\0\0?f@@YAXXZ\0";
     b.bytes(strings, names).u32(strings, names.len() as u32);

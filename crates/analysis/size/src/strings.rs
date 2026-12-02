@@ -8,18 +8,19 @@
 //! and not code (`.rodata`, `.rdata`, `__TEXT,__cstring`, `__const`).
 
 use rustc_hash::FxHashMap;
+use turbonop_image::ImageView;
 
 /// The data sections of an image that hold its string literals: (address,
 /// bytes). By name, as the loader's own tables (`.dynstr`, `.eh_frame`)
 /// are read-only data too: ELF's `.rodata` (and `.rodata.*`), PE's
 /// `.rdata`, and its `.data` (where MSVC puts them unless it pools them,
 /// `/GF`), Mach-O's `__cstring` and `__const`.
-fn read_only<'d>(image: &turbonop_image::Image<'d>) -> Vec<(u64, &'d [u8])> {
+fn read_only<'d>(image: &turbonop_image::AnyImage<'d>) -> Vec<(u64, &'d [u8])> {
     use turbonop_image::SectionFlags;
-    let pe = image.pe().is_some();
+    let pe = image.coff().is_some();
     image
         .sections()
-        .into_iter()
+        .iter()
         .filter(|s| {
             let n = s.name;
             let constants = n == b".rodata"
@@ -34,7 +35,7 @@ fn read_only<'d>(image: &turbonop_image::Image<'d>) -> Vec<(u64, &'d [u8])> {
         })
         .filter_map(|s| {
             let len = s.file_size.min(s.vm_size);
-            Some((s.addr, image.bytes_at(s.addr, len)?))
+            Some((s.address, image.bytes_at(s.address, len)?))
         })
         .collect()
 }
@@ -96,7 +97,7 @@ pub fn source_paths(bytes: &[u8]) -> Vec<&[u8]> {
 /// grouped by the directories they start with (the deepest each group
 /// shares, at least two levels down, such as `/home/me/project`), largest
 /// saving first.
-pub fn build_paths(image: &turbonop_image::Image<'_>) -> Vec<PathRoot> {
+pub fn build_paths(image: &turbonop_image::AnyImage<'_>) -> Vec<PathRoot> {
     let mut found: FxHashMap<String, u64> = FxHashMap::default();
     for (_, bytes) in read_only(image) {
         for p in source_paths(bytes) {
@@ -175,7 +176,7 @@ pub struct DuplicateString {
 /// says none of a string's copies is in named data (an array, which can't
 /// be merged: its address is its own), largest waste first.
 pub fn duplicate_strings(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     named: &dyn Fn(u64) -> bool,
 ) -> Vec<DuplicateString> {
     let mut seen: FxHashMap<&[u8], Vec<u64>> = FxHashMap::default();

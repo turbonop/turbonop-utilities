@@ -338,7 +338,7 @@ pub fn link(mut config: Config) -> Outcome {
         let lib = (!c.no_implib).then(|| {
             implib::write(
                 &t.dll_name,
-                machine.number(),
+                machine.coff(),
                 machine.is_64(),
                 &t.directory.exports,
                 &hints,
@@ -376,7 +376,7 @@ pub fn link(mut config: Config) -> Outcome {
                     path: &exp_path,
                     dll_name: &t.dll_name,
                     directives: c.def_directives.as_deref(),
-                    machine: machine.number(),
+                    machine: machine.coff(),
                     def: def_path.as_deref().zip(def_text.as_deref()),
                     cwd: &cwd,
                     exe: &exe,

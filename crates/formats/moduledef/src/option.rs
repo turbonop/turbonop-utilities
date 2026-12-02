@@ -162,6 +162,3 @@ pub fn drectve_exports(drectve: &[u8]) -> alloc::vec::Vec<alloc::vec::Vec<u8>> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

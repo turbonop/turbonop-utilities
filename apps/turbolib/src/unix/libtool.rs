@@ -27,13 +27,10 @@
 use super::run::{self, Bytes, Env, Fatal, Item, Outcome, Plan, Run};
 use std::path::Path;
 use std::sync::Arc;
+use turbonop_archive::Fields;
 use turbonop_archive::unix::Dialect;
-use turbonop_archive::write::Fields;
 use turbonop_archive::{Archive, MemberKind};
-use turbonop_macho::consts::{
-    CPU_SUBTYPE_MASK, CPU_TYPE_ARM, CPU_TYPE_ARM64, CPU_TYPE_ARM64_32, CPU_TYPE_X86,
-    CPU_TYPE_X86_64,
-};
+use turbonop_macho::{CpuSubtype, CpuType};
 use turbonop_mmap::Mmap;
 
 /// The version `-dependency_info` records (`llvm-libtool-darwin`'s, at the
@@ -67,53 +64,59 @@ const VALID_ARCHS: &[&str] = &[
     "ppc64",
 ];
 
-/// An architecture name's CPU type and subtype (TextAPI's table; names it
-/// doesn't know are `(0, 0)`, which no file matches).
-fn arch_cpu(name: &str) -> (u32, u32) {
+/// An architecture name's CPU type and subtype (TextAPI's table,
+/// `Architecture.def`; names it doesn't know are `(0, 0)`, which no file
+/// matches).
+fn arch_cpu(name: &str) -> (CpuType, CpuSubtype) {
     match name {
-        "i386" => (CPU_TYPE_X86, 3),
-        "x86_64" => (CPU_TYPE_X86_64, 3),
-        "x86_64h" => (CPU_TYPE_X86_64, 8),
-        "armv4t" => (CPU_TYPE_ARM, 5),
-        "armv6" => (CPU_TYPE_ARM, 6),
-        "armv7" => (CPU_TYPE_ARM, 9),
-        "armv7s" => (CPU_TYPE_ARM, 11),
-        "armv7k" => (CPU_TYPE_ARM, 12),
-        "armv6m" => (CPU_TYPE_ARM, 14),
-        "armv7m" => (CPU_TYPE_ARM, 15),
-        "armv7em" => (CPU_TYPE_ARM, 16),
-        "armv8m.main" | "armv8m.base" => (CPU_TYPE_ARM, 17),
-        "armv8.1m.main" => (CPU_TYPE_ARM, 19),
-        "arm64" => (CPU_TYPE_ARM64, 0),
-        "arm64e" => (CPU_TYPE_ARM64, 2),
-        "arm64e.x1" => (CPU_TYPE_ARM64, 3),
-        "arm64_32" => (CPU_TYPE_ARM64_32, 1),
-        _ => (0, 0),
+        "i386" => (CpuType::X86, CpuSubtype::I386_ALL),
+        "x86_64" => (CpuType::X86_64, CpuSubtype::X86_64_ALL),
+        "x86_64h" => (CpuType::X86_64, CpuSubtype::X86_64_H),
+        "armv4t" => (CpuType::ARM, CpuSubtype::ARM_V4T),
+        "armv6" => (CpuType::ARM, CpuSubtype::ARM_V6),
+        "armv5" => (CpuType::ARM, CpuSubtype::ARM_V5),
+        "armv7" => (CpuType::ARM, CpuSubtype::ARM_V7),
+        "armv7s" => (CpuType::ARM, CpuSubtype::ARM_V7S),
+        "armv7k" => (CpuType::ARM, CpuSubtype::ARM_V7K),
+        "armv6m" => (CpuType::ARM, CpuSubtype::ARM_V6M),
+        "armv7m" => (CpuType::ARM, CpuSubtype::ARM_V7M),
+        "armv7em" => (CpuType::ARM, CpuSubtype::ARM_V7EM),
+        // (TextAPI gives armv8m.main the base profile's subtype too.)
+        "armv8m.main" | "armv8m.base" => (CpuType::ARM, CpuSubtype::ARM_V8M_BASE),
+        "armv8.1m.main" => (CpuType::ARM, CpuSubtype::ARM_V8_1M_MAIN),
+        "arm64" => (CpuType::ARM64, CpuSubtype::ARM64_ALL),
+        "arm64e" => (CpuType::ARM64, CpuSubtype::ARM64E),
+        "arm64e.x1" => (CpuType::ARM64, CpuSubtype::ARM64E_X1),
+        "arm64_32" => (CpuType::ARM64_32, CpuSubtype::ARM64_32_V8),
+        "riscv32" => (CpuType::RISCV, CpuSubtype::RISCV_ALL),
+        _ => (CpuType(0), CpuSubtype(0)),
     }
 }
 
 /// A file's architecture as `llvm-libtool-darwin` sees it: its header's
 /// type and subtype through its triple's name and back (so arm64's
 /// `CPU_SUBTYPE_ARM64_V8` is arm64, and capability bits are dropped).
-fn file_cpu(cputype: u32, cpusubtype: u32) -> (u32, u32) {
-    let sub = cpusubtype & !CPU_SUBTYPE_MASK;
+fn file_cpu(cputype: CpuType, cpusubtype: CpuSubtype) -> (CpuType, CpuSubtype) {
+    let sub = cpusubtype.without_capabilities();
     match cputype {
-        CPU_TYPE_X86_64 => (cputype, if sub == 8 { 8 } else { 3 }),
-        CPU_TYPE_X86 => (cputype, 3),
-        CPU_TYPE_ARM64 => (cputype, if sub == 2 { 2 } else { 0 }),
-        CPU_TYPE_ARM64_32 => (cputype, 1),
+        CpuType::X86_64 if sub == CpuSubtype::X86_64_H => (cputype, sub),
+        CpuType::X86_64 => (cputype, CpuSubtype::X86_64_ALL),
+        CpuType::X86 => (cputype, CpuSubtype::I386_ALL),
+        CpuType::ARM64 if sub == CpuSubtype::ARM64E => (cputype, sub),
+        CpuType::ARM64 => (cputype, CpuSubtype::ARM64_ALL),
+        CpuType::ARM64_32 => (cputype, CpuSubtype::ARM64_32_V8),
         _ => (cputype, sub),
     }
 }
 
 /// The key members are grouped by (`getCPUID`): the type, and the subtype
 /// for ARM, ARM64, ARM64_32, and x86-64.
-fn cpu_id(cputype: u32, cpusubtype: u32) -> u64 {
+fn cpu_id(cputype: CpuType, cpusubtype: CpuSubtype) -> u64 {
     match cputype {
-        CPU_TYPE_ARM | CPU_TYPE_ARM64 | CPU_TYPE_ARM64_32 | CPU_TYPE_X86_64 => {
-            u64::from(cputype) << 32 | u64::from(cpusubtype)
+        CpuType::ARM | CpuType::ARM64 | CpuType::ARM64_32 | CpuType::X86_64 => {
+            u64::from(cputype.0) << 32 | u64::from(cpusubtype.0)
         }
-        _ => u64::from(cputype),
+        _ => u64::from(cputype.0),
     }
 }
 
@@ -245,7 +248,7 @@ struct Groups {
 struct Reader<'r, 'e> {
     run: &'r mut Run<'e>,
     deterministic: bool,
-    arch: Option<(u32, u32)>,
+    arch: Option<(CpuType, CpuSubtype)>,
     no_warning_for_no_symbols: bool,
     warnings_as_errors: bool,
     groups: Groups,
@@ -256,7 +259,7 @@ impl Reader<'_, '_> {
         Fatal(format!("error: {}", text.into()))
     }
 
-    fn accept(&self, cputype: u32, cpusubtype: u32) -> bool {
+    fn accept(&self, cputype: CpuType, cpusubtype: CpuSubtype) -> bool {
         let Some((t, s)) = self.arch else {
             return true;
         };
@@ -264,9 +267,11 @@ impl Reader<'_, '_> {
             return false;
         }
         match t {
-            CPU_TYPE_ARM | CPU_TYPE_ARM64_32 | CPU_TYPE_X86_64 => s == cpusubtype,
-            CPU_TYPE_ARM64 if s == 0 => cpusubtype == 0 || cpusubtype == 1,
-            CPU_TYPE_ARM64 => s == cpusubtype,
+            CpuType::ARM | CpuType::ARM64_32 | CpuType::X86_64 => s == cpusubtype,
+            CpuType::ARM64 if s == CpuSubtype::ARM64_ALL => {
+                cpusubtype == CpuSubtype::ARM64_ALL || cpusubtype == CpuSubtype::ARM64_V8
+            }
+            CpuType::ARM64 => s == cpusubtype,
             _ => true,
         }
     }
@@ -281,8 +286,8 @@ impl Reader<'_, '_> {
             )));
         }
         let Ok(o) = turbonop_macho::MachO::parse(data) else {
-            let other = turbonop_elf::ElfFile::is_elf(data)
-                || turbonop_pe::PeFile::parse_object(data).is_ok()
+            let other = turbonop_elf::Elf::is_elf(data)
+                || turbonop_coff_object::ObjectFile::parse(data).is_ok()
                 || data.starts_with(b"\0asm");
             return Err(self.error(if other {
                 format!("'{}': format not supported", item.name)
@@ -302,7 +307,7 @@ impl Reader<'_, '_> {
             let text = format!(
                 "'{}': has no symbols for architecture {}",
                 item.name,
-                turbonop_macho::arch_name(h.cputype, h.cpusubtype)
+                h.cputype.arch_name(h.cpusubtype)
             );
             if self.warnings_as_errors {
                 return Err(self.error(text));
@@ -358,7 +363,6 @@ impl Reader<'_, '_> {
                     start: at,
                     len: m.data.len(),
                 }),
-                old: false,
                 folded: None,
             };
             self.add_object(item, file).map_err(|Fatal(t)| {
@@ -374,7 +378,7 @@ impl Reader<'_, '_> {
     /// A file named on the command line.
     fn add_file(&mut self, file: &str) -> Result<(), Fatal> {
         let path = self.run.env.cwd.join(file);
-        std::fs::metadata(&path)
+        let meta = std::fs::metadata(&path)
             .map_err(|e| self.error(format!("'{file}': {}", run::io_text(&e))))?;
         let map = Arc::new(
             Mmap::open(&path).map_err(|e| self.error(format!("'{file}': {}", run::io_text(&e))))?,
@@ -411,7 +415,6 @@ impl Reader<'_, '_> {
                             start,
                             len,
                         }),
-                        old: false,
                         folded: None,
                     };
                     self.add_object(item, file)?;
@@ -419,8 +422,16 @@ impl Reader<'_, '_> {
             }
             return Ok(());
         }
-        let mut item = run::new_item(self.run, "", file, false, false, false, self.deterministic)?;
-        item.name = name;
+        // (As `new_item` makes it, from the file already mapped.)
+        let len = data.len();
+        let item = Item {
+            name,
+            origin: None,
+            fields: run::new_fields(self.run, &meta, self.deterministic),
+            size: len as u64,
+            bytes: Some(Bytes { start: 0, len, map }),
+            folded: None,
+        };
         self.add_object(item, file)
     }
 }
@@ -451,7 +462,7 @@ fn run_inner(r: &mut Run<'_>, args: &[String]) -> Result<(), Fatal> {
             b"OVERVIEW: llvm-libtool-darwin\n\nUSAGE: llvm-libtool-darwin [options] <input files>\n\n\
               OPTIONS:\n  -arch_only <arch_type>  -D  -dependency_info <string>  -filelist <listfile[,dirname]>\n  \
               -l<x>  -L<dir>  -no_warning_for_no_symbols  -o <filename>  -static  -U  -V  -warnings_as_errors\n \
-              turbolib's options: --fold=, --pull=, --locals=, --debug-types=, --stats, -j N (see docs/turbolib.md)\n",
+              turbolib's options: --fold=, --pull=, --locals=, --debug-types=, --sections=, --stats, -j N (see docs/turbolib.md)\n",
         );
         return Ok(());
     }
@@ -553,7 +564,8 @@ fn run_inner(r: &mut Run<'_>, args: &[String]) -> Result<(), Fatal> {
     for o in &c.turbolib {
         settings.apply(o).map_err(err)?;
     }
-    settings.check_supported().map_err(err)?;
+    // (`compact` means the same for ELF and Mach-O.)
+    settings.finish(crate::settings::Format::Elf).map_err(err)?;
     if let Some(n) = settings.threads {
         turbonop_par::set_threads(n);
     }
@@ -656,57 +668,77 @@ fn print_version(r: &mut Run<'_>) {
 /// them (by type and subtype for the same type, arm64-family last, else by
 /// alignment), stably, from the architectures' order.
 fn write_universal(r: &mut Run<'_>, output: &str, plans: Vec<Plan>) -> Result<(), Fatal> {
+    // Each slice laid out (its bytes are written from the members' own,
+    // never gathered in memory), with its CPU and alignment.
+    r.stage("reading the inputs");
     let mut slices = Vec::with_capacity(plans.len());
     for plan in plans {
-        let first = plan
+        let (cputype, cpusubtype, is64) = plan
             .members
             .first()
-            .map(|m| m.data().to_vec())
-            .unwrap_or_default();
-        let (cputype, cpusubtype, is64) = match turbonop_macho::MachO::parse(&first) {
-            Ok(o) => (o.header().cputype, o.header().cpusubtype, o.header().is64),
-            Err(_) => (0, 0, false),
-        };
-        let bytes = run::plan_bytes(r, output, plan)?;
-        slices.push((cputype, cpusubtype, if is64 { 3u32 } else { 2 }, bytes));
+            .and_then(|m| turbonop_macho::MachO::parse(m.data()).ok())
+            .map_or((CpuType(0), CpuSubtype(0), false), |o| {
+                (o.header().cputype, o.header().cpusubtype, o.header().is64)
+            });
+        let (layout, members) = run::lay_out(r, output, plan)?;
+        slices.push((
+            cputype,
+            cpusubtype,
+            if is64 { 3u32 } else { 2 },
+            layout,
+            members,
+        ));
     }
     slices.sort_by(|a, b| {
         use std::cmp::Ordering;
         if a.0 == b.0 {
             return a.1.cmp(&b.1);
         }
-        if a.0 == CPU_TYPE_ARM64 {
+        if a.0 == CpuType::ARM64 {
             return Ordering::Greater;
         }
-        if b.0 == CPU_TYPE_ARM64 {
+        if b.0 == CpuType::ARM64 {
             return Ordering::Less;
         }
         a.2.cmp(&b.2)
     });
-    let shape: Vec<(u32, u32, u64, u32)> = slices
-        .iter()
-        .map(|s| (s.0, s.1, s.3.len() as u64, s.2))
-        .collect();
+    let shape: Vec<(CpuType, CpuSubtype, u64, u32)> =
+        slices.iter().map(|s| (s.0, s.1, s.3.size(), s.2)).collect();
     let (head, offsets) = turbonop_macho::fat_layout(&shape)
         .ok_or_else(|| Fatal("error: fat file too large to be created".into()))?;
+    let datas: Vec<Vec<Vec<&[u8]>>> = slices
+        .iter()
+        .map(|s| s.4.iter().map(run::Item::parts).collect())
+        .collect();
+    let io = |e: std::io::Error| Fatal(format!("error: {output}: {}", run::io_text(&e)));
     let zeros = [0u8; 8];
     let mut pieces: Vec<&[u8]> = vec![&head];
     let mut at = head.len() as u64;
-    for (s, &o) in slices.iter().zip(&offsets) {
+    let mut maps = Vec::new();
+    for ((s, &o), data) in slices.iter().zip(&offsets).zip(&datas) {
         let mut gap = usize::try_from(o - at).unwrap_or(0);
         while gap > 0 {
             let n = gap.min(zeros.len());
             pieces.push(&zeros[..n]);
             gap -= n;
         }
-        pieces.push(&s.3);
-        at = o + s.3.len() as u64;
+        crate::output::unix_pieces(&s.3, data, &mut pieces).map_err(io)?;
+        run::sources(&s.4, &mut maps);
+        at = o + s.3.size();
     }
     let path = r.env.cwd.join(output);
-    let temp = crate::output::write_pieces_beside(&path, &pieces)
-        .map_err(|e| Fatal(format!("error: {output}: {}", run::io_text(&e))))?;
-    temp.replace(&path)
-        .map_err(|e| Fatal(format!("error: {output}: {}", run::io_text(&e))))
+    r.stage("the indexes and layout");
+    let temp =
+        crate::output::write_pieces_from_beside(&path, &pieces, crate::output::Sources::new(&maps))
+            .map_err(io)?;
+    r.stage("writing");
+    drop(maps);
+    drop(pieces);
+    drop(datas);
+    drop(slices);
+    temp.replace(&path).map_err(io)?;
+    r.stage("letting go of the inputs and renaming");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -733,15 +765,27 @@ mod tests {
             parse(w(&["-static", "-o"])).unwrap_err(),
             "-o: missing argument"
         );
-        let c = parse(w(&["-static", "--fold=identical", "-j", "3", "a.o"])).unwrap();
-        assert_eq!(c.turbolib, ["fold=identical", "threads=3"]);
+        let c = parse(w(&[
+            "-static",
+            "--fold=identical",
+            "-j",
+            "3",
+            "--pch=/My PCHs,1/p.lib",
+            "a.o",
+        ]))
+        .unwrap();
+        assert_eq!(
+            c.turbolib,
+            ["fold=identical", "threads=3", "pch=/My PCHs,1/p.lib"]
+        );
+        assert_eq!(c.inputs, ["a.o"]);
     }
 
     #[test]
     fn universal_header() {
         let (head, offsets) = turbonop_macho::fat_layout(&[
-            (7 | 0x0100_0000, 3, 0x310, 3),
-            (0x0100_000C, 0, 0x2A0, 3),
+            (CpuType::X86_64, CpuSubtype::X86_64_ALL, 0x310, 3),
+            (CpuType::ARM64, CpuSubtype::ARM64_ALL, 0x2A0, 3),
         ])
         .unwrap();
         assert_eq!(offsets, [0x30, 0x340]);
@@ -757,9 +801,20 @@ mod tests {
 
     #[test]
     fn groups() {
-        assert_eq!(file_cpu(CPU_TYPE_ARM64, 1), (CPU_TYPE_ARM64, 0));
-        assert_eq!(file_cpu(CPU_TYPE_ARM64, 0x8000_0002), (CPU_TYPE_ARM64, 2));
-        assert_eq!(cpu_id(CPU_TYPE_X86, 3), u64::from(CPU_TYPE_X86));
-        assert_eq!(arch_cpu("x86_64"), (CPU_TYPE_X86_64, 3));
+        assert_eq!(
+            file_cpu(CpuType::ARM64, CpuSubtype::ARM64_V8),
+            (CpuType::ARM64, CpuSubtype::ARM64_ALL)
+        );
+        assert_eq!(
+            file_cpu(CpuType::ARM64, CpuSubtype(0x8000_0002)),
+            (CpuType::ARM64, CpuSubtype::ARM64E)
+        );
+        assert_eq!(cpu_id(CpuType::X86, CpuSubtype::I386_ALL), 7);
+        assert_eq!(
+            arch_cpu("x86_64"),
+            (CpuType::X86_64, CpuSubtype::X86_64_ALL)
+        );
+        assert_eq!(arch_cpu("arm64e.x1"), (CpuType::ARM64, CpuSubtype(12)));
+        assert_eq!(arch_cpu("armv8m.main"), (CpuType::ARM, CpuSubtype(18)));
     }
 }

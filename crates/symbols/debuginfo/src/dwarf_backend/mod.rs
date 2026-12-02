@@ -33,7 +33,7 @@ use turbonop_hash::Map as HashMap;
 use turbonop_core::{Arch, Endian, Error, ErrorKind, Result};
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::{Abbrevs, Attr, Die, Sections, Unit, UnitSection, Value, line_program};
-use turbonop_image::{DebugId, Image, Kind};
+use turbonop_image::{AnyImage, DebugId, FileType, ImageView};
 
 pub use debugmap::AddrMap;
 
@@ -336,14 +336,13 @@ fn package_rows(d: &[u8], endian: Endian) -> Option<Vec<Row>> {
 
 /// The debug sections of `image`: names without their prefixes, contents
 /// decompressed.
-fn debug_sections<'d>(image: &Image<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
+fn debug_sections<'d>(image: &AnyImage<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
     if let Some(elf) = image.elf() {
         return crate::decompress::elf_dwarf_sections(elf, None)
             .into_iter()
             .map(|(n, d, _)| (n, d))
             .collect();
     }
-    let data = image.data();
     let mut out = Vec::new();
     for s in image.sections() {
         let Some((name, gnu)) = crate::decompress::debug_name(s.name, b"__debug_", b"__zdebug_")
@@ -351,17 +350,9 @@ fn debug_sections<'d>(image: &Image<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
         else {
             continue;
         };
-        // (A PE section's file size is padded to the file alignment: its
-        // contents are its memory size's.)
-        let size = if image.pe().is_some() && s.vm_size > 0 {
-            s.file_size.min(s.vm_size)
-        } else {
-            s.file_size
-        };
-        let (Ok(at), Ok(len)) = (usize::try_from(s.file_offset), usize::try_from(size)) else {
-            continue;
-        };
-        let Some(bytes) = data.get(at..at.saturating_add(len)) else {
+        // (Its contents: a PE section's but its padding to the file
+        // alignment.)
+        let Some(bytes) = image.section_data(s) else {
             continue;
         };
         let mut data = if gnu {
@@ -374,14 +365,18 @@ fn debug_sections<'d>(image: &Image<'d>) -> Vec<(&'d [u8], Cow<'d, [u8]>)> {
         };
         // A COFF object's (MinGW's): with its relocations applied, as a
         // linker would.
-        if let Some(pe) = image.pe()
-            && image.kind() == Kind::Object
-            && pe
+        if let AnyImage::CoffObject(o) = image
+            && o.file()
                 .sections()
                 .get(s.index)
                 .is_some_and(|h| h.number_of_relocations.get() > 0)
         {
-            crate::decompress::coff_relocate(pe, s.index, data.to_mut());
+            crate::decompress::coff_relocate(
+                o.file(),
+                o.section_addresses(),
+                s.index,
+                data.to_mut(),
+            );
         }
         out.push((name, data));
     }
@@ -407,9 +402,15 @@ impl<'data> DwarfInfo<'data> {
         Some(p)
     }
 
-    /// Reads the DWARF of the ELF, Mach-O, or WebAssembly file `data`.
+    /// Reads the DWARF of the ELF, Mach-O, or WebAssembly file `data` (a
+    /// universal file's image: the host's architecture's, else the first).
     pub fn parse(data: &'data [u8]) -> Result<Self> {
-        let image = Image::parse(data)?;
+        Self::parse_with(data, turbonop_macho::SliceChoice::Host)
+    }
+
+    /// [`DwarfInfo::parse`], of a universal file the image `slice` chooses.
+    pub fn parse_with(data: &'data [u8], slice: turbonop_macho::SliceChoice) -> Result<Self> {
+        let image = AnyImage::parse_with(data, slice)?;
         let sections = debug_sections(&image);
         if !sections.iter().any(|(n, _)| *n == b"info") {
             return Err(Error::new(ErrorKind::BadMagic, 0, "DWARF (no .debug_info)"));
@@ -429,7 +430,7 @@ impl<'data> DwarfInfo<'data> {
             .collect();
         // A PE image's DWARF has virtual addresses; the image's are
         // relative to its base.
-        let linked = !matches!(image.kind(), Kind::Object);
+        let linked = !matches!(image.kind(), FileType::Object);
         let rebase = (image.pe().is_some() && linked && image.image_base() != 0)
             .then(|| AddrMap::rebased(image.image_base()));
         Ok(Self {
@@ -497,7 +498,7 @@ impl<'data> DwarfInfo<'data> {
     /// If `data` isn't an object file with split DWARF, a package's index
     /// is damaged, or there are too many split files.
     pub fn add_split(&mut self, data: &'data [u8]) -> Result<()> {
-        let image = Image::parse(data)?;
+        let image = AnyImage::parse(data)?;
         let mut sections = debug_sections(&image);
         for (name, _) in &mut sections {
             if let Some(n) = name.strip_suffix(b".dwo") {
@@ -555,7 +556,7 @@ impl<'data> DwarfInfo<'data> {
     ///
     /// If `image` isn't a Mach-O image.
     pub fn from_debug_map(image: &'data [u8]) -> Result<Self> {
-        let parsed = Image::parse(image)?;
+        let parsed = AnyImage::parse(image)?;
         if parsed.macho().is_none() {
             return Err(Error::new(ErrorKind::BadMagic, 0, "Mach-O (a debug map)"));
         }
@@ -582,7 +583,7 @@ impl<'data> DwarfInfo<'data> {
 
     /// Adds an object file of the image's debug map, whose functions and
     /// variables the image has at `symbols` (see
-    /// [`turbonop_macho::MachO::debug_map`]), from the archive `library`
+    /// [`turbonop_macho_image::ImageFile::debug_map`]), from the archive `library`
     /// (empty if none): its units, their addresses moved to the image's.
     ///
     /// # Errors
@@ -592,11 +593,11 @@ impl<'data> DwarfInfo<'data> {
     pub fn add_object(
         &mut self,
         data: &'data [u8],
-        symbols: &[turbonop_macho::debugmap::DebugMapSymbol<'_>],
+        symbols: &[turbonop_macho_image::debugmap::DebugMapSymbol<'_>],
         library: &str,
         object_name: &str,
     ) -> Result<()> {
-        let image = Image::parse(data)?;
+        let image = AnyImage::parse(data)?;
         let Some(object) = image.macho() else {
             return Err(Error::new(ErrorKind::BadMagic, 0, "Mach-O object file"));
         };
@@ -754,7 +755,9 @@ impl<'data> DwarfInfo<'data> {
             DebugId::Pdb { guid, age, .. } => self.ids.iter().any(
                 |i| matches!(i, DebugId::Pdb { guid: g, age: a, .. } if *g == guid && *a == age),
             ),
-            DebugId::DebugLink { crc: Some(crc), .. } => crc32(self.data) == crc,
+            DebugId::DebugLink { crc: Some(crc), .. } => {
+                turbonop_core::crc32::checksum(self.data) == crc
+            }
             // (WebAssembly's link names a file, and gives nothing to check.)
             DebugId::DebugLink { crc: None, .. } => true,
             _ => false,
@@ -1382,13 +1385,13 @@ impl<'data> DwarfInfo<'data> {
     /// `-frecord-command-line`), each split; none if it's not ELF or has
     /// none.
     fn recorded_command_lines(&self) -> Vec<Vec<String>> {
-        let Ok(elf) = turbonop_elf::ElfFile::parse(self.data) else {
+        let Ok(elf) = turbonop_elf::Elf::parse(self.data) else {
             return Vec::new();
         };
         let Some(s) = elf.section_by_name(b".GCC.command.line") else {
             return Vec::new();
         };
-        elf.section_data(&s)
+        elf.section_data(s)
             .split(|&b| b == 0)
             .filter(|l| !l.is_empty())
             .take(1 << 20)
@@ -2160,29 +2163,6 @@ fn wasm_based_address(u: &Unit<'_>, b: &[u8]) -> Option<u64> {
     (r.u8()? == DW_OP_PLUS && r.is_empty()).then_some(a)
 }
 
-/// The CRC-32 `.gnu_debuglink` checks (ISO 3309, as zlib's).
-pub(crate) fn crc32(data: &[u8]) -> u32 {
-    static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        let mut t = [0u32; 256];
-        for (i, e) in (0u32..).zip(t.iter_mut()) {
-            let mut c = i;
-            for _ in 0..8 {
-                c = if c & 1 != 0 {
-                    0xEDB8_8320 ^ (c >> 1)
-                } else {
-                    c >> 1
-                };
-            }
-            *e = c;
-        }
-        t
-    });
-    !data.iter().fold(!0u32, |crc, &b| {
-        table[((crc ^ u32::from(b)) & 0xFF) as usize] ^ (crc >> 8)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2209,16 +2189,6 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
         // Units with columns: bounded by the tables, which aren't there.
         assert!(package_rows(&index(1, 0xFFFF_FF7F), Endian::Little).is_none());
-    }
-
-    #[test]
-    fn crc32_is_zlibs() {
-        assert_eq!(crc32(b""), 0);
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-        assert_eq!(
-            crc32(b"The quick brown fox jumps over the lazy dog"),
-            0x414F_A339
-        );
     }
 
     #[test]

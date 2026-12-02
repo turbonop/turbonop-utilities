@@ -1,0 +1,37 @@
+# The archives of turbolib's defaults test: each archive here, made by the
+# real tool from the objects beside it (tools/turbolib/defaults), and the
+# commands that made it. With no options, turbolib run with the same
+# commands must write the same bytes (apps/turbolib/src/defaults.rs;
+# tools/turbolib/defaults/archives.py check runs the real tools too).
+#
+#   <archive> | <live> | <command> [; <command>...]
+#
+# Each command runs in a directory holding a copy of the archive's
+# directory's objects, `{out}` naming the archive. <live> is `live` if
+# the check may run the real tool installed on a CI runner, or `golden`
+# if only the archive here counts (lib.exe reading another compiler's /GL
+# objects needs that compiler's back end).
+
+# COFF: cl 14.52 /O1 /Gy /Z7 /Brepro objects (a, b, c; gl is /GL) and
+# clang-cl's (d), x64.
+coff/lib.lib | live | lib /nologo /Brepro /out:{out} a.obj b.obj c.obj d.obj
+coff/lib-machine.lib | live | lib /nologo /Brepro /machine:x64 /out:{out} c.obj b.obj a.obj
+coff/lib-gl.lib | golden | lib /nologo /Brepro /out:{out} a.obj gl.obj b.obj
+coff/lib-again.lib | live | lib /nologo /Brepro /out:first.lib a.obj b.obj ; lib /nologo /Brepro /out:{out} first.lib c.obj d.obj
+coff/llvm-lib.lib | live | llvm-lib /out:{out} a.obj b.obj c.obj d.obj
+# clang-cl's d, e, and f each have Box<int>'s ??_E as a weak alias: lib.exe
+# sends it to the last of them in archive order, llvm-lib to the first.
+coff/lib-aliases.lib | live | lib /nologo /Brepro /out:{out} a.obj d.obj e.obj f.obj
+coff/lib-aliases-again.lib | live | lib /nologo /Brepro /out:first.lib d.obj e.obj ; lib /nologo /Brepro /out:{out} first.lib f.obj a.obj
+coff/llvm-lib-aliases.lib | live | llvm-lib /out:{out} a.obj d.obj e.obj f.obj
+
+# ELF: g++ -O1 -g objects (x86-64) and clang++'s (aarch64).
+elf/ar-gcc.a | live | ar rcsD {out} gcc-a.o gcc-b.o gcc-c.o
+elf/ar-clang.a | live | ar qcD {out} clang-a.o clang-b.o clang-c.o ; ranlib -D {out}
+elf/llvm-ar-gcc.a | live | llvm-ar --format=gnu rcsD {out} gcc-a.o gcc-b.o gcc-c.o
+elf/llvm-ar-clang.a | live | llvm-ar --format=gnu qcD {out} clang-a.o clang-b.o clang-c.o ; llvm-ranlib -D {out}
+
+# Mach-O: clang++ -O1 -g objects, arm64 and x86-64.
+macho/llvm-ar.a | live | llvm-ar --format=darwin rcsD {out} a-arm64.o b-arm64.o c-arm64.o
+macho/libtool.a | live | llvm-libtool-darwin -static -D -o {out} a-x86_64.o b-x86_64.o c-x86_64.o
+macho/libtool-universal.a | live | llvm-libtool-darwin -static -D -o {out} a-arm64.o b-arm64.o c-arm64.o a-x86_64.o b-x86_64.o c-x86_64.o

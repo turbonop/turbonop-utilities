@@ -62,16 +62,13 @@ impl Demangler {
     }
 
     /// `name` as its source names it: demangled, or else (a C name) as is,
-    /// a Mach-O symbol's without the `_` its format puts before it
-    /// (`macho`).
-    pub fn source_name(&mut self, name: &str, msvc_flags: u32, macho: bool) -> String {
+    /// without `c_prefix`, what its symbol table puts before a C name
+    /// (Mach-O's `_`; an image's is its view's `symbol_prefix`).
+    pub fn source_name(&mut self, name: &str, msvc_flags: u32, c_prefix: &str) -> String {
         if let Some(d) = self.demangle(name, msvc_flags) {
             return d;
         }
-        match name.strip_prefix('_') {
-            Some(c) if macho => String::from(c),
-            _ => String::from(name),
-        }
+        String::from(name.strip_prefix(c_prefix).unwrap_or(name))
     }
 }
 
@@ -99,14 +96,14 @@ mod tests {
         for c in ["a", "b", "c", "f", "i", "v", "Pc", "St"] {
             assert!(d.demangle(c, f).is_none(), "{c}");
         }
-        assert_eq!(d.source_name("c", f, false), "c");
+        assert_eq!(d.source_name("c", f, ""), "c");
         // (Blocks', and Swift's, still.)
         assert!(d.demangle("___Z1fv_block_invoke", f).is_some());
         assert_eq!(
             d.demangle("__alloc_token_0__Z1fv", f).as_deref(),
             Some("f() (.alloc_token)")
         );
-        assert_eq!(d.source_name("_main", f, true), "main");
-        assert_eq!(d.source_name("_main", f, false), "_main");
+        assert_eq!(d.source_name("_main", f, "_"), "main");
+        assert_eq!(d.source_name("_main", f, ""), "_main");
     }
 }

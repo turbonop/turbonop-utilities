@@ -5,6 +5,9 @@
 //! has our license and all of their notices. After a dependency or a
 //! license file changes, regenerate the notices with
 //! `HEXCAVATOR_UPDATE_NOTICES=1 cargo test -p hexcavator --test it licenses::`.
+//! turbolib's release has its own (apps/turbolib/THIRD_PARTY_NOTICES.txt,
+//! shipped beside `turbolib.exe`), made and checked here too, so that the
+//! repository's licensing is checked in one place.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -113,10 +116,10 @@ fn metadata() -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-/// The packages linked into `hexcavator`: normal dependencies, not build or dev
-/// ones, and not proc macros (or what only they use), which run at
-/// compile time.
-fn linked(m: &Value) -> Vec<&Value> {
+/// The packages linked into the program `program` (its package's name):
+/// normal dependencies, not build or dev ones, and not proc macros (or what
+/// only they use), which run at compile time.
+fn linked<'m>(m: &'m Value, program: &str) -> Vec<&'m Value> {
     let packages: BTreeMap<&str, &Value> = m["packages"]
         .as_array()
         .unwrap()
@@ -138,10 +141,7 @@ fn linked(m: &Value) -> Vec<&Value> {
                 .any(|k| k == "proc-macro")
         })
     };
-    let root = packages
-        .values()
-        .find(|p| p["name"] == "hexcavator")
-        .unwrap()["id"]
+    let root = packages.values().find(|p| p["name"] == program).unwrap()["id"]
         .as_str()
         .unwrap();
     let mut seen = BTreeSet::new();
@@ -214,7 +214,10 @@ fn our_crates_licenses() {
 #[test]
 fn third_party_licenses_are_permissive() {
     let m = metadata();
-    for p in linked(&m).into_iter().filter(|p| !p["source"].is_null()) {
+    let programs = linked(&m, "hexcavator")
+        .into_iter()
+        .chain(linked(&m, "turbonop-turbolib"));
+    for p in programs.filter(|p| !p["source"].is_null()) {
         let name = p["name"].as_str().unwrap();
         let license = p["license"]
             .as_str()
@@ -255,14 +258,25 @@ fn license_files(dir: &Path) -> Vec<(String, String)> {
     out
 }
 
-fn notices() -> String {
+/// A program's notices: `program` its package's name, `title` what it's
+/// called (hexcavator's are the repository's own).
+fn notices(program: &str, title: &str) -> String {
     let m = metadata();
-    let mut out = String::from(
-        "Hexcavator is licensed under the Apache License 2.0, below. Parts of it\n\
-         are derived from others' work and carry those works' licenses too, and\n\
-         the hexcavator program includes the third-party crates below; their notices\n\
-         follow.\n",
-    );
+    let mut out = if program == "hexcavator" {
+        String::from(
+            "Hexcavator is licensed under the Apache License 2.0, below. Parts of it\n\
+             are derived from others' work and carry those works' licenses too, and\n\
+             the hexcavator program includes the third-party crates below; their notices\n\
+             follow.\n",
+        )
+    } else {
+        wrap(&format!(
+            "{title} (from the Hexcavator repository) is licensed under the Apache \
+             License 2.0, below. Parts of it are derived from others' work and carry \
+             those works' licenses too, and the {title} program includes the \
+             third-party crates below; their notices follow."
+        )) + "\n"
+    };
     let section = |out: &mut String, title: &str, text: &str| {
         out.push_str(&format!(
             "\n{}\n{title}\n{}\n\n{text}\n",
@@ -278,13 +292,13 @@ fn notices() -> String {
     let license = read("LICENSE").trim_end().to_string();
     section(
         &mut out,
-        "Hexcavator (Apache-2.0)",
+        &format!("{title} (Apache-2.0)"),
         &format!("{}\n\n{license}", read("NOTICE").trim_end()),
     );
     // Identical texts (the same Apache License) are given once.
     let mut given: BTreeMap<String, String> = BTreeMap::new();
-    given.insert(license, "Hexcavator (LICENSE)".into());
-    let linked = linked(&m);
+    given.insert(license, format!("{title} (LICENSE)"));
+    let linked = linked(&m, program);
     // Our crates' parts derived from others' work: each license file's
     // text once, with the crates in the binary that have it.
     let mut parts: Vec<(String, String, Vec<&str>)> = Vec::new();
@@ -356,7 +370,7 @@ fn notices() -> String {
 #[test]
 fn notices_are_current() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("THIRD_PARTY_NOTICES.txt");
-    let want = notices();
+    let want = notices("hexcavator", "Hexcavator");
     if std::env::var_os("HEXCAVATOR_UPDATE_NOTICES").is_some() {
         std::fs::write(&path, &want).unwrap();
     }
@@ -376,5 +390,23 @@ fn notices_are_current() {
     assert_eq!(
         String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n"),
         want
+    );
+}
+
+/// turbolib's, for its release's zip (turbolib-release.yml); regenerated
+/// with the same HEXCAVATOR_UPDATE_NOTICES=1.
+#[test]
+fn turbolib_notices_are_current() {
+    let path = root().join("apps/turbolib/THIRD_PARTY_NOTICES.txt");
+    let want = notices("turbonop-turbolib", "turbolib");
+    if std::env::var_os("HEXCAVATOR_UPDATE_NOTICES").is_some() {
+        std::fs::write(&path, &want).unwrap();
+    }
+    let have = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    assert!(
+        have == want,
+        "apps/turbolib/THIRD_PARTY_NOTICES.txt is out of date: HEXCAVATOR_UPDATE_NOTICES=1 cargo test -p hexcavator --test it licenses::"
     );
 }

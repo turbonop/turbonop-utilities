@@ -8,6 +8,8 @@
 
 use turbonop_global_alloc as _;
 
+#[cfg(test)]
+mod defaults;
 mod guard;
 mod msvc;
 mod output;
@@ -19,8 +21,8 @@ mod verify;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-use turbonop_fold::analyze::{self, Library, MODES, Summary};
-use turbonop_fold::member::Category;
+use turbonop_fold::coff::analyze::{self, Library, MODES, Summary};
+use turbonop_fold::coff::member::Category;
 
 const USAGE: &str = "\
 usage: turbolib analyze [options] <library or directory>...
@@ -37,6 +39,9 @@ options:
   --diagnose   say what each library holds that turbolib would pass through
   --stats      say how long each stage took
   --top N      list the N libraries that would save the most (default 15)
+  --sections=<pattern>:<kind>[,...]
+               what sections turbolib has no rule for hold (data,
+               initializers), as /TURBOLIB:sections= declares them
 ";
 
 struct Options {
@@ -44,6 +49,7 @@ struct Options {
     diagnose: bool,
     stats: bool,
     top: usize,
+    sections: Vec<turbonop_fold::SectionDeclaration>,
     paths: Vec<PathBuf>,
 }
 
@@ -53,6 +59,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         diagnose: false,
         stats: false,
         top: 15,
+        sections: Vec::new(),
         paths: Vec::new(),
     };
     let mut it = args.iter();
@@ -79,6 +86,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     return Err("-j0: at least one thread".into());
                 }
                 turbonop_par::set_threads(n);
+            }
+            s if s.starts_with("--sections=") => {
+                o.sections
+                    .extend(turbonop_fold::sections::parse(&s["--sections=".len()..])?);
             }
             s if s.starts_with('-') => return Err(format!("{s}: unknown option")),
             s => o.paths.push(PathBuf::from(s)),
@@ -124,7 +135,11 @@ struct Times {
     analyze: Duration,
 }
 
-fn analyze_one(path: &Path, times: &mut Times) -> Result<Library, String> {
+fn analyze_one(
+    path: &Path,
+    sections: turbonop_fold::Sections<'_>,
+    times: &mut Times,
+) -> Result<Library, String> {
     let start = Instant::now();
     let map = turbonop_mmap::Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let data: &[u8] = &map;
@@ -147,7 +162,7 @@ fn analyze_one(path: &Path, times: &mut Times) -> Result<Library, String> {
     let members: Vec<(&[u8], &[u8])> = names.iter().map(Vec::as_slice).zip(datas).collect();
     times.open += start.elapsed();
     let start = Instant::now();
-    let lib = analyze::library(&name, data.len() as u64, &members);
+    let lib = analyze::library(&name, data.len() as u64, &members, sections);
     times.analyze += start.elapsed();
     Ok(lib)
 }
@@ -205,14 +220,13 @@ fn print_summary(s: &Summary) {
     println!(
         "COMDATs: {} units, {} names; {} names in more than one member ({} of them strong \
          definitions, never folded); {} names whose copies differ in one environment; \
-         {} units reach internal-linkage symbols; {} names' archive-index definer has side effects",
+         {} units reach internal-linkage symbols",
         c.units,
         c.names,
         c.duplicated_names,
         c.strong_duplicates,
         c.differing_names,
         c.reaching_locals,
-        c.pull_hazards
     );
     println!(
         "  COMDAT bytes: {} ({} of the libraries)",
@@ -264,7 +278,7 @@ fn print_summary(s: &Summary) {
     );
     println!();
     println!(
-        "Conservative default (identical, pull=preserve, locals=keep, precomp=library): saves {} of {} ({})",
+        "compact (identical, pull=preserve, locals=keep, precomp=library): saves {} of {} ({})",
         size(s.saved),
         size(s.size),
         percent(s.saved, s.size)
@@ -281,7 +295,7 @@ fn run(o: &Options) -> Result<(), String> {
     let mut libs = Vec::new();
     let mut total = Summary::default();
     for p in &paths {
-        match analyze_one(p, &mut times) {
+        match analyze_one(p, turbonop_fold::Sections::new(&o.sections), &mut times) {
             Ok(l) => {
                 total.add(&l.summary);
                 libs.push(l);
@@ -380,7 +394,7 @@ fn run_msvc(flavor: msvc::Flavor, args: &[String]) -> ! {
 /// Runs an `ar` personality and exits with its code.
 fn run_unix(flavor: unix::Flavor, argv0: &str, args: &[String]) -> ! {
     use std::io::Write;
-    let env = unix::Env::from_process(args.iter().any(|a| a == "-M"));
+    let env = unix::Env::from_process(true);
     let outcome = unix::run(flavor, argv0, args, &env);
     let _ = std::io::stdout().write_all(&outcome.stdout);
     let _ = std::io::stdout().flush();
@@ -419,6 +433,28 @@ fn main() -> ExitCode {
     let mut argv = std::env::args_os().map(|a| a.to_string_lossy().into_owned());
     let argv0 = argv.next().unwrap_or_default();
     let args: Vec<String> = argv.collect();
+    // A copy of turbolib named for a tool is that tool (GNU's whatever
+    // its argv[0], LLVM's by it, as theirs are).
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
+    match exe.as_deref().and_then(unix::executable) {
+        Some(unix::Executable::Gnu(flavor)) => run_unix(flavor, &argv0, &args),
+        Some(unix::Executable::Llvm) => match unix::llvm_tool(&argv0) {
+            Some(unix::LlvmTool::Ar) => run_unix(unix::Flavor::LlvmAr, &argv0, &args),
+            Some(unix::LlvmTool::Ranlib) => run_unix(unix::Flavor::LlvmRanlib, &argv0, &args),
+            Some(unix::LlvmTool::Lib) => run_msvc(msvc::Flavor::LlvmLib, &args),
+            Some(unix::LlvmTool::Dlltool) => {
+                eprintln!("{argv0}: error: turbolib doesn't stand in for dlltool");
+                std::process::exit(1)
+            }
+            None => {
+                eprintln!("{argv0}: error: not ranlib, ar, lib or dlltool");
+                std::process::exit(1)
+            }
+        },
+        None => {}
+    }
     if let Some(flavor) = personality(&argv0) {
         run_msvc(flavor, &args);
     }

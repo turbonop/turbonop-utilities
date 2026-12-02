@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 turbonop-core.workspace = true
+turbonop-pe-image.workspace = true
 
 [lints]
 workspace = true

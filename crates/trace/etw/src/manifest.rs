@@ -109,8 +109,8 @@ pub enum Size {
 
 /// The `WEVT_TEMPLATE` resource of a PE image, if it has one.
 pub fn wevt_template(image: &[u8]) -> Option<&[u8]> {
-    use turbonop_pe::resources::{ResourceName, ResourceTarget};
-    let pe = turbonop_pe::PeFile::parse(image).ok()?;
+    use turbonop_pe_image::resources::{ResourceName, ResourceTarget};
+    let pe = turbonop_pe_image::ImageFile::parse(image).ok()?;
     let root = pe.resource_root()?;
     let by_type = root.iter().find(|e| {
         matches!(e.name, Some(ResourceName::Name { .. }))

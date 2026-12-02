@@ -5,66 +5,30 @@
 use alloc::{format, string::String, vec::Vec};
 
 use crate::instruction::prefix;
-use crate::{Instruction, Memory, Mnemonic, Mode, Operand, Rounding};
+use crate::{Instruction, Memory, Mnemonic, Mode, Operand, Rounding, Syntax};
 
-/// What a piece of formatted text is, for coloring.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TokenKind {
-    /// A prefix (`lock`, `rep`, ...).
-    Prefix,
-    /// The mnemonic.
-    Mnemonic,
-    /// A register.
-    Register,
-    /// An immediate or displacement.
-    Number,
-    /// An absolute address (branch target or memory address).
-    Address,
-    /// `byte ptr`, `bcst`, ...
-    Keyword,
-    /// `{k1}`, `{z}`, `{rn-sae}`.
-    Decorator,
-    /// Punctuation and spacing.
-    Punctuation,
+use turbonop_isa::{Reference, Resolver, Unresolved};
+pub use turbonop_isa::{TokenKind, TokenSink};
+
+/// What formatting knows besides the instruction: names (through a
+/// [`Resolver`]), whether to write numbers as dumpbin does when it has
+/// symbols (compact, signed displacements and compact addresses), and the
+/// next instruction's address (what branches and RIP-relative operands are
+/// relative to).
+struct Names<'a> {
+    resolver: &'a dyn Resolver,
+    symbolic: bool,
+    next: u64,
 }
 
-/// Receives formatted text.
-pub trait TokenSink {
-    /// Takes the next piece of the text, and what it is.
-    fn token(&mut self, kind: TokenKind, text: &str);
-}
-
-impl TokenSink for String {
-    #[inline]
-    fn token(&mut self, _: TokenKind, text: &str) {
-        self.push_str(text);
-    }
-}
-
-/// Names for addresses, for showing branch targets and memory operands
-/// symbolically (as dumpbin does when it has a PDB).
-pub trait Symbols {
-    /// The name of the symbol that starts exactly at `address`.
-    fn name_at(&self, address: u64) -> Option<&str>;
-
-    /// Whether to use the style dumpbin uses when it has symbols: compact,
-    /// signed displacements and compact addresses.
-    fn symbolic(&self) -> bool {
-        true
-    }
-}
-
-/// No symbols.
-pub struct NoSymbols;
-
-impl Symbols for NoSymbols {
-    #[inline]
-    fn name_at(&self, _: u64) -> Option<&str> {
-        None
-    }
-
-    fn symbolic(&self) -> bool {
-        false
+impl Names<'_> {
+    /// The name of the symbol that starts exactly at `address`, if the
+    /// resolver has one.
+    fn name_at(&self, address: u64) -> Option<String> {
+        let mut name = String::new();
+        self.resolver
+            .resolve(Reference::Address(address), &mut name)
+            .then_some(name)
     }
 }
 
@@ -262,7 +226,7 @@ fn write_mnemonic(inst: &Instruction, s: &mut impl Text) {
             s.push_str(name);
             // `aam`/`aad` with a base other than 10 are `aamb`/`aadb`.
             if matches!(inst.mnemonic(), Mnemonic::Aam | Mnemonic::Aad)
-                && matches!(inst.operands().first(), Some(Operand::Imm(i)) if i.value != 10)
+                && matches!(inst.operands().first(), Some(Operand::Immediate(i)) if i.value != 10)
             {
                 s.push('b');
             }
@@ -270,13 +234,36 @@ fn write_mnemonic(inst: &Instruction, s: &mut impl Text) {
     }
 }
 
-/// Formats an instruction: mnemonic, padding, and operands.
-pub fn format(inst: &Instruction, out: &mut dyn TokenSink) {
-    format_with(inst, out, &NoSymbols);
+/// Formats an instruction (at `address`): mnemonic, padding, and operands.
+pub fn format(inst: &Instruction, address: u64) -> String {
+    let mut s = String::with_capacity(48);
+    format_tokens(inst, address, Syntax::Microsoft, &Unresolved, &mut s);
+    s
 }
 
-/// Formats an instruction, naming addresses through `symbols`.
-pub fn format_with(inst: &Instruction, out: &mut dyn TokenSink, symbols: &dyn Symbols) {
+/// Formats an instruction (at `address`) as dumpbin does with symbols,
+/// naming addresses through `names`.
+pub fn format_with(inst: &Instruction, address: u64, names: &dyn Resolver) -> String {
+    let mut s = String::with_capacity(48);
+    format_tokens(inst, address, Syntax::MicrosoftWithSymbols, names, &mut s);
+    s
+}
+
+/// Formats an instruction (at `address`) in `syntax`, token by token into
+/// `out`, naming addresses through `names`.
+pub fn format_tokens(
+    inst: &Instruction,
+    address: u64,
+    syntax: Syntax,
+    names: &dyn Resolver,
+    out: &mut dyn TokenSink,
+) {
+    let names = Names {
+        resolver: names,
+        symbolic: syntax == Syntax::MicrosoftWithSymbols,
+        next: inst.next_address(address),
+    };
+    let names = &names;
     let mut buf = Buf::new();
     write_mnemonic(inst, &mut buf);
     let long;
@@ -305,7 +292,7 @@ pub fn format_with(inst: &Instruction, out: &mut dyn TokenSink, symbols: &dyn Sy
         if i > 0 {
             out.token(TokenKind::Punctuation, ",");
         }
-        operand(inst, op, out, symbols);
+        operand(inst, op, out, names);
         if i == 0 && inst.mask().is_some() {
             const MASKS: [&str; 8] = [
                 "{k0}", "{k1}", "{k2}", "{k3}", "{k4}", "{k5}", "{k6}", "{k7}",
@@ -333,13 +320,6 @@ pub fn format_with(inst: &Instruction, out: &mut dyn TokenSink, symbols: &dyn Sy
     }
 }
 
-/// Formats an instruction into a string.
-pub fn to_string(inst: &Instruction) -> String {
-    let mut s = String::with_capacity(48);
-    format(inst, &mut s);
-    s
-}
-
 /// APX CCMP/CTEST's default flags value: `{dfv=of,cf}`.
 fn default_flags(dfv: u8) -> String {
     let names: Vec<&str> = [(8, "of"), (4, "sf"), (2, "zf"), (1, "cf")]
@@ -354,38 +334,45 @@ fn visible_operands(inst: &Instruction) -> &[Operand] {
     let ops = inst.operands();
     // `aam`/`aad` with the default base of 10 omit it.
     if matches!(inst.mnemonic(), Mnemonic::Aam | Mnemonic::Aad)
-        && matches!(ops.first(), Some(Operand::Imm(i)) if i.value == 10)
+        && matches!(ops.first(), Some(Operand::Immediate(i)) if i.value == 10)
     {
         return &[];
     }
     ops
 }
 
-fn operand(inst: &Instruction, op: &Operand, out: &mut dyn TokenSink, symbols: &dyn Symbols) {
+fn operand(inst: &Instruction, op: &Operand, out: &mut dyn TokenSink, names: &Names<'_>) {
     match op {
         Operand::None => {}
-        Operand::Reg(r) => out.token(TokenKind::Register, r.name()),
-        Operand::Imm(i) => {
+        Operand::Register(r) => out.token(TokenKind::Register, r.name()),
+        Operand::Immediate(i) => {
             // A 32-bit immediate that is a symbol's address.
-            let name = (symbols.symbolic() && i.size == 4)
-                .then(|| symbols.name_at(i.value))
+            let name = (names.symbolic && i.size == 4)
+                .then(|| names.name_at(i.value))
                 .flatten();
             match name {
                 Some(name) => {
                     out.token(TokenKind::Keyword, "offset ");
-                    out.token(TokenKind::Address, name);
+                    out.token(TokenKind::Name, &name);
                 }
                 None => number(out, TokenKind::Number, i.value),
             }
         }
-        Operand::Rel(target) => match symbols.name_at(*target) {
-            Some(name) => out.token(TokenKind::Address, name),
-            None => {
-                let mut b = Buf::new();
-                push_address(&mut b, inst.mode(), *target);
-                out.token(TokenKind::Address, b.as_str());
+        Operand::Relative(_) | Operand::Absolute(_) => {
+            let target = match op {
+                Operand::Relative(r) => r.target(names.next),
+                Operand::Absolute(a) => *a,
+                _ => unreachable!(),
+            };
+            match names.name_at(target) {
+                Some(name) => out.token(TokenKind::Name, &name),
+                None => {
+                    let mut b = Buf::new();
+                    push_address(&mut b, inst.mode(), target);
+                    out.token(TokenKind::Address, b.as_str());
+                }
             }
-        },
+        }
         Operand::Far {
             segment,
             offset,
@@ -397,7 +384,7 @@ fn operand(inst: &Instruction, op: &Operand, out: &mut dyn TokenSink, symbols: &
             b.hex(u64::from(*offset), if *offset_size == 2 { 4 } else { 8 });
             out.token(TokenKind::Address, b.as_str());
         }
-        Operand::Mem(m) => memory(inst, m, out, symbols),
+        Operand::Memory(m) => memory(inst, m, out, names),
     }
 }
 
@@ -430,8 +417,8 @@ fn scale(out: &mut dyn TokenSink, scale: u8) {
     out.token(TokenKind::Number, b.as_str());
 }
 
-fn memory(inst: &Instruction, m: &Memory, out: &mut dyn TokenSink, symbols: &dyn Symbols) {
-    if m.size != crate::MemSize::None {
+fn memory(inst: &Instruction, m: &Memory, out: &mut dyn TokenSink, names: &Names<'_>) {
+    if m.size != crate::MemorySize::None {
         out.token(TokenKind::Keyword, m.size.name());
         out.token(
             TokenKind::Keyword,
@@ -446,27 +433,27 @@ fn memory(inst: &Instruction, m: &Memory, out: &mut dyn TokenSink, symbols: &dyn
     };
     // A named target replaces the address (and the implied `ds:`).
     let target = if m.is_rip_relative() {
-        Some(inst.next_address().wrapping_add(m.disp as u64) & mask)
+        Some(names.next.wrapping_add(m.displacement as u64) & mask)
     } else if absolute && m.segment.is_none() {
-        Some(m.disp as u64 & mask)
+        Some(m.displacement as u64 & mask)
     } else {
         None
     };
-    if let Some(name) = target.and_then(|t| symbols.name_at(t)) {
+    if let Some(name) = target.and_then(|t| names.name_at(t)) {
         out.token(TokenKind::Punctuation, "[");
-        out.token(TokenKind::Address, name);
+        out.token(TokenKind::Name, &name);
         out.token(TokenKind::Punctuation, "]");
         return;
     }
     // A table indexed by a register: `name[index*scale]`.
     if m.base.is_none()
         && m.segment.is_none()
-        && m.disp_size == 4
+        && m.displacement_size == 4
         && let Some(index) = m.index
     {
-        let disp = m.disp as u64 & mask;
-        if let Some(name) = symbols.symbolic().then(|| symbols.name_at(disp)).flatten() {
-            out.token(TokenKind::Address, name);
+        let disp = m.displacement as u64 & mask;
+        if let Some(name) = names.symbolic.then(|| names.name_at(disp)).flatten() {
+            out.token(TokenKind::Name, &name);
             out.token(TokenKind::Punctuation, "[");
             out.token(TokenKind::Register, index.name());
             if m.scale > 1 {
@@ -486,16 +473,16 @@ fn memory(inst: &Instruction, m: &Memory, out: &mut dyn TokenSink, symbols: &dyn
     }
     out.token(TokenKind::Punctuation, "[");
     let width = usize::from(m.address_size) * 2;
-    let symbolic = symbols.symbolic();
+    let symbolic = names.symbolic;
     if m.is_rip_relative() {
-        let target = inst.next_address().wrapping_add(m.disp as u64) & mask;
+        let target = names.next.wrapping_add(m.displacement as u64) & mask;
         if symbolic {
             number(out, TokenKind::Address, target);
         } else {
             hex_h(out, TokenKind::Address, target, width);
         }
     } else if absolute {
-        let value = m.disp as u64 & mask;
+        let value = m.displacement as u64 & mask;
         if symbolic && !m.moffs {
             number(out, TokenKind::Address, value);
         } else {
@@ -516,32 +503,32 @@ fn memory(inst: &Instruction, m: &Memory, out: &mut dyn TokenSink, symbols: &dyn
                 scale(out, m.scale);
             }
         }
-        match m.disp_size {
+        match m.displacement_size {
             0 => {}
             1 => {
-                if m.disp < 0 {
+                if m.displacement < 0 {
                     out.token(TokenKind::Punctuation, "-");
-                    number(out, TokenKind::Number, m.disp.unsigned_abs());
-                } else if m.disp > 0 || m.address_size == 2 {
+                    number(out, TokenKind::Number, m.displacement.unsigned_abs());
+                } else if m.displacement > 0 || m.address_size == 2 {
                     // With 16-bit addressing a zero disp8 is still shown.
                     out.token(TokenKind::Punctuation, "+");
-                    number(out, TokenKind::Number, m.disp as u64);
+                    number(out, TokenKind::Number, m.displacement as u64);
                 }
             }
             _ if symbolic => {
                 // Signed and compact, like MASM; zero is left out.
-                if m.disp == 0 {
-                } else if m.disp < 0 {
+                if m.displacement == 0 {
+                } else if m.displacement < 0 {
                     out.token(TokenKind::Punctuation, "-");
-                    number(out, TokenKind::Number, m.disp.unsigned_abs());
+                    number(out, TokenKind::Number, m.displacement.unsigned_abs());
                 } else {
                     out.token(TokenKind::Punctuation, "+");
-                    number(out, TokenKind::Number, m.disp as u64);
+                    number(out, TokenKind::Number, m.displacement as u64);
                 }
             }
             _ => {
                 out.token(TokenKind::Punctuation, "+");
-                hex_h(out, TokenKind::Number, m.disp as u64 & mask, width);
+                hex_h(out, TokenKind::Number, m.displacement as u64 & mask, width);
             }
         }
     }
@@ -552,16 +539,35 @@ fn memory(inst: &Instruction, m: &Memory, out: &mut dyn TokenSink, symbols: &dyn
 /// and the instruction (or nothing, for an undecodable byte), followed by
 /// continuation lines for the remaining bytes. Lines end with `\n`.
 pub fn listing(mode: Mode, address: u64, bytes: &[u8], inst: Option<&Instruction>) -> String {
-    listing_with(mode, address, bytes, inst, &NoSymbols)
+    listing_in(mode, address, bytes, inst, Syntax::Microsoft, &Unresolved)
 }
 
-/// Like [`listing`], naming addresses through `symbols`.
+/// Like [`listing`], as dumpbin does with symbols, naming addresses
+/// through `names`.
 pub fn listing_with(
     mode: Mode,
     address: u64,
     bytes: &[u8],
     inst: Option<&Instruction>,
-    symbols: &dyn Symbols,
+    names: &dyn Resolver,
+) -> String {
+    listing_in(
+        mode,
+        address,
+        bytes,
+        inst,
+        Syntax::MicrosoftWithSymbols,
+        names,
+    )
+}
+
+fn listing_in(
+    mode: Mode,
+    address: u64,
+    bytes: &[u8],
+    inst: Option<&Instruction>,
+    syntax: Syntax,
+    names: &dyn Resolver,
 ) -> String {
     let mut addr = Buf::new();
     push_address(&mut addr, mode, address);
@@ -588,7 +594,7 @@ pub fn listing_with(
     let used = out.len() - start;
     out.extend(core::iter::repeat_n(' ', 19usize.saturating_sub(used)));
     if let Some(i) = inst {
-        format_with(i, &mut out, symbols);
+        format_tokens(i, address, syntax, names, &mut out);
     }
     let trimmed = out.trim_end().len();
     out.truncate(trimmed);

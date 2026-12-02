@@ -218,6 +218,3 @@ pub fn directives(text: &[u8]) -> Vec<Arg> {
         .map(|w| Arg::parse(w))
         .collect()
 }
-
-#[cfg(test)]
-mod tests;

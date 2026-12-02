@@ -28,8 +28,8 @@
 use std::path::{Path, PathBuf};
 
 use turbonop_archive::Archive;
+use turbonop_coff_object::import_object::{ImportObject, ImportType};
 use turbonop_hash::{Map, Set};
-use turbonop_pe::import_object::{ImportObject, ImportType};
 
 use crate::config::{Config, NoDefaultLib};
 use crate::object::{Object, Selection, SymbolKind};
@@ -271,7 +271,7 @@ pub fn identify(data: &[u8]) -> InputKind {
         InputKind::Library
     } else if ImportObject::is_import_object(data) {
         InputKind::Import
-    } else if turbonop_pe::ltcg::LtcgObject::is_ltcg(data) {
+    } else if turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data) {
         InputKind::Ltcg
     } else if data.len() >= 32 && data[..8] == [0, 0, 0, 0, 0x20, 0, 0, 0] {
         InputKind::Resources
@@ -1134,23 +1134,46 @@ impl Linker {
             }
         }
         let alternates = self.config.alternate_names.clone();
-        for (from, to) in alternates {
-            let Some(&g) = self.names.get(from.as_bytes()) else {
-                continue;
-            };
-            let global = &self.globals[g as usize];
-            if global.def != Def::Undefined || global.referenced_by == NONE || from == to {
-                continue;
+        loop {
+            // Each undefined name an /ALTERNATENAME names (the first that
+            // names it), logged in the directives' order, as link.exe logs
+            // them.
+            let mut taken: Vec<(u32, &str)> = Vec::new();
+            let mut seen: Set<u32> = Set::default();
+            for (from, to) in &alternates {
+                let Some(&g) = self.names.get(from.as_bytes()) else {
+                    continue;
+                };
+                let global = &self.globals[g as usize];
+                if global.def != Def::Undefined
+                    || global.referenced_by == NONE
+                    || from == to
+                    || !seen.insert(g)
+                {
+                    continue;
+                }
+                if self.config.verbose {
+                    self.log
+                        .push(format!("    {from} -> {to} (/ALTERNATENAME)"));
+                }
+                taken.push((g, to));
             }
-            let by = global.referenced_by;
-            if self.config.verbose {
-                self.log
-                    .push(format!("    {from} -> {to} (/ALTERNATENAME)"));
+            if taken.is_empty() {
+                break;
             }
-            let t = self.intern(Box::leak(to.into_bytes().into_boxed_slice()));
-            self.globals[g as usize].def = Def::Alias(t);
-            if self.globals[t as usize].referenced_by == NONE {
-                self.globals[t as usize].referenced_by = by;
+            // The targets join the symbols in the order of the names they
+            // stand for, not the directives': link.exe searches the
+            // libraries for them in that order. (C++/WinRT names its
+            // imports `WINRT_IMPL_X=X` in every object, all in one order,
+            // and each object refers to some of them.)
+            taken.sort_by_key(|&(g, _)| g);
+            for (g, to) in taken {
+                let by = self.globals[g as usize].referenced_by;
+                let t = self.intern(Box::leak(to.as_bytes().to_vec().into_boxed_slice()));
+                self.globals[g as usize].def = Def::Alias(t);
+                if self.globals[t as usize].referenced_by == NONE {
+                    self.globals[t as usize].referenced_by = by;
+                }
             }
             changed = true;
         }

@@ -17,9 +17,24 @@ which `hexcavator licenses` prints; a test keeps it current.
   same text in each other crate with LLVM-derived parts:
   [`crates/isa/arm64`](crates/isa/arm64/LICENSE-LLVM),
   [`crates/isa/x86`](crates/isa/x86/LICENSE-LLVM),
+  [`crates/isa/riscv`](crates/isa/riscv/LICENSE-LLVM),
+  [`crates/isa/loongarch`](crates/isa/loongarch/LICENSE-LLVM),
+  [`crates/isa/powerpc`](crates/isa/powerpc/LICENSE-LLVM),
+  [`crates/isa/mips`](crates/isa/mips/LICENSE-LLVM),
   [`crates/debug/unwind`](crates/debug/unwind/LICENSE-LLVM),
   [`crates/symbols/dwarf`](crates/symbols/dwarf/LICENSE-LLVM),
-  [`crates/formats/elf`](crates/formats/elf/LICENSE-LLVM), and
+  [`crates/formats/coff`](crates/formats/coff/LICENSE-LLVM),
+  [`crates/formats/elf`](crates/formats/elf/LICENSE-LLVM),
+  [`crates/formats/elf-object`](crates/formats/elf-object/LICENSE-LLVM),
+  [`crates/formats/coff-object`](crates/formats/coff-object/LICENSE-LLVM),
+  [`crates/formats/macho`](crates/formats/macho/LICENSE-LLVM),
+  [`crates/formats/macho-image`](crates/formats/macho-image/LICENSE-LLVM),
+  [`crates/formats/macho-object`](crates/formats/macho-object/LICENSE-LLVM),
+  [`crates/formats/bitcode`](crates/formats/bitcode/LICENSE-LLVM),
+  [`crates/isa/llvm-ir`](crates/isa/llvm-ir/LICENSE-LLVM),
+  [`crates/formats/moduledef`](crates/formats/moduledef/LICENSE-LLVM),
+  [`crates/formats/archive`](crates/formats/archive/LICENSE-LLVM),
+  [`apps/turbolib`](apps/turbolib/LICENSE-LLVM), and
   [`apps/hexcavator`](apps/hexcavator/LICENSE-LLVM))
 - Product code: the Itanium C++ demangler (`crates/symbols/demangle/src/itanium`)
   and the Rust demangler (`crates/symbols/demangle/src/rust/`) follow the grammar
@@ -41,20 +56,62 @@ which `hexcavator licenses` prints; a test keeps it current.
   `Dwarf.def` and `Dwarf.h` (by `tools/dwarf/names.py`), and `hexcavator dwarf`'s
   type names (`apps/hexcavator/src/dwarfdump/types.rs`) port the rules of
   LLVM's `DWARFTypePrinter.h`. The ELF constants' names
-  (`crates/formats/elf/src/spelling.rs`) are generated from LLVM's
-  `BinaryFormat/ELF.h`, `ELF.def`, `DynamicTags.def`, and `ELFRelocs/*.def`
-  (by `tools/elf/names.py`), and `hexcavator dump`'s ELF, Mach-O, and WebAssembly
+  (`crates/formats/elf/src/spelling.rs`) and each machine's relocation
+  types (`crates/formats/elf/src/relocation/types.rs`) are generated from
+  LLVM's `BinaryFormat/ELF.h`, `ELF.def`, `DynamicTags.def`, and
+  `ELFRelocs/*.def` (by `tools/elf/names.py`); each CPU's Mach-O
+  relocation types (`crates/formats/macho/src/relocation/types.rs`) are
+  generated from LLVM's `BinaryFormat/MachO.h` (by `tools/macho/names.py`,
+  which checks the crate's other definitions against `MachO.h` and
+  `MachO.def`), with their names as `MachOObjectFile.cpp`'s
+  `getRelocationTypeName` gives them, and the Mach-O definitions' names
+  are `MachODumper.cpp`'s (`crates/formats/macho`); and `hexcavator dump`'s ELF, Mach-O, and WebAssembly
   output (`apps/hexcavator/src/dump/readobj`) follows llvm-readobj's
   (`ELFDumper.cpp`, `MachODumper.cpp`, `WasmDumper.cpp`). The x86 tables'
   AMD AVX512_BMM lines (`crates/isa/x86/tables/05-evex.txt`) come from
-  LLVM's `X86InstrAVX512.td`. Under the LLVM Exceptions, binaries need not
+  LLVM's `X86InstrAVX512.td`. The RISC-V, LoongArch, PowerPC, and MIPS
+  decoders' tables (`crates/isa/{riscv,loongarch,powerpc,mips}/src/generated`)
+  are generated from those targets' TableGen records (`llvm-tblgen
+  --dump-json`, and `-gen-instr-info`'s MCInstrDesc flags and implicit
+  registers) by `tools/tablegen/tablegen.py` and each target's
+  `tools/<target>/extract.py`; each file's header names the LLVM version it
+  was made from. Their decoders and formatters follow those targets'
+  disassemblers and instruction printers (`*Disassembler.cpp`,
+  `*InstPrinter.cpp`). The object formats follow LLVM where they write
+  or decode as LLVM does: COFF's and Mach-O's fresh string tables are
+  `StringTableBuilder`'s order (`crates/formats/coff-object`,
+  `crates/formats/macho-object`), and Mach-O's fresh layout and x86-64
+  relocations `MachObjectWriter.cpp`'s and `X86MachObjectWriter.cpp`'s;
+  ELF's CREL codec follows `decodeCrel` and `encodeCrel`
+  (`crates/formats/elf-object`), and which ELF symbols are format-specific
+  `ELFObjectFile.h`'s `getSymbolFlags` (`crates/formats/elf`); Mach-O's library short names follow
+  `guessLibraryShortName` (`crates/formats/macho-image`); the bitcode
+  container's reader and writer follow `BitstreamReader.cpp` and
+  `BitstreamWriter.h`, its symbol table `IRSymtab.cpp`, and its record
+  tables are generated from LLVM's headers by `tools/bitcode/tables.py`
+  (`crates/formats/bitcode`), and the IR's reader follows
+  `BitcodeReader.cpp`, `MetadataLoader.cpp`, and `AsmWriter.cpp`'s names
+  (`crates/isa/llvm-ir`); `.def` files and
+  import libraries port `COFFModuleDefinition.cpp` and `COFFImportFile.cpp`
+  (`crates/formats/moduledef`), and ARM64EC's names `Mangler.cpp`'s
+  manglings (`crates/formats/coff`);
+  `llvm-ar`'s archives follow `ArchiveWriter.cpp`
+  (`crates/formats/archive`), and turbolib's `llvm-ar` and `llvm-ranlib`
+  personalities follow `llvm-ar.cpp`, `CommandLine.cpp`'s response files,
+  and `Archive.cpp`, and its `ar` and `ranlib` personalities word their
+  messages as `llvm-ar.cpp` does (`apps/turbolib/src/unix`). Each crate's
+  `Provenance` section names the files and the LLVM version (LLVM 24,
+  llvm-project `c74b358f44c3`). Under the LLVM Exceptions, binaries need not
   reproduce the notice; `hexcavator licenses` prints it anyway.
 - Test data: `crates/symbols/demangle/tests/data/itanium-cases.inc` is libc++abi's
   `DemangleTestCases.inc`, unmodified. `crates/symbols/demangle/tests/data/rust-v0.txt`
   pairs Rust symbol names with `llvm-cxxfilt`'s demanglings of them.
   `crates/isa/arm64/tests/data/access.txt` is `llvm-mc`'s disassembly of
   sample words, with each one's registers read and written
-  (`tools/arm64/access_golden.py`).
+  (`tools/arm64/access_golden.py`). The RISC-V, LoongArch, PowerPC, and MIPS
+  decoders' golden files (`crates/isa/*/tests/data/golden*.txt`) are
+  `llvm-objdump`'s text for encodings of each instruction (each target's
+  `tools/<target>/oracle.py`).
 - LLVM tools (`llvm-readobj`, `llvm-objdump`, `llvm-dwarfdump`, `llvm-nm`,
   `llvm-cxxfilt`, `dsymutil`, `llvm-lipo`, `clang`, `lld`) build test inputs
   and produce the expected outputs in `testdata`; none of their code is
@@ -150,3 +207,15 @@ which `hexcavator licenses` prints; a test keeps it current.
   contains none of SizeBench's code. The descriptions of COFF groups in
   `crates/analysis/size/src/describe.rs` began from SizeBench's (corrected
   and extended): `crates/analysis/size/LICENSE-SIZEBENCH`.
+
+## windows-rs
+
+- Source: <https://github.com/microsoft/windows-rs>
+- License: MIT, Copyright (c) Microsoft Corporation
+  ([`testdata/turbolib/winrt/LICENSE-windows-rs`](testdata/turbolib/winrt/LICENSE-windows-rs))
+- Test data: `testdata/turbolib/winrt/winrt.lib` holds objects compiled
+  from its C++/WinRT interop tests (`crates/tests/interop`: two fixtures'
+  `client.cpp`, the harness's `main.cpp` and `check.h`) and the headers
+  its `cppwinrt` generated for them. `tools/turbolib/winrt/run.py` builds
+  them from a separate checkout; none of windows-rs's sources are in this
+  repository.

@@ -5,17 +5,20 @@
 
 use std::fmt::Write;
 
+use turbonop_core::u32_be_at;
+
 /// The requirements of a requirements set blob (`0xfade0c01`), each as
 /// `kind => expression`.
 pub fn decode_set(blob: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
-    let count = be32(blob, 8).unwrap_or(0) as usize;
+    let count = u32_be_at(blob, 8).unwrap_or(0) as usize;
     for i in 0..count.min(16) {
-        let (Some(kind), Some(at)) = (be32(blob, 12 + i * 8), be32(blob, 16 + i * 8)) else {
+        let (Some(kind), Some(at)) = (u32_be_at(blob, 12 + i * 8), u32_be_at(blob, 16 + i * 8))
+        else {
             break;
         };
         let at = at as usize;
-        let Some(len) = be32(blob, at + 4) else {
+        let Some(len) = u32_be_at(blob, at + 4) else {
             continue;
         };
         let Some(req) = blob.get(at..at.saturating_add(len as usize)) else {
@@ -37,7 +40,7 @@ pub fn decode_set(blob: &[u8]) -> Vec<String> {
 
 /// One requirement blob (`0xfade0c00`): its expression.
 pub fn decode(req: &[u8]) -> Option<String> {
-    if be32(req, 0)? != 0xFADE_0C00 || be32(req, 8)? != 1 {
+    if u32_be_at(req, 0)? != 0xFADE_0C00 || u32_be_at(req, 8)? != 1 {
         return None;
     }
     let mut r = Reader {
@@ -48,12 +51,6 @@ pub fn decode(req: &[u8]) -> Option<String> {
     let mut out = String::new();
     r.expr(&mut out, 0, 0)?;
     Some(out)
-}
-
-fn be32(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(
-        d.get(at..at.checked_add(4)?)?.try_into().ok()?,
-    ))
 }
 
 struct Reader<'a> {
@@ -69,7 +66,7 @@ const AND: u8 = 2;
 
 impl Reader<'_> {
     fn u32(&mut self) -> Option<u32> {
-        let v = be32(self.data, self.at)?;
+        let v = u32_be_at(self.data, self.at)?;
         self.at += 4;
         Some(v)
     }

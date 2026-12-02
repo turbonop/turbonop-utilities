@@ -46,8 +46,12 @@
 use turbonop_archive::{Archive, MemberKind};
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_demangle::itanium::Demangler;
-use turbonop_elf::consts::*;
-use turbonop_elf::{ElfFile, Section};
+use turbonop_elf::{Elf, Section};
+use turbonop_elf::{
+    FileType, Machine, SectionType, SegmentType, SymbolType, section_flags, section_index,
+    segment_flags,
+};
+use turbonop_elf_image::ImageFile;
 
 use crate::rangemap::{DualMap, Label, Labels};
 use crate::sources::{Maps, Source, UNMAPPED};
@@ -62,19 +66,20 @@ pub const AR_NON_ELF: &str = "[AR Non-ELF Member File]";
 /// Whether `data` is an ELF file, or an archive whose first member file
 /// is one.
 pub fn is_elf_input(data: &[u8]) -> bool {
-    if ElfFile::is_elf(data) {
+    if Elf::is_elf(data) {
         return true;
     }
     Archive::is_archive(data)
         && Archive::parse(data)
             .ok()
             .and_then(|ar| ar.files().next())
-            .is_some_and(|m| ElfFile::is_elf(m.data))
+            .is_some_and(|m| Elf::is_elf(m.data))
 }
 
 /// One ELF file of the input: the whole input, or an archive member.
 struct Unit<'d> {
-    elf: ElfFile<'d>,
+    /// It as an image (its segments read), or, if it is an object, its ELF.
+    file: core::result::Result<ImageFile<'d>, Elf<'d>>,
     /// Where its data starts in the input.
     offset: u64,
     /// Its member name (the input's name outside an archive).
@@ -84,11 +89,24 @@ struct Unit<'d> {
     index_base: u64,
 }
 
-impl Unit<'_> {
+impl<'d> Unit<'d> {
+    /// What it shares with every ELF file.
+    fn elf(&self) -> &Elf<'d> {
+        match &self.file {
+            Ok(image) => image.elf(),
+            Err(object) => object,
+        }
+    }
+
+    /// What it has as an image (its segments), unless it is an object.
+    fn image(&self) -> Option<&ImageFile<'d>> {
+        self.file.as_ref().ok()
+    }
+
     /// `[offset, offset + size)` of the unit's data, clamped to it, as
     /// input file offsets.
     fn file_range(&self, offset: u64, size: u64) -> (u64, u64) {
-        let len = self.elf.data().len() as u64;
+        let len = self.elf().data().len() as u64;
         let start = offset.min(len);
         let end = start + size.min(len - start);
         (self.offset + start, self.offset + end)
@@ -111,7 +129,11 @@ fn to_vm(addr: u64, section: u64, object: bool) -> Option<u64> {
 
 fn flags_label(flags: u64) -> String {
     let mut s = String::from("Section [");
-    for (bit, c) in [(SHF_ALLOC, 'A'), (SHF_WRITE, 'W'), (SHF_EXECINSTR, 'X')] {
+    for (bit, c) in [
+        (section_flags::ALLOC, 'A'),
+        (section_flags::WRITE, 'W'),
+        (section_flags::EXECINSTR, 'X'),
+    ] {
         if flags & bit != 0 {
             s.push(c);
         }
@@ -122,7 +144,11 @@ fn flags_label(flags: u64) -> String {
 
 fn segment_label(index: usize, flags: u32, escaped: bool) -> String {
     let mut s = format!("LOAD #{index} [");
-    for (bit, c) in [(PF_R, 'R'), (PF_W, 'W'), (PF_X, 'X')] {
+    for (bit, c) in [
+        (segment_flags::R, 'R'),
+        (segment_flags::W, 'W'),
+        (segment_flags::X, 'X'),
+    ] {
         if flags & bit != 0 {
             s.push(c);
         }
@@ -166,9 +192,12 @@ const MAX_MINI_DEBUG: u64 = 1 << 28;
 /// An ELF image's MiniDebugInfo: the ELF file (a symbol table) its
 /// `.gnu_debugdata` section holds, xz-compressed, decompressed.
 pub fn mini_debug_info(data: &[u8]) -> Option<Vec<u8>> {
-    let elf = ElfFile::parse(data).ok()?;
-    let sec = elf.sections().find(|s| s.name == b".gnu_debugdata")?;
-    turbonop_debuginfo::decompress::xz(elf.section_data(&sec), MAX_MINI_DEBUG)
+    let elf = Elf::parse(data).ok()?;
+    let sec = elf
+        .sections()
+        .iter()
+        .find(|s| s.name == b".gnu_debugdata")?;
+    turbonop_debuginfo::decompress::xz(elf.section_data(sec), MAX_MINI_DEBUG)
 }
 
 struct Builder<'d> {
@@ -190,7 +219,7 @@ impl Builder<'_> {
 
     fn sections_into(&mut self, map: &mut DualMap, by: SectionsBy) {
         for u in &self.units {
-            for s in u.elf.sections().skip(1) {
+            for s in u.elf().sections().iter().skip(1) {
                 if s.name.is_empty() {
                     continue;
                 }
@@ -202,7 +231,7 @@ impl Builder<'_> {
                 };
                 let l = self.labels.intern(&name);
                 let vm_size = if s.is_alloc() { s.size } else { 0 };
-                let (fs, fe) = u.section_file(&s);
+                let (fs, fe) = u.section_file(s);
                 let Some(vm) = to_vm(s.addr, u.index_base + s.index as u64, self.object) else {
                     continue;
                 };
@@ -213,7 +242,12 @@ impl Builder<'_> {
 
     fn segments_into(&mut self, map: &mut DualMap, escaped: bool) {
         for u in &self.units {
-            for p in u.elf.segments().filter(|p| p.kind == PT_LOAD) {
+            for p in u
+                .image()
+                .iter()
+                .flat_map(|i| i.segments())
+                .filter(|p| p.kind == SegmentType::LOAD)
+            {
                 let l = self
                     .labels
                     .intern(&segment_label(p.index, p.flags, escaped));
@@ -222,7 +256,12 @@ impl Builder<'_> {
             }
         }
         for u in &self.units {
-            for p in u.elf.segments().filter(|p| p.kind == PT_TLS) {
+            for p in u
+                .image()
+                .iter()
+                .flat_map(|i| i.segments())
+                .filter(|p| p.kind == SegmentType::TLS)
+            {
                 let l = self.labels.intern("TLS");
                 let (fs, fe) = u.file_range(p.offset, p.filesz);
                 map.add_range(p.vaddr, p.memsz.min(u64::MAX - p.vaddr), fs, fe - fs, l);
@@ -232,9 +271,9 @@ impl Builder<'_> {
 
     fn headers_into(&mut self, map: &mut DualMap, base: Option<&DualMap>) {
         for u in &self.units {
-            let (hs, hn) = u.elf.header_range();
-            let (ss, sn) = u.elf.section_headers_range();
-            let (ps, pn) = u.elf.program_headers_range();
+            let (hs, hn) = u.elf().header_range();
+            let (ss, sn) = u.elf().section_headers_range();
+            let (ps, pn) = u.elf().program_headers_range();
             for (at, size, name) in [
                 (hs, hn, ELF_HEADER),
                 (ss, sn, ELF_SECTION_HEADERS),
@@ -269,29 +308,29 @@ impl Builder<'_> {
         for u in &self.units {
             // (x86's references are absolute addresses, which the
             // relocations say better.)
-            let arch = turbonop_elf::arch(u.elf.header().machine, u.elf.class());
+            let arch = u.elf().header().machine.arch(u.elf().class());
             if !matches!(arch, crate::disasm::Arch::X64 | crate::disasm::Arch::Arm64) {
                 continue;
             }
-            let sections: Vec<Section<'_>> = u.elf.sections().collect();
+            let sections = u.elf().sections();
             let loaded: Vec<(u64, u64)> = sections
                 .iter()
                 .filter(|s| s.is_alloc())
                 .map(|s| (s.addr, s.addr.saturating_add(s.size)))
                 .collect();
             refs.clear();
-            for table in sections.iter().filter(|s| s.kind == SHT_SYMTAB) {
-                for sym in u.elf.symbols(table) {
-                    if sym.kind != STT_FUNC || sym.size == 0 {
+            for table in sections.iter().filter(|s| s.kind == SectionType::SYMTAB) {
+                for sym in u.elf().symbols_in(table) {
+                    if sym.kind != SymbolType::FUNC || sym.size == 0 {
                         continue;
                     }
                     let Some(s) = sections.get(sym.shndx as usize) else {
                         continue;
                     };
-                    if !s.is_alloc() || s.kind == SHT_NOBITS || sym.value < s.addr {
+                    if !s.is_alloc() || s.kind == SectionType::NOBITS || sym.value < s.addr {
                         continue;
                     }
-                    let data = u.elf.section_data(s);
+                    let data = u.elf().section_data(s);
                     let Ok(start) = usize::try_from(sym.value - s.addr) else {
                         continue;
                     };
@@ -314,7 +353,7 @@ impl Builder<'_> {
         map: &mut DualMap,
         base: &DualMap,
         source: Source,
-        debug: Option<&ElfFile<'_>>,
+        debug: Option<&Elf<'_>>,
     ) {
         let mut demangler = Demangler::new();
         let mut buf = String::new();
@@ -322,12 +361,12 @@ impl Builder<'_> {
         // symbol table bloaty reads (a stripped image has none): its
         // symbols' addresses are the image's.
         if let Some(d) = debug.filter(|_| !self.object) {
-            let sections: Vec<Section<'_>> = d.sections().collect();
-            for table in sections.iter().filter(|s| s.kind == SHT_SYMTAB) {
-                for sym in d.symbols(table).iter().skip(1) {
-                    if sym.kind == STT_SECTION
-                        || sym.shndx == u32::from(SHN_UNDEF)
-                        || sym.shndx >= u32::from(SHN_LORESERVE)
+            let sections = d.sections();
+            for table in sections.iter().filter(|s| s.kind == SectionType::SYMTAB) {
+                for sym in d.symbols_in(table).iter().skip(1) {
+                    if sym.kind == SymbolType::SECTION
+                        || sym.shndx == section_index::UNDEF
+                        || sym.shndx >= section_index::LORESERVE
                         || sym.size == 0
                         || !sections
                             .get(sym.shndx as usize)
@@ -343,16 +382,18 @@ impl Builder<'_> {
             return;
         }
         for u in &self.units {
-            let sections: Vec<Section<'_>> = u.elf.sections().collect();
-            for table in sections.iter().filter(|s| s.kind == SHT_SYMTAB) {
-                for sym in u.elf.symbols(table).iter().skip(1) {
-                    if sym.kind == STT_SECTION || sym.shndx == u32::from(SHN_UNDEF) || sym.size == 0
+            let sections = u.elf().sections();
+            for table in sections.iter().filter(|s| s.kind == SectionType::SYMTAB) {
+                for sym in u.elf().symbols_in(table).iter().skip(1) {
+                    if sym.kind == SymbolType::SECTION
+                        || sym.shndx == section_index::UNDEF
+                        || sym.size == 0
                     {
                         continue;
                     }
                     let name = symbol_name(sym, source, &mut demangler, &mut buf);
                     let l = self.labels.intern(&name);
-                    if sym.shndx < u32::from(SHN_LORESERVE)
+                    if sym.shndx < section_index::LORESERVE
                         && let Some(s) = sections.get(sym.shndx as usize)
                         && !s.is_alloc()
                     {
@@ -377,7 +418,7 @@ impl Builder<'_> {
     fn tables_into(&mut self, map: &mut DualMap, base: &DualMap) {
         let object = self.object;
         for u in &self.units {
-            let sections: Vec<Section<'_>> = u.elf.sections().collect();
+            let sections = u.elf().sections();
             let charge = |map: &mut DualMap, vm: Option<u64>, at: u64, size: u64| {
                 if let Some(vm) = vm
                     && let Some(e) = map.vm.get(vm)
@@ -386,10 +427,10 @@ impl Builder<'_> {
                     map.add_file(fs, fe, e.label, base);
                 }
             };
-            for s in &sections {
+            for s in sections {
                 match s.kind {
-                    SHT_SYMTAB | SHT_DYNSYM => {
-                        let entry = if u.elf.class() == turbonop_elf::Class::Elf64 {
+                    SectionType::SYMTAB | SectionType::DYNSYM => {
+                        let entry = if u.elf().class() == turbonop_elf::Class::Elf64 {
                             24
                         } else {
                             16
@@ -397,9 +438,10 @@ impl Builder<'_> {
                         let stride = if s.entsize == 0 { entry } else { s.entsize };
                         let strings = sections
                             .get(s.link as usize)
-                            .filter(|t| t.kind == SHT_STRTAB);
-                        for sym in u.elf.symbols(s).iter().skip(1) {
-                            if sym.kind == STT_SECTION || sym.shndx == u32::from(SHN_UNDEF) {
+                            .filter(|t| t.kind == SectionType::STRTAB);
+                        for sym in u.elf().symbols_in(s).iter().skip(1) {
+                            if sym.kind == SymbolType::SECTION || sym.shndx == section_index::UNDEF
+                            {
                                 continue;
                             }
                             let vm = to_vm(sym.value, u.index_base + u64::from(sym.shndx), object);
@@ -413,18 +455,19 @@ impl Builder<'_> {
                             charge(map, vm, s.offset + sym.index as u64 * stride, stride);
                         }
                     }
-                    SHT_RELA | SHT_REL => {
-                        for r in u.elf.relocations(s) {
+                    SectionType::RELA | SectionType::REL => {
+                        for r in u.elf().relocations_in(s) {
                             let vm = to_vm(r.offset, u.index_base + u64::from(s.info), object);
                             charge(map, vm, r.file_offset, r.size);
                         }
                     }
                     _ => {}
                 }
-                if !object {
+                // (Not an object, so an image.)
+                if !object && let Some(image) = u.image() {
                     let entries = match s.name {
-                        b".eh_frame" => u.elf.eh_frame(s),
-                        b".eh_frame_hdr" => u.elf.eh_frame_hdr(s),
+                        b".eh_frame" => image.eh_frame(s),
+                        b".eh_frame_hdr" => image.eh_frame_hdr(s),
                         _ => Vec::new(),
                     };
                     for e in entries {
@@ -454,7 +497,7 @@ fn add_file(map: &mut DualMap, start: u64, end: u64, label: Label, base: Option<
 /// `in_input`: whether `elf` is (part of) the input, whose DWARF bytes
 /// are then charged too, or a separate debug file.
 fn elf_compile_units(
-    elf: &ElfFile<'_>,
+    elf: &Elf<'_>,
     file_offset: u64,
     file_len: u64,
     labels: &mut Labels,
@@ -471,9 +514,14 @@ fn elf_compile_units(
     };
     // Symbol sizes, by start address, for variables' locations.
     let mut sizes = turbonop_hash::Map::default();
-    for table in elf.sections().filter(|t| t.kind == SHT_SYMTAB) {
-        for sym in elf.symbols(&table) {
-            if sym.kind != STT_SECTION && sym.shndx != u32::from(SHN_UNDEF) && sym.size > 0 {
+    for table in elf
+        .sections()
+        .iter()
+        .filter(|t| t.kind == SectionType::SYMTAB)
+    {
+        for sym in elf.symbols_in(table) {
+            if sym.kind != SymbolType::SECTION && sym.shndx != section_index::UNDEF && sym.size > 0
+            {
                 sizes.entry(sym.value).or_insert(sym.size);
             }
         }
@@ -483,7 +531,7 @@ fn elf_compile_units(
 
 /// `inlines` from an ELF file's DWARF line tables.
 fn elf_inlines(
-    elf: &ElfFile<'_>,
+    elf: &Elf<'_>,
     labels: &mut Labels,
     map: &mut DualMap,
     base: &DualMap,
@@ -503,18 +551,18 @@ fn elf_inlines(
 }
 
 /// The architecture an ELF machine number names.
-fn machine_name(machine: u16) -> String {
+fn machine_name(machine: Machine) -> String {
     match machine {
-        EM_X86_64 => "x86_64".into(),
-        EM_386 => "i386".into(),
-        EM_AARCH64 => "aarch64".into(),
-        EM_ARM => "arm".into(),
-        EM_RISCV => "riscv".into(),
-        EM_LOONGARCH => "loongarch".into(),
-        EM_MIPS => "mips".into(),
-        EM_PPC => "powerpc".into(),
-        EM_PPC64 => "powerpc64".into(),
-        m => format!("machine_{m}"),
+        Machine::X86_64 => "x86_64".into(),
+        Machine::I386 => "i386".into(),
+        Machine::AARCH64 => "aarch64".into(),
+        Machine::ARM => "arm".into(),
+        Machine::RISCV => "riscv".into(),
+        Machine::LOONGARCH => "loongarch".into(),
+        Machine::MIPS => "mips".into(),
+        Machine::PPC => "powerpc".into(),
+        Machine::PPC64 => "powerpc64".into(),
+        m => format!("machine_{}", m.0),
     }
 }
 
@@ -538,8 +586,8 @@ pub fn function<'d>(
     if Archive::is_archive(data) {
         return Err("give one of the archive's objects to disassemble".into());
     }
-    let elf = ElfFile::parse(data).map_err(|e| e.to_string())?;
-    let isa: Arch = turbonop_elf::arch(elf.header().machine, elf.class());
+    let elf = Elf::parse(data).map_err(|e| e.to_string())?;
+    let isa: Arch = elf.header().machine.arch(elf.class());
     // (Big-endian ARM code is little-endian only when linked BE8.)
     const EF_ARM_BE8: u32 = 0x0080_0000;
     let be32 = isa == Arch::Arm
@@ -552,7 +600,7 @@ pub fn function<'d>(
             if be32 { " (big-endian BE32 code)" } else { "" }
         ));
     }
-    let sections: Vec<Section<'_>> = elf.sections().collect();
+    let sections = elf.sections();
     let mut demangler = Demangler::new();
     let mut names: Vec<(u64, String)> = Vec::new();
     let mut data_marks: Vec<u64> = Vec::new();
@@ -561,12 +609,12 @@ pub fn function<'d>(
     let mut short = String::new();
     for table in sections
         .iter()
-        .filter(|s| s.kind == SHT_SYMTAB || s.kind == SHT_DYNSYM)
+        .filter(|s| s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM)
     {
-        for sym in elf.symbols(table).iter().skip(1) {
+        for sym in elf.symbols_in(table).iter().skip(1) {
             if sym.name.is_empty()
-                || sym.shndx == u32::from(SHN_UNDEF)
-                || matches!(sym.kind, STT_SECTION | STT_FILE)
+                || sym.shndx == section_index::UNDEF
+                || matches!(sym.kind, SymbolType::SECTION | SymbolType::FILE)
             {
                 continue;
             }
@@ -584,7 +632,7 @@ pub fn function<'d>(
             } else {
                 raw.clone().into_owned()
             };
-            if found.is_none() && sym.kind == STT_FUNC && sym.size > 0 {
+            if found.is_none() && sym.kind == SymbolType::FUNC && sym.size > 0 {
                 if names_symbol(&mut demangler, &raw, name) {
                     found = Some((*sym, shown.clone()));
                 } else {
@@ -592,7 +640,7 @@ pub fn function<'d>(
                 }
             }
             // (Thumb functions' symbols are at odd addresses.)
-            let at = if isa == crate::disasm::Arch::Arm && sym.kind == STT_FUNC {
+            let at = if isa == crate::disasm::Arch::Arm && sym.kind == SymbolType::FUNC {
                 sym.value & !1
             } else {
                 sym.value
@@ -607,7 +655,7 @@ pub fn function<'d>(
         .ok_or_else(|| format!("no function named '{name}'"))?;
     let sec = sections
         .get(sym.shndx as usize)
-        .filter(|s| s.kind != SHT_NOBITS && sym.value >= s.addr)
+        .filter(|s| s.kind != SectionType::NOBITS && sym.value >= s.addr)
         .ok_or_else(|| format!("{shown}: not in a section with contents"))?;
     let data = elf.section_data(sec);
     let start =
@@ -637,7 +685,7 @@ pub fn function<'d>(
         symbols: names,
         riscv_arch: elf.riscv_arch().map(str::to_string),
         big_endian: elf.endian() == turbonop_core::Endian::Big,
-        mips_flags: if elf.header().machine == EM_MIPS {
+        mips_flags: if elf.header().machine == Machine::MIPS {
             elf.header().flags
         } else {
             0
@@ -674,10 +722,10 @@ pub fn maps_with_debug(
         None
     };
     let debug = debug.or(mini.as_deref());
-    let debug = debug.map(ElfFile::parse).transpose()?;
+    let debug = debug.map(Elf::parse).transpose()?;
     // A debug file for another build would misattribute everything.
     if let Some(d) = &debug
-        && let Ok(main) = ElfFile::parse(data)
+        && let Ok(main) = Elf::parse(data)
         && let (Some(a), Some(b)) = (main.build_id(), d.build_id())
         && a != b
     {
@@ -706,11 +754,11 @@ pub fn maps_with_debug(
                 MemberKind::LongNames => {
                     ar_ranges.push((m.data_offset, m.data.len() as u64, AR_HEADERS));
                 }
-                MemberKind::File => match ElfFile::parse(m.data) {
+                MemberKind::File => match Elf::parse(m.data) {
                     Ok(elf) => {
                         let n = u64::from(elf.header().shnum);
                         units.push(Unit {
-                            elf,
+                            file: ImageFile::from_elf(elf),
                             offset: m.data_offset,
                             name: String::from_utf8_lossy(&m.name).into_owned(),
                             index_base,
@@ -722,12 +770,12 @@ pub fn maps_with_debug(
             }
         }
     } else {
-        let elf = ElfFile::parse(data)?;
-        if elf.header().kind == ET_REL {
+        let elf = Elf::parse(data)?;
+        if elf.header().kind == FileType::Relocatable {
             object = true;
         }
         units.push(Unit {
-            elf,
+            file: ImageFile::from_elf(elf),
             offset: 0,
             name: file_name.to_string(),
             index_base: 0,
@@ -780,7 +828,7 @@ pub fn maps_with_debug(
                 b.sections_into(&mut map, SectionsBy::Member);
                 for i in 0..b.units.len() {
                     let u = &b.units[i];
-                    let (s, e) = (u.offset, u.offset + u.elf.data().len() as u64);
+                    let (s, e) = (u.offset, u.offset + u.elf().data().len() as u64);
                     let l = b.labels.intern(&u.name.clone());
                     map.add_file(s, e, l, &base);
                 }
@@ -795,7 +843,7 @@ pub fn maps_with_debug(
             Source::Archs => {
                 let name = b.units.first().map_or_else(
                     || String::from("unknown"),
-                    |u| machine_name(u.elf.header().machine),
+                    |u| machine_name(u.elf().header().machine),
                 );
                 let l = b.labels.intern(&name);
                 map.fill_from(&base, |_| l);
@@ -821,7 +869,7 @@ pub fn maps_with_debug(
                     }
                     for u in &b.units {
                         elf_compile_units(
-                            &u.elf,
+                            u.elf(),
                             u.offset,
                             data.len() as u64,
                             &mut b.labels,
@@ -842,7 +890,7 @@ pub fn maps_with_debug(
                         Some(d) => elf_inlines(d, &mut b.labels, &mut map, &base, with_line),
                         None => {
                             for u in &b.units {
-                                elf_inlines(&u.elf, &mut b.labels, &mut map, &base, with_line);
+                                elf_inlines(u.elf(), &mut b.labels, &mut map, &base, with_line);
                             }
                         }
                     }

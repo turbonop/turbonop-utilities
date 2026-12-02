@@ -1,0 +1,37 @@
+header class=Elf64 endian=Little type=1 machine=EM_X86_64 version=1 entry=0x0 flags=0x0 shstrndx=12
+section 0 "" name@0 type=SHT_NULL flags=0x0 addr=0x0 link=0 info=0 align=0 entsize=0
+  nobits 0
+section 1 ".group" name@98 type=SHT_GROUP flags=0x0 addr=0x0 link=10 info=1 align=4 entsize=4
+  group flags=0x1 signature="signature" members=6,7
+section 2 ".text" name@32 type=SHT_PROGBITS flags=0x6 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 15 crc32=dda6c6c1
+section 3 ".rela.text" name@27 type=SHT_RELA flags=0x40 addr=0x0 link=10 info=2 align=8 entsize=24
+  relocation offset=0x2 type=R_X86_64_PLT32 (4) symbol=4 addend=-4
+  relocation offset=0xa type=R_X86_64_PC32 (2) symbol=5 addend=-4
+section 4 ".data" name@38 type=SHT_PROGBITS flags=0x3 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 0 crc32=00000000
+section 5 ".bss" name@44 type=SHT_NOBITS flags=0x3 addr=0x0 link=0 info=0 align=1 entsize=0
+  nobits 0
+section 6 ".data.grouped" name@54 type=SHT_PROGBITS flags=0x203 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 8 crc32=6522df69
+section 7 ".rela.data.grouped" name@49 type=SHT_RELA flags=0x240 addr=0x0 link=10 info=6 align=8 entsize=24
+  relocation offset=0x0 type=R_X86_64_64 (1) symbol=4 addend=0
+section 8 ".note.fixture" name@68 type=SHT_NOTE flags=0x2 addr=0x0 link=0 info=0 align=4 entsize=0
+  bytes 24 crc32=c93451b3
+section 9 ".note.GNU-stack" name@82 type=SHT_PROGBITS flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 0 crc32=00000000
+section 10 ".symtab" name@1 type=SHT_SYMTAB flags=0x0 addr=0x0 link=11 info=2 align=8 entsize=24
+  symbol 0 "" name@0 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 1 "signature" name@1 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=1
+  symbol 2 "versioned_v1" name@11 value=0x0 size=0 bind=GLOBAL type=FUNC visibility=DEFAULT other=0x0 shndx=2
+  symbol 3 "versioned_v2" name@24 value=0x1 size=0 bind=GLOBAL type=FUNC visibility=DEFAULT other=0x0 shndx=2
+  symbol 4 "plain" name@37 value=0x7 size=0 bind=GLOBAL type=FUNC visibility=DEFAULT other=0x0 shndx=2
+  symbol 5 "data_in_group" name@43 value=0x0 size=0 bind=GLOBAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=6
+  symbol 6 "absolute_value" name@57 value=0x1234 size=0 bind=GLOBAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=65521
+  symbol 7 "common_block" name@72 value=0x10 size=64 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=65522
+  symbol 8 "versioned@VERS_1" name@85 value=0x0 size=0 bind=GLOBAL type=FUNC visibility=DEFAULT other=0x0 shndx=2
+  symbol 9 "versioned@@VERS_2" name@102 value=0x1 size=0 bind=GLOBAL type=FUNC visibility=DEFAULT other=0x0 shndx=2
+section 11 ".strtab" name@9 type=SHT_STRTAB flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 120 crc32=d5fbdf09
+section 12 ".shstrtab" name@17 type=SHT_STRTAB flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 105 crc32=9a5061f9

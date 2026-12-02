@@ -20,6 +20,7 @@
 //! index names for it (in `__gcc_except_tab`).
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use turbonop_image::ImageView;
 
 use crate::symbols::{Symbol, SymbolKind};
 use crate::xref::Xref;
@@ -56,14 +57,18 @@ impl Exceptions {
 }
 
 /// The exception handling of the image of graph `x`.
-pub fn exceptions(image: &turbonop_image::Image<'_>, x: &Xref, symbols: &[Symbol]) -> Exceptions {
+pub fn exceptions(
+    image: &turbonop_image::AnyImage<'_>,
+    x: &Xref,
+    symbols: &[Symbol],
+) -> Exceptions {
     let mut costs: FxHashMap<u32, (u64, u64)> = FxHashMap::default();
     if image.elf().is_some() {
         elf_costs(image, x, &mut costs);
         arm_costs(image, x, &mut costs);
     } else if let Some(m) = image.macho() {
         macho_costs(image, m, x, &mut costs);
-    } else if image.pe().is_some() {
+    } else if image.coff().is_some() {
         pe_costs(x, symbols, &mut costs);
     }
     let mut functions: Vec<FunctionEh> = costs
@@ -104,7 +109,11 @@ pub fn exceptions(image: &turbonop_image::Image<'_>, x: &Xref, symbols: &[Symbol
 /// ELF: each function's FDE (its entry in `.eh_frame`, to the next), and
 /// its LSDA (in `.gcc_except_table`, to the next LSDA or the section's
 /// end).
-fn elf_costs(image: &turbonop_image::Image<'_>, x: &Xref, costs: &mut FxHashMap<u32, (u64, u64)>) {
+fn elf_costs(
+    image: &turbonop_image::AnyImage<'_>,
+    x: &Xref,
+    costs: &mut FxHashMap<u32, (u64, u64)>,
+) {
     let sections = image.sections();
     let fdes: Vec<(u64, u64, Option<u64>)> = crate::frames::frames(image)
         .into_iter()
@@ -115,7 +124,7 @@ fn elf_costs(image: &turbonop_image::Image<'_>, x: &Xref, costs: &mut FxHashMap<
     let tables: Vec<(u64, u64)> = sections
         .iter()
         .filter(|s| s.name == b".gcc_except_table")
-        .map(|s| (s.addr, s.addr + s.vm_size))
+        .map(|s| (s.address, s.address + s.vm_size))
         .collect();
     let mut lsdas: Vec<u64> = fdes.iter().filter_map(|f| f.2).collect();
     lsdas.sort_unstable();
@@ -145,12 +154,12 @@ fn elf_costs(image: &turbonop_image::Image<'_>, x: &Xref, costs: &mut FxHashMap<
 /// the next LSDA, or `__gcc_except_tab`'s end) as the compact unwind's
 /// index names it.
 fn macho_costs(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     m: &turbonop_macho::MachO<'_>,
     x: &Xref,
     costs: &mut FxHashMap<u32, (u64, u64)>,
 ) {
-    use turbonop_macho::unwind_info::UnwindInfo;
+    use turbonop_macho_image::unwind_info::UnwindInfo;
     let sections = image.sections();
     let base = m
         .segments()
@@ -166,7 +175,7 @@ fn macho_costs(
     let Some(s) = sections.iter().find(|s| s.name == b"__unwind_info") else {
         return;
     };
-    let Some(data) = image.bytes_at(s.addr, s.file_size.min(s.vm_size)) else {
+    let Some(data) = image.bytes_at(s.address, s.file_size.min(s.vm_size)) else {
         return;
     };
     let Some(info) = UnwindInfo::parse(data, image.endian()) else {
@@ -187,7 +196,7 @@ fn macho_costs(
     let table_end = sections
         .iter()
         .find(|s| s.name == b"__gcc_except_tab")
-        .map(|s| s.addr + s.vm_size);
+        .map(|s| s.address + s.vm_size);
     for e in &entries {
         if let Some(n) = x.graph.node_starting_at(base + u64::from(e.function)) {
             costs.entry(n).or_default().0 += share;
@@ -207,18 +216,22 @@ fn macho_costs(
 /// and, if its opcodes don't fit in it, its `.ARM.extab` entry: the words
 /// of its opcodes are unwind information, and what follows them to the
 /// next entry (a personality routine's data: GCC's LSDA) is its handlers'.
-fn arm_costs(image: &turbonop_image::Image<'_>, x: &Xref, costs: &mut FxHashMap<u32, (u64, u64)>) {
+fn arm_costs(
+    image: &turbonop_image::AnyImage<'_>,
+    x: &Xref,
+    costs: &mut FxHashMap<u32, (u64, u64)>,
+) {
     use turbonop_elf::arm_exidx::Exidx;
     let sections = image.sections();
     let Some(exidx) = sections.iter().find(|s| s.name == b".ARM.exidx") else {
         return;
     };
-    let Some(data) = image.bytes_at(exidx.addr, exidx.file_size.min(exidx.vm_size)) else {
+    let Some(data) = image.bytes_at(exidx.address, exidx.file_size.min(exidx.vm_size)) else {
         return;
     };
     let index = Exidx {
         data,
-        address: exidx.addr,
+        address: exidx.address,
         endian: image.endian(),
     };
     // (A table entry's words, from the image.)
@@ -239,7 +252,7 @@ fn arm_costs(image: &turbonop_image::Image<'_>, x: &Xref, costs: &mut FxHashMap<
     let extab_end = sections
         .iter()
         .find(|s| s.name == b".ARM.extab")
-        .map(|s| s.addr + s.vm_size);
+        .map(|s| s.address + s.vm_size);
     let mut tables: Vec<u64> = entries.iter().filter_map(|e| e.table).collect();
     tables.sort_unstable();
     tables.dedup();
@@ -336,7 +349,7 @@ fn throws_by_name(name: &str) -> bool {
 /// The functions of graph `x` that may throw: those that throw, call
 /// through a pointer, or call (or tail-call) an import of C++'s, and those
 /// that call them.
-fn may_throw(image: &turbonop_image::Image<'_>, x: &Xref) -> FxHashSet<u32> {
+fn may_throw(image: &turbonop_image::AnyImage<'_>, x: &Xref) -> FxHashSet<u32> {
     let nodes = x.graph.nodes();
     let mut out: FxHashSet<u32> = FxHashSet::default();
     let mut code = Vec::new();
@@ -414,7 +427,7 @@ fn reaches_throw(x: &Xref, f: u32, throws: &FxHashSet<u32>) -> bool {
 /// pointer (x86's `call` of a register or memory, an import's address
 /// table entry among them; ARM64's `blr` and its authenticated forms), or
 /// an address no function of `x` starts at (an unresolved symbol's).
-fn calls_unknown(image: &turbonop_image::Image<'_>, x: &Xref, start: u64, end: u64) -> bool {
+fn calls_unknown(image: &turbonop_image::AnyImage<'_>, x: &Xref, start: u64, end: u64) -> bool {
     use turbonop_core::Arch;
     let arch = x.arch;
     let known = |to: u64| x.graph.node_starting_at(to).is_some();
@@ -430,13 +443,18 @@ fn calls_unknown(image: &turbonop_image::Image<'_>, x: &Xref, start: u64, end: u
             };
             let mut at = 0usize;
             while at < code.len() {
-                let Ok(inst) = turbonop_x86::decode(&code[at..], mode, start + at as u64) else {
+                let pc = start + at as u64;
+                let Ok(inst) = turbonop_x86::decode(&code[at..], mode) else {
                     return false;
                 };
                 if inst.mnemonic() == turbonop_x86::Mnemonic::Call
                     && inst.operands().iter().any(|o| match o {
-                        turbonop_x86::Operand::Reg(_) | turbonop_x86::Operand::Mem(_) => true,
-                        turbonop_x86::Operand::Rel(to) => !known(*to),
+                        turbonop_x86::Operand::Register(_) | turbonop_x86::Operand::Memory(_) => {
+                            true
+                        }
+                        turbonop_x86::Operand::Relative(_) | turbonop_x86::Operand::Absolute(_) => {
+                            inst.branch_target(pc).is_some_and(|to| !known(to))
+                        }
                         _ => false,
                     })
                 {

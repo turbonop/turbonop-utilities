@@ -1,19 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Drafts a hexcavator release's notes from the pull requests merged since
-the release before it (for hexcavator-release.yml, which publishes them;
-edit them on the release afterwards if they need it).
+"""Drafts a tool's release notes from the pull requests merged since the
+release before it (for hexcavator-release.yml and turbolib-release.yml,
+which publish them; edit them on the release afterwards if they need it).
 
     python tools/release-notes.py hexcavator-v0.0.12 > notes.md
+    python tools/release-notes.py turbolib-v0.0.2 > notes.md
     python tools/release-notes.py --self-test
 
-The pull requests are those squash-merged between the previous
-`hexcavator-v*` tag and this one (their commits end with `(#N)`) that
-change what hexcavator is made of: apps/hexcavator, its extension
-(editors/vscode/hexcavator), its web version (editors/web), or a crate it
-links (cargo metadata says which). Each is its title, linked, and the
+The tool is the tag's name before `-v` (TOOLS). The pull requests are
+those squash-merged between the tool's previous `<tool>-v*` tag and this
+one (their commits end with `(#N)`) that change what the tool is made of:
+its own paths (hexcavator's: apps/hexcavator, its extension
+(editors/vscode/hexcavator), its web version (editors/web)), or a crate
+it links (cargo metadata says which). Each is its title, linked, and the
 first paragraph of its description; grouped as commands, decoders, the
-program's size, and the rest. Needs git (with the tags), cargo, and gh
-(GH_TOKEN, to read the pull requests).
+program's size, and the rest. A tool's first release (no tag of its
+before it) lists none: all of it is new. A tool's notes may start with
+an introduction. Needs git (with the tags), cargo, and gh (GH_TOKEN, to
+read the pull requests).
 """
 
 import json
@@ -24,8 +28,43 @@ import sys
 
 REPO = os.environ.get("GH_REPO", "turbonop/turbonop-utilities")
 
-# The paths of hexcavator's own parts, besides the crates it links.
-OWN = ("apps/hexcavator/", "editors/vscode/hexcavator/", "editors/web/")
+# Each tool released: its package, the paths of its own parts (besides
+# the crates it links), the heading of the section its own commands'
+# pull requests go in, and its notes' introduction (or None).
+TOOLS = {
+    "hexcavator": {
+        "package": "hexcavator",
+        "own": ("apps/hexcavator/", "editors/vscode/hexcavator/", "editors/web/"),
+        "commands": "### Commands",
+        "intro": None,
+    },
+    "turbolib": {
+        "package": "turbonop-turbolib",
+        "own": ("apps/turbolib/",),
+        "commands": "### turbolib",
+        # (The guide's words: docs/turbolib-guide.md, "In one paragraph".)
+        "intro": (
+            "turbolib is a drop-in replacement for `lib.exe` (and `llvm-lib`) that "
+            "can keep one copy of what C++ objects duplicate: inline functions, "
+            "template instantiations and other COMDATs, and `/Z7` type records. "
+            "**With no options, turbolib writes exactly what `lib.exe` or `ar` "
+            "would**; `/TURBOLIB:compact` compacts the library. See the "
+            "[guide](https://github.com/{repo}/blob/{tag}/docs/turbolib-guide.md).\n\n"
+            "**Formats.** COFF (`lib.exe`, `llvm-lib`) is the supported, "
+            "recommended format. ELF and Mach-O (the `ar`, `llvm-ar`, `ranlib`, "
+            "and `libtool` personalities) are **experimental: a proof of "
+            "concept, not profitable**."
+        ),
+    },
+}
+
+
+def tool_of(tag):
+    """`turbolib-v0.0.1`'s tool: `turbolib`."""
+    tool = tag.rsplit("-v", 1)[0]
+    if tool not in TOOLS:
+        sys.exit(f"{tag}: not a tool's tag (TOOLS: {', '.join(TOOLS)})")
+    return tool
 
 # The instruction sets' decoders, by the name a title starts with.
 DECODERS = (
@@ -44,8 +83,9 @@ def version(tag):
 
 
 def previous_tag(tag, tags):
-    """The newest `hexcavator-v*` tag older than `tag`, if any."""
-    older = [t for t in tags if t.startswith("hexcavator-v") and version(t) < version(tag)]
+    """The newest tag of `tag`'s tool older than `tag`, if any."""
+    prefix = tag.rsplit("-v", 1)[0] + "-v"
+    older = [t for t in tags if t.startswith(prefix) and version(t) < version(tag)]
     return max(older, key=version) if older else None
 
 
@@ -59,13 +99,13 @@ def pull_numbers(subjects):
     return out
 
 
-def linked_dirs(metadata):
+def linked_dirs(metadata, package="hexcavator"):
     """The directories (relative, with a trailing slash) of the workspace
-    crates hexcavator links: its normal dependencies, transitively."""
+    crates `package` links: its normal dependencies, transitively."""
     root = metadata["workspace_root"].replace("\\", "/").rstrip("/") + "/"
     by_id = {p["id"]: p for p in metadata["packages"]}
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
-    start = next(p["id"] for p in metadata["packages"] if p["name"] == "hexcavator")
+    start = next(p["id"] for p in metadata["packages"] if p["name"] == package)
     seen, todo = set(), [start]
     while todo:
         i = todo.pop()
@@ -83,9 +123,9 @@ def linked_dirs(metadata):
     return sorted(dirs)
 
 
-def relevant(files, dirs):
-    """Whether a pull request's files change hexcavator."""
-    return any(f.startswith(OWN) or any(f.startswith(d) for d in dirs) for f in files)
+def relevant(files, dirs, own=TOOLS["hexcavator"]["own"]):
+    """Whether a pull request's files change the tool (`own` its paths)."""
+    return any(f.startswith(own) or any(f.startswith(d) for d in dirs) for f in files)
 
 
 def is_release(title):
@@ -107,12 +147,13 @@ def first_paragraph(body):
     return ""
 
 
-def group(title):
+def group(title, tool="hexcavator"):
     """The section a pull request goes in, by its title."""
     head = title.split(":", 1)[0].strip().lower() if ":" in title else ""
     if re.search(r"\bsmaller\b", title, re.I):
         return "Smaller"
-    if head.startswith(("hexcavator ", "hexc ")) or head in ("hexcavator", "hexc"):
+    names = (tool, "hexc") if tool == "hexcavator" else (tool,)
+    if head.startswith(tuple(n + " " for n in names)) or head in names:
         return "Commands"
     if any(head.startswith(d) for d in DECODERS):
         return "Decoders"
@@ -129,14 +170,22 @@ SECTIONS = [
 
 def notes(tag, prev, prs):
     """The notes: `prs` is [(number, title, body)], in merge order."""
+    tool = tool_of(tag)
     name = tag.split("-v", 1)[-1]
-    out = [f"## What's new in hexcavator {name}", ""]
-    if not prs:
-        out += ["No changes to hexcavator since the last release.", ""]
+    out = [f"## What's new in {tool} {name}", ""]
+    intro = TOOLS[tool]["intro"]
+    if intro:
+        out += [intro.format(repo=REPO, tag=tag), ""]
+    if not prev:
+        out += [f"The first release of {tool}.", ""]
+    elif not prs:
+        out += [f"No changes to {tool} since the last release.", ""]
     grouped = {}
     for number, title, body in prs:
-        grouped.setdefault(group(title), []).append((number, title, body))
+        grouped.setdefault(group(title, tool), []).append((number, title, body))
     for key, heading in SECTIONS:
+        if key == "Commands":
+            heading = TOOLS[tool]["commands"]
         items = grouped.get(key)
         if not items:
             continue
@@ -157,18 +206,22 @@ def notes(tag, prev, prs):
 
 
 def main(tag):
-    tags = run("git", "tag", "--list", "hexcavator-v*").split()
+    tool = tool_of(tag)
+    tags = run("git", "tag", "--list", f"{tool}-v*").split()
     prev = previous_tag(tag, tags)
-    span = f"{prev}..{tag}" if prev else tag
-    subjects = run("git", "log", "--format=%s", "--reverse", span).splitlines()
-    metadata = json.loads(run("cargo", "metadata", "--format-version", "1", "--locked"))
-    dirs = linked_dirs(metadata)
     prs = []
+    if not prev:
+        # (The first release: all of it is new.)
+        sys.stdout.write(notes(tag, prev, prs))
+        return
+    subjects = run("git", "log", "--format=%s", "--reverse", f"{prev}..{tag}").splitlines()
+    metadata = json.loads(run("cargo", "metadata", "--format-version", "1", "--locked"))
+    dirs = linked_dirs(metadata, TOOLS[tool]["package"])
     for n in pull_numbers(subjects):
         pr = json.loads(run("gh", "pr", "view", str(n), "--repo", REPO, "--json", "title,body,files"))
         files = [f["path"] for f in pr.get("files", [])]
         # (Not the releases' own: their version bumps.)
-        if relevant(files, dirs) and not is_release(pr["title"]):
+        if relevant(files, dirs, TOOLS[tool]["own"]) and not is_release(pr["title"]):
             # (Titles end without their number: the link has it.)
             title = re.sub(r"\s*\(#\d+\)$", "", pr["title"])
             prs.append((n, title, pr.get("body", "")))
@@ -223,6 +276,27 @@ def self_test():
         ]},
     }
     assert linked_dirs(metadata) == ["apps/hexcavator/", "crates/isa/arm64/"]
+    # turbolib's: its own tags, its section, its introduction, and its
+    # first release.
+    assert tool_of("turbolib-v0.0.1") == "turbolib"
+    tags += ["turbolib-v0.0.1"]
+    assert previous_tag("turbolib-v0.0.2", tags) == "turbolib-v0.0.1"
+    assert previous_tag("turbolib-v0.0.1", tags) is None
+    assert previous_tag("hexcavator-v0.0.12", tags) == "hexcavator-v0.0.11"
+    own = TOOLS["turbolib"]["own"]
+    assert relevant(["apps/turbolib/src/main.rs"], [], own)
+    assert not relevant(["apps/hexcavator/src/lib.rs"], [], own)
+    assert group("turbolib: compact is deterministic", "turbolib") == "Commands"
+    assert group("hexcavator size: x", "turbolib") == "Other changes"
+    first = notes("turbolib-v0.0.1", None, [])
+    assert first.startswith("## What's new in turbolib 0.0.1\n\nturbolib is a drop-in")
+    assert "**experimental: a proof of concept, not profitable**" in first
+    assert "/blob/turbolib-v0.0.1/docs/turbolib-guide.md" in first
+    assert "The first release of turbolib." in first
+    assert first.endswith("commits/turbolib-v0.0.1\n")
+    later = notes("turbolib-v0.0.2", "turbolib-v0.0.1", [(9, "turbolib: faster", "")])
+    assert "### turbolib\n\n- **turbolib: faster** ([#9](" in later
+    assert "The first release" not in later
     print("release-notes: self-test passed")
 
 

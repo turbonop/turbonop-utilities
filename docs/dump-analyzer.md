@@ -423,7 +423,7 @@ annotated disassembly.
 Phase 7 needs this. So do the disassembly view (highlighting where a
 register is written and read) and the cross-reference scanner.
 
-- **x86** (`tables/*.txt`, `build.rs`):
+- **x86** (`tables/*.txt`, `tools/isa-gen`):
   - whether each operand is read, written, or both
   - implicit operands: `rDX` for `mul` and `div`; `rCX`, `rSI`, and `rDI`
     for string instructions; `rSP` and stack memory for `push`, `pop`,
@@ -516,7 +516,7 @@ unknown ones.**
 
 ### Phase 8: macOS and iOS (best effort, then the Mac VM)
 
-- **The dyld shared cache** (in `turbonop-macho`, or `crates/formats/dyld-cache`
+- **The dyld shared cache** (in `turbonop-macho-image`, or `crates/formats/dyld-cache`
   if it grows large):
   - the header and mappings
   - images, each read as a Mach-O

@@ -6,10 +6,11 @@
 
 use std::io::{self, Write};
 
+use super::Dumped;
+use turbonop_coff::raw::SectionHeader;
+use turbonop_coff::{Machine, section_characteristics as scn};
 use turbonop_core::Rva;
-use turbonop_pe::consts::{machine, section_characteristics as scn};
-use turbonop_pe::raw::SectionHeader;
-use turbonop_pe::{CodeKind, FileKind, PeFile};
+use turbonop_pe_image::CodeKind;
 use turbonop_x86::{Mode, decode, format};
 
 use crate::symbols::SymbolMap;
@@ -21,22 +22,22 @@ enum Arch {
     Arm64,
 }
 
-fn isa(file: &PeFile<'_>) -> Option<Arch> {
-    match file.machine() {
-        machine::AMD64 => Some(Arch::X86(Mode::Bits64)),
-        machine::I386 | machine::CHPE_X86 => Some(Arch::X86(Mode::Bits32)),
-        machine::ARM64 | machine::ARM64EC | machine::ARM64X => Some(Arch::Arm64),
+fn isa(file: Dumped<'_, '_>) -> Option<Arch> {
+    match file.coff().machine() {
+        Machine::AMD64 => Some(Arch::X86(Mode::Bits64)),
+        Machine::I386 | Machine::CHPE_X86 => Some(Arch::X86(Mode::Bits32)),
+        Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X => Some(Arch::Arm64),
         _ => None,
     }
 }
 
 /// Notes (once) that the file's machine cannot be disassembled yet.
-pub fn check_machine(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
+pub fn check_machine(out: &mut dyn Write, file: Dumped<'_, '_>) -> io::Result<()> {
     if isa(file).is_none() {
         writeln!(
             out,
             "\n  (disassembly of {} code is not supported yet)",
-            machine::name(file.machine()).unwrap_or("this machine's")
+            file.coff().machine().name().unwrap_or("this machine's")
         )?;
     }
     Ok(())
@@ -44,16 +45,17 @@ pub fn check_machine(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
 
 /// The ranges of `section` to disassemble, and how: the whole section, or
 /// for hybrid images the parts the code range map covers.
-fn ranges(file: &PeFile<'_>, section: &SectionHeader) -> Vec<(Rva, u32, Arch)> {
+fn ranges(file: Dumped<'_, '_>, section: &SectionHeader) -> Vec<(Rva, u32, Arch)> {
     let start = section.virtual_address.get();
     let raw = section.size_of_raw_data.get();
-    let size = match (file.kind(), section.virtual_size.get()) {
-        (FileKind::Image, v) if v != 0 => v.min(raw),
+    let size = match (file, section.virtual_size.get()) {
+        (Dumped::Image(_), v) if v != 0 => v.min(raw),
         _ => raw,
     };
-    let hybrid = (file.kind() == FileKind::Image)
-        .then(|| file.load_config().and_then(|c| c.hybrid_metadata()))
-        .flatten();
+    let hybrid = file
+        .image()
+        .and_then(turbonop_pe_image::ImageFile::load_config)
+        .and_then(|c| c.hybrid_metadata());
     let Some(hybrid) = hybrid else {
         return isa(file).map_or_else(Vec::new, |i| vec![(Rva(start), size, i)]);
     };
@@ -82,7 +84,7 @@ fn ranges(file: &PeFile<'_>, section: &SectionHeader) -> Vec<(Rva, u32, Arch)> {
 /// Disassembles `section`, if it holds code.
 pub fn disassemble_section(
     out: &mut dyn Write,
-    file: &PeFile<'_>,
+    file: Dumped<'_, '_>,
     section: &SectionHeader,
     symbols: Option<&SymbolMap>,
 ) -> io::Result<()> {
@@ -94,13 +96,16 @@ pub fn disassemble_section(
     if ranges.is_empty() {
         return Ok(());
     }
-    let base = file.optional_header().map_or(0, |o| o.image_base().get());
+    let base = file
+        .image()
+        .map_or(0, |i| i.optional_header().image_base().get());
     let section_start = section.virtual_address.get();
     let raw_start = section.pointer_to_raw_data.get() as usize;
     writeln!(out)?;
     for (rva, size, isa) in ranges {
         let offset = raw_start + (rva.get() - section_start) as usize;
         let Some(bytes) = file
+            .coff()
             .data()
             .get(offset..)
             .and_then(|d| d.get(..size as usize))
@@ -124,13 +129,8 @@ pub fn listing(
     bytes: &[u8],
     symbols: Option<&SymbolMap>,
 ) -> io::Result<()> {
-    let none = turbonop_x86::format::NoSymbols;
     let width = if mode == Mode::Bits64 { 16 } else { 8 };
     in_parts(out, bytes.len(), |offset, out| {
-        let names: &dyn turbonop_x86::format::Symbols = match symbols {
-            Some(s) => s,
-            None => &none,
-        };
         let here = address + offset as u64;
         if let Some(label) = symbols.and_then(|s| s.at(here)) {
             let _ = writeln!(out, "{label}:");
@@ -142,17 +142,16 @@ pub fn listing(
             let _ = data_line(out, width, here, &bytes[offset..offset + n]);
             return Some(offset + n);
         }
-        let (len, inst) = match decode(&bytes[offset..], mode, here) {
+        let (len, inst) = match decode(&bytes[offset..], mode) {
             Ok(inst) => (inst.len(), Some(inst)),
             Err(_) => (1, None),
         };
-        let text = format::listing_with(
-            mode,
-            here,
-            &bytes[offset..offset + len],
-            inst.as_ref(),
-            names,
-        );
+        let line = &bytes[offset..offset + len];
+        // (With symbols, as dumpbin writes with a PDB.)
+        let text = match symbols {
+            Some(names) => format::listing_with(mode, here, line, inst.as_ref(), names),
+            None => format::listing(mode, here, line, inst.as_ref()),
+        };
         out.extend_from_slice(text.as_bytes());
         Some(offset + len)
     })
@@ -244,9 +243,16 @@ fn sweep(
     offset
 }
 
-impl turbonop_arm64::Symbols for SymbolMap {
-    fn name_at(&self, address: u64) -> Option<&str> {
-        self.public_at(address)
+impl turbonop_isa::Resolver for SymbolMap {
+    fn resolve(&self, r: turbonop_isa::Reference, out: &mut dyn turbonop_isa::TokenSink) -> bool {
+        let turbonop_isa::Reference::Address(a) = r else {
+            return false;
+        };
+        let Some(name) = self.public_at(a) else {
+            return false;
+        };
+        out.token(turbonop_isa::TokenKind::Name, name);
+        true
     }
 }
 
@@ -272,11 +278,13 @@ fn arm64_listing(
             return Some(offset + n);
         }
         let word = u32::from_le_bytes(bytes[offset..offset + 4].try_into().ok()?);
-        let text =
-            turbonop_arm64::decode(word, here).map_or_else(String::new, |inst| match symbols {
-                Some(s) => turbonop_arm64::format_with(&inst, s),
-                None => turbonop_arm64::format(&inst),
-            });
+        let text = turbonop_arm64::decode(word).map_or_else(
+            |_| String::new(),
+            |inst| match symbols {
+                Some(s) => turbonop_arm64::format_with(&inst, here, s),
+                None => turbonop_arm64::format(&inst, here),
+            },
+        );
         let line = format!("  {here:016X}: {word:08X}  {text}");
         let _ = writeln!(out, "{}", line.trim_end());
         Some(offset + 4)

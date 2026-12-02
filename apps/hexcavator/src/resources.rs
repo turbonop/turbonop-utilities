@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::{Value, json};
+use turbonop_core::leb128;
+use turbonop_elf::SectionType;
 use turbonop_mmap::Mmap;
-use turbonop_pe::resource_data::{self as rd, MenuItem, NameOrId};
-use turbonop_pe::resources::{ResourceName, ResourceTarget};
+use turbonop_pe_image::resources::{ResourceName, ResourceTarget};
+use turbonop_pe_image::{resource_data as rd, resource_data::MenuItem, resource_data::NameOrId};
 
 pub const USAGE: &str = "\
 usage: hexcavator resources [options] <image>
@@ -77,7 +79,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
@@ -93,7 +95,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let items = match items(&map) {
+    let items = match items(&map, slice) {
         Ok(i) => i,
         Err(e) => {
             ereport!("hexcavator resources: {path}: {e}");
@@ -306,13 +308,13 @@ fn name_text(n: Option<ResourceName<'_>>) -> (String, Option<u16>) {
 }
 
 /// What `data` holds.
-fn items(data: &[u8]) -> Result<Vec<Item<'_>>, String> {
-    if let Ok(pe) = turbonop_pe::PeFile::parse_image(data) {
+fn items(data: &[u8], slice: turbonop_macho::SliceChoice) -> Result<Vec<Item<'_>>, String> {
+    if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
         return Ok(pe_items(&pe));
     }
-    if let Ok(image) = turbonop_image::Image::parse(data) {
+    if let Ok(image) = turbonop_image::AnyImage::parse_with(data, slice) {
         if let Some(m) = image.macho() {
-            return Ok(macho_items(m));
+            return Ok(macho_items(m, image.macho_image()));
         }
         if let Some(e) = image.elf() {
             return Ok(elf_items(e));
@@ -327,7 +329,7 @@ fn items(data: &[u8]) -> Result<Vec<Item<'_>>, String> {
     Err("not a PE, Mach-O, ELF, WebAssembly, or NE image".into())
 }
 
-fn pe_items<'d>(pe: &turbonop_pe::PeFile<'d>) -> Vec<Item<'d>> {
+fn pe_items<'d>(pe: &turbonop_pe_image::ImageFile<'d>) -> Vec<Item<'d>> {
     let mut out = Vec::new();
     let Some(root) = pe.resource_root() else {
         return out;
@@ -431,14 +433,13 @@ fn text_of(data: &[u8]) -> String {
     }
 }
 
-fn macho_items<'d>(m: &turbonop_macho::MachO<'d>) -> Vec<Item<'d>> {
+fn macho_items<'d>(
+    m: &turbonop_macho::MachO<'d>,
+    image: Option<&turbonop_macho_image::ImageFile<'d>>,
+) -> Vec<Item<'d>> {
     let mut out = Vec::new();
     let data = m.data();
-    if let Some(s) = m
-        .sections()
-        .into_iter()
-        .find(|s| s.sectname == b"__info_plist")
-    {
+    if let Some(s) = m.sections().iter().find(|s| s.sectname == b"__info_plist") {
         let start = s.offset as usize;
         let len = usize::try_from(s.size).unwrap_or(0);
         if let Some(bytes) = data.get(start..start.saturating_add(len)) {
@@ -451,12 +452,11 @@ fn macho_items<'d>(m: &turbonop_macho::MachO<'d>) -> Vec<Item<'d>> {
             ));
         }
     }
-    if let Some(sig) = m.code_signature() {
+    // (An object has no code signature.)
+    if let Some(sig) = image.and_then(turbonop_macho_image::ImageFile::code_signature) {
         let (off, size) = m
-            .load_commands()
-            .into_iter()
-            .find(|c| c.cmd == turbonop_macho::consts::LC_CODE_SIGNATURE)
-            .and_then(|lc| m.linkedit_data(&lc))
+            .command(turbonop_macho::LoadCommandType::CODE_SIGNATURE)
+            .and_then(|lc| m.linkedit_data(lc))
             .unwrap_or((0, 0));
         let blobs = data
             .get(off as usize..(off as usize).saturating_add(size as usize))
@@ -477,7 +477,7 @@ fn macho_items<'d>(m: &turbonop_macho::MachO<'d>) -> Vec<Item<'d>> {
     }
     let mut pairs = Vec::new();
     for b in m.build_versions() {
-        let platform = match b.platform {
+        let platform = match b.platform.0 {
             1 => "macOS",
             2 => "iOS",
             3 => "tvOS",
@@ -502,7 +502,7 @@ fn macho_items<'d>(m: &turbonop_macho::MachO<'d>) -> Vec<Item<'d>> {
             .iter()
             .map(|t| match t.name() {
                 Some(n) => format!("{n} {}", v(t.version)),
-                None => format!("tool {} {}", t.tool, v(t.version)),
+                None => format!("tool {} {}", t.tool.0, v(t.version)),
             })
             .collect();
         if !tools.is_empty() {
@@ -536,13 +536,12 @@ fn macho_items<'d>(m: &turbonop_macho::MachO<'d>) -> Vec<Item<'d>> {
     out
 }
 
-fn elf_items<'d>(e: &turbonop_elf::ElfFile<'d>) -> Vec<Item<'d>> {
-    use turbonop_elf::consts::*;
+fn elf_items<'d>(e: &turbonop_elf::Elf<'d>) -> Vec<Item<'d>> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for s in e.sections().filter(|s| s.kind == SHT_NOTE) {
-        let bytes = e.section_data(&s);
-        for (i, n) in e.notes(bytes).into_iter().enumerate() {
+    for s in e.sections().iter().filter(|s| s.kind == SectionType::NOTE) {
+        let bytes = e.section_data(s);
+        for (i, n) in e.notes_in(bytes).into_iter().enumerate() {
             let owner = String::from_utf8_lossy(n.name)
                 .trim_end_matches('\0')
                 .to_string();
@@ -570,7 +569,7 @@ fn elf_items<'d>(e: &turbonop_elf::ElfFile<'d>) -> Vec<Item<'d>> {
         let name = String::from_utf8_lossy(s.name).into_owned();
         if name == ".comment" {
             // (Strings, each ended with a NUL: one per tool that made it.)
-            let bytes = e.section_data(&s);
+            let bytes = e.section_data(s);
             let mut item = Item::new(name.clone(), "Sections", &name, bytes, View::Table);
             let mut strings: Vec<String> = bytes
                 .split(|&b| b == 0)
@@ -585,7 +584,7 @@ fn elf_items<'d>(e: &turbonop_elf::ElfFile<'d>) -> Vec<Item<'d>> {
                 .collect();
             out.push(item);
         } else if name == ".gnu_debuglink" {
-            let bytes = e.section_data(&s);
+            let bytes = e.section_data(s);
             let file = bytes.split(|&b| b == 0).next().unwrap_or_default();
             let mut item = Item::new(name.clone(), "Sections", &name, bytes, View::Table);
             item.pairs.push((
@@ -606,7 +605,7 @@ fn note(
     endian: turbonop_core::Endian,
     class: turbonop_elf::Class,
 ) -> (String, Vec<(String, String)>) {
-    let w = |i: usize| word(desc, i, endian);
+    let w = |i: usize| turbonop_core::u32_at(desc, i, endian);
     match (owner, kind) {
         ("GNU", 3) => (
             "GNU build ID".into(),
@@ -662,14 +661,6 @@ fn note(
     }
 }
 
-fn word(data: &[u8], at: usize, endian: turbonop_core::Endian) -> Option<u32> {
-    let b: [u8; 4] = data.get(at..at.checked_add(4)?)?.try_into().ok()?;
-    Some(match endian {
-        turbonop_core::Endian::Little => u32::from_le_bytes(b),
-        turbonop_core::Endian::Big => u32::from_be_bytes(b),
-    })
-}
-
 /// A GNU property note's properties (each a type, a size, and its data,
 /// aligned to the class's word): the ones a hardened build sets, named.
 fn properties(
@@ -702,7 +693,10 @@ fn properties(
     let mut out = Vec::new();
     let mut at = 0usize;
     while out.len() < 64 {
-        let (Some(kind), Some(size)) = (word(desc, at, endian), word(desc, at + 4, endian)) else {
+        let (Some(kind), Some(size)) = (
+            turbonop_core::u32_at(desc, at, endian),
+            turbonop_core::u32_at(desc, at + 4, endian),
+        ) else {
             break;
         };
         let start = at + 8;
@@ -712,7 +706,7 @@ fn properties(
         else {
             break;
         };
-        let x = word(desc, start, endian).unwrap_or(0);
+        let x = turbonop_core::u32_at(desc, start, endian).unwrap_or(0);
         let entry = match kind {
             0xC000_0000 => (
                 "AArch64 features".to_string(),
@@ -774,18 +768,9 @@ fn wasm_items<'d>(m: &turbonop_wasm::Module<'d>) -> Vec<Item<'d>> {
     out
 }
 
-/// A LEB128 number, and where the reader is after it.
+/// A LEB128 number of at most ten bytes, and where the reader is after it.
 fn leb(data: &[u8], at: &mut usize) -> Option<u64> {
-    let mut v = 0u64;
-    for shift in (0..64).step_by(7) {
-        let b = *data.get(*at)?;
-        *at += 1;
-        v |= u64::from(b & 0x7F) << shift;
-        if b & 0x80 == 0 {
-            return Some(v);
-        }
-    }
-    None
+    leb128::read_unsigned_bounded(data, at, leb128::MAX_LEN_64).ok()
 }
 
 fn wasm_name(data: &[u8], at: &mut usize) -> Option<String> {
@@ -965,7 +950,7 @@ fn single_image(data: &[u8], cursor: bool) -> Vec<u8> {
 fn summary(item: &Item<'_>, items: &[Item<'_>]) -> String {
     let data = item.data;
     match item.view {
-        View::Version => match turbonop_pe::version::VersionInfo::parse(data) {
+        View::Version => match turbonop_pe_image::version::VersionInfo::parse(data) {
             Some(v) => {
                 let mut s = Vec::new();
                 for key in ["ProductName", "FileDescription"] {
@@ -975,7 +960,7 @@ fn summary(item: &Item<'_>, items: &[Item<'_>]) -> String {
                     }
                 }
                 if let Some(f) = &v.fixed {
-                    s.push(turbonop_pe::version::dotted(f.file_version));
+                    s.push(turbonop_pe_image::version::dotted(f.file_version));
                 }
                 if let Some(c) = v.get("CompanyName") {
                     s.push(format!("({c})"));
@@ -1278,11 +1263,11 @@ fn detail(item: &Item<'_>, items: &[Item<'_>]) -> Value {
     });
     match item.view {
         View::Version => {
-            if let Some(info) = turbonop_pe::version::VersionInfo::parse(data) {
+            if let Some(info) = turbonop_pe_image::version::VersionInfo::parse(data) {
                 let fixed = info.fixed.as_ref().map(|f| {
                     json!({
-                        "fileVersion": turbonop_pe::version::dotted(f.file_version),
-                        "productVersion": turbonop_pe::version::dotted(f.product_version),
+                        "fileVersion": turbonop_pe_image::version::dotted(f.file_version),
+                        "productVersion": turbonop_pe_image::version::dotted(f.product_version),
                         "flags": f.flag_names(),
                         "type": f.type_name(),
                     })

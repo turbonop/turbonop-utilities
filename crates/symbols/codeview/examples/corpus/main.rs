@@ -44,8 +44,8 @@ use turbonop_codeview::remap;
 use turbonop_codeview::symbol_refs::{self, Field};
 use turbonop_codeview::symbols::kind as sk;
 use turbonop_codeview::types::leaf;
+use turbonop_coff_object::ObjectFile;
 use turbonop_global_alloc as _;
-use turbonop_pe::PeFile;
 
 /// An object compared with llvm-pdbutil: the symbols compared, how many
 /// had the same indices, those llvm-pdbutil printed none of (by kind), the
@@ -152,7 +152,7 @@ fn pdbutil_records(text: &str) -> Vec<(String, Vec<u32>)> {
 /// order.
 fn our_records(data: &[u8]) -> Vec<(String, Vec<u32>)> {
     let mut out = Vec::new();
-    let Ok(pe) = PeFile::parse(data) else {
+    let Ok(pe) = ObjectFile::parse(data) else {
         return out;
     };
     for s in pe.sections() {
@@ -346,7 +346,7 @@ fn main() {
         let t = std::time::Instant::now();
         let done: Vec<u64> = turbonop_par::map_balanced(&items, 4, |it| {
             let data = bytes_of(it);
-            let Ok(pe) = PeFile::parse(data) else {
+            let Ok(pe) = ObjectFile::parse(data) else {
                 return 0;
             };
             let mut n = 0;

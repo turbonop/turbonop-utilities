@@ -211,7 +211,7 @@ impl Report {
     }
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let mut paths = Vec::new();
     let mut o = Options {
         a: PathBuf::new(),
@@ -280,7 +280,7 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     o.a = a;
     o.b = b;
-    match compare(&o) {
+    match compare(&o, slice) {
         Ok(report) => {
             let text = if o.json {
                 format!(
@@ -322,15 +322,16 @@ fn open(path: &Path) -> Result<turbonop_mmap::Mmap, String> {
 }
 
 /// Compares `o.a` and `o.b`.
-pub(crate) fn compare(o: &Options) -> Result<Report, String> {
+pub(crate) fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<Report, String> {
     let a = open(&o.a)?;
     let b = open(&o.b)?;
     match (is_pdb(&a), is_pdb(&b)) {
         (true, true) => pdb::compare(&a, &b, o),
-        (false, false) => image::compare(&a, &b, o),
+        (false, false) => image::compare(&a, &b, o, slice),
         _ => Err("one is a PDB and the other isn't: compare like with like".into()),
     }
 }
 
 #[cfg(test)]
+#[path = "diff_tests.rs"]
 mod tests;

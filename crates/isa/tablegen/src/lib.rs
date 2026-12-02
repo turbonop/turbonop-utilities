@@ -21,6 +21,8 @@ use turbonop_global_alloc as _;
 
 extern crate alloc;
 
+pub mod isa;
+
 use alloc::string::String;
 
 /// A subtarget feature (an extension, `64bit`, ...): its name, as LLVM's
@@ -99,6 +101,9 @@ pub enum Decode {
     RegPair(u32),
     /// RISC-V's Zcmp s0-s7: 0 and 1 are x8 and x9, 2 to 7 x18 to x23.
     RegS07(u32),
+    /// The register the field is, but 0: this one (PowerPC's `ZERO`, r0
+    /// read as 0, in RA's classes that say so).
+    RegOrZero(u32),
     /// RISC-V's vector mask operand: 0 is v0 (masked), 1 none (unmasked).
     VMask(u32),
     /// RISC-V's `cm.mvsa01` second register: as `RegS07`, unlike the
@@ -331,6 +336,110 @@ pub struct Kind {
     pub class: Option<u16>,
     pub decode: Decode,
     pub print: Print,
+    /// Whether it's a branch's target (its value an offset from the
+    /// instruction, or an address).
+    pub target: bool,
+}
+
+pub use turbonop_isa::BinaryOperation;
+
+/// One of an instruction's assignments (what it computes), as its tables
+/// say: its destination, and its value's operation and terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssignmentSpec {
+    pub destination: Place,
+    pub operation: Operation,
+    pub a: TermSpec,
+    pub b: TermSpec,
+    /// The bits the value's computed in, sign-extended (0: the
+    /// destination's).
+    pub sign_extended_from: u8,
+}
+
+/// An assignment's destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The instruction's operand (a register).
+    Operand(u8),
+    /// A register no operand names (PowerPC's link register).
+    Register(Reg),
+    /// Its memory operand (a store).
+    Memory,
+    /// The program counter (an indirect jump's target).
+    Pc,
+}
+
+/// An assignment's value's operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    /// Its first term.
+    Term,
+    /// What memory holds at its memory operand.
+    Load,
+    /// Its terms' binary operation.
+    Binary(BinaryOperation),
+}
+
+/// One of an assignment's terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TermSpec {
+    None,
+    /// The instruction's operand: a register's value, or a constant
+    /// shifted this far, then this added (MIPS's `dsll32`'s 32).
+    Operand {
+        index: u8,
+        shift: u8,
+        add: u8,
+    },
+    /// A register no operand names.
+    Register(Reg),
+    /// Its PC-relative address.
+    PcRelative,
+    /// Its memory operand (a load's).
+    Memory,
+    /// The address this far past the instruction's (a return address).
+    Next(u8),
+}
+
+/// An instruction's operand that it computes an address from: the
+/// address is `(pc & !(2^align - 1)) + (value << shift)`, the shifted
+/// value first sign-extended from 32 bits if `sign_extend_32`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcRelative {
+    /// Its index among the instruction's operands.
+    pub operand: u8,
+    /// How far its value is shifted (RISC-V's `auipc`'s 12).
+    pub shift: u8,
+    /// How many low bits of the instruction's address are cleared first
+    /// (LoongArch's `pcalau12i`'s 12).
+    pub align: u8,
+    /// Whether the shifted value is 32 bits, sign-extended (`auipc`'s, on
+    /// RV64).
+    pub sign_extend_32: bool,
+}
+
+impl PcRelative {
+    /// The address it computes from `value` at `address`.
+    #[must_use]
+    pub fn address(self, address: u64, value: i64) -> u64 {
+        let mut offset = value.wrapping_shl(u32::from(self.shift));
+        if self.sign_extend_32 {
+            #[allow(clippy::cast_possible_truncation)] // (Its low 32 bits.)
+            let low = offset as i32;
+            offset = i64::from(low);
+        }
+        let base = address & !((1u64 << self.align) - 1);
+        base.wrapping_add_signed(offset)
+    }
+}
+
+impl Op {
+    /// How many of the encoding's bits hold it (its fields' lengths; 0
+    /// if the encoding fixes it).
+    #[must_use]
+    pub fn encoded_bits(&self) -> u8 {
+        self.fields.iter().map(|f| f.2).sum()
+    }
 }
 
 /// An instruction's operand: its name (as its syntax names it), its kind,
@@ -340,16 +449,74 @@ pub struct Kind {
 #[derive(Debug)]
 pub struct Op {
     pub name: &'static str,
+    /// Its name's number among the target's operand names (what callers
+    /// ask for an operand by: a number, not the text).
+    pub id: u8,
     pub kind: u16,
     pub fields: &'static [(u8, u8, u8)],
     pub constant: Option<u32>,
     pub tied: Option<u8>,
 }
 
+/// LLVM's flags of an instruction ([`Inst::flags`]), as its records set
+/// them: at the machine-code level, which some targets leave out (RISC-V's
+/// `jal` is neither a call nor a branch to LLVM; its link register says).
+pub mod flag {
+    /// A branch (conditional or not; not a call or return).
+    pub const BRANCH: u16 = 1 << 0;
+    /// A call.
+    pub const CALL: u16 = 1 << 1;
+    /// A return.
+    pub const RETURN: u16 = 1 << 2;
+    /// An indirect branch.
+    pub const INDIRECT: u16 = 1 << 3;
+    /// Control never goes on to the next instruction.
+    pub const BARRIER: u16 = 1 << 4;
+    /// It ends a basic block.
+    pub const TERMINATOR: u16 = 1 << 5;
+    /// A trap.
+    pub const TRAP: u16 = 1 << 6;
+    /// It may read memory.
+    pub const LOAD: u16 = 1 << 7;
+    /// It may write memory.
+    pub const STORE: u16 = 1 << 8;
+    /// It has effects beyond its operands (system state).
+    pub const SIDE_EFFECTS: u16 = 1 << 9;
+    /// It may raise a floating-point exception.
+    pub const FP_EXCEPTION: u16 = 1 << 10;
+}
+
+/// An instruction's attributes its target decides as its tables are made
+/// ([`Inst::attributes`]).
+pub mod attribute {
+    /// An atomic memory access.
+    pub const ATOMIC: u8 = 1 << 0;
+    /// It may order memory accesses.
+    pub const ORDERED: u8 = 1 << 1;
+    /// It runs only at a privileged level.
+    pub const PRIVILEGED: u8 = 1 << 2;
+    /// It may raise a floating-point exception (where LLVM's flag doesn't
+    /// say so: LoongArch's).
+    pub const FP_EXCEPTION: u8 = 1 << 3;
+    /// A branch-likely: its delay slot runs only if it's taken (MIPS's
+    /// `beql`).
+    pub const LIKELY: u8 = 1 << 4;
+}
+
+impl Inst {
+    /// Whether it may raise a floating-point exception: LLVM's flag, or
+    /// its target's attribute.
+    #[inline]
+    pub fn may_raise_fp_exception(&self) -> bool {
+        self.flags & flag::FP_EXCEPTION != 0 || self.attributes & attribute::FP_EXCEPTION != 0
+    }
+}
+
 /// An instruction: its LLVM name ([`Inst::name`]), size in bytes, decoder
 /// table, fixed bits, the features it needs (an index into the
-/// predicates), how many operands it writes, its syntax ([`Inst::asm`]),
-/// and its operands. (Made by [`inst!`].)
+/// predicates), how many operands it writes, its [`flag`]s, the registers
+/// it writes and reads implicitly, its memory operand, its syntax
+/// ([`Inst::asm`]), and its operands. (Made by [`inst!`].)
 #[derive(Debug)]
 pub struct Inst {
     /// Its name, then its syntax, in one string (one reference, not two:
@@ -364,6 +531,25 @@ pub struct Inst {
     pub pred: u16,
     pub mask: u64,
     pub value: u64,
+    /// Its [`flag`]s.
+    pub flags: u16,
+    /// Its [`attribute`]s (its target's, by its name).
+    pub attributes: u8,
+    /// Its group (its target's, by its name: what the target's crate
+    /// matches on), 1 on; 0 none.
+    pub group: u8,
+    /// The registers it writes, and reads, that no operand names.
+    pub implicit_defs: &'static [Reg],
+    pub implicit_uses: &'static [Reg],
+    /// Its memory operand, if it accesses memory through one: its base's
+    /// index among the operands, its offset's (255: none), and how many
+    /// bytes it accesses (0: not known).
+    pub memory: Option<(u8, u8, u8)>,
+    /// Its operand it computes an address from, if any (not a branch's
+    /// target: the flow's).
+    pub pc_relative: Option<PcRelative>,
+    /// What it computes, where its tables say.
+    pub assignments: &'static [AssignmentSpec],
     pub ops: &'static [Op],
 }
 
@@ -390,6 +576,14 @@ macro_rules! inst {
         value: $value:expr,
         pred: $pred:expr,
         defs: $defs:expr,
+        flags: $flags:expr,
+        attributes: $attributes:expr,
+        group: $group:expr,
+        implicit_defs: $implicit_defs:expr,
+        implicit_uses: $implicit_uses:expr,
+        memory: $memory:expr,
+        pc_relative: $pc_relative:expr,
+        assignments: $assignments:expr,
         asm: $asm:literal,
         ops: $ops:expr $(,)?
     } => {
@@ -405,6 +599,14 @@ macro_rules! inst {
             pred: $pred,
             mask: $mask,
             value: $value,
+            flags: $flags,
+            attributes: $attributes,
+            group: $group,
+            implicit_defs: $implicit_defs,
+            implicit_uses: $implicit_uses,
+            memory: $memory,
+            pc_relative: $pc_relative,
+            assignments: $assignments,
             ops: $ops,
         }
     };
@@ -502,6 +704,9 @@ pub struct Target {
     /// instructions decode only with them on (MIPS's tables, each tried
     /// with some features).
     pub spaces: &'static [u16],
+    /// The names of the registers no file has (its system file's, by
+    /// number: RISC-V's FFLAGS).
+    pub system_registers: &'static [&'static str],
 }
 
 /// The most operands an instruction has.
@@ -590,7 +795,7 @@ impl Features {
 }
 
 /// An operand of a decoded instruction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Operand {
     Reg(Reg),
     Imm(i64),
@@ -614,13 +819,16 @@ impl Operand {
     }
 }
 
-/// A decoded instruction: which one, its size in bytes, and its operands
-/// (in LLVM's order: what it writes, then what it reads).
+/// A decoded instruction: which one, its size in bytes, its encoding, and
+/// its operands (in LLVM's order: what it writes, then what it reads).
 #[derive(Clone, Copy, Debug)]
 pub struct Instruction {
     target: &'static Target,
     index: u16,
     pub size: u8,
+    /// Its encoding (its `size` bytes' worth, the first byte the least
+    /// significant: as the target's byte order reads it).
+    pub word: u64,
     ops: [Operand; MAX_OPERANDS],
     count: u8,
 }
@@ -637,6 +845,18 @@ impl PartialEq for Instruction {
 impl Eq for Instruction {}
 
 impl Instruction {
+    /// The address it computes from its own (it at `address`), if it's
+    /// PC-relative (RISC-V's `auipc`; not a branch: its target is its
+    /// flow's), and its operand's index.
+    pub fn pc_relative(&self, address: u64) -> Option<(usize, u64)> {
+        let pc = self.inst().pc_relative?;
+        let k = usize::from(pc.operand);
+        match self.operands().get(k)? {
+            Operand::Imm(v) => Some((k, pc.address(address, *v))),
+            Operand::Reg(_) => None,
+        }
+    }
+
     /// Its description.
     pub fn inst(&self) -> &'static Inst {
         &self.target.instructions[usize::from(self.index)]
@@ -668,9 +888,10 @@ impl Instruction {
         &self.ops[..usize::from(self.count)]
     }
 
-    /// Its operand named `name` (as its syntax names it).
-    pub fn operand(&self, name: &str) -> Option<Operand> {
-        let i = self.inst().ops.iter().position(|o| o.name == name)?;
+    /// Its operand whose name is number `id` among its target's operand
+    /// names (a target's `operand_names` constants).
+    pub fn operand(&self, id: u8) -> Option<Operand> {
+        let i = self.inst().ops.iter().position(|o| o.id == id)?;
         self.operands().get(i).copied()
     }
 }
@@ -733,31 +954,31 @@ pub fn decode_from(
     None
 }
 
-/// `w`'s operands decoded as the instruction named `name` (LLVM's name),
+/// `w`'s operands decoded as instruction `index` (an opcode's number),
 /// whatever its fixed bits: for what a target's decoder chooses between by
 /// hand (LoongArch's `ud` and `amswap.w`, one encoding).
 pub fn decode_as(
     t: &'static Target,
-    name: &str,
+    index: u16,
     w: u64,
     rv64: bool,
     rve: bool,
 ) -> Option<Instruction> {
-    let index = t.instructions.iter().position(|i| i.name() == name)?;
-    let inst = &t.instructions[index];
-    decode_operands(t, u16::try_from(index).ok()?, inst, w, rv64, rve)
+    let inst = t.instructions.get(usize::from(index))?;
+    decode_operands(t, index, inst, w, rv64, rve)
 }
 
-/// An instruction of `t` (by its LLVM name) of `size` bytes with these
-/// operands, as a target's own decoding builds it (MIPS's `dext`, whose
-/// operands LLVM's decoder computes).
+/// Instruction `index` of `t` (an opcode's number), encoded `w` in `size`
+/// bytes, with these operands, as a target's own decoding builds it
+/// (MIPS's `dext`, whose operands LLVM's decoder computes).
 pub fn build(
     t: &'static Target,
-    name: &str,
+    index: u16,
+    w: u64,
     size: u8,
     operands: &[Operand],
 ) -> Option<Instruction> {
-    let index = t.instructions.iter().position(|i| i.name() == name)?;
+    t.instructions.get(usize::from(index))?;
     if operands.len() > MAX_OPERANDS {
         return None;
     }
@@ -765,8 +986,9 @@ pub fn build(
     ops[..operands.len()].copy_from_slice(operands);
     Some(Instruction {
         target: t,
-        index: u16::try_from(index).ok()?,
+        index,
         size,
+        word: w,
         ops,
         count: u8::try_from(operands.len()).ok()?,
     })
@@ -829,6 +1051,7 @@ fn decode_operands(
         target: t,
         index,
         size: inst.size,
+        word: w,
         ops,
         count: u8::try_from(inst.ops.len()).ok()?,
     })
@@ -884,6 +1107,10 @@ fn operand(
     Some(match kind.decode {
         Decode::RegSimple(base) => reg(u64::from(base) + v?)?,
         Decode::RegSingle(n) => reg(u64::from(n))?,
+        Decode::RegOrZero(zero) => match v? {
+            0 => reg(u64::from(zero))?,
+            f => reg(f)?,
+        },
         Decode::RegGroup(lmul) => {
             let f = v?;
             if lmul == 0 || f % u64::from(lmul) != 0 {
@@ -1125,7 +1352,12 @@ fn fits(v: i64, r: ImmRange) -> bool {
 
 /// A compressed instruction's full form, if it has one.
 pub fn uncompress(i: &Instruction, features: &Features) -> Option<Instruction> {
+    // (Only a 16-bit instruction is compressed.)
+    if i.size != 2 {
+        return None;
+    }
     let t = i.target;
+    // (The table's in its compressed instructions' order.)
     for u in t.uncompress.iter().filter(|u| u.from == i.index) {
         if !features.satisfies(t, u.pred) || !passes(t, i.operands(), u.checks) {
             continue;
@@ -1141,11 +1373,13 @@ pub fn uncompress(i: &Instruction, features: &Features) -> Option<Instruction> {
                 Build::Imm(v) => Operand::Imm(v),
             };
         }
-        // (Its size stays the compressed one's: it's still that long.)
+        // (Its size and encoding stay the compressed one's: it's still
+        // those bytes.)
         return Some(Instruction {
             target: t,
             index: u.to,
             size: i.size,
+            word: i.word,
             ops,
             count: u8::try_from(u.build.len()).ok()?,
         });

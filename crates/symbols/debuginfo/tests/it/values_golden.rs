@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use turbonop_debuginfo::value::{self, Limits, Value};
 use turbonop_debuginfo::{DebugInfo, SymbolKind, TypeRef};
-use turbonop_image::Image;
+use turbonop_image::{AnyImage, ImageView};
 
 fn testdata(p: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -76,7 +76,7 @@ fn write(v: &Value, depth: usize, out: &mut String) {
 fn dump(image_path: &std::path::Path, pdb_path: &std::path::Path) -> String {
     let image_data = std::fs::read(image_path).unwrap();
     let pdb_data = std::fs::read(pdb_path).unwrap();
-    let image = Image::parse(&image_data).unwrap();
+    let image = AnyImage::parse(&image_data).unwrap();
     let debug = DebugInfo::parse(&pdb_data).unwrap();
     let mut out = String::new();
     for s in debug.symbols().unwrap() {

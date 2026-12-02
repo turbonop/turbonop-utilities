@@ -15,6 +15,9 @@
 //!
 //! Files are checked in parallel, the largest first.
 
+// (Section indexes: an object has at most 255 sections, `n_sect`'s.)
+#![allow(clippy::cast_possible_truncation)]
+
 use turbonop_global_alloc as _;
 
 use std::collections::BTreeMap;
@@ -22,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use turbonop_archive::Archive;
-use turbonop_macho_object::{Command, Contents, Endian, Object, reloc};
+use turbonop_macho_object::{Command, Contents, Endian, Object, SectionId, relocation};
 
 fn find(path: &Path, explicit: bool, out: &mut Vec<PathBuf>) {
     if path.is_dir() {
@@ -113,7 +116,7 @@ fn part(o: &Object<'_>, data: &[u8], at: usize) -> String {
                 .get(p + 4..p + 8)
                 .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
             if at < p + size {
-                return format!("command {:#x} at +{}", c.cmd(), at - p);
+                return format!("command {:#x} at +{}", c.cmd().0, at - p);
             }
             p += size;
         }
@@ -133,7 +136,7 @@ fn same_model(a: &Object<'_>, b: &Object<'_>) -> Result<(), String> {
     }
     for (i, (x, y)) in a.commands.iter().zip(&b.commands).enumerate() {
         if x != y {
-            return Err(format!("command {i} ({:#x})", x.cmd()));
+            return Err(format!("command {i} ({:#x})", x.cmd().0));
         }
     }
     if a.symbols.len() != b.symbols.len() {
@@ -197,8 +200,11 @@ fn check_object(name: &str, data: &[u8], r: &mut Report) {
             "a section not at LLVM's address".into(),
             format!(
                 "{name}: section {i} ({}) at {:#x}, LLVM's {:#x}",
-                String::from_utf8_lossy(o.section(i).map_or(&b""[..], |s| s.name())),
-                o.section(i).map_or(0, |s| s.addr),
+                String::from_utf8_lossy(
+                    o.section(SectionId(i as u32))
+                        .map_or(&b""[..], |s| s.name())
+                ),
+                o.section(SectionId(i as u32)).map_or(0, |s| s.addr),
                 addresses[i]
             ),
         ));
@@ -207,7 +213,7 @@ fn check_object(name: &str, data: &[u8], r: &mut Report) {
     locals(name, &o, r);
     moves(name, &o, data, r);
     let mut fresh = o.clone();
-    fresh.relayout();
+    fresh.forget_layout();
     let out = match fresh.write() {
         Ok(out) => out,
         Err(e) => {
@@ -253,7 +259,7 @@ fn features(o: &Object<'_>, r: &mut Report) {
     let mut f: Vec<String> = Vec::new();
     f.push(format!(
         "{} {}",
-        turbonop_macho::arch_name(o.header.cputype, o.header.cpusubtype),
+        o.header.cputype.arch_name(o.header.cpusubtype),
         if o.is_64() { "64-bit" } else { "32-bit" }
     ));
     if o.endian() == Endian::Big {
@@ -261,8 +267,8 @@ fn features(o: &Object<'_>, r: &mut Report) {
     }
     for c in &o.commands {
         match c {
-            Command::LinkeditData { cmd, .. } => f.push(format!("link-edit data {cmd:#x}")),
-            Command::Other { cmd, .. } => f.push(format!("command {cmd:#x}")),
+            Command::LinkeditData { cmd, .. } => f.push(format!("link-edit data {:#x}", cmd.0)),
+            Command::Other { cmd, .. } => f.push(format!("command {:#x}", cmd.0)),
             _ => {}
         }
     }
@@ -277,7 +283,7 @@ fn features(o: &Object<'_>, r: &mut Report) {
         f.push("local relocations".into());
     }
     if o.sections().any(|s| {
-        reloc::fixups(o.header.cputype, &s.relocations)
+        relocation::fixups(o.header.cputype, &s.relocations)
             .iter()
             .any(|g| g.len() == 2)
     }) {
@@ -293,7 +299,7 @@ fn features(o: &Object<'_>, r: &mut Report) {
     }
     if o.symbols
         .iter()
-        .any(|s| !s.is_stab() && s.n_type & turbonop_macho::consts::N_TYPE == 0xA)
+        .any(|s| !s.is_stab() && s.n_type & turbonop_macho::nlist::N_TYPE == 0xA)
     {
         f.push("N_INDR symbols".into());
     }
@@ -319,13 +325,13 @@ fn locals(name: &str, o: &Object<'_>, r: &mut Report) {
     let cputype = o.header.cputype;
     for (i, s) in o.sections().enumerate() {
         for (k, rel) in s.relocations.iter().enumerate() {
-            if !reloc::names_section(cputype, rel) {
+            if !relocation::names_section(cputype, rel) {
                 continue;
             }
-            match o.local_address(i, k) {
+            match o.local_address(SectionId(i as u32), k) {
                 Some(a) => {
                     r.local_decoded += 1;
-                    let t = o.section(rel.symbolnum as usize - 1);
+                    let t = o.section(SectionId(rel.symbolnum - 1));
                     if t.is_some_and(|t| a >= t.addr && a <= t.addr + t.size()) {
                         r.local_in_target += 1;
                     } else {
@@ -367,7 +373,7 @@ fn moves(name: &str, o: &Object<'_>, data: &[u8], r: &mut Report) {
         .enumerate()
         .map(|(i, s)| {
             (0..s.relocations.len())
-                .map(|k| o.local_address(i, k))
+                .map(|k| o.local_address(SectionId(i as u32), k))
                 .collect()
         })
         .collect();
@@ -377,7 +383,7 @@ fn moves(name: &str, o: &Object<'_>, data: &[u8], r: &mut Report) {
             if let Some(a) = before[i][k] {
                 let t = rel.symbolnum as usize - 1;
                 let want = a.wrapping_add(new[t].wrapping_sub(old[t].0));
-                if moved.local_address(i, k) != Some(want) {
+                if moved.local_address(SectionId(i as u32), k) != Some(want) {
                     r.failures.push((
                         "a local address not moved with its target".into(),
                         format!("{name}: section {i} relocation {k}"),
@@ -390,9 +396,9 @@ fn moves(name: &str, o: &Object<'_>, data: &[u8], r: &mut Report) {
     let now: Vec<(u64, u64)> = moved.sections().map(|s| (s.addr, s.size())).collect();
     moved.move_sections(&back, &now);
     let mut fresh = o.clone();
-    fresh.relayout();
+    fresh.forget_layout();
     let mut moved_fresh = moved.clone();
-    moved_fresh.relayout();
+    moved_fresh.forget_layout();
     match (moved_fresh.write(), fresh.write()) {
         (Ok(a), Ok(b)) if a == b && unadjusted.is_empty() => r.moved_back += 1,
         (Ok(a), Ok(b)) if a == b => r.failures.push((
@@ -448,7 +454,7 @@ fn check(path: &Path) -> Report {
                     .ok()
                     .zip(usize::try_from(a.size).ok())
                     .and_then(|(o, s)| data.get(o..o.checked_add(s)?));
-                let arch = turbonop_macho::arch_name(a.cputype, a.cpusubtype);
+                let arch = a.cputype.arch_name(a.cpusubtype);
                 match image {
                     Some(image) => check_image(&format!("{name}[{arch}]"), image, &mut r),
                     None => r

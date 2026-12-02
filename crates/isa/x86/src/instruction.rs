@@ -2,6 +2,7 @@
 
 use crate::spec::attr;
 use crate::{Mnemonic, Mode, Operand};
+use turbonop_isa::{ControlFlow, Target};
 
 /// How the instruction was encoded.
 #[repr(u8)]
@@ -62,27 +63,8 @@ pub mod prefix {
     pub const VEX: u16 = 1 << 10;
 }
 
-/// How control leaves an instruction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Flow {
-    /// Falls through to the next instruction.
-    Next,
-    /// An unconditional jump.
-    Jump,
-    /// A conditional jump (falls through or branches).
-    ConditionalJump,
-    /// A call.
-    Call,
-    /// A return.
-    Return,
-    /// Traps or stops (`int3`, `ud2`, `hlt`, ...): does not fall through.
-    Stop,
-    /// Software interrupts and system calls: resumes at the next instruction.
-    Interrupt,
-}
-
 /// A decoded instruction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Instruction {
     pub(crate) mnemonic: Mnemonic,
     pub(crate) len: u8,
@@ -97,7 +79,8 @@ pub struct Instruction {
     pub(crate) rounding: Option<Rounding>,
     pub(crate) sae: bool,
     pub(crate) attrs: u32,
-    pub(crate) address: u64,
+    /// Its bytes, as encoded (the first `len`).
+    pub(crate) bytes: [u8; crate::MAX_LENGTH],
     /// The vector length in bytes, for VEX/EVEX instructions.
     pub(crate) vector_length: u8,
     /// The immediate that selected a pseudo-op mnemonic, if any.
@@ -156,16 +139,16 @@ impl Instruction {
         self.encoding
     }
 
-    /// The address the instruction was decoded at.
+    /// Its bytes, as encoded.
     #[inline]
-    pub fn address(&self) -> u64 {
-        self.address
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
     }
 
-    /// The address of the next instruction.
+    /// The address of the instruction after it, if it's at `address`.
     #[inline]
-    pub fn next_address(&self) -> u64 {
-        self.address.wrapping_add(u64::from(self.len))
+    pub fn next_address(&self, address: u64) -> u64 {
+        address.wrapping_add(u64::from(self.len))
     }
 
     /// Its operands, in Intel order.
@@ -261,11 +244,16 @@ impl Instruction {
         self.has_attr(attr::REP | attr::REPE)
     }
 
-    /// How control leaves this instruction.
-    pub fn flow(&self) -> Flow {
+    /// How control leaves this instruction, at `address`.
+    pub fn flow(&self, address: u64) -> ControlFlow {
         use Mnemonic as M;
+        use turbonop_isa::FlowKind as K;
+        let target = match self.branch_target(address) {
+            Some(t) => Target::Direct(t),
+            None => Target::Indirect,
+        };
         match self.mnemonic {
-            M::Jmp | M::Jmpabs => Flow::Jump,
+            M::Jmp | M::Jmpabs => ControlFlow::new(K::Jump, target),
             M::Jo
             | M::Jno
             | M::Jb
@@ -288,8 +276,9 @@ impl Instruction {
             | M::Loop
             | M::Loope
             | M::Loopne
-            | M::Xbegin => Flow::ConditionalJump,
-            M::Call => Flow::Call,
+            // (Its target is the abort handler's.)
+            | M::Xbegin => ControlFlow::new(K::Jump, target).when(true),
+            M::Call => ControlFlow::new(K::Call, target),
             M::Ret
             | M::Retf
             | M::Retfq
@@ -298,17 +287,30 @@ impl Instruction {
             | M::Iretq
             | M::Sysret
             | M::Sysretq
-            | M::Sysexit => Flow::Return,
-            M::Int | M::Into | M::Syscall | M::Sysenter => Flow::Interrupt,
-            M::Ud2 | M::Hlt => Flow::Stop,
-            _ => Flow::Next,
+            | M::Sysexit
+            | M::Uiret
+            | M::Eretu
+            | M::Erets => ControlFlow::RETURN,
+            // `int 3` is a breakpoint.
+            M::Int if matches!(self.operands().first(), Some(Operand::Immediate(i)) if i.value == 3) => {
+                ControlFlow::TRAP
+            }
+            M::Int | M::Syscall | M::Sysenter | M::Vmcall | M::Vmmcall | M::Tdcall | M::Seamcall => {
+                ControlFlow::SYSTEM_CALL
+            }
+            // (Only if OF is set.)
+            M::Into => ControlFlow::SYSTEM_CALL.when(true),
+            M::Ud2 | M::Hlt => ControlFlow::TRAP,
+            // (Control goes to the guest; on, only if entering it fails.)
+            M::Vmlaunch | M::Vmresume => ControlFlow::TRAP.when(true),
+            _ => ControlFlow::NEXT,
         }
     }
-
-    /// The target of a direct branch or call, if any.
-    pub fn branch_target(&self) -> Option<u64> {
+    /// The target of a direct branch or call (at `address`), if any.
+    pub fn branch_target(&self, address: u64) -> Option<u64> {
         self.operands().iter().find_map(|op| match op {
-            Operand::Rel(target) => Some(*target),
+            Operand::Relative(r) => Some(r.target(self.next_address(address))),
+            Operand::Absolute(target) => Some(*target),
             _ => None,
         })
     }

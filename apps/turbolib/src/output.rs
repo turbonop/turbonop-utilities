@@ -3,14 +3,16 @@
 //! the inputs') into the file, in order, with no copy of the whole library
 //! in memory.
 //!
-//! One thread writes, from the start to the end. A file whose length is set
-//! first, or that is written out of order, is zero-filled by NTFS up to each
-//! write (its valid data length), which made writing 1 GiB take 1.2 to 1.4 s
-//! against 0.3 s in order (measured on this PC's NVMe drive): in order, the
-//! write is the kernel's copy into the file cache, at memory speed. On
-//! Windows, the bytes are first copied into chunks on every thread (which
-//! faults the inputs' mappings in at once); elsewhere each large piece is
-//! written straight from its bytes.
+//! On Windows, a library of 4 MiB or more is written through writable views
+//! of the new file, which several threads fill at once, each member from a
+//! mapped input read from its file into the view (see `write_mapped`). A
+//! file written with `WriteFile` at offsets from many threads (its length
+//! set first, or written out of order) is zero-filled by NTFS up to each
+//! write (its valid data length): that made writing 1 GiB take 1.2 to
+//! 1.4 s against 0.3 s in order. A smaller library, or one that can't be
+//! mapped, is written in order by one thread, the bytes first copied into
+//! chunks on every thread; elsewhere each large piece is written straight
+//! from its bytes (or copied from its file by the kernel).
 //!
 //! The library is written to a file beside the output and renamed over it
 //! once it is complete, so the output is never half-written, and an input
@@ -20,11 +22,11 @@
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use turbonop_archive::write::Layout;
+use turbonop_archive::coff::Layout;
 
 /// A member to write: its bytes, and the pieces those leave out (each one's
 /// offset in the member, and its bytes, in order; see
-/// `turbonop_coff::Skeleton`).
+/// `turbonop_coff_object::Skeleton`).
 #[derive(Clone, Copy, Debug)]
 pub struct Bytes<'a> {
     pub data: &'a [u8],
@@ -43,14 +45,71 @@ impl Bytes<'_> {
 #[cfg_attr(unix, allow(dead_code))]
 const CHUNK: usize = 4 << 20;
 
-/// Writes `pieces` in order, each large one straight from its bytes (the
-/// kernel's copy is the only one) and runs of small ones (headers,
-/// padding) gathered first. On Linux this is faster than copying chunks
-/// on every thread and writing those: writing `libclangSema.a` folded
-/// (1.45 GB, its inputs in the page cache) took 0.32 to 0.35 s this way
-/// against 0.38 to 0.63 s.
+/// The mapped inputs whose bytes the pieces may be: each one's bytes and
+/// the file they are mapped from, so that the kernel can copy a piece from
+/// the file to the output (`copy_file_range` on Linux) without the mapping
+/// being faulted in, or its pages counted in the process's memory.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sources<'a> {
+    /// By address.
+    maps: &'a [(&'a [u8], &'a File)],
+}
+
+impl<'a> Sources<'a> {
+    /// None: every piece is written from its bytes.
+    pub const NONE: Sources<'static> = Sources { maps: &[] };
+
+    /// `maps`, sorted by address (see [`Sources::sort`]).
+    pub fn new(maps: &'a [(&'a [u8], &'a File)]) -> Self {
+        debug_assert!(maps.is_sorted_by_key(|m| m.0.as_ptr() as usize));
+        Sources { maps }
+    }
+
+    /// Sorts `maps` as [`Sources::new`] wants them, and drops duplicates.
+    pub fn sort(maps: &mut Vec<(&[u8], &File)>) {
+        maps.sort_by_key(|m| m.0.as_ptr() as usize);
+        maps.dedup_by_key(|m| m.0.as_ptr() as usize);
+    }
+
+    /// The file holding `piece`, and its offset there.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn find(&self, piece: &[u8]) -> Option<(&'a File, u64)> {
+        let at = piece.as_ptr() as usize;
+        let i = self
+            .maps
+            .partition_point(|m| m.0.as_ptr() as usize <= at)
+            .checked_sub(1)?;
+        let (bytes, file) = self.maps[i];
+        let start = bytes.as_ptr() as usize;
+        let offset = at - start;
+        (offset + piece.len() <= bytes.len()).then_some((file, offset as u64))
+    }
+}
+
+/// Copies `len` bytes of `from` at `offset` to `to` (at its position),
+/// within the kernel where it can (`std::io::copy` between files is
+/// `copy_file_range`, or `sendfile`, on Linux).
 #[cfg(unix)]
-fn write_direct(file: &File, pieces: &[&[u8]]) -> io::Result<()> {
+fn copy_range(from: &File, offset: u64, len: u64, to: &File) -> io::Result<()> {
+    use std::io::{Read, Seek};
+    let mut f = from;
+    f.seek(io::SeekFrom::Start(offset))?;
+    let copied = io::copy(&mut Read::take(f, len), &mut &*to)?;
+    if copied != len {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+    }
+    Ok(())
+}
+
+/// Writes `pieces` in order, each large one straight from its input file
+/// (copied by the kernel, from file to file, when `sources` has it) or its
+/// bytes (the kernel's copy is the only one), and runs of small ones
+/// (headers, padding) gathered first. On Linux this is faster than copying
+/// chunks on every thread and writing those: writing `libclangSema.a`
+/// folded (1.45 GB, its inputs in the page cache) took 0.32 to 0.35 s this
+/// way against 0.38 to 0.63 s.
+#[cfg(unix)]
+fn write_direct(file: &File, pieces: &[&[u8]], sources: Sources<'_>) -> io::Result<()> {
     const SMALL: usize = 64 << 10;
     let mut buf: Vec<u8> = Vec::with_capacity(SMALL);
     for &p in pieces {
@@ -59,7 +118,10 @@ fn write_direct(file: &File, pieces: &[&[u8]]) -> io::Result<()> {
                 io::Write::write_all(&mut &*file, &buf)?;
                 buf.clear();
             }
-            io::Write::write_all(&mut &*file, p)?;
+            match sources.find(p) {
+                Some((from, offset)) => copy_range(from, offset, p.len() as u64, file)?,
+                None => io::Write::write_all(&mut &*file, p)?,
+            }
         } else {
             if buf.len() + p.len() > SMALL {
                 io::Write::write_all(&mut &*file, &buf)?;
@@ -201,14 +263,136 @@ fn write_chunked(file: &File, chunks: &[Vec<&[u8]>]) -> io::Result<()> {
     })
 }
 
+/// The smallest output written through mappings (Windows); a smaller one
+/// is written by one thread.
+#[cfg(windows)]
+const MAPPED_MIN: u64 = 4 << 20;
+
+/// The size of each view of the output that a thread fills (Windows).
+#[cfg(windows)]
+const VIEW: usize = 8 << 20;
+
+/// The most threads that fill the output's views (Windows). Measured on a
+/// 16-core Threadripper 1950X writing clangSema.lib (984 MiB) this way:
+/// 0.44 s on 32 threads with 4.9 s of CPU (most of it waiting on the
+/// kernel's page list lock), 0.49 s on 8 with 2.5 s, 0.60 s on 4 with
+/// 1.7 s.
+#[cfg(windows)]
+const WRITERS: usize = 8;
+
+/// The smallest piece read from its input file into the output's view
+/// rather than copied from the input's mapping (Windows).
+#[cfg(windows)]
+const READ_MIN: usize = 64 << 10;
+
+/// Writes `pieces`, in order, into `out` (as long as they are), through
+/// views of it that every thread fills at once, each view let go as soon
+/// as it is full. A piece from `sources` is read from its input file
+/// straight into the view (the kernel's copy from the file cache: the
+/// input's mapping is never faulted in); the rest are copied.
+#[cfg(windows)]
+#[allow(clippy::cast_possible_truncation)] // offsets within a view, which is in memory
+fn write_mapped(
+    out: &mut turbonop_mmap::Output,
+    pieces: &[&[u8]],
+    sources: Sources<'_>,
+) -> io::Result<()> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let mut starts = Vec::with_capacity(pieces.len() + 1);
+    let mut at = 0u64;
+    for p in pieces {
+        starts.push(at);
+        at += p.len() as u64;
+    }
+    starts.push(at);
+    if at != out.len() {
+        return Err(io::Error::other("the pieces aren't the output's length"));
+    }
+    let fill = |view: &mut turbonop_mmap::ViewMut<'_>| -> io::Result<()> {
+        let lo = view.offset();
+        let hi = lo + view.len() as u64;
+        let mut i = starts.partition_point(|&s| s <= lo).saturating_sub(1);
+        while i < pieces.len() && starts[i] < hi {
+            let (from, to) = (starts[i].max(lo), starts[i + 1].min(hi));
+            if from < to {
+                let piece = pieces[i];
+                let part = &piece[(from - starts[i]) as usize..(to - starts[i]) as usize];
+                let dst = &mut view[(from - lo) as usize..(to - lo) as usize];
+                match sources.find(part) {
+                    Some((file, offset)) if part.len() >= READ_MIN => {
+                        turbonop_mmap::read_exact_at(file, dst, offset)?;
+                    }
+                    _ => dst.copy_from_slice(part),
+                }
+            }
+            i += 1;
+        }
+        Ok(())
+    };
+    let views = out.views(VIEW)?;
+    // (More threads than WRITERS fill no faster: their page faults and
+    // unmappings wait on the kernel's locks.)
+    let threads = turbonop_par::threads().min(WRITERS).min(views.len());
+    if threads < 2 {
+        for mut v in views {
+            fill(&mut v)?;
+        }
+        return Ok(());
+    }
+    let views: Vec<Mutex<Option<turbonop_mmap::ViewMut<'_>>>> =
+        views.into_iter().map(|v| Mutex::new(Some(v))).collect();
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let error: Mutex<Option<io::Error>> = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(slot) = views.get(i) else {
+                        return;
+                    };
+                    let view = slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    let Some(mut view) = view else {
+                        continue;
+                    };
+                    let result = fill(&mut view);
+                    // Unmapped now, on this thread.
+                    drop(view);
+                    if let Err(e) = result {
+                        stop.store(true, Ordering::Relaxed);
+                        error
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get_or_insert(e);
+                    }
+                }
+            });
+        }
+    });
+    match error
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 /// Writes the library `layout` describes, with each member's bytes from
 /// `members`, to a new file beside `path`, and returns that file's path.
-/// `padding` is the byte after an odd-sized member.
+/// `padding` is the byte after an odd-sized member. Pieces in `sources`
+/// are copied from their files where the system can.
 pub fn write_beside(
     path: &Path,
     layout: &Layout<'_>,
     members: &[Bytes<'_>],
     padding: u8,
+    sources: Sources<'_>,
 ) -> io::Result<Temp> {
     let headers: Vec<[u8; 60]> = (0..members.len()).map(|i| layout.header(i)).collect();
     let pad = [padding];
@@ -218,7 +402,7 @@ pub fn write_beside(
     for (i, m) in members.iter().enumerate() {
         misplaced |= at != layout.offset(i);
         pieces.push(&headers[i]);
-        pieces.extend(turbonop_coff::skeleton_parts(m.data, m.holes));
+        pieces.extend(turbonop_coff_object::skeleton_parts(m.data, m.holes));
         if m.len() & 1 == 1 {
             pieces.push(&pad);
         }
@@ -227,20 +411,18 @@ pub fn write_beside(
     if misplaced || at != layout.size() {
         return Err(io::Error::other("members not where the layout puts them"));
     }
-    write_pieces_beside(path, &pieces)
+    write_pieces_from_beside(path, &pieces, sources)
 }
 
-/// Writes the GNU or BSD archive `layout` describes, with each member's
-/// bytes from `members` as parts in order (none for a thin archive's: a
-/// member folding rewrote is mostly its input's bytes), to a new file
-/// beside `path`, and returns that file's path.
-pub fn write_unix_parts_beside(
-    path: &Path,
-    layout: &turbonop_archive::unix::Layout,
-    members: &[Vec<&[u8]>],
-) -> io::Result<Temp> {
-    const NEWLINES: [u8; 8] = [b'\n'; 8];
-    let mut pieces: Vec<&[u8]> = vec![layout.head()];
+/// The pieces of the GNU or BSD archive `layout` describes, with each
+/// member's bytes from `members` as parts in order, appended to `pieces`.
+pub fn unix_pieces<'a>(
+    layout: &'a turbonop_archive::unix::Layout,
+    members: &[Vec<&'a [u8]>],
+    pieces: &mut Vec<&'a [u8]>,
+) -> io::Result<()> {
+    const NEWLINES: &[u8; 8] = &[b'\n'; 8];
+    pieces.push(layout.head());
     let mut at = layout.head().len() as u64;
     for (i, m) in members.iter().enumerate() {
         if at != layout.offset(i) {
@@ -263,22 +445,50 @@ pub fn write_unix_parts_beside(
     if at != layout.size() {
         return Err(io::Error::other("members not where the layout puts them"));
     }
-    write_pieces_beside(path, &pieces)
+    Ok(())
 }
 
 /// Writes `pieces`, in order, to a new file beside `path`, and returns
 /// that file's path.
 pub fn write_pieces_beside(path: &Path, pieces: &[&[u8]]) -> io::Result<Temp> {
+    write_pieces_from_beside(path, pieces, Sources::NONE)
+}
+
+/// [`write_pieces_beside`], the pieces from `sources` copied from their
+/// files where the system can.
+pub fn write_pieces_from_beside(
+    path: &Path,
+    pieces: &[&[u8]],
+    sources: Sources<'_>,
+) -> io::Result<Temp> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".turbolib-{}.tmp", std::process::id()));
     let temp = Temp {
         path: Some(path.with_file_name(name)),
     };
+    #[cfg(windows)]
+    {
+        let total: u64 = pieces.iter().map(|p| p.len() as u64).sum();
+        if total >= MAPPED_MIN {
+            // (A file of this name left by an earlier process of this id.)
+            let _ = std::fs::remove_file(temp.path());
+            // Where it can't be mapped (a compressed directory, a file
+            // system that can't), it is written as below.
+            if let Ok(mut out) = turbonop_mmap::Output::create_new(temp.path(), total) {
+                let result = write_mapped(&mut out, pieces, sources);
+                drop(out);
+                return result.map(|()| temp);
+            }
+        }
+    }
     let file = File::create(temp.path())?;
     #[cfg(unix)]
-    let result = write_direct(&file, pieces);
+    let result = write_direct(&file, pieces, sources);
     #[cfg(not(unix))]
-    let result = write_chunked(&file, &chunks(pieces));
+    let result = {
+        let _ = sources;
+        write_chunked(&file, &chunks(pieces))
+    };
     // (A full disk shows as a write's error: NTFS allocates as it writes.)
     drop(file);
     // On an error, dropping `temp` removes the file.
@@ -299,6 +509,16 @@ impl Temp {
         self.path
             .as_deref()
             .expect("a Temp's path until it replaces")
+    }
+
+    /// Puts the written library in `path`'s place, tried once: given back
+    /// if that fails (it is then still beside the output).
+    pub fn replace_once(mut self, path: &Path) -> Result<(), Temp> {
+        let from = self.path.take().expect("replaced once");
+        match std::fs::rename(&from, path) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(Temp { path: Some(from) }),
+        }
     }
 
     /// Puts the written library in `path`'s place. Another process holding
@@ -358,4 +578,5 @@ fn retry(
 }
 
 #[cfg(test)]
+#[path = "output_tests.rs"]
 mod tests;

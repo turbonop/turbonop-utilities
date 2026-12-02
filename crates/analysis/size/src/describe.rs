@@ -20,7 +20,6 @@ pub fn section(format: Format, name: &str) -> Option<&'static str> {
         Format::Elf => elf_section(name),
         Format::MachO => macho_section(name),
         Format::Wasm => wasm_section(name),
-        _ => None,
     }
 }
 

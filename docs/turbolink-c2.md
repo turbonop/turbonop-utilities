@@ -109,11 +109,22 @@ All [obs], from `/VERBOSE` and the probe, for the test programs above:
   then `Generating code`, `Finished generating code`, then one more
   `Searching libraries` round (for the generated code's references)
   before pass 2.
-- **The generated object is first.** Pass 2's module list starts with
-  `* CIL library *(* CIL module *)`, before every native object, even
-  with a native object first on the command line. The map agrees: the
-  generated functions are laid out before a native object's that comes
-  first on the command line.
+- **The generated object's code is first; its data is where it joined.**
+  Pass 2's module list starts with `* CIL library *(* CIL module *)`,
+  and its code (with its unwind data, `.xdata` and `.pdata`, and what is
+  associative to code) is laid out before every native object's, even
+  with a native object first on the command line. Its other sections
+  (`.rdata`, `.data`, `.data$r`, `.bss`, C++ throw information in
+  `.xdata$x`...) go where it joined the link: after every file loaded
+  before code generation, before those loaded after (`fltused.obj` when
+  only the generated code uses floating point). The load configuration
+  (`_load_config_used`) is looked for only after code generation, so
+  `loadcfg.obj` comes after the generated data [obs: maps].
+- **`-ThrowingNew`** is passed when a loaded object has the
+  `/THROWINGNEW` directive, as the CRT's `operator new`
+  (`new_scalar.obj`) has: any program using the CRT's `new`, `new[]` or
+  `new (std::nothrow)`, from `/GL` or native code; not one that defines
+  its own `operator new` [obs: probe, eight programs].
 - **Members are opened as they load:** the command line's objects, then
   each member in load order. Each member is opened as
   `IObjFileForFile2("gl.lib", 0x8664, <its data's offset>, <its size>,
@@ -193,21 +204,29 @@ command line to improve linker performance`, as link.exe does.
 
 **Byte identity.** With `/Brepro`, turbolink's image is link.exe's byte
 for byte for one `/GL` object, two, `/GL` with a native object after
-it, a `/GL` library with a native object before it, and without `/LTCG`
-(the private tests check these). What that took, each [obs] against
-link.exe 14.52:
+it, a `/GL` library with a native object before it, without `/LTCG`,
+C++ (exceptions, virtual calls, a static constructor), a C++ `/GL`
+library, and `/DEBUG` (two objects, C++, the C++ library); so are their
+outputs and their maps (the private tests check these, each linker
+writing the same names: the PDB's path is in the image). What that
+took, each [obs] against link.exe 14.52:
 - the generated object's sections in each `/GL` object's source order
   (the `TkFile` token each generated symbol names), the generated
   commons after the rest;
 - the COFF-groups debug directory entry signed `LTCG`, not `PGU`;
 - the Rich header counting the generated object's tool once per `/GL`
   object, at each one's place: on the command line where it was, and
-  in a library's member walk where its member was.
+  in a library's member walk where its member was;
+- the generated object's code first and its data where it joined, the
+  load configuration after code generation, and `-ThrowingNew` (above);
+- the `VC_FEATURE` debug entry counting the generated object once per
+  `/GL` object (as the Rich header does);
+- the map naming each generated symbol's `/GL` object (`app.obj`,
+  `shapes:shape.obj`), and `* CIL library *:* CIL module *` for one from
+  none (a `??_E` alias); a generated static at one address with others
+  sorted by that object's name.
 
-Still off: C++ (538 bytes: where link.exe puts COMDATs whose native copy
-won, and a generated `.bss` variable after native data), `/DEBUG`
-(1,686 to 2,170 bytes) and the C++ library (7,411; 16,506 with
-`/DEBUG`, the dead list's gap among them). `/LTCG:STATUS` and
+`/LTCG:STATUS` and
 `NOSTATUS` are accepted. `/LTCG:INCREMENTAL`, PGO and `/LTCGOUT` are
 still "not yet". If `c2.dll` cannot be found or fails, the link stops
 with `LNK1257` and the back end's messages.
@@ -217,12 +236,12 @@ with `LNK1257` and the back end's messages.
   to a handle (its last reference, after two empty ones, in a
   `try`/`catch`) that no object's publics list. turbolink then passes
   no dead list, which is safe: the back end keeps what link.exe would
-  have it drop. link.exe lists three there.
-- **Code-generation switches** beyond `-GA`/`-GD` (the earlier DLL
-  probe's `-ThrowingNew`, and the rest of the matrix);
+  have it drop. link.exe lists three there, the three turbolink finds
+  if it skips that handle; the image is link.exe's either way there.
+- **Code-generation switches** beyond `-GA`/`-GD`/`-ThrowingNew` (the
+  rest of the matrix: `/GUARD`, CET, ...);
 - incremental LTCG and PGO;
 - `/cgthreads`;
-- byte-identical images for C++, `/DEBUG`, and the C++ library (above);
 - the overlap of native work with `CodeGen6`;
 - reading the `ICOFFObj` directly, instead of writing it and reading it
   back;

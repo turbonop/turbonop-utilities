@@ -16,7 +16,7 @@
 //! 3. The generated object replaces the stand-ins, and the link goes on.
 //!
 //! Still a first version: the back end's code-generation switches are
-//! `-GA` or `-GD` alone; no incremental LTCG, no PGO.
+//! `-GA` or `-GD`, and `-ThrowingNew`; no incremental LTCG, no PGO.
 
 use std::path::{Path, PathBuf};
 
@@ -116,14 +116,23 @@ impl Ltcg for Host {
         Ok(bytes)
     }
 
-    fn generate(&mut self, link: &LtcgView<'_>) -> Result<&'static [u8], Vec<LinkError>> {
+    fn generate(
+        &mut self,
+        link: &LtcgView<'_>,
+    ) -> Result<(&'static [u8], Vec<u32>), Vec<LinkError>> {
         let err = |m: String| vec![LinkError::error(1257, m)];
         let (roots, imports, dead) = lists(&self.opened, link);
         let backend = self
             .backend
             .as_mut()
             .ok_or_else(|| err("no back end".into()))?;
-        let switches: &[&str] = if link.config.dll { &["-GD"] } else { &["-GA"] };
+        // (-ThrowingNew when a loaded object asked for it, as the CRT's
+        // operator new does with its /THROWINGNEW directive: then a
+        // program's `new` never returns null.)
+        let mut switches: Vec<&str> = vec![if link.config.dll { "-GD" } else { "-GA" }];
+        if link.config.throwing_new {
+            switches.push("-ThrowingNew");
+        }
         let lists = Lists {
             roots: &roots,
             imports: &imports,
@@ -132,14 +141,24 @@ impl Ltcg for Host {
         // (link.exe's lines around code generation, on its output, with
         // /LTCG:STATUS too: its progress meter isn't drawn.)
         println!("Generating code");
-        let mut generated = backend.generate(switches, &lists).map_err(err)?;
+        let mut generated = backend.generate(&switches, &lists).map_err(err)?;
         println!("Finished generating code");
         source_order(&mut generated.coff, &generated.files, &self.opened);
         if let Some(p) = std::env::var_os("TURBOLINK_LTCG_KEEP") {
             // (The generated object, kept for study.)
             let _ = std::fs::write(p, &generated.coff);
         }
-        Ok(leak(generated.coff))
+        let place: Map<u64, u32> = self
+            .opened
+            .iter()
+            .map(|o| (o.object.token, o.place))
+            .collect();
+        let places = generated
+            .files
+            .iter()
+            .map(|t| place.get(t).copied().unwrap_or(NONE))
+            .collect();
+        Ok((leak(generated.coff), places))
     }
 }
 

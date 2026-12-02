@@ -518,6 +518,17 @@ fn mark(r: &Resolved, roots: &[u32], folded: &Map<(u32, u32), (u32, u32)>) -> Li
 /// and its chunks.
 type Partial = ((Vec<u8>, Vec<u8>, u32), Vec<u32>);
 
+/// Which of a file's sections the layout takes at a visit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// All of them.
+    All,
+    /// Code (and what isn't a chunk).
+    Code,
+    /// What isn't code.
+    Rest,
+}
+
 /// What becomes of an object's section in the layout.
 enum Fate {
     /// A chunk (the section, its alignment).
@@ -717,11 +728,69 @@ pub fn layout(
         }
         fates
     });
-    for (f, file) in r.files.iter().enumerate() {
+    // The files in order, but the code generated for /GL objects in two
+    // parts, as link.exe lays it out: its code first (where the /GL
+    // objects were), the rest where it joined the link (after the files
+    // loaded before code generation, before those loaded after).
+    let generated = r
+        .files
+        .iter()
+        .position(|f| f.name == crate::resolve::LTCG_FILE);
+    let join = (r.ltcg_join as usize).min(r.files.len());
+    let mut visits: Vec<(usize, Part)> = Vec::with_capacity(r.files.len() + 1);
+    for f in 0..r.files.len() {
+        if generated.is_some_and(|g| g != f) && f == join {
+            visits.push((generated.unwrap_or(0), Part::Rest));
+        }
+        visits.push((
+            f,
+            if generated == Some(f) {
+                Part::Code
+            } else {
+                Part::All
+            },
+        ));
+    }
+    if generated.is_some() && join >= r.files.len() {
+        visits.push((generated.unwrap_or(0), Part::Rest));
+    }
+    for (f, part) in visits {
+        let file = &r.files[f];
         match &file.kind {
             FileKind::Object { object, .. } => {
-                let mut mine = vec![u32::MAX; object.sections.len()];
+                let mut mine = if part == Part::Rest {
+                    std::mem::take(&mut section_chunks[f])
+                } else {
+                    vec![u32::MAX; object.sections.len()]
+                };
+                // (Code, its unwind data, and what goes with code.)
+                let code_section = |s: usize| {
+                    object.sections.get(s).is_some_and(|sec| {
+                        sec.characteristics & scn::CNT_CODE != 0
+                            || sec.name == b".xdata"
+                            || sec.name == b".pdata"
+                    })
+                };
+                let code = |s: u32| {
+                    code_section(s as usize)
+                        || matches!(
+                            object.sections[s as usize].comdat,
+                            Some((Selection::Associative(parent), _)) if code_section(parent as usize)
+                        )
+                };
                 for fate in &fates[f] {
+                    let s = match *fate {
+                        Fate::Chunk(s, _) => Some(s),
+                        _ => None,
+                    };
+                    let take = match part {
+                        Part::All => true,
+                        Part::Code => s.is_none_or(code),
+                        Part::Rest => s.is_some_and(|s| !code(s)),
+                    };
+                    if !take {
+                        continue;
+                    }
                     match *fate {
                         Fate::Discarded(name, chars, align) => discarded.push((name, chars, align)),
                         Fate::EmptyGroup(name, chars) => empty_groups.push((name, chars)),
@@ -744,7 +813,11 @@ pub fn layout(
                         }
                     }
                 }
-                section_chunks.push(mine);
+                if part == Part::Rest {
+                    section_chunks[f] = mine;
+                } else {
+                    section_chunks.push(mine);
+                }
             }
             FileKind::Import { import, delay, .. } => {
                 section_chunks.push(Vec::new());

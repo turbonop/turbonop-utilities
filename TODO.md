@@ -2141,21 +2141,21 @@ same but for the PDB's GUID, age, and name.
   do:
   - **The dead list's gap:** a definition that refers to a handle no
     object listed turns it off (the C++ library test's `main`, after two
-    empty references, in a `try`/`catch`): what that handle is. The back
-    end then keeps what link.exe has it drop (8,123 bytes differ there).
+    empty references, in a `try`/`catch`): what that handle is. link.exe
+    lists the three turbolink finds if it skips the handle; the image is
+    the same there, but a bigger program may differ.
   - **The switch mapping:** link options to the back end's
-    code-generation switches (`-GA`/`-GD` only so far; the DLL test's
-    `-ThrowingNew`; `/GUARD`, CET, `/DYNAMICBASE`...), learned with the
-    probe. `Init`'s (`-optref`, `-msilDebug`) are done.
-  - **Byte identity with `link.exe`:** with `/Brepro`, one object, two,
-    `/GL` with a native object, the C `/GL` library (native object first
-    or not) and the no-`/LTCG` restart are link.exe's images. Still off:
-    C++ (538 bytes: where link.exe puts COMDATs whose native copy won,
-    a generated `.bss` variable after native data; maps in the private
-    data, `lm-cpp.map` and `tm-cpp.map`), `/DEBUG` (1,686 to 2,170), the
-    C++ library (7,411; 16,506 with `/DEBUG`). Also: the map names the
-    generated object where link.exe names each function's original
-    object.
+    code-generation switches (`-GA`/`-GD`, `-ThrowingNew` done; `/GUARD`,
+    CET, `/DYNAMICBASE`...), learned with the probe. `Init`'s
+    (`-optref`, `-msilDebug`) are done.
+  - **Byte identity at scale:** the eleven test programs (C, C++, `/GL`
+    libraries, `/DEBUG`) are link.exe's images, outputs and maps; next, a
+    real LTCG build (LLVM with `-flto`-style `/GL`, or a CMake project
+    with `INTERPROCEDURAL_OPTIMIZATION`).
+  - **The map's statics of discarded sections:** link.exe lists some at
+    negative offsets (`0002:ffffc000`, an unused DLL's `.idata$6`, import
+    objects' `.debug$S` and the CRT's `__guard_fids_*` with `/DEBUG`);
+    turbolink doesn't. Not LTCG's alone, likely.
   - **"Largest" COMDATs against native copies:** a stand-in's sections
     are empty, so a native copy of an IL vtable (which also holds the
     RTTI locator) always wins. link.exe roots the IL's copy either way,

@@ -978,9 +978,9 @@ impl Linker {
                 if self.stand_ins.is_empty() && !self.config.ltcg {
                     // As link.exe restarts such a link with /LTCG, and
                     // says so (on its output, with no number).
-                    println!(
+                    crate::say(&format!(
                         "{name} : MSIL .netmodule or module compiled with /GL found; restarting link with /LTCG; add /LTCG to the link command line to improve linker performance"
-                    );
+                    ));
                 }
                 self.stand_ins.push(place);
                 self.add_file(name, LoadedKind::Object(object));
@@ -2148,8 +2148,8 @@ pub fn resolve_with(
     }
     if no_code_generation {
         // (link.exe's note, on its output, once the symbols are resolved.)
-        println!(
-            "LINK : /LTCG specified but no code generation required; remove /LTCG from the link command line to improve linker performance"
+        crate::say(
+            "LINK : /LTCG specified but no code generation required; remove /LTCG from the link command line to improve linker performance",
         );
     }
     let library_order = (0..l.libraries.len())

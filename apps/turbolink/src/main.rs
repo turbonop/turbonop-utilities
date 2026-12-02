@@ -48,7 +48,7 @@ fn main() -> ExitCode {
         return library_manager(&argv[1..]);
     }
     if argv.is_empty() || argv.iter().any(|a| option(a, "help") || option(a, "?")) {
-        print!("{USAGE}");
+        turbonop_linker::say(USAGE);
         return ExitCode::SUCCESS;
     }
     let link = std::env::var("LINK").ok();

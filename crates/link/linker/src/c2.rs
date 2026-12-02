@@ -412,6 +412,10 @@ mod imp {
         } else {
             format!("(no text: {hr:#x})")
         };
+        // Shown as it comes, as link.exe shows it (on its output): the
+        // back end may not return after a fatal one (C1001, an internal
+        // error, then a crash).
+        crate::say(&text);
         if let Ok(mut m) = MESSAGES.lock() {
             m.push(text);
         }
@@ -489,8 +493,14 @@ mod imp {
     // pointers only travel with the Backend.)
     unsafe impl Send for Backend {}
 
+    /// A note of the back end's messages, for an error (they were shown
+    /// as they came).
     fn messages() -> String {
-        MESSAGES.lock().map(|m| m.join("; ")).unwrap_or_default()
+        match MESSAGES.lock().map_or(0, |m| m.len()) {
+            0 => String::new(),
+            1 => "(its message above)".to_owned(),
+            n => format!("(its {n} messages above)"),
+        }
     }
 
     impl Backend {

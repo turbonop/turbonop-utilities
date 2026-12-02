@@ -29,6 +29,19 @@ pub mod resources;
 pub mod rich;
 pub mod write;
 
+/// Writes `text` to the output as link.exe writes its messages: each line
+/// ending with CR LF (its output is text), a last line ended too.
+pub fn say(text: &str) {
+    use std::io::Write;
+    let mut shown = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    if !shown.ends_with("\r\n") {
+        shown.push_str("\r\n");
+    }
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(shown.as_bytes());
+    let _ = out.flush();
+}
+
 /// `n` (a count or size the link computed) as a `u32`: an image and what
 /// it holds are smaller than 4 GB.
 #[track_caller]

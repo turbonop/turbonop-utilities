@@ -2451,16 +2451,23 @@ fn strip<'a>(
         // records in order: a plain undefined name first loads the member
         // the index names for it (95 more in llvm-nm), while after the alias
         // it loads nothing.
+        let debug_alias = std::env::var("TURBOLIB_DEBUG_ALIAS").unwrap_or_default();
         let s = &object.symbols[id.index()];
+        let kind = if debug_alias == "untyped" { 0 } else { s.kind };
         let plain = Symbol::new(
             s.name.clone(),
             0,
             SectionNumber::Undefined,
-            s.kind,
+            kind,
             StorageClass::EXTERNAL,
         );
-        retarget.push((id, object.push_symbol(plain)));
+        if debug_alias != "weak-only" {
+            retarget.push((id, object.push_symbol(plain)));
+        }
         let s = &mut object.symbols[id.index()];
+        if debug_alias == "untyped" {
+            s.kind = 0;
+        }
         s.storage_class = StorageClass::WEAK_EXTERNAL;
         s.aux = Aux::WeakExternal(WeakExternal {
             tag,

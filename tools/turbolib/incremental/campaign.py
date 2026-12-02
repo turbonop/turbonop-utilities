@@ -410,16 +410,19 @@ def run_step(work, label, apply, env):
                       "library_ms": per_library, "load_before": load,
                       **{k: v for k, v in r.items() if k != "output"}})
 
-    # 4. The programs, one build at a time.
+    # 4. The programs, one build at a time: link.exe run as the build runs
+    # it, but directly (CMake's vs_link_exe keeps link.exe's output to
+    # itself, and with it /VERBOSE:INCR's).
+    links = {b: link_commands(p[b], programs, env) for b in BUILDS}
     for program in programs:
         for b in order:
             load = wait_idle()
-            r = run_measured([ninja(env), "-C", p[b], "-j1", program], env)
+            r = run_measured(links[b][program], env, cwd=p[b])
             facts = link_facts(r["output"])
             entry = {"step": n, "label": label, "build": b, "phase": "link",
                      "program": program, "load_before": load,
                      **{k: v for k, v in r.items() if k != "output"}, **facts}
-            if r["exit"]:
+            if r["exit"] or not facts["incremental"]:
                 entry["output_tail"] = r["output"][-4000:]
             record(work, entry)
             print(f"   {b} {program}: {r['seconds']:.1f} s, exit {r['exit']}, "
@@ -428,7 +431,7 @@ def run_step(work, label, apply, env):
                   f"errors: {facts['errors'] or '-'}", flush=True)
             if r["exit"]:
                 # link.exe deleted its state; the next build links in full.
-                again = run_measured([ninja(env), "-C", p[b], "-j1", program], env)
+                again = run_measured(links[b][program], env, cwd=p[b])
                 facts2 = link_facts(again["output"])
                 record(work, {"step": n, "label": label, "build": b, "phase": "relink",
                               "program": program,
@@ -436,6 +439,32 @@ def run_step(work, label, apply, env):
                 if again["exit"]:
                     raise SystemExit(f"{b} {program}: relink failed too:\n"
                                      f"{again['output'][-5000:]}")
+
+
+def link_commands(build_dir, programs, env):
+    """Each program's link.exe command, as the build has it (Ninja's
+    compilation database, its response file read in), without CMake's
+    vs_link_exe around it and its manifest step after it: [link.exe,
+    @a response file of the rest]."""
+    out = subprocess.run([ninja(env), "-C", build_dir, "-t", "compdb", "-x"], env=env,
+                         capture_output=True, check=True).stdout
+    entries = {e["output"].replace("\\", "/"): e
+               for e in json.loads(out.decode("utf-8", errors="surrogateescape"))}
+    commands = {}
+    for program in programs:
+        command = entries[program]["command"]
+        command = command.split(" -- ", 1)[1].split(" && ", 1)[0].strip()
+        if command.startswith('"'):
+            exe, _, rest = command[1:].partition('"')
+        else:
+            exe, _, rest = command.partition(" ")
+        if not exe.lower().endswith("link.exe"):
+            raise SystemExit(f"{program}: not a link.exe command: {command[:300]}")
+        rsp = os.path.join(build_dir, "campaign-" + os.path.basename(program) + ".rsp")
+        with open(rsp, "w", encoding="utf-8") as f:
+            f.write(rest.strip() + "\n")
+        commands[program] = [exe, "@" + rsp]
+    return commands
 
 
 def checkout(work, commit):

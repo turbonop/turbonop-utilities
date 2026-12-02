@@ -699,6 +699,7 @@ fn build(
             fingerprint: fingerprint(settings),
             max_waste_percent: settings.previous_waste,
             max_changed_percent: settings.previous_changes,
+            refold: settings.refold,
         });
     let mut fell_back: Option<String> = None;
     // What tells this library from another, for the names of the members

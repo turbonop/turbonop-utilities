@@ -91,7 +91,8 @@ for the less conservative modes.
 | `moved-names=commons\|aliases\|copies` | `commons` | how a member that gave up a copy keeps the copy's names: as common symbols (`commons`), which link.exe relinks incrementally (see [Incremental linking](#incremental-linking)); as alias weak externals (`aliases`, the form before commons), whose members' relinks are full links unless the first definer of each name keeps its copy, so less folds; or as one-byte `LARGEST` copies (`copies`, for measurement: with copies that differ, link.exe can keep another copy than with lib.exe's library) |
 | `max-commons=<n>\|none` | `none` | at most `n` copies of a group move (the rest stay where they are): each copy that moves leaves commons in its member, and link.exe's incremental relink of a member takes time in proportion to how many members of the program hold each of its commons. Gives up much of the saving for little time (see turbolib.md); `previous` is the better answer |
 | `previous`, `previous=<path>` | off | fold from the library folded before, so that link.exe relinks against the new one incrementally: the members whose inputs didn't change keep their bytes, the ones that changed are written unfolded (see [Incremental linking](#incremental-linking)). Alone, the previous library is the output itself (`/OUT`, read before it is replaced), so one option in the flags every library gets does it for all of them; a path is quoted as `pch=`'s is. Without it, turbolib never reads the output |
-| `previous-changes=<percent>` | `30` | with `previous`, fold afresh when more than this share of the library's members changed (or came, or went) since the previous library: after a sync, or an edit of a header many members include. link.exe relinks in full past about 30% of a program's modules changed anyway ("too many modules have changed"), so the fresh fold costs no link there, and gets the saving back |
+| `previous-changes=<percent>` | `100` (never) | with `previous`, fold afresh when more than this share of the library's members changed (or came, or went) since the previous library. A library sees only its own members: a share of one library doesn't tell whether link.exe would relink the program in full anyway, and a fresh fold where it wouldn't makes it (measured on LLVM at 30%) |
+| `refold` | off | with `previous`, fold afresh whatever the previous library: the saving that members written unfolded gave up comes back, and the programs' next links are full ones. For a build that expects them anyway (after a sync, a clean build of most of a program) |
 | `previous-waste=<percent>` | `100` (never) | with `previous`, fold afresh once the members written unfolded have given back more than this share of the library's saving (what they saved when it was last folded afresh, against what every member did). A fresh fold makes the next link of every program a full one, so the default never does it for size alone |
 | `pch=<path>` | none | an object, or a library of objects, holding PCH objects (`/Yc`) the library's `/Yu` members use but the library doesn't hold; repeatable. See [PCH objects in another library](#pch-objects-in-another-library) |
 | `size-guard=on\|off` | `on` | after folding, if the folded library wouldn't be smaller than the unfolded one, write the unfolded one (`lib.exe`'s library) instead. Nothing is printed (`stats` says so), and it isn't a failure, under `strict` too. `off` writes the folded library whatever its size. COFF and ELF; off by default for Mach-O, and on there under `compact`. The `ar`, `llvm-ar`, and `libtool` personalities take `--size-guard=` too, on the command line or in `TURBOLIB_OPTIONS` |
@@ -401,11 +402,11 @@ object changed is written unfolded, with its own copies of the functions
 and data it shares with others. link.exe then reads again only the
 members that changed, and reads them without a full link. Each member
 written unfolded costs a little size until the library is folded afresh:
-when more than 30% of its members changed at once (a sync, a widely
-included header: `previous-changes`), which link.exe would relink in full
-anyway; when the previous library is missing (a clean build) or was made
-with other options; or, if you set `previous-waste`, once such members
-have given back that share of the library's saving. That relink is then a full
+when the previous library is missing (a clean build) or was made with
+other options, or when you ask (`refold`, after a sync, when the programs
+will link in full anyway). `previous-changes` and `previous-waste` fold
+afresh by themselves, but each fresh fold makes the next link of every
+program a full one, so both are off by default. That relink is then a full
 one, as after a fresh build.
 
 Without `previous`, compact libraries still link incrementally when

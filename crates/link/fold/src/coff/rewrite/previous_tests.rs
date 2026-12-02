@@ -151,6 +151,7 @@ fn options(previous: Option<&[u8]>, waste: u32) -> Options<'_> {
             fingerprint: FINGERPRINT,
             max_waste_percent: waste,
             max_changed_percent: 100,
+            refold: false,
         }),
         ..FOLD_LIBRARY
     }
@@ -300,6 +301,7 @@ fn when_it_folds_afresh() {
             fingerprint: FINGERPRINT + 1,
             max_waste_percent: 10,
             max_changed_percent: 100,
+            refold: false,
         }),
         ..options(None, 10)
     };
@@ -443,6 +445,7 @@ fn many_changed_folds_afresh() {
             fingerprint: FINGERPRINT,
             max_waste_percent: 100,
             max_changed_percent: limit,
+            refold: false,
         }),
         ..options(None, 100)
     };
@@ -484,4 +487,30 @@ fn every_member_hot_isnt_waste_at_100() {
     assert!(i.saving > 0 && i.given_back == i.saving, "{i:?}");
     let r = fold(&edited, &NAMES, Some(&previous), 99);
     assert_eq!(incremental(&r).fresh, Some(Fresh::Waste));
+}
+
+/// `refold`: folded afresh whatever the previous library, with a state
+/// the next fold reads.
+#[test]
+fn refold_folds_afresh() {
+    let datas = datas();
+    let first = fold(&datas, &NAMES, None, 100);
+    let previous = written(&first);
+    let i = inputs(&NAMES, &datas);
+    let asked = Options {
+        incremental: Some(Incremental {
+            previous: Some(&previous),
+            fingerprint: FINGERPRINT,
+            max_waste_percent: 100,
+            max_changed_percent: 100,
+            refold: true,
+        }),
+        ..options(None, 100)
+    };
+    let r = rewrite(&i, asked);
+    assert_eq!(incremental(&r).fresh, Some(Fresh::Requested));
+    assert!(r.members.last().unwrap().name.starts_with(STATE_PREFIX));
+    let again = written(&r);
+    let r = fold(&datas, &NAMES, Some(&again), 100);
+    assert_eq!(incremental(&r).fresh, None);
 }

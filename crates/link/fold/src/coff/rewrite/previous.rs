@@ -76,6 +76,10 @@ pub struct Incremental<'a> {
     /// modules have changed", past about 30% of a program's modules), so
     /// folding afresh then costs no link, and gets the saving back.
     pub max_changed_percent: u32,
+    /// Fold afresh whatever the previous library (`refold`): to get the
+    /// saving back that unfolded members gave up, when the build expects a
+    /// full link anyway (after a clean build or a sync).
+    pub refold: bool,
 }
 
 /// Why a library was folded afresh.
@@ -103,6 +107,8 @@ pub enum Fresh {
     StaleCopies,
     /// More of the library's members changed than the limit allows.
     ManyChanged,
+    /// Asked for (`refold`).
+    Requested,
 }
 
 impl Fresh {
@@ -117,6 +123,7 @@ impl Fresh {
             Fresh::Waste => {
                 "the unfolded members gave back more of the saving than previous-waste allows"
             }
+            Fresh::Requested => "refold asked for it",
             Fresh::ManyChanged => "more of its members changed than previous-changes allows",
             Fresh::StaleCopies => {
                 "a synthesized member still loaded holds copies that every member giving them up changed"
@@ -310,6 +317,9 @@ pub(super) fn reuse<'a>(
     incremental: &Incremental<'a>,
     salt: &[u8],
 ) -> Result<(Output<'a>, Report), Fresh> {
+    if incremental.refold {
+        return Err(Fresh::Requested);
+    }
     let previous = incremental.previous.ok_or(Fresh::NoPrevious)?;
     if has_duplicates(inputs) {
         return Err(Fresh::DuplicateNames);

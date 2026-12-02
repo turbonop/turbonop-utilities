@@ -48,6 +48,7 @@ fn options_in_any_case() {
             previous: Some(Previous::Path(r"Out\Old.lib".into())),
             previous_waste: 25,
             previous_changes: PREVIOUS_CHANGES,
+            refold: false,
             max_members: Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(
                 turbonop_fold::coff::rewrite::budget::Auto {
                     min_bytes: 1 << 20,
@@ -529,11 +530,14 @@ fn moved_names_are_commons_unless_named() {
     assert_eq!(s.moved_names, turbonop_fold::MovedNames::Copies);
 }
 
-/// `previous` never folds afresh for waste unless asked (a fresh fold
-/// costs every program a full link), and folds afresh past 30% of the
-/// members changed.
+/// `previous` never folds afresh for waste or for the members changed
+/// unless asked (a fresh fold costs every program a full link).
 #[test]
 fn previous_defaults() {
     let s = Settings::default();
-    assert_eq!((s.previous_waste, s.previous_changes), (100, 30));
+    assert_eq!((s.previous_waste, s.previous_changes, s.refold), (100, 100, false));
+    let mut s = Settings::default();
+    s.apply("Refold").unwrap();
+    assert!(s.refold);
+    assert!(s.apply("refold=yes").is_err());
 }

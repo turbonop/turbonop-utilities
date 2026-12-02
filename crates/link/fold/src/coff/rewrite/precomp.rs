@@ -1166,7 +1166,7 @@ fn pch(
     // (LNK1236) when it was renamed (see the plan's "Incremental
     // linking").
     let mut n = H128::new();
-    n.u64(0x5459_5045_53); // "TYPES"
+    n.u64(0x0054_5950_4553); // "TYPES"
     n.u128(identity);
     n.u64(u64::from(machine.0));
     n.u64(u64::from(group));

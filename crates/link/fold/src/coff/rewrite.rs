@@ -2086,7 +2086,7 @@ fn anchor_name(identity: u128, salt: u64, s: &Synth, inputs: &[Input<'_>]) -> Ve
 /// types' numbering changed, which an edit of any member can do.
 fn giver_stamp(input: &Input<'_>, removals: &[usize], refers: &[&[u8]], renewed: bool) -> u32 {
     let mut h = H128::new();
-    h.u64(0x4749_5645_52); // "GIVER"
+    h.u64(0x0047_4956_4552); // "GIVER"
     h.bytes(input.data);
     h.u64(u64::from(renewed));
     let mut units = removals.to_vec();
@@ -2107,7 +2107,7 @@ fn giver_stamp(input: &Input<'_>, removals: &[usize], refers: &[&[u8]], renewed:
 /// A hash of a member's bytes, holes included.
 fn skeleton_hash(skeleton: &Skeleton<'_>) -> u128 {
     let mut h = H128::new();
-    h.u64(0x5359_4E54_48); // "SYNTH"
+    h.u64(0x0053_594E_5448); // "SYNTH"
     h.bytes(&skeleton.bytes);
     for &(at, bytes) in &skeleton.holes {
         h.u64(at as u64);
@@ -2136,7 +2136,7 @@ fn set_stamp(bytes: &mut [u8], stamp: u32) {
 /// order.
 fn library_identity(inputs: &[Input<'_>]) -> u128 {
     let mut h = H128::new();
-    h.u64(0x4C49_4252_4152_59); // "LIBRARY"
+    h.u64(0x004C_4942_5241_5259); // "LIBRARY"
     h.u64(inputs.len() as u64);
     for i in inputs {
         h.bytes(i.name);
@@ -3108,6 +3108,9 @@ fn section_symbol(name: &[u8], id: SectionId, def: SectionDefinition) -> Symbol<
     s
 }
 
+#[cfg(test)]
+#[path = "rewrite_incremental_tests.rs"]
+mod incremental_tests;
 #[cfg(test)]
 #[path = "rewrite_loose_tests.rs"]
 mod loose_tests;

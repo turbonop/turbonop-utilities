@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::AnyImage;
 use turbonop_size::pe::{self, Unsupported};
 use turbonop_size::report;
 
@@ -61,7 +61,7 @@ fn kind_of(line: &str) -> &str {
 fn compare(name: &str) -> Option<String> {
     let image_data = read(&image_path(name));
     let pdb_data = read(&format!("{}/bin/{name}.pdb", root()));
-    let image = Image::parse(&image_data).unwrap();
+    let image = AnyImage::parse(&image_data).unwrap();
     let debug = DebugInfo::parse(&pdb_data).unwrap();
     pe::check(&image, &debug).unwrap();
     let model = pe::model(&image, &debug).unwrap();
@@ -99,7 +99,7 @@ fn rejects_what_sizebench_rejects() {
     let check = |name: &str| {
         let image_data = read(&image_path(name));
         let pdb_data = read(&format!("{}/bin/{name}.pdb", root()));
-        let image = Image::parse(&image_data).unwrap();
+        let image = AnyImage::parse(&image_data).unwrap();
         let debug = DebugInfo::parse(&pdb_data).unwrap();
         pe::check(&image, &debug)
     };
@@ -114,7 +114,7 @@ fn rejects_what_sizebench_rejects() {
     // An image with another binary's PDB.
     let image_data = read(&image_path("PEParser.Tests.Dllx64"));
     let pdb_data = read(&format!("{}/bin/PEParser.Tests.Dllx86.pdb", root()));
-    let image = Image::parse(&image_data).unwrap();
+    let image = AnyImage::parse(&image_data).unwrap();
     let debug = DebugInfo::parse(&pdb_data).unwrap();
     assert_eq!(pe::check(&image, &debug), Err(Unsupported::PdbMismatch));
 }

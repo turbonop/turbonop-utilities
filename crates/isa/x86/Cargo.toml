@@ -7,10 +7,13 @@ rust-version.workspace = true
 license = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception"
 authors.workspace = true
 repository.workspace = true
-build = "build.rs"
+
+[dependencies]
+turbonop-isa.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+turbonop-isa.workspace = true
 turbonop-global-alloc.workspace = true

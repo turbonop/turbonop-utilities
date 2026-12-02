@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 use turbonop_x86::{
-    Flags, Instruction, MemSize, Memory, Mnemonic, Mode, Operand, RegClass, RegSet, Register, Rw,
-    decode, form_origin,
+    Access, Flags, Instruction, Memory, MemorySize, Mnemonic, Mode, Operand, Register,
+    RegisterClass, RegisterSet, decode, form_origin,
 };
 
 fn bytes(hex: &str) -> Vec<u8> {
@@ -13,11 +13,11 @@ fn bytes(hex: &str) -> Vec<u8> {
 }
 
 fn dec64(hex: &str) -> Instruction {
-    decode(&bytes(hex), Mode::Bits64, 0x1000).unwrap()
+    decode(&bytes(hex), Mode::Bits64).unwrap()
 }
 
 fn dec32(hex: &str) -> Instruction {
-    decode(&bytes(hex), Mode::Bits32, 0x1000).unwrap()
+    decode(&bytes(hex), Mode::Bits32).unwrap()
 }
 
 /// The golden file has every form the enumeration reaches: when the tables
@@ -36,7 +36,7 @@ fn golden_covers_every_form() {
         } else {
             Mode::Bits32
         };
-        if let Ok(i) = decode(&bytes(hex), mode, 0x1000) {
+        if let Ok(i) = decode(&bytes(hex), mode) {
             covered.insert(i.form());
         }
     }
@@ -60,7 +60,7 @@ fn samples() -> Vec<Instruction> {
     for mode in [Mode::Bits64, Mode::Bits32] {
         for f in crate::forms::found(mode).values() {
             for (_, b) in [&f.reg, &f.mem].into_iter().flatten() {
-                out.push(decode(b, mode, 0x1000).unwrap());
+                out.push(decode(b, mode).unwrap());
             }
         }
     }
@@ -213,7 +213,8 @@ fn destinations_are_written() {
         let Some(first) = inst.operands().first() else {
             continue;
         };
-        if !matches!(first, Operand::Reg(_) | Operand::Mem(_)) || matches_any(NO_DESTINATION, name)
+        if !matches!(first, Operand::Register(_) | Operand::Memory(_))
+            || matches_any(NO_DESTINATION, name)
         {
             continue;
         }
@@ -221,7 +222,7 @@ fn destinations_are_written() {
         if inst.operands().len() == 1 && matches!(name, "mul" | "imul" | "div" | "idiv") {
             continue;
         }
-        if !inst.operand_access(0).writes() {
+        if !inst.operand_access(0).may_write() {
             wrong.insert(form_origin(inst.form()).unwrap());
         }
     }
@@ -270,10 +271,10 @@ fn moves_write_their_destination_and_read_their_source() {
         // (Merge-masking also reads a register destination.)
         let merging = inst.mask().is_some() && !inst.zeroing();
         assert!(
-            first == Rw::Write || merging && first == Rw::ReadWrite,
+            first == Access::WRITE || merging && first == Access::READ_WRITE,
             "{what}: {first:?}"
         );
-        assert_eq!(inst.operand_access(1), Rw::Read, "{what}");
+        assert_eq!(inst.operand_access(1), Access::READ, "{what}");
     }
     assert!(checked > 50);
 }
@@ -285,9 +286,9 @@ fn operands_have_accesses() {
     for inst in samples() {
         let what = form_origin(inst.form()).unwrap();
         for (i, op) in inst.operands().iter().enumerate() {
-            if inst.operand_access(i) == Rw::None {
+            if inst.operand_access(i) == Access::NONE {
                 // (And a multi-byte NOP's operand.)
-                let address_only = matches!(op, Operand::Mem(_))
+                let address_only = matches!(op, Operand::Memory(_))
                     && matches!(inst.mnemonic(), Mnemonic::Lea | Mnemonic::Bndmk)
                     || inst.mnemonic() == Mnemonic::Nop;
                 assert!(address_only, "{what}: operand {i}");
@@ -302,24 +303,24 @@ fn operands_have_accesses() {
             .operands()
             .iter()
             .copied()
-            .filter(|o| matches!(o, Operand::Reg(_) | Operand::Mem(_)))
+            .filter(|o| matches!(o, Operand::Register(_) | Operand::Memory(_)))
             .collect();
         assert_eq!(explicit, expected, "{what}");
         // Past the operands, nothing.
-        assert_eq!(inst.operand_access(inst.operands().len()), Rw::None);
+        assert_eq!(inst.operand_access(inst.operands().len()), Access::NONE);
     }
 }
 
-fn reg(class: RegClass, index: u8) -> Register {
+fn reg(class: RegisterClass, index: u8) -> Register {
     Register::new(class, index)
 }
 
 fn gpr(index: u8) -> Register {
-    reg(RegClass::Gpr64, index)
+    reg(RegisterClass::Gpr64, index)
 }
 
-fn set(regs: &[Register]) -> RegSet {
-    let mut s = RegSet::EMPTY;
+fn set(regs: &[Register]) -> RegisterSet {
+    let mut s = RegisterSet::EMPTY;
     for &r in regs {
         s.insert(r);
     }
@@ -335,11 +336,11 @@ const RBP: u8 = 5;
 const RSI: u8 = 6;
 const RDI: u8 = 7;
 
-fn implicit_memory(i: &Instruction) -> Vec<(Memory, Rw)> {
+fn implicit_memory(i: &Instruction) -> Vec<(Memory, Access)> {
     i.accesses()
         .filter(|a| a.implicit)
         .filter_map(|a| match a.operand {
-            Operand::Mem(m) => Some((m, a.rw)),
+            Operand::Memory(m) => Some((m, a.access)),
             _ => None,
         })
         .collect()
@@ -349,8 +350,8 @@ fn implicit_memory(i: &Instruction) -> Vec<(Memory, Rw)> {
 fn arithmetic() {
     // add rax, rbx
     let i = dec64("48 01 D8");
-    assert_eq!(i.operand_access(0), Rw::ReadWrite);
-    assert_eq!(i.operand_access(1), Rw::Read);
+    assert_eq!(i.operand_access(0), Access::READ_WRITE);
+    assert_eq!(i.operand_access(1), Access::READ);
     assert_eq!(i.written_registers(), set(&[gpr(RAX)]));
     assert_eq!(i.read_registers(), set(&[gpr(RAX), gpr(RBX)]));
     assert_eq!(i.flags().written, Flags::STATUS);
@@ -381,8 +382,11 @@ fn multiply_and_divide() {
     // mul cl: ax = al * cl.
     let i = dec64("F6 E1");
     assert_eq!(i.written_registers(), set(&[gpr(RAX)]));
-    let ax = Operand::Reg(reg(RegClass::Gpr16, 0));
-    assert!(i.accesses().any(|a| a.operand == ax && a.rw.writes()));
+    let ax = Operand::Register(reg(RegisterClass::Gpr16, 0));
+    assert!(
+        i.accesses()
+            .any(|a| a.operand == ax && a.access.may_write())
+    );
     // div rcx reads and writes rdx:rax; the flags are undefined.
     let i = dec64("48 F7 F1");
     assert_eq!(i.read_registers(), set(&[gpr(RAX), gpr(RCX), gpr(RDX)]));
@@ -413,7 +417,7 @@ fn strings() {
     let i = dec64("67 F3 AB");
     assert_eq!(i.written_registers(), set(&[gpr(RCX), gpr(RDI)]));
     assert!(i.read_registers().contains(gpr(RAX)));
-    let ecx = Operand::Reg(reg(RegClass::Gpr32, RCX));
+    let ecx = Operand::Register(reg(RegisterClass::Gpr32, RCX));
     assert!(i.accesses().any(|a| a.operand == ecx));
     assert!(i.writes_memory() && !i.reads_memory());
     // repne scasb writes the flags, not memory.
@@ -436,19 +440,27 @@ fn stack() {
     let mem = implicit_memory(&i);
     assert_eq!(mem.len(), 1);
     assert_eq!(
-        (mem[0].0.base, mem[0].0.disp, mem[0].0.size, mem[0].1),
-        (Some(Register::RSP), -8, MemSize::Qword, Rw::Write)
+        (
+            mem[0].0.base,
+            mem[0].0.displacement,
+            mem[0].0.size,
+            mem[0].1
+        ),
+        (Some(Register::RSP), -8, MemorySize::Qword, Access::WRITE)
     );
     // pop rbx reads [rsp].
     let i = dec64("5B");
     assert_eq!(i.written_registers(), set(&[gpr(RBX), gpr(RSP)]));
-    assert_eq!(implicit_memory(&i)[0].0.disp, 0);
+    assert_eq!(implicit_memory(&i)[0].0.displacement, 0);
     assert!(i.reads_memory() && !i.writes_memory());
     // A 16-bit push.
     let mem = implicit_memory(&dec64("66 53"));
-    assert_eq!((mem[0].0.disp, mem[0].0.size), (-2, MemSize::Word));
+    assert_eq!(
+        (mem[0].0.displacement, mem[0].0.size),
+        (-2, MemorySize::Word)
+    );
     // 32-bit code: esp.
-    let esp = Operand::Reg(reg(RegClass::Gpr32, RSP));
+    let esp = Operand::Register(reg(RegisterClass::Gpr32, RSP));
     assert!(dec32("53").accesses().any(|a| a.operand == esp));
     // call and ret (and the shadow stack pointer, under CET).
     let i = dec64("E8 00 00 00 00");
@@ -478,11 +490,11 @@ fn conditional() {
     // sete al
     let i = dec64("0F 94 C0");
     assert_eq!(i.flags().read, Flags::ZF);
-    assert_eq!(i.operand_access(0), Rw::Write);
+    assert_eq!(i.operand_access(0), Access::WRITE);
     // cmovbe eax, ecx: a conditional write.
     let i = dec64("0F 46 C1");
-    assert_eq!(i.operand_access(0), Rw::CondWrite);
-    assert!(i.operand_access(0).writes() && i.operand_access(0).is_conditional());
+    assert_eq!(i.operand_access(0), Access::MAY_WRITE);
+    assert!(i.operand_access(0).may_write() && !i.operand_access(0).writes());
     assert_eq!(i.flags().read, Flags::CF | Flags::ZF);
     assert!(i.written_registers().contains(Register::RAX));
     // jg
@@ -503,7 +515,7 @@ fn conditional() {
 fn exchanges() {
     // cmpxchg [rcx], edx: the accumulator is read and written.
     let i = dec64("0F B1 11");
-    assert_eq!(i.operand_access(0), Rw::ReadCondWrite);
+    assert_eq!(i.operand_access(0), Access::READ_MAY_WRITE);
     assert_eq!(i.written_registers(), set(&[gpr(RAX)]));
     assert!(i.read_registers().contains(gpr(RDX)) && i.read_registers().contains(gpr(RCX)));
     assert!(i.writes_memory());
@@ -551,14 +563,14 @@ fn system() {
     assert_eq!(dec64("0F 01 CB").flags().written, Flags::AC);
     // xrstor writes (among others) every vector and mask register.
     let w = dec64("0F AE 29").written_registers();
-    assert!(w.contains(reg(RegClass::Zmm, 31)) && w.contains(reg(RegClass::Mask, 7)));
+    assert!(w.contains(reg(RegisterClass::Zmm, 31)) && w.contains(reg(RegisterClass::Mask, 7)));
 }
 
 #[test]
 fn address_only() {
     // lea rax, [rbx+rcx*4]: reads the address registers, not memory.
     let i = dec64("48 8D 04 8B");
-    assert_eq!(i.operand_access(1), Rw::None);
+    assert_eq!(i.operand_access(1), Access::NONE);
     assert_eq!(i.read_registers(), set(&[gpr(RBX), gpr(RCX)]));
     assert!(!i.reads_memory());
     // mov [rbx+rcx*4], rax: a store reads its address, not its memory.
@@ -571,29 +583,32 @@ fn address_only() {
 fn vector() {
     // vaddps zmm1{k1}, zmm2, zmm3: merge-masking reads the destination.
     let i = dec64("62 F1 6C 49 58 CB");
-    assert_eq!(i.operand_access(0), Rw::ReadWrite);
-    assert!(i.read_registers().contains(reg(RegClass::Mask, 1)));
+    assert_eq!(i.operand_access(0), Access::READ_WRITE);
+    assert!(i.read_registers().contains(reg(RegisterClass::Mask, 1)));
     // With {z}, it doesn't.
-    assert_eq!(dec64("62 F1 6C C9 58 CB").operand_access(0), Rw::Write);
+    assert_eq!(dec64("62 F1 6C C9 58 CB").operand_access(0), Access::WRITE);
     // A legacy SSE operation reads its destination; a move doesn't.
-    assert_eq!(dec64("0F 58 C1").operand_access(0), Rw::ReadWrite);
-    assert_eq!(dec64("0F 28 C1").operand_access(0), Rw::Write);
+    assert_eq!(dec64("0F 58 C1").operand_access(0), Access::READ_WRITE);
+    assert_eq!(dec64("0F 28 C1").operand_access(0), Access::WRITE);
     // vaddps xmm0, xmm1, xmm2
     let i = dec64("C5 F0 58 C2");
-    assert_eq!(i.operand_access(0), Rw::Write);
-    assert_eq!(i.written_registers(), set(&[reg(RegClass::Zmm, 0)]));
+    assert_eq!(i.operand_access(0), Access::WRITE);
+    assert_eq!(i.written_registers(), set(&[reg(RegisterClass::Zmm, 0)]));
     // vfmadd231ps accumulates.
-    assert_eq!(dec64("C4 E2 71 B8 C2").operand_access(0), Rw::ReadWrite);
+    assert_eq!(
+        dec64("C4 E2 71 B8 C2").operand_access(0),
+        Access::READ_WRITE
+    );
     // vzeroupper: sixteen registers, or eight outside 64-bit mode.
     assert_eq!(dec64("C5 F8 77").written_registers().len(), 16);
     assert_eq!(dec32("C5 F8 77").written_registers().len(), 8);
     // Gathers clear their mask.
     let i = dec64("62 F2 7D 49 90 04 88");
-    assert!(i.written_registers().contains(reg(RegClass::Mask, 1)));
+    assert!(i.written_registers().contains(reg(RegisterClass::Mask, 1)));
     // vp2intersectd writes a pair.
     assert_eq!(
         dec64("62 F2 6F 08 68 D3").written_registers(),
-        set(&[reg(RegClass::Mask, 2), reg(RegClass::Mask, 3)])
+        set(&[reg(RegisterClass::Mask, 2), reg(RegisterClass::Mask, 3)])
     );
     // comiss writes flags only; pcmpistri writes ecx.
     let i = dec64("0F 2F C1");
@@ -608,7 +623,7 @@ fn vector() {
     assert!(i.writes_memory() && i.read_registers().contains(gpr(RDI)));
     // movdir64b stores at the address in its first operand.
     let mem = implicit_memory(&dec64("66 0F 38 F8 01"));
-    assert_eq!((mem[0].0.base, mem[0].1), (Some(gpr(RAX)), Rw::Write));
+    assert_eq!((mem[0].0.base, mem[0].1), (Some(gpr(RAX)), Access::WRITE));
 }
 
 #[test]
@@ -617,18 +632,18 @@ fn x87_and_mmx() {
     // registers.
     let w = dec64("D9 C1").written_registers();
     for n in 0..8 {
-        assert!(w.contains(reg(RegClass::St, n)) && w.contains(reg(RegClass::Mmx, n)));
+        assert!(w.contains(reg(RegisterClass::St, n)) && w.contains(reg(RegisterClass::Mmx, n)));
     }
     assert!(w.contains(Register::FPSW));
     // fadd st, st(1) writes st(0) (some MMX register), not st(1).
     let w = dec64("D8 C1").written_registers();
-    assert!(w.contains(reg(RegClass::St, 0)) && !w.contains(reg(RegClass::St, 1)));
-    assert!(w.contains(reg(RegClass::Mmx, 5)));
+    assert!(w.contains(reg(RegisterClass::St, 0)) && !w.contains(reg(RegisterClass::St, 1)));
+    assert!(w.contains(reg(RegisterClass::Mmx, 5)));
     // paddd mm0, mm1: an MMX write changes every st(i).
     assert!(
         dec64("0F FE C1")
             .written_registers()
-            .contains(reg(RegClass::St, 7))
+            .contains(reg(RegisterClass::St, 7))
     );
     // fcomi writes EFLAGS.
     assert_eq!(dec64("DB F1").flags().written, Flags::STATUS);
@@ -644,12 +659,12 @@ fn apx() {
     let i = dec64("62 F4 7C 0C 01 C3");
     assert!(i.no_flags());
     assert!(i.flags().written.is_empty());
-    assert_eq!(i.operand_access(0), Rw::ReadWrite);
+    assert_eq!(i.operand_access(0), Access::READ_WRITE);
     // add ecx, ebx, eax: a new destination, written; the rest read.
     let i = dec64("62 F4 74 18 01 C3");
     assert_eq!(
         (0..3).map(|n| i.operand_access(n)).collect::<Vec<_>>(),
-        [Rw::Write, Rw::Read, Rw::Read]
+        [Access::WRITE, Access::READ, Access::READ]
     );
     assert_eq!(i.written_registers(), set(&[gpr(RCX)]));
     assert_eq!(i.flags().written, Flags::STATUS);
@@ -665,16 +680,16 @@ fn interrupts() {
 
 #[test]
 fn reg_set() {
-    let mut s = RegSet::EMPTY;
+    let mut s = RegisterSet::EMPTY;
     assert!(s.is_empty());
-    s.insert(reg(RegClass::Gpr8High, 0)); // ah
-    s.insert(reg(RegClass::Xmm, 3));
+    s.insert(reg(RegisterClass::Gpr8High, 0)); // ah
+    s.insert(reg(RegisterClass::Xmm, 3));
     s.insert(Register::MXCSR);
-    assert!(s.contains(Register::RAX) && s.contains(reg(RegClass::Gpr8, 0)));
-    assert!(s.contains(reg(RegClass::Ymm, 3)) && s.contains(reg(RegClass::Zmm, 3)));
+    assert!(s.contains(Register::RAX) && s.contains(reg(RegisterClass::Gpr8, 0)));
+    assert!(s.contains(reg(RegisterClass::Ymm, 3)) && s.contains(reg(RegisterClass::Zmm, 3)));
     assert_eq!(
-        s.iter().collect::<Vec<_>>(),
-        [Register::RAX, reg(RegClass::Zmm, 3), Register::MXCSR]
+        s.registers().collect::<Vec<_>>(),
+        [Register::RAX, reg(RegisterClass::Zmm, 3), Register::MXCSR]
     );
     assert_eq!(s.len(), 3);
     let t = set(&[Register::RAX, gpr(RCX)]);

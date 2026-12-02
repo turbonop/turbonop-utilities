@@ -7,7 +7,7 @@
 //! class do the same thing and refer to things that are the same.
 
 use turbonop_fingerprint::{Item, Resolve, code, data, named, refine};
-use turbonop_image::Image;
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_xref::Arch;
 
 use crate::Model;
@@ -56,20 +56,20 @@ pub struct Fingerprints {
 }
 
 /// Each slot that holds an import's address, and the import, by slot
-/// address, of any format (see [`Image::import_slots`]): `dll!function`
+/// address, of any format (see [`ImageView::import_slots`]): `dll!function`
 /// (or `dll!#ordinal`) for PE's, `dylib!symbol` for Mach-O's binds, and
 /// `function` for ELF's GOT and PLT entries.
-fn imports(image: &Image<'_>) -> rustc_hash::FxHashMap<u64, String> {
+fn imports(image: &AnyImage<'_>) -> rustc_hash::FxHashMap<u64, String> {
     image
         .import_slots()
         .into_iter()
-        .map(|s| (s.addr, s.qualified_name()))
+        .map(|s| (s.address, s.qualified_name()))
         .collect()
 }
 
 /// The functions an ELF image's `.eh_frame` gives an LSDA (a language's
 /// exception table: catch clauses, cleanups), by address.
-fn lsda_functions(image: &Image<'_>) -> rustc_hash::FxHashSet<u64> {
+fn lsda_functions(image: &AnyImage<'_>) -> rustc_hash::FxHashSet<u64> {
     if image.elf().is_none() {
         return rustc_hash::FxHashSet::default();
     }
@@ -95,14 +95,14 @@ fn elf_unfoldable(name: &str) -> bool {
 
 /// The fingerprints of `x`'s nodes (of `image`, of any format), as `mode`
 /// says.
-pub fn build(image: &Image<'_>, model: &Model, x: &Xref, mode: Mode) -> Fingerprints {
+pub fn build(image: &AnyImage<'_>, model: &Model, x: &Xref, mode: Mode) -> Fingerprints {
     let graph = &x.graph;
     let resolve = Nodes(graph);
     // The pointers the loader fills: (slot, width, target), by slot.
     let pointers: Vec<(u64, u32, u64)> = image
         .pointer_slots()
         .into_iter()
-        .filter_map(|p| Some((p.addr, u32::from(p.width), p.target?)))
+        .filter_map(|p| Some((p.address, u32::from(p.width), p.target?)))
         .collect();
     // A node's file bytes (what its section has in the file of it).
     let bytes = |start: u64, end: u64| -> &[u8] {
@@ -269,7 +269,7 @@ pub const NEAR_MIN_SIZE: u64 = 32;
 /// (`classes`: [`Mode::Foldable`]'s), largest saving first; shapes are
 /// computed in parallel.
 pub fn near_identical(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     model: &Model,
     x: &Xref,
     classes: &[u64],
@@ -314,7 +314,7 @@ pub fn near_identical(
                             if code.len() as u64 != node.end - node.start {
                                 return None;
                             }
-                            turbonop_fingerprint::shape(x.arch, x.mode, code, node.start)
+                            turbonop_fingerprint::shape(x.arch, x.mode, code)
                         })
                         .collect::<Vec<_>>()
                 })

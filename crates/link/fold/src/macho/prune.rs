@@ -65,7 +65,7 @@ use std::ops::Range;
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::ops::{self, Operand};
 use turbonop_dwarf::{Abbrevs, Reader, Sections, Unit};
-use turbonop_macho_object::{Contents, Object};
+use turbonop_macho_object::{Contents, Object, SectionId};
 
 type R<T> = Result<T, &'static str>;
 
@@ -702,7 +702,7 @@ pub(super) fn prune(
     };
     let bytes = |k: usize| -> &[u8] {
         idx[k]
-            .and_then(|i| o.section(i))
+            .and_then(|i| o.section(SectionId(i as u32)))
             .and_then(|s| s.bytes())
             .unwrap_or(&[])
     };
@@ -756,7 +756,9 @@ pub(super) fn prune(
     // 2. Each entity's relocations: into lost code, or into what stays.
     let mut gone_n = vec![0u32; n];
     let mut live_n = vec![0u32; n];
-    let info_s = o.section(info_i).ok_or("no __debug_info")?;
+    let info_s = o
+        .section(SectionId(info_i as u32))
+        .ok_or("no __debug_info")?;
     let gone_places: Vec<u32> = gone.iter().copied().collect();
     for i in owners(&gone_places) {
         let e = dies[i as usize].ent;
@@ -1178,6 +1180,10 @@ pub(super) fn prune(
         }
     }
     cuts.sort_by_key(|c| c.0);
+    let cuts: Vec<(SectionId, Vec<std::ops::Range<u64>>)> = cuts
+        .into_iter()
+        .map(|(s, v)| (SectionId(s as u32), v))
+        .collect();
     let c = o
         .cut(&cuts)
         .map_err(|_| "a cut of debug sections refused")?;
@@ -1224,4 +1230,5 @@ pub fn apple_round_trip(o: &Object<'_>) -> Vec<(Vec<u8>, R<bool>)> {
 }
 
 #[cfg(test)]
+#[path = "prune_tests.rs"]
 mod tests;

@@ -1,7 +1,7 @@
 //! Bounds-checked little-endian reads, and ECMA-335's compressed integers
 //! (II.23.2).
 
-use turbonop_core::{Error, ErrorKind, Result};
+use turbonop_core::{Error, ErrorKind, Result, leb128};
 
 /// A compressed unsigned integer (one, two, or four bytes: `0xxxxxxx`,
 /// `10xxxxxx xxxxxxxx`, `110xxxxx` and three more), and how many bytes it
@@ -178,20 +178,18 @@ impl<'d> Cursor<'d> {
     }
 
     /// .NET's `BinaryReader.Read7BitEncodedInt`: LEB128, at most five
-    /// bytes.
+    /// bytes, the fifth below 0x10 (WebAssembly's `u32`).
     pub(crate) fn leb_u32(&mut self, what: &'static str) -> Result<u32> {
-        let mut v = 0u32;
-        for i in 0..5 {
-            let b = self.u8(what)?;
-            if i == 4 && b > 0x0F {
-                return Err(self.error(ErrorKind::Malformed, what));
-            }
-            v |= u32::from(b & 0x7F) << (7 * i);
-            if b & 0x80 == 0 {
-                return Ok(v);
-            }
-        }
-        Err(self.error(ErrorKind::Malformed, what))
+        let r = leb128::read_u32(self.data, &mut self.pos);
+        r.map_err(|e| {
+            let kind = match e {
+                leb128::DecodeError::Truncated => ErrorKind::Truncated,
+                leb128::DecodeError::TooLong | leb128::DecodeError::Overflow => {
+                    ErrorKind::Malformed
+                }
+            };
+            self.error(kind, what)
+        })
     }
 
     /// A compressed count of items, each at least `min_size` bytes, that

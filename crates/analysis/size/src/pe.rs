@@ -23,11 +23,12 @@
 
 use turbonop_hash::Map as HashMap;
 
+use turbonop_coff::section_characteristics as sc;
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_debuginfo::{Contribution, DebugInfo, Group as DebugGroup};
-use turbonop_image::{Arch, Image};
-use turbonop_pe::consts::{directory, section_characteristics as sc};
-use turbonop_pe::load_config::field;
+use turbonop_image::{AnyImage, Arch, ImageView};
+use turbonop_pe_image::directory;
+use turbonop_pe_image::load_config::field;
 
 use crate::range::{self, Range};
 use crate::{
@@ -105,7 +106,7 @@ impl std::fmt::Display for Unsupported {
 }
 
 /// Checks that `image` and `debug` can be analyzed together.
-pub fn check(image: &Image<'_>, debug: &DebugInfo<'_>) -> std::result::Result<(), Unsupported> {
+pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result<(), Unsupported> {
     let pe = image.pe().ok_or(Unsupported::PdbMismatch)?;
     if pe.data_directory(directory::COM_DESCRIPTOR).is_some() {
         return Err(Unsupported::Managed);
@@ -121,7 +122,7 @@ pub fn check(image: &Image<'_>, debug: &DebugInfo<'_>) -> std::result::Result<()
 }
 
 /// Reads the inputs for [`build`] from a PE image and its debug info.
-pub fn extract(image: &Image<'_>, debug: &DebugInfo<'_>) -> Result<PeInputs> {
+pub fn extract(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<PeInputs> {
     Ok(PeInputs {
         groups: debug.groups()?,
         compilands: debug.compilands()?,
@@ -132,13 +133,11 @@ pub fn extract(image: &Image<'_>, debug: &DebugInfo<'_>) -> Result<PeInputs> {
 
 /// The inputs the image alone gives: everything but groups, compilands,
 /// and contributions (which come from debug information or a map).
-pub fn extract_image(image: &Image<'_>) -> Result<PeInputs> {
+pub fn extract_image(image: &AnyImage<'_>) -> Result<PeInputs> {
     let pe = image
         .pe()
         .ok_or(Error::new(ErrorKind::Unsupported, 0, "not a PE image"))?;
-    let header =
-        pe.optional_header()
-            .ok_or(Error::new(ErrorKind::Unsupported, 0, "not a PE image"))?;
+    let header = pe.optional_header();
     let sections = pe
         .sections()
         .iter()
@@ -231,9 +230,9 @@ pub fn extract_image(image: &Image<'_>) -> Result<PeInputs> {
 /// The exception directory's entries: where each is, its size, and the
 /// code it describes (ARM32's Thumb bit cleared). Empty entries are left
 /// out.
-pub fn pdata_entries(pe: &turbonop_pe::PeFile<'_>) -> Vec<PdataEntry> {
-    use turbonop_pe::exception::RuntimeFunction;
-    let thumb = pe.machine() == turbonop_pe::consts::machine::ARMNT;
+pub fn pdata_entries(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<PdataEntry> {
+    use turbonop_pe_image::exception::RuntimeFunction;
+    let thumb = pe.machine() == turbonop_coff::Machine::ARMNT;
     pe.runtime_functions()
         .filter(|e| e.in_exception_directory)
         .filter_map(|e| {
@@ -256,13 +255,10 @@ pub fn pdata_entries(pe: &turbonop_pe::PeFile<'_>) -> Vec<PdataEntry> {
 /// The delay-load thunks, names, and module handles, each merged into runs
 /// (ranges at most 7 bytes apart).
 fn delay_import_tables(
-    pe: &turbonop_pe::PeFile<'_>,
+    pe: &turbonop_pe_image::ImageFile<'_>,
     table: &mut impl FnMut(TableKind, (u64, u64)),
 ) {
-    let pointer = match pe.optional_header() {
-        Some(h) if h.is_64() => 8u64,
-        _ => 4,
-    };
+    let pointer: u64 = if pe.optional_header().is_64() { 8 } else { 4 };
     let mut thunks = Vec::new();
     let mut names = Vec::new();
     let mut handles = Vec::new();
@@ -289,7 +285,7 @@ fn delay_import_tables(
         };
         let mut count = 0u64;
         for thunk in dll.thunks() {
-            if let turbonop_pe::imports::ImportName::Name { name, .. } = thunk.import
+            if let turbonop_pe_image::imports::ImportName::Name { name, .. } = thunk.import
                 && let Ok(rva) = u32::try_from(thunk.name_thunk)
             {
                 names.push(Range::new(u64::from(rva), name.len() as u64 + 3, false));
@@ -654,7 +650,7 @@ pub fn build(inputs: &PeInputs) -> Model {
 }
 
 /// Reads and builds the model of `image` with `debug`.
-pub fn model(image: &Image<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
+pub fn model(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
     Ok(build(&extract(image, debug)?))
 }
 

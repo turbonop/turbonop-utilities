@@ -1,4 +1,4 @@
-"""Writes crates/isa/loongarch/tests/golden.txt: LLVM's text (llvm-objdump
+"""Writes crates/isa/loongarch/tests/data/golden.txt: LLVM's text (llvm-objdump
 -d) for encodings of each LoongArch instruction hexcavator's decoder knows (up
 to four of each, their operand bits random), and for random words, on
 LA32 and LA64; `<unknown>` where LLVM decodes nothing.
@@ -57,7 +57,7 @@ EDGES = [
 
 def encodings(crate):
     """Each instruction's (mask, value), from tables.rs."""
-    src = open(os.path.join(crate, "src", "tables.rs"), encoding="utf-8").read()
+    src = open(os.path.join(crate, "src", "generated", "tables.rs"), encoding="utf-8").read()
     out = []
     for m in re.finditer(r"(?:Inst|inst!) \{ name: \"(\w+)\", size: 4, space: \d+, mask: (0x[0-9a-f]+), value: (0x[0-9a-f]+), ", src):
         out.append((int(m[2], 16), int(m[3], 16)))
@@ -120,7 +120,7 @@ def main():
         for k, w in enumerate(ws):
             at = 4 * k
             lines.append(f"{base} {w:08x} {at:x}\t{got.get(at, '<missing>')}")
-    path = os.path.join(crate, "tests", "golden.txt")
+    path = os.path.join(crate, "tests", "data", "golden.txt")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     open(path, "w", newline="\n").write("\n".join(lines) + "\n")
 

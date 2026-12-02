@@ -1008,6 +1008,3 @@ pub fn fields(kind: u32, data: &[u8], mut visit: impl FnMut(Field)) -> Result<()
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

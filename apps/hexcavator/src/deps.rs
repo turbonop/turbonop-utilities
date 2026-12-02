@@ -96,12 +96,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub fn run(args: &[String]) -> ExitCode {
-    let a = match parse(args) {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
+    let mut a = match parse(args) {
         Ok(a) if a.image.is_some() => a,
         Ok(_) => return usage("no image given"),
         Err(e) => return usage(&e),
     };
+    a.options.slice = slice;
     let image = a.image.as_deref().unwrap_or_default();
     let graph = match turbonop_deps::analyze(std::path::Path::new(image), &a.options) {
         Ok(g) => g,
@@ -180,13 +181,14 @@ fn tag(kind: DepKind) -> &'static str {
         DepKind::LazyDylib => "  [lazy]",
         DepKind::UpwardDylib => "  [upward]",
         DepKind::Assembly => "  [assembly]",
-        _ => "",
+        // (How most are loaded: unmarked.)
+        DepKind::Import | DepKind::ApiSetHost | DepKind::Needed | DepKind::Dylib => "",
     }
 }
 
 /// Whether the graph is of PE images.
 fn is_pe(g: &Graph) -> bool {
-    g.modules.first().and_then(|m| m.format) == Some(turbonop_deps::Format::Pe)
+    g.modules.first().and_then(|m| m.format) == Some(turbonop_image::Format::Pe)
 }
 
 fn as_text(g: &Graph, a: &Args) -> String {
@@ -197,7 +199,7 @@ fn as_text(g: &Graph, a: &Args) -> String {
             out,
             "{}  {} {}  {}",
             root.name,
-            root.format.map_or("", turbonop_deps::Format::name),
+            root.format.map_or("", turbonop_image::Format::name),
             root.arch.as_deref().unwrap_or(""),
             root.status
                 .path()
@@ -270,7 +272,8 @@ fn tree(g: &Graph, a: &Args, m: usize, depth: usize, shown: &mut [bool], out: &m
     for d in &module.deps {
         let t = &g.modules[d.module];
         // An API set whose host was found: with the others of that host.
-        let api_set = turbonop_pe::apiset::is_api_set_name(&d.name) && t.status.path().is_some();
+        let api_set =
+            turbonop_pe_image::apiset::is_api_set_name(&d.name) && t.status.path().is_some();
         if api_set && !a.apisets {
             match grouped.iter_mut().find(|(h, _)| *h == d.module) {
                 Some((_, names)) => names.push(&d.name),
@@ -377,7 +380,7 @@ fn as_json(g: &Graph) -> Value {
                 "path": path,
                 "how": how,
                 "detail": extra,
-                "format": m.format.map(turbonop_deps::Format::name),
+                "format": m.format.map(turbonop_image::Format::name),
                 "arch": m.arch,
                 "depth": m.depth,
                 "system": m.system,

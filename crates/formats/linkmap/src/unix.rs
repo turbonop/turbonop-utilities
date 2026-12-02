@@ -33,7 +33,7 @@ pub enum Linker {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputSection {
     pub name: String,
-    pub addr: u64,
+    pub address: u64,
     pub size: u64,
 }
 
@@ -42,7 +42,7 @@ pub struct OutputSection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
     /// Its address (0 for wasm-ld's code, which has none: see `offset`).
-    pub addr: u64,
+    pub address: u64,
     pub size: u64,
     /// Where it is in the output file, where the map says (wasm-ld's
     /// `Off`; 0 for what isn't in the file, as `.bss`).
@@ -58,7 +58,7 @@ pub struct Piece {
 /// A symbol.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MapSymbol {
-    pub addr: u64,
+    pub address: u64,
     /// Its size, if the map says (ld64's do).
     pub size: Option<u64>,
     pub name: String,
@@ -208,7 +208,7 @@ fn parse_lld(text: &str) -> UnixMap {
             if placed {
                 map.sections.push(OutputSection {
                     name: section.clone(),
-                    addr,
+                    address: addr,
                     size,
                 });
             }
@@ -222,7 +222,7 @@ fn parse_lld(text: &str) -> UnixMap {
             let f = map.file(file, &mut index);
             piece_file = Some(f);
             map.pieces.push(Piece {
-                addr,
+                address: addr,
                 size,
                 offset,
                 section: section.clone(),
@@ -231,7 +231,7 @@ fn parse_lld(text: &str) -> UnixMap {
             });
         } else if placed {
             map.symbols.push(MapSymbol {
-                addr,
+                address: addr,
                 size: None,
                 name: what.to_string(),
                 file: piece_file,
@@ -289,7 +289,7 @@ fn parse_ld64(text: &str) -> UnixMap {
                 ) {
                     map.sections.push(OutputSection {
                         name: format!("{seg},{sect}"),
-                        addr,
+                        address: addr,
                         size,
                     });
                 }
@@ -314,7 +314,7 @@ fn parse_ld64(text: &str) -> UnixMap {
                 }
                 let Some(addr) = hex(a.trim()) else { continue };
                 map.symbols.push(MapSymbol {
-                    addr,
+                    address: addr,
                     size: Some(size),
                     name: name.to_string(),
                     file,
@@ -323,11 +323,11 @@ fn parse_ld64(text: &str) -> UnixMap {
                     let section = map
                         .sections
                         .iter()
-                        .find(|s| addr >= s.addr && addr - s.addr < s.size)
+                        .find(|s| addr >= s.address && addr - s.address < s.size)
                         .map(|s| s.name.clone())
                         .unwrap_or_default();
                     map.pieces.push(Piece {
-                        addr,
+                        address: addr,
                         size,
                         offset: None,
                         section,
@@ -385,7 +385,7 @@ fn parse_gnu(text: &str, linker: Linker) -> UnixMap {
                 ) {
                     map.sections.push(OutputSection {
                         name: section.clone(),
-                        addr,
+                        address: addr,
                         size,
                     });
                 }
@@ -428,7 +428,7 @@ fn parse_gnu(text: &str, linker: Linker) -> UnixMap {
                 && fields.len() == 2
             {
                 map.symbols.push(MapSymbol {
-                    addr,
+                    address: addr,
                     size: None,
                     name: (*name).to_string(),
                     file: piece_file,
@@ -448,7 +448,7 @@ fn parse_gnu(text: &str, linker: Linker) -> UnixMap {
         let f = map.file(&file, &mut index);
         piece_file = Some(f);
         map.pieces.push(Piece {
-            addr,
+            address: addr,
             size,
             offset: None,
             section: section.clone(),

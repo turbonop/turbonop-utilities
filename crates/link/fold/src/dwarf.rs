@@ -58,6 +58,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use turbonop_elf::{Machine, SymbolBinding, SymbolType, relocation, section_flags};
 
 // (Hash maps here are looked up, not walked in their order; the fast
 // hasher, as the engine's elsewhere.)
@@ -66,10 +67,11 @@ type HashSet<K> = turbonop_hash::Set<K>;
 
 use crate::elf::Dwo;
 
+use turbonop_core::leb128;
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::ops::{self, Operand};
 use turbonop_dwarf::{Abbrev, Abbrevs, Attr, Reader, Sections, Unit, Value};
-use turbonop_elf_object::{Data, Endian, Object, shf};
+use turbonop_elf_object::{Data, Endian, Object};
 
 /// A debug section's role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -377,7 +379,7 @@ pub(crate) struct A<'d> {
 
 type R<T> = Result<T, &'static str>;
 
-fn reloc_size(machine: u16, rtype: u32) -> Option<usize> {
+fn reloc_size(machine: Machine, rtype: u32) -> Option<usize> {
     crate::elf::debug_reloc_size(machine, rtype)
 }
 
@@ -406,8 +408,14 @@ impl<'p> Source<'p> {
     pub(crate) fn new(obj: &'p Object<'p>, owner: &[Option<usize>], dwo: Dwo<'_>) -> R<Self> {
         let machine = obj.header.machine;
         let (abs32, abs64) = match machine {
-            62 => (10, 1),
-            183 => (258, 257),
+            Machine::X86_64 => (
+                relocation::x86_64::R_X86_64_32,
+                relocation::x86_64::R_X86_64_64,
+            ),
+            Machine::AARCH64 => (
+                relocation::aarch64::R_AARCH64_ABS32,
+                relocation::aarch64::R_AARCH64_ABS64,
+            ),
             _ => return Err("a machine whose debug relocations aren't rewritten"),
         };
         if obj.class() != turbonop_elf_object::Class::Elf64 {
@@ -422,10 +430,10 @@ impl<'p> Source<'p> {
             let Some(k) = Kind::of(&s.name) else {
                 continue;
             };
-            if s.flags & shf::GROUP != 0 || owner.get(i).copied().flatten().is_some() {
+            if s.flags & section_flags::GROUP != 0 || owner.get(i).copied().flatten().is_some() {
                 continue;
             }
-            if s.flags & shf::COMPRESSED != 0 {
+            if s.flags & section_flags::COMPRESSED != 0 {
                 return Err("compressed debug sections");
             }
             if index[k as usize].is_some() {
@@ -437,7 +445,7 @@ impl<'p> Source<'p> {
         let sym_kind: Vec<Option<Kind>> = symbols
             .iter()
             .map(|s| {
-                if s.bind() == 0 && s.in_section() {
+                if s.bind() == SymbolBinding::LOCAL && s.in_section() {
                     kind_of_section.get(s.shndx as usize).copied().flatten()
                 } else {
                     None
@@ -455,7 +463,7 @@ impl<'p> Source<'p> {
             }
             // (RELA, or CREL with addends: REL and CREL without them hold
             // implicit addends in the bytes.)
-            let explicit = s.kind == turbonop_elf_object::sht::RELA
+            let explicit = s.kind == turbonop_elf::SectionType::RELA
                 || matches!(&s.data, Data::Relocations(r) if r.crel_addends() == Some(true));
             if !explicit {
                 return Err("REL debug relocations");
@@ -468,8 +476,8 @@ impl<'p> Source<'p> {
             for r in rs {
                 e.push(Rel {
                     offset: r.offset,
-                    rtype: obj.reloc_type(r),
-                    sym: obj.reloc_symbol(r),
+                    rtype: obj.relocation_type(r),
+                    sym: obj.relocation_symbol(r).0,
                     addend: r.addend,
                 });
             }
@@ -513,10 +521,10 @@ impl<'p> Source<'p> {
             symbols: symbols
                 .iter()
                 .map(|s| Sym {
-                    global: s.bind() != 0,
+                    global: s.bind() != SymbolBinding::LOCAL,
                     section: s.in_section().then_some(s.shndx as usize),
                     value: s.value,
-                    section_symbol: s.kind() == 3,
+                    section_symbol: s.kind() == SymbolType::SECTION,
                 })
                 .collect(),
             sections: obj
@@ -528,7 +536,8 @@ impl<'p> Source<'p> {
                         _ => s.nobits_size,
                     };
                     Sect {
-                        code: s.flags & shf::EXECINSTR != 0 && s.flags & shf::ALLOC != 0,
+                        code: s.flags & section_flags::EXECINSTR != 0
+                            && s.flags & section_flags::ALLOC != 0,
                         size,
                     }
                 })
@@ -789,7 +798,7 @@ impl<'p> Source<'p> {
             if !wanted {
                 continue;
             }
-            if s.flags & shf::COMPRESSED != 0 {
+            if s.flags & section_flags::COMPRESSED != 0 {
                 return Err("compressed debug sections");
             }
             if found[k as usize] {
@@ -1999,7 +2008,7 @@ impl Piece {
     }
 
     fn uleb(&mut self, v: u64) {
-        crate::elf::put_uleb(&mut self.bytes, v);
+        leb128::write_unsigned(&mut self.bytes, v);
     }
 
     fn append(&mut self, other: Piece) {
@@ -3752,10 +3761,12 @@ impl<'s, 'p> Builder<'s, 'p> {
 }
 
 fn reloc_size_any(rtype: u32) -> usize {
-    // R_X86_64_DTPOFF32, _32S; R_AARCH64_ABS32: 4; the rest are 8.
+    use relocation::aarch64::{R_AARCH64_ABS16, R_AARCH64_ABS32};
+    use relocation::x86_64::{R_X86_64_32, R_X86_64_32S, R_X86_64_DTPOFF32};
+    // (x86-64's and AArch64's numbers don't overlap here.)
     match rtype {
-        10 | 11 | 21 | 258 => 4,
-        259 => 2,
+        R_X86_64_32 | R_X86_64_32S | R_X86_64_DTPOFF32 | R_AARCH64_ABS32 => 4,
+        R_AARCH64_ABS16 => 2,
         _ => 8,
     }
 }
@@ -3908,16 +3919,7 @@ pub(crate) fn build(
             ab.uleb(u64::from(name));
             ab.uleb(u64::from(form));
             if form == DW_FORM_IMPLICIT_CONST {
-                let mut v = implicit;
-                loop {
-                    let byte = (v & 0x7F) as u8;
-                    v >>= 7;
-                    let done = (v == 0 && byte & 0x40 == 0) || (v == -1 && byte & 0x40 != 0);
-                    ab.bytes.push(if done { byte } else { byte | 0x80 });
-                    if done {
-                        break;
-                    }
-                }
+                leb128::write_signed(&mut ab.bytes, implicit);
             }
         }
         ab.bytes.extend_from_slice(&[0, 0]);
@@ -3980,4 +3982,5 @@ pub(crate) fn build(
 }
 
 #[cfg(test)]
+#[path = "dwarf_tests.rs"]
 mod tests;

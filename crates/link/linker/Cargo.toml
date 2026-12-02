@@ -17,7 +17,8 @@ turbonop-mmap.workspace = true
 turbonop-par.workspace = true
 turbonop-pdb.workspace = true
 turbonop-pdb-write.workspace = true
-turbonop-pe.workspace = true
+turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]

@@ -9,6 +9,38 @@
 //! the answer is the same wherever it's asked. Revocation isn't checked
 //! (it needs the network), nor are signatures kept outside the file (a
 //! Windows catalog's, an app bundle's notarization ticket).
+//!
+//! # Evidence
+//!
+//! Covers Authenticode in PE images (nested signatures, timestamps,
+//! certificate chains to the bundled roots) and Apple's code signature
+//! (code directories, page hashes, requirements, entitlements, its CMS
+//! signature). Leaves out: revocation, catalog signatures, notarization
+//! tickets, and the machine's trust store (above), and the cryptography
+//! itself (RustCrypto's).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - Windows' verifier (`Get-AuthenticodeSignature`):
+//!   tools/signature/oracle.ps1 compares `hexcavator signature`'s verdicts
+//!   with Windows' (private: 3,000 of 3,000 signed files agreed; see
+//!   apps/hexcavator/README.md).
+//! - `signtool`'s and the linker's ad hoc signatures: hexcavator's
+//!   `tests/it/signature.rs` (CI) verifies testdata/signature's files
+//!   (signed by tools/signature/fixtures.ps1 with a test root) and a
+//!   Mach-O image the linker signed: RSA with a nested signature, ECDSA, a
+//!   changed file, an unsigned one, changed pages
+//!   (`authenticode_with_a_nested_signature`, `authenticode_by_ecdsa`,
+//!   `a_changed_file_fails`, `unsigned`,
+//!   `macho_signed_ad_hoc_by_the_linker`).
+//! - The parts: the unit tests (CI): DER lengths, OIDs, and times; hashes
+//!   of "abc"; requirements as `codesign -d -r-` writes them
+//!   (`identifier_and_anchor`); every bundled root parses and signs itself
+//!   (`every_bundled_root_parses_and_signs_itself`).
+//! - Damage: the `der` fuzz target (certificates, CMS SignedData and its
+//!   signers checked, code requirements) and `pe` and `macho` (through
+//!   `hexcavator signature`), their fixed findings replayed by apps/fuzz's
+//!   `regressions` test (CI).
 
 #[cfg(test)]
 use turbonop_global_alloc as _;
@@ -55,7 +87,7 @@ impl Report {
 /// universal file).
 pub fn of_file(data: &[u8]) -> Result<Report, String> {
     if data.starts_with(b"MZ") {
-        let pe = turbonop_pe::PeFile::parse_image(data).map_err(|e| e.to_string())?;
+        let pe = turbonop_pe_image::ImageFile::parse(data).map_err(|e| e.to_string())?;
         return Ok(Report {
             format: "pe",
             authenticode: authenticode::pe(&pe),
@@ -74,7 +106,7 @@ pub fn of_file(data: &[u8]) -> Result<Report, String> {
             else {
                 continue;
             };
-            let name = turbonop_macho::arch_name(a.cputype, a.cpusubtype);
+            let name = a.cputype.arch_name(a.cpusubtype);
             if let Ok(m) = turbonop_macho::MachO::parse(slice) {
                 // (The first architecture's details: they're the same.)
                 details.get_or_insert_with(|| info::macho(&m));
@@ -92,7 +124,7 @@ pub fn of_file(data: &[u8]) -> Result<Report, String> {
     }
     if let Ok(m) = turbonop_macho::MachO::parse(data) {
         let h = m.header();
-        let name = turbonop_macho::arch_name(h.cputype, h.cpusubtype);
+        let name = h.cputype.arch_name(h.cpusubtype);
         return Ok(Report {
             format: "macho",
             authenticode: Vec::new(),

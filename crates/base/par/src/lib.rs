@@ -10,6 +10,40 @@ use std::sync::OnceLock;
 
 static THREADS: OnceLock<usize> = OnceLock::new();
 
+std::thread_local! {
+    static INHERITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A value each worker thread this crate starts has while it works: the
+/// starting thread's. For a caller that needs to know, on a worker, which
+/// of its operations the work is for (turbolib's panic guard names the
+/// catch a panic belongs to by it). 0 unless [`with_inherited`] set it.
+pub fn inherited() -> u64 {
+    INHERITED.with(std::cell::Cell::get)
+}
+
+/// `f`, with [`inherited`] `value` on this thread (and so on the workers
+/// it starts) until `f` returns or unwinds.
+pub fn with_inherited<R>(value: u64, f: impl FnOnce() -> R) -> R {
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INHERITED.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(INHERITED.with(|c| c.replace(value)));
+    f()
+}
+
+/// `scope.spawn(f)`, the worker inheriting [`inherited`].
+fn spawn<'scope, T: Send + 'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    f: impl FnOnce() -> T + Send + 'scope,
+) -> std::thread::ScopedJoinHandle<'scope, T> {
+    let value = inherited();
+    scope.spawn(move || with_inherited(value, f))
+}
+
 /// Sets how many threads work is split across (a program's `-j`), before
 /// anything has asked; 1 runs everything on the caller's thread, with no
 /// thread created. Returns whether it was set (false once [`threads`] has
@@ -85,7 +119,7 @@ pub fn map_into<T: Send, R: Send>(
     std::thread::scope(|scope| {
         let handles: Vec<_> = parts
             .into_iter()
-            .map(|part| scope.spawn(move || part.into_iter().map(f).collect::<Vec<R>>()))
+            .map(|part| spawn(scope, move || part.into_iter().map(f).collect::<Vec<R>>()))
             .collect();
         let mut out = Vec::new();
         for h in handles {
@@ -105,7 +139,11 @@ pub fn map_range<R: Send>(len: usize, min: usize, f: impl Fn(usize) -> R + Sync)
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..len)
             .step_by(size)
-            .map(|at| scope.spawn(move || (at..len.min(at + size)).map(f).collect::<Vec<R>>()))
+            .map(|at| {
+                spawn(scope, move || {
+                    (at..len.min(at + size)).map(f).collect::<Vec<R>>()
+                })
+            })
             .collect();
         let mut out = Vec::with_capacity(len);
         for h in handles {
@@ -130,7 +168,7 @@ pub fn map_chunks<T: Sync, R: Send>(
     std::thread::scope(|scope| {
         let handles: Vec<_> = items
             .chunks(size)
-            .map(|part| scope.spawn(move || f(part)))
+            .map(|part| spawn(scope, move || f(part)))
             .collect();
         let mut out = Vec::with_capacity(items.len());
         for h in handles {
@@ -160,7 +198,7 @@ pub fn map_balanced<T: Sync, R: Send>(
     let done: Vec<Vec<(usize, Vec<R>)>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)
             .map(|_| {
-                scope.spawn(move || {
+                spawn(scope, move || {
                     let mut mine = Vec::new();
                     loop {
                         let b = next.fetch_add(1, Ordering::Relaxed);
@@ -214,7 +252,7 @@ pub fn map_costed<R: Send>(
     let done: Vec<Vec<(usize, R)>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)
             .map(|_| {
-                scope.spawn(move || {
+                spawn(scope, move || {
                     let mut mine = Vec::new();
                     while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
                         mine.push((i, f(i)));
@@ -244,7 +282,7 @@ pub fn for_each_chunk_mut<T: Send>(items: &mut [T], min: usize, f: impl Fn(&mut 
     let f = &f;
     std::thread::scope(|scope| {
         for part in items.chunks_mut(size) {
-            scope.spawn(move || f(part));
+            spawn(scope, move || f(part));
         }
     });
 }
@@ -266,7 +304,7 @@ pub fn sort_by<T: Send>(v: &mut Vec<T>, cmp: impl Fn(&T, &T) -> std::cmp::Orderi
     runs.reverse();
     std::thread::scope(|scope| {
         for run in &mut runs {
-            scope.spawn(move || run.sort_by(cmp));
+            spawn(scope, move || run.sort_by(cmp));
         }
     });
     while runs.len() > 1 {
@@ -279,7 +317,7 @@ pub fn sort_by<T: Send>(v: &mut Vec<T>, cmp: impl Fn(&T, &T) -> std::cmp::Orderi
             let handles: Vec<_> = pairs
                 .into_iter()
                 .map(|(a, b)| {
-                    scope.spawn(move || match b {
+                    spawn(scope, move || match b {
                         Some(b) => merge(a, b, cmp),
                         None => a,
                     })
@@ -311,13 +349,129 @@ fn merge<T>(a: Vec<T>, b: Vec<T>, cmp: &impl Fn(&T, &T) -> std::cmp::Ordering) -
     out
 }
 
+/// Everything reachable from `roots`, each item visited once by whichever
+/// thread is free: `visit(item, more, acc)` handles an item, pushing what
+/// it leads to onto `more` (claiming them first, so nothing is pushed
+/// twice) and its findings into `acc`, one `acc` (from `new_acc`) per
+/// thread; the accumulators come back in no particular order.
+///
+/// Each thread works from a stack of its own, and while no work is queued
+/// for the others it hands half of its stack to the queue (and, its stack
+/// past 256, all but 128); one that runs out takes half of what's queued. There's no step to wait for the
+/// slowest thread at: on a machine busy with other programs, which pause
+/// some threads, the others take the work. Serial if `parallel` is false
+/// or there's one thread.
+pub fn traverse<T: Send, A: Send>(
+    roots: Vec<T>,
+    parallel: bool,
+    new_acc: impl Fn() -> A + Sync,
+    visit: impl Fn(T, &mut Vec<T>, &mut A) + Sync,
+) -> Vec<A> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex, PoisonError};
+    let threads = threads();
+    if threads < 2 || !parallel {
+        let mut acc = new_acc();
+        let mut stack = roots;
+        while let Some(x) = stack.pop() {
+            visit(x, &mut stack, &mut acc);
+        }
+        return vec![acc];
+    }
+    /// The queue, how many threads wait on it, and whether all is done.
+    struct Queue<T> {
+        items: Vec<T>,
+        waiting: usize,
+        done: bool,
+    }
+    let queue = Mutex::new(Queue {
+        items: roots,
+        waiting: 0,
+        done: false,
+    });
+    let wake = Condvar::new();
+    // How many items are queued (a hint, read without the lock).
+    let queued = AtomicUsize::new(1);
+    /// The most of its stack a thread keeps to itself, past twice this.
+    const KEEP: usize = 128;
+    /// Ends the traversal if its thread panics, so the others don't wait
+    /// for it forever (the scope then passes the panic on).
+    struct OnPanic<'a, T>(&'a Mutex<Queue<T>>, &'a Condvar);
+    impl<T> Drop for OnPanic<'_, T> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.lock().unwrap_or_else(PoisonError::into_inner).done = true;
+                self.1.notify_all();
+            }
+        }
+    }
+    let work = || {
+        let _guard = OnPanic(&queue, &wake);
+        let mut acc = new_acc();
+        let mut stack: Vec<T> = Vec::new();
+        loop {
+            while let Some(x) = stack.pop() {
+                visit(x, &mut stack, &mut acc);
+                // Shared: half the stack while nothing is queued, and all
+                // but KEEP of a stack past twice that (a thread the machine
+                // pauses holds up only what it keeps).
+                let hungry = stack.len() >= 2 && queued.load(Ordering::Relaxed) == 0;
+                if hungry || stack.len() > 2 * KEEP {
+                    let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
+                    let give = if hungry {
+                        stack.len() / 2
+                    } else {
+                        stack.len() - KEEP
+                    };
+                    // The oldest: what leads to the most.
+                    q.items.extend(stack.drain(..give));
+                    queued.store(q.items.len(), Ordering::Relaxed);
+                    if q.waiting > 0 {
+                        wake.notify_all();
+                    }
+                }
+            }
+            let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if q.done {
+                    return acc;
+                }
+                if !q.items.is_empty() {
+                    let take = q.items.len().div_ceil(2);
+                    let from = q.items.len() - take;
+                    stack.extend(q.items.drain(from..));
+                    queued.store(q.items.len(), Ordering::Relaxed);
+                    break;
+                }
+                q.waiting += 1;
+                if q.waiting == threads {
+                    q.done = true;
+                    wake.notify_all();
+                    return acc;
+                }
+                q = wake.wait(q).unwrap_or_else(PoisonError::into_inner);
+                q.waiting -= 1;
+            }
+        }
+    };
+    let work = &work;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (1..threads).map(|_| spawn(scope, work)).collect();
+        let mut all = vec![work()];
+        for h in handles {
+            all.push(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        }
+        all
+    })
+}
+
 /// `a` and `b`, run at once.
 pub fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
     if threads() < 2 {
         return (a(), b());
     }
     std::thread::scope(|scope| {
-        let a = scope.spawn(a);
+        let a = spawn(scope, a);
         let b = b();
         (a.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), b)
     })
@@ -327,8 +481,89 @@ pub fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> 
 mod tests {
     use super::*;
 
+    /// Held by each test that sets the thread limit, or depends on it
+    /// staying put (the limit is the process's: tests run at once).
+    static LIMIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn limit_lock() -> std::sync::MutexGuard<'static, ()> {
+        LIMIT_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Every worker has the starting thread's [`inherited`] value, the
+    /// caller's is restored after (and after a panic), and nested values
+    /// reach nested workers.
+    #[test]
+    fn workers_inherit_the_value() {
+        let items: Vec<u32> = (0..4096).collect();
+        assert_eq!(inherited(), 0);
+        let seen = with_inherited(7, || map(&items, 1, |_| inherited()));
+        assert!(seen.iter().all(|&v| v == 7));
+        assert_eq!(inherited(), 0);
+        let nested = with_inherited(3, || {
+            join(
+                || with_inherited(9, || map(&items, 1, |_| inherited())),
+                inherited,
+            )
+        });
+        assert!(nested.0.iter().all(|&v| v == 9));
+        assert_eq!(nested.1, 3);
+        let r = std::panic::catch_unwind(|| with_inherited(5, || panic!("unwound")));
+        assert!(r.is_err());
+        assert_eq!(inherited(), 0);
+    }
+
+    #[test]
+    fn traverse_visits_everything_reachable_once() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let _limit = limit_lock();
+        // A graph: i leads to 2i+1 and 2i+2 (a binary tree) and to i/3,
+        // below 200_000; from roots 0 and 7.
+        let n = 200_000usize;
+        let seen: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
+        let claim = |i: usize| i < n && !seen[i].swap(true, Ordering::Relaxed);
+        let mut roots = Vec::new();
+        for r in [0usize, 7] {
+            if claim(r) {
+                roots.push(r);
+            }
+        }
+        for parallel in [false, true] {
+            if parallel {
+                for b in &seen {
+                    b.store(false, Ordering::Relaxed);
+                }
+                for &r in &roots {
+                    seen[r].store(true, Ordering::Relaxed);
+                }
+            }
+            let counts = traverse(
+                roots.clone(),
+                parallel,
+                || 0usize,
+                |i, more, count| {
+                    *count += 1;
+                    for j in [2 * i + 1, 2 * i + 2, i / 3] {
+                        if claim(j) {
+                            more.push(j);
+                        }
+                    }
+                },
+            );
+            assert_eq!(counts.iter().sum::<usize>(), n, "parallel {parallel}");
+            assert!(seen.iter().all(|b| b.load(Ordering::Relaxed)));
+        }
+        // Nothing to do: no thread waits forever.
+        assert_eq!(
+            traverse(Vec::<u32>::new(), true, || 0u32, |_, _, _| {}).len(),
+            threads()
+        );
+    }
+
     #[test]
     fn in_order() {
+        let _limit = limit_lock();
         let items: Vec<u32> = (0..10_000).collect();
         assert_eq!(
             map(&items, 10, |x| x * 2),

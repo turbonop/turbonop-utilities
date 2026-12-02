@@ -1,0 +1,19 @@
+[package]
+name = "turbonop-macho-image"
+description = "Zero-copy Mach-O image reader (executables, dylibs, bundles, dSYMs, kexts, core files): dylib dependencies, dyld info and chained fixups, the exports trie, the entry point, function starts, the code signature, compact unwind information, the debug map, Objective-C metadata, and core files' threads and memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception"
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-core.workspace = true
+turbonop-macho.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

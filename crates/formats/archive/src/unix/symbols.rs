@@ -1,282 +1,393 @@
-//! The symbols GNU `ar` and `llvm-ar` index for a member, and whether they
-//! count it as an object (an archive with an object in it gets a symbol
-//! table, even an empty one).
+//! Which symbols each tool's index lists for a member (F30 to F42), and
+//! which members are objects (an archive with one gets an index, F27,
+//! F28), computed from the members through the object view
+//! (`turbonop_object::ObjectView`: [`object_symbols`] over any object,
+//! [`lists`] for one symbol), not through readers of this crate's own.
 //!
-//! **An ELF object** (of any machine, class, and byte order): the symbols
-//! of its `.symtab`, in order, from index 1, that are
-//!
-//! | Symbol | GNU `ar` | `llvm-ar` |
+//! | Member | GNU `ar` 2.46 | `llvm-ar` 24 |
 //! |---|---|---|
-//! | `STB_GLOBAL`, `STB_WEAK`, `STB_GNU_UNIQUE`, defined (absolute too) | listed | listed |
-//! | the same, common (`SHN_COMMON`; x86-64's `SHN_X86_64_LCOMMON`) | listed | listed |
-//! | the same, undefined | not | not |
-//! | another binding but `STB_LOCAL` (`STB_LOOS` and up), defined | not | listed |
-//! | `STB_LOCAL`, common | listed | not |
-//! | `STT_FILE` or `STT_SECTION`, not local | listed | not |
-//! | not local, named as a mapping symbol: `$d` and `$x` (AArch64, RISC-V), `$a`, `$d`, `$t`, and the empty name (ARM), `$d` and `$t` (C-SKY), `.L0 ` (RISC-V) | listed | not |
+//! | ELF (any type) | `.symtab`, [`lists`] | `.symtab`, [`lists`] |
+//! | GCC LTO object (ELF with `.gnu.lto_.symtab.*`) | the LTO symbol table's definitions (F36) | as ELF (F37) |
+//! | LLVM bitcode | its `irsymtab`'s global definitions, none for a Windows triple (F36) | its `irsymtab`'s global definitions (F38) |
+//! | Mach-O | not an object (F39) | its external definitions and commons (F40) |
+//! | COFF object | external definitions and commons (F41) | as `llvm-lib` lists them ([`crate::coff::symbols`]) |
+//! | COFF import object | not an object | as `llvm-lib` |
+//! | anything else (text, archives) | not an object | not an object |
 //!
-//! (Read in binutils 2.46's `elf_slurp_symbol_table` and LLVM 24's
-//! `ELFObjectFile::getSymbolFlags`; the first three rows are also what the
-//! corpus's archives show. The others are rare enough that no compiler
-//! writes them for C or C++.) An ELF file of another type (a shared
-//! object, an executable) is indexed alike, from its `.symtab`; a file
-//! without one counts as an object with no symbols.
+//! **A GCC LTO object**'s symbol table, `.gnu.lto_.symtab.<id>` (measured:
+//! experiment E28 of `tools/clean-room/ar/format_experiments.py`; read by
+//! `turbonop_elf_object::lto`, the view's `lto_symbols`): GNU `ar` lists
+//! the names of its definitions, weak definitions, and commons, in order.
 //!
-//! **Not objects**, to either tool: archives, text, and anything that is
-//! no object format either reads. (GNU `ar` would also read S-records,
-//! Intel hex, Tektronix hex, and Verilog hex as objects without symbols:
-//! not recognized here.)
+//! **Bitcode**'s symbols are read from its `irsymtab` (the symbol table
+//! LTO links with: `turbonop_bitcode::ObjectFile`), whose flags are
+//! `ModuleSymbolTable::getSymbolFlags`'s; both tools list those global,
+//! defined, and not format-specific (`llvm-ar` as `ArchiveWriter.cpp`'s
+//! `isArchiveSymbol`; GNU `ar` through `LLVMgold.so`, which LTO's
+//! `InputFile` gives those global and not format-specific, and of them,
+//! not undefined).
 //!
-//! **A Mach-O file** (thin, any file type, either width and byte order),
-//! for `llvm-ar`: the entries of its `LC_SYMTAB`, in order, that are
-//! external (`N_EXT`, private externs included), not debugger entries
-//! (`N_STAB`), and not undefined (`N_UNDF` with a value of 0; a common
-//! symbol, `N_UNDF` with a size, is listed), as LLVM 24's
-//! `MachOObjectFile::getSymbolFlags` and `isArchiveSymbol` decide. A
-//! universal file isn't an object to it (no symbols, not counted). A name
-//! past the string table is an error (`llvm-ar` refuses it). GNU `ar`'s
-//! Mach-O index isn't modeled.
+//! # Provenance
 //!
-//! **Not computed**: COFF, wasm, and XCOFF objects, Mach-O for GNU `ar`, LLVM bitcode,
-//! and GCC's LTO objects (`.gnu.lto_` sections), whose symbols GNU `ar`
-//! takes from its LTO plugin. Their indexes aren't modeled here.
+//! `llvm-ar`'s rules follow LLVM 24 (llvm-project `c74b358f44c3`):
+//! `llvm/lib/Object/ArchiveWriter.cpp` (`isArchiveSymbol`,
+//! `getSymbolicFile`), `llvm/include/llvm/Object/ELFObjectFile.h`
+//! (`getSymbolFlags`), `llvm/lib/Object/MachOObjectFile.cpp`
+//! (`getSymbolFlags`), `llvm/lib/Object/IRSymtab.cpp` (`addSymbol`),
+//! `llvm/lib/LTO/LTO.cpp` (`InputFile::create`), and
+//! `llvm/tools/gold/gold-plugin.cpp` (`claim_file_hook`). See LICENSE-LLVM.
 
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::fmt;
 
-use turbonop_elf::ElfFile;
-use turbonop_elf::consts::{SHT_SYMTAB, SHT_SYMTAB_SHNDX, STB_GLOBAL, STB_LOCAL, STB_WEAK};
+use turbonop_coff::Machine;
+use turbonop_object::{Binding, Definition, ObjectFormat, ObjectSymbol, ObjectView, SymbolKind};
+use turbonop_object_any::{AnyObject, FileKind, file_kind};
 
-use super::Archiver;
+use super::{Archiver, Contents, Dialect, IndexSymbol};
 
-#[cfg(test)]
-mod tests;
-
-/// What a member is to the index.
+/// What the index takes from a member.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MemberSymbols<'a> {
-    /// Whether the tool counts it as an object.
+    /// Whether the member is an object to the tool (an archive of one has an
+    /// index, even if it has no symbols).
     pub object: bool,
-    /// The symbols the index lists for it, in its order.
-    pub symbols: Vec<&'a [u8]>,
+    /// The symbols the index lists for it, in order.
+    pub symbols: Vec<Cow<'a, [u8]>>,
 }
 
-/// Why a member's symbols weren't computed.
+impl MemberSymbols<'_> {
+    /// Not an object to the tool.
+    const NONE: Self = Self {
+        object: false,
+        symbols: Vec::new(),
+    };
+}
+
+/// Why a member's symbols aren't known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SymbolsError {
-    /// A format whose index isn't modeled here (COFF, Mach-O, wasm,
-    /// XCOFF, LLVM bitcode, a GCC LTO object for GNU `ar`).
-    Unsupported(&'static str),
-    /// An ELF file whose symbol table can't be read (`llvm-ar` refuses
-    /// it).
-    Malformed,
+pub enum SymbolError {
+    /// The member is damaged where the tool reads it (what its reader
+    /// says).
+    Malformed(&'static str),
+    /// A member the tool reads that isn't modeled here.
+    Unmodeled(&'static str),
 }
 
-impl fmt::Display for SymbolsError {
+impl fmt::Display for SymbolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SymbolsError::Unsupported(what) => write!(f, "{what}: its index isn't modeled"),
-            SymbolsError::Malformed => f.write_str("its symbol table is unreadable"),
+            SymbolError::Malformed(what) => write!(f, "malformed: {what}"),
+            SymbolError::Unmodeled(what) => write!(f, "not modeled: {what}"),
         }
     }
 }
 
-impl core::error::Error for SymbolsError {}
+impl core::error::Error for SymbolError {}
 
-const STB_GNU_UNIQUE: u8 = 10;
-const SHN_UNDEF: u32 = 0;
-const SHN_COMMON: u32 = 0xFFF2;
-const SHN_X86_64_LCOMMON: u32 = 0xFF02;
-const STT_SECTION: u8 = 3;
-const STT_FILE: u8 = 4;
-const EM_ARM: u16 = 40;
-const EM_X86_64: u16 = 62;
-const EM_AARCH64: u16 = 183;
-const EM_RISCV: u16 = 243;
-const EM_CSKY: u16 = 252;
-
-/// What kind of file `data` is, by its first bytes, when not ELF.
-fn other_format(data: &[u8]) -> Option<&'static str> {
-    let le32 = |b: &[u8]| {
-        b.get(..4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
-    let be32 = |b: &[u8]| {
-        b.get(..4)
-            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-    };
-    if data.starts_with(b"BC\xC0\xDE") || le32(data) == Some(0x0B17_C0DE) {
-        return Some("LLVM bitcode");
-    }
-    if data.starts_with(b"\0asm") {
-        return Some("a wasm object");
-    }
-    if matches!(le32(data), Some(0xFEED_FACE | 0xFEED_FACF))
-        || matches!(be32(data), Some(0xFEED_FACE | 0xFEED_FACF))
-    {
-        return Some("a Mach-O object");
-    }
-    if data.len() >= 2 && matches!(u16::from_be_bytes([data[0], data[1]]), 0x01DF | 0x01F7) {
-        return Some("an XCOFF object");
-    }
-    // A COFF object: a known machine, and a header that fits; or an import
-    // object, or a big-obj or anonymous object.
-    if data.len() >= 20 {
-        let machine = u16::from_le_bytes([data[0], data[1]]);
-        let known = matches!(
-            machine,
-            0x014C | 0x8664 | 0xAA64 | 0xA641 | 0xA64E | 0x01C4 | 0x01C0 | 0x0200
-        );
-        if known && u16::from_le_bytes([data[16], data[17]]) == 0 {
-            return Some("a COFF object");
+/// Whether `archiver` lists `symbol` of an object of `format` (an object
+/// it reads: see [`object_symbols`]):
+///
+/// - GNU `ar`, ELF (F30): a common one (`SHN_COMMON`, or on x86-64
+///   `SHN_X86_64_LCOMMON`), whatever its binding; else a defined one that
+///   is global, weak, or `STB_GNU_UNIQUE` (global, to the view).
+/// - `llvm-ar`, ELF (F31): not local, not a section's or a file's, defined
+///   (common and absolute count), and not format-specific (the machine's
+///   mapping symbols).
+/// - GNU `ar`, COFF (F41): external, and defined or common.
+/// - `llvm-ar`, COFF: as `llvm-lib` ([`crate::coff::symbols::lists`]).
+/// - `llvm-ar`, Mach-O (F40): external, not a STABS entry, and defined or
+///   common. (GNU `ar` reads no Mach-O, F39.)
+/// - Both, bitcode (F36, F38): global, defined, and not format-specific.
+pub fn lists(archiver: Archiver, format: ObjectFormat, symbol: &ObjectSymbol<'_>) -> bool {
+    let s = symbol;
+    let defined = s.definition != Definition::Undefined;
+    match (format, archiver) {
+        (ObjectFormat::Elf, Archiver::GnuAr) => {
+            matches!(s.definition, Definition::Common { .. })
+                || (defined && matches!(s.binding, Binding::Global | Binding::Weak))
         }
-        if machine == 0 && u16::from_le_bytes([data[2], data[3]]) == 0xFFFF {
-            return Some("a COFF import or big-obj object");
+        (ObjectFormat::Elf, Archiver::LlvmAr) => {
+            s.binding != Binding::Local
+                && s.kind != SymbolKind::Section
+                && s.kind != SymbolKind::File
+                && defined
+                && !s.format_specific
+        }
+        (ObjectFormat::Coff, Archiver::GnuAr) => s.binding == Binding::Global && defined,
+        (ObjectFormat::Coff, Archiver::LlvmAr) => {
+            crate::coff::symbols::lists(crate::coff::Tool::LlvmLib, s) == Ok(true)
+        }
+        (ObjectFormat::MachO, Archiver::GnuAr) => false,
+        (ObjectFormat::MachO, Archiver::LlvmAr) => {
+            s.binding != Binding::Local && defined && s.definition != Definition::Debug
+        }
+        (ObjectFormat::Bitcode, Archiver::GnuAr | Archiver::LlvmAr) => {
+            s.binding != Binding::Local && defined && !s.format_specific
         }
     }
-    None
 }
 
-/// The symbols `archiver` indexes for the member `data`.
-pub fn member_symbols(data: &[u8], archiver: Archiver) -> Result<MemberSymbols<'_>, SymbolsError> {
-    if !ElfFile::is_elf(data) {
-        if archiver == Archiver::LlvmAr && turbonop_macho::is_macho(data) {
-            return macho_symbols(data);
-        }
-        if let Some(what) = other_format(data) {
-            return Err(SymbolsError::Unsupported(what));
-        }
-        return Ok(MemberSymbols::default());
-    }
-    let Ok(file) = ElfFile::parse(data) else {
-        // GNU ar: not an object; llvm-ar: an error.
-        return match archiver {
-            Archiver::GnuAr => Ok(MemberSymbols::default()),
-            Archiver::LlvmAr => Err(SymbolsError::Malformed),
-        };
-    };
-    let lto = file.sections().any(|s| s.name.starts_with(b".gnu.lto_"));
-    let machine = file.header().machine;
-    let Some(table) = file.sections().find(|s| s.kind == SHT_SYMTAB) else {
-        return elf_symbols(archiver, machine, lto, []);
-    };
-    let symbols = file.symbols(&table);
-    // A section index from SHT_SYMTAB_SHNDX is a section's, even one
-    // numbered like a special index (0xFF02, 0xFFF2: an object of more than
-    // 65,280 sections has them).
-    let extended: Vec<u8> = file
-        .sections()
-        .find(|s| s.kind == SHT_SYMTAB_SHNDX && s.link as usize == table.index)
-        .map(|s| file.section_data(&s).to_vec())
-        .unwrap_or_default();
-    let in_extended = |i: usize| {
-        extended
-            .get(i * 4..i * 4 + 4)
-            .is_some_and(|b| b.iter().any(|&x| x != 0))
-    };
-    elf_symbols(
-        archiver,
-        machine,
-        lto,
-        symbols.iter().skip(1).map(|s| ElfSymbol {
-            name: s.name,
-            bind: s.bind,
-            kind: s.kind,
-            shndx: s.shndx,
-            extended: in_extended(s.index),
-        }),
-    )
-}
-
-/// An ELF symbol, as the index's rules read it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ElfSymbol<'a> {
-    /// Its name.
-    pub name: &'a [u8],
-    /// Its binding (`STB_*`).
-    pub bind: u8,
-    /// Its type (`STT_*`).
-    pub kind: u8,
-    /// Its section index (one from `SHT_SYMTAB_SHNDX` resolved).
-    pub shndx: u32,
-    /// Whether its entry in `SHT_SYMTAB_SHNDX` is set (not 0).
-    pub extended: bool,
-}
-
-/// The symbols `archiver` indexes for an ELF object of `machine` whose
-/// `.symtab` holds `symbols` (in order, from index 1; none if it has no
-/// table), and with sections named `.gnu.lto_...` if `lto`: what
-/// [`member_symbols`] gives for the object's bytes, for an object known
-/// only as values (a member written as parts).
-pub fn elf_symbols<'a>(
+/// The symbols `archiver` lists for `object` (a member read through the
+/// object view), and whether it's an object to it: [`lists`]'s, in order;
+/// for GNU `ar`, a GCC LTO object's LTO symbols' definitions (F36), and
+/// nothing of Mach-O (F39) or of a COFF object of a machine but i386 and
+/// x86-64 (not objects to it). (Windows-triple bitcode's empty index under
+/// GNU `ar` is [`member_symbols`]'s: the view has no triple.)
+///
+/// # Errors
+///
+/// If a GCC LTO object's symbol table can't be read.
+pub fn object_symbols<'d, O: ObjectView<'d>>(
     archiver: Archiver,
-    machine: u16,
-    lto: bool,
-    symbols: impl IntoIterator<Item = ElfSymbol<'a>>,
-) -> Result<MemberSymbols<'a>, SymbolsError> {
-    if archiver == Archiver::GnuAr && lto {
-        return Err(SymbolsError::Unsupported("a GCC LTO object"));
-    }
-    let mut out = MemberSymbols {
-        object: true,
-        symbols: Vec::new(),
-    };
-    for s in symbols {
-        let listed = match archiver {
-            Archiver::GnuAr => {
-                let common = !s.extended
-                    && (s.shndx == SHN_COMMON
-                        || (machine == EM_X86_64 && s.shndx == SHN_X86_64_LCOMMON));
-                s.shndx != SHN_UNDEF
-                    && (matches!(s.bind, STB_GLOBAL | STB_WEAK | STB_GNU_UNIQUE) || common)
+    object: &O,
+) -> Result<MemberSymbols<'d>, SymbolError> {
+    let format = object.format();
+    match (format, archiver) {
+        (ObjectFormat::MachO, Archiver::GnuAr) => return Ok(MemberSymbols::NONE),
+        (ObjectFormat::Coff, Archiver::GnuAr) => {
+            let known =
+                [Machine::I386, Machine::AMD64].map(|m| turbonop_object::Machine::Coff(m.0));
+            if !known.contains(&object.machine()) {
+                return Ok(MemberSymbols::NONE);
             }
-            Archiver::LlvmAr => {
-                let mapping = match machine {
-                    EM_AARCH64 => s.name.starts_with(b"$d") || s.name.starts_with(b"$x"),
-                    EM_ARM => {
-                        s.name.is_empty()
-                            || s.name.starts_with(b"$d")
-                            || s.name.starts_with(b"$t")
-                            || s.name.starts_with(b"$a")
-                    }
-                    EM_CSKY => s.name.starts_with(b"$d") || s.name.starts_with(b"$t"),
-                    EM_RISCV => {
-                        s.name == b".L0 " || s.name.starts_with(b"$d") || s.name.starts_with(b"$x")
-                    }
-                    _ => false,
-                };
-                s.bind != STB_LOCAL
-                    && s.shndx != SHN_UNDEF
-                    && !matches!(s.kind, STT_FILE | STT_SECTION)
-                    && !mapping
-            }
-        };
-        if listed {
-            out.symbols.push(s.name);
         }
+        (ObjectFormat::Elf, Archiver::GnuAr) => {
+            if let Some(lto) = object.lto_symbols() {
+                let lto = lto.map_err(|e| SymbolError::Malformed(e.what))?;
+                return Ok(MemberSymbols {
+                    object: true,
+                    symbols: lto
+                        .into_iter()
+                        .filter(|s| s.definition != Definition::Undefined)
+                        .map(|s| Cow::Borrowed(s.name))
+                        .collect(),
+                });
+            }
+        }
+        (ObjectFormat::Coff | ObjectFormat::Elf | ObjectFormat::MachO, Archiver::LlvmAr)
+        | (ObjectFormat::Bitcode, Archiver::GnuAr | Archiver::LlvmAr) => {}
     }
-    Ok(out)
+    let name = |s: ObjectSymbol<'d>| Cow::Borrowed(s.name);
+    // (Only GNU ar lists a local symbol: an ELF common.)
+    let symbols = if (format, archiver) == (ObjectFormat::Elf, Archiver::GnuAr) {
+        object
+            .symbols()
+            .filter(|s| lists(archiver, format, s))
+            .map(name)
+            .collect()
+    } else {
+        object
+            .external_symbols()
+            .filter(|s| lists(archiver, format, s))
+            .map(name)
+            .collect()
+    };
+    Ok(MemberSymbols {
+        object: true,
+        symbols,
+    })
 }
 
-/// `llvm-ar`'s symbols for a thin Mach-O file.
-fn macho_symbols(data: &[u8]) -> Result<MemberSymbols<'_>, SymbolsError> {
-    use turbonop_macho::consts::{N_EXT, N_STAB, N_TYPE, N_UNDF};
-    let file = turbonop_macho::MachO::parse(data).map_err(|_| SymbolsError::Malformed)?;
-    let mut out = MemberSymbols {
-        object: true,
-        symbols: Vec::new(),
-    };
-    let strsize = file.symtab().map_or(0, |s| s.strsize);
-    for s in file.symbols() {
-        let listed = s.n_type & N_STAB == 0
-            && s.n_type & N_EXT != 0
-            && !(s.n_type & N_TYPE == N_UNDF && s.n_value == 0);
-        if listed {
-            if s.strx >= strsize {
-                return Err(SymbolsError::Malformed);
-            }
-            out.symbols.push(s.name);
+impl<'a> Contents<'a> {
+    /// The index made again from its members' symbols, each member's given
+    /// in order (as [`member_symbols`] computes them: a caller may compute
+    /// them on every core, or from a model it edited); none if no member is
+    /// an object (F27). An archive written without an index stays so.
+    pub fn set_index(&mut self, members: impl IntoIterator<Item = MemberSymbols<'a>>) {
+        if !self.options.index {
+            return;
         }
+        let mut objects = false;
+        let mut symbols = Vec::new();
+        for (i, m) in members.into_iter().enumerate() {
+            objects |= m.object;
+            let member = u32::try_from(i).unwrap_or(u32::MAX);
+            symbols.extend(
+                m.symbols
+                    .into_iter()
+                    .map(|name| IndexSymbol { name, member }),
+            );
+        }
+        self.symbols = objects.then_some(symbols);
     }
-    Ok(out)
+
+    /// The index computed again from the members as `archiver` lists their
+    /// symbols ([`member_symbols`], one member after another), as after a
+    /// member's data is replaced (a model of it written again: see
+    /// `turbonop_object_any::AnyModel`).
+    ///
+    /// # Errors
+    ///
+    /// As [`member_symbols`]'s, for the first member that has one; the
+    /// index is then as it was.
+    pub fn reindex(&mut self, archiver: Archiver) -> Result<(), SymbolError> {
+        let members: Vec<MemberSymbols<'a>> = self
+            .members
+            .iter()
+            .map(|m| member_symbols(m.data, archiver))
+            .collect::<Result<_, _>>()?;
+        self.set_index(members);
+        Ok(())
+    }
+}
+
+/// What a member is, as far as the tools tell members apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// ELF.
+    Elf,
+    /// A (thin) Mach-O file.
+    MachO,
+    /// A COFF object (or `/bigobj` object).
+    Coff,
+    /// A COFF import object.
+    CoffImport,
+    /// LLVM bitcode (bare or wrapped).
+    Bitcode,
+    /// WebAssembly.
+    Wasm,
+    /// None of these.
+    Other,
+}
+
+/// The machines `llvm-ar` takes a COFF object's header for.
+const COFF_MACHINES: &[Machine] = &[
+    Machine::I386,
+    Machine::AMD64,
+    Machine::ARM64,
+    Machine::ARMNT,
+    Machine::ARM64EC,
+    Machine::ARM64X,
+    Machine::ARM,
+    Machine::IA64,
+    Machine::RISCV32,
+    Machine::RISCV64,
+    Machine::RISCV128,
+];
+
+/// What `data` is: by its signature (`turbonop_object_any::file_kind`),
+/// and a COFF object as `llvm-ar` takes one (a `/bigobj` signature or a
+/// machine `llvm-ar` knows, and a header that reads).
+pub fn format_of(data: &[u8]) -> Format {
+    match file_kind(data) {
+        Some(FileKind::Elf) => return Format::Elf,
+        Some(FileKind::MachO) => return Format::MachO,
+        Some(FileKind::Bitcode) => return Format::Bitcode,
+        Some(FileKind::Wasm) => return Format::Wasm,
+        Some(FileKind::Coff | FileKind::CoffImport | FileKind::CoffLtcg) | None => {}
+    }
+    if turbonop_coff_object::import_object::ImportObject::is_import_object(data) {
+        return Format::CoffImport;
+    }
+    let machine = data
+        .get(..2)
+        .map(|b| Machine(u16::from_le_bytes([b[0], b[1]])));
+    let bigobj = data.get(..4) == Some(&[0, 0, 0xFF, 0xFF]);
+    if (bigobj || machine.is_some_and(|m| COFF_MACHINES.contains(&m)))
+        && turbonop_coff_object::ObjectFile::parse(data).is_ok()
+    {
+        return Format::Coff;
+    }
+    Format::Other
+}
+
+/// A bitcode file's target triple's OS, and so the dialect `llvm-ar`
+/// chooses for it (`Archive::getDefaultKindForTriple`): Darwin's OSes,
+/// Windows, or GNU for others. (AIX's and z/OS's dialects aren't written:
+/// GNU is given for them too.)
+fn dialect_for_triple(triple: &[u8]) -> Dialect {
+    let os = triple.split(|&b| b == b'-').nth(2).unwrap_or(&[]);
+    let darwin: &[&[u8]] = &[
+        b"darwin",
+        b"macos",
+        b"ios",
+        b"tvos",
+        b"watchos",
+        b"xros",
+        b"visionos",
+        b"bridgeos",
+        b"driverkit",
+    ];
+    if darwin.iter().any(|p| os.starts_with(p)) {
+        Dialect::Darwin
+    } else if os.starts_with(b"windows") || os.starts_with(b"win32") {
+        Dialect::Coff
+    } else {
+        Dialect::Gnu
+    }
+}
+
+/// The dialect `llvm-ar` writes for an archive whose first member is
+/// `data`, with no `--format` (F48); `None`: not an object, the host's
+/// (GNU's, on Linux).
+pub fn llvm_default_dialect(data: &[u8]) -> Option<Dialect> {
+    match format_of(data) {
+        Format::Elf | Format::Wasm => Some(Dialect::Gnu),
+        Format::MachO => Some(Dialect::Darwin),
+        Format::Coff | Format::CoffImport => Some(Dialect::Coff),
+        Format::Bitcode => match AnyObject::parse(data) {
+            Ok(AnyObject::Bitcode(b)) => Some(dialect_for_triple(b.target_triple())),
+            _ => None,
+        },
+        Format::Other => None,
+    }
+}
+
+/// The symbols `archiver` lists for the member `data`, and whether it's an
+/// object to it: its format told ([`format_of`]), and the member read
+/// through the object view ([`object_symbols`]; any ELF or Mach-O file
+/// read as an object, `AnyObject::parse_any`).
+///
+/// # Errors
+///
+/// If the member is damaged where the tool reads it, or is one the tool
+/// reads that isn't modeled here (a WebAssembly module for `llvm-ar`, an
+/// LTCG object, bitcode without a symbol table).
+pub fn member_symbols(data: &[u8], archiver: Archiver) -> Result<MemberSymbols<'_>, SymbolError> {
+    let read = |data| AnyObject::parse_any(data).map_err(|e| SymbolError::Malformed(e.what));
+    match (format_of(data), archiver) {
+        (Format::Elf, _) | (Format::MachO, Archiver::LlvmAr) => {
+            object_symbols(archiver, &read(data)?)
+        }
+        (Format::Bitcode, _) => {
+            let object = AnyObject::parse(data).map_err(|e| match e.kind {
+                turbonop_core::ErrorKind::Unsupported => SymbolError::Unmodeled(e.what),
+                _ => SymbolError::Malformed(e.what),
+            })?;
+            if let AnyObject::Bitcode(b) = &object
+                && archiver == Archiver::GnuAr
+                && dialect_for_triple(b.target_triple()) == Dialect::Coff
+            {
+                // (Measured: an empty index, F36.)
+                return Ok(MemberSymbols {
+                    object: true,
+                    symbols: Vec::new(),
+                });
+            }
+            object_symbols(archiver, &object)
+        }
+        (Format::Coff | Format::CoffImport, Archiver::LlvmAr) => {
+            let s = crate::coff::symbols::member_symbols(data, crate::coff::Tool::LlvmLib, false)
+                .map_err(|e| match e {
+                crate::coff::symbols::SymbolsError::Ltcg => {
+                    SymbolError::Unmodeled("an LTCG object")
+                }
+                _ => SymbolError::Malformed("COFF object"),
+            })?;
+            Ok(MemberSymbols {
+                object: true,
+                symbols: s.symbols.into_iter().map(|s| s.name).collect(),
+            })
+        }
+        (Format::Coff, Archiver::GnuAr) => match turbonop_coff_object::ObjectFile::parse(data) {
+            Ok(o) => object_symbols(archiver, &o),
+            Err(_) => Ok(MemberSymbols::NONE),
+        },
+        (Format::Wasm, Archiver::LlvmAr) => Err(SymbolError::Unmodeled("a WebAssembly module")),
+        // (What GNU ar doesn't read, and what isn't an object.)
+        (Format::MachO | Format::CoffImport | Format::Wasm, Archiver::GnuAr)
+        | (Format::Other, Archiver::GnuAr | Archiver::LlvmAr) => Ok(MemberSymbols::NONE),
+    }
 }

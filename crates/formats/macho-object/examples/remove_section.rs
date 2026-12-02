@@ -12,7 +12,7 @@
 
 use turbonop_global_alloc as _;
 
-use turbonop_macho_object::Object;
+use turbonop_macho_object::{Object, SectionId};
 
 fn remove(path: &str, which: &str, reference: &str) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
@@ -25,16 +25,10 @@ fn remove(path: &str, which: &str, reference: &str) -> Result<(), String> {
         .sections()
         .position(|s| s.segment_name() == seg.as_bytes() && s.name() == sect.as_bytes())
         .ok_or_else(|| format!("{path}: no section {which}"))?;
-    let ordinal = u8::try_from(index + 1).map_err(|_| "a section past 255".to_string())?;
-    let keep_symbols: Vec<bool> = o
-        .symbols
-        .iter()
-        .map(|s| !(s.in_section() && s.n_sect == ordinal))
-        .collect();
-    o.retain_symbols(&keep_symbols);
-    let mut keep = vec![true; o.section_count()];
-    keep[index] = false;
-    o.retain_sections(&keep);
+    // (With the symbols defined in it.)
+    let id = SectionId(u32::try_from(index).map_err(|_| format!("{path}: too many sections"))?);
+    o.remove_sections(|i, _| i == id)
+        .map_err(|e| format!("{path}: {e}"))?;
     let unadjusted = o.assign_addresses();
     // arm64's section-start labels (ltmp0, ltmp1, ...), which LLVM numbers
     // in section order: renumbered as it would without the section.

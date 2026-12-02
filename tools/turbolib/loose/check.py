@@ -25,13 +25,17 @@ VS = r"C:\Program Files\Microsoft Visual Studio\18\Enterprise"
 LLVM_BIN = os.environ.get("LLVM_BIN", r"C:\jm\dev\llvm-project\build-release\bin")
 SETS = ["msvc-od", "msvc-odnogy", "msvc-o2", "clang-od"]
 # turbolib's options, and verify's.
+# (--min-saving=0: the fixtures' synthesized members are small.)
 MODES = [
-    ("--fold=identical", ""),
-    ("--fold=select-any", "--fold=select-any"),
-    ("--fold=select-any --pick=largest --pull=relaxed", "--fold=select-any --pull=relaxed"),
-    ("--fold=identical --locals=copy", "--locals=copy"),
-    ("--fold=identical --locals=merge --pull=relaxed", "--locals=merge --pull=relaxed"),
-    ("--fold=select-any --locals=merge --precomp=library", "--fold=select-any --locals=merge"),
+    ("--fold=identical --min-saving=0", ""),
+    ("--fold=select-any --min-saving=0", "--fold=select-any"),
+    ("--fold=select-any --pick=largest --pull=relaxed --min-saving=0",
+     "--fold=select-any --pull=relaxed"),
+    ("--fold=identical --locals=copy --min-saving=0", "--locals=copy"),
+    ("--fold=identical --locals=merge --pull=relaxed --min-saving=0",
+     "--locals=merge --pull=relaxed"),
+    ("--fold=select-any --locals=merge --precomp=library --min-saving=0",
+     "--fold=select-any --locals=merge"),
 ]
 
 

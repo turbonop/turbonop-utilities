@@ -9,6 +9,9 @@
 #![warn(missing_docs)]
 
 use std::path::{Path, PathBuf};
+use turbonop_image::ImageView;
+
+mod models;
 
 /// One target: what it reads, where its seeds come from, and how to run
 /// an input.
@@ -58,7 +61,7 @@ fn is_coff_object(p: &Path, d: &[u8]) -> bool {
     p.extension().is_some_and(|e| e == "obj") && !starts(d, b"MZ")
 }
 fn is_ltcg(_: &Path, d: &[u8]) -> bool {
-    turbonop_pe::ltcg::LtcgObject::is_ltcg(d)
+    turbonop_coff_object::ltcg::LtcgObject::is_ltcg(d)
 }
 fn is_archive(_: &Path, d: &[u8]) -> bool {
     starts(d, b"!<arch>\n") || starts(d, b"!<thin>\n")
@@ -88,10 +91,17 @@ fn is_clr(_: &Path, d: &[u8]) -> bool {
     // Managed PE images (a CLI header) and portable PDBs.
     starts(d, b"BSJB")
         || (starts(d, b"MZ")
-            && turbonop_pe::PeFile::parse_image(d).is_ok_and(|pe| pe.clr().is_some()))
+            && turbonop_pe_image::ImageFile::parse(d).is_ok_and(|pe| pe.clr().is_some()))
 }
 fn is_wasm(_: &Path, d: &[u8]) -> bool {
     starts(d, b"\0asm")
+}
+fn is_bitcode(p: &Path, d: &[u8]) -> bool {
+    turbonop_bitcode::is_bitcode(d)
+        || starts(d, b"DIAG")
+        || starts(d, b"RMRK")
+        // Objects and archives with bitcode in them.
+        || (p.components().any(|c| c.as_os_str() == "bitcode") && !turbonop_bitcode_embedded::find(d).is_empty())
 }
 fn is_legacy(_: &Path, d: &[u8]) -> bool {
     turbonop_mz::MzFile::parse(d)
@@ -121,6 +131,27 @@ fn is_hxtrace(p: &Path, _: &[u8]) -> bool {
 }
 fn is_xml(p: &Path, _: &[u8]) -> bool {
     p.extension().is_some_and(|e| e == "xml")
+}
+fn is_object(p: &Path, d: &[u8]) -> bool {
+    is_coff_object(p, d) || is_elf(p, d) || is_macho(p, d) || is_archive(p, d) || is_bitcode(p, d)
+}
+fn is_image(p: &Path, d: &[u8]) -> bool {
+    is_pe(p, d) || is_elf(p, d) || is_macho(p, d) || is_wasm(p, d)
+}
+fn is_coff_or_archive(p: &Path, d: &[u8]) -> bool {
+    is_coff_object(p, d) || is_archive(p, d)
+}
+fn is_elf_or_archive(p: &Path, d: &[u8]) -> bool {
+    is_elf(p, d) || is_archive(p, d)
+}
+fn is_macho_or_archive(p: &Path, d: &[u8]) -> bool {
+    is_macho(p, d) || is_archive(p, d)
+}
+fn is_archive_or_text(p: &Path, d: &[u8]) -> bool {
+    is_archive(p, d) || is_text(p, d)
+}
+fn is_def(p: &Path, _: &[u8]) -> bool {
+    p.extension().is_some_and(|e| e == "def")
 }
 fn is_any(_: &Path, _: &[u8]) -> bool {
     true
@@ -171,7 +202,7 @@ const SIZE_SOURCES: &str = "sections,segments,symbols,rawsymbols,fullsymbols,com
 
 /// The format-independent view: everything it reads.
 fn image(data: &[u8]) {
-    let Ok(image) = turbonop_image::Image::parse(data) else {
+    let Ok(image) = turbonop_image::AnyImage::parse(data) else {
         return;
     };
     let _ = (
@@ -184,8 +215,8 @@ fn image(data: &[u8]) {
     );
     for s in image.sections() {
         // Its start, its whole extent, and one past it.
-        let _ = image.bytes_at(s.addr, s.vm_size.min(1 << 20));
-        let _ = image.bytes_at(s.addr.saturating_add(s.vm_size), 1);
+        let _ = image.bytes_at(s.address, s.vm_size.min(1 << 20));
+        let _ = image.bytes_at(s.address.saturating_add(s.vm_size), 1);
     }
 }
 
@@ -222,7 +253,7 @@ fn coff(data: &[u8], s: &Scratch) {
 }
 
 fn ltcg(data: &[u8], s: &Scratch) {
-    if let Ok(o) = turbonop_pe::ltcg::LtcgObject::parse(data) {
+    if let Ok(o) = turbonop_coff_object::ltcg::LtcgObject::parse(data) {
         let _ = o.backend_args();
         let _ = o.compiler();
         let _ = o.globals();
@@ -290,7 +321,7 @@ fn elf(data: &[u8], s: &Scratch) {
 }
 
 fn macho(data: &[u8], s: &Scratch) {
-    if let Ok(m) = turbonop_macho::MachO::parse(data) {
+    if let Ok(m) = turbonop_macho_image::ImageFile::parse(data) {
         let _ = (m.objc(), m.fixups(), m.exports());
         let _ = (m.function_starts(), m.unwind_info(), m.code_signature());
         let _ = m.debug_map();
@@ -310,10 +341,53 @@ fn wasm(data: &[u8], s: &Scratch) {
     unix("input-wasm.bin", data, s);
 }
 
+fn bitcode(data: &[u8], s: &Scratch) {
+    use turbonop_bitcode::dump::{DumpOptions, analyze};
+    let mut out = Vec::new();
+    let _ = analyze(data, &DumpOptions::default(), Some("input"), &mut out);
+    let opts = DumpOptions {
+        symbolic: false,
+        blockinfo: true,
+        binary_blobs: true,
+        ..DumpOptions::default()
+    };
+    let _ = analyze(data, &opts, None, &mut out);
+    let module = |data: &[u8]| {
+        let Ok(bc) = turbonop_llvm_ir::Bitcode::parse(data) else {
+            return;
+        };
+        for m in &bc.modules {
+            let _ = (m.metadata.compile_units(), m.metadata.subprograms());
+            for t in 0..u32::try_from(m.types.len().min(1 << 12)).unwrap_or(0) {
+                let _ = (m.types.name(t), m.types.body(t));
+            }
+            for f in &m.functions {
+                let _ = (m.ir_name(f.value), m.attribute_list(f.attributes));
+            }
+            for b in &m.bodies {
+                let _ = (b.subprogram(m), b.callees(), b.metadata(m).files());
+                for (n, i) in b.instructions.iter().enumerate() {
+                    let _ = (b.operands_of(i), i.ty.map(|t| b.type_name(m, t)));
+                    let _ = (b.flow(n), b.successors(n).count());
+                }
+            }
+        }
+        if let Some(st) = bc.symtab {
+            let _ = (st.symbols(), st.comdats(), st.dependent_libraries());
+        }
+    };
+    module(data);
+    for e in turbonop_bitcode_embedded::find(data) {
+        module(e.data);
+    }
+    let _ = s;
+}
+
 /// .NET metadata: every table, heap, name, signature, method body and its
 /// IL, custom attribute, resource, and portable PDB record.
 fn clr(data: &[u8], s: &Scratch) {
-    use turbonop_clr::{CliImage, Metadata, TableId, Token, attributes, il, pdb, signature};
+    use turbonop_clr::{CliImage, Metadata, TableId, Token, attributes, pdb, signature};
+    use turbonop_isa::{Format, Isa};
     fn metadata(md: &Metadata<'_>) {
         let enums = attributes::EnumTypes::of(md);
         let _ = (md.strings().iter().count(), md.blobs().iter().count());
@@ -382,8 +456,18 @@ fn clr(data: &[u8], s: &Scratch) {
         metadata(cli.metadata());
         for (_, b) in cli.method_bodies() {
             if let Ok(b) = b {
-                for i in il::decode(b.code).flatten() {
-                    let _ = cli.metadata().instruction_text(&i);
+                let (cil, names) = (
+                    turbonop_cil::Cil,
+                    turbonop_cil::MetadataNames(cli.metadata()),
+                );
+                let cx = cil.context(b.code, 0);
+                for (offset, i) in turbonop_cil::instructions(b.code).flatten() {
+                    let mut text = String::new();
+                    let syntax = turbonop_cil::Syntax::Il;
+                    cil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
+                    let mut targets = 0;
+                    cil.table_targets(&cx, &i, u64::from(offset), &mut |_| targets += 1);
+                    let _ = (cil.flow(&cx, &i, u64::from(offset)), targets);
                 }
             }
         }
@@ -474,7 +558,7 @@ fn debug_map_object(data: &[u8], _: &Scratch) {
         include_bytes!("../../../testdata/macho/oso/oso-x86_64"),
     ];
     for image in IMAGES {
-        let Ok(m) = turbonop_macho::MachO::parse(image) else {
+        let Ok(m) = turbonop_macho_image::ImageFile::parse(image) else {
             continue;
         };
         for o in m.debug_map() {
@@ -611,7 +695,7 @@ fn core(data: &[u8], _: &Scratch) {
             c.pac_masks(),
         );
         for th in c.threads() {
-            let _ = th.note(turbonop_elf::coredump::NT_PRFPREG);
+            let _ = th.note(turbonop_elf::note_type::PRFPREG);
         }
     }
 }
@@ -703,9 +787,16 @@ fn x86(data: &[u8], _: &Scratch) {
     ] {
         let mut at = 0;
         while at < data.len().min(1 << 16) {
-            match turbonop_x86::decode(&data[at..], mode, at as u64) {
+            match turbonop_x86::decode(&data[at..], mode) {
                 Ok(i) => {
-                    let _ = turbonop_x86::format::to_string(&i);
+                    let _ = turbonop_x86::format::format(&i, at as u64);
+                    // (And what the traits ask of it.)
+                    let _ = (
+                        i.flow(at as u64),
+                        i.attributes(),
+                        i.register_accesses().count(),
+                    );
+                    let _ = i.memory_accesses(at as u64).count();
                     at += i.len().max(1);
                 }
                 Err(_) => at += 1,
@@ -717,8 +808,20 @@ fn x86(data: &[u8], _: &Scratch) {
 fn arm64(data: &[u8], _: &Scratch) {
     for (i, w) in data.as_chunks::<4>().0.iter().take(1 << 14).enumerate() {
         let word = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
-        if let Some(inst) = turbonop_arm64::decode(word, i as u64 * 4) {
-            let _ = turbonop_arm64::format(&inst);
+        if let Ok(inst) = turbonop_arm64::decode(word) {
+            let at = i as u64 * 4;
+            let _ = turbonop_arm64::format(&inst, at);
+            // (And what the traits ask of it.)
+            let _ = (
+                inst.flow(at),
+                inst.attributes(),
+                inst.register_accesses().count(),
+            );
+            let _ = (
+                inst.memory_accesses(at).count(),
+                turbonop_isa::Operands::operands(&turbonop_arm64::Arm64, &(), &inst, at).count(),
+                inst.detailed_operands(at).len(),
+            );
         }
         let _ = turbonop_arm64::explain(word);
     }
@@ -745,9 +848,24 @@ fn arm32(data: &[u8], _: &Scratch) {
     let _ = turbonop_code::sweep(turbonop_code::Arch::Arm, data, 1);
 }
 
+/// What `turbonop_isa`'s traits ask of `i` (at `address`), as `isa`
+/// decoded it.
+fn traits<I: turbonop_isa::Operands + turbonop_isa::Memory>(
+    isa: &I,
+    cx: &I::Context,
+    i: &I::Instruction,
+    address: u64,
+) {
+    let _ = (isa.flow(cx, i, address), isa.attributes(i));
+    let _ = isa.register_sets(cx, i, address);
+    let _ = isa.memory_accesses(cx, i, address).count();
+    let _ = isa.operands(cx, i, address).count();
+}
+
 /// The decoders generated from LLVM's TableGen records (RISC-V,
 /// LoongArch, PowerPC, MIPS and microMIPS), each in its configurations,
-/// with their formatters; and code read as each, its control flow.
+/// with their formatters and what the traits ask; and code read as each,
+/// its control flow.
 fn tablegen(data: &[u8], _: &Scratch) {
     let data = &data[..data.len().min(1 << 15)];
     // Each decoder over every offset (a halfword's: RISC-V's compressed
@@ -756,27 +874,40 @@ fn tablegen(data: &[u8], _: &Scratch) {
     let at = |k: usize| u64::MAX.wrapping_sub(k as u64 * 2);
     for rv64 in [false, true] {
         let f = turbonop_riscv::Features::standard(rv64);
+        let isa = turbonop_riscv::RiscV {
+            features: f.clone(),
+        };
         for k in (0..data.len()).step_by(2) {
-            if let Some(i) = turbonop_riscv::decode(&data[k..], &f) {
+            if let Ok(i) = turbonop_riscv::decode(&data[k..], &f) {
                 let _ = turbonop_riscv::format::format(&i, at(k), &f);
+                traits(&isa, &(), &i, at(k));
             }
         }
     }
     for f in [
-        turbonop_loongarch::Features::la64(),
-        turbonop_loongarch::Features::la32(),
+        turbonop_loongarch::Features::standard(true),
+        turbonop_loongarch::Features::standard(false),
     ] {
+        let isa = turbonop_loongarch::LoongArch {
+            features: f.clone(),
+        };
         for k in (0..data.len()).step_by(4) {
-            if let Some(i) = turbonop_loongarch::decode(&data[k..], &f) {
+            if let Ok(i) = turbonop_loongarch::decode(&data[k..], &f) {
                 let _ = turbonop_loongarch::format::format(&i, at(k), &f);
+                traits(&isa, &(), &i, at(k));
             }
         }
     }
     for (ppc64, big) in [(true, true), (true, false), (false, true)] {
         let f = turbonop_powerpc::Features::standard(ppc64);
+        let isa = turbonop_powerpc::PowerPc {
+            features: f.clone(),
+            big_endian: big,
+        };
         for k in (0..data.len()).step_by(4) {
-            if let Some(i) = turbonop_powerpc::decode(&data[k..], big, &f) {
+            if let Ok(i) = turbonop_powerpc::decode(&data[k..], big, &f) {
                 let _ = turbonop_powerpc::format::format(&i, at(k), &f);
+                traits(&isa, &(), &i, at(k));
             }
         }
     }
@@ -791,10 +922,14 @@ fn tablegen(data: &[u8], _: &Scratch) {
     ] {
         let f = turbonop_mips::Features::from_elf(flags, mips64);
         for big in [true, false] {
+            let isa = turbonop_mips::Mips {
+                features: f.clone(),
+                big_endian: big,
+            };
             for k in (0..data.len()).step_by(step) {
-                if let Some(i) = turbonop_mips::decode(&data[k..], big, &f) {
+                if let Ok(i) = turbonop_mips::decode(&data[k..], big, &f) {
                     let _ = turbonop_mips::format::format(&i, at(k), &f);
-                    let _ = turbonop_mips::branch_target(&i, at(k));
+                    traits(&isa, &(), &i, at(k));
                 }
             }
         }
@@ -857,6 +992,33 @@ fn selftest(data: &[u8], _: &Scratch) {
     }
 }
 
+/// Runs `each` on `data`, or, for an archive, on each of its first
+/// members (the model targets' seeds include testdata's libraries).
+fn members_too(data: &[u8], s: &Scratch, each: fn(&[u8], &Scratch)) {
+    if turbonop_archive::Archive::is_archive(data) {
+        if let Ok(a) = turbonop_archive::Archive::parse(data) {
+            for m in a.files().take(256) {
+                each(m.data, s);
+            }
+        }
+    } else {
+        each(data, s);
+    }
+}
+
+fn coff_model(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::coff_model);
+}
+fn elf_model(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::elf_model);
+}
+fn macho_model(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::macho_model);
+}
+fn object_view(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::object_view);
+}
+
 /// The harness's self-test target (not in [`TARGETS`]).
 pub const SELFTEST: Target = Target {
     name: "selftest",
@@ -908,6 +1070,12 @@ pub const TARGETS: &[Target] = &[
         about: "WebAssembly modules: size by every source, disassembly",
         seeds: is_wasm,
         run: wasm,
+    },
+    Target {
+        name: "bitcode",
+        about: "LLVM bitcode and other bitstreams: the dump, every module and body, embedded bitcode",
+        seeds: is_bitcode,
+        run: bitcode,
     },
     Target {
         name: "clr",
@@ -1040,6 +1208,48 @@ pub const TARGETS: &[Target] = &[
         about: "DER from signatures: certificates, CMS SignedData (checked), code requirements",
         seeds: is_der,
         run: der,
+    },
+    Target {
+        name: "coff-model",
+        about: "the COFF object model and import objects: read, written back the same, laid out afresh, converted",
+        seeds: is_coff_or_archive,
+        run: coff_model,
+    },
+    Target {
+        name: "elf-model",
+        about: "the ELF object model: read, written back the same (as parts too), relocations encoded again, laid out afresh",
+        seeds: is_elf_or_archive,
+        run: elf_model,
+    },
+    Target {
+        name: "macho-model",
+        about: "the Mach-O object model: read, written back the same, laid out afresh, given LLVM's addresses",
+        seeds: is_macho_or_archive,
+        run: macho_model,
+    },
+    Target {
+        name: "object-view",
+        about: "the common object view, in place and of each model (which must agree), and AnyModel",
+        seeds: is_object,
+        run: object_view,
+    },
+    Target {
+        name: "images",
+        about: "PE, ELF, and Mach-O images and WebAssembly modules, by their own readers: every table",
+        seeds: is_image,
+        run: models::images,
+    },
+    Target {
+        name: "archive-write",
+        about: "the archive writers: archives read and written again, and built (every dialect) and read back",
+        seeds: is_archive_or_text,
+        run: models::archive_write,
+    },
+    Target {
+        name: "moduledef",
+        about: ".def files (lib.exe's and llvm-lib's grammars), their import libraries read back, export files",
+        seeds: is_def,
+        run: models::moduledef,
     },
     Target {
         name: "xz",

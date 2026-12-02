@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use turbonop_image::Image;
+use turbonop_image::AnyImage;
 use turbonop_mmap::Mmap;
 use turbonop_program::Opened;
 use turbonop_program::locate::{FoundImage, ImageKey, NotFound, find_images, find_images_in};
@@ -146,7 +146,7 @@ impl Loaded {
             .filter_map(|(f, m)| Some((f.image.as_ref().ok()?, m.base)))
             .collect();
         let images = turbonop_par::map(&pairs, 1, |(found, base)| {
-            let image = Image::parse(found.bytes()).ok()?;
+            let image = AnyImage::parse(found.bytes()).ok()?;
             LoadedImage::new(&image, *base)
         });
         AddressSpace::new(target.memory(), images.into_iter().flatten().collect())

@@ -1,7 +1,7 @@
 //! `LC_BUILD_VERSION`: the platform, its versions, and the tools that
 //! built an image (MachO::build_versions, MachO::linker).
 
-use turbonop_macho::consts::{TOOL_LD, TOOL_LLD};
+use turbonop_macho::Tool;
 use turbonop_macho::{BuildTool, MachO, version_string};
 
 fn read(name: &str) -> Vec<u8> {
@@ -21,12 +21,12 @@ fn linked_by_lld() {
         let m = MachO::parse(&data).unwrap();
         let b = m.build_versions();
         assert_eq!(b.len(), 1, "{name}");
-        assert_eq!(b[0].platform, 1, "{name}");
+        assert_eq!(b[0].platform, turbonop_macho::Platform::MACOS, "{name}");
         assert_eq!(version_string(b[0].minos), "13.0");
         assert_eq!(version_string(b[0].sdk), "13.0");
         assert_eq!(b[0].tools.len(), 1, "{name}");
         let lld = m.linker().unwrap();
-        assert_eq!(lld.tool, TOOL_LLD);
+        assert_eq!(lld.tool, Tool::LLD);
         assert_eq!(lld.name(), Some("lld"));
         assert!(version_string(lld.version).starts_with("24."), "{name}");
     }
@@ -59,20 +59,20 @@ fn image(big: bool, cmdsize: u32, ntools: u32, tools: &[(u32, u32)]) -> Vec<u8> 
 #[test]
 fn ld64_in_either_byte_order() {
     for big in [false, true] {
-        let data = image(big, 40, 2, &[(1, 0x000F_0000), (TOOL_LD, 0x041D_0C00)]);
+        let data = image(big, 40, 2, &[(1, 0x000F_0000), (Tool::LD.0, 0x041D_0C00)]);
         let m = MachO::parse(&data).unwrap();
         let b = m.build_versions();
         assert_eq!(b.len(), 1, "big: {big}");
         assert_eq!(
             (b[0].platform, version_string(b[0].minos)),
-            (2, "14.0".into())
+            (turbonop_macho::Platform::IOS, "14.0".into())
         );
         assert_eq!(version_string(b[0].sdk), "14.2");
         assert_eq!(b[0].tools[0].name(), Some("clang"));
         assert_eq!(
             m.linker(),
             Some(BuildTool {
-                tool: TOOL_LD,
+                tool: Tool::LD,
                 version: 0x041D_0C00
             })
         );
@@ -83,7 +83,7 @@ fn ld64_in_either_byte_order() {
 #[test]
 fn more_tools_claimed_than_there_is_room_for() {
     // (ntools past the command: only those within it.)
-    let data = image(false, 32, 1_000_000, &[(TOOL_LD, 0x0300_0000)]);
+    let data = image(false, 32, 1_000_000, &[(Tool::LD.0, 0x0300_0000)]);
     let m = MachO::parse(&data).unwrap();
     assert_eq!(m.build_versions()[0].tools.len(), 1);
     // A command too short for its fields: none.
@@ -94,7 +94,7 @@ fn more_tools_claimed_than_there_is_room_for() {
     assert_eq!(m.linker(), None);
     assert_eq!(
         BuildTool {
-            tool: 99,
+            tool: Tool(99),
             version: 0
         }
         .name(),

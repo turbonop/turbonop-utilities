@@ -2,11 +2,20 @@
 //! keeps its size, else laid out afresh as LLVM's `MachObjectWriter` lays
 //! an object out.
 
-use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::{Command, Contents, Endian, Object, Placed, Relocation, WriteError};
+use turbonop_core::string_table;
+
+use turbonop_core::{Error, ErrorKind, Result};
+
+use crate::{Command, Contents, Endian, Object, Placed, Relocation};
+
+/// A value that doesn't fit its field (a 32-bit object's, a 24-bit index,
+/// a 32-bit offset).
+fn too_large(what: &'static str) -> Error {
+    Error::new(ErrorKind::Overflow, 0, what)
+}
 
 /// Appends fields in the object's byte order.
 struct Out {
@@ -44,51 +53,18 @@ impl Out {
     }
 
     /// A pointer-sized word, checked to fit a 32-bit object's.
-    fn word(&mut self, v: u64, wide: bool, what: &'static str) -> Result<(), WriteError> {
+    fn word(&mut self, v: u64, wide: bool, what: &'static str) -> Result<()> {
         if wide {
             self.u64(v);
         } else {
-            self.u32(u32::try_from(v).map_err(|_| WriteError::TooLarge(what))?);
+            self.u32(u32::try_from(v).map_err(|_| too_large(what))?);
         }
         Ok(())
     }
 }
 
-fn fit32(v: u64, what: &'static str) -> Result<u32, WriteError> {
-    u32::try_from(v).map_err(|_| WriteError::TooLarge(what))
-}
-
-/// LLVM's string table (`StringTableBuilder`, kinds `MachO` and
-/// `MachO64`) of `names`: a NUL, then the distinct names sorted by their
-/// bytes read from the end, larger first (so a name comes right after
-/// every name it is a suffix of), each name that is a suffix of the one
-/// written before it sharing that one's bytes, each other followed by a
-/// NUL; padded with NULs to 8 bytes (`wide`) or 4. Returns the table and
-/// each name's offset.
-pub fn llvm_string_table<'n>(
-    names: impl Iterator<Item = &'n [u8]>,
-    wide: bool,
-) -> (Vec<u8>, BTreeMap<&'n [u8], u32>) {
-    let mut sorted: Vec<&[u8]> = names.collect();
-    sorted.sort_unstable();
-    sorted.dedup();
-    sorted.sort_unstable_by(|a, b| b.iter().rev().cmp(a.iter().rev()));
-    let mut table = vec![0u8];
-    let mut offsets = BTreeMap::new();
-    let mut previous: &[u8] = &[];
-    for s in sorted {
-        if previous.ends_with(s) {
-            offsets.insert(s, (table.len() - s.len() - 1) as u32);
-            continue;
-        }
-        offsets.insert(s, table.len() as u32);
-        table.extend_from_slice(s);
-        table.push(0);
-        previous = s;
-    }
-    let align = if wide { 8 } else { 4 };
-    table.resize(table.len().div_ceil(align) * align, 0);
-    (table, offsets)
+fn fit32(v: u64, what: &'static str) -> Result<u32> {
+    u32::try_from(v).map_err(|_| too_large(what))
 }
 
 /// The string table to write, each symbol's name offset, and each
@@ -130,21 +106,32 @@ fn strings<'t>(o: &'t Object<'_>) -> Strings<'t> {
             values: o.symbols.iter().map(|s| s.n_value).collect(),
         };
     }
-    let names = o
+    // LLVM's table (`StringTableBuilder`, kinds `MachO` and `MachO64`):
+    // each symbol's name, and after it its alias's target's.
+    let names: Vec<&[u8]> = o
         .symbols
         .iter()
-        .flat_map(|s| core::iter::once(&s.name[..]).chain(s.indirect.as_deref()));
-    let (table, at) = llvm_string_table(names, o.is_64());
-    let offsets = o.symbols.iter().map(|s| at[&s.name[..]]).collect();
-    let values = o
-        .symbols
-        .iter()
-        .map(|s| {
-            s.indirect
-                .as_ref()
-                .map_or(s.n_value, |t| u64::from(at[&t[..]]))
-        })
+        .flat_map(|s| core::iter::once(&s.name[..]).chain(s.indirect.as_deref()))
         .collect();
+    let kind = if o.is_64() {
+        string_table::Kind::MachO64
+    } else {
+        string_table::Kind::MachO32
+    };
+    let string_table::Table {
+        bytes: table,
+        offsets: at,
+    } = string_table::build(kind, &names);
+    let mut at = at.into_iter();
+    let mut offsets = Vec::with_capacity(o.symbols.len());
+    let mut values = Vec::with_capacity(o.symbols.len());
+    for s in &o.symbols {
+        offsets.push(at.next().unwrap_or(0));
+        values.push(match s.indirect {
+            Some(_) => u64::from(at.next().unwrap_or(0)),
+            None => s.n_value,
+        });
+    }
     Strings {
         table: alloc::borrow::Cow::Owned(table),
         offsets,
@@ -339,7 +326,7 @@ fn kept_layout(o: &Object<'_>) -> Layout {
 /// size; each section's relocations, in order; the link-edit data, in the
 /// commands' order (LLVM's data in code, then its optimization hints); the
 /// indirect symbols; the symbols; the strings.
-fn fresh_layout(o: &Object<'_>, strings: &Strings<'_>) -> Result<Layout, WriteError> {
+fn fresh_layout(o: &Object<'_>, strings: &Strings<'_>) -> Result<Layout> {
     let wide = o.is_64();
     let mut at = o.header.size();
     let mut offsets = Vec::with_capacity(o.commands.len());
@@ -466,26 +453,36 @@ fn fresh_layout(o: &Object<'_>, strings: &Strings<'_>) -> Result<Layout, WriteEr
 }
 
 /// A relocation entry's two words.
-pub(crate) fn encode_relocation(r: &Relocation, endian: Endian) -> Result<(u32, u32), WriteError> {
+/// A relocation's two words, for a CPU whose entries may be scattered or
+/// not (an address with the top bit set is a plain one's only where none
+/// is).
+pub(crate) fn encode_relocation(
+    r: &Relocation,
+    endian: Endian,
+    scatters: bool,
+) -> Result<(u32, u32)> {
     let (pcrel, length, kind) = (
         u32::from(r.pcrel),
         u32::from(r.length & 3),
         u32::from(r.kind & 0xF),
     );
     if let Some(value) = r.value {
+        if !scatters {
+            return Err(too_large("a scattered relocation, on x86-64"));
+        }
         if r.address > 0x00FF_FFFF {
-            return Err(WriteError::TooLarge("a scattered relocation's address"));
+            return Err(too_large("a scattered relocation's address"));
         }
         return Ok((
             0x8000_0000 | pcrel << 30 | length << 28 | kind << 24 | r.address,
             value,
         ));
     }
-    if r.address & 0x8000_0000 != 0 {
-        return Err(WriteError::TooLarge("a relocation's address"));
+    if scatters && r.address & 0x8000_0000 != 0 {
+        return Err(too_large("a relocation's address"));
     }
     if r.symbolnum > 0x00FF_FFFF {
-        return Err(WriteError::TooLarge("a relocation's symbol number"));
+        return Err(too_large("a relocation's symbol number"));
     }
     let external = u32::from(r.external);
     let w1 = match endian {
@@ -495,19 +492,17 @@ pub(crate) fn encode_relocation(r: &Relocation, endian: Endian) -> Result<(u32, 
     Ok((r.address, w1))
 }
 
-fn put(file: &mut [u8], at: u64, bytes: &[u8], what: &'static str) -> Result<(), WriteError> {
+fn put(file: &mut [u8], at: u64, bytes: &[u8], what: &'static str) -> Result<()> {
     if bytes.is_empty() {
         return Ok(());
     }
-    let at = usize::try_from(at).map_err(|_| WriteError::TooLarge(what))?;
-    let dst = file
-        .get_mut(at..at + bytes.len())
-        .ok_or(WriteError::TooLarge(what))?;
+    let at = usize::try_from(at).map_err(|_| too_large(what))?;
+    let dst = file.get_mut(at..at + bytes.len()).ok_or(too_large(what))?;
     dst.copy_from_slice(bytes);
     Ok(())
 }
 
-pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
+pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>> {
     let wide = o.is_64();
     let endian = o.endian();
     let strings = strings(o);
@@ -520,16 +515,16 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
     let mut file = match (&o.original, keep) {
         (Some(orig), true) => orig.file.to_vec(),
         _ => {
-            vec![0u8; usize::try_from(layout.size).map_err(|_| WriteError::TooLarge("the object"))?]
+            vec![0u8; usize::try_from(layout.size).map_err(|_| too_large("the object"))?]
         }
     };
 
     // The header.
     let mut h = Out::new(endian);
     h.u32(o.header.magic);
-    h.u32(o.header.cputype);
-    h.u32(o.header.cpusubtype);
-    h.u32(o.header.filetype);
+    h.u32(o.header.cputype.0);
+    h.u32(o.header.cpusubtype.0);
+    h.u32(o.header.filetype.0);
     put(&mut file, 0, &h.bytes, "the header")?;
     if let Some(sizeofcmds) = layout.sizeofcmds {
         let mut n = Out::new(endian);
@@ -561,9 +556,9 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
                 },
             ) => {
                 w.u32(if wide {
-                    crate::consts::LC_SEGMENT_64
+                    turbonop_macho::LoadCommandType::SEGMENT_64.0
                 } else {
-                    crate::consts::LC_SEGMENT
+                    turbonop_macho::LoadCommandType::SEGMENT.0
                 });
                 w.u32(size);
                 w.bytes.extend_from_slice(&seg.segname);
@@ -599,7 +594,7 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
                     }
                     let mut r = Out::new(endian);
                     for rel in &s.relocations {
-                        let (w0, w1) = encode_relocation(rel, endian)?;
+                        let (w0, w1) = encode_relocation(rel, endian, o.header.cputype.scatters())?;
                         r.u32(w0);
                         r.u32(w1);
                     }
@@ -607,7 +602,7 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
                 }
             }
             (Command::Symtab, CmdLayout::Symtab { symoff, stroff }) => {
-                w.u32(crate::consts::LC_SYMTAB);
+                w.u32(turbonop_macho::LoadCommandType::SYMTAB.0);
                 w.u32(size);
                 w.u32(*symoff);
                 w.u32(fit32(o.symbols.len() as u64, "the symbol count")?);
@@ -629,7 +624,7 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
                 if words[13] == 0 && !keep {
                     words[12] = 0;
                 }
-                w.u32(crate::consts::LC_DYSYMTAB);
+                w.u32(turbonop_macho::LoadCommandType::DYSYMTAB.0);
                 w.u32(size);
                 for v in words {
                     w.u32(v);
@@ -637,14 +632,14 @@ pub(crate) fn write(o: &Object<'_>) -> Result<Vec<u8>, WriteError> {
                 indirect_at = Some(words[12]);
             }
             (Command::LinkeditData { cmd, data }, CmdLayout::Linkedit { dataoff }) => {
-                w.u32(*cmd);
+                w.u32(cmd.0);
                 w.u32(size);
                 w.u32(*dataoff);
                 w.u32(fit32(data.len() as u64, "link-edit data")?);
                 put(&mut file, u64::from(*dataoff), data, "link-edit data")?;
             }
             (Command::Other { cmd, body }, CmdLayout::Other) => {
-                w.u32(*cmd);
+                w.u32(cmd.0);
                 w.u32(size);
                 w.bytes.extend_from_slice(body);
             }

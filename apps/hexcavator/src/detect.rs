@@ -24,6 +24,9 @@ pub fn describe(data: &[u8]) -> String {
     if let Some(desc) = describe_macho(data) {
         return desc;
     }
+    if let Some(desc) = describe_bitstream(data) {
+        return desc;
+    }
     if turbonop_wasm::is_wasm(data) {
         let version = data
             .get(4..8)
@@ -42,17 +45,39 @@ pub fn describe(data: &[u8]) -> String {
     "unknown format".to_string()
 }
 
+/// LLVM bitcode (bare or in Darwin's wrapper), or another LLVM
+/// bitstream with a magic of its own, if `data` is.
+fn describe_bitstream(data: &[u8]) -> Option<String> {
+    use turbonop_bitcode::StreamKind;
+    if !turbonop_bitcode::is_bitcode(data)
+        && ![b"DIAG", b"RMRK", b"CPCH"]
+            .iter()
+            .any(|m| data.starts_with(*m))
+    {
+        return None;
+    }
+    let s = turbonop_bitcode::Stream::new(data).ok()?;
+    Some(match s.kind {
+        StreamKind::LlvmIr if s.wrapper.is_some() => "LLVM bitcode (wrapped)".to_string(),
+        StreamKind::LlvmIr => "LLVM bitcode".to_string(),
+        StreamKind::ClangDiagnostics => "clang serialized diagnostics (bitstream)".to_string(),
+        StreamKind::Remarks => "LLVM optimization remarks (bitstream)".to_string(),
+        StreamKind::ClangAst => "clang precompiled header or module (bitstream)".to_string(),
+        StreamKind::Unknown => "LLVM bitstream".to_string(),
+    })
+}
+
 /// A COFF object (or a /bigobj one, or an import object), if `data` is.
 fn describe_coff(data: &[u8]) -> Option<String> {
-    if let Ok(object) = turbonop_pe::PeFile::parse_object(data) {
+    if let Ok(object) = turbonop_coff_object::ObjectFile::parse(data) {
         let kind = if object.is_bigobj() {
             "COFF object (bigobj)"
         } else {
             "COFF object"
         };
-        return Some(format!("{kind}, {}", pe_machine(object.machine())));
+        return Some(format!("{kind}, {}", pe_machine(object.machine().0)));
     }
-    if turbonop_pe::ltcg::LtcgObject::is_ltcg(data) {
+    if turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data) {
         let machine = u16::from_le_bytes([data[6], data[7]]);
         return Some(format!(
             "Visual C++ LTCG object (/GL: the compiler's intermediate language), {}",
@@ -91,22 +116,27 @@ fn describe_mz(data: &[u8]) -> String {
 }
 
 fn pe_machine(machine: u16) -> String {
-    match turbonop_pe::consts::machine::name(machine) {
+    match turbonop_coff::Machine(machine).name() {
         Some(name) => name.to_string(),
         None => format!("machine {machine:#06x}"),
     }
 }
 
 fn describe_elf(data: &[u8]) -> String {
-    let class = match data.get(4) {
-        Some(1) => "ELF32",
-        Some(2) => "ELF64",
-        _ => return "ELF (bad class)".to_string(),
+    use turbonop_elf::identification::{EI_CLASS, EI_DATA};
+    let class = match data
+        .get(EI_CLASS)
+        .and_then(|&b| turbonop_elf::Class::from_identification(b))
+    {
+        Some(turbonop_elf::Class::Elf32) => "ELF32",
+        Some(turbonop_elf::Class::Elf64) => "ELF64",
+        None => return "ELF (bad class)".to_string(),
     };
-    let endian = match data.get(5) {
-        Some(1) => Endian::Little,
-        Some(2) => Endian::Big,
-        _ => return format!("{class} (bad byte order)"),
+    let Some(endian) = data
+        .get(EI_DATA)
+        .and_then(|&b| turbonop_elf::endian_from_identification(b))
+    else {
+        return format!("{class} (bad byte order)");
     };
     let order = match endian {
         Endian::Little => "little-endian",
@@ -115,40 +145,42 @@ fn describe_elf(data: &[u8]) -> String {
     let Ok(machine) = read_at::<U16E>(data, 18) else {
         return format!("{class} {order} (truncated)");
     };
-    let machine = match machine.get(endian) {
-        3 => "x86".to_string(),
-        40 => "ARM".to_string(),
-        62 => "x86-64".to_string(),
-        183 => "AArch64".to_string(),
-        243 => "RISC-V".to_string(),
-        other => format!("machine {other}"),
+    let machine = match turbonop_elf::Machine(machine.get(endian)) {
+        turbonop_elf::Machine::I386 => "x86".to_string(),
+        turbonop_elf::Machine::ARM => "ARM".to_string(),
+        turbonop_elf::Machine::X86_64 => "x86-64".to_string(),
+        turbonop_elf::Machine::AARCH64 => "AArch64".to_string(),
+        turbonop_elf::Machine::RISCV => "RISC-V".to_string(),
+        other => format!("machine {}", other.0),
     };
     format!("{class} {order}, {machine}")
 }
 
 fn describe_macho(data: &[u8]) -> Option<String> {
+    use turbonop_macho::CpuType;
+    use turbonop_macho::magic::{FAT_MAGIC, MH_CIGAM, MH_CIGAM_64, MH_MAGIC, MH_MAGIC_64};
     let raw = read_at::<U32E>(data, 0).ok()?;
     let (bits, endian) = match raw.get(Endian::Big) {
-        0xFEED_FACE => ("32-bit", Endian::Big),
-        0xFEED_FACF => ("64-bit", Endian::Big),
-        0xCEFA_EDFE => ("32-bit", Endian::Little),
-        0xCFFA_EDFE => ("64-bit", Endian::Little),
-        // 0xCAFEBABE is shared with Java class files; tell them apart by the
+        MH_MAGIC => ("32-bit", Endian::Big),
+        MH_MAGIC_64 => ("64-bit", Endian::Big),
+        MH_CIGAM => ("32-bit", Endian::Little),
+        MH_CIGAM_64 => ("64-bit", Endian::Little),
+        // FAT_MAGIC is shared with Java class files; tell them apart by the
         // architecture count, which is small for fat Mach-O.
-        0xCAFE_BABE => {
+        FAT_MAGIC => {
             let count = read_at::<U32E>(data, 4).ok()?.get(Endian::Big);
             return (count < 64).then(|| format!("Mach-O universal binary, {count} architectures"));
         }
         _ => return None,
     };
-    let cpu = read_at::<U32E>(data, 4).ok()?.get(endian);
+    let cpu = CpuType(read_at::<U32E>(data, 4).ok()?.get(endian));
     let cpu = match cpu {
-        7 => "x86".to_string(),
-        0x0100_0007 => "x86-64".to_string(),
-        12 => "ARM".to_string(),
-        0x0100_000C => "ARM64".to_string(),
-        0x0200_000C => "ARM64_32".to_string(),
-        other => format!("cpu type {other:#x}"),
+        CpuType::X86 => "x86".to_string(),
+        CpuType::X86_64 => "x86-64".to_string(),
+        CpuType::ARM => "ARM".to_string(),
+        CpuType::ARM64 => "ARM64".to_string(),
+        CpuType::ARM64_32 => "ARM64_32".to_string(),
+        CpuType(other) => format!("cpu type {other:#x}"),
     };
     Some(format!("Mach-O {bits}, {cpu}"))
 }
@@ -163,7 +195,7 @@ mod tests {
         pe[..2].copy_from_slice(b"MZ");
         pe[0x3C] = 0x80;
         pe[0x80..0x84].copy_from_slice(b"PE\0\0");
-        pe[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        pe[0x84..0x86].copy_from_slice(&turbonop_coff::Machine::AMD64.0.to_le_bytes());
         pe[0x98..0x9A].copy_from_slice(&0x20Bu16.to_le_bytes());
         assert_eq!(describe(&pe), "PE32+ image, x64");
         assert_eq!(describe(&pe[..0x90]), "PE (no optional header) image, x64");
@@ -177,8 +209,8 @@ mod tests {
         assert_eq!(describe(&elf), "ELF64 big-endian, AArch64");
 
         let mut macho = vec![0u8; 32];
-        macho[..4].copy_from_slice(&0xFEED_FACFu32.to_le_bytes());
-        macho[4..8].copy_from_slice(&0x0100_000Cu32.to_le_bytes());
+        macho[..4].copy_from_slice(&turbonop_macho::magic::MH_MAGIC_64.to_le_bytes());
+        macho[4..8].copy_from_slice(&turbonop_macho::CpuType::ARM64.0.to_le_bytes());
         assert_eq!(describe(&macho), "Mach-O 64-bit, ARM64");
 
         assert_eq!(describe(MSF7_MAGIC), "PDB (MSF 7.00)");

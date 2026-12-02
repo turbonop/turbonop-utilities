@@ -44,7 +44,7 @@
 use turbonop_archive::{Archive, MemberKind};
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_demangle::itanium::Demangler;
-use turbonop_macho::consts::*;
+use turbonop_macho::{LoadCommandType, section_flags, vm_protection};
 use turbonop_macho::{MachO, fat_archs, fat_header_size, is_fat};
 
 use crate::dwarf_units::DwarfInput;
@@ -146,9 +146,9 @@ impl Builder<'_> {
             for lc in m.load_commands() {
                 if by != By::HeadersOnly {
                     match lc.cmd {
-                        LC_SEGMENT | LC_SEGMENT_64 => {
+                        LoadCommandType::SEGMENT | LoadCommandType::SEGMENT_64 => {
                             if let Some(seg) = segments.iter().find(|s| s.command == lc.index) {
-                                let unmapped = seg.maxprot == VM_PROT_NONE;
+                                let unmapped = seg.maxprot == vm_protection::VM_PROT_NONE;
                                 if by == By::Segments {
                                     let l = self.labels.intern(&String::from_utf8_lossy(seg.name));
                                     let (fs, fe) = img.range(seg.fileoff, seg.filesize);
@@ -179,8 +179,8 @@ impl Builder<'_> {
                                 }
                             }
                         }
-                        LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
-                            if let Some(info) = m.dyld_info(&lc) {
+                        LoadCommandType::DYLD_INFO | LoadCommandType::DYLD_INFO_ONLY => {
+                            if let Some(info) = turbonop_macho_image::DyldInfo::read(m, lc) {
                                 for ((off, size), name) in [
                                     (info.rebase, "Rebase Info"),
                                     (info.bind, "Binding Info"),
@@ -198,7 +198,7 @@ impl Builder<'_> {
                                 }
                             }
                         }
-                        LC_SYMTAB => {
+                        LoadCommandType::SYMTAB => {
                             if let Some(st) = m.symtab() {
                                 let l = self.labels.intern("Symbol Table");
                                 add_file(
@@ -219,7 +219,7 @@ impl Builder<'_> {
                                 );
                             }
                         }
-                        LC_DYSYMTAB => {
+                        LoadCommandType::DYSYMTAB => {
                             if let Some(d) = m.dysymtab() {
                                 // bloaty sizes the module table with 64-bit
                                 // entries, whatever the image.
@@ -249,18 +249,18 @@ impl Builder<'_> {
                         }
                         cmd => {
                             let name = match cmd {
-                                LC_CODE_SIGNATURE => "Code Signature",
-                                LC_SEGMENT_SPLIT_INFO => "Segment Split Info",
-                                LC_FUNCTION_STARTS => "Function Start Addresses",
-                                LC_DATA_IN_CODE => "Table of Non-instructions",
-                                LC_DYLIB_CODE_SIGN_DRS => "Code Signing DRs",
-                                LC_LINKER_OPTIMIZATION_HINT => "Optimization Hints",
-                                LC_DYLD_CHAINED_FIXUPS => "Chained Fixups",
-                                LC_DYLD_EXPORTS_TRIE => "Exports Trie",
+                                LoadCommandType::CODE_SIGNATURE => "Code Signature",
+                                LoadCommandType::SEGMENT_SPLIT_INFO => "Segment Split Info",
+                                LoadCommandType::FUNCTION_STARTS => "Function Start Addresses",
+                                LoadCommandType::DATA_IN_CODE => "Table of Non-instructions",
+                                LoadCommandType::DYLIB_CODE_SIGN_DRS => "Code Signing DRs",
+                                LoadCommandType::LINKER_OPTIMIZATION_HINT => "Optimization Hints",
+                                LoadCommandType::DYLD_CHAINED_FIXUPS => "Chained Fixups",
+                                LoadCommandType::DYLD_EXPORTS_TRIE => "Exports Trie",
                                 _ => "",
                             };
                             if !name.is_empty()
-                                && let Some((off, size)) = m.linkedit_data(&lc)
+                                && let Some((off, size)) = m.linkedit_data(lc)
                             {
                                 let l = self.labels.intern(name);
                                 add_file(map, img.range(u64::from(off), u64::from(size)), l, base);
@@ -286,7 +286,7 @@ impl Builder<'_> {
     fn fallback_into(&mut self, map: &mut DualMap, base: Option<&DualMap>) {
         for img in &self.images {
             for seg in img.m.segments() {
-                if seg.maxprot == VM_PROT_NONE {
+                if seg.maxprot == vm_protection::VM_PROT_NONE {
                     continue;
                 }
                 let segname = String::from_utf8_lossy(seg.name);
@@ -352,13 +352,16 @@ impl Builder<'_> {
                 continue;
             }
             let m = &img.m;
-            let arch = turbonop_macho::arch(m.header().cputype);
+            let arch = m.header().cputype.arch();
             if !matches!(arch, crate::disasm::Arch::X64 | crate::disasm::Arch::Arm64) {
                 continue;
             }
             let sections = m.sections();
             let code = |s: &turbonop_macho::Section<'_>| {
-                s.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0
+                s.flags
+                    & (section_flags::S_ATTR_PURE_INSTRUCTIONS
+                        | section_flags::S_ATTR_SOME_INSTRUCTIONS)
+                    != 0
             };
             refs.clear();
             for (sym, end) in extents(m) {
@@ -410,7 +413,7 @@ impl Builder<'_> {
                 base,
             );
             // Symbol table entries and names, to whoever has the address.
-            let m = img.m;
+            let m = &img.m;
             if let Some(st) = m.symtab() {
                 for s in m.symbols() {
                     if !is_defined(&s) {
@@ -486,9 +489,10 @@ impl<'d> Builder<'d> {
 /// debug file), or its own `__DWARF` sections, whose bytes are then the
 /// input's.
 fn dwarf_input<'d>(img: &Image<'d>, debug: Option<&'d [u8]>) -> DwarfInput<'d> {
-    let (dwarf_image, in_input) = match debug.and_then(|d| debug_image(d, &img.m, img.m.uuid())) {
+    let debug = debug.and_then(|d| debug_image(d, &img.m, img.m.uuid()));
+    let (dwarf_image, in_input) = match &debug {
         Some(d) => (d, false),
-        None => (img.m, true),
+        None => (&img.m, true),
     };
     let mut input = DwarfInput {
         endian: dwarf_image.endian(),
@@ -626,11 +630,11 @@ pub fn function<'d>(
         }
         None => MachO::parse(data).map_err(|e| e.to_string())?,
     };
-    let isa: Arch = turbonop_macho::arch(image.header().cputype);
+    let isa: Arch = image.header().cputype.arch();
     if !turbonop_code::decodes(isa) {
         return Err(format!(
             "no disassembler for CPU type {:#x}",
-            image.header().cputype
+            image.header().cputype.0
         ));
     }
     let sections = image.sections();
@@ -650,7 +654,10 @@ pub fn function<'d>(
         let code = sections.iter().any(|x| {
             s.n_value >= x.addr
                 && s.n_value - x.addr < x.size
-                && x.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0
+                && x.flags
+                    & (section_flags::S_ATTR_PURE_INSTRUCTIONS
+                        | section_flags::S_ATTR_SOME_INSTRUCTIONS)
+                    != 0
         });
         if found.is_none() && code {
             if raw.strip_prefix('_') == Some(name)
@@ -725,7 +732,7 @@ pub fn maps_with_debug(
             let Some(slice) = data.get(s..s.saturating_add(n).min(data.len())) else {
                 continue;
             };
-            let arch = turbonop_macho::arch_name(a.cputype, a.cpusubtype);
+            let arch = a.cputype.arch_name(a.cpusubtype);
             if b.add_input(slice, a.offset).is_ok() {
                 b.slices.push((a.offset, slice.len() as u64, arch));
             }
@@ -737,7 +744,7 @@ pub fn maps_with_debug(
         b.add_input(data, 0)?;
         let arch = b.images.first().map_or_else(
             || String::from("unknown"),
-            |i| turbonop_macho::arch_name(i.m.header().cputype, i.m.header().cpusubtype),
+            |i| i.m.header().cputype.arch_name(i.m.header().cpusubtype),
         );
         b.slices.push((0, data.len() as u64, arch));
     }

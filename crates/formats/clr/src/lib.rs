@@ -14,15 +14,47 @@
 //! - [`signature`]: method, field, property, local, type and method spec
 //!   signatures; [`names`]: types, signatures, and members as IL spells
 //!   them.
-//! - [`body`] and [`il`]: method bodies (tiny and fat headers, exception
-//!   clauses) and their IL, decoded with every CIL opcode, tokens resolved
-//!   to names.
+//! - [`body`]: method bodies (tiny and fat headers, exception clauses);
+//!   their code is CIL, which turbonop-cil decodes, and the names of the
+//!   tokens its instructions take are [`Metadata::token_text`]'s.
 //! - [`attributes`]: custom attribute values, permission sets,
 //!   marshalling descriptors; [`resources`]: `.resources` files; [`pdb`]:
 //!   document names and sequence points; [`r2r`]: ReadyToRun headers.
 //!
 //! Everything is read on demand from the borrowed bytes, and every read is
 //! checked: damaged data gives errors, never a panic.
+//!
+//! # Evidence
+//!
+//! Covers ECMA-335 metadata in assemblies, netmodules, and portable PDBs,
+//! and the image-level parts above. Leaves out: decoding CIL (turbonop-cil's),
+//! ReadyToRun's sections past the header and composite images' headers,
+//! and Windows PDBs (turbonop-pdb's).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - System.Reflection.Metadata, through tools/clr/ClrDump.cs:
+//!   `tests/oracle.rs` dumps testdata/clr's fixtures as ClrDump does (every
+//!   row, body and its IL, signature, attribute, resource, portable PDB
+//!   record) and compares them line for line with its committed output
+//!   (CI: `sample_dll_matches_the_oracle`, `sample_pdb_matches_the_oracle`,
+//!   `netmodule_matches_the_oracle`, `hello_exe_matches_the_oracle`); and
+//!   the machine's framework assemblies against ClrDump run live, where
+//!   `dotnet` runs (`framework_assemblies_match_the_oracle`, a sample; and
+//!   by hand, `every_framework_assembly_matches_the_oracle`, ignored).
+//!   (private: 4,420 managed files of the .NET SDK, the shared framework,
+//!   and .NET Framework 4, dumped the same before and after the CIL split;
+//!   see TODO.md's step 8.)
+//! - What the oracle checks only as bytes (resources, marshalling
+//!   descriptors, permission sets) and the image-level readers:
+//!   `tests/image.rs` (CI), against what the fixtures' sources say.
+//! - The machine's framework assemblies read with no errors:
+//!   `tests/framework.rs` (where there's a .NET runtime).
+//! - Each reader's parts: the unit tests in `src/`.
+//! - Damage: `tests/hostile.rs` (CI: the fixtures changed, cut short, and
+//!   stretched), and the `clr` fuzz target (every table, heap, signature,
+//!   body and its IL, attribute, resource, and PDB record), its fixed
+//!   findings replayed by apps/fuzz's `regressions` test (CI).
 
 #![warn(missing_docs)]
 
@@ -33,7 +65,6 @@ pub mod attributes;
 pub mod body;
 pub mod header;
 pub mod heaps;
-pub mod il;
 pub mod metadata;
 pub mod names;
 pub mod pdb;
@@ -46,8 +77,8 @@ pub mod tables;
 mod testutil;
 
 use turbonop_core::{Error, ErrorKind, Result, Rva};
-use turbonop_pe::PeFile;
-use turbonop_pe::consts::directory;
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::directory;
 
 pub use body::MethodBody;
 pub use header::{Cor20Header, Directory};
@@ -61,7 +92,7 @@ use tables::{ManifestResourceRow, MethodDefRow};
 /// A managed PE image: its CLI header and metadata.
 #[derive(Debug)]
 pub struct CliImage<'d> {
-    pe: PeFile<'d>,
+    pe: ImageFile<'d>,
     header: Cor20Header,
     metadata: Metadata<'d>,
 }
@@ -112,7 +143,7 @@ impl StrongNameSignature<'_> {
 impl<'d> CliImage<'d> {
     /// The CLI image `pe` is, or `None` if it has no CLI header (data
     /// directory 14 is empty).
-    pub fn parse(pe: &PeFile<'d>) -> Result<Option<Self>> {
+    pub fn parse(pe: &ImageFile<'d>) -> Result<Option<Self>> {
         let Some(dir) = pe.data_directory(directory::COM_DESCRIPTOR) else {
             return Ok(None);
         };
@@ -138,11 +169,11 @@ impl<'d> CliImage<'d> {
 
     /// Parses `data` as a PE image, and it as a CLI image.
     pub fn parse_bytes(data: &'d [u8]) -> Result<Option<Self>> {
-        Self::parse(&PeFile::parse_image(data)?)
+        Self::parse(&ImageFile::parse(data)?)
     }
 
     /// The PE image.
-    pub fn pe(&self) -> &PeFile<'d> {
+    pub fn pe(&self) -> &ImageFile<'d> {
         &self.pe
     }
 
@@ -181,9 +212,7 @@ impl<'d> CliImage<'d> {
                 rva >= start && rva - start < raw
             })
             .map_or(
-                self.pe
-                    .optional_header()
-                    .map_or(0, |o| u64::from(o.size_of_headers())),
+                u64::from(self.pe.optional_header().size_of_headers()),
                 |s| u64::from(s.pointer_to_raw_data.get()) + u64::from(s.size_of_raw_data.get()),
             )
             .min(data.len() as u64);

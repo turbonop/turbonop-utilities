@@ -4,14 +4,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use turbonop_pe::PeFile;
-use turbonop_pe::apiset::{ApiSetSchema, is_api_set_name};
-use turbonop_pe::exports::ExportTarget;
-use turbonop_pe::imports::ImportName;
+use turbonop_image::{AnyImage, ExportTarget, Format, ImageView};
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::apiset::{ApiSetSchema, is_api_set_name};
+use turbonop_pe_image::imports::ImportName;
 
 use crate::manifest::{self, Assembly};
 use crate::search::{Reject, is_plain_name};
-use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted};
+use crate::{Ctx, DepKind, Found, Import, ImportStatus, Loaded, Resolved, Status, Wanted};
 
 /// Known DLLs (`HKLM\SYSTEM\CurrentControlSet\Control\Session
 /// Manager\KnownDLLs`, Windows 11, with ntdll and kernelbase, which are
@@ -84,13 +84,78 @@ struct Exports {
     ordinals: HashMap<u16, Option<String>>,
 }
 
+/// The assemblies the image `pe`'s manifest depends on, and its imports'
+/// DLLs, then its delay-load imports', each with what it imports.
+fn imports(pe: &ImageFile<'_>) -> (Vec<Assembly>, Vec<Wanted>) {
+    let imported = |name: ImportName<'_>| match name {
+        ImportName::Name { name, .. } => Import {
+            name: Some(lossy(name)),
+            ordinal: None,
+            version: None,
+            weak: false,
+            status: ImportStatus::Unchecked,
+        },
+        ImportName::Ordinal(o) => Import {
+            name: None,
+            ordinal: Some(o),
+            version: None,
+            weak: false,
+            status: ImportStatus::Unchecked,
+        },
+    };
+    let mut imports = Vec::new();
+    for dll in pe.imports().take(MAX_IMPORTS) {
+        imports.push(Wanted {
+            name: lossy(dll.name),
+            kind: DepKind::Import,
+            imports: dll
+                .thunks()
+                .take(MAX_IMPORTS)
+                .map(|t| imported(t.import))
+                .collect(),
+        });
+    }
+    for dll in pe.delay_imports().take(MAX_IMPORTS) {
+        imports.push(Wanted {
+            name: lossy(dll.name),
+            kind: DepKind::DelayLoad,
+            imports: dll
+                .thunks()
+                .take(MAX_IMPORTS)
+                .map(|t| imported(t.import))
+                .collect(),
+        });
+    }
+    (manifest_assemblies(pe), imports)
+}
+
+/// `image`'s exports: by name (and its forwarder), by ordinal.
+fn exports_of(image: &AnyImage<'_>) -> Exports {
+    let mut e = Exports::default();
+    for x in image.exports() {
+        let fwd = match x.target {
+            ExportTarget::Forwarder(f) => Some(lossy(f)),
+            ExportTarget::Address(_) | ExportTarget::Reexport { .. } | ExportTarget::Index(_) => {
+                None
+            }
+        };
+        if let Some(n) = &x.name {
+            e.names.insert(lossy(n), fwd.clone());
+        }
+        if let Some(o) = x.ordinal.and_then(|o| u16::try_from(o).ok()) {
+            e.ordinals.insert(o, fwd);
+        }
+    }
+    e
+}
+
 impl State {
     pub fn new(ctx: &Ctx<'_>) -> Self {
         let mut s = State::default();
         let Some(root) = &ctx.sysroot else {
             return s;
         };
-        s.host = crate::search::host_sysroot(crate::Format::Pe).as_deref() == Some(root.as_path());
+        s.host = crate::search::host_sysroot(Format::Pe).as_deref() == Some(root.as_path());
         // A 32-bit image's system directory on 64-bit Windows.
         let wow = match ctx
             .search
@@ -98,7 +163,7 @@ impl State {
             .as_ref()
             .and_then(crate::search::Arch::pe_32_bit)
         {
-            Some(0x14C) => Some("SysWOW64"),
+            Some(turbonop_coff::Machine::I386) => Some("SysWOW64"),
             Some(_) => Some("SysArm32"),
             None => None,
         };
@@ -120,7 +185,7 @@ impl State {
 /// The API set schema in the `.apiset` section of the DLL at `path`.
 fn read_schema(path: &Path) -> Option<ApiSetSchema> {
     let map = turbonop_mmap::Mmap::open_named(path).ok()?;
-    let pe = PeFile::parse_image(&map).ok()?;
+    let pe = ImageFile::parse(&map).ok()?;
     let section = pe.sections().iter().find(|s| s.raw_name() == b".apiset")?;
     let start = usize::try_from(section.pointer_to_raw_data.get()).ok()?;
     let len = usize::try_from(section.size_of_raw_data.get()).ok()?;
@@ -133,29 +198,13 @@ fn lossy(b: &[u8]) -> String {
 
 /// The DLLs (and assemblies) module `m` loads.
 pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
-    let Some(loaded) = ctx.loaded[m].as_ref() else {
+    let Some(image) = ctx.loaded[m].as_ref().and_then(Loaded::image) else {
         return Vec::new();
     };
-    let Ok(pe) = PeFile::parse_image(loaded.data()) else {
+    let Some(pe) = image.pe() else {
         return Vec::new();
     };
-    let imported = |name: ImportName<'_>| match name {
-        ImportName::Name { name, .. } => Import {
-            name: Some(lossy(name)),
-            ordinal: None,
-            version: None,
-            weak: false,
-            status: ImportStatus::Unchecked,
-        },
-        ImportName::Ordinal(o) => Import {
-            name: None,
-            ordinal: Some(o),
-            version: None,
-            weak: false,
-            status: ImportStatus::Unchecked,
-        },
-    };
-    let assemblies = manifest_assemblies(&pe);
+    let (assemblies, imports) = imports(pe);
     let mut out: Vec<Wanted> = assemblies
         .iter()
         .map(|a| Wanted {
@@ -164,28 +213,7 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
             imports: Vec::new(),
         })
         .collect();
-    for dll in pe.imports().take(MAX_IMPORTS) {
-        out.push(Wanted {
-            name: lossy(dll.name),
-            kind: DepKind::Import,
-            imports: dll
-                .thunks()
-                .take(MAX_IMPORTS)
-                .map(|t| imported(t.import))
-                .collect(),
-        });
-    }
-    for dll in pe.delay_imports().take(MAX_IMPORTS) {
-        out.push(Wanted {
-            name: lossy(dll.name),
-            kind: DepKind::DelayLoad,
-            imports: dll
-                .thunks()
-                .take(MAX_IMPORTS)
-                .map(|t| imported(t.import))
-                .collect(),
-        });
-    }
+    out.extend(imports);
     // Its manifest's assemblies' directories: their DLLs come before
     // others'.
     for a in &assemblies {
@@ -198,8 +226,8 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
 
 /// The assemblies the image's manifest (`RT_MANIFEST` 1, 2, or 3) depends
 /// on.
-fn manifest_assemblies(pe: &PeFile<'_>) -> Vec<Assembly> {
-    use turbonop_pe::resources::{ResourceName, ResourceTarget, resource_type};
+fn manifest_assemblies(pe: &ImageFile<'_>) -> Vec<Assembly> {
+    use turbonop_pe_image::resources::{ResourceName, ResourceTarget, resource_type};
     let Some(root) = pe.resource_root() else {
         return Vec::new();
     };
@@ -383,25 +411,11 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
 /// Module `m`'s exports (read once).
 fn exports<'c>(ctx: &'c mut Ctx<'_>, m: usize) -> Option<&'c Exports> {
     if !ctx.pe.exports.contains_key(&m) {
-        let mut e = Exports::default();
-        if let Some(pe) = ctx.loaded[m]
+        let e = ctx.loaded[m]
             .as_ref()
-            .and_then(|l| PeFile::parse_image(l.data()).ok())
-            && let Some(table) = pe.exports()
-        {
-            for x in table.iter() {
-                let fwd = match x.target {
-                    ExportTarget::Forwarder(f) => Some(lossy(f)),
-                    ExportTarget::Rva(_) => None,
-                };
-                if let Some(n) = x.name {
-                    e.names.insert(lossy(n), fwd.clone());
-                }
-                if let Ok(o) = u16::try_from(x.ordinal) {
-                    e.ordinals.insert(o, fwd);
-                }
-            }
-        }
+            .and_then(Loaded::image)
+            .map(|i| exports_of(&i))
+            .unwrap_or_default();
         ctx.graph.modules[m].exports = e.ordinals.len().max(e.names.len());
         ctx.pe.exports.insert(m, e);
     }

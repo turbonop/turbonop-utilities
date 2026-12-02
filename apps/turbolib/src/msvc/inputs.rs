@@ -22,17 +22,18 @@
 
 use super::args::Flavor;
 use super::diag::{Diag, Kind};
+use turbonop_coff::Machine;
 
 /// What an input is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputKind {
     Library,
     /// A COFF object (regular or big-obj), with its machine.
-    Object(u16),
+    Object(Machine),
     /// A short import object, with its machine.
-    Import(u16),
+    Import(Machine),
     /// A `/GL` object, with its machine.
-    Ltcg(u16),
+    Ltcg(Machine),
     /// An LLVM bitcode file (`llvm-lib` only).
     Bitcode,
     /// A resource file (`.res`), stored whole.
@@ -41,9 +42,13 @@ pub enum InputKind {
 
 impl InputKind {
     /// The machine this input requires the library to have, if any.
-    pub fn machine(self) -> Option<u16> {
+    pub fn machine(self) -> Option<Machine> {
         match self {
-            InputKind::Object(m) | InputKind::Import(m) | InputKind::Ltcg(m) if m != 0 => Some(m),
+            InputKind::Object(m) | InputKind::Import(m) | InputKind::Ltcg(m)
+                if m != Machine::UNKNOWN =>
+            {
+                Some(m)
+            }
             _ => None,
         }
     }
@@ -66,20 +71,20 @@ pub fn classify(flavor: Flavor, name: &str, data: &[u8]) -> Result<InputKind, Di
     if turbonop_archive::Archive::is_archive(data) {
         return Ok(InputKind::Library);
     }
-    if turbonop_pe::import_object::ImportObject::is_import_object(data)
-        && let Ok(i) = turbonop_pe::import_object::ImportObject::parse(data)
+    if turbonop_coff_object::import_object::ImportObject::is_import_object(data)
+        && let Ok(i) = turbonop_coff_object::import_object::ImportObject::parse(data)
     {
         return Ok(InputKind::Import(i.machine));
     }
-    if turbonop_pe::ltcg::LtcgObject::is_ltcg(data)
-        && let Ok(l) = turbonop_pe::ltcg::LtcgObject::parse(data)
+    if turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data)
+        && let Ok(l) = turbonop_coff_object::ltcg::LtcgObject::parse(data)
     {
         return Ok(InputKind::Ltcg(l.machine));
     }
     if data.starts_with(&RES_HEADER) {
         return Ok(InputKind::Resource);
     }
-    if let Ok(f) = turbonop_pe::PeFile::parse_object(data) {
+    if let Ok(f) = turbonop_coff_object::ObjectFile::parse(data) {
         return Ok(InputKind::Object(f.machine()));
     }
     if flavor == Flavor::LlvmLib && is_bitcode(data) {
@@ -100,47 +105,44 @@ pub fn classify(flavor: Flavor, name: &str, data: &[u8]) -> Result<InputKind, Di
     })
 }
 
-pub const X86: u16 = 0x014C;
-pub const X64: u16 = 0x8664;
-pub const ARM64: u16 = 0xAA64;
-pub const ARM64EC: u16 = 0xA641;
-pub const ARM64X: u16 = 0xA64E;
-
 /// A machine's name in `lib.exe`'s messages.
-pub fn lib_name(m: u16) -> String {
+pub fn lib_name(m: Machine) -> String {
     match m {
-        X86 => "x86".into(),
-        X64 => "x64".into(),
-        ARM64 => "ARM64".into(),
-        ARM64EC => "ARM64EC".into(),
-        ARM64X => "ARM64X".into(),
-        0x0EBC => "EBC".into(),
-        0x01C4 => "ARM".into(),
-        0x0200 => "IA64".into(),
+        Machine::I386 => "x86".into(),
+        Machine::AMD64 => "x64".into(),
+        Machine::ARM64 => "ARM64".into(),
+        Machine::ARM64EC => "ARM64EC".into(),
+        Machine::ARM64X => "ARM64X".into(),
+        Machine::EBC => "EBC".into(),
+        Machine::ARMNT => "ARM".into(),
+        Machine::IA64 => "IA64".into(),
         _ => format!("0x{m:X}"),
     }
 }
 
 /// A machine's name in `llvm-lib`'s messages (LLVM's `machineToStr`).
-pub fn llvm_name(m: u16) -> String {
+pub fn llvm_name(m: Machine) -> String {
     match m {
-        X86 => "x86".into(),
-        X64 => "x64".into(),
-        ARM64 => "arm64".into(),
-        ARM64EC => "arm64ec".into(),
-        ARM64X => "arm64x".into(),
-        0x01C4 => "arm".into(),
-        0x0166 => "mips".into(),
-        _ => format!("{m}"),
+        Machine::I386 => "x86".into(),
+        Machine::AMD64 => "x64".into(),
+        Machine::ARM64 => "arm64".into(),
+        Machine::ARM64EC => "arm64ec".into(),
+        Machine::ARM64X => "arm64x".into(),
+        Machine::ARMNT => "arm".into(),
+        Machine::R4000 => "mips".into(),
+        _ => format!("{}", m.0),
     }
 }
 
 /// Whether a library for `library` takes an input for `input`.
-pub fn fits(library: u16, input: u16) -> bool {
+pub fn fits(library: Machine, input: Machine) -> bool {
     library == input
         || match library {
-            ARM64 => input == ARM64X,
-            ARM64EC | ARM64X => matches!(input, X64 | ARM64 | ARM64EC | ARM64X),
+            Machine::ARM64 => input == Machine::ARM64X,
+            Machine::ARM64EC | Machine::ARM64X => matches!(
+                input,
+                Machine::AMD64 | Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X
+            ),
             _ => false,
         }
 }
@@ -155,13 +157,13 @@ pub fn fits(library: u16, input: u16) -> bool {
 /// [`llvm`]: MachineCheck::llvm
 pub struct MachineCheck {
     /// The machine, once known.
-    pub machine: Option<u16>,
+    pub machine: Option<Machine>,
     /// Where it came from, for `llvm-lib`'s messages.
     source: String,
 }
 
 impl MachineCheck {
-    pub fn new(machine: Option<u16>, flavor: Flavor) -> MachineCheck {
+    pub fn new(machine: Option<Machine>, flavor: Flavor) -> MachineCheck {
         let source = match (machine, flavor) {
             (Some(m), Flavor::LlvmLib) => format!(" (from '/machine:{}' flag)", llvm_name(m)),
             _ => String::new(),
@@ -176,7 +178,9 @@ impl MachineCheck {
         };
         // Measured: an ARM64EC object is refused even as the first, without
         // /MACHINE: lib.exe never infers ARM64EC.
-        if m == ARM64EC && !matches!(self.machine, Some(ARM64EC | ARM64X)) {
+        if m == Machine::ARM64EC
+            && !matches!(self.machine, Some(Machine::ARM64EC | Machine::ARM64X))
+        {
             return Err(Diag::fatal(
                 1392,
                 "Incompatible object type found. Did you mean /machine:arm64x or \
@@ -199,14 +203,6 @@ impl MachineCheck {
         Ok(())
     }
 
-    /// Notes a library member (`lib.exe` doesn't check them, but the first
-    /// one's machine is the library's if nothing else sets it).
-    pub fn lib_member(&mut self, kind: InputKind) {
-        if self.machine.is_none() {
-            self.machine = kind.machine();
-        }
-    }
-
     /// Checks any input or member (`llvm-lib`), named `name`.
     pub fn llvm(&mut self, name: &str, kind: InputKind) -> Result<(), Diag> {
         // llvm-lib reads bitcode's triple; turbolib passes bitcode through
@@ -214,12 +210,12 @@ impl MachineCheck {
         let InputKind::Object(m) = kind else {
             return Ok(());
         };
-        if m == 0 {
+        if m == Machine::UNKNOWN {
             return Ok(());
         }
         match self.machine {
             None => {
-                if m == ARM64EC {
+                if m == Machine::ARM64EC {
                     return Err(Diag::llvm(
                         Kind::Fatal,
                         "file machine type arm64ec conflicts with inferred library machine \
@@ -247,4 +243,5 @@ impl MachineCheck {
 }
 
 #[cfg(test)]
+#[path = "inputs_tests.rs"]
 mod tests;

@@ -1,8 +1,8 @@
-//! `Image` over real binaries (SizeBench's test binaries, in `testdata`) and
+//! `AnyImage` over real binaries (SizeBench's test binaries, in `testdata`) and
 //! over synthetic and malformed input.
 
 use turbonop_core::ErrorKind;
-use turbonop_image::{Arch, DebugId, Format, Image, Kind, SectionFlags};
+use turbonop_image::{AnyImage, Arch, DebugId, FileType, Format, ImageView, SectionFlags};
 
 fn testdata(name: &str) -> Vec<u8> {
     let path = format!(
@@ -15,9 +15,9 @@ fn testdata(name: &str) -> Vec<u8> {
 #[test]
 fn x64_dll() {
     let data = testdata("PEParser.Tests.Dllx64.dll");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     assert_eq!(image.format(), Format::Pe);
-    assert_eq!(image.kind(), Kind::Linked);
+    assert_eq!(image.kind(), FileType::Linked);
     assert_eq!(image.arch(), Arch::X64);
     assert_eq!(image.image_base(), 0x1_8000_0000);
     assert_eq!(image.section_alignment(), Some(0x1000));
@@ -41,7 +41,7 @@ fn x64_dll() {
     let text = &sections[0];
     assert_eq!(text.index, 0);
     assert_eq!(
-        (text.addr, text.vm_size, text.file_size),
+        (text.address, text.vm_size, text.file_size),
         (0x1000, 9270, 9728)
     );
     assert_eq!(text.raw_flags, 0x6000_0020);
@@ -53,7 +53,7 @@ fn x64_dll() {
     let data_section = &sections[2];
     assert_eq!(
         (
-            data_section.addr,
+            data_section.address,
             data_section.vm_size,
             data_section.file_size
         ),
@@ -65,20 +65,20 @@ fn x64_dll() {
             .contains(SectionFlags::WRITE | SectionFlags::DATA)
     );
     let reloc = &sections[6];
-    assert_eq!((reloc.addr, reloc.vm_size), (0xED000, 60));
+    assert_eq!((reloc.address, reloc.vm_size), (0xED000, 60));
     assert!(reloc.flags.contains(SectionFlags::NOT_LOADED));
 
     // Sections are laid out in the file in order.
     for pair in sections.windows(2) {
         assert!(pair[0].file_offset + pair[0].file_size <= pair[1].file_offset);
-        assert!(pair[0].end().unwrap() <= pair[1].addr);
+        assert!(pair[0].end().unwrap() <= pair[1].address);
     }
 }
 
 #[test]
 fn debug_id_matches_pdb_reference() {
     let data = testdata("PEParser.Tests.Dllx64.dll");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let ids = image.debug_ids();
     assert_eq!(ids.len(), 1);
     match ids[0] {
@@ -93,9 +93,9 @@ fn debug_id_matches_pdb_reference() {
 #[test]
 fn bytes_at() {
     let data = testdata("PEParser.Tests.Dllx64.dll");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let text = image.sections()[0];
-    let bytes = image.bytes_at(text.addr, 16).unwrap();
+    let bytes = image.bytes_at(text.address, 16).unwrap();
     let offset = usize::try_from(text.file_offset).unwrap();
     assert_eq!(bytes, &data[offset..offset + 16]);
     // The headers are mapped at address 0.
@@ -103,14 +103,14 @@ fn bytes_at() {
     // The zero-fill tail of .data has no file bytes.
     let data_section = image.sections()[2];
     assert_eq!(
-        image.bytes_at(data_section.addr + data_section.file_size, 1),
+        image.bytes_at(data_section.address + data_section.file_size, 1),
         None
     );
     // Ranges must not run past their section's file data.
-    assert_eq!(image.bytes_at(text.addr, text.file_size + 1), None);
+    assert_eq!(image.bytes_at(text.address, text.file_size + 1), None);
     // Out-of-range addresses and lengths.
     assert_eq!(image.bytes_at(u64::MAX, 1), None);
-    assert_eq!(image.bytes_at(text.addr, u64::MAX), None);
+    assert_eq!(image.bytes_at(text.address, u64::MAX), None);
     assert_eq!(image.bytes_at(0x10_0000_0000, 1), None);
 }
 
@@ -122,7 +122,7 @@ fn architectures() {
         ("PEParser.Tests.Dllx64.dll", Arch::X64, 8),
     ] {
         let data = testdata(name);
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         assert_eq!(image.arch(), arch, "{name}");
         assert_eq!(image.arch().pointer_size(), Some(pointer), "{name}");
     }
@@ -132,12 +132,12 @@ fn architectures() {
 fn custom_alignment() {
     // Linked with /ALIGN:512 (and the default /FILEALIGN:512).
     let data = testdata("SizeBenchV2.AnalysisEngine.Tests.Dllx64CustomAlign.dll");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     assert_eq!(image.section_alignment(), Some(0x200));
     assert_eq!(image.file_alignment(), Some(0x200));
     let text = image.sections()[0];
     assert_eq!(
-        (text.addr, text.vm_size, text.file_size),
+        (text.address, text.vm_size, text.file_size),
         (0x400, 6253, 6656)
     );
 }
@@ -172,9 +172,9 @@ fn object(machine: u16, code: &[u8], bss: u32) -> Vec<u8> {
 #[test]
 fn coff_object() {
     let data = object(0x8664, &[0xC3], 64);
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     assert_eq!(image.format(), Format::Coff);
-    assert_eq!(image.kind(), Kind::Object);
+    assert_eq!(image.kind(), FileType::Object);
     assert_eq!(image.arch(), Arch::X64);
     assert_eq!(image.image_base(), 0);
     assert_eq!(image.section_alignment(), None);
@@ -186,7 +186,11 @@ fn coff_object() {
     // (Laid out as a linker would: from a page in, each section at its
     // alignment.)
     assert_eq!(
-        (sections[0].addr, sections[0].vm_size, sections[0].file_size),
+        (
+            sections[0].address,
+            sections[0].vm_size,
+            sections[0].file_size
+        ),
         (0x1000, 1, 1)
     );
     assert_eq!(sections[0].file_offset, 100);
@@ -197,29 +201,32 @@ fn coff_object() {
     );
     assert_eq!(sections[1].name, b".bss");
     assert_eq!((sections[1].vm_size, sections[1].file_size), (64, 0));
-    assert!(sections[1].addr > 0x1000);
+    assert!(sections[1].address > 0x1000);
     assert!(sections[1].flags.contains(SectionFlags::ZERO_FILL));
     // Its bytes where it is laid out; none before, nor in zero-fill.
     assert_eq!(image.bytes_at(0x1000, 1), Some(&[0xC3][..]));
     assert_eq!(image.bytes_at(0, 1), None);
-    assert_eq!(image.bytes_at(sections[1].addr, 1), None);
+    assert_eq!(image.bytes_at(sections[1].address, 1), None);
 }
 
 #[test]
 fn rejects_unknown_formats() {
-    assert_eq!(Image::parse(b"").unwrap_err().kind, ErrorKind::Truncated);
-    assert_eq!(Image::parse(b"M").unwrap_err().kind, ErrorKind::Truncated);
+    assert_eq!(AnyImage::parse(b"").unwrap_err().kind, ErrorKind::Truncated);
+    assert_eq!(
+        AnyImage::parse(b"M").unwrap_err().kind,
+        ErrorKind::Truncated
+    );
     // An ELF header, cut short.
     assert_eq!(
-        Image::parse(b"\x7FELF\x02\x01\x01").unwrap_err().kind,
+        AnyImage::parse(b"\x7FELF\x02\x01\x01").unwrap_err().kind,
         ErrorKind::Truncated
     );
     assert_eq!(
-        Image::parse(&[0; 64]).unwrap_err().kind,
+        AnyImage::parse(&[0; 64]).unwrap_err().kind,
         ErrorKind::BadMagic
     );
     assert_eq!(
-        Image::parse(&[0x34, 0x12, 0, 0]).unwrap_err().kind,
+        AnyImage::parse(&[0x34, 0x12, 0, 0]).unwrap_err().kind,
         ErrorKind::BadMagic
     );
 }
@@ -230,16 +237,16 @@ fn truncated_inputs_are_errors_not_panics() {
     // Every prefix of the headers, and of a COFF object, fails cleanly or
     // parses; nothing panics.
     for len in 0..0x400 {
-        let _ = Image::parse(&data[..len]).map(|i| (i.sections(), i.debug_ids()));
+        let _ = AnyImage::parse(&data[..len]).map(|i| (i.sections().len(), i.debug_ids()));
     }
     let obj = object(0x14C, &[0x90; 8], 0);
     for len in 0..obj.len() {
-        let _ = Image::parse(&obj[..len]).map(|i| i.sections());
+        let _ = AnyImage::parse(&obj[..len]).map(|i| i.sections().len());
     }
     // A header that claims many sections, cut short.
     let mut short = obj.clone();
     short[2..4].copy_from_slice(&0xFFFEu16.to_le_bytes());
-    assert!(Image::parse(&short).is_err());
+    assert!(AnyImage::parse(&short).is_err());
 }
 
 #[test]
@@ -252,9 +259,9 @@ fn corrupted_images_do_not_panic() {
         for value in [0x00, 0xFF, copy[i] ^ 0x80] {
             let original = copy[i];
             copy[i] = value;
-            if let Ok(image) = Image::parse(&copy) {
+            if let Ok(image) = AnyImage::parse(&copy) {
                 for s in image.sections() {
-                    let _ = image.bytes_at(s.addr, s.file_size.min(64));
+                    let _ = image.bytes_at(s.address, s.file_size.min(64));
                 }
                 let _ = image.debug_ids();
                 let _ = (image.arch(), image.image_base(), image.section_alignment());
@@ -277,17 +284,17 @@ fn symbols_of_every_format() {
     use turbonop_image::{SymbolKind, SymbolSource};
     // Mach-O: no kinds or sizes of its own.
     let data = fixture("linkopts/macho-plain");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let syms = image.symbols();
     let by = |name: &[u8]| syms.iter().find(|s| s.name == name).unwrap();
     let add = by(b"_add_a");
     assert_eq!(add.kind, SymbolKind::Function);
     assert!(!add.size_recorded);
-    assert_eq!(add.size, Some(by(b"_add_b").addr - add.addr));
+    assert_eq!(add.size, Some(by(b"_add_b").address - add.address));
     assert_eq!(by(b"_table1").kind, SymbolKind::Data);
     // PE: its exports, by their sections.
     let data = fixture("xref/xref-x64.exe");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let syms = image.symbols();
     let e = syms.iter().find(|s| s.name == b"exported_twice").unwrap();
     assert_eq!(
@@ -297,14 +304,14 @@ fn symbols_of_every_format() {
     assert!(e.size.is_some_and(|n| n > 0));
     // ELF: as its symbol table records them.
     let data = fixture("linkopts/funcs-plain");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let syms = image.symbols();
     let add = syms.iter().find(|s| s.name == b"add_a").unwrap();
     assert!(add.size_recorded && add.kind == SymbolKind::Function);
     // WebAssembly: exported functions are global, by their export names
     // too.
     let data = fixture("wasm/module.wasm");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let syms = image.symbols();
     assert!(
         syms.iter().any(|s| s.global
@@ -320,14 +327,14 @@ fn symbols_of_every_format() {
 #[test]
 fn debug_files() {
     for (file, kind) in [
-        ("elf/program-split.debug", Kind::Debug),
-        ("mingw/program.debug", Kind::Debug),
-        ("mingw/program.exe", Kind::Linked),
-        ("mingw/program-stripped.exe", Kind::Linked),
-        ("linkopts/funcs-plain", Kind::Linked),
+        ("elf/program-split.debug", FileType::Debug),
+        ("mingw/program.debug", FileType::Debug),
+        ("mingw/program.exe", FileType::Linked),
+        ("mingw/program-stripped.exe", FileType::Linked),
+        ("linkopts/funcs-plain", FileType::Linked),
     ] {
         let data = fixture(file);
-        assert_eq!(Image::parse(&data).unwrap().kind(), kind, "{file}");
+        assert_eq!(AnyImage::parse(&data).unwrap().kind(), kind, "{file}");
     }
 }
 
@@ -340,26 +347,29 @@ fn debug_files() {
 fn wasm_data_in_linear_memory() {
     use turbonop_image::{SymbolKind, SymbolSource, WASM_MEMORY};
     let data = fixture("wasm/data.wasm");
-    let image = Image::parse(&data).unwrap();
+    let image = AnyImage::parse(&data).unwrap();
     let sections = image.sections();
     let segment = |name: &[u8]| {
         sections
             .iter()
-            .find(|s| s.name == name && s.addr >= WASM_MEMORY)
+            .find(|s| s.name == name && s.address >= WASM_MEMORY)
             .unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(name)))
     };
     let rodata = segment(b".rodata");
-    assert_eq!((rodata.addr, rodata.vm_size), (WASM_MEMORY + 0x10000, 0xb9));
+    assert_eq!(
+        (rodata.address, rodata.vm_size),
+        (WASM_MEMORY + 0x10000, 0xb9)
+    );
     assert!(!rodata.flags.contains(SectionFlags::WRITE));
     assert!(rodata.flags.contains(SectionFlags::DATA));
     let rw = segment(b".data");
-    assert_eq!((rw.addr, rw.vm_size), (WASM_MEMORY + 0x100bc, 4));
+    assert_eq!((rw.address, rw.vm_size), (WASM_MEMORY + 0x100bc, 4));
     assert!(rw.flags.contains(SectionFlags::WRITE));
     // (Code still at its section's offsets.)
     assert!(
         sections
             .iter()
-            .any(|s| s.flags.contains(SectionFlags::CODE) && s.addr == 0)
+            .any(|s| s.flags.contains(SectionFlags::CODE) && s.address == 0)
     );
     // primes[0..2] = {2, 3}; counter = 42.
     assert_eq!(
@@ -376,7 +386,7 @@ fn wasm_data_in_linear_memory() {
     let syms = image.symbols();
     let counter = syms.iter().find(|s| s.name == b"counter").unwrap();
     assert_eq!(
-        (counter.addr, counter.kind, counter.source),
+        (counter.address, counter.kind, counter.source),
         (
             WASM_MEMORY + 0x100bc,
             SymbolKind::Data,
@@ -385,5 +395,22 @@ fn wasm_data_in_linear_memory() {
     );
     assert_eq!(image.shown_address(WASM_MEMORY + 0x100bc), 0x100bc);
     assert_eq!(image.shown_address(0x40), 0x40);
-    assert_eq!(0x100bc_u64.wrapping_sub(image.pointer_base()), counter.addr);
+    assert_eq!(
+        0x100bc_u64.wrapping_sub(image.pointer_base()),
+        counter.address
+    );
+}
+
+#[test]
+fn macho_object_sections_name_their_segments() {
+    use turbonop_image::ImageView;
+    let data = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../testdata/bitcode/embed-macho.o"),
+    )
+    .unwrap();
+    let image = AnyImage::parse(&data).unwrap();
+    assert_eq!(image.kind(), FileType::Object);
+    // (An object's one segment is unnamed; its sections say theirs.)
+    assert!(image.sections().iter().all(|s| !s.segment.is_empty()));
 }

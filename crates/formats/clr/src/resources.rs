@@ -333,18 +333,6 @@ pub fn name_hash(name: &str) -> u32 {
 mod tests {
     use super::*;
 
-    fn leb(mut v: u32, out: &mut Vec<u8>) {
-        loop {
-            let b = (v & 0x7F) as u8;
-            v >>= 7;
-            if v == 0 {
-                out.push(b);
-                return;
-            }
-            out.push(b | 0x80);
-        }
-    }
-
     /// A version-2 file with "a" = "xy" and "b" = int32 7, as
     /// ResourceWriter lays it out.
     fn sample() -> Vec<u8> {
@@ -356,7 +344,7 @@ mod tests {
             "System.Resources.ResourceReader",
             "System.Resources.RuntimeResourceSet",
         ] {
-            leb(s.len() as u32, &mut hdr);
+            turbonop_core::leb128::write_unsigned(&mut hdr, s.len() as u64);
             hdr.extend_from_slice(s.as_bytes());
         }
         v.extend_from_slice(&(hdr.len() as u32).to_le_bytes());

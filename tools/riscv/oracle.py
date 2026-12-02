@@ -1,4 +1,4 @@
-"""Writes crates/isa/riscv/tests/golden.txt: LLVM's text (llvm-objdump -d)
+"""Writes crates/isa/riscv/tests/data/golden.txt: LLVM's text (llvm-objdump -d)
 for encodings of each RISC-V instruction hexcavator's decoder knows (up to four
 of each, their operand bits random), and for random 16- and 32-bit words,
 on RV32 and RV64, with the standard extensions hexcavator's
@@ -32,7 +32,7 @@ def standard_features(crate):
 
 def encodings(crate):
     """Each instruction's (size, mask, value), from tables.rs."""
-    src = open(os.path.join(crate, "src", "tables.rs"), encoding="utf-8").read()
+    src = open(os.path.join(crate, "src", "generated", "tables.rs"), encoding="utf-8").read()
     out = []
     for m in re.finditer(r"(?:Inst|inst!) \{ name: \"(\w+)\", size: (\d), space: \d+, mask: (0x[0-9a-f]+), value: (0x[0-9a-f]+), ", src):
         out.append((m[1], int(m[2]), int(m[3], 16), int(m[4], 16)))
@@ -112,7 +112,7 @@ def main():
             text = got.get(at, "<missing>")
             lines.append(f"{xlen} {size} {w:0{size * 2}x} {at:x}\t{text}")
             at += size
-    path = os.path.join(crate, "tests", "golden.txt")
+    path = os.path.join(crate, "tests", "data", "golden.txt")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     open(path, "w", newline="\n").write("\n".join(lines) + "\n")
 

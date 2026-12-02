@@ -4,10 +4,29 @@
 //! `/etc/localtime`. Zone files are TZif (RFC 8536): their transitions, and
 //! past the last, the POSIX TZ string in their footer. Without a zone, or
 //! on a system without these files, UTC.
+//!
+//! A TZ string that names daylight saving time but no rule for it
+//! (`EST5EDT`) takes its transitions from `posixrules` (C75, measured on
+//! glibc 2.43): each of that zone's daylight saving intervals, starting
+//! later by the difference of the standard offsets, and ending at the same
+//! instant for GNU `ar` (`localtime`), or later by the daylight offset for
+//! `llvm-ar` (`localtime_r` without `tzset`); past `posixrules`' last
+//! transition, that zone's own rule and offsets (C76).
+
+use turbonop_core::{i32_be_at, i64_be_at};
+
+/// Which C library call the dates are converted with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Call {
+    /// `localtime` (GNU `ar`).
+    Localtime,
+    /// `localtime_r`, without `tzset` (`llvm-ar`).
+    LocaltimeR,
+}
 
 /// Seconds east of UTC at `t` (seconds since 1970), in the zone `tz` (the
 /// `TZ` variable's value, if set) names.
-pub fn offset_at(t: i64, tz: Option<&str>) -> i64 {
+pub fn offset_at(t: i64, tz: Option<&str>, call: Call) -> i64 {
     let zone = match tz {
         None => std::fs::read("/etc/localtime").ok(),
         Some(tz) => {
@@ -29,24 +48,36 @@ pub fn offset_at(t: i64, tz: Option<&str>) -> i64 {
         Some(bytes) => std::str::from_utf8(&bytes)
             .ok()
             .and_then(|r| Rule::parse(r.trim()))
-            .map_or(0, |r| r.offset_at(t)),
+            .map_or(0, |r| {
+                if r.implicit
+                    && let Some(o) = std::fs::read("/usr/share/zoneinfo/posixrules")
+                        .ok()
+                        .and_then(|p| posixrules(&p, &r, t, call))
+                {
+                    return o;
+                }
+                r.offset_at(t)
+            }),
         None => 0,
     }
 }
 
-fn be32(b: &[u8], at: usize) -> Option<i64> {
-    Some(i64::from(i32::from_be_bytes(
-        b.get(at..at + 4)?.try_into().ok()?,
-    )))
+/// A TZif file's transitions (each one's time and type), its types (UTC
+/// offset, whether daylight saving), and its footer's rule.
+struct Zone {
+    times: Vec<i64>,
+    kinds: Vec<usize>,
+    types: Vec<(i64, bool)>,
+    footer: Option<Rule>,
 }
 
-fn be64(b: &[u8], at: usize) -> Option<i64> {
-    Some(i64::from_be_bytes(b.get(at..at + 8)?.try_into().ok()?))
-}
-
-/// A TZif file's offset at `t`.
-fn tzif(b: &[u8], t: i64) -> Option<i64> {
-    let count = |at: usize| be32(b, at).and_then(|v| usize::try_from(v).ok());
+/// Reads a TZif file.
+fn zone(b: &[u8]) -> Option<Zone> {
+    let count = |at: usize| {
+        i32_be_at(b, at)
+            .map(i64::from)
+            .and_then(|v| usize::try_from(v).ok())
+    };
     let header = |at: usize| -> Option<[usize; 6]> {
         Some([
             count(at + 20)?,
@@ -73,40 +104,92 @@ fn tzif(b: &[u8], t: i64) -> Option<i64> {
     let w = if wide { 8 } else { 4 };
     let at_time = |i: usize| {
         if wide {
-            be64(b, start + i * 8)
+            i64_be_at(b, start + i * 8)
         } else {
-            be32(b, start + i * 4)
+            i32_be_at(b, start + i * 4).map(i64::from)
         }
     };
     let index_at = start + times * w;
     let types_at = index_at + times;
-    let ttinfo = |k: usize| be32(b, types_at + k * 6);
     let end = types_at + types * 6 + chars + leap * (w + 4) + isstd + isut;
-    // Past the last transition: the footer's rule, if any.
-    if wide && times > 0 && t >= at_time(times - 1)? {
-        let footer = b.get(end..)?;
-        if let Some(text) = std::str::from_utf8(footer).ok().map(str::trim)
-            && !text.is_empty()
-            && let Some(rule) = Rule::parse(text)
-        {
-            return Some(rule.offset_at(t));
+    let mut z = Zone {
+        times: Vec::with_capacity(times.min(1 << 16)),
+        kinds: Vec::with_capacity(times.min(1 << 16)),
+        types: Vec::with_capacity(types.min(256)),
+        footer: None,
+    };
+    for i in 0..times {
+        z.times.push(at_time(i)?);
+        z.kinds.push(usize::from(*b.get(index_at + i)?));
+    }
+    for k in 0..types {
+        z.types.push((
+            i32_be_at(b, types_at + k * 6).map(i64::from)?,
+            *b.get(types_at + k * 6 + 4)? != 0,
+        ));
+    }
+    if wide {
+        z.footer = b
+            .get(end..)
+            .and_then(|f| std::str::from_utf8(f).ok())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .and_then(Rule::parse);
+    }
+    Some(z)
+}
+
+/// The offset at `t` of a rule-less `rule` with `posixrules`' transitions
+/// (see the module's documentation).
+fn posixrules(b: &[u8], rule: &Rule, t: i64, call: Call) -> Option<i64> {
+    let z = zone(b)?;
+    let (dst, ..) = rule.dst?;
+    let last = *z.times.last()?;
+    if t >= last {
+        return Some(match &z.footer {
+            Some(f) => f.offset_at(t),
+            None => z.types.get(*z.kinds.last()?)?.0,
+        });
+    }
+    for i in 0..z.times.len() {
+        let (_, is_dst) = *z.types.get(z.kinds[i])?;
+        if !is_dst {
+            continue;
+        }
+        let Some(&end) = z.times.get(i + 1) else {
+            continue;
+        };
+        let zone_std = z.types.get(z.kinds[i + 1])?.0;
+        let start = z.times[i] + (rule.std - zone_std);
+        let end = match call {
+            Call::Localtime => end,
+            Call::LocaltimeR => end + dst,
+        };
+        if start <= t && t < end {
+            return Some(dst);
+        }
+        if start > t + 366 * 86_400 {
+            break;
         }
     }
-    if times == 0 || t < at_time(0)? {
-        return ttinfo(0);
+    Some(rule.std)
+}
+
+/// A TZif file's offset at `t`.
+fn tzif(b: &[u8], t: i64) -> Option<i64> {
+    let z = zone(b)?;
+    // Past the last transition: the footer's rule, if any.
+    if let (Some(&last), Some(f)) = (z.times.last(), &z.footer)
+        && t >= last
+    {
+        return Some(f.offset_at(t));
+    }
+    if z.times.is_empty() || t < z.times[0] {
+        return z.types.first().map(|k| k.0);
     }
     // The last transition at or before t.
-    let (mut lo, mut hi) = (0, times);
-    while hi - lo > 1 {
-        let mid = (lo + hi) / 2;
-        if at_time(mid)? <= t {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let k = usize::from(*b.get(index_at + lo)?);
-    ttinfo(k)
+    let k = z.times.partition_point(|&x| x <= t) - 1;
+    z.types.get(z.kinds[k]).map(|k| k.0)
 }
 
 /// When a POSIX TZ rule's daylight saving time starts or ends.
@@ -128,6 +211,8 @@ struct Rule {
     /// Daylight saving time: its offset, and when it starts and ends (each
     /// a day and a local time in seconds).
     dst: Option<(i64, Day, i64, Day, i64)>,
+    /// Whether the string named daylight saving time but no rule for it.
+    implicit: bool,
 }
 
 /// `hh[:mm[:ss]]`, with an optional sign: seconds.
@@ -252,13 +337,18 @@ impl Rule {
         let (west, r) = hms(r)?;
         let std = -west;
         if r.is_empty() {
-            return Some(Rule { std, dst: None });
+            return Some(Rule {
+                std,
+                dst: None,
+                implicit: false,
+            });
         }
         let r = zone_name(r)?;
         let (dst_offset, r) = match hms(r) {
             Some((west, rest)) => (-west, rest),
             None => (std + 3600, r),
         };
+        let implicit = !r.starts_with(',');
         let (start, start_time, end, end_time) = match r.strip_prefix(',') {
             Some(r) => {
                 let (start, r) = day(r)?;
@@ -279,6 +369,7 @@ impl Rule {
         Some(Rule {
             std,
             dst: Some((dst_offset, start, start_time, end, end_time)),
+            implicit,
         })
     }
 

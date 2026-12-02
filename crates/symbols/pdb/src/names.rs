@@ -44,7 +44,8 @@ impl<'s> StringTable<'s> {
         cstr_at(self.strings, u64::from(offset)).ok()
     }
 
-    pub fn get_str(&self, offset: u32) -> Option<&'s str> {
+    /// The string at `offset` as text, if it is UTF-8.
+    pub fn string(&self, offset: u32) -> Option<&'s str> {
         self.get(offset).and_then(|s| std::str::from_utf8(s).ok())
     }
 

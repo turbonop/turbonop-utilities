@@ -483,6 +483,17 @@ def probes(kind):
         {"libs": {"l.lib": [two[0], k_alone, two[3]], "o.lib": [two[1], two[4]]}, "main": m},
         {"libs": {"l.lib": [("p.obj", mem(12, aliases=[X], refs=[A], own=P)), k_alone, two[3]],
                   "o.lib": [two[1], two[4]]}, "main": m})
+    # 24. Folded into a synthesized member that exists but the link didn't
+    # load (nothing referred to its anchor), as a fixed set of buckets
+    # would have it.
+    unloaded = ("s.obj", member(40, "code", strong=[Y], absolutes=[(A, 0)]))
+    out["copies folded into an existing synthesized member the link hadn't loaded"] = (
+        {"libs": {"l.lib": [("p.obj", mem(10, strong=[X], own=P)),
+                            ("q.obj", mem(20, strong=[X], own=Q)), k_alone, unloaded]},
+         "main": m},
+        {"libs": {"l.lib": [("p.obj", mem(11, aliases=[X], refs=[A], own=P)),
+                            ("q.obj", mem(21, aliases=[X], refs=[A], own=Q)), k_alone,
+                            ("s.obj", both(41))]}, "main": m})
     return out
 
 

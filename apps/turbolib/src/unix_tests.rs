@@ -536,3 +536,70 @@ fn pch_is_taken_and_changes_nothing() {
         assert_eq!(o.exit, 0, "{tool}: {}", o.stderr);
     }
 }
+
+/// An archive of COFF objects (a Rust `.rlib` is one, written as
+/// `llvm-ar --format=coff` writes it) given `--compact` in an `ar`
+/// personality: written unfolded, as without options, with one line saying
+/// that the `lib` personality folds COFF; `--strict` makes that an error.
+/// (It was written unfolded silently before.)
+#[test]
+fn compact_coff_objects_are_said_unfolded() {
+    // An x64 object of no sections or symbols, and data that is no object.
+    let mut coff = vec![0u8; 20];
+    coff[..2].copy_from_slice(&0x8664u16.to_le_bytes());
+    for tool in ["ar", "llvm-ar"] {
+        let d = Dir::new(&format!("coff-{tool}"));
+        d.write("o.obj", &coff);
+        d.write("lib.rmeta", b"metadata\n");
+        let o = d.run(
+            tool,
+            &["qcD", "--format=coff", "want.a", "lib.rmeta", "o.obj"],
+        );
+        let o = if o.exit != 0 && tool == "ar" {
+            // (GNU ar has no --format.)
+            d.run(tool, &["qcD", "want.a", "lib.rmeta", "o.obj"])
+        } else {
+            o
+        };
+        assert_eq!(o.exit, 0, "{tool}: {}", o.stderr);
+        let want = d.read("want.a");
+        let f = flavor(tool).unwrap();
+        let mut env = d.env(None);
+        env.turbolib_options = Some("--compact".into());
+        let args: Vec<String> = ["qcD", "got.a", "lib.rmeta", "o.obj"]
+            .map(String::from)
+            .to_vec();
+        let args: Vec<String> = if tool == "llvm-ar" {
+            std::iter::once("--format=coff".to_string())
+                .chain(args)
+                .collect()
+        } else {
+            args
+        };
+        let o = run(f, tool, &args, &env);
+        assert_eq!(o.exit, 0, "{tool}: {}", o.stderr);
+        assert!(
+            o.stderr.contains("got.a was written unfolded")
+                && o.stderr.contains("turbolib lib /TURBOLIB:compact"),
+            "{tool}: {:?}",
+            o.stderr
+        );
+        assert_eq!(d.read("got.a"), want, "{tool}");
+        // Without COFF objects nothing is said.
+        let args: Vec<String> = ["qcD", "data.a", "lib.rmeta"].map(String::from).to_vec();
+        let o = run(f, tool, &args, &env);
+        assert_eq!((o.exit, o.stderr.as_str()), (0, ""), "{tool}");
+        env.turbolib_options = Some("--compact --strict".into());
+        let args: Vec<String> = ["qcD", "strict.a", "lib.rmeta", "o.obj"]
+            .map(String::from)
+            .to_vec();
+        let o = run(f, tool, &args, &env);
+        assert_ne!(o.exit, 0, "{tool}");
+        assert!(
+            o.stderr.contains("folding failed"),
+            "{tool}: {:?}",
+            o.stderr
+        );
+        assert!(!path_exists(&d, "strict.a"), "{tool}");
+    }
+}

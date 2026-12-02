@@ -203,19 +203,32 @@ pub fn fold(r: &mut Run<'_>, output: &str, plan: Plan) -> Result<Plan, Fatal> {
     if s.fold == Fold::None || plan.thin || plan.members.is_empty() {
         return Ok(plan);
     }
-    let (elf, macho) =
-        plan.members
-            .iter()
-            .fold((0, 0), |(e, m), i| match symbols::format_of(i.data()) {
-                Format::Elf => (e + 1, m),
-                Format::MachO => (e, m + 1),
-                Format::Coff
-                | Format::CoffImport
-                | Format::Bitcode
-                | Format::Wasm
-                | Format::Other => (e, m),
-            });
+    let (elf, macho, coff) = plan.members.iter().fold((0, 0, 0), |(e, m, c), i| {
+        match symbols::format_of(i.data()) {
+            Format::Elf => (e + 1, m, c),
+            Format::MachO => (e, m + 1, c),
+            Format::Coff => (e, m, c + 1),
+            Format::CoffImport | Format::Bitcode | Format::Wasm | Format::Other => (e, m, c),
+        }
+    });
     if elf == 0 && macho == 0 {
+        if coff == 0 {
+            return Ok(plan);
+        }
+        // COFF objects (an `.rlib`, `llvm-ar --format=coff`'s archives):
+        // the COFF engine runs in the `lib` personality, which writes these
+        // archives as `lib.exe` and `llvm-ar` do. Said, not silently
+        // skipped: the archive is written unfolded, as a failed fold is.
+        let why = "COFF objects are folded by the lib personality (turbolib lib /TURBOLIB:compact)";
+        if s.strict {
+            return Err(Fatal(format!(
+                "{}: turbolib: folding failed: {why}",
+                r.prog
+            )));
+        }
+        r.line(&format!(
+            "turbolib: warning: {output} was written unfolded: {why}"
+        ));
         return Ok(plan);
     }
     let format = if macho > elf {

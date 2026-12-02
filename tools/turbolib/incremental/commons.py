@@ -29,6 +29,8 @@ from probes import Obj, CODE, DATA, ANY, REL32, EXTERNAL, main_obj  # noqa: E402
 WORK = os.path.join(probes.fixture.ROOT, "target", "fixtures", "turbolib-commons")
 X = b"probe_X"
 COPY = b"AAAA" * 8
+# The body after a header edit: every copy changed, all alike.
+COPY_B = b"BBBB" * 8
 
 
 def member(stamp, own, how, anchor=None, defines_anchor=None, kind="code", extra=None):
@@ -36,9 +38,10 @@ def member(stamp, own, how, anchor=None, defines_anchor=None, kind="code", extra
     o = Obj(stamp)
     if anchor:
         o.undefined(anchor)
-    if how == "whole":
+    if how in ("whole", "whole B"):
         ch = CODE if kind == "code" else DATA
-        n = o.section(b".text$mn" if kind == "code" else b".data", ch, COPY, selection=ANY)
+        n = o.section(b".text$mn" if kind == "code" else b".data", ch,
+                      COPY if how == "whole" else COPY_B, selection=ANY)
         o.symbol(X, 0, n, EXTERNAL, 0x20 if kind == "code" else 0)
     elif how == "common":
         o.symbol(X, 1, 0, EXTERNAL, 0x20 if kind == "code" else 0)
@@ -68,6 +71,8 @@ def state(p="whole", q="whole", r="whole", s=None, anchor=A1, stamps=(10, 20, 30
     name = "s.obj" if anchor == A1 else "t.obj"
     if s == "x":
         out.append((name, member(stamps[3], None, "whole", defines_anchor=anchor)))
+    elif s == "x B":
+        out.append((name, member(stamps[3], None, "whole B", defines_anchor=anchor)))
     elif s == "y":
         out.append((name, member(stamps[3], None, None, defines_anchor=anchor,
                                  extra=b"probe_Y")))
@@ -93,6 +98,9 @@ TRANSITIONS = {
                           state(q="common", s="x", stamps=(10, 20, 31, 40))),
     "q, r fold into a synthesized member the link hadn't loaded": (
         state(s="y"), state(q="common", r="common", s="xy", stamps=(10, 21, 31, 41))),
+    "a header edit: every giver and the synthesized member read again, its body B": (
+        state(p="common", q="common", r="common", s="x"),
+        state(p="common", q="common", r="common", s="x B", stamps=(11, 21, 31, 41))),
     "every copy folded, p too": (state(q="common", r="common", s="x"),
                                  state(p="common", q="common", r="common", s="x",
                                        stamps=(11, 20, 30, 40))),
@@ -119,7 +127,8 @@ def x_bytes(d):
             if rva - vaddr >= rsize:
                 return f"zeros (uninitialized, {name})", module
             b = pe[raw + rva - vaddr: raw + rva - vaddr + 4]
-            return ("A" if b == b"AAAA" else f"other bytes {b.hex()} ({name})"), module
+            return ({b"AAAA": "A", b"BBBB": "B"}.get(b, f"other bytes {b.hex()} ({name})"),
+                    module)
     return "outside every section", module
 
 
@@ -133,10 +142,23 @@ def write(d, members, env):
                    check=True, capture_output=True, shell=True)
 
 
+def filler(d, env):
+    """probes.py's filler library: 60 unchanging members main calls, so
+    that the few changed modules are few of the link's (link.exe refuses
+    an incremental link when too many changed)."""
+    names = []
+    for i, nm in enumerate(probes.FILLER):
+        with open(os.path.join(d, f"f{i}.obj"), "wb") as f:
+            f.write(probes.member(1000 + i, "code", own=nm).bytes())
+        names.append(f"f{i}.obj")
+    subprocess.run(["lib", "/nologo", "/OUT:filler.lib"] + names, cwd=d, env=env, check=True,
+                   capture_output=True, shell=True)
+
+
 def link(d, env, flags):
-    r = subprocess.run(["link", "/nologo", "/DEBUG", "/WX", "/NODEFAULTLIB", "/ENTRY:main",
-                        "/SUBSYSTEM:CONSOLE", "/MAP:p.map", "/OUT:p.exe", "main.obj", "l.lib"]
-                       + flags, cwd=d, env=env, capture_output=True, text=True, errors="replace",
+    r = subprocess.run(["link", "/nologo", "/DEBUG", "/WX", "/VERBOSE:INCR", "/NODEFAULTLIB",
+                        "/ENTRY:main", "/SUBSYSTEM:CONSOLE", "/MAP:p.map", "/OUT:p.exe",
+                        "main.obj", "l.lib", "filler.lib"] + flags, cwd=d, env=env, capture_output=True, text=True, errors="replace",
                        shell=True)
     lines = [l.strip() for l in (r.stdout + r.stderr).splitlines()]
     said = [l for l in lines if "warning" in l or "error" in l]
@@ -149,6 +171,8 @@ def main():
     env = probes.fixture.vs_env(probes.fixture.vs_path(), "amd64")
     bad = 0
     runs = 0
+    incremental_runs = 0
+    refused = 0
     for kind in ("code", "data"):
         for label, (before, after) in TRANSITIONS.items():
             for order in ("pqrk", "qrpk", "rk", "k"):
@@ -158,8 +182,9 @@ def main():
                                                        f"{kind}-{label}-{order}-{main_copy}-{mode}"))
                         shutil.rmtree(d, ignore_errors=True)
                         os.makedirs(d)
-                        refs = [f"own_{c}".encode() for c in order]
+                        refs = [f"own_{c}".encode() for c in order] + probes.FILLER
                         m = main_obj(refs, [])
+                        filler(d, env)
                         if main_copy:
                             n = m.section(b".text$mn" if kind == "code" else b".data",
                                           CODE if kind == "code" else DATA, COPY, selection=ANY)
@@ -179,8 +204,12 @@ def main():
                         rc2, said2, full, changed = link(d, env, flags)
                         x2 = x_bytes(d) if rc2 == 0 else ("relink failed", "")
                         runs += 1
-                        ok = x1[0] == "A" and x2[0] == "A" and not said1 and not said2
+                        want = "B" if label.startswith("a header edit") and not main_copy                             else "A"
+                        ok = x1[0] == "A" and x2[0] == want and not said1 and not said2
                         bad += not ok
+                        if mode == "incremental":
+                            incremental_runs += 1
+                            refused += bool(full)
                         verdict = ("full: " + full[0][:90]) if full else \
                             (changed[0][:60] if changed else "")
                         print(f"{'ok ' if ok else 'BAD'} {kind} {label} | main loads {order} | "
@@ -190,12 +219,15 @@ def main():
     d = os.path.join(WORK, "control")
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
-    open(os.path.join(d, "main.obj"), "wb").write(main_obj([b"own_q"], []).bytes())
+    open(os.path.join(d, "main.obj"), "wb").write(main_obj([b"own_q"] + probes.FILLER,
+                                                           []).bytes())
+    filler(d, env)
     write(d, [("q.obj", member(20, b"own_q", "common"))], env)
     rc, said, _, _ = link(d, env, ["/INCREMENTAL:NO"])
     print(f"control (a common, no definition): link exit {rc}, said {said[:2]}, X "
           f"{x_bytes(d) if rc == 0 else '-'}")
     print(f"{runs - bad} of {runs} runs: X is A's copy, before and after, no warning under /WX")
+    print(f"{refused} of {incremental_runs} incremental relinks refused (performing full link)")
 
 
 if __name__ == "__main__":

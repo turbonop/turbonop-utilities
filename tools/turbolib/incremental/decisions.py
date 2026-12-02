@@ -101,9 +101,13 @@ def symbols(obj):
         else:
             section = struct.unpack_from("<h", obj, at + 12)[0]
             klass, aux = obj[at + 16], obj[at + 17]
+        value = struct.unpack_from("<I", obj, at + 8)[0]
         if klass == IMAGE_SYM_CLASS_EXTERNAL and section > 0:
             out[name] = "strong"
         elif klass == IMAGE_SYM_CLASS_WEAK_EXTERNAL:
+            out[name] = "weak"
+        elif klass == IMAGE_SYM_CLASS_EXTERNAL and section == 0 and value > 0:
+            # A common: how --moved-names=commons keeps a name it gave up.
             out[name] = "weak"
         i += 1 + aux
     return out

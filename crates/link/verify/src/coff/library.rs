@@ -1253,6 +1253,30 @@ fn check_member(
             );
         }
     }
+    // Under `--moved-names=commons`, each common of a synthesized member it
+    // anchors is one this member defines (by a copy, or a common its own
+    // anchored synthesized member's copy stands behind): a link that loads
+    // the synthesized member loads it through a member that anchors it, so
+    // a real definition comes with it, and the common never becomes storage
+    // of its own (link.exe makes zeroed storage of a common with no
+    // definition, silently).
+    if facts.options.moved_names == turbonop_fold::MovedNames::Commons {
+        let defines: Set<&[u8]> = rc.definitions.iter().map(|d| d.name).collect();
+        for &sm in &synthesized {
+            let Some(sc) = r.members[sm].body.coff() else {
+                continue;
+            };
+            for d in sc.definitions.iter().filter(|d| d.kind.class == Class::Common) {
+                rep.checked("commons of synthesized members their anchoring members define", 1);
+                if !defines.contains(d.name) {
+                    rep.fail(
+                        "commons of synthesized members that a member anchoring them doesn't define (a link could make storage of them)",
+                        || format!("{}: {} ({})", name(), show(d.name), r.name(sm)),
+                    );
+                }
+            }
+        }
+    }
     // Under preserve, a synthesized member it anchors refers to nothing it
     // didn't: so loading it loads no member the original didn't.
     if facts.options.pull == Pull::Preserve {

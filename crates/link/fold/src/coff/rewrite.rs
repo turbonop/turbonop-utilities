@@ -1655,16 +1655,21 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     report.times = times;
     report.rewritten = rewritten;
     report.synthesized = (made.len() + pchs.len()) as u64;
-    // Under Preserve, synthesized members (and precompiled-types members)
-    // last: they are indexed for their anchors (and PCH symbols) alone, so
-    // nothing needs them first, and the original members keep their places
-    // at the front of the archive. (It didn't change the order in which
-    // link.exe loads the original members, measured; see TODO.md.) Under
-    // Relaxed, first, so that the index names them for what they define.
+    // Under Preserve, synthesized members last: they are indexed for their
+    // anchors alone, so nothing needs them first, and the original members
+    // keep their places. (It didn't change the order in which link.exe
+    // loads the original members, measured; see TODO.md.) Precompiled-types
+    // members first, though, indexed for their PCH symbols alone: an
+    // incremental relink reads a changed member's PCH again, at its offset
+    // in the new library but within the old library's size, so a types
+    // member at the end of a library that grew fails as "corrupt or
+    // invalid COFF symbol table" (LNK1235; see `docs/turbolib.md`,
+    // "Incremental linking"). Under Relaxed, all first, so that the index
+    // names them for what they define.
     let out = if options.pull == Pull::Preserve {
-        let mut out = members;
+        let mut out = pchs;
+        out.extend(members);
         out.extend(made);
-        out.extend(pchs);
         out
     } else {
         let mut out = made;

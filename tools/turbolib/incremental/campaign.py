@@ -138,9 +138,12 @@ def run_measured(args, env, cwd=None, timeout=None):
     }
 
 
-def wait_idle(seconds=3.0, threshold=5.0, limit=600):
+def wait_idle(seconds=3.0, threshold=10.0, limit=120):
     """Waits until the machine's CPU use stays under `threshold` percent
-    for `seconds` (another session's work would skew the timings)."""
+    for `seconds` (another session's work would skew the timings), at most
+    `limit` seconds (Defender scanning a build's new files keeps a machine
+    busier than that for long): the load seen last, recorded with each
+    measurement."""
     deadline = time.time() + limit
     quiet = 0.0
     while time.time() < deadline:
@@ -154,7 +157,7 @@ def wait_idle(seconds=3.0, threshold=5.0, limit=600):
                 return load
         else:
             quiet = 0.0
-    return None
+    return load
 
 
 # --- Setting up --------------------------------------------------------------

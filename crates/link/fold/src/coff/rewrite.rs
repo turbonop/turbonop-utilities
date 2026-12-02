@@ -2475,7 +2475,11 @@ fn strip<'a>(
         s.storage_class = StorageClass::WEAK_EXTERNAL;
         s.aux = Aux::WeakExternal(WeakExternal {
             tag,
-            search: weak_search::ALIAS,
+            search: match debug_alias.as_str() {
+                "search=1" => 1,
+                "search=2" => 2,
+                _ => weak_search::ALIAS,
+            },
         });
     }
     if !retarget.is_empty() {

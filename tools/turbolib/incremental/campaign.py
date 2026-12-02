@@ -290,6 +290,34 @@ def link_facts(output):
     return facts
 
 
+def keep_history(work, step, archived):
+    """lib.exe's libraries, kept for experiments without links (fold the
+    two versions of a library with a turbolib and compare its decisions):
+    history\current holds every library as it is, and history\<step>
+    \before and \after each one this step archived again."""
+    p = work_paths(work)
+    current = os.path.join(work, "history", "current")
+    if not os.path.exists(current):
+        # The first time: the libraries as they are now (after this step).
+        for root, _, files in os.walk(os.path.join(p["A"], "lib")):
+            for f in files:
+                if f.lower().endswith(".lib"):
+                    rel = os.path.relpath(os.path.join(root, f), p["A"])
+                    os.makedirs(os.path.dirname(os.path.join(current, rel)), exist_ok=True)
+                    shutil.copyfile(os.path.join(root, f), os.path.join(current, rel))
+        return
+    for rel in archived:
+        before = os.path.join(work, "history", str(step), "before", rel)
+        after = os.path.join(work, "history", str(step), "after", rel)
+        os.makedirs(os.path.dirname(before), exist_ok=True)
+        os.makedirs(os.path.dirname(after), exist_ok=True)
+        if os.path.exists(os.path.join(current, rel)):
+            shutil.copyfile(os.path.join(current, rel), before)
+        shutil.copyfile(os.path.join(p["A"], rel), after)
+        os.makedirs(os.path.dirname(os.path.join(current, rel)), exist_ok=True)
+        shutil.copyfile(os.path.join(p["A"], rel), os.path.join(current, rel))
+
+
 def member_stamps(lib_path):
     """A COFF library's members, in order: (name, COFF header stamp), the
     stamp being what link.exe's incremental links compare."""
@@ -405,6 +433,8 @@ def run_step(work, label, apply, env):
             changed, added, removed = stamp_changes(stamps_before[x],
                                                     member_stamps(os.path.join(p[b], x)))
             members[x] = {"changed": changed, "added": added, "removed": removed}
+        if b == "A":
+            keep_history(work, n, archived)
         record(work, {"step": n, "label": label, "build": b, "phase": "archive",
                       "compiled": compiled[b], "archived": archived, "members": members,
                       "library_ms": per_library, "load_before": load,

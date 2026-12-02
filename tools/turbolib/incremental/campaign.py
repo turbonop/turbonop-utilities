@@ -145,18 +145,19 @@ def wait_idle(seconds=3.0, threshold=10.0, limit=120):
     busier than that for long): the load seen last, recorded with each
     measurement."""
     deadline = time.time() + limit
-    quiet = 0.0
+    load = 0.0
     while time.time() < deadline:
-        r = subprocess.run(["typeperf", r"\Processor(_Total)\% Processor Time", "-sc", "1"],
+        # One typeperf for the samples (one each second): a process each
+        # cost more than the wait itself.
+        r = subprocess.run(["typeperf", r"\Processor(_Total)\% Processor Time", "-si", "1",
+                            "-sc", str(max(1, round(seconds)))],
                            capture_output=True, text=True)
-        m = re.findall(r'"([\d.]+)"', r.stdout)
-        load = float(m[-1]) if m else 0.0
-        if load < threshold:
-            quiet += 1.0
-            if quiet >= seconds:
-                return load
-        else:
-            quiet = 0.0
+        loads = [float(x) for x in re.findall(r'"([\d.]+)"\s*$', r.stdout, re.M)]
+        if not loads:
+            return 0.0
+        load = loads[-1]
+        if max(loads) < threshold:
+            return load
     return load
 
 

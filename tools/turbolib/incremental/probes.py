@@ -47,6 +47,8 @@ INFO = 0x00000A00  # LNK_INFO | LNK_REMOVE (.drectve)
 EXTERNAL, STATIC, WEAK = 2, 3, 105
 # Write big-obj objects (/bigobj, as LLVM's), not regular ones (--bigobj).
 BIGOBJ = False
+# The libraries' index: lib.exe's, or turbolib's under pull=preserve (--index).
+INDEX = "lib.exe"
 ANY, LARGEST, ASSOCIATIVE = 2, 6, 5
 REL32, ADDR64 = 4, 1
 
@@ -238,6 +240,74 @@ def member(stamp, kind, strong=(), aliases=(), refs=(), absolutes=(), own=None,
     return o
 
 
+# --- Archives with turbolib's index ------------------------------------------
+#
+# lib.exe lets a later member's definition take an alias's index entry;
+# a library turbolib folds under pull=preserve keeps each moved name sent
+# to the member it was sent to before folding (the first to define it),
+# its alias counting as a definition, and lists a synthesized member for
+# its anchors alone (docs/turbolib.md, "The alias technique"). --index
+# preserve writes the archives that way.
+
+def is_synthesized(o):
+    return any(s[0].startswith(b"__turbolib$anchor") and s[2] != 0 and s[4] == EXTERNAL
+               for s in o.symbols)
+
+
+def preserve_index(members):
+    """[(name, member)] in archive order: each name once, sent to its first
+    definer (a definition, absolute, or turbolib's alias), a synthesized
+    member listed for its anchors alone."""
+    index, seen = [], set()
+    for member_name, o in members:
+        synthesized = is_synthesized(o)
+        for name, value, section, type_, klass, aux in o.symbols:
+            defined = (klass == EXTERNAL and section != 0) or klass == WEAK
+            if not defined or name in seen:
+                continue
+            if synthesized and not name.startswith(b"__turbolib$anchor"):
+                continue
+            seen.add(name)
+            index.append((name, member_name))
+    return index
+
+
+def archive_header(name, size):
+    return (name.ljust(16) + "0".ljust(12) + "".ljust(6) + "".ljust(6) + "644".ljust(8)
+            + str(size).ljust(10) + "`\n").encode()
+
+
+def write_archive(path, members, index):
+    """A Microsoft archive of `members` ([(name, bytes)], names of at most
+    15 characters) whose linker members list `index` ([(symbol, member
+    name)], the first in that order, the second sorted)."""
+    order = [n for n, _ in members]
+    nul = bytes(1)
+    count = len(index)
+    first_size = 4 + 4 * count + sum(len(s) + 1 for s, _ in index)
+    second_size = 4 + 4 * len(members) + 4 + 2 * count + sum(len(s) + 1 for s, _ in index)
+    pos = 8 + 60 + first_size + (first_size & 1) + 60 + second_size + (second_size & 1)
+    offsets = {}
+    for n, data in members:
+        offsets[n] = pos
+        pos += 60 + len(data) + (len(data) & 1)
+    first = struct.pack(">I", count) + b"".join(struct.pack(">I", offsets[m]) for _, m in index) \
+        + b"".join(s + nul for s, _ in index)
+    by_name = sorted(index)
+    second = struct.pack("<I", len(members)) \
+        + b"".join(struct.pack("<I", offsets[n]) for n in order) \
+        + struct.pack("<I", count) \
+        + b"".join(struct.pack("<H", order.index(m) + 1) for _, m in by_name) \
+        + b"".join(s + nul for s, _ in by_name)
+    out = bytearray(b"!<arch>\n")
+    for body in (first, second):
+        out += archive_header("/", len(body)) + body + (b"\n" if len(body) & 1 else b"")
+    for n, data in members:
+        out += archive_header(n + "/", len(data)) + data + (b"\n" if len(data) & 1 else b"")
+    with open(path, "wb") as f:
+        f.write(out)
+
+
 # --- Running a probe ---------------------------------------------------------
 
 def write_state(d, state, env):
@@ -257,6 +327,10 @@ def write_state(d, state, env):
         out = os.path.join(d, lib)
         if os.path.exists(out):
             os.remove(out)
+        if INDEX == "preserve" and lib != "filler.lib":
+            write_archive(out, [(name, obj.bytes()) for name, obj in members],
+                          preserve_index(members))
+            continue
         r = subprocess.run(["lib", "/nologo", f"/OUT:{lib}"] + names, cwd=d, env=env,
                            capture_output=True, text=True, shell=True)
         if r.returncode:
@@ -713,7 +787,352 @@ def probes(kind):
         {"libs": {"l.lib": [("p.obj", mem(11, aliases=[X], refs=[A], own=P)),
                             ("q.obj", mem(21, aliases=[X], refs=[A], own=Q)), k_alone,
                             ("s.obj", both(41))]}, "main": m})
+    # 25. Folded, main doesn't refer to X: only the givers do (so the link
+    # loads the synthesized member for them alone, as LLVM's members'
+    # own names); a giver read again. Variants: the giver's code calls X
+    # or not; its records are turbolib's alias or a plain undefined one;
+    # one or two givers.
+    m_no_x = main_obj([P, Q, K] + FILLER, [])
+    for calls in (True, False):
+        for records in ("alias", "undefined"):
+            for count in (1, 2):
+                def giver_n(stamp, own, calls=calls, records=records):
+                    if records == "alias":
+                        return member(stamp, kind, aliases=[X], refs=[A], own=own,
+                                      uses=[X] if calls else ())
+                    return member(stamp, kind, refs=[X, A], own=own, uses=[X] if calls else ())
+                synth_x = ("s.obj", mem(40, strong=[X], absolutes=[(A, 0)]))
+                second = [("q.obj", giver_n(20, Q))] if count == 2 else [("q.obj", mem(20, own=Q))]
+                out[f"only givers refer to X, {count} giver(s), {records}, calls {calls}, "
+                    f"a giver read again"] = (
+                    {"libs": {"l.lib": [("p.obj", giver_n(10, P))] + second + [k_alone, synth_x]},
+                     "main": m_no_x},
+                    {"libs": {"l.lib": [("p.obj", giver_n(11, P))] + second + [k_alone, synth_x]},
+                     "main": m_no_x})
+    # 26. Folded, and what calls X is a COMDAT Y both givers keep (as a
+    # DenseMap's members call getNumBuckets): the link takes one giver's
+    # copy of Y; either giver read again. Variants: main calls Y or only
+    # the givers' own functions do; which giver changes.
+    W = b"probe_W"
+
+    def giver_y(stamp, own, folded=True):
+        o = member(stamp, "code", aliases=[X], refs=[A]) if folded else \
+            member(stamp, "code", strong=[X])
+        n = o.section(b".text$mn", CODE, b"\xE8\0\0\0\0\xC3", selection=ANY,
+                      relocations=[(1, X, REL32)])
+        o.symbol(W, 0, n, EXTERNAL, 0x20)
+        n = o.section(b".text", CODE, b"\xE8\0\0\0\0\x31\xC0\xC3",
+                      relocations=[(1, W, REL32)])
+        o.symbol(own, 0, n, EXTERNAL, 0x20)
+        return o
+    if kind == "code":
+        synth_x = ("s.obj", mem(40, strong=[X], absolutes=[(A, 0)]))
+        for main_calls in (True, False):
+            m_w = main_obj([P, Q, K] + FILLER + ([W] if main_calls else []), [])
+            for changed in ("p", "q"):
+                before = [("p.obj", giver_y(10, P)), ("q.obj", giver_y(20, Q)), k_alone, synth_x]
+                after = [("p.obj", giver_y(11 if changed == "p" else 10, P)),
+                         ("q.obj", giver_y(21 if changed == "q" else 20, Q)), k_alone, synth_x]
+                out[f"only a COMDAT both givers keep calls X, main calls it {main_calls}, "
+                    f"giver {changed} read again"] = (
+                    {"libs": {"l.lib": before}, "main": m_w},
+                    {"libs": {"l.lib": after}, "main": m_w})
+                # The same unfolded (lib.exe's library): X a copy in each.
+                before = [("p.obj", giver_y(10, P, False)), ("q.obj", giver_y(20, Q, False)),
+                          k_alone]
+                after = [("p.obj", giver_y(11 if changed == "p" else 10, P, False)),
+                         ("q.obj", giver_y(21 if changed == "q" else 20, Q, False)), k_alone]
+                out[f"unfolded, a COMDAT both members keep calls X, main calls it {main_calls}, "
+                    f"member {changed} read again"] = (
+                    {"libs": {"l.lib": before}, "main": m_w},
+                    {"libs": {"l.lib": after}, "main": m_w})
+    # 27. The first definer keeps its copy (the member the index sends X
+    # to), the later givers alias X into the synthesized member; main
+    # doesn't refer to X. Each member read again.
+    R_ = b"own_r"
+    m_r = main_obj([P, Q, K, R_] + FILLER, [])
+
+    def first_keeps(bumped):
+        return [("p.obj", mem(10 + (bumped == "p"), strong=[X], own=P, uses=[X])),
+                ("q.obj", mem(20 + (bumped == "q"), aliases=[X], refs=[A], own=Q, uses=[X])),
+                ("r.obj", mem(50 + (bumped == "r"), aliases=[X], refs=[A], own=R_, uses=[X])),
+                ("k.obj", mem(30 + (bumped == "k"), own=K)),
+                ("s.obj", mem(40 + (bumped == "s"), strong=[X], absolutes=[(A, 0)]))]
+    for bumped in ("p", "q", "k", "s"):
+        out[f"the first definer keeps its copy, later givers alias, {bumped} read again"] = (
+            {"libs": {"l.lib": first_keeps(None)}, "main": m_r},
+            {"libs": {"l.lib": first_keeps(bumped)}, "main": m_r})
+    # 28. The same, and another member (after the first definer) keeps a
+    # copy too (a partial fold beside the first definer's).
+    def also_kept(bumped):
+        return [("p.obj", mem(10 + (bumped == "p"), strong=[X], own=P, uses=[X])),
+                ("q.obj", mem(20 + (bumped == "q"), strong=[X], own=Q, uses=[X])),
+                ("r.obj", mem(50 + (bumped == "r"), aliases=[X], refs=[A], own=R_, uses=[X])),
+                ("k.obj", mem(30 + (bumped == "k"), own=K)),
+                ("s.obj", mem(40 + (bumped == "s"), strong=[X], absolutes=[(A, 0)]))]
+    for bumped in ("p", "q", "r"):
+        out[f"the first definer and another member keep copies, a giver aliases, "
+            f"{bumped} read again"] = (
+            {"libs": {"l.lib": also_kept(None)}, "main": m_r},
+            {"libs": {"l.lib": also_kept(bumped)}, "main": m_r})
+    # 29. Two libraries, each folded alone: each one's first definer keeps
+    # its copy, its other givers alias into its own synthesized member.
+    A2 = b"__turbolib$anchor$probe2"
+    R2 = b"own_r2"
+    m_two = main_obj([P, Q, K, R_, R2] + FILLER, [])
+
+    def two_libs(bumped):
+        return {
+            "l.lib": [("p.obj", mem(10 + (bumped == "p"), strong=[X], own=P, uses=[X])),
+                      ("q.obj", mem(20 + (bumped == "q"), aliases=[X], refs=[A], own=Q,
+                                    uses=[X])),
+                      ("s.obj", mem(40, strong=[X], absolutes=[(A, 0)]))],
+            "o.lib": [("r.obj", mem(50 + (bumped == "r"), strong=[X], own=R_, uses=[X])),
+                      ("r2.obj", mem(60 + (bumped == "r2"), aliases=[X], refs=[A2], own=R2,
+                                     uses=[X])),
+                      ("k.obj", mem(30, own=K)),
+                      ("t.obj", mem(70, strong=[X], absolutes=[(A2, 0)]))]}
+    for bumped in ("p", "q", "r", "r2"):
+        out[f"two libraries, each first definer keeps its copy, {bumped} read again"] = (
+            {"libs": two_libs(None), "main": m_two}, {"libs": two_libs(bumped), "main": m_two})
+    # 30. Fold decisions changing, the first definer (p) keeping its copy
+    # throughout; main refers to X only through the members.
+    P0 = b"own_p0"
+    m_t = main_obj([P, Q, K, R_, P0] + FILLER, [])
+
+    def lay(p="strong", q="strong", r="strong", s=None, stamps=(10, 20, 50, 40), p0=None):
+        def one(name, own, how, stamp):
+            if how == "strong":
+                return (name, mem(stamp, strong=[X], own=own, uses=[X]))
+            return (name, mem(stamp, aliases=[X], refs=[A], own=own, uses=[X]))
+        members = []
+        if p0:
+            members.append(one("p0.obj", P0, p0, 5))
+        else:
+            members.append(("p0.obj", mem(5, own=P0)))
+        members += [one("p.obj", P, p, stamps[0]), one("q.obj", Q, q, stamps[1]),
+                    one("r.obj", R_, r, stamps[2]), ("k.obj", mem(30, own=K))]
+        if s == "x":
+            members.append(("s.obj", mem(stamps[3], strong=[X], absolutes=[(A, 0)])))
+        elif s == "y":
+            # The synthesized member holds another name only (no giver
+            # refers to its anchor: the link doesn't load it).
+            members.append(("s.obj", member(stamps[3], "code", strong=[b"probe_Y"],
+                                            absolutes=[(A, 0)])))
+        elif s == "xy":
+            o = member(stamps[3], "code", strong=[b"probe_Y"], absolutes=[(A, 0)])
+            o.comdat(kind, X)
+            members.append(("s.obj", o))
+        return {"libs": {"l.lib": members}, "main": m_t}
+    out["first definer keeps: q, r fold into a new synthesized member"] = (
+        lay(), lay(q="alias", r="alias", s="x", stamps=(10, 21, 51, 40)))
+    out["first definer keeps: q, r unfold, the synthesized member gone"] = (
+        lay(q="alias", r="alias", s="x"), lay(stamps=(10, 21, 51, 40)))
+    out["first definer keeps: r joins q's fold"] = (
+        lay(q="alias", s="x"), lay(q="alias", r="alias", s="x", stamps=(10, 20, 51, 40)))
+    out["first definer keeps: r leaves the fold"] = (
+        lay(q="alias", r="alias", s="x"), lay(q="alias", s="x", stamps=(10, 20, 51, 40)))
+    out["first definer keeps: q, r fold into a synthesized member the link hadn't loaded"] = (
+        lay(s="y"), lay(q="alias", r="alias", s="xy", stamps=(10, 21, 51, 41)))
+    out["first definer keeps: a new first definer added before it, which keeps"] = (
+        lay(q="alias", r="alias", s="x"),
+        lay(p="alias", q="alias", r="alias", s="x", p0="strong", stamps=(11, 20, 50, 40)))
+    # 31. Two libraries folded alone, each first definer keeping its copy;
+    # members of both read again at once (as LLVM's AsmPrinter.cpp.obj, a
+    # giver, and IRSymtab.cpp.obj, a copy, at every commit), in each order
+    # of the libraries.
+    A1, A2b = b"__turbolib$anchor$probe1", b"__turbolib$anchor$probe2"
+    own = {n: f"own_{n}".encode() for n in ("p1", "q1", "r1", "p2", "q2", "r2")}
+    m_31 = main_obj(list(own.values()) + [K] + FILLER, [])
+
+    def lib31(i, anchor, bumped):
+        def g(n, how, stamp):
+            b = n in bumped
+            if how == "strong":
+                return (f"{n}.obj", mem(stamp + b, strong=[X], own=own[n], uses=[X]))
+            return (f"{n}.obj", mem(stamp + b, aliases=[X], refs=[anchor], own=own[n],
+                                    uses=[X]))
+        return [g(f"p{i}", "strong", 100 * i), g(f"q{i}", "alias", 100 * i + 10),
+                g(f"r{i}", "strong", 100 * i + 20),
+                (f"s{i}.obj", mem(100 * i + 40, strong=[X], absolutes=[(anchor, 0)]))]
+    for bumped in (("q1", "p2"), ("q1", "r2"), ("q1", "q2"), ("p1", "q2"), ("q1",), ("p2",)):
+        for first in ("1", "2"):
+            libs = {"l1.lib": lib31(1, A1, ()), "l2.lib": lib31(2, A2b, ())}
+            after = {"l1.lib": lib31(1, A1, bumped), "l2.lib": lib31(2, A2b, bumped)}
+            order = ["l1.lib", "l2.lib"] if first == "1" else ["l2.lib", "l1.lib"]
+            libs = {k: libs[k] for k in order}
+            after = {k: after[k] for k in order}
+            libs["k.lib"] = after["k.lib"] = [k_alone]
+            out[f"two libraries, first definers keep, {'+'.join(bumped)} read again, "
+                f"l{first} first"] = ({"libs": libs, "main": m_31},
+                                      {"libs": after, "main": m_31})
+    # 32. A member that only refers to X (no definition of it: a plain
+    # undefined record, or turbolib's alias), read again, while X is a
+    # COMDAT of two members of its library and, or not, of a member of
+    # another library too (issue #156: std::num_put<char>::id, also in
+    # libcpmt.lib's locale.obj; a turbolib-made member refers to it).
+    O = b"own_o"
+    m_32 = main_obj([P, Q, R_, O, K] + FILLER, [])
+    for records in ("undefined", "alias"):
+        for other in ("none", "before", "after"):
+            def state32(stamp_r, records=records, other=other):
+                r = (mem(stamp_r, refs=[X], own=R_, uses=[X]) if records == "undefined"
+                     else mem(stamp_r, aliases=[X], own=R_, uses=[X]))
+                lib = [("p.obj", mem(10, strong=[X], own=P, uses=[X])),
+                       ("q.obj", mem(20, strong=[X], own=Q, uses=[X])),
+                       ("r.obj", r), k_alone]
+                o = [("o.obj", mem(70, strong=[X] if other != "none" else [], own=O,
+                                   uses=[X] if other != "none" else []))]
+                if other == "before":
+                    return {"libs": {"o.lib": o, "l.lib": lib}, "main": m_32}
+                return {"libs": {"l.lib": lib, "o.lib": o}, "main": m_32}
+            out[f"a member that only refers to X read again, {records}, "
+                f"another library's copy: {other}"] = (state32(50), state32(51))
+    # 33. The same, one library: which copies of X it holds (p's; p's and
+    # q's; p's and a synthesized member's), and whether the member read
+    # again also refers to an absolute (an anchor: the synthesized
+    # member's, or k's).
+    for copies in ("p", "pq", "ps"):
+        for records in ("undefined", "alias"):
+            for anchored in (False, True):
+                def state33(stamp_r, copies=copies, records=records, anchored=anchored):
+                    refs = [A] if anchored else []
+                    r = (mem(stamp_r, refs=refs + [X], own=R_, uses=[X])
+                         if records == "undefined"
+                         else mem(stamp_r, aliases=[X], refs=refs, own=R_, uses=[X]))
+                    lib = [("p.obj", mem(10, strong=[X], own=P, uses=[X])),
+                           ("q.obj", mem(20, strong=[X] if copies == "pq" else [], own=Q,
+                                         uses=[X] if copies == "pq" else [])),
+                           ("r.obj", r)]
+                    if copies == "ps":
+                        lib += [("k.obj", mem(30, own=K)),
+                                ("s.obj", mem(40, strong=[X], absolutes=[(A, 0)]))]
+                    else:
+                        lib += [("k.obj", mem(30, own=K, absolutes=[(A, 0)]))]
+                    return {"libs": {"l.lib": lib, "o.lib": [("o.obj", mem(70, own=O))]},
+                            "main": m_32}
+                out[f"only refers, copies {copies}, {records}, anchor {anchored}, "
+                    f"r read again"] = (state33(50), state33(51))
+    # 34. Whose copy the link uses against whom the index names: X a
+    # COMDAT of p and q (lib.exe's index names q, the later on its command
+    # line: its archive holds the members last first), r only refers to
+    # it and is read again; main loads p first, or q first.
+    for first in ("p", "q"):
+        refs = [P, Q] if first == "p" else [Q, P]
+        m_34 = main_obj(refs + [R_, K] + FILLER, [])
+
+        def state34(stamp_r, m_34=m_34):
+            return {"libs": {"l.lib": [("p.obj", mem(10, strong=[X], own=P, uses=[X])),
+                                       ("q.obj", mem(20, strong=[X], own=Q, uses=[X])),
+                                       ("r.obj", mem(stamp_r, refs=[X], own=R_, uses=[X])),
+                                       k_alone]}, "main": m_34}
+        # 35. The same, r defining X itself (a copy of its own, the same
+        # bytes, or a stub of other bytes): does the rule spare a module
+        # that defines the name? (Option 1's premise.)
+        for r_def in ("same", "stub"):
+            def state35(stamp_r, m_34=m_34, r_def=r_def):
+                o = mem(stamp_r, own=R_, uses=[X])
+                if r_def == "same":
+                    o.comdat(kind, X)
+                else:
+                    n = o.section(b".text$mn", CODE, b"\xE9\0\0\0\0" + b"\xCC" * 11,
+                                  selection=ANY, relocations=[(1, b"probe_body", REL32)])
+                    o.symbol(X, 0, n, EXTERNAL, 0x20)
+                return {"libs": {"l.lib": [("p.obj", mem(10, strong=[X], own=P, uses=[X])),
+                                           ("q.obj", mem(20, strong=[X], own=Q, uses=[X])),
+                                           ("r.obj", o),
+                                           ("k.obj", mem(30, own=K, strong=[b"probe_body"]))]},
+                        "main": m_34}
+            if kind == "code":
+                out[f"r defines X ({r_def}), main loads {first} first, r read again"] = (
+                    state35(50), state35(51))
+        out[f"copy used against the index: main loads {first} first, r read again"] = (
+            state34(50), state34(51))
+    # 36. Option 1: the givers keep X as a stub (a COMDAT of X's name that
+    # jumps to the body, which the synthesized member defines under a
+    # private name, beside the anchor); the first definer keeps its copy
+    # or (all) is a stub too; another library's copy, before or none.
+    # main loads p or q first; each member read again.
+    B = b"__turbolib$body$probe_X"
+
+    def stub(stamp, own, anchored=True):
+        o = probes_obj(stamp)
+        if anchored:
+            o.undefined(A)
+        n = o.section(b".text$mn", CODE, b"\xE9\0\0\0\0" + b"\xCC" * 11, selection=ANY,
+                      relocations=[(1, B, REL32)])
+        o.symbol(X, 0, n, EXTERNAL, 0x20)
+        t = o.section(b".text", CODE, b"\xE8\0\0\0\0\x31\xC0\xC3", relocations=[(1, X, REL32)])
+        o.symbol(own, 0, t, EXTERNAL, 0x20)
+        return o
+
+    def body(stamp):
+        o = probes_obj(stamp)
+        n = o.section(b".text$mn", CODE, b"\x8D\x04\x09\x83\xC0\x07\xC3" + b"\xCC" * 9,
+                      selection=ANY)
+        o.symbol(B, 0, n, EXTERNAL, 0x20)
+        o.absolute(A, 0)
+        return o
+    if kind == "code":
+        for p_is in ("copy", "stub"):
+            for other in ("none", "before"):
+                for first in ("p", "q"):
+                    refs = [P, Q] if first == "p" else [Q, P]
+                    m_36 = main_obj(refs + [R_, K, O] + FILLER, [])
+                    for bumped in ("p", "q", "s"):
+                        def state36(b, p_is=p_is, other=other, m_36=m_36):
+                            pm = mem(10 + (b == "p"), strong=[X], own=P, uses=[X]) \
+                                if p_is == "copy" else stub(10 + (b == "p"), P)
+                            lib = [("p.obj", pm), ("q.obj", stub(20 + (b == "q"), Q)),
+                                   ("r.obj", stub(50, R_)), k_alone,
+                                   ("s.obj", body(40 + (b == "s")))]
+                            o = [("o.obj", mem(70, strong=[X] if other != "none" else [],
+                                               own=O, uses=[X] if other != "none" else []))]
+                            libs = {"o.lib": o, "l.lib": lib} if other == "before" else \
+                                {"l.lib": lib, "o.lib": o}
+                            return {"libs": libs, "main": m_36}
+                        out[f"option 1: p {p_is}, other library {other}, main loads {first} "
+                            f"first, {bumped} read again"] = (state36(None), state36(bumped))
+    # 37. Option 2: the givers keep a one-byte copy of X, selection
+    # largest; the synthesized member a whole one, largest; the first
+    # definer's copy any (the compiler's) or largest (rewritten); another
+    # library's copy (any) or none. Is it accepted, and incremental?
+    LARGE = 6
+
+    def small(stamp, own, anchored=True):
+        o = probes_obj(stamp)
+        if anchored:
+            o.undefined(A)
+        characteristics, data, type_ = KINDS["code" if kind == "code" else "data"]
+        n = o.section(b".text$mn" if kind == "code" else b".data", characteristics, b"\xC3",
+                      selection=LARGE)
+        o.symbol(X, 0, n, EXTERNAL, type_)
+        t = o.section(b".text", CODE, b"\x48\x8D\x05\0\0\0\0\x31\xC0\xC3",
+                      relocations=[(3, X, REL32)])
+        o.symbol(own, 0, t, EXTERNAL, 0x20)
+        return o
+    if kind in ("code", "data"):
+        for p_sel in ("any", "largest"):
+            for other in ("none", "after"):
+                m_37 = main_obj([P, Q, R_, K, O] + FILLER, [])
+                for bumped in ("q", "s"):
+                    def state37(b, p_sel=p_sel, other=other):
+                        pm = mem(10, strong=[X], own=P, uses=[X],
+                                 selection=ANY if p_sel == "any" else LARGE)
+                        sm = mem(40 + (b == "s"), strong=[X], absolutes=[(A, 0)],
+                                 selection=LARGE)
+                        lib = [("p.obj", pm), ("q.obj", small(20 + (b == "q"), Q)),
+                               ("r.obj", small(50, R_)), k_alone, ("s.obj", sm)]
+                        o = [("o.obj", mem(70, strong=[X] if other != "none" else [], own=O,
+                                           uses=[X] if other != "none" else []))]
+                        return {"libs": {"l.lib": lib, "o.lib": o}, "main": m_37}
+                    out[f"option 2: p {p_sel}, other library {other}, {bumped} read again"] = (
+                        state37(None), state37(bumped))
     return out
+
+
+def probes_obj(stamp):
+    return Obj(stamp)
 
 
 def main():
@@ -722,17 +1141,20 @@ def main():
     ap.add_argument("--kinds", nargs="+", default=list(KINDS))
     ap.add_argument("--json")
     ap.add_argument("--bigobj", action="store_true")
+    ap.add_argument("--index", choices=["lib.exe", "preserve"], default="lib.exe",
+                    help="the libraries' index: lib.exe's, or turbolib's under pull=preserve")
     a = ap.parse_args()
-    global BIGOBJ
+    global BIGOBJ, INDEX
     BIGOBJ = a.bigobj
+    INDEX = a.index
     env = fixture.vs_env(fixture.vs_path(), "amd64")
     rows = []
     for kind in a.kinds:
         for name, (before, after) in probes(kind).items():
             if a.only and not any(o in name for o in a.only):
                 continue
-            row = run_probe(name.replace(" ", "-").replace(",", "").replace("(", "")
-                            .replace(")", ""), kind, before, after, env)
+            directory = "".join(c if c.isalnum() else "-" for c in name)
+            row = run_probe(directory, kind, before, after, env)
             row["probe"] = name
             rows.append(row)
             print(f"{kind:6} {row['result']:12} {name}: {row['why'][:2]}", flush=True)

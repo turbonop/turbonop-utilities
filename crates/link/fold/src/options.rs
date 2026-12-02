@@ -81,7 +81,7 @@ pub enum Locals {
 
 /// How to fold, for every format: what each engine reads of it.
 ///
-/// - COFF ([`crate::coff::rewrite`]): all but `salt` and `debug_types`.
+/// - COFF ([`crate::coff::rewrite`]): all but `debug_types`.
 /// - ELF ([`crate::elf`]) and Mach-O ([`crate::macho`]): `pull`, and Mach-O
 ///   `salt` and `debug_types`. They fold identical copies whatever `fold`
 ///   says, keep units that reach locals whatever `locals` says (turbolib
@@ -112,7 +112,9 @@ pub struct Options<'a> {
     /// the member of a subset of its set. `None`: one member for each set.
     pub max_members: Option<MaxMembers>,
     /// What tells this library's anchors from another's (its file name):
-    /// part of each anchor's name (Mach-O's).
+    /// part of each anchor's name (Mach-O's), and of the names of the
+    /// members turbolib makes and their anchors (COFF's: without it, the
+    /// members' names stand in).
     pub salt: &'a [u8],
     /// How a synthesized member describes the classes its moved code names
     /// (`--debug-types`, Mach-O's).

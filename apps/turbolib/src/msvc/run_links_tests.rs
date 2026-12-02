@@ -12,9 +12,11 @@ const FOLD: &str = "--fold=identical --precomp=library";
 #[test]
 fn every_verify_mode_writes_the_same_library() {
     let dir = loose_dir("verify-modes");
-    let o = lib_in(&dir, "default.lib", FOLD);
+    // (One file name throughout: the names of the members turbolib makes
+    // come from the library's.)
+    let o = lib_in(&dir, "x.lib", FOLD);
     assert_eq!(o.exit, 0, "{o:?}");
-    let default = std::fs::read(dir.join("default.lib")).unwrap();
+    let default = std::fs::read(dir.join("x.lib")).unwrap();
     for mode in [
         "--verify",
         "--verify=on",
@@ -38,7 +40,7 @@ fn every_verify_mode_writes_the_same_library() {
             "/Brepro",
             "/TURBOLIB:verify=links",
             "/TURBOLIB:stats",
-            "/OUT:cl.lib",
+            "/OUT:x.lib",
             "a.obj",
             "b.obj",
             "c.obj",
@@ -47,7 +49,7 @@ fn every_verify_mode_writes_the_same_library() {
     );
     assert_eq!(o.exit, 0, "{o:?}");
     assert!(o.stdout.contains("turbolib: self-check "), "{o:?}");
-    assert_eq!(std::fs::read(dir.join("cl.lib")).unwrap(), default);
+    assert_eq!(std::fs::read(dir.join("x.lib")).unwrap(), default);
     // verify=off runs no check.
     let o = lib_in(&dir, "off.lib", &format!("{FOLD} --verify=off --stats"));
     assert_eq!(o.exit, 0, "{o:?}");

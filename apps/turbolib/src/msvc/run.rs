@@ -680,8 +680,12 @@ fn build(
         .collect();
     let pch_datas: Vec<&[u8]> = pch_files.iter().map(|f| f.data).collect();
     let mut fell_back: Option<String> = None;
+    // What tells this library from another, for the names of the members
+    // turbolib makes: its file name, which an edit of a member (or a
+    // member added or removed) leaves as it was.
+    let salt = library_salt(&output_path(opts, &read));
     let folded = if folding {
-        match crate::guard::catch(|| fold(&members, settings, &pch_files)) {
+        match crate::guard::catch(|| fold(&members, settings, &pch_files, &salt)) {
             Ok(f) => Some(f),
             Err(why) => {
                 fell_back = Some(why);
@@ -1152,6 +1156,7 @@ fn fold<'d>(
     members: &'d [Placed<'_>],
     settings: &'d Settings,
     pch_files: &'d [turbonop_fold::PchFile<'d>],
+    salt: &'d [u8],
 ) -> rewrite::Output<'d> {
     if settings.inject == Some(Inject::Panic) {
         // On worker threads, as a panic in folding would be.
@@ -1201,6 +1206,7 @@ fn fold<'d>(
                 Precomp::None => rewrite::Precomp::None,
             },
             pch_files,
+            salt,
             sections: settings.sections(),
             unknown_sections: settings.stats || settings.diagnose,
             ..turbonop_fold::Options::DEFAULT
@@ -1907,6 +1913,14 @@ fn file_time(path: &Path) -> (u64, bool) {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
     (mtime, meta.permissions().readonly())
+}
+
+/// A library's file name (of `path`), in lower case (Windows names
+/// ignore case): what the names of the members turbolib makes in it are
+/// made from (see `turbonop_fold::Options::salt`).
+fn library_salt(path: &str) -> Vec<u8> {
+    let base = path.rfind(['\\', '/']).map_or(0, |i| i + 1);
+    path[base..].to_ascii_lowercase().into_bytes()
 }
 
 /// `/OUT`, or the first input's name with `.lib` for its extension (as

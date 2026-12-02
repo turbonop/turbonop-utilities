@@ -1386,7 +1386,12 @@ fn pch_objects_outside_the_library() {
     assert!(!cfg!(windows) || pch.contains(':'));
     let lib = |flavor: Flavor, out: &str, extra: &[String], env: &Env| -> Vec<u8> {
         // (/Brepro: the members' dates would differ between runs; llvm-lib
-        // writes none.)
+        // writes none. Each into a directory of its own under one file
+        // name: the names of the members turbolib makes come from the
+        // library's.)
+        let out = out.strip_suffix(".lib").unwrap_or(out);
+        std::fs::create_dir_all(dir.join(out)).unwrap();
+        let out = format!("{out}{}same.lib", std::path::MAIN_SEPARATOR);
         let mut a = w(&["/nologo", &format!("/OUT:{out}"), "/TURBOLIB:compact"]);
         if flavor == Flavor::Lib {
             a.push("/Brepro".into());

@@ -238,3 +238,35 @@ fn giver_stamps() {
     );
     assert_ne!(s, giver_stamp(&a, &[1, 2], &refs, true));
 }
+
+/// With the library's file name (`salt`, as the `lib` personality gives
+/// it), a member added keeps the names of the members turbolib makes; and
+/// another file name gives other names.
+#[test]
+fn a_member_added_keeps_the_names() {
+    let three = library(["msvc-a.obj", "msvc-b.obj", "msvc-c.obj"]);
+    let mut four = three.clone();
+    four.push(fixture("msvc-d.obj"));
+    let names4 = ["a.obj", "b.obj", "c.obj", "d.obj"];
+    let with = |salt: &'static [u8]| Options {
+        salt,
+        ..FOLD_LIBRARY
+    };
+    let x = run(&NAMES, &three, with(b"x.lib"));
+    let y = run(&names4, &four, with(b"x.lib"));
+    let z = run(&NAMES, &three, with(b"y.lib"));
+    let types = |o: &Output<'_>| -> Vec<String> {
+        synthesized(o)
+            .into_iter()
+            .filter(|n| n.starts_with("turbolib-types-"))
+            .collect()
+    };
+    assert_eq!(types(&x).len(), 1);
+    assert_eq!(types(&x), types(&y), "a member added: the same name");
+    assert_ne!(types(&x), types(&z), "another library: another name");
+    // Without a file name, the members' names stand in: a member added
+    // renames it.
+    let u = run(&NAMES, &three, FOLD_LIBRARY);
+    let v = run(&names4, &four, FOLD_LIBRARY);
+    assert_ne!(types(&u), types(&v));
+}

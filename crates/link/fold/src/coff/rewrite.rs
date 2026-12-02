@@ -959,7 +959,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     };
     let needs = Needs::of(&options);
     let mode = needs.mode;
-    let identity = library_identity(inputs);
+    let identity = library_identity(inputs, options.salt);
     // Largest first, a member a thread: one member can be a hundred
     // times another, and the largest, met last, held the others idle.
     let mut parsed: Vec<Parsed<'a>> = turbonop_par::map_costed(
@@ -2128,15 +2128,21 @@ fn set_stamp(bytes: &mut [u8], stamp: u32) {
 }
 
 /// A library's identity, for the names of the members turbolib makes in
-/// it ([`anchor_name`], the precompiled-types member's): its members'
-/// names, in order. An edit of a member's source leaves it as it was, so
-/// the names stay the same from one build to the next (which incremental
-/// links need: see the plan's "Incremental linking"), and two libraries
-/// differ in it unless their members have the same names in the same
-/// order.
-fn library_identity(inputs: &[Input<'_>]) -> u128 {
+/// it ([`anchor_name`], the precompiled-types member's): its file name
+/// (`salt`), or without one, its members' names in order. An edit of a
+/// member's source leaves it as it was (and a member added or removed
+/// leaves the file name as it was), so the names stay the same from one
+/// build to the next, which incremental links need (see the plan's
+/// "Incremental linking"); and two libraries linked together differ in
+/// it.
+fn library_identity(inputs: &[Input<'_>], salt: &[u8]) -> u128 {
     let mut h = H128::new();
     h.u64(0x004C_4942_5241_5259); // "LIBRARY"
+    if !salt.is_empty() {
+        h.u64(1);
+        h.bytes(salt);
+        return h.finish();
+    }
     h.u64(inputs.len() as u64);
     for i in inputs {
         h.bytes(i.name);

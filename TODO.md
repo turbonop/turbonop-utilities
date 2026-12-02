@@ -1815,18 +1815,51 @@ compaction is opt-in, with `compact` (the plan's "Settings").
 - **Smaller ELF and Mach-O libraries beyond folding** (measured in the
   plan's "What else could make ELF and Mach-O libraries smaller"; tools in
   `tools/turbolib/unix-size`). In order:
-  1. **Compressed `.debug_*` in members** (`SHF_COMPRESSED`, zstd by
+  1. **Fold members with compressed debug sections** (`-gz`,
+     `-gz=zstd`). Today `fold::dwarf` refuses them ("compressed debug
+     sections", `dwarf.rs`) and `verify`'s DWARF check skips them, so a
+     build that already compresses gets no folding at all. Decompress
+     (`turbonop-debuginfo`'s `decompress.rs`), fold, and write the
+     synthesized members' and givers' debug sections compressed with the
+     input's codec. About half an agent-day.
+  2. **Recommend `-gz=zstd` in the guide** (clang 16+, gcc 13+ built
+     with zstd): it gives item 3's saving at compile time.
+  3. **Compressed `.debug_*` in members** (`SHF_COMPRESSED`, zstd by
      default, zlib as an option): 42.4% of the gcc corpus, 31.9% of
      clang's. GNU ld, gold, lld, mold, gdb, and binutils accept it, and
-     links give byte-identical images. Rewrite members as parts and
-     compress on every core. About 1 agent-day.
-  2. **Opt-in CREL** for lld and mold: another 21.6% and 16.6%. Never by
+     links give byte-identical images. Only for builds that can't pass
+     `-gz` (prebuilt third-party libraries), so low priority. Rewrite
+     members as parts and compress on every core. About 1 agent-day.
+  4. **Opt-in CREL** for lld and mold: another 21.6% and 16.6%. Never by
      default: GNU ld refuses it, and gold links a crashing program
-     silently. Warn loudly.
-  3. **One tail-merged `.strtab` for GNU `as` objects** (section names
+     silently. Warn loudly. Clang writes it itself
+     (`-Wa,--crel,--allow-experimental-crel`), so this too is only for
+     builds that can't change their flags.
+  5. **One tail-merged `.strtab` for GNU `as` objects** (section names
      in it): 2.6% of gcc's.
-  4. **ELF givers' leftover DWARF pruned** (7.5's prune for ELF): about
+  6. **ELF givers' leftover DWARF pruned** (7.5's prune for ELF): about
      1.5% more than folding.
+  7. **Duplicate DWARF type definitions removed across members** (a
+     DWARF rewriter): ceiling 31.8% of gcc's subset, 5.5% of clang's;
+     about 6.8% and 1% left after compression and CREL. Hard: types are
+     DIEs inside each unit, so removing one re-encodes the unit (offsets,
+     lengths, `.debug_str_offsets`, location and range lists,
+     `.debug_names`, relocations); pointing into another member needs
+     `DW_FORM_ref_addr` with a relocation, which compilers rarely write;
+     the shared member needs a pull symbol (as the PCH symbol); ELF
+     linkers don't merge types, so every consumer sees what we write; and
+     it needs a DWARF equivalence check first (DWARF 4 and 5, split
+     DWARF, gcc and clang).
+  8. **Mach-O synthesized members' DWARF cut to the minimum**: about 1%
+     of the arm64 corpus while staying correct for dsymutil (ceiling
+     2.3%).
+  9. **`--pull=preserve`'s side-effects rule dropped for ELF and Mach-O**,
+     as it was for COFF (2026-11-30), if the alias technique (or an
+     equivalent that keeps the index) carries over to their linkers.
+  - Measured and left alone: Mach-O `__compact_unwind` (2.2%; only
+    folding removes any); section headers, `.group`s, and the archive
+    index (inherent to `-ffunction-sections` and COMDATs); CIEs, notes,
+    and padding (under 0.1%).
   - Not worth building:
     - type units (a net loss even fully folded);
     - a cross-member `.debug_str`;

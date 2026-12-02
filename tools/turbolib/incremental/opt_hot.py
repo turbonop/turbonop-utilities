@@ -54,6 +54,13 @@ def show(label, side, what, d):
     rc, wall, phases, changed, full = timing.relink(d)
     print(f"{label} {side} {what}: {rc} {wall:.2f} s, changed {changed}, full {full[:1]}",
           flush=True)
+    # link.exe's /TIME+ phases of each relink (the first edit, where the
+    # members read again drop their commons, and the edits after it).
+    if what != "first link":
+        for name, _ in phases:
+            if any(k in name for k in ("Pass1", "Pass2", "IncrPass", "Total", "DelExt",
+                                       "IncrBuildImage", "Final")):
+                print(f"      {name}", flush=True)
     return rc
 
 

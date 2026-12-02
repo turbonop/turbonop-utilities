@@ -207,3 +207,15 @@ which `hexcavator licenses` prints; a test keeps it current.
   contains none of SizeBench's code. The descriptions of COFF groups in
   `crates/analysis/size/src/describe.rs` began from SizeBench's (corrected
   and extended): `crates/analysis/size/LICENSE-SIZEBENCH`.
+
+## windows-rs
+
+- Source: <https://github.com/microsoft/windows-rs>
+- License: MIT, Copyright (c) Microsoft Corporation
+  ([`testdata/turbolib/winrt/LICENSE-windows-rs`](testdata/turbolib/winrt/LICENSE-windows-rs))
+- Test data: `testdata/turbolib/winrt/winrt.lib` holds objects compiled
+  from its C++/WinRT interop tests (`crates/tests/interop`: two fixtures'
+  `client.cpp`, the harness's `main.cpp` and `check.h`) and the headers
+  its `cppwinrt` generated for them. `tools/turbolib/winrt/run.py` builds
+  them from a separate checkout; none of windows-rs's sources are in this
+  repository.

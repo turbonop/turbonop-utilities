@@ -1353,6 +1353,25 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   - `report=odr`, `extract-whole`, `diagnose`: accepted and ignored;
   - `debug-types` is Mach-O's only (ignored for COFF and ELF);
   - `compact` is `fold=identical` with the size guard on (no `precomp`).
+  - COFF objects aren't folded there (one warning line, `strict` an
+    error; since 2026-12-01, silent before): the COFF engine runs in the
+    `lib` personality only. Wiring it into the `ar` personalities (with
+    the `llvm-ar` COFF dialect's writer and index, `precomp`, the budget,
+    and the self-check) would let `llvm-ar --compact` compact Rust
+    `.rlib`s; today `turbolib lib /TURBOLIB:compact` does, and writes the
+    same plain archive (turbolib.md's "Rust's `.rlib` archives").
+- **Rust `.rlib`s** (turbolib.md's "Rust's `.rlib` archives",
+  2026-12-01: windows-rs). Open:
+  - `compact` saves 5.8% on Debug rlibs, all of it shared types: Rust's
+    objects have almost no COMDATs (198 units in 67 rlibs, none folded).
+    What else repeats across codegen units (local copies of inlined
+    generics, their `.debug$S`) is unmeasured;
+  - LTO builds' rlibs hold LLVM bitcode, passed through (nothing saved);
+  - the windows-rs build here is 16 packages; the whole workspace, and
+    rustc's `staticlib` and `-C prefer-dynamic` paths over compacted
+    rlibs, weren't tried;
+  - a check in CI that the `lib` personality writes an rlib rustc made
+    back byte for byte (the defaults test has no rustc archive).
 - **Sections of your own (`sections=`, the plan's "Sections of your
   own").** Done 2026-11-30: `data` and `initializers` by name or prefix,
   in every personality, the self-check, `turbolib verify`, and `turbolib

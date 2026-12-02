@@ -4026,6 +4026,80 @@ lib.exe's does: the same original members in the same order, the same
 names left to the default libraries, turbolib's PCH symbol and anchors
 defined.
 
+## Rust's `.rlib` archives (2026-12-01)
+
+Issue #151 (turbolink not resolving a `compact` library's
+`__@@_PchSym_turbolib_<hash>`, fixed by #152) was found "testing
+windows-rs", which cargo builds without `lib.exe`; one likely path was
+`.rlib`s archived again with `compact` and linked with turbolink (and
+another, its C++ interop fixtures, is the section above). So:
+microsoft/windows-rs (`dba7bd6d`) built for `x86_64-pc-windows-msvc`
+with rustc 1.100.0 (8 samples, 8 test packages: 136 test programs, 385
+tests), its `.rlib`s archived again with turbolib, and the programs
+linked with them.
+
+**What rustc writes.** An `.rlib` is an archive in LLVM's COFF dialect
+(the target's `archive_format: "coff"`), written by the
+`ar_archive_writer` crate (a port of LLVM's `ArchiveWriter`),
+deterministically: the two linker members and `//`, then `lib.rmeta` (a
+COFF object of one `.rmeta` section, which rustc reads by name),
+`lib.rmeta-link`, the codegen units' objects (`*.rcgu.o`), and for
+`raw-dylib` imports, short import objects named after their DLL
+(`kernel32.dll`, several members of one name). Release rlibs built for
+LTO hold LLVM bitcode instead of objects.
+
+**Archived again plainly: byte for byte, as `lib.exe` and `llvm-ar`
+do.** Of 171 rlibs (67 Debug, 67 Debug built with another linker, 16
+Release with thin LTO, and the toolchain's 21 `std` rlibs), the `lib`
+personality (`turbolib lib /Brepro /OUT:x.rlib x.rlib`) and the
+`llvm-ar` personality (`llvm-ar --format=coff qcsDL`) wrote every one
+back byte for byte, and so did the real `lib.exe` 14.52 (`/Brepro`) and
+`llvm-ar` (LLVM 24): rustc's archives are those tools' archives. The
+`llvm-lib` personality writes what the real `llvm-lib` writes (134 of
+134 Debug rlibs compared), which is another archive: the members of an
+archive it is given, in reverse order (`lib.rmeta` last).
+
+**rustc and both linkers take turbolib's rlibs.** With the rlibs in
+cargo's target directory replaced (dates kept, so cargo rebuilt none of
+them) and the top packages rebuilt, rustc read their `lib.rmeta`, and
+every program built, linked, and passed its tests, `compact` and the
+`llvm-lib` order alike: with link.exe, with turbolink, and (the Release
+build, thin LTO) with rustc's LTO reading the reordered bitcode rlibs.
+Relinking 20 of the programs (rustc's own link lines, `-C save-temps`,
+every variant's rlibs at one path) with link.exe and turbolink:
+`compare-images` finds each program linked from `compact` or `llvm-lib`
+rlibs equivalent to the one from rustc's (one sample's link.exe
+difference is the temporary file name of its manifest, the same between
+two links of rustc's own rlibs). Member order, alignment, the index, and
+`lib.rmeta`: nothing broke.
+
+**#151 reproduces this way.** turbolink before #152 (`6692e666^`) fails
+programs linked with `compact` rlibs: 20 of 20 relinks, and the cargo
+build stops at its first links, `LNK2001` for the libraries'
+`__@@_PchSym_turbolib_<hash>`; with rustc's or `llvm-lib`'s rlibs it
+links them all. turbolink with #152 links them all and the tests pass.
+That this was the reporter's path is likely, not proved: the issue's repro is
+C++.
+
+**What `compact` saves on rlibs: shared types only.** The 67 Debug
+rlibs, 497.6 MB, are 468.5 MB compacted (5.8%; `windows` 272.8 to 257.8
+MB, 5.5%; `toml` 19.7%, `regex-automata` 15.8%). It is all `precomp`:
+Rust's objects hold almost no COMDATs (198 units of folding in 67
+rlibs, none folded), and 56 rlibs got a precompiled-types member (their
+sharing members' `.debug$T` 54.3 MiB to 16.2 MiB); the size guard kept
+two as they were. Proc-macro dependencies (no debug information), the
+`std` rlibs (0.05%), and LTO's bitcode rlibs (nothing readable) save
+nothing. `turbolib verify` passes all 67. With `/Brepro`, a synthesized
+member's date is `-1`, as `lib.exe /Brepro` writes, which `llvm-ar tv`
+can't print (it lists the names).
+
+**Fixed: `--compact` in the `ar` personalities was silent on COFF.**
+`turbolib llvm-ar --compact --format=coff` (the natural way to archive an
+rlib again) folds ELF and Mach-O only, and wrote COFF archives unfolded
+without a word. It now says so in one line (the archive is written
+unfolded, as when folding fails; `strict` makes it an error), naming the
+`lib` personality, which folds them (`unix::tests::compact_coff_objects_are_said_unfolded`).
+
 ## Decisions
 
 | | Decision |

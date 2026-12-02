@@ -1196,6 +1196,7 @@ fn fold<'d>(
             odr: settings.report_odr,
             min_saving: settings.min_saving,
             max_members: settings.max_members,
+            partial_folds: settings.partial_folds,
             precomp: match settings.precomp {
                 Precomp::Library => rewrite::Precomp::Library { min: 2 },
                 Precomp::Clustered(max) => rewrite::Precomp::Clustered {

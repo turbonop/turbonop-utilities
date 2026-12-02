@@ -242,6 +242,7 @@ pub(super) fn choose(
     max: MaxMembers,
     members: usize,
     min_saving: i64,
+    partial_folds: bool,
 ) -> (Vec<Synth>, Vec<Pending>, Vec<Pending>, Stats) {
     let limit = max.limit(members);
     let mut stats = Stats {
@@ -262,7 +263,7 @@ pub(super) fn choose(
     let mut rigid_weight: HashMap<usize, i64> = HashMap::default();
     for (i, p) in pending.iter().enumerate() {
         let members = members_of(p);
-        if flexible(p) {
+        if partial_folds && flexible(p) {
             let key = Key {
                 environment: synths[p.synth].environment,
                 debug: debug::key(&parsed[members[0] as usize]),

@@ -173,6 +173,8 @@ pub struct Settings {
     /// members (`turbonop_fold::coff::rewrite::budget`); `None` (one for each
     /// set of members) unless named or `compact` implies it.
     pub max_members: Option<turbonop_fold::coff::rewrite::budget::MaxMembers>,
+    /// `partial-folds=on|off` (COFF's; `turbonop_fold::Options::partial_folds`).
+    pub partial_folds: bool,
     /// Check the folded library (`turbonop_verify`) before it is put in
     /// place, and write the unfolded one if the check fails.
     pub verify: Verify,
@@ -258,6 +260,7 @@ impl Default for Settings {
             report_odr: false,
             min_saving: turbonop_fold::MIN_SAVING,
             max_members: None,
+            partial_folds: true,
             verify: Verify::Full,
             strict: false,
             size_guard: None,
@@ -329,6 +332,8 @@ impl Settings {
                 self.max_members =
                     Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(rule));
             }
+            ("partial-folds", Some("on")) => self.partial_folds = true,
+            ("partial-folds", Some("off")) => self.partial_folds = false,
             ("verify", None | Some("on" | "full")) => self.verify = Verify::Full,
             ("verify", Some("links")) => self.verify = Verify::Links,
             ("verify", Some("off")) => self.verify = Verify::Off,

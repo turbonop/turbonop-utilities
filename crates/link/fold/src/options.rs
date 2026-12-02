@@ -133,6 +133,16 @@ pub struct Options<'a> {
     /// rule, and not declared), how many members and bytes it keeps
     /// (`--stats`; COFF's: [`crate::coff::rewrite::Report::unknown_sections`]).
     pub unknown_sections: bool,
+    /// A group of copies may fold for some of its members only (COFF's):
+    /// into the synthesized member of a subset of the members holding it,
+    /// under the budget ([`crate::coff::rewrite::budget`]), or for the
+    /// copies that can move while one that can't stays. Off, a group folds
+    /// for every member holding it or not at all, so that no member keeps a
+    /// copy of a name another member of the library gave up (link.exe's
+    /// incremental links can't read again a member with an alias of a name
+    /// another member of its library defines: "multiple definitions
+    /// found"; see the plan's "Incremental linking").
+    pub partial_folds: bool,
 }
 
 /// The default [`Options::min_saving`]: one PDB block.
@@ -154,6 +164,7 @@ impl Options<'_> {
         pch_files: &[],
         sections: Sections::NONE,
         unknown_sections: false,
+        partial_folds: true,
     };
 }
 

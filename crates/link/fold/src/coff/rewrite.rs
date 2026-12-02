@@ -1166,8 +1166,15 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         && options.fold != Fold::None
     {
         let min = i64::try_from(options.min_saving).unwrap_or(i64::MAX);
-        let (s, p, unfolded, stats) =
-            budget::choose(&parsed, synths, pending, max, inputs.len(), min);
+        let (s, p, unfolded, stats) = budget::choose(
+            &parsed,
+            synths,
+            pending,
+            max,
+            inputs.len(),
+            min,
+            options.partial_folds,
+        );
         synths = s;
         pending = p;
         let unit = |(m, u): (usize, usize)| &parsed[m].facts.units[u];
@@ -1608,6 +1615,18 @@ impl<'a> Decider<'_, '_, 'a> {
             if let Some(w) = self.unit(x).unfoldable {
                 *self.report.not_folded.entry(w).or_default() += 1;
             }
+        }
+        if !self.options.partial_folds && movable.len() < c.len() {
+            // A copy that can't move would stay beside the others' aliases.
+            for &x in &movable {
+                let _ = x;
+                *self
+                    .report
+                    .not_folded
+                    .entry(Unfoldable::CopyUnfoldable)
+                    .or_default() += 1;
+            }
+            return;
         }
         if movable.len() < 2 {
             if movable.len() == 1 {

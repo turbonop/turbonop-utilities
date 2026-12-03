@@ -70,10 +70,10 @@ STEPS = [
     ("nothing changed", {"a": 1, "b": 2, "c": 3}, 2, (3, 0, 0)),
     ("b edited", {"a": 1, "b": 20, "c": 3}, 2, (2, 1, 0)),
     ("b edited again", {"a": 1, "b": 21, "c": 3}, 2, (2, 1, 0)),
-    # (Every member that gave the synthesized member copies changed: it is
-    # made again, under its name; at the header edit a copy it holds
-    # changed, so the givers keep their own and it keeps the rest.)
-    ("a and c edited", {"a": 10, "b": 21, "c": 30}, 2, (1, 1, 0)),
+    # (Every member that gave the synthesized member copies changed: they
+    # are written unfolded, and it stays where it is, with the copies still
+    # the same: all at "a and c edited", all but twice() at the header edit.)
+    ("a and c edited", {"a": 10, "b": 21, "c": 30}, 2, (1, 3, 0)),
     ("a header edit: every unit recompiled", {"a": 10, "b": 21, "c": 30}, 3, (0, 3, 0)),
     ("d added", {"a": 10, "b": 21, "c": 30, "d": 4}, 3, (3, 4, 0)),
     ("c removed", {"a": 10, "b": 21, "d": 4}, 3, (3, 3, 1)),

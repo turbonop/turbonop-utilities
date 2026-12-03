@@ -252,13 +252,12 @@ fn a_changed_member_is_written_unfolded() {
 }
 
 /// Every member that refers to a synthesized member changed, its copies
-/// still the same: they give them up again, and the synthesized member is
-/// made again from them, under its name (`refold`): not left out
-/// (link.exe's incremental relink of an image it went into fails when it
-/// went away) nor left as it was (its stale copies would stay in the
-/// image), and not folded afresh (a full link).
+/// still the same: they are written unfolded (their own copies), and it
+/// stays as it is, where it is (`refold`): not left out (link.exe's
+/// incremental relink of an image it went into fails when it went away),
+/// and not folded afresh (a full link).
 #[test]
-fn a_synthesized_member_whose_givers_all_changed_alike_is_made_again() {
+fn a_synthesized_member_whose_givers_all_changed_alike_stays() {
     let datas = datas();
     let first = fold(&datas, &NAMES, None, 100);
     let previous = written(&first);
@@ -266,29 +265,23 @@ fn a_synthesized_member_whose_givers_all_changed_alike_is_made_again() {
     for d in &mut edited {
         d[4] ^= 1;
     }
-    let made = |out: &Output<'_>| -> Vec<Vec<u8>> {
+    let made = |out: &Output<'_>| -> Vec<(Vec<u8>, Vec<u8>)> {
         out.members
             .iter()
             .filter(|m| m.synthesized && !m.name.starts_with(STATE_PREFIX))
-            .map(|m| m.name.to_vec())
+            .map(|m| (m.name.to_vec(), m.file().to_vec()))
             .collect()
     };
     let second = fold(&edited, &NAMES, Some(&previous), 100);
     let r = incremental(&second);
-    assert_eq!(r.fresh, None, "{r:?}");
+    assert_eq!((r.fresh, r.hot_new), (None, 3), "{r:?}");
     assert!(r.refolded > 0, "{r:?}");
-    assert_eq!(made(&second), made(&first), "the same names, in place");
-    // Folded again from it, nothing changed: every member kept.
+    assert_eq!(made(&second), made(&first), "as they were, in place");
+    // Folded again from it, nothing changed: the same library.
     let again = written(&second);
     let third = fold(&edited, &NAMES, Some(&again), 100);
-    let r = incremental(&third);
-    assert_eq!((r.fresh, r.reused, r.refolded), (None, 3, 0), "{r:?}");
+    assert_eq!(incremental(&third).fresh, None);
     assert_eq!(files(&third), files(&second));
-    // One giver changed: the others still refer to it; nothing made again.
-    let mut one = datas.clone();
-    one[0][4] ^= 1;
-    let fourth = fold(&one, &NAMES, Some(&previous), 100);
-    assert_eq!(incremental(&fourth).refolded, 0);
 }
 
 /// A member added is written unfolded; one removed is left out.
@@ -527,42 +520,4 @@ fn refold_folds_afresh() {
     let again = written(&r);
     let r = fold(&datas, &NAMES, Some(&again), 100);
     assert_eq!(incremental(&r).fresh, None);
-}
-
-/// A giver made again (`refold`) has the stamp the fresh fold gave it when
-/// what it is, written, is the same (its moved copies and its stamp in the
-/// input aside): link.exe then doesn't read it again, and the synthesized
-/// member read again alone relinks incrementally (read again with its
-/// givers, a full link: "previously initialized and is now common").
-#[test]
-fn a_giver_made_again_keeps_its_stamp() {
-    let datas = datas();
-    let first = fold(&datas, &NAMES, None, 100);
-    let previous = written(&first);
-    let mut edited = datas.clone();
-    for d in &mut edited {
-        d[4] ^= 1;
-    }
-    let second = fold(&edited, &NAMES, Some(&previous), 100);
-    assert!(incremental(&second).refolded > 0);
-    let stamp = |out: &Output<'_>, name: &str| -> u32 {
-        let m = out
-            .members
-            .iter()
-            .find(|m| &*m.name == name.as_bytes())
-            .unwrap();
-        let f = m.file();
-        u32::from_le_bytes(f[4..8].try_into().unwrap())
-    };
-    // (The givers: the members the first fold rewrote.)
-    let mut givers = 0;
-    for (k, n) in NAMES.iter().enumerate() {
-        let m = first.members.iter().find(|m| &*m.name == n.as_bytes()).unwrap();
-        if m.file() == datas[k] {
-            continue;
-        }
-        givers += 1;
-        assert_eq!(stamp(&second, n), stamp(&first, n), "{n}");
-    }
-    assert!(givers > 0);
 }

@@ -107,6 +107,9 @@ pub enum Fresh {
     StaleCopies,
     /// More of the library's members changed than the limit allows.
     ManyChanged,
+    /// A synthesized member no kept member refers to any more: every
+    /// member that gave it copies changed.
+    Unreferenced,
     /// Asked for (`refold`).
     Requested,
 }
@@ -125,6 +128,7 @@ impl Fresh {
             }
             Fresh::Requested => "refold asked for it",
             Fresh::ManyChanged => "more of its members changed than previous-changes allows",
+            Fresh::Unreferenced => "every member that gave a synthesized member its copies changed",
             Fresh::StaleCopies => {
                 "a synthesized member still loaded holds copies that every member giving them up changed"
             }
@@ -143,8 +147,6 @@ pub struct Report {
     pub hot_new: u64,
     pub hot_kept: u64,
     pub removed: u64,
-    /// Synthesized members left out: no member kept refers to them.
-    pub dropped: u64,
     /// The hot members' bytes, and all inputs'.
     pub hot_bytes: u64,
     pub input_bytes: u64,
@@ -433,7 +435,16 @@ pub(super) fn reuse<'a>(
         .map(|(a, d)| (a.as_deref(), d.as_slice()))
         .collect();
     let keep = kept_made(&views, &anchors, &moved)?;
-    report.dropped = keep.iter().filter(|&&k| !k).count() as u64;
+    // A synthesized member no kept member refers to any more (every member
+    // that gave it copies changed): folded afresh rather than left out.
+    // link.exe's incremental relink of an image it went into failed when
+    // it went away (LNK1236, LNK1107: the LLVM replay's run 3, steps 229,
+    // 230 and 235, 11 to 101 of them at once), where a library folded
+    // afresh links in full; left as it was, its stale copies would stay in
+    // the image (an unchanged member isn't read again).
+    if keep.iter().any(|&k| !k) {
+        return Err(Fresh::Unreferenced);
+    }
     let members: Vec<OutputMember<'a>> = inputs
         .iter()
         .enumerate()
@@ -476,13 +487,9 @@ pub(super) fn reuse<'a>(
         .filter(|e| e.kind == Kind::Made)
         .count();
     let mut out = Vec::with_capacity(made_entries.len() + members.len() + 1);
-    out.extend((0..before).filter(|&k| keep[k]).map(made_member));
+    out.extend((0..before).map(made_member));
     out.extend(members);
-    out.extend(
-        (before..made_entries.len())
-            .filter(|&k| keep[k])
-            .map(made_member),
-    );
+    out.extend((before..made_entries.len()).map(made_member));
     let mut output = Output {
         members: out,
         report: super::Report::default(),

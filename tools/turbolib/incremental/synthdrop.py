@@ -8,7 +8,9 @@ member made of their pairs alone loses its givers), the library archived
 again with `previous`, and the program relinked; then the four edited
 again. lib.exe's library alongside: every relink of turbolib's must
 succeed, incrementally where lib.exe's is, and print what lib.exe's
-prints.
+prints. (Those synthesized members' givers all changed: the library is
+folded afresh, `previous`'s `Fresh::Unreferenced`, not the members left
+out, which link.exe's relink failed on at LLVM's scale.)
 
     python synthdrop.py TURBOLIB
 """
@@ -87,9 +89,8 @@ def main():
         said = next((l.strip() for l in out.splitlines() if "turbolib: previous:" in l), "")
         print(f"   {label}: {said[:160]}")
         guard = [l.strip() for l in out.splitlines() if "turbolib: size guard:" in l]
-        if k:
-            fixture.check("folded afresh" not in said and not guard,
-                          f"{label}: folded from the previous library", said + " ".join(guard))
+        fixture.check(not guard, f"{label}: no size guard in place of the folded library",
+                      " ".join(guard))
         got = {}
         for side in "AB":
             r = fixture.run(["link", "/nologo", "/DEBUG", "/INCREMENTAL", "/VERBOSE:INCR",

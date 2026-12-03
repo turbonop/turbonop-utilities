@@ -1681,13 +1681,12 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
             Some(why) => format!("turbolib: previous: folded afresh ({})", why.describe()),
             None => format!(
                 "turbolib: previous: {} members kept, {} written unfolded ({} changed or \
-                 new), {} removed, {} synthesized dropped; \
+                 new), {} removed; \
                  unfolded {:.1}% of the inputs' bytes, giving back {:.1}% of the saving",
                 i.reused,
                 i.hot_new + i.hot_kept,
                 i.hot_new,
                 i.removed,
-                i.dropped,
                 100.0 * i.hot_bytes as f64 / i.input_bytes.max(1) as f64,
                 100.0 * i.given_back as f64 / i.saving.max(1) as f64
             ),

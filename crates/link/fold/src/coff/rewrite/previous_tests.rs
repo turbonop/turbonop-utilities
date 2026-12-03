@@ -215,10 +215,7 @@ fn nothing_changed_keeps_every_member() {
     let previous = written(&first);
     let second = fold(&datas, &NAMES, Some(&previous), 10);
     let r = incremental(&second);
-    assert_eq!(
-        (r.fresh, r.reused, r.hot_new, r.removed, r.dropped),
-        (None, 3, 0, 0, 0)
-    );
+    assert_eq!((r.fresh, r.reused, r.hot_new, r.removed), (None, 3, 0, 0));
     assert_eq!(files(&second), files(&first));
 }
 
@@ -254,10 +251,12 @@ fn a_changed_member_is_written_unfolded() {
     assert_eq!(files(&third), files(&second));
 }
 
-/// Every member that refers to a synthesized member changed: it is left
-/// out (nothing would load it).
+/// Every member that refers to a synthesized member changed: the library
+/// is folded afresh (a full link), not the member left out (link.exe's
+/// incremental relink of an image it went into fails when it went away)
+/// nor left as it was (its stale copies would stay in the image).
 #[test]
-fn a_synthesized_member_no_one_refers_to_is_dropped() {
+fn a_synthesized_member_no_one_refers_to_folds_afresh() {
     let datas = datas();
     let first = fold(&datas, &NAMES, None, 100);
     let previous = written(&first);
@@ -266,10 +265,12 @@ fn a_synthesized_member_no_one_refers_to_is_dropped() {
         d[4] ^= 1;
     }
     let second = fold(&edited, &NAMES, Some(&previous), 100);
-    let r = incremental(&second);
-    assert_eq!((r.fresh, r.hot_new), (None, 3));
-    assert_eq!(r.dropped as usize, synthesized(&first), "{r:?}");
-    assert_eq!(synthesized(&second), 0);
+    assert_eq!(incremental(&second).fresh, Some(Fresh::Unreferenced));
+    // One giver changed: folded from the previous library.
+    let mut one = datas.clone();
+    one[0][4] ^= 1;
+    let third = fold(&one, &NAMES, Some(&previous), 100);
+    assert_eq!(incremental(&third).fresh, None);
 }
 
 /// A member added is written unfolded; one removed is left out.
@@ -466,14 +467,11 @@ fn many_changed_folds_afresh() {
     assert_eq!(incremental(&rewrite(&i, with(50))).fresh, None);
 }
 
-/// At a waste limit of 100%, every member hot (all the saving given back)
-/// still keeps the previous library's decisions: a fresh fold would turn
-/// their own copies back into commons, which link.exe refuses for a member
-/// it reads again ("previously initialized and is now common": the LLVM
-/// replay's steps 161 and 162, run with a 50% limit). Past 99%, folded
-/// afresh.
+/// Every member hot: every synthesized member has lost its givers, so the
+/// library is folded afresh (`Fresh::Unreferenced`) whatever the waste
+/// limit; the waste limit is checked first (`Fresh::Waste` under 100%).
 #[test]
-fn every_member_hot_isnt_waste_at_100() {
+fn every_member_hot_folds_afresh() {
     let datas = datas();
     let first = fold(&datas, &NAMES, None, 100);
     let previous = written(&first);
@@ -482,9 +480,7 @@ fn every_member_hot_isnt_waste_at_100() {
         d[4] ^= 1;
     }
     let r = fold(&edited, &NAMES, Some(&previous), 100);
-    let i = incremental(&r);
-    assert_eq!(i.fresh, None, "{i:?}");
-    assert!(i.saving > 0 && i.given_back == i.saving, "{i:?}");
+    assert_eq!(incremental(&r).fresh, Some(Fresh::Unreferenced));
     let r = fold(&edited, &NAMES, Some(&previous), 99);
     assert_eq!(incremental(&r).fresh, Some(Fresh::Waste));
 }

@@ -2010,13 +2010,22 @@ fn fingerprint(settings: &Settings) -> u128 {
     shaping.verify = Verify::Off;
     shaping.strict = false;
     shaping.report_odr = false;
-    let exe = std::env::current_exe()
-        .ok()
-        .map(|p| {
-            let len = std::fs::metadata(&p).map_or(0, |m| m.len());
-            (len, file_time(&p).0)
-        })
-        .unwrap_or_default();
+    // (An experiment, to be removed: TURBOLIB_DEBUG_FINGERPRINT_EXE stands
+    // for the binary, so that a lab's libraries are folded from by another
+    // build of turbolib.)
+    let exe = match std::env::var("TURBOLIB_DEBUG_FINGERPRINT_EXE") {
+        Ok(v) => (
+            v.len() as u64,
+            v.bytes().fold(0u64, |h, b| h.rotate_left(5) ^ u64::from(b)),
+        ),
+        Err(_) => std::env::current_exe()
+            .ok()
+            .map(|p| {
+                let len = std::fs::metadata(&p).map_or(0, |m| m.len());
+                (len, file_time(&p).0)
+            })
+            .unwrap_or_default(),
+    };
     let half = |part: u64| {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         part.hash(&mut h);

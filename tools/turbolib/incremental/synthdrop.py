@@ -70,12 +70,7 @@ def main():
     steps = [("first build", []), ("four units edited", [0, 1, 2, 3]),
              ("the four edited again", [0, 1, 2, 3]),
              ("seven units edited", [0, 1, 2, 3, 4, 5, 6]),
-             ("the seven edited again", [0, 1, 2, 3, 4, 5, 6]),
-             # (One unit alone, written unfolded: its own copies; then
-             # every unit, as a header edit: the others give again, and it
-             # keeps its own copies of what they give.)
-             ("u7 edited alone", [7]),
-             ("every unit edited", list(range(8)))]
+             ("the seven edited again", [0, 1, 2, 3, 4, 5, 6])]
     objs = [f"u{n}.obj" for n in range(N)]
     for k, (label, edited) in enumerate(steps):
         for n in edited:

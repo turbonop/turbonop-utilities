@@ -582,7 +582,8 @@ struct Objects<'p, 'a> {
 }
 
 impl<'p, 'a> Objects<'p, 'a> {
-    /// The objects kept in `parsed` (tests, and `previous`'s refold).
+    /// The objects kept in `parsed`.
+    #[cfg(test)]
     fn kept(parsed: &'p [Parsed<'a>]) -> Self {
         Objects {
             parsed,
@@ -992,13 +993,6 @@ struct Synth {
     units: Vec<(usize, usize)>,
     /// The locals its units reach, copied (`--locals=copy`).
     copies: Vec<LocalCopy>,
-    /// With no givers (`previous` making an orphan again of its own units):
-    /// the names it refers to that it holds as commons, as it did.
-    commons: Vec<Vec<u8>>,
-    /// At least this many bytes (`previous` making an orphan again where it
-    /// was: link.exe's incremental relink failed on one that shrank), made
-    /// up by a section the linker drops; 0 for no minimum.
-    pad_to: usize,
 }
 
 /// A local a synthesized member holds a copy of: a member's local unit or
@@ -2072,8 +2066,6 @@ impl<'a> Decider<'_, '_, 'a> {
                 givers,
                 units: Vec::new(),
                 copies: Vec::new(),
-                commons: Vec::new(),
-                pad_to: 0,
             });
             synths.len() - 1
         });
@@ -3445,21 +3437,6 @@ fn synthesize<'a>(
     }
     tables::finish(&mut o, &table_fields);
     o.sync_section_definitions();
-    if s.pad_to > 0 {
-        let size = o
-            .write_skeleton(HOLE)
-            .expect("a synthesized member fits its format")
-            .bytes
-            .len();
-        if size < s.pad_to {
-            o.push_section(Section::new(
-                Name::new(b".tlpad".to_vec()),
-                IMAGE_SCN_LNK_INFO | IMAGE_SCN_LNK_REMOVE | IMAGE_SCN_ALIGN_1BYTES,
-                SectionData::Bytes(Cow::Owned(vec![0; s.pad_to - size])),
-            ));
-            o.sync_section_definitions();
-        }
-    }
     o.write_skeleton(HOLE)
         .expect("a synthesized member fits its format")
 }
@@ -3487,9 +3464,6 @@ fn referred_commons(o: &mut Object<'_>, s: &Synth, parsed: &[Parsed<'_>]) {
             None => names,
             Some(e) => e.intersection(&names).copied().collect(),
         });
-    }
-    if every.is_none() && !s.commons.is_empty() {
-        every = Some(s.commons.iter().map(Vec::as_slice).collect());
     }
     let Some(every) = every else { return };
     let mut changed = false;

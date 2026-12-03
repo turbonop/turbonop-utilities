@@ -452,8 +452,6 @@ pub(super) fn choose(
                     givers: cand.key.members.iter().map(|&m| m as usize).collect(),
                     units: Vec::new(),
                     copies: Vec::new(),
-                    commons: Vec::new(),
-                    pad_to: 0,
                 },
             });
             out_synths.len() - 1

@@ -42,12 +42,8 @@
 //! no archive index lists it and no link loads it.
 
 use super::precomp::PCH_SYMBOL_PREFIX;
-use super::{
-    Input, Needs, Objects, Options, Output, OutputMember, Synth, debug, external, parse,
-    passed_through, precomp, set_stamp, skeleton_hash, synthesize,
-};
+use super::{Input, Options, Output, OutputMember, passed_through};
 use crate::hash::H128;
-use crate::options::Pull;
 use std::borrow::Cow;
 
 /// The start of a synthesized member's anchor's name.
@@ -158,9 +154,6 @@ pub struct Report {
     /// what every member did: the waste limit's measure.
     pub given_back: u64,
     pub saving: u64,
-    /// Synthesized members whose givers all changed, kept where they were
-    /// with the units their copies still match (`refold`).
-    pub refolded: u64,
 }
 
 /// A state entry's kind.
@@ -449,47 +442,8 @@ pub(super) fn reuse<'a>(
     // 230 and 235, 11 to 101 of them at once), where a library folded
     // afresh links in full; left as it was, its stale copies would stay in
     // the image (an unchanged member isn't read again).
-    // Unless the members that gave it copies all have them still, the same
-    // (a header edit): then they give them up again, and it is made again
-    // from their copies, under its name (`refold`).
-    let mut refolded: Refolded<'a> = Vec::new();
     if keep.iter().any(|&k| !k) {
-        let orphans: Vec<Orphan<'_, 'a>> = (0..made.len())
-            .filter(|&k| !keep[k])
-            .filter_map(|k| {
-                Some(Orphan {
-                    made: k,
-                    anchor: made[k].0.as_deref()?,
-                    name: &made_entries[k].name,
-                    data: made_datas[k],
-                })
-            })
-            .collect();
-        // Every changed member: any may hold a copy of an orphan's unit
-        // (its givers, members written unfolded, members of partial folds),
-        // and one that changed makes the orphan's copy stale for it.
-        let changed: Vec<usize> = (0..inputs.len()).filter(|&m| kept[m].is_none()).collect();
-        // (Its records name the precompiled-types members turbolib made.)
-        let types: Vec<&'a [u8]> = made_entries
-            .iter()
-            .zip(&made_datas)
-            .filter(|(e, _)| e.name.starts_with(b"turbolib-types-"))
-            .map(|(_, &d)| d)
-            .collect();
-        // (And the other synthesized members, whose copies an orphan made
-        // again may take.)
-        let orphaned: turbonop_hash::Set<usize> = orphans.iter().map(|o| o.made).collect();
-        let others: Vec<&'a [u8]> = (0..made.len())
-            .filter(|k| !orphaned.contains(k) && made[*k].0.is_some())
-            .map(|k| made_datas[k])
-            .collect();
-        refolded = refold(inputs, &orphans, &changed, &others, &types, options)
-            .ok_or(Fresh::Unreferenced)?;
-        report.refolded = orphans.len() as u64;
-    }
-    let mut refolded_made: Vec<Option<OutputMember<'a>>> = (0..made.len()).map(|_| None).collect();
-    for (k, o) in refolded {
-        refolded_made[k] = Some(o);
+        return Err(Fresh::Unreferenced);
     }
     let members: Vec<OutputMember<'a>> = inputs
         .iter()
@@ -515,18 +469,16 @@ pub(super) fn reuse<'a>(
         .collect();
     // The members turbolib made, where they were: those before the first
     // input's member, the inputs, and those after.
-    let mut made_member = |k: usize| {
-        refolded_made[k].take().unwrap_or_else(|| OutputMember {
-            name: Cow::Owned(made_entries[k].name.clone()),
-            data: Cow::Borrowed(made_datas[k]),
-            holes: Vec::new(),
-            symbol_table: None,
-            synthesized: true,
-            index_only: made_entries[k]
-                .index_only
-                .then(|| own_index_names(&made[k].1)),
-            index_defined: Vec::new(),
-        })
+    let made_member = |k: usize| OutputMember {
+        name: Cow::Owned(made_entries[k].name.clone()),
+        data: Cow::Borrowed(made_datas[k]),
+        holes: Vec::new(),
+        symbol_table: None,
+        synthesized: true,
+        index_only: made_entries[k]
+            .index_only
+            .then(|| own_index_names(&made[k].1)),
+        index_defined: Vec::new(),
     };
     let first_input = state.entries.iter().position(|e| e.kind == Kind::Input);
     let split = first_input.unwrap_or(state.entries.len());
@@ -535,9 +487,9 @@ pub(super) fn reuse<'a>(
         .filter(|e| e.kind == Kind::Made)
         .count();
     let mut out = Vec::with_capacity(made_entries.len() + members.len() + 1);
-    out.extend((0..before).map(&mut made_member));
+    out.extend((0..before).map(made_member));
     out.extend(members);
-    out.extend((before..made_entries.len()).map(&mut made_member));
+    out.extend((before..made_entries.len()).map(made_member));
     let mut output = Output {
         members: out,
         report: super::Report::default(),
@@ -555,264 +507,6 @@ pub(super) fn reuse<'a>(
     );
     output.members.push(state_member);
     Ok((output, report))
-}
-
-/// A synthesized member no kept member refers to any more.
-struct Orphan<'n, 'a> {
-    /// Its place among the members turbolib made.
-    made: usize,
-    anchor: &'n [u8],
-    name: &'n [u8],
-    data: &'a [u8],
-}
-
-/// Each orphan, kept where it is with the units its givers' copies still
-/// match (`refold`): all of them, as it is (`None` in its place: not read
-/// again); else made again of those, under its name and anchor.
-type Refolded<'a> = Vec<(usize, OutputMember<'a>)>;
-
-/// Each orphan, kept for the copies the `changed` members hold now. Its givers
-/// keep their own copies (written unfolded): a member read again that holds
-/// a common of a name whose copy in the image is another module's read
-/// again in the same relink (the synthesized member, a member written
-/// unfolded, or another library's) is a full link ("previously initialized
-/// and is now common": the LLVM replay's run 3, steps 259 and 260), and
-/// which module that is the archiver can't know. It stays where it was, so
-/// that an image it went into reads it again there (link.exe fails on a
-/// member gone: see `reuse`), with the units whose copies are the same in
-/// every changed member that holds one (or in none; an unchanged member's
-/// was the same when it last changed): all of them, as it is; else
-/// made again of those, under its name and anchor, which nothing refers to
-/// now, so that no stale copy stays in the image. `None` if an orphan
-/// would hold nothing: the library is folded afresh.
-fn refold<'a>(
-    inputs: &[Input<'a>],
-    orphans: &[Orphan<'_, 'a>],
-    changed: &[usize],
-    others: &[&'a [u8]],
-    types: &[&'a [u8]],
-    options: &Options<'a>,
-) -> Option<Refolded<'a>> {
-    // What is read: the changed members, the orphans, the precompiled-types
-    // members turbolib made and the library's PCH objects (members with a
-    // `.debug$P`), which their records name; then the PCH objects outside
-    // it (`pch=`).
-    let pchs: Vec<usize> = (0..inputs.len())
-        .filter(|&m| !changed.contains(&m) && has_section(inputs[m].data, b".debug$P"))
-        .collect();
-    let mut mini: Vec<Input<'a>> = changed.iter().map(|&m| inputs[m]).collect();
-    let first_orphan = mini.len();
-    mini.extend(orphans.iter().map(|o| Input {
-        name: b"turbolib-orphan.obj",
-        data: o.data,
-    }));
-    let first_other = mini.len();
-    mini.extend(others.iter().map(|&data| Input {
-        name: b"turbolib-other.obj",
-        data,
-    }));
-    mini.extend(types.iter().map(|&data| Input {
-        name: b"turbolib-types.obj",
-        data,
-    }));
-    mini.extend(pchs.iter().map(|&m| inputs[m]));
-    let library = mini.len();
-    let opts = Options {
-        fold: crate::Fold::Identical,
-        precomp: super::Precomp::None,
-        incremental: None,
-        ..*options
-    };
-    let needs = Needs {
-        keep: true,
-        ..Needs::of(&opts)
-    };
-    let mut parsed = turbonop_par::map_costed(
-        mini.len(),
-        |m| mini[m].data.len() as u64,
-        |m| parse(&mini[m], needs),
-    );
-    let mut ambiguous = turbonop_hash::Set::default();
-    if !options.pch_files.is_empty() {
-        let mut read = external::read(options.pch_files, &parsed);
-        parsed.append(&mut read.parsed);
-        ambiguous = read.ambiguous;
-    }
-    let found = debug::find_pchs(&parsed, library, &ambiguous);
-    debug::resolve(&mut parsed, true, library, &found, &|_| true);
-
-    // The external names a unit refers to (its sections' relocations).
-    let refs_of = |m: usize, ui: usize| -> Vec<&[u8]> {
-        let Some(object) = parsed[m].object.as_ref() else {
-            return Vec::new();
-        };
-        parsed[m].facts.units[ui]
-            .sections
-            .iter()
-            .flat_map(|s| object.sections[s.index()].relocations.iter())
-            .map(|r| &object.symbols[r.symbol.index()])
-            .filter(|sym| sym.is_external())
-            .map(|sym| sym.name.as_bytes())
-            .collect()
-    };
-    let key = |u: &super::units::Unit<'_>| -> Vec<Vec<u8>> {
-        let mut w: Vec<Vec<u8>> = u.externals.iter().map(|n| n.to_vec()).collect();
-        w.sort_unstable();
-        w
-    };
-    // Each folded name's copies now: in the changed members (new), then in
-    // the other synthesized members (kept as they are), as (member, unit).
-    let mut copies: turbonop_hash::Map<&[u8], Vec<(usize, usize)>> = turbonop_hash::Map::default();
-    for m in (0..changed.len()).chain(first_other..first_other + others.len()) {
-        for (ui, u) in parsed[m].facts.units.iter().enumerate() {
-            if u.unfoldable.is_none() {
-                for n in &u.externals {
-                    copies.entry(&**n).or_default().push((m, ui));
-                }
-            }
-        }
-    }
-
-    let mut made = Vec::new();
-    for (k, o) in orphans.iter().enumerate() {
-        let oi = first_orphan + k;
-        let po = &parsed[oi];
-        // Its units: a changed member's copy where any holds one (the same in
-        // each), else its own; it stays as it is if every copy is its own.
-        let mut units: Vec<(usize, usize)> = Vec::new();
-        let mut all_same = true;
-        for (ui, u) in po.facts.units.iter().enumerate() {
-            let names = key(u);
-            let now: Vec<(usize, usize)> = (0..changed.len())
-                .filter_map(|c| {
-                    parsed[c]
-                        .facts
-                        .units
-                        .iter()
-                        .position(|v| key(v) == names)
-                        .map(|v| (c, v))
-                })
-                .collect();
-            if now.is_empty() {
-                units.push((oi, ui));
-                continue;
-            }
-            let first = parsed[now[0].0].facts.units[now[0].1].identity;
-            if first != u.identity {
-                all_same = false;
-            }
-            if now
-                .iter()
-                .any(|&(c, v)| parsed[c].facts.units[v].identity != first)
-                || parsed[now[0].0].facts.units[now[0].1].unfoldable.is_some()
-            {
-                return None;
-            }
-            units.push(now[0]);
-        }
-        if all_same {
-            // As it is (not read again).
-            continue;
-        }
-        // Then every folded name its units refer to and don't define, a copy
-        // of its own (the changed members' new one, or another synthesized
-        // member's), all the way: it defines whatever folded name it names,
-        // holds no common, and refers to none it doesn't hold.
-        let mut defined: turbonop_hash::Set<&[u8]> = units
-            .iter()
-            .flat_map(|&(m, ui)| parsed[m].facts.units[ui].externals.iter().map(|n| &**n))
-            .collect();
-        let mut at = 0;
-        while at < units.len() {
-            let (m, ui) = units[at];
-            at += 1;
-            for n in refs_of(m, ui) {
-                if defined.contains(n) {
-                    continue;
-                }
-                let Some(&(cm, cu)) = copies.get(n).and_then(|c| c.first()) else {
-                    // (Not a folded name: a function or datum one member
-                    // defines, which the index names.)
-                    continue;
-                };
-                defined.extend(parsed[cm].facts.units[cu].externals.iter().map(|x| &**x));
-                units.push((cm, cu));
-            }
-        }
-        // One environment and debug key (as the fold makes its members).
-        let (m0, _) = units[0];
-        let environment = parsed[m0].facts.environment;
-        let debug_key = debug::key(&parsed[m0]);
-        if units.iter().any(|&(m, _)| {
-            parsed[m].facts.environment != environment || debug::key(&parsed[m]) != debug_key
-        }) {
-            return None;
-        }
-        units.sort_unstable();
-        units.dedup();
-        let s = Synth {
-            environment,
-            debug: debug_key,
-            givers: Vec::new(),
-            units,
-            copies: Vec::new(),
-            commons: Vec::new(),
-            // Never smaller than it was, where it was.
-            pad_to: o.data.len(),
-        };
-        let mut skeleton = synthesize(
-            &s,
-            Objects::kept(&parsed),
-            &parsed,
-            None,
-            o.anchor,
-            o.name,
-            options.moved_names,
-        );
-        let hash = skeleton_hash(&skeleton);
-        set_stamp(&mut skeleton.bytes, precomp::nonzero_stamp(hash));
-        made.push((
-            o.made,
-            OutputMember {
-                name: Cow::Owned(o.name.to_vec()),
-                data: Cow::Owned(skeleton.bytes),
-                holes: skeleton.holes,
-                symbol_table: Some(skeleton.symbol_table),
-                synthesized: true,
-                index_only: (options.pull == Pull::Preserve).then(|| vec![o.anchor.to_vec()]),
-                index_defined: Vec::new(),
-            },
-        ));
-    }
-    Some(made)
-}
-
-/// Whether a COFF object (regular or big) has a section named `name` (up
-/// to eight bytes), read from its section headers alone.
-fn has_section(d: &[u8], name: &[u8]) -> bool {
-    let u16_at = |at: usize| d.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let u32_at = |at: usize| {
-        d.get(at..at + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
-    let (count, first) = match (u16_at(0), u16_at(2)) {
-        (Some(0), Some(0xFFFF)) => match (u16_at(4), u32_at(44)) {
-            (Some(v), Some(n)) if v >= 2 => (n as usize, 56),
-            _ => return false,
-        },
-        (_, Some(n)) => match u16_at(16) {
-            Some(opt) => (n as usize, 20 + opt as usize),
-            None => return false,
-        },
-        _ => return false,
-    };
-    (0..count).any(|i| {
-        let at = first + 40 * i;
-        d.get(at..at + 8).is_some_and(|n| {
-            let end = n.iter().position(|&b| b == 0).unwrap_or(8);
-            &n[..end] == name
-        })
-    })
 }
 
 fn has_duplicates(inputs: &[Input<'_>]) -> bool {

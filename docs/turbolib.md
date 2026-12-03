@@ -4609,6 +4609,42 @@ So nothing turbolib made leaves a library an image may have loaded:
 A member removed from the build is gone from lib.exe's library too; on the
 replays link.exe relinked those (step 223) without failing.
 
+**Folding afresh costs full links: what was tried instead (2026-12-03).**
+On the LLVM replay (run 3) the fresh fold of a library whose synthesized
+member lost all its givers gave opt a full link where lib.exe's libraries
+relink incrementally at 5 of the first 15 commits (and none failed). Each
+way of keeping the member instead, tried in a lab (step 268's state kept,
+the step's libraries archived again and opt relinked as the replay links
+it, with a fixed fingerprint so that each build of turbolib folds from the
+same state), ran into one of four rules of link.exe's incremental relink,
+each measured:
+
+1. a module read again that refers to a folded name without defining it
+   links in full ("multiple definitions found") unless the index's first
+   member listing the name is the one whose copy the image uses (rule H);
+2. a module read again that holds a common of a name whose copy in the
+   image is another module read again in the same relink links in full
+   ("previously initialized and is now common"): which module that is
+   (the synthesized member, a member written unfolded, another library's
+   member) the archiver can't know;
+3. a member gone, or much smaller, at its place fails the relink
+   (LNK1236, LNK1107, LNK1106, LNK1235);
+4. a copy left stale where every member's changed runs old code (the
+   image keeps a module's copy that isn't read again).
+
+| Kept how | At step 268 |
+|---|---|
+| its givers giving again (commons), it made again from their copies | full: rule 2 (previous.py's header edit too) |
+| its givers written unfolded; it as it was, or made again of its units still the same | full, rule 1: made again, it refers to a unit it left out (`densemap::detail::mix`) |
+| that, with its commons as they were | full, rule 2 |
+| that, without commons, leaving out every unit that refers to one | LNK1235: rule 3 |
+| it defining every folded name it refers to (copies of its own), padded to its old size | the self-check refuses it (a COMDAT in two synthesized members), and the unfolded library fails the relink: rule 3 |
+
+So `previous` folds afresh (`Fresh::Unreferenced`): never a failure, a full
+link where that member's givers all change at once. lib.exe's libraries
+have no commons and no shared members, and none of the four applies to
+them.
+
 ### Section checksums (`.chks64`) in turbolib's members (measured)
 
 cl writes a `.chks64` section: per section, the first 8 bytes of its

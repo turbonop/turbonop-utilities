@@ -1681,13 +1681,12 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
             Some(why) => format!("turbolib: previous: folded afresh ({})", why.describe()),
             None => format!(
                 "turbolib: previous: {} members kept, {} written unfolded ({} changed or \
-                 new), {} removed, {} synthesized whose givers all changed kept; \
+                 new), {} removed; \
                  unfolded {:.1}% of the inputs' bytes, giving back {:.1}% of the saving",
                 i.reused,
                 i.hot_new + i.hot_kept,
                 i.hot_new,
                 i.removed,
-                i.refolded,
                 100.0 * i.hot_bytes as f64 / i.input_bytes.max(1) as f64,
                 100.0 * i.given_back as f64 / i.saving.max(1) as f64
             ),
@@ -2010,22 +2009,13 @@ fn fingerprint(settings: &Settings) -> u128 {
     shaping.verify = Verify::Off;
     shaping.strict = false;
     shaping.report_odr = false;
-    // (An experiment, to be removed: TURBOLIB_DEBUG_FINGERPRINT_EXE stands
-    // for the binary, so that a lab's libraries are folded from by another
-    // build of turbolib.)
-    let exe = match std::env::var("TURBOLIB_DEBUG_FINGERPRINT_EXE") {
-        Ok(v) => (
-            v.len() as u64,
-            v.bytes().fold(0u64, |h, b| h.rotate_left(5) ^ u64::from(b)),
-        ),
-        Err(_) => std::env::current_exe()
-            .ok()
-            .map(|p| {
-                let len = std::fs::metadata(&p).map_or(0, |m| m.len());
-                (len, file_time(&p).0)
-            })
-            .unwrap_or_default(),
-    };
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|p| {
+            let len = std::fs::metadata(&p).map_or(0, |m| m.len());
+            (len, file_time(&p).0)
+        })
+        .unwrap_or_default();
     let half = |part: u64| {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         part.hash(&mut h);

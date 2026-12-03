@@ -1450,12 +1450,15 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     `previous` folds the library afresh (link.exe fails when the member
     goes away: turbolib.md, "A member gone from a library fails the
     relink"), and the next link is a full one where lib.exe's library
-    relinks incrementally. Better: when the givers' new copies are the
-    same as each other, keep them givers (commons) and write the
-    synthesized member again with the new copies, under its name; only
-    copies that differ leave the fold. Measure that transition (every
-    giver and the member read again) for incremental relinks, the bytes
-    and the initializer order;
+    relinks incrementally. Five ways of keeping the member instead were
+    tried in a lab at the replay's step 268, and each hit one of four
+    rules of link.exe's incremental relink (turbolib.md, "Folding afresh
+    costs full links: what was tried instead"). Open: fold groups so that
+    one header edit rarely recompiles every giver of one (givers across
+    directories, or not folding copies whose holders all include the same
+    project header), measured for saving against orphaned members; and a
+    self-check that accepts an orphan's own copies of the names it refers
+    to (the fifth way, which the self-check refused);
   - per library, by the saving each types member brings rather than its
     size; and checksums (`.chks64`) on the types member, which would take
     the hashing away but changed which copy of a COMDAT with an

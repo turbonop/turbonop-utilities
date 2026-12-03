@@ -196,8 +196,6 @@ fn anchors_come_from_the_givers() {
         givers,
         units,
         copies: Vec::new(),
-        commons: Vec::new(),
-        pad_to: 0,
     };
     let one = anchor_name(1, 0, &synth(vec![0, 1], vec![(0, 0)]), &i);
     assert_eq!(

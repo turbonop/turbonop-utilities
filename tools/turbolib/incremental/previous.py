@@ -63,20 +63,20 @@ def sources(units, times=2):
 # The steps where turbolib's library links in full and lib.exe's
 # incrementally, known and reported rather than failed: a fresh fold
 # (`previous`'s `Fresh::Unreferenced`) changes what folds where.
-KNOWN_FULL = set()
+KNOWN_FULL = {"a header edit: every unit recompiled"}
 
 STEPS = [
     ("first build", {"a": 1, "b": 2, "c": 3}, 2, "fresh"),
     ("nothing changed", {"a": 1, "b": 2, "c": 3}, 2, (3, 0, 0)),
     ("b edited", {"a": 1, "b": 20, "c": 3}, 2, (2, 1, 0)),
     ("b edited again", {"a": 1, "b": 21, "c": 3}, 2, (2, 1, 0)),
-    # (Every member that gave the synthesized member copies changed: they
-    # are written unfolded, and it stays where it is, with the copies still
-    # the same: all at "a and c edited", all but twice() at the header edit.)
-    ("a and c edited", {"a": 10, "b": 21, "c": 30}, 2, (1, 3, 0)),
-    ("a header edit: every unit recompiled", {"a": 10, "b": 21, "c": 30}, 3, (0, 3, 0)),
-    ("d added", {"a": 10, "b": 21, "c": 30, "d": 4}, 3, (3, 4, 0)),
-    ("c removed", {"a": 10, "b": 21, "d": 4}, 3, (3, 3, 1)),
+    # (Every member that gave a synthesized member copies changed: folded
+    # afresh, not the member left out; a full link at the header edit,
+    # where lib.exe's library relinks incrementally: KNOWN_FULL.)
+    ("a and c edited", {"a": 10, "b": 21, "c": 30}, 2, "fresh"),
+    ("a header edit: every unit recompiled", {"a": 10, "b": 21, "c": 30}, 3, "fresh"),
+    ("d added", {"a": 10, "b": 21, "c": 30, "d": 4}, 3, (3, 1, 0)),
+    ("c removed", {"a": 10, "b": 21, "d": 4}, 3, (3, 1, 1)),
 ]
 
 
@@ -146,7 +146,6 @@ def main():
                 with open(stem + ".txt", "w", encoding="utf-8") as f:
                     f.write(r)
                 shutil.copy(os.path.join(d, f"{side}.map"), stem + ".map")
-                shutil.copy(os.path.join(d, f"{side}.lib"), stem + ".lib")
             if os.environ.get("PREVIOUS_VERBOSE"):
                 print(f"   {label} {side}: {changed[:1]} {full[:1]}")
             got[side] = (full, fixture.program_output(d, f"{side}.exe"),

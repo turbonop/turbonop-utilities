@@ -79,6 +79,9 @@ def main():
     ap.add_argument("--sides", default="AB")
     ap.add_argument("--members", default="",
                     help="the members each edit changes, LIB:MEMBER,... (default: step 132's)")
+    ap.add_argument("--snapshot", default="",
+                    help="a directory to copy each side's .pdb to, after the first link "
+                         "and the first two edits")
     a = ap.parse_args()
     edited = (dict(m.split(":", 1) for m in a.members.split(",")) if a.members
               else timing.CHANGED)
@@ -115,6 +118,13 @@ def main():
                 os.remove(p)
         rc, wall, phases, changed, full, errors, sizes = relink(d, rsp)
         print(f"{a.label} {side} first link: {rc} {wall:.2f} s {sizes}", flush=True)
+
+        def snapshot(step):
+            if a.snapshot:
+                os.makedirs(a.snapshot, exist_ok=True)
+                shutil.copy(os.path.join(d, "bin", "opt.pdb"),
+                            os.path.join(a.snapshot, f"{side}-{step}.pdb"))
+        snapshot(0)
         results[side] = []
         for k in range(a.edits):
             time.sleep(2.2)
@@ -130,6 +140,8 @@ def main():
                 pass
             rc, wall, phases, changed, full, errors, sizes = relink(d, rsp)
             results[side].append(wall)
+            if k < 2:
+                snapshot(k + 1)
             print(f"{a.label} {side} edit {k + 1}: {rc} {wall:.2f} s, changed {changed}, "
                   f"full {full[:1]}, errors {errors[:1]}, {sizes}", flush=True)
             for r in refolds:

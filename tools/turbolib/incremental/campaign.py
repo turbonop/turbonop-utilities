@@ -579,8 +579,17 @@ def checkout(work, commit):
 # --- Commands ----------------------------------------------------------------
 
 def build_cmd(a):
-    """The first build: everything the programs need, then a full link."""
+    """The first build: everything the programs need, then a full link,
+    from no incremental state: each build's programs' .ilk and .pdb deleted
+    first (a .pdb kept from an earlier run grows across runs until link.exe
+    refuses it: LNK1140, LNK1318, seen on the replays)."""
     env = proof.vs_env()
+    for b in BUILDS:
+        bin_dir = os.path.join(work_paths(a.work)[b], "bin")
+        if os.path.isdir(bin_dir):
+            for name in os.listdir(bin_dir):
+                if name.lower().endswith((".ilk", ".pdb")):
+                    os.remove(os.path.join(bin_dir, name))
     run_step(a.work, "initial build", lambda: None, env)
 
 

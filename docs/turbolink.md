@@ -503,6 +503,18 @@ lists every COFF group with its address and size) and by experiment:
   (the debug directory: CodeView, VC_FEATURE, then the coffgrp entry); the
   PDB is logically link.exe's (DIA reads it; `hexcavator diff` compares
   them), not byte for byte.
+- **Messages and exit codes** as link.exe's: on the output (stdout),
+  each line ending with CR LF, as `source : kind LNKnnnn: message`. The
+  source is the file it is about by its file name (`a.obj`, a library's
+  member as `x.lib(member.obj)`, directories dropped from both), the
+  output for the link's summaries (`a.exe : fatal error LNK1120: 2
+  unresolved externals`, LNK1169 after LNK2005, LNK1319, LNK4088), else
+  `LINK`. The kind goes by the number: 1xxx a fatal error, 4xxx a
+  warning, the others errors (`/FORCE`'s unresolved symbols are still
+  errors, though the image is written). An unresolved symbol a function
+  refers to is LNK2019 (`... referenced in function f`), else LNK2001; a
+  missing input is LNK1181 (`cannot open input file 'x.obj'`). A failed
+  link's exit code is its fatal error's number (1120, 1169, 1181).
 
 ## Verification
 

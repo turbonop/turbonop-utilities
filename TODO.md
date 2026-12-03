@@ -2058,7 +2058,9 @@ same but for the PDB's GUID, age, and name.
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), the "Creating
   library X and object Y" message, `/INCREMENTAL`'s padding (it links
   fully),
-  `/WHOLEARCHIVE`, link.exe's exit codes (the fatal error's number),
+  `/WHOLEARCHIVE`, the order link.exe reports unresolved symbols in (by
+  name, or the symbol table's?), the rest of its messages' wording
+  (checked: LNK2001, 2019, 2005, 1120, 1169, 1181, 4044, 4088),
   `/MERGE` cycles' error (LNK1145, found so far: `.text=.text` and `.rdata=.text .text=.rdata` are
   errors, for `.text`; `.text=.rdata .rdata=.x .x=.text` is, for `.x`; `.x=.text .text=.y .y=.x`
   isn't, `.text` going to `.x`; cycles of absent sections aren't; plus LNK4254 for
@@ -2164,11 +2166,6 @@ same but for the PDB's GUID, age, and name.
     RTTI locator) always wins. link.exe roots the IL's copy either way,
     as turbolink now does; which copy its image keeps isn't checked
     (`IPublicSym3::Size` is read for it).
-  - **Diagnostics as link.exe writes them:** link.exe writes warnings
-    and errors on its output (stdout), as `file : error LNK2001: ...`;
-    turbolink writes them on stderr, as `turbolink : error LNK2001:
-    file: ...`. Its other output is link.exe's now (CR LF line ends,
-    the back end's messages as they come).
   - **Kind 6 (weak aliases) in stand-ins:** a `??_E` vector deleting
     destructor isn't defined by its stand-in, so a native reference to
     one wouldn't find it before code generation.

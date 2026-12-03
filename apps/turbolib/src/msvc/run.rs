@@ -834,7 +834,19 @@ fn build(
         let write_output = r.write_output;
         let checked = std::cell::Cell::new(None);
         let sizes = std::cell::Cell::new(None);
-        let guard = settings.size_guard(crate::settings::Format::Coff);
+        // Not for a library folded from the previous one (`previous`): it is
+        // that library with the changed members written unfolded, and an
+        // image the previous one went into relinks against it; lib.exe's
+        // library in its place would take every member turbolib made out
+        // of it at once (the LLVM replay's run 3, step 230, where the
+        // unfolded members had given back 95% of the saving; the next fold
+        // then started afresh, with no state, and the relink was full).
+        let reused = folded
+            .report
+            .incremental
+            .as_ref()
+            .is_some_and(|i| i.fresh.is_none());
+        let guard = settings.size_guard(crate::settings::Format::Coff) && !reused;
         let attempt = crate::guard::catch(|| -> Result<Option<output::Temp>, Attempt<'_>> {
             if settings.inject == Some(Inject::Layout) {
                 return Err(Attempt::Unusable("injected layout failure".into()));

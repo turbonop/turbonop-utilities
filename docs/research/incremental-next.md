@@ -1,0 +1,66 @@
+# turbolib incremental linking: research after PR #166 (2026-12-03)
+
+Branch `incremental-link-next`, off PR #166's head. Experiments only;
+nothing here ships until measured and chosen.
+
+## A's link.exe failures in run 3 were partly the setup's
+
+The replays deleted every `.ilk` between runs but kept the programs'
+`.pdb`s, which grew across runs: by run 3's end A's opt.pdb was 6,136 MiB
+(32,534 streams), B's 1,713 MiB (16,952), and A's relinks failed with
+LNK1140 ("limit exceeded for program database", steps 301, 315, 316, 317)
+and LNK1318 (322). From a clean start (`lab301`, the PDBs deleted too)
+those steps relink incrementally. In one session (28 commits, 24 edits;
+`pdbstat.py` after each step):
+
+| opt.pdb | start | end | streams, start to end |
+|---|---|---|---|
+| A (lib.exe's) | 802 MiB | 1,598 MiB | 2,883 to 10,364 |
+| B (`compact previous`) | 741 MiB | 1,237 MiB | 3,862 to 11,266 |
+
+B's is smaller and grows less in bytes; it has more streams (its
+synthesized members are modules). Neither is near a limit in one session.
+
+From a clean start, the failures are one each: A at commit 325afb76
+(LNK1235, LLVMAnalysis's PCH object stored last), B at the `add-members`
+edit (LNK1235 on LLVMX86CodeGen.lib, unchanged at that step).
+
+## B's LNK1235 at `add-members`
+
+LLVMX86CodeGen.lib grew 815,950 bytes at the step before (a member written
+unfolded); at `add-members` only LLVMCore is archived, and opt's relink
+fails reading LLVMX86CodeGen.lib. B's copy of LLVMCodeGen's PCH object in
+that library is member 73 of 100 (after every input member, so it moved
+when one grew); A's copy is its last member, and A's library grew 5,546
+bytes. The rule measured before (a changed member's PCH object read again
+at its new offset within the old library's size) doesn't explain it alone:
+B's copy ends inside the old size. Under test: each library's PCH objects
+first (`TURBOLIB_DEBUG_PCH_FIRST`, run 5), so that members changing size
+never move them.
+
+## Option C: groups whose givers all change at once (offline)
+
+`orphans.py`: B's libraries folded afresh (497 synthesized members, about
+581 MiB of saving, estimated as each member's size times its givers less
+one), the build's dependencies (`ninja -t deps`, each object with its
+library's PCH's), and the 300 first-parent commits before the replay's last.
+A commit orphans a synthesized member when it recompiles every giver;
+`previous` then folds that library afresh. 31 commits orphan at least one;
+12 of them recompile more than 30.5% of opt's modules (A links in full
+too), 19 don't (each a full link where A's relink is incremental).
+
+| Rule (over the 288 commits A relinks incrementally) | costly commits | saving lost |
+|---|---|---|
+| none | 19 | 0% |
+| at least 3 givers | 12 | 16.3% |
+| at least 4 | 11 | 25.9% |
+| at least 5 | 8 | 31.7% |
+| at least 12 | 3 | 53.5% |
+| givers at least 10% of the library's members | 13 | 33.3% |
+| at least 3 givers and 10% | 9 | 38.2% |
+| (oracle: every member ever orphaned out) | 0 | 49.0% |
+
+The costly orphans are small groups whose givers co-change (Vectorize's
+VPlan files, X86CodeGen's GISel files): at least 3 givers takes a third of
+them for a sixth of the saving; nothing simple takes most of them cheaply.
+Under test: at least 3 givers (`TURBOLIB_DEBUG_MIN_GIVERS=3`, run 4).

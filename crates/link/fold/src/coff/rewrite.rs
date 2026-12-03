@@ -170,6 +170,10 @@ pub enum Unfoldable {
     /// could change which members a link loads (`--fold=select-any`,
     /// `--pull=preserve`).
     DifferingReferences,
+    /// Held by fewer members than an experiment's minimum
+    /// (`TURBOLIB_DEBUG_MIN_GIVERS`): one edit recompiling them all would
+    /// leave its synthesized member without givers.
+    FewGivers,
     /// Its synthesized member would save less than `--min-saving` bytes
     /// (see [`Options::min_saving`](crate::Options::min_saving)).
     SmallMember,
@@ -234,6 +238,7 @@ impl Unfoldable {
             Unfoldable::SmallMember => {
                 "its synthesized member would save too little, net (--min-saving)"
             }
+            Unfoldable::FewGivers => "held by too few members (TURBOLIB_DEBUG_MIN_GIVERS)",
             Unfoldable::Budget => "no synthesized member chosen holds it (--max-members)",
             Unfoldable::NameElsewhere => {
                 "another definition of one of its names stays where it is (partial-folds=off)"
@@ -2038,6 +2043,20 @@ impl<'a> Decider<'_, '_, 'a> {
                 if c.iter().any(|&x| refs(x) != r0) {
                     why = Some(Unfoldable::DifferingReferences);
                 }
+            }
+        }
+        // (An experiment, to be removed: TURBOLIB_DEBUG_MIN_GIVERS, groups
+        // held by fewer members don't fold.)
+        if why.is_none()
+            && let Some(min) = std::env::var("TURBOLIB_DEBUG_MIN_GIVERS")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+        {
+            let mut holders: Vec<usize> = c.iter().map(|&(m, _)| m).collect();
+            holders.sort_unstable();
+            holders.dedup();
+            if holders.len() < min {
+                why = Some(Unfoldable::FewGivers);
             }
         }
         if let Some(w) = why {

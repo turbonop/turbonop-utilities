@@ -1162,6 +1162,15 @@ fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         },
         || definers(&parsed, &defs, matches!(options.fold, Fold::SelectAny(_))),
     );
+    // (An experiment, to be removed: TURBOLIB_DEBUG_PRECOMP_MIN_LIBRARY_BYTES,
+    // no shared types in a library whose types member would hold fewer
+    // bytes: link.exe's relinks pay for each precompiled-types module.)
+    let plan = plan.filter(|(plan, _)| {
+        std::env::var("TURBOLIB_DEBUG_PRECOMP_MIN_LIBRARY_BYTES")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .is_none_or(|min| plan.pchs.iter().map(|p| p.records.len()).sum::<usize>() >= min)
+    });
     let plan = plan.map(|(plan, time)| {
         let t = &mut report.types;
         // (Two groups with the same shared records have one member.)

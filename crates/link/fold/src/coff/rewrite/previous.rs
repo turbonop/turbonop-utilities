@@ -660,6 +660,49 @@ fn refold<'a>(
         if valid.len() == po.facts.units.len() {
             continue;
         }
+        // Nor the units that refer to a unit left out (it would refer to a
+        // name it doesn't define, whose copy in the image was its own: a
+        // full link, "multiple definitions found": the LLVM replay's step
+        // 268), all the way.
+        let object = po.object.as_ref()?;
+        let refers: Vec<Vec<&[u8]>> = po
+            .facts
+            .units
+            .iter()
+            .map(|u| {
+                u.sections
+                    .iter()
+                    .flat_map(|s| object.sections[s.index()].relocations.iter())
+                    .map(|r| &object.symbols[r.symbol.index()])
+                    .filter(|sym| sym.is_external())
+                    .map(|sym| sym.name.as_bytes())
+                    .collect()
+            })
+            .collect();
+        let mut keep = vec![false; po.facts.units.len()];
+        for &(_, ui) in &valid {
+            keep[ui] = true;
+        }
+        loop {
+            let out: turbonop_hash::Set<&[u8]> = (0..keep.len())
+                .filter(|&ui| !keep[ui])
+                .flat_map(|ui| po.facts.units[ui].externals.iter().map(|n| &**n))
+                .collect();
+            let mut more = false;
+            for ui in 0..keep.len() {
+                if keep[ui] && refers[ui].iter().any(|n| out.contains(n)) {
+                    keep[ui] = false;
+                    more = true;
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        let valid: Vec<(usize, usize)> = (0..keep.len())
+            .filter(|&ui| keep[ui])
+            .map(|ui| (oi, ui))
+            .collect();
         if valid.is_empty() {
             return None;
         }
@@ -669,6 +712,9 @@ fn refold<'a>(
             givers: Vec::new(),
             units: valid,
             copies: Vec::new(),
+            // The names it held as commons, as commons still (those of the
+            // units left out it no longer refers to).
+            commons: externals(o.data).commons,
         };
         let mut skeleton = synthesize(
             &s,

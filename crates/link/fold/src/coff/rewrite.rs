@@ -992,6 +992,9 @@ struct Synth {
     units: Vec<(usize, usize)>,
     /// The locals its units reach, copied (`--locals=copy`).
     copies: Vec<LocalCopy>,
+    /// With no givers (`previous` making an orphan again of its own units):
+    /// the names it refers to that it holds as commons, as it did.
+    commons: Vec<Vec<u8>>,
 }
 
 /// A local a synthesized member holds a copy of: a member's local unit or
@@ -2065,6 +2068,7 @@ impl<'a> Decider<'_, '_, 'a> {
                 givers,
                 units: Vec::new(),
                 copies: Vec::new(),
+                commons: Vec::new(),
             });
             synths.len() - 1
         });
@@ -3463,6 +3467,9 @@ fn referred_commons(o: &mut Object<'_>, s: &Synth, parsed: &[Parsed<'_>]) {
             None => names,
             Some(e) => e.intersection(&names).copied().collect(),
         });
+    }
+    if every.is_none() && !s.commons.is_empty() {
+        every = Some(s.commons.iter().map(Vec::as_slice).collect());
     }
     let Some(every) = every else { return };
     let mut changed = false;

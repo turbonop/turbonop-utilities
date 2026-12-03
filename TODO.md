@@ -1372,6 +1372,29 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     library: the first loaded, both);
   - `max-commons` measured as a curve (turbolib.md): keep it, or drop it
     now that `previous` keeps edited members free of commons.
+  - **LNK1235 for a hot or new `/Yu` member** (known issue). link.exe reads
+    a changed member's PCH object again at its new offset but within the
+    old library's size, so a PCH object stored after the changed member in
+    a library that grew fails as "corrupt or invalid COFF symbol table"
+    (`tools/turbolib/incremental/pchlast.py`). lib.exe's own libraries hit
+    it when their PCH object is stored last, as CMake's order leaves
+    LLVMAnalysis's (the LLVM replay's step 192, in A). turbolib's members
+    share the precompiled-types member, which comes first, but under
+    `previous` a hot or new `/Yu` member is written as compiled and names
+    the library's own PCH object again (the replay's step 204, in B, an
+    edit adding members). Fix: write such a member against the existing
+    precompiled-types member (its records renumbered into the shared ones,
+    the rest kept; the types member unchanged): about 2 to 4 hours of agent
+    time, with a DIA-checked replay. Held: on the replays turbolib's
+    libraries fail no more often than lib.exe's:
+
+    | Replay | A's links, failures | B's links, failures |
+    |---|---|---|
+    | `previous`, `previous-changes=30` (steps 176-205) | 68, 1 LNK1235 | 68, 1 LNK1235 |
+    | `previous`, waste at 50% | 28, 0 | 28, 0 |
+    | design 3 (commons, no `previous`) | 28, 1 LNK1235 | 28, 1 LNK1235 |
+    | design 4 (before the types member came first) | 32, 0 | 32, 2 LNK1235 |
+    | designs 1 and 2 | 44, 0 | 43, 0 |
 - **Sections of your own (`sections=`, the plan's "Sections of your
   own").** Done 2026-11-30: `data` and `initializers` by name or prefix,
   in every personality, the self-check, `turbolib verify`, and `turbolib

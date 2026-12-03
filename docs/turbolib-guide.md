@@ -441,6 +441,18 @@ libraries' 213 MB.
   streams a module and stream numbers are 16 bits. With the default
   `min-saving=4096` the same build links every program incrementally.
   Keep the default for programs of that size.
+- **`LNK1235: corrupt or invalid COFF symbol table` on an incremental
+  relink** happens with lib.exe's own libraries too: link.exe reads a
+  changed member's PCH object again at its new offset but within the old
+  library's size, so when the PCH object is stored after the changed
+  member in a library that grew, the read fails (LLVM's LLVMAnalysis.lib,
+  whose `cmake_pch.cxx.obj` CMake leaves last;
+  `tools/turbolib/incremental/pchlast.py`). turbolib's precompiled-types
+  member comes first, which avoids it, but with `previous` a `/Yu` member
+  written unfolded (recompiled, or new) still names the library's own PCH
+  object and can hit it. link.exe deletes its state and the next link is a
+  full one. On the LLVM replays turbolib's libraries failed no more often
+  than lib.exe's (one LNK1235 each in the latest).
 - **An ODR violation in the edited file alone** (its copy of an inline
   function or a template differs from the other members' copies): with
   `previous`, an incremental relink keeps the copy the program had, and

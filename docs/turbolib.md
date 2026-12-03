@@ -4572,6 +4572,43 @@ link.exe's own incremental images differ from its full ones
   lib.exe's an incremental one. Which copy the image kept is link.exe's
   choice above.
 
+### A member gone from a library fails the relink (measured)
+
+link.exe's incremental relink reads a module that went away from a
+library at its old offset in the new library. The LLVM replay's run 3,
+step 229: `previous` left 12 of LLVMVectorize's synthesized members out
+(every member that gave them copies had changed); `turbolib0-4546208466f0.obj`
+had been at 0x11c7da3e, which in the new library is 89,708 bytes into
+`SandboxVectorizer.cpp.obj` (written unfolded, larger), and opt's relink
+failed: `LLVMVectorize.lib(turbolib0-4546208466f0.obj) : fatal error
+LNK1236: corrupt or invalid COFF sections`, every time (`lab229`: step
+228's state kept, step 229 archived and opt linked again, three times).
+Where the old offset is past the new library's end, `LNK1107: invalid or
+corrupt file: cannot read at ...` (step 230, LLVMX86CodeGen; step 235,
+LLVMCore under llvm-readobj; and a types member gone, `transition.py`).
+On small libraries the old offset happened to read otherwise
+(`synthdrop.py`: incremental, or a full link).
+
+So nothing turbolib made leaves a library an image may have loaded:
+
+- a synthesized member no kept member refers to any more (`previous`):
+  the library is folded afresh (`Fresh::Unreferenced`), which link.exe
+  relinks in full ("was previously initialized and is now common"; the
+  same step 229 with a fresh fold: a full link, no failure). Left as it
+  was, its copies, stale, stayed in the image over the edited members'
+  own (`previous.py`'s header edit printed the old values); emptied in
+  place, link.exe either linked in full ("multiple definitions found" for
+  its anchor) or failed (LNK1106) or wrote an image that printed nothing;
+- a precompiled-types member under `precomp-min-size`: kept, empty
+  (above);
+- a library folded from the previous one isn't replaced by lib.exe's
+  under the size guard (which took every member turbolib made out at
+  once: step 230, its unfolded members having given back 95% of the
+  saving).
+
+A member removed from the build is gone from lib.exe's library too; on the
+replays link.exe relinked those (step 223) without failing.
+
 ### Section checksums (`.chks64`) in turbolib's members (measured)
 
 cl writes a `.chks64` section: per section, the first 8 bytes of its

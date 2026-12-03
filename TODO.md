@@ -1446,6 +1446,16 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     link (LNK1107 or LNK1236: `transition.py`). Below `precomp-min-size`
     an empty member keeps its place (`precomp::stub`); the others need
     the .ilk deleted, as any change of settings does;
+  - **when every giver of a synthesized member changes** (a header edit),
+    `previous` folds the library afresh (link.exe fails when the member
+    goes away: turbolib.md, "A member gone from a library fails the
+    relink"), and the next link is a full one where lib.exe's library
+    relinks incrementally. Better: when the givers' new copies are the
+    same as each other, keep them givers (commons) and write the
+    synthesized member again with the new copies, under its name; only
+    copies that differ leave the fold. Measure that transition (every
+    giver and the member read again) for incremental relinks, the bytes
+    and the initializer order;
   - per library, by the saving each types member brings rather than its
     size; and checksums (`.chks64`) on the types member, which would take
     the hashing away but changed which copy of a COMDAT with an

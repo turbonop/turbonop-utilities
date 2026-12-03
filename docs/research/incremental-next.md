@@ -34,9 +34,20 @@ that library is member 73 of 100 (after every input member, so it moved
 when one grew); A's copy is its last member, and A's library grew 5,546
 bytes. The rule measured before (a changed member's PCH object read again
 at its new offset within the old library's size) doesn't explain it alone:
-B's copy ends inside the old size. Under test: each library's PCH objects
+B's copy ends inside the old size. Tried: each library's PCH objects
 first (`TURBOLIB_DEBUG_PCH_FIRST`, run 5), so that members changing size
 never move them.
+
+Run 5 tested nothing: the self-check pairs the original's members with
+the rewritten library's in order, so a PCH object moved to member 1 is
+"added members that aren't synthesized (no anchor)". The reuse is
+refused, the fresh fold is refused for the same reason, and each library
+is written unfolded: 62 of 63 of B's libraries were A's size (4,414 MiB
+each side), so its 0 B-only full links through step 392 were A against A.
+Stopped at step 392. Member order is what the self-check must keep (it
+decides which definition link.exe takes, and the initializer order), so
+moving input members is not a route; LNK1235 at `add-members` stays
+open.
 
 ## Option C: groups whose givers all change at once (offline)
 

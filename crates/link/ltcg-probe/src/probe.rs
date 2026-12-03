@@ -323,6 +323,9 @@ fn log(line: &str) {
 
 thread_local! {
     static DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// The count the last `CRefs` returned on this thread: how many
+    /// handles the `RgISymRefs` after it fills.
+    static LAST_CREFS: Cell<usize> = const { Cell::new(0) };
 }
 
 // ---------------------------------------------------------------------------
@@ -589,14 +592,27 @@ fn pointed_strings(addr: usize, n: usize) -> String {
 
 /// The first bytes at `addr` of `n`: as text if they are, else as hex.
 fn preview(addr: usize, n: usize) -> String {
-    let take = n.min(64);
-    let Some(b) = bytes(addr, take) else {
+    // (Text in full, up to 4 KB: symbol names are long; anything else,
+    // its first 64 bytes.)
+    let first = n.min(64);
+    let Some(b) = bytes(addr, first) else {
         return format!("{addr:#x}(unreadable)");
     };
     let text = b
         .iter()
         .take_while(|&&c| c != 0)
         .all(|&c| (0x20..0x7f).contains(&c) || c == b'\t');
+    let take = if text { n.min(4096) } else { first };
+    let b = if take > first {
+        bytes(addr, take).unwrap_or(b)
+    } else {
+        b
+    };
+    let text = text
+        && b
+            .iter()
+            .take_while(|&&c| c != 0)
+            .all(|&c| (0x20..0x7f).contains(&c) || c == b'\t');
     let shown = if text && !b.is_empty() && b[0] != 0 {
         let s: String = b
             .iter()
@@ -835,6 +851,26 @@ unsafe fn call(slot: usize, this: *mut Proxy, a: [u64; 12]) -> u64 {
                 outs.push(format!("#{i}={s}"));
             }
         }
+    }
+    // A definition's references: `CRefs`' count, then the handles
+    // `RgISymRefs` fills (as the linker reads them).
+    if hr >= 0 && method.name == "CRefs" {
+        let n = bytes(args[0], 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        LAST_CREFS.with(|c| c.set(n as usize));
+    }
+    if hr >= 0 && method.name == "RgISymRefs" {
+        // (Its argument receives a pointer to the array: ULONGLONG**.)
+        let n = LAST_CREFS.with(Cell::get).min(1 << 16);
+        let array = word(args[0]).unwrap_or(0);
+        let handles: Vec<String> = (0..n)
+            .filter_map(|i| bytes(array + 8 * i, 8))
+            .map(|b| {
+                let mut x = [0u8; 8];
+                x.copy_from_slice(&b[..8]);
+                format!("{:#x}", u64::from_le_bytes(x))
+            })
+            .collect();
+        outs.push(format!("refs=[{}]", handles.join(" ")));
     }
     // A public symbol's handle and name, remembered (to name the handles
     // the linker passes back).

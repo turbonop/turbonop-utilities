@@ -210,6 +210,13 @@ pub struct Layout {
     /// Each delay-loaded DLL's imports in its name, address, and unload
     /// tables' order (link.exe's sort of them: [`delay_tables`]).
     pub delay_tables: Vec<Vec<u32>>,
+    /// Each delay-loaded DLL's bound address table's entry that the map
+    /// names `\x7fx_NULL_THUNK_DATA_DLB`. (link.exe makes that table's
+    /// null entry right after the DLL's first import as loaded, then drops
+    /// the entries of imports found dead: so 1, or 0 when the first import
+    /// was dead, as a /GL object's import can be once code is generated.
+    /// The table's contents are all zeros, so only the map shows it.)
+    pub delay_bound_mark: Vec<u32>,
     /// Each delay-loaded import's hint/name entry's offset in
     /// `DelayHintNames`.
     pub delay_name_offsets: Map<u32, u32>,
@@ -660,6 +667,9 @@ pub fn layout(
     let mut delay_index: Map<&'static [u8], u32> = Map::default();
     let mut delay_dlls: Vec<Dll> = Vec::new();
     let mut delay_slots: Map<u32, (u32, u32)> = Map::default();
+    // Whether each delay-loaded DLL's first import (as loaded, live or not)
+    // is live: see `Layout::delay_bound_mark`.
+    let mut delay_first_live: Map<&'static [u8], bool> = Map::default();
     // What becomes of each object's sections, worked out file by file in
     // parallel; then, in order, the chunks are made.
     let fates: Vec<Vec<Fate>> = turbonop_par::map_range(r.files.len(), 64, |f| {
@@ -821,11 +831,35 @@ pub fn layout(
             }
             FileKind::Import { import, delay, .. } => {
                 section_chunks.push(Vec::new());
+                if *delay {
+                    delay_first_live
+                        .entry(import.dll)
+                        .or_insert(live.imports[f]);
+                }
                 if !live.imports[f] {
                     continue;
                 }
                 let code = scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ;
                 if *delay {
+                    // A call to the import itself (not through __imp_) goes
+                    // through an ordinary thunk to its delay-load slot. (It
+                    // comes first: before the DLL's tail merge when this is
+                    // its first import, as link.exe has it.)
+                    if live.thunks[f] {
+                        let c = add(
+                            b".text$mn",
+                            code,
+                            Chunk {
+                                kind: ChunkKind::Thunk(crate::n32(f)),
+                                align: 1,
+                                size: 6,
+                                uninitialized: false,
+                                rva: 0,
+                            },
+                            &mut chunks,
+                        );
+                        thunk_chunks.insert(crate::n32(f), c);
+                    }
                     // A delay-loaded DLL's pieces, where its first import
                     // loads (as link.exe places them): the tail merge (code),
                     // its unwind data and .pdata entry, the DLL's name, its
@@ -891,23 +925,6 @@ pub fn layout(
                     let slot = &mut delay_dlls[d as usize].imports;
                     delay_slots.insert(crate::n32(f), (d, crate::n32(slot.len())));
                     slot.push(crate::n32(f));
-                    // A call to the import itself (not through __imp_) goes
-                    // through an ordinary thunk to its delay-load slot.
-                    if live.thunks[f] {
-                        let c = add(
-                            b".text$mn",
-                            code,
-                            Chunk {
-                                kind: ChunkKind::Thunk(crate::n32(f)),
-                                align: 1,
-                                size: 6,
-                                uninitialized: false,
-                                rva: 0,
-                            },
-                            &mut chunks,
-                        );
-                        thunk_chunks.insert(crate::n32(f), c);
-                    }
                     add(
                         b".text$mn",
                         code,
@@ -1862,6 +1879,10 @@ pub fn layout(
         local_imports,
         dlls,
         directory_order,
+        delay_bound_mark: delay_dlls
+            .iter()
+            .map(|dll| u32::from(delay_first_live.get(dll.name).copied().unwrap_or(true)))
+            .collect(),
         delay_dlls,
         delay_slots,
         delay_tables,

@@ -225,9 +225,15 @@ library, and `/DEBUG` (two objects, C++, the C++ library); so are their
 outputs and their maps (the private tests check these, each linker
 writing the same names: the PDB's path is in the image). What that
 took, each [obs] against link.exe 14.52:
-- the generated object's sections in each `/GL` object's source order
-  (the `TkFile` token each generated symbol names), the generated
-  commons after the rest;
+- the generated object's code in the order `CodeGen6`'s first output
+  gives (each `/GL` object's in its source order), its data in the
+  back end's own order across the whole object (not grouped by `/GL`
+  object), the generated commons after the rest;
+- `/OPT:ICF` folding the generated object's read-only data that
+  `CodeGen6`'s second output doesn't call address-taken;
+- a generated COMDAT replacing a native object's earlier copy, unless
+  that copy is a "largest" one at least as large (the CRT's
+  `std::exception` vtable stays);
 - the COFF-groups debug directory entry signed `LTCG`, not `PGU`;
 - the Rich header counting the generated object's tool once per `/GL`
   object, at each one's place: on the command line where it was, and
@@ -251,15 +257,17 @@ turbolink (exit code 0xC0000005, `Process.cpp` of LLVM with `/GL`
 [obs]). If `c2.dll` cannot be found or fails, the link stops with
 `LNK1257`.
 
+LLVM built with `/GL` too: `llvm-min-tblgen`, `llvm-tblgen`, `llvm-nm`
+and `llc` (one native object in place of `Process.cpp`'s, which crashes
+the back end), with `/Brepro` and `/MAP`, are link.exe's byte for byte,
+maps included. That took, besides the above, the three lists made from
+link.exe's exact sequence of calls on each object (a handle's
+`RgISymRefs` entries are the back end's memory, so a different sequence
+leaves different values in a reused handle's unwritten slots), and a
+command-line library already named by `/DEFAULTLIB` searched in its
+command-line place.
+
 **Not yet done:**
-- **The dead list's last few hundred.** For `llvm-min-tblgen`, about
-  250 names are dead for turbolink that link.exe keeps (reached in
-  link.exe through a handle the referring definition's object doesn't
-  list: `main` to `InitLLVM` to `PrintStackTraceOnErrorSignal`), and
-  about 300 the other way (reached for turbolink only through a handle
-  that another object happens to share). How link.exe resolves a handle
-  an object doesn't list is the question; the image's size differs by
-  512 bytes there, and it runs the same.
 - **What the back end leaves out:** a name a `/GL` object defined that
   the generated code doesn't (dead, and not a root) is *dropped*: not
   looked for in libraries, not unresolved, as link.exe has it (a native
@@ -595,8 +603,24 @@ What `link.exe /LTCG` does [obs], and `ltcg-drive` repeats [drive]:
      data that nothing reaches (empty in the first tests, which all
      had `/DEBUG`). See "The three lists".
    - **The outputs** are two buffers of 12-byte records {object token,
-     DWORD}, an `int` (0) and an empty buffer [obs]. Their meaning is
-     unknown. `ltcg-drive` ignores them, and the result links and runs.
+     section number in the generated object}, an `int` (0) and an empty
+     buffer [obs]:
+     - **The first** lists the code's sections in the order link.exe
+       lays them out (a test's `__local_stdio_printf_options`,
+       `_vfprintf_l`, `printf`, `la`, `lb`, `ea`, `eb`, `main`, as its
+       map has them) [obs]. turbolink orders the generated code by it,
+       each section's associative ones with it.
+     - **The second** lists the sections whose address is taken: a
+       string passed to `printf`, a table whose pointer a function
+       returns; not a table only read through [obs]. link.exe's
+       `/OPT:ICF` folds the generated object's other read-only data
+       (LLVM's identical `RegAsmOffset` tables of X86ATTInstPrinter and
+       X86IntelInstPrinter fold; their `AsmStrs`, whose pointers
+       escape, don't), and so does turbolink's. The same data in a
+       native object, `/Gw` or not, never folds, and nor does any of it
+       when link.exe is given the generated object as a plain object:
+       only this list says which addresses are taken.
+     - `ltcg-drive` ignores them, and the result links and runs.
    - **Code generation runs on the back end's worker threads.**
      `OnStatus` progress calls arrive from several threads [obs], so the
      linker's callbacks must be thread-safe.
@@ -617,10 +641,8 @@ What `link.exe /LTCG` does [obs], and `ltcg-drive` repeats [drive]:
   options produce: `/OPT:*`, `/GUARD:*`, `/CETCOMPAT`, `/Brepro`,
   `/DEBUG` kinds, DLL against EXE, and what `-ThrowingNew` follows. The
   remedy is the probe over a matrix of link options: a few hours.
-- **The outputs of `CodeGen6`.** The {token, DWORD} records, the
-  `int`, the fourth buffer.
-- **What the dead list can't name:** a handle a definition refers to
-  that no object's publics list ("Not yet done").
+- **The rest of `CodeGen6`'s outputs:** the `int` and the fourth
+  buffer (the two lists are known: above).
 - **`IObjFile2` slot 10.** It's `CContrib` in c2 but `CloseCoffCon` in
   link.
 - **`SymType` 4's meaning,** and the values not seen yet.

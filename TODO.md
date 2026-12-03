@@ -2141,31 +2141,24 @@ same but for the PDB's GUID, age, and name.
   libraries, link and run as `link.exe /LTCG`'s builds do, with
   `CodeGen6`'s three lists and `Init`'s switches as link.exe's. Still to
   do:
-  - **The dead list, at scale:** for `llvm-min-tblgen` (LLVM built with
-    `/GL`; scripts and probe logs in the private data, `llvm-ltcg`),
-    roots, imports and switches are link.exe's; the dead list is 3,612
-    against 3,655, about 250 and 300 apart each way, all through
-    handles a definition's own object doesn't list. Find how link.exe
-    resolves those (the probe's `RgISymRefs` calls, or another
-    enumerator), then byte identity for the tool.
   - **The switch mapping:** link options to the back end's
     code-generation switches (`-GA`/`-GD`, `-ThrowingNew` done; `/GUARD`,
     CET, `/DYNAMICBASE`...), learned with the probe. `Init`'s
     (`-optref`, `-msilDebug`) are done.
-  - **More of LLVM with `/GL`:** `llvm-min-tblgen`, `llvm-tblgen` and
-    `llvm-nm` link (with `Process.cpp` native, for the back end's crash)
-    and run as link.exe's (X86's register, instruction, assembly-writer
-    and subtarget tables; `llvm-nm` over the CRT's libraries); not byte
-    for byte yet (the dead list). Next `llc` and the rest.
+  - **More of LLVM with `/GL`:** `llvm-min-tblgen`, `llvm-tblgen`,
+    `llvm-nm` and `llc` (with `Process.cpp` native, for the back end's
+    crash; scripts in the private data, `llvm-ltcg`) are link.exe's byte
+    for byte, maps included. Next: the rest of LLVM's tools, and with
+    `/DEBUG` (the PDB only logically equivalent).
   - **The map's statics of discarded sections:** link.exe lists some at
     negative offsets (`0002:ffffc000`, an unused DLL's `.idata$6`, import
     objects' `.debug$S` and the CRT's `__guard_fids_*` with `/DEBUG`);
     turbolink doesn't. Not LTCG's alone, likely.
-  - **"Largest" COMDATs against native copies:** a stand-in's sections
-    are empty, so a native copy of an IL vtable (which also holds the
-    RTTI locator) always wins. link.exe roots the IL's copy either way,
-    as turbolink now does; which copy its image keeps isn't checked
-    (`IPublicSym3::Size` is read for it).
+  - **COMDATs against native copies:** the generated copy replaces a
+    native object's earlier one unless that is a "largest" copy at least
+    as large (the CRT's `std::exception` vtable), as seen in
+    `llvm-min-tblgen` and a C++ program. Other selections against a
+    native copy loaded *after* code generation aren't checked.
   - **Kind 6 (weak aliases) in stand-ins:** a `??_E` vector deleting
     destructor isn't defined by its stand-in, so a native reference to
     one wouldn't find it before code generation.

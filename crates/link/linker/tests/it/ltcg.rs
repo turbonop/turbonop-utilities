@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use turbonop_linker::c2::{IlObject, Public};
 use turbonop_linker::object::{Object, Selection, SymbolKind};
-use turbonop_linker::resolve::{self, Def, Ltcg, LtcgView};
+use turbonop_linker::resolve::{self, Def, GeneratedCode, Ltcg, LtcgView};
 use turbonop_linker::{args, config};
 
 fn public(name: &str, kind: u32, comdat: Option<u8>) -> Public {
@@ -250,7 +250,7 @@ impl Ltcg for FakeBackEnd {
     fn generate(
         &mut self,
         link: &LtcgView<'_>,
-    ) -> Result<(&'static [u8], Vec<u32>), Vec<turbonop_linker::resolve::LinkError>> {
+    ) -> Result<GeneratedCode, Vec<turbonop_linker::resolve::LinkError>> {
         // Before it: lib_f from the library member's stand-in, native_g
         // from the native library; late_h unheard of.
         let def = |n: &str| link.globals[link.names[n.as_bytes()] as usize].def;
@@ -262,7 +262,10 @@ impl Ltcg for FakeBackEnd {
             &[(1, 2), (6, 3)],
             &[("main", 1), ("lib_f", 1), ("native_g", 0), ("late_h", 0)],
         );
-        Ok((Box::leak(code.into_boxed_slice()), Vec::new()))
+        Ok(GeneratedCode {
+            coff: Box::leak(code.into_boxed_slice()),
+            ..GeneratedCode::default()
+        })
     }
 }
 

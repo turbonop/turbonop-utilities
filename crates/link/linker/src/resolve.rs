@@ -287,6 +287,11 @@ struct Library {
     /// A default library (`/DEFAULTLIB`), searched after the command
     /// line's.
     default: bool,
+    /// Its place in the search, among its kind (the command line's or the
+    /// default libraries): when it was added, or when the command line
+    /// named it (a default library the command line names later is the
+    /// command line's, where it names it, as link.exe searches it).
+    order: u32,
     path: PathBuf,
     archive: Archive<'static>,
     /// Each symbol's member (its header's offset), the first member that
@@ -331,6 +336,9 @@ pub struct Resolved {
     /// its definition came from: its name in the link and whether it was a
     /// library's member.
     pub ltcg_origins: Vec<Option<(String, bool)>>,
+    /// The generated object's sections whose address is taken
+    /// ([`GeneratedCode::address_taken`]).
+    pub ltcg_address_taken: Vec<bool>,
 }
 
 /// Where a `/GL` object was in the link before its code was generated
@@ -393,6 +401,8 @@ struct Linker {
     libraries: Vec<Library>,
     /// The libraries' paths, lower case, so that each is searched once.
     library_paths: Set<String>,
+    /// The next library's place in the search (see [`Library`]).
+    next_library_order: u32,
     /// `/DEFAULTLIB`s seen so far (lower case), so that each is added once.
     default_libs_seen: Set<String>,
     errors: Vec<LinkError>,
@@ -428,6 +438,8 @@ struct Linker {
     ltcg_join: u32,
     /// The generated object's symbols' objects (see [`Resolved`]).
     ltcg_origins: Vec<Option<(String, bool)>>,
+    /// The generated object's address-taken sections (see [`Resolved`]).
+    ltcg_address_taken: Vec<bool>,
     /// Time spent: reading libraries' indexes, parsing members, adding
     /// files' symbols.
     t_index: std::time::Duration,
@@ -753,6 +765,26 @@ impl Linker {
                             (Some((sel, sum)), Some((_, other_sum))) if leader => {
                                 let size = object.sections[section as usize].size;
                                 let other_size = self.section_of(file, other).map_or(0, |s| s.size);
+                                // The code generated for /GL objects replaces
+                                // a native object's copy of its COMDATs,
+                                // unless that copy is a "largest" one at
+                                // least as large (as link.exe keeps the
+                                // generated copy of what it rooted for a
+                                // native copy that came first: llvm-min-
+                                // tblgen's _Xlen_string and its kind, of
+                                // Process.cpp's object; but the CRT's
+                                // exception vtable, larger in llvm-min-tblgen
+                                // and the same size in a C++ program's).
+                                let generated = file_name == LTCG_FILE
+                                    && self
+                                        .files
+                                        .get(file as usize)
+                                        .is_some_and(|f| f.name != LTCG_FILE);
+                                if generated && !(sel == Selection::Largest && other_size >= size) {
+                                    self.discard(file, other);
+                                    self.globals[g as usize].def = new;
+                                    return;
+                                }
                                 match sel {
                                     Selection::NoDuplicates => {
                                         self.duplicate(g, file_name);
@@ -880,11 +912,29 @@ impl Linker {
 
     /// Adds the library at `path` to those searched (once); its index in
     /// `libraries`, if it could be read.
+    /// The libraries in the order they are searched: the command line's,
+    /// then the default libraries, each in their order.
+    fn search_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.libraries.len()).collect();
+        order.sort_by_key(|&i| (self.libraries[i].default, self.libraries[i].order));
+        order
+    }
+
     fn add_library(&mut self, path: PathBuf, default: bool) -> Option<usize> {
         let key = path.to_string_lossy().to_ascii_lowercase();
+        let order = self.next_library_order;
+        self.next_library_order += 1;
         if !self.library_paths.insert(key) {
             let same = |l: &Library| path.as_os_str().eq_ignore_ascii_case(l.path.as_os_str());
-            return self.libraries.iter().position(same);
+            let at = self.libraries.iter().position(same);
+            if let Some(i) = at
+                && !default
+                && self.libraries[i].default
+            {
+                self.libraries[i].default = false;
+                self.libraries[i].order = order;
+            }
+            return at;
         }
         let data = match map(&path) {
             Ok(d) => d,
@@ -913,6 +963,7 @@ impl Linker {
             index.entry(s.name).or_insert(s.member);
         }
         self.libraries.push(Library {
+            order,
             path,
             archive,
             index: std::sync::Arc::new(index),
@@ -1067,17 +1118,19 @@ impl Linker {
         let code = ltcg.generate(&view);
         // (The back end is done with: released.)
         drop(ltcg);
-        let object = match code.and_then(|(code, places)| {
-            Object::parse(code).map(|o| (o, places)).map_err(|e| {
+        let object = match code.and_then(|code| {
+            Object::parse(code.coff).map(|o| (o, code)).map_err(|e| {
                 vec![LinkError::error(
                     1257,
                     format!("the generated code: {}", e.0),
                 )]
             })
         }) {
-            Ok((o, places)) => {
+            Ok((o, code)) => {
+                self.ltcg_address_taken = code.address_taken;
                 // (What the map names each generated symbol's object by.)
-                self.ltcg_origins = places
+                self.ltcg_origins = code
+                    .places
                     .iter()
                     .map(|&p| {
                         self.files
@@ -1248,10 +1301,7 @@ impl Linker {
             // during the search joins the end).
             let mut position = 0;
             loop {
-                let order: Vec<usize> = (0..self.libraries.len())
-                    .filter(|&i| !self.libraries[i].default)
-                    .chain((0..self.libraries.len()).filter(|&i| self.libraries[i].default))
-                    .collect();
+                let order = self.search_order();
                 let Some(&lib) = order.get(position) else {
                     break;
                 };
@@ -1526,18 +1576,27 @@ pub trait Ltcg {
         data: &'static [u8],
     ) -> Result<&'static [u8], String>;
 
-    /// Generates code for the `/GL` objects, from the link as resolved:
-    /// a COFF object, and for each of its symbol records the place (in
-    /// `link.files`) of the `/GL` object its definition came from, or
-    /// [`NONE`] (an empty list: none known).
+    /// Generates code for the `/GL` objects, from the link as resolved.
     ///
     /// # Errors
     ///
     /// When code generation fails.
-    fn generate(
-        &mut self,
-        link: &LtcgView<'_>,
-    ) -> Result<(&'static [u8], Vec<u32>), Vec<LinkError>>;
+    fn generate(&mut self, link: &LtcgView<'_>) -> Result<GeneratedCode, Vec<LinkError>>;
+}
+
+/// The code generated for the `/GL` objects ([`Ltcg::generate`]).
+#[derive(Clone, Debug, Default)]
+pub struct GeneratedCode {
+    /// The COFF object.
+    pub coff: &'static [u8],
+    /// For each of its symbol records, the place (in `link.files`) of the
+    /// `/GL` object its definition came from, or [`NONE`] (an empty list:
+    /// none known).
+    pub places: Vec<u32>,
+    /// Its sections (by index, 0-based) whose address the back end says
+    /// is taken: the data `/OPT:ICF` must keep apart. The rest of its
+    /// read-only data may fold (an empty list: none known, none folds).
+    pub address_taken: Vec<bool>,
 }
 
 /// The link as resolved before code generation, for [`Ltcg::generate`].
@@ -1827,6 +1886,7 @@ pub fn resolve_with(
         names: Map::default(),
         libraries: Vec::new(),
         library_paths: Set::default(),
+        next_library_order: 0,
         default_libs_seen: Set::default(),
         errors: Vec::new(),
         lib_env,
@@ -1843,6 +1903,7 @@ pub fn resolve_with(
         ltcg_objects: Vec::new(),
         ltcg_join: 0,
         ltcg_origins: Vec::new(),
+        ltcg_address_taken: Vec::new(),
         t_index: std::time::Duration::ZERO,
         t_members: std::time::Duration::ZERO,
         t_add: std::time::Duration::ZERO,
@@ -2253,16 +2314,13 @@ pub fn resolve_with(
             "LINK : /LTCG specified but no code generation required; remove /LTCG from the link command line to improve linker performance",
         );
     }
-    let library_order = (0..l.libraries.len())
-        .filter(|&i| !l.libraries[i].default)
-        .chain((0..l.libraries.len()).filter(|&i| l.libraries[i].default))
-        .map(crate::n32)
-        .collect();
+    let library_order = l.search_order().into_iter().map(crate::n32).collect();
     Some(Resolved {
         ltcg: l.generated,
         ltcg_objects: std::mem::take(&mut l.ltcg_objects),
         ltcg_join: l.ltcg_join,
         ltcg_origins: std::mem::take(&mut l.ltcg_origins),
+        ltcg_address_taken: std::mem::take(&mut l.ltcg_address_taken),
         library_order,
         files: l.files,
         globals: l.globals,

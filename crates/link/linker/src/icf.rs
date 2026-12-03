@@ -97,6 +97,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
         let compiled = object
             .comp_id
             .is_none_or(|id| (0x104..=0x109).contains(&(id >> 16)));
+        let generated = r.files[f].name == crate::resolve::LTCG_FILE;
         for (s, sec) in object.sections.iter().enumerate() {
             if !live[f][s] {
                 continue;
@@ -133,7 +134,8 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
                 candidates.push(crate::n32(s));
                 continue;
             }
-            // Of other read-only data, only vtables (a COMDAT named `??_7`):
+            // Of other read-only data, only vtables (a COMDAT named `??_7`)
+            // and the generated code's constants (below):
             // link.exe folds identical ones (LLVM's CheckAllNode's and
             // CheckAnyNode's, whose destructors fold), and no other constant
             // (not `??_8`, `??_R`, `??_C`, `?x@@3QBHB`, however identical).
@@ -147,7 +149,14 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
             // `??__F`, whatever its group: link.exe folds none of LLVM's
             // two thousand.)
             let dynamic = leader.starts_with(b"??__E") || leader.starts_with(b"??__F");
-            if read_only && (code || unwind || vtable) && !dynamic {
+            // But the generated code's constants fold unless the back end
+            // says their address is taken (`CodeGen6`'s second output: a
+            // table only read through folds, one whose address escapes
+            // doesn't).
+            let loose = generated
+                && c & scn::CNT_INITIALIZED_DATA != 0
+                && !r.ltcg_address_taken.get(s).copied().unwrap_or(true);
+            if read_only && (code || unwind || vtable || loose) && !dynamic {
                 candidates.push(crate::n32(s));
             }
         }

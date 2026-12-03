@@ -620,9 +620,7 @@ fn sharing_again_changes_nothing() {
 #[test]
 fn section_checksums_stay_for_the_sections_that_do() {
     // cl's .chks64: a checksum per section. A shared member keeps those of
-    // its sections that are the same, and its debug sections, rewritten,
-    // have their own (the first eight bytes of their SHA-256, as cl's: a
-    // section without one, link.exe hashes at each link that reads it).
+    // its sections that are the same, and has 0 for its debug sections.
     let names = ["msvc-a.obj", "msvc-b.obj"];
     let d = datas(&names);
     for options in [LIBRARY, FOLD_LIBRARY] {
@@ -647,15 +645,8 @@ fn section_checksums_stay_for_the_sections_that_do() {
             let mut kept = 0;
             for (j, s) in after.sections.iter().enumerate() {
                 let name = s.name.as_bytes();
-                if name == b".chks64" {
-                    assert_eq!(new[j], 0);
-                    continue;
-                }
-                if name.starts_with(b".debug$") {
-                    use sha2::{Digest, Sha256};
-                    let want =
-                        u64::from_le_bytes(Sha256::digest(s.bytes())[..8].try_into().unwrap());
-                    assert_eq!(new[j], want, "{}", String::from_utf8_lossy(name));
+                if name.starts_with(b".debug$") || name == b".chks64" {
+                    assert_eq!(new[j], 0, "{}", String::from_utf8_lossy(name));
                     continue;
                 }
                 // The same section, by its bytes and name, has its checksum.

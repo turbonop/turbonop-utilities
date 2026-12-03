@@ -36,10 +36,13 @@ PCH = [r"lib\Support\CMakeFiles\LLVMSupport.dir\cmake_pch.cxx.obj",
 
 
 def fold(lib, options):
-    """B's `lib` folded from A's, with `previous` (its own output)."""
+    """B's `lib` folded from A's, with `previous` (its own output) unless
+    `options` says `no-previous` (each archiving folded afresh)."""
     a = os.path.join(W, "A", "lib", lib)
     out = os.path.join(W, "B", "lib", lib)
-    flags = ["/TURBOLIB:compact", "/TURBOLIB:previous"] + \
+    previous = [] if "no-previous" in options else ["/TURBOLIB:previous"]
+    options = [o for o in options if o != "no-previous"]
+    flags = ["/TURBOLIB:compact"] + previous + \
         [f"/TURBOLIB:pch={os.path.join(timing.SRC['A'], p)}" for p in PCH] + \
         [f"/TURBOLIB:{o}" for o in options]
     e = dict(timing.env)

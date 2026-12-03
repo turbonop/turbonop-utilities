@@ -1758,6 +1758,7 @@ fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     // invalid COFF symbol table" (LNK1235; see `docs/turbolib.md`,
     // "Incremental linking"). Under Relaxed, all first, so that the index
     // names them for what they define.
+    let members = pch_objects_first(members);
     let out = if options.pull == Pull::Preserve {
         let mut out = pchs;
         out.extend(members);
@@ -3686,4 +3687,47 @@ fn fold_only() -> Option<&'static std::collections::HashSet<Vec<u8>>> {
         )
     })
     .as_ref()
+}
+
+/// (An experiment, to be removed: TURBOLIB_DEBUG_PCH_FIRST.) The members
+/// that are PCH objects (a `.debug$P` section) first, the others after, each
+/// in their order: link.exe reads a PCH object again at its place in a
+/// library that changed, and one after members that grew moves (LNK1235).
+pub(super) fn pch_objects_first(members: Vec<OutputMember<'_>>) -> Vec<OutputMember<'_>> {
+    if std::env::var_os("TURBOLIB_DEBUG_PCH_FIRST").is_none() {
+        return members;
+    }
+    let (mut first, rest): (Vec<_>, Vec<_>) = members
+        .into_iter()
+        .partition(|m| object_has_section(&m.data, b".debug$P"));
+    first.extend(rest);
+    first
+}
+
+/// Whether a COFF object (regular or big) has a section named `name` (up
+/// to eight bytes), read from its section headers alone.
+fn object_has_section(d: &[u8], name: &[u8]) -> bool {
+    let u16_at = |at: usize| d.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |at: usize| {
+        d.get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let (count, first) = match (u16_at(0), u16_at(2)) {
+        (Some(0), Some(0xFFFF)) => match (u16_at(4), u32_at(44)) {
+            (Some(v), Some(n)) if v >= 2 => (n as usize, 56),
+            _ => return false,
+        },
+        (_, Some(n)) => match u16_at(16) {
+            Some(opt) => (n as usize, 20 + opt as usize),
+            None => return false,
+        },
+        _ => return false,
+    };
+    (0..count).any(|i| {
+        let at = first + 40 * i;
+        d.get(at..at + 8).is_some_and(|n| {
+            let end = n.iter().position(|&b| b == 0).unwrap_or(8);
+            &n[..end] == name
+        })
+    })
 }

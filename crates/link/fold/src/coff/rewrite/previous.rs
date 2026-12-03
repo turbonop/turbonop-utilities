@@ -488,7 +488,7 @@ pub(super) fn reuse<'a>(
         .count();
     let mut out = Vec::with_capacity(made_entries.len() + members.len() + 1);
     out.extend((0..before).map(made_member));
-    out.extend(members);
+    out.extend(super::pch_objects_first(members));
     out.extend((before..made_entries.len()).map(made_member));
     let mut output = Output {
         members: out,

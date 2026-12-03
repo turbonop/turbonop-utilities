@@ -1601,6 +1601,9 @@ impl Plan {
             0,
             StorageClass::EXTERNAL,
         ));
+        // Its sections' checksums, as cl writes a PCH object's: without
+        // them link.exe hashes its records at each link that reads it.
+        super::add_checksums(&mut o);
         o.sync_section_definitions();
         o.write_skeleton(usize::MAX)
             .expect("a precompiled-types member fits its format")

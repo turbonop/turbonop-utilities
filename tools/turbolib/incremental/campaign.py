@@ -454,7 +454,20 @@ def run_step(work, label, apply, env):
         out, _ = proc.communicate()
         text = out.decode("utf-8", errors="replace")
         if proc.returncode:
-            raise SystemExit(f"{b}: compiling failed:\n{text[-5000:]}")
+            # A link of the build's own tools can fail (link.exe's LNK1235
+            # or LNK1236 on an incremental relink): recorded, and the build
+            # run again, as a timed link is (link.exe deleted its state, so
+            # the link is a full one).
+            errors = sorted(set(re.findall(r"[^\r\n]*fatal error LNK\d+[^\r\n]*", text)))
+            record(work, {"step": n, "label": label, "build": b, "phase": "compile-failure",
+                          "errors": errors[:5], "output_tail": text[-4000:]})
+            print(f"   {b}: compiling failed, run again: {errors[:2]}", flush=True)
+            path = objects_ninja(p[b], inputs(p[b], env, programs)[0])
+            again = subprocess.run([ninja(env), "-C", p[b], "-f", path, "campaign_objects"],
+                                   env=env, capture_output=True, text=True, errors="replace")
+            if again.returncode:
+                raise SystemExit(f"{b}: compiling failed:\n{again.stdout[-5000:]}")
+            text += again.stdout
         compiled[b] = len(re.findall(r"^\[\d+/\d+\] Building", text, re.M))
 
     lap("compile")

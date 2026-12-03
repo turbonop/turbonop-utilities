@@ -453,6 +453,7 @@ pub(super) fn choose(
                     units: Vec::new(),
                     copies: Vec::new(),
                     commons: Vec::new(),
+                    pad_to: 0,
                 },
             });
             out_synths.len() - 1

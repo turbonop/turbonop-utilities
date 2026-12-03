@@ -476,8 +476,15 @@ pub(super) fn reuse<'a>(
             .filter(|(e, _)| e.name.starts_with(b"turbolib-types-"))
             .map(|(_, &d)| d)
             .collect();
-        refolded =
-            refold(inputs, &orphans, &changed, &types, options).ok_or(Fresh::Unreferenced)?;
+        // (And the other synthesized members, whose copies an orphan made
+        // again may take.)
+        let orphaned: turbonop_hash::Set<usize> = orphans.iter().map(|o| o.made).collect();
+        let others: Vec<&'a [u8]> = (0..made.len())
+            .filter(|k| !orphaned.contains(k) && made[*k].0.is_some())
+            .map(|k| made_datas[k])
+            .collect();
+        refolded = refold(inputs, &orphans, &changed, &others, &types, options)
+            .ok_or(Fresh::Unreferenced)?;
         report.refolded = orphans.len() as u64;
     }
     let mut refolded_made: Vec<Option<OutputMember<'a>>> = (0..made.len()).map(|_| None).collect();
@@ -582,6 +589,7 @@ fn refold<'a>(
     inputs: &[Input<'a>],
     orphans: &[Orphan<'_, 'a>],
     changed: &[usize],
+    others: &[&'a [u8]],
     types: &[&'a [u8]],
     options: &Options<'a>,
 ) -> Option<Refolded<'a>> {
@@ -597,6 +605,11 @@ fn refold<'a>(
     mini.extend(orphans.iter().map(|o| Input {
         name: b"turbolib-orphan.obj",
         data: o.data,
+    }));
+    let first_other = mini.len();
+    mini.extend(others.iter().map(|&data| Input {
+        name: b"turbolib-other.obj",
+        data,
     }));
     mini.extend(types.iter().map(|&data| Input {
         name: b"turbolib-types.obj",
@@ -628,96 +641,124 @@ fn refold<'a>(
     let found = debug::find_pchs(&parsed, library, &ambiguous);
     debug::resolve(&mut parsed, true, library, &found, &|_| true);
 
+    // The external names a unit refers to (its sections' relocations).
+    let refs_of = |m: usize, ui: usize| -> Vec<&[u8]> {
+        let Some(object) = parsed[m].object.as_ref() else {
+            return Vec::new();
+        };
+        parsed[m].facts.units[ui]
+            .sections
+            .iter()
+            .flat_map(|s| object.sections[s.index()].relocations.iter())
+            .map(|r| &object.symbols[r.symbol.index()])
+            .filter(|sym| sym.is_external())
+            .map(|sym| sym.name.as_bytes())
+            .collect()
+    };
+    let key = |u: &super::units::Unit<'_>| -> Vec<Vec<u8>> {
+        let mut w: Vec<Vec<u8>> = u.externals.iter().map(|n| n.to_vec()).collect();
+        w.sort_unstable();
+        w
+    };
+    // Each folded name's copies now: in the changed members (new), then in
+    // the other synthesized members (kept as they are), as (member, unit).
+    let mut copies: turbonop_hash::Map<&[u8], Vec<(usize, usize)>> = turbonop_hash::Map::default();
+    for m in (0..changed.len()).chain(first_other..first_other + others.len()) {
+        for (ui, u) in parsed[m].facts.units.iter().enumerate() {
+            if u.unfoldable.is_none() {
+                for n in &u.externals {
+                    copies.entry(&**n).or_default().push((m, ui));
+                }
+            }
+        }
+    }
+
     let mut made = Vec::new();
     for (k, o) in orphans.iter().enumerate() {
         let oi = first_orphan + k;
         let po = &parsed[oi];
-        // Its units whose copies are the same in every changed member that
-        // holds one.
-        let valid: Vec<(usize, usize)> = po
-            .facts
-            .units
-            .iter()
-            .enumerate()
-            .filter(|(_, u)| {
-                let mut names: Vec<&[u8]> = u.externals.iter().map(|n| &**n).collect();
-                names.sort_unstable();
-                (0..changed.len()).all(|c| {
+        // Its units: a changed member's copy where any holds one (the same in
+        // each), else its own; it stays as it is if every copy is its own.
+        let mut units: Vec<(usize, usize)> = Vec::new();
+        let mut all_same = true;
+        for (ui, u) in po.facts.units.iter().enumerate() {
+            let names = key(u);
+            let now: Vec<(usize, usize)> = (0..changed.len())
+                .filter_map(|c| {
                     parsed[c]
                         .facts
                         .units
                         .iter()
-                        .find(|v| {
-                            let mut w: Vec<&[u8]> = v.externals.iter().map(|n| &**n).collect();
-                            w.sort_unstable();
-                            w == names
-                        })
-                        .is_none_or(|v| v.identity == u.identity)
+                        .position(|v| key(v) == names)
+                        .map(|v| (c, v))
                 })
-            })
-            .map(|(ui, _)| (oi, ui))
-            .collect();
-        if valid.len() == po.facts.units.len() {
+                .collect();
+            if now.is_empty() {
+                units.push((oi, ui));
+                continue;
+            }
+            let first = parsed[now[0].0].facts.units[now[0].1].identity;
+            if first != u.identity {
+                all_same = false;
+            }
+            if now
+                .iter()
+                .any(|&(c, v)| parsed[c].facts.units[v].identity != first)
+                || parsed[now[0].0].facts.units[now[0].1].unfoldable.is_some()
+            {
+                return None;
+            }
+            units.push(now[0]);
+        }
+        if all_same {
+            // As it is (not read again).
             continue;
         }
-        // Nor the units that refer, all the way, to a unit left out or to a
-        // name it held as a common (a copy another member holds): made
-        // again, it holds no common and refers to no copy it doesn't hold.
-        // Read again referring to such a name, link.exe links in full,
-        // "multiple definitions found" (plain undefined: the LLVM replay's
-        // step 268) or "previously initialized and is now common" (a
-        // common, the module holding the copy read again too).
-        let object = po.object.as_ref()?;
-        let held_commons = externals(o.data).commons;
-        let refers: Vec<Vec<&[u8]>> = po
-            .facts
-            .units
+        // Then every folded name its units refer to and don't define, a copy
+        // of its own (the changed members' new one, or another synthesized
+        // member's), all the way: it defines whatever folded name it names,
+        // holds no common, and refers to none it doesn't hold.
+        let mut defined: turbonop_hash::Set<&[u8]> = units
             .iter()
-            .map(|u| {
-                u.sections
-                    .iter()
-                    .flat_map(|s| object.sections[s.index()].relocations.iter())
-                    .map(|r| &object.symbols[r.symbol.index()])
-                    .filter(|sym| sym.is_external())
-                    .map(|sym| sym.name.as_bytes())
-                    .collect()
-            })
+            .flat_map(|&(m, ui)| parsed[m].facts.units[ui].externals.iter().map(|n| &**n))
             .collect();
-        let mut keep = vec![false; po.facts.units.len()];
-        for &(_, ui) in &valid {
-            keep[ui] = true;
-        }
-        loop {
-            let out: turbonop_hash::Set<&[u8]> = (0..keep.len())
-                .filter(|&ui| !keep[ui])
-                .flat_map(|ui| po.facts.units[ui].externals.iter().map(|n| &**n))
-                .chain(held_commons.iter().map(Vec::as_slice))
-                .collect();
-            let mut more = false;
-            for ui in 0..keep.len() {
-                if keep[ui] && refers[ui].iter().any(|n| out.contains(n)) {
-                    keep[ui] = false;
-                    more = true;
+        let mut at = 0;
+        while at < units.len() {
+            let (m, ui) = units[at];
+            at += 1;
+            for n in refs_of(m, ui) {
+                if defined.contains(n) {
+                    continue;
                 }
-            }
-            if !more {
-                break;
+                let Some(&(cm, cu)) = copies.get(n).and_then(|c| c.first()) else {
+                    // (Not a folded name: a function or datum one member
+                    // defines, which the index names.)
+                    continue;
+                };
+                defined.extend(parsed[cm].facts.units[cu].externals.iter().map(|x| &**x));
+                units.push((cm, cu));
             }
         }
-        let valid: Vec<(usize, usize)> = (0..keep.len())
-            .filter(|&ui| keep[ui])
-            .map(|ui| (oi, ui))
-            .collect();
-        if valid.is_empty() {
+        // One environment and debug key (as the fold makes its members).
+        let (m0, _) = units[0];
+        let environment = parsed[m0].facts.environment;
+        let debug_key = debug::key(&parsed[m0]);
+        if units.iter().any(|&(m, _)| {
+            parsed[m].facts.environment != environment || debug::key(&parsed[m]) != debug_key
+        }) {
             return None;
         }
+        units.sort_unstable();
+        units.dedup();
         let s = Synth {
-            environment: po.facts.environment,
-            debug: debug::key(po),
+            environment,
+            debug: debug_key,
             givers: Vec::new(),
-            units: valid,
+            units,
             copies: Vec::new(),
             commons: Vec::new(),
+            // Never smaller than it was, where it was.
+            pad_to: o.data.len(),
         };
         let mut skeleton = synthesize(
             &s,

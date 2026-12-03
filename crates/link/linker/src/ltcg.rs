@@ -140,9 +140,9 @@ impl Ltcg for Host {
         };
         // (link.exe's lines around code generation, on its output, with
         // /LTCG:STATUS too: its progress meter isn't drawn.)
-        println!("Generating code");
+        crate::say("Generating code");
         let mut generated = backend.generate(&switches, &lists).map_err(err)?;
-        println!("Finished generating code");
+        crate::say("Finished generating code");
         source_order(&mut generated.coff, &generated.files, &self.opened);
         if let Some(p) = std::env::var_os("TURBOLINK_LTCG_KEEP") {
             // (The generated object, kept for study.)

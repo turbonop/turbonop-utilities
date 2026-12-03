@@ -2146,11 +2146,6 @@ same but for the PDB's GUID, age, and name.
     handles a definition's own object doesn't list. Find how link.exe
     resolves those (the probe's `RgISymRefs` calls, or another
     enumerator), then byte identity for the tool.
-  - **The back end's crash:** c2.dll fails with an access violation in
-    `Process::GetPseudoRandomNumber` (LLVM's `Process.cpp` with `/GL`;
-    link.exe reports `fatal error C1001` and stops). turbolink dies
-    with 0xC0000005 instead of reporting it: catch it (or see what c2's
-    handler calls back into) and stop with C1001's message.
   - **The switch mapping:** link options to the back end's
     code-generation switches (`-GA`/`-GD`, `-ThrowingNew` done; `/GUARD`,
     CET, `/DYNAMICBASE`...), learned with the probe. `Init`'s
@@ -2167,8 +2162,11 @@ same but for the PDB's GUID, age, and name.
     RTTI locator) always wins. link.exe roots the IL's copy either way,
     as turbolink now does; which copy its image keeps isn't checked
     (`IPublicSym3::Size` is read for it).
-  - **Line endings on the output:** link.exe ends its messages' lines
-    with CR LF (`Generating code`, warnings, errors); turbolink with LF.
+  - **Diagnostics as link.exe writes them:** link.exe writes warnings
+    and errors on its output (stdout), as `file : error LNK2001: ...`;
+    turbolink writes them on stderr, as `turbolink : error LNK2001:
+    file: ...`. Its other output is link.exe's now (CR LF line ends,
+    the back end's messages as they come).
   - **Kind 6 (weak aliases) in stand-ins:** a `??_E` vector deleting
     destructor isn't defined by its stand-in, so a native reference to
     one wouldn't find it before code generation.

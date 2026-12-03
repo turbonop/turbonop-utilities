@@ -243,8 +243,13 @@ took, each [obs] against link.exe 14.52:
 
 `/LTCG:STATUS` and
 `NOSTATUS` are accepted. `/LTCG:INCREMENTAL`, PGO and `/LTCGOUT` are
-still "not yet". If `c2.dll` cannot be found or fails, the link stops
-with `LNK1257` and the back end's messages.
+still "not yet". The back end's messages (`ILinkNotify2::OnError`:
+warnings, errors, an internal compiler error's `fatal error C1001`) are
+shown as they come, on the output, as link.exe shows them, with its CR
+LF line ends: after a C1001 the back end crashes, in link.exe as in
+turbolink (exit code 0xC0000005, `Process.cpp` of LLVM with `/GL`
+[obs]). If `c2.dll` cannot be found or fails, the link stops with
+`LNK1257`.
 
 **Not yet done:**
 - **The dead list's last few hundred.** For `llvm-min-tblgen`, about

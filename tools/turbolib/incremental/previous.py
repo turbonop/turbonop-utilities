@@ -100,7 +100,8 @@ def main():
         fixture.run(["lib", "/nologo", "/OUT:A.lib"] + objs, d, env)
         e = dict(env)
         e["TURBOLIB_OPTIONS"] = (a.options + " --min-saving=0 --max-members=none --size-guard=off --stats"
-                                 " --previous --previous-waste=100 --previous-changes=100")
+                                 " --previous --previous-waste=100 --previous-changes=100"
+                                 + os.environ.get("PREVIOUS_EXTRA", ""))
         out = fixture.run([a.turbolib, "lib", "/nologo", "/OUT:B.lib"] + objs, d, e)
         said = next((l.strip() for l in out.splitlines() if "turbolib: previous:" in l), "")
         if want == "fresh":
@@ -132,6 +133,8 @@ def main():
         for t in TABLES:
             fixture.check(ta[t] == tb[t], f"{label}: .CRT$X{t[1].upper()}* as lib.exe's "
                           f"({len(ta[t] or [])} entries)", f"{ta[t]} != {tb[t]}")
+        if os.environ.get("PREVIOUS_STOP") and os.environ["PREVIOUS_STOP"] in label:
+            break
         # (A changed member's new stamp must be newer than the last link.)
         time.sleep(1.5)
     print("all passed" if not fixture.failures else f"{len(fixture.failures)} failed")

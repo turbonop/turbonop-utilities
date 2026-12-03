@@ -1225,7 +1225,14 @@ fn fold<'d>(
             moved_names: settings.moved_names,
             max_commons: settings.max_commons,
             precomp: match settings.precomp {
-                Precomp::Library => rewrite::Precomp::Library { min: 2 },
+                // (An experiment, to be removed: TURBOLIB_DEBUG_PRECOMP_MIN, the
+                // members a record must be held by to be shared.)
+                Precomp::Library => rewrite::Precomp::Library {
+                    min: std::env::var("TURBOLIB_DEBUG_PRECOMP_MIN")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(2),
+                },
                 Precomp::Clustered(max) => rewrite::Precomp::Clustered {
                     min: 2,
                     max,

@@ -74,4 +74,28 @@ too), 19 don't (each a full link where A's relink is incremental).
 The costly orphans are small groups whose givers co-change (Vectorize's
 VPlan files, X86CodeGen's GISel files): at least 3 givers takes a third of
 them for a sixth of the saving; nothing simple takes most of them cheaply.
-Under test: at least 3 givers (`TURBOLIB_DEBUG_MIN_GIVERS=3`, run 4).
+At least 3 givers (`TURBOLIB_DEBUG_MIN_GIVERS=3`, run 4) is built but not
+measured: run 4 was cancelled before it started (paused for quota).
+
+## Without `previous` (run 6)
+
+PR #166's binary, `--moved-names=commons --stats`, no `previous` (every
+archiving folded afresh: deterministic output), from a clean start (the
+`.ilk`s and `.pdb`s deleted), the 28-commit replay and the edits; B saved
+21.18%. From `results.jsonl` (`fullcount.py`, which now also counts the
+build's own tool links that fail while compiling):
+
+| | steps | B-only full links | A-only | link failures A / B | tool-link failures A / B |
+|---|---|---|---|---|---|
+| run 6, no `previous` | 52 | 11 | 0 | 1 / 0 | 0 / 1 |
+| run 3, `previous` (clean start) | 50 | 6 | 1 | 1 / 1 | 0 / 0 |
+
+The B-only full links are the commons rule ("previously initialized and
+is now common": a common copy moved to another member by the fresh fold).
+B's tool-link failure is LNK1236 on LLVMSupport.lib(IncrProbeB.cpp.obj) at
+`add-member-b-again` (a module that vanished, read again). At `add-members`
+B linked in full instead of failing with LNK1235 as under `previous`. B's
+incremental relinks of opt during the replay were 5.9 to 7.6 s against A's
+3.3 to 3.5 s (steps 413 to 422); at `body-b` and `body-c` (one member
+each) they matched A's. Without `previous` B is worse on full links and on
+failures; its edit-loop times are in run 6b.

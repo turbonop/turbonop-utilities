@@ -660,11 +660,15 @@ fn refold<'a>(
         if valid.len() == po.facts.units.len() {
             continue;
         }
-        // Nor the units that refer to a unit left out (it would refer to a
-        // name it doesn't define, whose copy in the image was its own: a
-        // full link, "multiple definitions found": the LLVM replay's step
-        // 268), all the way.
+        // Nor the units that refer, all the way, to a unit left out or to a
+        // name it held as a common (a copy another member holds): made
+        // again, it holds no common and refers to no copy it doesn't hold.
+        // Read again referring to such a name, link.exe links in full,
+        // "multiple definitions found" (plain undefined: the LLVM replay's
+        // step 268) or "previously initialized and is now common" (a
+        // common, the module holding the copy read again too).
         let object = po.object.as_ref()?;
+        let held_commons = externals(o.data).commons;
         let refers: Vec<Vec<&[u8]>> = po
             .facts
             .units
@@ -687,6 +691,7 @@ fn refold<'a>(
             let out: turbonop_hash::Set<&[u8]> = (0..keep.len())
                 .filter(|&ui| !keep[ui])
                 .flat_map(|ui| po.facts.units[ui].externals.iter().map(|n| &**n))
+                .chain(held_commons.iter().map(Vec::as_slice))
                 .collect();
             let mut more = false;
             for ui in 0..keep.len() {
@@ -712,9 +717,7 @@ fn refold<'a>(
             givers: Vec::new(),
             units: valid,
             copies: Vec::new(),
-            // The names it held as commons, as commons still (those of the
-            // units left out it no longer refers to).
-            commons: externals(o.data).commons,
+            commons: Vec::new(),
         };
         let mut skeleton = synthesize(
             &s,

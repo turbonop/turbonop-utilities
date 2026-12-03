@@ -835,10 +835,30 @@ mod imp {
             });
         }
 
+        // The sections' long names first in the string table: their
+        // offsets then fit `/nnnnnnn` (the symbols' names can make it tens
+        // of megabytes).
+        let mut strings: Vec<u8> = vec![0; 4];
+        let mut name_fields = Vec::with_capacity(sections.len());
+        for sec in &sections {
+            let mut field = [0u8; 8];
+            if sec.name.len() <= 8 {
+                field[..sec.name.len()].copy_from_slice(&sec.name);
+            } else {
+                let tag = format!("/{}", strings.len());
+                strings.extend_from_slice(&sec.name);
+                strings.push(0);
+                field[..tag.len()].copy_from_slice(tag.as_bytes());
+            }
+            name_fields.push(field);
+        }
+
         // Symbols: ICOFFSymTabRO: CSymbols 3, GetCOFFSymRO 4, ISYMNext 5.
+        // Written as a /bigobj object's (20-byte records, 32-bit section
+        // numbers): an LLVM tool's generated code has more than 65,279
+        // sections.
         let tab = get_obj(coff, 13, "GetSymbolTableRO")?;
         let nsyms = get_u32(tab, 3, "CSymbols")?;
-        let mut strings: Vec<u8> = vec![0; 4];
         let mut symtab: Vec<u8> = Vec::new();
         let mut files: Vec<u64> = Vec::new();
         let mut isym = 0u32;
@@ -889,7 +909,7 @@ mod imp {
             };
             files.push(if hr < 0 { 0 } else { tk });
             files.extend(std::iter::repeat_n(0, usize::from(naux)));
-            let mut rec = [0u8; 18];
+            let mut rec = [0u8; 20];
             if n.len() <= 8 {
                 rec[..n.len()].copy_from_slice(&n);
             } else {
@@ -899,10 +919,10 @@ mod imp {
                 rec[4..8].copy_from_slice(&off.to_le_bytes());
             }
             rec[8..12].copy_from_slice(&value.to_le_bytes());
-            rec[12..14].copy_from_slice(&(section as i16).to_le_bytes());
-            rec[14..16].copy_from_slice(&ty.to_le_bytes());
-            rec[16] = class;
-            rec[17] = naux;
+            rec[12..16].copy_from_slice(&section.to_le_bytes());
+            rec[16..18].copy_from_slice(&ty.to_le_bytes());
+            rec[18] = class;
+            rec[19] = naux;
             symtab.extend_from_slice(&rec);
             if naux > 0 {
                 let e = get_obj(s, 12, "EnumAuxSym")?;
@@ -923,7 +943,7 @@ mod imp {
                     if hr < 0 || got == 0 || a.is_null() {
                         return Err(format!("auxiliary record: {hr:#x}"));
                     }
-                    let mut aux = [0u8; 18];
+                    let mut aux = [0u8; 20];
                     // (ImgAuxSym leaves its buffer empty: a section
                     // definition's and a weak external's records are built
                     // from their fields, as link.exe reads them. ICOFFAuxSym:
@@ -982,45 +1002,58 @@ mod imp {
         // The file: header, section headers, contents and relocations,
         // symbols, strings.
         let nsec = sections.len();
-        let mut at = 20 + 40 * nsec;
+        const HEADER: usize = 56;
+        let mut at = HEADER + 40 * nsec;
         let mut headers = Vec::new();
         let mut body = Vec::new();
-        for s in &sections {
+        for (s, field) in sections.iter().zip(&name_fields) {
             let mut h = [0u8; 40];
-            if s.name.len() <= 8 {
-                h[..s.name.len()].copy_from_slice(&s.name);
-            } else {
-                let off = strings.len();
-                strings.extend_from_slice(&s.name);
-                strings.push(0);
-                let tag = format!("/{off}");
-                h[..tag.len()].copy_from_slice(tag.as_bytes());
-            }
+            h[..8].copy_from_slice(field);
             h[16..20].copy_from_slice(&s.size.to_le_bytes());
             if !s.bytes.is_empty() {
                 h[20..24].copy_from_slice(&u32::try_from(at).unwrap_or(0).to_le_bytes());
                 body.extend_from_slice(&s.bytes);
                 at += s.bytes.len();
             }
+            let mut characteristics = s.characteristics;
             if s.nrelocs > 0 {
                 h[24..28].copy_from_slice(&u32::try_from(at).unwrap_or(0).to_le_bytes());
-                h[32..34]
-                    .copy_from_slice(&u16::try_from(s.nrelocs).unwrap_or(u16::MAX).to_le_bytes());
+                if s.nrelocs < 0xFFFF {
+                    h[32..34].copy_from_slice(&u16::try_from(s.nrelocs).unwrap_or(0).to_le_bytes());
+                } else {
+                    // 65,535 or more: the count in a first record of their
+                    // own (itself counted), as COFF's NRELOC_OVFL has it.
+                    h[32..34].copy_from_slice(&0xFFFFu16.to_le_bytes());
+                    characteristics |= 0x0100_0000;
+                    let mut first = [0u8; 10];
+                    first[..4].copy_from_slice(&(s.nrelocs + 1).to_le_bytes());
+                    body.extend_from_slice(&first);
+                    at += 10;
+                }
                 body.extend_from_slice(&s.relocs);
                 at += s.relocs.len();
             }
-            h[36..40].copy_from_slice(&s.characteristics.to_le_bytes());
+            h[36..40].copy_from_slice(&characteristics.to_le_bytes());
             headers.extend_from_slice(&h);
         }
         let total = u32::try_from(strings.len()).unwrap_or(0);
         strings[..4].copy_from_slice(&total.to_le_bytes());
-        let mut file = Vec::new();
+        // ANON_OBJECT_HEADER_BIGOBJ: Sig1 0, Sig2 0xFFFF, Version 2,
+        // Machine, TimeDateStamp, ClassID, SizeOfData, Flags,
+        // MetaDataSize, MetaDataOffset, NumberOfSections,
+        // PointerToSymbolTable, NumberOfSymbols.
+        let mut file = Vec::with_capacity(at + symtab.len() + strings.len());
+        file.extend_from_slice(&0u16.to_le_bytes());
+        file.extend_from_slice(&0xFFFFu16.to_le_bytes());
+        file.extend_from_slice(&2u16.to_le_bytes());
         file.extend_from_slice(&turbonop_coff::Machine::AMD64.0.to_le_bytes());
-        file.extend_from_slice(&u16::try_from(nsec).unwrap_or(0).to_le_bytes());
         file.extend_from_slice(&0u32.to_le_bytes());
+        file.extend_from_slice(&turbonop_coff::BIGOBJ_CLASS_ID);
+        file.extend_from_slice(&[0u8; 16]);
+        file.extend_from_slice(&u32::try_from(nsec).unwrap_or(0).to_le_bytes());
         file.extend_from_slice(&u32::try_from(at).unwrap_or(0).to_le_bytes());
-        file.extend_from_slice(&u32::try_from(symtab.len() / 18).unwrap_or(0).to_le_bytes());
-        file.extend_from_slice(&0u32.to_le_bytes());
+        file.extend_from_slice(&u32::try_from(symtab.len() / 20).unwrap_or(0).to_le_bytes());
+        debug_assert_eq!(file.len(), HEADER);
         file.extend_from_slice(&headers);
         file.extend_from_slice(&body);
         file.extend_from_slice(&symtab);

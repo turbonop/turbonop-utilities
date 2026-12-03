@@ -177,11 +177,49 @@ fn source_order(coff: &mut [u8], files: &[u64], opened: &[Opened]) {
     if coff.len() < 20 {
         return;
     }
-    let nsec = usize::from(u16_at(coff, 2));
-    let symbols_at = u32_at(coff, 8) as usize;
-    let nsyms = u32_at(coff, 12) as usize;
-    let headers_at = 20 + usize::from(u16_at(coff, 16));
-    let strings_at = symbols_at + 18 * nsyms;
+    // A /bigobj object (as the generated code is written: 20-byte symbol
+    // records, 32-bit section numbers) or a regular one.
+    let bigobj = coff.len() >= 56
+        && coff[..4] == [0, 0, 0xFF, 0xFF]
+        && coff[12..28] == turbonop_coff::BIGOBJ_CLASS_ID;
+    let (nsec, symbols_at, nsyms, headers_at, stride) = if bigobj {
+        (
+            u32_at(coff, 44) as usize,
+            u32_at(coff, 48) as usize,
+            u32_at(coff, 52) as usize,
+            56,
+            20,
+        )
+    } else {
+        (
+            usize::from(u16_at(coff, 2)),
+            u32_at(coff, 8) as usize,
+            u32_at(coff, 12) as usize,
+            20 + usize::from(u16_at(coff, 16)),
+            18,
+        )
+    };
+    // A record's section number (unsigned: a regular object may have up to
+    // 65,279 sections; the reserved numbers are past any section), storage
+    // class and auxiliary count; an associative section definition's
+    // section (a /bigobj's high half at 16).
+    let section_of = |coff: &[u8], at: usize| -> usize {
+        if bigobj {
+            u32_at(coff, at + 12) as usize
+        } else {
+            usize::from(u16_at(coff, at + 12))
+        }
+    };
+    let class_at = stride - 2;
+    let associated = |coff: &[u8], aux: usize| -> usize {
+        let low = usize::from(u16_at(coff, aux + 12));
+        if bigobj {
+            low | usize::from(u16_at(coff, aux + 16)) << 16
+        } else {
+            low
+        }
+    };
+    let strings_at = symbols_at + stride * nsyms;
     if nsec < 2 || headers_at + 40 * nsec > coff.len() || strings_at > coff.len() {
         return;
     }
@@ -202,19 +240,17 @@ fn source_order(coff: &mut [u8], files: &[u64], opened: &[Opened]) {
     let mut parent = vec![0usize; nsec + 1];
     let mut i = 0;
     while i < nsyms {
-        let at = symbols_at + 18 * i;
-        // (Unsigned: an object may have up to 65,279 sections.)
-        let section = u16_at(coff, at + 12);
-        let class = coff[at + 16];
-        let naux = usize::from(coff[at + 17]);
-        let s = usize::from(section);
+        let at = symbols_at + stride * i;
+        let s = section_of(coff, at);
+        let class = coff[at + class_at];
+        let naux = usize::from(coff[at + class_at + 1]);
         if (1..=nsec).contains(&s) {
             if naux > 0 && class == 3 && i + 1 < nsyms {
                 // A section's definition: its selection, and with 5 the
                 // section it is associated with.
-                let aux = at + 18;
+                let aux = at + stride;
                 if coff[aux + 14] == 5 {
-                    parent[s] = usize::from(u16_at(coff, aux + 12));
+                    parent[s] = associated(coff, aux);
                 }
             } else if naux == 0 && matches!(class, 2 | 3) && leader[s].is_none() {
                 leader[s] = Some((name(coff, at), files.get(i).copied().unwrap_or(0)));
@@ -266,23 +302,34 @@ fn source_order(coff: &mut [u8], files: &[u64], opened: &[Opened]) {
         let to = headers_at + 40 * (new_number[s] - 1);
         coff[to..to + 40].copy_from_slice(&old[40 * (s - 1)..40 * s]);
     }
+    // (Each number written back in its record's own width: a /bigobj's
+    // section numbers in 32 bits, an associative definition's in two
+    // 16-bit halves.)
     let mut i = 0;
     while i < nsyms {
-        let at = symbols_at + 18 * i;
-        // (Unsigned: an object may have up to 65,279 sections.)
-        let section = u16_at(coff, at + 12);
-        let class = coff[at + 16];
-        let naux = usize::from(coff[at + 17]);
-        let s = usize::from(section);
+        let at = symbols_at + stride * i;
+        let s = section_of(coff, at);
+        let class = coff[at + class_at];
+        let naux = usize::from(coff[at + class_at + 1]);
         if (1..=nsec).contains(&s) {
-            let n = u16::try_from(new_number[s]).unwrap_or(section);
-            coff[at + 12..at + 14].copy_from_slice(&n.to_le_bytes());
-            if naux > 0 && class == 3 && i + 1 < nsyms && coff[at + 18 + 14] == 5 {
-                let aux = at + 18;
-                let p = usize::from(u16_at(coff, aux + 12));
+            let n = new_number[s];
+            if bigobj {
+                let n = u32::try_from(n).unwrap_or(0);
+                coff[at + 12..at + 16].copy_from_slice(&n.to_le_bytes());
+            } else {
+                let n = u16::try_from(n).unwrap_or(0);
+                coff[at + 12..at + 14].copy_from_slice(&n.to_le_bytes());
+            }
+            if naux > 0 && class == 3 && i + 1 < nsyms && coff[at + stride + 14] == 5 {
+                let aux = at + stride;
+                let p = associated(coff, aux);
                 if (1..=nsec).contains(&p) {
-                    let n = u16::try_from(new_number[p]).unwrap_or(0);
-                    coff[aux + 12..aux + 14].copy_from_slice(&n.to_le_bytes());
+                    let n = u32::try_from(new_number[p]).unwrap_or(0);
+                    let [a, b, c, d] = n.to_le_bytes();
+                    coff[aux + 12..aux + 14].copy_from_slice(&[a, b]);
+                    if bigobj {
+                        coff[aux + 16..aux + 18].copy_from_slice(&[c, d]);
+                    }
                 }
             }
         }

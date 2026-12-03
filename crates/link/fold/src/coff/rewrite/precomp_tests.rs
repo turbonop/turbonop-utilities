@@ -753,3 +753,64 @@ fn clustered_output_is_the_same_every_time() {
         assert_eq!(x.data, y.data);
     }
 }
+
+/// A library whose shared records come to less than `precomp_min_size`
+/// shares none (each member keeps its own types), but still holds its
+/// precompiled-types member, of the same name and symbol, empty: an image
+/// an earlier library's types member went into finds it where it was
+/// (link.exe reads every precompiled-types module again at each
+/// incremental relink, and fails when it went away:
+/// `tools/turbolib/incremental/transition.py`).
+#[test]
+fn shared_types_below_the_minimum_leave_an_empty_types_member() {
+    let names = ["msvc-a.obj", "msvc-b.obj"];
+    let d = datas(&names);
+    let shared = run(&names, &d, LIBRARY);
+    let full = shared
+        .members
+        .iter()
+        .find(|m| m.synthesized && m.name.starts_with(b"turbolib-types-"))
+        .expect("a precompiled-types member");
+    let few = Options {
+        precomp_min_size: u64::MAX,
+        ..LIBRARY
+    };
+    let out = run(&names, &d, few);
+    let stub = out
+        .members
+        .iter()
+        .find(|m| m.synthesized && m.name.starts_with(b"turbolib-types-"))
+        .expect("the precompiled-types member, empty");
+    assert_eq!(stub.name, full.name);
+    assert_eq!(stub.index_only, full.index_only, "its PCH symbol");
+    assert!(
+        stub.data.len() < full.data.len(),
+        "{} of {}",
+        stub.data.len(),
+        full.data.len()
+    );
+    let o = object(&stub.data);
+    let p = section(&o, b".debug$P").expect("a PCH object");
+    let mut records = 0;
+    let mut at = 4;
+    let bytes = p.bytes();
+    while at + 4 <= bytes.len() {
+        records += 1;
+        at += 2 + u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize;
+    }
+    assert!(records <= 1, "no records but LF_ENDPRECOMP: {records}");
+    // Its members keep their own types, as they are.
+    for (k, m) in originals(&out).iter().enumerate() {
+        assert_eq!(m.file(), d[k], "{}", names[k]);
+    }
+    // And none, without shared types asked for at all.
+    let none = run(
+        &names,
+        &d,
+        Options {
+            precomp: Precomp::None,
+            ..LIBRARY
+        },
+    );
+    assert!(pchs(&none).is_empty());
+}

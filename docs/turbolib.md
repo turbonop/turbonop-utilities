@@ -4639,6 +4639,23 @@ PCH object instead (one module fewer): LLVM's 61 libraries hold copies of
 the same 3 PCH objects, each the one definition of its PCH symbol for the
 whole program, where each library's shared types are its own.
 
+**A types member that went away fails the relink.** Because link.exe
+reads every precompiled-types module again at each relink from where the
+.ilk says it was, a library that held one and is folded afresh without it
+(its shared types now under `precomp-min-size`, or the threshold met in
+one fold and not the next) fails the next incremental link: `LNK1107:
+invalid or corrupt file: cannot read at ...` (the library shrank) or
+`LNK1236: corrupt or invalid COFF sections` (another member there now):
+the LLVM replay's run 3, its libraries folded afresh with the new
+default, failed so (`LLVMSupport.lib`, `LLVMCodeGenTypes.lib`), and
+`transition.py` reproduces it. A types member that comes is read as new,
+incrementally. So a library whose shared types are too few keeps its
+precompiled-types member anyway, empty (`precomp::stub`: its name and PCH
+symbol, which come from the library's name and not its records, and no
+records); no member names it, so no link loads it, and an image an earlier
+one went into reads it again and relinks incrementally (`transition.py`,
+every transition; under `previous` the types member is never left out).
+
 Decided (2026-12-02): `precomp-min-size=2000000` by default, a setting
 (`turbonop_fold::Options::precomp_min_size`). On opt it keeps 21.3% of the
 23.0% saving with 18 types members of 48, for a relink 0.13 s over lib.exe's

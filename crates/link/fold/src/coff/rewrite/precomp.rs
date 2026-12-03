@@ -1123,6 +1123,35 @@ fn clustered(
 }
 
 /// A member's stamp from a hash: never 0 (which looks unset).
+/// `pch` with no records: its name and symbol, which no member names. A
+/// library whose shared types are too few to keep (`precomp_min_size`)
+/// still holds it, so that an image an earlier library's types member
+/// went into finds a member of that name where it was (link.exe reads
+/// every precompiled-types module of the image again at each incremental
+/// relink, and fails, LNK1107 or LNK1236, when it went away).
+pub(super) fn stub(pch: &Pch) -> Pch {
+    let mut h = H128::new();
+    h.u64(u64::from(pch.machine.0));
+    h.u64(0);
+    let hash = h.finish();
+    let signature = match hash as u32 {
+        0 => 1,
+        s => s,
+    };
+    let mut precomp = Vec::new();
+    write::precomp(FIRST, 0, signature, &pch.name)
+        .write_type(&mut precomp)
+        .expect("a short record");
+    Pch {
+        count: 0,
+        records: Vec::new(),
+        signature,
+        stamp: nonzero_stamp(hash >> 32),
+        precomp: precomp[2..].to_vec(),
+        ..pch.clone()
+    }
+}
+
 pub(super) fn nonzero_stamp(hash: u128) -> u32 {
     match hash as u32 {
         0 => 1,

@@ -1168,14 +1168,21 @@ fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         || definers(&parsed, &defs, matches!(options.fold, Fold::SelectAny(_))),
     );
     // No shared types where they would be too few to pay for the module
-    // each relink reads again (`Options::precomp_min_size`).
-    let plan = plan.filter(|(plan, _)| {
-        plan.pchs
-            .iter()
-            .map(|p| p.records.len() as u64)
-            .sum::<u64>()
-            >= options.precomp_min_size
-    });
+    // each relink reads again (`Options::precomp_min_size`); but their
+    // members still, empty (`precomp::stub`).
+    let (plan, stubs): (_, Vec<precomp::Pch>) = match plan {
+        Some((plan, _))
+            if plan
+                .pchs
+                .iter()
+                .map(|p| p.records.len() as u64)
+                .sum::<u64>()
+                < options.precomp_min_size =>
+        {
+            (None, plan.pchs.iter().map(precomp::stub).collect())
+        }
+        plan => (plan, Vec::new()),
+    };
     let plan = plan.map(|(plan, time)| {
         let t = &mut report.types;
         // (Two groups with the same shared records have one member.)
@@ -1700,10 +1707,11 @@ fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     // The precompiled-types members, after them.
     let pchs: Vec<OutputMember<'a>> = plan
         .as_ref()
-        .map(|plan| {
+        .map(|plan| plan.pchs.as_slice())
+        .or(Some(stubs.as_slice()))
+        .map(|pchs| {
             let mut seen: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
-            plan.pchs
-                .iter()
+            pchs.iter()
                 // Two groups whose shared records are the same have the same
                 // member (name, signature, and symbol): written once.
                 .filter(|pch| seen.insert(pch.name.as_slice()))

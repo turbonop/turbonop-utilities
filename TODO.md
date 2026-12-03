@@ -1440,6 +1440,12 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     the PDB with the library), a path inside the members, and link.exe's
     type-server cache and incremental behaviour to measure (determinism
     of the GUID and age too). `/Zi` itself is out (remote execution).
+  - a library that held a precompiled-types member and is folded afresh
+    with none at all (no shared records left, `precomp=none`, or
+    `precomp=clustered` with fewer groups) fails the next incremental
+    link (LNK1107 or LNK1236: `transition.py`). Below `precomp-min-size`
+    an empty member keeps its place (`precomp::stub`); the others need
+    the .ilk deleted, as any change of settings does;
   - per library, by the saving each types member brings rather than its
     size; and checksums (`.chks64`) on the types member, which would take
     the hashing away but changed which copy of a COMDAT with an

@@ -700,7 +700,6 @@ fn build(
             max_waste_percent: settings.previous_waste,
             max_changed_percent: settings.previous_changes,
             refold: settings.refold,
-            share_types: settings.previous_share_types,
         });
     let mut fell_back: Option<String> = None;
     // What tells this library from another, for the names of the members
@@ -1225,14 +1224,7 @@ fn fold<'d>(
             moved_names: settings.moved_names,
             max_commons: settings.max_commons,
             precomp: match settings.precomp {
-                // (An experiment, to be removed: TURBOLIB_DEBUG_PRECOMP_MIN, the
-                // members a record must be held by to be shared.)
-                Precomp::Library => rewrite::Precomp::Library {
-                    min: std::env::var("TURBOLIB_DEBUG_PRECOMP_MIN")
-                        .ok()
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(2),
-                },
+                Precomp::Library => rewrite::Precomp::Library { min: 2 },
                 Precomp::Clustered(max) => rewrite::Precomp::Clustered {
                     min: 2,
                     max,
@@ -1240,6 +1232,7 @@ fn fold<'d>(
                 },
                 Precomp::None => rewrite::Precomp::None,
             },
+            precomp_min_size: settings.precomp_min_size,
             pch_files,
             salt,
             sections: settings.sections(),
@@ -1674,12 +1667,11 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
             Some(why) => format!("turbolib: previous: folded afresh ({})", why.describe()),
             None => format!(
                 "turbolib: previous: {} members kept, {} written unfolded ({} changed or \
-                 new, {} sharing the types member), {} removed, {} synthesized dropped; \
+                 new), {} removed, {} synthesized dropped; \
                  unfolded {:.1}% of the inputs' bytes, giving back {:.1}% of the saving",
                 i.reused,
                 i.hot_new + i.hot_kept,
                 i.hot_new,
-                i.hot_shared,
                 i.removed,
                 i.dropped,
                 100.0 * i.hot_bytes as f64 / i.input_bytes.max(1) as f64,

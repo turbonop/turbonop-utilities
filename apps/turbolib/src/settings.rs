@@ -14,6 +14,7 @@
 //! | `pull` | `preserve`, `relaxed` |
 //! | `locals` | `keep`, `copy`, `merge` |
 //! | `precomp` | `none`, `library`, `clustered`, `clustered=<n>` |
+//! | `precomp-min-size` | a number of bytes, `k` or `m` after it for KiB or MiB (default 2000000): shared types only in a library whose precompiled-types member would hold at least that many bytes of records; each such member costs every program loading it time at each incremental relink (COFF's) |
 //! | `debug-types` | `complete`, `shared` (Mach-O synthesized members' classes) |
 //! | `report` | `odr`: list the names whose definitions differ |
 //! | `threads` (or `j`) | a number of threads, at least 1 |
@@ -44,7 +45,6 @@
 //! a response file made from them, not in `TURBOLIB_OPTIONS`.
 //! | `previous` | no value (the output's own path), or a path: the library this one was folded into before, folded from incrementally (COFF's; see below) |
 //! | `previous-changes` | a percentage (default 100: never): the share of the library's members that may have changed since the previous library before `previous` folds afresh |
-//! | `previous-share-types` | `on`, `off` (default): with `previous`, members written unfolded share the precompiled-types member, so that none names the library's own PCH object (link.exe's LNK1235); the incremental image's initializer table then orders some entries otherwise than with lib.exe's library |
 //! | `refold` | with `previous`: fold afresh whatever the previous library (getting back the saving unfolded members gave up, when a full link is coming anyway) |
 //! | `previous-waste` | a percentage (default 100: never): the share of the library's saving the members written unfolded may give back before `previous` folds afresh |
 //! | `sections` | `<pattern>:<kind>[,<pattern>:<kind>...]`: what sections turbolib has no rule for hold (`data`, `initializers`; a pattern is a name, or its start and `*`), so that their members fold; given again, adds to the list; `none` empties it (see `turbonop_fold::sections`) |
@@ -178,6 +178,10 @@ pub struct Settings {
     pub pull: Pull,
     pub locals: Locals,
     pub precomp: Precomp,
+    /// `precomp-min-size=<bytes>`: shared types only where the library's
+    /// precompiled-types member would hold at least this many bytes
+    /// (`turbonop_fold::Options::precomp_min_size`).
+    pub precomp_min_size: u64,
     pub debug_types: DebugTypes,
     pub threads: Option<usize>,
     pub diagnose: bool,
@@ -215,10 +219,6 @@ pub struct Settings {
     /// `refold` (with `previous`): fold afresh whatever the previous
     /// library.
     pub refold: bool,
-    /// `previous-share-types=on|off` (with `previous`): members written
-    /// unfolded share the types member (`turbonop_fold`'s
-    /// `previous::Incremental::share_types`).
-    pub previous_share_types: bool,
     /// Check the folded library (`turbonop_verify`) before it is put in
     /// place, and write the unfolded one if the check fails.
     pub verify: Verify,
@@ -251,6 +251,17 @@ pub enum Previous {
     /// A path (`previous=<path>`).
     Path(String),
 }
+
+/// `precomp-min-size`'s default: 2,000,000 bytes. link.exe's incremental
+/// relinks read every precompiled-types module of a program again, and
+/// hash its records, at each relink, whatever changed: about 2 ms for each
+/// and 1 ms for each megabyte, on LLVM's opt (`docs/turbolib.md`, "What a
+/// relink costs with shared types"). Against lib.exe's libraries, opt's
+/// edit loop took 0.27 s longer with shared types in every library (48
+/// members, a 23.0% saving), 0.13 s with them in those of at least 2 MB
+/// (18, 21.3%), 0.07 s at 5 MB (8, 17.6%), and 0.04 s less without them
+/// (10.5%).
+pub const PRECOMP_MIN_SIZE: u64 = 2_000_000;
 
 /// `previous-changes`' default: never by the number of members changed.
 /// link.exe's incremental relink gives up past about 30% of a program's
@@ -326,6 +337,7 @@ impl Default for Settings {
             pull: Pull::Preserve,
             locals: Locals::Keep,
             precomp: Precomp::None,
+            precomp_min_size: PRECOMP_MIN_SIZE,
             debug_types: DebugTypes::Complete,
             threads: None,
             diagnose: false,
@@ -341,7 +353,6 @@ impl Default for Settings {
             previous_waste: PREVIOUS_WASTE,
             previous_changes: PREVIOUS_CHANGES,
             refold: false,
-            previous_share_types: false,
             verify: Verify::Full,
             strict: false,
             size_guard: None,
@@ -393,6 +404,9 @@ impl Settings {
                     .ok_or_else(bad)?;
                 self.precomp = Precomp::Clustered(Some(n));
             }
+            ("precomp-min-size", Some(v)) => {
+                self.precomp_min_size = parse_bytes(v).ok_or_else(bad)?;
+            }
             ("threads" | "j", Some(v)) => {
                 let n: usize = v.parse().ok().filter(|&n| n > 0).ok_or_else(bad)?;
                 self.threads = Some(n);
@@ -428,8 +442,6 @@ impl Settings {
             // (The path as given: not lowercased.)
             ("previous", None) => self.previous = Some(Previous::Output),
             ("refold", None) => self.refold = true,
-            ("previous-share-types", Some("on")) => self.previous_share_types = true,
-            ("previous-share-types", Some("off")) => self.previous_share_types = false,
             ("previous", Some(_)) => match value.map(unquote) {
                 Some(path) if !path.is_empty() => self.previous = Some(Previous::Path(path)),
                 _ => return Err(bad()),
@@ -586,6 +598,16 @@ fn unquote(v: &str) -> String {
         .to_string()
 }
 
+/// A number of bytes (lowercase), `k` or `m` after it for KiB or MiB.
+fn parse_bytes(b: &str) -> Option<u64> {
+    let (n, unit) = match b.as_bytes().last()? {
+        b'k' => (&b[..b.len() - 1], 1024),
+        b'm' => (&b[..b.len() - 1], 1024 * 1024),
+        _ => (b, 1),
+    };
+    n.parse::<u64>().ok()?.checked_mul(unit)
+}
+
 /// `auto[,min=<bytes>][,cap=<percent>%|cap=none]` (lowercase): `auto`'s
 /// default rule ([`turbonop_fold::coff::rewrite::budget::Auto::DEFAULT`]), with
 /// what is named changed. `<bytes>` may end in `k` or `m` (KiB, MiB).
@@ -597,12 +619,7 @@ fn parse_auto(v: &str) -> Option<turbonop_fold::coff::rewrite::budget::Auto> {
     }
     for w in words {
         if let Some(b) = w.strip_prefix("min=") {
-            let (n, unit) = match b.as_bytes().last()? {
-                b'k' => (&b[..b.len() - 1], 1024),
-                b'm' => (&b[..b.len() - 1], 1024 * 1024),
-                _ => (b, 1),
-            };
-            rule.min_bytes = n.parse::<u64>().ok()?.checked_mul(unit)?;
+            rule.min_bytes = parse_bytes(b)?;
         } else if w == "cap=none" {
             rule.cap_percent = None;
         } else {

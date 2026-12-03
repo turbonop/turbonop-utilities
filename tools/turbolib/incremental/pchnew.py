@@ -3,19 +3,19 @@
 back, LNK1236): a library of a PCH object and its /Yu users, archived by
 turbolib (`--compact --previous`, everything folding), a program linked
 /INCREMENTAL; then a user added (new) or recompiled to grow, the library
-archived again with `previous`, and the program relinked. The member
-written unfolded must not name the library's PCH object (link.exe reads a
-changed member's PCH object again at its new offset but within the old
-library's size): its types are shared with turbolib's precompiled-types
-member instead. Both orders of the PCH object among the inputs; lib.exe's
-library alongside: turbolib's has no link.exe failure lib.exe's doesn't,
-and relinks incrementally wherever lib.exe's doesn't fail (lib.exe's: a
-full link, "precompiled types found", or LNK1235).
+archived again with `previous`, and the program relinked. Both orders of
+the PCH object among the inputs; lib.exe's library alongside: whether
+turbolib's has a link.exe failure lib.exe's doesn't, and relinks
+incrementally wherever lib.exe's doesn't fail (lib.exe's: a full link,
+"precompiled types found", or LNK1235).
+
+A known issue, which this reproduces: the member written unfolded names
+the library's PCH object, and link.exe reads a changed member's PCH
+object again at its new offset but within the old library's size, so
+the relink fails (LNK1235) where the PCH object comes after the member and
+the library grew (TODO.md).
 
     python pchnew.py TURBOLIB
-
-(With `previous-share-types=on`, which writes the member against the
-types member; off by default.)
 """
 import os
 import shutil
@@ -54,7 +54,7 @@ def run_case(env, turbolib, label, pch_first, change):
     fixture.run(common + ["/Ycpch.h", "pch.cpp"], d, env)
     fixture.run(common + ["/Yupch.h", "u1.cpp", "u2.cpp", "u3.cpp", "u4.cpp"], d, env)
     e = dict(env)
-    e["TURBOLIB_OPTIONS"] = ("--compact --previous --previous-share-types=on --min-saving=0 "
+    e["TURBOLIB_OPTIONS"] = ("--compact --previous --precomp-min-size=0 --min-saving=0 "
                              "--max-members=none --size-guard=off --stats")
     first = (1, 2, 3) if change == "add" else (1, 2, 3, 4)
     said = []

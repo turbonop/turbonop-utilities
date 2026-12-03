@@ -102,12 +102,14 @@ fn winrt_members_archive_as_lib_exe_archived_them() {
 #[test]
 fn winrt_compacts_verifies_and_resolves_as_lib_exe_s_library() {
     let (dir, names) = winrt_dir("winrt-compact");
-    // As a build would: `compact` alone (its own budget and thresholds),
-    // `strict` so that a fold the self-check rejects fails.
+    // As a build would: `compact` (its own budget and thresholds, but
+    // shared types at any size: the library is small), `strict` so that a
+    // fold the self-check rejects fails.
     let mut args = w(&[
         "/nologo",
         "/Brepro",
         "/TURBOLIB:compact",
+        "/TURBOLIB:precomp-min-size=0",
         "/TURBOLIB:strict",
         "/TURBOLIB:stats",
         "/OUT:compact.lib",

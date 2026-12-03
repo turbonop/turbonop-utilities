@@ -643,7 +643,7 @@ fn long_and_non_ascii_paths_and_the_output_as_an_input() {
         e.turbolib_options = Some(options.to_string());
         e
     };
-    let folding = "--fold=identical --precomp=library --strict";
+    let folding = "--fold=identical --precomp=library --precomp-min-size=0 --strict";
     let o = run(Flavor::Lib, &w(&["@utf8.rsp"]), &env(folding));
     assert_eq!(o.exit, 0, "{o:?}");
     let first = std::fs::read(deep.join("out ü.lib")).unwrap();
@@ -683,7 +683,7 @@ fn a_run_that_ends_the_process_replaces_outputs_and_inputs() {
         e.ends_after = true;
         e
     };
-    let folding = "--fold=identical --precomp=library --strict";
+    let folding = "--fold=identical --precomp=library --precomp-min-size=0 --strict";
     for options in ["--fold=none", folding] {
         let o = run(
             Flavor::Lib,
@@ -949,7 +949,8 @@ fn a_library_folded_in_the_old_form_folds_again() {
     use turbonop_verify::coff::library;
     let dir = loose_dir("old-form");
     let mut env = env_in(&dir);
-    env.turbolib_options = Some("--fold=identical --precomp=library --strict".into());
+    env.turbolib_options =
+        Some("--fold=identical --precomp=library --precomp-min-size=0 --strict".into());
     let o = run(
         Flavor::Lib,
         &w(&["/nologo", "/Brepro", "/OUT:x.lib", "a.obj", "b.obj"]),
@@ -963,7 +964,8 @@ fn a_library_folded_in_the_old_form_folds_again() {
     archive_unfolded(&old, "old.lib", &names);
     std::fs::copy(dir.join("c.obj"), old.join("more.obj")).unwrap();
     let mut env = env_in(&old);
-    env.turbolib_options = Some("--fold=identical --precomp=library --strict".into());
+    env.turbolib_options =
+        Some("--fold=identical --precomp=library --precomp-min-size=0 --strict".into());
     for (out, inputs) in [
         ("alone.lib", &["old.lib"][..]),
         ("more.lib", &["old.lib", "more.obj"][..]),
@@ -1072,7 +1074,8 @@ fn fold_strictly(name: &str, objects: &[&str]) -> Vec<String> {
         args.push(file);
     }
     let mut env = env_in(&dir);
-    env.turbolib_options = Some("--fold=identical --precomp=library --strict".into());
+    env.turbolib_options =
+        Some("--fold=identical --precomp=library --precomp-min-size=0 --strict".into());
     let o = run(Flavor::Lib, &args, &env);
     assert_eq!(o.exit, 0, "{name}: {o:?}");
     assert!(!o.stdout.contains("warning"), "{name}: {o:?}");
@@ -1171,7 +1174,8 @@ fn arm64x_libraries_archived_again_are_lib_exes() {
     }
     // Alone, with folding on: lib.exe's copy, the EC half kept.
     let mut env = env_in(&dir);
-    env.turbolib_options = Some("--fold=identical --precomp=library --strict".into());
+    env.turbolib_options =
+        Some("--fold=identical --precomp=library --precomp-min-size=0 --strict".into());
     let o = run(
         Flavor::Lib,
         &w(&["/nologo", "/out:alone.lib", "x.lib"]),
@@ -1231,7 +1235,8 @@ fn a_lone_arm64x_library_folded_keeps_its_ec_symbols() {
     };
     assert!(ec("x.lib"));
     let mut env = env_in(&dir);
-    env.turbolib_options = Some("--fold=identical --precomp=library --strict".into());
+    env.turbolib_options =
+        Some("--fold=identical --precomp=library --precomp-min-size=0 --strict".into());
     let o = run(Flavor::Lib, &w(&["/nologo", "/out:f.lib", "x.lib"]), &env);
     assert_eq!(o.exit, 0, "{o:?}");
     let folded = std::fs::read(dir.join("f.lib")).unwrap();
@@ -1410,7 +1415,13 @@ fn pch_objects_outside_the_library() {
         let out = out.strip_suffix(".lib").unwrap_or(out);
         std::fs::create_dir_all(dir.join(out)).unwrap();
         let out = format!("{out}{}same.lib", std::path::MAIN_SEPARATOR);
-        let mut a = w(&["/nologo", &format!("/OUT:{out}"), "/TURBOLIB:compact"]);
+        // (Shared types at any size: the library is small.)
+        let mut a = w(&[
+            "/nologo",
+            &format!("/OUT:{out}"),
+            "/TURBOLIB:compact",
+            "/TURBOLIB:precomp-min-size=0",
+        ]);
         if flavor == Flavor::Lib {
             a.push("/Brepro".into());
         }

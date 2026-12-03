@@ -108,7 +108,7 @@ def main():
         objs = [f"{u}.obj" for u in sorted(units)]
         fixture.run(["lib", "/nologo", "/OUT:A.lib"] + objs, d, env)
         e = dict(env)
-        e["TURBOLIB_OPTIONS"] = (a.options + " --min-saving=0 --max-members=none --size-guard=off --stats"
+        e["TURBOLIB_OPTIONS"] = (a.options + " --min-saving=0 --max-members=none --precomp-min-size=0 --size-guard=off --stats"
                                  " --previous --previous-waste=100 --previous-changes=100"
                                  + os.environ.get("PREVIOUS_EXTRA", ""))
         out = fixture.run([a.turbolib, "lib", "/nologo", "/OUT:B.lib"] + objs, d, e)

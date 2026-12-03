@@ -280,7 +280,7 @@ def main():
     ap.add_argument("--turbolib", default=os.path.join(fixture.ROOT, "target", "release",
                                                        "turbolib.exe"))
     ap.add_argument("--config", nargs="+", choices=list(fixture.CONFIGS), default=["od", "o2"])
-    ap.add_argument("--issue-156", nargs="*", default=["--compact", "--fold=identical"],
+    ap.add_argument("--issue-156", nargs="*", default=["--compact --precomp-min-size=0", "--fold=identical"],
                     help="TURBOLIB_OPTIONS to fold issue #156's repro with, each in turn")
     a = ap.parse_args()
     os.makedirs(fixture.WORK, exist_ok=True)

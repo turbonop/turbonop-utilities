@@ -43,17 +43,11 @@
 
 use super::precomp::PCH_SYMBOL_PREFIX;
 use super::{Input, Options, Output, OutputMember, passed_through};
-use crate::coff::rewrite::{Needs, Precomp, debug, external, parse, precomp, strip};
 use crate::hash::H128;
-use crate::{Fold, MovedNames};
 use std::borrow::Cow;
-use turbonop_coff_object::File;
 
 /// The start of a synthesized member's anchor's name.
 const ANCHOR_PREFIX: &[u8] = b"__turbolib$anchor$";
-
-/// The start of a precompiled-types member's name.
-const TYPES_PREFIX: &[u8] = b"turbolib-types-";
 
 /// The start of the state member's name.
 pub const STATE_PREFIX: &[u8] = b"turbolib-state-";
@@ -86,13 +80,6 @@ pub struct Incremental<'a> {
     /// saving back that unfolded members gave up, when the build expects a
     /// full link anyway (after a clean build or a sync).
     pub refold: bool,
-    /// Write the members written unfolded with their types shared with the
-    /// library's precompiled-types member (`previous-share-types`), so that
-    /// none names the library's own PCH object (see [`shared_types`]). Off
-    /// by default: the incremental image's initializer table then orders
-    /// some entries otherwise than with lib.exe's library (the full links
-    /// agree; measured by `tools/turbolib/incremental/previous.py`).
-    pub share_types: bool,
 }
 
 /// Why a library was folded afresh.
@@ -165,9 +152,6 @@ pub struct Report {
     /// what every member did: the waste limit's measure.
     pub given_back: u64,
     pub saving: u64,
-    /// Members written unfolded now whose types were shared with the
-    /// library's precompiled-types member.
-    pub hot_shared: u64,
 }
 
 /// A state entry's kind.
@@ -450,28 +434,6 @@ pub(super) fn reuse<'a>(
         .collect();
     let keep = kept_made(&views, &anchors, &moved)?;
     report.dropped = keep.iter().filter(|&&k| !k).count() as u64;
-    // The members written unfolded now, their types shared with the
-    // library's precompiled-types member, which stays as it is.
-    let changed: Vec<usize> = (0..inputs.len()).filter(|&m| kept[m].is_none()).collect();
-    let types = made_entries
-        .iter()
-        .zip(&made_datas)
-        .find(|(e, _)| e.name.starts_with(TYPES_PREFIX))
-        .map(|(e, &d)| (e.name.as_slice(), d));
-    let shared = if incremental.share_types {
-        shared_types(inputs, &changed, types, options)
-    } else {
-        changed.iter().map(|_| None).collect()
-    };
-    let mut shared: Vec<Option<OutputMember<'a>>> = {
-        let mut by_member: Vec<Option<OutputMember<'a>>> =
-            (0..inputs.len()).map(|_| None).collect();
-        for (k, o) in changed.iter().zip(shared) {
-            by_member[*k] = o;
-        }
-        by_member
-    };
-    report.hot_shared = shared.iter().filter(|o| o.is_some()).count() as u64;
     let members: Vec<OutputMember<'a>> = inputs
         .iter()
         .enumerate()
@@ -491,7 +453,7 @@ pub(super) fn reuse<'a>(
                     Vec::new()
                 },
             },
-            None => shared[m].take().unwrap_or_else(|| passed_through(input)),
+            None => passed_through(input),
         })
         .collect();
     // The members turbolib made, where they were: those before the first
@@ -538,136 +500,6 @@ pub(super) fn reuse<'a>(
     );
     output.members.push(state_member);
     Ok((output, report))
-}
-
-/// `changed` (members written unfolded), each with its types shared with
-/// the library's precompiled-types member `types` (its name and bytes),
-/// which stays as it is: its records it holds become indices into it, the
-/// rest stay the member's. `None` for a member that shares nothing (no
-/// types member, another machine, nothing in common) and is written as it
-/// is.
-///
-/// Above all, a `/Yu` member written as it is names the PCH object it was
-/// compiled with, which may be a member of the same library: link.exe's
-/// incremental relink reads a changed member's PCH object again at its new
-/// offset but within the old library's size, and fails when the library
-/// grew and the PCH object is after the member ("corrupt or invalid COFF
-/// symbol table", LNK1235: `tools/turbolib/incremental/pchlast.py`; the
-/// LLVM replay's step 204, a member added). Named so, it uses the types
-/// member, first in the library, whose offset doesn't move.
-fn shared_types<'a>(
-    inputs: &[Input<'a>],
-    changed: &[usize],
-    types: Option<(&[u8], &'a [u8])>,
-    options: &Options<'a>,
-) -> Vec<Option<OutputMember<'a>>> {
-    let none = || (0..changed.len()).map(|_| None).collect();
-    let Some((name, data)) = types else {
-        return none();
-    };
-    if changed.is_empty() {
-        return none();
-    }
-    let Some(symbol) = externals(data)
-        .defined
-        .into_iter()
-        .find(|n| n.starts_with(PCH_SYMBOL_PREFIX))
-    else {
-        return none();
-    };
-    // What is read: the types member, the members written unfolded, and
-    // the library's PCH objects (members with a `.debug$P`), which their
-    // users' records name; then the PCH objects outside it (`pch=`).
-    let pchs: Vec<usize> = (0..inputs.len())
-        .filter(|&m| !changed.contains(&m) && has_section(inputs[m].data, b".debug$P"))
-        .collect();
-    let mut mini: Vec<Input<'a>> = Vec::with_capacity(1 + changed.len() + pchs.len());
-    mini.push(Input {
-        name: types_name(name),
-        data,
-    });
-    mini.extend(changed.iter().map(|&m| inputs[m]));
-    mini.extend(pchs.iter().map(|&m| inputs[m]));
-    let library = mini.len();
-    let opts = Options {
-        fold: Fold::None,
-        precomp: Precomp::Library { min: 2 },
-        incremental: None,
-        ..*options
-    };
-    let needs = Needs::of(&opts);
-    let mut parsed = turbonop_par::map_costed(
-        mini.len(),
-        |m| mini[m].data.len() as u64,
-        |m| parse(&mini[m], needs),
-    );
-    let mut ambiguous = turbonop_hash::Set::default();
-    if !options.pch_files.is_empty() {
-        let mut read = external::read(options.pch_files, &parsed);
-        parsed.append(&mut read.parsed);
-        ambiguous = read.ambiguous;
-    }
-    let found = debug::find_pchs(&parsed, library, &ambiguous);
-    debug::resolve(&mut parsed, true, library, &found, &|_| true);
-    let users: Vec<usize> = (1..=changed.len()).collect();
-    let Some(plan) = precomp::against(&parsed, 0, &users, name, &symbol) else {
-        return none();
-    };
-    let moved_names: MovedNames = options.moved_names;
-    turbonop_par::map_range(changed.len(), 1, |k| {
-        let input = &mini[1 + k];
-        let Ok(File::Object(object)) = File::parse(input.data) else {
-            return None;
-        };
-        let removed = vec![false; object.sections.len()];
-        let edit = plan.edit(&parsed, 1 + k, &object, &removed)?;
-        let skeleton = strip(object, &parsed[1 + k], &[], &[], Some(&edit), moved_names);
-        Some(OutputMember {
-            name: Cow::Borrowed(input.name),
-            data: Cow::Owned(skeleton.bytes),
-            holes: skeleton.holes,
-            symbol_table: Some(skeleton.symbol_table),
-            synthesized: false,
-            index_only: None,
-            index_defined: Vec::new(),
-        })
-    })
-}
-
-/// The types member's name for reading it as an input (borrowed for the
-/// read alone).
-fn types_name(name: &[u8]) -> &'static [u8] {
-    // (Parsing reads no name; a static one keeps the lifetimes simple.)
-    let _ = name;
-    b"turbolib-types.obj"
-}
-
-/// Whether a COFF object (regular or big) has a section named `name` (up
-/// to eight bytes), read from its section headers alone.
-fn has_section(d: &[u8], name: &[u8]) -> bool {
-    let u16_at = |at: usize| d.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let u32_at = |at: usize| {
-        d.get(at..at + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
-    let (count, first) = match (u16_at(0), u16_at(2)) {
-        (Some(0), Some(0xFFFF)) => match (u16_at(4), u32_at(44)) {
-            (Some(v), Some(n)) if v >= 2 => (n as usize, 56),
-            _ => return false,
-        },
-        (Some(_), Some(n)) => match u16_at(16) {
-            Some(opt) => (usize::from(n), 20 + usize::from(opt)),
-            None => return false,
-        },
-        _ => return false,
-    };
-    (0..count).any(|i| {
-        d.get(first + 40 * i..first + 40 * i + 8)
-            .is_some_and(|raw| {
-                let end = raw.iter().position(|&b| b == 0).unwrap_or(8);
-                &raw[..end] == name
-            })
-    })
 }
 
 fn has_duplicates(inputs: &[Input<'_>]) -> bool {

@@ -1107,7 +1107,6 @@ version = "0.0.7"
 dependencies = [
  "memchr",
  "serde",
- "sha2",
  "turbonop-archive",
  "turbonop-codeview",
  "turbonop-coff",

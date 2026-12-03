@@ -1162,14 +1162,14 @@ fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         },
         || definers(&parsed, &defs, matches!(options.fold, Fold::SelectAny(_))),
     );
-    // (An experiment, to be removed: TURBOLIB_DEBUG_PRECOMP_MIN_LIBRARY_BYTES,
-    // no shared types in a library whose types member would hold fewer
-    // bytes: link.exe's relinks pay for each precompiled-types module.)
+    // No shared types where they would be too few to pay for the module
+    // each relink reads again (`Options::precomp_min_size`).
     let plan = plan.filter(|(plan, _)| {
-        std::env::var("TURBOLIB_DEBUG_PRECOMP_MIN_LIBRARY_BYTES")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .is_none_or(|min| plan.pchs.iter().map(|p| p.records.len()).sum::<usize>() >= min)
+        plan.pchs
+            .iter()
+            .map(|p| p.records.len() as u64)
+            .sum::<u64>()
+            >= options.precomp_min_size
     });
     let plan = plan.map(|(plan, time)| {
         let t = &mut report.types;
@@ -1404,19 +1404,12 @@ fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
             .collect();
         (anchors, names)
     };
-    // An experiment (to be removed): `TURBOLIB_DEBUG_SYNTH_OWN_TYPES`, the
-    // synthesized members keep their own type records (no LF_PRECOMP);
-    // `TURBOLIB_DEBUG_GIVERS_OWN_TYPES`, the members giving up copies do.
-    let synth_plan = plan
-        .as_ref()
-        .filter(|_| std::env::var_os("TURBOLIB_DEBUG_SYNTH_OWN_TYPES").is_none());
-    let givers_own = std::env::var_os("TURBOLIB_DEBUG_GIVERS_OWN_TYPES").is_some();
     let synthesized = |s: &Synth, anchor: &[u8], name: &[u8], objects: Objects<'_, 'a>| {
         let mut skeleton = synthesize(
             s,
             objects,
             &parsed,
-            synth_plan,
+            plan.as_ref(),
             anchor,
             name,
             options.moved_names,
@@ -1562,18 +1555,15 @@ fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     let rewrite_member = |m: usize, mut object: Object<'a>| -> Rewritten<'a> {
         let input = &inputs[m];
         // Its shared types, if any (not of the sections it gives up).
-        let edit = plan
-            .as_ref()
-            .filter(|_| !(givers_own && !removals[m].is_empty()))
-            .and_then(|plan| {
-                let mut removed = vec![false; object.sections.len()];
-                for &u in &removals[m] {
-                    for s in &parsed[m].facts.units[u].sections {
-                        removed[s.index()] = true;
-                    }
+        let edit = plan.as_ref().and_then(|plan| {
+            let mut removed = vec![false; object.sections.len()];
+            for &u in &removals[m] {
+                for s in &parsed[m].facts.units[u].sections {
+                    removed[s.index()] = true;
                 }
-                plan.edit(&parsed, m, &object, &removed)
-            });
+            }
+            plan.edit(&parsed, m, &object, &removed)
+        });
         let sizes = edit.as_ref().map(|e| (e.before, e.after));
         if removals[m].is_empty() && edit.is_none() {
             // A member of a library folded before keeps nothing of the old
@@ -3105,13 +3095,11 @@ fn checksums(original: &AsRead<'_>, object: &mut Object<'_>, renumbering: &Renum
         let b = s.bytes();
         let entry = match of_new[j] {
             Some(i) if j != c && original.sections[i] == (b.as_ptr(), b.len()) => {
-                old[8 * i..8 * i + 8].try_into().expect("eight bytes")
+                &old[8 * i..8 * i + 8]
             }
-            _ if j == c => [0; 8],
-            _ if chks("rewritten") => section_checksum(&object.sections[j]),
-            _ => [0; 8],
+            _ => &[0; 8][..],
         };
-        data.extend_from_slice(&entry);
+        data.extend_from_slice(entry);
     }
     let size = data.len() as u32;
     object.sections[c].data = SectionData::Bytes(Cow::Owned(data));
@@ -3125,54 +3113,6 @@ fn checksums(original: &AsRead<'_>, object: &mut Object<'_>, renumbering: &Renum
     object.forget_layout();
 }
 
-/// A section's checksum as cl's `.chks64` holds it: the first eight bytes
-/// of the SHA-256 of its raw data; 0 for uninitialized data. (link.exe
-/// hashes a section whose checksum is missing or 0 itself, at each link
-/// that reads its member: measured, in each incremental relink, for every
-/// precompiled-types member and synthesized member, which had none.)
-/// An experiment (to be removed): `TURBOLIB_DEBUG_CHKS`, which of
-/// `types`, `synth` and `rewritten` get section checksums.
-pub(super) fn chks(what: &str) -> bool {
-    std::env::var("TURBOLIB_DEBUG_CHKS")
-        .is_ok_and(|v| v.split(',').any(|w| w == what || w == "all"))
-}
-
-fn section_checksum(s: &Section<'_>) -> [u8; 8] {
-    use sha2::{Digest, Sha256};
-    if s.characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA != 0 {
-        return [0; 8];
-    }
-    let digest = Sha256::digest(s.bytes());
-    digest[..8].try_into().expect("eight bytes")
-}
-
-/// Adds cl's `.chks64` to an object turbolib makes (a synthesized or
-/// precompiled-types member): eight bytes for each section, its own
-/// included (0), with its section symbol, as cl writes it.
-pub(super) fn add_checksums(o: &mut Object<'_>) {
-    let n = o.sections.len() + 1;
-    let mut data = Vec::with_capacity(8 * n);
-    for s in &o.sections {
-        data.extend_from_slice(&section_checksum(s));
-    }
-    data.extend_from_slice(&[0; 8]);
-    let id = o.push_section(Section::new(
-        Name::new(b".chks64".to_vec()),
-        IMAGE_SCN_LNK_INFO | IMAGE_SCN_LNK_REMOVE,
-        SectionData::Bytes(Cow::Owned(data)),
-    ));
-    let mut sym = Symbol::new(
-        Name::new(b".chks64".to_vec()),
-        0,
-        SectionNumber::Section(id),
-        0,
-        StorageClass::STATIC,
-    );
-    sym.aux = Aux::Section(SectionDefinition::default());
-    o.push_symbol(sym);
-}
-
-const IMAGE_SCN_CNT_UNINITIALIZED_DATA: u32 = 0x0000_0080;
 const IMAGE_SCN_LNK_INFO: u32 = 0x0000_0200;
 const IMAGE_SCN_LNK_REMOVE: u32 = 0x0000_0800;
 const IMAGE_SCN_ALIGN_1BYTES: u32 = 0x0010_0000;
@@ -3483,20 +3423,6 @@ fn synthesize<'a>(
             .expect("a new object converts to big-obj");
     }
     tables::finish(&mut o, &table_fields);
-    // Section checksums as cl writes them, when the members it is made of
-    // have them (link.exe hashes the sections of a member without them at
-    // each link that reads it).
-    if chks("synth")
-        && s.units.iter().any(|&(m, _)| {
-            objects
-                .get(m)
-                .sections
-                .iter()
-                .any(|x| x.name.as_bytes() == b".chks64")
-        })
-    {
-        add_checksums(&mut o);
-    }
     o.sync_section_definitions();
     o.write_skeleton(HOLE)
         .expect("a synthesized member fits its format")

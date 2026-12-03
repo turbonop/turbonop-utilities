@@ -125,6 +125,13 @@ pub struct Options<'a> {
     pub locals: Locals,
     /// Shared CodeView types (`--precomp`, COFF's).
     pub precomp: Precomp,
+    /// Shared types only where the library's precompiled-types members
+    /// would hold at least this many bytes of records, together; else each
+    /// member keeps its own (`--precomp-min-size`). link.exe's incremental
+    /// relinks read every precompiled-types module of a program again, and
+    /// hash its records, each time (see `docs/turbolib.md`, "What a relink
+    /// costs with shared types").
+    pub precomp_min_size: u64,
     /// List the names whose definitions differ (`--report odr`, COFF's).
     pub odr: bool,
     /// A synthesized member is made only if it saves at least this many
@@ -197,6 +204,7 @@ impl Options<'_> {
         fold: Fold::Identical,
         locals: Locals::Keep,
         precomp: Precomp::None,
+        precomp_min_size: 0,
         odr: false,
         min_saving: MIN_SAVING,
         max_members: None,

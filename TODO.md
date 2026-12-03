@@ -1358,9 +1358,12 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   refers to a name without defining it); precompiled-types members first
   (LNK1235); `previous` (incremental archiving: unchanged members kept,
   changed ones unfolded, a fresh fold past `previous-waste`). Open:
-  - a hot member keeps its own types: share them (the precompiled-types
-    member appended to, its records kept where they are; 2.5 MB of opt's
-    three edited libraries' 3.4 MB);
+  - a hot member keeps its own types. Sharing them with the existing
+    precompiled-types member was built and measured (2026-12-02,
+    `previous-share-types`) and removed: the incremental image's
+    initializer table ordered some entries otherwise than lib.exe's
+    library's (link.exe kept another copy of a COMDAT with an
+    initializer), and it bought no relink time;
   - after a header edit, every giver of a synthesized member written
     unfolded, against the synthesized member's body replaced in place
     (the givers keeping their commons, when their new copies are all
@@ -1382,11 +1385,14 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     share the precompiled-types member, which comes first, but under
     `previous` a hot or new `/Yu` member is written as compiled and names
     the library's own PCH object again (the replay's step 204, in B, an
-    edit adding members). Fix: write such a member against the existing
-    precompiled-types member (its records renumbered into the shared ones,
-    the rest kept; the types member unchanged): about 2 to 4 hours of agent
-    time, with a DIA-checked replay. Held: on the replays turbolib's
-    libraries fail no more often than lib.exe's:
+    edit adding members; `tools/turbolib/incremental/pchnew.py` reproduces
+    it). The fix tried, writing such a member against the existing
+    precompiled-types member, changed the incremental initialization order
+    (above) and was removed. Open: another fix, for instance the library's
+    PCH objects stored before every `/Yu` member (link.exe then reads them
+    at offsets that don't move), measured for the initializer order with
+    `previous.py` and on a replay. Held until then: on the replays
+    turbolib's libraries fail no more often than lib.exe's:
 
     | Replay | A's links, failures | B's links, failures |
     |---|---|---|
@@ -1395,6 +1401,30 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     | design 3 (commons, no `previous`) | 28, 1 LNK1235 | 28, 1 LNK1235 |
     | design 4 (before the types member came first) | 32, 0 | 32, 2 LNK1235 |
     | designs 1 and 2 | 44, 0 | 43, 0 |
+- **Shared types and incremental relinks (`precomp-min-size`).** Done
+  2026-12-02: every precompiled-types member a program loads costs each
+  of its incremental relinks about 2 ms and 1 ms a megabyte of records
+  (link.exe's `DBI1::invalidateSCforMod` for every PCH-style module, and
+  their records hashed again: turbolib.md, "What a relink costs with
+  shared types"), so the default makes one only in a library whose shared
+  records come to 2,000,000 bytes (opt: 18 libraries, 21.3% saved, its
+  relink 0.13 s over lib.exe's libraries' against 0.27 s with every
+  library's). Open:
+  - **Research: the shared types in a PDB beside the library**
+    (`LF_TYPESERVER2`), which link.exe reads as a type server and not as a
+    module: no per-relink module to invalidate, and possibly no hashing of
+    unchanged records. turbolib would write `<library>.pdb` with the
+    shared records (TPI) beside the `.lib`, and the members that share
+    them would name it with `LF_TYPESERVER2` (its GUID, age, and path).
+    Costs: an extra output of the archiver and an extra input of every
+    link (build systems must know both, and a remote executor must ship
+    the PDB with the library), a path inside the members, and link.exe's
+    type-server cache and incremental behaviour to measure (determinism
+    of the GUID and age too). `/Zi` itself is out (remote execution).
+  - per library, by the saving each types member brings rather than its
+    size; and checksums (`.chks64`) on the types member, which would take
+    the hashing away but changed which copy of a COMDAT with an
+    initializer an incremental relink kept (turbolib.md).
 - **Sections of your own (`sections=`, the plan's "Sections of your
   own").** Done 2026-11-30: `data` and `initializers` by name or prefix,
   in every personality, the self-check, `turbolib verify`, and `turbolib

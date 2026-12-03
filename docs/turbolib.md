@@ -4518,10 +4518,15 @@ lib.exe's libraries):
 | initializer tables, members loaded (link.exe, lld-link, REF and NOREF; and the incremental image) | | lib.exe's | lib.exe's |
 | the three libraries' size | | +0.9 MB of 213 MB | +3.4 MB |
 
-(The time left over A's, 0.2 to 0.3 s, is the commons the other,
-unedited members hold.) A hot member is written as its input, with its
-own types, for now: sharing its types needs the precompiled-types member
-appended to (its records kept where they are), which is the next step.
+(The time left over A's, 0.2 to 0.3 s, was put down to the commons the
+other, unedited members hold; it is the precompiled-types members, below:
+"What a relink costs with shared types".) A hot member is written as its
+input, with its own types. Writing it against the existing
+precompiled-types member instead (its records that the member holds
+become indices into it) was built and measured: the relinks took no less
+time, and the incremental image's initializer table ordered some entries
+otherwise than lib.exe's library's (link.exe kept another copy of a
+COMDAT with an initializer, in its own slot), so it was removed.
 
 `previous.py`: a program relinked incrementally after each of a series of
 edits (one member twice, two, a header edit, a member added, one
@@ -4604,9 +4609,10 @@ Where the time over lib.exe's libraries goes, on opt's edit loop
   again, its records hashed (no checksums, above).
 
 So the cost grows with the number of types members a program loads, and
-with their bytes. Fewer of them (a debugging switch: no types member in a
+with their bytes. Fewer of them (`precomp-min-size`: no types member in a
 library that would share fewer bytes), and only small records shared (at
-most 64 bytes each), against folding alone:
+most 64 bytes each, a debugging switch, measured and removed), against
+folding alone:
 
 | B (A: 3.20 s; folding alone's session 3.21 s) | Types members | Their bytes | Saving | Edit loop, mean | Over A |
 |---|---|---|---|---|---|
@@ -4622,6 +4628,13 @@ About 2 ms a types member and 1 ms a megabyte of them, at each relink
 PCH object instead (one module fewer): LLVM's 61 libraries hold copies of
 the same 3 PCH objects, each the one definition of its PCH symbol for the
 whole program, where each library's shared types are its own.
+
+Decided (2026-12-02): `precomp-min-size=2000000` by default, a setting
+(`turbonop_fold::Options::precomp_min_size`). On opt it keeps 21.3% of the
+23.0% saving with 18 types members of 48, for a relink 0.13 s over lib.exe's
+libraries' rather than 0.27 s. A type server (the shared types in a PDB
+beside the library, `LF_TYPESERVER2`) might avoid the module altogether:
+TODO.md.
 
 ## Decisions
 

@@ -9,6 +9,7 @@ fn options_in_any_case() {
         "pull=relaxed",
         "locals=merge",
         "precomp=clustered=8",
+        "precomp-min-size=3M",
         "debug-types=Shared",
         "threads=3",
         "DIAGNOSE",
@@ -49,7 +50,7 @@ fn options_in_any_case() {
             previous_waste: 25,
             previous_changes: PREVIOUS_CHANGES,
             refold: false,
-            previous_share_types: false,
+            precomp_min_size: 3 << 20,
             max_members: Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(
                 turbonop_fold::coff::rewrite::budget::Auto {
                     min_bytes: 1 << 20,

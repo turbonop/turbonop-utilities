@@ -7,7 +7,7 @@ use super::*;
 use turbonop_verify::Depth;
 use turbonop_verify::coff::library::{self, pch};
 
-const FOLD: &str = "--fold=identical --precomp=library";
+const FOLD: &str = "--fold=identical --precomp=library --precomp-min-size=0";
 
 #[test]
 fn every_verify_mode_writes_the_same_library() {

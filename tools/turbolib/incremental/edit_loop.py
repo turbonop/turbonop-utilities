@@ -44,8 +44,6 @@ def fold(lib, options):
         [f"/TURBOLIB:{o}" for o in options]
     e = dict(timing.env)
     e["TURBOLIB_OPTIONS"] = "--stats"
-    # (turbolib's debugging switches, for experiments.)
-    e.update({k: v for k, v in os.environ.items() if k.startswith("TURBOLIB_DEBUG_")})
     t = time.perf_counter()
     r = subprocess.run([TL, "lib", "/nologo", "/OUT:" + out, a] + flags, env=e,
                        capture_output=True, text=True, errors="replace")

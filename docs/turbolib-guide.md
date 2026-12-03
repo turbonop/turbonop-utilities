@@ -82,9 +82,10 @@ for the less conservative modes.
 
 | Option | Default | What it does |
 |---|---|---|
-| `compact` | off | compaction on, in its complete, recommended mode: `fold=identical precomp=library max-members=auto`, with the safe defaults of the rest (`pull=preserve`, `locals=keep`, `moved-names=commons`, `min-saving=4096`, `size-guard=on`, `verify=full`) |
+| `compact` | off | compaction on, in its complete, recommended mode: `fold=identical precomp=library max-members=auto`, with the safe defaults of the rest (`pull=preserve`, `locals=keep`, `moved-names=commons`, `min-saving=4096`, `precomp-min-size=2000000`, `size-guard=on`, `verify=full`) |
 | `fold=none\|identical\|select-any` | `none` | `identical` keeps one copy of each COMDAT whose copies are identical; the library links as the original does. `select-any` is less conservative (see turbolib.md) |
 | `precomp=none\|library\|clustered[=n]` | `none` | `library` moves the type records two or more members share into one precompiled-types member, which the others refer to as `/Yu` objects refer to a PCH |
+| `precomp-min-size=<bytes>` | `2000000` | shared types only in a library whose precompiled-types member would hold at least this many bytes of records (`k` or `m` after the number for KiB or MiB); the others' members keep their own types. Each precompiled-types member a program loads costs every incremental relink of it time, whatever was edited: link.exe reads every one again and hashes its records, about 2 ms a member and 1 ms a megabyte (see [Incremental linking](#incremental-linking)). `0` shares types in every library, for the most saving; a larger value, fewer members and faster relinks |
 | `min-saving=<bytes>` | `4096` | a synthesized member is made only if it saves at least this many bytes of the library, net: what it removes from the members that gave up copies, less everything it adds (its own bytes and headers, the records each giver gains, its index entries), counted so the saving is never overstated. The copies of one that would save less stay where they are. Each synthesized member a link loads is a module of the program's PDB, a stream of at least one 4 KiB block, so a smaller one costs every PDB more than it saves in the library. `0` makes every one, even one that makes the library larger |
 | `max-members=auto[,min=<bytes>][,cap=<p>%]`, `none` | `none` (`auto` under `compact`) | fewer synthesized members, each worth making: `auto` makes only those that save at least 256 KiB each, and no more than half as many as the library has members. `min=` changes the minimum (`64k`, `1m`), `cap=` the cap (`100%`, `none`). A group of copies whose own set of members gets no member folds into the member of a subset of that set (the others keep their copies) or doesn't fold; no link loads, defines, or keeps anything it didn't. On LLVM's Debug build `auto` keeps about two thirds of folding's saving with a thirtieth of the members (the plan's 2.9). `none`: one member for each set of members that share copies |
 | `partial-folds=on\|off` | `on` | whether a group of copies may fold for some of its members only: into the member of a subset of its set under `max-members`, or for the copies that can move while one that can't stays. `off` folds a group for every member holding it or not at all. With commons (`moved-names`), partial folds relink incrementally too |
@@ -414,11 +415,23 @@ nothing they fold changes, but any edit can change what folds where, and
 link.exe then links in full (`was previously initialized and is now
 common`, or `multiple definitions found`).
 
-Measured on LLVM's opt (Debug, `/Z7`): a relink after three members of
-three libraries changed takes 4.0 s with `previous` (3.4 s when they are
-edited again) against 3.2 to 3.4 s with lib.exe's libraries. The size
-cost is the edited members' own copies and types: 3.4 MB of those three
-libraries' 213 MB.
+Measured on LLVM's opt (Debug, `/Z7`, its 62 LLVM libraries), relinked
+after each edit of three members of three libraries, against lib.exe's
+libraries (3.20 s each):
+
+| Libraries made with `compact previous` and | Saving | Relink |
+|---|---|---|
+| `precomp-min-size=0` (shared types in all 48 libraries that share any) | 23.0% | 3.47 s |
+| the default, `precomp-min-size=2000000` (in 18) | 21.3% | 3.33 s |
+| `precomp-min-size=5000000` (in 8) | 17.6% | 3.27 s |
+| `precomp=none` (no shared types) | 10.5% | 3.17 s |
+
+Most of a relink's time over lib.exe's libraries is the precompiled-types
+members: link.exe reads every one the program loads again at each
+incremental relink, whichever member changed. `precomp-min-size` keeps
+them to the libraries where they save the most. The size cost of an edit
+is the edited members' own copies and types until the library is folded
+afresh.
 
 ## Known limitations
 

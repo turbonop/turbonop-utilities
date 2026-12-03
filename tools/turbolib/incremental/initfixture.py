@@ -108,7 +108,7 @@ def main():
         objs = [f"{u}.obj" for u in units]
         fixture.run(["lib", "/nologo", "/OUT:A.lib"] + objs, d, env)
         e = dict(env)
-        e["TURBOLIB_OPTIONS"] = a.options + " --min-saving=0 --size-guard=off --stats"
+        e["TURBOLIB_OPTIONS"] = a.options + " --min-saving=0 --precomp-min-size=0 --size-guard=off --stats"
         out = fixture.run([a.turbolib, "lib", "/nologo", "/OUT:B.lib"] + objs, d, e)
         folded = next((l for l in out.splitlines() if "groups folded" in l), "")
         print(f"== {label}: {folded.strip()}")

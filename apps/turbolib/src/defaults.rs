@@ -215,7 +215,8 @@ const GUARDED: &[&str] = &[
 fn compact_changes_the_fixtures_and_fold_none_undoes_it() {
     for e in entries() {
         let golden = std::fs::read(data().join(&e.archive)).unwrap();
-        let compact = make(&e, "compact", Some("--compact"));
+        // (Shared types at any size: these libraries are small.)
+        let compact = make(&e, "compact", Some("--compact --precomp-min-size=0"));
         if GUARDED.contains(&e.archive.as_str()) {
             assert!(
                 compact == golden,
@@ -268,13 +269,17 @@ fn the_command_line_tunes_compact() {
     assert!(with(&["/TURBOLIB:precomp=none"], Some("--compact")) == identical);
     assert!(with(&["/TURBOLIB:compact", "/TURBOLIB:precomp=none"], None) == identical);
     assert!(with(&["/TURBOLIB:fold=none"], Some("--compact")) == golden);
-    let compact = with(&["/TURBOLIB:compact"], None);
+    // (Its shared types only where they come to `precomp-min-size`: on
+    // these, none.)
+    assert!(with(&["/TURBOLIB:compact"], None) == identical);
+    let compact = with(&["/TURBOLIB:compact", "/TURBOLIB:precomp-min-size=0"], None);
     assert!(compact != identical);
-    assert!(with(&[], Some("--compact")) == compact);
+    assert!(with(&["/TURBOLIB:precomp-min-size=0"], Some("--compact")) == compact);
     let all = [
         "/TURBOLIB:fold=identical",
         "/TURBOLIB:precomp=library",
         "/TURBOLIB:max-members=auto",
+        "/TURBOLIB:precomp-min-size=0",
     ];
     assert!(
         with(&all, None) == compact,

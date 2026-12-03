@@ -515,7 +515,8 @@ impl Image<'_> {
             }
             let thunk = |suffix: &[u8]| [b"\x7f", stem, b"_NULL_THUNK_DATA_", suffix].concat();
             put(ChunkKind::DelayNames(d), n, thunk(b"DLN"));
-            put(ChunkKind::DelayBound(d), n, thunk(b"DLB"));
+            let mark = l.delay_bound_mark.get(d as usize).copied().unwrap_or(1);
+            put(ChunkKind::DelayBound(d), 8 * mark, thunk(b"DLB"));
             put(ChunkKind::DelayAddresses(d), n, thunk(b"DLA"));
             put(ChunkKind::DelayUnload(d), n, thunk(b"DLU"));
         }
@@ -608,7 +609,35 @@ impl Image<'_> {
                 let rva = if let Some(piece) = &file.idata {
                     // The DLL's name, in the names table.
                     match (piece, sym.name) {
-                        (IdataPiece::Descriptor(_), b".idata$6") => self.dll_name_rva(piece),
+                        (IdataPiece::Descriptor(_), b".idata$6") => {
+                            let rva = self.dll_name_rva(piece);
+                            // A DLL none of whose imports is left (all of
+                            // them dead): link.exe lists its name's static
+                            // anyway, at the image's base, by the section
+                            // the names would be in (llvm-nm with /GL,
+                            // whose user32 imports code generation drops).
+                            if rva.is_none()
+                                && let Some((i, s)) =
+                                    l.sections.iter().enumerate().find(|(_, s)| {
+                                        s.groups.iter().any(|(g, _)| g == b".idata$6")
+                                    })
+                            {
+                                mine.push((
+                                    (f, crate::n32(k)),
+                                    Entry {
+                                        va: self.base + u64::from(value),
+                                        section: u16::try_from(i + 1).unwrap_or(0),
+                                        offset: value.wrapping_sub(s.rva),
+                                        name: sym.name.to_vec(),
+                                        function: false,
+                                        inline: false,
+                                        origin: origin(&file.name, file.library.is_some()),
+                                    },
+                                ));
+                                continue;
+                            }
+                            rva
+                        }
                         _ => None,
                     }
                 } else {

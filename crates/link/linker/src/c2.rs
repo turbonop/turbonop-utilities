@@ -56,6 +56,12 @@ pub struct Generated {
     pub coff: Vec<u8>,
     /// Each symbol record's object token.
     pub files: Vec<u64>,
+    /// `CodeGen6`'s first output: the code's sections (1-based numbers),
+    /// in the order link.exe lays them out.
+    pub code_order: Vec<u32>,
+    /// `CodeGen6`'s second output: the sections (1-based numbers) whose
+    /// address is taken (the data `/OPT:ICF` must keep apart).
+    pub address_taken: Vec<u32>,
 }
 
 /// The three lists of handles code generation (`CodeGen6`) takes, as
@@ -87,7 +93,13 @@ impl Backend {
         Err("link-time code generation needs Windows x64 (the compiler's back end)".into())
     }
     /// Not available here.
-    pub fn open(&mut self, _: &std::path::Path, _: u32, _: u32) -> Result<IlObject, String> {
+    pub fn open(
+        &mut self,
+        _: &std::path::Path,
+        _: u32,
+        _: u32,
+        _: bool,
+    ) -> Result<IlObject, String> {
         Err("unavailable".into())
     }
     /// Not available here.
@@ -168,6 +180,18 @@ mod imp {
         0x8a62,
         0x4df7,
         [0x82, 0x16, 0x4c, 0xdd, 0xb5, 0x90, 0xf0, 0x40],
+    );
+    const IID_PUBLIC_SYM5: Guid = Guid(
+        0xf23a_afa9,
+        0x3655,
+        0x4b33,
+        [0xa8, 0x4d, 0x1e, 0xeb, 0xfc, 0xe2, 0x32, 0xd3],
+    );
+    const IID_ENUM_EXTERNAL_FILENAMES2: Guid = Guid(
+        0x47bf_ade0,
+        0x1ca7,
+        0x4b72,
+        [0x83, 0xdb, 0x01, 0x8c, 0x5a, 0x31, 0x6b, 0x54],
     );
     const IID_COFF_OBJ: Guid = Guid(
         0xa947_0bb0,
@@ -293,6 +317,40 @@ mod imp {
         });
         release(sym2);
         refs
+    }
+
+    /// `IPublicSym5::CxxModuleInfo` (slot 13), asked and let go as
+    /// link.exe asks it of each public: the back end's state (what its
+    /// arrays hold) follows the calls made of it.
+    fn cxx_module_info(sym: *mut c_void) {
+        let Ok(sym5) = qi(sym, &IID_PUBLIC_SYM5) else {
+            return;
+        };
+        let (mut a, mut b, mut c) = (0i32, 0i32, 0i32);
+        let mut d: *mut c_void = std::ptr::null_mut();
+        // SAFETY: CxxModuleInfo(int*, int*, int*, ILinkDataRO**).
+        unsafe {
+            slot::<
+                unsafe extern "system" fn(
+                    *mut c_void,
+                    *mut i32,
+                    *mut i32,
+                    *mut i32,
+                    *mut *mut c_void,
+                ) -> Hr,
+            >(sym5, 13)(sym5, &raw mut a, &raw mut b, &raw mut c, &raw mut d);
+        }
+        if !d.is_null() {
+            release(d);
+        }
+        release(sym5);
+    }
+
+    /// A link data object's bytes up to its NUL, the object then let go.
+    fn take_bytes(obj: *mut c_void) -> Result<Vec<u8>, String> {
+        let b = bytes_to_nul(obj);
+        release(obj);
+        b
     }
 
     /// The public `sym`'s size: `IPublicSym3::Size` (slot 11), as
@@ -575,17 +633,30 @@ mod imp {
         /// Opens the `/GL` object at `offset` in `path` (`size` bytes: a
         /// library's member is opened in the library): its publics and
         /// directives.
-        pub fn open(&mut self, path: &Path, offset: u32, size: u32) -> Result<IlObject, String> {
+        /// Opens the `/GL` object at `offset` (`size` bytes) in `path`, as
+        /// link.exe opens it: the same calls, in the same order, with the
+        /// same objects let go (the back end's arrays hold what its earlier
+        /// calls left: a reference it doesn't fill reads as 0 for link.exe
+        /// only if the back end's memory was used as link.exe's way left
+        /// it). `machine_known`: whether the link knows its machine yet
+        /// (link.exe gives 0 for the first file's).
+        pub fn open(
+            &mut self,
+            path: &Path,
+            offset: u32,
+            size: u32,
+            machine_known: bool,
+        ) -> Result<IlObject, String> {
             let w = wide(&path.display().to_string());
             // The object's token: link.exe's is its object's address; ours,
             // a block of its own (opaque to the back end).
             let token = Box::leak(vec![0u8; 4096].into_boxed_slice()).as_ptr() as u64;
             let mut file = std::ptr::null_mut();
             let mut flags = 0u32;
-            let machine = if self.files.is_empty() {
-                turbonop_coff::Machine::UNKNOWN
-            } else {
+            let machine = if machine_known {
                 turbonop_coff::Machine::AMD64
+            } else {
+                turbonop_coff::Machine::UNKNOWN
             }
             .0;
             // SAFETY: IObjFileForFile2 (slot 11): (WCHAR* path, WORD
@@ -623,7 +694,54 @@ mod imp {
                     messages()
                 ));
             }
-            // Its publics: IObjFile2::EnumPublics (slot 5), IEnumPublics::Next.
+            // Its external files (a PCH's): IObjFile2::EnumExternalFilenames
+            // (slot 9), as IEnumExternalFilenames2: AddRef, Reset, Next
+            // until none, let go.
+            if let Ok(e1) = get_obj(file, 9, "EnumExternalFilenames") {
+                if let Ok(e2) = qi(e1, &IID_ENUM_EXTERNAL_FILENAMES2) {
+                    // SAFETY: AddRef (slot 1), Reset (slot 5), Next (slot 3:
+                    // ULONG, kind*, WCHAR**, ULONG* fetched).
+                    unsafe {
+                        slot::<FnRelease>(e2, 1)(e2);
+                        slot::<unsafe extern "system" fn(*mut c_void) -> Hr>(e2, 5)(e2);
+                        for _ in 0..1024 {
+                            let mut kind = 0u32;
+                            let mut name: *mut u16 = std::ptr::null_mut();
+                            let mut got = 0u32;
+                            let hr = slot::<
+                                unsafe extern "system" fn(
+                                    *mut c_void,
+                                    u32,
+                                    *mut u32,
+                                    *mut *mut u16,
+                                    *mut u32,
+                                ) -> Hr,
+                            >(e2, 3)(
+                                e2, 1, &raw mut kind, &raw mut name, &raw mut got
+                            );
+                            if hr < 0 || got == 0 {
+                                break;
+                            }
+                        }
+                    }
+                    release(e2);
+                    release(e2);
+                }
+                release(e1);
+            }
+            // Machine (slot 7), CloseCache(0) (slot 4), its directives
+            // (PbDirectives, slot 8).
+            let mut m = 0u16;
+            // SAFETY: Machine(WORD*), CloseCache(int).
+            unsafe {
+                slot::<unsafe extern "system" fn(*mut c_void, *mut u16) -> Hr>(file, 7)(
+                    file, &raw mut m,
+                );
+                slot::<unsafe extern "system" fn(*mut c_void, i32) -> Hr>(file, 4)(file, 0);
+            }
+            let directives = take_bytes(get_obj(file, 8, "PbDirectives")?)?;
+            // Its publics: IObjFile2::EnumPublics (slot 5), IEnumPublics::
+            // Reset (slot 5) and Next (slot 3).
             let mut e = std::ptr::null_mut();
             // SAFETY: EnumPublics(IEnumPublics**, ULONGLONG token).
             let hr = unsafe {
@@ -634,6 +752,8 @@ mod imp {
             if hr < 0 || e.is_null() {
                 return Err(format!("{}: EnumPublics: {hr:#x}", path.display()));
             }
+            // SAFETY: Reset(void).
+            unsafe { slot::<unsafe extern "system" fn(*mut c_void) -> Hr>(e, 5)(e) };
             let mut publics = Vec::new();
             loop {
                 let mut sym = std::ptr::null_mut();
@@ -652,7 +772,8 @@ mod imp {
                 if hr < 0 || got == 0 || sym.is_null() {
                     break;
                 }
-                // IPublicSym: FComdat 3, ISym 4, SzName 6, SymType 7.
+                // IPublicSym: FComdat 3, ISym 4, SzName 6, SymType 7,
+                // SzNameDefaultSym 8; in link.exe's order.
                 let kind = get_u32(sym, 7, "SymType")?;
                 let mut handle = 0u64;
                 // SAFETY: ISym(ULONGLONG*).
@@ -675,17 +796,27 @@ mod imp {
                         )(sym, &raw mut is, &raw mut selection)
                     };
                 let comdat = (hr >= 0 && is != 0).then_some(selection);
-                let name = bytes_to_nul(get_obj(sym, 6, "SzName")?)?;
-                let (refs, size) = if kind == 1 {
-                    (Vec::new(), 0)
+                let name_data = get_obj(sym, 6, "SzName")?;
+                let name = bytes_to_nul(name_data)?;
+                // Then, by kind, as link.exe asks: CxxModuleInfo (not of a
+                // static); Size (of a definition); the references (of a
+                // definition, data or a static); a weak alias's default.
+                if kind != 8 {
+                    cxx_module_info(sym);
+                }
+                let size = if kind == 2 { public_size(sym)? } else { 0 };
+                let refs = if matches!(kind, 2 | 4 | 8) {
+                    references(sym)?
                 } else {
-                    (references(sym)?, public_size(sym)?)
+                    Vec::new()
                 };
                 let default = if kind == 6 {
-                    Some(bytes_to_nul(get_obj(sym, 8, "SzNameDefaultSym")?)?)
+                    let _ = get_u32(sym, 7, "SymType");
+                    Some(take_bytes(get_obj(sym, 8, "SzNameDefaultSym")?)?)
                 } else {
                     None
                 };
+                release(name_data);
                 publics.push(Public {
                     name,
                     kind,
@@ -697,7 +828,9 @@ mod imp {
                 });
                 release(sym);
             }
-            let directives = bytes_to_nul(get_obj(file, 8, "PbDirectives")?)?;
+            release(e);
+            // SAFETY: CloseCache(int).
+            unsafe { slot::<unsafe extern "system" fn(*mut c_void, i32) -> Hr>(file, 4)(file, 0) };
             self.files.push(file);
             Ok(IlObject {
                 token,
@@ -760,9 +893,28 @@ mod imp {
             if hr < 0 {
                 return Err(format!("code generation failed: {hr:#x} {}", messages()));
             }
+            // The two outputs: records of {object token, section number}.
+            let sections = |out: *mut c_void| -> Result<Vec<u32>, String> {
+                if out.is_null() {
+                    return Ok(Vec::new());
+                }
+                let bytes = data(out);
+                release(out);
+                Ok(bytes?
+                    .as_chunks::<12>()
+                    .0
+                    .iter()
+                    .map(|r| u32::from_le_bytes([r[8], r[9], r[10], r[11]]))
+                    .collect())
+            };
+            let code_order = sections(out1)?;
+            let address_taken = sections(out2)?;
             let first = *self.files.first().ok_or("no /GL objects")?;
             let coff = qi(first, &IID_COFF_OBJ)?;
-            write_coff(coff)
+            let mut generated = write_coff(coff)?;
+            generated.code_order = code_order;
+            generated.address_taken = address_taken;
+            Ok(generated)
         }
     }
 
@@ -1058,6 +1210,10 @@ mod imp {
         file.extend_from_slice(&body);
         file.extend_from_slice(&symtab);
         file.extend_from_slice(&strings);
-        Ok(Generated { coff: file, files })
+        Ok(Generated {
+            coff: file,
+            files,
+            ..Generated::default()
+        })
     }
 }

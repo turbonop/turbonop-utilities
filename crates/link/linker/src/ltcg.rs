@@ -24,7 +24,7 @@ use turbonop_hash::{Map, Set};
 
 use crate::c2::{Backend, IlObject, Lists};
 use crate::config::Config;
-use crate::resolve::{Def, FileKind, LinkError, Ltcg, LtcgView, NONE};
+use crate::resolve::{Def, FileKind, GeneratedCode, LinkError, Ltcg, LtcgView, NONE};
 
 /// Where the back end is: `TURBOLINK_C2`, else `c2.dll` beside the
 /// `link.exe` (or `cl.exe`) found on `PATH`, else on `PATH` itself.
@@ -103,7 +103,10 @@ impl Ltcg for Host {
         let too_big = || format!("{}: too big for the back end", path.display());
         let offset = u32::try_from(offset).map_err(|_| too_big())?;
         let size = u32::try_from(data.len()).map_err(|_| too_big())?;
-        let object = backend.open(path, offset, size)?;
+        // (link.exe gives the machine once it knows it: after the link's
+        // first file, or with /MACHINE.)
+        let machine_known = place > 0 || config.machine.is_some();
+        let object = backend.open(path, offset, size, machine_known)?;
         let defs = (0..object.publics.len())
             .filter(|&i| is_definition(object.publics[i].kind))
             .collect();
@@ -116,10 +119,7 @@ impl Ltcg for Host {
         Ok(bytes)
     }
 
-    fn generate(
-        &mut self,
-        link: &LtcgView<'_>,
-    ) -> Result<(&'static [u8], Vec<u32>), Vec<LinkError>> {
+    fn generate(&mut self, link: &LtcgView<'_>) -> Result<GeneratedCode, Vec<LinkError>> {
         let err = |m: String| vec![LinkError::error(1257, m)];
         let (roots, imports, dead) = lists(&self.opened, link);
         let backend = self
@@ -143,10 +143,24 @@ impl Ltcg for Host {
         crate::say("Generating code");
         let mut generated = backend.generate(&switches, &lists).map_err(err)?;
         crate::say("Finished generating code");
-        source_order(&mut generated.coff, &generated.files, &self.opened);
+        if let Some(p) = std::env::var_os("TURBOLINK_LTCG_KEEP_RAW") {
+            // (The generated object as the back end gives it, before its
+            // sections are put in link.exe's order: for study.)
+            let _ = std::fs::write(p, &generated.coff);
+        }
+        let new_number = order_code(&mut generated.coff, &generated.code_order);
         if let Some(p) = std::env::var_os("TURBOLINK_LTCG_KEEP") {
             // (The generated object, kept for study.)
             let _ = std::fs::write(p, &generated.coff);
+        }
+        // The sections whose address is taken, by their new numbers.
+        let mut address_taken = vec![false; new_number.len().saturating_sub(1)];
+        for &s in &generated.address_taken {
+            if let Some(&n) = new_number.get(s as usize)
+                && let Some(t) = n.checked_sub(1).and_then(|i| address_taken.get_mut(i))
+            {
+                *t = true;
+            }
         }
         let place: Map<u64, u32> = self
             .opened
@@ -158,24 +172,26 @@ impl Ltcg for Host {
             .iter()
             .map(|t| place.get(t).copied().unwrap_or(NONE))
             .collect();
-        Ok((leak(generated.coff), places))
+        Ok(GeneratedCode {
+            coff: leak(generated.coff),
+            places,
+            address_taken,
+        })
     }
 }
 
-/// Puts the generated object's sections in link.exe's order: each `/GL`
-/// object's code in the order the objects were opened, and within one
-/// object in its source's order (the reverse of the order the back end
-/// enumerates its publics in). A section is placed by the symbol that
-/// leads it (the first one defined in it), found by name among the
-/// publics of the object its symbol comes from (`TkFile`, `files`); an
-/// associative section goes with the one it is associated with. Sections
-/// placed neither way keep their places. Only the section table is
-/// reordered (and the symbols' section numbers with it): the contents stay.
-fn source_order(coff: &mut [u8], files: &[u64], opened: &[Opened]) {
+/// Puts the generated object's code in link.exe's order: the order the
+/// back end gives (`CodeGen6`'s first output, `code_order`: each `/GL`
+/// object's code in its source's order), an associative section with the
+/// one it is associated with. Data keeps the back end's order, as does
+/// code it doesn't list. Only the section table is reordered (and the
+/// symbols' section numbers with it): the contents stay. Returns each
+/// section's new number, by its old one (both 1-based).
+fn order_code(coff: &mut [u8], code_order: &[u32]) -> Vec<usize> {
     let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
     let u32_at = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
     if coff.len() < 20 {
-        return;
+        return Vec::new();
     }
     // A /bigobj object (as the generated code is written: 20-byte symbol
     // records, 32-bit section numbers) or a regular one.
@@ -221,22 +237,9 @@ fn source_order(coff: &mut [u8], files: &[u64], opened: &[Opened]) {
     };
     let strings_at = symbols_at + stride * nsyms;
     if nsec < 2 || headers_at + 40 * nsec > coff.len() || strings_at > coff.len() {
-        return;
+        return (0..=nsec).collect();
     }
-    let name = |coff: &[u8], at: usize| -> Vec<u8> {
-        let raw = &coff[at..at + 8];
-        let bytes = if raw[..4] == [0; 4] {
-            let off = strings_at + u32_at(raw, 4) as usize;
-            let tail = coff.get(off..).unwrap_or(&[]);
-            &tail[..tail.iter().position(|&c| c == 0).unwrap_or(tail.len())]
-        } else {
-            &raw[..raw.iter().position(|&c| c == 0).unwrap_or(8)]
-        };
-        bytes.to_vec()
-    };
-    // Each section's leading symbol (its name and object) and, for an
-    // associative section, the section it goes with (1-based).
-    let mut leader: Vec<Option<(Vec<u8>, u64)>> = vec![None; nsec + 1];
+    // For an associative section, the section it goes with (1-based).
     let mut parent = vec![0usize; nsec + 1];
     let mut i = 0;
     while i < nsyms {
@@ -244,45 +247,40 @@ fn source_order(coff: &mut [u8], files: &[u64], opened: &[Opened]) {
         let s = section_of(coff, at);
         let class = coff[at + class_at];
         let naux = usize::from(coff[at + class_at + 1]);
-        if (1..=nsec).contains(&s) {
-            if naux > 0 && class == 3 && i + 1 < nsyms {
-                // A section's definition: its selection, and with 5 the
-                // section it is associated with.
-                let aux = at + stride;
-                if coff[aux + 14] == 5 {
-                    parent[s] = associated(coff, aux);
-                }
-            } else if naux == 0 && matches!(class, 2 | 3) && leader[s].is_none() {
-                leader[s] = Some((name(coff, at), files.get(i).copied().unwrap_or(0)));
+        // A section's definition: its selection, and with 5 the section it
+        // is associated with.
+        if (1..=nsec).contains(&s) && naux > 0 && class == 3 && i + 1 < nsyms {
+            let aux = at + stride;
+            if coff[aux + 14] == 5 {
+                parent[s] = associated(coff, aux);
             }
         }
         i += 1 + naux;
     }
-    // Each object's publics' places, by name.
-    let places: Vec<Map<&[u8], usize>> = opened
-        .iter()
-        .map(|o| {
-            let mut m = Map::default();
-            for (j, p) in o.object.publics.iter().enumerate() {
-                m.entry(&p.name[..]).or_insert(j);
-            }
-            m
-        })
-        .collect();
-    let key_of = |s: usize| -> Option<(usize, usize)> {
-        let (n, tk) = leader.get(s)?.as_ref()?;
-        let k = opened.iter().position(|o| o.object.token == *tk)?;
-        let j = *places[k].get(&n[..])?;
-        Some((k, opened[k].object.publics.len() - j))
-    };
-    let keys: Vec<Option<(usize, usize)>> = (0..=nsec)
+    // Each code section's place in the back end's order.
+    let mut ordered: Vec<Option<usize>> = vec![None; nsec + 1];
+    for (j, &s) in code_order.iter().enumerate() {
+        if let Some(o) = ordered.get_mut(s as usize)
+            && o.is_none()
+        {
+            *o = Some(j);
+        }
+    }
+    let key_of = |s: usize| ordered.get(s).copied().flatten();
+    // (Only code moves: link.exe keeps the back end's order for data, across
+    // the whole generated object.)
+    let is_code = |s: usize| u32_at(coff, headers_at + 40 * (s - 1) + 36) & 0x20 != 0;
+    let keys: Vec<Option<usize>> = (0..=nsec)
         .map(|s| {
-            if s == 0 {
-                None
-            } else if parent[s] != 0 && parent[s] != s {
-                key_of(parent[s])
+            let owner = if parent[s] != 0 && parent[s] != s {
+                parent[s]
             } else {
-                key_of(s)
+                s
+            };
+            if s == 0 || !(1..=nsec).contains(&owner) || !is_code(owner) {
+                None
+            } else {
+                key_of(owner)
             }
         })
         .collect();
@@ -290,7 +288,7 @@ fn source_order(coff: &mut [u8], files: &[u64], opened: &[Opened]) {
     let mut sorted = placed.clone();
     sorted.sort_by_key(|&s| (keys[s], s));
     if sorted == placed {
-        return;
+        return (0..=nsec).collect();
     }
     // new_number[old] = new; the table rewritten.
     let mut new_number: Vec<usize> = (0..=nsec).collect();
@@ -335,6 +333,7 @@ fn source_order(coff: &mut [u8], files: &[u64], opened: &[Opened]) {
         }
         i += 1 + naux;
     }
+    new_number
 }
 
 /// Whether a public of kind (`SymType`) `kind` is a definition its stand-in
@@ -560,10 +559,27 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
     }
     for (k, o) in opened.iter().enumerate() {
         for (j, p) in o.object.publics.iter().enumerate() {
-            // (Kind 4, data, the back end leaves out as it does a COMDAT:
-            // link.exe lists it with them.)
-            if p.kind == 8 {
+            // Statics and the definitions that aren't COMDATs. (Kind 4,
+            // data, the back end leaves out as it does a COMDAT: link.exe
+            // lists it with them.)
+            if p.kind == 8 || (p.kind == 2 && p.comdat.is_none()) {
                 work.push(Item::Il((k, j)));
+            }
+            // A weak alias's default (`??_E`'s `??_G`): the object refers
+            // to it, as a weak external's record does [obs: link.exe's
+            // dead list for llvm-min-tblgen, 3,655 names, matched].
+            if p.kind == 6
+                && let Some(default) = p.default.as_deref()
+            {
+                work.extend(
+                    o.defs
+                        .iter()
+                        .filter(|&&i| o.object.publics[i].name == default)
+                        .map(|&i| Item::Il((k, i))),
+                );
+                if let Some(d) = first_def.get(default) {
+                    work.push(Item::Il(*d));
+                }
             }
         }
     }
@@ -635,14 +651,20 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
                     .iter()
                     .filter(|&&h| h != 0)
                 {
-                    // (Its own object's public, else any object's that
-                    // lists the handle: a definition's references aren't
-                    // all its own object's (a COMDAT's body may be another
-                    // copy's), and handles can repeat across objects. More
-                    // live is safe: the back end only keeps more.)
+                    // (Its own object's public; a definition's references
+                    // are also other objects' publics, the back end's
+                    // symbols being one per name.)
                     let found: Vec<(usize, usize)> = match at[d.0].get(h) {
                         Some(&j) => vec![(d.0, j)],
-                        None => anywhere.get(h).cloned().unwrap_or_default(),
+                        // (Else the latest object opened by then that
+                        // lists it: the back end's handles are pointers,
+                        // which an object opened later may reuse.)
+                        None => anywhere
+                            .get(h)
+                            .and_then(|v| v.iter().rev().find(|&&(k, _)| k <= d.0))
+                            .copied()
+                            .into_iter()
+                            .collect(),
                     };
                     for r in found {
                         let p = &opened[r.0].object.publics[r.1];
@@ -735,16 +757,23 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
         }
     }
 
-    // The dead: the IL's COMDATs and data that won and aren't reached.
+    // The dead: the IL's COMDATs and data that aren't reached, each name's
+    // first IL copy (the copy that won, if the IL's won; else the IL's
+    // first, as link.exe lists the IL's copy of a COMDAT a native object
+    // won when nothing reaches it).
     let mut dead = Vec::new();
     if gc {
         for (k, o) in opened.iter().enumerate() {
             for &j in &o.defs {
                 let p = &o.object.publics[j];
+                let ours = match global(&p.name).and_then(winner) {
+                    Some(w) => w == (k, j),
+                    None => first_def.get(&p.name[..]) == Some(&(k, j)),
+                };
                 if p.kind != 8
                     && (p.comdat.is_some() || p.kind == 4)
                     && !live.contains(&(k, j))
-                    && global(&p.name).and_then(winner) == Some((k, j))
+                    && ours
                 {
                     dead.push(p.handle);
                 }

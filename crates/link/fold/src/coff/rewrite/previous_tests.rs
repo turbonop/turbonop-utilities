@@ -528,3 +528,41 @@ fn refold_folds_afresh() {
     let r = fold(&datas, &NAMES, Some(&again), 100);
     assert_eq!(incremental(&r).fresh, None);
 }
+
+/// A giver made again (`refold`) has the stamp the fresh fold gave it when
+/// what it is, written, is the same (its moved copies and its stamp in the
+/// input aside): link.exe then doesn't read it again, and the synthesized
+/// member read again alone relinks incrementally (read again with its
+/// givers, a full link: "previously initialized and is now common").
+#[test]
+fn a_giver_made_again_keeps_its_stamp() {
+    let datas = datas();
+    let first = fold(&datas, &NAMES, None, 100);
+    let previous = written(&first);
+    let mut edited = datas.clone();
+    for d in &mut edited {
+        d[4] ^= 1;
+    }
+    let second = fold(&edited, &NAMES, Some(&previous), 100);
+    assert!(incremental(&second).refolded > 0);
+    let stamp = |out: &Output<'_>, name: &str| -> u32 {
+        let m = out
+            .members
+            .iter()
+            .find(|m| &*m.name == name.as_bytes())
+            .unwrap();
+        let f = m.file();
+        u32::from_le_bytes(f[4..8].try_into().unwrap())
+    };
+    // (The givers: the members the first fold rewrote.)
+    let mut givers = 0;
+    for (k, n) in NAMES.iter().enumerate() {
+        let m = first.members.iter().find(|m| &*m.name == n.as_bytes()).unwrap();
+        if m.file() == datas[k] {
+            continue;
+        }
+        givers += 1;
+        assert_eq!(stamp(&second, n), stamp(&first, n), "{n}");
+    }
+    assert!(givers > 0);
+}

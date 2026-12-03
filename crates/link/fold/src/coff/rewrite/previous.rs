@@ -492,7 +492,15 @@ pub(super) fn reuse<'a>(
                 })
             })
             .collect();
-        refolded = refold(inputs, &orphans, &candidates, options).ok_or(Fresh::Unreferenced)?;
+        // (Its records name the precompiled-types members turbolib made.)
+        let types: Vec<&'a [u8]> = made_entries
+            .iter()
+            .zip(&made_datas)
+            .filter(|(e, _)| e.name.starts_with(b"turbolib-types-"))
+            .map(|(_, &d)| d)
+            .collect();
+        refolded =
+            refold(inputs, &orphans, &candidates, &types, options).ok_or(Fresh::Unreferenced)?;
         // (Folded again, not written unfolded.)
         for &(m, _) in &refolded.givers {
             hot[m] = false;
@@ -500,7 +508,7 @@ pub(super) fn reuse<'a>(
             report.hot_bytes -= inputs[m].data.len() as u64;
             report.given_back -= saved[m];
         }
-        report.refolded = refolded.made.len() as u64;
+        report.refolded = orphans.len() as u64;
         report.refolded_givers = refolded.givers.len() as u64;
     }
     let mut refolded_givers: Vec<Option<OutputMember<'a>>> =
@@ -606,18 +614,21 @@ struct Refolded<'a> {
     made: Vec<(usize, OutputMember<'a>)>,
 }
 
-/// Makes each orphan again from the copies its givers have now: for each
-/// of its units, the copy most of `candidates` hold, the same (identity
-/// and debug key), moves again from each that holds it and held its names
-/// as commons before, which refers to the orphan's anchor again; the
-/// others keep theirs. Under its
-/// name and anchor, so that an image it went into reads it again where it
-/// is (link.exe fails on a member gone: see `reuse`). `None` if an orphan
+/// Each orphan, made again for its givers' copies now (`candidates`):
+/// where every giver's copy of each of its units is the same as its own,
+/// it stays as it is, and each giver that held the names as commons before
+/// gives its copy up again, referring to its anchor; where a copy changed,
+/// its givers keep their own copies, and it keeps only the units still the
+/// same, under its name and anchor. Either way it is where it was, so that
+/// an image it went into reads it again there (link.exe fails on a member
+/// gone: see `reuse`), with no stale copy, and never read again together
+/// with givers holding commons of it that changed. `None` if an orphan
 /// would hold nothing: the library is folded afresh.
 fn refold<'a>(
     inputs: &[Input<'a>],
     orphans: &[Orphan<'_, 'a>],
     candidates: &[Candidate],
+    types: &[&'a [u8]],
     options: &Options<'a>,
 ) -> Option<Refolded<'a>> {
     // What is read: the candidates, the orphans, and the library's PCH
@@ -632,6 +643,10 @@ fn refold<'a>(
     mini.extend(orphans.iter().map(|o| Input {
         name: b"turbolib-orphan.obj",
         data: o.data,
+    }));
+    mini.extend(types.iter().map(|&data| Input {
+        name: b"turbolib-types.obj",
+        data,
     }));
     mini.extend(pchs.iter().map(|&m| inputs[m]));
     let library = mini.len();
@@ -663,7 +678,8 @@ fn refold<'a>(
     let mut refers: Vec<Vec<&[u8]>> = vec![Vec::new(); cands.len()];
     let mut made = Vec::with_capacity(orphans.len());
     for (k, o) in orphans.iter().enumerate() {
-        let po = &parsed[first_orphan + k];
+        let oi = first_orphan + k;
+        let po = &parsed[oi];
         // Its givers before: the candidates whose previous member referred
         // to its anchor.
         let givers: Vec<usize> = (0..cands.len())
@@ -674,77 +690,70 @@ fn refold<'a>(
                     .any(|a| a.as_slice() == o.anchor)
             })
             .collect();
-        let mut units: Vec<(usize, usize)> = Vec::new();
+        // For each of its units, the givers' copies now: whether each is the
+        // same as its own, and those that may move again (held as commons
+        // before, foldable).
+        let mut unchanged = true;
         let mut moving: Vec<(usize, usize)> = Vec::new();
-        for u in &po.facts.units {
+        let mut valid: Vec<(usize, usize)> = Vec::new();
+        for (ui, u) in po.facts.units.iter().enumerate() {
             let mut names: Vec<&[u8]> = u.externals.iter().map(|n| &**n).collect();
             names.sort_unstable();
-            // Each giver's copy of it now, if it has one that may fold.
-            let mut copies: Vec<(usize, usize, (u128, u64))> = Vec::new();
+            let mut same = true;
+            let mut eligible = Vec::new();
             for &c in &givers {
                 let p = &parsed[c];
-                let found = p.facts.units.iter().position(|v| {
+                let Some(v) = p.facts.units.iter().position(|v| {
                     let mut w: Vec<&[u8]> = v.externals.iter().map(|n| &**n).collect();
                     w.sort_unstable();
-                    v.unfoldable.is_none() && w == names
-                });
-                // (Only names it held as commons before.)
-                let found = found.filter(|&v| {
-                    p.facts.units[v]
-                        .externals
+                    w == names
+                }) else {
+                    continue;
+                };
+                let w = &p.facts.units[v];
+                if w.identity != u.identity {
+                    same = false;
+                } else if w.unfoldable.is_none()
+                    && w.externals
                         .iter()
                         .all(|n| candidates[c].commons.contains(&**n))
-                });
-                if let Some(v) = found {
-                    copies.push((c, v, (p.facts.units[v].identity, debug::key(p))));
+                {
+                    eligible.push((c, v));
                 }
             }
-            // The copy most of them hold (the first giver's on a tie).
-            let mut best: Option<((u128, u64), usize)> = None;
-            for &(_, _, key) in &copies {
-                let n = copies.iter().filter(|x| x.2 == key).count();
-                if best.is_none_or(|(_, b)| n > b) {
-                    best = Some((key, n));
+            if same {
+                valid.push((oi, ui));
+            }
+            if !same || eligible.is_empty() {
+                unchanged = false;
+            }
+            moving.extend(eligible);
+        }
+        if unchanged {
+            // Every copy the same as its own: it stays as it is (not read
+            // again), and its givers give them up again (read again, with
+            // commons: incremental).
+            for &(c, v) in &moving {
+                removals[c].push(v);
+                if !refers[c].contains(&o.anchor) {
+                    refers[c].push(o.anchor);
                 }
             }
-            let Some((key, _)) = best else { continue };
-            let holders: Vec<(usize, usize)> = copies
-                .iter()
-                .filter(|x| x.2 == key)
-                .map(|&(c, v, _)| (c, v))
-                .collect();
-            units.push(holders[0]);
-            moving.extend(holders);
+            continue;
         }
-        if units.is_empty() {
+        // A copy changed: its givers keep their own copies (written
+        // unfolded), and it keeps only its units still the same, under its
+        // name and anchor, which nothing refers to now. (Read again with
+        // givers that hold commons of it, link.exe links in full: "previously
+        // initialized and is now common".)
+        if valid.is_empty() {
             return None;
-        }
-        // One environment and debug key for all of it (as the fold makes
-        // its members).
-        let (m0, _) = units[0];
-        let environment = parsed[m0].facts.environment;
-        let debug_key = debug::key(&parsed[m0]);
-        if units.iter().any(|&(m, _)| {
-            parsed[m].facts.environment != environment || debug::key(&parsed[m]) != debug_key
-        }) {
-            return None;
-        }
-        units.sort_unstable();
-        units.dedup();
-        let mut giving: Vec<usize> = moving.iter().map(|&(c, _)| c).collect();
-        giving.sort_unstable();
-        giving.dedup();
-        for &(c, v) in &moving {
-            removals[c].push(v);
-            if !refers[c].contains(&o.anchor) {
-                refers[c].push(o.anchor);
-            }
         }
         let s = Synth {
-            environment,
-            debug: debug_key,
-            givers: giving,
-            units,
+            environment: po.facts.environment,
+            debug: debug::key(po),
+            givers: Vec::new(),
+            units: valid,
             copies: Vec::new(),
         };
         let mut skeleton = synthesize(

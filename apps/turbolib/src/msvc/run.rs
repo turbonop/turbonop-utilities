@@ -1046,6 +1046,31 @@ fn build(
         drop(archives);
         return copy_lone(opts, env, read, r);
     }
+    // A library folded from the previous one that can't be used (the
+    // self-check refused it, or it couldn't be laid out): folded afresh
+    // instead, not written unfolded. Unfolded, it would hold none of the
+    // members turbolib made, and link.exe's incremental relink of an image
+    // they went into fails when they go away (LNK1236, LNK1107: see
+    // docs/turbolib.md, "A member gone from a library fails the relink");
+    // folded afresh, they keep their names (the precompiled-types member
+    // too, empty if need be).
+    if let Some(why) = &fell_back
+        && settings.previous.is_some()
+        && !settings.refold
+    {
+        r.lines.push(format!(
+            "turbolib: warning: folding {out} from the previous library failed, so it was folded afresh: {why}"
+        ));
+        let mut again = settings.clone();
+        again.refold = true;
+        drop(not_smaller);
+        drop(unfolded);
+        drop(folded);
+        drop(members);
+        drop(members_of);
+        drop(archives);
+        return build(flavor, opts, &again, env, r);
+    }
     if folded.is_none() || fell_back.is_some() || unchanged || not_smaller.is_some() {
         let laid_out = match not_smaller.take() {
             Some(l) => Ok(l),
@@ -1518,7 +1543,11 @@ fn self_check(
     let read = start.elapsed();
     let report = v::compare_with(original, &rewritten, options, pch_files);
     let compared = start.elapsed() - read;
-    if settings.inject == Some(Inject::Verify) {
+    if settings.inject == Some(Inject::Verify)
+        || (settings.inject == Some(Inject::VerifyReuse)
+            && settings.previous.is_some()
+            && !settings.refold)
+    {
         return Err("the self-check failed: injected failure".into());
     }
     // The index checks of the unfolded library itself (lib.exe's rules for
@@ -2009,6 +2038,9 @@ fn fingerprint(settings: &Settings) -> u128 {
     shaping.verify = Verify::Off;
     shaping.strict = false;
     shaping.report_odr = false;
+    // (Nor a one-time request, nor a test's failure.)
+    shaping.refold = false;
+    shaping.inject = None;
     let exe = std::env::current_exe()
         .ok()
         .map(|p| {

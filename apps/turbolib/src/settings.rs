@@ -25,7 +25,7 @@
 //! | `strict` | a fold that fails is an error, not the unfolded library (for testing) |
 //! | `max-members` | `auto` (members that save at least 256 KiB each, at most half the library's member count; `compact` implies it), `auto,min=<bytes>[k|m],cap=<p>%|none` (either knob alone too), `none` (one COFF synthesized member for each set of members) |
 //! | `size-guard` | `on`, `off`: write the unfolded library if the folded one wouldn't be smaller (on by default, but for Mach-O without `compact`) |
-//! | `inject-failure` | `panic`, `verify`, `layout`: make folding fail, to test the fallback |
+//! | `inject-failure` | `panic`, `verify`, `layout`, `verify-reuse` (a library folded from the previous one only): make folding fail, to test the fallback |
 //! | `pch` | a path: an object, or a library (archive) of objects, holding PCH objects (`/Yc`) that the library's members use but it doesn't hold; repeatable, in any order (COFF's; see below) |
 //!
 //! **`pch=<path>`** names PCH objects outside the library: a build that
@@ -326,6 +326,10 @@ pub enum Inject {
     Verify,
     /// Laying out the folded library fails.
     Layout,
+    /// The self-check reports a failure of a library folded from the
+    /// previous one (`previous`, not `refold`), and not of one folded
+    /// afresh: the retry `previous` makes.
+    VerifyReuse,
 }
 
 impl Default for Settings {
@@ -467,6 +471,7 @@ impl Settings {
             ("inject-failure", Some("panic")) => self.inject = Some(Inject::Panic),
             ("inject-failure", Some("verify")) => self.inject = Some(Inject::Verify),
             ("inject-failure", Some("layout")) => self.inject = Some(Inject::Layout),
+            ("inject-failure", Some("verify-reuse")) => self.inject = Some(Inject::VerifyReuse),
             // (The path as given: not lowercased.)
             ("pch", Some(_)) => match value.map(unquote) {
                 Some(path) if !path.is_empty() => self.pch.push(path),

@@ -1459,6 +1459,17 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     project header), measured for saving against orphaned members; and a
     self-check that accepts an orphan's own copies of the names it refers
     to (the fifth way, which the self-check refused);
+  - **a self-check refusal under `previous`**: a library folded from the
+    previous one that the self-check refuses (or that can't be laid out)
+    is folded afresh instead of written unfolded (done 2026-12-03:
+    `transition.py`'s "self-check refused"; `previous.py` with every reuse
+    refused, `PREVIOUS_EXTRA=" --inject-failure=verify-reuse"`, links every
+    step, in full where folded afresh). Open: if the fresh fold is refused
+    too, the library is written unfolded, and every member turbolib made
+    goes away, which link.exe's incremental relink of an image they went
+    into fails on (LNK1236). Stand-ins under their names (the empty types
+    member works, `transition.py`; an empty synthesized member broke images
+    in the step-268 lab) need measuring first;
   - per library, by the saving each types member brings rather than its
     size; and checksums (`.chks64`) on the types member, which would take
     the hashing away but changed which copy of a COMDAT with an

@@ -32,6 +32,11 @@ CASES = [
     # (The LLVM replay's run 3: `previous`, its settings changed, so folded
     # afresh.)
     ("previous, types member gone", WITH + " --previous", WITHOUT + " --previous"),
+    # (The library folded from the previous one refused by the self-check:
+    # folded afresh, not written unfolded, which would take every member
+    # turbolib made out of it.)
+    ("previous, self-check refused", WITH + " --previous",
+     WITH + " --previous --inject-failure=verify-reuse"),
 ]
 
 
@@ -62,6 +67,9 @@ def main():
             out = fixture.run([a.turbolib, "lib", "/nologo", "/OUT:B.lib", "a.obj", "b.obj",
                                "c.obj"], d, e)
             types = [l.strip() for l in out.splitlines() if "turbolib: types:" in l]
+            if "verify-reuse" in options:
+                fixture.check("so it was folded afresh" in out,
+                              f"{label}: refused, folded afresh", out[-400:])
             r = fixture.run(["link", "/nologo", "/DEBUG", "/INCREMENTAL", "/VERBOSE:INCR",
                              "/OUT:B.exe", "main.obj", "B.lib"], d, env, ok_codes=range(-(1 << 31), 1 << 32))
             lines = [l.strip() for l in r.splitlines()

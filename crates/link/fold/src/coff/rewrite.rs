@@ -1395,12 +1395,19 @@ fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
             .collect();
         (anchors, names)
     };
+    // An experiment (to be removed): `TURBOLIB_DEBUG_SYNTH_OWN_TYPES`, the
+    // synthesized members keep their own type records (no LF_PRECOMP);
+    // `TURBOLIB_DEBUG_GIVERS_OWN_TYPES`, the members giving up copies do.
+    let synth_plan = plan
+        .as_ref()
+        .filter(|_| std::env::var_os("TURBOLIB_DEBUG_SYNTH_OWN_TYPES").is_none());
+    let givers_own = std::env::var_os("TURBOLIB_DEBUG_GIVERS_OWN_TYPES").is_some();
     let synthesized = |s: &Synth, anchor: &[u8], name: &[u8], objects: Objects<'_, 'a>| {
         let mut skeleton = synthesize(
             s,
             objects,
             &parsed,
-            plan.as_ref(),
+            synth_plan,
             anchor,
             name,
             options.moved_names,
@@ -1546,15 +1553,18 @@ fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     let rewrite_member = |m: usize, mut object: Object<'a>| -> Rewritten<'a> {
         let input = &inputs[m];
         // Its shared types, if any (not of the sections it gives up).
-        let edit = plan.as_ref().and_then(|plan| {
-            let mut removed = vec![false; object.sections.len()];
-            for &u in &removals[m] {
-                for s in &parsed[m].facts.units[u].sections {
-                    removed[s.index()] = true;
+        let edit = plan
+            .as_ref()
+            .filter(|_| !(givers_own && !removals[m].is_empty()))
+            .and_then(|plan| {
+                let mut removed = vec![false; object.sections.len()];
+                for &u in &removals[m] {
+                    for s in &parsed[m].facts.units[u].sections {
+                        removed[s.index()] = true;
+                    }
                 }
-            }
-            plan.edit(&parsed, m, &object, &removed)
-        });
+                plan.edit(&parsed, m, &object, &removed)
+            });
         let sizes = edit.as_ref().map(|e| (e.before, e.after));
         if removals[m].is_empty() && edit.is_none() {
             // A member of a library folded before keeps nothing of the old

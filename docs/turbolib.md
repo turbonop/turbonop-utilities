@@ -4528,6 +4528,58 @@ edits (one member twice, two, a header edit, a member added, one
 removed): every relink incremental, the program printing what lib.exe's
 library's prints, its initializer tables lib.exe's.
 
+### Initialization order in incremental images: link.exe's own (measured)
+
+The bar is lib.exe's library's image, incremental against incremental and
+full against full, never an incremental image against a full one, since
+link.exe's own incremental images differ from its full ones
+(`previous.py`, link.exe 14.52; `PREVIOUS_ORDER=1` prints each step's
+`.CRT$XC*` order, `PREVIOUS_DUMP` keeps each link's output and map):
+
+- **A member removed stays in the image.** After `c removed`, the
+  incremental relink against lib.exe's library (which no longer holds
+  `c.obj`) keeps `c.obj`'s initializers, and moves `d.obj`'s first: the
+  program prints `init d`, `init a`, `init b`, `init c`, from 8 entries;
+  a full link of the same library prints `init a`, `init b`, `init d`, from
+  7. turbolib's library gives the same 8 entries and the same output, and
+  must: a library that made link.exe drop the removed member would differ
+  from lib.exe's.
+- **Which copy of a COMDAT with an initializer the relink keeps depends on
+  more than the inputs.** After the header edit (every unit recompiled,
+  each with a copy of `Holder<char>::value`), lib.exe's library's relink
+  keeps `a.obj`'s copy, in its slot, and the order is the full link's
+  (`int`, …, `char`); the same relink with `/VERBOSE` keeps `b.obj`'s, and
+  the order becomes `char`, `int`, …. Deterministic: the same in repeated
+  runs, and on one or two CPUs (`PREVIOUS_AFFINITY`), so not a race
+  between link.exe's threads. turbolib's library with no section checksums
+  in its own members gives lib.exe's order without `/VERBOSE` and the full
+  link's with it; with checksums in the types member or the synthesized
+  member (below) the reverse. What link.exe's choice rests on isn't known;
+  `/VERBOSE:INCR` says only that 5 of 235 modules changed, in both.
+
+### Section checksums (`.chks64`) in turbolib's members (measured)
+
+cl writes a `.chks64` section: per section, the first 8 bytes of its
+SHA-256 (0 for uninitialized data and for `.chks64` itself). A section
+without one, link.exe hashes (`SymCryptSha256`) at each link that reads
+it, which is a third of the extra time of a relink with shared types
+against one without (the rest is the PDB's `DBI1::invalidateSCforMod`).
+turbolib writes none for the sections it makes or rewrites. Writing them
+(a debugging switch, measured and removed):
+
+| Checksums in | opt edit loop, mean (first edit) | Initializer order (`previous.py`) |
+|---|---|---|
+| none (turbolib's own sections) | 3.45 s (3.64 s) | lib.exe's |
+| the givers' rewritten debug sections | 3.42 s (3.56 s) | lib.exe's |
+| the synthesized members | 3.42 s (3.59 s) | differs at the header edit |
+| the types member | 3.37 s (3.46 s) | differs at the header edit |
+| all three | 3.34 s (3.55 s) | differs at the header edit |
+| A, lib.exe's libraries (an earlier run, same tree) | 3.23 s (3.43 s) | |
+
+Every checksum together gives back a third of the gap to lib.exe's
+libraries, and changes the initialization order; the part that keeps it,
+nothing measurable. So turbolib's members carry no checksums.
+
 ## Decisions
 
 | | Decision |

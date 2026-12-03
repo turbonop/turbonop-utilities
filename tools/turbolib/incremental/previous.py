@@ -77,6 +77,15 @@ def main():
     ap.add_argument("turbolib")
     ap.add_argument("options", nargs="?", default="--compact --moved-names=commons")
     a = ap.parse_args()
+    if os.environ.get("PREVIOUS_AFFINITY"):
+        # Every tool on these CPUs (a mask), to see what link.exe's threads
+        # change. Children inherit it.
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        assert k.SetProcessAffinityMask(k.GetCurrentProcess(),
+                                        int(os.environ["PREVIOUS_AFFINITY"], 0))
     env = fixture.vs_env(fixture.vs_path(), "amd64")
     d = os.path.join(fixture.WORK, "previous")
     shutil.rmtree(d, ignore_errors=True)
@@ -116,7 +125,8 @@ def main():
         for side in ("A", "B"):
             r = fixture.run(["link", "/nologo", "/DEBUG", "/INCREMENTAL", "/VERBOSE:INCR",
                              f"/OUT:{side}.exe", f"/MAP:{side}.map", "main.obj",
-                             f"{side}.lib"], d, env)
+                             f"{side}.lib"] + os.environ.get("PREVIOUS_LINK", "").split(),
+                            d, env)
             full = [l.strip() for l in r.splitlines() if "performing full link" in l]
             changed = [l.strip() for l in r.splitlines() if "modules have changed" in l]
             if os.environ.get("PREVIOUS_DUMP"):
@@ -133,6 +143,12 @@ def main():
             got[side] = (full, fixture.program_output(d, f"{side}.exe"),
                          tables(os.path.join(d, f"{side}.exe"), os.path.join(d, f"{side}.map")))
         (fa, pa, ta), (fb, pb, tb) = got["A"], got["B"]
+        if os.environ.get("PREVIOUS_ORDER"):
+            # The dynamic initializers' order, compactly, for repeated runs.
+            def brief(t):
+                return " ".join(("int" if "Holder@H" in n else "char") if "Holder@" in n else n[3:7]
+                                for n in (t or []))
+            print(f"   order {label[:12]:12} A: {brief(ta[TABLES[0]])} | B: {brief(tb[TABLES[0]])}")
         if label != "first build":
             fixture.check(not fb or bool(fa), f"{label}: the relink is incremental"
                           + (f" (lib.exe's library: full: {fa[0][:80]})" if fa else ""),

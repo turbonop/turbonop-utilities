@@ -5,10 +5,72 @@ use turbonop_global_alloc as _;
 
 use std::process::ExitCode;
 
-use turbonop_linker::{args, config};
+use turbonop_linker::resolve::LinkError;
+use turbonop_linker::{args, config, say};
+
+/// A message of the link itself (`LINK : ...`), as link.exe writes it.
+fn error(code: u32, warning: bool, message: String) -> String {
+    LinkError {
+        code,
+        message,
+        warning,
+        source: None,
+    }
+    .line()
+}
+
+/// What `/HELP` (or `/?`, or no arguments) prints.
+const USAGE: &str = "turbolink: a linker that takes link.exe's command line
+
+usage: turbolink [options] [files] [@commandfile]
+       turbolink /LIB [lib.exe's options and files]   (turbolib.exe, beside turbolink)
+
+Options are link.exe's (/OUT, /DLL, /DEBUG, /ENTRY, /SUBSYSTEM, /DEF,
+/EXPORT, /MERGE, /SECTION, /OPT, /GUARD, ...); see docs/turbolink.md.
+";
+
+/// `/LIB` first, as link.exe takes it: the library manager, which is
+/// turbolib (beside turbolink) with the rest of the command line.
+fn library_manager(rest: &[String]) -> ExitCode {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("turbolib.exe")))
+        .filter(|p| p.is_file());
+    let Some(exe) = exe else {
+        say(&error(
+            0,
+            false,
+            "/LIB needs turbolib.exe in turbolink's directory".to_owned(),
+        ));
+        return ExitCode::FAILURE;
+    };
+    match std::process::Command::new(&exe).args(rest).status() {
+        Ok(s) if s.success() => ExitCode::SUCCESS,
+        Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
+        Err(e) => {
+            say(&error(
+                0,
+                false,
+                format!("can't run {}: {e}", exe.display()),
+            ));
+            ExitCode::FAILURE
+        }
+    }
+}
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    let option = |a: &str, name: &str| {
+        a.strip_prefix(['/', '-'])
+            .is_some_and(|o| o.eq_ignore_ascii_case(name))
+    };
+    if argv.first().is_some_and(|a| option(a, "lib")) {
+        return library_manager(&argv[1..]);
+    }
+    if argv.is_empty() || argv.iter().any(|a| option(a, "help") || option(a, "?")) {
+        turbonop_linker::say(USAGE);
+        return ExitCode::SUCCESS;
+    }
     let link = std::env::var("LINK").ok();
     let link_after = std::env::var("_LINK_").ok();
     let words = match args::command_line(argv, link.as_deref(), link_after.as_deref(), &|p| {
@@ -16,7 +78,7 @@ fn main() -> ExitCode {
     }) {
         Ok(w) => w,
         Err(e) => {
-            eprintln!("turbolink : fatal error: {e}");
+            say(&error(0, false, e.to_string()));
             return ExitCode::FAILURE;
         }
     };
@@ -26,15 +88,19 @@ fn main() -> ExitCode {
     for d in &diags {
         match d {
             config::Diagnostic::Unknown(o) => {
-                eprintln!("turbolink : warning LNK4044: unrecognized option '{o}'; ignored");
+                say(&error(
+                    4044,
+                    true,
+                    format!("unrecognized option '{o}'; ignored"),
+                ));
             }
             config::Diagnostic::NotYet(o) => {
-                eprintln!("turbolink : error: '{o}' is not supported yet");
+                say(&error(0, false, format!("'{o}' is not supported yet")));
                 failed = true;
             }
             config::Diagnostic::Ignored(_) => {}
             config::Diagnostic::Bad(m) => {
-                eprintln!("turbolink : fatal error: {m}");
+                say(&error(0, false, m.clone()));
                 failed = true;
             }
         }
@@ -43,18 +109,14 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if config.inputs.is_empty() {
-        eprintln!("turbolink : fatal error: no input files");
+        say(&error(0, false, "no input files".to_owned()));
         return ExitCode::FAILURE;
     }
     let time = config.time;
     let outcome = turbonop_linker::link::link(config);
+    // On the output, as link.exe writes them (`a.obj : error LNK2019: ...`).
     for d in &outcome.diagnostics {
-        let kind = if d.warning { "warning" } else { "error" };
-        if d.code == 0 {
-            eprintln!("turbolink : {kind}: {}", d.message);
-        } else {
-            eprintln!("turbolink : {kind} LNK{}: {}", d.code, d.message);
-        }
+        say(&d.line());
     }
     if time {
         for (name, t) in &outcome.times {
@@ -62,8 +124,15 @@ fn main() -> ExitCode {
         }
     }
     if outcome.written {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+        return ExitCode::SUCCESS;
     }
+    // A failed link's exit code is its fatal error's number, as link.exe's
+    // is (1120, 1169, 1181...).
+    let fatal = outcome
+        .diagnostics
+        .iter()
+        .rev()
+        .find(|d| (1000..2000).contains(&d.code) && !d.warning)
+        .map_or(1, |d| i32::try_from(d.code).unwrap_or(1));
+    std::process::exit(fatal);
 }

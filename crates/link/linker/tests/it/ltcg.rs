@@ -35,6 +35,8 @@ fn a_stand_in_defines_and_refers_as_the_il_does() {
             public("__imp___stdio_common_vfprintf", 1, None),
         ],
         directives: b"/DEFAULTLIB:\"MSVCRT\" /DEFAULTLIB:\"OLDNAMES\"".to_vec(),
+
+        token: 0,
     };
     let bytes: &'static [u8] = Box::leak(turbonop_linker::ltcg::stand_in(&il).into_boxed_slice());
     let object = Object::parse(bytes).expect("a valid COFF object");
@@ -228,12 +230,17 @@ impl Ltcg for FakeBackEnd {
             .unwrap()
             .push((path.to_path_buf(), offset, data.len()));
         let publics = match data[32] {
-            1 => vec![public("main", 2, None), public("lib_f", 1, None)],
+            1 => vec![
+                public("main", 2, None),
+                public("lib_f", 1, None),
+                public("il_only", 2, None),
+            ],
             _ => vec![public("lib_f", 2, None), public("native_g", 1, None)],
         };
         let il = IlObject {
             publics,
             directives: Vec::new(),
+            token: 0,
         };
         Ok(Box::leak(
             turbonop_linker::ltcg::stand_in(&il).into_boxed_slice(),
@@ -243,7 +250,7 @@ impl Ltcg for FakeBackEnd {
     fn generate(
         &mut self,
         link: &LtcgView<'_>,
-    ) -> Result<&'static [u8], Vec<turbonop_linker::resolve::LinkError>> {
+    ) -> Result<(&'static [u8], Vec<u32>), Vec<turbonop_linker::resolve::LinkError>> {
         // Before it: lib_f from the library member's stand-in, native_g
         // from the native library; late_h unheard of.
         let def = |n: &str| link.globals[link.names[n.as_bytes()] as usize].def;
@@ -255,7 +262,7 @@ impl Ltcg for FakeBackEnd {
             &[(1, 2), (6, 3)],
             &[("main", 1), ("lib_f", 1), ("native_g", 0), ("late_h", 0)],
         );
-        Ok(Box::leak(code.into_boxed_slice()))
+        Ok((Box::leak(code.into_boxed_slice()), Vec::new()))
     }
 }
 
@@ -279,7 +286,12 @@ fn a_librarys_gl_member_is_generated_with_the_rest() {
     std::fs::write(dir.join("main.obj"), il(1)).unwrap();
     std::fs::write(
         dir.join("first.obj"),
-        object(&[0xC3], &[], &[("first_f", 1)]),
+        // (first_f calls il_only, which the generated code leaves out.)
+        object(
+            &[0xE8, 0, 0, 0, 0, 0xC3],
+            &[(1, 1)],
+            &[("first_f", 1), ("il_only", 0)],
+        ),
     )
     .unwrap();
     std::fs::write(dir.join("gl.lib"), &gl).unwrap();
@@ -334,5 +346,17 @@ fn a_librarys_gl_member_is_generated_with_the_rest() {
     assert_eq!(file_of("lib_f"), resolve::LTCG_FILE);
     assert!(file_of("native_g").ends_with("(g.obj)"));
     assert!(file_of("late_h").ends_with("(h.obj)"));
+    // What the generated code left out is dropped: not unresolved, not
+    // looked for in the libraries (as link.exe has it).
+    assert_eq!(
+        resolved.globals[resolved.names[&b"il_only"[..]] as usize].def,
+        Def::Dropped
+    );
+    // Where the generated object joined the link (its data is laid out
+    // there): after g.obj, loaded before code generation, at h.obj, loaded
+    // after.
+    let join = resolved.ltcg_join as usize;
+    assert!(names[join - 1].ends_with("(g.obj)"), "{names:?} {join}");
+    assert!(names[join].ends_with("(h.obj)"), "{names:?} {join}");
     let _ = std::fs::remove_dir_all(&dir);
 }

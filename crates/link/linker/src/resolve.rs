@@ -35,14 +35,19 @@ use crate::config::{Config, NoDefaultLib};
 use crate::object::{Object, Selection, SymbolKind};
 
 /// Something wrong with the link, to report.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LinkError {
     /// `link.exe`'s number for it (2005, 2019, 1104, ...), 0 if none.
     pub code: u32,
     /// What went wrong.
     pub message: String,
-    /// Whether it is only a warning.
+    /// Whether it doesn't stop the link (a warning, or what `/FORCE` lets
+    /// through).
     pub warning: bool,
+    /// What it is about, as link.exe names it before the colon (`a.obj`,
+    /// `x.lib(member.obj)`, the output `a.exe`); none for the link itself
+    /// (`LINK`).
+    pub source: Option<String>,
 }
 
 impl LinkError {
@@ -51,6 +56,7 @@ impl LinkError {
             code,
             message,
             warning: false,
+            source: None,
         }
     }
 
@@ -59,7 +65,46 @@ impl LinkError {
             code,
             message,
             warning: true,
+            source: None,
         }
+    }
+
+    /// About file `name` (as the link names it: `path`, or
+    /// `library(member)`), shown as link.exe shows it.
+    pub(crate) fn about(mut self, name: &str) -> LinkError {
+        self.source = Some(shown_name(name));
+        self
+    }
+
+    /// As link.exe writes it: `source : kind LNKnnnn: message`, the kind by
+    /// the number (1xxx fatal, 4xxx a warning, others errors: `/FORCE`'s
+    /// unresolved symbols are still errors).
+    pub fn line(&self) -> String {
+        let source = self.source.as_deref().unwrap_or("LINK");
+        let kind = match self.code {
+            1000..=1999 => "fatal error",
+            4000..=4999 => "warning",
+            0 if self.warning => "warning",
+            _ => "error",
+        };
+        if self.code == 0 {
+            format!("{source} : {kind}: {}", self.message)
+        } else {
+            format!("{source} : {kind} LNK{}: {}", self.code, self.message)
+        }
+    }
+}
+
+/// File `name` (`path`, or `library(member)`) as link.exe names it in a
+/// message: its file name, a library's member as `x.lib(member.obj)`.
+pub fn shown_name(name: &str) -> String {
+    let base = |s: &str| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned();
+    match member_name(name) {
+        Some(member) => {
+            let library = &name[..name.len() - member.len() - 2];
+            format!("{}({})", base(library), base(member))
+        }
+        None => base(name),
     }
 }
 
@@ -104,6 +149,26 @@ pub fn dll_stem(dll: &[u8]) -> &[u8] {
     }
 }
 
+/// The archive member's name in a library member's file name
+/// (`x.lib(KERNEL32.dll)`: `KERNEL32.dll`): what is in the last
+/// parentheses (a library's path may have its own: `Program Files (x86)`).
+pub fn member_name(name: &str) -> Option<&str> {
+    let n = name.strip_suffix(')')?;
+    let mut depth = 0usize;
+    n.char_indices().rev().find_map(|(i, c)| match c {
+        ')' => {
+            depth += 1;
+            None
+        }
+        '(' if depth == 0 => Some(&n[i + 1..]),
+        '(' => {
+            depth -= 1;
+            None
+        }
+        _ => None,
+    })
+}
+
 /// What a loaded file is.
 #[derive(Debug)]
 pub enum FileKind {
@@ -126,6 +191,8 @@ pub enum FileKind {
         address: u32,
         /// The thunk's global (functions only): the name itself.
         thunk: Option<u32>,
+        /// Whether it is delay-loaded (`/DELAYLOAD`).
+        delay: bool,
     },
 }
 
@@ -165,6 +232,16 @@ pub enum Def {
     /// Another global's definition (a weak external's default, an
     /// `/ALTERNATENAME`).
     Alias(u32),
+    /// `__imp_x` for an `x` the image defines itself (link.exe's locally
+    /// imported symbol, LNK4217): a pointer to global `x` the linker
+    /// adds to `.rdata`.
+    LocalImport(u32),
+    /// Defined by a `/GL` object, but left out of the code generated for
+    /// it (the back end was told it was dead, or found it so): not looked
+    /// for in libraries and not unresolved, as link.exe has it; a section
+    /// in the image that refers to it is an error when the image is
+    /// written.
+    Dropped,
 }
 
 /// What the linker defines itself.
@@ -196,6 +273,13 @@ pub struct Global {
     /// Whether nothing is wrong if it stays undefined (`_load_config_used`:
     /// taken from a library if one has it).
     pub optional: bool,
+    /// Its alias is an `/ALTERNATENAME`'s: a library's definition still
+    /// replaces it, as link.exe takes one (the alternate name is for a
+    /// name nothing defines).
+    pub alternate: bool,
+    /// Only an `/ALTERNATENAME` asks for it (as its target): not needed
+    /// once nothing is an alias of it.
+    pub alias_only: bool,
 }
 
 /// A library being searched.
@@ -237,6 +321,27 @@ pub struct Resolved {
     pub library_order: Vec<u32>,
     /// Whether the link had `/GL` objects (their code generated).
     pub ltcg: bool,
+    /// The `/GL` objects there were, where each was in the link.
+    pub ltcg_objects: Vec<IlPlace>,
+    /// Where the generated object joined the link: the first of `files`
+    /// loaded after code generation (the files before it, the generated
+    /// object aside, were loaded before).
+    pub ltcg_join: u32,
+    /// For each of the generated object's symbol records, the `/GL` object
+    /// its definition came from: its name in the link and whether it was a
+    /// library's member.
+    pub ltcg_origins: Vec<Option<(String, bool)>>,
+}
+
+/// Where a `/GL` object was in the link before its code was generated
+/// (its stand-in has left `files`).
+#[derive(Clone, Copy, Debug)]
+pub struct IlPlace {
+    /// The library it was a member of, and the member's offset.
+    pub library: Option<u32>,
+    pub member: Option<u64>,
+    /// How many of `files` came before it (the generated object aside).
+    pub after: u32,
 }
 
 /// Maps `path`, for the rest of the process (inputs are never unmapped:
@@ -317,10 +422,24 @@ struct Linker {
     stand_ins: Vec<u32>,
     /// Whether code was generated for `/GL` objects.
     generated: bool,
+    /// The `/GL` objects there were, where each was.
+    ltcg_objects: Vec<IlPlace>,
+    /// Where the generated object joined the link (see [`Resolved`]).
+    ltcg_join: u32,
+    /// The generated object's symbols' objects (see [`Resolved`]).
+    ltcg_origins: Vec<Option<(String, bool)>>,
     /// Time spent: reading libraries' indexes, parsing members, adding
     /// files' symbols.
     t_index: std::time::Duration,
     t_members: std::time::Duration,
+    /// /FAILIFMISMATCH's keys: the first value each was given, and by
+    /// which file.
+    mismatch_keys: Map<String, (String, String)>,
+    /// How many files' /FAILIFMISMATCH values didn't match (LNK2038).
+    mismatches: usize,
+    /// /DISALLOWLIB's libraries: the name's stem (lower case, no `.lib`),
+    /// as written, by which file, and whether LNK4098 was said for it.
+    disallowed: Vec<(String, String, String, bool)>,
     t_add: std::time::Duration,
 }
 
@@ -348,6 +467,8 @@ impl Linker {
             weak: None,
             referenced_by: NONE,
             optional: false,
+            alternate: false,
+            alias_only: false,
         });
         self.pending.push(g);
         g
@@ -376,12 +497,47 @@ impl Linker {
                 let mut diags = Vec::new();
                 let before = self.config.default_libs.len();
                 let includes_before = self.config.includes.len();
+                let mismatch_before = self.config.fail_if_mismatch.len();
+                let disallow_before = self.config.disallow_libs.len();
                 crate::config::apply_directives(&mut self.config, &object.directives, &mut diags);
+                // /DISALLOWLIB: a default library the link uses anyway is
+                // LNK4098 (named for this file if the library comes later).
+                for lib in &self.config.disallow_libs[disallow_before..] {
+                    let stem = lib_stem(lib);
+                    if !self.disallowed.iter().any(|d| d.0 == stem) {
+                        self.disallowed
+                            .push((stem, lib.clone(), name.clone(), false));
+                    }
+                }
+                // /FAILIFMISMATCH: the first value a key is given (in the
+                // order the files load) is what the others must match;
+                // each one that doesn't is LNK2038, named for its file.
+                for (key, value) in &self.config.fail_if_mismatch[mismatch_before..] {
+                    match self.mismatch_keys.get(key) {
+                        None => {
+                            self.mismatch_keys
+                                .insert(key.clone(), (value.clone(), name.clone()));
+                        }
+                        Some((first, by)) if first != value => {
+                            self.errors.push(
+                                LinkError::error(
+                                    2038,
+                                    format!(
+                                        "mismatch detected for '{key}': value '{value}' doesn't match value '{first}' in {}",
+                                        shown_name(by)
+                                    ),
+                                )
+                                .about(&name),
+                            );
+                            self.mismatches += 1;
+                        }
+                        Some(_) => {}
+                    }
+                }
                 let new_includes = self.config.includes.split_off(includes_before);
                 for d in diags {
                     if let crate::config::Diagnostic::Bad(m) = d {
-                        self.errors
-                            .push(LinkError::warning(4229, format!("{name}: {m}")));
+                        self.errors.push(LinkError::warning(4229, m).about(&name));
                     }
                 }
                 let new_libs: Vec<String> = self.config.default_libs[before..].to_vec();
@@ -420,6 +576,7 @@ impl Linker {
                     if self.globals[g as usize].referenced_by == NONE {
                         self.globals[g as usize].referenced_by = place;
                     }
+                    self.globals[g as usize].alias_only = false;
                 }
                 self.config.includes.extend(new_includes);
                 self.files.push(File {
@@ -445,7 +602,15 @@ impl Linker {
                     self.define_import(t, Def::ImportThunk(place), &name);
                     t
                 });
-                if self.config.is_delay_loaded(import.dll) {
+                // /DELAYLOAD names the archive member an import came from
+                // (link.exe's rule: a member named z.dll of DLL x.dll is
+                // delay-loaded by /DELAYLOAD:z.dll, not x.dll); an import
+                // not from a library, by its DLL.
+                let delay = match self.loading_from.and_then(|_| member_name(&name)) {
+                    Some(member) => self.config.is_delay_loaded(member.as_bytes()),
+                    None => self.config.is_delay_loaded(import.dll),
+                };
+                if delay {
                     // A delay-loaded import wants no import descriptor, but
                     // the helper that loads its DLL (from delayimp.lib), as
                     // link.exe asks for it once the first one loads.
@@ -478,6 +643,7 @@ impl Linker {
                         import,
                         address,
                         thunk,
+                        delay,
                     },
                 });
             }
@@ -487,17 +653,20 @@ impl Linker {
     fn define_import(&mut self, g: u32, def: Def, file: &str) {
         let global = &mut self.globals[g as usize];
         match global.def {
-            Def::Undefined | Def::Synthetic(_) => global.def = def,
+            Def::Undefined | Def::Dropped | Def::Synthetic(_) => global.def = def,
             // An import beside a definition: the definition wins, with
             // link.exe's warning (LNK4049 or LNK4217 are for the other
             // way around); the import is unused.
-            _ => self.errors.push(LinkError::warning(
-                4006,
-                format!(
-                    "{file}: {} already defined; second definition ignored",
-                    String::from_utf8_lossy(global.name)
-                ),
-            )),
+            _ => self.errors.push(
+                LinkError::warning(
+                    4006,
+                    format!(
+                        "{} already defined; second definition ignored",
+                        String::from_utf8_lossy(global.name)
+                    ),
+                )
+                .about(file),
+            ),
         }
     }
 
@@ -518,15 +687,23 @@ impl Linker {
         if global.referenced_by == NONE {
             global.referenced_by = place;
         }
+        global.alias_only = false;
         match s.kind {
             SymbolKind::Undefined => {}
             SymbolKind::Weak { default, search } => {
-                if global.weak.is_none() {
+                // The first weak external of the name, but a regular one
+                // over an anti-dependency (`IMAGE_WEAK_EXTERN_ANTI_DEPENDENCY`,
+                // 4), as link.exe takes them.
+                let replaces = match global.weak {
+                    None => true,
+                    Some((_, _, old)) => old == 4 && search != 4,
+                };
+                if replaces {
                     global.weak = Some((place, default, search));
                 }
             }
             SymbolKind::Common(size) => match global.def {
-                Def::Undefined | Def::Synthetic(_) => {
+                Def::Undefined | Def::Dropped | Def::Synthetic(_) => {
                     global.def = Def::Common { file: place, size }
                 }
                 Def::Common { size: old, .. } if size > old => {
@@ -535,7 +712,11 @@ impl Linker {
                 _ => {}
             },
             SymbolKind::Absolute(v) => match global.def {
-                Def::Undefined | Def::Synthetic(_) | Def::Common { .. } => {
+                Def::Undefined
+                | Def::Dropped
+                | Def::Synthetic(_)
+                | Def::Common { .. }
+                | Def::Alias(_) => {
                     global.def = Def::Absolute(u64::from(v));
                 }
                 Def::Absolute(old) if old == u64::from(v) => {}
@@ -555,7 +736,11 @@ impl Linker {
                     value,
                 };
                 match global.def {
-                    Def::Undefined | Def::Synthetic(_) | Def::Common { .. } | Def::Alias(_) => {
+                    Def::Undefined
+                    | Def::Dropped
+                    | Def::Synthetic(_)
+                    | Def::Common { .. }
+                    | Def::Alias(_) => {
                         global.def = new;
                     }
                     Def::Section {
@@ -625,10 +810,18 @@ impl Linker {
             return;
         }
         let name = String::from_utf8_lossy(self.globals[g as usize].name).into_owned();
-        self.errors.push(LinkError::error(
-            2005,
-            format!("{file}: {name} already defined"),
-        ));
+        let first = match self.globals[g as usize].def {
+            Def::Section { file, .. } | Def::Common { file, .. } => {
+                self.files.get(file as usize).map(|f| shown_name(&f.name))
+            }
+            _ => None,
+        };
+        let message = match first {
+            Some(f) => format!("{name} already defined in {f}"),
+            None => format!("{name} already defined"),
+        };
+        self.errors
+            .push(LinkError::error(2005, message).about(file));
     }
 
     /// Finds the library `name` names: as given, then in each `/LIBPATH`,
@@ -667,21 +860,31 @@ impl Linker {
             }
             _ => {}
         }
-        if !self.default_libs_seen.insert(stem) {
+        if !self.default_libs_seen.insert(stem.clone()) {
             return;
         }
+        if let Some(d) = self.disallowed.iter_mut().find(|d| d.0 == stem && !d.3) {
+            d.3 = true;
+            self.errors
+                .push(LinkError::warning(4098, disallowed(&d.1, Some(&d.2))));
+        }
         match self.find_library(name) {
-            Some(path) => self.add_library(path, true),
+            Some(path) => {
+                self.add_library(path, true);
+            }
             None => self
                 .errors
                 .push(LinkError::error(1104, format!("cannot open file '{name}'"))),
         }
     }
 
-    fn add_library(&mut self, path: PathBuf, default: bool) {
+    /// Adds the library at `path` to those searched (once); its index in
+    /// `libraries`, if it could be read.
+    fn add_library(&mut self, path: PathBuf, default: bool) -> Option<usize> {
         let key = path.to_string_lossy().to_ascii_lowercase();
         if !self.library_paths.insert(key) {
-            return;
+            let same = |l: &Library| path.as_os_str().eq_ignore_ascii_case(l.path.as_os_str());
+            return self.libraries.iter().position(same);
         }
         let data = match map(&path) {
             Ok(d) => d,
@@ -690,17 +893,17 @@ impl Linker {
                     1104,
                     format!("cannot open file '{}': {e}", path.display()),
                 ));
-                return;
+                return None;
             }
         };
         let archive = match Archive::parse(data) {
             Ok(a) => a,
             Err(e) => {
-                self.errors.push(LinkError::error(
-                    1136,
-                    format!("invalid or corrupt file '{}': {e}", path.display()),
-                ));
-                return;
+                self.errors.push(
+                    LinkError::error(1136, format!("invalid or corrupt file ({e})"))
+                        .about(&path.display().to_string()),
+                );
+                return None;
             }
         };
         let start = std::time::Instant::now();
@@ -718,6 +921,56 @@ impl Linker {
             default,
         });
         self.t_index += start.elapsed();
+        Some(self.libraries.len() - 1)
+    }
+
+    /// Whether `/WHOLEARCHIVE` takes all of the library `path` (named
+    /// `given` on the command line): `/WHOLEARCHIVE` alone, or naming it
+    /// as given or by its file name.
+    fn whole(&self, given: &str, path: &Path) -> bool {
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.config.whole_archive.iter().any(|w| match w {
+            None => true,
+            Some(w) => {
+                w.eq_ignore_ascii_case(given)
+                    || file.as_ref().is_some_and(|f| w.eq_ignore_ascii_case(f))
+                    || Path::new(w).file_name().is_some_and(|n| {
+                        file.as_ref()
+                            .is_some_and(|f| n.to_string_lossy().eq_ignore_ascii_case(f))
+                    })
+            }
+        })
+    }
+
+    /// Loads every member of library `lib` (`/WHOLEARCHIVE`), in order,
+    /// as its members are when the search takes them.
+    fn load_whole(&mut self, lib: usize) {
+        let library = &self.libraries[lib];
+        let path = library.path.display().to_string();
+        let members: Vec<(u64, String, &'static [u8])> = library
+            .archive
+            .files()
+            .filter(|m| !library.loaded.contains(&m.header_offset))
+            .map(|m| {
+                let name = format!("{path}({})", String::from_utf8_lossy(&m.name));
+                (m.header_offset, name, m.data)
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let parsed = turbonop_par::map(&members, 8, |(_, name, data)| load(data, name));
+        self.t_members += start.elapsed();
+        for ((offset, name, _), r) in members.into_iter().zip(parsed) {
+            self.libraries[lib].loaded.insert(offset);
+            match r {
+                Ok(kind) => {
+                    self.loading_from = Some(crate::n32(lib));
+                    self.loading_member = Some(offset);
+                    self.add(name, kind);
+                    self.loading_from = None;
+                }
+                Err(e) => self.errors.push(e),
+            }
+        }
     }
 
     /// The entry point, the `/INCLUDE`s and the exports are wanted (by
@@ -770,10 +1023,8 @@ impl Linker {
             } else {
                 "but link-time code generation isn't available here"
             };
-            self.errors.push(LinkError::error(
-                1257,
-                format!("{name}: an LTCG (/GL) object, {why}"),
-            ));
+            self.errors
+                .push(LinkError::error(1257, format!("an LTCG (/GL) object, {why}")).about(&name));
             return;
         };
         let stand_in = ltcg
@@ -782,11 +1033,10 @@ impl Linker {
         match stand_in {
             Ok(object) => {
                 if self.stand_ins.is_empty() && !self.config.ltcg {
-                    // As link.exe restarts such a link with /LTCG.
-                    self.errors.push(LinkError::warning(
-                        4197,
-                        "/GL objects found; linking with /LTCG: add /LTCG to the link command line"
-                            .into(),
+                    // As link.exe restarts such a link with /LTCG, and
+                    // says so (on its output, with no number).
+                    crate::say(&format!(
+                        "{name} : MSIL .netmodule or module compiled with /GL found; restarting link with /LTCG; add /LTCG to the link command line to improve linker performance"
                     ));
                 }
                 self.stand_ins.push(place);
@@ -817,22 +1067,35 @@ impl Linker {
         let code = ltcg.generate(&view);
         // (The back end is done with: released.)
         drop(ltcg);
-        let object = match code.and_then(|code| {
-            Object::parse(code).map_err(|e| {
+        let object = match code.and_then(|(code, places)| {
+            Object::parse(code).map(|o| (o, places)).map_err(|e| {
                 vec![LinkError::error(
                     1257,
                     format!("the generated code: {}", e.0),
                 )]
             })
         }) {
-            Ok(o) => o,
+            Ok((o, places)) => {
+                // (What the map names each generated symbol's object by.)
+                self.ltcg_origins = places
+                    .iter()
+                    .map(|&p| {
+                        self.files
+                            .get(p as usize)
+                            .map(|f| (f.name.clone(), f.library.is_some()))
+                    })
+                    .collect();
+                o
+            }
             Err(mut e) => {
                 self.errors.append(&mut e);
                 return;
             }
         };
-        // What the stand-ins defined is undefined again, and what only they
-        // referred to is no longer wanted.
+        // What the stand-ins defined is dropped until the generated object
+        // defines it (what it leaves out isn't looked for again, as
+        // link.exe doesn't), and what only they referred to is no longer
+        // wanted.
         let mut stand_in = vec![false; self.files.len()];
         for &f in &self.stand_ins {
             stand_in[f as usize] = true;
@@ -841,7 +1104,7 @@ impl Linker {
         for g in &mut self.globals {
             match g.def {
                 Def::Section { file, .. } | Def::Common { file, .. } if gone(file) => {
-                    g.def = Def::Undefined;
+                    g.def = Def::Dropped;
                 }
                 _ => {}
             }
@@ -867,7 +1130,22 @@ impl Linker {
                 next += 1;
             }
         }
+        self.ltcg_objects = self
+            .stand_ins
+            .iter()
+            .map(|&f| IlPlace {
+                library: self.files[f as usize].library,
+                member: self.files[f as usize].member,
+                // (The kept files before it are numbered 1 to `after`.)
+                after: new_place[..f as usize]
+                    .iter()
+                    .rev()
+                    .find(|&&p| p != NONE)
+                    .map_or(0, |&p| p),
+            })
+            .collect();
         self.renumber_files(&new_place);
+        self.ltcg_join = crate::n32(self.files.len());
         self.stand_ins.clear();
         // What the files left refer to is wanted (by the first of them to
         // name it), as are the command line's names.
@@ -930,6 +1208,8 @@ impl Linker {
                 Some((_, _, 1)) => false,
                 _ => g.referenced_by != NONE || g.optional,
             },
+            // (An /ALTERNATENAME's source is still looked for.)
+            Def::Alias(_) => g.alternate,
             _ => false,
         }
     }
@@ -1025,8 +1305,9 @@ impl Linker {
             }
             if !loaded_any && !self.resolve_aliases() {
                 // Once nothing more is needed, link.exe looks for the load
-                // configuration (a last round, if a library has it).
-                if !self.load_config_wanted {
+                // configuration (a last round, if a library has it); with
+                // /GL objects, once their code is generated.
+                if !self.load_config_wanted && self.stand_ins.is_empty() {
                     self.load_config_wanted = true;
                     let g = self.intern(b"_load_config_used");
                     let global = &mut self.globals[g as usize];
@@ -1088,7 +1369,7 @@ impl Linker {
                     self.add(name, kind);
                     self.loading_from = None;
                 }
-                Err(m) => self.errors.push(LinkError::error(1136, m)),
+                Err(e) => self.errors.push(e),
             }
             *loaded_any = true;
         }
@@ -1110,6 +1391,17 @@ impl Linker {
                 } = &self.files[file as usize].kind
             {
                 let target = globals.get(default as usize).copied().unwrap_or(NONE);
+                // (Not a default that is itself only an anti-dependency's
+                // alias: link.exe doesn't follow such a chain, and the
+                // name stays undefined.)
+                let anti_chain = target != NONE && {
+                    let t = &self.globals[target as usize];
+                    matches!(t.def, Def::Undefined | Def::Alias(_))
+                        && matches!(t.weak, Some((_, _, 4)))
+                };
+                if anti_chain {
+                    continue;
+                }
                 if target != NONE && target != crate::n32(g) {
                     self.globals[g].def = Def::Alias(target);
                     changed = true;
@@ -1148,6 +1440,16 @@ impl Linker {
                 {
                     continue;
                 }
+                // (Not to an anti-dependency's alias: link.exe leaves the
+                // name undefined.)
+                if let Some(&t) = self.names.get(to.as_bytes()) {
+                    let t = &self.globals[t as usize];
+                    if matches!(t.def, Def::Undefined | Def::Alias(_))
+                        && matches!(t.weak, Some((_, _, 4)))
+                    {
+                        continue;
+                    }
+                }
                 if self.config.verbose {
                     self.log
                         .push(format!("    {from} -> {to} (/ALTERNATENAME)"));
@@ -1167,8 +1469,10 @@ impl Linker {
                 let by = self.globals[g as usize].referenced_by;
                 let t = self.intern(Box::leak(to.as_bytes().to_vec().into_boxed_slice()));
                 self.globals[g as usize].def = Def::Alias(t);
+                self.globals[g as usize].alternate = true;
                 if self.globals[t as usize].referenced_by == NONE {
                     self.globals[t as usize].referenced_by = by;
+                    self.globals[t as usize].alias_only = true;
                 }
             }
             changed = true;
@@ -1223,12 +1527,17 @@ pub trait Ltcg {
     ) -> Result<&'static [u8], String>;
 
     /// Generates code for the `/GL` objects, from the link as resolved:
-    /// a COFF object.
+    /// a COFF object, and for each of its symbol records the place (in
+    /// `link.files`) of the `/GL` object its definition came from, or
+    /// [`NONE`] (an empty list: none known).
     ///
     /// # Errors
     ///
     /// When code generation fails.
-    fn generate(&mut self, link: &LtcgView<'_>) -> Result<&'static [u8], Vec<LinkError>>;
+    fn generate(
+        &mut self,
+        link: &LtcgView<'_>,
+    ) -> Result<(&'static [u8], Vec<u32>), Vec<LinkError>>;
 }
 
 /// The link as resolved before code generation, for [`Ltcg::generate`].
@@ -1265,7 +1574,7 @@ struct Prefetch {
 static PARSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// A parsed member (its name for messages, and what it is), or the error.
-type Parsed = Result<(String, LoadedKind), String>;
+type Parsed = Result<(String, LoadedKind), LinkError>;
 
 /// What [`Prefetch`]'s threads share.
 #[derive(Default)]
@@ -1337,7 +1646,9 @@ impl Prefetch {
     ) {
         PARSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let parsed = match archive.member_at_offset(offset) {
-            None => Err(format!("{path}: no member at offset {offset:#x}")),
+            None => {
+                Err(LinkError::error(1136, format!("no member at offset {offset:#x}")).about(path))
+            }
             Some(m) => {
                 let name = format!("{path}({})", String::from_utf8_lossy(&m.name));
                 load(m.data, &name).map(|k| (name, k))
@@ -1420,7 +1731,10 @@ impl Prefetch {
         loop {
             let generation = st.generation;
             let Some(session) = st.session.as_mut() else {
-                return Err(format!("no walk going on for the member at {offset:#x}"));
+                return Err(LinkError::error(
+                    1136,
+                    format!("no walk going on for the member at {offset:#x}"),
+                ));
             };
             if let Some(p) = session.done.remove(&offset) {
                 return p;
@@ -1443,17 +1757,36 @@ impl Prefetch {
 }
 
 /// Reads an object or import object.
-fn load(data: &'static [u8], name: &str) -> Result<LoadedKind, String> {
+fn load(data: &'static [u8], name: &str) -> Result<LoadedKind, LinkError> {
+    let corrupt = |m: String| LinkError::error(1136, m).about(name);
     match identify(data) {
         InputKind::Import => ImportObject::parse(data)
             .map(LoadedKind::Import)
-            .map_err(|e| format!("{name}: invalid import object: {e}")),
-        InputKind::Object => Object::parse(data)
-            .map(LoadedKind::Object)
-            .map_err(|e| format!("{name}: invalid or corrupt file: {}", e.0)),
+            .map_err(|e| corrupt(format!("invalid import object: {e}"))),
+        InputKind::Object => Object::parse(data).map(LoadedKind::Object).map_err(|e| {
+            if e.0 == crate::object::MISSING_STRING_TABLE {
+                LinkError::error(1328, e.0).about(name)
+            } else {
+                corrupt(format!("invalid or corrupt file: {}", e.0))
+            }
+        }),
         InputKind::Ltcg => Ok(LoadedKind::Il { data, path: None }),
-        _ => Err(format!("{name}: not an object")),
+        _ => Err(corrupt(format!("{name}: not an object"))),
     }
+}
+
+/// A library name's stem: lower case, without `.lib`.
+fn lib_stem(name: &str) -> String {
+    let key = name.to_ascii_lowercase();
+    key.strip_suffix(".lib").unwrap_or(&key).to_owned()
+}
+
+/// LNK4098's message for disallowed library `lib` (by `file`, if said
+/// when the library came).
+fn disallowed(lib: &str, file: Option<&str>) -> String {
+    let what =
+        format!("defaultlib '{lib}' conflicts with use of other libs; use /NODEFAULTLIB:library");
+    file.map_or_else(|| what.clone(), |f| format!("{f}: {what}"))
 }
 
 /// The symbols the linker defines, for objects that refer to them.
@@ -1507,9 +1840,15 @@ pub fn resolve_with(
         ltcg,
         stand_ins: Vec::new(),
         generated: false,
+        ltcg_objects: Vec::new(),
+        ltcg_join: 0,
+        ltcg_origins: Vec::new(),
         t_index: std::time::Duration::ZERO,
         t_members: std::time::Duration::ZERO,
         t_add: std::time::Duration::ZERO,
+        mismatch_keys: Map::default(),
+        disallowed: Vec::new(),
+        mismatches: 0,
     };
     let mut times = Vec::new();
     let mut lap = std::time::Instant::now();
@@ -1543,7 +1882,8 @@ pub fn resolve_with(
         {
             p = found;
         }
-        let data = map(&p).map_err(|e| format!("cannot open file '{path}': {e}"))?;
+        let data = map(&p)
+            .map_err(|_| LinkError::error(1181, format!("cannot open input file '{path}'")))?;
         Ok(match identify(data) {
             InputKind::Library => Input::Library(p),
             InputKind::Resources => Input::Resources(data),
@@ -1556,13 +1896,70 @@ pub fn resolve_with(
             }),
         })
     });
+    // An object named twice is taken once (link.exe's LNK4042).
+    let mut objects_seen: Set<String> = Set::default();
     for (path, r) in inputs.iter().zip(read) {
         match r {
-            Ok(Input::Loaded(kind)) => l.add(path.clone(), kind),
-            Ok(Input::Library(p)) => l.add_library(p, false),
+            Ok(Input::Loaded(kind)) => {
+                let full = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+                let shown = full.display().to_string();
+                let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_owned();
+                if !objects_seen.insert(shown.to_ascii_lowercase()) {
+                    l.errors.push(
+                        LinkError::warning(
+                            4042,
+                            "object specified more than once; extras ignored".to_owned(),
+                        )
+                        .about(&shown),
+                    );
+                    continue;
+                }
+                l.add(path.clone(), kind);
+            }
+            Ok(Input::Library(p)) => {
+                let whole = l.whole(path, &p);
+                if let Some(lib) = l.add_library(p, false)
+                    && whole
+                {
+                    l.load_whole(lib);
+                }
+            }
             Ok(Input::Resources(data)) => l.resources.push((path.clone(), data)),
-            Err(m) => l.errors.push(LinkError::error(1104, m)),
+            Err(e) => l.errors.push(e),
         }
+    }
+    // A `/WHOLEARCHIVE:lib` not among the inputs is one, after them.
+    for w in l.config.whole_archive.clone().into_iter().flatten() {
+        let named = l.libraries.iter().any(|lib| {
+            lib.path.file_name().is_some_and(|f| {
+                Path::new(&w)
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(f))
+            })
+        });
+        if named {
+            continue;
+        }
+        match l.find_library(&w) {
+            Some(p) => {
+                if let Some(lib) = l.add_library(p, false) {
+                    l.load_whole(lib);
+                }
+            }
+            None => l.errors.push(LinkError::error(
+                1181,
+                format!("cannot open input file '{w}'"),
+            )),
+        }
+    }
+    // An input that can't be read stops the link there (link.exe's errors
+    // LNK1xxx are fatal).
+    if l.errors
+        .iter()
+        .any(|e| !e.warning && (1000..2000).contains(&e.code))
+    {
+        errors.append(&mut l.errors);
+        return None;
     }
     times.push(("  inputs (objects read, added)", lap.elapsed()));
     lap = std::time::Instant::now();
@@ -1580,6 +1977,7 @@ pub fn resolve_with(
     times.push(("  libraries' indexes", lap.elapsed()));
     lap = std::time::Instant::now();
     l.search_libraries();
+    let no_code_generation = l.stand_ins.is_empty() && l.config.ltcg;
     if !l.stand_ins.is_empty() {
         times.push(("  library search (before code generation)", lap.elapsed()));
         lap = std::time::Instant::now();
@@ -1621,10 +2019,92 @@ pub fn resolve_with(
     }
     times.push(("  (all files' symbols added)", l.t_add));
 
-    // A /DELAYLOAD DLL nothing imports from: link.exe's warning.
+    // `__imp_x` still undefined while `x` is defined: link.exe points it
+    // at `x` (a pointer it adds), with a warning (LNK4217 if a function
+    // refers to it, LNK4286 if not). (An `x` that is a weak external no
+    // one else refers to takes its default for this.)
+    let mut wanted_weak = false;
+    for g in 0..l.globals.len() {
+        let global = &l.globals[g];
+        if global.def != Def::Undefined || global.referenced_by == NONE {
+            continue;
+        }
+        let by = global.referenced_by;
+        if let Some(x) = global.name.strip_prefix(b"__imp_")
+            && let Some(&t) = l.names.get(x)
+        {
+            let t = &mut l.globals[t as usize];
+            if t.def == Def::Undefined && t.weak.is_some() && t.referenced_by == NONE {
+                t.referenced_by = by;
+                wanted_weak = true;
+            }
+        }
+    }
+    if wanted_weak {
+        l.resolve_aliases();
+    }
+    for g in 0..l.globals.len() {
+        let global = &l.globals[g];
+        if global.def != Def::Undefined || global.referenced_by == NONE {
+            continue;
+        }
+        let Some(x) = global.name.strip_prefix(b"__imp_") else {
+            continue;
+        };
+        let Some(&t) = l.names.get(x) else {
+            continue;
+        };
+        // (Through aliases, to what defines it.)
+        let mut d = t;
+        for _ in 0..64 {
+            match l.globals[d as usize].def {
+                Def::Alias(next) => d = next,
+                _ => break,
+            }
+        }
+        if matches!(l.globals[d as usize].def, Def::Undefined | Def::Alias(_)) {
+            continue;
+        }
+        let by = global.referenced_by;
+        l.globals[g].def = Def::LocalImport(t);
+        let definer = match l.globals[d as usize].def {
+            Def::Section { file, .. } | Def::Common { file, .. } => {
+                l.files.get(file as usize).map(|f| shown_name(&f.name))
+            }
+            _ => None,
+        };
+        let user_name = l
+            .files
+            .get(by as usize)
+            .map(|f| f.name.clone())
+            .unwrap_or_default();
+        let user = shown_name(&user_name);
+        let x = String::from_utf8_lossy(x).into_owned();
+        let defined = definer.map_or_else(String::new, |d| format!(" defined in '{d}'"));
+        let warning = match referring_function(&l, by, crate::n32(g)) {
+            Some(f) => LinkError::warning(
+                4217,
+                format!("symbol '{x}'{defined} is imported by '{user}' in function '{f}'"),
+            ),
+            None => LinkError::warning(
+                4286,
+                format!("symbol '{x}'{defined} is imported by '{user}'"),
+            ),
+        };
+        l.errors.push(warning.about(&user_name));
+    }
+
+    // A /DELAYLOAD DLL nothing imports from: link.exe's warning (by the
+    // name an import is delay-loaded by: its archive member's).
     for dll in &l.config.delay_load {
         let imported = l.files.iter().any(|f| match &f.kind {
-            FileKind::Import { import, .. } => import.dll.eq_ignore_ascii_case(dll.as_bytes()),
+            FileKind::Import { import, .. } => {
+                let by = match f.library.and_then(|_| member_name(&f.name)) {
+                    Some(member) => member.as_bytes(),
+                    None => import.dll,
+                };
+                by.eq_ignore_ascii_case(dll.as_bytes())
+            }
             FileKind::Object { .. } => false,
         });
         if !imported {
@@ -1640,10 +2120,13 @@ pub fn resolve_with(
     // DLL's (Windows, entry point or not); an EXE's can't be inferred.
     if l.config.subsystem.is_none() {
         use crate::config::Subsystem;
+        // (A weak external counts: `main` as an alias of `default_main`.)
         let defined = |n: &str| {
-            l.names
-                .get(n.as_bytes())
-                .is_some_and(|&g| matches!(l.globals[g as usize].def, Def::Section { .. }))
+            l.names.get(n.as_bytes()).is_some_and(|&g| {
+                let g = &l.globals[g as usize];
+                matches!(g.def, Def::Section { .. } | Def::Alias(_))
+                    || (g.def == Def::Undefined && g.weak.is_some())
+            })
         };
         l.config.subsystem = if defined("main") || defined("wmain") {
             Some(Subsystem::Console)
@@ -1660,27 +2143,115 @@ pub fn resolve_with(
         }
     }
 
-    // What is still undefined.
-    for g in &l.globals {
-        if g.def == Def::Undefined && g.referenced_by != NONE && !g.optional {
-            let by = l
-                .files
-                .get(g.referenced_by as usize)
-                .map_or("<command line>", |f| f.name.as_str());
-            if !l.config.force_unresolved {
-                l.errors.push(LinkError::error(
-                    2001,
-                    format!(
-                        "{by}: unresolved external symbol {}",
-                        String::from_utf8_lossy(g.name)
-                    ),
-                ));
-            }
+    // What is still undefined (an /ALTERNATENAME's target only while
+    // something is still its alias: its source may have been defined by a
+    // library since).
+    let alias_targets: Set<u32> = l
+        .globals
+        .iter()
+        .filter_map(|g| match g.def {
+            Def::Alias(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    let mut forced = false;
+    let mut unresolved = Vec::new();
+    for (i, g) in l.globals.iter().enumerate() {
+        if g.alias_only && !alias_targets.contains(&crate::n32(i)) {
+            continue;
         }
+        if g.def == Def::Undefined && g.referenced_by != NONE && !g.optional {
+            let symbol = String::from_utf8_lossy(g.name);
+            // LNK2019 if a function refers to it (named as link.exe names
+            // it), LNK2001 if not; about the file that refers to it, or
+            // the link (an /INCLUDE, the entry point).
+            let (code, message) = match referring_function(&l, g.referenced_by, crate::n32(i)) {
+                Some(f) => (
+                    2019,
+                    format!("unresolved external symbol {symbol} referenced in function {f}"),
+                ),
+                None => (2001, format!("unresolved external symbol {symbol}")),
+            };
+            // (With /FORCE, reported and linked to the image base, as
+            // link.exe does: not fatal.)
+            let mut e = if l.config.force_unresolved {
+                forced = true;
+                LinkError::warning(code, message)
+            } else {
+                LinkError::error(code, message)
+            };
+            // (File 0 stands for the command line too: only a file that
+            // refers to it names it.)
+            let i = crate::n32(i);
+            if let Some(f) = l.files.get(g.referenced_by as usize)
+                && match &f.kind {
+                    FileKind::Object { globals, .. } => globals.contains(&i),
+                    FileKind::Import { .. } => true,
+                }
+            {
+                e = e.about(&f.name);
+            }
+            unresolved.push(e);
+        }
+    }
+    let unresolved_count = unresolved.len();
+    l.errors.append(&mut unresolved);
+    // A default library disallowed after it was named: LNK4098, the link's.
+    for d in &mut l.disallowed {
+        if !d.3 && l.default_libs_seen.contains(&d.0) {
+            d.3 = true;
+            l.errors
+                .push(LinkError::warning(4098, disallowed(&d.1, None)));
+        }
+    }
+    // Mismatches end the link (LNK1319), unless unresolved symbols end it
+    // first (LNK1120, as link.exe reports it: the LNK1319 only with
+    // /FORCE:UNRESOLVED).
+    // (The link's own summaries are about its output, as link.exe names
+    // them: `a.exe : fatal error LNK1120: 2 unresolved externals`.)
+    let output = crate::link::output_path(&l.config).map(|p| p.display().to_string());
+    let about_output = |e: LinkError| match &output {
+        Some(o) => e.about(o),
+        None => e,
+    };
+    if l.mismatches > 0 && (l.config.force_unresolved || unresolved_count == 0) {
+        l.errors.push(about_output(LinkError::error(
+            1319,
+            format!("{} mismatches detected", l.mismatches),
+        )));
+    }
+    if unresolved_count > 0 && !l.config.force_unresolved {
+        l.errors.push(about_output(LinkError::error(
+            1120,
+            format!("{unresolved_count} unresolved externals"),
+        )));
+    }
+    if l.errors
+        .iter()
+        .chain(errors.iter())
+        .any(|e| e.code == 2005 && !e.warning)
+    {
+        l.errors.push(about_output(LinkError::error(
+            1169,
+            "one or more multiply defined symbols found".to_owned(),
+        )));
+    }
+    // (Only when the image is still made: no error ends the link.)
+    if forced && !l.errors.iter().chain(errors.iter()).any(|e| !e.warning) {
+        l.errors.push(about_output(LinkError::warning(
+            4088,
+            "image being generated due to /FORCE option; image may not run".to_owned(),
+        )));
     }
     errors.append(&mut l.errors);
     if errors.iter().any(|e| !e.warning) {
         return None;
+    }
+    if no_code_generation {
+        // (link.exe's note, on its output, once the symbols are resolved.)
+        crate::say(
+            "LINK : /LTCG specified but no code generation required; remove /LTCG from the link command line to improve linker performance",
+        );
     }
     let library_order = (0..l.libraries.len())
         .filter(|&i| !l.libraries[i].default)
@@ -1689,6 +2260,9 @@ pub fn resolve_with(
         .collect();
     Some(Resolved {
         ltcg: l.generated,
+        ltcg_objects: std::mem::take(&mut l.ltcg_objects),
+        ltcg_join: l.ltcg_join,
+        ltcg_origins: std::mem::take(&mut l.ltcg_origins),
         library_order,
         files: l.files,
         globals: l.globals,
@@ -1699,6 +2273,47 @@ pub fn resolve_with(
         resources: l.resources,
         times,
     })
+}
+
+/// The function of file `file` whose code first refers to global `g`
+/// (its name), if a function does.
+fn referring_function(l: &Linker, file: u32, g: u32) -> Option<String> {
+    let FileKind::Object {
+        object, globals, ..
+    } = &l.files.get(file as usize)?.kind
+    else {
+        return None;
+    };
+    for (s, section) in object.sections.iter().enumerate() {
+        for rel in section.relocations {
+            let i = rel.symbol_table_index.get() as usize;
+            if globals.get(i) != Some(&g) {
+                continue;
+            }
+            let at = rel.virtual_address.get();
+            let s = crate::n32(s);
+            // The function symbol at or before the reference, in its
+            // section.
+            let f = object
+                .symbols
+                .iter()
+                .filter(|sym| sym.ty & 0xF0 == 0x20)
+                .filter_map(|sym| match sym.kind {
+                    SymbolKind::Defined { section, value }
+                    | SymbolKind::Local { section, value }
+                        if section == s && value <= at =>
+                    {
+                        Some((value, sym.name))
+                    }
+                    _ => None,
+                })
+                .max_by_key(|&(v, _)| v);
+            if let Some((_, name)) = f {
+                return Some(String::from_utf8_lossy(name).into_owned());
+            }
+        }
+    }
+    None
 }
 
 /// The entry point's name: `/ENTRY`, or what `link.exe` picks for the
@@ -1712,10 +2327,12 @@ fn entry_point(l: &Linker) -> Option<String> {
     if let Some(e) = &l.config.entry {
         return Some(e.clone());
     }
+    // (A weak external counts, as link.exe infers it.)
     let defined = |n: &str| {
-        l.names
-            .get(n.as_bytes())
-            .is_some_and(|&g| l.globals[g as usize].def != Def::Undefined)
+        l.names.get(n.as_bytes()).is_some_and(|&g| {
+            let g = &l.globals[g as usize];
+            g.def != Def::Undefined || g.weak.is_some()
+        })
     };
     if l.config.dll {
         return Some("_DllMainCRTStartup".into());

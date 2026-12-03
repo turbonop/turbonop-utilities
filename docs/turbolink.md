@@ -170,6 +170,35 @@ lists every COFF group with its address and size) and by experiment:
   start, an `ADDR64` is the base with a base relocation), even with an
   `/ALTERNATENAME` for it, and it is no error. Only that suffix:
   `f$fo$` and `f_$fo_bdd$` are ordinary names.
+- **Alternate names and weak externals** (found with lld's COFF tests,
+  [docs/turbolink-lldtests.md](turbolink-lldtests.md)): a library's
+  definition still replaces an `/ALTERNATENAME`'s alias (its target is
+  then not needed); a regular weak external of a name wins over an
+  anti-dependency of it, whatever their order; neither a weak external's
+  default nor an `/ALTERNATENAME` target may be an anti-dependency's
+  alias (the name stays undefined). A weak `main` or `WinMain` counts for
+  the subsystem and the entry point.
+- **Locally imported symbols:** `__imp_x` that nothing defines while `x`
+  is defined is a pointer to `x` the linker adds after the debug directory
+  in the `.rdata` group (8 bytes, a base relocation), listed as
+  `<linker-defined>`; LNK4217 when a function refers to it, LNK4286
+  otherwise.
+- **Sections of one name, other attributes** stay apart (LNK4078: a
+  read-only `.CRT` and a writable one are two sections). `/MERGE` moves
+  only the first section of its name; `/SECTION` sets every one. Sections
+  outside the fixed order (`.text`, `.rdata`, `.data`, `.pdata`, `.tls`,
+  `.rsrc`) go in input order. With no code, BaseOfCode is 0x1000.
+- **Inputs:** an object named twice is taken once (LNK4042); NULs
+  separate directives as spaces do; an external absolute symbol defines
+  its name; `/WHOLEARCHIVE[:lib]` loads every member (a `/WHOLEARCHIVE:lib`
+  not among the inputs is one); an input that can't be read stops the link
+  (LNK1xxx); a long section name with no string table is LNK1328.
+- **`/FORCE`:** unresolved symbols are reported and linked to the image
+  base (LNK4088); a discardable section's reference to a discarded symbol
+  (DWARF's) is left as it is. An import library past 65,535 objects (three
+  and one per export) is LNK1189, even with `/NOIMPLIB`.
+- **`/LIB`** first on the command line runs turbolib (beside turbolink);
+  `/HELP`, `/?` or no arguments print the usage.
 - **Groups' alignment:** a group starts at the largest alignment of its
   contributions (an 8-byte `.bss` starts on 16 when another `.bss` of the
   group wants 16). Uninitialized groups (`.bss`) come after the rest.
@@ -291,8 +320,14 @@ lists every COFF group with its address and size) and by experiment:
   function, at link+0xf1304 in 14.52.37029, compares the modules' file
   names, then piece flags that set the table end apart. Checked against
   link.exe on about 150 links of 1 to 7 DLLs, 0 to 20 imports each, dead
-  imports, `/OPT:ICF`, `/DELAY:UNLOAD`, `/DELAY:NOBIND`.) A `/DELAYLOAD`
-  DLL nothing imports from is LNK4199.
+  imports, `/OPT:ICF`, `/DELAY:UNLOAD`, `/DELAY:NOBIND`.) `/DELAYLOAD`
+  names an import's archive member (case aside), not the DLL in the
+  import object: with x.dll's imports in members named `z.dll`,
+  `/DELAYLOAD:z.dll` delay-loads them (the descriptor still names x.dll)
+  and `/DELAYLOAD:x.dll` leaves them ordinary imports. The two names are
+  the same in every import library lib.exe or link.exe makes; an import
+  object given on the command line goes by its DLL. A `/DELAYLOAD` name
+  no import goes by is LNK4199.
 - **`/GUARD:CF`'s tables**, groups of `.rdata` after `.CRT`'s: `.gfids`
   (the function table: what the kept `.gfids$y` sections name, the entry
   point, `__delayLoadHelper2` with delay loading, and each exported
@@ -312,8 +347,26 @@ lists every COFF group with its address and size) and by experiment:
   table starts on 16 bytes (an import thunk, packed otherwise, too).
   `__guard_flags` is 0x17500 (instrumented, function table, delay-load
   IAT protected and in its own section, export suppression information,
-  long-jump table), with 0x400000 for `/GUARD:EHCONT`; the delay-load
+  long-jump table), with 0x400000 for `/GUARD:EHCONT`; `/GUARD:NOLONGJMP`
+  (the last of it and `LONGJMP` counts) writes no long-jump table and
+  clears 0x10000; the delay-load
   address tables go to a `.didat` section of their own (read-write).
+- **x64's rarer relocations.** `SECREL7`: the byte, signed, plus the
+  target's offset in its section, which must come to 0..127 (otherwise
+  LNK2014, "TLS relative fixup overflow", and the link fails, LNK1165).
+  `SREL32` (span-dependent): link.exe leaves the field as it is.
+- **`/FAILIFMISMATCH` and `/DISALLOWLIB`** (objects' directives). The
+  first value a `/FAILIFMISMATCH` key is given, in the order the files
+  load, is what the rest must match: each file whose value differs is
+  LNK2038 (`b.obj: mismatch detected for 'K': value 'Two' doesn't match
+  value 'One' in a.obj`, a library member as `lib(member)`), and the link
+  ends with LNK1319 (`n mismatches detected`, `/FORCE` or not) unless
+  unresolved symbols end it first (LNK1120; with `/FORCE:UNRESOLVED`, the
+  LNK1319). On the command line the option is unknown (LNK4044). A
+  default library a `/DISALLOWLIB` names (as written, either case, `.lib`
+  or not) is still used, but is LNK4098 once, searched or loaded: named
+  for the disallowing file if the library came after it, the link's if
+  before; a command-line library isn't checked.
 - **The manifest.** None by default (an EXE's or a DLL's, `/DEBUG` or
   not); but a `/MANIFESTDEPENDENCY` (an object's directive too) without
   `/MANIFEST` writes one beside the image, unless `/MANIFEST:NO`.
@@ -450,6 +503,18 @@ lists every COFF group with its address and size) and by experiment:
   (the debug directory: CodeView, VC_FEATURE, then the coffgrp entry); the
   PDB is logically link.exe's (DIA reads it; `hexcavator diff` compares
   them), not byte for byte.
+- **Messages and exit codes** as link.exe's: on the output (stdout),
+  each line ending with CR LF, as `source : kind LNKnnnn: message`. The
+  source is the file it is about by its file name (`a.obj`, a library's
+  member as `x.lib(member.obj)`, directories dropped from both), the
+  output for the link's summaries (`a.exe : fatal error LNK1120: 2
+  unresolved externals`, LNK1169 after LNK2005, LNK1319, LNK4088), else
+  `LINK`. The kind goes by the number: 1xxx a fatal error, 4xxx a
+  warning, the others errors (`/FORCE`'s unresolved symbols are still
+  errors, though the image is written). An unresolved symbol a function
+  refers to is LNK2019 (`... referenced in function f`), else LNK2001; a
+  missing input is LNK1181 (`cannot open input file 'x.obj'`). A failed
+  link's exit code is its fatal error's number (1120, 1169, 1181).
 
 ## Verification
 

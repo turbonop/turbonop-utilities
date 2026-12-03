@@ -364,6 +364,7 @@ so `verify` doesn't apply):
 |---|---|
 | ELF | `--fold=identical` (`precomp` is CodeView's), with the size guard on |
 | Mach-O | `--fold=identical`, with the size guard on (it is off by default for Mach-O). **Experimental, and not profitable**: on the Mach-O corpus folding made the archives 5.0% larger (turbolib.md's 7.7); wherever the folded archive wouldn't be smaller, the size guard writes the plain one |
+| COFF | nothing: COFF objects (a Rust `.rlib`, an `llvm-ar --format=coff` archive) are folded by the `lib` personality, which writes these archives as `lib.exe` and `llvm-ar` do (`turbolib lib /Brepro /TURBOLIB:compact /OUT:x.rlib x.rlib`). The archive is written unfolded, with one line saying so (`strict`: an error) |
 
 Plain archiving is faster than the tools it replaces: see turbolib.md's
 7.7 for the measurements against `llvm-ar` and `llvm-libtool-darwin`.

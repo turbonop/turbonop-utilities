@@ -108,7 +108,13 @@ impl Image<'_> {
         line(&mut out, b"");
         line(
             &mut out,
-            format!(" Timestamp is {stamp:08x} ({})", ctime(stamp)).as_bytes(),
+            if r.config.repro {
+                // (/Brepro's stamp is a hash, not a time: link.exe says so.)
+                format!(" Timestamp is {stamp:08x} (reproducible build file hash)")
+            } else {
+                format!(" Timestamp is {stamp:08x} ({})", ctime(stamp))
+            }
+            .as_bytes(),
         );
         line(&mut out, b"");
         line(
@@ -249,7 +255,19 @@ impl Image<'_> {
         }
         let file_origin = |f: u32| {
             let file = &r.files[f as usize];
-            origin(&file.name, file.library.is_some())
+            // (The code generated for /GL objects: as a library's member.)
+            let generated = file.name == crate::resolve::LTCG_FILE;
+            origin(&file.name, file.library.is_some() || generated)
+        };
+        // A symbol's object: for a generated one, the /GL object its
+        // definition came from (as link.exe names it), else its file's.
+        let symbol_origin = |f: u32, k: Option<usize>| {
+            if r.files[f as usize].name == crate::resolve::LTCG_FILE
+                && let Some(Some((name, library))) = k.and_then(|k| r.ltcg_origins.get(k))
+            {
+                return origin(name, *library);
+            }
+            file_origin(f)
         };
         // A chunk's section's "inline" mark: an external "any" COMDAT.
         let inline_chunk = |c: u32| -> bool {
@@ -303,9 +321,8 @@ impl Image<'_> {
                     else {
                         continue;
                     };
-                    let function = globals
-                        .iter()
-                        .position(|&x| x == g)
+                    let k = globals.iter().position(|&x| x == g);
+                    let function = k
                         .and_then(|k| object.symbols.get(k))
                         .is_some_and(|s| s.ty & 0x30 == 0x20);
                     let rva = l.chunks[c as usize].rva + value;
@@ -314,7 +331,7 @@ impl Image<'_> {
                         name.to_vec(),
                         function,
                         function && inline_chunk(c),
-                        file_origin(file),
+                        symbol_origin(file, k),
                     ));
                 }
                 Def::Alias(_) => {
@@ -429,6 +446,17 @@ impl Image<'_> {
                         });
                     }
                 }
+                Def::LocalImport(_) => {
+                    if let Some(rva) = self.rva_of(g) {
+                        publics.push(at(
+                            rva,
+                            name.to_vec(),
+                            false,
+                            false,
+                            "<linker-defined>".into(),
+                        ));
+                    }
+                }
                 Def::Synthetic(Synthetic::VolatileMetadata) => {
                     if let Some(rva) = self.rva_of(g) {
                         publics.push(at(
@@ -533,7 +561,7 @@ impl Image<'_> {
             let FileKind::Object { object, .. } = &file.kind else {
                 return mine;
             };
-            for sym in &object.symbols {
+            for (k, sym) in object.symbols.iter().enumerate() {
                 let SymbolKind::Local { section, value } = sym.kind else {
                     continue;
                 };
@@ -564,7 +592,7 @@ impl Image<'_> {
                         .find(|(_, s)| s.groups.iter().any(|(g, _)| g == sec_name))
                 {
                     mine.push((
-                        f,
+                        (f, crate::n32(k)),
                         Entry {
                             va: self.base + u64::from(value),
                             section: u16::try_from(i + 1).unwrap_or(0),
@@ -590,20 +618,20 @@ impl Image<'_> {
                     let c = chunk_of(f, section).unwrap_or(u32::MAX);
                     let function = sym.ty & 0x30 == 0x20;
                     mine.push((
-                        f,
+                        (f, crate::n32(k)),
                         at(
                             rva,
                             sym.name.to_vec(),
                             function,
                             function && inline_chunk(c),
-                            origin(&file.name, file.library.is_some()),
+                            symbol_origin(f, Some(k)),
                         ),
                     ));
                 }
             }
             mine
         });
-        let mut statics: Vec<(u32, Entry)> = statics.into_iter().flatten().collect();
+        let mut statics: Vec<((u32, u32), Entry)> = statics.into_iter().flatten().collect();
         // The resources' data, as cvtres names it (`$R000000`), from each
         // `.res` file.
         if let Some(res) = &l.resources
@@ -619,7 +647,7 @@ impl Image<'_> {
                     .get(source as usize)
                     .map_or_else(String::new, |(n, _)| origin(n, false));
                 statics.push((
-                    u32::MAX,
+                    (u32::MAX, u32::MAX),
                     at(c.rva + offset, name.into_bytes(), false, false, from),
                 ));
             }
@@ -630,7 +658,7 @@ impl Image<'_> {
                 && let Some(rva) = self.delay_rva(ChunkKind::TailMergeUnwind(crate::n32(d)))
             {
                 statics.push((
-                    first,
+                    (first, u32::MAX),
                     at(rva, b"xdata".to_vec(), false, false, file_origin(first)),
                 ));
             }
@@ -648,7 +676,7 @@ impl Image<'_> {
             let exp = origin(&exp.display().to_string(), false);
             for (name, offset) in t.directory.symbols(&t.dll_name) {
                 statics.push((
-                    u32::MAX,
+                    (u32::MAX, u32::MAX),
                     at(c.rva + offset, name.into_bytes(), false, false, exp.clone()),
                 ));
             }
@@ -656,8 +684,14 @@ impl Image<'_> {
         // (At one address: the command line's objects, then libraries'
         // members, each by its whole name as the link has it (a library's
         // path, then the member's), then by name.)
-        let key = |f: u32| -> (u8, &[u8]) {
+        // (A generated static: by the /GL object it came from.)
+        let key = |(f, k): (u32, u32)| -> (u8, &[u8]) {
             r.files.get(f as usize).map_or((2, &[][..]), |file| {
+                if file.name == crate::resolve::LTCG_FILE
+                    && let Some(Some((name, library))) = r.ltcg_origins.get(k as usize)
+                {
+                    return (u8::from(*library), name.as_bytes());
+                }
                 (u8::from(file.library.is_some()), file.name.as_bytes())
             })
         };

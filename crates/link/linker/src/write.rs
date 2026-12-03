@@ -148,10 +148,15 @@ impl<'a> Image<'a> {
                     .find(|c| c.kind == ChunkKind::VolatileMetadata)
                     .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
                 Def::ImportAddress(f) => self.import_slot(f).map_or(Target::None, Target::Rva),
+                Def::LocalImport(_) => self.l.local_imports.get(&g).map_or(Target::None, |&c| {
+                    Target::Rva(self.l.chunks[c as usize].rva)
+                }),
                 Def::ImportThunk(f) => self.l.thunk_chunks.get(&f).map_or(Target::None, |&c| {
                     Target::Rva(self.l.chunks[c as usize].rva)
                 }),
-                Def::Undefined => Target::None,
+                // (With /FORCE, as link.exe resolves it: the image base.)
+                Def::Undefined if self.r.config.force_unresolved => Target::Rva(0),
+                Def::Undefined | Def::Dropped => Target::None,
             };
         }
         Target::None
@@ -209,6 +214,14 @@ impl<'a> Image<'a> {
                 }
             }
         }
+        // The locally imported symbols' pointers.
+        for (&g, &c) in &self.l.local_imports {
+            if let Def::LocalImport(t) = self.r.globals[g as usize].def
+                && let Target::Rva(_) = self.global(t)
+            {
+                sites.push((self.l.chunks[c as usize].rva, 10));
+            }
+        }
         // The delay-load address tables (and unload tables): each slot holds
         // its thunk's address.
         for (d, dll) in self.l.delay_dlls.iter().enumerate() {
@@ -237,12 +250,30 @@ impl<'a> Image<'a> {
                 };
                 let sec = &object.sections[s as usize];
                 out[..sec.data.len()].copy_from_slice(sec.data);
+                // (A discardable section's reference to what isn't in the
+                // image, DWARF's to a discarded COMDAT's: left as it is,
+                // as link.exe leaves it.)
+                let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
                 for rel in sec.relocations {
                     let at = rel.virtual_address.get() as usize;
                     let kind = rel.kind.get();
                     let target = self.symbol(f, rel.symbol_table_index.get());
+                    if discardable && target == Target::None {
+                        continue;
+                    }
                     if let Err(m) = self.relocate(out, at, kind, target, chunk.rva) {
-                        problems.push(format!("{}: {m}", self.r.files[f as usize].name));
+                        // (Which symbol, from which section.)
+                        let symbol = object
+                            .symbols
+                            .get(rel.symbol_table_index.get() as usize)
+                            .map_or_else(String::new, |s| {
+                                String::from_utf8_lossy(s.name).into_owned()
+                            });
+                        problems.push(format!(
+                            "{}: {m} ({symbol}, from {})",
+                            self.r.files[f as usize].name,
+                            String::from_utf8_lossy(sec.name)
+                        ));
                     }
                 }
             }
@@ -477,6 +508,16 @@ impl<'a> Image<'a> {
                 out[7] = 0xE9;
                 out[8..12].copy_from_slice(&rel(tail, 12).to_le_bytes());
             }
+            ChunkKind::LocalImport(g) => {
+                if let Def::LocalImport(t) = self.r.globals[g as usize].def {
+                    let va = match self.global(t) {
+                        Target::Rva(r) => self.base + u64::from(r),
+                        Target::Absolute(v) => v,
+                        Target::None => 0,
+                    };
+                    out[..8].copy_from_slice(&va.to_le_bytes());
+                }
+            }
             ChunkKind::VolatileMetadata => {
                 // Size 0x18, version 0x80008000, no tables.
                 out[..8].copy_from_slice(&[0x18, 0, 0, 0, 0, 0x80, 0, 0x80]);
@@ -514,6 +555,11 @@ impl<'a> Image<'a> {
                 }
             }
             ChunkKind::CoffGroups => {
+                // Its signature: `LTCG` in an LTCG link (with /LTCG, or /GL
+                // objects without it), as link.exe signs it; 0 otherwise.
+                if self.r.config.ltcg || self.r.ltcg {
+                    out[..4].copy_from_slice(&0x4C54_4347u32.to_le_bytes());
+                }
                 let mut at = 4usize;
                 for (start, size, name) in self.coff_groups() {
                     out[at..at + 4].copy_from_slice(&start.to_le_bytes());
@@ -632,9 +678,11 @@ impl<'a> Image<'a> {
     ) -> Result<(), String> {
         let place = rva.wrapping_add(crate::n32(at));
         let size = match kind {
-            amd64::ABSOLUTE => return Ok(()),
+            // (A span-dependent value: link.exe leaves it as it is.)
+            amd64::ABSOLUTE | amd64::SREL32 => return Ok(()),
             amd64::ADDR64 => 8,
             amd64::SECTION => 2,
+            amd64::SECREL7 => 1,
             _ => 4,
         };
         let field = out
@@ -688,29 +736,41 @@ impl<'a> Image<'a> {
                 };
                 field.copy_from_slice(&n.to_le_bytes());
             }
-            amd64::SECREL => {
-                let off = match s {
-                    // A thread-local variable's: from the TLS template's
-                    // start (its .tls groups, wherever they were merged).
-                    Target::Rva(r) if self.tls.is_some_and(|(lo, hi)| r >= lo && r < hi) => {
-                        u64::from(r - self.tls.map_or(0, |t| t.0))
-                    }
-                    Target::Rva(r) => {
-                        let n = self.section_number(r);
-                        let start = n
-                            .checked_sub(1)
-                            .and_then(|i| self.l.sections.get(i as usize))
-                            .map_or(0, |sec| sec.rva);
-                        u64::from(r - start)
-                    }
-                    Target::Absolute(v) => v,
-                    Target::None => 0,
-                };
-                add32(field, off);
+            amd64::SECREL => add32(field, self.section_relative(s)),
+            amd64::SECREL7 => {
+                // The byte (signed) plus the offset, which must fit in 7
+                // bits (as link.exe's LNK2014 says).
+                let v = i64::from(field[0].cast_signed())
+                    + i64::try_from(self.section_relative(s)).unwrap_or(i64::MAX);
+                let v = u8::try_from(v).ok().filter(|&b| b < 0x80).ok_or_else(|| {
+                    "TLS relative fixup overflow; .tls section is too large (LNK2014)".to_owned()
+                })?;
+                field[0] = v;
             }
             other => return Err(format!("relocation type {other:#x} is not supported yet")),
         }
         Ok(())
+    }
+
+    /// `SECREL`'s value for target `s`: its offset in its section (a
+    /// thread-local variable's, from the TLS template's start, its .tls
+    /// groups wherever they were merged).
+    fn section_relative(&self, s: Target) -> u64 {
+        match s {
+            Target::Rva(r) if self.tls.is_some_and(|(lo, hi)| r >= lo && r < hi) => {
+                u64::from(r - self.tls.map_or(0, |t| t.0))
+            }
+            Target::Rva(r) => {
+                let n = self.section_number(r);
+                let start = n
+                    .checked_sub(1)
+                    .and_then(|i| self.l.sections.get(i as usize))
+                    .map_or(0, |sec| sec.rva);
+                u64::from(r - start)
+            }
+            Target::Absolute(v) => v,
+            Target::None => 0,
+        }
     }
 
     fn section_number(&self, rva: u32) -> u16 {
@@ -758,11 +818,18 @@ impl<'a> Image<'a> {
             let FileKind::Object { object, .. } = &f.kind else {
                 continue;
             };
+            // (The code generated for /GL objects counts once for each, as
+            // link.exe counts it.)
+            let times = if f.name == crate::resolve::LTCG_FILE {
+                crate::n32(self.r.ltcg_objects.len()).max(1)
+            } else {
+                1
+            };
             for (total, n) in v
                 .iter_mut()
                 .zip(vc_feature_counts(object.comp_id, object.feat_00))
             {
-                *total += n;
+                *total += n * times;
             }
         }
         v
@@ -987,7 +1054,7 @@ impl<'a> Image<'a> {
         let base_of_code = sections
             .iter()
             .find(|s| s.characteristics & scn::CNT_CODE != 0)
-            .map_or(0, |s| s.rva);
+            .map_or(0x1000, |s| s.rva); // (link.exe's, with no code)
         w.u16(if is64 { 0x20B } else { 0x10B });
         w.bytes(&[14, 52]); // linker version (link.exe 14.52's, whose output this is)
         w.u32(code);
@@ -1001,7 +1068,7 @@ impl<'a> Image<'a> {
             let base_of_data = sections
                 .iter()
                 .find(|s| s.characteristics & scn::CNT_CODE == 0)
-                .map_or(0, |s| s.rva);
+                .map_or(0x1000, |s| s.rva); // (link.exe's, with no code)
             w.u32(base_of_data);
             w.u32(field32(self.base));
         }

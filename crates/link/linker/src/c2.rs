@@ -42,6 +42,20 @@ pub struct IlObject {
     pub publics: Vec<Public>,
     /// Its linker directives (`.drectve`'s text).
     pub directives: Vec<u8>,
+    /// The token it was opened with: the generated code's symbols name
+    /// the object they come from by it (`TkFile`).
+    pub token: u64,
+}
+
+/// The generated code: a COFF object, and for each of its symbol records
+/// the token of the object its definition comes from (`TkFile`; 0 for none,
+/// and for auxiliary records).
+#[derive(Clone, Debug, Default)]
+pub struct Generated {
+    /// The COFF object.
+    pub coff: Vec<u8>,
+    /// Each symbol record's object token.
+    pub files: Vec<u64>,
 }
 
 /// The three lists of handles code generation (`CodeGen6`) takes, as
@@ -77,7 +91,7 @@ impl Backend {
         Err("unavailable".into())
     }
     /// Not available here.
-    pub fn generate(&mut self, _: &[&str], _: &Lists<'_>) -> Result<Vec<u8>, String> {
+    pub fn generate(&mut self, _: &[&str], _: &Lists<'_>) -> Result<Generated, String> {
         Err("unavailable".into())
     }
 }
@@ -90,7 +104,7 @@ mod imp {
     use std::ffi::c_void;
     use std::path::Path;
 
-    use super::{IlObject, Lists, Public};
+    use super::{Generated, IlObject, Lists, Public};
 
     #[link(name = "kernel32", kind = "raw-dylib")]
     unsafe extern "system" {
@@ -398,6 +412,10 @@ mod imp {
         } else {
             format!("(no text: {hr:#x})")
         };
+        // Shown as it comes, as link.exe shows it (on its output): the
+        // back end may not return after a fatal one (C1001, an internal
+        // error, then a crash).
+        crate::say(&text);
         if let Ok(mut m) = MESSAGES.lock() {
             m.push(text);
         }
@@ -475,8 +493,14 @@ mod imp {
     // pointers only travel with the Backend.)
     unsafe impl Send for Backend {}
 
+    /// A note of the back end's messages, for an error (they were shown
+    /// as they came).
     fn messages() -> String {
-        MESSAGES.lock().map(|m| m.join("; ")).unwrap_or_default()
+        match MESSAGES.lock().map_or(0, |m| m.len()) {
+            0 => String::new(),
+            1 => "(its message above)".to_owned(),
+            n => format!("(its {n} messages above)"),
+        }
     }
 
     impl Backend {
@@ -676,6 +700,7 @@ mod imp {
             let directives = bytes_to_nul(get_obj(file, 8, "PbDirectives")?)?;
             self.files.push(file);
             Ok(IlObject {
+                token,
                 publics,
                 directives,
             })
@@ -687,7 +712,7 @@ mod imp {
             &mut self,
             switches: &[&str],
             lists: &Lists<'_>,
-        ) -> Result<Vec<u8>, String> {
+        ) -> Result<Generated, String> {
             let h10 = qi(self.h6, &IID_OBJ_HANDLER10)?;
             let switches: Vec<Vec<u16>> = switches.iter().map(|s| wide(s)).collect();
             let mut argv: Vec<*const u16> = switches.iter().map(Vec::as_ptr).collect();
@@ -754,7 +779,7 @@ mod imp {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn write_coff(coff: *mut c_void) -> Result<Vec<u8>, String> {
+    fn write_coff(coff: *mut c_void) -> Result<Generated, String> {
         // ICOFFObj: CContrib 4, GetContribForISec 10, GetSymbolTableRO 13.
         let ncontrib = get_u32(coff, 4, "CContrib")?;
         let mut sections = Vec::new();
@@ -810,11 +835,32 @@ mod imp {
             });
         }
 
+        // The sections' long names first in the string table: their
+        // offsets then fit `/nnnnnnn` (the symbols' names can make it tens
+        // of megabytes).
+        let mut strings: Vec<u8> = vec![0; 4];
+        let mut name_fields = Vec::with_capacity(sections.len());
+        for sec in &sections {
+            let mut field = [0u8; 8];
+            if sec.name.len() <= 8 {
+                field[..sec.name.len()].copy_from_slice(&sec.name);
+            } else {
+                let tag = format!("/{}", strings.len());
+                strings.extend_from_slice(&sec.name);
+                strings.push(0);
+                field[..tag.len()].copy_from_slice(tag.as_bytes());
+            }
+            name_fields.push(field);
+        }
+
         // Symbols: ICOFFSymTabRO: CSymbols 3, GetCOFFSymRO 4, ISYMNext 5.
+        // Written as a /bigobj object's (20-byte records, 32-bit section
+        // numbers): an LLVM tool's generated code has more than 65,279
+        // sections.
         let tab = get_obj(coff, 13, "GetSymbolTableRO")?;
         let nsyms = get_u32(tab, 3, "CSymbols")?;
-        let mut strings: Vec<u8> = vec![0; 4];
         let mut symtab: Vec<u8> = Vec::new();
+        let mut files: Vec<u64> = Vec::new();
         let mut isym = 0u32;
         while isym < nsyms {
             let mut s = std::ptr::null_mut();
@@ -854,7 +900,16 @@ mod imp {
             }
             let value = get_u32(s, 11, "Value")?;
             let n = bytes_to_nul(get_obj(s, 8, "SzName")?)?;
-            let mut rec = [0u8; 18];
+            // The object it comes from: TkFile (slot 9, ULONGLONG*), as
+            // link.exe asks each symbol.
+            let mut tk = 0u64;
+            // SAFETY: a getter of a ULONGLONG*.
+            let hr = unsafe {
+                slot::<unsafe extern "system" fn(*mut c_void, *mut u64) -> Hr>(s, 9)(s, &raw mut tk)
+            };
+            files.push(if hr < 0 { 0 } else { tk });
+            files.extend(std::iter::repeat_n(0, usize::from(naux)));
+            let mut rec = [0u8; 20];
             if n.len() <= 8 {
                 rec[..n.len()].copy_from_slice(&n);
             } else {
@@ -864,10 +919,10 @@ mod imp {
                 rec[4..8].copy_from_slice(&off.to_le_bytes());
             }
             rec[8..12].copy_from_slice(&value.to_le_bytes());
-            rec[12..14].copy_from_slice(&(section as i16).to_le_bytes());
-            rec[14..16].copy_from_slice(&ty.to_le_bytes());
-            rec[16] = class;
-            rec[17] = naux;
+            rec[12..16].copy_from_slice(&section.to_le_bytes());
+            rec[16..18].copy_from_slice(&ty.to_le_bytes());
+            rec[18] = class;
+            rec[19] = naux;
             symtab.extend_from_slice(&rec);
             if naux > 0 {
                 let e = get_obj(s, 12, "EnumAuxSym")?;
@@ -888,7 +943,7 @@ mod imp {
                     if hr < 0 || got == 0 || a.is_null() {
                         return Err(format!("auxiliary record: {hr:#x}"));
                     }
-                    let mut aux = [0u8; 18];
+                    let mut aux = [0u8; 20];
                     // (ImgAuxSym leaves its buffer empty: a section
                     // definition's and a weak external's records are built
                     // from their fields, as link.exe reads them. ICOFFAuxSym:
@@ -947,49 +1002,62 @@ mod imp {
         // The file: header, section headers, contents and relocations,
         // symbols, strings.
         let nsec = sections.len();
-        let mut at = 20 + 40 * nsec;
+        const HEADER: usize = 56;
+        let mut at = HEADER + 40 * nsec;
         let mut headers = Vec::new();
         let mut body = Vec::new();
-        for s in &sections {
+        for (s, field) in sections.iter().zip(&name_fields) {
             let mut h = [0u8; 40];
-            if s.name.len() <= 8 {
-                h[..s.name.len()].copy_from_slice(&s.name);
-            } else {
-                let off = strings.len();
-                strings.extend_from_slice(&s.name);
-                strings.push(0);
-                let tag = format!("/{off}");
-                h[..tag.len()].copy_from_slice(tag.as_bytes());
-            }
+            h[..8].copy_from_slice(field);
             h[16..20].copy_from_slice(&s.size.to_le_bytes());
             if !s.bytes.is_empty() {
                 h[20..24].copy_from_slice(&u32::try_from(at).unwrap_or(0).to_le_bytes());
                 body.extend_from_slice(&s.bytes);
                 at += s.bytes.len();
             }
+            let mut characteristics = s.characteristics;
             if s.nrelocs > 0 {
                 h[24..28].copy_from_slice(&u32::try_from(at).unwrap_or(0).to_le_bytes());
-                h[32..34]
-                    .copy_from_slice(&u16::try_from(s.nrelocs).unwrap_or(u16::MAX).to_le_bytes());
+                if s.nrelocs < 0xFFFF {
+                    h[32..34].copy_from_slice(&u16::try_from(s.nrelocs).unwrap_or(0).to_le_bytes());
+                } else {
+                    // 65,535 or more: the count in a first record of their
+                    // own (itself counted), as COFF's NRELOC_OVFL has it.
+                    h[32..34].copy_from_slice(&0xFFFFu16.to_le_bytes());
+                    characteristics |= 0x0100_0000;
+                    let mut first = [0u8; 10];
+                    first[..4].copy_from_slice(&(s.nrelocs + 1).to_le_bytes());
+                    body.extend_from_slice(&first);
+                    at += 10;
+                }
                 body.extend_from_slice(&s.relocs);
                 at += s.relocs.len();
             }
-            h[36..40].copy_from_slice(&s.characteristics.to_le_bytes());
+            h[36..40].copy_from_slice(&characteristics.to_le_bytes());
             headers.extend_from_slice(&h);
         }
         let total = u32::try_from(strings.len()).unwrap_or(0);
         strings[..4].copy_from_slice(&total.to_le_bytes());
-        let mut file = Vec::new();
+        // ANON_OBJECT_HEADER_BIGOBJ: Sig1 0, Sig2 0xFFFF, Version 2,
+        // Machine, TimeDateStamp, ClassID, SizeOfData, Flags,
+        // MetaDataSize, MetaDataOffset, NumberOfSections,
+        // PointerToSymbolTable, NumberOfSymbols.
+        let mut file = Vec::with_capacity(at + symtab.len() + strings.len());
+        file.extend_from_slice(&0u16.to_le_bytes());
+        file.extend_from_slice(&0xFFFFu16.to_le_bytes());
+        file.extend_from_slice(&2u16.to_le_bytes());
         file.extend_from_slice(&turbonop_coff::Machine::AMD64.0.to_le_bytes());
-        file.extend_from_slice(&u16::try_from(nsec).unwrap_or(0).to_le_bytes());
         file.extend_from_slice(&0u32.to_le_bytes());
+        file.extend_from_slice(&turbonop_coff::BIGOBJ_CLASS_ID);
+        file.extend_from_slice(&[0u8; 16]);
+        file.extend_from_slice(&u32::try_from(nsec).unwrap_or(0).to_le_bytes());
         file.extend_from_slice(&u32::try_from(at).unwrap_or(0).to_le_bytes());
-        file.extend_from_slice(&u32::try_from(symtab.len() / 18).unwrap_or(0).to_le_bytes());
-        file.extend_from_slice(&0u32.to_le_bytes());
+        file.extend_from_slice(&u32::try_from(symtab.len() / 20).unwrap_or(0).to_le_bytes());
+        debug_assert_eq!(file.len(), HEADER);
         file.extend_from_slice(&headers);
         file.extend_from_slice(&body);
         file.extend_from_slice(&symtab);
         file.extend_from_slice(&strings);
-        Ok(file)
+        Ok(Generated { coff: file, files })
     }
 }

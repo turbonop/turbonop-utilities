@@ -180,6 +180,10 @@ pub struct Object {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BadObject(pub String);
 
+/// The reason for an object with a long section name (`/4`) and no string
+/// table: link.exe's LNK1328.
+pub const MISSING_STRING_TABLE: &str = "missing string table";
+
 impl Object {
     /// Reads the object `data` (a regular or `/bigobj` COFF object).
     pub fn parse(data: &'static [u8]) -> Result<Object, BadObject> {
@@ -190,6 +194,9 @@ impl Object {
         let mut directives = Vec::new();
         for h in headers {
             let characteristics = h.characteristics.get();
+            if h.raw_name().first() == Some(&b'/') && file.coff().strings().is_empty() {
+                return Err(bad(MISSING_STRING_TABLE));
+            }
             let name = file.section_name(h);
             let size = h.size_of_raw_data.get();
             let contents = if characteristics & scn::CNT_UNINITIALIZED_DATA != 0 {

@@ -109,11 +109,22 @@ All [obs], from `/VERBOSE` and the probe, for the test programs above:
   then `Generating code`, `Finished generating code`, then one more
   `Searching libraries` round (for the generated code's references)
   before pass 2.
-- **The generated object is first.** Pass 2's module list starts with
-  `* CIL library *(* CIL module *)`, before every native object, even
-  with a native object first on the command line. The map agrees: the
-  generated functions are laid out before a native object's that comes
-  first on the command line.
+- **The generated object's code is first; its data is where it joined.**
+  Pass 2's module list starts with `* CIL library *(* CIL module *)`,
+  and its code (with its unwind data, `.xdata` and `.pdata`, and what is
+  associative to code) is laid out before every native object's, even
+  with a native object first on the command line. Its other sections
+  (`.rdata`, `.data`, `.data$r`, `.bss`, C++ throw information in
+  `.xdata$x`...) go where it joined the link: after every file loaded
+  before code generation, before those loaded after (`fltused.obj` when
+  only the generated code uses floating point). The load configuration
+  (`_load_config_used`) is looked for only after code generation, so
+  `loadcfg.obj` comes after the generated data [obs: maps].
+- **`-ThrowingNew`** is passed when a loaded object has the
+  `/THROWINGNEW` directive, as the CRT's `operator new`
+  (`new_scalar.obj`) has: any program using the CRT's `new`, `new[]` or
+  `new (std::nothrow)`, from `/GL` or native code; not one that defines
+  its own `operator new` [obs: probe, eight programs].
 - **Members are opened as they load:** the command line's objects, then
   each member in load order. Each member is opened as
   `IObjFileForFile2("gl.lib", 0x8664, <its data's offset>, <its size>,
@@ -125,16 +136,29 @@ All [obs], from `/VERBOSE` and the probe, for the test programs above:
 ### The three lists
 
 `CodeGen6`'s three input buffers are arrays of handles. What link.exe
-puts in them, as observed [obs] and as turbolink now makes them (the
-same lists in all eleven links compared):
+puts in them, as observed [obs] and as turbolink now makes them: the
+same lists in all eleven test links, and for `llvm-min-tblgen` (an LLVM
+tool built with `/GL`, about 30 `/GL` objects) the same roots, imports
+and switches, with dead lists of 3,612 against link.exe's 3,655.
+turbolink makes all three from one walk of what is reachable before code
+generation, across the native objects' sections and the IL's definitions
+(`RgISymRefs`). It starts from the entry point, the exports and the
+`/INCLUDE`s, the native sections `/OPT:REF` keeps anyway (not COMDATs;
+all of them without `/OPT:REF`), and the IL's statics (kind 8) and its
+definitions that aren't COMDATs. A live native section leads to what its
+relocations name (an undefined weak external to its default) and to its
+associative sections; an IL definition to what it refers to.
 
-1. **The roots:** the IL definitions that a native object names (an
-   undefined symbol, or a copy of a COMDAT of its own, even one that
-   won: link.exe roots the IL's vtables and RTTI when a native library
-   member also has them), the entry point, the exports (`dllexport`s
-   among them) and the `/INCLUDE`s. It goes by name: the IL's copy that
-   won, else its first. A DLL with nothing exported and no entry point
-   has none, and link.exe goes on.
+1. **The roots:** the IL definitions that the walk reaches from a native
+   section, the entry point, an export (`dllexport`s among them) or an
+   `/INCLUDE`; the IL's copy of a COMDAT whose native copy won and is
+   live, or whose native copy lost in a file that has a live section
+   (link.exe roots the IL's vtables and RTTI when a native library
+   member also has them); and a live IL definition that any native
+   section refers to, live or not (`SplitString`, which only a function
+   nothing calls refers to, but not `fs::equivalent`, which the IL
+   doesn't reach either) [obs, `llvm-min-tblgen`]. A DLL with nothing
+   exported and no entry point has none, and link.exe goes on.
 2. **The imports called directly:** the IL's references (kind 1) that
    resolved to an import's thunk, a function imported without
    `__declspec(dllimport)` (`GetCurrentProcessId`, and vcruntime's
@@ -144,11 +168,13 @@ same lists in all eleven links compared):
    `__imp_` references aren't listed.
 3. **The dead,** with `/OPT:REF` only (empty with `/OPT:NOREF`, and
    with `/DEBUG` unless `/OPT:REF` is given): the IL's COMDATs and its
-   data (kind 4) that nothing reaches from the roots and the other
-   definitions (non-COMDAT functions and data, kind 2, and statics,
-   kind 8). Reaching goes through what each definition refers to
-   (`RgISymRefs`). A weak alias (kind 6) leads to its default, and a
-   reference to the copy that won. Examples:
+   data (kind 4) that won and that the walk doesn't reach; never a
+   static (kind 8: link.exe keeps `getProgramName`, a static COMDAT, and
+   the strings only it uses). A weak alias (kind 6) leads to its default,
+   and a reference to the copy that won. A handle a definition lists that
+   its object doesn't is looked for in the others (a COMDAT's body may be
+   another copy's), though handles repeat across objects, so that can
+   keep more than link.exe does. Examples:
    - `la_also` and `lib_b_unused` (unreferenced functions in loaded
      members);
    - `dead_leaf`, called only by the dead `dead_root`: so it is
@@ -182,26 +208,72 @@ Facts this rests on [obs]:
   three-slot vtable, whose native copy's section is 32 bytes (the RTTI
   locator's pointer before it).
 
-`/GL` objects without `/LTCG` are linked with LTCG anyway, with warning
-`LNK4197`, as `link.exe` does (it restarts the link). `/LTCG:STATUS` and
+`/GL` objects without `/LTCG` are linked with LTCG anyway, as `link.exe`
+does: it restarts the link and says so on its output, with no number
+(`x.obj : MSIL .netmodule or module compiled with /GL found; restarting
+link with /LTCG; add /LTCG to the link command line to improve linker
+performance`). Every LTCG link prints `Generating code` and `Finished
+generating code`, and `/LTCG` with no `/GL` object prints `/LTCG
+specified but no code generation required; remove /LTCG from the link
+command line to improve linker performance`, as link.exe does.
+
+**Byte identity.** With `/Brepro`, turbolink's image is link.exe's byte
+for byte for one `/GL` object, two, `/GL` with a native object after
+it, a `/GL` library with a native object before it, without `/LTCG`,
+C++ (exceptions, virtual calls, a static constructor), a C++ `/GL`
+library, and `/DEBUG` (two objects, C++, the C++ library); so are their
+outputs and their maps (the private tests check these, each linker
+writing the same names: the PDB's path is in the image). What that
+took, each [obs] against link.exe 14.52:
+- the generated object's sections in each `/GL` object's source order
+  (the `TkFile` token each generated symbol names), the generated
+  commons after the rest;
+- the COFF-groups debug directory entry signed `LTCG`, not `PGU`;
+- the Rich header counting the generated object's tool once per `/GL`
+  object, at each one's place: on the command line where it was, and
+  in a library's member walk where its member was;
+- the generated object's code first and its data where it joined, the
+  load configuration after code generation, and `-ThrowingNew` (above);
+- the `VC_FEATURE` debug entry counting the generated object once per
+  `/GL` object (as the Rich header does);
+- the map naming each generated symbol's `/GL` object (`app.obj`,
+  `shapes:shape.obj`), and `* CIL library *:* CIL module *` for one from
+  none (a `??_E` alias); a generated static at one address with others
+  sorted by that object's name.
+
+`/LTCG:STATUS` and
 `NOSTATUS` are accepted. `/LTCG:INCREMENTAL`, PGO and `/LTCGOUT` are
-still "not yet". If `c2.dll` cannot be found or fails, the link stops
-with `LNK1257` and the back end's messages.
+still "not yet". The back end's messages (`ILinkNotify2::OnError`:
+warnings, errors, an internal compiler error's `fatal error C1001`) are
+shown as they come, on the output, as link.exe shows them, with its CR
+LF line ends: after a C1001 the back end crashes, in link.exe as in
+turbolink (exit code 0xC0000005, `Process.cpp` of LLVM with `/GL`
+[obs]). If `c2.dll` cannot be found or fails, the link stops with
+`LNK1257`.
 
 **Not yet done:**
-- **The dead list, in one case.** In the C++ library test, `main` refers
-  to a handle (its last reference, after two empty ones, in a
-  `try`/`catch`) that no object's publics list. turbolink then passes
-  no dead list, which is safe: the back end keeps what link.exe would
-  have it drop. link.exe lists three there.
-- **Code-generation switches** beyond `-GA`/`-GD` (the earlier DLL
-  probe's `-ThrowingNew`, and the rest of the matrix);
+- **The dead list's last few hundred.** For `llvm-min-tblgen`, about
+  250 names are dead for turbolink that link.exe keeps (reached in
+  link.exe through a handle the referring definition's object doesn't
+  list: `main` to `InitLLVM` to `PrintStackTraceOnErrorSignal`), and
+  about 300 the other way (reached for turbolink only through a handle
+  that another object happens to share). How link.exe resolves a handle
+  an object doesn't list is the question; the image's size differs by
+  512 bytes there, and it runs the same.
+- **What the back end leaves out:** a name a `/GL` object defined that
+  the generated code doesn't (dead, and not a root) is *dropped*: not
+  looked for in libraries, not unresolved, as link.exe has it (a native
+  function nothing calls may still refer to it). Only a section in the
+  image that refers to it is an error.
+- **Code-generation switches** beyond `-GA`/`-GD`/`-ThrowingNew` (the
+  rest of the matrix: `/GUARD`, CET, ...);
 - incremental LTCG and PGO;
 - `/cgthreads`;
-- byte-identical images;
 - the overlap of native work with `CodeGen6`;
 - reading the `ICOFFObj` directly, instead of writing it and reading it
-  back;
+  back (it is written as a `/bigobj` object: `llvm-tblgen`'s generated
+  code has more than 65,535 sections, and relocations past 65,535 in a
+  section take COFF's NRELOC_OVFL record);
 - one copy of the COM wrapper: `ltcg-drive` still has its own.
 
 ## Sources

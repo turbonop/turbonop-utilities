@@ -1353,6 +1353,25 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   - `report=odr`, `extract-whole`, `diagnose`: accepted and ignored;
   - `debug-types` is Mach-O's only (ignored for COFF and ELF);
   - `compact` is `fold=identical` with the size guard on (no `precomp`).
+  - COFF objects aren't folded there (one warning line, `strict` an
+    error; since 2026-12-01, silent before): the COFF engine runs in the
+    `lib` personality only. Wiring it into the `ar` personalities (with
+    the `llvm-ar` COFF dialect's writer and index, `precomp`, the budget,
+    and the self-check) would let `llvm-ar --compact` compact Rust
+    `.rlib`s; today `turbolib lib /TURBOLIB:compact` does, and writes the
+    same plain archive (turbolib.md's "Rust's `.rlib` archives").
+- **Rust `.rlib`s** (turbolib.md's "Rust's `.rlib` archives",
+  2026-12-01: windows-rs). Open:
+  - `compact` saves 5.8% on Debug rlibs, all of it shared types: Rust's
+    objects have almost no COMDATs (198 units in 67 rlibs, none folded).
+    What else repeats across codegen units (local copies of inlined
+    generics, their `.debug$S`) is unmeasured;
+  - LTO builds' rlibs hold LLVM bitcode, passed through (nothing saved);
+  - the windows-rs build here is 16 packages; the whole workspace, and
+    rustc's `staticlib` and `-C prefer-dynamic` paths over compacted
+    rlibs, weren't tried;
+  - a check in CI that the `lib` personality writes an rlib rustc made
+    back byte for byte (the defaults test has no rustc archive).
 - **Incremental linking (the plan's "Incremental linking").** Done
   2026-12-02: moved names are commons (rule H: a member read again that
   refers to a name without defining it); precompiled-types members first
@@ -1887,18 +1906,51 @@ compaction is opt-in, with `compact` (the plan's "Settings").
 - **Smaller ELF and Mach-O libraries beyond folding** (measured in the
   plan's "What else could make ELF and Mach-O libraries smaller"; tools in
   `tools/turbolib/unix-size`). In order:
-  1. **Compressed `.debug_*` in members** (`SHF_COMPRESSED`, zstd by
+  1. **Fold members with compressed debug sections** (`-gz`,
+     `-gz=zstd`). Today `fold::dwarf` refuses them ("compressed debug
+     sections", `dwarf.rs`) and `verify`'s DWARF check skips them, so a
+     build that already compresses gets no folding at all. Decompress
+     (`turbonop-debuginfo`'s `decompress.rs`), fold, and write the
+     synthesized members' and givers' debug sections compressed with the
+     input's codec. About half an agent-day.
+  2. **Recommend `-gz=zstd` in the guide** (clang 16+, gcc 13+ built
+     with zstd): it gives item 3's saving at compile time.
+  3. **Compressed `.debug_*` in members** (`SHF_COMPRESSED`, zstd by
      default, zlib as an option): 42.4% of the gcc corpus, 31.9% of
      clang's. GNU ld, gold, lld, mold, gdb, and binutils accept it, and
-     links give byte-identical images. Rewrite members as parts and
-     compress on every core. About 1 agent-day.
-  2. **Opt-in CREL** for lld and mold: another 21.6% and 16.6%. Never by
+     links give byte-identical images. Only for builds that can't pass
+     `-gz` (prebuilt third-party libraries), so low priority. Rewrite
+     members as parts and compress on every core. About 1 agent-day.
+  4. **Opt-in CREL** for lld and mold: another 21.6% and 16.6%. Never by
      default: GNU ld refuses it, and gold links a crashing program
-     silently. Warn loudly.
-  3. **One tail-merged `.strtab` for GNU `as` objects** (section names
+     silently. Warn loudly. Clang writes it itself
+     (`-Wa,--crel,--allow-experimental-crel`), so this too is only for
+     builds that can't change their flags.
+  5. **One tail-merged `.strtab` for GNU `as` objects** (section names
      in it): 2.6% of gcc's.
-  4. **ELF givers' leftover DWARF pruned** (7.5's prune for ELF): about
+  6. **ELF givers' leftover DWARF pruned** (7.5's prune for ELF): about
      1.5% more than folding.
+  7. **Duplicate DWARF type definitions removed across members** (a
+     DWARF rewriter): ceiling 31.8% of gcc's subset, 5.5% of clang's;
+     about 6.8% and 1% left after compression and CREL. Hard: types are
+     DIEs inside each unit, so removing one re-encodes the unit (offsets,
+     lengths, `.debug_str_offsets`, location and range lists,
+     `.debug_names`, relocations); pointing into another member needs
+     `DW_FORM_ref_addr` with a relocation, which compilers rarely write;
+     the shared member needs a pull symbol (as the PCH symbol); ELF
+     linkers don't merge types, so every consumer sees what we write; and
+     it needs a DWARF equivalence check first (DWARF 4 and 5, split
+     DWARF, gcc and clang).
+  8. **Mach-O synthesized members' DWARF cut to the minimum**: about 1%
+     of the arm64 corpus while staying correct for dsymutil (ceiling
+     2.3%).
+  9. **`--pull=preserve`'s side-effects rule dropped for ELF and Mach-O**,
+     as it was for COFF (2026-11-30), if the alias technique (or an
+     equivalent that keeps the index) carries over to their linkers.
+  - Measured and left alone: Mach-O `__compact_unwind` (2.2%; only
+    folding removes any); section headers, `.group`s, and the archive
+    index (inherent to `-ffunction-sections` and COMDATs); CIEs, notes,
+    and padding (under 0.1%).
   - Not worth building:
     - type units (a net loss even fully folded);
     - a cross-member `.debug_str`;
@@ -2078,9 +2130,16 @@ same but for the PDB's GUID, age, and name.
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), the "Creating
   library X and object Y" message, `/INCREMENTAL`'s padding (it links
   fully),
-  `/WHOLEARCHIVE`, `/FAILIFMISMATCH` and `/DISALLOWLIB`'s checks,
-  `/MERGE` cycles' error, long-form import objects (old `.idata$`
-  members), `IMAGE_REL_AMD64_SECREL7`/`TOKEN`/`SREL32`.
+  `/WHOLEARCHIVE`, the order link.exe reports unresolved symbols in (by
+  name, or the symbol table's?), the rest of its messages' wording
+  (checked: LNK2001, 2019, 2005, 1120, 1169, 1181, 4044, 4088),
+  `/MERGE` cycles' error (LNK1145, found so far: `.text=.text` and `.rdata=.text .text=.rdata` are
+  errors, for `.text`; `.text=.rdata .rdata=.x .x=.text` is, for `.x`; `.x=.text .text=.y .y=.x`
+  isn't, `.text` going to `.x`; cycles of absent sections aren't; plus LNK4254 for
+  merges of different attributes; turbolink checks none: data in
+  C:\jm\dev-private\turbolink\mismatch\m*.cmd), long-form import objects (old `.idata$`
+  members), `IMAGE_REL_AMD64_TOKEN` (CLR's: link.exe 14.52 crashes on
+  it in a native link).
 - **Exports' diagnostics:** link.exe warns LNK4197 for a name exported
   twice (turbolink keeps the first silently, as link.exe does) and reports
   LNK2001 for a forwarder `x = dll.f` when nothing defines `f` (seen on
@@ -2093,19 +2152,8 @@ same but for the PDB's GUID, age, and name.
   0xF6); the map's `$R` symbols with two or more
   `.res` files or an embedded manifest (cvtres's object for them: which
   offsets, which origin), and a map of an LLVM-size link checked line for
-  line; the Rich header's order when an ml64 object comes before C
-  objects (link.exe lists masm's entry, 0x103, before the compiler's,
-  0x104, where turbolink lists them the other way round; seen with
-  `start.obj` from ml64, then cl's objects). llvm-tblgen, llc, opt,
+  line. llvm-tblgen, llc, opt,
   llvm-mc, llvm-ar, llvm-nm and llvm-objdump are link.exe's images.
-- **Delay loading by archive member name:** link.exe matches
-  `/DELAYLOAD` against an import's archive member name, not the DLL
-  name in the import object. With x.dll's members renamed z.dll,
-  `/DELAYLOAD:x.dll` leaves x.dll an ordinary import and
-  `/DELAYLOAD:z.dll` delay-loads it (its descriptor still names x.dll).
-  turbolink matches the DLL name. The two names are the same in every
-  import library lib.exe or link.exe makes. The delay tables' sort uses
-  the member name, as link.exe does.
 - **link.exe's behavior to check, not assumed:** `/OPT:ICF`'s default
   under `/DEBUG` with `/OPT:REF`; the Rich
   header's walk when a library is searched in several passes (each pass's
@@ -2154,37 +2202,42 @@ same but for the PDB's GUID, age, and name.
     FPO (only `FRAMEDATA`); incremental PDBs; page sizes over 4 KB (a PDB
     whose directory needs more than one block's list).
 - **lld's COFF tests** ([the results](docs/turbolink-lldtests.md),
-  `apps/turbolink-lldtests`): 55 of 563 pass, 252 skipped (other machines,
-  LTO). Fix what turbolink rejects (77: crashes, unresolved externals,
-  commons, subsystem inference, `/TIMESTAMP`, `/SUMMARY`, `/LIB`, `/HELP`,
-  invalid options), then the images that differ (76); run ARM64 and 32-bit
-  x86 tests once those machines link.
+  `apps/turbolink-lldtests`): the images that differ, compared with
+  link.exe's; `/GUARD:NOLONGJMP` (no longjmp table; not supported yet);
+  run ARM64 and 32-bit x86 tests once those machines link.
+- **hexcavator diff, sections of one name:** two `.foo` sections pair by
+  name, so their contents are reported as differing when the images are
+  the same.
 - **LTCG: the rest** ([docs/turbolink-c2.md](docs/turbolink-c2.md),
   "turbolink's LTCG"). `/GL` objects, on the command line and in
   libraries, link and run as `link.exe /LTCG`'s builds do, with
   `CodeGen6`'s three lists and `Init`'s switches as link.exe's. Still to
   do:
-  - **The dead list's gap:** a definition that refers to a handle no
-    object listed turns it off (the C++ library test's `main`, after two
-    empty references, in a `try`/`catch`): what that handle is. The back
-    end then keeps what link.exe has it drop (8,123 bytes differ there).
+  - **The dead list, at scale:** for `llvm-min-tblgen` (LLVM built with
+    `/GL`; scripts and probe logs in the private data, `llvm-ltcg`),
+    roots, imports and switches are link.exe's; the dead list is 3,612
+    against 3,655, about 250 and 300 apart each way, all through
+    handles a definition's own object doesn't list. Find how link.exe
+    resolves those (the probe's `RgISymRefs` calls, or another
+    enumerator), then byte identity for the tool.
   - **The switch mapping:** link options to the back end's
-    code-generation switches (`-GA`/`-GD` only so far; the DLL test's
-    `-ThrowingNew`; `/GUARD`, CET, `/DYNAMICBASE`...), learned with the
-    probe. `Init`'s (`-optref`, `-msilDebug`) are done.
-  - **Byte identity with `link.exe`:** 208 to 2,580 bytes differ in the
-    first four test images, 8,000 to 12,000 in the C++ library and
-    `/DEBUG` ones. In `hello`, one generated function's code and place
-    differ (`.text` 0x1010), and link.exe writes an `LTCG` debug
-    directory entry that turbolink doesn't. Diff the generated objects
-    first.
+    code-generation switches (`-GA`/`-GD`, `-ThrowingNew` done; `/GUARD`,
+    CET, `/DYNAMICBASE`...), learned with the probe. `Init`'s
+    (`-optref`, `-msilDebug`) are done.
+  - **More of LLVM with `/GL`:** `llvm-min-tblgen`, `llvm-tblgen` and
+    `llvm-nm` link (with `Process.cpp` native, for the back end's crash)
+    and run as link.exe's (X86's register, instruction, assembly-writer
+    and subtarget tables; `llvm-nm` over the CRT's libraries); not byte
+    for byte yet (the dead list). Next `llc` and the rest.
+  - **The map's statics of discarded sections:** link.exe lists some at
+    negative offsets (`0002:ffffc000`, an unused DLL's `.idata$6`, import
+    objects' `.debug$S` and the CRT's `__guard_fids_*` with `/DEBUG`);
+    turbolink doesn't. Not LTCG's alone, likely.
   - **"Largest" COMDATs against native copies:** a stand-in's sections
     are empty, so a native copy of an IL vtable (which also holds the
     RTTI locator) always wins. link.exe roots the IL's copy either way,
     as turbolink now does; which copy its image keeps isn't checked
     (`IPublicSym3::Size` is read for it).
-  - **"Generating code" / "Finished generating code":** link.exe prints
-    them on every LTCG link; turbolink doesn't.
   - **Kind 6 (weak aliases) in stand-ins:** a `??_E` vector deleting
     destructor isn't defined by its stand-in, so a native reference to
     one wouldn't find it before code generation.

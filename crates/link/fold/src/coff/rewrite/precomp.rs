@@ -703,6 +703,16 @@ pub(super) fn plan(
         Some(c) => clustered(parsed, &members, &sharers, &lists, min, c),
     };
     drop(lists);
+    // (An experiment, to be removed: TURBOLIB_DEBUG_PRECOMP_MAX_BYTES, only
+    // records of at most that many bytes shared, and those naming them.)
+    if let Some(max) = std::env::var("TURBOLIB_DEBUG_PRECOMP_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        candidates.retain(|c| {
+            debug::record(parsed, c.member as usize, base_of(parsed, c) + c.position).len() <= max
+        });
+    }
     for (k, &m) in sharers.iter().enumerate() {
         members[m].group = group_of[k];
     }

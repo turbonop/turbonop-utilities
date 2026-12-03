@@ -132,7 +132,8 @@ def main():
             for lib, member in edited.items():
                 # A's library: the member recompiled (a new stamp); B's,
                 # folded again from it.
-                timing.bump(os.path.join(W, "A", "lib", lib), member)
+                # (B's inputs are A's libraries; another side, its own.)
+                timing.bump(os.path.join(W, "A" if side in "AB" else side, "lib", lib), member)
                 if side == "B":
                     refolds.append(fold(lib, options))
             if side == "A":

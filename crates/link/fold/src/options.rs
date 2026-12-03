@@ -114,7 +114,7 @@ pub enum Locals {
 ///
 /// - COFF ([`crate::coff::rewrite`]): all but `debug_types`.
 /// - ELF ([`crate::elf`]) and Mach-O ([`crate::macho`]): `pull`, and Mach-O
-///   `salt` and `debug_types`. They fold identical copies whatever `fold`
+///   `library_name` and `debug_types`. They fold identical copies whatever `fold`
 ///   says, keep units that reach locals whatever `locals` says (turbolib
 ///   refuses the others for them), and have no CodeView (`precomp`,
 ///   `pch_files`), no ODR report, and no member budget.
@@ -153,7 +153,7 @@ pub struct Options<'a> {
     /// part of each anchor's name (Mach-O's), and of the names of the
     /// members turbolib makes and their anchors (COFF's: without it, the
     /// members' names stand in).
-    pub salt: &'a [u8],
+    pub library_name: &'a [u8],
     /// How a synthesized member describes the classes its moved code names
     /// (`--debug-types`, Mach-O's).
     pub debug_types: DebugTypes,
@@ -208,7 +208,7 @@ impl Options<'_> {
         odr: false,
         min_saving: MIN_SAVING,
         max_members: None,
-        salt: b"",
+        library_name: b"",
         debug_types: DebugTypes::Complete,
         pch_files: &[],
         sections: Sections::NONE,

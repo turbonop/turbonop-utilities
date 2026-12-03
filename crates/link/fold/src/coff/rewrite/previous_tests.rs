@@ -145,7 +145,7 @@ fn options(previous: Option<&[u8]>, waste: u32) -> Options<'_> {
     Options {
         pull: Pull::Preserve,
         moved_names: MovedNames::Commons,
-        salt: b"l.lib",
+        library_name: b"l.lib",
         incremental: Some(Incremental {
             previous,
             fingerprint: FINGERPRINT,

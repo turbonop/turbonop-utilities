@@ -1537,7 +1537,7 @@ pub fn fold(inputs: &[Input<'_>], options: &Options<'_>) -> (Vec<Output>, Report
     for (i, s) in synth.iter_mut().enumerate() {
         let mut h = H128::new();
         h.u128(s.env);
-        h.bytes(options.salt);
+        h.bytes(options.library_name);
         for &(m, k) in &s.units {
             h.u128(parsed[m].units[k].hash);
         }

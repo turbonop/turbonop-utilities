@@ -1021,7 +1021,12 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
         Err(why) => why,
     };
     let mut output = rewrite_fresh(inputs, options);
-    let state = previous::fresh_state(inputs, &output, incremental.fingerprint, options.salt);
+    let state = previous::fresh_state(
+        inputs,
+        &output,
+        incremental.fingerprint,
+        options.library_name,
+    );
     output.members.push(state);
     output.report.incremental = Some(previous::Report {
         fresh: Some(fresh),
@@ -1042,7 +1047,7 @@ fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     };
     let needs = Needs::of(&options);
     let mode = needs.mode;
-    let identity = library_identity(inputs, options.salt);
+    let identity = library_identity(inputs, options.library_name);
     // Largest first, a member a thread: one member can be a hundred
     // times another, and the largest, met last, held the others idle.
     let mut parsed: Vec<Parsed<'a>> = turbonop_par::map_costed(
@@ -1373,14 +1378,14 @@ fn rewrite_fresh<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
             .iter()
             .map(|&k| {
                 // (Two members for one set, which the budget's rigid and
-                // flexible members could give, get the next salt.)
-                let mut salt = 0;
+                // flexible members could give, get the next attempt.)
+                let mut attempt = 0;
                 loop {
-                    let a = anchor_name(identity, salt, &synths[k], inputs);
+                    let a = anchor_name(identity, attempt, &synths[k], inputs);
                     if used.insert(a.clone()) {
                         break a;
                     }
-                    salt += 1;
+                    attempt += 1;
                 }
             })
             .collect();
@@ -2329,11 +2334,11 @@ pub(crate) fn gathered<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output
 
 /// A synthesized member's anchor: a name no other library's anchor has,
 /// from the members that refer to it and what it holds.
-fn anchor_name(identity: u128, salt: u64, s: &Synth, inputs: &[Input<'_>]) -> Vec<u8> {
+fn anchor_name(identity: u128, attempt: u64, s: &Synth, inputs: &[Input<'_>]) -> Vec<u8> {
     let mut h = H128::new();
     h.u64(0x414E_4348_4F52); // "ANCHOR"
     h.u128(identity);
-    h.u64(salt);
+    h.u64(attempt);
     h.u128(s.environment);
     h.u64(s.debug);
     h.u64(s.givers.len() as u64);
@@ -2504,18 +2509,18 @@ fn set_stamp(bytes: &mut [u8], stamp: u32) {
 
 /// A library's identity, for the names of the members turbolib makes in
 /// it ([`anchor_name`], the precompiled-types member's): its file name
-/// (`salt`), or without one, its members' names in order. An edit of a
+/// (`library_name`), or without one, its members' names in order. An edit of a
 /// member's source leaves it as it was (and a member added or removed
 /// leaves the file name as it was), so the names stay the same from one
 /// build to the next, which incremental links need (see the plan's
 /// "Incremental linking"); and two libraries linked together differ in
 /// it.
-fn library_identity(inputs: &[Input<'_>], salt: &[u8]) -> u128 {
+fn library_identity(inputs: &[Input<'_>], library_name: &[u8]) -> u128 {
     let mut h = H128::new();
     h.u64(0x004C_4942_5241_5259); // "LIBRARY"
-    if !salt.is_empty() {
+    if !library_name.is_empty() {
         h.u64(1);
-        h.bytes(salt);
+        h.bytes(library_name);
         return h.finish();
     }
     h.u64(inputs.len() as u64);

@@ -139,7 +139,7 @@ fn folds_identical_weak_definitions() {
         &inputs,
         &Options {
             pull: Pull::Preserve,
-            salt: b"libt.a",
+            library_name: b"libt.a",
             debug_types: DebugTypes::Complete,
             ..Options::DEFAULT
         },
@@ -196,7 +196,7 @@ fn folds_identical_weak_definitions() {
         &inputs,
         &Options {
             pull: Pull::Preserve,
-            salt: b"libt.a",
+            library_name: b"libt.a",
             debug_types: DebugTypes::Complete,
             ..Options::DEFAULT
         },
@@ -222,7 +222,7 @@ fn different_copies_stay() {
         &inputs,
         &Options {
             pull: Pull::Preserve,
-            salt: b"",
+            library_name: b"",
             debug_types: DebugTypes::Complete,
             ..Options::DEFAULT
         },
@@ -259,7 +259,7 @@ fn synthesized_classes(debug_types: DebugTypes) -> BTreeMap<String, bool> {
         &inputs,
         &Options {
             pull: Pull::Preserve,
-            salt: b"libtypes.a",
+            library_name: b"libtypes.a",
             debug_types,
             ..Options::DEFAULT
         },

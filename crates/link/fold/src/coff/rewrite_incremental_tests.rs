@@ -239,7 +239,7 @@ fn giver_stamps() {
     assert_ne!(s, giver_stamp(&a, &[1, 2], &refs, true));
 }
 
-/// With the library's file name (`salt`, as the `lib` personality gives
+/// With the library's file name (`library_name`, as the `lib` personality gives
 /// it), a member added keeps the names of the members turbolib makes; and
 /// another file name gives other names.
 #[test]
@@ -248,8 +248,8 @@ fn a_member_added_keeps_the_names() {
     let mut four = three.clone();
     four.push(fixture("msvc-d.obj"));
     let names4 = ["a.obj", "b.obj", "c.obj", "d.obj"];
-    let with = |salt: &'static [u8]| Options {
-        salt,
+    let with = |library_name: &'static [u8]| Options {
+        library_name,
         ..FOLD_LIBRARY
     };
     let x = run(&NAMES, &three, with(b"x.lib"));

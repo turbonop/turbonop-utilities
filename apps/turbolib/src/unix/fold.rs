@@ -110,13 +110,13 @@ fn fold_macho(r: &Run<'_>, output: &str, plan: &Plan) -> (Vec<Item>, String) {
             data: m.data(),
         })
         .collect();
-    let salt = run::base_name(output).as_bytes().to_vec();
+    let library_name = run::base_name(output).as_bytes().to_vec();
     let options = Options {
         pull: match r.settings.pull {
             settings::Pull::Preserve => Pull::Preserve,
             settings::Pull::Relaxed => Pull::Relaxed,
         },
-        salt: &salt,
+        library_name: &library_name,
         debug_types: match r.settings.debug_types {
             settings::DebugTypes::Complete => DebugTypes::Complete,
             settings::DebugTypes::Shared => DebugTypes::Shared,

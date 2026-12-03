@@ -705,9 +705,11 @@ fn build(
     // What tells this library from another, for the names of the members
     // turbolib makes: its file name, which an edit of a member (or a
     // member added or removed) leaves as it was.
-    let salt = library_salt(&output_path(opts, &read));
+    let library_name = library_file_name(&output_path(opts, &read));
     let folded = if folding {
-        match crate::guard::catch(|| fold(&members, settings, &pch_files, &salt, incremental)) {
+        match crate::guard::catch(|| {
+            fold(&members, settings, &pch_files, &library_name, incremental)
+        }) {
             Ok(f) => Some(f),
             Err(why) => {
                 fell_back = Some(why);
@@ -1179,7 +1181,7 @@ fn fold<'d>(
     members: &'d [Placed<'_>],
     settings: &'d Settings,
     pch_files: &'d [turbonop_fold::PchFile<'d>],
-    salt: &'d [u8],
+    library_name: &'d [u8],
     incremental: Option<rewrite::previous::Incremental<'d>>,
 ) -> rewrite::Output<'d> {
     if settings.inject == Some(Inject::Panic) {
@@ -1234,7 +1236,7 @@ fn fold<'d>(
             },
             precomp_min_size: settings.precomp_min_size,
             pch_files,
-            salt,
+            library_name,
             sections: settings.sections(),
             unknown_sections: settings.stats || settings.diagnose,
             incremental,
@@ -2003,9 +2005,9 @@ fn fingerprint(settings: &Settings) -> u128 {
             (len, file_time(&p).0)
         })
         .unwrap_or_default();
-    let half = |salt: u64| {
+    let half = |part: u64| {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        salt.hash(&mut h);
+        part.hash(&mut h);
         env!("CARGO_PKG_VERSION").hash(&mut h);
         exe.hash(&mut h);
         format!("{shaping:?}").hash(&mut h);
@@ -2016,8 +2018,8 @@ fn fingerprint(settings: &Settings) -> u128 {
 
 /// A library's file name (of `path`), in lower case (Windows names
 /// ignore case): what the names of the members turbolib makes in it are
-/// made from (see `turbonop_fold::Options::salt`).
-fn library_salt(path: &str) -> Vec<u8> {
+/// made from (see `turbonop_fold::Options::library_name`).
+fn library_file_name(path: &str) -> Vec<u8> {
     let base = path.rfind(['\\', '/']).map_or(0, |i| i + 1);
     path[base..].to_ascii_lowercase().into_bytes()
 }

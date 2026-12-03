@@ -37,7 +37,7 @@
 //! library a full link, so the limit is generous.
 //!
 //! The state is a member of its own, `turbolib-state-<hash>.obj` (the hash
-//! of the library's salt, so that libraries combined keep theirs): a COFF
+//! of the library's name, so that libraries combined keep theirs): a COFF
 //! object with one `LNK_INFO | LNK_REMOVE` section and no symbols, so that
 //! no archive index lists it and no link loads it.
 
@@ -317,7 +317,7 @@ pub(super) fn reuse<'a>(
     incremental: &Incremental<'a>,
     options: &Options<'a>,
 ) -> Result<(Output<'a>, Report), Fresh> {
-    let salt = options.salt;
+    let library_name = options.library_name;
     if incremental.refold {
         return Err(Fresh::Requested);
     }
@@ -496,7 +496,7 @@ pub(super) fn reuse<'a>(
         &output,
         (&hashes, &hot, &saved),
         incremental.fingerprint,
-        salt,
+        library_name,
     );
     output.members.push(state_member);
     Ok((output, report))
@@ -512,13 +512,13 @@ fn has_duplicates(inputs: &[Input<'_>]) -> bool {
 /// The state member of `output` (made of `inputs`, whose members are
 /// `output`'s unsynthesized ones in order), with each input's hash,
 /// whether it is hot (written unfolded since the last fresh fold), and
-/// what it saved then; named after the library's salt.
+/// what it saved then; named after the library's name.
 pub(super) fn state_member<'a>(
     inputs: &[Input<'_>],
     output: &Output<'_>,
     (hashes, hot, saved): (&[u128], &[bool], &[u64]),
     fingerprint: u128,
-    salt: &[u8],
+    library_name: &[u8],
 ) -> OutputMember<'a> {
     let mut entries = Vec::with_capacity(output.members.len());
     let mut m = 0;
@@ -554,7 +554,7 @@ pub(super) fn state_member<'a>(
     };
     let mut h = H128::new();
     h.u64(0x0053_5441_5445); // "STATE"
-    h.bytes(salt);
+    h.bytes(library_name);
     let name = format!(
         "{}{:016x}.obj",
         String::from_utf8_lossy(STATE_PREFIX),
@@ -577,7 +577,7 @@ pub(super) fn fresh_state<'a>(
     inputs: &[Input<'_>],
     output: &Output<'_>,
     fingerprint: u128,
-    salt: &[u8],
+    library_name: &[u8],
 ) -> OutputMember<'a> {
     let hashes = hashes(inputs);
     let hot = vec![false; inputs.len()];
@@ -588,7 +588,13 @@ pub(super) fn fresh_state<'a>(
         .zip(inputs)
         .map(|(o, i)| (i.data.len() as u64).saturating_sub(o.len() as u64))
         .collect();
-    state_member(inputs, output, (&hashes, &hot, &saved), fingerprint, salt)
+    state_member(
+        inputs,
+        output,
+        (&hashes, &hot, &saved),
+        fingerprint,
+        library_name,
+    )
 }
 
 /// The inputs' machine: the first regular object's (a big object's too).

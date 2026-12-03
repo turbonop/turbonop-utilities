@@ -44,6 +44,7 @@
 //! a response file made from them, not in `TURBOLIB_OPTIONS`.
 //! | `previous` | no value (the output's own path), or a path: the library this one was folded into before, folded from incrementally (COFF's; see below) |
 //! | `previous-changes` | a percentage (default 100: never): the share of the library's members that may have changed since the previous library before `previous` folds afresh |
+//! | `previous-share-types` | `on`, `off` (default): with `previous`, members written unfolded share the precompiled-types member, so that none names the library's own PCH object (link.exe's LNK1235); the incremental image's initializer table then orders some entries otherwise than with lib.exe's library |
 //! | `refold` | with `previous`: fold afresh whatever the previous library (getting back the saving unfolded members gave up, when a full link is coming anyway) |
 //! | `previous-waste` | a percentage (default 100: never): the share of the library's saving the members written unfolded may give back before `previous` folds afresh |
 //! | `sections` | `<pattern>:<kind>[,<pattern>:<kind>...]`: what sections turbolib has no rule for hold (`data`, `initializers`; a pattern is a name, or its start and `*`), so that their members fold; given again, adds to the list; `none` empties it (see `turbonop_fold::sections`) |
@@ -214,6 +215,10 @@ pub struct Settings {
     /// `refold` (with `previous`): fold afresh whatever the previous
     /// library.
     pub refold: bool,
+    /// `previous-share-types=on|off` (with `previous`): members written
+    /// unfolded share the types member (`turbonop_fold`'s
+    /// `previous::Incremental::share_types`).
+    pub previous_share_types: bool,
     /// Check the folded library (`turbonop_verify`) before it is put in
     /// place, and write the unfolded one if the check fails.
     pub verify: Verify,
@@ -336,6 +341,7 @@ impl Default for Settings {
             previous_waste: PREVIOUS_WASTE,
             previous_changes: PREVIOUS_CHANGES,
             refold: false,
+            previous_share_types: false,
             verify: Verify::Full,
             strict: false,
             size_guard: None,
@@ -422,6 +428,8 @@ impl Settings {
             // (The path as given: not lowercased.)
             ("previous", None) => self.previous = Some(Previous::Output),
             ("refold", None) => self.refold = true,
+            ("previous-share-types", Some("on")) => self.previous_share_types = true,
+            ("previous-share-types", Some("off")) => self.previous_share_types = false,
             ("previous", Some(_)) => match value.map(unquote) {
                 Some(path) if !path.is_empty() => self.previous = Some(Previous::Path(path)),
                 _ => return Err(bad()),

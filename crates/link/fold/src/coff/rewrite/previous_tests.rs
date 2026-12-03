@@ -152,6 +152,7 @@ fn options(previous: Option<&[u8]>, waste: u32) -> Options<'_> {
             max_waste_percent: waste,
             max_changed_percent: 100,
             refold: false,
+            share_types: false,
         }),
         ..FOLD_LIBRARY
     }
@@ -302,6 +303,7 @@ fn when_it_folds_afresh() {
             max_waste_percent: 10,
             max_changed_percent: 100,
             refold: false,
+            share_types: false,
         }),
         ..options(None, 10)
     };
@@ -446,6 +448,7 @@ fn many_changed_folds_afresh() {
             max_waste_percent: 100,
             max_changed_percent: limit,
             refold: false,
+            share_types: false,
         }),
         ..options(None, 100)
     };
@@ -504,6 +507,7 @@ fn refold_folds_afresh() {
             max_waste_percent: 100,
             max_changed_percent: 100,
             refold: true,
+            share_types: false,
         }),
         ..options(None, 100)
     };
@@ -513,4 +517,79 @@ fn refold_folds_afresh() {
     let again = written(&r);
     let r = fold(&datas, &NAMES, Some(&again), 100);
     assert_eq!(incremental(&r).fresh, None);
+}
+
+/// A member written unfolded shares its types with the library's
+/// precompiled-types member, which stays as it is: it names it (its
+/// `LF_PRECOMP`, and its PCH symbol), not the PCH object it was compiled
+/// with, and is smaller than its input.
+#[test]
+fn a_changed_member_shares_the_types_member() {
+    let datas = datas();
+    let first = fold(&datas, &NAMES, None, 100);
+    let types = first
+        .members
+        .iter()
+        .find(|m| m.name.starts_with(TYPES_PREFIX))
+        .expect("a precompiled-types member");
+    let previous = written(&first);
+    // A member that shares types (smaller than its input), edited.
+    let k = (0..NAMES.len())
+        .find(|&k| {
+            let m = first
+                .members
+                .iter()
+                .find(|m| &*m.name == NAMES[k].as_bytes())
+                .unwrap();
+            m.len() < datas[k].len()
+        })
+        .expect("a member that shares types");
+    let mut edited = datas.clone();
+    edited[k][4] ^= 1;
+    let i = inputs(&NAMES, &edited);
+    let sharing = Options {
+        incremental: Some(Incremental {
+            previous: Some(&previous),
+            fingerprint: FINGERPRINT,
+            max_waste_percent: 100,
+            max_changed_percent: 100,
+            refold: false,
+            share_types: true,
+        }),
+        ..options(None, 100)
+    };
+    let second = rewrite(&i, sharing);
+    let r = incremental(&second);
+    assert_eq!((r.fresh, r.hot_new, r.hot_shared), (None, 1, 1), "{r:?}");
+    // And without it, written as it is.
+    let plain = fold(&edited, &NAMES, Some(&previous), 100);
+    assert_eq!(incremental(&plain).hot_shared, 0);
+    let c = second
+        .members
+        .iter()
+        .find(|m| &*m.name == NAMES[k].as_bytes())
+        .unwrap()
+        .file();
+    assert!(c.len() < edited[k].len(), "smaller than its input");
+    let named = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+    assert!(
+        named(&c, &types.name),
+        "its LF_PRECOMP names the types member"
+    );
+    let symbol = externals(&types.file())
+        .defined
+        .into_iter()
+        .find(|n| n.starts_with(PCH_SYMBOL_PREFIX))
+        .unwrap();
+    assert!(
+        externals(&c).undefined.contains(&symbol),
+        "it refers to its PCH symbol"
+    );
+    // The types member is the previous one, byte for byte.
+    let again = second
+        .members
+        .iter()
+        .find(|m| m.name == types.name)
+        .unwrap();
+    assert_eq!(again.file(), types.file());
 }

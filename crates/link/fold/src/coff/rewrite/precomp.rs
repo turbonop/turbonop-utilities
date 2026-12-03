@@ -1139,6 +1139,90 @@ fn base_of(parsed: &[Parsed<'_>], c: &Candidate) -> u32 {
     records(&parsed[c.member as usize]).map_or(FIRST, |r| r.1)
 }
 
+/// A plan that shares the records of `users` with an existing
+/// precompiled-types member (`types`, one turbolib made, read again with
+/// the library it is in: `previous`): each user's records, its PCH
+/// object's that it reaches included, that the member holds become
+/// indices into it, and the rest stay the user's own, so that it names the
+/// precompiled-types member rather than the PCH object it was compiled
+/// with. The types member is left as it is: its records, its signature,
+/// its name (`name`) and its symbol (`symbol`). `None` if `types` isn't a
+/// PCH object.
+pub(super) fn against(
+    parsed: &[Parsed<'_>],
+    types: usize,
+    users: &[usize],
+    name: &[u8],
+    symbol: &[u8],
+) -> Option<Plan> {
+    let t = &parsed[types];
+    if role(t) != Role::Source {
+        return None;
+    }
+    let Types::Records {
+        end_precomp: Some((signature, end)),
+        ..
+    } = t.debug.types
+    else {
+        return None;
+    };
+    let count = end.checked_sub(FIRST)?;
+    let source = hash_member(parsed, types, Role::Source, None);
+    let pairs: Vec<Keyed> = source
+        .hashes
+        .iter()
+        .take(count as usize)
+        .enumerate()
+        .map(|(i, &h)| ((0, h), FIRST + i as u32))
+        .collect();
+    let lookup = Lookup::new(&pairs);
+    let mut members: Vec<Member> = (0..parsed.len()).map(|_| Member::default()).collect();
+    members[types] = source;
+    for &u in users {
+        let p = &parsed[u];
+        if p.machine != t.machine || role(p) != Role::Sharer {
+            continue;
+        }
+        let pch = p.debug.pch;
+        if let Some(s) = pch
+            && s != types
+            && members[s].hashes.is_empty()
+        {
+            members[s] = hash_member(parsed, s, Role::Source, None);
+        }
+        let mut m = hash_member(parsed, u, Role::Sharer, pch.map(|s| &members[s]));
+        if m.role == Role::Sharer {
+            m.group = Some(0);
+        }
+        members[u] = m;
+    }
+    let mut precomp = Vec::new();
+    write::precomp(FIRST, count, signature, name)
+        .write_type(&mut precomp)
+        .expect("a short record");
+    Some(Plan {
+        members,
+        lookup,
+        pchs: vec![Pch {
+            machine: t.machine,
+            group: 0,
+            count,
+            records: Vec::new(),
+            signature,
+            stamp: 0,
+            symbol: symbol.to_vec(),
+            name: name.to_vec(),
+            precomp: precomp[2..].to_vec(),
+            feat00: None,
+        }],
+        groups: vec![Some(0)],
+        clusters: Vec::new(),
+        clustered: false,
+        unreadable: 0,
+        first_unreadable: None,
+    })
+}
+
 /// A machine's precompiled-types member's facts.
 fn pch(
     parsed: &[Parsed<'_>],

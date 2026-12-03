@@ -8,9 +8,14 @@ written unfolded must not name the library's PCH object (link.exe reads a
 changed member's PCH object again at its new offset but within the old
 library's size): its types are shared with turbolib's precompiled-types
 member instead. Both orders of the PCH object among the inputs; lib.exe's
-library alongside, for what link.exe does with it.
+library alongside: turbolib's has no link.exe failure lib.exe's doesn't,
+and relinks incrementally wherever lib.exe's doesn't fail (lib.exe's: a
+full link, "precompiled types found", or LNK1235).
 
     python pchnew.py TURBOLIB
+
+(With `previous-share-types=on`, which writes the member against the
+types member; off by default.)
 """
 import os
 import shutil
@@ -49,8 +54,8 @@ def run_case(env, turbolib, label, pch_first, change):
     fixture.run(common + ["/Ycpch.h", "pch.cpp"], d, env)
     fixture.run(common + ["/Yupch.h", "u1.cpp", "u2.cpp", "u3.cpp", "u4.cpp"], d, env)
     e = dict(env)
-    e["TURBOLIB_OPTIONS"] = ("--compact --previous --min-saving=0 --max-members=none "
-                             "--size-guard=off --stats")
+    e["TURBOLIB_OPTIONS"] = ("--compact --previous --previous-share-types=on --min-saving=0 "
+                             "--max-members=none --size-guard=off --stats")
     first = (1, 2, 3) if change == "add" else (1, 2, 3, 4)
     said = []
     for k, units in enumerate((first, (1, 2, 3, 4))):
@@ -89,9 +94,16 @@ def main():
     for change in ("add", "grow"):
         for pch_first in (True, False):
             tag = f"{change}-pch-{'first' if pch_first else 'last'}"
-            run_case(env, None, f"lib.exe-{tag}", pch_first, change)
+            plain, _ = run_case(env, None, f"lib.exe-{tag}", pch_first, change)
             fatal, lines = run_case(env, sys.argv[1], f"turbolib-{tag}", pch_first, change)
-            fixture.check(not fatal, f"turbolib, {tag}: no link.exe failure", str(lines))
+            # No more link.exe failures than lib.exe's library has. (Where
+            # both fail, a member added before the library's PCH object moves
+            # it past the old library's end, and the new member's /INCLUDE of
+            # its PCH symbol reads it there.)
+            fixture.check(not fatal or plain, f"turbolib, {tag}: no link.exe failure lib.exe's "
+                          "library doesn't have", str(lines))
+            if not plain:
+                fixture.check(not lines, f"turbolib, {tag}: incremental", str(lines))
     print("all passed" if not fixture.failures else f"{len(fixture.failures)} failed")
     sys.exit(1 if fixture.failures else 0)
 

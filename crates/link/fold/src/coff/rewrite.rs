@@ -1013,7 +1013,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     // Incremental archiving: the previous library's members kept, the
     // changed ones written unfolded; or, failing that, a fresh fold. Each
     // with the state the next one reads (see `previous`).
-    let fresh = match previous::reuse(inputs, &incremental, options.salt) {
+    let fresh = match previous::reuse(inputs, &incremental, &options) {
         Ok((mut output, report)) => {
             output.report.incremental = Some(report);
             return output;

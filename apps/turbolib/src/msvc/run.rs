@@ -700,6 +700,7 @@ fn build(
             max_waste_percent: settings.previous_waste,
             max_changed_percent: settings.previous_changes,
             refold: settings.refold,
+            share_types: settings.previous_share_types,
         });
     let mut fell_back: Option<String> = None;
     // What tells this library from another, for the names of the members
@@ -1666,11 +1667,12 @@ fn stats_lines(r: &rewrite::Report, members: &[Placed<'_>]) -> Vec<String> {
             Some(why) => format!("turbolib: previous: folded afresh ({})", why.describe()),
             None => format!(
                 "turbolib: previous: {} members kept, {} written unfolded ({} changed or \
-                 new), {} removed, {} synthesized dropped; unfolded {:.1}% of the inputs' \
-                 bytes, giving back {:.1}% of the saving",
+                 new, {} sharing the types member), {} removed, {} synthesized dropped; \
+                 unfolded {:.1}% of the inputs' bytes, giving back {:.1}% of the saving",
                 i.reused,
                 i.hot_new + i.hot_kept,
                 i.hot_new,
+                i.hot_shared,
                 i.removed,
                 i.dropped,
                 100.0 * i.hot_bytes as f64 / i.input_bytes.max(1) as f64,

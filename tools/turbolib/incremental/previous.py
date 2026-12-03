@@ -117,6 +117,9 @@ def main():
                              f"/OUT:{side}.exe", f"/MAP:{side}.map", "main.obj",
                              f"{side}.lib"], d, env)
             full = [l.strip() for l in r.splitlines() if "performing full link" in l]
+            changed = [l.strip() for l in r.splitlines() if "modules have changed" in l]
+            if os.environ.get("PREVIOUS_VERBOSE"):
+                print(f"   {label} {side}: {changed[:1]} {full[:1]}")
             got[side] = (full, fixture.program_output(d, f"{side}.exe"),
                          tables(os.path.join(d, f"{side}.exe"), os.path.join(d, f"{side}.map")))
         (fa, pa, ta), (fb, pb, tb) = got["A"], got["B"]

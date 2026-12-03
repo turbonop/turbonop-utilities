@@ -49,6 +49,7 @@ fn options_in_any_case() {
             previous_waste: 25,
             previous_changes: PREVIOUS_CHANGES,
             refold: false,
+            previous_share_types: false,
             max_members: Some(turbonop_fold::coff::rewrite::budget::MaxMembers::Auto(
                 turbonop_fold::coff::rewrite::budget::Auto {
                     min_bytes: 1 << 20,
@@ -535,7 +536,10 @@ fn moved_names_are_commons_unless_named() {
 #[test]
 fn previous_defaults() {
     let s = Settings::default();
-    assert_eq!((s.previous_waste, s.previous_changes, s.refold), (100, 100, false));
+    assert_eq!(
+        (s.previous_waste, s.previous_changes, s.refold),
+        (100, 100, false)
+    );
     let mut s = Settings::default();
     s.apply("Refold").unwrap();
     assert!(s.refold);

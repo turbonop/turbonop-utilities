@@ -1,12 +1,21 @@
 """LNK1235 with lib.exe's own libraries: a library of a PCH object (/Yc)
-and its /Yu users, the PCH object last (as CMake's order puts it in LLVM's
-LLVMAnalysis.lib), a program linked /INCREMENTAL, then a user edited so
-that the library grows, the library archived again, and the program
-relinked. link.exe reads the user's PCH object again at its new offset but
-within the old library's size (`CObjFileT<IMAGE_FILE>::ReadSymbolTable`,
-from `MOD::Pass2` in `IncrBuildImage`), so a PCH object after the edited
-member, near the end, fails as "corrupt or invalid COFF symbol table". The
-same with the PCH object first: incremental.
+and its /Yu users, a program linked /INCREMENTAL, then a user edited so
+that the library grows (its debug information alone, within the image's
+padding), the library archived again, and the program relinked.
+
+- The PCH object stored last (named first: lib.exe stores the members in
+  the reverse of the command line's order; as LLVM's LLVMAnalysis.lib has
+  its cmake_pch.cxx.obj): link.exe reads the user's PCH object again at its
+  new offset but within the old library's size
+  (`CObjFileT<IMAGE_FILE>::ReadSymbolTable`, from `MOD::Pass2` in
+  `IncrBuildImage`), and fails: "corrupt or invalid COFF symbol table"
+  (LNK1235). It deletes its state; the link after it is a full one.
+- The PCH object stored first: "precompiled types found; performing full
+  link" (link.exe relinks no /Yu member whose PCH object is in a library
+  incrementally).
+
+Either way lib.exe's library costs a full link at such an edit (the LLVM
+replay's step 192: LNK1235 on LLVMAnalysis.lib, then a full link).
 
     python pchlast.py
 """
@@ -33,8 +42,8 @@ int main() { return user1() + user2() + user3(); }
 '''
 
 
-def run_case(env, pch_first):
-    d = os.path.join(fixture.WORK, "pchlast", "first" if pch_first else "last")
+def run_case(env, stored_last):
+    d = os.path.join(fixture.WORK, "pchlast", "last" if stored_last else "first")
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
     files = {"pch.h": PCH_H, "pch.cpp": PCH_CPP, "main.cpp": MAIN}
@@ -47,7 +56,8 @@ def run_case(env, pch_first):
     fixture.run(common + ["/Yc" + "pch.h", "pch.cpp"], d, env)
     fixture.run(common + ["/Yu" + "pch.h", "u1.cpp", "u2.cpp", "u3.cpp"], d, env)
     fixture.run(common + ["main.cpp"], d, env)
-    order = ["pch.obj", "u1.obj", "u2.obj", "u3.obj"] if pch_first else \
+    # (lib.exe stores the members in the reverse of this order.)
+    order = ["pch.obj", "u1.obj", "u2.obj", "u3.obj"] if stored_last else \
         ["u1.obj", "u2.obj", "u3.obj", "pch.obj"]
 
     def archive():
@@ -69,9 +79,6 @@ def run_case(env, pch_first):
     archive()
     grew = os.path.getsize(os.path.join(d, "l.lib")) - before
     out = link()
-    for line in out.splitlines():
-        if "LNK1235" in line or "error" in line:
-            print("   ", line.strip())
     failed = "LNK1235" in out
     full = [l.strip() for l in out.splitlines() if "performing full link" in l]
     return grew, failed, full
@@ -79,13 +86,13 @@ def run_case(env, pch_first):
 
 def main():
     env = fixture.vs_env(fixture.vs_path(), "amd64")
-    grew, failed, full = run_case(env, pch_first=False)
-    fixture.check(failed, f"the PCH object last, the library {grew} bytes larger: LNK1235",
-                  str(full))
-    grew, failed, full = run_case(env, pch_first=True)
-    fixture.check(not failed and not full,
-                  f"the PCH object first, the library {grew} bytes larger: incremental",
-                  f"LNK1235 {failed}, {full}")
+    grew, failed, full = run_case(env, stored_last=True)
+    fixture.check(failed, f"the PCH object stored last, the library {grew} bytes larger: "
+                  "LNK1235", str(full))
+    grew, failed, full = run_case(env, stored_last=False)
+    fixture.check(not failed and any("precompiled types found" in l for l in full),
+                  f"the PCH object stored first, the library {grew} bytes larger: a full link "
+                  "(precompiled types found)", f"LNK1235 {failed}, {full}")
     print("all passed" if not fixture.failures else f"{len(fixture.failures)} failed")
     sys.exit(1 if fixture.failures else 0)
 

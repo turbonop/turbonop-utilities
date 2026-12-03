@@ -4561,6 +4561,16 @@ link.exe's own incremental images differ from its full ones
   link's with it; with checksums in the types member or the synthesized
   member (below) the reverse. What link.exe's choice rests on isn't known;
   `/VERBOSE:INCR` says only that 5 of 235 modules changed, in both.
+- **A member removed whose copy the image kept costs a full link.** When
+  two members started holding a COMDAT together (an inline type's
+  constructor and its `__real@` constant) and one is then removed,
+  link.exe links in full ("symbol ... not defined by modified objects but
+  referenced by non-modified objects") if the image kept the removed
+  member's copy, with either library: `newtype.py` gives lib.exe's
+  library the full link and turbolib's an incremental relink; the LLVM
+  replay's step 223 (`remove-member-b`) gave turbolib's the full link and
+  lib.exe's an incremental one. Which copy the image kept is link.exe's
+  choice above.
 
 ### Section checksums (`.chks64`) in turbolib's members (measured)
 

@@ -2152,9 +2152,11 @@ same but for the PDB's GUID, age, and name.
     code-generation switches (`-GA`/`-GD`, `-ThrowingNew` done; `/GUARD`,
     CET, `/DYNAMICBASE`...), learned with the probe. `Init`'s
     (`-optref`, `-msilDebug`) are done.
-  - **More of LLVM with `/GL`:** `llvm-min-tblgen` links (with
-    `Process.cpp` native, for the back end's crash) and runs as
-    link.exe's; next `llvm-tblgen`, `llvm-nm`, `llc`.
+  - **More of LLVM with `/GL`:** `llvm-min-tblgen`, `llvm-tblgen` and
+    `llvm-nm` link (with `Process.cpp` native, for the back end's crash)
+    and run as link.exe's (X86's register, instruction, assembly-writer
+    and subtarget tables; `llvm-nm` over the CRT's libraries); not byte
+    for byte yet (the dead list). Next `llc` and the rest.
   - **The map's statics of discarded sections:** link.exe lists some at
     negative offsets (`0002:ffffc000`, an unused DLL's `.idata$6`, import
     objects' `.debug$S` and the CRT's `__guard_fids_*` with `/DEBUG`);

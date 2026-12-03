@@ -271,7 +271,9 @@ turbolink (exit code 0xC0000005, `Process.cpp` of LLVM with `/GL`
 - `/cgthreads`;
 - the overlap of native work with `CodeGen6`;
 - reading the `ICOFFObj` directly, instead of writing it and reading it
-  back;
+  back (it is written as a `/bigobj` object: `llvm-tblgen`'s generated
+  code has more than 65,535 sections, and relocations past 65,535 in a
+  section take COFF's NRELOC_OVFL record);
 - one copy of the COM wrapper: `ltcg-drive` still has its own.
 
 ## Sources

@@ -10,6 +10,7 @@ image, .ilk and .pdb sizes; then the first edit and the edit loop (the
 edits after it) A against B.
 
     python edit_loop.py LABEL [--edits N] [--debug-none] [--options "OPT ..."]
+                        [--sides AB] [--members LIB:MEMBER,...]
 
 Uses opt_timing.py's copies (Z:\\jm\\tmp\\incr-time\\A and B); A's
 libraries there are the inputs (their members bumped by each edit).
@@ -76,7 +77,11 @@ def main():
     ap.add_argument("--debug-none", action="store_true")
     ap.add_argument("--options", default="")
     ap.add_argument("--sides", default="AB")
+    ap.add_argument("--members", default="",
+                    help="the members each edit changes, LIB:MEMBER,... (default: step 132's)")
     a = ap.parse_args()
+    edited = (dict(m.split(":", 1) for m in a.members.split(",")) if a.members
+              else timing.CHANGED)
     options = a.options.split()
     rsp = "opt.rsp"
     if a.debug_none:
@@ -114,7 +119,7 @@ def main():
         for k in range(a.edits):
             time.sleep(2.2)
             refolds = []
-            for lib, member in timing.CHANGED.items():
+            for lib, member in edited.items():
                 # A's library: the member recompiled (a new stamp); B's,
                 # folded again from it.
                 timing.bump(os.path.join(W, "A", "lib", lib), member)

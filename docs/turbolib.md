@@ -4580,6 +4580,49 @@ Every checksum together gives back a third of the gap to lib.exe's
 libraries, and changes the initialization order; the part that keeps it,
 nothing measurable. So turbolib's members carry no checksums.
 
+### What a relink costs with shared types (measured)
+
+Where the time over lib.exe's libraries goes, on opt's edit loop
+(`edit_loop.py`, the Threadripper; A and B in the same session):
+
+- **Not the edited library's.** One member edited, in a library with no
+  types member (`CFGuard.cpp.obj`, `IRPrintingPasses.cpp.obj`) or in
+  LLVMCodeGen, the largest (`TailDuplication.cpp.obj`,
+  `MachineFunction.cpp.obj`): B over A by 0.16 to 0.34 s each time
+  (`--members`). The cost is the link's, whatever is edited.
+- **Not more section contributions.** opt.pdb holds 1,014,954 with
+  either library set (B's are spread differently: 61,074 in synthesized
+  members), and a relink changes none of either's (`--snapshot`, hexcavator
+  `pdb -contribs`).
+- **Every precompiled-types module, at every relink.** Under cdb, one
+  relink (one member changed) calls `mspdbcore!DBI1::invalidateSCforMod`
+  5 times with lib.exe's libraries (the changed module, link.exe's own,
+  and the program's 3 PCH objects, LLVMSupport's, LLVMCore's and
+  LLVMCodeGen's, whichever the changed module uses) and 47 times with
+  turbolib's (the same, and each of the 43 types members the program
+  loads). Each call walks the contributions; each types member is read
+  again, its records hashed (no checksums, above).
+
+So the cost grows with the number of types members a program loads, and
+with their bytes. Fewer of them (a debugging switch: no types member in a
+library that would share fewer bytes), and only small records shared (at
+most 64 bytes each), against folding alone:
+
+| B (A: 3.20 s; folding alone's session 3.21 s) | Types members | Their bytes | Saving | Edit loop, mean | Over A |
+|---|---|---|---|---|---|
+| shared types, every library (`compact`) | 48 | 104 MB | 23.01% | 3.47 s | +0.27 s |
+| only of at least 1 MB | about 25 | | 22.61% | 3.42 s | +0.22 s |
+| only of at least 2 MB | 18 | 84 MB | 21.26% | 3.33 s | +0.13 s |
+| only of at least 5 MB | 8 | 53 MB | 17.61% | 3.27 s | +0.07 s |
+| records of at most 64 bytes | 41 | 2.2 MB | 10.30% | 3.28 s | +0.08 s |
+| folding alone (`precomp=none`) | 0 | | 10.49% | 3.17 s | -0.04 s |
+
+About 2 ms a types member and 1 ms a megabyte of them, at each relink
+(single runs of 5 relinks: ±0.05 s). A types member can't be the library's
+PCH object instead (one module fewer): LLVM's 61 libraries hold copies of
+the same 3 PCH objects, each the one definition of its PCH symbol for the
+whole program, where each library's shared types are its own.
+
 ## Decisions
 
 | | Decision |

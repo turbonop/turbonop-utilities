@@ -251,12 +251,14 @@ fn a_changed_member_is_written_unfolded() {
     assert_eq!(files(&third), files(&second));
 }
 
-/// Every member that refers to a synthesized member changed: the library
-/// is folded afresh (a full link), not the member left out (link.exe's
-/// incremental relink of an image it went into fails when it went away)
-/// nor left as it was (its stale copies would stay in the image).
+/// Every member that refers to a synthesized member changed, its copies
+/// still the same: they give them up again, and the synthesized member is
+/// made again from them, under its name (`refold`): not left out
+/// (link.exe's incremental relink of an image it went into fails when it
+/// went away) nor left as it was (its stale copies would stay in the
+/// image), and not folded afresh (a full link).
 #[test]
-fn a_synthesized_member_no_one_refers_to_folds_afresh() {
+fn a_synthesized_member_whose_givers_all_changed_alike_is_made_again() {
     let datas = datas();
     let first = fold(&datas, &NAMES, None, 100);
     let previous = written(&first);
@@ -264,13 +266,29 @@ fn a_synthesized_member_no_one_refers_to_folds_afresh() {
     for d in &mut edited {
         d[4] ^= 1;
     }
+    let made = |out: &Output<'_>| -> Vec<Vec<u8>> {
+        out.members
+            .iter()
+            .filter(|m| m.synthesized && !m.name.starts_with(STATE_PREFIX))
+            .map(|m| m.name.to_vec())
+            .collect()
+    };
     let second = fold(&edited, &NAMES, Some(&previous), 100);
-    assert_eq!(incremental(&second).fresh, Some(Fresh::Unreferenced));
-    // One giver changed: folded from the previous library.
+    let r = incremental(&second);
+    assert_eq!(r.fresh, None, "{r:?}");
+    assert!(r.refolded > 0, "{r:?}");
+    assert_eq!(made(&second), made(&first), "the same names, in place");
+    // Folded again from it, nothing changed: every member kept.
+    let again = written(&second);
+    let third = fold(&edited, &NAMES, Some(&again), 100);
+    let r = incremental(&third);
+    assert_eq!((r.fresh, r.reused, r.refolded), (None, 3, 0), "{r:?}");
+    assert_eq!(files(&third), files(&second));
+    // One giver changed: the others still refer to it; nothing made again.
     let mut one = datas.clone();
     one[0][4] ^= 1;
-    let third = fold(&one, &NAMES, Some(&previous), 100);
-    assert_eq!(incremental(&third).fresh, None);
+    let fourth = fold(&one, &NAMES, Some(&previous), 100);
+    assert_eq!(incremental(&fourth).refolded, 0);
 }
 
 /// A member added is written unfolded; one removed is left out.
@@ -467,11 +485,11 @@ fn many_changed_folds_afresh() {
     assert_eq!(incremental(&rewrite(&i, with(50))).fresh, None);
 }
 
-/// Every member hot: every synthesized member has lost its givers, so the
-/// library is folded afresh (`Fresh::Unreferenced`) whatever the waste
-/// limit; the waste limit is checked first (`Fresh::Waste` under 100%).
+/// Every member changed alike: made again from them (`refold`) at a waste
+/// limit of 100%; the waste limit is checked first (`Fresh::Waste` under
+/// 100%).
 #[test]
-fn every_member_hot_folds_afresh() {
+fn every_member_changed_alike_is_made_again() {
     let datas = datas();
     let first = fold(&datas, &NAMES, None, 100);
     let previous = written(&first);
@@ -480,7 +498,7 @@ fn every_member_hot_folds_afresh() {
         d[4] ^= 1;
     }
     let r = fold(&edited, &NAMES, Some(&previous), 100);
-    assert_eq!(incremental(&r).fresh, Some(Fresh::Unreferenced));
+    assert_eq!(incremental(&r).fresh, None);
     let r = fold(&edited, &NAMES, Some(&previous), 99);
     assert_eq!(incremental(&r).fresh, Some(Fresh::Waste));
 }

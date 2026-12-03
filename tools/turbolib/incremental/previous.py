@@ -146,6 +146,7 @@ def main():
                 with open(stem + ".txt", "w", encoding="utf-8") as f:
                     f.write(r)
                 shutil.copy(os.path.join(d, f"{side}.map"), stem + ".map")
+                shutil.copy(os.path.join(d, f"{side}.lib"), stem + ".lib")
             if os.environ.get("PREVIOUS_VERBOSE"):
                 print(f"   {label} {side}: {changed[:1]} {full[:1]}")
             got[side] = (full, fixture.program_output(d, f"{side}.exe"),

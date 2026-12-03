@@ -42,9 +42,14 @@
 //! no archive index lists it and no link loads it.
 
 use super::precomp::PCH_SYMBOL_PREFIX;
-use super::{Input, Options, Output, OutputMember, passed_through};
+use super::{
+    Input, MovedNames, Needs, Objects, Options, Output, OutputMember, Synth, debug, external,
+    giver_stamp, parse, passed_through, precomp, set_stamp, skeleton_hash, strip, synthesize,
+};
 use crate::hash::H128;
+use crate::options::Pull;
 use std::borrow::Cow;
+use turbonop_coff_object::File;
 
 /// The start of a synthesized member's anchor's name.
 const ANCHOR_PREFIX: &[u8] = b"__turbolib$anchor$";
@@ -154,6 +159,11 @@ pub struct Report {
     /// what every member did: the waste limit's measure.
     pub given_back: u64,
     pub saving: u64,
+    /// Synthesized members made again from their givers' new copies
+    /// (every giver changed, its copies the same: `refold`).
+    pub refolded: u64,
+    /// The changed members that gave them their copies again.
+    pub refolded_givers: u64,
 }
 
 /// A state entry's kind.
@@ -442,8 +452,65 @@ pub(super) fn reuse<'a>(
     // 230 and 235, 11 to 101 of them at once), where a library folded
     // afresh links in full; left as it was, its stale copies would stay in
     // the image (an unchanged member isn't read again).
+    // Unless the members that gave it copies all have them still, the same
+    // (a header edit): then they give them up again, and it is made again
+    // from their copies, under its name (`refold`).
+    let mut refolded = Refolded::default();
     if keep.iter().any(|&k| !k) {
-        return Err(Fresh::Unreferenced);
+        let orphans: Vec<Orphan<'_, 'a>> = (0..made.len())
+            .filter(|&k| !keep[k])
+            .filter_map(|k| {
+                Some(Orphan {
+                    made: k,
+                    anchor: made[k].0.as_deref()?,
+                    name: &made_entries[k].name,
+                    data: made_datas[k],
+                })
+            })
+            .collect();
+        // The members that may give again: changed, whose previous member
+        // referred to an orphan's anchor; with the names it held as commons
+        // (only those may become commons again: an own copy in an image
+        // becoming a common is a full link, "previously initialized and is
+        // now common").
+        let wanted: turbonop_hash::Set<&[u8]> = orphans.iter().map(|o| o.anchor).collect();
+        let candidates: Vec<Candidate> = (0..inputs.len())
+            .filter(|&m| kept[m].is_none())
+            .filter_map(|m| {
+                let key = inputs[m].name.to_ascii_lowercase();
+                entries.get(&key)?;
+                let old = externals(by_name.get(&key)?);
+                let refers: Vec<Vec<u8>> = old
+                    .undefined
+                    .into_iter()
+                    .filter(|n| wanted.contains(n.as_slice()))
+                    .collect();
+                (!refers.is_empty()).then(|| Candidate {
+                    member: m,
+                    refers,
+                    commons: old.commons.into_iter().collect(),
+                })
+            })
+            .collect();
+        refolded = refold(inputs, &orphans, &candidates, options).ok_or(Fresh::Unreferenced)?;
+        // (Folded again, not written unfolded.)
+        for &(m, _) in &refolded.givers {
+            hot[m] = false;
+            report.hot_new -= 1;
+            report.hot_bytes -= inputs[m].data.len() as u64;
+            report.given_back -= saved[m];
+        }
+        report.refolded = refolded.made.len() as u64;
+        report.refolded_givers = refolded.givers.len() as u64;
+    }
+    let mut refolded_givers: Vec<Option<OutputMember<'a>>> =
+        (0..inputs.len()).map(|_| None).collect();
+    for (m, o) in refolded.givers {
+        refolded_givers[m] = Some(o);
+    }
+    let mut refolded_made: Vec<Option<OutputMember<'a>>> = (0..made.len()).map(|_| None).collect();
+    for (k, o) in refolded.made {
+        refolded_made[k] = Some(o);
     }
     let members: Vec<OutputMember<'a>> = inputs
         .iter()
@@ -464,21 +531,25 @@ pub(super) fn reuse<'a>(
                     Vec::new()
                 },
             },
-            None => passed_through(input),
+            None => refolded_givers[m]
+                .take()
+                .unwrap_or_else(|| passed_through(input)),
         })
         .collect();
     // The members turbolib made, where they were: those before the first
     // input's member, the inputs, and those after.
-    let made_member = |k: usize| OutputMember {
-        name: Cow::Owned(made_entries[k].name.clone()),
-        data: Cow::Borrowed(made_datas[k]),
-        holes: Vec::new(),
-        symbol_table: None,
-        synthesized: true,
-        index_only: made_entries[k]
-            .index_only
-            .then(|| own_index_names(&made[k].1)),
-        index_defined: Vec::new(),
+    let mut made_member = |k: usize| {
+        refolded_made[k].take().unwrap_or_else(|| OutputMember {
+            name: Cow::Owned(made_entries[k].name.clone()),
+            data: Cow::Borrowed(made_datas[k]),
+            holes: Vec::new(),
+            symbol_table: None,
+            synthesized: true,
+            index_only: made_entries[k]
+                .index_only
+                .then(|| own_index_names(&made[k].1)),
+            index_defined: Vec::new(),
+        })
     };
     let first_input = state.entries.iter().position(|e| e.kind == Kind::Input);
     let split = first_input.unwrap_or(state.entries.len());
@@ -487,9 +558,9 @@ pub(super) fn reuse<'a>(
         .filter(|e| e.kind == Kind::Made)
         .count();
     let mut out = Vec::with_capacity(made_entries.len() + members.len() + 1);
-    out.extend((0..before).map(made_member));
+    out.extend((0..before).map(&mut made_member));
     out.extend(members);
-    out.extend((before..made_entries.len()).map(made_member));
+    out.extend((before..made_entries.len()).map(&mut made_member));
     let mut output = Output {
         members: out,
         report: super::Report::default(),
@@ -507,6 +578,279 @@ pub(super) fn reuse<'a>(
     );
     output.members.push(state_member);
     Ok((output, report))
+}
+
+/// A synthesized member no kept member refers to any more.
+struct Orphan<'n, 'a> {
+    /// Its place among the members turbolib made.
+    made: usize,
+    anchor: &'n [u8],
+    name: &'n [u8],
+    data: &'a [u8],
+}
+
+/// A changed member that may give an orphan its copies again: the
+/// orphans' anchors its previous member referred to, and the names it held
+/// as commons.
+struct Candidate {
+    member: usize,
+    refers: Vec<Vec<u8>>,
+    commons: turbonop_hash::Set<Vec<u8>>,
+}
+
+/// What [`refold`] made: the givers' members and the synthesized members,
+/// by their places.
+#[derive(Default)]
+struct Refolded<'a> {
+    givers: Vec<(usize, OutputMember<'a>)>,
+    made: Vec<(usize, OutputMember<'a>)>,
+}
+
+/// Makes each orphan again from the copies its givers have now: for each
+/// of its units, the copy most of `candidates` hold, the same (identity
+/// and debug key), moves again from each that holds it and held its names
+/// as commons before, which refers to the orphan's anchor again; the
+/// others keep theirs. Under its
+/// name and anchor, so that an image it went into reads it again where it
+/// is (link.exe fails on a member gone: see `reuse`). `None` if an orphan
+/// would hold nothing: the library is folded afresh.
+fn refold<'a>(
+    inputs: &[Input<'a>],
+    orphans: &[Orphan<'_, 'a>],
+    candidates: &[Candidate],
+    options: &Options<'a>,
+) -> Option<Refolded<'a>> {
+    // What is read: the candidates, the orphans, and the library's PCH
+    // objects (members with a `.debug$P`), which the candidates' records
+    // name; then the PCH objects outside it (`pch=`).
+    let cands: Vec<usize> = candidates.iter().map(|c| c.member).collect();
+    let pchs: Vec<usize> = (0..inputs.len())
+        .filter(|&m| !cands.contains(&m) && has_section(inputs[m].data, b".debug$P"))
+        .collect();
+    let mut mini: Vec<Input<'a>> = cands.iter().map(|&m| inputs[m]).collect();
+    let first_orphan = mini.len();
+    mini.extend(orphans.iter().map(|o| Input {
+        name: b"turbolib-orphan.obj",
+        data: o.data,
+    }));
+    mini.extend(pchs.iter().map(|&m| inputs[m]));
+    let library = mini.len();
+    let opts = Options {
+        fold: crate::Fold::Identical,
+        precomp: super::Precomp::None,
+        incremental: None,
+        ..*options
+    };
+    let needs = Needs {
+        keep: true,
+        ..Needs::of(&opts)
+    };
+    let mut parsed = turbonop_par::map_costed(
+        mini.len(),
+        |m| mini[m].data.len() as u64,
+        |m| parse(&mini[m], needs),
+    );
+    let mut ambiguous = turbonop_hash::Set::default();
+    if !options.pch_files.is_empty() {
+        let mut read = external::read(options.pch_files, &parsed);
+        parsed.append(&mut read.parsed);
+        ambiguous = read.ambiguous;
+    }
+    let found = debug::find_pchs(&parsed, library, &ambiguous);
+    debug::resolve(&mut parsed, true, library, &found, &|_| true);
+
+    let mut removals: Vec<Vec<usize>> = vec![Vec::new(); cands.len()];
+    let mut refers: Vec<Vec<&[u8]>> = vec![Vec::new(); cands.len()];
+    let mut made = Vec::with_capacity(orphans.len());
+    for (k, o) in orphans.iter().enumerate() {
+        let po = &parsed[first_orphan + k];
+        // Its givers before: the candidates whose previous member referred
+        // to its anchor.
+        let givers: Vec<usize> = (0..cands.len())
+            .filter(|&c| {
+                candidates[c]
+                    .refers
+                    .iter()
+                    .any(|a| a.as_slice() == o.anchor)
+            })
+            .collect();
+        let mut units: Vec<(usize, usize)> = Vec::new();
+        let mut moving: Vec<(usize, usize)> = Vec::new();
+        for u in &po.facts.units {
+            let mut names: Vec<&[u8]> = u.externals.iter().map(|n| &**n).collect();
+            names.sort_unstable();
+            // Each giver's copy of it now, if it has one that may fold.
+            let mut copies: Vec<(usize, usize, (u128, u64))> = Vec::new();
+            for &c in &givers {
+                let p = &parsed[c];
+                let found = p.facts.units.iter().position(|v| {
+                    let mut w: Vec<&[u8]> = v.externals.iter().map(|n| &**n).collect();
+                    w.sort_unstable();
+                    v.unfoldable.is_none() && w == names
+                });
+                // (Only names it held as commons before.)
+                let found = found.filter(|&v| {
+                    p.facts.units[v]
+                        .externals
+                        .iter()
+                        .all(|n| candidates[c].commons.contains(&**n))
+                });
+                if let Some(v) = found {
+                    copies.push((c, v, (p.facts.units[v].identity, debug::key(p))));
+                }
+            }
+            // The copy most of them hold (the first giver's on a tie).
+            let mut best: Option<((u128, u64), usize)> = None;
+            for &(_, _, key) in &copies {
+                let n = copies.iter().filter(|x| x.2 == key).count();
+                if best.is_none_or(|(_, b)| n > b) {
+                    best = Some((key, n));
+                }
+            }
+            let Some((key, _)) = best else { continue };
+            let holders: Vec<(usize, usize)> = copies
+                .iter()
+                .filter(|x| x.2 == key)
+                .map(|&(c, v, _)| (c, v))
+                .collect();
+            units.push(holders[0]);
+            moving.extend(holders);
+        }
+        if units.is_empty() {
+            return None;
+        }
+        // One environment and debug key for all of it (as the fold makes
+        // its members).
+        let (m0, _) = units[0];
+        let environment = parsed[m0].facts.environment;
+        let debug_key = debug::key(&parsed[m0]);
+        if units.iter().any(|&(m, _)| {
+            parsed[m].facts.environment != environment || debug::key(&parsed[m]) != debug_key
+        }) {
+            return None;
+        }
+        units.sort_unstable();
+        units.dedup();
+        let mut giving: Vec<usize> = moving.iter().map(|&(c, _)| c).collect();
+        giving.sort_unstable();
+        giving.dedup();
+        for &(c, v) in &moving {
+            removals[c].push(v);
+            if !refers[c].contains(&o.anchor) {
+                refers[c].push(o.anchor);
+            }
+        }
+        let s = Synth {
+            environment,
+            debug: debug_key,
+            givers: giving,
+            units,
+            copies: Vec::new(),
+        };
+        let mut skeleton = synthesize(
+            &s,
+            Objects::kept(&parsed),
+            &parsed,
+            None,
+            o.anchor,
+            o.name,
+            options.moved_names,
+        );
+        let hash = skeleton_hash(&skeleton);
+        set_stamp(&mut skeleton.bytes, precomp::nonzero_stamp(hash));
+        made.push((
+            o.made,
+            OutputMember {
+                name: Cow::Owned(o.name.to_vec()),
+                data: Cow::Owned(skeleton.bytes),
+                holes: skeleton.holes,
+                symbol_table: Some(skeleton.symbol_table),
+                synthesized: true,
+                index_only: (options.pull == Pull::Preserve).then(|| vec![o.anchor.to_vec()]),
+                index_defined: Vec::new(),
+            },
+        ));
+    }
+    // The givers, as the fold writes them (`rewrite_member`).
+    let mut givers = Vec::new();
+    for c in 0..cands.len() {
+        if removals[c].is_empty() {
+            continue;
+        }
+        removals[c].sort_unstable();
+        removals[c].dedup();
+        let input = &inputs[cands[c]];
+        let Ok(File::Object(mut object)) = File::parse(input.data) else {
+            return None;
+        };
+        let commons = options.moved_names == MovedNames::Commons;
+        object.time_date_stamp = if commons {
+            0
+        } else {
+            giver_stamp(input, &removals[c], &refers[c], false)
+        };
+        let mut skeleton = strip(
+            object,
+            &parsed[c],
+            &removals[c],
+            &refers[c],
+            None,
+            options.moved_names,
+        );
+        if commons {
+            let hash = skeleton_hash(&skeleton);
+            set_stamp(&mut skeleton.bytes, precomp::nonzero_stamp(hash));
+        }
+        givers.push((
+            cands[c],
+            OutputMember {
+                name: Cow::Borrowed(input.name),
+                data: Cow::Owned(skeleton.bytes),
+                holes: skeleton.holes,
+                symbol_table: Some(skeleton.symbol_table),
+                synthesized: false,
+                index_only: None,
+                index_defined: if commons {
+                    removals[c]
+                        .iter()
+                        .flat_map(|&u| parsed[c].facts.units[u].externals.iter())
+                        .map(|n| n.to_vec())
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+            },
+        ));
+    }
+    Some(Refolded { givers, made })
+}
+
+/// Whether a COFF object (regular or big) has a section named `name` (up
+/// to eight bytes), read from its section headers alone.
+fn has_section(d: &[u8], name: &[u8]) -> bool {
+    let u16_at = |at: usize| d.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |at: usize| {
+        d.get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let (count, first) = match (u16_at(0), u16_at(2)) {
+        (Some(0), Some(0xFFFF)) => match (u16_at(4), u32_at(44)) {
+            (Some(v), Some(n)) if v >= 2 => (n as usize, 56),
+            _ => return false,
+        },
+        (_, Some(n)) => match u16_at(16) {
+            Some(opt) => (n as usize, 20 + opt as usize),
+            None => return false,
+        },
+        _ => return false,
+    };
+    (0..count).any(|i| {
+        let at = first + 40 * i;
+        d.get(at..at + 8).is_some_and(|n| {
+            let end = n.iter().position(|&b| b == 0).unwrap_or(8);
+            &n[..end] == name
+        })
+    })
 }
 
 fn has_duplicates(inputs: &[Input<'_>]) -> bool {

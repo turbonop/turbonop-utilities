@@ -582,8 +582,7 @@ struct Objects<'p, 'a> {
 }
 
 impl<'p, 'a> Objects<'p, 'a> {
-    /// The objects kept in `parsed`.
-    #[cfg(test)]
+    /// The objects kept in `parsed` (tests, and `previous`'s refold).
     fn kept(parsed: &'p [Parsed<'a>]) -> Self {
         Objects {
             parsed,

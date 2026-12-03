@@ -39,7 +39,7 @@ def fold(lib, options):
     a = os.path.join(W, "A", "lib", lib)
     out = os.path.join(W, "B", "lib", lib)
     flags = ["/TURBOLIB:compact", "/TURBOLIB:previous"] + \
-        [f"/TURBOLIB:pch={os.path.join(W, 'A', p)}" for p in PCH] + \
+        [f"/TURBOLIB:pch={os.path.join(timing.SRC['A'], p)}" for p in PCH] + \
         [f"/TURBOLIB:{o}" for o in options]
     e = dict(timing.env)
     e["TURBOLIB_OPTIONS"] = "--stats"

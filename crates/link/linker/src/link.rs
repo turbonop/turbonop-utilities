@@ -64,6 +64,7 @@ fn function_order(
                 code: 4037,
                 message: format!("{}: '{name}' does not exist; ignored", file.display()),
                 warning: true,
+                source: None,
             }),
         }
     }
@@ -87,6 +88,7 @@ pub fn link(mut config: Config) -> Outcome {
                     code: 1118,
                     message: m,
                     warning: false,
+                    source: None,
                 });
                 return out;
             }
@@ -103,6 +105,7 @@ pub fn link(mut config: Config) -> Outcome {
             code: 1561,
             message: "entry point must be defined".into(),
             warning: false,
+            source: None,
         });
         return out;
     };
@@ -153,6 +156,7 @@ pub fn link(mut config: Config) -> Outcome {
                 code: 1120,
                 message: m,
                 warning: false,
+                source: None,
             });
             return out;
         }
@@ -169,6 +173,7 @@ pub fn link(mut config: Config) -> Outcome {
                     code: 1136,
                     message: format!("{name}: invalid or corrupt file: {m}"),
                     warning: false,
+                    source: None,
                 });
                 return out;
             }
@@ -200,6 +205,7 @@ pub fn link(mut config: Config) -> Outcome {
                     code: 1123,
                     message: m,
                     warning: false,
+                    source: None,
                 });
                 return out;
             }
@@ -213,6 +219,7 @@ pub fn link(mut config: Config) -> Outcome {
                     code: 1104,
                     message: m,
                     warning: false,
+                    source: None,
                 });
                 return out;
             }
@@ -245,6 +252,7 @@ pub fn link(mut config: Config) -> Outcome {
                         code: 4099,
                         message: w,
                         warning: true,
+                        source: None,
                     });
                 }
                 // One GUID for both: with /Brepro the image's hash's (as
@@ -272,6 +280,7 @@ pub fn link(mut config: Config) -> Outcome {
                             pdb_path.display()
                         ),
                         warning: false,
+                        source: None,
                     });
                 }
                 lap("PDB written", &mut out);
@@ -280,6 +289,7 @@ pub fn link(mut config: Config) -> Outcome {
                 code: 1201,
                 message: format!("program database '{}': {m}", pdb_path.display()),
                 warning: false,
+                source: None,
             }),
         }
     }
@@ -291,6 +301,7 @@ pub fn link(mut config: Config) -> Outcome {
                 code: 1104,
                 message: format!("cannot open file '{}': {e}", map_path.display()),
                 warning: false,
+                source: None,
             });
         }
         lap("map", &mut out);
@@ -300,6 +311,7 @@ pub fn link(mut config: Config) -> Outcome {
             code: 0,
             message: p,
             warning: false,
+            source: None,
         });
     }
     // The import library's objects (three, and one per export) number at
@@ -312,6 +324,7 @@ pub fn link(mut config: Config) -> Outcome {
                 code: 1189,
                 message: "library limit of 65535 objects exceeded".to_string(),
                 warning: false,
+                source: None,
             });
         }
     }
@@ -323,6 +336,7 @@ pub fn link(mut config: Config) -> Outcome {
             code: 1104,
             message: format!("cannot open file '{}': {e}", path.display()),
             warning: false,
+            source: None,
         });
         return out;
     }
@@ -365,6 +379,7 @@ pub fn link(mut config: Config) -> Outcome {
                 code: 1104,
                 message: format!("cannot open file '{}': {e}", lib_path.display()),
                 warning: false,
+                source: None,
             });
             return out;
         }
@@ -401,6 +416,7 @@ pub fn link(mut config: Config) -> Outcome {
                     code: 1104,
                     message: format!("cannot open file '{}': {e}", exp_path.display()),
                     warning: false,
+                    source: None,
                 });
                 return out;
             }

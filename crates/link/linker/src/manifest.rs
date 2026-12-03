@@ -71,6 +71,7 @@ pub fn make(c: &Config, out: &Path) -> Result<Option<Resource>, LinkError> {
         code,
         message,
         warning: false,
+        source: None,
     };
     let choice = choice(c);
     if !c.manifest_inputs.is_empty() && !matches!(choice, Manifest::Embed { .. }) {

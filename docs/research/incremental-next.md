@@ -98,4 +98,15 @@ B linked in full instead of failing with LNK1235 as under `previous`. B's
 incremental relinks of opt during the replay were 5.9 to 7.6 s against A's
 3.3 to 3.5 s (steps 413 to 422); at `body-b` and `body-c` (one member
 each) they matched A's. Without `previous` B is worse on full links and on
-failures; its edit-loop times are in run 6b.
+failures.
+
+Run 6b (`edit_loop.py`, 3 rounds of 6 edits, `--options no-previous`
+against `previous`) measured nothing. A's relinks and B's under
+`previous` were full links at every edit ("precompiled types found";
+about 17 s, not the 3.2 s measured before; likely the timing copies' PCH
+objects no longer matching the source tree after run 6's rebuild, not
+checked). B's without `previous` changed 0 of 1907 modules (1.4 s):
+`edit_loop.py` edits by bumping a member's stamp, and a fresh fold drops
+stamps, so B's libraries came out byte-identical and there was nothing to
+relink. To measure it: rebuild the timing copies (`opt_timing.py`), and
+make each edit change a member's contents, not only its stamp.

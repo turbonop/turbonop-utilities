@@ -617,9 +617,10 @@ impl Image<'_> {
                             // the names would be in (llvm-nm with /GL,
                             // whose user32 imports code generation drops).
                             if rva.is_none()
-                                && let Some((i, s)) = l.sections.iter().enumerate().find(|(_, s)| {
-                                    s.groups.iter().any(|(g, _)| g == b".idata$6")
-                                })
+                                && let Some((i, s)) =
+                                    l.sections.iter().enumerate().find(|(_, s)| {
+                                        s.groups.iter().any(|(g, _)| g == b".idata$6")
+                                    })
                             {
                                 mine.push((
                                     (f, crate::n32(k)),

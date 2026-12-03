@@ -609,8 +609,7 @@ fn preview(addr: usize, n: usize) -> String {
         b
     };
     let text = text
-        && b
-            .iter()
+        && b.iter()
             .take_while(|&&c| c != 0)
             .all(|&c| (0x20..0x7f).contains(&c) || c == b'\t');
     let shown = if text && !b.is_empty() && b[0] != 0 {

@@ -119,6 +119,15 @@ def main():
                              f"{side}.lib"], d, env)
             full = [l.strip() for l in r.splitlines() if "performing full link" in l]
             changed = [l.strip() for l in r.splitlines() if "modules have changed" in l]
+            if os.environ.get("PREVIOUS_DUMP"):
+                # Each link's /VERBOSE:INCR output and map, to compare runs.
+                import re
+                os.makedirs(os.environ["PREVIOUS_DUMP"], exist_ok=True)
+                stem = os.path.join(os.environ["PREVIOUS_DUMP"],
+                                    re.sub(r"[^\w]+", "-", label) + "-" + side)
+                with open(stem + ".txt", "w", encoding="utf-8") as f:
+                    f.write(r)
+                shutil.copy(os.path.join(d, f"{side}.map"), stem + ".map")
             if os.environ.get("PREVIOUS_VERBOSE"):
                 print(f"   {label} {side}: {changed[:1]} {full[:1]}")
             got[side] = (full, fixture.program_output(d, f"{side}.exe"),

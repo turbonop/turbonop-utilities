@@ -507,19 +507,7 @@ pub fn build(
         last = std::time::Instant::now();
     };
     // 1. Each object's debug sections, relocated, in parallel.
-    // (Each object's debug sections' size: the dearest taken first.)
-    let debug_size = |f: usize| -> u64 {
-        let FileKind::Object { object, .. } = &r.files[f].kind else {
-            return 0;
-        };
-        object
-            .sections
-            .iter()
-            .filter(|s| s.name == b".debug$S")
-            .map(|s| s.data.len() as u64)
-            .sum()
-    };
-    let debug: Vec<Option<ObjectDebug>> = turbonop_par::map_costed(n, debug_size, |f| {
+    let debug: Vec<Option<ObjectDebug>> = turbonop_par::map_balanced(&files, 1, |&f| {
         let FileKind::Object { object, .. } = &r.files[f].kind else {
             return None;
         };
@@ -701,7 +689,7 @@ pub fn build(
         checksums: Vec<u8>,
         frames: Vec<u8>,
     }
-    let built: Vec<Option<Built>> = turbonop_par::map_costed(n, debug_size, |f| {
+    let built: Vec<Option<Built>> = turbonop_par::map_balanced(&files, 1, |&f| {
         let d = debug[f].as_ref()?;
         let m = module_of[f]?;
         let map = map_of(f);

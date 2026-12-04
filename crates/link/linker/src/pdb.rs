@@ -607,9 +607,9 @@ pub fn build(
     let last_parsed = last_pdb
         .as_deref()
         .and_then(|d| turbonop_pdb::Pdb::parse(d).ok());
-    let last_modules: turbonop_hash::Map<(Vec<u8>, Vec<u8>), usize> = last_parsed
+    let last_dbi = last_parsed.as_ref().and_then(|p| p.dbi().ok());
+    let last_modules: turbonop_hash::Map<(Vec<u8>, Vec<u8>), usize> = last_dbi
         .as_ref()
-        .and_then(|p| p.dbi().ok())
         .map(|d| {
             d.modules()
                 .iter()
@@ -622,6 +622,19 @@ pub fn build(
     let n = r.files.len();
     // Files by index, for work split by size as threads finish theirs.
     let files: Vec<usize> = (0..n).collect();
+    // (Each module copied from the last PDB: its module there, and its
+    // stream. Not an import library's own pieces: the linker writes their
+    // modules' symbols itself. Decided once: a copied module's debug
+    // sections aren't relocated.)
+    let copy_from = turbonop_par::map_balanced(&files, 16, |&f| {
+        if !copied.get(f).copied().unwrap_or(false) || r.files[f].idata.is_some() {
+            return None;
+        }
+        let p = last_parsed.as_ref()?;
+        let &old = last_modules.get(&module_key(&r.files[f].name))?;
+        let om = last_dbi.as_ref()?.modules().get(old)?;
+        Some((om, p.module_stream(om).ok()??))
+    });
     let timing = r.config.time_detail;
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -641,6 +654,9 @@ pub fn build(
         let chunks = &l.section_chunks[f];
         let mut subs = Vec::new();
         let mut sections = Vec::new();
+        if copy_from[f].is_some() {
+            return None;
+        }
         for (s, sec) in object.sections.iter().enumerate() {
             if sec.name == b".debug$S" && kept_debug(object, chunks, s) {
                 // (The subsections are ranges of it, not copies.)
@@ -883,6 +899,54 @@ pub fn build(
         /// number now).
         kept_globals: Option<Vec<u8>>,
     }
+    // Typedefs of a tag to its own name (`typedef enum X X`) aren't
+    // globals in link.exe's PDBs: the type has the name. (Each module's
+    // globals filtered as its module is built; kept filtered.)
+    let wanted = |g: &[u8]| {
+        if g.len() < 12 || u16::from_le_bytes([g[2], g[3]]) != 0x1108 {
+            return true;
+        }
+        let ti = u32::from_le_bytes([g[4], g[5], g[6], g[7]]);
+        let name = &g[8..];
+        let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
+        let Some(i) = ti.checked_sub(0x1000) else {
+            return true;
+        };
+        // (A known type: the last PDB's record, whole.)
+        let Some(i) = i.checked_sub(known_types) else {
+            let whole = last_tpi.as_ref().and_then(|s| {
+                s.with_record(turbonop_codeview::types::TypeIndex(ti), |r| {
+                    let mut w = Vec::with_capacity(4 + r.data.len());
+                    w.extend_from_slice(&crate::n16(2 + r.data.len()).to_le_bytes());
+                    w.extend_from_slice(&r.kind.to_le_bytes());
+                    w.extend_from_slice(r.data);
+                    w
+                })
+            });
+            return whole.is_none_or(|w| {
+                turbonop_pdb_write::streams::tag_name(&w).is_none_or(|n| n != name)
+            });
+        };
+        let Some(&o) = merged.types.offsets.get(i as usize) else {
+            return true;
+        };
+        // (The type's record only: its length first.)
+        let records = &merged.types.records[o as usize..];
+        let len = records
+            .get(..2)
+            .map_or(0, |l| usize::from(u16::from_le_bytes([l[0], l[1]])) + 2);
+        turbonop_pdb_write::streams::tag_name(records.get(..len).unwrap_or(records))
+            .is_none_or(|n| n != name)
+    };
+    let filtered = |buffer: &[u8]| -> Vec<u8> {
+        let mut kept = Vec::with_capacity(buffer.len());
+        for g in turbonop_pdb_write::gsi::records(buffer) {
+            if wanted(g) {
+                kept.extend_from_slice(g);
+            }
+        }
+        kept
+    };
     // (The last link's PDB, and its modules' globals, if they are its.)
     let last_key = last_parsed.as_ref().map(|p| crate::incremental::PdbKey {
         guid: p.info().guid(),
@@ -895,16 +959,7 @@ pub fn build(
         // (A module the same as the last link's: its stream kept, its
         // globals the last link's, its module's number now; if they aren't
         // kept, its symbols run through again for them.)
-        // (Not an import library's own pieces: the linker writes their
-        // modules' symbols itself.)
-        if copied.get(f).copied().unwrap_or(false)
-            && r.files[f].idata.is_none()
-            && let Some(p) = &last_parsed
-            && let Some(&old) = last_modules.get(&module_key(&r.files[f].name))
-            && let Ok(dbi) = p.dbi()
-            && let Some(om) = dbi.modules().get(old)
-            && let Ok(Some(ms)) = p.module_stream(om)
-        {
+        if let Some((om, ms)) = &copy_from[f] {
             let h = om.header;
             let old = om
                 .stream()
@@ -930,6 +985,7 @@ pub fn build(
             }
             if kept_globals.is_none() {
                 stream.add_symbols(ms.symbol_bytes(), &|ti, _| ti, &|t| t, m);
+                stream.globals = filtered(&stream.globals);
             }
             return Some(Built {
                 stream,
@@ -978,6 +1034,7 @@ pub fn build(
                 _ => {}
             }
         }
+        stream.globals = filtered(&stream.globals);
         Some(Built {
             stream,
             strings,
@@ -1130,55 +1187,6 @@ pub fn build(
     }
 
     lap("  names: modules' files");
-    // Typedefs of a tag to its own name (`typedef enum X X`) aren't
-    // globals in link.exe's PDBs: the type has the name. (Each module's
-    // globals filtered on their own, at once.)
-    let wanted = |g: &[u8]| {
-        if g.len() < 12 || u16::from_le_bytes([g[2], g[3]]) != 0x1108 {
-            return true;
-        }
-        let ti = u32::from_le_bytes([g[4], g[5], g[6], g[7]]);
-        let name = &g[8..];
-        let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
-        let Some(i) = ti.checked_sub(0x1000) else {
-            return true;
-        };
-        // (A known type: the last PDB's record, whole.)
-        let Some(i) = i.checked_sub(known_types) else {
-            let whole = last_tpi.as_ref().and_then(|s| {
-                s.with_record(turbonop_codeview::types::TypeIndex(ti), |r| {
-                    let mut w = Vec::with_capacity(4 + r.data.len());
-                    w.extend_from_slice(&crate::n16(2 + r.data.len()).to_le_bytes());
-                    w.extend_from_slice(&r.kind.to_le_bytes());
-                    w.extend_from_slice(r.data);
-                    w
-                })
-            });
-            return whole.is_none_or(|w| {
-                turbonop_pdb_write::streams::tag_name(&w).is_none_or(|n| n != name)
-            });
-        };
-        let Some(&o) = merged.types.offsets.get(i as usize) else {
-            return true;
-        };
-        // (The type's record only: its length first.)
-        let records = &merged.types.records[o as usize..];
-        let len = records
-            .get(..2)
-            .map_or(0, |l| usize::from(u16::from_le_bytes([l[0], l[1]])) + 2);
-        turbonop_pdb_write::streams::tag_name(records.get(..len).unwrap_or(records))
-            .is_none_or(|n| n != name)
-    };
-    let globals: Vec<Vec<u8>> = turbonop_par::map_balanced(&globals, 1, |buffer| {
-        let mut kept = Vec::with_capacity(buffer.len());
-        for g in turbonop_pdb_write::gsi::records(buffer) {
-            if wanted(g) {
-                kept.extend_from_slice(g);
-            }
-        }
-        kept
-    });
-    lap("  names: globals' typedefs");
     // 5. Each imported DLL's modules, as link.exe makes them: one named
     // for the DLL (the import library's descriptor), and `Import:` with a
     // thunk for each function imported by name.

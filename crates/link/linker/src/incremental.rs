@@ -726,7 +726,7 @@ turbonop-link: incremental types: {types_same} objects the same, {types_changed}
 const HASHES_MAGIC: &[u8; 8] = b"TNHSH003";
 
 /// The kept globals file's first bytes (and its format's version).
-const GLOBALS_MAGIC: &[u8; 8] = b"TNGLB002";
+const GLOBALS_MAGIC: &[u8; 8] = b"TNGLB003";
 
 /// Which PDB a side file (the records' hashes, the modules' globals) is
 /// of: its GUID and age. (An in-place update keeps the GUID; the age tells

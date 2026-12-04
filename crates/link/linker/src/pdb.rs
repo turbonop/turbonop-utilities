@@ -346,8 +346,10 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork
                 age: p.info().age(),
             })
             .ok();
-        let kept =
-            key.and_then(|k| crate::incremental::load_hashes(&path.with_extension("hashes"), k));
+        // (Its modules' globals must be its too: copied modules take theirs.)
+        let kept = key
+            .filter(|&k| crate::incremental::globals_are(&path.with_extension("globals"), k))
+            .and_then(|k| crate::incremental::load_hashes(&path.with_extension("hashes"), k));
         if let Some([t, i]) = kept
             && let Some(p) = merge::Prehashed::from_hashes(
                 Source::Known {
@@ -1618,6 +1620,12 @@ pub fn build(
         PdbOut::Updated(_) => last_key.map(|k| (k, merged_known)),
         PdbOut::Whole(_) => None,
     };
+    // (The kept globals given up here, at once with the image's writing,
+    // unless the side file is to be written whole, with them.)
+    let globals_path = pdb_path.with_extension("globals");
+    let kept_globals = last_globals.filter(|k| {
+        !crate::incremental::globals_append_fits(&globals_path, &module_globals, Some(k))
+    });
     drop(last_parsed);
     drop(last_pdb);
     lap("streams and MSF");
@@ -1628,7 +1636,7 @@ pub fn build(
         hashes: record_hashes,
         module_globals,
         last,
-        kept_globals: last_globals,
+        kept_globals,
     })
 }
 

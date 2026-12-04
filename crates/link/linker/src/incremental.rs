@@ -753,7 +753,8 @@ fn side_contents<'a>(data: &'a [u8], magic: &[u8; 8], key: PdbKey) -> Option<&'a
     (*head == side_header(magic, key)).then_some(rest)
 }
 
-/// Writes a side file: whole (`append` empty: `whole`, after the header),
+/// Writes a side file: whole (`append` empty: `whole`, after the header;
+/// none, if `whole` says there is none),
 /// or, if it is the PDB `append`'s key names', the bytes `tail` appended
 /// to it. Either way the header (the PDB's key, `key`) is written last, so
 /// that a link cut short leaves a file of no PDB's.
@@ -762,7 +763,7 @@ fn save_side(
     magic: &[u8; 8],
     key: PdbKey,
     append: Option<PdbKey>,
-    whole: &mut dyn FnMut(&mut Vec<u8>),
+    whole: &mut dyn FnMut(&mut Vec<u8>) -> bool,
     tail: &mut dyn FnMut(&mut Vec<u8>),
 ) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
@@ -788,7 +789,12 @@ fn save_side(
         }
     }
     let mut out = vec![0u8; 28];
-    whole(&mut out);
+    if !whole(&mut out) {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
     out[..28].copy_from_slice(&side_header(magic, key));
     std::fs::write(path, out)
 }
@@ -824,7 +830,10 @@ pub fn save_hashes(
         HASHES_MAGIC,
         key,
         last.map(|(k, _)| k),
-        &mut |out| chunk(out, [0, 0]),
+        &mut |out| {
+            chunk(out, [0, 0]);
+            true
+        },
         &mut |out| chunk(out, from),
     )
 }
@@ -883,20 +892,8 @@ pub fn save_globals(
             Some(g.records.clone())
         }
     };
-    let size_of = |g: &ModuleGlobals| {
-        8 + g.key.len()
-            + if g.unchanged {
-                kept.as_ref()
-                    .and_then(|k| k.get(&g.key))
-                    .map_or(0, <[u8]>::len)
-            } else {
-                g.records.len()
-            }
-    };
-    let live: usize = globals.iter().map(size_of).sum();
-    let added: usize = globals.iter().filter(|g| !g.unchanged).map(size_of).sum();
-    let size = std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
-    let last = last.filter(|_| size.saturating_add(added as u64) <= 2 * live as u64 + 28);
+    let live = globals_live(globals, kept.as_ref());
+    let last = last.filter(|_| kept.is_none() || globals_append_fits(path, globals, kept.as_ref()));
     let entry = |out: &mut Vec<u8>, k: &[u8], r: &[u8]| {
         for part in [k, r] {
             out.extend_from_slice(&crate::n32(part.len()).to_le_bytes());
@@ -913,18 +910,21 @@ pub fn save_globals(
         key,
         last,
         &mut |out| {
-            // (Every module's: an unchanged one's from the last file.)
+            // (Every module's: an unchanged one's from the last file. If
+            // one isn't there, no file: the next link writes its PDB whole.)
             let k = kept.take();
             out.reserve(live);
             for g in globals {
                 if g.unchanged {
-                    if let Some(r) = records(g, k.as_ref()) {
-                        entry(out, &g.key, &r);
-                    }
+                    let Some(r) = records(g, k.as_ref()) else {
+                        return false;
+                    };
+                    entry(out, &g.key, &r);
                 } else {
                     entry(out, &g.key, &g.records);
                 }
             }
+            true
         },
         &mut |out| {
             for g in globals.iter().filter(|g| !g.unchanged) {
@@ -932,6 +932,50 @@ pub fn save_globals(
             }
         },
     )
+}
+
+/// The bytes the globals file holds for `globals` (the unchanged ones',
+/// as `kept` has them).
+fn globals_live(globals: &[ModuleGlobals], kept: Option<&KeptGlobals>) -> usize {
+    globals
+        .iter()
+        .map(|g| {
+            8 + g.key.len()
+                + if g.unchanged {
+                    kept.and_then(|k| k.get(&g.key)).map_or(0, <[u8]>::len)
+                } else {
+                    g.records.len()
+                }
+        })
+        .sum::<usize>()
+        + 28
+}
+
+/// Whether the globals file at `path` takes `globals` appended (the
+/// changed modules') without being more than twice what it holds then
+/// (the unchanged modules' as `kept` has them): if so, [`save_globals`]
+/// needs no kept globals.
+pub fn globals_append_fits(
+    path: &Path,
+    globals: &[ModuleGlobals],
+    kept: Option<&KeptGlobals>,
+) -> bool {
+    let added: usize = globals
+        .iter()
+        .filter(|g| !g.unchanged)
+        .map(|g| 8 + g.key.len() + g.records.len())
+        .sum();
+    let size = std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
+    size.saturating_add(added as u64) <= 2 * globals_live(globals, kept) as u64
+}
+
+/// Whether the globals file at `path` is the PDB `key`'s.
+pub fn globals_are(path: &Path, key: PdbKey) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 28];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok_and(|()| head == side_header(GLOBALS_MAGIC, key))
 }
 
 /// The modules' globals kept for the PDB `key`, read where they lie.
@@ -1178,6 +1222,19 @@ mod tests {
             drop(kept);
             assert!(std::fs::metadata(&path).unwrap().len() <= 2 * whole + 28);
         }
+        assert!(globals_are(&path, key(7)));
+        // (Written whole, an unchanged module's records not at hand: no
+        // file, of no PDB, rather than one without them.)
+        save_globals(
+            &path,
+            key(8),
+            &[g("a", b"new", false), g("b", &[], true)],
+            Some(key(1)),
+            None,
+        )
+        .unwrap();
+        assert!(!path.exists());
+        assert!(!globals_are(&path, key(8)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -157,6 +157,42 @@ relink:
 The PDB's GUID and age: the age increments on each relink, as link.exe's
 does, and the image's debug directory is updated to match.
 
+### Garbage collection, not a full link
+
+link.exe's incremental PDBs only grow: replaced module streams, types
+nothing refers to, and dead symbol records (the fuzzer found moved
+functions' old publics still in the symbol record stream). In time the
+PDB reaches a limit (its size, its block count, its 16-bit stream
+numbers), and link.exe falls back to a full link. We collect the PDB's
+garbage instead, and keep the image's relink incremental. Options, to be
+chosen by measurement:
+
+- **Never let rewritten streams grow the file.** A stream rewritten into
+  new blocks frees its old ones in the free block map, and later writes
+  reuse them. Growth is then only what is really new: types, ids,
+  strings.
+- **Compact what's append-only when the garbage passes a threshold** (a
+  share of the file, or a margin to a limit), during the relink:
+  - types and ids: unreferenced records dropped, the rest renumbered, and
+    every stream that holds a type index (modules' symbols, globals) has
+    those indices remapped. That is most of a full PDB write, but not a
+    relink of the image, and our PDB writer is the fast part of a full
+    link;
+  - the symbol record stream: only live records kept (the hashes'
+    targets);
+  - `/names`: strings nothing refers to dropped, offsets remapped.
+- **Or keep type indices stable:** a dead type's record is replaced by a
+  small placeholder of its own size class. Nothing is renumbered, so
+  nothing else is rewritten. It saves bytes but not indices, so a full
+  compaction is still needed eventually.
+- **When:** in the relink that crosses the threshold (its cost is paid
+  then, visibly), or spread over relinks (one stream class each time). Not
+  in a process that stays behind after the link: the debugger may have
+  the PDB open, and nothing should linger.
+- **Measured by the fuzzer:** the PDB's size, and its garbage, after each
+  step, with each option. A long sequence of edits must never hit a limit,
+  and must stay within a bounded factor of a full link's PDB.
+
 ## With turbonop-lib
 
 turbonop-lib's `compact` libraries fold duplicate COMDATs into synthesized

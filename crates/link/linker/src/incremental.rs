@@ -1423,7 +1423,14 @@ pub fn publics_hash(publics: &[turbonop_pdb_write::gsi::Public]) -> Id {
 
 /// Writes the GSI state of the PDB `key` to `path`.
 pub fn save_gsi(path: &Path, key: PdbKey, g: &GsiState) -> std::io::Result<()> {
-    let mut out = side_header(GSI_MAGIC, key).to_vec();
+    let size = 64
+        + g.modules
+            .iter()
+            .map(|(k, m)| 16 + k.len() + 8 * m.own.len() + 16 * m.shared.len())
+            .sum::<usize>()
+        + 28 * g.shared.len();
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(&side_header(GSI_MAGIC, key));
     let u32s = |out: &mut Vec<u8>, v: &[u32]| {
         for x in v {
             out.extend_from_slice(&x.to_le_bytes());
@@ -1448,9 +1455,8 @@ pub fn save_gsi(path: &Path, key: PdbKey, g: &GsiState) -> std::io::Result<()> {
         }
     }
     u32s(&mut out, &[crate::n32(g.shared.len())]);
-    let mut shared: Vec<(&Id, &SharedRecord)> = g.shared.iter().collect();
-    shared.sort_unstable_by_key(|s| *s.0);
-    for (h, r) in shared {
+    // (In the map's order: read back into a map, it needs none.)
+    for (h, r) in &g.shared {
         out.extend_from_slice(&h.to_le_bytes());
         u32s(&mut out, &[r.offset, r.len, r.count]);
     }

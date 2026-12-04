@@ -973,6 +973,7 @@ pub fn build(
         .filter(|_| last_globals.is_some())
         .and_then(|k| crate::incremental::load_gsi(&pdb_path.with_extension("gsi"), k))
         .filter(crate::incremental::GsiState::worth_updating);
+    lap("the last GSI's state read");
     let built: Vec<Option<Built>> = turbonop_par::map_balanced(&files, 1, |&f| {
         let m = module_of[f]?;
         // (A module the same as the last link's: its stream kept, its
@@ -1656,7 +1657,9 @@ pub fn build(
     let publics_hash = incremental.then(|| crate::incremental::publics_hash(&publics));
     let (gsi_update, gsi_state, publics, globals) = match (last_gsi, &last_pdb) {
         (Some(st), Some(old)) => {
+            lap("publics");
             let (u, st) = update_gsi(st, publics, &globals, &gsi_modules, old)?;
+            lap("the GSI updated");
             (Some(u), Some(st), Vec::new(), Vec::new())
         }
         _ => (None, None, publics, globals),

@@ -19,7 +19,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK001";
+const MAGIC: &[u8; 8] = b"TNILK002";
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,11 +30,22 @@ pub struct Place {
     pub room: u32,
 }
 
+/// An output section in the last link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SectionState {
+    pub name: Vec<u8>,
+    pub characteristics: u32,
+    pub rva: u32,
+    pub virtual_size: u32,
+    pub file_offset: u32,
+    pub raw_size: u32,
+}
+
 /// What the last incremental link left.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
-    /// The output sections: name, characteristics, RVA, virtual size.
-    pub sections: Vec<(Vec<u8>, u32, u32, u32)>,
+    /// The output sections.
+    pub sections: Vec<SectionState>,
     /// Each contribution's place, by identity.
     pub places: Map<String, Place>,
     /// Each stub's number, by its global's name; and how many stubs there
@@ -135,10 +146,10 @@ fn kind_name(k: ChunkKind) -> String {
 pub fn state(r: &Resolved, l: &Layout, ids: &[String]) -> State {
     let mut places = Map::default();
     for (c, chunk) in l.chunks.iter().enumerate() {
-        let id = &ids[c];
-        if id.is_empty() {
+        // (Those made after the identities, `.reloc`'s, have none.)
+        let Some(id) = ids.get(c).filter(|id| !id.is_empty()) else {
             continue;
-        }
+        };
         places.insert(
             id.clone(),
             Place {
@@ -162,7 +173,14 @@ pub fn state(r: &Resolved, l: &Layout, ids: &[String]) -> State {
         sections: l
             .sections
             .iter()
-            .map(|s| (s.name.clone(), s.characteristics, s.rva, s.virtual_size))
+            .map(|s| SectionState {
+                name: s.name.clone(),
+                characteristics: s.characteristics,
+                rva: s.rva,
+                virtual_size: s.virtual_size,
+                file_offset: s.file_offset,
+                raw_size: s.raw_size,
+            })
             .collect(),
         places,
         stubs,
@@ -205,11 +223,16 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[String], last: &State) -> Plan {
         .iter()
         .map(|s| (&s.name[..], s.characteristics))
         .collect();
-    let last_sections: Vec<(&[u8], u32)> = last.sections.iter().map(|s| (&s.0[..], s.1)).collect();
-    // (`.reloc`, rebuilt each link, aside.)
+    let last_sections: Vec<(&[u8], u32)> = last
+        .sections
+        .iter()
+        .map(|s| (&s.name[..], s.characteristics))
+        .collect();
+    // (`.reloc`, rebuilt each link, and the overflow sections, which a
+    // relink adds, aside.)
     let without_reloc = |v: &[(&[u8], u32)]| -> Vec<(Vec<u8>, u32)> {
         v.iter()
-            .filter(|s| s.0 != b".reloc")
+            .filter(|s| s.0 != b".reloc" && !s.0.starts_with(b".ov"))
             .map(|s| (s.0.to_vec(), s.1))
             .collect()
     };
@@ -232,8 +255,8 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[String], last: &State) -> Plan {
         .iter()
         .map(|&c| u64::from(l.chunks[c as usize].size))
         .sum();
-    if let Some(was) = last.sections.iter().find(|s| s.0 == b".pdata")
-        && pdata_size > u64::from(crate::layout::align_up(was.3, l.section_align))
+    if let Some(was) = last.sections.iter().find(|s| s.name == b".pdata")
+        && pdata_size > u64::from(crate::layout::align_up(was.virtual_size, l.section_align))
     {
         fall_back(
             ".pdata ran out of room".to_owned(),
@@ -293,6 +316,94 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[String], last: &State) -> Plan {
     p
 }
 
+/// A relink's pins (see [`Layout::pin`]) from the last link's state, and
+/// the stubs numbered as the last link numbered them (a new global's
+/// next): when [`plan`] says it can be pinned.
+fn pins(r: &Resolved, l: &mut Layout, ids: &[String], last: &State) -> crate::layout::Pins {
+    let mut at = Map::default();
+    for (c, chunk) in l.chunks.iter_mut().enumerate() {
+        let Some(was) = last.places.get(&ids[c]) else {
+            continue;
+        };
+        let roomy = l.slack.contains_key(&crate::n32(c));
+        if chunk.kind == ChunkKind::Stubs {
+            // (The stubs where they were, as many as there was room for.)
+            chunk.size = 5 * last.stub_room;
+            at.insert(crate::n32(c), was.rva);
+        } else if chunk.size == was.size || (roomy && chunk.size <= was.size + was.room) {
+            at.insert(crate::n32(c), was.rva);
+            // (Its room: what's left of the last link's.)
+            if roomy {
+                l.slack
+                    .insert(crate::n32(c), was.size + was.room - chunk.size);
+            }
+        }
+    }
+    let mut next = last.stubs.values().max().map_or(0, |&n| n + 1);
+    let mut globals: Vec<u32> = l.stubs.keys().copied().collect();
+    globals.sort_unstable();
+    for g in globals {
+        let n = match last.stubs.get(r.globals[g as usize].name) {
+            Some(&n) => n,
+            None => {
+                next += 1;
+                next - 1
+            }
+        };
+        l.stubs.insert(g, n);
+    }
+    crate::layout::Pins {
+        at,
+        sections: last
+            .sections
+            .iter()
+            .filter(|s| s.name != b".reloc")
+            .map(|s| (s.name.clone(), s.characteristics, s.rva, s.virtual_size))
+            .collect(),
+    }
+}
+
+/// An incremental link's first step, once laid out: the chunks'
+/// identities (for the state it leaves: see [`state`]), and, if the last
+/// link left its state, what a relink pinned to it does: if it can,
+/// pinned (see [`Layout::pin`]). Says what it did.
+pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> (Vec<String>, Option<String>) {
+    let ids = identities(r, l);
+    let Some(last) = load(ilk) else {
+        return (ids, None);
+    };
+    let mut p = plan(r, l, &ids, &last);
+    // (The stubs need numbers within their room: checked by the plan.)
+    let pinned = if p.fall_back.is_empty() {
+        let saved = (l.chunks.clone(), l.slack.clone(), l.stubs.clone());
+        let pins = pins(r, l, &ids, &last);
+        match l.pin(pins) {
+            Ok(()) => true,
+            Err(why) => {
+                (l.chunks, l.slack, l.stubs) = saved;
+                p.fall_back.push(why);
+                false
+            }
+        }
+    } else {
+        false
+    };
+    let message = format!(
+        "turbonop-link: incremental: {} the same, {} in their room, {} overflowed, {} added, {} removed{}",
+        p.same,
+        p.in_room,
+        p.overflowed,
+        p.added,
+        p.removed,
+        if pinned {
+            "; pinned".to_owned()
+        } else {
+            format!("; a relink would link in full: {}", p.fall_back.join(" & "))
+        }
+    );
+    (ids, Some(message))
+}
+
 /// Writes `s` to `path`.
 pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
     let mut out = Vec::with_capacity(64 + 64 * s.places.len());
@@ -307,9 +418,18 @@ pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
         out.extend_from_slice(b);
     };
     u32s(&mut out, &[crate::n32(s.sections.len())]);
-    for (name, chars, rva, size) in &s.sections {
-        bytes(&mut out, name);
-        u32s(&mut out, &[*chars, *rva, *size]);
+    for x in &s.sections {
+        bytes(&mut out, &x.name);
+        u32s(
+            &mut out,
+            &[
+                x.characteristics,
+                x.rva,
+                x.virtual_size,
+                x.file_offset,
+                x.raw_size,
+            ],
+        );
     }
     // (In a stable order: the same state, the same bytes.)
     let mut places: Vec<(&String, &Place)> = s.places.iter().collect();
@@ -339,7 +459,14 @@ pub fn load(path: &Path) -> Option<State> {
     let mut s = State::default();
     for _ in 0..r.u32()? {
         let name = r.bytes()?.to_vec();
-        s.sections.push((name, r.u32()?, r.u32()?, r.u32()?));
+        s.sections.push(SectionState {
+            name,
+            characteristics: r.u32()?,
+            rva: r.u32()?,
+            virtual_size: r.u32()?,
+            file_offset: r.u32()?,
+            raw_size: r.u32()?,
+        });
     }
     for _ in 0..r.u32()? {
         let id = String::from_utf8(r.bytes()?.to_vec()).ok()?;
@@ -385,7 +512,14 @@ mod tests {
     #[test]
     fn a_state_reads_back_as_written() {
         let mut s = State {
-            sections: vec![(b".text".to_vec(), 0x6000_0020, 0x1000, 0x2345)],
+            sections: vec![SectionState {
+                name: b".text".to_vec(),
+                characteristics: 0x6000_0020,
+                rva: 0x1000,
+                virtual_size: 0x2345,
+                file_offset: 0x400,
+                raw_size: 0x2400,
+            }],
             stub_room: 12,
             ..State::default()
         };

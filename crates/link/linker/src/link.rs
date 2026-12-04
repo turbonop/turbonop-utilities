@@ -228,6 +228,7 @@ pub fn link(mut config: Config) -> Outcome {
     };
     let debug = resolved.config.debug != crate::config::Debug::None;
     let pdb_path = crate::pdb::pdb_path(&resolved, &path);
+    let mut incremental_ids: Option<Vec<String>> = None;
     // The PDB's types begun at once, while the image is laid out (they
     // need only the inputs); then the image and the PDB, at once.
     let (layout, (bytes, problems), pdb) = std::thread::scope(|scope| {
@@ -235,6 +236,15 @@ pub fn link(mut config: Config) -> Outcome {
         let mut layout = layout::layout(&resolved, &roots, export_table, resources, &order);
         if debug {
             layout.set_codeview_name(crate::pdb::image_pdb_name(&resolved, &pdb_path));
+        }
+        // (The incremental layout: pinned to the last link's, if it can be.)
+        if resolved.config.turbonop.incremental {
+            let (ids, message) =
+                crate::incremental::prepare(&resolved, &mut layout, &path.with_extension("ilk"));
+            if let Some(m) = message {
+                crate::tell(&m);
+            }
+            incremental_ids = Some(ids);
         }
         lap("layout", &mut out);
         let sites = Image::new(&resolved, &layout).base_relocation_sites();
@@ -263,28 +273,10 @@ pub fn link(mut config: Config) -> Outcome {
     let mut bytes = bytes;
     let image = Image::new(&resolved, &layout);
     lap("write (and PDB)", &mut out);
-    // The incremental layout's state, for the next link (and what a relink
-    // pinned to the last one would have done: see `incremental::plan`).
-    if resolved.config.turbonop.incremental {
+    // The incremental layout's state, for the next link.
+    if let Some(ids) = &incremental_ids {
         let ilk = path.with_extension("ilk");
-        let ids = crate::incremental::identities(&resolved, &layout);
-        if let Some(last) = crate::incremental::load(&ilk) {
-            let p = crate::incremental::plan(&resolved, &layout, &ids, &last);
-            crate::tell(&format!(
-                "turbonop-link: incremental: {} the same, {} in their room, {} overflowed, {} added, {} removed{}",
-                p.same,
-                p.in_room,
-                p.overflowed,
-                p.added,
-                p.removed,
-                if p.fall_back.is_empty() {
-                    String::new()
-                } else {
-                    format!("; a relink would link in full: {}", p.fall_back.join(" & "))
-                }
-            ));
-        }
-        let state = crate::incremental::state(&resolved, &layout, &ids);
+        let state = crate::incremental::state(&resolved, &layout, ids);
         if let Err(e) = crate::incremental::save(&ilk, &state) {
             crate::tell(&format!("turbonop-link: {}: {e}", ilk.display()));
         }

@@ -245,6 +245,8 @@ pub struct Layout {
     /// headers (a relink's overflow sections, appended without moving
     /// anything): how many.
     pub header_room: u32,
+    /// A relink's pins (see [`Layout::pin`]), if it is one.
+    pub pins: Option<Pins>,
     /// The chunks that padding goes before: code with a function symbol
     /// in it (COMDAT or not; not an assembler's, whose symbols have no
     /// type) and import thunks.
@@ -1956,6 +1958,7 @@ pub fn layout(
         // (link.exe's default: 6 bytes on x64, 5 on x86.)
         slack: Map::default(),
         header_room: 0,
+        pins: None,
         function_pad: config.function_pad_min.map_or(0, |n| match n {
             0 if optional == 240 => 6,
             0 => 5,
@@ -2018,6 +2021,31 @@ pub fn layout(
     l.size_headers(header_sections);
     l.assign_addresses();
     l
+}
+
+/// A relink's pins: where the last link put what this one keeps in place
+/// (see [`Layout::pin`]).
+#[derive(Clone, Debug, Default)]
+pub struct Pins {
+    /// Each pinned chunk's RVA.
+    pub at: Map<u32, u32>,
+    /// The last link's sections (but `.reloc`), in order: name,
+    /// characteristics, RVA, virtual size.
+    pub sections: Vec<(Vec<u8>, u32, u32, u32)>,
+}
+
+/// An overflow section's name, by its characteristics: where a relink puts
+/// what no longer fits its place.
+fn overflow_name(chars: u32) -> &'static [u8] {
+    if chars & scn::MEM_EXECUTE != 0 {
+        b".ovtext"
+    } else if chars & scn::CNT_UNINITIALIZED_DATA != 0 {
+        b".ovbss"
+    } else if chars & scn::MEM_WRITE != 0 {
+        b".ovdata"
+    } else {
+        b".ovrdata"
+    }
 }
 
 /// The incremental layout's room after a contribution, by default: as
@@ -2091,8 +2119,151 @@ impl Layout {
         self.headers_size = align_up(headers, self.file_align);
     }
 
+    /// Pins a relink's layout to the last link's (`pins`): each output
+    /// section where it was, each pinned chunk where it was; the sections
+    /// the last link added for what overflowed, again; `.pdata` packed in
+    /// its section again (it is sorted whole); and what isn't pinned (a
+    /// contribution new, or grown past its room) moved to overflow sections
+    /// appended after them, by kind. Lays the image out again. An error
+    /// (and nothing changed) if a chunk that can't move isn't pinned.
+    pub fn pin(&mut self, pins: Pins) -> Result<(), String> {
+        // The last link's sections, in order, matched by name (base, then
+        // overflow): each section's chunks that stay, and what moves.
+        let in_section = |rva: u32| {
+            pins.sections
+                .iter()
+                .position(|s| rva >= s.2 && rva < s.2.saturating_add(s.3.max(1)))
+        };
+        let mut kept: Vec<Vec<u32>> = vec![Vec::new(); pins.sections.len()];
+        let mut moved: Vec<(u32, u32)> = Vec::new();
+        for s in &self.sections {
+            let pdata = s.name == b".pdata";
+            let Some(home) = pins.sections.iter().position(|p| p.0 == s.name) else {
+                return Err(format!("{} is new", String::from_utf8_lossy(&s.name)));
+            };
+            for &c in &s.chunks {
+                match pins.at.get(&c) {
+                    _ if pdata => kept[home].push(c),
+                    Some(&rva) => match in_section(rva) {
+                        Some(i) => kept[i].push(c),
+                        None => return Err(format!("chunk {c} pinned outside every section")),
+                    },
+                    None if self.slack.contains_key(&c) => moved.push((c, s.characteristics)),
+                    None => {
+                        return Err(format!(
+                            "a chunk of {} can't move",
+                            String::from_utf8_lossy(&s.name)
+                        ));
+                    }
+                }
+            }
+        }
+        // The sections: the last link's (base and overflow), then new
+        // overflow sections, one per kind, in the order first needed.
+        let old = std::mem::take(&mut self.sections);
+        let mut sections: Vec<OutputSection> = pins
+            .sections
+            .iter()
+            .zip(kept)
+            .map(|((name, chars, ..), chunks)| {
+                let base = old.iter().find(|s| &s.name == name);
+                OutputSection {
+                    name: name.clone(),
+                    characteristics: base.map_or(*chars, |b| b.characteristics),
+                    chunks,
+                    rva: 0,
+                    virtual_size: 0,
+                    raw_size: 0,
+                    file_offset: 0,
+                    groups: base.map_or_else(Vec::new, |b| b.groups.clone()),
+                }
+            })
+            .collect();
+        // (Within a section, the chunks by address: the pinned ones'.)
+        for s in &mut sections {
+            if s.name != b".pdata" {
+                s.chunks
+                    .sort_by_key(|c| pins.at.get(c).copied().unwrap_or(u32::MAX));
+            }
+        }
+        let first_new = sections.len();
+        for (c, chars) in moved {
+            let name = overflow_name(chars);
+            match sections[first_new..].iter_mut().find(|s| s.name == name) {
+                Some(s) => s.chunks.push(c),
+                None => sections.push(OutputSection {
+                    name: name.to_vec(),
+                    characteristics: chars,
+                    chunks: vec![c],
+                    rva: 0,
+                    virtual_size: 0,
+                    raw_size: 0,
+                    file_offset: 0,
+                    groups: Vec::new(),
+                }),
+            }
+        }
+        self.sections = sections;
+        self.pins = Some(pins);
+        self.assign_addresses();
+        Ok(())
+    }
+
+    /// [`Layout::assign_addresses`], pinned (see [`Layout::pin`]): the
+    /// last link's sections where they were, their pinned chunks where they
+    /// were, `.pdata` packed; the rest after them, as a full link places
+    /// them. File offsets follow one another.
+    fn assign_pinned(&mut self) {
+        let Some(pins) = self.pins.take() else {
+            return;
+        };
+        let mut rva = align_up(self.headers_size, self.section_align);
+        let mut file = self.headers_size;
+        for (i, s) in self.sections.iter_mut().enumerate() {
+            let last = pins.sections.get(i).filter(|p| p.0 == s.name);
+            s.rva = last.map_or(rva, |p| p.2);
+            s.file_offset = file;
+            let mut at = 0u32;
+            // (A pinned section keeps its size, but `.pdata`, packed, whose
+            // size its data directory gives: no zero entries.)
+            let mut end = last.filter(|_| s.name != b".pdata").map_or(0, |p| p.3);
+            let mut init_end = 0u32;
+            for &c in &s.chunks {
+                let chunk = &mut self.chunks[c as usize];
+                let room = self.slack.get(&c).copied().unwrap_or(0);
+                match pins.at.get(&c) {
+                    Some(&pinned) if s.name != b".pdata" => chunk.rva = pinned,
+                    _ => {
+                        at = align_up(at, chunk.align);
+                        chunk.rva = s.rva + at;
+                        at += chunk.size + room;
+                    }
+                }
+                let to = chunk.rva - s.rva + chunk.size + room;
+                end = end.max(to);
+                if !chunk.uninitialized {
+                    init_end = init_end.max(to);
+                }
+            }
+            s.virtual_size = end.max(at);
+            s.raw_size = align_up(init_end, self.file_align);
+            if s.raw_size == 0 {
+                s.file_offset = 0;
+            }
+            file += s.raw_size;
+            rva = align_up(s.rva + s.virtual_size.max(1), self.section_align);
+        }
+        self.image_size = rva;
+        self.file_size = file;
+        self.pins = Some(pins);
+    }
+
     /// Gives every section and chunk its address and file offset.
     pub fn assign_addresses(&mut self) {
+        if self.pins.is_some() {
+            self.assign_pinned();
+            return;
+        }
         let mut rva = align_up(self.headers_size, self.section_align);
         let mut file = self.headers_size;
         for s in &mut self.sections {

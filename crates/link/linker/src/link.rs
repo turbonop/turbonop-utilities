@@ -251,12 +251,12 @@ pub fn link(mut config: Config) -> Outcome {
         }
         // (The incremental layout: pinned to the last link's, if it can be.)
         if resolved.config.turbonop.incremental {
-            let (ids, message) =
+            let prepared =
                 crate::incremental::prepare(&resolved, &mut layout, &path.with_extension("ilk"));
-            if let Some(m) = message {
-                crate::tell(&m);
+            if let Some(m) = &prepared.message {
+                crate::tell(m);
             }
-            incremental_ids = Some(ids);
+            incremental_ids = Some(prepared.ids);
         }
         lap("layout", &mut out);
         let sites = Image::new(&resolved, &layout).base_relocation_sites();

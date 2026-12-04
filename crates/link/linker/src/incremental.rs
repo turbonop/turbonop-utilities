@@ -390,6 +390,9 @@ pub struct Plan {
     /// Why it couldn't be pinned (a full link), if it can't: each kind of
     /// reason once (its first instance).
     pub fall_back: Vec<String>,
+    /// By file: whether every one of its contributions is where it was,
+    /// the same size.
+    pub in_place: Vec<bool>,
 }
 
 /// What a relink of `l` (`ids`: see [`identities`]) pinned to `last` would
@@ -488,6 +491,14 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         }
     });
     let mut matched = 0u32;
+    p.in_place = vec![true; r.files.len()];
+    for (c, o) in outcomes.iter().enumerate() {
+        if let ChunkKind::Input(f, _) = l.chunks[c].kind
+            && !matches!(o, Outcome::Same | Outcome::None | Outcome::Matched)
+        {
+            p.in_place[f as usize] = false;
+        }
+    }
     for (c, o) in outcomes.into_iter().enumerate() {
         match o {
             Outcome::None => {}
@@ -592,7 +603,17 @@ fn pins(
 /// identities (for the state it leaves: see [`state`]), and, if the last
 /// link left its state, what a relink pinned to it does: if it can,
 /// pinned (see [`Layout::pin`]). Says what it did.
-pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> (Vec<Id>, Option<String>) {
+/// What [`prepare`] found: the chunks' identities; what it says; and, by
+/// file, whether its module is the same as the last link's (the object's
+/// contents the same, its contributions where they were, the relink
+/// pinned): its stream can be copied.
+pub struct Prepared {
+    pub ids: Vec<Id>,
+    pub message: Option<String>,
+    pub unchanged: Vec<bool>,
+}
+
+pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
     // (/TIME+'s breakdown.)
     let mut lap = std::time::Instant::now();
     let mut note = |what: &str| {
@@ -607,7 +628,11 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> (Vec<Id>, Option<Str
     let ids = identities(r, l);
     note("identities");
     let Some(last) = load(ilk) else {
-        return (ids, None);
+        return Prepared {
+            unchanged: vec![false; r.files.len()],
+            ids,
+            message: None,
+        };
     };
     note("state read");
     let found = last.places.find(&ids);
@@ -633,6 +658,25 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> (Vec<Id>, Option<Str
         false
     };
     let (types_same, types_changed, types_new) = types_compared(r, &last);
+    // The modules the same as the last link's.
+    let mut unchanged = vec![false; r.files.len()];
+    if pinned {
+        let now = object_contents(r);
+        for (f, file) in r.files.iter().enumerate() {
+            if !p.in_place.get(f).copied().unwrap_or(false) {
+                continue;
+            }
+            let name = stable_id(&[file.name.as_bytes()]);
+            let (Ok(a), Ok(b)) = (
+                now.binary_search_by_key(&name, |o| o.0),
+                last.objects.binary_search_by_key(&name, |o| o.0),
+            ) else {
+                continue;
+            };
+            unchanged[f] = now[a].1 == last.objects[b].1;
+        }
+    }
+    let copied = unchanged.iter().filter(|&&u| u).count();
     let message = format!(
         "turbonop-link: incremental: {} the same, {} in their room, {} overflowed, {} added, {} removed{}
 turbonop-link: incremental types: {types_same} objects the same, {types_changed} changed, {types_new} new",
@@ -642,12 +686,16 @@ turbonop-link: incremental types: {types_same} objects the same, {types_changed}
         p.added,
         p.removed,
         if pinned {
-            "; pinned".to_owned()
+            format!("; pinned, {copied} modules the same")
         } else {
             format!("; a relink would link in full: {}", p.fall_back.join(" & "))
         }
     );
-    (ids, Some(message))
+    Prepared {
+        ids,
+        message: Some(message),
+        unchanged,
+    }
 }
 
 /// The record hashes file's first bytes (and its format's version).

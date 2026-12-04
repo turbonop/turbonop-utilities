@@ -310,6 +310,9 @@ pub struct Built {
     pub globals: Vec<u8>,
     /// The publics' header, hash table, and address map.
     pub publics: Vec<u8>,
+    /// Each global record's offset in the symbol record stream, in the
+    /// order of the buffers given and their records (a copy's: its first's).
+    pub offsets: Vec<u32>,
 }
 
 /// The whole records in `buffer`, one after another (each its length
@@ -398,19 +401,26 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
             }
             parts
         });
-    let copies: Vec<Vec<usize>> = turbonop_par::map_range(DEDUP_SHARDS, 1, |k| {
-        let mut seen = turbonop_hash::Set::default();
+    // (Each copy, and the first of its record.)
+    let copies: Vec<Vec<(usize, usize)>> = turbonop_par::map_range(DEDUP_SHARDS, 1, |k| {
+        let mut seen: turbonop_hash::Map<&[u8], usize> = turbonop_hash::Map::default();
         let mut copies = Vec::new();
         for i in stretches.iter().flat_map(|parts| &parts[k]) {
             let i = *i as usize;
-            if !seen.insert(globals[i]) {
-                copies.push(i);
+            match seen.entry(globals[i]) {
+                std::collections::hash_map::Entry::Occupied(first) => {
+                    copies.push((i, *first.get()));
+                }
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(i);
+                }
             }
         }
         copies
     });
+    let copies: Vec<(usize, usize)> = copies.concat();
     let mut keep = vec![true; globals.len()];
-    for i in copies.into_iter().flatten() {
+    for &(i, _) in &copies {
         keep[i] = false;
     }
     let kept: Vec<&[u8]> = globals
@@ -421,10 +431,19 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
         .collect();
     lap("globals' copies");
     let mut glob_offsets = Vec::with_capacity(kept.len());
+    // (Every record's offset: a copy's, its first's.)
+    let mut offsets = vec![0u32; globals.len()];
     let mut at = records.len();
-    for g in &kept {
-        glob_offsets.push(u32::try_from(at).expect("under 4 GB"));
-        at += g.len();
+    for (i, g) in globals.iter().enumerate() {
+        if keep[i] {
+            let o = u32::try_from(at).expect("under 4 GB");
+            glob_offsets.push(o);
+            offsets[i] = o;
+            at += g.len();
+        }
+    }
+    for &(i, first) in &copies {
+        offsets[i] = offsets[first];
     }
     let glob_names: Vec<&[u8]> = turbonop_par::map(&kept, 4096, |r| record_name(r));
     let pub_names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
@@ -444,5 +463,6 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
             .collect(),
         globals: globals_table,
         publics: out,
+        offsets,
     }
 }

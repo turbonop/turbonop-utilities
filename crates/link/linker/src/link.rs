@@ -351,6 +351,7 @@ pub fn link(mut config: Config) -> Outcome {
                 module_globals,
                 last,
                 kept_globals,
+                gsi,
             }) => {
                 for w in warnings {
                     out.diagnostics.push(LinkError {
@@ -433,6 +434,12 @@ pub fn link(mut config: Config) -> Outcome {
                             last.map(|(k, _)| k),
                             kept_globals,
                         )
+                    })
+                    .and_then(|()| match &gsi {
+                        Some(g) => {
+                            crate::incremental::save_gsi(&pdb_path.with_extension("gsi"), key, g)
+                        }
+                        None => Ok(()),
                     });
                     if let Err(e) = saved {
                         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));

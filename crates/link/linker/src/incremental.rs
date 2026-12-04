@@ -196,7 +196,7 @@ pub type Id = u128;
 /// A stable hash of `parts` (the same in every process, unlike
 /// `turbonop_hash`'s, which is seeded for each): two lanes of
 /// multiply-and-rotate over each part's length and bytes.
-fn stable_id(parts: &[&[u8]]) -> Id {
+pub fn stable_id(parts: &[&[u8]]) -> Id {
     const K: [u64; 2] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F];
     let mut h = [0x243F_6A88_85A3_08D3u64, 0x1319_8A2E_0370_7344u64];
     let mut mix = |w: u64| {
@@ -1357,6 +1357,149 @@ pub fn encode(s: &State) -> Vec<u8> {
     out
 }
 
+/// The GSI side file's first bytes (and its format's version).
+const GSI_MAGIC: &[u8; 8] = b"TNGSI001";
+
+/// Where the last PDB's global and public records are in its symbol
+/// record stream, so that a relink updates its tables rather than making
+/// them afresh (`<pdb>.gsi`, keyed by the PDB's GUID and age).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GsiState {
+    /// The symbol record stream's length.
+    pub records_len: u32,
+    /// How many of its bytes are records a table refers to (the rest dead:
+    /// replaced records').
+    pub live: u64,
+    /// The publics' hash (see [`publics_hash`]), and their records' bytes.
+    pub publics: Id,
+    pub publics_bytes: u32,
+    /// Each module's records, by its key (name, NUL, object name).
+    pub modules: Map<Vec<u8>, ModuleGsi>,
+    /// The records kept once (see `turbonop_pdb_write::gsi::deduplicated`),
+    /// by their bytes' hash: where, how long, and how many modules have one.
+    pub shared: Map<Id, SharedRecord>,
+}
+
+/// A module's global records (see [`GsiState`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleGsi {
+    /// Its number (its references' module is it plus one).
+    pub index: u16,
+    /// Its records of its own: each one's offset and length.
+    pub own: Vec<(u32, u32)>,
+    /// Its records kept once, by their bytes' hash.
+    pub shared: Vec<Id>,
+}
+
+/// A record kept once (see [`GsiState::shared`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SharedRecord {
+    pub offset: u32,
+    pub len: u32,
+    pub count: u32,
+}
+
+impl GsiState {
+    /// Whether its dead bytes are no more than its live ones (else its
+    /// tables are better made afresh: the garbage collected).
+    pub fn worth_updating(&self) -> bool {
+        u64::from(self.records_len).saturating_sub(self.live) <= self.live
+    }
+}
+
+/// The hash of `publics` (each one's name, flags, section and offset, in
+/// order).
+pub fn publics_hash(publics: &[turbonop_pdb_write::gsi::Public]) -> Id {
+    let mut bytes = Vec::with_capacity(publics.iter().map(|p| p.name.len() + 12).sum());
+    for p in publics {
+        bytes.extend_from_slice(&crate::n32(p.name.len()).to_le_bytes());
+        bytes.extend_from_slice(&p.name);
+        bytes.extend_from_slice(&p.flags.to_le_bytes());
+        bytes.extend_from_slice(&p.segment.to_le_bytes());
+        bytes.extend_from_slice(&p.offset.to_le_bytes());
+    }
+    stable_id(&[&bytes])
+}
+
+/// Writes the GSI state of the PDB `key` to `path`.
+pub fn save_gsi(path: &Path, key: PdbKey, g: &GsiState) -> std::io::Result<()> {
+    let mut out = side_header(GSI_MAGIC, key).to_vec();
+    let u32s = |out: &mut Vec<u8>, v: &[u32]| {
+        for x in v {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+    };
+    u32s(&mut out, &[g.records_len]);
+    out.extend_from_slice(&g.live.to_le_bytes());
+    out.extend_from_slice(&g.publics.to_le_bytes());
+    u32s(&mut out, &[g.publics_bytes, crate::n32(g.modules.len())]);
+    let mut modules: Vec<(&Vec<u8>, &ModuleGsi)> = g.modules.iter().collect();
+    modules.sort_unstable_by_key(|m| m.0);
+    for (key, m) in modules {
+        u32s(&mut out, &[crate::n32(key.len())]);
+        out.extend_from_slice(key);
+        u32s(&mut out, &[u32::from(m.index), crate::n32(m.own.len())]);
+        for &(o, n) in &m.own {
+            u32s(&mut out, &[o, n]);
+        }
+        u32s(&mut out, &[crate::n32(m.shared.len())]);
+        for h in &m.shared {
+            out.extend_from_slice(&h.to_le_bytes());
+        }
+    }
+    u32s(&mut out, &[crate::n32(g.shared.len())]);
+    let mut shared: Vec<(&Id, &SharedRecord)> = g.shared.iter().collect();
+    shared.sort_unstable_by_key(|s| *s.0);
+    for (h, r) in shared {
+        out.extend_from_slice(&h.to_le_bytes());
+        u32s(&mut out, &[r.offset, r.len, r.count]);
+    }
+    std::fs::write(path, out)
+}
+
+/// The GSI state at `path` of the PDB `key`; `None` if it is another
+/// PDB's (or none, or damaged).
+pub fn load_gsi(path: &Path, key: PdbKey) -> Option<GsiState> {
+    let data = std::fs::read(path).ok()?;
+    let mut r = Reader {
+        data: side_contents(&data, GSI_MAGIC, key)?,
+    };
+    let mut g = GsiState {
+        records_len: r.u32()?,
+        live: r.u64()?,
+        publics: r.u128()?,
+        publics_bytes: r.u32()?,
+        ..GsiState::default()
+    };
+    for _ in 0..r.u32()? {
+        let key = r.bytes()?.to_vec();
+        let index = u16::try_from(r.u32()?).ok()?;
+        let mut m = ModuleGsi {
+            index,
+            ..ModuleGsi::default()
+        };
+        for _ in 0..r.u32()? {
+            m.own.push((r.u32()?, r.u32()?));
+        }
+        for _ in 0..r.u32()? {
+            m.shared.push(r.u128()?);
+        }
+        g.modules.insert(key, m);
+    }
+    for _ in 0..r.u32()? {
+        let h = r.u128()?;
+        g.shared.insert(
+            h,
+            SharedRecord {
+                offset: r.u32()?,
+                len: r.u32()?,
+                count: r.u32()?,
+            },
+        );
+    }
+    r.data.is_empty().then_some(g)
+}
+
 /// Writes `s` to `path`.
 pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
     std::fs::write(path, encode(s))
@@ -1690,6 +1833,41 @@ mod tests {
         assert_ne!(b, a);
         // (Not a file: none.)
         assert_eq!(stamp(&dir, SystemTime::now()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The GSI state reads back as written, only as the PDB's it is.
+    #[test]
+    fn a_gsi_state_reads_back_as_written() {
+        let dir = side_dir("gsi");
+        let path = dir.join("p.gsi");
+        let key = |age| PdbKey { guid: [3; 16], age };
+        let mut g = GsiState {
+            records_len: 1000,
+            live: 900,
+            publics: 77,
+            publics_bytes: 300,
+            ..GsiState::default()
+        };
+        g.modules.insert(
+            b"a.obj a.obj".to_vec(),
+            ModuleGsi {
+                index: 3,
+                own: vec![(300, 20), (320, 24)],
+                shared: vec![5, 6],
+            },
+        );
+        g.shared.insert(
+            5,
+            SharedRecord {
+                offset: 344,
+                len: 16,
+                count: 2,
+            },
+        );
+        save_gsi(&path, key(2), &g).unwrap();
+        assert_eq!(load_gsi(&path, key(2)), Some(g));
+        assert_eq!(load_gsi(&path, key(1)), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

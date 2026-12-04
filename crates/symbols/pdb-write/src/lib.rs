@@ -130,6 +130,21 @@ impl Parts {
 }
 
 impl Written {
+    /// Where each global record is in the symbol record stream, in the
+    /// order of [`Input::globals`]' buffers and their records (a copy of a
+    /// record kept once: the kept one's); and how many bytes the publics'
+    /// records take (first in the stream).
+    pub fn global_offsets(&self) -> (&[u32], u32) {
+        (&self.parts.gsi.offsets, n32(self.parts.gsi.records.len()))
+    }
+
+    /// The global records' buffers ([`Input::globals`]).
+    pub fn globals(&self) -> &[Vec<u8>] {
+        &self.parts.globals
+    }
+}
+
+impl Written {
     /// Gives the PDB another GUID (`/Brepro`'s, from the image), in place of
     /// its content's.
     pub fn set_guid(&mut self, guid: [u8; 16]) {
@@ -262,6 +277,18 @@ pub struct Updated {
     pub len: u64,
     pub guid: [u8; 16],
     pub age: u32,
+    /// Its globals and publics made afresh (no [`Input::gsi_update`]):
+    /// where they landed (see [`GsiLayout`]).
+    pub gsi: Option<GsiLayout>,
+}
+
+/// Where a GSI made afresh put the global records: each one's offset (see
+/// [`Written::global_offsets`]), the publics' records' bytes, and the
+/// globals' buffers.
+pub struct GsiLayout {
+    pub offsets: Vec<u32>,
+    pub publics_bytes: u32,
+    pub globals: Vec<Vec<u8>>,
 }
 
 /// The PDB `input` describes, as an in-place update of the last one (`old`,
@@ -337,11 +364,20 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
         })
         .collect();
     let u = msf::Update::new(old, &streams).map_err(|e| e.to_string())?;
+    let writes = u.writes();
+    let len = u.len();
+    drop(u);
+    let gsi = gsi_update.is_none().then(|| GsiLayout {
+        publics_bytes: n32(parts.gsi.records.len()),
+        offsets: std::mem::take(&mut parts.gsi.offsets),
+        globals: std::mem::take(&mut parts.globals),
+    });
     Ok(Updated {
-        writes: u.writes(),
-        len: u.len(),
+        writes,
+        len,
         guid,
         age,
+        gsi,
     })
 }
 

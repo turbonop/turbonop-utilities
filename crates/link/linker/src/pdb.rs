@@ -551,6 +551,9 @@ pub struct BuiltPdb {
     pub last: Option<(crate::incremental::PdbKey, [u32; 2])>,
     /// The last link's modules' globals (see [`BuiltPdb::module_globals`]).
     pub kept_globals: Option<crate::incremental::KeptGlobals>,
+    /// Where the globals and publics are in the PDB (the incremental
+    /// layout's, for the next link's update).
+    pub gsi: Option<crate::incremental::GsiState>,
 }
 
 /// A PDB's bytes: a whole file, or an in-place update of the last one.
@@ -595,6 +598,7 @@ pub fn build(
     image: &Image<'_>,
     pdb_path: &Path,
     work: TypeWork,
+    read_ahead: Option<(crate::incremental::PdbKey, crate::incremental::GsiState)>,
 ) -> Result<BuiltPdb, String> {
     let TypeWork {
         types,
@@ -905,6 +909,9 @@ pub fn build(
         /// Copied: its globals as the last link kept them (its module's
         /// number now).
         kept_globals: Option<Vec<u8>>,
+        /// Copied, its globals where they are in the last PDB (see
+        /// `last_gsi`): `kept_globals` empty.
+        in_gsi: bool,
     }
     // Typedefs of a tag to its own name (`typedef enum X X`) aren't
     // globals in link.exe's PDBs: the type has the name. (Each module's
@@ -961,6 +968,17 @@ pub fn build(
     });
     let last_globals = last_key
         .and_then(|k| crate::incremental::load_globals(&pdb_path.with_extension("globals"), k));
+    // (The last PDB's globals and publics, where they are in it: if worth
+    // it, updated rather than made afresh.)
+    // (Read ahead while the image was laid out, if it was.)
+    let last_gsi = last_key
+        .filter(|_| last_globals.is_some())
+        .and_then(|k| match read_ahead {
+            Some((key, g)) if key == k => Some(g),
+            _ => crate::incremental::load_gsi(&pdb_path.with_extension("gsi"), k),
+        })
+        .filter(crate::incremental::GsiState::worth_updating);
+    lap("the last GSI's state read");
     let built: Vec<Option<Built>> = turbonop_par::map_balanced(&files, 1, |&f| {
         let m = module_of[f]?;
         // (A module the same as the last link's: its stream kept, its
@@ -972,14 +990,25 @@ pub fn build(
                 .stream()
                 .map(|s| (s, h.sym_byte_size.get(), h.c13_byte_size.get()));
             let (name, obj) = module_key(&r.files[f].name);
+            let key = globals_key(&name, &obj);
+            // (Its globals where they are in the last PDB, with its number
+            // as it was: not needed here.)
+            let in_gsi = last_gsi
+                .as_ref()
+                .and_then(|g| g.modules.get(&key))
+                .is_some_and(|g| g.index == m);
             let kept_globals = old
                 .and(last_globals.as_ref())
-                .and_then(|l| l.get(&globals_key(&name, &obj)))
+                .and_then(|l| l.get(&key))
                 .map(|g| {
+                    if in_gsi {
+                        return Vec::new();
+                    }
                     let mut g = g.to_vec();
                     set_module(&mut g, m);
                     g
                 });
+            let in_gsi = in_gsi && kept_globals.is_some();
             let mut stream = ModuleStream::default();
             let mut checksums = Vec::new();
             for (kind, data) in ms.subsections() {
@@ -1002,6 +1031,7 @@ pub fn build(
                 copied: true,
                 old: old.filter(|_| kept_globals.is_some()),
                 kept_globals,
+                in_gsi,
             });
         }
         let d = debug[f].as_ref()?;
@@ -1050,6 +1080,7 @@ pub fn build(
             copied: false,
             old: None,
             kept_globals: None,
+            in_gsi: false,
         })
     });
 
@@ -1062,6 +1093,7 @@ pub fn build(
     // (By module with a stream: the last PDB's stream, if kept.)
     let mut kept: Vec<Option<u32>> = Vec::new();
     let mut globals: Vec<Vec<u8>> = Vec::new();
+    let mut gsi_modules: Vec<GsiModule> = Vec::new();
     let mut unknown = Vec::new();
     for (f, b) in built.into_iter().enumerate() {
         let Some(m) = module_of[f] else { continue };
@@ -1168,6 +1200,14 @@ pub fn build(
                 unchanged,
             });
         }
+        // (Each module's globals for the GSI: where they are in the last
+        // PDB, or the buffer of them, if any.)
+        let buffer = (!b.stream.globals.is_empty()).then_some(globals.len());
+        gsi_modules.push((
+            globals_key(&info.name, &info.obj),
+            m,
+            (!b.in_gsi).then_some(buffer),
+        ));
         if !b.stream.globals.is_empty() {
             globals.push(std::mem::take(&mut b.stream.globals));
         }
@@ -1444,13 +1484,15 @@ pub fn build(
     lap("names, DLL modules, contributions, linker module");
     // 7. Publics: every external definition in the image, the thunks,
     // and the import address table's entries.
-    let mut publics: Vec<Public> = Vec::new();
     let code_section = |seg: u16| {
         l.sections
             .get(usize::from(seg).wrapping_sub(1))
             .is_some_and(|s| s.characteristics & scn::CNT_CODE != 0)
     };
-    for (f, file) in r.files.iter().enumerate() {
+    // (Each file's, on every core, in the files' order.)
+    let per_file: Vec<Vec<Public>> = turbonop_par::map_balanced(&files, 16, |&f| {
+        let file = &r.files[f];
+        let mut publics = Vec::new();
         match &file.kind {
             FileKind::Object {
                 object,
@@ -1501,7 +1543,9 @@ pub fn build(
                 }
             }
         }
-    }
+        publics
+    });
+    let mut publics: Vec<Public> = per_file.concat();
     // Commons; names that are aliases (`/ALTERNATENAME`, weak externals),
     // at their targets'; absolute symbols, in the section after the last
     // (as link.exe lists them: `__guard_flags`).
@@ -1612,6 +1656,19 @@ pub fn build(
         sections.push((s.characteristics, s.virtual_size));
     }
 
+    // The globals and publics: as changes to the last PDB's, if its GSI
+    // state is at hand; else made afresh (and their state worked out from
+    // where they land, below).
+    let publics_hash = incremental.then(|| crate::incremental::publics_hash(&publics));
+    let (gsi_update, gsi_state, publics, globals) = match (last_gsi, &last_pdb) {
+        (Some(st), Some(old)) => {
+            lap("publics");
+            let (u, st) = update_gsi(st, publics, &globals, &gsi_modules, old)?;
+            lap("the GSI updated");
+            (Some(u), Some(st), Vec::new(), Vec::new())
+        }
+        _ => (None, None, publics, globals),
+    };
     let input = Input {
         machine: r
             .config
@@ -1631,6 +1688,7 @@ pub fn build(
         names,
         ec_names,
         new_fpo,
+        gsi_update,
     };
     lap("publics, headers");
     let written = match &last_pdb {
@@ -1642,6 +1700,26 @@ pub fn build(
     let last = match &written {
         PdbOut::Updated(_) => last_key.map(|k| (k, merged_known)),
         PdbOut::Whole(_) => None,
+    };
+    // (The GSI's state for the next link: the update's, or where a whole
+    // write put the records.)
+    let gsi_state = match (&written, gsi_state, publics_hash) {
+        (_, Some(st), _) => Some(st),
+        (PdbOut::Whole(w), None, Some(h)) => {
+            let (offsets, publics_bytes) = w.global_offsets();
+            Some(gsi_state_of(
+                offsets,
+                publics_bytes,
+                w.globals(),
+                &gsi_modules,
+                h,
+            ))
+        }
+        (PdbOut::Updated(u), None, Some(h)) => u
+            .gsi
+            .as_ref()
+            .map(|g| gsi_state_of(&g.offsets, g.publics_bytes, &g.globals, &gsi_modules, h)),
+        _ => None,
     };
     // (The kept globals given up here, at once with the image's writing,
     // unless the side file is to be written whole, with them.)
@@ -1660,7 +1738,223 @@ pub fn build(
         module_globals,
         last,
         kept_globals,
+        gsi: gsi_state,
     })
+}
+
+/// A module's globals for the GSI: its key, its number, and where its
+/// globals are: `None`, where they are in the last PDB; else the buffer of
+/// the link's globals that holds them, if any.
+type GsiModule = (Vec<u8>, u16, Option<Option<usize>>);
+
+/// The globals and publics as changes to the last PDB's (`old`, whose GSI
+/// state is `st`; see [`turbonop_pdb_write::GsiUpdate`]), and the state
+/// after them. `modules` are this link's (see [`GsiModule`]); `globals`
+/// their buffers.
+fn update_gsi(
+    mut st: crate::incremental::GsiState,
+    publics: Vec<Public>,
+    globals: &[Vec<u8>],
+    modules: &[GsiModule],
+    old: &[u8],
+) -> Result<(turbonop_pdb_write::GsiUpdate, crate::incremental::GsiState), String> {
+    use crate::incremental::{ModuleGsi, SharedRecord};
+    use turbonop_pdb_write::gsi;
+    const GLOBALS: u32 = 8;
+    const RECORDS: u32 = 10;
+    let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;
+    if msf.stream_size(RECORDS) != Some(st.records_len) {
+        return Err("the GSI state isn't the last PDB's".to_owned());
+    }
+    let base = st.records_len;
+    let mut tail: Vec<u8> = Vec::new();
+    // (Where each record added starts in `tail`.)
+    let mut added: Vec<u32> = Vec::new();
+    // The publics: kept if they are the last link's; else made again,
+    // after the last records.
+    let hash = crate::incremental::publics_hash(&publics);
+    let publics_stream = if hash == st.publics {
+        None
+    } else {
+        let (records, stream) = gsi::publics_at(publics, base);
+        st.live = st.live - u64::from(st.publics_bytes) + records.len() as u64;
+        st.publics_bytes = crate::n32(records.len());
+        st.publics = hash;
+        tail.extend_from_slice(&records);
+        Some(stream)
+    };
+    // The changed modules' records first (a record kept once that a
+    // changed module still has stays where it is), then the old ones
+    // dropped.
+    let mut olds: Vec<ModuleGsi> = Vec::new();
+    for (key, m, place) in modules {
+        let Some(buffer) = place else { continue };
+        let mut mine = ModuleGsi {
+            index: *m,
+            ..ModuleGsi::default()
+        };
+        for rec in buffer.iter().flat_map(|&i| gsi::records(&globals[i])) {
+            let at = base + crate::n32(tail.len());
+            let len = crate::n32(rec.len());
+            if gsi::deduplicated(rec) {
+                let h = crate::incremental::stable_id(&[rec]);
+                if let Some(e) = st.shared.get_mut(&h) {
+                    e.count += 1;
+                } else {
+                    st.shared.insert(
+                        h,
+                        SharedRecord {
+                            offset: at,
+                            len,
+                            count: 1,
+                        },
+                    );
+                    tail.extend_from_slice(rec);
+                    added.push(at - base);
+                    st.live += u64::from(len);
+                }
+                mine.shared.push(h);
+            } else {
+                tail.extend_from_slice(rec);
+                added.push(at - base);
+                mine.own.push((at, len));
+                st.live += u64::from(len);
+            }
+        }
+        if let Some(old) = st.modules.insert(key.clone(), mine) {
+            olds.push(old);
+        }
+    }
+    let present: turbonop_hash::Set<&[u8]> = modules.iter().map(|m| m.0.as_slice()).collect();
+    let gone: Vec<Vec<u8>> = st
+        .modules
+        .keys()
+        .filter(|k| !present.contains(k.as_slice()))
+        .cloned()
+        .collect();
+    for k in gone {
+        olds.extend(st.modules.remove(&k));
+    }
+    let mut removed: turbonop_hash::Set<u32> = turbonop_hash::Set::default();
+    for old in olds {
+        for (o, n) in old.own {
+            removed.insert(o);
+            st.live -= u64::from(n);
+        }
+        for h in old.shared {
+            if let Some(e) = st.shared.get_mut(&h) {
+                e.count -= 1;
+                if e.count == 0 {
+                    removed.insert(e.offset);
+                    st.live -= u64::from(e.len);
+                    st.shared.remove(&h);
+                }
+            }
+        }
+    }
+    // The globals' table: the last one's, the records dropped and added.
+    let stream = msf.stream(GLOBALS).map_err(|e| e.to_string())?;
+    let mut buckets =
+        gsi::read_buckets(&stream).ok_or("the last PDB's globals table isn't one this reads")?;
+    drop(stream);
+    let whole = |data: &[u8]| -> usize {
+        data.get(..2)
+            .map_or(0, |l| 2 + usize::from(u16::from_le_bytes([l[0], l[1]])))
+    };
+    let names: Vec<(&[u8], u32)> = added
+        .iter()
+        .map(|&at| {
+            let rec = &tail[at as usize..];
+            (gsi::name_of(&rec[..whole(rec).min(rec.len())]), base + at)
+        })
+        .collect();
+    let name_at = |o: u32| -> Option<Vec<u8>> {
+        if o >= base {
+            let rec = tail.get((o - base) as usize..)?;
+            return Some(gsi::name_of(&rec[..whole(rec).min(rec.len())]).to_vec());
+        }
+        let head = msf.read(RECORDS, u64::from(o), 2).ok()?;
+        let n = whole(&head);
+        let rec = msf.read(RECORDS, u64::from(o), n as u64).ok()?;
+        Some(gsi::name_of(&rec).to_vec())
+    };
+    gsi::update_buckets(&mut buckets, &removed, &names, &name_at);
+    st.records_len = base + crate::n32(tail.len());
+    let globals_stream = gsi::hash_stream(&buckets);
+    Ok((
+        turbonop_pdb_write::GsiUpdate {
+            records: tail,
+            globals: globals_stream,
+            publics: publics_stream,
+        },
+        st,
+    ))
+}
+
+/// The GSI state of globals and publics made afresh: where each module's
+/// globals landed (`offsets`, each record's, in `buffers`' order), after
+/// the publics' records (`publics_bytes` of them; their hash `publics`).
+fn gsi_state_of(
+    offsets: &[u32],
+    publics_bytes: u32,
+    buffers: &[Vec<u8>],
+    modules: &[GsiModule],
+    publics: crate::incremental::Id,
+) -> crate::incremental::GsiState {
+    use crate::incremental::{GsiState, ModuleGsi, SharedRecord};
+    use turbonop_pdb_write::gsi;
+    // (Each buffer's first record's place among the offsets.)
+    let mut first = Vec::with_capacity(buffers.len());
+    let mut n = 0usize;
+    for b in buffers {
+        first.push(n);
+        n += gsi::records(b).count();
+    }
+    let mut st = GsiState {
+        records_len: publics_bytes,
+        live: u64::from(publics_bytes),
+        publics,
+        publics_bytes,
+        ..GsiState::default()
+    };
+    let mut end = publics_bytes;
+    for (key, m, place) in modules {
+        let mut mine = ModuleGsi {
+            index: *m,
+            ..ModuleGsi::default()
+        };
+        if let Some(Some(b)) = place {
+            for (k, rec) in gsi::records(&buffers[*b]).enumerate() {
+                let at = offsets[first[*b] + k];
+                let len = crate::n32(rec.len());
+                end = end.max(at + len);
+                if gsi::deduplicated(rec) {
+                    let h = crate::incremental::stable_id(&[rec]);
+                    st.shared
+                        .entry(h)
+                        .or_insert(SharedRecord {
+                            offset: at,
+                            len,
+                            count: 0,
+                        })
+                        .count += 1;
+                    mine.shared.push(h);
+                } else {
+                    mine.own.push((at, len));
+                }
+            }
+        }
+        st.modules.insert(key.clone(), mine);
+    }
+    st.live += st
+        .modules
+        .values()
+        .flat_map(|m| &m.own)
+        .map(|&(_, n)| u64::from(n))
+        .sum::<u64>()
+        + st.shared.values().map(|r| u64::from(r.len)).sum::<u64>();
+    st.records_len = end;
+    st
 }
 
 #[cfg(test)]

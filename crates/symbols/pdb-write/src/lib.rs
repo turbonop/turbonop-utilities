@@ -51,6 +51,20 @@ pub struct Input {
     pub ec_names: StringTable,
     /// `FRAMEDATA` records (x86's new FPO), if any.
     pub new_fpo: Vec<u8>,
+    /// For an update ([`update`]): the globals and publics as changes to
+    /// the last PDB's, made by the linker, rather than from `publics` and
+    /// `globals` (which are then empty).
+    pub gsi_update: Option<GsiUpdate>,
+}
+
+/// An update's globals and publics: records appended to the last PDB's
+/// symbol record stream (the old records stay where they are, those no
+/// table refers to any more dead), the globals' new hash stream, and the
+/// publics' new stream (`None`: the last one's kept, its records too).
+pub struct GsiUpdate {
+    pub records: Vec<u8>,
+    pub globals: Vec<u8>,
+    pub publics: Option<Vec<u8>>,
 }
 
 /// A PDB, ready to be written: its streams and where each block of the
@@ -112,6 +126,21 @@ impl Parts {
             ];
         list.extend(self.module_streams.iter().map(|s| vec![s.as_slice()]));
         list
+    }
+}
+
+impl Written {
+    /// Where each global record is in the symbol record stream, in the
+    /// order of [`Input::globals`]' buffers and their records (a copy of a
+    /// record kept once: the kept one's); and how many bytes the publics'
+    /// records take (first in the stream).
+    pub fn global_offsets(&self) -> (&[u32], u32) {
+        (&self.parts.gsi.offsets, n32(self.parts.gsi.records.len()))
+    }
+
+    /// The global records' buffers ([`Input::globals`]).
+    pub fn globals(&self) -> &[Vec<u8>] {
+        &self.parts.globals
     }
 }
 
@@ -248,6 +277,18 @@ pub struct Updated {
     pub len: u64,
     pub guid: [u8; 16],
     pub age: u32,
+    /// Its globals and publics made afresh (no [`Input::gsi_update`]):
+    /// where they landed (see [`GsiLayout`]).
+    pub gsi: Option<GsiLayout>,
+}
+
+/// Where a GSI made afresh put the global records: each one's offset (see
+/// [`Written::global_offsets`]), the publics' records' bytes, and the
+/// globals' buffers.
+pub struct GsiLayout {
+    pub offsets: Vec<u32>,
+    pub publics_bytes: u32,
+    pub globals: Vec<Vec<u8>>,
 }
 
 /// The PDB `input` describes, as an in-place update of the last one (`old`,
@@ -258,6 +299,7 @@ pub struct Updated {
 /// kept as they are, every other stream new. The GUID is the last one's,
 /// the age one more. An error if `old` isn't a PDB this can update.
 pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Updated, String> {
+    let gsi_update = input.gsi_update.take();
     let last = turbonop_pdb::Pdb::parse(old).map_err(|e| e.to_string())?;
     let guid = last.info().guid();
     let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;
@@ -303,6 +345,17 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
                 head: &parts.ipi.0,
                 tail: vec![&parts.merged.ids.records],
             },
+            // (The globals and publics as changes to the last PDB's.)
+            stream::GLOBALS if let Some(u) = &gsi_update => msf::NewStream::Fresh(vec![&u.globals]),
+            stream::PUBLICS if let Some(u) = &gsi_update => match &u.publics {
+                Some(p) => msf::NewStream::Fresh(vec![p]),
+                None => msf::NewStream::Keep(n32(stream::PUBLICS)),
+            },
+            stream::RECORDS if let Some(u) = &gsi_update => msf::NewStream::Append {
+                old: n32(stream::RECORDS),
+                head: &[],
+                tail: vec![&u.records],
+            },
             i if i >= stream::FIRST_MODULE => match kept.get(i - stream::FIRST_MODULE) {
                 Some(&Some(o)) => msf::NewStream::Keep(o),
                 _ => msf::NewStream::Fresh(p),
@@ -311,11 +364,20 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
         })
         .collect();
     let u = msf::Update::new(old, &streams).map_err(|e| e.to_string())?;
+    let writes = u.writes();
+    let len = u.len();
+    drop(u);
+    let gsi = gsi_update.is_none().then(|| GsiLayout {
+        publics_bytes: n32(parts.gsi.records.len()),
+        offsets: std::mem::take(&mut parts.gsi.offsets),
+        globals: std::mem::take(&mut parts.globals),
+    });
     Ok(Updated {
-        writes: u.writes(),
-        len: u.len(),
+        writes,
+        len,
         guid,
         age,
+        gsi,
     })
 }
 
@@ -335,6 +397,7 @@ fn parts_of(input: Input, guid: &[u8; 16]) -> Parts {
         names,
         ec_names,
         new_fpo,
+        gsi_update: _,
     } = input;
     let (tpi, ipi) = turbonop_par::join(
         || {

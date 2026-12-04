@@ -434,6 +434,7 @@ fn an_updated_pdb_is_a_full_links() {
         names: turbonop_pdb_write::StringTable::default(),
         ec_names: turbonop_pdb_write::StringTable::default(),
         new_fpo: Vec::new(),
+        gsi_update: None,
     };
     let first: Vec<Vec<u8>> = (0..2000).map(|i| ptr(0x70 + (i % 7))).collect();
     let more: Vec<Vec<u8>> = (0..700).map(|i| ptr(0x1000 + i)).collect();
@@ -510,6 +511,7 @@ fn a_pdb_updated_with_appended_types_is_as_written_whole() {
         names: turbonop_pdb_write::StringTable::default(),
         ec_names: turbonop_pdb_write::StringTable::default(),
         new_fpo: Vec::new(),
+        gsi_update: None,
     };
     // Enough records to cross 8 KB index offsets, and several blocks.
     let first: Vec<Vec<u8>> = (0..3000).map(|i| ptr(0x70 + (i % 7))).collect();

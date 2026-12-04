@@ -196,7 +196,7 @@ pub type Id = u128;
 /// A stable hash of `parts` (the same in every process, unlike
 /// `turbonop_hash`'s, which is seeded for each): two lanes of
 /// multiply-and-rotate over each part's length and bytes.
-fn stable_id(parts: &[&[u8]]) -> Id {
+pub fn stable_id(parts: &[&[u8]]) -> Id {
     const K: [u64; 2] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F];
     let mut h = [0x243F_6A88_85A3_08D3u64, 0x1319_8A2E_0370_7344u64];
     let mut mix = |w: u64| {
@@ -824,6 +824,39 @@ pub fn prepare(
             };
             unchanged[f] = now[a].1 == last.objects[b].1;
         }
+        // (/TIME+: why modules aren't the same, by cause, and a few names.)
+        if r.config.time_detail {
+            let (mut moved, mut unknown, mut changed) = (Vec::new(), Vec::new(), Vec::new());
+            for (f, file) in r.files.iter().enumerate() {
+                if file.idata.is_some() || !matches!(file.kind, FileKind::Object { .. }) {
+                    continue;
+                }
+                let name = object_key(file);
+                if !p.in_place.get(f).copied().unwrap_or(false) {
+                    moved.push(&file.name);
+                } else if now.binary_search_by_key(&name, |o| o.0).is_err()
+                    || last.objects.binary_search_by_key(&name, |o| o.0).is_err()
+                {
+                    unknown.push(&file.name);
+                } else if !unchanged[f] {
+                    changed.push(&file.name);
+                }
+            }
+            for (what, list) in [
+                ("moved", &moved),
+                ("not in the state", &unknown),
+                ("changed", &changed),
+            ] {
+                crate::tell(&format!(
+                    "turbonop-link:   incremental, modules not the same: {} {what}{}",
+                    list.len(),
+                    list.iter()
+                        .take(3)
+                        .map(|n| format!("; {n}"))
+                        .collect::<String>()
+                ));
+            }
+        }
     }
     note("modules compared");
     let copied = unchanged.iter().filter(|&&u| u).count();
@@ -1016,6 +1049,29 @@ impl KnownTable {
 
     fn find(part: &[u8], n: usize, hash: u128) -> Option<u32> {
         let (mut lo, mut hi) = (0, n);
+        // (The hashes are spread evenly: each probe placed by where the
+        // hash falls between the ends' — a few, then halving, should they
+        // not close in.)
+        let top = |h: u128| (h >> 64) as u64;
+        for _ in 0..6 {
+            if hi - lo < 16 {
+                break;
+            }
+            let (a, b) = (top(entry_at(part, lo).0), top(entry_at(part, hi - 1).0));
+            let t = top(hash);
+            if t < a || t > b || a == b {
+                break;
+            }
+            let span = (hi - 1 - lo) as u128;
+            let guess =
+                lo + usize::try_from(span * u128::from(t - a) / u128::from(b - a)).unwrap_or(0);
+            let (h, v) = entry_at(part, guess);
+            match h.cmp(&hash) {
+                std::cmp::Ordering::Less => lo = guess + 1,
+                std::cmp::Ordering::Greater => hi = guess,
+                std::cmp::Ordering::Equal => return Some(v),
+            }
+        }
         while lo < hi {
             let mid = usize::midpoint(lo, hi);
             let (h, v) = entry_at(part, mid);
@@ -1322,6 +1378,176 @@ pub fn encode(s: &State) -> Vec<u8> {
         out.extend_from_slice(&hash.to_le_bytes());
     }
     out
+}
+
+/// The GSI side file's first bytes (and its format's version).
+const GSI_MAGIC: &[u8; 8] = b"TNGSI001";
+
+/// Where the last PDB's global and public records are in its symbol
+/// record stream, so that a relink updates its tables rather than making
+/// them afresh (`<pdb>.gsi`, keyed by the PDB's GUID and age).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GsiState {
+    /// The symbol record stream's length.
+    pub records_len: u32,
+    /// How many of its bytes are records a table refers to (the rest dead:
+    /// replaced records').
+    pub live: u64,
+    /// The publics' hash (see [`publics_hash`]), and their records' bytes.
+    pub publics: Id,
+    pub publics_bytes: u32,
+    /// Each module's records, by its key (name, NUL, object name).
+    pub modules: Map<Vec<u8>, ModuleGsi>,
+    /// The records kept once (see `turbonop_pdb_write::gsi::deduplicated`),
+    /// by their bytes' hash: where, how long, and how many modules have one.
+    pub shared: Map<Id, SharedRecord>,
+}
+
+/// A module's global records (see [`GsiState`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleGsi {
+    /// Its number (its references' module is it plus one).
+    pub index: u16,
+    /// Its records of its own: each one's offset and length.
+    pub own: Vec<(u32, u32)>,
+    /// Its records kept once, by their bytes' hash.
+    pub shared: Vec<Id>,
+}
+
+/// A record kept once (see [`GsiState::shared`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SharedRecord {
+    pub offset: u32,
+    pub len: u32,
+    pub count: u32,
+}
+
+impl GsiState {
+    /// Whether its dead bytes are no more than its live ones (else its
+    /// tables are better made afresh: the garbage collected).
+    pub fn worth_updating(&self) -> bool {
+        u64::from(self.records_len).saturating_sub(self.live) <= self.live
+    }
+}
+
+/// The hash of `publics` (each one's name, flags, section and offset, in
+/// order): hashed by stretches of a fixed size on every core, then those
+/// hashes.
+pub fn publics_hash(publics: &[turbonop_pdb_write::gsi::Public]) -> Id {
+    const STRETCH: usize = 1 << 15;
+    let parts: Vec<Id> = turbonop_par::map_range(publics.len().div_ceil(STRETCH), 1, |k| {
+        let list = &publics[k * STRETCH..((k + 1) * STRETCH).min(publics.len())];
+        let mut bytes = Vec::with_capacity(list.iter().map(|p| p.name.len() + 14).sum());
+        for p in list {
+            bytes.extend_from_slice(&crate::n32(p.name.len()).to_le_bytes());
+            bytes.extend_from_slice(&p.name);
+            bytes.extend_from_slice(&p.flags.to_le_bytes());
+            bytes.extend_from_slice(&p.segment.to_le_bytes());
+            bytes.extend_from_slice(&p.offset.to_le_bytes());
+        }
+        stable_id(&[&bytes])
+    });
+    let joined: Vec<u8> = parts.iter().flat_map(|h| h.to_le_bytes()).collect();
+    stable_id(&[&joined, &crate::n32(publics.len()).to_le_bytes()])
+}
+
+/// The GSI state beside the PDB at `pdb` (`<pdb>.gsi`), if it is that
+/// PDB's (its GUID and age read from it): for a relink, read ahead.
+pub fn load_gsi_beside(pdb: &Path) -> Option<(PdbKey, GsiState)> {
+    let map = turbonop_mmap::Mmap::open(pdb).ok()?;
+    let p = turbonop_pdb::Pdb::parse(&map).ok()?;
+    let key = PdbKey {
+        guid: p.info().guid(),
+        age: p.info().age(),
+    };
+    drop(p);
+    drop(map);
+    Some((key, load_gsi(&pdb.with_extension("gsi"), key)?))
+}
+
+/// Writes the GSI state of the PDB `key` to `path`.
+pub fn save_gsi(path: &Path, key: PdbKey, g: &GsiState) -> std::io::Result<()> {
+    let size = 64
+        + g.modules
+            .iter()
+            .map(|(k, m)| 16 + k.len() + 8 * m.own.len() + 16 * m.shared.len())
+            .sum::<usize>()
+        + 28 * g.shared.len();
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(&side_header(GSI_MAGIC, key));
+    let u32s = |out: &mut Vec<u8>, v: &[u32]| {
+        for x in v {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+    };
+    u32s(&mut out, &[g.records_len]);
+    out.extend_from_slice(&g.live.to_le_bytes());
+    out.extend_from_slice(&g.publics.to_le_bytes());
+    u32s(&mut out, &[g.publics_bytes, crate::n32(g.modules.len())]);
+    let mut modules: Vec<(&Vec<u8>, &ModuleGsi)> = g.modules.iter().collect();
+    modules.sort_unstable_by_key(|m| m.0);
+    for (key, m) in modules {
+        u32s(&mut out, &[crate::n32(key.len())]);
+        out.extend_from_slice(key);
+        u32s(&mut out, &[u32::from(m.index), crate::n32(m.own.len())]);
+        for &(o, n) in &m.own {
+            u32s(&mut out, &[o, n]);
+        }
+        u32s(&mut out, &[crate::n32(m.shared.len())]);
+        for h in &m.shared {
+            out.extend_from_slice(&h.to_le_bytes());
+        }
+    }
+    u32s(&mut out, &[crate::n32(g.shared.len())]);
+    // (In the map's order: read back into a map, it needs none.)
+    for (h, r) in &g.shared {
+        out.extend_from_slice(&h.to_le_bytes());
+        u32s(&mut out, &[r.offset, r.len, r.count]);
+    }
+    std::fs::write(path, out)
+}
+
+/// The GSI state at `path` of the PDB `key`; `None` if it is another
+/// PDB's (or none, or damaged).
+pub fn load_gsi(path: &Path, key: PdbKey) -> Option<GsiState> {
+    let data = std::fs::read(path).ok()?;
+    let mut r = Reader {
+        data: side_contents(&data, GSI_MAGIC, key)?,
+    };
+    let mut g = GsiState {
+        records_len: r.u32()?,
+        live: r.u64()?,
+        publics: r.u128()?,
+        publics_bytes: r.u32()?,
+        ..GsiState::default()
+    };
+    for _ in 0..r.u32()? {
+        let key = r.bytes()?.to_vec();
+        let index = u16::try_from(r.u32()?).ok()?;
+        let mut m = ModuleGsi {
+            index,
+            ..ModuleGsi::default()
+        };
+        for _ in 0..r.u32()? {
+            m.own.push((r.u32()?, r.u32()?));
+        }
+        for _ in 0..r.u32()? {
+            m.shared.push(r.u128()?);
+        }
+        g.modules.insert(key, m);
+    }
+    for _ in 0..r.u32()? {
+        let h = r.u128()?;
+        g.shared.insert(
+            h,
+            SharedRecord {
+                offset: r.u32()?,
+                len: r.u32()?,
+                count: r.u32()?,
+            },
+        );
+    }
+    r.data.is_empty().then_some(g)
 }
 
 /// Writes `s` to `path`.
@@ -1657,6 +1883,73 @@ mod tests {
         assert_ne!(b, a);
         // (Not a file: none.)
         assert_eq!(stamp(&dir, SystemTime::now()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The GSI state reads back as written, only as the PDB's it is.
+    #[test]
+    fn a_gsi_state_reads_back_as_written() {
+        let dir = side_dir("gsi");
+        let path = dir.join("p.gsi");
+        let key = |age| PdbKey { guid: [3; 16], age };
+        let mut g = GsiState {
+            records_len: 1000,
+            live: 900,
+            publics: 77,
+            publics_bytes: 300,
+            ..GsiState::default()
+        };
+        g.modules.insert(
+            b"a.obj a.obj".to_vec(),
+            ModuleGsi {
+                index: 3,
+                own: vec![(300, 20), (320, 24)],
+                shared: vec![5, 6],
+            },
+        );
+        g.shared.insert(
+            5,
+            SharedRecord {
+                offset: 344,
+                len: 16,
+                count: 2,
+            },
+        );
+        save_gsi(&path, key(2), &g).unwrap();
+        assert_eq!(load_gsi(&path, key(2)), Some(g));
+        assert_eq!(load_gsi(&path, key(1)), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A large table finds every record it has (its lookups placed by
+    /// where a hash falls) and none it hasn't.
+    #[test]
+    fn a_large_known_table_finds_its_records() {
+        use turbonop_pdb_write::merge::KnownIndices;
+        let dir = side_dir("bighashes");
+        let path = dir.join("p.hashes");
+        let key = PdbKey {
+            guid: [8; 16],
+            age: 1,
+        };
+        let h = |i: u64| stable_id(&[&i.to_le_bytes()]);
+        let types: Vec<u128> = (0..150_000).map(h).collect();
+        let ids: Vec<u128> = (150_000..200_000).map(h).collect();
+        save_hashes(&path, key, &[types.clone(), ids.clone()], None).unwrap();
+        let t = KnownTable::open(&path, key).unwrap();
+        for (i, &x) in types.iter().enumerate() {
+            assert_eq!(t.index_of(x), Some(0x1000 + crate::n32(i)));
+        }
+        for (i, &x) in ids.iter().enumerate() {
+            assert_eq!(t.index_of(x), Some(0x1000 + crate::n32(i)));
+        }
+        for i in 200_000..210_000 {
+            assert_eq!(t.index_of(h(i)), None);
+        }
+        // (Hashes past either end.)
+        assert_eq!(t.index_of(0), None);
+        assert_eq!(t.index_of(u128::MAX), None);
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

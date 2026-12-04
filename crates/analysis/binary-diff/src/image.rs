@@ -1657,13 +1657,14 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                     explained = Some(end);
                     break 'try_fields;
                 }
-                // (... or the end of the same name in both, where neither
-                // starts a name too (that, the names decide): see
-                // `Side::ends`.)
+                // (... or the end of the same name in both, unless both
+                // start a name there too (that, the names decide): see
+                // `Side::ends`. A full link has nothing between `__xd_a`
+                // and `__xd_z`, so `&__xd_a + 1` is where `__xd_z` starts;
+                // an incremental link's slack is between them.)
                 if a.through_stubs
                     && let (Some((px, nx)), Some((py, ny))) = (&tx, &ty)
-                    && !matches!(nx, Some((_, 0)))
-                    && !matches!(ny, Some((_, 0)))
+                    && !(matches!(nx, Some((_, 0))) && matches!(ny, Some((_, 0))))
                     && let (Ok(px), Ok(py)) = (u32::try_from(*px), u32::try_from(*py))
                     && let (Some(ex), Some(ey)) = (a.ends.get(&px), b.ends.get(&py))
                     && ex.iter().any(|n| ey.contains(n))

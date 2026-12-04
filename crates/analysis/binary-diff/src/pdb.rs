@@ -1024,7 +1024,7 @@ fn module_text(s: &Side<'_>, index: usize) -> ModuleText {
                 // (cvtres's object for the resources, named for a
                 // temporary file of each link's own.)
                 Ok(Symbol::ObjName { name, .. })
-                    if name.windows(5).any(|w| w.eq_ignore_ascii_case(b"\lnk{"))
+                    if name.windows(5).any(|w| w.eq_ignore_ascii_case(b"\\lnk{"))
                         && name.len() > 4
                         && name[name.len() - 4..].eq_ignore_ascii_case(b".tmp") =>
                 {

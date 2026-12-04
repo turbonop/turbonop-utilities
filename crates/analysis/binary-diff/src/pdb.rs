@@ -1124,12 +1124,7 @@ fn module_parts(a: &Side<'_>, b: &Side<'_>, o: &Options) -> (Part, Part) {
     } else {
         texts
     };
-    for t in udts_a.difference(&udts_b) {
-        symbols.add(format!("typedef only in a: {t}"));
-    }
-    for t in udts_b.difference(&udts_a) {
-        symbols.add(format!("typedef only in b: {t}"));
-    }
+    typedefs_by_name(&mut symbols, "typedef", &udts_a, &udts_b);
     for (&(i, _), (x, y)) in pairs.iter().zip(&texts) {
         sym_total += 1;
         let k = &ka[i];
@@ -1181,6 +1176,37 @@ fn module_parts(a: &Side<'_>, b: &Side<'_>, o: &Options) -> (Part, Part) {
         "{sym_same} of {sym_total} modules in both have the same symbols"
     ));
     (symbols, lines)
+}
+
+/// Compares typedefs (S_UDT records' text) by name, comparing for
+/// equivalence: one only one side has is a difference; one both have, of
+/// another type, a note. (Objects can declare a typedef differently, as
+/// the CRT's do `PUWSTR_C`, and a link keeps one declaration, the first it
+/// sees: which, varies.)
+fn typedefs_by_name(p: &mut Part, what: &str, a: &BTreeSet<String>, b: &BTreeSet<String>) {
+    let by_name = |s: &BTreeSet<String>| -> BTreeMap<String, Vec<String>> {
+        let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for t in s {
+            let name = t.rsplit_once(" type=").map_or(t.as_str(), |(n, _)| n);
+            m.entry(name.to_owned()).or_default().push(t.clone());
+        }
+        m
+    };
+    let (na, nb) = (by_name(a), by_name(b));
+    for (name, x) in &na {
+        match nb.get(name) {
+            None => p.add(format!("{what} only in a: {name}")),
+            Some(y) if x != y => p.note(format!(
+                "{what} {name}: another declaration ({} | {})",
+                x.join(", "),
+                y.join(", ")
+            )),
+            Some(_) => {}
+        }
+    }
+    for name in nb.keys().filter(|n| !na.contains_key(*n)) {
+        p.add(format!("{what} only in b: {name}"));
+    }
 }
 
 /// The global symbols (the symbol records the globals' hash table holds).
@@ -1319,8 +1345,20 @@ pub(crate) fn compare(a: &[u8], b: &[u8], o: &Options) -> Result<Report, String>
     }
     if o.wants("globals") {
         let mut p = Part::new("globals", "Global symbols", o.rows);
-        let (ga, gb) = (globals_text(&sa), globals_text(&sb));
+        let (mut ga, mut gb) = (globals_text(&sa), globals_text(&sb));
         p.note(format!("{} | {} globals", ga.len(), gb.len()));
+        // (Comparing for equivalence, typedefs by name: see
+        // `typedefs_by_name`.)
+        if o.equivalent {
+            let udts = |v: &mut Vec<String>| -> BTreeSet<String> {
+                let (u, rest): (Vec<String>, Vec<String>) =
+                    v.drain(..).partition(|t| t.starts_with("S_UDT "));
+                *v = rest;
+                u.into_iter().collect()
+            };
+            let (ua, ub) = (udts(&mut ga), udts(&mut gb));
+            typedefs_by_name(&mut p, "global typedef", &ua, &ub);
+        }
         multiset_diff(&mut p, "global", &ga, &gb);
         parts.push(p);
     }

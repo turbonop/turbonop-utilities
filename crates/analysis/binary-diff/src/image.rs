@@ -1603,8 +1603,17 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         } else if x == y {
             Same::Identical
         } else {
-            super::code::compare(a, ra, x, b, rb, y)
-                .unwrap_or_else(|| compare_copies(a, ra, x, b, rb, y))
+            // (Where the instructions differ, the fields may still explain
+            // it: a switch's table after its code holds the RVAs of the
+            // function's own labels, which don't decode as instructions.)
+            match super::code::compare(a, ra, x, b, rb, y) {
+                Some(Same::Different(i)) => match compare_copies(a, ra, x, b, rb, y) {
+                    Same::Different(_) => Same::Different(i),
+                    explained => explained,
+                },
+                Some(same) => same,
+                None => compare_copies(a, ra, x, b, rb, y),
+            }
         };
         let bytes_at = |i: usize| {
             (

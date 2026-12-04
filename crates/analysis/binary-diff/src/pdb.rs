@@ -62,6 +62,10 @@ fn canonicalize<'r>(
     types: Option<&Canonical>,
     names: Option<&turbonop_pdb::StringTable<'_>>,
     modules: &[String],
+    // (Whether an LF_UDT_MOD_SRC_LINE's module counts: not comparing for
+    // equivalence, where which module's copy of a type a link names may
+    // differ, the type's file and line the same.)
+    with_module: bool,
 ) -> Canonical {
     let mut c = Canonical {
         begin,
@@ -131,6 +135,7 @@ fn canonicalize<'r>(
                 .get(usize::from(m).wrapping_sub(1))
                 .or_else(|| modules.get(usize::from(m)))
             {
+                _ if !with_module => {}
                 Some(name) => h.write(name.as_bytes()),
                 None => h.write_u16(m),
             }
@@ -302,6 +307,16 @@ fn symbol_text(
         ),
         Ok(Symbol::End { kind: k }) => turbonop_codeview::symbols::kind::name(k).to_owned(),
         Ok(Symbol::Other { kind: k, data }) => other_symbol(k, data, types, ids),
+        Ok(Symbol::DefRange { kind: k, data }) => other_symbol(k, data, types, ids),
+        Ok(Symbol::Label {
+            offset,
+            segment,
+            flags,
+            name,
+        }) => format!(
+            "{kind} {} at {segment}:{offset:#x} flags={flags:#x}",
+            n(name)
+        ),
         Ok(other) => format!("{kind} {other:?}"),
         Err(_) => format!(
             "{kind} (unreadable) {}",
@@ -341,11 +356,33 @@ fn other_symbol(
         }
         // S_HEAPALLOCSITE (offset, section, length, type); S_CALLSITEINFO
         // (offset, section, padding, type)
-        0x115E | 0x1139 => format!(
-            "{name} {} type={}",
-            hex(data.get(..8).unwrap_or(data)),
+        0x115E | 0x1139 if data.len() >= 12 => format!(
+            "{name} at {}:{:#x} {} type={}",
+            u16::from_le_bytes([data[4], data[5]]),
+            u32_at(0).unwrap_or(0),
+            hex(&data[6..8]),
             u32_at(8).map_or_else(String::new, |t| index_text(t, types))
         ),
+        // The S_DEFRANGE kinds: what precedes the range (its length by
+        // kind), the range (offset, section, length), and its gaps.
+        0x113F..=0x1143 | 0x1145 => {
+            let before = match kind {
+                0x113F | 0x1141 | 0x1142 => 4,
+                0x1140 | 0x1143 | 0x1145 => 8,
+                _ => 0,
+            };
+            match data.get(before..before + 8) {
+                Some(r) => format!(
+                    "{name} {} at {}:{:#x} len={:#x} gaps={}",
+                    hex(&data[..before]),
+                    u16::from_le_bytes([r[4], r[5]]),
+                    u32::from_le_bytes([r[0], r[1], r[2], r[3]]),
+                    u16::from_le_bytes([r[6], r[7]]),
+                    hex(&data[before + 8..])
+                ),
+                None => format!("{name} {}", hex(data)),
+            }
+        }
         // S_FILESTATIC (type, module's file name offset, flags, name)
         0x1153 => format!(
             "{name} type={} {}",
@@ -398,17 +435,26 @@ struct Side<'d> {
     pdb: Pdb<'d>,
     types: Option<Canonical>,
     ids: Option<Canonical>,
+    /// Comparing for equivalence: each section contribution (section,
+    /// offset, size, key), sorted, but the linker's own (`* Linker *`: an
+    /// incremental link's stubs and padding). The key is the module's name
+    /// and the contribution's ordinal among its: alike in two links of the
+    /// same inputs, however laid out.
+    labels: Option<Vec<(u16, u32, u32, String)>>,
+    /// Comparing for equivalence: the public symbols' names by address (the
+    /// least, of names at one address), for what no contribution holds.
+    publics_at: turbonop_hash::Map<(u16, u32), String>,
 }
 
 impl<'d> Side<'d> {
-    fn open(data: &'d [u8], path: &std::path::Path) -> Result<Side<'d>, String> {
+    fn open(data: &'d [u8], path: &std::path::Path, equivalent: bool) -> Result<Side<'d>, String> {
         let pdb = Pdb::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
         let names = pdb.names().ok();
         let modules = module_keys(&pdb);
         let types = pdb
             .types()
             .ok()
-            .map(|t| canonicalize(t.begin().0, t.iter().map(|(_, r)| r), None, None, &[]));
+            .map(|t| canonicalize(t.begin().0, t.iter().map(|(_, r)| r), None, None, &[], true));
         let ids = pdb.ids().ok().map(|t| {
             canonicalize(
                 t.begin().0,
@@ -416,10 +462,180 @@ impl<'d> Side<'d> {
                 types.as_ref(),
                 names.as_ref(),
                 &modules,
+                !equivalent,
             )
         });
-        Ok(Side { pdb, types, ids })
+        let labels = equivalent.then(|| contribution_keys(&pdb));
+        let publics_at = if equivalent {
+            public_names(&pdb)
+        } else {
+            turbonop_hash::Map::default()
+        };
+        Ok(Side {
+            pdb,
+            types,
+            ids,
+            labels,
+            publics_at,
+        })
     }
+
+    /// `text` with each address in it (`section:0xoffset`) given as the
+    /// contribution that holds it, comparing for equivalence: `[key]+0xoff`.
+    fn norm(&self, text: String) -> String {
+        let Some(labels) = &self.labels else {
+            return text;
+        };
+        // (A thread-local's offset is in the TLS template, laid out apart
+        // in each link: the images' code says where each is.)
+        if text.starts_with("S_GTHREAD32") || text.starts_with("S_LTHREAD32") {
+            return match text.rfind(" at ") {
+                Some(i) => format!("{} at [tls]", &text[..i]),
+                None => text,
+            };
+        }
+        let last = labels.iter().map(|l| l.0).max().unwrap_or(0);
+        let b = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut i = 0;
+        while i < b.len() {
+            // A run of digits (not after a word character), ':0x', hex.
+            if b[i].is_ascii_digit()
+                && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+            {
+                let d = i + b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+                if text[d..].starts_with(":0x") {
+                    let h = d + 3;
+                    let e = h + b[h..].iter().take_while(|c| c.is_ascii_hexdigit()).count();
+                    if e > h
+                        && let (Ok(sec), Ok(off)) = (
+                            text[i..d].parse::<u16>(),
+                            u32::from_str_radix(&text[h..e], 16),
+                        )
+                    {
+                        let k = labels.partition_point(|l| (l.0, l.1) <= (sec, off));
+                        let before = k.checked_sub(1).map(|k| &labels[k]);
+                        if let Some(l) = before
+                            && l.0 == sec
+                            && off < l.1.saturating_add(l.2)
+                        {
+                            out.push_str(&format!("[{}]+{:#x}", l.3, off - l.1));
+                            i = e;
+                            continue;
+                        }
+                        // (What no contribution holds: a public symbol's
+                        // place, by its name; past every section,
+                        // absolute.)
+                        if let Some(n) = self.publics_at.get(&(sec, off)) {
+                            out.push_str(&format!("[public {n}]"));
+                            i = e;
+                            continue;
+                        }
+                        if sec > last {
+                            out.push_str(&format!("[absolute]+{off:#x}"));
+                            i = e;
+                            continue;
+                        }
+                        // (Last, a contribution's end: a label after a
+                        // function's last instruction.)
+                        if let Some(l) = before
+                            && l.0 == sec
+                            && off == l.1.saturating_add(l.2)
+                        {
+                            out.push_str(&format!("[{}]+{:#x}", l.3, off - l.1));
+                            i = e;
+                            continue;
+                        }
+                    }
+                }
+                out.push_str(&text[i..d]);
+                i = d;
+                continue;
+            }
+            let c = text[i..].chars().next().unwrap_or(' ');
+            out.push(c);
+            i += c.len_utf8();
+        }
+        out
+    }
+}
+
+/// The public symbols' names of `pdb`, by address (see
+/// [`Side::publics_at`]).
+fn public_names(pdb: &Pdb<'_>) -> turbonop_hash::Map<(u16, u32), String> {
+    let mut out: turbonop_hash::Map<(u16, u32), String> = turbonop_hash::Map::default();
+    let Ok(p) = pdb.publics() else {
+        return out;
+    };
+    let records = pdb.symbol_records();
+    for r in p.hash.records() {
+        let Some(off) = u32::try_from(r.offset.get())
+            .ok()
+            .and_then(|o| o.checked_sub(1))
+        else {
+            continue;
+        };
+        let Some(rec) = records
+            .get(off as usize..)
+            .and_then(|b| SymbolIter::new(b, off).next())
+        else {
+            continue;
+        };
+        if let Ok(Symbol::Public {
+            offset,
+            segment,
+            name,
+            ..
+        }) = rec.parse()
+        {
+            let name = String::from_utf8_lossy(name).into_owned();
+            out.entry((segment, offset))
+                .and_modify(|n| {
+                    if name < *n {
+                        n.clone_from(&name);
+                    }
+                })
+                .or_insert(name);
+        }
+    }
+    out
+}
+
+/// The section contributions of `pdb` (see [`Side::labels`]).
+fn contribution_keys(pdb: &Pdb<'_>) -> Vec<(u16, u32, u32, String)> {
+    let keys = module_keys(pdb);
+    let Ok(dbi) = pdb.dbi() else {
+        return Vec::new();
+    };
+    let Ok(list) = dbi.section_contribs() else {
+        return Vec::new();
+    };
+    let mut ordinal: turbonop_hash::Map<(u16, u32), u32> = turbonop_hash::Map::default();
+    let mut out = Vec::with_capacity(list.len());
+    for (i, c) in list.iter().enumerate() {
+        let m = c.module_index.get();
+        let key = keys.get(usize::from(m)).map_or("?", String::as_str);
+        if key.starts_with("* Linker *") {
+            continue;
+        }
+        let (Ok(off), Ok(size)) = (u32::try_from(c.offset.get()), u32::try_from(c.size.get()))
+        else {
+            continue;
+        };
+        // (The contribution's own section in its object, where the PDB
+        // says (V2); else its ordinal among the module's of its kind.)
+        let id = match list.coff_section(i) {
+            Some(n) => format!("s{n}"),
+            None => {
+                let k = ordinal.entry((m, c.characteristics.get())).or_insert(0);
+                *k += 1;
+                format!("{:#x}.{}", c.characteristics.get(), *k - 1)
+            }
+        };
+        out.push((c.section.get(), off, size, format!("{key}#{id}")));
+    }
+    out.sort_by_key(|l| (l.0, l.1));
+    out
 }
 
 fn info(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
@@ -603,8 +819,14 @@ fn contributions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         };
         let mut v: Vec<String> = c
             .iter()
+            .filter(|e| {
+                s.labels.is_none()
+                    || !keys
+                        .get(usize::from(e.module_index.get()))
+                        .is_some_and(|k| k.starts_with("* Linker *"))
+            })
             .map(|e| {
-                format!(
+                s.norm(format!(
                     "{}:{:#x} size {:#x} chars {:#x} data crc {:#x} module {}",
                     e.section.get(),
                     e.offset.get(),
@@ -613,7 +835,7 @@ fn contributions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                     e.data_crc.get(),
                     keys.get(usize::from(e.module_index.get()))
                         .map_or("?", String::as_str)
-                )
+                ))
             })
             .collect();
         v.sort();
@@ -749,6 +971,14 @@ fn module_text(s: &Side<'_>, index: usize) -> ModuleText {
     out.lines.sort();
     out.checksums.sort();
     out.inlinees.sort();
+    for v in [
+        &mut out.symbols,
+        &mut out.lines,
+        &mut out.checksums,
+        &mut out.inlinees,
+    ] {
+        *v = std::mem::take(v).into_iter().map(|t| s.norm(t)).collect();
+    }
     out
 }
 
@@ -769,6 +999,10 @@ fn module_parts(a: &Side<'_>, b: &Side<'_>, o: &Options) -> (Part, Part) {
         .iter()
         .enumerate()
         .filter_map(|(i, k)| index_b.get(k.as_str()).map(|&j| (i, j)))
+        // (Comparing for equivalence, the linker's own module, which says
+        // how the image is laid out, isn't compared: its trampolines (an
+        // incremental link's stubs), COFF groups, and sections.)
+        .filter(|&(i, _)| !(o.equivalent && ka[i].starts_with("* Linker *")))
         .collect();
     let texts =
         turbonop_par::map_balanced(&pairs, 4, |&(i, j)| (module_text(a, i), module_text(b, j)));
@@ -818,7 +1052,7 @@ fn globals_text(s: &Side<'_>) -> Vec<String> {
         return Vec::new();
     };
     let records = s.pdb.symbol_records();
-    let mut v: Vec<String> = g
+    let v: Vec<String> = g
         .records()
         .iter()
         .filter_map(|r| {
@@ -827,6 +1061,7 @@ fn globals_text(s: &Side<'_>) -> Vec<String> {
             Some(symbol_text(&rec, s.types.as_ref(), s.ids.as_ref()))
         })
         .collect();
+    let mut v: Vec<String> = v.into_iter().map(|t| s.norm(t)).collect();
     v.sort();
     v
 }
@@ -836,7 +1071,7 @@ fn publics_text(s: &Side<'_>) -> Vec<String> {
         return Vec::new();
     };
     let records = s.pdb.symbol_records();
-    let mut v: Vec<String> = p
+    let v: Vec<String> = p
         .hash
         .records()
         .iter()
@@ -857,6 +1092,7 @@ fn publics_text(s: &Side<'_>) -> Vec<String> {
             }
         })
         .collect();
+    let mut v: Vec<String> = v.into_iter().map(|t| s.norm(t)).collect();
     v.sort();
     v
 }
@@ -878,7 +1114,10 @@ fn names_text(s: &Side<'_>) -> Vec<String> {
 
 /// Compares the PDBs `a` and `b`.
 pub(crate) fn compare(a: &[u8], b: &[u8], o: &Options) -> Result<Report, String> {
-    let (sa, sb) = turbonop_par::join(|| Side::open(a, &o.a), || Side::open(b, &o.b));
+    let (sa, sb) = turbonop_par::join(
+        || Side::open(a, &o.a, o.equivalent),
+        || Side::open(b, &o.b, o.equivalent),
+    );
     let (sa, sb) = (sa?, sb?);
     o.check_parts(&[
         "info",
@@ -921,7 +1160,9 @@ pub(crate) fn compare(a: &[u8], b: &[u8], o: &Options) -> Result<Report, String>
     if o.wants("contributions") {
         parts.push(contributions(&sa, &sb, o));
     }
-    if o.wants("sectionmap") {
+    // (Comparing for equivalence, the section map, which only says where
+    // things are, isn't compared unless asked for.)
+    if o.wants("sectionmap") && !(o.equivalent && o.only.is_none()) {
         parts.push(section_map(&sa, &sb, o));
     }
     if o.wants("symbols") || o.wants("lines") {
@@ -978,6 +1219,7 @@ pub(super) mod tests_api {
             None,
             None,
             &[],
+            true,
         )
         .hashes
     }

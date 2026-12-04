@@ -253,9 +253,9 @@ fn contributions(pdb: &Path, sections: &[(u32, u32)]) -> Vec<(u32, u32, String)>
         return Vec::new();
     };
     let modules = dbi.modules();
-    let mut ordinal: turbonop_hash::Map<u16, u32> = turbonop_hash::Map::default();
+    let mut ordinal: turbonop_hash::Map<(u16, u32), u32> = turbonop_hash::Map::default();
     let mut out = Vec::with_capacity(list.len());
-    for c in list.iter() {
+    for (i, c) in list.iter().enumerate() {
         let (sec, m) = (c.section.get(), c.module_index.get());
         let (Ok(off), Ok(size)) = (u32::try_from(c.offset.get()), u32::try_from(c.size.get()))
         else {
@@ -267,13 +267,19 @@ fn contributions(pdb: &Path, sections: &[(u32, u32)]) -> Vec<(u32, u32, String)>
         else {
             continue;
         };
-        let k = ordinal.entry(m).or_insert(0);
+        let id = match list.coff_section(i) {
+            Some(n) => format!("s{n}"),
+            None => {
+                let k = ordinal.entry((m, c.characteristics.get())).or_insert(0);
+                *k += 1;
+                format!("{:#x}.{}", c.characteristics.get(), *k - 1)
+            }
+        };
         let name = modules.get(usize::from(m)).map_or_else(
             || format!("module {m}"),
             |md| String::from_utf8_lossy(md.name).into_owned(),
         );
-        out.push((start + off, size, format!("{name}#{k}")));
-        *k += 1;
+        out.push((start + off, size, format!("{name}#{id}")));
     }
     out.sort_by_key(|c| c.0);
     out

@@ -289,3 +289,31 @@ fn a_dropped_base_relocation_is_caught() {
     inc.bytes[e + 1] = 0;
     assert!(caught(&inc.compare("reloc"), "relocations", ": 1 | 0"));
 }
+
+/// The two links' PDBs compare equivalent but for `__volatile_metadata`
+/// (link.exe leaves it out of incremental links): addresses as section
+/// contributions, LF_UDT_MOD_SRC_LINE without its module, the linker's own
+/// module (trampolines, COFF groups) and the section map not compared.
+#[test]
+fn link_exes_incremental_pdb_is_equivalent_to_its_full_one() {
+    let o = Options {
+        a: data("full.pdb"),
+        b: data("inc.pdb"),
+        debug: [None, None],
+        map: [None, None],
+        rows: usize::MAX,
+        only: None,
+        equivalent: true,
+    };
+    let r = compare(&o, turbonop_macho::SliceChoice::default()).unwrap();
+    let want: BTreeMap<&'static str, usize> =
+        [("globals", 2), ("publics", 2)].into_iter().collect();
+    assert_eq!(differences(&r), want, "{}", r.text(&o));
+    for part in r.parts.iter().filter(|p| p.differences > 0) {
+        assert!(
+            part.lines.iter().all(|l| l.contains("__volatile_metadata")),
+            "{:?}",
+            part.lines
+        );
+    }
+}

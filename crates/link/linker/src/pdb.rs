@@ -541,7 +541,23 @@ pub fn build(
     // The merge keeps only what the image's symbols refer to (as link.exe
     // prunes): the indices each object's symbols and inlinee lines hold,
     // found on every core once the sources' maps exist.
+    let incremental = r.config.turbonop.incremental;
     let roots = |maps: &[IndexMap]| -> Vec<(Vec<u32>, Vec<u32>)> {
+        // (In the incremental layout, nothing is pruned: every record is
+        // kept, so that each keeps its index from one link to the next.)
+        if incremental {
+            return turbonop_par::map(maps, 1, |m| {
+                if m.is_id.is_empty() {
+                    (m.types.clone(), m.ids.clone())
+                } else {
+                    let (mut t, mut i) = (Vec::new(), Vec::new());
+                    for (&g, &id) in m.types.iter().zip(&m.is_id) {
+                        if id { i.push(g) } else { t.push(g) }
+                    }
+                    (t, i)
+                }
+            });
+        }
         let none = IndexMap::default();
         turbonop_par::map_balanced(&files, 1, |&f| {
             let mut t = Vec::new();

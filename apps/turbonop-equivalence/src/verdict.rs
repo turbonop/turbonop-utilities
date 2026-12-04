@@ -27,6 +27,12 @@ pub enum Omissions {
     ///   descriptors' modules (whose library's `__NULL_IMPORT_DESCRIPTOR`
     ///   is the terminator, and so which module is which of a library's).
     LinkExe,
+    /// turbonop-link's, in its incremental layout: type and id records
+    /// nothing refers to kept (so that each keeps its index from one link
+    /// to the next), only in the incremental PDB. (A reference to such a
+    /// record instead of the right one is still a difference: in the
+    /// symbols or records that hold it.)
+    TurbonopLink,
 }
 
 impl Omissions {
@@ -34,6 +40,7 @@ impl Omissions {
         match s {
             "none" => Some(Omissions::None),
             "link.exe" | "link" => Some(Omissions::LinkExe),
+            "turbonop-link" => Some(Omissions::TurbonopLink),
             _ => None,
         }
     }
@@ -41,8 +48,12 @@ impl Omissions {
     /// Whether `line`, one of part `key`'s, is a difference this allows
     /// (see [`Context`]).
     fn allows(self, key: &str, line: &str, c: &Context) -> bool {
-        if self == Omissions::None {
-            return false;
+        match self {
+            Omissions::None => return false,
+            Omissions::TurbonopLink => {
+                return matches!(key, "types" | "ids") && line.starts_with("only in b: ");
+            }
+            Omissions::LinkExe => {}
         }
         let (kept, reordered) = (&c.functions, c.reordered);
         // (A kept DLL's: anything of its modules, descriptor, terminator,

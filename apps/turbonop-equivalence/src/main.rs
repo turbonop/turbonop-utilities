@@ -2,10 +2,10 @@
 //! equivalent (an incremental link and a full one), and the fuzzer that
 //! proves an incremental linker by it.
 //!
-//!     turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe]
+//!     turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe|turbonop-link]
 //!     turbonop-equivalence fuzz [--seed N] [--sequences N] [--steps N] [--units N]
 //!         [--work DIR] [--linker PATH] [--incremental-linker PATH]
-//!         [--omissions none|link.exe] [--jobs N] [--shrink yes|no] [--replay plan.txt]
+//!         [--omissions none|link.exe|turbonop-link] [--jobs N] [--shrink yes|no] [--replay plan.txt]
 //!
 //! `compare` compares the images and, beside each, its PDB. Exits 0 if
 //! equivalent, 1 if not, 2 for an error. `fuzz` needs cl.exe and the
@@ -23,9 +23,9 @@ use std::process::ExitCode;
 use verdict::Omissions;
 
 const USAGE: &str = "usage:
-  turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe]
+  turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe|turbonop-link]
   turbonop-equivalence fuzz [--seed N] [--sequences N] [--steps N] [--units N] [--work DIR]
-      [--linker PATH] [--incremental-linker PATH] [--omissions none|link.exe] [--jobs N]
+      [--linker PATH] [--incremental-linker PATH] [--omissions none|link.exe|turbonop-link] [--jobs N]
       [--shrink yes|no] [--replay plan.txt]";
 
 fn main() -> ExitCode {
@@ -65,7 +65,8 @@ fn run(args: &[String]) -> Result<bool, String> {
     };
     let omissions = |default| -> Result<Omissions, String> {
         values.get("omissions").map_or(Ok(default), |v| {
-            Omissions::parse(v).ok_or_else(|| format!("--omissions: none or link.exe, not {v}"))
+            Omissions::parse(v)
+                .ok_or_else(|| format!("--omissions: none, link.exe or turbonop-link, not {v}"))
         })
     };
     match command.as_str() {
@@ -96,9 +97,10 @@ fn run(args: &[String]) -> Result<bool, String> {
                     || std::env::temp_dir().join("turbonop-equivalence"),
                     PathBuf::from,
                 ),
-                // (link.exe incrementally: its own omissions allowed.)
+                // (link.exe incrementally: its own omissions allowed; another
+                // incremental linker, turbonop-link's.)
                 omissions: omissions(if values.contains_key("incremental-linker") {
-                    Omissions::None
+                    Omissions::TurbonopLink
                 } else {
                     Omissions::LinkExe
                 })?,

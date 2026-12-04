@@ -42,6 +42,12 @@ pub fn keep_inputs() {
     });
 }
 
+/// Whether input files are kept ([`keep_inputs`]): this process links
+/// again and again.
+pub fn keeping() -> bool {
+    CACHE.get().is_some()
+}
+
 /// How many bytes of input files are kept (0 when they are mapped).
 pub fn kept_bytes() -> u64 {
     CACHE.get().map_or(0, |c| c.bytes.load(Ordering::Relaxed))

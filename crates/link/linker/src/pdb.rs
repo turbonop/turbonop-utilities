@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
 use turbonop_pdb_write::gsi::Public;
-use turbonop_pdb_write::merge::{self, IndexMap, Source};
+use turbonop_pdb_write::merge::{self, IndexMap, Source, SourceOrPrehashed};
 use turbonop_pdb_write::module::ModuleStream;
 use turbonop_pdb_write::{Input, StringTable};
 
@@ -200,7 +200,7 @@ fn in_place(records: Vec<std::borrow::Cow<'static, [u8]>>) -> Vec<&'static [u8]>
 
 /// Reads a type server (a `/Zi` object's `LF_TYPESERVER2` names it) as a
 /// source: its TPI and IPI records, where its mapped streams hold them.
-fn read_server(name: &[u8], object_path: &str, member: bool) -> Result<Source<'static>, String> {
+fn read_server(name: &[u8], object_path: &str, member: bool) -> Result<SourceOrPrehashed<'static>, String> {
     let name = String::from_utf8_lossy(name).into_owned();
     let candidates = server_candidates(&name, object_path, member);
     let path = candidates
@@ -208,6 +208,41 @@ fn read_server(name: &[u8], object_path: &str, member: bool) -> Result<Source<'s
         .find(|p| p.is_file())
         .ok_or_else(|| format!("type server '{name}' not found"))?;
     let data = crate::inputs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !crate::inputs::keeping() {
+        return Ok(SourceOrPrehashed::Source(server_source(&path, data)?));
+    }
+    // (A server keeps each type server's records hashed, while its bytes
+    // are the same.)
+    let key = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
+    if let Some((bytes, kept)) = SERVERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        && std::ptr::eq(*bytes, data)
+    {
+        return Ok(SourceOrPrehashed::Prehashed(std::sync::Arc::clone(kept)));
+    }
+    let kept = std::sync::Arc::new(merge::Prehashed::new(server_source(&path, data)?));
+    SERVERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key, (data, std::sync::Arc::clone(&kept)));
+    Ok(SourceOrPrehashed::Prehashed(kept))
+}
+
+/// Type servers kept hashed (in a warm server: [`crate::inputs::keeping`]),
+/// by path: the bytes they were read from, and their records hashed.
+type KeptServers = turbonop_hash::Map<
+    std::path::PathBuf,
+    (&'static [u8], std::sync::Arc<merge::Prehashed<'static>>),
+>;
+
+static SERVERS: std::sync::LazyLock<std::sync::Mutex<KeptServers>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The type server at `path` (its bytes `data`) as a merge's source: its
+/// TPI and IPI records, and its names.
+fn server_source(path: &Path, data: &'static [u8]) -> Result<Source<'static>, String> {
     let pdb = turbonop_pdb::Pdb::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
     let pdb: &'static turbonop_pdb::Pdb<'static> = Box::leak(Box::new(pdb));
     let types = in_place(pdb.whole_type_records().map_err(|e| e.to_string())?);
@@ -291,7 +326,7 @@ pub fn types(r: &Resolved) -> TypeWork {
     };
     // 2. The type sources: objects' records (a /Yu object's after its
     // precompiled header's), and type servers, each read once.
-    let mut sources: Vec<Source<'static>> = Vec::new();
+    let mut sources: Vec<SourceOrPrehashed<'static>> = Vec::new();
     let mut types: Vec<Types> = Vec::with_capacity(n);
     let mut servers: turbonop_hash::Map<Vec<u8>, usize> = turbonop_hash::Map::default();
     // Precompiled headers by signature: their .debug$P records.
@@ -349,7 +384,7 @@ pub fn types(r: &Resolved) -> TypeWork {
             }
         }
     }
-    let mut read: turbonop_hash::Map<Vec<u8>, Result<Source<'static>, String>> =
+    let mut read: turbonop_hash::Map<Vec<u8>, Result<SourceOrPrehashed<'static>, String>> =
         turbonop_par::map_balanced(&first_named, 1, |(_, name, f)| {
             let file = &r.files[*f];
             read_server(name, &file.name, file.library.is_some())
@@ -407,7 +442,7 @@ pub fn types(r: &Resolved) -> TypeWork {
                         let mut recs: Vec<&'static [u8]> =
                             h.iter().take(count as usize).copied().collect();
                         recs.extend_from_slice(&t[1..]);
-                        sources.push(Source::Object(recs));
+                        sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
                         types.push(Types::Source(sources.len() - 1));
                     }
                     None => {
@@ -422,14 +457,14 @@ pub fn types(r: &Resolved) -> TypeWork {
             _ if !p.is_empty() || !t.is_empty() => {
                 let mut recs = p;
                 recs.extend(t);
-                sources.push(Source::Object(recs));
+                sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
                 types.push(Types::Source(sources.len() - 1));
             }
             _ => types.push(Types::None),
         }
     }
     lap("type sources");
-    let prepared = merge::prepare_owned(sources);
+    let prepared = merge::prepare_inputs(sources);
     lap("types numbered");
     TypeWork {
         types,
@@ -452,7 +487,7 @@ pub fn build(
         prepared,
         mut warnings,
     } = work;
-    let source_count = prepared.sources().len();
+    let source_count = prepared.source_count();
     let n = r.files.len();
     // Files by index, for work split by size as threads finish theirs.
     let files: Vec<usize> = (0..n).collect();

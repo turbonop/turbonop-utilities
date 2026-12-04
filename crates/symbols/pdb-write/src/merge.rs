@@ -322,6 +322,77 @@ struct Bin {
 /// A source's bins, one per shard.
 type Bins = Vec<Bin>;
 
+/// A source's records hashed and binned (or why they can't be).
+fn hash_and_bin(src: &Source<'_>) -> (Result<HashedSource, String>, Bins) {
+    let mut h = hash_source(src);
+    let mut bins: Bins = vec![Bin::default(); SHARDS];
+    if let Ok((a, b)) = &mut h {
+        for (t, list) in [(0u32, &mut *a), (1u32, &mut *b)] {
+            for (i, (&hash, &f)) in list.hashes.iter().zip(&list.flags).enumerate() {
+                if f & DROPPED == 0 {
+                    assert!(i < 1 << 31, "fewer than 2 billion records in a source");
+                    let bin = &mut bins[shard(hash)];
+                    bin.hashes.push(hash);
+                    bin.entries.push(t << 31 | crate::n32(i));
+                }
+            }
+            // (The bins have the hashes now: only the flags stay.)
+            list.hashes = Vec::new();
+        }
+    }
+    (h, bins)
+}
+
+/// A source with its records hashed already: for a source that takes part
+/// in many merges unchanged (a warm link server's type servers), hashed
+/// once. It depends on the source's records only.
+pub struct Prehashed<'a> {
+    source: Source<'a>,
+    hashed: Result<HashedSource, String>,
+    bins: Bins,
+}
+
+impl<'a> Prehashed<'a> {
+    /// `source`, its records hashed.
+    pub fn new(source: Source<'a>) -> Prehashed<'a> {
+        let (hashed, bins) = hash_and_bin(&source);
+        Prehashed {
+            source,
+            hashed,
+            bins,
+        }
+    }
+
+    /// The source.
+    pub fn source(&self) -> &Source<'a> {
+        &self.source
+    }
+}
+
+/// A merge's input: a source, or one hashed already ([`Prehashed`]).
+pub enum SourceOrPrehashed<'a> {
+    Source(Source<'a>),
+    Prehashed(std::sync::Arc<Prehashed<'a>>),
+}
+
+impl<'a> SourceOrPrehashed<'a> {
+    /// The source.
+    pub fn source(&self) -> &Source<'a> {
+        match self {
+            SourceOrPrehashed::Source(s) => s,
+            SourceOrPrehashed::Prehashed(p) => &p.source,
+        }
+    }
+
+    /// Its hashes, if it has them already.
+    fn prehashed(&self) -> Option<&Prehashed<'a>> {
+        match self {
+            SourceOrPrehashed::Source(_) => None,
+            SourceOrPrehashed::Prehashed(p) => Some(p),
+        }
+    }
+}
+
 /// A bin entry's table and index.
 fn bin_entry(e: u32) -> (u8, u32) {
     (u8::from(e >> 31 != 0), e & 0x7FFF_FFFF)
@@ -365,21 +436,30 @@ pub struct Prepared<'s, 'a> {
 /// The sources a [`Prepared`] merge has: lent it, or its own.
 enum Held<'s, 'a> {
     Lent(&'s [Source<'a>]),
-    Own(Vec<Source<'a>>),
+    Own(Vec<SourceOrPrehashed<'a>>),
 }
 
 impl<'a> Held<'_, 'a> {
-    fn get(&self) -> &[Source<'a>] {
+    /// The sources, in order.
+    fn get(&self) -> Vec<&Source<'a>> {
         match self {
-            Held::Lent(s) => s,
-            Held::Own(v) => v,
+            Held::Lent(s) => s.iter().collect(),
+            Held::Own(v) => v.iter().map(SourceOrPrehashed::source).collect(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Held::Lent(s) => s.len(),
+            Held::Own(v) => v.len(),
         }
     }
 }
 
 /// The merge's first part ([`Prepared`]), of sources it is lent.
 pub fn prepare<'s, 'a>(sources: &'s [Source<'a>]) -> Prepared<'s, 'a> {
-    let (ty, id, maps) = number(sources);
+    let refs: Vec<&Source<'a>> = sources.iter().collect();
+    let (ty, id, maps) = number(&refs, &vec![None; sources.len()]);
     Prepared {
         sources: Held::Lent(sources),
         ty,
@@ -390,10 +470,18 @@ pub fn prepare<'s, 'a>(sources: &'s [Source<'a>]) -> Prepared<'s, 'a> {
 
 /// The merge's first part ([`Prepared`]), of sources it keeps (and frees
 /// with it).
-pub fn prepare_owned(sources: Vec<Source<'_>>) -> Prepared<'static, '_> {
-    let (ty, id, maps) = number(&sources);
+pub fn prepare_owned<'a>(sources: Vec<Source<'a>>) -> Prepared<'a, 'a> {
+    prepare_inputs(sources.into_iter().map(SourceOrPrehashed::Source).collect())
+}
+
+/// The merge's first part ([`Prepared`]), of inputs it keeps (and frees
+/// with it): those hashed already aren't hashed again.
+pub fn prepare_inputs<'a>(inputs: Vec<SourceOrPrehashed<'a>>) -> Prepared<'a, 'a> {
+    let refs: Vec<&Source<'_>> = inputs.iter().map(SourceOrPrehashed::source).collect();
+    let pre: Vec<Option<&Prehashed<'_>>> = inputs.iter().map(SourceOrPrehashed::prehashed).collect();
+    let (ty, id, maps) = number(&refs, &pre);
     Prepared {
-        sources: Held::Own(sources),
+        sources: Held::Own(inputs),
         ty,
         id,
         maps,
@@ -401,8 +489,11 @@ pub fn prepare_owned(sources: Vec<Source<'_>>) -> Prepared<'static, '_> {
 }
 
 /// The sources' records numbered: the winners (types and ids) in order,
-/// and each source's map.
-fn number(sources: &[Source<'_>]) -> (Vec<Winner>, Vec<Winner>, Vec<IndexMap>) {
+/// and each source's map. Sources with hashes (`pre`) aren't hashed again.
+fn number(
+    sources: &[&Source<'_>],
+    pre: &[Option<&Prehashed<'_>>],
+) -> (Vec<Winner>, Vec<Winner>, Vec<IndexMap>) {
     let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -414,29 +505,21 @@ fn number(sources: &[Source<'_>]) -> (Vec<Winner>, Vec<Winner>, Vec<IndexMap>) {
         }
         last = std::time::Instant::now();
     };
-    // 1. Every source's hashes, in parallel.
+    // 1. Every source's hashes, in parallel (those not hashed already).
     // (Each source's records binned by shard as they are hashed.)
-    let (hashed, binned): (Vec<Result<HashedSource, String>>, Vec<Bins>) =
-        turbonop_par::map_balanced(sources, 1, |src| {
-            let mut h = hash_source(src);
-            let mut bins: Bins = vec![Bin::default(); SHARDS];
-            if let Ok((a, b)) = &mut h {
-                for (t, list) in [(0u32, &mut *a), (1u32, &mut *b)] {
-                    for (i, (&hash, &f)) in list.hashes.iter().zip(&list.flags).enumerate() {
-                        if f & DROPPED == 0 {
-                            assert!(i < 1 << 31, "fewer than 2 billion records in a source");
-                            let bin = &mut bins[shard(hash)];
-                            bin.hashes.push(hash);
-                            bin.entries.push(t << 31 | crate::n32(i));
-                        }
-                    }
-                    // (The bins have the hashes now: only the flags stay.)
-                    list.hashes = Vec::new();
-                }
-            }
-            (h, bins)
+    let order: Vec<usize> = (0..sources.len()).collect();
+    let fresh: Vec<Option<(Result<HashedSource, String>, Bins)>> =
+        turbonop_par::map_balanced(&order, 1, |&s| {
+            pre[s].is_none().then(|| hash_and_bin(sources[s]))
+        });
+    let (hashed, binned): (Vec<&Result<HashedSource, String>>, Vec<&Bins>) = fresh
+        .iter()
+        .zip(pre)
+        .map(|(f, p)| match (f, p) {
+            (Some((h, b)), _) => (h, b),
+            (None, Some(p)) => (&p.hashed, &p.bins),
+            (None, None) => unreachable!("a source not hashed is hashed here"),
         })
-        .into_iter()
         .unzip();
     lap("hash");
     // 2. Each source's records, by shard (records that are dropped, or of
@@ -510,8 +593,7 @@ fn number(sources: &[Source<'_>]) -> (Vec<Winner>, Vec<Winner>, Vec<IndexMap>) {
     lap("order");
     // 5. Each source's map, in parallel: each record's new index, from the
     // slot its shard found for it.
-    let order: Vec<usize> = (0..sources.len()).collect();
-    let maps: Vec<IndexMap> = turbonop_par::map_balanced(&order, 1, |&s| match &hashed[s] {
+    let maps: Vec<IndexMap> = turbonop_par::map_balanced(&order, 1, |&s| match hashed[s] {
         Err(e) => IndexMap {
             types: Vec::new(),
             ids: Vec::new(),
@@ -546,6 +628,8 @@ fn number(sources: &[Source<'_>]) -> (Vec<Winner>, Vec<Winner>, Vec<IndexMap>) {
         }
     });
     drop(binned);
+    drop(hashed);
+    drop(fresh);
     drop(shards);
     lap("maps");
     (ty, id, maps)
@@ -558,9 +642,9 @@ impl Prepared<'_, '_> {
         &self.maps
     }
 
-    /// The sources.
-    pub fn sources(&self) -> &[Source<'_>] {
-        self.sources.get()
+    /// How many sources.
+    pub fn source_count(&self) -> usize {
+        self.sources.len()
     }
 
     /// The rest of the merge: `roots` gives what the image refers to (see

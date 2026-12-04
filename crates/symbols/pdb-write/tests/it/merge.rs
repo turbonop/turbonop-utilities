@@ -137,3 +137,31 @@ fn pdb_sources_keep_their_spaces_apart() {
     assert_eq!(m.maps[1].map(0x1000, true), 0x1000);
     assert_eq!(m.types.offsets.len(), 3);
 }
+
+/// A source hashed beforehand merges as it would have, in merge after
+/// merge (as a warm link server's type servers do).
+#[test]
+fn prehashed_sources_merge_as_sources() {
+    let types = [ptr(0x74), arglist(&[0x1000]), procedure(0x74, 0x1001)];
+    let ids = [func_id(0x1002, "f")];
+    let obj = [ptr(0x70), ptr(0x74)];
+    let pdb = || Source::Pdb {
+        types: types.iter().map(Vec::as_slice).collect(),
+        ids: ids.iter().map(Vec::as_slice).collect(),
+        names: None,
+    };
+    let object = || Source::Object(obj.iter().map(Vec::as_slice).collect());
+    let plain = merge(&[object(), pdb()], keep_all);
+    let kept = std::sync::Arc::new(Prehashed::new(pdb()));
+    for _ in 0..2 {
+        let m = prepare_inputs(vec![
+            SourceOrPrehashed::Source(object()),
+            SourceOrPrehashed::Prehashed(std::sync::Arc::clone(&kept)),
+        ])
+        .finish(keep_all);
+        assert_eq!(m.types.records, plain.types.records);
+        assert_eq!(m.ids.records, plain.ids.records);
+        assert_eq!(m.maps[1].types, plain.maps[1].types);
+        assert_eq!(m.maps[1].ids, plain.maps[1].ids);
+    }
+}

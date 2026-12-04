@@ -59,6 +59,8 @@ fn library_manager(rest: &[String]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // A batch program: keep freed memory for reuse (see the function).
+    turbonop_global_alloc::for_batch_work();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let option = |a: &str, name: &str| {
         a.strip_prefix(['/', '-'])

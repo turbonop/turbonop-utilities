@@ -19,7 +19,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK004";
+const MAGIC: &[u8; 8] = b"TNILK005";
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +115,78 @@ pub struct State {
     /// by name's (an object the same as the last link's, its contributions
     /// in place, has the same module stream).
     pub objects: Vec<(Id, Id)>,
+    /// Each object's file's stamp, when it could be trusted, and its
+    /// sections' and relocations' hash (its contents' but for which
+    /// sections the link kept), by the object's name, sorted: an object
+    /// whose file has the same stamp isn't read for its hash again.
+    pub stamps: Vec<ObjectStamp>,
+}
+
+/// An object's key in the state: its name, its library and its offset
+/// there (a name alone isn't one object's: an import library's pieces, or
+/// two libraries' members, share theirs).
+fn object_key(file: &crate::resolve::File) -> Id {
+    let library = file.library.unwrap_or(u32::MAX).to_le_bytes();
+    let member = file.member.unwrap_or(u64::MAX).to_le_bytes();
+    stable_id(&[file.name.as_bytes(), &library, &member])
+}
+
+/// The objects' contents' hashes and their files' stamps (see
+/// [`object_contents`]).
+pub type Contents = (Vec<(Id, Id)>, Vec<ObjectStamp>);
+
+/// An object's name's hash, its file's stamp, its sections' hash (see
+/// [`State::stamps`]).
+pub type ObjectStamp = (Id, Stamp, Id);
+
+impl State {
+    fn with_contents(mut self, (objects, stamps): Contents) -> State {
+        self.objects = objects;
+        self.stamps = stamps;
+        self
+    }
+}
+
+/// A file's stamp: its size, its last write time and, on Windows, its
+/// creation time, or elsewhere its status change time and its inode (each
+/// time in nanoseconds since 1970). A file rewritten, or replaced by
+/// another moved into its place, has another.
+pub type Stamp = [u64; 4];
+
+/// The stamp of the file at `path`, if it can be trusted: written before
+/// `started` (the link's start) by more than the coarsest file times'
+/// grain, so that it can't have changed since the link read it.
+pub fn stamp(path: &Path, started: std::time::SystemTime) -> Option<Stamp> {
+    let m = std::fs::metadata(path).ok()?;
+    if !m.is_file() {
+        return None;
+    }
+    let nanos = |t: std::time::SystemTime| -> Option<u64> {
+        u64::try_from(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos()).ok()
+    };
+    let written = m.modified().ok()?;
+    if written + std::time::Duration::from_secs(2) > started {
+        return None;
+    }
+    #[cfg(windows)]
+    let (a, b) = {
+        use std::os::windows::fs::MetadataExt;
+        (m.creation_time(), 0)
+    };
+    #[cfg(unix)]
+    let (a, b) = {
+        use std::os::unix::fs::MetadataExt;
+        (
+            u64::try_from(m.ctime())
+                .unwrap_or(0)
+                .wrapping_mul(1_000_000_000)
+                .wrapping_add(u64::try_from(m.ctime_nsec()).unwrap_or(0)),
+            m.ino(),
+        )
+    };
+    #[cfg(not(any(windows, unix)))]
+    let (a, b) = (0, 0);
+    Some([m.len(), nanos(written)?, a, b])
 }
 
 /// A contribution's identity (see the module's description): a stable
@@ -250,7 +322,13 @@ fn kind_name(k: ChunkKind) -> String {
 /// The state this link leaves (`ids`: see [`identities`]).
 /// (`contents`: the objects' contents' hashes, if [`prepare`] worked them
 /// out already.)
-pub fn state(r: &Resolved, l: &Layout, ids: &[Id], contents: Option<Vec<(Id, Id)>>) -> State {
+pub fn state(
+    r: &Resolved,
+    l: &Layout,
+    ids: &[Id],
+    contents: Option<Contents>,
+    started: std::time::SystemTime,
+) -> State {
     let mut places = Vec::with_capacity(l.chunks.len());
     for (c, chunk) in l.chunks.iter().enumerate() {
         // (Those made after the identities, `.reloc`'s, have none.)
@@ -294,8 +372,10 @@ pub fn state(r: &Resolved, l: &Layout, ids: &[Id], contents: Option<Vec<(Id, Id)
         stubs,
         stub_room,
         types: object_types(r),
-        objects: contents.unwrap_or_else(|| object_contents(r)),
+        objects: Vec::new(),
+        stamps: Vec::new(),
     }
+    .with_contents(contents.unwrap_or_else(|| object_contents(r, None, started)))
 }
 
 /// Each object's types' hash (its `.debug$T`'s contents: see
@@ -311,7 +391,7 @@ fn object_types(r: &Resolved) -> Vec<(Id, Id)> {
             .filter(|s| s.name == b".debug$T")
             .map(|s| s.data)
             .collect();
-        Some((stable_id(&[file.name.as_bytes()]), stable_id(&types)))
+        Some((object_key(file), stable_id(&types)))
     })
     .into_iter()
     .flatten()
@@ -320,45 +400,84 @@ fn object_types(r: &Resolved) -> Vec<(Id, Id)> {
     v
 }
 
-/// Each object's contents' hash (see [`State::objects`]), by its name's,
-/// sorted.
-pub fn object_contents(r: &Resolved) -> Vec<(Id, Id)> {
-    let mut v: Vec<(Id, Id)> = turbonop_par::map(&r.files, 4, |file| {
+/// Each object's contents' hashes (see [`State::objects`]), and its file's
+/// stamp and its sections' hash (see [`State::stamps`]), by its name's,
+/// sorted. An object whose file has the stamp `last` recorded for it isn't
+/// read: its sections' hash is the last one's.
+pub fn object_contents(
+    r: &Resolved,
+    last: Option<&State>,
+    started: std::time::SystemTime,
+) -> Contents {
+    // (Each library's stamp once.)
+    let libraries: Vec<Option<Stamp>> =
+        turbonop_par::map(&r.library_paths, 1, |p| stamp(p, started));
+    let both = turbonop_par::map(&r.files, 4, |file| {
         let FileKind::Object { object, kept, .. } = &file.kind else {
             return None;
         };
-        // (Each section's name, characteristics, size and relocations, then
-        // its bytes, as they are: not copied.)
+        let name = object_key(file);
+        // (A library's member: the library's stamp. Else the object's
+        // file's, if it is one: not one the linker made.)
+        let now = match file.library {
+            Some(l) => libraries.get(l as usize).copied().flatten(),
+            None => stamp(Path::new(&file.name), started),
+        };
+        let known = now.and_then(|now| {
+            let last = last?;
+            let i = last.stamps.binary_search_by_key(&name, |x| x.0).ok()?;
+            (last.stamps[i].1 == now).then_some(last.stamps[i].2)
+        });
+        // (Each section's name, characteristics, size and relocations,
+        // then its bytes, as they are: not copied.)
+        let sections = known.unwrap_or_else(|| {
+            let heads: Vec<Vec<u8>> = object
+                .sections
+                .iter()
+                .map(|sec| {
+                    let mut head =
+                        Vec::with_capacity(sec.name.len() + 8 + 10 * sec.relocations.len());
+                    head.extend_from_slice(sec.name);
+                    head.extend_from_slice(&sec.characteristics.to_le_bytes());
+                    head.extend_from_slice(&sec.size.to_le_bytes());
+                    for rel in sec.relocations {
+                        head.extend_from_slice(&rel.virtual_address.get().to_le_bytes());
+                        head.extend_from_slice(&rel.symbol_table_index.get().to_le_bytes());
+                        head.extend_from_slice(&rel.kind.get().to_le_bytes());
+                    }
+                    head
+                })
+                .collect();
+            let mut parts: Vec<&[u8]> = Vec::with_capacity(2 * heads.len());
+            for (head, sec) in heads.iter().zip(&object.sections) {
+                parts.push(head);
+                parts.push(sec.data);
+            }
+            stable_id(&parts)
+        });
         let kept: Vec<u8> = kept.iter().map(|&k| u8::from(k)).collect();
-        let heads: Vec<Vec<u8>> = object
-            .sections
-            .iter()
-            .map(|sec| {
-                let mut head = Vec::with_capacity(sec.name.len() + 8 + 10 * sec.relocations.len());
-                head.extend_from_slice(sec.name);
-                head.extend_from_slice(&sec.characteristics.to_le_bytes());
-                head.extend_from_slice(&sec.size.to_le_bytes());
-                for rel in sec.relocations {
-                    head.extend_from_slice(&rel.virtual_address.get().to_le_bytes());
-                    head.extend_from_slice(&rel.symbol_table_index.get().to_le_bytes());
-                    head.extend_from_slice(&rel.kind.get().to_le_bytes());
-                }
-                head
-            })
-            .collect();
-        let mut parts: Vec<&[u8]> = Vec::with_capacity(2 * heads.len() + 1);
-        parts.push(&kept);
-        for (head, sec) in heads.iter().zip(&object.sections) {
-            parts.push(head);
-            parts.push(sec.data);
-        }
-        Some((stable_id(&[file.name.as_bytes()]), stable_id(&parts)))
-    })
-    .into_iter()
-    .flatten()
-    .collect();
-    v.sort_unstable();
-    v
+        let contents = stable_id(&[&sections.to_le_bytes(), &kept]);
+        Some(((name, contents), now.map(|s| (name, s, sections))))
+    });
+    if r.config.time_detail {
+        let objects = both.iter().flatten().count();
+        let stamped = both.iter().flatten().filter(|x| x.1.is_some()).count();
+        let libraries_stamped = libraries.iter().flatten().count();
+        crate::tell(&format!(
+            "turbonop-link:   incremental, contents: {objects} objects, {stamped} stamped; {libraries_stamped} of {} libraries stamped",
+            libraries.len()
+        ));
+    }
+    let mut contents: Vec<(Id, Id)> = Vec::new();
+    let mut stamps: Vec<ObjectStamp> = Vec::new();
+    for (c, s) in both.into_iter().flatten() {
+        contents.push(c);
+        stamps.extend(s);
+    }
+    contents.sort_unstable();
+    stamps.sort_unstable_by_key(|x| x.0);
+    stamps.dedup_by_key(|x| x.0);
+    (contents, stamps)
 }
 
 /// How this link's objects' types compare with the last link's: the same,
@@ -623,10 +742,15 @@ pub struct Prepared {
     pub unchanged: Vec<bool>,
     /// The objects' contents' hashes, if it worked them out (for the
     /// state: see [`state`]).
-    pub contents: Option<Vec<(Id, Id)>>,
+    pub contents: Option<Contents>,
 }
 
-pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
+pub fn prepare(
+    r: &Resolved,
+    l: &mut Layout,
+    ilk: &Path,
+    started: std::time::SystemTime,
+) -> Prepared {
     // (/TIME+'s breakdown.)
     let mut lap = std::time::Instant::now();
     let mut note = |what: &str| {
@@ -675,7 +799,7 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
     note("types compared");
     // The modules the same as the last link's.
     let mut unchanged = vec![false; r.files.len()];
-    let mut contents: Option<Vec<(Id, Id)>> = None;
+    let mut contents: Option<Contents> = None;
     // (Only with as many sections as the last link had: an absolute
     // symbol's section, in debug information, is the one after the last.)
     let sections =
@@ -683,7 +807,7 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
     let same_sections = sections(&mut l.sections.iter().map(|s| &s.name[..]))
         == sections(&mut last.sections.iter().map(|s| &s.name[..]));
     if pinned && same_sections {
-        let now = contents.get_or_insert_with(|| object_contents(r));
+        let (now, _) = contents.get_or_insert_with(|| object_contents(r, Some(&last), started));
         note("contents");
         for (f, file) in r.files.iter().enumerate() {
             // (Not an import library's own pieces: the linker writes their
@@ -691,7 +815,7 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
             if !p.in_place.get(f).copied().unwrap_or(false) || file.idata.is_some() {
                 continue;
             }
-            let name = stable_id(&[file.name.as_bytes()]);
+            let name = object_key(file);
             let (Ok(a), Ok(b)) = (
                 now.binary_search_by_key(&name, |o| o.0),
                 last.objects.binary_search_by_key(&name, |o| o.0),
@@ -1189,6 +1313,14 @@ pub fn encode(s: &State) -> Vec<u8> {
             out.extend_from_slice(&hash.to_le_bytes());
         }
     }
+    u32s(&mut out, &[crate::n32(s.stamps.len())]);
+    for (name, stamp, hash) in &s.stamps {
+        out.extend_from_slice(&name.to_le_bytes());
+        for v in stamp {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&hash.to_le_bytes());
+    }
     out
 }
 
@@ -1244,6 +1376,15 @@ pub fn load(path: &Path) -> Option<State> {
     for _ in 0..r.u32()? {
         s.objects.push((r.u128()?, r.u128()?));
     }
+    for _ in 0..r.u32()? {
+        let name = r.u128()?;
+        let stamp = [r.u64()?, r.u64()?, r.u64()?, r.u64()?];
+        s.stamps.push((name, stamp, r.u128()?));
+    }
+    // (Written sorted: kept so, but checked.)
+    if !s.stamps.is_sorted_by_key(|x| x.0) {
+        return None;
+    }
     r.data.is_empty().then_some(s)
 }
 
@@ -1256,6 +1397,12 @@ impl<'a> Reader<'a> {
         let (v, rest) = self.data.split_first_chunk::<4>()?;
         self.data = rest;
         Some(u32::from_le_bytes(*v))
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        let (v, rest) = self.data.split_first_chunk::<8>()?;
+        self.data = rest;
+        Some(u64::from_le_bytes(*v))
     }
 
     fn u128(&mut self) -> Option<u128> {
@@ -1454,6 +1601,8 @@ mod tests {
             },
         )]);
         s.stubs.insert(b"f".to_vec(), 0);
+        s.objects = vec![(1, 2), (3, 4)];
+        s.stamps = vec![(1, [5, 6, 7, 8], 9), (3, [10, 11, 12, 13], 14)];
         let dir = std::env::temp_dir().join(format!("turbonop-ilk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("p.ilk");
@@ -1463,5 +1612,51 @@ mod tests {
         std::fs::write(&p, b"Microsoft C/C++ MSF 7.00").unwrap();
         assert_eq!(load(&p), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file's stamp is trusted only once it is older than the link by
+    /// more than file times' grain; another write, or another file moved
+    /// into its place, gives another stamp.
+    #[test]
+    fn a_files_stamp_tells_a_rewrite() {
+        use std::time::{Duration, SystemTime};
+        let dir = side_dir("stamp");
+        let p = dir.join("a.obj");
+        std::fs::write(&p, b"one").unwrap();
+        // (Just written: not trusted.)
+        assert_eq!(stamp(&p, SystemTime::now()), None);
+        let then = SystemTime::now() - Duration::from_secs(60);
+        let set = |p: &std::path::Path, t: SystemTime| {
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
+        set(&p, then);
+        let a = stamp(&p, SystemTime::now()).unwrap();
+        assert_eq!(stamp(&p, SystemTime::now()), Some(a));
+        assert_eq!(a[0], 3);
+        // (Rewritten, its time set back: the same size, the same time; on
+        // Windows the creation time is the same too, so only another
+        // size or time tells it. A file moved into its place does.)
+        std::fs::write(&p, b"two!").unwrap();
+        set(&p, then);
+        assert_ne!(stamp(&p, SystemTime::now()), Some(a));
+        let q = dir.join("b.obj");
+        std::fs::write(&q, b"one").unwrap();
+        set(&q, then);
+        std::thread::sleep(Duration::from_millis(20));
+        let moved_in = dir.join("c.obj");
+        std::fs::write(&moved_in, b"one").unwrap();
+        set(&moved_in, then);
+        std::fs::rename(&moved_in, &p).unwrap();
+        let b = stamp(&p, SystemTime::now()).unwrap();
+        assert_eq!(b[..2], a[..2]);
+        assert_ne!(b, a);
+        // (Not a file: none.)
+        assert_eq!(stamp(&dir, SystemTime::now()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

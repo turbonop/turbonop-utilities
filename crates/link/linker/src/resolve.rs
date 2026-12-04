@@ -339,6 +339,8 @@ pub struct Resolved {
     /// The generated object's sections whose address is taken
     /// ([`GeneratedCode::address_taken`]).
     pub ltcg_address_taken: Vec<bool>,
+    /// Each library's path, by its index (see [`File::library`]).
+    pub library_paths: Vec<PathBuf>,
 }
 
 /// Where a `/GL` object was in the link before its code was generated
@@ -2314,7 +2316,9 @@ pub fn resolve_with(
         );
     }
     let library_order = l.search_order().into_iter().map(crate::n32).collect();
+    let library_paths = l.libraries.iter().map(|lib| lib.path.clone()).collect();
     Some(Resolved {
+        library_paths,
         ltcg: l.generated,
         ltcg_objects: std::mem::take(&mut l.ltcg_objects),
         ltcg_join: l.ltcg_join,

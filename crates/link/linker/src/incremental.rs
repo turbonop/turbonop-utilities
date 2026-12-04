@@ -723,7 +723,7 @@ turbonop-link: incremental types: {types_same} objects the same, {types_changed}
 }
 
 /// The record hashes file's first bytes (and its format's version).
-const HASHES_MAGIC: &[u8; 8] = b"TNHSH002";
+const HASHES_MAGIC: &[u8; 8] = b"TNHSH003";
 
 /// The kept globals file's first bytes (and its format's version).
 const GLOBALS_MAGIC: &[u8; 8] = b"TNGLB002";
@@ -799,68 +799,198 @@ fn save_side(
     std::fs::write(path, out)
 }
 
-/// Writes the hashes of the PDB `key`'s type and id records (`hashes`:
-/// [`turbonop_pdb_write::merge::Merged::hashes`]) to `path`, for the next
-/// link's merge: if the PDB is the last one (`last`'s) updated, its
-/// records first (`known`: how many), the new ones appended.
+/// The record hashes file: the side header, then how many types and ids
+/// the PDB has and how many entries the base holds; then the base's
+/// entries, sorted by hash, and the delta's (the updates' since the base
+/// was written), sorted too. An entry: a record's hash, and its index
+/// (from 0x1000; the top bit set for an id).
+const HASHES_HEAD: usize = 40;
+const HASH_ENTRY: usize = 20;
+
+/// A record's entry: its hash and its index's value (see [`HASHES_HEAD`]).
+type HashEntry = (u128, u32);
+
+fn put_entries(out: &mut Vec<u8>, entries: &[HashEntry]) {
+    out.reserve(HASH_ENTRY * entries.len());
+    for (h, v) in entries {
+        out.extend_from_slice(&h.to_le_bytes());
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn entry_at(data: &[u8], i: usize) -> HashEntry {
+    let e = &data[HASH_ENTRY * i..HASH_ENTRY * (i + 1)];
+    let (h, v) = e.split_at(16);
+    (
+        u128::from_le_bytes(h.try_into().expect("16")),
+        u32::from_le_bytes(v.try_into().expect("4")),
+    )
+}
+
+/// `a` and `b` (each sorted by hash) as one sorted list.
+fn merge_entries(a: &[HashEntry], b: &[HashEntry]) -> Vec<HashEntry> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i].0 <= b[j].0 {
+            out.push(a[i]);
+            i += 1;
+        } else {
+            out.push(b[j]);
+            j += 1;
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
+}
+
+/// The last PDB's records' indices by hash, read where they lie (the
+/// record hashes file, mapped): a merge's known table.
+pub struct KnownTable {
+    map: turbonop_mmap::Mmap,
+    counts: [u32; 2],
+    /// How many entries the base has, and the delta.
+    base: usize,
+    delta: usize,
+}
+
+impl KnownTable {
+    /// The table at `path` of the PDB `key`; `None` if it is another
+    /// PDB's (or none, or damaged).
+    pub fn open(path: &Path, key: PdbKey) -> Option<KnownTable> {
+        let map = turbonop_mmap::Mmap::open(path).ok()?;
+        let mut r = Reader {
+            data: side_contents(&map, HASHES_MAGIC, key)?,
+        };
+        let counts = [r.u32()?, r.u32()?];
+        let base = r.u32()? as usize;
+        let total = counts[0] as usize + counts[1] as usize;
+        if r.data.len() != HASH_ENTRY * total || base > total {
+            return None;
+        }
+        Some(KnownTable {
+            map,
+            counts,
+            base,
+            delta: total - base,
+        })
+    }
+
+    /// How many types and ids the PDB has.
+    pub fn counts(&self) -> [u32; 2] {
+        self.counts
+    }
+
+    /// The base's entries, and the delta's.
+    fn parts(&self) -> (&[u8], &[u8]) {
+        self.map[HASHES_HEAD..].split_at(HASH_ENTRY * self.base)
+    }
+
+    fn find(part: &[u8], n: usize, hash: u128) -> Option<u32> {
+        let (mut lo, mut hi) = (0, n);
+        while lo < hi {
+            let mid = usize::midpoint(lo, hi);
+            let (h, v) = entry_at(part, mid);
+            match h.cmp(&hash) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(v),
+            }
+        }
+        None
+    }
+}
+
+impl turbonop_pdb_write::merge::KnownIndices for KnownTable {
+    fn index_of(&self, hash: u128) -> Option<u32> {
+        let (base, delta) = self.parts();
+        let v =
+            Self::find(base, self.base, hash).or_else(|| Self::find(delta, self.delta, hash))?;
+        Some(0x1000 + (v & 0x7FFF_FFFF))
+    }
+}
+
+/// Writes the hashes of the PDB `key`'s type and id records to `path`, as
+/// a table of their indices, for the next link's merge: `hashes` are
+/// [`turbonop_pdb_write::merge::Merged::hashes`], every record's, or, if
+/// the PDB is the last one (`last`'s: its key and its records' counts)
+/// updated, the new records' (after the last ones), added to the table's
+/// delta. The delta is folded into the base once it is an eighth of it.
 pub fn save_hashes(
     path: &Path,
     key: PdbKey,
     hashes: &[Vec<u128>; 2],
     last: Option<(PdbKey, [u32; 2])>,
 ) -> std::io::Result<()> {
-    // (Chunks: types' and ids' counts, then their hashes.)
-    let chunk = |out: &mut Vec<u8>, from: [usize; 2]| {
-        let (t, i) = (&hashes[0][from[0]..], &hashes[1][from[1]..]);
-        out.reserve(8 + 16 * (t.len() + i.len()));
-        out.extend_from_slice(&crate::n32(t.len()).to_le_bytes());
-        out.extend_from_slice(&crate::n32(i.len()).to_le_bytes());
-        for h in t.iter().chain(i) {
-            out.extend_from_slice(&h.to_le_bytes());
+    use std::io::{Seek, SeekFrom, Write};
+    let first = last.map_or([0, 0], |(_, c)| c);
+    let mut new: Vec<HashEntry> = hashes[0]
+        .iter()
+        .enumerate()
+        .map(|(i, &h)| (h, first[0] + crate::n32(i)))
+        .chain(
+            hashes[1]
+                .iter()
+                .enumerate()
+                .map(|(i, &h)| (h, 1 << 31 | (first[1] + crate::n32(i)))),
+        )
+        .collect();
+    turbonop_par::sort_by(&mut new, |a, b| a.0.cmp(&b.0));
+    let counts = [
+        first[0] + crate::n32(hashes[0].len()),
+        first[1] + crate::n32(hashes[1].len()),
+    ];
+    let head = |base: usize| {
+        let mut h = side_header(HASHES_MAGIC, key).to_vec();
+        for v in [counts[0], counts[1], crate::n32(base)] {
+            h.extend_from_slice(&v.to_le_bytes());
         }
+        h
     };
-    let from = last.map_or([0, 0], |(_, k)| {
-        [
-            (k[0] as usize).min(hashes[0].len()),
-            (k[1] as usize).min(hashes[1].len()),
-        ]
-    });
-    save_side(
-        path,
-        HASHES_MAGIC,
-        key,
-        last.map(|(k, _)| k),
-        &mut |out| {
-            chunk(out, [0, 0]);
-            true
-        },
-        &mut |out| chunk(out, from),
-    )
-}
-
-/// The hashes at `path` of the PDB `key`; `None` if they are another
-/// PDB's (or none, or damaged).
-pub fn load_hashes(path: &Path, key: PdbKey) -> Option<[Vec<u128>; 2]> {
-    let data = std::fs::read(path).ok()?;
-    let mut r = Reader {
-        data: side_contents(&data, HASHES_MAGIC, key)?,
-    };
-    let mut out = [Vec::new(), Vec::new()];
-    while !r.data.is_empty() {
-        let (n, m) = (r.u32()? as usize, r.u32()? as usize);
-        for (k, v) in [n, m].into_iter().zip(out.iter_mut()) {
-            let (bytes, rest) = r.data.split_at_checked(16 * k)?;
-            v.extend(
-                bytes
-                    .as_chunks::<16>()
-                    .0
-                    .iter()
-                    .map(|c| u128::from_le_bytes(*c)),
-            );
-            r.data = rest;
+    // (Appended: the last file's delta and the new entries, as the delta.)
+    if let Some((old_key, old_counts)) = last
+        && let Some(table) = KnownTable::open(path, old_key)
+        && table.counts == old_counts
+    {
+        let (base_bytes, delta_bytes) = table.parts();
+        let delta: Vec<HashEntry> = (0..table.delta).map(|i| entry_at(delta_bytes, i)).collect();
+        let delta = merge_entries(&delta, &new);
+        let base = table.base;
+        if delta.len() * 8 <= base {
+            drop(table);
+            let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+            // (No PDB's while the delta is written.)
+            f.seek(SeekFrom::Start(0))?;
+            f.write_all(&[0u8; HASHES_HEAD])?;
+            f.flush()?;
+            let mut out = Vec::new();
+            put_entries(&mut out, &delta);
+            f.seek(SeekFrom::Start((HASHES_HEAD + HASH_ENTRY * base) as u64))?;
+            f.write_all(&out)?;
+            f.flush()?;
+            f.seek(SeekFrom::Start(0))?;
+            return f.write_all(&head(base));
         }
+        // (The delta folded into the base: the file written whole.)
+        let base: Vec<HashEntry> = (0..base).map(|i| entry_at(base_bytes, i)).collect();
+        let all = merge_entries(&base, &delta);
+        drop(table);
+        let mut out = head(all.len());
+        put_entries(&mut out, &all);
+        return std::fs::write(path, out);
     }
-    Some(out)
+    // (An update's new records alone, the last table gone: no table, and
+    // the next link writes its PDB whole.)
+    if last.is_some() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    let mut out = head(new.len());
+    put_entries(&mut out, &new);
+    std::fs::write(path, out)
 }
 
 /// One module's globals to keep: its key, and its records, unless the
@@ -1144,26 +1274,67 @@ mod tests {
         dir
     }
 
-    /// The hashes file: written whole, then an update's appended (under the
-    /// PDB's next age), read back as one; another age's file is none.
+    /// The hashes table: written whole, then updates' new records added
+    /// (under the PDB's next age), each record found at its index; another
+    /// age's table is none; the delta folded into the base in time.
     #[test]
-    fn record_hashes_are_appended_per_update() {
+    fn record_hashes_are_a_table_updated_per_link() {
+        use turbonop_pdb_write::merge::KnownIndices;
         let dir = side_dir("hashes");
         let path = dir.join("p.hashes");
         let key = |age| PdbKey { guid: [7; 16], age };
-        let first = [vec![1u128, 2, 3], vec![10u128]];
-        save_hashes(&path, key(1), &first, None).unwrap();
-        assert_eq!(load_hashes(&path, key(1)), Some(first.clone()));
-        let next = [vec![1u128, 2, 3, 4, 5], vec![10u128, 11]];
-        save_hashes(&path, key(2), &next, Some((key(1), [3, 1]))).unwrap();
-        assert_eq!(load_hashes(&path, key(2)), Some(next.clone()));
-        assert_eq!(load_hashes(&path, key(1)), None);
-        // (Appended: the file is the first's and the tail.)
-        let len = std::fs::metadata(&path).unwrap().len();
-        assert_eq!(len, 28 + (8 + 4 * 16) + (8 + 3 * 16));
-        // (A file of another PDB than the one named: written whole.)
-        save_hashes(&path, key(4), &next, Some((key(3), [3, 1]))).unwrap();
-        assert_eq!(load_hashes(&path, key(4)), Some(next));
+        // (Types 0x1000.., ids 0x1000..: hashes h(i) for the i-th record,
+        // types first.)
+        let h = |i: u32| u128::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835);
+        let mut types: Vec<u128> = (0..40).map(h).collect();
+        let mut ids: Vec<u128> = (1000..1010).map(h).collect();
+        save_hashes(&path, key(1), &[types.clone(), ids.clone()], None).unwrap();
+        let check = |age: u32, types: &[u128], ids: &[u128]| {
+            let t = KnownTable::open(&path, key(age)).unwrap();
+            assert_eq!(t.counts(), [crate::n32(types.len()), crate::n32(ids.len())]);
+            for (i, &x) in types.iter().enumerate() {
+                assert_eq!(t.index_of(x), Some(0x1000 + crate::n32(i)));
+            }
+            for (i, &x) in ids.iter().enumerate() {
+                assert_eq!(t.index_of(x), Some(0x1000 + crate::n32(i)));
+            }
+            assert_eq!(t.index_of(h(5000)), None);
+        };
+        check(1, &types, &ids);
+        let mut sizes = Vec::new();
+        for age in 2..12u32 {
+            let counts = [crate::n32(types.len()), crate::n32(ids.len())];
+            let new_t: Vec<u128> = (0..2).map(|k| h(100 + 10 * age + k)).collect();
+            let new_i: Vec<u128> = vec![h(2000 + age)];
+            save_hashes(
+                &path,
+                key(age),
+                &[new_t.clone(), new_i.clone()],
+                Some((key(age - 1), counts)),
+            )
+            .unwrap();
+            types.extend(new_t);
+            ids.extend(new_i);
+            check(age, &types, &ids);
+            assert!(KnownTable::open(&path, key(age - 1)).is_none());
+            sizes.push(std::fs::metadata(&path).unwrap().len());
+        }
+        // (The file holds each record once, base or delta.)
+        let last = *sizes.last().unwrap();
+        assert_eq!(
+            last,
+            (HASHES_HEAD + HASH_ENTRY * (types.len() + ids.len())) as u64
+        );
+        // (An update of a table that isn't there: none, rather than one of
+        // the new records alone.)
+        save_hashes(
+            &path,
+            key(20),
+            &[vec![h(9)], vec![]],
+            Some((key(19), [1, 0])),
+        )
+        .unwrap();
+        assert!(!path.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

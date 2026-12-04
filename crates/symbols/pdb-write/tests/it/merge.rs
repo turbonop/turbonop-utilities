@@ -244,8 +244,8 @@ fn a_merge_appends_to_a_known_pdb_what_a_whole_merge_would() {
     let next = [
         ptr(0x74),
         ptr(0x71),
-        arglist(&[0x1002]),
-        procedure(0x70, 0x1003),
+        arglist(&[0x1001]),
+        procedure(0x70, 0x1002),
     ];
     let object = || Source::Object(next.iter().map(Vec::as_slice).collect());
     let whole = merge(&[last(), object()], keep_all);
@@ -277,8 +277,86 @@ fn a_merge_appends_to_a_known_pdb_what_a_whole_merge_would() {
     assert_eq!(appended.types.records, tail(&whole.types, n));
     assert_eq!(appended.ids.records, tail(&whole.ids, m));
     assert_eq!(appended.maps[1].types, whole.maps[1].types);
+    assert!(appended.maps[1].error.is_none() && !appended.types.records.is_empty());
     // (And its hashes, all of them, for the next.)
     assert_eq!(appended.hashes, whole.hashes);
+}
+
+/// Known records' indices by hash, from a merge's hashes.
+struct Table(std::collections::HashMap<u128, u32>);
+
+impl KnownIndices for Table {
+    fn index_of(&self, hash: u128) -> Option<u32> {
+        self.0.get(&hash).copied()
+    }
+}
+
+impl Table {
+    fn of(hashes: &[Vec<u128>; 2]) -> Table {
+        Table(
+            hashes
+                .iter()
+                .flat_map(|h| h.iter().enumerate())
+                .map(|(i, &h)| (h, 0x1000 + u32::try_from(i).unwrap()))
+                .collect(),
+        )
+    }
+}
+
+/// A merge whose first source is a known table appends what a whole merge
+/// would, maps the other sources' records as it does, and its hashes are
+/// the new records' alone (each record its index, the known ones kept).
+#[test]
+fn a_merge_appends_to_a_known_table_what_a_whole_merge_would() {
+    let obj = [
+        ptr(0x70),
+        ptr(0x74),
+        arglist(&[0x1001]),
+        procedure(0x74, 0x1002),
+        func_id(0x1003, "f"),
+    ];
+    let first = merge(
+        &[Source::Object(obj.iter().map(Vec::as_slice).collect())],
+        keep_all,
+    );
+    let last = || Source::Pdb {
+        types: records_of(&first.types).into_iter().collect(),
+        ids: records_of(&first.ids).into_iter().collect(),
+        names: None,
+    };
+    let next = [
+        ptr(0x74),
+        ptr(0x71),
+        arglist(&[0x1001]),
+        procedure(0x70, 0x1002),
+        func_id(0x1003, "f"),
+        func_id(0x1003, "g"),
+    ];
+    let object = || Source::Object(next.iter().map(Vec::as_slice).collect());
+    let whole = merge(&[last(), object()], keep_all);
+    let (n, m) = (first.types.offsets.len(), first.ids.offsets.len());
+    let (n32, m32) = (u32::try_from(n).unwrap(), u32::try_from(m).unwrap());
+    let known = Prehashed::known(n32, m32, Box::new(Table::of(&first.hashes)));
+    let appended = prepare_inputs(vec![
+        SourceOrPrehashed::Prehashed(std::sync::Arc::new(known)),
+        SourceOrPrehashed::Source(object()),
+    ])
+    .finish_all();
+    assert_eq!(appended.known, [n32, m32]);
+    let tail = |s: &turbonop_pdb_write::merge::Stream, k: usize| {
+        s.offsets
+            .get(k)
+            .map_or(&[][..], |&o| &s.records[o as usize..])
+            .to_vec()
+    };
+    assert_eq!(appended.types.records, tail(&whole.types, n));
+    assert_eq!(appended.ids.records, tail(&whole.ids, m));
+    assert_eq!(appended.maps[1].types, whole.maps[1].types);
+    assert_eq!(appended.maps[1].ids, whole.maps[1].ids);
+    assert_eq!(appended.hashes[0], whole.hashes[0][n..]);
+    assert_eq!(appended.hashes[1], whole.hashes[1][m..]);
+    // (Something new in both spaces, so that the base is tested in each.)
+    assert!(!appended.types.records.is_empty() && !appended.ids.records.is_empty());
 }
 
 /// A merge that keeps every record without walking them is the merge whose

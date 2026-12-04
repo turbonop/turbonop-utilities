@@ -422,6 +422,16 @@ pub struct Prehashed<'a> {
     source: Source<'a>,
     hashed: Result<HashedSource, String>,
     bins: Bins,
+    /// A known source's records' indices by hash ([`Prehashed::known`]).
+    table: Option<Box<dyn KnownIndices + 'a>>,
+}
+
+/// A known source's records' indices, by their hashes: an incremental
+/// link's last PDB's, kept from one link to the next.
+pub trait KnownIndices: Sync + Send {
+    /// The index (from 0x1000, in the TPI's or the IPI's space) of the
+    /// record whose hash is `hash`, if it is known.
+    fn index_of(&self, hash: u128) -> Option<u32>;
 }
 
 impl<'a> Prehashed<'a> {
@@ -432,6 +442,22 @@ impl<'a> Prehashed<'a> {
             source,
             hashed,
             bins,
+            table: None,
+        }
+    }
+
+    /// A known PDB's records (`types` and `ids` of them), by their indices'
+    /// table (`table`): the first source of a merge, numbered first, each
+    /// record its index. Unlike [`Prehashed::from_hashes`], its hashes
+    /// aren't binned and its records aren't winners: another source's
+    /// record is looked up in the table first, and the merge's winners
+    /// (and its [`Merged::hashes`]) are the records after the known ones.
+    pub fn known(types: u32, ids: u32, table: Box<dyn KnownIndices + 'a>) -> Prehashed<'a> {
+        Prehashed {
+            source: Source::Known { types, ids },
+            hashed: Ok((HashedTable::default(), HashedTable::default())),
+            bins: vec![Bin::default(); SHARDS],
+            table: Some(table),
         }
     }
 
@@ -469,6 +495,7 @@ impl<'a> Prehashed<'a> {
             source,
             hashed: Ok(hashed),
             bins,
+            table: None,
         })
     }
 
@@ -544,6 +571,9 @@ pub struct Prepared<'s, 'a> {
     maps: Vec<IndexMap>,
     /// Each winner's hash (types', ids').
     hashes: [Vec<u128>; 2],
+    /// How many types and ids a known table ([`Prehashed::known`]) has:
+    /// numbered first, the winners after them.
+    base: [u32; 2],
 }
 
 /// The sources a [`Prepared`] merge has: lent it, or its own.
@@ -572,13 +602,14 @@ impl<'a> Held<'_, 'a> {
 /// The merge's first part ([`Prepared`]), of sources it is lent.
 pub fn prepare<'s, 'a>(sources: &'s [Source<'a>]) -> Prepared<'s, 'a> {
     let refs: Vec<&Source<'a>> = sources.iter().collect();
-    let (ty, id, maps, hashes) = number(&refs, &vec![None; sources.len()]);
+    let (ty, id, maps, hashes, base) = number(&refs, &vec![None; sources.len()]);
     Prepared {
         sources: Held::Lent(sources),
         ty,
         id,
         maps,
         hashes,
+        base,
     }
 }
 
@@ -594,22 +625,50 @@ pub fn prepare_inputs<'a>(inputs: Vec<SourceOrPrehashed<'a>>) -> Prepared<'a, 'a
     let refs: Vec<&Source<'_>> = inputs.iter().map(SourceOrPrehashed::source).collect();
     let pre: Vec<Option<&Prehashed<'_>>> =
         inputs.iter().map(SourceOrPrehashed::prehashed).collect();
-    let (ty, id, maps, hashes) = number(&refs, &pre);
+    let (ty, id, maps, hashes, base) = number(&refs, &pre);
     Prepared {
         sources: Held::Own(inputs),
         ty,
         id,
         maps,
         hashes,
+        base,
     }
 }
 
+/// A shard slot that is a known record's (its index from 0x1000 in the
+/// low bits), not a winner's.
+const KNOWN_SLOT: u32 = 1 << 31;
+
 /// The sources' records numbered: the winners (types and ids) in order,
-/// and each source's map. Sources with hashes (`pre`) aren't hashed again.
+/// and each source's map, and how many known records (types, ids) are
+/// numbered before the winners. Sources with hashes (`pre`) aren't hashed
+/// again; a known table ([`Prehashed::known`]) must be the first source.
+#[allow(clippy::type_complexity)]
 fn number(
     sources: &[&Source<'_>],
     pre: &[Option<&Prehashed<'_>>],
-) -> (Vec<Winner>, Vec<Winner>, Vec<IndexMap>, [Vec<u128>; 2]) {
+) -> (
+    Vec<Winner>,
+    Vec<Winner>,
+    Vec<IndexMap>,
+    [Vec<u128>; 2],
+    [u32; 2],
+) {
+    // (A known table: the first source's, its records numbered first.)
+    let known_table: Option<&dyn KnownIndices> = pre
+        .first()
+        .copied()
+        .flatten()
+        .and_then(|p| p.table.as_deref());
+    assert!(
+        pre.iter().skip(1).flatten().all(|p| p.table.is_none()),
+        "a known table is the first source"
+    );
+    let base = match (known_table, sources.first()) {
+        (Some(_), Some(Source::Known { types, ids })) => [*types, *ids],
+        _ => [0, 0],
+    };
     let timing = crate::timing();
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -661,6 +720,11 @@ fn number(
             let bin = &bins[k];
             for (&hash, &e) in bin.hashes.iter().zip(&bin.entries) {
                 let (t, i) = bin_entry(e);
+                // (A known record: its index, never a winner.)
+                if let Some(known) = known_table.and_then(|k| k.index_of(hash)) {
+                    slots.push(KNOWN_SLOT | (known - 0x1000));
+                    continue;
+                }
                 let slot = *map.entry(hash).or_insert_with(|| {
                     winners.push((u32::try_from(s).expect("few sources"), t, i));
                     hashes.push(hash);
@@ -725,7 +789,7 @@ fn number(
             .collect()
     });
     let mut firsts: Vec<(u32, u32)> = Vec::with_capacity(per_source.len());
-    let (mut types_before, mut ids_before) = (0u32, 0u32);
+    let [mut types_before, mut ids_before] = base;
     for (t, i) in &per_source {
         firsts.push((types_before, ids_before));
         types_before += crate::n32(t.len());
@@ -759,7 +823,11 @@ fn number(
                 let slots = &sh.slots[sh.starts[s]..];
                 for (&e, &slot) in binned[s][k].entries.iter().zip(slots) {
                     let (t, i) = bin_entry(e);
-                    let v = new_index[k][slot as usize].load(Ordering::Relaxed);
+                    let v = if slot & KNOWN_SLOT != 0 {
+                        0x1000 + (slot & !KNOWN_SLOT)
+                    } else {
+                        new_index[k][slot as usize].load(Ordering::Relaxed)
+                    };
                     if t == 0 {
                         types[i as usize] = v;
                     } else {
@@ -790,7 +858,7 @@ fn number(
         })
     });
     drop(shards);
-    (ty, id, maps, hashes)
+    (ty, id, maps, hashes, base)
 }
 
 impl Prepared<'_, '_> {
@@ -829,6 +897,7 @@ impl Prepared<'_, '_> {
             id,
             maps,
             hashes,
+            base,
         } = self;
         let sources = held.get();
         let timing = crate::timing();
@@ -868,7 +937,9 @@ impl Prepared<'_, '_> {
             } else {
                 (*m.is_id.get(local)?, *m.types.get(local)?)
             };
-            (g >= 0x1000).then(|| (class, g - 0x1000))
+            // (A known table's record: written already, never walked.)
+            let b = base[usize::from(class)];
+            (g >= 0x1000 + b).then(|| (class, g - 0x1000 - b))
         };
         use std::sync::atomic::{AtomicBool, Ordering};
         // (Each record kept if `reached`, but source lines: written apart.)
@@ -919,12 +990,12 @@ impl Prepared<'_, '_> {
             let roots: Vec<(bool, u32)> = turbonop_par::map(&found, 1, |(types, ids)| {
                 types
                     .iter()
-                    .filter(|&&t| t >= 0x1000)
-                    .map(|&t| (false, t - 0x1000))
+                    .filter(|&&t| t >= 0x1000 + base[0])
+                    .map(|&t| (false, t - 0x1000 - base[0]))
                     .chain(
                         ids.iter()
-                            .filter(|&&t| t >= 0x1000)
-                            .map(|&t| (true, t - 0x1000)),
+                            .filter(|&&t| t >= 0x1000 + base[1])
+                            .map(|&t| (true, t - 0x1000 - base[1])),
                     )
                     .filter(|&x| claim(x))
                     .collect::<Vec<_>>()
@@ -1024,8 +1095,8 @@ impl Prepared<'_, '_> {
         }
         lap("reach: source lines");
         // Renumbered: the kept records, in order.
-        let renumber = |keep: &[bool]| -> Vec<u32> {
-            let mut n = 0x1000u32;
+        let renumber = |keep: &[bool], base: u32| -> Vec<u32> {
+            let mut n = 0x1000 + base;
             keep.iter()
                 .map(|&k| {
                     if k {
@@ -1037,13 +1108,14 @@ impl Prepared<'_, '_> {
                 })
                 .collect()
         };
-        let new_t = renumber(&keep_t);
-        let new_i = renumber(&keep_i);
-        let to_new = |table: &[u32], g: u32| -> u32 {
-            if g < 0x1000 {
+        let new_t = renumber(&keep_t, base[0]);
+        let new_i = renumber(&keep_i, base[1]);
+        // (A known table's records keep their indices.)
+        let to_new = |table: &[u32], b: u32, g: u32| -> u32 {
+            if g < 0x1000 + b {
                 g
             } else {
-                table.get((g - 0x1000) as usize).copied().unwrap_or(0)
+                table.get((g - 0x1000 - b) as usize).copied().unwrap_or(0)
             }
         };
         for x in &mut src_lines {
@@ -1054,17 +1126,17 @@ impl Prepared<'_, '_> {
             for m in ms.iter_mut() {
                 if m.is_id.is_empty() {
                     for v in &mut m.types {
-                        *v = to_new(&new_t, *v);
+                        *v = to_new(&new_t, base[0], *v);
                     }
                     for v in &mut m.ids {
-                        *v = to_new(&new_i, *v);
+                        *v = to_new(&new_i, base[1], *v);
                     }
                 } else {
                     for (v, &i) in m.types.iter_mut().zip(&m.is_id) {
                         *v = if i {
-                            to_new(&new_i, *v)
+                            to_new(&new_i, base[1], *v)
                         } else {
-                            to_new(&new_t, *v)
+                            to_new(&new_t, base[0], *v)
                         };
                     }
                 }
@@ -1167,7 +1239,7 @@ impl Prepared<'_, '_> {
         };
         let known_count =
             |list: &[(Place, u32, u32)]| crate::n32(list.iter().filter(|x| known(x.0.0)).count());
-        let known_counts = [known_count(&ty), known_count(&id)];
+        let known_counts = [known_count(&ty) + base[0], known_count(&id) + base[1]];
         let (types, ids) = turbonop_par::join(|| emit(&ty), || emit(&id));
         lap("emit");
         let [ty_hashes, id_hashes] = hashes;

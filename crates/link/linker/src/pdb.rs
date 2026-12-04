@@ -347,20 +347,14 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork
             })
             .ok();
         // (Its modules' globals must be its too: copied modules take theirs.)
-        let kept = key
+        let table = key
             .filter(|&k| crate::incremental::globals_are(&path.with_extension("globals"), k))
-            .and_then(|k| crate::incremental::load_hashes(&path.with_extension("hashes"), k));
-        if let Some([t, i]) = kept
-            && let Some(p) = merge::Prehashed::from_hashes(
-                Source::Known {
-                    types: crate::n32(t.len()),
-                    ids: crate::n32(i.len()),
-                },
-                t,
-                i,
-            )
-        {
-            sources.push(SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)));
+            .and_then(|k| crate::incremental::KnownTable::open(&path.with_extension("hashes"), k));
+        if let Some(t) = table {
+            let [types, ids] = t.counts();
+            sources.push(SourceOrPrehashed::Prehashed(std::sync::Arc::new(
+                merge::Prehashed::known(types, ids, Box::new(t)),
+            )));
             last = Some(map);
         }
         lap("the last link's types");

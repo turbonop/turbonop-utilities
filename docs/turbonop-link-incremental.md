@@ -501,6 +501,16 @@ PDB. Next, by size:
    the state, so that only the changed objects' records are hashed and
    looked up, nothing else read.
 
+   The hashes are now kept (`<pdb>.hashes`, with the PDB's GUID, and
+   `Prehashed::from_hashes`, tested to merge as hashed again): clang's
+   hash is back to 0.98 s. But reading the last PDB and its hashes takes
+   1.1 s, and the PDB, unpruned, is larger to write: a relink's write and
+   PDB is 4.8 s, against a full link's 2.4. The saving comes with the next
+   stage: a relink's merge sources only the last PDB and the changed
+   objects, and the unchanged modules' streams are copied, so neither the
+   unchanged objects' records nor the last PDB's need be read beyond what
+   is kept.
+
    In stages, each under the fuzzer: (a) stable numbering and no pruning
    in the incremental layout (a full link), with the tester allowing
    unreferenced types; (b) the numbering's tables in the state, a relink

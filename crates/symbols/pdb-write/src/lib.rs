@@ -51,25 +51,127 @@ pub struct Input {
     pub new_fpo: Vec<u8>,
 }
 
-/// A written PDB.
+/// A PDB, ready to be written: its streams and where each block of the
+/// file goes. It is written straight into its place ([`Written::write_into`],
+/// a mapping of the output, say), never built whole in memory first.
 pub struct Written {
-    /// The file.
-    pub file: Vec<u8>,
-    /// Its GUID.
+    parts: Parts,
+    plan: msf::Plan,
+    /// Its GUID (the content's, once written, unless [`Written::set_guid`]
+    /// gave it one).
     pub guid: [u8; 16],
     /// Its age.
     pub age: u32,
     /// Where the GUID's bytes are in the file.
     pub guid_at: [usize; 16],
+    /// Whether the GUID was given (else it is the content's).
+    given: bool,
+}
+
+/// A PDB's streams' bytes.
+struct Parts {
+    info: Vec<u8>,
+    tpi: (Vec<u8>, Vec<u8>),
+    ipi: (Vec<u8>, Vec<u8>),
+    merged: merge::Merged,
+    dbi: Vec<u8>,
+    names: Vec<u8>,
+    gsi: gsi::Built,
+    globals: Vec<Vec<u8>>,
+    section_headers: Vec<u8>,
+    new_fpo: Vec<u8>,
+    module_streams: Vec<Vec<u8>>,
+}
+
+impl Parts {
+    /// Each stream, in pieces (the type and id records after their
+    /// headers, and the globals' records after the publics', in place: not
+    /// copied together).
+    fn pieces(&self) -> Vec<msf::Pieces<'_>> {
+        let mut list: Vec<msf::Pieces<'_>> =
+            vec![
+                vec![],
+                vec![&self.info],
+                vec![&self.tpi.0, &self.merged.types.records],
+                vec![&self.dbi],
+                vec![&self.ipi.0, &self.merged.ids.records],
+                vec![&self.names],
+                vec![&self.tpi.1],
+                vec![&self.ipi.1],
+                vec![&self.gsi.globals],
+                vec![&self.gsi.publics],
+                std::iter::once(&self.gsi.records[..])
+                    .chain(self.gsi.global_records.iter().map(|&(b, at, n)| {
+                        &self.globals[b as usize][at as usize..(at + n) as usize]
+                    }))
+                    .collect(),
+                vec![&self.section_headers],
+                vec![&self.new_fpo],
+            ];
+        list.extend(self.module_streams.iter().map(|s| vec![s.as_slice()]));
+        list
+    }
 }
 
 impl Written {
-    /// Gives the PDB another GUID (`/Brepro`'s, from the image).
+    /// Gives the PDB another GUID (`/Brepro`'s, from the image), in place of
+    /// its content's.
     pub fn set_guid(&mut self, guid: [u8; 16]) {
-        for (&at, b) in self.guid_at.iter().zip(guid) {
-            self.file[at] = b;
-        }
         self.guid = guid;
+        self.given = true;
+    }
+
+    /// The file's size.
+    pub fn len(&self) -> usize {
+        self.plan.size()
+    }
+
+    /// Whether the file is empty (never: it has a superblock).
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Writes the file into `views`: (offset, bytes) that cover it, each
+    /// starting at a multiple of 1 MB (every byte of them is written),
+    /// on every core. Then the GUID: the content's (unless one was given),
+    /// written into its place.
+    pub fn write_into(&mut self, views: &mut [(usize, &mut [u8])]) {
+        let pieces = self.parts.pieces();
+        let starts = msf::piece_starts(&pieces);
+        let plan = &self.plan;
+        turbonop_par::for_each_chunk_mut(views, 1, |vs| {
+            for (at, dst) in vs.iter_mut() {
+                // (In parts, so that a view's blocks are shared out.)
+                for (i, part) in dst.chunks_mut(1 << 20).enumerate() {
+                    plan.fill(&pieces, &starts, *at + (i << 20), part);
+                }
+            }
+        });
+        drop(pieces);
+        if !self.given {
+            self.guid = content_guid_of(self.len(), views);
+        }
+        for (&at, b) in self.guid_at.iter().zip(self.guid) {
+            if let Some((o, v)) = views
+                .iter_mut()
+                .find(|(o, v)| (*o..*o + v.len()).contains(&at))
+            {
+                v[at - *o] = b;
+            }
+        }
+    }
+
+    /// The file, built in memory.
+    pub fn to_vec(&mut self) -> Vec<u8> {
+        let mut file = vec![0u8; self.len()];
+        let mut parts: Vec<(usize, &mut [u8])> = file
+            .chunks_mut(8 << 20)
+            .enumerate()
+            .map(|(i, c)| (i * (8 << 20), c))
+            .collect();
+        self.write_into(&mut parts);
+        drop(parts);
+        file
     }
 }
 
@@ -176,61 +278,92 @@ pub fn write(input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
         &zero,
         &[("/names", u32::from(n16(stream::NAMES)))],
     );
-    // (The type and id records follow their headers in place: not copied.)
-    let mut list: Vec<msf::Pieces<'_>> = vec![
-        vec![],
-        vec![&info],
-        vec![&tpi.0, &merged.types.records],
-        vec![&dbi],
-        vec![&ipi.0, &merged.ids.records],
-        vec![&names],
-        vec![&tpi.1],
-        vec![&ipi.1],
-        vec![&gsi.globals],
-        vec![&gsi.publics],
-        std::iter::once(&gsi.records[..])
-            .chain(gsi.global_records.iter().copied())
-            .collect(),
-        vec![&section_headers],
-        vec![&new_fpo],
-    ];
-    list.extend(module_streams.iter().map(|s| vec![s.as_slice()]));
+    let parts = Parts {
+        info,
+        tpi,
+        ipi,
+        merged,
+        dbi,
+        names,
+        gsi,
+        globals,
+        section_headers,
+        new_fpo,
+        module_streams,
+    };
+    let lens: Vec<usize> = parts
+        .pieces()
+        .iter()
+        .map(|p| p.iter().map(|piece| piece.len()).sum())
+        .collect();
     lap("dbi, names, info");
-    let (mut file, layout) = msf::write(&list, block_size)?;
+    let plan = msf::Plan::new(&lens, block_size)?;
     lap("msf");
-    // The GUID: a hash of the file with the GUID zeroed, in the info
-    // stream at offset 12.
-    let guid = content_guid(&file);
-    let guid_at: [usize; 16] = std::array::from_fn(|i| layout.file_offset(stream::INFO, 12 + i));
-    for (&at, b) in guid_at.iter().zip(guid) {
-        file[at] = b;
-    }
-    lap("guid");
+    // The GUID, in the info stream at offset 12 (zero until written).
+    let guid_at: [usize; 16] =
+        std::array::from_fn(|i| plan.layout().file_offset(stream::INFO, 12 + i));
     Ok(Written {
-        file,
-        guid,
+        parts,
+        plan,
+        guid: [0; 16],
         age,
         guid_at,
+        given: false,
     })
 }
+
+/// [`content_guid`] of a file of `len` bytes in `views` ((offset, bytes),
+/// covering it): each 1 MB part hashed where it lies, or gathered if it
+/// crosses views.
+fn content_guid_of(len: usize, views: &[(usize, &mut [u8])]) -> [u8; 16] {
+    let part = |i: usize| -> std::borrow::Cow<'_, [u8]> {
+        let (from, to) = (i * GUID_CHUNK, len.min((i + 1) * GUID_CHUNK));
+        if let Some((o, v)) = views.iter().find(|(o, v)| *o <= from && to <= *o + v.len()) {
+            return std::borrow::Cow::Borrowed(&v[from - o..to - o]);
+        }
+        let mut out = vec![0u8; to - from];
+        for (o, v) in views {
+            let (a, b) = (from.max(*o), to.min(*o + v.len()));
+            if a < b {
+                out[a - from..b - from].copy_from_slice(&v[a - o..b - o]);
+            }
+        }
+        std::borrow::Cow::Owned(out)
+    };
+    guid_of_parts(len.div_ceil(GUID_CHUNK), |i| part_hash(i, &part(i)))
+}
+
+/// The part size of [`content_guid`].
+const GUID_CHUNK: usize = 1 << 20;
 
 /// A GUID from `bytes` (a 128-bit hash of them, in parallel chunks, with
 /// the version and variant bits of a version 4 GUID).
 pub fn content_guid(bytes: &[u8]) -> [u8; 16] {
-    const CHUNK: usize = 1 << 20;
-    let parts: Vec<u64> = turbonop_par::map_range(bytes.len().div_ceil(CHUNK), 1, |i| {
-        let c = &bytes[i * CHUNK..bytes.len().min((i + 1) * CHUNK)];
-        let mut h = 0x243F_6A88_85A3_08D3u64 ^ i as u64;
-        let (words, rest) = c.as_chunks::<8>();
-        for w in words {
-            let p = u128::from(h ^ u64::from_le_bytes(*w)) * 0x9E37_79B9_7F4A_7C15u128;
-            h = lo(p) ^ hi(p);
-        }
-        for &b in rest {
-            h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3);
-        }
-        h
-    });
+    guid_of_parts(bytes.len().div_ceil(GUID_CHUNK), |i| {
+        part_hash(
+            i,
+            &bytes[i * GUID_CHUNK..bytes.len().min((i + 1) * GUID_CHUNK)],
+        )
+    })
+}
+
+/// The hash of [`content_guid`]'s part `i`, `c`.
+fn part_hash(i: usize, c: &[u8]) -> u64 {
+    let mut h = 0x243F_6A88_85A3_08D3u64 ^ i as u64;
+    let (words, rest) = c.as_chunks::<8>();
+    for w in words {
+        let p = u128::from(h ^ u64::from_le_bytes(*w)) * 0x9E37_79B9_7F4A_7C15u128;
+        h = lo(p) ^ hi(p);
+    }
+    for &b in rest {
+        h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3);
+    }
+    h
+}
+
+/// The GUID of `n` parts, each hashed (`hash`) on every core.
+fn guid_of_parts(n: usize, hash: impl Fn(usize) -> u64 + Sync) -> [u8; 16] {
+    let parts: Vec<u64> = turbonop_par::map_range(n, 1, hash);
     let mut a = 0x1319_8A2E_0370_7344u64;
     let mut b = 0xA409_3822_299F_31D0u64;
     for p in parts {
@@ -260,4 +393,34 @@ pub(crate) fn lo(x: u128) -> u64 {
 /// The high 64 bits of `x`.
 pub(crate) fn hi(x: u128) -> u64 {
     u64::try_from(x >> 64).expect("shifted")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The GUID of a file in views is the file's, however the views split
+    /// it (along the hashed parts or across them).
+    #[test]
+    fn content_guid_of_views_is_the_files() {
+        let file: Vec<u8> = (0..(3 << 20) + 12_345u32)
+            .map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()[2])
+            .collect();
+        let whole = content_guid(&file);
+        for cut in [8 << 20, 1 << 20, 700_000, 4096] {
+            let mut copy = file.clone();
+            let mut views: Vec<(usize, &mut [u8])> = copy
+                .chunks_mut(cut)
+                .enumerate()
+                .map(|(i, c)| (i * cut, c))
+                .collect();
+            assert_eq!(content_guid_of(file.len(), &views), whole, "views of {cut}");
+            views.reverse();
+            assert_eq!(
+                content_guid_of(file.len(), &views),
+                whole,
+                "reversed, {cut}"
+            );
+        }
+    }
 }

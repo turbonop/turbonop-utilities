@@ -17,23 +17,44 @@ const MAPPED_MIN: usize = 8 << 20;
 /// is written beside it and renamed into its place. Where neither can be
 /// done, it is written with one write.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_by(path, bytes.len(), &mut |views| {
+        turbonop_par::for_each_chunk_mut(views, 1, |vs| {
+            for (at, v) in vs.iter_mut() {
+                let len = v.len();
+                v.copy_from_slice(&bytes[*at..*at + len]);
+            }
+        });
+    })
+}
+
+/// What writes a file's bytes into views of it: (offset, bytes).
+pub type Fill<'a> = dyn FnMut(&mut [(usize, &mut [u8])]) + 'a;
+
+/// Writes a file of `len` bytes to `path`, as [`write`] does, its bytes
+/// written by `fill` into views of it: (offset, bytes), each starting at a
+/// multiple of 8 MB, covering the file (each byte of them to be written).
+/// So a file can be written straight into its place, never built whole in
+/// memory first.
+pub fn write_by(path: &Path, len: usize, fill: &mut Fill<'_>) -> io::Result<()> {
     #[cfg(windows)]
-    if bytes.len() >= MAPPED_MIN {
-        let len = bytes.len() as u64;
-        let copy = |mut out: turbonop_mmap::Output| -> io::Result<()> {
-            out.views(8 << 20).map(|mut views| {
-                turbonop_par::for_each_chunk_mut(&mut views, 1, |vs| {
-                    for v in vs.iter_mut() {
-                        let at = usize::try_from(v.offset()).unwrap_or(usize::MAX);
-                        let len = v.len();
-                        v.copy_from_slice(&bytes[at..at + len]);
-                    }
-                });
-            })
+    if len >= MAPPED_MIN {
+        let mut into = |mut out: turbonop_mmap::Output| -> io::Result<()> {
+            let mut views = out.views(VIEW)?;
+            let mut parts: Vec<(usize, &mut [u8])> = views
+                .iter_mut()
+                .map(|v| {
+                    (
+                        usize::try_from(v.offset()).unwrap_or(usize::MAX),
+                        &mut v[..],
+                    )
+                })
+                .collect();
+            fill(&mut parts);
+            Ok(())
         };
         if path.is_file()
-            && let Ok(out) = turbonop_mmap::Output::open_existing(path, len)
-            && copy(out).is_ok()
+            && let Ok(out) = turbonop_mmap::Output::open_existing(path, len as u64)
+            && into(out).is_ok()
         {
             return Ok(());
         }
@@ -44,13 +65,25 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&temp);
         // (Where a file can't be mapped, a compressed directory or a file
         // system that can't, it is written as below.)
-        if let Ok(out) = turbonop_mmap::Output::create_new(&temp, len) {
-            let replaced = copy(out).and_then(|()| std::fs::rename(&temp, path));
+        if let Ok(out) = turbonop_mmap::Output::create_new(&temp, len as u64) {
+            let replaced = into(out).and_then(|()| std::fs::rename(&temp, path));
             if replaced.is_ok() {
                 return Ok(());
             }
             let _ = std::fs::remove_file(&temp);
         }
     }
+    let mut bytes = vec![0u8; len];
+    let mut parts: Vec<(usize, &mut [u8])> = bytes
+        .chunks_mut(VIEW)
+        .enumerate()
+        .map(|(i, c)| (i * VIEW, c))
+        .collect();
+    fill(&mut parts);
+    drop(parts);
     std::fs::write(path, bytes)
 }
+
+/// The size of a view of an output (a multiple of 64 KB, where a view can
+/// start, and of 1 MB).
+const VIEW: usize = 8 << 20;

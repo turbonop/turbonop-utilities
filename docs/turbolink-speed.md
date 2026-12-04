@@ -45,7 +45,8 @@ Times are the median of three runs.
 | link.exe 14.52 | 20.0 s | 11.3 GB |
 | lld-link (built from the same LLVM checkout) | 30.0 s | 13.1 GB |
 | turbolink, 2026-12-03 morning | 48.5 s | 29.0 GB |
-| turbolink, after the changes below | 9.05 s | 13.6 GB |
+| turbolink, after #167–#175 | 9.05 s | 13.6 GB |
+| turbolink, with #174 and #178–#181 too (under review) | about 7.9 s (median of five; runs vary by ±0.5 s) | |
 
 ## What it took
 
@@ -99,6 +100,19 @@ Times are the median of three runs.
   `trace-analysis`'s `hotcallers` (inverted CPU stacks, kernel symbols
   fetched, a time window) and `busy` (busy processors over time) are what
   found these.
+
+## Tried, and not kept
+
+- **Finishing the module streams in parallel:** slower (14.00 s against
+  13.56 s), page faults again.
+- **The definitions map in 64 parts:** slower than one thread.
+- **A larger minimum working set** (`SetProcessWorkingSetSize`, tried from
+  outside): no change; the trimming isn't what costs.
+- **Pre-sized bins in the merge's hashing:** no change.
+- **Reading type servers ahead, as resolve loads the objects naming them:**
+  slower (8.22 s against 7.92 s). It adds page faults to resolve, which
+  already spends most of its time faulting: the cores aren't the limit, the
+  faults are.
 
 ## Next
 

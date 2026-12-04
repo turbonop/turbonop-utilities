@@ -375,6 +375,11 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork
                 .map(|s| type_records(s.data))
                 .unwrap_or_default()
         };
+        // (A copied module's object takes no part: its types aren't read,
+        // but its precompiled header's, which others may need.)
+        if copied.get(f).copied().unwrap_or(false) {
+            return (Vec::new(), find(b".debug$P"));
+        }
         (find(b".debug$T"), find(b".debug$P"))
     });
     for (_, p) in &records {

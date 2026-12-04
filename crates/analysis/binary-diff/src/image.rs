@@ -26,6 +26,9 @@ pub(super) struct Side<'d> {
     /// exception data has), sorted: no name's extent runs past the next.
     starts: Vec<u32>,
     is64: bool,
+    /// Whether references through stubs are references to their targets
+    /// ([`Options::equivalent`]).
+    through_stubs: bool,
 }
 
 impl<'d> Side<'d> {
@@ -67,6 +70,7 @@ impl<'d> Side<'d> {
         }
         Ok(Side {
             data,
+            through_stubs: false,
             is64: opt.is_64(),
             pe,
             all: names.clone(),
@@ -126,6 +130,12 @@ impl<'d> Side<'d> {
             return (rva < headers).then(|| Some((vec![format!("headers+{rva:#x}")], 0)));
         }
         let shared = self.names.all_at(rva);
+        if shared.is_none()
+            && self.through_stubs
+            && let Some(target) = self.stub_target(rva)
+        {
+            return self.named(i64::from(target));
+        }
         let own = self.all.at(rva).map(|(n, _)| n.rva);
         if let (Some((_, off)), Some(start)) = (&shared, own)
             && start != rva - off
@@ -135,16 +145,44 @@ impl<'d> Side<'d> {
         Some(shared.map(|(n, off)| (n.into_iter().map(str::to_owned).collect(), off)))
     }
 
-    /// The bytes at `rva`, `len` of them (as many as the file has).
-    fn bytes(&self, rva: u32, len: u32) -> &'d [u8] {
+    /// Where the stub at `rva` jumps: a `jmp rel32` (x64) that no name
+    /// starts at, to a place in code other than itself; `None` if `rva`
+    /// isn't one.
+    fn stub_target(&self, rva: u32) -> Option<u32> {
+        if !self.is64 || !self.in_code(rva) || self.all.at(rva).is_some_and(|(n, _)| n.rva == rva) {
+            return None;
+        }
+        let b = self.bytes(rva, 5);
+        if b.len() != 5 || b[0] != 0xE9 {
+            return None;
+        }
+        let rel = i32::from_le_bytes([b[1], b[2], b[3], b[4]]);
+        let target = u32::try_from(i64::from(rva) + 5 + i64::from(rel)).ok()?;
+        (target != rva && self.in_code(target)).then_some(target)
+    }
+
+    /// The bytes at `rva`, `len` of them (no further than its section
+    /// reaches): what the file has, and zeros past it, to the section's
+    /// virtual size (its uninitialized part).
+    fn bytes(&self, rva: u32, len: u32) -> std::borrow::Cow<'d, [u8]> {
+        use std::borrow::Cow;
         for s in &self.sections {
-            if rva >= s.0 && rva < s.0.saturating_add(s.3) {
-                let start = (s.2 + (rva - s.0)) as usize;
-                let avail = (s.3 - (rva - s.0)).min(len) as usize;
-                return self.data.get(start..start + avail).unwrap_or(&[]);
+            let span = s.1.max(s.3);
+            if rva >= s.0 && rva < s.0.saturating_add(span) {
+                let at = rva - s.0;
+                let len = len.min(span - at) as usize;
+                let raw = (s.3.saturating_sub(at) as usize).min(len);
+                let start = (s.2 + at) as usize;
+                let have = self.data.get(start..start + raw).unwrap_or(&[]);
+                if have.len() == len {
+                    return Cow::Borrowed(have);
+                }
+                let mut v = have.to_vec();
+                v.resize(len, 0);
+                return Cow::Owned(v);
             }
         }
-        &[]
+        Cow::Borrowed(&[])
     }
 
     fn u16_at(&self, off: usize) -> Option<u16> {
@@ -775,11 +813,11 @@ fn exceptions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                 turbonop_pe_image::exception::RuntimeFunction::X64 { begin, end, unwind } => {
                     let info =
                         s.pe.x64_unwind_info(unwind)
-                            .map_or(&[][..], |u| s.bytes(unwind.0, u.size()));
+                            .map_or_else(Vec::new, |u| s.bytes(unwind.0, u.size()).into_owned());
                     (
                         s.names.describe(begin.0),
                         end.0.saturating_sub(begin.0),
-                        info.to_vec(),
+                        info,
                     )
                 }
                 turbonop_pe_image::exception::RuntimeFunction::Arm { begin, unwind } => (
@@ -1558,6 +1596,7 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         let (sa, sb) = (a.extent(ra, sa), b.extent(rb, sb));
         let size = sa.min(sb);
         let (x, y) = (a.bytes(ra, size), b.bytes(rb, size));
+        let (x, y) = (&x[..], &y[..]);
         // (By their instructions where they decode; else by bytes.)
         let same = if sa != sb && sa != 0 && sb != 0 {
             Same::Different(0)
@@ -1628,6 +1667,8 @@ pub(crate) fn compare(
 ) -> Result<Report, String> {
     let mut sa = Side::open(a, &o.a, o.debug[0].as_deref(), o.map[0].as_deref(), slice)?;
     let mut sb = Side::open(b, &o.b, o.debug[1].as_deref(), o.map[1].as_deref(), slice)?;
+    sa.through_stubs = o.equivalent;
+    sb.through_stubs = o.equivalent;
     // Addresses are described by the names both have (a map's statics,
     // say, that the other image's names lack, would otherwise split its
     // functions differently).

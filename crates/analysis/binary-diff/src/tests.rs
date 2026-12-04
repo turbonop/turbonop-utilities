@@ -44,6 +44,7 @@ fn parts_count_past_their_limit() {
         map: [None, None],
         rows: 2,
         only: Some(vec!["x".into()]),
+        equivalent: false,
     };
     let text = r.text(&o);
     assert!(text.contains("X: 6 differences"), "{text}");

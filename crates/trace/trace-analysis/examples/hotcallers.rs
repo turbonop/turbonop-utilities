@@ -105,6 +105,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("fetched {}: {:?}", id.name, got);
         }
     }
+    // Only samples in WINDOW ("start,end" in milliseconds from the trace's
+    // start), if given.
+    let mut filter = Filter::default();
+    if let Ok(w) = std::env::var("WINDOW")
+        && let Some((a, b)) = w.split_once(',')
+        && let (Ok(a), Ok(b)) = (a.trim().parse::<i64>(), b.trim().parse::<i64>())
+    {
+        let tps = i64::try_from(trace.clock.ticks_per_second).unwrap_or(i64::MAX);
+        let at = |ms: i64| trace.clock.origin + ms * (tps / 1000);
+        filter.time = Some((at(a), at(b)));
+    }
     let resolver = Resolver::new(&trace);
     // Functions from the debug information found on this machine (PDBs,
     // DWARF), or images' own symbols; images with none show as whole modules.
@@ -113,13 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut keys = Keys::default();
 
     let t = Instant::now();
-    let inst = sources::samples(
-        &trace,
-        &mut framer,
-        &mut keys,
-        &[GroupBy::Process],
-        &Filter::default(),
-    );
+    let inst = sources::samples(&trace, &mut framer, &mut keys, &[GroupBy::Process], &filter);
     println!(
         "\nCPU (sampled): {} distinct stacks in {:.3} s",
         inst.len(),
@@ -177,7 +182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &mut framer,
         &mut keys,
         &[GroupBy::Process],
-        &Filter::default(),
+        &filter,
         SwitchWeight::Waited,
     );
     println!(

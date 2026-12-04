@@ -231,9 +231,21 @@ impl<'d> Side<'d> {
             .checked_sub(self.base)
             .and_then(|r| u32::try_from(r).ok())
         {
-            Some(rva) => self.names.describe(rva),
+            Some(rva) => self.describe(rva),
             None => format!("{va:#x}"),
         }
+    }
+
+    /// What is at `rva`, by the names both images have (through a stub,
+    /// comparing for equivalence: an incremental link's entry point and
+    /// callbacks are its stubs').
+    pub(super) fn describe(&self, rva: u32) -> String {
+        let rva = if self.through_stubs && self.names.all_at(rva).is_none() {
+            self.stub_target(rva).unwrap_or(rva)
+        } else {
+            rva
+        };
+        self.names.describe(rva)
     }
 }
 
@@ -373,7 +385,7 @@ fn attribute(s: &Side<'_>, off: usize) -> String {
     }
     match s.rva_of_offset(off) {
         Some((i, rva)) => {
-            let mut what = format!("{} {}", s.sections[i].4, s.names.describe(rva));
+            let mut what = format!("{} {}", s.sections[i].4, s.describe(rva));
             for (d, name) in DIRECTORIES.iter().enumerate() {
                 let (start, size) = s.directory(d);
                 if d != 4 && size > 0 && rva >= start && rva < start.saturating_add(size) {
@@ -457,12 +469,30 @@ fn bytes(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     p
 }
 
+/// Header fields that only say how an image is laid out (and when it was
+/// linked): not compared for equivalence.
+const LAYOUT_FIELDS: &[&str] = &[
+    "NumberOfSections",
+    "TimeDateStamp",
+    "PointerToSymbolTable",
+    "NumberOfSymbols",
+    "SizeOfCode",
+    "SizeOfInitializedData",
+    "SizeOfUninitializedData",
+    "BaseOfCode",
+    "BaseOfData",
+    "SizeOfImage",
+    "SizeOfHeaders",
+    "CheckSum",
+];
+
 fn headers(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("headers", "Headers", o.rows);
     let (fa, fb) = (a.optional - 20, b.optional - 20);
+    let layout = |name: &str| o.equivalent && LAYOUT_FIELDS.contains(&name);
     for &(name, off, w) in FILE_HEADER {
         let (x, y) = (a.value(fa + off, w), b.value(fb + off, w));
-        if x != y {
+        if x != y && !layout(name) {
             p.add(format!(
                 "file header {name}: {:#x} | {:#x}",
                 x.unwrap_or(0),
@@ -484,12 +514,20 @@ fn headers(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             continue;
         }
         let (x, y) = (a.value(a.optional + off, w), b.value(b.optional + off, w));
-        if x != y {
+        if x != y && !layout(name) {
             let (x, y) = (x.unwrap_or(0), y.unwrap_or(0));
+            // (Comparing for equivalence, the entry point is what it is.)
+            if o.equivalent
+                && name == "AddressOfEntryPoint"
+                && a.describe(u32::try_from(x).unwrap_or(0))
+                    == b.describe(u32::try_from(y).unwrap_or(0))
+            {
+                continue;
+            }
             let extra = if name == "AddressOfEntryPoint" {
                 let (dx, dy) = (
-                    a.names.describe(u32::try_from(x).unwrap_or(0)),
-                    b.names.describe(u32::try_from(y).unwrap_or(0)),
+                    a.describe(u32::try_from(x).unwrap_or(0)),
+                    b.describe(u32::try_from(y).unwrap_or(0)),
                 );
                 if dx == dy {
                     format!(" (both {dx})")
@@ -597,7 +635,7 @@ fn directories(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         if x != y {
             // (An RVA that names the same thing in both differs only by
             // layout.)
-            let (dx, dy) = (a.names.describe(x.0), b.names.describe(y.0));
+            let (dx, dy) = (a.describe(x.0), b.describe(y.0));
             let same = if x.0 != 0 && dx == dy && !dx.starts_with("0x") {
                 format!(" (both {dx})")
             } else {
@@ -711,7 +749,7 @@ fn exports(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             .iter()
             .map(|x| {
                 let target = match x.target {
-                    turbonop_pe_image::exports::ExportTarget::Rva(r) => s.names.describe(r.0),
+                    turbonop_pe_image::exports::ExportTarget::Rva(r) => s.describe(r.0),
                     turbonop_pe_image::exports::ExportTarget::Forwarder(f) => {
                         format!("-> {}", String::from_utf8_lossy(f))
                     }
@@ -789,7 +827,7 @@ fn relocations(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let by_name = |s: &Side<'_>, r: &[(u32, u8)]| -> std::collections::BTreeMap<String, usize> {
         let mut m = std::collections::BTreeMap::new();
         for &(rva, kind) in r {
-            *m.entry(format!("{} (type {kind})", s.names.describe(rva)))
+            *m.entry(format!("{} (type {kind})", s.describe(rva)))
                 .or_insert(0) += 1;
         }
         m
@@ -823,14 +861,10 @@ fn exceptions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                     let info =
                         s.pe.x64_unwind_info(unwind)
                             .map_or_else(Vec::new, |u| s.bytes(unwind.0, u.size()).into_owned());
-                    (
-                        s.names.describe(begin.0),
-                        end.0.saturating_sub(begin.0),
-                        info,
-                    )
+                    (s.describe(begin.0), end.0.saturating_sub(begin.0), info)
                 }
                 turbonop_pe_image::exception::RuntimeFunction::Arm { begin, unwind } => (
-                    s.names.describe(begin.0),
+                    s.describe(begin.0),
                     0,
                     if unwind & 3 != 0 {
                         unwind.to_le_bytes().to_vec()
@@ -1072,7 +1106,7 @@ fn load_config(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                    t: &turbonop_pe_image::GuardTable<'_>|
          -> std::collections::BTreeSet<String> {
             t.iter()
-                .map(|e| format!("{} [{:#x}]", s.names.describe(e.rva.0), e.flags))
+                .map(|e| format!("{} [{:#x}]", s.describe(e.rva.0), e.flags))
                 .collect()
         };
         let (sx, sy) = (set(a, &x), set(b, &y));

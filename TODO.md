@@ -34,29 +34,21 @@ leave this list when they ship.
        copied, its S_PROCREF/S_LPROCREF/S_DATAREF module index set to the
        new one: done. Small win left: gather type records only for the
        objects not copied (0.9 s on clang).
-    3. the MSF updated in place. In parts:
-       a. the merge in append mode: the last PDB a source of hashes only
-          (from `<pdb>.hashes`; no record bytes read), numbered first as
-          now; only the other sources' winners emitted (the new records,
-          after the last PDB's counts); the last PDB not read at all;
-       b. the TPI/IPI streams: their headers rewritten (end index, record
-          bytes), the new records appended into the streams' last blocks
-          and new ones; their hash streams appended (each record's
-          `type_hash`, an index offset each 8 KB);
-       c. turbonop-pdb-write's MSF in an update mode: open the last file,
-          read its directory and free block map; streams the same as before
-          (a copied module's, when its bytes are) kept in their blocks;
-          every other stream (DBI, GSI, publics, symbol records, /names,
-          info, changed modules) written into free blocks; then the
-          directory into free blocks, and the superblock last, the other
-          free block map named (so an interrupted update leaves the last
-          PDB whole): done in the MSF (`msf::Update`: streams kept,
-          appended to or new; the new blocks past the old end, the old
-          free blocks not reused yet; DIA reads updated MSVC PDBs as their
-          originals); the linker's use of it next;
-       d. the GUID kept and the age incremented, as link.exe does;
-       e. the fuzzer: the same checks, and a link killed mid-update leaving
-          a PDB the next link reads or replaces.
+    3. done: the MSF updated in place (types and ids appended, unchanged
+       modules' streams kept, the old file's free blocks reused, the GUID
+       kept and the age on; side files appended to, keyed by GUID and age).
+       Equivalent in 672 fuzzed steps; clang's no-change relink 8.5 to
+       6.0 s. Next, by size (docs: "Measured on clang"):
+       a. the known hashes: read 148 MB and numbered again each relink
+          (0.98 s): keep the hash-to-index table itself, or map it;
+       b. the GSI rebuilt whole (0.37 s) and the globals' typedef filter
+          (0.21 s): keep unchanged modules' filtered globals;
+       c. modules' files from `/names` (0.43 s): keep each module's file
+          list beside its globals;
+       d. the front half: resolve 0.91 s, layout 1.45 s (the state-based
+          relink, (A));
+       e. the fuzzer: a link killed mid-update leaving a PDB the next link
+          reads or replaces.
   - the incremental layout (branch incremental-layout,
     `/TURBONOP:incremental`): done as a full link (sections apart, slack,
     stubs), equivalent under the fuzzer; next, a regression test for

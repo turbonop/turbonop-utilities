@@ -170,7 +170,9 @@ chosen by measurement:
 - **Never let rewritten streams grow the file.** A stream rewritten into
   new blocks frees its old ones in the free block map, and later writes
   reuse them. Growth is then only what is really new: types, ids,
-  strings.
+  strings. Done: an update writes into the old file's free blocks first
+  (those no stream, nor its directory, uses), and grows the file only for
+  the rest. On clang the PDB holds at 1.47 GB from one relink to the next.
 - **Compact what's append-only when the garbage passes a threshold** (a
   share of the file, or a margin to a limit), during the relink:
   - types and ids: unreferenced records dropped, the rest renumbered, and
@@ -533,6 +535,39 @@ PDB. Next, by size:
    unreferenced types; (b) the numbering's tables in the state, a relink
    merging only changed objects' types; (c) module slots and `/names`
    kept, unchanged modules' streams copied; (d) the MSF updated in place.
+
+   The MSF is now updated in place (all four stages done, equivalent in
+   672 fuzzed steps). A relink whose last PDB's side files are its own
+   (`<pdb>.hashes` and `<pdb>.globals`, keyed by the PDB's GUID and age)
+   takes the last PDB as a known source: its records are numbered first
+   from their hashes alone and never read; only the new ones are emitted
+   and appended to the TPI and IPI (their hash streams appended too). An
+   unchanged module keeps its stream's blocks. Every other stream is
+   written into the old file's free blocks first, then past its end; the
+   directory follows, and the superblock is written last, naming the other
+   free block map, so an update cut short leaves the last PDB whole. The
+   GUID is kept and the age goes up, in the image's CodeView record too.
+   The records the merge knows only by hash (a function id's type, a
+   typedef's tag) are read from the last PDB one at a time, by its hash
+   stream's index. Every record is kept, so the merge no longer walks
+   from roots (`Prepared::finish_all`). The side files are appended to per
+   update: the new records' hashes, and the changed modules' globals
+   (rewritten whole past twice what they hold). Their header is cleared
+   first and written last, so a link cut short leaves files of no PDB, and
+   the next link writes its PDB whole.
+
+   Measured on clang (ThreadRipper, a relink with nothing changed, all
+   4,141 modules kept): 8.5 s with the whole PDB written, 6.0 s updated in
+   place. The PDB file's writes take 0.10 s, the side files 0.4 ms, and
+   the PDB holds at 1.47 GB from one relink to the next (the first relink
+   grows it from 1.29 GB; the later ones reuse the blocks the one before
+   freed). Where the 6.0 s go: resolve 0.91, layout 1.45 (of which the
+   incremental preparation 0.76), base relocations 0.19, the image and
+   the PDB at once 2.99, the state 0.33. The PDB's part: the kept hashes
+   read (0.32 s, 148 MB) and the known ones numbered again (0.66 s in
+   all), modules' files from `/names` (0.43 s), the globals' typedef
+   filter (0.21 s), the GSI rebuilt (0.37 s), the DBI and the update's
+   blocks (0.4 s).
 2. The image: keep each section's file offset, and write only the chunks
    whose bytes changed (and the headers, `.pdata`, `.reloc`).
 3. Preparing the relink: done, on every core (1.6 s on clang, now 0.8 s:

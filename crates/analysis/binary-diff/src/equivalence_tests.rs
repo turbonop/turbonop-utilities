@@ -317,3 +317,84 @@ fn link_exes_incremental_pdb_is_equivalent_to_its_full_one() {
         );
     }
 }
+
+/// The full link's PDB against the incremental one's bytes, mutated by
+/// `change`, for equivalence (written in a directory of the test's own).
+fn compare_pdb(test: &str, change: impl FnOnce(&mut Vec<u8>)) -> Report {
+    let mut bytes = std::fs::read(data("inc.pdb")).unwrap();
+    change(&mut bytes);
+    let dir = std::env::temp_dir().join(format!(
+        "turbonop-binary-diff-pdb-{test}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("inc.pdb");
+    std::fs::write(&p, &bytes).unwrap();
+    let o = Options {
+        a: data("full.pdb"),
+        b: p,
+        debug: [None, None],
+        map: [None, None],
+        rows: usize::MAX,
+        only: None,
+        equivalent: true,
+    };
+    let r = compare(&o, turbonop_macho::SliceChoice::default()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
+/// The start of each record in `bytes` of kind `kinds` whose name, `fixed`
+/// bytes past its kind, starts with `name` (records are found by their
+/// names, wherever the PDB's pages put them).
+fn records_named(bytes: &[u8], kinds: &[u16], fixed: usize, name: &[u8]) -> Vec<usize> {
+    bytes
+        .windows(name.len())
+        .enumerate()
+        .filter(|(_, w)| *w == name)
+        .filter_map(|(at, _)| at.checked_sub(fixed + 2))
+        .filter(|&kind| kinds.contains(&u16::from_le_bytes([bytes[kind], bytes[kind + 1]])))
+        .collect()
+}
+
+/// Whether the PDB report finds more than link.exe's own omissions, in
+/// part `part`, saying so of `what`.
+fn pdb_caught(r: &Report, part: &str, what: &str) -> bool {
+    r.parts.iter().any(|p| {
+        p.key == part
+            && p.lines
+                .iter()
+                .any(|l| l.contains(what) && !l.contains("__volatile_metadata"))
+    })
+}
+
+#[test]
+fn a_procedures_moved_address_in_a_module_is_caught() {
+    let r = compare_pdb("proc", |bytes| {
+        // S_GPROC32 / S_GPROC32_ID: 35 bytes of fields, then the name; the
+        // offset 7 bytes before it.
+        let at = records_named(bytes, &[0x1110, 0x1147], 35, b"classify\0");
+        assert!(!at.is_empty(), "classify's S_GPROC32");
+        for kind in at {
+            let off = kind + 2 + 35 - 7;
+            let v = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) + 1;
+            bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    });
+    assert!(pdb_caught(&r, "symbols", "classify"), "{}", r.text(&opts()));
+}
+
+#[test]
+fn a_publics_moved_address_is_caught() {
+    let r = compare_pdb("public", |bytes| {
+        // S_PUB32: flags, offset, section, then the name.
+        let at = records_named(bytes, &[0x110E], 10, b"?classify@@");
+        assert!(!at.is_empty(), "classify's S_PUB32");
+        for kind in at {
+            let off = kind + 2 + 4;
+            let v = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) + 16;
+            bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    });
+    assert!(pdb_caught(&r, "publics", "classify"), "{}", r.text(&opts()));
+}

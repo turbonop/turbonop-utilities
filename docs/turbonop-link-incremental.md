@@ -456,11 +456,15 @@ contributions in place). Its time, today (ThreadRipper):
 
 So it is as slow as a full link: it still writes the whole image and
 PDB. Next, by size:
-1. The PDB: an edit's object usually has the same types, so reuse the last
-   PDB's type and id streams, and its unchanged modules' streams, as
-   they are (the merge's hash tables in the state, so a changed object's
-   types are matched without rehashing the others'). Measure how often
-   the types are unchanged in an edit loop first.
+1. The PDB. Measured under the fuzzer (each object's `.debug$T` hashed in
+   the state): over 640 relinks, 36,533 objects' types were the same as
+   the last link's, 542 changed, 7 new; but in only 157 relinks (a
+   quarter) was every object's the same. So keeping the last PDB's type
+   and id streams whole would serve a quarter of relinks. What serves all
+   of them is the design above: the type and id streams append-only, a
+   changed object's records merged against the last link's (its hash
+   tables kept in the state, so the unchanged objects' aren't rehashed),
+   and the unchanged modules' streams kept as they are.
 2. The image: keep each section's file offset, and write only the chunks
    whose bytes changed (and the headers, `.pdata`, `.reloc`).
 3. Preparing the relink: its loops over every chunk on one core (1.6 s on

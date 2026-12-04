@@ -598,6 +598,7 @@ pub fn build(
     image: &Image<'_>,
     pdb_path: &Path,
     work: TypeWork,
+    read_ahead: Option<(crate::incremental::PdbKey, crate::incremental::GsiState)>,
 ) -> Result<BuiltPdb, String> {
     let TypeWork {
         types,
@@ -969,9 +970,13 @@ pub fn build(
         .and_then(|k| crate::incremental::load_globals(&pdb_path.with_extension("globals"), k));
     // (The last PDB's globals and publics, where they are in it: if worth
     // it, updated rather than made afresh.)
+    // (Read ahead while the image was laid out, if it was.)
     let last_gsi = last_key
         .filter(|_| last_globals.is_some())
-        .and_then(|k| crate::incremental::load_gsi(&pdb_path.with_extension("gsi"), k))
+        .and_then(|k| match read_ahead {
+            Some((key, g)) if key == k => Some(g),
+            _ => crate::incremental::load_gsi(&pdb_path.with_extension("gsi"), k),
+        })
         .filter(crate::incremental::GsiState::worth_updating);
     lap("the last GSI's state read");
     let built: Vec<Option<Built>> = turbonop_par::map_balanced(&files, 1, |&f| {

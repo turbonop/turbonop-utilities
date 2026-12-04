@@ -1421,6 +1421,20 @@ pub fn publics_hash(publics: &[turbonop_pdb_write::gsi::Public]) -> Id {
     stable_id(&[&bytes])
 }
 
+/// The GSI state beside the PDB at `pdb` (`<pdb>.gsi`), if it is that
+/// PDB's (its GUID and age read from it): for a relink, read ahead.
+pub fn load_gsi_beside(pdb: &Path) -> Option<(PdbKey, GsiState)> {
+    let map = turbonop_mmap::Mmap::open(pdb).ok()?;
+    let p = turbonop_pdb::Pdb::parse(&map).ok()?;
+    let key = PdbKey {
+        guid: p.info().guid(),
+        age: p.info().age(),
+    };
+    drop(p);
+    drop(map);
+    Some((key, load_gsi(&pdb.with_extension("gsi"), key)?))
+}
+
 /// Writes the GSI state of the PDB `key` to `path`.
 pub fn save_gsi(path: &Path, key: PdbKey, g: &GsiState) -> std::io::Result<()> {
     let size = 64

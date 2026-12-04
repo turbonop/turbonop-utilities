@@ -235,6 +235,13 @@ pub fn link(mut config: Config) -> Outcome {
     };
     let debug = resolved.config.debug != crate::config::Debug::None;
     let pdb_path = crate::pdb::pdb_path(&resolved, &path);
+    // (The incremental layout's last GSI state, read while the image is
+    // laid out.)
+    let gsi_ahead =
+        (debug && resolved.config.turbonop.incremental && pdb_path.is_file()).then(|| {
+            let p = pdb_path.clone();
+            std::thread::spawn(move || crate::incremental::load_gsi_beside(&p))
+        });
     #[allow(
         clippy::type_complexity,
         reason = "the identities, and the objects' hashes"
@@ -332,7 +339,8 @@ pub fn link(mut config: Config) -> Outcome {
                             waited.elapsed().as_secs_f64() * 1000.0
                         ));
                     }
-                    crate::pdb::build(&resolved, &layout, &image, &pdb_path, work)
+                    let ahead = gsi_ahead.and_then(|h| h.join().ok()).flatten();
+                    crate::pdb::build(&resolved, &layout, &image, &pdb_path, work, ahead)
                 })
             },
         );
@@ -342,6 +350,7 @@ pub fn link(mut config: Config) -> Outcome {
     let mut bytes = bytes;
     let image = Image::new(&resolved, &layout);
     lap("write (and PDB)", &mut out);
+    let mut gsi_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
     if let Some(pdb) = pdb {
         match pdb {
             Ok(crate::pdb::BuiltPdb {
@@ -434,13 +443,16 @@ pub fn link(mut config: Config) -> Outcome {
                             last.map(|(k, _)| k),
                             kept_globals,
                         )
-                    })
-                    .and_then(|()| match &gsi {
-                        Some(g) => {
-                            crate::incremental::save_gsi(&pdb_path.with_extension("gsi"), key, g)
-                        }
-                        None => Ok(()),
                     });
+                    // (The GSI state written meanwhile, on its own: waited for
+                    // at the end.)
+                    if let Some(g) = gsi {
+                        let p = pdb_path.with_extension("gsi");
+                        gsi_saving = Some(std::thread::spawn(move || {
+                            crate::incremental::save_gsi(&p, key, &g)
+                                .map_err(|e| format!("turbonop-link: {}: {e}", p.display()))
+                        }));
+                    }
                     if let Err(e) = saved {
                         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
                     }
@@ -517,6 +529,12 @@ pub fn link(mut config: Config) -> Outcome {
             crate::tell(&format!("turbonop-link: {}: {e}", ilk_path.display()));
         }
         lap("incremental state", &mut out);
+    }
+    if let Some(h) = gsi_saving.take() {
+        if let Ok(Err(m)) = h.join() {
+            crate::tell(&m);
+        }
+        lap("GSI state written", &mut out);
     }
     // The import library, for a DLL (or anything exporting).
     let c = &resolved.config;

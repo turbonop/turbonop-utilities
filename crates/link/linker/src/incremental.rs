@@ -1408,17 +1408,24 @@ impl GsiState {
 }
 
 /// The hash of `publics` (each one's name, flags, section and offset, in
-/// order).
+/// order): hashed by stretches of a fixed size on every core, then those
+/// hashes.
 pub fn publics_hash(publics: &[turbonop_pdb_write::gsi::Public]) -> Id {
-    let mut bytes = Vec::with_capacity(publics.iter().map(|p| p.name.len() + 12).sum());
-    for p in publics {
-        bytes.extend_from_slice(&crate::n32(p.name.len()).to_le_bytes());
-        bytes.extend_from_slice(&p.name);
-        bytes.extend_from_slice(&p.flags.to_le_bytes());
-        bytes.extend_from_slice(&p.segment.to_le_bytes());
-        bytes.extend_from_slice(&p.offset.to_le_bytes());
-    }
-    stable_id(&[&bytes])
+    const STRETCH: usize = 1 << 15;
+    let parts: Vec<Id> = turbonop_par::map_range(publics.len().div_ceil(STRETCH), 1, |k| {
+        let list = &publics[k * STRETCH..((k + 1) * STRETCH).min(publics.len())];
+        let mut bytes = Vec::with_capacity(list.iter().map(|p| p.name.len() + 14).sum());
+        for p in list {
+            bytes.extend_from_slice(&crate::n32(p.name.len()).to_le_bytes());
+            bytes.extend_from_slice(&p.name);
+            bytes.extend_from_slice(&p.flags.to_le_bytes());
+            bytes.extend_from_slice(&p.segment.to_le_bytes());
+            bytes.extend_from_slice(&p.offset.to_le_bytes());
+        }
+        stable_id(&[&bytes])
+    });
+    let joined: Vec<u8> = parts.iter().flat_map(|h| h.to_le_bytes()).collect();
+    stable_id(&[&joined, &crate::n32(publics.len()).to_le_bytes()])
 }
 
 /// The GSI state beside the PDB at `pdb` (`<pdb>.gsi`), if it is that

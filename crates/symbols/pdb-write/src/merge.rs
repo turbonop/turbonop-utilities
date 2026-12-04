@@ -302,6 +302,11 @@ type Winner = (Place, u32, u32);
 /// A source's records by shard: (hash, table, index).
 type Bins = Vec<Vec<(u128, u8, u32)>>;
 
+/// Each tag key's definitions (winners' indices), and whether a forward
+/// reference has reached them yet.
+type Definitions<'a> =
+    turbonop_hash::Map<(u16, &'a [u8]), (std::sync::atomic::AtomicBool, Vec<u32>)>;
+
 /// Merges `sources`' records.
 pub fn merge(
     sources: &[Source<'_>],
@@ -469,8 +474,7 @@ pub fn merge(
     use std::sync::atomic::{AtomicBool, Ordering};
     // (Each key's definitions with whether they have been reached yet: a
     // key's list is walked once, however many forward references name it.)
-    let mut defs: turbonop_hash::Map<(u16, &[u8]), (AtomicBool, Vec<u32>)> =
-        turbonop_hash::Map::default();
+    let mut defs: Definitions<'_> = turbonop_hash::Map::default();
     for (g, k) in keys.into_iter().enumerate() {
         if let Some(k) = k {
             defs.entry(k)

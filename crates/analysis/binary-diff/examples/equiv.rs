@@ -2,7 +2,7 @@
 //! ([`turbonop_binary_diff::Options::equivalent`]): two links of the same
 //! inputs, laid out differently (an incremental link and a full one).
 //!
-//!     cargo run --release -p turbonop-binary-diff --example equiv -- <a> <b> [-n rows] [-only parts]
+//!     cargo run --release -p turbonop-binary-diff --example equiv -- <a> <b> [-n rows] [-only parts] [-debug a.pdb] [-debug2 b.pdb]
 //!
 //! Exits with 0 if they are equivalent, 1 if not, 2 for an error.
 
@@ -16,6 +16,7 @@ fn main() -> ExitCode {
     let mut paths = Vec::new();
     let mut rows = 20;
     let mut only = None;
+    let mut debug: [Option<PathBuf>; 2] = [None, None];
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -32,18 +33,20 @@ fn main() -> ExitCode {
                         .collect()
                 });
             }
+            "-debug" => debug[0] = it.next().map(PathBuf::from),
+            "-debug2" => debug[1] = it.next().map(PathBuf::from),
             p => paths.push(PathBuf::from(p)),
         }
     }
     let [a, b] = <[PathBuf; 2]>::try_from(paths).unwrap_or_default();
     if a.as_os_str().is_empty() || b.as_os_str().is_empty() {
-        eprintln!("usage: equiv <a> <b> [-n rows] [-only parts]");
+        eprintln!("usage: equiv <a> <b> [-n rows] [-only parts] [-debug a.pdb] [-debug2 b.pdb]");
         return ExitCode::from(2);
     }
     let o = turbonop_binary_diff::Options {
         a,
         b,
-        debug: [None, None],
+        debug,
         map: [None, None],
         rows,
         only,

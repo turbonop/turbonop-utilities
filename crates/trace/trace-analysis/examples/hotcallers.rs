@@ -131,6 +131,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         t.elapsed().as_secs_f64()
     );
     let inverted = inst.inverted();
+    // CALLERS=<text>: the callers of every function whose name holds it
+    // (a kernel function, say), merged into one.
+    let callers = std::env::var("CALLERS").ok().map(|text| {
+        let is_focus = |k| label(&trace, keys.get(k), &symbols).contains(text.as_str());
+        let canonical = (0..inst.len())
+            .flat_map(|i| inst.keys(i).iter().copied())
+            .find(|&k| is_focus(k));
+        canonical.map(|c| (text.clone(), inst.focused(is_focus, c, true)))
+    });
     let mut tree = Tree::new(inst);
     let t = Instant::now();
     print(
@@ -157,6 +166,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         t.elapsed().as_secs_f64()
     );
 
+    if let Some(found) = callers {
+        match found {
+            Some((text, focused)) => {
+                println!("\nCPU (sampled), callers of \"{text}\":");
+                let mut tree = Tree::new(focused);
+                print(&mut tree, &trace, &keys, &symbols, NodeId::ROOT, 0, 12, "samples");
+            }
+            None => println!("\nno function's name holds CALLERS"),
+        }
+    }
     println!("\nCPU (sampled), inverted:");
     let mut tree = Tree::new(inverted);
     let depth: usize = std::env::var("DEPTH")

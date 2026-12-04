@@ -62,8 +62,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     println!(
-        "{}: CPU ms per {slice_ms} ms (user + kernel = busy processors x {slice_ms})",
-        trace.processes[top].name
+        "{}: CPU ms per {slice_ms} ms (user + kernel = busy processors x {slice_ms}), from its first sample, {} ms into the trace (add it for a hotcallers WINDOW)",
+        trace.processes[top].name,
+        first.unwrap_or(0)
     );
     for (b, (u, k)) in user.iter().zip(&kernel).enumerate() {
         #[allow(clippy::cast_precision_loss)]

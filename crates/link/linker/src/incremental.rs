@@ -19,7 +19,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK003";
+const MAGIC: &[u8; 8] = b"TNILK004";
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +110,11 @@ pub struct State {
     /// Each object's types (its `.debug$T`'s contents), by the object's
     /// name: a hash, sorted by name's (what an in-place PDB could keep).
     pub types: Vec<(Id, Id)>,
+    /// Each object's contents (its sections' bytes and relocations, and
+    /// which of them the link kept), by the object's name: a hash, sorted
+    /// by name's (an object the same as the last link's, its contributions
+    /// in place, has the same module stream).
+    pub objects: Vec<(Id, Id)>,
 }
 
 /// A contribution's identity (see the module's description): a stable
@@ -287,6 +292,7 @@ pub fn state(r: &Resolved, l: &Layout, ids: &[Id]) -> State {
         stubs,
         stub_room,
         types: object_types(r),
+        objects: object_contents(r),
     }
 }
 
@@ -304,6 +310,47 @@ fn object_types(r: &Resolved) -> Vec<(Id, Id)> {
             .map(|s| s.data)
             .collect();
         Some((stable_id(&[file.name.as_bytes()]), stable_id(&types)))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    v.sort_unstable();
+    v
+}
+
+/// Each object's contents' hash (see [`State::objects`]), by its name's,
+/// sorted.
+pub fn object_contents(r: &Resolved) -> Vec<(Id, Id)> {
+    let mut v: Vec<(Id, Id)> = turbonop_par::map(&r.files, 4, |file| {
+        let FileKind::Object { object, kept, .. } = &file.kind else {
+            return None;
+        };
+        // (Each section's name, characteristics, size and relocations, then
+        // its bytes, as they are: not copied.)
+        let kept: Vec<u8> = kept.iter().map(|&k| u8::from(k)).collect();
+        let heads: Vec<Vec<u8>> = object
+            .sections
+            .iter()
+            .map(|sec| {
+                let mut head = Vec::with_capacity(sec.name.len() + 8 + 10 * sec.relocations.len());
+                head.extend_from_slice(sec.name);
+                head.extend_from_slice(&sec.characteristics.to_le_bytes());
+                head.extend_from_slice(&sec.size.to_le_bytes());
+                for rel in sec.relocations {
+                    head.extend_from_slice(&rel.virtual_address.get().to_le_bytes());
+                    head.extend_from_slice(&rel.symbol_table_index.get().to_le_bytes());
+                    head.extend_from_slice(&rel.kind.get().to_le_bytes());
+                }
+                head
+            })
+            .collect();
+        let mut parts: Vec<&[u8]> = Vec::with_capacity(2 * heads.len() + 1);
+        parts.push(&kept);
+        for (head, sec) in heads.iter().zip(&object.sections) {
+            parts.push(head);
+            parts.push(sec.data);
+        }
+        Some((stable_id(&[file.name.as_bytes()]), stable_id(&parts)))
     })
     .into_iter()
     .flatten()
@@ -689,10 +736,12 @@ pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
         bytes(&mut out, name);
         u32s(&mut out, &[*n]);
     }
-    u32s(&mut out, &[crate::n32(s.types.len())]);
-    for (name, types) in &s.types {
-        out.extend_from_slice(&name.to_le_bytes());
-        out.extend_from_slice(&types.to_le_bytes());
+    for list in [&s.types, &s.objects] {
+        u32s(&mut out, &[crate::n32(list.len())]);
+        for (name, hash) in list {
+            out.extend_from_slice(&name.to_le_bytes());
+            out.extend_from_slice(&hash.to_le_bytes());
+        }
     }
     std::fs::write(path, out)
 }
@@ -740,6 +789,9 @@ pub fn load(path: &Path) -> Option<State> {
     }
     for _ in 0..r.u32()? {
         s.types.push((r.u128()?, r.u128()?));
+    }
+    for _ in 0..r.u32()? {
+        s.objects.push((r.u128()?, r.u128()?));
     }
     r.data.is_empty().then_some(s)
 }

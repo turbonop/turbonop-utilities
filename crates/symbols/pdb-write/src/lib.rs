@@ -41,7 +41,7 @@ pub struct Input {
     /// The image's section headers (40 bytes each).
     pub section_headers: Vec<u8>,
     /// The public symbols.
-    pub publics: Vec<gsi::Public>,
+    pub publics: Publics,
     /// The global symbols: buffers (a module's, say) of whole records, one
     /// after another ([`gsi::records`]).
     pub globals: Vec<Vec<u8>>,
@@ -190,6 +190,19 @@ pub fn set_timing(on: bool) {
 /// Whether [`set_timing`] asked for the phases' times.
 pub(crate) fn timing() -> bool {
     TIMING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// An [`Input`]'s publics: listed, or their part of the streams built
+/// already ([`gsi::build_publics`], at once with other work).
+pub enum Publics {
+    List(Vec<gsi::Public>),
+    Built(gsi::PublicsBuilt),
+}
+
+impl From<Vec<gsi::Public>> for Publics {
+    fn from(list: Vec<gsi::Public>) -> Publics {
+        Publics::List(list)
+    }
 }
 
 /// Fixed streams' numbers.
@@ -366,7 +379,10 @@ fn parts_of(input: Input, guid: &[u8; 16]) -> Parts {
         last = std::time::Instant::now();
     };
     lap("tpi");
-    let gsi = gsi::build(publics, &globals);
+    let gsi = match publics {
+        Publics::List(list) => gsi::build(list, &globals),
+        Publics::Built(built) => gsi::build_globals(built, &globals),
+    };
     lap("gsi");
     let mut infos = Vec::with_capacity(modules.len());
     let mut module_streams = Vec::new();

@@ -166,13 +166,19 @@ pub fn records(buffer: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-/// Builds the streams for `publics` and `globals` (buffers of whole
-/// records, [`records`]; duplicate `S_UDT` and `S_CONSTANT` records are
-/// dropped here, the first kept).
-pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
+/// The publics' part of the streams, built apart (it needs only the
+/// publics): their records (the symbol record stream's start) and the
+/// publics stream (header, hash table, address map).
+pub struct PublicsBuilt {
+    records: Vec<u8>,
+    publics: Vec<u8>,
+}
+
+/// A lap's timer for `/TIME+`.
+fn timer() -> impl FnMut(&str) {
     let timing = crate::timing();
     let mut last = std::time::Instant::now();
-    let mut lap = |what: &str| {
+    move |what: &str| {
         if timing {
             eprintln!(
                 "    gsi: {what}: {:.1} ms",
@@ -180,7 +186,70 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
             );
         }
         last = std::time::Instant::now();
-    };
+    }
+}
+
+/// Builds the streams for `publics` and `globals` (buffers of whole
+/// records, [`records`]; duplicate `S_UDT` and `S_CONSTANT` records are
+/// dropped here, the first kept).
+pub fn build(publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
+    build_globals(build_publics(publics), globals)
+}
+
+/// The publics' part of [`build`].
+pub fn build_publics(mut publics: Vec<Public>) -> PublicsBuilt {
+    let mut lap = timer();
+    // Publics by name (each name's records in a stable order).
+    turbonop_par::sort_by(&mut publics, |a, b| {
+        a.name
+            .cmp(&b.name)
+            .then(a.segment.cmp(&b.segment))
+            .then(a.offset.cmp(&b.offset))
+    });
+    let pub_records: Vec<Vec<u8>> = turbonop_par::map(&publics, 4096, public_record);
+    let mut records = Vec::with_capacity(pub_records.iter().map(Vec::len).sum());
+    let mut pub_offsets = Vec::with_capacity(publics.len());
+    for r in &pub_records {
+        pub_offsets.push(u32::try_from(records.len()).expect("under 4 GB"));
+        records.extend_from_slice(r);
+    }
+    drop(pub_records);
+    lap("publics sorted and made");
+    let pub_names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
+    let pub_table = hash_table(&pub_names, &pub_offsets);
+    lap("publics' hash table");
+    // The address map: the publics by (section, offset, name).
+    let mut by_address: Vec<u32> = (0..u32::try_from(publics.len()).expect("small")).collect();
+    turbonop_par::sort_by(&mut by_address, |&a, &b| {
+        let (a, b) = (&publics[a as usize], &publics[b as usize]);
+        (a.segment, a.offset, &a.name).cmp(&(b.segment, b.offset, &b.name))
+    });
+    let mut out = Vec::with_capacity(28 + pub_table.len() + 4 * publics.len());
+    out.extend_from_slice(&u32::try_from(pub_table.len()).expect("small").to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(publics.len() * 4)
+            .expect("small")
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(&[0u8; 20]); // thunks (incremental linking): none
+    out.extend_from_slice(&pub_table);
+    for i in by_address {
+        out.extend_from_slice(&pub_offsets[i as usize].to_le_bytes());
+    }
+    lap("address map");
+    PublicsBuilt {
+        records,
+        publics: out,
+    }
+}
+
+/// The globals' part of [`build`], after the publics' (`publics`).
+pub fn build_globals(publics: PublicsBuilt, globals: &[Vec<u8>]) -> Built {
+    let mut lap = timer();
+    let PublicsBuilt {
+        records: pub_records,
+        publics: out,
+    } = publics;
     // The globals, in order (found in each buffer at once).
     let buffers: Vec<usize> = (0..globals.len()).collect();
     let located: Vec<(u32, u32, u32)> = turbonop_par::map_balanced(&buffers, 1, |&b| {
@@ -200,21 +269,6 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
         .map(|&(b, s, n)| &buffers[b as usize][s as usize..(s + n) as usize])
         .collect();
     lap("globals found");
-    // Publics by name (each name's records in a stable order).
-    turbonop_par::sort_by(&mut publics, |a, b| {
-        a.name
-            .cmp(&b.name)
-            .then(a.segment.cmp(&b.segment))
-            .then(a.offset.cmp(&b.offset))
-    });
-    let pub_records: Vec<Vec<u8>> = turbonop_par::map(&publics, 4096, public_record);
-    let mut records = Vec::new();
-    let mut pub_offsets = Vec::with_capacity(publics.len());
-    for r in &pub_records {
-        pub_offsets.push(u32::try_from(records.len()).expect("under 4 GB"));
-        records.extend_from_slice(r);
-    }
-    lap("publics sorted and made");
     // Typedefs, constants, and global data (a selectany datum has a record
     // in every object) once each, the first kept: found in DEDUP_SHARDS
     // parts by the records' hashes, at once (a record and its copies fall
@@ -263,39 +317,16 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
         .collect();
     lap("globals' copies");
     let mut glob_offsets = Vec::with_capacity(kept.len());
-    let mut at = records.len();
+    let mut at = pub_records.len();
     for g in &kept {
         glob_offsets.push(u32::try_from(at).expect("under 4 GB"));
         at += g.len();
     }
     let glob_names: Vec<&[u8]> = turbonop_par::map(&kept, 4096, |r| record_name(r));
-    let pub_names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
-    let (globals_table, pub_table) = turbonop_par::join(
-        || hash_table(&glob_names, &glob_offsets),
-        || hash_table(&pub_names, &pub_offsets),
-    );
-    lap("hash tables");
-    // The address map: the publics by (section, offset, name).
-    let mut by_address: Vec<u32> = (0..u32::try_from(publics.len()).expect("small")).collect();
-    turbonop_par::sort_by(&mut by_address, |&a, &b| {
-        let (a, b) = (&publics[a as usize], &publics[b as usize]);
-        (a.segment, a.offset, &a.name).cmp(&(b.segment, b.offset, &b.name))
-    });
-    let mut out = Vec::with_capacity(28 + pub_table.len() + 4 * publics.len());
-    out.extend_from_slice(&u32::try_from(pub_table.len()).expect("small").to_le_bytes());
-    out.extend_from_slice(
-        &u32::try_from(publics.len() * 4)
-            .expect("small")
-            .to_le_bytes(),
-    );
-    out.extend_from_slice(&[0u8; 20]); // thunks (incremental linking): none
-    out.extend_from_slice(&pub_table);
-    for i in by_address {
-        out.extend_from_slice(&pub_offsets[i as usize].to_le_bytes());
-    }
-    lap("address map");
+    let globals_table = hash_table(&glob_names, &glob_offsets);
+    lap("globals' hash table");
     Built {
-        records,
+        records: pub_records,
         global_records: located
             .into_iter()
             .zip(&keep)

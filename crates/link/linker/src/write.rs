@@ -296,7 +296,8 @@ impl<'a> Image<'a> {
                 for rel in sec.relocations {
                     let at = rel.virtual_address.get() as usize;
                     let kind = rel.kind.get();
-                    let target = if through_stubs && !matches!(kind, amd64::SECREL | amd64::SECTION) {
+                    let target = if through_stubs && !matches!(kind, amd64::SECREL | amd64::SECTION)
+                    {
                         self.symbol_through_stub(f, rel.symbol_table_index.get())
                     } else {
                         self.symbol(f, rel.symbol_table_index.get())
@@ -331,7 +332,8 @@ impl<'a> Image<'a> {
                     };
                     let disp = i64::from(to) - i64::from(chunk.rva) - at as i64 - 5;
                     out[at] = 0xE9;
-                    out[at + 1..at + 5].copy_from_slice(&i32::try_from(disp).unwrap_or(0).to_le_bytes());
+                    out[at + 1..at + 5]
+                        .copy_from_slice(&i32::try_from(disp).unwrap_or(0).to_le_bytes());
                 }
             }
             ChunkKind::Thunk(f) => {
@@ -875,34 +877,34 @@ impl<'a> Image<'a> {
     }
 
     /// The byte ranges of a `.debug$S` section's thread-local records
-/// (S_LTHREAD32, S_GTHREAD32) in its symbol subsections.
-fn thread_records(data: &[u8]) -> Vec<std::ops::Range<usize>> {
-    let mut out = Vec::new();
-    let u32_at = |o: usize| {
-        data.get(o..o + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
-    };
-    // (A signature, then subsections: kind, length, contents, each on 4.)
-    let mut at = 4;
-    while let (Some(kind), Some(len)) = (u32_at(at), u32_at(at + 4)) {
-        let (start, end) = (at + 8, (at + 8).saturating_add(len).min(data.len()));
-        if kind == 0xF1 {
-            let mut r = start;
-            while r + 4 <= end {
-                let size = usize::from(u16::from_le_bytes([data[r], data[r + 1]]));
-                let rec = u16::from_le_bytes([data[r + 2], data[r + 3]]);
-                if matches!(rec, 0x1112 | 0x1113) {
-                    out.push(r..(r + 2 + size).min(end));
+    /// (S_LTHREAD32, S_GTHREAD32) in its symbol subsections.
+    fn thread_records(data: &[u8]) -> Vec<std::ops::Range<usize>> {
+        let mut out = Vec::new();
+        let u32_at = |o: usize| {
+            data.get(o..o + 4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        };
+        // (A signature, then subsections: kind, length, contents, each on 4.)
+        let mut at = 4;
+        while let (Some(kind), Some(len)) = (u32_at(at), u32_at(at + 4)) {
+            let (start, end) = (at + 8, (at + 8).saturating_add(len).min(data.len()));
+            if kind == 0xF1 {
+                let mut r = start;
+                while r + 4 <= end {
+                    let size = usize::from(u16::from_le_bytes([data[r], data[r + 1]]));
+                    let rec = u16::from_le_bytes([data[r + 2], data[r + 3]]);
+                    if matches!(rec, 0x1112 | 0x1113) {
+                        out.push(r..(r + 2 + size).min(end));
+                    }
+                    r += 2 + size;
                 }
-                r += 2 + size;
             }
+            at = (end + 3) & !3;
         }
-        at = (end + 3) & !3;
+        out
     }
-    out
-}
 
-/// The section (1-based) and offset of `rva`.
+    /// The section (1-based) and offset of `rva`.
     pub fn section_offset(&self, rva: u32) -> (u16, u32) {
         match self.section_number(rva) {
             0 => (0, rva),

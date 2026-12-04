@@ -301,6 +301,30 @@ impl<'a> Image<'a> {
         Target::None
     }
 
+    /// Where global `g` is, and where code and data reach it: its stub's
+    /// address, if it has one (for a patch's state).
+    pub fn global_place(&self, g: u32) -> (Target, Option<u32>) {
+        let mut d = g;
+        for _ in 0..64 {
+            match self.r.globals[d as usize].def {
+                Def::Alias(t) => d = t,
+                _ => break,
+            }
+        }
+        let stub = self
+            .l
+            .stubs
+            .get(&d)
+            .and_then(|&n| self.stubs.map(|s| s + 5 * n));
+        (self.global(g), stub)
+    }
+
+    /// The relocations' arithmetic (see [`Relocator`]), and the stubs'
+    /// address.
+    pub fn relocator(&self) -> (&Relocator, Option<u32>) {
+        (&self.relocator, self.stubs)
+    }
+
     /// Where symbol `i` of file `f` is referred to from code and data: its
     /// stub, if it has one (see [`Layout::stubs`]); else where it is.
     fn symbol_through_stub(&self, f: u32, i: u32) -> Target {

@@ -80,6 +80,14 @@ pub fn link(mut config: Config) -> Outcome {
     // (When the link began: an input written since can't be trusted by its
     // stamp alone.)
     let started = std::time::SystemTime::now();
+    // (This link's identity, for its side files.)
+    let link_id = crate::incremental::stable_id(&[
+        &started
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+            .to_le_bytes(),
+        &std::process::id().to_le_bytes(),
+    ]);
     let mut out = Outcome::default();
     if let Some(def) = config.def.clone() {
         let parsed = std::fs::read(&def)
@@ -246,6 +254,9 @@ pub fn link(mut config: Config) -> Outcome {
         clippy::type_complexity,
         reason = "the identities, and the objects' hashes"
     )]
+    // (If a patch relink could do this one: the last state, the changed
+    // objects; for the patch's check.)
+    let mut patch_plan: Option<(Box<crate::incremental::State>, Vec<usize>)> = None;
     let mut incremental_ids: Option<(
         Vec<crate::incremental::Id>,
         Option<crate::incremental::Contents>,
@@ -292,6 +303,7 @@ pub fn link(mut config: Config) -> Outcome {
                 types =
                     Some(scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &copied)));
             }
+            patch_plan = prepared.patch;
             incremental_ids = Some((prepared.ids, prepared.contents));
         }
         lap("layout", &mut out);
@@ -317,14 +329,28 @@ pub fn link(mut config: Config) -> Outcome {
                     },
                     || {
                         incremental_ids.as_ref().map(|ids| {
-                            let state = crate::incremental::state(
+                            let mut state = crate::incremental::state(
                                 &resolved,
                                 &layout,
                                 &ids.0,
                                 ids.1.clone(),
                                 started,
                             );
-                            crate::incremental::encode(&state)
+                            state.link = link_id;
+                            // (And every global's place, for a patch.)
+                            let places: Vec<(&'static [u8], crate::incremental::SymbolPlace)> =
+                                turbonop_par::map_range(resolved.globals.len(), 4096, |g| {
+                                    let (target, stub) = image.global_place(crate::n32(g));
+                                    (
+                                        resolved.globals[g].name,
+                                        crate::incremental::SymbolPlace { target, stub },
+                                    )
+                                });
+                            let (relocator, stubs) = image.relocator();
+                            (
+                                crate::incremental::encode(&state),
+                                (places, relocator.base, relocator.tls, stubs),
+                            )
                         })
                     },
                 )
@@ -348,6 +374,54 @@ pub fn link(mut config: Config) -> Outcome {
         (layout, written, pdb, ilk)
     });
     let mut bytes = bytes;
+    // (A patch relink, checked: the changed objects' sections relocated
+    // from the last link's state alone, against what was written.)
+    if let Some((last, changed)) = &patch_plan
+        && let Some(syms) =
+            crate::incremental::SymbolTable::open(&path.with_extension("syms"), last.link)
+    {
+        let patcher = crate::patch::Patcher::new(last, &syms);
+        let (mut sections, mut differ) = (0usize, Vec::new());
+        for &f in changed {
+            let file = &resolved.files[f];
+            let crate::resolve::FileKind::Object { object, .. } = &file.kind else {
+                continue;
+            };
+            let places = patcher.places(&file.name, object);
+            for (s, sec) in object.sections.iter().enumerate() {
+                let Some(p) = places[s] else { continue };
+                // (`.pdata`'s entries are sorted together after; data
+                // with no bytes has none to write.)
+                if sec.data.is_empty() || sec.name.starts_with(b".pdata") {
+                    continue;
+                }
+                let Some(at) = layout.file_offset_of(p.rva).map(|a| a as usize) else {
+                    continue;
+                };
+                sections += 1;
+                let mut buf = vec![0u8; sec.data.len()];
+                let same = patcher.section(object, &places, s, &mut buf).is_ok()
+                    && bytes.get(at..at + buf.len()) == Some(&buf[..]);
+                if !same {
+                    differ.push(format!(
+                        "{}:{}",
+                        file.name,
+                        String::from_utf8_lossy(sec.name)
+                    ));
+                }
+            }
+        }
+        crate::tell(&format!(
+            "turbonop-link: incremental patch check: {sections} sections, {} differ{}",
+            differ.len(),
+            differ
+                .iter()
+                .take(3)
+                .map(|d| format!("; {d}"))
+                .collect::<String>()
+        ));
+        drop(syms);
+    }
     let image = Image::new(&resolved, &layout);
     lap("write (and PDB)", &mut out);
     let mut gsi_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
@@ -523,12 +597,25 @@ pub fn link(mut config: Config) -> Outcome {
     lap("output", &mut out);
     // The incremental layout's state, for the next link: last, so that it
     // never describes an image not written.
-    if let Some(state) = &ilk {
+    let mut syms_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
+    if let Some((state, (places, base, tls, stubs))) = ilk {
         let ilk_path = path.with_extension("ilk");
         if let Err(e) = std::fs::write(&ilk_path, state) {
             crate::tell(&format!("turbonop-link: {}: {e}", ilk_path.display()));
         }
+        // (The symbol table, written meanwhile: waited for at the end.)
+        let syms = path.with_extension("syms");
+        syms_saving = Some(std::thread::spawn(move || {
+            crate::incremental::save_syms(&syms, link_id, base, tls, stubs, &places)
+                .map_err(|e| format!("turbonop-link: {}: {e}", syms.display()))
+        }));
         lap("incremental state", &mut out);
+    }
+    if let Some(h) = syms_saving.take() {
+        if let Ok(Err(m)) = h.join() {
+            crate::tell(&m);
+        }
+        lap("symbol table written", &mut out);
     }
     if let Some(h) = gsi_saving.take() {
         if let Ok(Err(m)) = h.join() {

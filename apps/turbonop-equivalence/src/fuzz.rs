@@ -100,6 +100,7 @@ type LinkSays = (
     Option<RelinkPlan>,
     Option<[u64; 3]>,
     Option<Result<(), String>>,
+    Option<(u64, Option<String>)>,
 );
 
 /// One step's outcome.
@@ -127,6 +128,8 @@ struct Run {
     steps: Vec<Step>,
     log: Vec<String>,
     failure: Option<(usize, String)>,
+    /// How many sections a patch relocated, checked against the link's.
+    patch_checked: u64,
 }
 
 /// A sequence's outcome: its steps, and the first failure.
@@ -134,6 +137,8 @@ struct Outcome {
     seed: u64,
     steps: Vec<Step>,
     failure: Option<String>,
+    /// See [`Run::patch_checked`].
+    patch_checked: u64,
 }
 
 /// Runs the sequences; returns whether all were equivalent throughout.
@@ -249,9 +254,10 @@ fn summarize(outcomes: &[Outcome]) -> bool {
             }
         }
         println!(
-            "a patch relink, over {} relinks: could do {}",
+            "a patch relink, over {} relinks: could do {}; {} sections it relocated checked",
             patches.len(),
-            patches.iter().filter(|p| p.is_ok()).count()
+            patches.iter().filter(|p| p.is_ok()).count(),
+            outcomes.iter().map(|o| o.patch_checked).sum::<u64>()
         );
         for (w, n) in &why {
             println!("  {n}: {w}");
@@ -286,11 +292,13 @@ fn sequence(s: &Settings, plan: &Plan) -> Outcome {
         seed: plan.seed,
         steps: Vec::new(),
         failure: None,
+        patch_checked: 0,
     };
     match run_plan(s, plan, &dir) {
         Err(e) => out.failure = Some(e),
         Ok(run) => {
             out.steps = run.steps;
+            out.patch_checked = run.patch_checked;
             if let Some((step, report)) = run.failure {
                 // The plan to the failing step, and what it left.
                 let failed = Plan {
@@ -450,6 +458,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         steps: Vec::new(),
         log: vec![format!("seed {}: {} units", plan.seed, project.units.len())],
         failure: None,
+        patch_checked: 0,
     };
     // (turbonop-link's incremental layout keeps each type and id record's
     // index: the last link's records checked to be the new ones' first.)
@@ -464,7 +473,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         let compiled = write_and_compile(&project, &src, &obj)?;
         let objects = objects(&obj)?;
         let started = Instant::now();
-        let (fell_back, plan, types, patch) = link(
+        let (fell_back, plan, types, patch, patch_differs) = link(
             &s.incremental_linker,
             &s.incremental_options,
             &objects,
@@ -482,6 +491,12 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
                 .as_ref()
                 .map_or_else(String::new, |r| format!(", linked in full: {r}"))
         ));
+        let (checked, patch_differs) = patch_differs.unwrap_or((0, None));
+        run.patch_checked += checked;
+        if let Some(m) = patch_differs {
+            run.failure = Some((step, format!("a patch relink would differ: {m}")));
+            return Ok(run);
+        }
         let v = verdict::compare(&full.join("p.exe"), &inc.join("p.exe"), s.omissions)?;
         run.steps.push(Step {
             edit,
@@ -631,6 +646,7 @@ fn link(
         relink_plan(&text),
         relink_types(&text),
         relink_patch(&text),
+        patch_check(&text),
     ))
 }
 
@@ -661,6 +677,19 @@ fn relink_plan(text: &str) -> Option<RelinkPlan> {
             .collect()
     });
     Some((n, reasons))
+}
+
+/// turbonop-link's `incremental patch check:` line: how many sections a
+/// patch relocated, and the line, if it says one differs from what the link
+/// wrote.
+fn patch_check(text: &str) -> Option<(u64, Option<String>)> {
+    let line = text.lines().find_map(|l| {
+        l.trim()
+            .strip_prefix("turbonop-link: incremental patch check: ")
+    })?;
+    let sections: u64 = line.split(' ').next()?.parse().ok()?;
+    let differ: u64 = line.split(", ").nth(1)?.split(' ').next()?.parse().ok()?;
+    Some((sections, (differ > 0).then(|| line.to_owned())))
 }
 
 /// turbonop-link's `incremental patch:` line: whether a patch relink could

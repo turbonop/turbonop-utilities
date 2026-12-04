@@ -19,7 +19,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK006";
+const MAGIC: &[u8; 8] = b"TNILK007";
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +122,9 @@ pub struct State {
     pub stamps: Vec<ObjectStamp>,
     /// Each object's shape (see [`shape`]), by the object's key, sorted.
     pub shapes: Vec<(Id, Id)>,
+    /// The link's identity: the side files it wrote beside the state (the
+    /// symbol table) carry it too.
+    pub link: Id,
 }
 
 /// An object's shape: what of it reaches past its own bytes — what it
@@ -303,6 +306,41 @@ pub fn stable_id(parts: &[&[u8]]) -> Id {
     id.max(1)
 }
 
+/// The identities of `object`'s sections (its file named `name`): each
+/// one's by its name, its COMDAT's symbol, and its ordinal among those
+/// alike (see [`identities`]).
+pub fn section_identities(name: &str, object: &crate::object::Object) -> Vec<Id> {
+    // (A COMDAT's symbol: the first symbol defined in it other than
+    // the section's own.)
+    let mut leader: Vec<Option<&[u8]>> = vec![None; object.sections.len()];
+    for s in &object.symbols {
+        let section = match s.kind {
+            crate::object::SymbolKind::Defined { section, .. }
+            | crate::object::SymbolKind::Local { section, .. } => section as usize,
+            _ => continue,
+        };
+        if let Some(sec) = object.sections.get(section)
+            && sec.comdat.is_some()
+            && leader[section].is_none()
+            && s.name != sec.name
+        {
+            leader[section] = Some(s.name);
+        }
+    }
+    let mut seen: Map<(&[u8], &[u8]), u32> = Map::default();
+    object
+        .sections
+        .iter()
+        .enumerate()
+        .map(|(i, sec)| {
+            let lead = leader[i].unwrap_or(b"");
+            let n = seen.entry((sec.name, lead)).or_insert(0);
+            *n += 1;
+            stable_id(&[name.as_bytes(), sec.name, lead, &(*n - 1).to_le_bytes()])
+        })
+        .collect()
+}
+
 /// Each chunk's identity (see the module's description), by chunk; each
 /// file's sections' worked out on every core.
 pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
@@ -312,40 +350,7 @@ pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
         let FileKind::Object { object, .. } = &file.kind else {
             return Vec::new();
         };
-        // (A COMDAT's symbol: the first symbol defined in it other than
-        // the section's own.)
-        let mut leader: Vec<Option<&[u8]>> = vec![None; object.sections.len()];
-        for s in &object.symbols {
-            let section = match s.kind {
-                crate::object::SymbolKind::Defined { section, .. }
-                | crate::object::SymbolKind::Local { section, .. } => section as usize,
-                _ => continue,
-            };
-            if let Some(sec) = object.sections.get(section)
-                && sec.comdat.is_some()
-                && leader[section].is_none()
-                && s.name != sec.name
-            {
-                leader[section] = Some(s.name);
-            }
-        }
-        let mut seen: Map<(&[u8], &[u8]), u32> = Map::default();
-        object
-            .sections
-            .iter()
-            .enumerate()
-            .map(|(i, sec)| {
-                let lead = leader[i].unwrap_or(b"");
-                let n = seen.entry((sec.name, lead)).or_insert(0);
-                *n += 1;
-                stable_id(&[
-                    file.name.as_bytes(),
-                    sec.name,
-                    lead,
-                    &(*n - 1).to_le_bytes(),
-                ])
-            })
-            .collect()
+        section_identities(&file.name, object)
     });
     // The chunks: an input's by its section's; the linker's by group.
     let mut out = vec![0; l.chunks.len()];
@@ -456,6 +461,7 @@ pub fn state(
         objects: Vec::new(),
         stamps: Vec::new(),
         shapes: Vec::new(),
+        link: 0,
     }
     .with_contents(contents.unwrap_or_else(|| object_contents(r, None, started)))
 }
@@ -834,6 +840,9 @@ pub struct Prepared {
     /// The objects' contents' hashes, if it worked them out (for the
     /// state: see [`state`]).
     pub contents: Option<Contents>,
+    /// If a patch relink could do this one: the last link's state, and the
+    /// changed objects (by file).
+    pub patch: Option<(Box<State>, Vec<usize>)>,
 }
 
 pub fn prepare(
@@ -861,6 +870,7 @@ pub fn prepare(
             ids,
             message: None,
             contents: None,
+            patch: None,
         };
     };
     note("state read");
@@ -1008,11 +1018,35 @@ turbonop-link: incremental patch: {}",
             format!("no: {}", no_patch.join(" & "))
         }
     );
+    // (The changed objects, for a patch.)
+    let patch = (no_patch.is_empty())
+        .then(|| {
+            let (now, _, _) = contents.as_ref()?;
+            let changed: Vec<usize> = r
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(_, file)| matches!(file.kind, FileKind::Object { .. }))
+                .filter(|&(_, file)| {
+                    let key = object_key(file);
+                    let c = |list: &[(Id, Id)]| {
+                        list.binary_search_by_key(&key, |o| o.0)
+                            .ok()
+                            .map(|i| list[i].1)
+                    };
+                    c(now) != c(&last.objects)
+                })
+                .map(|(f, _)| f)
+                .collect();
+            Some((Box::new(last), changed))
+        })
+        .flatten();
     Prepared {
         ids,
         message: Some(message),
         unchanged,
         contents,
+        patch,
     }
 }
 
@@ -1460,6 +1494,7 @@ pub fn load_globals(path: &Path, key: PdbKey) -> Option<KeptGlobals> {
 pub fn encode(s: &State) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + 64 * s.places.len());
     out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&s.link.to_le_bytes());
     let u32s = |out: &mut Vec<u8>, v: &[u32]| {
         for x in v {
             out.extend_from_slice(&x.to_le_bytes());
@@ -1518,6 +1553,134 @@ pub fn encode(s: &State) -> Vec<u8> {
         out.extend_from_slice(&form.to_le_bytes());
     }
     out
+}
+
+/// The symbol table side file's first bytes (and its format's version).
+const SYMS_MAGIC: &[u8; 8] = b"TNSYM001";
+
+/// The symbol table's header (magic, link, base, TLS range, stubs, count)
+/// and each entry (name's hash, value, kind, stub).
+const SYMS_HEAD: usize = 8 + 16 + 8 + 4 + 4 + 4 + 4;
+const SYMS_ENTRY: usize = 32;
+
+/// Where every global of the last image is (`<output>.syms`, beside its
+/// state, and of the same link): what a patch relocates the changed
+/// objects' references against. Mapped, searched in place.
+pub struct SymbolTable {
+    map: turbonop_mmap::Mmap,
+    /// The image's base, its TLS template's range, its stubs' address.
+    pub base: u64,
+    pub tls: Option<(u32, u32)>,
+    pub stubs: Option<u32>,
+    count: usize,
+}
+
+/// A global's place (see [`SymbolTable`]): where it is, and its stub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SymbolPlace {
+    pub target: crate::write::Target,
+    pub stub: Option<u32>,
+}
+
+/// Writes the symbol table of the link `link` to `path`: each global's
+/// name and place (see [`SymbolTable`]).
+pub fn save_syms(
+    path: &Path,
+    link: Id,
+    base: u64,
+    tls: Option<(u32, u32)>,
+    stubs: Option<u32>,
+    globals: &[(&[u8], SymbolPlace)],
+) -> std::io::Result<()> {
+    use crate::write::Target;
+    let mut entries: Vec<(Id, u64, u8, u32)> = turbonop_par::map(globals, 4096, |(name, p)| {
+        let (value, kind) = match p.target {
+            Target::None => (0, 0),
+            Target::Rva(r) => (u64::from(r), 1),
+            Target::Absolute(v) => (v, 2),
+        };
+        (stable_id(&[name]), value, kind, p.stub.unwrap_or(0))
+    });
+    turbonop_par::sort_by(&mut entries, |a, b| a.0.cmp(&b.0));
+    entries.dedup_by_key(|e| e.0);
+    let mut out = Vec::with_capacity(SYMS_HEAD + SYMS_ENTRY * entries.len());
+    out.extend_from_slice(SYMS_MAGIC);
+    out.extend_from_slice(&link.to_le_bytes());
+    out.extend_from_slice(&base.to_le_bytes());
+    let (lo, hi) = tls.unwrap_or((0, 0));
+    for v in [lo, hi, stubs.unwrap_or(0), crate::n32(entries.len())] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for (h, value, kind, stub) in entries {
+        out.extend_from_slice(&h.to_le_bytes());
+        out.extend_from_slice(&value.to_le_bytes());
+        out.extend_from_slice(&[kind, 0, 0, 0]);
+        out.extend_from_slice(&stub.to_le_bytes());
+    }
+    std::fs::write(path, out)
+}
+
+impl SymbolTable {
+    /// The table at `path` of the link `link`; `None` if it is another's
+    /// (or none, or damaged).
+    pub fn open(path: &Path, link: Id) -> Option<SymbolTable> {
+        let map = turbonop_mmap::Mmap::open(path).ok()?;
+        let mut r = Reader {
+            data: map.strip_prefix(SYMS_MAGIC)?,
+        };
+        if r.u128()? != link {
+            return None;
+        }
+        let base = r.u64()?;
+        let (lo, hi, stubs, count) = (r.u32()?, r.u32()?, r.u32()?, r.u32()? as usize);
+        if r.data.len() != SYMS_ENTRY * count {
+            return None;
+        }
+        Some(SymbolTable {
+            map,
+            base,
+            tls: (hi > lo).then_some((lo, hi)),
+            stubs: (stubs != 0).then_some(stubs),
+            count,
+        })
+    }
+
+    /// The place of the global named `name`, if the last image had it.
+    pub fn place(&self, name: &[u8]) -> Option<SymbolPlace> {
+        use crate::write::Target;
+        let key = stable_id(&[name]);
+        let entries = &self.map[SYMS_HEAD..];
+        let at = |i: usize| -> u128 {
+            u128::from_le_bytes(
+                entries[SYMS_ENTRY * i..SYMS_ENTRY * i + 16]
+                    .try_into()
+                    .expect("16"),
+            )
+        };
+        let (mut lo, mut hi) = (0, self.count);
+        while lo < hi {
+            let mid = usize::midpoint(lo, hi);
+            match at(mid).cmp(&key) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => {
+                    let e = &entries[SYMS_ENTRY * mid..SYMS_ENTRY * (mid + 1)];
+                    let value = u64::from_le_bytes(e[16..24].try_into().expect("8"));
+                    let stub = u32::from_le_bytes(e[28..32].try_into().expect("4"));
+                    let target = match e[24] {
+                        1 => Target::Rva(u32::try_from(value).ok()?),
+                        2 => Target::Absolute(value),
+                        _ => Target::None,
+                    };
+                    return Some(SymbolPlace {
+                        target,
+                        stub: (stub != 0).then_some(stub),
+                    });
+                }
+            }
+        }
+        None
+    }
 }
 
 /// The GSI side file's first bytes (and its format's version).
@@ -1702,7 +1865,10 @@ pub fn load(path: &Path) -> Option<State> {
     let mut r = Reader {
         data: data.strip_prefix(MAGIC)?,
     };
-    let mut s = State::default();
+    let mut s = State {
+        link: r.u128()?,
+        ..State::default()
+    };
     for _ in 0..r.u32()? {
         let name = r.bytes()?.to_vec();
         s.sections.push(SectionState {

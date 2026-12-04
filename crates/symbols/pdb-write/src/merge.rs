@@ -598,19 +598,32 @@ fn number(
         }
         (types, ids)
     });
-    let mut ty: Vec<(Place, u32, u32)> = Vec::new();
-    let mut id: Vec<(Place, u32, u32)> = Vec::new();
-    for (t, i) in per_source {
-        ty.extend(t);
-        id.extend(i);
+    // Each source's winners are numbered on from the sources' before it:
+    // each source numbers its own, at once.
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let new_index: Vec<Vec<AtomicU32>> = turbonop_par::map_range(SHARDS, 1, |k| {
+        (0..shards[k].winners.len())
+            .map(|_| AtomicU32::new(0))
+            .collect()
+    });
+    let mut firsts: Vec<(u32, u32)> = Vec::with_capacity(per_source.len());
+    let (mut types_before, mut ids_before) = (0u32, 0u32);
+    for (t, i) in &per_source {
+        firsts.push((types_before, ids_before));
+        types_before += crate::n32(t.len());
+        ids_before += crate::n32(i.len());
     }
-    let mut new_index: Vec<Vec<u32>> = shards.iter().map(|sh| vec![0; sh.winners.len()]).collect();
-    for list in [&ty, &id] {
-        for (n, &(_, k, slot)) in list.iter().enumerate() {
-            new_index[k as usize][slot as usize] =
-                0x1000 + u32::try_from(n).expect("fewer than 4 billion");
+    turbonop_par::map_balanced(&order, 1, |&s| {
+        let (t, i) = &per_source[s];
+        for (list, first) in [(t, firsts[s].0), (i, firsts[s].1)] {
+            for (n, &(_, k, slot)) in list.iter().enumerate() {
+                new_index[k as usize][slot as usize]
+                    .store(0x1000 + first + crate::n32(n), Ordering::Relaxed);
+            }
         }
-    }
+    });
+    let (ty, id): (Vec<Vec<Winner>>, Vec<Vec<Winner>>) = per_source.into_iter().unzip();
+    let (ty, id) = turbonop_par::join(|| ty.concat(), || id.concat());
     lap("order");
     // 5. Each source's map, in parallel: each record's new index, from the
     // slot its shard found for it.
@@ -628,7 +641,7 @@ fn number(
                 let slots = &sh.slots[sh.starts[s]..];
                 for (&e, &slot) in binned[s][k].entries.iter().zip(slots) {
                     let (t, i) = bin_entry(e);
-                    let v = new_index[k][slot as usize];
+                    let v = new_index[k][slot as usize].load(Ordering::Relaxed);
                     if t == 0 {
                         types[i as usize] = v;
                     } else {

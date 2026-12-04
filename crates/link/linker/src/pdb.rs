@@ -879,11 +879,22 @@ pub fn build(
         /// Copied: the last PDB's stream, and its symbols' and C13
         /// subsections' sizes (the stream kept as it is).
         old: Option<(u32, u32, u32)>,
+        /// Copied: its globals as the last link kept them (its module's
+        /// number now).
+        kept_globals: Option<Vec<u8>>,
     }
+    // (The last link's PDB, and its modules' globals, if they are its.)
+    let last_key = last_parsed.as_ref().map(|p| crate::incremental::PdbKey {
+        guid: p.info().guid(),
+        age: p.info().age(),
+    });
+    let last_globals = last_key
+        .and_then(|k| crate::incremental::load_globals(&pdb_path.with_extension("globals"), k));
     let built: Vec<Option<Built>> = turbonop_par::map_balanced(&files, 1, |&f| {
         let m = module_of[f]?;
-        // (A module the same as the last link's: its stream copied, its
-        // symbols run through again only for its globals' sake.)
+        // (A module the same as the last link's: its stream kept, its
+        // globals the last link's, its module's number now; if they aren't
+        // kept, its symbols run through again for them.)
         // (Not an import library's own pieces: the linker writes their
         // modules' symbols itself.)
         if copied.get(f).copied().unwrap_or(false)
@@ -894,26 +905,40 @@ pub fn build(
             && let Some(om) = dbi.modules().get(old)
             && let Ok(Some(ms)) = p.module_stream(om)
         {
+            let h = om.header;
+            let old = om
+                .stream()
+                .map(|s| (s, h.sym_byte_size.get(), h.c13_byte_size.get()));
+            let (name, obj) = module_key(&r.files[f].name);
+            let kept_globals = old
+                .and(last_globals.as_ref())
+                .and_then(|l| l.get(&globals_key(&name, &obj)))
+                .map(|g| {
+                    let mut g = g.to_vec();
+                    set_module(&mut g, m);
+                    g
+                });
             let mut stream = ModuleStream::default();
-            stream.add_symbols(ms.symbol_bytes(), &|ti, _| ti, &|t| t, m);
             let mut checksums = Vec::new();
             for (kind, data) in ms.subsections() {
                 match kind {
                     sub::CHECKSUMS if checksums.is_empty() => checksums = data.to_vec(),
                     sub::CHECKSUMS => {}
+                    _ if kept_globals.is_some() => {}
                     _ => stream.add_subsection(kind, data),
                 }
             }
-            let h = om.header;
+            if kept_globals.is_none() {
+                stream.add_symbols(ms.symbol_bytes(), &|ti, _| ti, &|t| t, m);
+            }
             return Some(Built {
                 stream,
                 strings: Vec::new(),
                 checksums,
                 frames: Vec::new(),
                 copied: true,
-                old: om
-                    .stream()
-                    .map(|s| (s, h.sym_byte_size.get(), h.c13_byte_size.get())),
+                old: old.filter(|_| kept_globals.is_some()),
+                kept_globals,
             });
         }
         let d = debug[f].as_ref()?;
@@ -960,6 +985,7 @@ pub fn build(
             frames,
             copied: false,
             old: None,
+            kept_globals: None,
         })
     });
 
@@ -968,13 +994,6 @@ pub fn build(
     // source files.
     let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = Vec::new();
     let mut module_globals: Vec<crate::incremental::ModuleGlobals> = Vec::new();
-    // (The last link's PDB, and its modules' globals, if they are its.)
-    let last_key = last_parsed.as_ref().map(|p| crate::incremental::PdbKey {
-        guid: p.info().guid(),
-        age: p.info().age(),
-    });
-    let last_globals = last_key
-        .and_then(|k| crate::incremental::load_globals(&pdb_path.with_extension("globals"), k));
     let mut new_fpo = Vec::new();
     // (By module with a stream: the last PDB's stream, if kept.)
     let mut kept: Vec<Option<u32>> = Vec::new();
@@ -1070,14 +1089,9 @@ pub fn build(
         // (A copied module's globals, as the last link kept them, its
         // module's number now; and each module's kept, for the next.)
         let mut unchanged = false;
-        if b.copied {
-            let key = globals_key(&info.name, &info.obj);
-            if let Some(g) = last_globals.as_ref().and_then(|l| l.get(&key)) {
-                let mut g = g.to_vec();
-                set_module(&mut g, m);
-                b.stream.globals = g;
-                unchanged = true;
-            }
+        if let Some(g) = b.kept_globals.take() {
+            b.stream.globals = g;
+            unchanged = true;
         }
         if incremental {
             module_globals.push(crate::incremental::ModuleGlobals {
@@ -1093,10 +1107,6 @@ pub fn build(
         if !b.stream.globals.is_empty() {
             globals.push(std::mem::take(&mut b.stream.globals));
         }
-        if b.stream.is_empty() {
-            modules.push((info, None));
-            continue;
-        }
         // (A copied module's stream kept as the last PDB has it: its
         // sizes, its stream's number among those kept.)
         if let Some((old, sym, c13)) = b.old {
@@ -1104,6 +1114,10 @@ pub fn build(
             info.c13_bytes = c13;
             kept.push(Some(old));
             modules.push((info, Some(Vec::new())));
+            continue;
+        }
+        if b.stream.is_empty() {
+            modules.push((info, None));
             continue;
         }
         info.sym_bytes = b.stream.sym_bytes();

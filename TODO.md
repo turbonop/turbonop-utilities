@@ -17,6 +17,20 @@ leave this list when they ship.
   - edits to libraries (turbonop-lib's and lib.exe's members);
   - COMDAT copies: an equivalence rule for the same code kept from
     another object (link.exe's incremental-mode full links do it);
+  - the in-place PDB (branch incremental-pdb; docs: "What stands in the
+    way"): append-only type/id numbering done (the last PDB the merge's
+    first source; source lines left out; S_FILESTATIC remapped). Next:
+    1. the merge keeps each kept record's ghash (number(): a hash beside
+       each winner; finish(): filtered by keep) in `Merged`; the linker
+       saves them in the state; a relink builds the last PDB's source as
+       `Prehashed` from them (not hashed again);
+    2. a relink's merge sources only the last PDB and the changed
+       objects; unchanged modules' streams copied from the last PDB (module
+       slots kept by file identity, `/names` seeded from the last one,
+       globals of copied modules read back from the last PDB with module
+       indices remapped);
+    3. the MSF updated in place (free block maps alternated, TPI/IPI
+       appended, rewritten streams into free blocks; GUID kept, age + 1).
   - the incremental layout (branch incremental-layout,
     `/TURBONOP:incremental`): done as a full link (sections apart, slack,
     stubs), equivalent under the fuzzer; next, a regression test for

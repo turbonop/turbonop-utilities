@@ -660,7 +660,13 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
     let (types_same, types_changed, types_new) = types_compared(r, &last);
     // The modules the same as the last link's.
     let mut unchanged = vec![false; r.files.len()];
-    if pinned {
+    // (Only with as many sections as the last link had: an absolute
+    // symbol's section, in debug information, is the one after the last.)
+    let sections =
+        |names: &mut dyn Iterator<Item = &[u8]>| names.filter(|n| *n != b".reloc").count();
+    let same_sections = sections(&mut l.sections.iter().map(|s| &s.name[..]))
+        == sections(&mut last.sections.iter().map(|s| &s.name[..]));
+    if pinned && same_sections {
         let now = object_contents(r);
         for (f, file) in r.files.iter().enumerate() {
             // (Not an import library's own pieces: the linker writes their
@@ -744,6 +750,50 @@ pub fn load_hashes(path: &Path, guid: [u8; 16]) -> Option<[Vec<u128>; 2]> {
         .collect();
     let (t, i) = all.split_at(n);
     Some([t.to_vec(), i.to_vec()])
+}
+
+/// The kept globals file's first bytes (and its format's version).
+const GLOBALS_MAGIC: &[u8; 8] = b"TNGLB001";
+
+/// Writes each module's globals (`globals`: key and records) of the PDB
+/// whose GUID is `guid` to `path`, for a relink that copies a module.
+pub fn save_globals(
+    path: &Path,
+    guid: [u8; 16],
+    globals: &[(Vec<u8>, Vec<u8>)],
+) -> std::io::Result<()> {
+    let mut out = Vec::new();
+    out.extend_from_slice(GLOBALS_MAGIC);
+    out.extend_from_slice(&guid);
+    out.extend_from_slice(&crate::n32(globals.len()).to_le_bytes());
+    for (key, records) in globals {
+        for part in [key, records] {
+            out.extend_from_slice(&crate::n32(part.len()).to_le_bytes());
+            out.extend_from_slice(part);
+        }
+    }
+    std::fs::write(path, out)
+}
+
+/// The modules' globals at `path`, of the PDB whose GUID is `guid`; `None`
+/// if they are another PDB's (or none, or damaged).
+pub fn load_globals(path: &Path, guid: [u8; 16]) -> Option<Map<Vec<u8>, Vec<u8>>> {
+    let data = std::fs::read(path).ok()?;
+    let mut r = Reader {
+        data: data.strip_prefix(GLOBALS_MAGIC)?,
+    };
+    let (g, rest) = r.data.split_first_chunk::<16>()?;
+    if *g != guid {
+        return None;
+    }
+    r.data = rest;
+    let n = r.u32()?;
+    let mut out = turbonop_hash::map_with_capacity(n as usize);
+    for _ in 0..n {
+        let key = r.bytes()?.to_vec();
+        out.insert(key, r.bytes()?.to_vec());
+    }
+    r.data.is_empty().then_some(out)
 }
 
 /// Writes `s` to `path`.

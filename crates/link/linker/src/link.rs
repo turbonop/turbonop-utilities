@@ -72,9 +72,9 @@ fn function_order(
 }
 
 /// Links.
-/// Whether a relink copies its unchanged modules' streams from the last
-/// PDB (see `crate::pdb::types`): not until their globals are kept too.
-const COPY_MODULES: bool = false;
+/// Whether a relink copies its unchanged modules' streams (and globals)
+/// from the last PDB (see `crate::pdb::types`).
+const COPY_MODULES: bool = true;
 
 pub fn link(mut config: Config) -> Outcome {
     let mut out = Outcome::default();
@@ -261,9 +261,8 @@ pub fn link(mut config: Config) -> Outcome {
                 crate::tell(m);
             }
             if debug && relink {
-                // (Not yet: a copied module's globals must be kept from the
-                // last link too: the typedefs, constants and data a module
-                // stream doesn't hold. Until then, every module is built.)
+                // (The modules the same as the last link's copied, their
+                // objects left out of the merge.)
                 let copied = if COPY_MODULES {
                     prepared.unchanged
                 } else {
@@ -312,7 +311,12 @@ pub fn link(mut config: Config) -> Outcome {
     }
     if let Some(pdb) = pdb {
         match pdb {
-            Ok((mut written, warnings, record_hashes)) => {
+            Ok(crate::pdb::BuiltPdb {
+                mut written,
+                warnings,
+                hashes: record_hashes,
+                module_globals,
+            }) => {
                 for w in warnings {
                     out.diagnostics.push(LinkError {
                         code: 4099,
@@ -357,15 +361,24 @@ pub fn link(mut config: Config) -> Outcome {
                         source: None,
                     });
                 }
-                // (Its records' hashes, for the next incremental link.)
-                if resolved.config.turbonop.incremental
-                    && let Err(e) = crate::incremental::save_hashes(
+                // (Its records' hashes, and its modules' globals, for the
+                // next incremental link.)
+                if resolved.config.turbonop.incremental {
+                    let saved = crate::incremental::save_hashes(
                         &pdb_path.with_extension("hashes"),
                         written.guid,
                         &record_hashes,
                     )
-                {
-                    crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
+                    .and_then(|()| {
+                        crate::incremental::save_globals(
+                            &pdb_path.with_extension("globals"),
+                            written.guid,
+                            &module_globals,
+                        )
+                    });
+                    if let Err(e) = saved {
+                        crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
+                    }
                 }
                 lap("PDB written", &mut out);
             }

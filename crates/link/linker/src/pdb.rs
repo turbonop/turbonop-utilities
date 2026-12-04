@@ -532,7 +532,41 @@ fn module_key(name: &str) -> (Vec<u8>, Vec<u8>) {
 /// A PDB built: the file, warnings, and its type and id records' hashes
 /// (for the next incremental link's merge; empty but in the incremental
 /// layout).
-pub type BuiltPdb = (turbonop_pdb_write::Written, Vec<String>, [Vec<u128>; 2]);
+pub struct BuiltPdb {
+    pub written: turbonop_pdb_write::Written,
+    pub warnings: Vec<String>,
+    /// The type and id records' hashes (the incremental layout's).
+    pub hashes: [Vec<u128>; 2],
+    /// Each module's globals, by its key (name, NUL, object name): the
+    /// incremental layout's, for a relink that copies the module.
+    pub module_globals: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+/// A module's key in the kept globals (see [`BuiltPdb::module_globals`]).
+fn globals_key(name: &[u8], obj: &[u8]) -> Vec<u8> {
+    let mut k = name.to_vec();
+    k.push(0);
+    k.extend_from_slice(obj);
+    k
+}
+
+/// `globals` (a module's, whole records) with each reference's module
+/// (S_PROCREF, S_DATAREF, S_LPROCREF: 1-based) set to `m + 1`.
+fn set_module(globals: &mut [u8], m: u16) {
+    let mut at = 0usize;
+    while at + 4 <= globals.len() {
+        let len = usize::from(u16::from_le_bytes([globals[at], globals[at + 1]]));
+        if len < 2 {
+            break;
+        }
+        let kind = u16::from_le_bytes([globals[at + 2], globals[at + 3]]);
+        // (Kind, then the name's checksum, the symbol's offset, the module.)
+        if matches!(kind, 0x1125..=0x1127) && at + 14 <= globals.len() {
+            globals[at + 12..at + 14].copy_from_slice(&(m + 1).to_le_bytes());
+        }
+        at += 2 + len;
+    }
+}
 
 /// Builds the PDB for the image `image` (laid out as `l`), its types begun
 /// (`work`, [`types`]). Returns the file, its GUID and age, and warnings.
@@ -887,6 +921,13 @@ pub fn build(
     // 4. File checksums' names into /names (in order), and each module's
     // source files.
     let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = Vec::new();
+    let mut module_globals: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    // (The last link's modules' globals, if they are its PDB's.)
+    let last_globals: turbonop_hash::Map<Vec<u8>, Vec<u8>> = last_parsed
+        .as_ref()
+        .map(|p| p.info().guid())
+        .and_then(|g| crate::incremental::load_globals(&pdb_path.with_extension("globals"), g))
+        .unwrap_or_default();
     let mut new_fpo = Vec::new();
     let mut globals: Vec<Vec<u8>> = Vec::new();
     let mut unknown = Vec::new();
@@ -976,6 +1017,22 @@ pub fn build(
             if !unknown.contains(k) {
                 unknown.push(*k);
             }
+        }
+        // (A copied module's globals, as the last link kept them, its
+        // module's number now; and each module's kept, for the next.)
+        if b.copied {
+            let key = globals_key(&info.name, &info.obj);
+            b.stream.globals = match last_globals.get(&key) {
+                Some(g) => {
+                    let mut g = g.clone();
+                    set_module(&mut g, m);
+                    g
+                }
+                None => std::mem::take(&mut b.stream.globals),
+            };
+        }
+        if incremental {
+            module_globals.push((globals_key(&info.name, &info.obj), b.stream.globals.clone()));
         }
         if !b.stream.globals.is_empty() {
             globals.push(std::mem::take(&mut b.stream.globals));
@@ -1469,7 +1526,12 @@ pub fn build(
     let written = turbonop_pdb_write::write(input, 4096).map_err(|e| e.0)?;
     lap("streams and MSF");
 
-    Ok((written, warnings, record_hashes))
+    Ok(BuiltPdb {
+        written,
+        warnings,
+        hashes: record_hashes,
+        module_globals,
+    })
 }
 
 #[cfg(test)]

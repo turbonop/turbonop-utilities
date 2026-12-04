@@ -28,13 +28,17 @@ pub(super) struct Side<'d> {
     is64: bool,
     /// Whether references through stubs are references to their targets
     /// ([`Options::equivalent`]).
-    through_stubs: bool,
+    pub(super) through_stubs: bool,
     /// The TLS template: its RVA and size (a thread-local datum's offset
     /// in code is from its start).
     tls: Option<(u32, u32)>,
     /// Each section contribution's start, by its key (comparing for
     /// equivalence: see [`biased`]).
     contrib_starts: turbonop_hash::Map<String, u32>,
+    /// Comparing for equivalence: the names both images have, by where
+    /// each ends (a reference just past an object, `&x + 1`, is to its
+    /// end, whatever follows it in each image).
+    ends: turbonop_hash::Map<u32, Vec<String>>,
 }
 
 impl<'d> Side<'d> {
@@ -89,6 +93,7 @@ impl<'d> Side<'d> {
             through_stubs: false,
             tls,
             contrib_starts,
+            ends: turbonop_hash::Map::default(),
             is64: opt.is_64(),
             pe,
             all: names.clone(),
@@ -1491,6 +1496,62 @@ fn biased(a: &Side<'_>, x: u32, b: &Side<'_>, y: u32) -> bool {
         })
 }
 
+/// What the field covering offset `i` of the copies refers to in each
+/// image, described (comparing for equivalence, to say why a difference
+/// isn't explained): the first field read that lands in both.
+fn refers_to(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u8], i: usize) -> Option<String> {
+    let x64 = a.pe.machine() == Machine::AMD64;
+    let ptr = if a.is64 { 8 } else { 4 };
+    let kinds: &[(usize, u8)] = if x64 {
+        &[(4, 0), (8, 1), (4, 2), (4, 3)]
+    } else {
+        &[(ptr, 1), (4, 2), (4, 3)]
+    };
+    // (From a field covering `i` to one in the instruction starting there.)
+    for &(w, how) in kinds {
+        for start in i.saturating_sub(w - 1)..=i + 11 {
+            let end = start + w;
+            if end > x.len() || x[start..end] == y[start..end] {
+                continue;
+            }
+            let read = |s: &Side<'_>, base: u32, bytes: &[u8]| -> Option<(u32, &'static str)> {
+                let v = &bytes[start..end];
+                let value = if w == 8 {
+                    u64::from_le_bytes(v.try_into().ok()?)
+                } else {
+                    u64::from(u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+                };
+                let rva = match how {
+                    0 => {
+                        let d = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+                        i64::from(base) + end as i64 + i64::from(d)
+                    }
+                    1 => i64::try_from(value.checked_sub(s.base)?).ok()?,
+                    2 => i64::try_from(value).ok()?,
+                    _ => {
+                        let (t, size) = s.tls?;
+                        let v = u32::try_from(value).ok().filter(|&v| v < size)?;
+                        i64::from(t + v)
+                    }
+                };
+                s.named(rva)?;
+                let what = ["rel32", "address", "RVA", "TLS offset"][usize::from(how)];
+                Some((u32::try_from(rva).ok()?, what))
+            };
+            if let (Some((px, what)), Some((py, _))) = (read(a, ra, x), read(b, rb, y))
+                && (px, py) != (0, 0)
+            {
+                return Some(format!(
+                    "{what} at +{start:#x} to {} | {}",
+                    a.describe(px),
+                    b.describe(py)
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// A field's target: its RVA, and what holds it there (see
 /// [`Side::named`]).
 type Target = (i64, Option<(Vec<String>, u32)>);
@@ -1590,6 +1651,20 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                         (Some(x), Some(y)) => x.0.iter().any(|n| y.0.contains(n)),
                         _ => false,
                     }
+                {
+                    explained = Some(end);
+                    break 'try_fields;
+                }
+                // (... or the end of the same name in both, where neither
+                // starts a name too (that, the names decide): see
+                // `Side::ends`.)
+                if a.through_stubs
+                    && let (Some((px, nx)), Some((py, ny))) = (&tx, &ty)
+                    && !matches!(nx, Some((_, 0)))
+                    && !matches!(ny, Some((_, 0)))
+                    && let (Ok(px), Ok(py)) = (u32::try_from(*px), u32::try_from(*py))
+                    && let (Some(ex), Some(ey)) = (a.ends.get(&px), b.ends.get(&py))
+                    && ex.iter().any(|n| ey.contains(n))
                 {
                     explained = Some(end);
                     break 'try_fields;
@@ -1779,7 +1854,13 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             )
         };
         let first = match same {
-            Same::Different(i) => Some((i, bytes_at(i))),
+            Same::Different(i) => Some((
+                i,
+                bytes_at(i),
+                o.equivalent
+                    .then(|| refers_to(a, ra, x, b, rb, y, i))
+                    .flatten(),
+            )),
             _ => None,
         };
         (name, same, sa, sb, ra, rb, first)
@@ -1796,8 +1877,9 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                 different += 1;
                 p.add_with(|| {
                     if sa == sb {
-                        let (at, (x, y)) = first.clone().unwrap_or_default();
-                        format!("{name}: contents differ ({sa:#x} bytes at {ra:#x} | {rb:#x}; from +{at:#x}: {x} | {y})")
+                        let (at, (x, y), refers) = first.clone().unwrap_or_default();
+                        let refers = refers.map_or_else(String::new, |r| format!("; {r}"));
+                        format!("{name}: contents differ ({sa:#x} bytes at {ra:#x} | {rb:#x}; from +{at:#x}: {x} | {y}{refers})")
                     } else {
                         format!("{name}: size {sa:#x} | {sb:#x}")
                     }
@@ -1855,6 +1937,17 @@ pub(crate) fn compare(
     };
     sa.names = sa.all.restricted(&both, &spans(&sa));
     sb.names = sb.all.restricted(&both, &spans(&sb));
+    if o.equivalent {
+        for s in [&mut sa, &mut sb] {
+            let mut ends: turbonop_hash::Map<u32, Vec<String>> = turbonop_hash::Map::default();
+            for n in s.names.list.iter().filter(|n| n.size > 0) {
+                ends.entry(n.rva.saturating_add(n.size))
+                    .or_default()
+                    .push(n.name.clone());
+            }
+            s.ends = ends;
+        }
+    }
     for s in [&mut sa, &mut sb] {
         let mut starts: Vec<u32> = s
             .all

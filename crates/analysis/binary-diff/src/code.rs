@@ -83,7 +83,13 @@ impl Extent {
 /// two). `Some(unnamed)` if so (whether one was named in only one
 /// image), `None` if not.
 fn targets(a: &Side<'_>, b: &Side<'_>, tx: &[Extent], ty: &[Extent]) -> Option<bool> {
-    targets_by(&|at| a.named(at), &|at| b.named(at), tx, ty)
+    let r = targets_by(&|at| a.named(at), &|at| b.named(at), tx, ty);
+    // (Comparing for equivalence, a place one image doesn't name explains
+    // nothing here: the fields' rules may.)
+    if a.through_stubs && r == Some(true) {
+        return None;
+    }
+    r
 }
 
 /// [`targets`], naming addresses with `na` and `nb`.

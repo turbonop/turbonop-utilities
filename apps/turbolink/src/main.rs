@@ -3,6 +3,8 @@
 
 use turbonop_global_alloc as _;
 
+// (The warm server is Windows's: its requests carry wide strings.)
+#[cfg(windows)]
 mod server;
 
 use std::process::ExitCode;
@@ -164,11 +166,13 @@ const DONE: &[u8] = b"\x01turbolink worker done ";
 fn main() -> ExitCode {
     // A batch program: keep freed memory for reuse (see the function).
     turbonop_global_alloc::for_batch_work();
+    #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some(server::SERVE) {
         server::serve(&run_with);
         return ExitCode::SUCCESS;
     }
     // (With TURBOLINK_SERVER, the link is the warm server's if there is one.)
+    #[cfg(windows)]
     if std::env::var_os("TURBOLINK_SERVER").is_some()
         && std::env::var_os(WORKER).is_none()
         && let Some(code) = server::link_in_server()

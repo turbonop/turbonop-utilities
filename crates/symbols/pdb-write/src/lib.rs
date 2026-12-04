@@ -51,6 +51,20 @@ pub struct Input {
     pub ec_names: StringTable,
     /// `FRAMEDATA` records (x86's new FPO), if any.
     pub new_fpo: Vec<u8>,
+    /// For an update ([`update`]): the globals and publics as changes to
+    /// the last PDB's, made by the linker, rather than from `publics` and
+    /// `globals` (which are then empty).
+    pub gsi_update: Option<GsiUpdate>,
+}
+
+/// An update's globals and publics: records appended to the last PDB's
+/// symbol record stream (the old records stay where they are, those no
+/// table refers to any more dead), the globals' new hash stream, and the
+/// publics' new stream (`None`: the last one's kept, its records too).
+pub struct GsiUpdate {
+    pub records: Vec<u8>,
+    pub globals: Vec<u8>,
+    pub publics: Option<Vec<u8>>,
 }
 
 /// A PDB, ready to be written: its streams and where each block of the
@@ -258,6 +272,7 @@ pub struct Updated {
 /// kept as they are, every other stream new. The GUID is the last one's,
 /// the age one more. An error if `old` isn't a PDB this can update.
 pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Updated, String> {
+    let gsi_update = input.gsi_update.take();
     let last = turbonop_pdb::Pdb::parse(old).map_err(|e| e.to_string())?;
     let guid = last.info().guid();
     let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;
@@ -303,6 +318,17 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
                 head: &parts.ipi.0,
                 tail: vec![&parts.merged.ids.records],
             },
+            // (The globals and publics as changes to the last PDB's.)
+            stream::GLOBALS if let Some(u) = &gsi_update => msf::NewStream::Fresh(vec![&u.globals]),
+            stream::PUBLICS if let Some(u) = &gsi_update => match &u.publics {
+                Some(p) => msf::NewStream::Fresh(vec![p]),
+                None => msf::NewStream::Keep(n32(stream::PUBLICS)),
+            },
+            stream::RECORDS if let Some(u) = &gsi_update => msf::NewStream::Append {
+                old: n32(stream::RECORDS),
+                head: &[],
+                tail: vec![&u.records],
+            },
             i if i >= stream::FIRST_MODULE => match kept.get(i - stream::FIRST_MODULE) {
                 Some(&Some(o)) => msf::NewStream::Keep(o),
                 _ => msf::NewStream::Fresh(p),
@@ -335,6 +361,7 @@ fn parts_of(input: Input, guid: &[u8; 16]) -> Parts {
         names,
         ec_names,
         new_fpo,
+        gsi_update: _,
     } = input;
     let (tpi, ipi) = turbonop_par::join(
         || {

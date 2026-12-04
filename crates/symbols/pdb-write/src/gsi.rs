@@ -59,9 +59,57 @@ fn gsi_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     })
 }
 
+/// The publics stream: its header, the publics' hash table (`table`),
+/// and the address map, of `publics` (sorted by name), whose records are
+/// at `offsets` in the symbol record stream.
+fn publics_stream(publics: &[Public], offsets: &[u32], table: Vec<u8>) -> Vec<u8> {
+    // The address map: the publics by (section, offset, name).
+    let mut by_address: Vec<u32> = (0..u32::try_from(publics.len()).expect("small")).collect();
+    turbonop_par::sort_by(&mut by_address, |&a, &b| {
+        let (a, b) = (&publics[a as usize], &publics[b as usize]);
+        (a.segment, a.offset, &a.name).cmp(&(b.segment, b.offset, &b.name))
+    });
+    let mut out = Vec::with_capacity(28 + table.len() + 4 * publics.len());
+    out.extend_from_slice(&u32::try_from(table.len()).expect("small").to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(publics.len() * 4)
+            .expect("small")
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(&[0u8; 20]); // thunks (incremental linking): none
+    out.extend_from_slice(&table);
+    for i in by_address {
+        out.extend_from_slice(&offsets[i as usize].to_le_bytes());
+    }
+    out
+}
+
+/// The publics' records (to be put at `base` in the symbol record stream)
+/// and their stream (see [`build`]): the publics of an update whose
+/// globals stay where they are.
+pub fn publics_at(mut publics: Vec<Public>, base: u32) -> (Vec<u8>, Vec<u8>) {
+    turbonop_par::sort_by(&mut publics, |a, b| {
+        a.name
+            .cmp(&b.name)
+            .then(a.segment.cmp(&b.segment))
+            .then(a.offset.cmp(&b.offset))
+    });
+    let made: Vec<Vec<u8>> = turbonop_par::map(&publics, 4096, public_record);
+    let mut records = Vec::with_capacity(made.iter().map(Vec::len).sum());
+    let mut offsets = Vec::with_capacity(publics.len());
+    for r in &made {
+        offsets.push(base + u32::try_from(records.len()).expect("under 4 GB"));
+        records.extend_from_slice(r);
+    }
+    let names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
+    let table = hash_table(&names, &offsets);
+    let stream = publics_stream(&publics, &offsets, table);
+    (records, stream)
+}
+
 /// A hash table over `names` (the records' names), whose records start at
 /// `offsets` in the symbol record stream.
-fn hash_table(names: &[&[u8]], offsets: &[u32]) -> Vec<u8> {
+pub fn hash_table(names: &[&[u8]], offsets: &[u32]) -> Vec<u8> {
     let buckets: Vec<u32> = turbonop_par::map(names, 4096, |n| hash_v1(n) % crate::n32(BUCKETS));
     let mut starts = vec![0u32; BUCKETS + 1];
     for &b in &buckets {
@@ -93,23 +141,50 @@ fn hash_table(names: &[&[u8]], offsets: &[u32]) -> Vec<u8> {
         }
     });
     drop(ranges);
-    let mut out = Vec::with_capacity(16 + names.len() * 8 + 600);
+    let buckets: Buckets = (0..BUCKETS)
+        .map(|b| {
+            slots[starts[b] as usize..starts[b + 1] as usize]
+                .iter()
+                .map(|&s| offsets[s as usize])
+                .collect()
+        })
+        .collect();
+    hash_stream(&buckets)
+}
+
+/// Records added to a bucket: each one's name and offset.
+type Additions<'a> = Vec<(&'a [u8], u32)>;
+
+/// A hash table's buckets: each one's records' offsets (in the symbol
+/// record stream), in the table's order.
+pub type Buckets = Vec<Vec<u32>>;
+
+/// The hash stream of `buckets` (4096 of them).
+pub fn hash_stream(buckets: &Buckets) -> Vec<u8> {
+    let n: usize = buckets.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(16 + n * 8 + 600);
     let words = (BUCKETS + 32) / 32;
     let present: Vec<usize> = (0..BUCKETS)
-        .filter(|&b| starts[b + 1] > starts[b])
+        .filter(|&b| buckets.get(b).is_some_and(|v| !v.is_empty()))
         .collect();
     out.extend_from_slice(&u32::MAX.to_le_bytes());
     out.extend_from_slice(&(0xEFFE_0000u32 + 19_990_810).to_le_bytes());
-    out.extend_from_slice(&u32::try_from(names.len() * 8).expect("small").to_le_bytes());
+    out.extend_from_slice(&u32::try_from(n * 8).expect("small").to_le_bytes());
     out.extend_from_slice(
         &u32::try_from(words * 4 + present.len() * 4)
             .expect("small")
             .to_le_bytes(),
     );
-    for &s in &slots {
-        // The record's offset plus one, and a reference count of one.
-        out.extend_from_slice(&(offsets[s as usize] + 1).to_le_bytes());
-        out.extend_from_slice(&1u32.to_le_bytes());
+    let mut starts = Vec::with_capacity(BUCKETS);
+    let mut at = 0u32;
+    for b in buckets.iter().take(BUCKETS) {
+        starts.push(at);
+        for &offset in b {
+            // The record's offset plus one, and a reference count of one.
+            out.extend_from_slice(&(offset + 1).to_le_bytes());
+            out.extend_from_slice(&1u32.to_le_bytes());
+        }
+        at += crate::n32(b.len());
     }
     let mut bitmap = vec![0u32; words];
     for &b in &present {
@@ -123,6 +198,90 @@ fn hash_table(names: &[&[u8]], offsets: &[u32]) -> Vec<u8> {
         out.extend_from_slice(&(starts[b] * 12).to_le_bytes());
     }
     out
+}
+
+/// The buckets of the hash stream `stream` (an old PDB's globals' or
+/// publics' table); `None` if it isn't one.
+pub fn read_buckets(stream: &[u8]) -> Option<Buckets> {
+    let hash = turbonop_pdb::gsi::SymbolHash::parse(stream).ok()?;
+    let records = hash.records();
+    let starts = hash.starts();
+    Some(
+        (0..BUCKETS)
+            .map(|b| {
+                let (s, e) = (
+                    starts[b] as usize,
+                    (starts[b + 1] as usize).min(records.len()),
+                );
+                records
+                    .get(s..e)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|r| u32::try_from(r.offset.get() - 1).unwrap_or(u32::MAX))
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// `buckets` with the records at the offsets `removed` dropped and the
+/// records `added` (each one's name and offset) put in their buckets, in
+/// the order a table built afresh would have them: by name, as
+/// [`gsi_cmp`] compares them, then by offset. `name_at` gives a record's
+/// name, by its offset, for those already there (a bucket's are searched,
+/// not all read).
+pub fn update_buckets(
+    buckets: &mut Buckets,
+    removed: &turbonop_hash::Set<u32>,
+    added: &[(&[u8], u32)],
+    name_at: &(dyn Fn(u32) -> Option<Vec<u8>> + Sync),
+) {
+    buckets.resize(BUCKETS, Vec::new());
+    if !removed.is_empty() {
+        turbonop_par::for_each_chunk_mut(buckets, 64, |part| {
+            for b in part.iter_mut() {
+                b.retain(|o| !removed.contains(o));
+            }
+        });
+    }
+    // (Each bucket's additions, in order, then put in their places.)
+    let mut by_bucket: Vec<Vec<(&[u8], u32)>> = vec![Vec::new(); BUCKETS];
+    for &(name, offset) in added {
+        by_bucket[hash_v1(name) as usize % BUCKETS].push((name, offset));
+    }
+    let mut work: Vec<(&mut Vec<u32>, Additions<'_>)> = buckets
+        .iter_mut()
+        .zip(by_bucket)
+        .filter(|(_, add)| !add.is_empty())
+        .collect();
+    turbonop_par::for_each_chunk_mut(&mut work, 1, |part| {
+        for (bucket, add) in part.iter_mut() {
+            let key =
+                |name: &[u8], offset: u32, n: &[u8], o: u32| gsi_cmp(n, name).then(o.cmp(&offset));
+            for &(name, offset) in add.iter() {
+                let at = bucket.partition_point(|&o| {
+                    let n = name_at(o).unwrap_or_default();
+                    key(name, offset, &n, o) == std::cmp::Ordering::Less
+                });
+                bucket.insert(at, offset);
+            }
+        }
+    });
+}
+
+/// Whether `record` is of a kind kept once however many modules have it:
+/// typedefs, constants, global data and thread data.
+pub fn deduplicated(record: &[u8]) -> bool {
+    record.len() >= 4
+        && matches!(
+            u16::from_le_bytes([record[2], record[3]]),
+            0x1108 | 0x1107 | 0x110D | 0x1113
+        )
+}
+
+/// A global record's name (its hash table's key).
+pub fn name_of(record: &[u8]) -> &[u8] {
+    record_name(record)
 }
 
 /// The name of a whole symbol record (length and kind first).
@@ -222,8 +381,7 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
     use std::hash::BuildHasher;
     let state = turbonop_hash::State::default();
     let shard_of: Vec<Option<usize>> = turbonop_par::map(&globals, 4096, |g| {
-        let kind = u16::from_le_bytes([g[2], g[3]]);
-        matches!(kind, 0x1108 | 0x1107 | 0x110D | 0x1113)
+        deduplicated(g)
             .then(|| usize::try_from(state.hash_one(*g) % DEDUP_SHARDS as u64).unwrap_or(0))
     });
     // (Each part's records, in order: gathered by stretches at once, each
@@ -275,24 +433,7 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
         || hash_table(&pub_names, &pub_offsets),
     );
     lap("hash tables");
-    // The address map: the publics by (section, offset, name).
-    let mut by_address: Vec<u32> = (0..u32::try_from(publics.len()).expect("small")).collect();
-    turbonop_par::sort_by(&mut by_address, |&a, &b| {
-        let (a, b) = (&publics[a as usize], &publics[b as usize]);
-        (a.segment, a.offset, &a.name).cmp(&(b.segment, b.offset, &b.name))
-    });
-    let mut out = Vec::with_capacity(28 + pub_table.len() + 4 * publics.len());
-    out.extend_from_slice(&u32::try_from(pub_table.len()).expect("small").to_le_bytes());
-    out.extend_from_slice(
-        &u32::try_from(publics.len() * 4)
-            .expect("small")
-            .to_le_bytes(),
-    );
-    out.extend_from_slice(&[0u8; 20]); // thunks (incremental linking): none
-    out.extend_from_slice(&pub_table);
-    for i in by_address {
-        out.extend_from_slice(&pub_offsets[i as usize].to_le_bytes());
-    }
+    let out = publics_stream(&publics, &pub_offsets, pub_table);
     lap("address map");
     Built {
         records,

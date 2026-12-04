@@ -18,3 +18,43 @@ fn records_stop_at_a_short_record() {
     let found: Vec<&[u8]> = records(&buffer).collect();
     assert_eq!(found, [&buffer[..4]]);
 }
+
+/// A hash table updated (records dropped, others added, its buckets read
+/// back from its stream) is the table built afresh over what is left.
+#[test]
+fn a_hash_table_updated_is_one_built_afresh() {
+    use turbonop_pdb_write::gsi::{hash_stream, hash_table, read_buckets, update_buckets};
+    // (Names that share buckets, of several lengths and cases.)
+    let name = |i: u32| -> Vec<u8> {
+        match i % 4 {
+            0 => format!("f{i}").into_bytes(),
+            1 => format!("Name_{i}_x").into_bytes(),
+            2 => format!("name_{}_X", i - 1).into_bytes(),
+            _ => format!("?g@@YAH{i}@Z").into_bytes(),
+        }
+    };
+    let first: Vec<(Vec<u8>, u32)> = (0..9000).map(|i| (name(i), 16 * i)).collect();
+    let names: Vec<&[u8]> = first.iter().map(|x| x.0.as_slice()).collect();
+    let offsets: Vec<u32> = first.iter().map(|x| x.1).collect();
+    let table = hash_table(&names, &offsets);
+    let mut buckets = read_buckets(&table).expect("a table");
+    assert_eq!(hash_stream(&buckets), table);
+    // Every third dropped; new records (some names again, at new offsets).
+    let removed: turbonop_hash::Set<u32> = (0..9000).step_by(3).map(|i| 16 * i).collect();
+    let added: Vec<(Vec<u8>, u32)> = (9000..10500).map(|i| (name(i % 9500), 16 * i)).collect();
+    let all: std::collections::HashMap<u32, Vec<u8>> = first
+        .iter()
+        .chain(&added)
+        .map(|(n, o)| (*o, n.clone()))
+        .collect();
+    let adds: Vec<(&[u8], u32)> = added.iter().map(|(n, o)| (n.as_slice(), *o)).collect();
+    update_buckets(&mut buckets, &removed, &adds, &|o| all.get(&o).cloned());
+    let left: Vec<&(Vec<u8>, u32)> = first
+        .iter()
+        .filter(|x| !removed.contains(&x.1))
+        .chain(&added)
+        .collect();
+    let names: Vec<&[u8]> = left.iter().map(|x| x.0.as_slice()).collect();
+    let offsets: Vec<u32> = left.iter().map(|x| x.1).collect();
+    assert_eq!(hash_stream(&buckets), hash_table(&names, &offsets));
+}

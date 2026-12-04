@@ -1635,6 +1635,7 @@ pub fn build(
         names,
         ec_names,
         new_fpo,
+        gsi_update: None,
     };
     lap("publics, headers");
     let written = match &last_pdb {

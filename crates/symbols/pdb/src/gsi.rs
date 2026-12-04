@@ -89,6 +89,12 @@ impl<'s> SymbolHash<'s> {
         self.records
     }
 
+    /// Each bucket's first record's index (`records().len()` past the
+    /// last), and a sentinel: 4097 of them.
+    pub fn starts(&self) -> &[u32] {
+        &self.starts
+    }
+
     /// Offsets (into the symbol record stream) of the symbols in `name`'s
     /// bucket.
     pub fn bucket(&self, name: &[u8]) -> impl Iterator<Item = u32> + '_ {

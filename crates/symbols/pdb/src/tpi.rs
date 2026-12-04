@@ -132,6 +132,55 @@ impl<'m, 'data> LazyTypeStream<'m, 'data> {
     }
 }
 
+/// Every record of stream `stream` (the TPI or IPI) of `msf`, whole (its
+/// length, kind and data), in order, read where it lies: borrowed from the
+/// file when its bytes are in one run of contiguous blocks (almost all of
+/// them), copied only when they cross into a block elsewhere. The stream
+/// is never gathered whole (a compiler's PDB's are scattered: gathering
+/// them copies every byte). Records stop at the first that doesn't fit.
+pub fn whole_records_in_place<'data>(
+    msf: &Msf<'data>,
+    stream: u32,
+) -> Result<Vec<StreamData<'data>>> {
+    if stream == u32::from(SN_NIL) || msf.stream_size(stream).is_none() {
+        return Ok(Vec::new());
+    }
+    let head = msf.read(stream, 0, std::mem::size_of::<TpiHeader>() as u64)?;
+    let header: TpiHeader = *read_at::<TpiHeader>(&head, 0)?;
+    let start = u64::from(header.header_size.get());
+    let end = start + u64::from(header.type_record_bytes.get());
+    // (A stream shorter than its header says is an error, as for
+    // `TypeStream::parse`.)
+    if u64::from(msf.stream_size(stream).unwrap_or(0)) < end {
+        return Err(Error::new(ErrorKind::Truncated, 0, "type records"));
+    }
+    // (Each record takes 4 bytes at least: the header is no bound on what
+    // to allocate.)
+    let count = header
+        .type_index_end
+        .get()
+        .saturating_sub(header.type_index_begin.get());
+    let mut out = Vec::with_capacity((count as usize).min((end - start) as usize / 4));
+    let mut at = start;
+    while at + 2 <= end {
+        let len = msf.read(stream, at, 2)?;
+        if len.len() < 2 {
+            break;
+        }
+        let whole = 2 + u64::from(u16::from_le_bytes([len[0], len[1]]));
+        if at + whole > end {
+            break;
+        }
+        let record = msf.read(stream, at, whole)?;
+        if record.len() as u64 != whole {
+            break;
+        }
+        out.push(record);
+        at += whole;
+    }
+    Ok(out)
+}
+
 /// The offsets of up to `count` records of `records` from offset `at`
 /// (one past a record that doesn't read: as far as a walk gets), where the
 /// walk ended, and whether every record read.

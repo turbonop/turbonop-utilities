@@ -1410,6 +1410,10 @@ pub(super) enum Same {
 /// differ only in their references: each differing range explained by a
 /// 32-bit relative displacement (x64's RIP-relative operands and calls)
 /// or a pointer-sized address, whose targets in each image have one name.
+/// A field's target: its RVA, and what holds it there (see
+/// [`Side::named`]).
+type Target = (i64, Option<(Vec<String>, u32)>);
+
 fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u8]) -> Same {
     if x == y {
         return Same::Identical;
@@ -1462,10 +1466,7 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                 if end > x.len() {
                     continue;
                 }
-                let target = |s: &'_ Side<'_>,
-                              base: u32,
-                              bytes: &[u8]|
-                 -> Option<Option<(Vec<String>, u32)>> {
+                let target = |s: &'_ Side<'_>, base: u32, bytes: &[u8]| -> Option<Target> {
                     let v = &bytes[start..end];
                     let value = if w == 8 {
                         u64::from_le_bytes(v.try_into().ok()?)
@@ -1493,9 +1494,20 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                         }
                         _ => return None,
                     };
-                    s.named(rva)
+                    Some((rva, s.named(rva)?))
                 };
-                match (target(a, ra, x), target(b, rb, y)) {
+                let (tx, ty) = (target(a, ra, x), target(b, rb, y));
+                // (Comparing for equivalence: a place neither image names,
+                // as far from each copy as from the other, is the same
+                // place, a table the function's own code reaches.)
+                if a.through_stubs
+                    && let (Some((px, None)), Some((py, None))) = (&tx, &ty)
+                    && px - i64::from(ra) == py - i64::from(rb)
+                {
+                    explained = Some(end);
+                    break 'try_fields;
+                }
+                match (tx.map(|t| t.1), ty.map(|t| t.1)) {
                     // The same place: an offset into what has a name in both.
                     (Some(Some(tx)), Some(Some(ty)))
                         if tx.1 == ty.1 && tx.0.iter().any(|n| ty.0.contains(n)) =>
@@ -1615,8 +1627,21 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         let size = sa.min(sb);
         let (x, y) = (a.bytes(ra, size), b.bytes(rb, size));
         let (x, y) = (&x[..], &y[..]);
+        // (Comparing for equivalence, a copy longer only by padding, an
+        // extent found from the next name past an incremental link's
+        // slack, is as long as the other.)
+        let padded_longer = o.equivalent && sa != sb && {
+            let (s, r, long, short) = if sa > sb {
+                (a, ra, sa, sb)
+            } else {
+                (b, rb, sb, sa)
+            };
+            s.bytes(r + short, long - short)
+                .iter()
+                .all(|&c| c == 0xCC || c == 0)
+        };
         // (By their instructions where they decode; else by bytes.)
-        let same = if sa != sb && sa != 0 && sb != 0 {
+        let same = if sa != sb && sa != 0 && sb != 0 && !padded_longer {
             Same::Different(0)
         } else if x == y {
             Same::Identical

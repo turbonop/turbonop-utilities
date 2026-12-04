@@ -34,8 +34,9 @@ as the rest of this repository is.
   the PDB's types from native objects) goes on meanwhile.
 - **No PGO in the first version.**
 - **Incremental linking:** `/INCREMENTAL` is accepted and ignored, as
-  lld-link does, for now. The plan is a warm link server whose output is a
-  full link's, byte for byte ([turbolink-speed.md](turbolink-speed.md)).
+  lld-link does, for now. The plan is a real incremental link for debug
+  builds, proven equivalent to a full link by a tester and a fuzzer
+  ([turbolink-incremental.md](turbolink-incremental.md)).
 - **Faster than lld-link by a wide margin.** mold is several times faster
   than lld on ELF; the same is the aim on PE, with the PDB (where
   `link.exe` spends most of a large link's time) the largest part.

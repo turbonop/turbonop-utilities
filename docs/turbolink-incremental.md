@@ -1,0 +1,235 @@
+# turbolink: incremental linking
+
+A real `/INCREMENTAL` for debug builds. A relink after an edit should cost
+roughly what the edit costs: rewrite the functions and data that changed,
+patch what refers to them, and update the PDB in place. It should not
+redo the link. The target is clang's one-function relink (see
+[turbolink-speed.md](turbolink-speed.md)) in well under a second, against
+link.exe's 5.5 s. Correctness comes before speed: every incremental link
+must be equivalent to a full link of the same inputs, and a machine checks
+that (below).
+
+## Why a second mode
+
+The first plan was a warm link server whose output is a full link's, byte
+for byte. Its relink of clang after a one-function edit takes 5.1 s,
+against 7.0 s for a cold full link: 27% saved. An identical output makes
+that the ceiling. One function that grows by a byte moves every function
+after it, every relocation that reaches past it changes, and the PDB's
+type numbering can shift. So a relink redoes most of a full link. The
+server also holds gigabytes between links, while the user runs and debugs
+their program. It is shelved.
+
+Traditional incremental linking gives up identical output and does work in
+proportion to the change. That is a second mode, with its own layout, and
+it needs its own testing. That is the cost, and the equivalence tester and
+the fuzzer below are how it is paid.
+
+Scope:
+- **Full links** (release, CI, `/INCREMENTAL:NO`) stay as they are: laid
+  out as link.exe lays them out, byte-identical where possible.
+- **Incremental links** are for the debug edit loop only. `/INCREMENTAL`
+  is honored only where link.exe honors it. It is off with `/OPT:REF`,
+  `/OPT:ICF`, `/LTCG` and `/ORDER`, and on by default with `/DEBUG`.
+  Anything unusual falls back to a full link (written in the incremental
+  layout, so that the next link can be incremental). A full link takes
+  about 7 s for clang, so a fallback is slow but never a failure, and the
+  incremental path can afford to bail out often.
+
+## The image
+
+**Layout.** The image is laid out as for a full link, with three changes:
+
+- **Slack after each function.** Each contribution to an executable
+  section is followed by padding (`int3`). It is proportional to the
+  contribution's size, with a minimum, so that a function can grow in
+  place. Data sections get slack per object rather than per
+  contribution: data grows less often, and a growth that doesn't fit
+  just moves the datum.
+- **Slack at each section's end,** so that new and moved contributions
+  have somewhere to go. Sections are spaced in the virtual address space
+  with room to grow, so that a section's growth moves no other section.
+- **A stub table.** Every function that other objects can call gets a
+  stub: a `jmp` to the function. References from other objects go to the
+  stub, so a function that moves costs one stub rewritten, not every
+  caller patched. References within an object, and to data, go direct and
+  are patched when what they name moves. (link.exe's incremental link
+  table works this way. The full design checks whether direct references
+  plus a reference index are cheaper.)
+
+**The state file** (`<output>.ilk`, turbolink's own format) holds what a
+relink needs without rereading every input:
+
+- each input's identity (path, size, time, a content hash) and the symbols
+  it defined and referenced;
+- each contribution's place: section, RVA, size, slack;
+- the relocations that cross contributions, indexed by target, so that a
+  moved target finds who refers to it;
+- the stub table;
+- the PDB's state (below).
+
+It is mapped read-only and updated through a journal. A relink first
+writes what it will change, then changes the image and the PDB, then
+commits. An interrupted link leaves a journal without a commit, and the
+next link does a full link. The state file holds hashes of the image and
+the PDB as written. If either was changed by anything else (a
+post-processing tool, a debugger's patch, a copy), that is a full link.
+
+**A relink:**
+1. Find the changed inputs (identity), and the inputs added or removed.
+2. Re-resolve symbols for those inputs only: what they define and
+   reference, against the state's symbol table. A new undefined symbol
+   that a library must satisfy loads that member as an added input. A
+   symbol that changes which definition wins (a different COMDAT
+   selection, a different weak target) falls back.
+3. Lay out each changed contribution: in place if it fits its slack, else
+   in the section's end slack (its old place becomes `int3` and slack).
+   New contributions go to the end slack.
+4. Rewrite the changed contributions, their relocations, the stubs of
+   moved functions, and the references into moved data. Rewrite each
+   moved function's unwind and exception data, and the tables that list
+   functions: `.pdata`, CFG tables, base relocations. Each table is
+   patched in place where possible, else rewritten whole. These tables
+   are small next to the code.
+5. Update the PDB (below) and the debug directory.
+6. Commit.
+
+**Falling back.** A full link when:
+- an option, a library list or the entry point changed;
+- a section, or the stub table, ran out of slack;
+- the import table must grow beyond its slack;
+- TLS, `.CRT$X*` ordering or resources changed;
+- a COMDAT or weak selection changed;
+- the state file is missing, stale or damaged;
+- anything not yet handled happens.
+
+Each fallback records why. The fuzzer counts the reasons, so we know which
+ones are common enough to handle.
+
+## The PDB
+
+The MSF format was made for updating in place. A stream can be rewritten
+into free blocks, and the free block maps say which blocks are free. The
+relink:
+
+- **Types and ids:** new records are appended to the TPI and IPI, and their
+  hash streams are updated. Records that nothing refers to any more stay:
+  they cost space, not correctness. A full link compacts them. The merge's
+  hash tables (records to indices) are kept in the state file, so a
+  changed type server's records are merged without rehashing the others.
+- **Modules:** a changed object's module stream is rewritten (its
+  symbols, lines, checksums), in new blocks. Unchanged modules aren't
+  touched: their addresses are function-relative where it matters, and
+  functions that moved are fixed up from the contributions' moves.
+- **DBI:** the module list, section contributions and section map are
+  rewritten. They are small.
+- **Globals and publics:** the changed modules' entries are replaced, and
+  the hash tables are rebuilt. For clang that is about 3.5 million
+  records, roughly 0.1 s. They can be rebuilt incrementally later if the
+  traces say so.
+- **`/names`:** strings are appended.
+
+The PDB's GUID and age: the age increments on each relink, as link.exe's
+does, and the image's debug directory is updated to match.
+
+## Proving it: the equivalence tester
+
+An incremental link must be **equivalent** to a full link of the same
+inputs. Identical is impossible: the layout differs. Equivalent means the
+program behaves the same, and the debugger sees the same program.
+
+The diffing engine is hexcavator's `diff`. It already matches functions
+and data by name, compares instructions with each reference resolved to
+the name it reaches, and compares PDBs by what they say (types compared
+by structure, so renumbering is no difference). It moves out of the
+hexcavator app into a library crate, `turbonop-binary-diff`.
+hexcavator's `diff` command becomes a thin front end over it. The
+equivalence checks are added to the library, and the tester and fuzzer are
+a tool of their own.
+
+What equivalence checks:
+
+- **Every function, on its own,** instruction by instruction, with
+  references resolved to names. A reference to a stub resolves to the
+  stub's target, so a call through a stub equals a direct call. The
+  padding and the stub table are expected, and checked only for being
+  `int3` and well-formed stubs.
+- **Every datum,** byte by byte, with relocated values (pointers, RVAs,
+  vtables) resolved to names. Every absolute address in the image must have
+  a base relocation, and every base relocation must be at one.
+- **Each function's unwind and exception data,** resolved to names.
+- **The tables, as sets of names:** imports, exports, TLS callbacks, CFG
+  and guard tables, the load configuration's functions, the entry point,
+  resources.
+- **The PDB, by what it says:** each symbol's address as "this function,
+  plus this offset", line tables relative to their functions, section
+  contributions per function, publics by name and target, types by
+  structure. Types that nothing refers to are reported but allowed.
+
+**The tester is tested first.** A full link must be equivalent to itself,
+and to link.exe's link of the same inputs (with any known differences
+explained). Then mutation testing: change one byte in one function,
+redirect one call, drop one base relocation, swap two line records,
+misnumber one type reference. The tester must catch every one. A fuzzer
+whose tester can't catch a wrong image only says that nothing crashed.
+
+## Proving it: the fuzzer
+
+- **Edits compiled ahead.** A corpus project, small for speed. Then
+  clang's edit loop for scale. For a few dozen of its sources, generate
+  variants:
+  - grow or shrink a function, or add or remove one;
+  - add a global, or change a struct's layout or a type;
+  - change an inline function's body, or add an import;
+  - add or remove an object or a library member.
+
+  Each variant is compiled once and cached, so the fuzzer only links.
+- **Random edit sequences,** seeded. At each step: an incremental link, a
+  full link of the same inputs, the tester between them. A failing
+  sequence is shrunk to a minimal one, then kept as a regression test.
+- **Robustness:**
+  - a link killed at random points;
+  - the state file deleted, truncated or corrupted;
+  - an output changed behind the linker's back;
+  - options and libraries changed between links.
+
+  The next link must notice and do a full link, never write a wrong image.
+- **The harness comes before the incremental linker.** At first the
+  "incremental" side is a full link in the incremental layout. That shows
+  the harness, the edits and the tester work before there is anything to
+  find.
+- **Fallback statistics:** how often each fallback reason fires, per
+  corpus. They say what to handle next.
+
+## Order of work
+
+1. This design, reviewed.
+2. `turbonop-binary-diff`: the engine moved out of hexcavator, with no
+   change in behavior (hexcavator's tests pass as they are).
+3. The equivalence checks in the library, mutation-tested, run on today's
+   full links.
+4. The fuzzing harness and the edit corpus, with the incremental side a
+   full link in the incremental layout.
+5. The incremental layout and state file: a full link that writes them.
+6. The incremental relink, one feature at a time, each under the fuzzer:
+   1. a function changed in place;
+   2. a function moved;
+   3. data;
+   4. added and removed contributions;
+   5. new symbols and library members;
+   6. the PDB's types;
+   7. the rest of the fallbacks, as the statistics say.
+7. Measured on clang's one-function edit, against link.exe's 5.5 s.
+
+## Open questions
+
+- **Stubs or direct references:** stubs make a moved function cheap. Direct
+  references with an index of who refers to what avoid the extra jump, and
+  the debugger's step-into lands where it should. Measure both.
+- **Slack sizes:** too little and functions move often, too much and the
+  image grows. Start with link.exe's choices, then tune with the fuzzer's
+  move statistics.
+- **Hot patching and Edit and Continue:** out of scope, but don't make the
+  layout incompatible with them.
+- **The warm server's code:** it stays opt-in until the incremental link
+  works, then goes.

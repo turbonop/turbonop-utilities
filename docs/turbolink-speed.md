@@ -5,10 +5,10 @@ core. The priorities, in order:
 
 1. **Full native links with debug information** (a full PDB).
 2. **Incremental links.** They should be far faster and scale far better
-   than link.exe's, and be more robust: a full link should almost never be
-   needed. There is one mode: a warm link server whose output is byte for
-   byte what a full link writes. If identical output is too slow
-   somewhere, the fix is to make it faster, never a second mode.
+   than link.exe's, and be more robust. The first plan, a warm link server
+   whose output is a full link's byte for byte, saved only 27% and holds
+   memory between links. It is shelved in favor of a real `/INCREMENTAL`
+   for debug builds ([turbolink-incremental.md](turbolink-incremental.md)).
 3. **LTCG.** Start the back end (`c2.dll`) as early as possible, and do the
    linker's own work while the back end's single-threaded analysis leaves
    cores idle.

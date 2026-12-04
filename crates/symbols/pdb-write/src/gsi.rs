@@ -46,8 +46,10 @@ fn public_record(p: &Public) -> Vec<u8> {
 fn gsi_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     a.len().cmp(&b.len()).then_with(|| {
         if a.is_ascii() && b.is_ascii() {
-            let low = |s: &[u8]| -> Vec<u8> { s.to_ascii_lowercase() };
-            low(a).cmp(&low(b))
+            // (Byte by byte, lowered as compared: no copies.)
+            a.iter()
+                .map(u8::to_ascii_lowercase)
+                .cmp(b.iter().map(u8::to_ascii_lowercase))
         } else {
             a.cmp(b)
         }

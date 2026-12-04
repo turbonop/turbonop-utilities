@@ -14,7 +14,7 @@ use crate::resolve::{Def, FileKind, NONE, Resolved, Synthetic};
 
 /// Where a symbol is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Target {
+pub enum Target {
     /// At this address (relative to the image base).
     Rva(u32),
     /// An absolute value.
@@ -25,6 +25,130 @@ enum Target {
 }
 
 use turbonop_coff::relocation::amd64;
+
+/// Relocations' arithmetic: what a relocation's field becomes, given its
+/// target, with the image's base, its sections (each one's address and
+/// size) and its TLS template's range. The image writer's, and a patch's.
+pub struct Relocator {
+    pub base: u64,
+    pub sections: Vec<(u32, u32)>,
+    pub tls: Option<(u32, u32)>,
+}
+
+impl Relocator {
+    /// Applies one relocation at `at` in `out` (a chunk at `rva`).
+    pub fn relocate(
+        &self,
+        out: &mut [u8],
+        at: usize,
+        kind: u16,
+        target: Target,
+        rva: u32,
+    ) -> Result<(), String> {
+        let place = rva.wrapping_add(crate::n32(at));
+        let size = match kind {
+            // (A span-dependent value: link.exe leaves it as it is.)
+            amd64::ABSOLUTE | amd64::SREL32 => return Ok(()),
+            amd64::ADDR64 => 8,
+            amd64::SECTION => 2,
+            amd64::SECREL7 => 1,
+            _ => 4,
+        };
+        let field = out
+            .get_mut(at..at + size)
+            .ok_or_else(|| format!("relocation at {at:#x} past its section's end"))?;
+        let s = match target {
+            Target::None => {
+                return Err(format!(
+                    "relocation (type {kind:#x}) at {place:#x} to a symbol not in the image"
+                ));
+            }
+            t => t,
+        };
+        let va = |t: Target| -> u64 {
+            match t {
+                Target::Rva(r) => self.base + u64::from(r),
+                Target::Absolute(v) => v,
+                Target::None => 0,
+            }
+        };
+        let rva_of = |t: Target| -> u64 {
+            match t {
+                Target::Rva(r) => u64::from(r),
+                Target::Absolute(v) => v.wrapping_sub(self.base),
+                Target::None => 0,
+            }
+        };
+        let add32 = |field: &mut [u8], v: u64| {
+            let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
+            field.copy_from_slice(&old.wrapping_add(crate::low32(v)).to_le_bytes());
+        };
+        match kind {
+            amd64::ADDR64 => {
+                let old = u64::from_le_bytes(field.try_into().expect("8 bytes"));
+                field.copy_from_slice(&old.wrapping_add(va(s)).to_le_bytes());
+            }
+            amd64::ADDR32 => add32(field, va(s)),
+            amd64::ADDR32NB => add32(field, rva_of(s)),
+            amd64::REL32..=amd64::REL32_5 => {
+                let k = u64::from(kind - amd64::REL32);
+                let from = u64::from(place) + 4 + k;
+                add32(field, rva_of(s).wrapping_sub(from));
+            }
+            amd64::SECTION => {
+                // An absolute symbol's section is the one after the last
+                // (as the PDB's section map has it).
+                let n = match s {
+                    Target::Rva(r) => self.section_number(r),
+                    Target::Absolute(_) => crate::n16(self.sections.len() + 1),
+                    Target::None => 0,
+                };
+                field.copy_from_slice(&n.to_le_bytes());
+            }
+            amd64::SECREL => add32(field, self.section_relative(s)),
+            amd64::SECREL7 => {
+                // The byte (signed) plus the offset, which must fit in 7
+                // bits (as link.exe's LNK2014 says).
+                let v = i64::from(field[0].cast_signed())
+                    + i64::try_from(self.section_relative(s)).unwrap_or(i64::MAX);
+                let v = u8::try_from(v).ok().filter(|&b| b < 0x80).ok_or_else(|| {
+                    "TLS relative fixup overflow; .tls section is too large (LNK2014)".to_owned()
+                })?;
+                field[0] = v;
+            }
+            other => return Err(format!("relocation type {other:#x} is not supported yet")),
+        }
+        Ok(())
+    }
+
+    /// `SECREL`'s value for target `s`: its offset in its section (a
+    /// thread-local variable's, from the TLS template's start, its .tls
+    /// groups wherever they were merged).
+    pub fn section_relative(&self, s: Target) -> u64 {
+        match s {
+            Target::Rva(r) if self.tls.is_some_and(|(lo, hi)| r >= lo && r < hi) => {
+                u64::from(r - self.tls.map_or(0, |t| t.0))
+            }
+            Target::Rva(r) => {
+                let n = self.section_number(r);
+                let start = n
+                    .checked_sub(1)
+                    .and_then(|i| self.sections.get(i as usize))
+                    .map_or(0, |&(start, _)| start);
+                u64::from(r - start)
+            }
+            Target::Absolute(v) => v,
+            Target::None => 0,
+        }
+    }
+
+    pub fn section_number(&self, rva: u32) -> u16 {
+        self.sections
+            .iter()
+            .position(|&(start, size)| rva >= start && rva < start + size.max(1))
+            .map_or(0, |i| u16::try_from(i + 1).unwrap_or(0))
+    }
+}
 
 /// What the writer needs to find targets.
 pub struct Image<'a> {
@@ -39,6 +163,7 @@ pub struct Image<'a> {
     delay: turbonop_hash::Map<ChunkKind, u32>,
     /// The incremental layout's stubs' address, if it has them.
     stubs: Option<u32>,
+    relocator: Relocator,
 }
 
 impl<'a> Image<'a> {
@@ -79,6 +204,11 @@ impl<'a> Image<'a> {
             .iter()
             .find(|c| c.kind == ChunkKind::Stubs)
             .map(|c| c.rva);
+        let relocator = Relocator {
+            base: image_base(&r.config),
+            sections: l.sections.iter().map(|s| (s.rva, s.virtual_size)).collect(),
+            tls,
+        };
         Image {
             r,
             l,
@@ -87,6 +217,7 @@ impl<'a> Image<'a> {
             tls,
             delay,
             stubs,
+            relocator,
         }
     }
 
@@ -725,7 +856,6 @@ impl<'a> Image<'a> {
             .map_or(0, |c| c.rva)
     }
 
-    /// Applies one relocation at `at` in `out` (a chunk at `rva`).
     fn relocate(
         &self,
         out: &mut [u8],
@@ -734,109 +864,11 @@ impl<'a> Image<'a> {
         target: Target,
         rva: u32,
     ) -> Result<(), String> {
-        let place = rva.wrapping_add(crate::n32(at));
-        let size = match kind {
-            // (A span-dependent value: link.exe leaves it as it is.)
-            amd64::ABSOLUTE | amd64::SREL32 => return Ok(()),
-            amd64::ADDR64 => 8,
-            amd64::SECTION => 2,
-            amd64::SECREL7 => 1,
-            _ => 4,
-        };
-        let field = out
-            .get_mut(at..at + size)
-            .ok_or_else(|| format!("relocation at {at:#x} past its section's end"))?;
-        let s = match target {
-            Target::None => {
-                return Err(format!(
-                    "relocation (type {kind:#x}) at {place:#x} to a symbol not in the image"
-                ));
-            }
-            t => t,
-        };
-        let va = |t: Target| -> u64 {
-            match t {
-                Target::Rva(r) => self.base + u64::from(r),
-                Target::Absolute(v) => v,
-                Target::None => 0,
-            }
-        };
-        let rva_of = |t: Target| -> u64 {
-            match t {
-                Target::Rva(r) => u64::from(r),
-                Target::Absolute(v) => v.wrapping_sub(self.base),
-                Target::None => 0,
-            }
-        };
-        let add32 = |field: &mut [u8], v: u64| {
-            let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
-            field.copy_from_slice(&old.wrapping_add(crate::low32(v)).to_le_bytes());
-        };
-        match kind {
-            amd64::ADDR64 => {
-                let old = u64::from_le_bytes(field.try_into().expect("8 bytes"));
-                field.copy_from_slice(&old.wrapping_add(va(s)).to_le_bytes());
-            }
-            amd64::ADDR32 => add32(field, va(s)),
-            amd64::ADDR32NB => add32(field, rva_of(s)),
-            amd64::REL32..=amd64::REL32_5 => {
-                let k = u64::from(kind - amd64::REL32);
-                let from = u64::from(place) + 4 + k;
-                add32(field, rva_of(s).wrapping_sub(from));
-            }
-            amd64::SECTION => {
-                // An absolute symbol's section is the one after the last
-                // (as the PDB's section map has it).
-                let n = match s {
-                    Target::Rva(r) => self.section_number(r),
-                    Target::Absolute(_) => crate::n16(self.l.sections.len() + 1),
-                    Target::None => 0,
-                };
-                field.copy_from_slice(&n.to_le_bytes());
-            }
-            amd64::SECREL => add32(field, self.section_relative(s)),
-            amd64::SECREL7 => {
-                // The byte (signed) plus the offset, which must fit in 7
-                // bits (as link.exe's LNK2014 says).
-                let v = i64::from(field[0].cast_signed())
-                    + i64::try_from(self.section_relative(s)).unwrap_or(i64::MAX);
-                let v = u8::try_from(v).ok().filter(|&b| b < 0x80).ok_or_else(|| {
-                    "TLS relative fixup overflow; .tls section is too large (LNK2014)".to_owned()
-                })?;
-                field[0] = v;
-            }
-            other => return Err(format!("relocation type {other:#x} is not supported yet")),
-        }
-        Ok(())
-    }
-
-    /// `SECREL`'s value for target `s`: its offset in its section (a
-    /// thread-local variable's, from the TLS template's start, its .tls
-    /// groups wherever they were merged).
-    fn section_relative(&self, s: Target) -> u64 {
-        match s {
-            Target::Rva(r) if self.tls.is_some_and(|(lo, hi)| r >= lo && r < hi) => {
-                u64::from(r - self.tls.map_or(0, |t| t.0))
-            }
-            Target::Rva(r) => {
-                let n = self.section_number(r);
-                let start = n
-                    .checked_sub(1)
-                    .and_then(|i| self.l.sections.get(i as usize))
-                    .map_or(0, |sec| sec.rva);
-                u64::from(r - start)
-            }
-            Target::Absolute(v) => v,
-            Target::None => 0,
-        }
+        self.relocator.relocate(out, at, kind, target, rva)
     }
 
     fn section_number(&self, rva: u32) -> u16 {
-        self.l
-            .sections
-            .iter()
-            .position(|s| rva >= s.rva && rva < s.rva + s.virtual_size.max(1))
-            .map_or(0, |i| u16::try_from(i + 1).unwrap_or(0))
+        self.relocator.section_number(rva)
     }
 
     /// Input section `s` of file `f` with its relocations applied (for

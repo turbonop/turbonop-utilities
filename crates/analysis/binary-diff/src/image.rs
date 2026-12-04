@@ -1841,8 +1841,10 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             // it: a switch's table after its code holds the RVAs of the
             // function's own labels, which don't decode as instructions.)
             match super::code::compare(a, ra, x, b, rb, y) {
+                // (Not explained either way: from the later place, past
+                // what one or the other explained.)
                 Some(Same::Different(i)) => match compare_copies(a, ra, x, b, rb, y) {
-                    Same::Different(_) => Same::Different(i),
+                    Same::Different(j) => Same::Different(i.max(j)),
                     explained => explained,
                 },
                 Some(same) => same,

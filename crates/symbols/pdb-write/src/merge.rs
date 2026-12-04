@@ -718,25 +718,30 @@ impl Prepared<'_, '_> {
             };
             (g >= 0x1000).then(|| (class, g - 0x1000))
         };
-        let found = roots(&maps);
-        // Each forward reference's definitions (by tag key, in order): the
-        // keys worked out in parallel.
-        let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {
-            Some((false, class, key)) => Some((class, key)),
-            _ => None,
-        });
         use std::sync::atomic::{AtomicBool, Ordering};
-        // (Each key's definitions with whether they have been reached yet: a
-        // key's list is walked once, however many forward references name it.)
-        let mut defs: Definitions<'_> = turbonop_hash::Map::default();
-        for (g, k) in keys.into_iter().enumerate() {
-            if let Some(k) = k {
-                defs.entry(k)
-                    .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
-                    .1
-                    .push(crate::n32(g));
-            }
-        }
+        // Each forward reference's definitions (by tag key, in order), found
+        // while the roots are (the keys worked out in parallel). (Each key's
+        // definitions with whether they have been reached yet: a key's list
+        // is walked once, however many forward references name it.)
+        let (defs, found) = turbonop_par::join(
+            || {
+                let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {
+                    Some((false, class, key)) => Some((class, key)),
+                    _ => None,
+                });
+                let mut defs: Definitions<'_> = turbonop_hash::Map::default();
+                for (g, k) in keys.into_iter().enumerate() {
+                    if let Some(k) = k {
+                        defs.entry(k)
+                            .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
+                            .1
+                            .push(crate::n32(g));
+                    }
+                }
+                defs
+            },
+            || roots(&maps),
+        );
         lap("reach: definitions");
         // Everything the roots reach, by whichever thread is free (the result
         // is the same in any order).

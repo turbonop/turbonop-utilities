@@ -47,7 +47,7 @@ Times are the median of three runs.
 | turbolink, 2026-12-03 morning | 48.5 s | 29.0 GB |
 | turbolink, after #167–#175 | 9.05 s | 13.6 GB |
 | turbolink, main after #181 (2026-12-04) | 8.16 s (median of five, beside link.exe's 18.36 s and lld-link's 28.65 s that day) | |
-| turbolink, after #186 (2026-12-04) | 6.65 s (median of five, outputs left in place as a build leaves them; link.exe 20.1 s, lld-link 28.0 s the same way) | |
+| turbolink, after #187 (2026-12-04) | 6.57 s (median of five, outputs left in place as a build leaves them; link.exe 20.1 s, lld-link 28.0 s the same way) | |
 
 ### Incremental: the number to beat
 
@@ -126,6 +126,11 @@ no thunks, and it never falls back.
   records were copied behind their 56-byte headers, and the globals' records
   into one buffer, before the MSF copied them all again. `msf::write` now
   takes each stream as pieces. 6.85 s to 6.65 s.
+- **The PDB written straight into the output** (#187). The 1 GB file was
+  built in memory, then copied into the output's mapping. Now `msf::Plan`
+  says where each block goes, and each view of the output is filled from
+  the streams directly. The GUID is hashed from the views. 6.65 s to
+  6.57 s; the warm relink 5.0 s to 4.8 s.
 - **Outputs written over in place** (#185). Writing a new 1 GB file takes
   its pages from the standby list, and 27 threads then wait on its lock
   (`MiLockStandbyLookasidePage`, 80% of the samples): 0.95 s in the warm

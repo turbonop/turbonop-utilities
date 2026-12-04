@@ -140,11 +140,13 @@ fn record_name(record: &[u8]) -> &[u8] {
 }
 
 /// The symbol record stream, the globals stream, and the publics stream.
-pub struct Built<'a> {
+pub struct Built {
     /// The records: the publics'...
     pub records: Vec<u8>,
     /// ... then the globals' (in place: not copied together).
-    pub global_records: Vec<&'a [u8]>,
+    /// (Each one's buffer of the globals given, where it starts in it, and
+    /// its length.)
+    pub global_records: Vec<(u32, u32, u32)>,
     /// The globals' hash table.
     pub globals: Vec<u8>,
     /// The publics' header, hash table, and address map.
@@ -167,13 +169,25 @@ pub fn records(buffer: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// Builds the streams for `publics` and `globals` (buffers of whole
 /// records, [`records`]; duplicate `S_UDT` and `S_CONSTANT` records are
 /// dropped here, the first kept).
-pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built<'_> {
+pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
     // The globals, in order (found in each buffer at once).
     let buffers: Vec<usize> = (0..globals.len()).collect();
-    let globals: Vec<&[u8]> = turbonop_par::map_balanced(&buffers, 1, |&b| {
-        records(&globals[b]).collect::<Vec<&[u8]>>()
+    let located: Vec<(u32, u32, u32)> = turbonop_par::map_balanced(&buffers, 1, |&b| {
+        let mut at = 0usize;
+        records(&globals[b])
+            .map(|r| {
+                let x = (crate::n32(b), crate::n32(at), crate::n32(r.len()));
+                at += r.len();
+                x
+            })
+            .collect::<Vec<_>>()
     })
     .concat();
+    let buffers = globals;
+    let globals: Vec<&[u8]> = located
+        .iter()
+        .map(|&(b, s, n)| &buffers[b as usize][s as usize..(s + n) as usize])
+        .collect();
     // Publics by name (each name's records in a stable order).
     turbonop_par::sort_by(&mut publics, |a, b| {
         a.name
@@ -251,7 +265,11 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built<'_> {
     }
     Built {
         records,
-        global_records: kept,
+        global_records: located
+            .into_iter()
+            .zip(&keep)
+            .filter_map(|(r, &k)| k.then_some(r))
+            .collect(),
         globals: globals_table,
         publics: out,
     }

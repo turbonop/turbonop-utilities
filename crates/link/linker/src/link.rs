@@ -275,23 +275,31 @@ pub fn link(mut config: Config) -> Outcome {
                     });
                 }
                 // One GUID for both: with /Brepro the image's hash's (as
-                // link.exe's), else the PDB's contents'.
-                if let Some(c) = layout
+                // link.exe's), else the PDB's contents' (known once it is
+                // written).
+                let guid_at = layout
                     .chunks
                     .iter()
                     .find(|c| c.kind == crate::layout::ChunkKind::CodeView)
-                    && let Some(at) = layout.file_offset_of(c.rva + 4)
+                    .and_then(|c| layout.file_offset_of(c.rva + 4))
+                    .map(|at| at as usize);
+                if resolved.config.repro
+                    && let Some(at) = guid_at
                 {
-                    let at = at as usize;
-                    if resolved.config.repro {
-                        let mut guid = [0u8; 16];
-                        guid.copy_from_slice(&bytes[at..at + 16]);
-                        written.set_guid(guid);
-                    } else {
-                        bytes[at..at + 16].copy_from_slice(&written.guid);
-                    }
+                    let mut guid = [0u8; 16];
+                    guid.copy_from_slice(&bytes[at..at + 16]);
+                    written.set_guid(guid);
                 }
-                if let Err(e) = crate::output::write(&pdb_path, &written.file) {
+                let len = written.len();
+                let result = crate::output::write_by(&pdb_path, len, &mut |views| {
+                    written.write_into(views);
+                });
+                if !resolved.config.repro
+                    && let Some(at) = guid_at
+                {
+                    bytes[at..at + 16].copy_from_slice(&written.guid);
+                }
+                if let Err(e) = result {
                     out.diagnostics.push(LinkError {
                         code: 1201,
                         message: format!(

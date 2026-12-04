@@ -25,6 +25,12 @@ type Canon = u64;
 struct Canonical {
     begin: u32,
     hashes: Vec<Canon>,
+    /// Each record's hash as a reference to it hashes it: its own, but
+    /// (comparing for equivalence) a named class's, structure's, union's
+    /// or enum's is its kind and name. A forward declaration and the
+    /// definition are one type, and so are two links' merges of it whose
+    /// members refer to one or the other.
+    as_ref: Vec<Canon>,
     /// A short description of each (its name, or its kind).
     names: Vec<String>,
 }
@@ -32,7 +38,7 @@ struct Canonical {
 impl Canonical {
     fn get(&self, ti: u32) -> Option<Canon> {
         ti.checked_sub(self.begin)
-            .and_then(|i| self.hashes.get(i as usize))
+            .and_then(|i| self.as_ref.get(i as usize))
             .copied()
     }
 }
@@ -62,14 +68,17 @@ fn canonicalize<'r>(
     types: Option<&Canonical>,
     names: Option<&turbonop_pdb::StringTable<'_>>,
     modules: &[String],
-    // (Whether an LF_UDT_MOD_SRC_LINE's module counts: not comparing for
-    // equivalence, where which module's copy of a type a link names may
-    // differ, the type's file and line the same.)
-    with_module: bool,
+    // Comparing for equivalence: an LF_UDT_MOD_SRC_LINE's module doesn't
+    // count (which module's copy of a type a link names may differ, the
+    // type's file and line the same), and a named UDT is referred to by
+    // its name (see `Canonical::as_ref`).
+    equivalent: bool,
 ) -> Canonical {
+    let with_module = !equivalent;
     let mut c = Canonical {
         begin,
         hashes: Vec::new(),
+        as_ref: Vec::new(),
         names: Vec::new(),
     };
     let mut refs = Vec::new();
@@ -143,7 +152,31 @@ fn canonicalize<'r>(
         } else {
             h.write(rest);
         }
-        c.hashes.push(h.finish());
+        let own = h.finish();
+        c.hashes.push(own);
+        c.as_ref.push(match record.udt().filter(|_| equivalent) {
+            Some(u) => {
+                let name = u.unique_name.unwrap_or(u.name);
+                let anonymous = |n: &[u8]| {
+                    n.windows(7).any(|w| w == b"unnamed") || n.windows(9).any(|w| w == b"anonymous")
+                };
+                if name.is_empty() || anonymous(name) || anonymous(u.name) {
+                    own
+                } else {
+                    let mut h = hasher();
+                    // (Its family: a class, structure and interface are
+                    // one; a union; an enum.)
+                    h.write_u8(match record.kind {
+                        0x1506 | 0x160A => 1,
+                        0x1507 => 2,
+                        _ => 0,
+                    });
+                    h.write(name);
+                    h.finish()
+                }
+            }
+            None => own,
+        });
         let name = if record.kind == 0x1607 && record.data.len() >= 14 {
             // (udt, file, line, module)
             let u32_at = |o: usize| {
@@ -466,7 +499,7 @@ impl<'d> Side<'d> {
         let types = pdb
             .types()
             .ok()
-            .map(|t| canonicalize(t.begin().0, t.iter().map(|(_, r)| r), None, None, &[], true));
+            .map(|t| canonicalize(t.begin().0, t.iter().map(|(_, r)| r), None, None, &[], equivalent));
         let ids = pdb.ids().ok().map(|t| {
             canonicalize(
                 t.begin().0,
@@ -474,7 +507,7 @@ impl<'d> Side<'d> {
                 types.as_ref(),
                 names.as_ref(),
                 &modules,
-                !equivalent,
+                equivalent,
             )
         });
         let labels = equivalent.then(|| contribution_keys(&pdb));
@@ -1265,7 +1298,7 @@ pub(super) mod tests_api {
             None,
             None,
             &[],
-            true,
+            false,
         )
         .hashes
     }

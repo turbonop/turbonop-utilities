@@ -1444,13 +1444,15 @@ pub fn build(
     lap("names, DLL modules, contributions, linker module");
     // 7. Publics: every external definition in the image, the thunks,
     // and the import address table's entries.
-    let mut publics: Vec<Public> = Vec::new();
     let code_section = |seg: u16| {
         l.sections
             .get(usize::from(seg).wrapping_sub(1))
             .is_some_and(|s| s.characteristics & scn::CNT_CODE != 0)
     };
-    for (f, file) in r.files.iter().enumerate() {
+    // (Each file's, on every core, in the files' order.)
+    let per_file: Vec<Vec<Public>> = turbonop_par::map_balanced(&files, 16, |&f| {
+        let file = &r.files[f];
+        let mut publics = Vec::new();
         match &file.kind {
             FileKind::Object {
                 object,
@@ -1501,7 +1503,9 @@ pub fn build(
                 }
             }
         }
-    }
+        publics
+    });
+    let mut publics: Vec<Public> = per_file.concat();
     // Commons; names that are aliases (`/ALTERNATENAME`, weak externals),
     // at their targets'; absolute symbols, in the section after the last
     // (as link.exe lists them: `__guard_flags`).

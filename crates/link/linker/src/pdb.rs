@@ -803,7 +803,9 @@ pub fn build(
                 unknown.push(*k);
             }
         }
-        globals.append(&mut b.stream.globals);
+        if !b.stream.globals.is_empty() {
+            globals.push(std::mem::take(&mut b.stream.globals));
+        }
         if b.stream.is_empty() {
             modules.push((info, None));
             continue;
@@ -818,9 +820,9 @@ pub fn build(
 
     lap("  names: modules' files");
     // Typedefs of a tag to its own name (`typedef enum X X`) aren't
-    // globals in link.exe's PDBs: the type has the name.
-    // (Each one decided in parallel.)
-    let wanted = turbonop_par::map(&globals, 4096, |g| {
+    // globals in link.exe's PDBs: the type has the name. (Each module's
+    // globals filtered on their own, at once.)
+    let wanted = |g: &[u8]| {
         if g.len() < 12 || u16::from_le_bytes([g[2], g[3]]) != 0x1108 {
             return true;
         }
@@ -835,11 +837,17 @@ pub fn build(
         };
         turbonop_pdb_write::streams::tag(&merged.types.records[o as usize..])
             .is_none_or(|(_, n, _)| n != name)
+    };
+    let globals: Vec<Vec<u8>> = turbonop_par::map_balanced(&globals, 1, |buffer| {
+        let mut kept = Vec::with_capacity(buffer.len());
+        for g in turbonop_pdb_write::gsi::records(buffer) {
+            if wanted(g) {
+                kept.extend_from_slice(g);
+            }
+        }
+        kept
     });
-    lap("  names: globals' typedefs, found");
-    let mut wanted = wanted.into_iter();
-    globals.retain(|_| wanted.next().unwrap_or(true));
-    lap(&format!("  names: globals' typedefs ({} globals)", globals.len()));
+    lap("  names: globals' typedefs");
     // 5. Each imported DLL's modules, as link.exe makes them: one named
     // for the DLL (the import library's descriptor), and `Import:` with a
     // thunk for each function imported by name.

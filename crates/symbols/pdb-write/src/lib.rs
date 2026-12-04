@@ -40,7 +40,8 @@ pub struct Input {
     pub section_headers: Vec<u8>,
     /// The public symbols.
     pub publics: Vec<gsi::Public>,
-    /// The global symbols (whole records).
+    /// The global symbols: buffers (a module's, say) of whole records, one
+    /// after another ([`gsi::records`]).
     pub globals: Vec<Vec<u8>>,
     /// The `/names` table.
     pub names: StringTable,
@@ -137,7 +138,7 @@ pub fn write(input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
         last = std::time::Instant::now();
     };
     lap("tpi");
-    let gsi = gsi::build(publics, globals);
+    let gsi = gsi::build(publics, &globals);
     lap("gsi");
     let mut infos = Vec::with_capacity(modules.len());
     let mut module_streams = Vec::new();

@@ -149,10 +149,29 @@ pub struct Built {
     pub publics: Vec<u8>,
 }
 
-/// Builds the streams for `publics` and `globals` (whole records, each
-/// 4-byte aligned; duplicate `S_UDT` and `S_CONSTANT` records are dropped
-/// here, the first kept).
-pub fn build(mut publics: Vec<Public>, globals: Vec<Vec<u8>>) -> Built {
+/// The whole records in `buffer`, one after another (each its length
+/// first, 4-byte aligned): a buffer of globals, say. A record whose
+/// length runs past the end ends it.
+pub fn records(buffer: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = buffer;
+    std::iter::from_fn(move || {
+        let len = usize::from(u16::from_le_bytes([*rest.first()?, *rest.get(1)?])) + 2;
+        let (rec, tail) = rest.split_at_checked(len)?;
+        rest = tail;
+        Some(rec)
+    })
+}
+
+/// Builds the streams for `publics` and `globals` (buffers of whole
+/// records, [`records`]; duplicate `S_UDT` and `S_CONSTANT` records are
+/// dropped here, the first kept).
+pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
+    // The globals, in order (found in each buffer at once).
+    let buffers: Vec<usize> = (0..globals.len()).collect();
+    let globals: Vec<&[u8]> = turbonop_par::map_balanced(&buffers, 1, |&b| {
+        records(&globals[b]).collect::<Vec<&[u8]>>()
+    })
+    .concat();
     // Publics by name (each name's records in a stable order).
     turbonop_par::sort_by(&mut publics, |a, b| {
         a.name
@@ -176,14 +195,14 @@ pub fn build(mut publics: Vec<Public>, globals: Vec<Vec<u8>>) -> Built {
     let shard_of: Vec<Option<usize>> = turbonop_par::map(&globals, 4096, |g| {
         let kind = u16::from_le_bytes([g[2], g[3]]);
         matches!(kind, 0x1108 | 0x1107 | 0x110D | 0x1113).then(|| {
-            usize::try_from(state.hash_one(g.as_slice()) % DEDUP_SHARDS as u64).unwrap_or(0)
+            usize::try_from(state.hash_one(*g) % DEDUP_SHARDS as u64).unwrap_or(0)
         })
     });
     let copies: Vec<Vec<usize>> = turbonop_par::map_range(DEDUP_SHARDS, 1, |k| {
         let mut seen = turbonop_hash::Set::default();
         let mut copies = Vec::new();
         for (i, g) in globals.iter().enumerate() {
-            if shard_of[i] == Some(k) && !seen.insert(g.as_slice()) {
+            if shard_of[i] == Some(k) && !seen.insert(*g) {
                 copies.push(i);
             }
         }
@@ -197,7 +216,7 @@ pub fn build(mut publics: Vec<Public>, globals: Vec<Vec<u8>>) -> Built {
         .iter()
         .zip(&keep)
         .filter(|(_, k)| **k)
-        .map(|(g, _)| g.as_slice())
+        .map(|(g, _)| *g)
         .collect();
     records.reserve(kept.iter().map(|g| g.len()).sum());
     let mut glob_offsets = Vec::with_capacity(kept.len());
@@ -205,7 +224,7 @@ pub fn build(mut publics: Vec<Public>, globals: Vec<Vec<u8>>) -> Built {
         glob_offsets.push(u32::try_from(records.len()).expect("under 4 GB"));
         records.extend_from_slice(g);
     }
-    let glob_names: Vec<&[u8]> = kept.iter().map(|r| record_name(r)).collect();
+    let glob_names: Vec<&[u8]> = turbonop_par::map(&kept, 4096, |r| record_name(r));
     let pub_names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
     let (globals_table, pub_table) = turbonop_par::join(
         || hash_table(&glob_names, &glob_offsets),

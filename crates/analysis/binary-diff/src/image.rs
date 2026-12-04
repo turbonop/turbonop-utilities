@@ -1502,10 +1502,12 @@ fn biased(a: &Side<'_>, x: u32, b: &Side<'_>, y: u32) -> bool {
 fn refers_to(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u8], i: usize) -> Option<String> {
     let x64 = a.pe.machine() == Machine::AMD64;
     let ptr = if a.is64 { 8 } else { 4 };
+    // (The least ambiguous reading first: any four bytes, read as a rel32,
+    // land somewhere.)
     let kinds: &[(usize, u8)] = if x64 {
-        &[(4, 0), (8, 1), (4, 2), (4, 3)]
+        &[(8, 1), (4, 3), (4, 2), (4, 0)]
     } else {
-        &[(ptr, 1), (4, 2), (4, 3)]
+        &[(ptr, 1), (4, 3), (4, 2)]
     };
     // (From a field covering `i` to one in the instruction starting there.)
     for &(w, how) in kinds {

@@ -176,22 +176,25 @@ pub fn write(input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
         &zero,
         &[("/names", u32::from(n16(stream::NAMES)))],
     );
-    let mut list: Vec<&[u8]> = vec![
-        b"",
-        &info,
-        &tpi.0,
-        &dbi,
-        &ipi.0,
-        &names,
-        &tpi.1,
-        &ipi.1,
-        &gsi.globals,
-        &gsi.publics,
-        &gsi.records,
-        &section_headers,
-        &new_fpo,
+    // (The type and id records follow their headers in place: not copied.)
+    let mut list: Vec<msf::Pieces<'_>> = vec![
+        vec![],
+        vec![&info],
+        vec![&tpi.0, &merged.types.records],
+        vec![&dbi],
+        vec![&ipi.0, &merged.ids.records],
+        vec![&names],
+        vec![&tpi.1],
+        vec![&ipi.1],
+        vec![&gsi.globals],
+        vec![&gsi.publics],
+        std::iter::once(&gsi.records[..])
+            .chain(gsi.global_records.iter().copied())
+            .collect(),
+        vec![&section_headers],
+        vec![&new_fpo],
     ];
-    list.extend(module_streams.iter().map(Vec::as_slice));
+    list.extend(module_streams.iter().map(|s| vec![s.as_slice()]));
     lap("dbi, names, info");
     let (mut file, layout) = msf::write(&list, block_size)?;
     lap("msf");

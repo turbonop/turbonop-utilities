@@ -178,6 +178,12 @@ fn main() {
     private(&format!("touch, random order, {threads} threads"), &none, &random, threads);
     private("VirtualLock whole, then touch (1 thread)", &lock_all, &sequential, 1);
     private(&format!("VirtualLock in {threads} parts at once, then touch"), &lock_parallel, &sequential, threads);
+    let pretouch = |base: usize| -> bool {
+        touch(base, &sequential, threads, true);
+        true
+    };
+    private(&format!("pre-touch in {threads} slices, then random (1 thread)"), &pretouch, &random, 1);
+    private(&format!("pre-touch in {threads} slices, then random ({threads} threads)"), &pretouch, &random, threads);
 
     println!("-- a mapped file, cached (soft faults)");
     let path = dir.join("faults-probe.bin");
@@ -191,6 +197,38 @@ fn main() {
     }
     // (Read once, so it is in the cache.)
     let _ = std::fs::read(&path).map(|v| v.len());
+    // The file read into private memory instead, each thread reading its
+    // slice at its offset (fresh memory: the reads' copies fault it in).
+    for t in [1, threads] {
+        // SAFETY: a fresh region, released below.
+        let base = unsafe { VirtualAlloc(std::ptr::null_mut(), len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        let file = std::fs::File::open(&path).unwrap();
+        let f0 = faults();
+        let t0 = Instant::now();
+        let part = (len / t).div_ceil(1 << 20) << 20;
+        std::thread::scope(|s| {
+            for i in 0..t {
+                let file = &file;
+                s.spawn(move || {
+                    use std::os::windows::fs::FileExt;
+                    let from = (part * i).min(len);
+                    let to = (part * (i + 1)).min(len);
+                    // SAFETY: each thread writes its own slice of the region.
+                    let buf = unsafe { std::slice::from_raw_parts_mut((base + from) as *mut u8, to - from) };
+                    let mut at = 0;
+                    while at < buf.len() {
+                        let n = (buf.len() - at).min(16 << 20);
+                        let got = file.seek_read(&mut buf[at..at + n], (from + at) as u64).unwrap();
+                        assert!(got > 0);
+                        at += got;
+                    }
+                });
+            }
+        });
+        report(&format!("ReadFile into private memory, {t} thread(s)"), t0, f0);
+        // SAFETY: the region allocated above.
+        unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
+    }
     let mapped = |what: &str, prep: &dyn Fn(usize) -> bool, order: &[usize], t: usize| {
         let file = std::fs::File::open(&path).unwrap();
         // SAFETY: the file isn't changed while mapped (this program's own).

@@ -46,6 +46,29 @@ pub struct SectionState {
 pub struct Places(Vec<(Id, Place)>);
 
 impl Places {
+    /// Each of `ids`' place (by index), if it has one: the identities
+    /// sorted, then walked beside the places once (not a search each: on
+    /// clang's 700,000, the searches' cache misses were most of a relink's
+    /// preparation).
+    pub fn find(&self, ids: &[Id]) -> Vec<Option<Place>> {
+        let mut order: Vec<(Id, u32)> = ids
+            .iter()
+            .enumerate()
+            .filter(|&(_, &id)| id != 0)
+            .map(|(i, &id)| (id, crate::n32(i)))
+            .collect();
+        order.sort_unstable();
+        let mut out = vec![None; ids.len()];
+        let mut at = self.0.iter().peekable();
+        for (id, i) in order {
+            while at.next_if(|p| p.0 < id).is_some() {}
+            if let Some(p) = at.peek().filter(|p| p.0 == id) {
+                out[i as usize] = Some(p.1);
+            }
+        }
+        out
+    }
+
     /// The places, sorted (and each identity's first kept).
     pub fn new(mut v: Vec<(Id, Place)>) -> Places {
         v.sort_unstable_by_key(|p| p.0);
@@ -283,7 +306,7 @@ pub struct Plan {
 
 /// What a relink of `l` (`ids`: see [`identities`]) pinned to `last` would
 /// do.
-pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], last: &State) -> Plan {
+pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last: &State) -> Plan {
     let mut p = Plan::default();
     // (Each kind of reason once: what precedes a contribution's identity,
     // or the whole.)
@@ -345,14 +368,14 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], last: &State) -> Plan {
         if id == 0 {
             continue;
         }
-        matched += u32::from(last.places.contains_key(&id));
+        let was = found[c].as_ref();
+        matched += u32::from(was.is_some());
         // (The stubs' room is the stubs' own, and .pdata's its section's:
         // see above and below.)
         if chunk.kind == ChunkKind::Stubs || pdata.contains(&crate::n32(c)) {
             continue;
         }
         let roomy = l.slack.contains_key(&crate::n32(c));
-        let was = last.places.get(&id);
         match was {
             Some(was) if was.size == chunk.size => p.same += 1,
             Some(was) if roomy && chunk.size <= was.size + was.room => p.in_room += 1,
@@ -392,10 +415,15 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], last: &State) -> Plan {
 /// A relink's pins (see [`Layout::pin`]) from the last link's state, and
 /// the stubs numbered as the last link numbered them (a new global's
 /// next): when [`plan`] says it can be pinned.
-fn pins(r: &Resolved, l: &mut Layout, ids: &[Id], last: &State) -> crate::layout::Pins {
+fn pins(
+    r: &Resolved,
+    l: &mut Layout,
+    found: &[Option<Place>],
+    last: &State,
+) -> crate::layout::Pins {
     let mut at = Map::default();
     for (c, chunk) in l.chunks.iter_mut().enumerate() {
-        let Some(was) = ids.get(c).and_then(|id| last.places.get(id)) else {
+        let Some(was) = found.get(c).copied().flatten() else {
             continue;
         };
         let roomy = l.slack.contains_key(&crate::n32(c));
@@ -458,12 +486,14 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> (Vec<Id>, Option<Str
         return (ids, None);
     };
     note("state read");
-    let mut p = plan(r, l, &ids, &last);
+    let found = last.places.find(&ids);
+    note("found");
+    let mut p = plan(r, l, &ids, &found, &last);
     note("plan");
     // (The stubs need numbers within their room: checked by the plan.)
     let pinned = if p.fall_back.is_empty() {
         let saved = (l.chunks.clone(), l.slack.clone(), l.stubs.clone());
-        let pins = pins(r, l, &ids, &last);
+        let pins = pins(r, l, &found, &last);
         note("pins");
         let pinned = l.pin(pins);
         note("pinned");

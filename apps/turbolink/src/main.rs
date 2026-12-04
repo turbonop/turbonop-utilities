@@ -150,6 +150,8 @@ const DONE: &[u8] = b"\x01turbolink worker done ";
 /// worker's memory and mappings (for a large link, seconds of one thread
 /// in the kernel). `TURBOLINK_IN_PROCESS` links in this process instead.
 fn main() -> ExitCode {
+    // A batch program: keep freed memory for reuse (see the function).
+    turbonop_global_alloc::for_batch_work();
     if std::env::var_os(WORKER).is_some() {
         let code = run();
         // (The sign to the parent, last on each: its output is all written.)

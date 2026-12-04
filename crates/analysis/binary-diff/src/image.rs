@@ -240,12 +240,19 @@ impl<'d> Side<'d> {
     /// comparing for equivalence: an incremental link's entry point and
     /// callbacks are its stubs').
     pub(super) fn describe(&self, rva: u32) -> String {
-        let rva = if self.through_stubs && self.names.all_at(rva).is_none() {
-            self.stub_target(rva).unwrap_or(rva)
-        } else {
-            rva
-        };
-        self.names.describe(rva)
+        if !self.through_stubs || self.names.all_at(rva).is_some() {
+            return self.names.describe(rva);
+        }
+        // (Comparing for equivalence: through a stub; else, outside every
+        // name, by the section contribution that holds it, alike in two
+        // links of the same inputs however far each moved it.)
+        if let Some(t) = self.stub_target(rva) {
+            return self.names.describe(t);
+        }
+        match self.all.contribution(rva) {
+            Some((key, off)) => format!("[{key}]+{off:#x}"),
+            None => self.names.describe(rva),
+        }
     }
 }
 

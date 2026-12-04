@@ -60,6 +60,10 @@ pub enum ChunkKind {
     Common(u32),
     /// An import's thunk (`jmp [__imp_x]`): the import's file.
     Thunk(u32),
+    /// The incremental layout's stubs (`jmp rel32`, five bytes each): what
+    /// code and data refer to for each function, so that a relink that
+    /// moves a function rewrites its stub alone (see [`Layout::stubs`]).
+    Stubs,
     /// The import directory's entries (one per DLL).
     ImportDirectory,
     /// The import directory's null entry (`.idata$3`).
@@ -195,6 +199,9 @@ pub struct Layout {
     pub import_slots: Map<u32, (u32, u32)>,
     /// For each import file with a thunk, the thunk's chunk.
     pub thunk_chunks: Map<u32, u32>,
+    /// The incremental layout's stub of each global defined in code (the
+    /// stub's number in the [`ChunkKind::Stubs`] chunk).
+    pub stubs: Map<u32, u32>,
     /// Each locally imported `__imp_x` global's pointer chunk.
     pub local_imports: Map<u32, u32>,
     /// The DLLs imported from, in the import tables' order (by name).
@@ -984,6 +991,43 @@ pub fn layout(
     for (&(f, s), &(lf, ls)) in &folded {
         let c = section_chunks[lf as usize][ls as usize];
         section_chunks[f as usize][s as usize] = c;
+    }
+    // The incremental layout's stubs: one for each global defined in code
+    // that's kept, in the globals' order, and room for more (as after each
+    // contribution). First in .text (`.text$il` before `.text$mn`), as
+    // link.exe's incremental linking table. (Not with /GUARD:CF yet: its
+    // tables would list the stubs.)
+    let mut stubs: Map<u32, u32> = Map::default();
+    if config.turbonop.incremental && !config.guard_cf {
+        for (g, global) in r.globals.iter().enumerate() {
+            if let Def::Section { file, section, .. } = global.def
+                && section_chunks
+                    .get(file as usize)
+                    .and_then(|s| s.get(section as usize))
+                    .is_some_and(|&c| c != u32::MAX)
+                && let FileKind::Object { object, .. } = &r.files[file as usize].kind
+                && object.sections[section as usize].characteristics & scn::MEM_EXECUTE != 0
+            {
+                let n = crate::n32(stubs.len());
+                stubs.insert(crate::n32(g), n);
+            }
+        }
+        if !stubs.is_empty() {
+            let n = crate::n32(stubs.len());
+            let room = n * config.turbonop.slack.unwrap_or(DEFAULT_SLACK) / 100;
+            add(
+                b".text$il",
+                scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ,
+                Chunk {
+                    kind: ChunkKind::Stubs,
+                    align: 16,
+                    size: 5 * (n + room),
+                    uninitialized: false,
+                    rva: 0,
+                },
+                &mut chunks,
+            );
+        }
     }
 
     // The import tables' order, as link.exe's (see docs/turbonop-link.md): the
@@ -1887,6 +1931,7 @@ pub fn layout(
         common_chunks,
         import_slots,
         thunk_chunks,
+        stubs,
         local_imports,
         dlls,
         directory_order,

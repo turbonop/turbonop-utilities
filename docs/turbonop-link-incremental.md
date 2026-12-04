@@ -367,6 +367,36 @@ itself.
   same, but the PDB credits it to another module. The tester rightly
   flags this. It is the fuzzer's one failure left with link.exe.
 
+### The incremental layout today
+
+`/TURBONOP:incremental` (opt-in, for now) makes a full link in the
+incremental layout:
+
+- `.idata`, `.didat`, `.00cfg` and `.tls` are kept apart, as link.exe keeps
+  them in an incremental image;
+- room is left after each plain code and data contribution (`.text`,
+  `.data`, `.rdata`, `.bss` groups): `/TURBONOP:slack=N` percent of its
+  size, 20 by default (link.exe's, measured). There is none in what the
+  image reads as one table: initializer and TLS-callback lists, the TLS
+  template, imports, unwind data, guard and debug data, resources;
+- a table of `jmp rel32` stubs (`.text$il`, first in `.text`), one for each
+  external symbol defined in kept code, with room for more. Code and data
+  refer to functions through it; unwind and exception data and debug
+  information refer to the functions themselves. There are no stubs with
+  `/GUARD:CF` yet;
+- no folding (`/OPT:ICF` off), as link.exe does incrementally.
+
+The fuzzer proves it: turbonop-link's incremental layout against its own
+full link, with nothing allowed, compares equivalent in 336 steps of 16
+sequences. Doing so found a full-link bug: a SECREL in debug information
+was given its TLS-template offset for any symbol in `.tls` (so the PDB put
+`_tls_start` at the start of `.rdata` where `.tls` is merged). link.exe
+gives that offset only in a thread-local's record (`S_LTHREAD32`,
+`S_GTHREAD32`), and so does turbonop-link now.
+
+Not yet: static functions through stubs, which to measure; the state
+file; the relink itself.
+
 ## Order of work
 
 1. This design, reviewed.

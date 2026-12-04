@@ -37,6 +37,8 @@ pub struct Image<'a> {
     tls: Option<(u32, u32)>,
     /// The delay-load chunks' addresses, by kind.
     delay: turbonop_hash::Map<ChunkKind, u32>,
+    /// The incremental layout's stubs' address, if it has them.
+    stubs: Option<u32>,
 }
 
 impl<'a> Image<'a> {
@@ -72,6 +74,11 @@ impl<'a> Image<'a> {
                 }
             }
         }
+        let stubs = l
+            .chunks
+            .iter()
+            .find(|c| c.kind == ChunkKind::Stubs)
+            .map(|c| c.rva);
         Image {
             r,
             l,
@@ -79,6 +86,7 @@ impl<'a> Image<'a> {
             iat,
             tls,
             delay,
+            stubs,
         }
     }
 
@@ -160,6 +168,30 @@ impl<'a> Image<'a> {
             };
         }
         Target::None
+    }
+
+    /// Where symbol `i` of file `f` is referred to from code and data: its
+    /// stub, if it has one (see [`Layout::stubs`]); else where it is.
+    fn symbol_through_stub(&self, f: u32, i: u32) -> Target {
+        if let FileKind::Object { globals, .. } = &self.r.files[f as usize].kind
+            && let Some(&g) = globals.get(i as usize)
+            && g != NONE
+        {
+            // (Through aliases, to the global defined.)
+            let mut g = g;
+            for _ in 0..64 {
+                match self.r.globals[g as usize].def {
+                    Def::Alias(t) => g = t,
+                    _ => break,
+                }
+            }
+            if let Some(&n) = self.l.stubs.get(&g)
+                && let Some(stubs) = self.stubs
+            {
+                return Target::Rva(stubs + 5 * n);
+            }
+        }
+        self.symbol(f, i)
     }
 
     /// Where symbol `i` of file `f` is.
@@ -254,10 +286,21 @@ impl<'a> Image<'a> {
                 // image, DWARF's to a discarded COMDAT's: left as it is,
                 // as link.exe leaves it.)
                 let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
+                // (In the incremental layout, code and data refer to each
+                // function through its stub; unwind and exception data, to
+                // the function.)
+                let through_stubs = !self.l.stubs.is_empty()
+                    && !discardable
+                    && !sec.name.starts_with(b".pdata")
+                    && !sec.name.starts_with(b".xdata");
                 for rel in sec.relocations {
                     let at = rel.virtual_address.get() as usize;
                     let kind = rel.kind.get();
-                    let target = self.symbol(f, rel.symbol_table_index.get());
+                    let target = if through_stubs && !matches!(kind, amd64::SECREL | amd64::SECTION) {
+                        self.symbol_through_stub(f, rel.symbol_table_index.get())
+                    } else {
+                        self.symbol(f, rel.symbol_table_index.get())
+                    };
                     if discardable && target == Target::None {
                         continue;
                     }
@@ -278,6 +321,19 @@ impl<'a> Image<'a> {
                 }
             }
             ChunkKind::Common(_) | ChunkKind::NullImportDescriptor => {}
+            ChunkKind::Stubs => {
+                // jmp rel32, to each function; the room after them int3.
+                out.fill(0xCC);
+                for (&g, &n) in &self.l.stubs {
+                    let at = 5 * n as usize;
+                    let Target::Rva(to) = self.global(g) else {
+                        continue;
+                    };
+                    let disp = i64::from(to) - i64::from(chunk.rva) - at as i64 - 5;
+                    out[at] = 0xE9;
+                    out[at + 1..at + 5].copy_from_slice(&i32::try_from(disp).unwrap_or(0).to_le_bytes());
+                }
+            }
             ChunkKind::Thunk(f) => {
                 // jmp qword ptr [rip + disp32]
                 out[..2].copy_from_slice(&[0xFF, 0x25]);

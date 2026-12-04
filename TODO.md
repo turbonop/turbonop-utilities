@@ -17,7 +17,11 @@ leave this list when they ship.
   - edits to libraries (turbonop-lib's and lib.exe's members);
   - COMDAT copies: an equivalence rule for the same code kept from
     another object (link.exe's incremental-mode full links do it);
-  - then the incremental layout and state file, and the relink.
+  - the incremental layout (branch incremental-layout,
+    `/TURBONOP:incremental`): done as a full link (sections apart, slack,
+    stubs), equivalent under the fuzzer; next, a regression test for
+    `_tls_start`'s PDB address (the SECREL fix), the state file, then the
+    relink.
 
 - **`hexcavator diff`, what's still to do.**
   - Code is compared by its instructions, decoded (x64, ARM64: branches,

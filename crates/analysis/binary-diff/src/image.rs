@@ -1373,6 +1373,11 @@ fn debug(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         {
             p.add(format!("{k}: version differs"));
         }
+        // (Comparing for equivalence, the POGO entry is its COFF groups,
+        // which only say where things are: not compared.)
+        if o.equivalent && k.starts_with("POGO") {
+            continue;
+        }
         if hx.size_of_data.get() != hy.size_of_data.get() {
             p.add(format!(
                 "{k}: size {:#x} | {:#x}",

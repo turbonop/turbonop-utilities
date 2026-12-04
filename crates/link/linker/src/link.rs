@@ -232,7 +232,14 @@ pub fn link(mut config: Config) -> Outcome {
     };
     let debug = resolved.config.debug != crate::config::Debug::None;
     let pdb_path = crate::pdb::pdb_path(&resolved, &path);
-    let mut incremental_ids: Option<Vec<crate::incremental::Id>> = None;
+    #[allow(
+        clippy::type_complexity,
+        reason = "the identities, and the objects' hashes"
+    )]
+    let mut incremental_ids: Option<(
+        Vec<crate::incremental::Id>,
+        Option<Vec<(crate::incremental::Id, crate::incremental::Id)>>,
+    )> = None;
     // The PDB's types begun at once, while the image is laid out (they
     // need only the inputs); then the image and the PDB, at once.
     // (The incremental layout's last PDB, if there is one; with the last
@@ -271,7 +278,7 @@ pub fn link(mut config: Config) -> Outcome {
                 types =
                     Some(scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &copied)));
             }
-            incremental_ids = Some(prepared.ids);
+            incremental_ids = Some((prepared.ids, prepared.contents));
         }
         lap("layout", &mut out);
         let sites = Image::new(&resolved, &layout).base_relocation_sites();
@@ -303,7 +310,7 @@ pub fn link(mut config: Config) -> Outcome {
     // The incremental layout's state, for the next link.
     if let Some(ids) = &incremental_ids {
         let ilk = path.with_extension("ilk");
-        let state = crate::incremental::state(&resolved, &layout, ids);
+        let state = crate::incremental::state(&resolved, &layout, &ids.0, ids.1.clone());
         if let Err(e) = crate::incremental::save(&ilk, &state) {
             crate::tell(&format!("turbonop-link: {}: {e}", ilk.display()));
         }
@@ -428,7 +435,13 @@ pub fn link(mut config: Config) -> Outcome {
     if out.diagnostics.iter().any(|d| !d.warning) {
         return out;
     }
-    if let Err(e) = crate::output::write(&path, &bytes) {
+    // (In the incremental layout, the pages that changed alone.)
+    let written = if resolved.config.turbonop.incremental {
+        crate::output::write_changed(&path, &bytes)
+    } else {
+        crate::output::write(&path, &bytes)
+    };
+    if let Err(e) = written {
         out.diagnostics.push(LinkError {
             code: 1104,
             message: format!("cannot open file '{}': {e}", path.display()),

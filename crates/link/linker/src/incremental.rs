@@ -248,7 +248,9 @@ fn kind_name(k: ChunkKind) -> String {
 }
 
 /// The state this link leaves (`ids`: see [`identities`]).
-pub fn state(r: &Resolved, l: &Layout, ids: &[Id]) -> State {
+/// (`contents`: the objects' contents' hashes, if [`prepare`] worked them
+/// out already.)
+pub fn state(r: &Resolved, l: &Layout, ids: &[Id], contents: Option<Vec<(Id, Id)>>) -> State {
     let mut places = Vec::with_capacity(l.chunks.len());
     for (c, chunk) in l.chunks.iter().enumerate() {
         // (Those made after the identities, `.reloc`'s, have none.)
@@ -292,7 +294,7 @@ pub fn state(r: &Resolved, l: &Layout, ids: &[Id]) -> State {
         stubs,
         stub_room,
         types: object_types(r),
-        objects: object_contents(r),
+        objects: contents.unwrap_or_else(|| object_contents(r)),
     }
 }
 
@@ -594,7 +596,15 @@ fn pins(
             .sections
             .iter()
             .filter(|s| s.name != b".reloc")
-            .map(|s| (s.name.clone(), s.characteristics, s.rva, s.virtual_size))
+            .map(|s| {
+                (
+                    s.name.clone(),
+                    s.characteristics,
+                    s.rva,
+                    s.virtual_size,
+                    s.file_offset,
+                )
+            })
             .collect(),
     }
 }
@@ -611,6 +621,9 @@ pub struct Prepared {
     pub ids: Vec<Id>,
     pub message: Option<String>,
     pub unchanged: Vec<bool>,
+    /// The objects' contents' hashes, if it worked them out (for the
+    /// state: see [`state`]).
+    pub contents: Option<Vec<(Id, Id)>>,
 }
 
 pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
@@ -632,6 +645,7 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
             unchanged: vec![false; r.files.len()],
             ids,
             message: None,
+            contents: None,
         };
     };
     note("state read");
@@ -660,6 +674,7 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
     let (types_same, types_changed, types_new) = types_compared(r, &last);
     // The modules the same as the last link's.
     let mut unchanged = vec![false; r.files.len()];
+    let mut contents: Option<Vec<(Id, Id)>> = None;
     // (Only with as many sections as the last link had: an absolute
     // symbol's section, in debug information, is the one after the last.)
     let sections =
@@ -667,7 +682,7 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
     let same_sections = sections(&mut l.sections.iter().map(|s| &s.name[..]))
         == sections(&mut last.sections.iter().map(|s| &s.name[..]));
     if pinned && same_sections {
-        let now = object_contents(r);
+        let now = contents.get_or_insert_with(|| object_contents(r));
         for (f, file) in r.files.iter().enumerate() {
             // (Not an import library's own pieces: the linker writes their
             // modules' symbols itself.)
@@ -703,6 +718,7 @@ turbonop-link: incremental types: {types_same} objects the same, {types_changed}
         ids,
         message: Some(message),
         unchanged,
+        contents,
     }
 }
 

@@ -36,7 +36,6 @@ impl Dir {
         vars.insert("TZ".to_string(), "UTC".to_string());
         Env {
             cwd: self.0.clone(),
-            turbonop_lib_options: None,
             vars,
             stdin: stdin.map_or(Stdin::None, |s| Stdin::Bytes(s.as_bytes().to_vec())),
             now: Some(1_000_000_000),
@@ -496,7 +495,7 @@ fn thin() {
 
 /// `--pch=<path>` (COFF's) is taken by every personality, and changes
 /// nothing for their archives: from the command line, a response file,
-/// and `TURBOLIB_OPTIONS`.
+/// and the command line's own options.
 #[test]
 fn pch_is_taken_and_changes_nothing() {
     for tool in ["ar", "llvm-ar", "ranlib", "llvm-ranlib"] {
@@ -525,13 +524,19 @@ fn pch_is_taken_and_changes_nothing() {
             assert_eq!(d.read("u.a"), want, "{tool}");
             assert_eq!(d.read("v.a"), want, "{tool}");
         }
-        let mut env = d.env(None);
-        env.turbonop_lib_options = Some(r#"--compact --pch="C:\My PCHs,1\p.lib""#.into());
+        let env = d.env(None);
         let f = flavor(tool).unwrap();
+        let options = [
+            "--compact".to_string(),
+            r"--pch=C:\My PCHs,1\p.lib".to_string(),
+        ];
         let args: Vec<String> = if tool.ends_with("ranlib") {
-            vec!["t.a".into()]
+            options.into_iter().chain(["t.a".into()]).collect()
         } else {
-            ["qc", "w.a", "a", "b", "c"].map(String::from).to_vec()
+            options
+                .into_iter()
+                .chain(["qc", "w.a", "a", "b", "c"].map(String::from))
+                .collect()
         };
         let o = run(f, tool, &args, &env);
         assert_eq!(o.exit, 0, "{tool}: {}", o.stderr);
@@ -565,9 +570,8 @@ fn compact_coff_objects_are_said_unfolded() {
         assert_eq!(o.exit, 0, "{tool}: {}", o.stderr);
         let want = d.read("want.a");
         let f = flavor(tool).unwrap();
-        let mut env = d.env(None);
-        env.turbonop_lib_options = Some("--compact".into());
-        let args: Vec<String> = ["qcD", "got.a", "lib.rmeta", "o.obj"]
+        let env = d.env(None);
+        let args: Vec<String> = ["--compact", "qcD", "got.a", "lib.rmeta", "o.obj"]
             .map(String::from)
             .to_vec();
         let args: Vec<String> = if tool == "llvm-ar" {
@@ -587,13 +591,21 @@ fn compact_coff_objects_are_said_unfolded() {
         );
         assert_eq!(d.read("got.a"), want, "{tool}");
         // Without COFF objects nothing is said.
-        let args: Vec<String> = ["qcD", "data.a", "lib.rmeta"].map(String::from).to_vec();
-        let o = run(f, tool, &args, &env);
-        assert_eq!((o.exit, o.stderr.as_str()), (0, ""), "{tool}");
-        env.turbonop_lib_options = Some("--compact --strict".into());
-        let args: Vec<String> = ["qcD", "strict.a", "lib.rmeta", "o.obj"]
+        let args: Vec<String> = ["--compact", "qcD", "data.a", "lib.rmeta"]
             .map(String::from)
             .to_vec();
+        let o = run(f, tool, &args, &env);
+        assert_eq!((o.exit, o.stderr.as_str()), (0, ""), "{tool}");
+        let args: Vec<String> = [
+            "--compact",
+            "--strict",
+            "qcD",
+            "strict.a",
+            "lib.rmeta",
+            "o.obj",
+        ]
+        .map(String::from)
+        .to_vec();
         let o = run(f, tool, &args, &env);
         assert_ne!(o.exit, 0, "{tool}");
         assert!(

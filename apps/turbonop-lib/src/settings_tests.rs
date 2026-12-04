@@ -116,8 +116,8 @@ fn max_members() {
         assert!(get(bad).is_err(), "{bad}");
     }
     let mut s = Settings::default();
-    s.apply_env("--max-members=auto,min=1m --max-members=auto,cap=none")
-        .unwrap();
+    s.apply("max-members=auto,min=1m").unwrap();
+    s.apply("max-members=auto,cap=none").unwrap();
     assert_eq!(
         s.max_members,
         Some(MaxMembers::Auto(Auto {
@@ -151,18 +151,6 @@ fn bad_options() {
     ] {
         assert!(s.apply(o).is_err(), "{o}");
     }
-}
-
-#[test]
-fn environment() {
-    let mut s = Settings::default();
-    s.apply_env("--stats -j 4 --fold=none").unwrap();
-    assert!(s.stats);
-    assert_eq!(s.threads, Some(4));
-    s.apply_env("-j2").unwrap();
-    assert_eq!(s.threads, Some(2));
-    assert!(s.apply_env("stats").is_err());
-    assert!(s.apply_env("-j").is_err());
 }
 
 #[test]
@@ -204,20 +192,16 @@ fn size_guard_by_format() {
         let mut s = Settings::default();
         s.apply(o).unwrap();
         assert_eq!(all.map(|f| s.size_guard(f)), [want; 3]);
-        let mut e = Settings::default();
-        e.apply_env(&format!("--{o}")).unwrap();
-        assert_eq!(e, s);
     }
     for bad in ["size-guard", "size-guard=yes"] {
         assert!(Settings::default().apply(bad).is_err(), "{bad}");
     }
 }
 
-/// The settings after `TURBOLIB_OPTIONS` (`env`) and then the command
-/// line's options, as each personality reads them, for `format`.
-fn read(env: &str, line: &[&str], format: Format) -> Settings {
+/// The settings after the command line's options, as each personality
+/// reads them, for `format`.
+fn read(line: &[&str], format: Format) -> Settings {
     let mut s = Settings::default();
-    s.apply_env(env).unwrap();
     for o in line {
         s.apply(o).unwrap();
     }
@@ -231,7 +215,7 @@ fn read(env: &str, line: &[&str], format: Format) -> Settings {
 #[test]
 fn the_defaults_change_nothing() {
     for format in [Format::Coff, Format::Elf, Format::MachO] {
-        let s = read("", &[], format);
+        let s = read(&[], format);
         assert_eq!(s.fold, Fold::None, "{format:?}");
         assert_eq!(s.precomp, Precomp::None, "{format:?}");
         assert!(!s.compact);
@@ -268,7 +252,7 @@ fn compact_per_format() {
     // (The `ar` and `libtool` personalities finish as ELF: the same.)
     assert_eq!(Settings::compact_for(Format::MachO), unix);
     for format in [Format::Coff, Format::Elf, Format::MachO] {
-        let s = read("", &["compact"], format);
+        let s = read(&["compact"], format);
         let c = Settings::compact_for(format);
         assert_eq!((s.fold, s.precomp), (c.fold, c.precomp), "{format:?}");
         assert!(s.size_guard(format), "{format:?}");
@@ -281,71 +265,64 @@ fn compact_per_format() {
         assert_eq!(s.verify, Verify::Full);
         assert!(!s.strict && !s.report_odr && !s.extract_whole);
         // In any case, and from the environment the same.
-        assert_eq!(read("", &["COMPACT"], format), s);
-        assert_eq!(read("--compact", &[], format), s);
-        assert_eq!(read("--Compact", &["compact"], format), s);
+        assert_eq!(read(&["COMPACT"], format), s);
+        assert_eq!(read(&["compact"], format), s);
+        assert_eq!(read(&["Compact", "compact"], format), s);
     }
 }
 
 /// A named option wins over what `compact` implies, before or after it,
-/// in `TURBOLIB_OPTIONS` or on the command line.
+/// on the command line.
 #[test]
 fn named_options_win_over_compact() {
     let c = Format::Coff;
-    let orders: [(&str, &[&str]); 4] = [
-        ("", &["compact", "precomp=none"]),
-        ("", &["precomp=none", "compact"]),
-        ("--precomp=none", &["compact"]),
-        ("--compact", &["precomp=none"]),
-    ];
-    for (env, line) in orders {
-        let s = read(env, line, c);
+    let orders: [&[&str]; 2] = [&["compact", "precomp=none"], &["precomp=none", "compact"]];
+    for line in orders {
+        let s = read(line, c);
         assert_eq!(
             (s.fold, s.precomp),
             (Fold::Identical, Precomp::None),
-            "{env:?} {line:?}"
+            "{line:?}"
         );
     }
     // `compact fold=none`: off, wherever each is.
-    let orders: [(&str, &[&str]); 4] = [
-        ("", &["compact", "fold=none"]),
-        ("", &["fold=none", "compact"]),
-        ("--fold=none", &["compact"]),
-        ("--compact", &["FOLD=None"]),
+    let orders: [&[&str]; 3] = [
+        &["compact", "fold=none"],
+        &["fold=none", "compact"],
+        &["compact", "FOLD=None"],
     ];
-    for (env, line) in orders {
-        let s = read(env, line, c);
+    for line in orders {
+        let s = read(line, c);
         assert_eq!((s.fold, s.precomp), (Fold::None, Precomp::None), "{line:?}");
         // The size guard is as without options too (it applies only to
         // folding).
         assert_eq!(s.size_guard, None);
         for format in [Format::Elf, Format::MachO] {
-            assert_eq!(read(env, line, format).fold, Fold::None);
+            assert_eq!(read(line, format).fold, Fold::None);
         }
     }
     // ... but a named `precomp` still applies: shared types alone.
-    let s = read("", &["compact", "fold=none", "precomp=library"], c);
+    let s = read(&["compact", "fold=none", "precomp=library"], c);
     assert_eq!((s.fold, s.precomp), (Fold::None, Precomp::Library));
     // Other values, and other options, kept as named.
-    let s = read("--compact --precomp=clustered=4", &["fold=select-any"], c);
+    let s = read(&["compact", "precomp=clustered=4", "fold=select-any"], c);
     assert_eq!(
         (s.fold, s.precomp),
         (Fold::SelectAny, Precomp::Clustered(Some(4)))
     );
     let s = read(
-        "",
         &["compact", "size-guard=off", "verify=links"],
         Format::MachO,
     );
     assert!(!s.size_guard(Format::MachO));
     assert_eq!(s.verify, Verify::Links);
     assert_eq!(s.fold, Fold::Identical);
-    let s = read("--size-guard=off", &["compact"], Format::MachO);
+    let s = read(&["size-guard=off", "compact"], Format::MachO);
     assert!(!s.size_guard(Format::MachO));
     // Among named options the command line's still win.
-    let s = read("--compact --precomp=none", &["precomp=library"], c);
+    let s = read(&["compact", "precomp=none", "precomp=library"], c);
     assert_eq!(s.precomp, Precomp::Library);
-    let s = read("--compact --fold=none", &["fold=identical"], c);
+    let s = read(&["compact", "fold=none", "fold=identical"], c);
     assert_eq!((s.fold, s.precomp), (Fold::Identical, Precomp::Library));
 }
 
@@ -357,60 +334,51 @@ fn a_named_member_budget_wins_over_compact() {
     use turbonop_fold::coff::rewrite::budget::{Auto, MaxMembers};
     let c = Format::Coff;
     assert_eq!(COMPACT_MAX_MEMBERS, Some(MaxMembers::Auto(Auto::DEFAULT)));
-    assert_eq!(read("", &["compact"], c).max_members, COMPACT_MAX_MEMBERS);
+    assert_eq!(read(&["compact"], c).max_members, COMPACT_MAX_MEMBERS);
     for format in [Format::Elf, Format::MachO] {
-        assert_eq!(read("", &["compact"], format).max_members, None);
+        assert_eq!(read(&["compact"], format).max_members, None);
     }
     let named = Some(MaxMembers::Auto(Auto {
         min_bytes: 64 * 1024,
         cap_percent: Some(50),
     }));
-    for (env, line) in [
-        ("", &["compact", "max-members=auto,min=64k"][..]),
-        ("", &["max-members=auto,min=64k", "compact"]),
-        ("--max-members=auto,min=64k", &["compact"]),
-        ("--compact", &["max-members=auto,min=64k"]),
+    for line in [
+        &["compact", "max-members=auto,min=64k"][..],
+        &["max-members=auto,min=64k", "compact"],
     ] {
-        assert_eq!(read(env, line, c).max_members, named, "{env:?} {line:?}");
+        assert_eq!(read(line, c).max_members, named, "{line:?}");
     }
-    for (env, line) in [
-        ("", &["max-members=none", "compact"][..]),
-        ("--compact", &["max-members=none"]),
+    for line in [
+        &["max-members=none", "compact"][..],
+        &["compact", "max-members=none"],
     ] {
-        assert_eq!(read(env, line, c).max_members, None, "{env:?} {line:?}");
+        assert_eq!(read(line, c).max_members, None, "{line:?}");
     }
     // Folding nothing, compact implies no budget either.
-    assert_eq!(read("", &["compact", "fold=none"], c).max_members, None);
+    assert_eq!(read(&["compact", "fold=none"], c).max_members, None);
 }
 
 /// `pch=<path>`: the path as given (its case, colons, commas, `=`, and
-/// spaces), each time given, from the command line and
-/// `TURBOLIB_OPTIONS` (whose words may be quoted); alone it turns nothing
-/// on.
+/// spaces), each time given; alone it turns nothing on.
 #[test]
 fn pch_paths_as_given() {
     let mut s = Settings::default();
     s.apply(r"pch=C:\Some Dir\A,b=c.lib").unwrap();
     s.apply(r#"PCH="C:\q d\x.obj""#).unwrap();
-    s.apply_env(r#"--pch="C:\My PCHs\p.lib" --pch=rel/x.lib --stats "--pch=D:\a b\c.obj""#)
-        .unwrap();
+    s.apply("pch=rel/x.lib").unwrap();
     s.apply(r"pch=C:\Some Dir\A,b=c.lib").unwrap();
     assert_eq!(
         s.pch,
         [
             r"C:\Some Dir\A,b=c.lib",
             r"C:\q d\x.obj",
-            r"C:\My PCHs\p.lib",
             "rel/x.lib",
-            r"D:\a b\c.obj",
             r"C:\Some Dir\A,b=c.lib",
         ]
     );
-    assert!(s.stats);
     for bad in ["pch", "pch=", r#"pch="""#] {
         assert!(Settings::default().apply(bad).is_err(), "{bad}");
     }
-    assert!(Settings::default().apply_env(r#"--pch="C:\x"#).is_err());
     let mut t = Settings::default();
     t.apply("pch=x.lib").unwrap();
     t.finish(Format::Coff).unwrap();
@@ -419,14 +387,14 @@ fn pch_paths_as_given() {
 
 /// `sections`: patterns keep their case (section names are
 /// case-sensitive), the name and the kinds don't; each adds to the list,
-/// from `TURBOLIB_OPTIONS` and the command line alike; `none` empties it.
+/// from each option; `none` empties it.
 #[test]
 fn sections_keep_their_case_and_add_up() {
     use turbonop_fold::SectionKind;
     let mut s = Settings::default();
     assert!(s.sections.is_empty() && s.sections().is_empty());
-    s.apply_env("--sections=.myinit$*:Initializers --Sections=.MyData:data")
-        .unwrap();
+    s.apply("sections=.myinit$*:Initializers").unwrap();
+    s.apply("Sections=.MyData:data").unwrap();
     s.apply("SECTIONS=.big_custom_section_name:DATA,.x$a:initializers")
         .unwrap();
     let shown: Vec<String> = s.sections.iter().map(ToString::to_string).collect();

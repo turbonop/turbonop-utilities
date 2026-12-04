@@ -28,9 +28,10 @@ fn every_verify_mode_writes_the_same_library() {
         assert!(!o.stdout.contains("warning"), "{mode}: {o:?}");
         assert_eq!(std::fs::read(dir.join("x.lib")).unwrap(), default, "{mode}");
     }
-    // On the command line, over TURBOLIB_OPTIONS.
+    // In `_LIB_`, read after the command line (as lib.exe reads it), over
+    // the command line's.
     let mut env = env_in(&dir);
-    env.turbonop_lib_options = Some(format!("{FOLD} --verify=off"));
+    env.lib_options = Some(lib_env(format!("{FOLD} --verify=links --stats")));
     let o = run(
         Flavor::Lib,
         &w(&[

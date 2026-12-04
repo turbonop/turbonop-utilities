@@ -36,9 +36,6 @@ pub enum Stdin {
 pub struct Env {
     /// The current directory, against which relative paths are read.
     pub cwd: PathBuf,
-    /// `TURBOLIB_OPTIONS`: turbonop-lib's own options, read before the
-    /// command line's.
-    pub turbonop_lib_options: Option<String>,
     /// The variables the tools read: `TZ`, `POSIXLY_CORRECT`,
     /// `SOURCE_DATE_EPOCH`, `SYM64_THRESHOLD`.
     pub vars: BTreeMap<String, String>,
@@ -63,7 +60,6 @@ impl Env {
         let stdin = if stdin { Stdin::Process } else { Stdin::None };
         Env {
             cwd: std::env::current_dir().unwrap_or_default(),
-            turbonop_lib_options: std::env::var("TURBOLIB_OPTIONS").ok(),
             vars: VARS
                 .iter()
                 .filter_map(|v| Some(((*v).to_string(), std::env::var(v).ok()?)))
@@ -222,14 +218,9 @@ pub fn run(flavor: Flavor, argv0: &str, args: &[String], env: &Env) -> Outcome {
     }
 }
 
-/// Applies turbonop-lib's options: `TURBOLIB_OPTIONS`'s, then `options` (the
-/// command line's).
+/// Applies turbonop-lib's options, `options` (the command line's).
 pub fn apply_settings(r: &mut Run<'_>, options: &[String]) -> Result<(), String> {
     let mut s = Settings::default();
-    if let Some(text) = &r.env.turbonop_lib_options {
-        s.apply_env(text)
-            .map_err(|e| format!("TURBOLIB_OPTIONS: {e}"))?;
-    }
     for o in options {
         s.apply(o)?;
     }

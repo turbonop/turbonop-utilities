@@ -57,7 +57,7 @@ impl Canon {
     fn new() -> Self {
         Self {
             h: H128::new(),
-            log: std::env::var_os("TURBOLIB_VERIFY_DUMP").map(|_| Vec::new()),
+            log: None,
         }
     }
     fn u64(&mut self, v: u64) {
@@ -1060,23 +1060,7 @@ pub fn verify(a: &[u8], b: &[u8], options: &Options) -> Result<Report, String> {
             });
             if !ok {
                 rep.fail("lost units no anchored synthesized member holds", || {
-                    let mut s = format!("{}: {}", show(&la.members[*k].name), show(&key));
-                    if std::env::var_os("TURBOLIB_VERIFY_DUMP").is_some() {
-                        // The lost atom's form, and that of each synthesized
-                        // atom of its key.
-                        let mine = la.members[*k].atoms.iter().find(|a| a.key == key);
-                        s += &format!("\n      lost: {:?}", mine.map(|a| &a.desc));
-                        for &j in &synth {
-                            for at in lb.members[j].atoms.iter().filter(|a| a.key == key) {
-                                s += &format!(
-                                    "\n      in {}: {:?}",
-                                    show(&lb.members[j].name),
-                                    at.desc
-                                );
-                            }
-                        }
-                    }
-                    s
+                    format!("{}: {}", show(&la.members[*k].name), show(&key))
                 });
             }
         }

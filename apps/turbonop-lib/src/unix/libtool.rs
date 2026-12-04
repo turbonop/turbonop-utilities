@@ -556,11 +556,6 @@ fn run_inner(r: &mut Run<'_>, args: &[String]) -> Result<(), Fatal> {
         print_version(r);
     }
     let mut settings = crate::settings::Settings::default();
-    if let Some(text) = &r.env.turbonop_lib_options {
-        settings
-            .apply_env(text)
-            .map_err(|e| err(format!("TURBOLIB_OPTIONS: {e}")))?;
-    }
     for o in &c.turbonop_lib {
         settings.apply(o).map_err(err)?;
     }

@@ -88,7 +88,8 @@ pub fn flavor(argv0: &str) -> Option<Flavor> {
     }
 }
 
-/// turbonop-lib's options, which every `ar` and `ranlib` personality takes.
+/// turbonop-lib's options, which every `ar` and `ranlib` personality takes:
+/// every setting (`crate::settings::Settings::apply`'s names).
 const OPTIONS: &[&str] = &[
     "compact",
     "fold",
@@ -104,6 +105,12 @@ const OPTIONS: &[&str] = &[
     "size-guard",
     "pch",
     "sections",
+    "strict",
+    "verify",
+    "max-members",
+    "min-saving",
+    "extract-whole",
+    "inject-failure",
 ];
 
 /// Takes turbonop-lib's options out of `words` (before `--`): `--<name>` and

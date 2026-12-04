@@ -31,9 +31,6 @@ pub struct Env {
     pub lib_options: Option<String>,
     /// `LIB`: directories searched for inputs, separated by `;`.
     pub lib_path: Option<String>,
-    /// `TURBOLIB_OPTIONS`: turbonop-lib's own options, read before
-    /// `/TURBONOP:`'s.
-    pub turbonop_lib_options: Option<String>,
     /// The current directory, against which relative paths are read.
     pub cwd: PathBuf,
     /// Whether the process ends when the run does: what a run leaves
@@ -48,25 +45,20 @@ impl Env {
         Env {
             lib_options: std::env::var("_LIB_").ok(),
             lib_path: std::env::var("LIB").ok(),
-            turbonop_lib_options: std::env::var("TURBOLIB_OPTIONS").ok(),
             cwd: std::env::current_dir().unwrap_or_default(),
             ends_after: true,
         }
     }
 }
 
-/// turbonop-lib's options: `TURBOLIB_OPTIONS`, then each `/TURBONOP:`. A bad one
+/// turbonop-lib's options: each `/TURBONOP:`. A bad one
 /// is fatal, worded as `lib.exe` words a bad option (LNK1117).
-fn settings(flavor: Flavor, opts: &Options, env: &Env) -> Result<Settings, Diag> {
+fn settings(flavor: Flavor, opts: &Options) -> Result<Settings, Diag> {
     let fail = |text: String| match flavor {
         Flavor::Lib => Diag::fatal(1117, text),
         Flavor::LlvmLib => Diag::llvm(Kind::Fatal, text),
     };
     let mut s = Settings::default();
-    if let Some(text) = &env.turbonop_lib_options {
-        s.apply_env(text)
-            .map_err(|e| fail(format!("TURBOLIB_OPTIONS: {e}")))?;
-    }
     for o in &opts.turbonop_lib {
         s.apply(o)
             .map_err(|e| fail(format!("syntax error in option 'TURBONOP:{o}' ({e})")))?;
@@ -173,7 +165,7 @@ fn run_inner(flavor: Flavor, args: &[String], env: &Env, out: &mut Out) -> i32 {
             return finish(out, r);
         }
     }
-    let settings = match settings(flavor, &opts, env) {
+    let settings = match settings(flavor, &opts) {
         Ok(s) => s,
         Err(d) => {
             let _ = r.report(d);
@@ -428,7 +420,7 @@ fn build(
     // `slots`), unless a number was given.
     let mut slots = crate::slots::Slots::default();
     let total: u64 = read.iter().map(|i| i.data.len() as u64).sum();
-    let sharing = settings.threads.is_none() && std::env::var_os("TURBONOP_THREADS").is_none();
+    let sharing = settings.threads.is_none();
     if sharing {
         crate::slots::share(&mut slots, total);
     }

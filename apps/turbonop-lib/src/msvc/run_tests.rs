@@ -19,28 +19,60 @@ fn w(words: &[&str]) -> Vec<String> {
     words.iter().map(ToString::to_string).collect()
 }
 
-/// What [`run`] puts before a test's own `TURBOLIB_OPTIONS`.
-const SMALL: &str = "--min-saving=0 --size-guard=off";
+/// What [`run`] puts first on a test's command line.
+const SMALL: [&str; 2] = ["/TURBONOP:min-saving=0", "/TURBONOP:size-guard=off"];
 
-/// [`super::run`], with `--min-saving=0 --size-guard=off` before the
-/// test's own `TURBOLIB_OPTIONS`: the fixtures' synthesized members are
-/// small, and would otherwise not be made, nor would the libraries they
-/// make larger be written (`a_small_synthesized_member_isnt_made` and the
-/// size guard's tests check the defaults).
+/// [`super::run`], with `/TURBONOP:min-saving=0 /TURBONOP:size-guard=off`
+/// first on the command line: the fixtures' synthesized members are small,
+/// and would otherwise not be made, nor would the libraries they make
+/// larger be written (`a_small_synthesized_member_isnt_made` and the size
+/// guard's tests check the defaults). A test's own options come after them
+/// (later on the command line, or in `_LIB_`), and win.
 fn run(flavor: Flavor, args: &[String], env: &Env) -> Outcome {
-    let mut e = env.clone();
-    e.turbonop_lib_options = Some(match &env.turbonop_lib_options {
-        Some(o) => format!("{SMALL} {o}"),
-        None => SMALL.into(),
-    });
-    super::run(flavor, args, &e)
+    let args: Vec<String> = SMALL
+        .iter()
+        .map(ToString::to_string)
+        .chain(args.iter().cloned())
+        .collect();
+    super::run(flavor, &args, env)
+}
+
+/// turbonop-lib's options, given as `--name[=value]` words (a value may be
+/// double-quoted), as `_LIB_` holds them: `/TURBONOP:name[=value]`, quoted
+/// where they hold spaces.
+pub(super) fn lib_env(words: impl AsRef<str>) -> String {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut any = false;
+    for c in words.as_ref().chars().chain(std::iter::once(' ')) {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any || !word.is_empty() {
+                    let o = word.strip_prefix("--").unwrap_or(&word);
+                    out.push(if o.contains(' ') {
+                        format!("\"/TURBONOP:{o}\"")
+                    } else {
+                        format!("/TURBONOP:{o}")
+                    });
+                }
+                word.clear();
+                any = false;
+            }
+            c => word.push(c),
+        }
+    }
+    out.join(" ")
 }
 
 fn env_in(cwd: &Path) -> Env {
     Env {
         lib_options: None,
         lib_path: None,
-        turbonop_lib_options: None,
         cwd: cwd.to_path_buf(),
         ends_after: false,
     }
@@ -214,33 +246,6 @@ fn llvm_lib_diagnostics_on_stderr() {
 }
 
 #[test]
-fn turbonop_lib_options() {
-    let dir = scratch("turbonop-lib-options");
-    let o = run(
-        Flavor::Lib,
-        &w(&["/nologo", "/TURBONOP:fold=some", "a.obj"]),
-        &env_in(&dir),
-    );
-    assert_eq!(o.exit, 1117);
-    assert!(
-        o.stdout
-            .starts_with("LINK : fatal error LNK1117: syntax error in option 'TURBONOP:fold=some'")
-    );
-    let o = run(
-        Flavor::Lib,
-        &w(&["/nologo", "/TURBONOP:precomp=clustered=4", "a.obj"]),
-        &env_in(&dir),
-    );
-    // Accepted: what fails is the missing input.
-    assert_eq!(o.exit, 1181, "{o:?}");
-    assert!(!o.stdout.contains("TURBONOP"), "{o:?}");
-    let mut env = env_in(&dir);
-    env.turbonop_lib_options = Some("stats".into());
-    let o = run(Flavor::LlvmLib, &w(&["a.obj"]), &env);
-    assert_eq!(o.stderr, "TURBOLIB_OPTIONS: stats: options start with --\n");
-}
-
-#[test]
 fn folding_writes_a_library_with_synthesized_members_last() {
     let dir = scratch("fold");
     std::fs::copy(testdata("coff/objects.obj"), dir.join("a.obj")).unwrap();
@@ -324,7 +329,7 @@ fn less_conservative_modes_verify() {
     }
     let lib = |out: &str, options: &str| {
         let mut env = env_in(&dir);
-        env.turbonop_lib_options = Some(options.to_string());
+        env.lib_options = Some(lib_env(options));
         let o = run(
             Flavor::Lib,
             &w(&[
@@ -445,7 +450,7 @@ fn loose_dir(name: &str) -> PathBuf {
 
 fn lib_in(dir: &Path, out: &str, options: &str) -> Outcome {
     let mut env = env_in(dir);
-    env.turbonop_lib_options = Some(options.to_string());
+    env.lib_options = Some(lib_env(options));
     run(
         Flavor::Lib,
         &w(&[
@@ -506,7 +511,7 @@ fn a_failed_fold_writes_the_unfolded_library() {
         assert_eq!(std::fs::read(dir.join("x.lib")).unwrap(), plain, "{inject}");
         // /WX doesn't make it an error: it is turbonop-lib's, not lib.exe's.
         let mut env = env_in(&dir);
-        env.turbonop_lib_options = Some(options.clone());
+        env.lib_options = Some(lib_env(options.clone()));
         let o = run(
             Flavor::Lib,
             &w(&[
@@ -536,14 +541,13 @@ fn a_failed_fold_writes_the_unfolded_library() {
             "{o:?}"
         );
         assert!(!dir.join("y.lib").exists(), "{inject}");
-        // llvm-lib's flavor too.
-        let mut env = env_in(&dir);
-        env.turbonop_lib_options = Some(options);
-        let o = run(
-            Flavor::LlvmLib,
-            &w(&["/OUT:llvm.lib", "a.obj", "b.obj", "c.obj"]),
-            &env,
-        );
+        // llvm-lib's flavor too (it reads no `_LIB_`: the command line).
+        let args: Vec<String> = lib_env(&options)
+            .split(' ')
+            .map(String::from)
+            .chain(w(&["/OUT:llvm.lib", "a.obj", "b.obj", "c.obj"]))
+            .collect();
+        let o = run(Flavor::LlvmLib, &args, &env_in(&dir));
         assert_eq!(o.exit, 0, "{inject}: {o:?}");
         assert!(
             o.stderr
@@ -634,7 +638,7 @@ fn long_and_non_ascii_paths_and_the_output_as_an_input() {
     std::fs::write(deep.join("utf16.rsp"), utf16).unwrap();
     let env = |options: &str| {
         let mut e = env_in(&deep);
-        e.turbonop_lib_options = Some(options.to_string());
+        e.lib_options = Some(lib_env(options));
         e
     };
     let folding = "--fold=identical --precomp=library --strict";
@@ -676,7 +680,7 @@ fn a_run_that_ends_the_process_replaces_outputs_and_inputs() {
     let dir = loose_dir("ends-after");
     let env = |options: &str| {
         let mut e = env_in(&dir);
-        e.turbonop_lib_options = Some(options.to_string());
+        e.lib_options = Some(lib_env(options));
         e.ends_after = true;
         e
     };
@@ -719,7 +723,7 @@ fn a_folded_library_archived_again() {
     let o = lib_in(&dir, "x.lib", "--fold=identical --precomp=library");
     assert_eq!(o.exit, 0, "{o:?}");
     let mut env = env_in(&dir);
-    env.turbonop_lib_options = Some("--fold=identical --precomp=library --strict".into());
+    env.lib_options = Some(lib_env("--fold=identical --precomp=library --strict"));
     for (out, inputs) in [
         ("y.lib", &["x.lib", "c.obj"][..]),
         ("z.lib", &["y.lib"][..]),
@@ -884,7 +888,7 @@ fn legacy_members(library: &[u8], dir: &Path) -> Vec<String> {
 /// Archives `members` (files in `dir`) unfolded, as `out`.
 fn archive_unfolded(dir: &Path, out: &str, members: &[String]) {
     let mut env = env_in(dir);
-    env.turbonop_lib_options = Some("--fold=none".into());
+    env.lib_options = Some(lib_env("--fold=none"));
     let out_arg = format!("/OUT:{out}");
     let args: Vec<&str> = ["/nologo", "/Brepro", out_arg.as_str()]
         .into_iter()
@@ -936,7 +940,7 @@ fn a_library_folded_in_the_old_form_folds_again() {
     use turbonop_verify::coff::library;
     let dir = loose_dir("old-form");
     let mut env = env_in(&dir);
-    env.turbonop_lib_options = Some("--fold=identical --precomp=library --strict".into());
+    env.lib_options = Some(lib_env("--fold=identical --precomp=library --strict"));
     let o = run(
         Flavor::Lib,
         &w(&["/nologo", "/Brepro", "/OUT:x.lib", "a.obj", "b.obj"]),
@@ -950,7 +954,7 @@ fn a_library_folded_in_the_old_form_folds_again() {
     archive_unfolded(&old, "old.lib", &names);
     std::fs::copy(dir.join("c.obj"), old.join("more.obj")).unwrap();
     let mut env = env_in(&old);
-    env.turbonop_lib_options = Some("--fold=identical --precomp=library --strict".into());
+    env.lib_options = Some(lib_env("--fold=identical --precomp=library --strict"));
     for (out, inputs) in [
         ("alone.lib", &["old.lib"][..]),
         ("more.lib", &["old.lib", "more.obj"][..]),
@@ -1031,7 +1035,7 @@ fn one_library_alone_is_copied() {
     assert_ne!(std::fs::read(dir.join("z.lib")).unwrap(), original);
     // Folding: folded, not copied.
     let mut env = env_in(&dir);
-    env.turbonop_lib_options = Some("--fold=identical".into());
+    env.lib_options = Some(lib_env("--fold=identical"));
     let o = run(
         Flavor::Lib,
         &w(&["/nologo", "/Brepro", "/OUT:f.lib", "in.lib"]),
@@ -1060,7 +1064,7 @@ fn fold_strictly(name: &str, objects: &[&str]) -> Vec<String> {
         args.push(file);
     }
     let mut env = env_in(&dir);
-    env.turbonop_lib_options = Some("--fold=identical --precomp=library --strict".into());
+    env.lib_options = Some(lib_env("--fold=identical --precomp=library --strict"));
     let o = run(Flavor::Lib, &args, &env);
     assert_eq!(o.exit, 0, "{name}: {o:?}");
     assert!(!o.stdout.contains("warning"), "{name}: {o:?}");
@@ -1165,7 +1169,7 @@ fn arm64x_libraries_archived_again_are_lib_exes() {
     }
     // Alone, with folding on: lib.exe's copy, the EC half kept.
     let mut env = env_in(&dir);
-    env.turbonop_lib_options = Some("--fold=identical --precomp=library --strict".into());
+    env.lib_options = Some(lib_env("--fold=identical --precomp=library --strict"));
     let o = run(
         Flavor::Lib,
         &w(&["/nologo", "/out:alone.lib", "x.lib"]),
@@ -1225,7 +1229,7 @@ fn a_lone_arm64x_library_folded_keeps_its_ec_symbols() {
     };
     assert!(ec("x.lib"));
     let mut env = env_in(&dir);
-    env.turbonop_lib_options = Some("--fold=identical --precomp=library --strict".into());
+    env.lib_options = Some(lib_env("--fold=identical --precomp=library --strict"));
     let o = run(Flavor::Lib, &w(&["/nologo", "/out:f.lib", "x.lib"]), &env);
     assert_eq!(o.exit, 0, "{o:?}");
     let folded = std::fs::read(dir.join("f.lib")).unwrap();
@@ -1241,7 +1245,7 @@ fn a_lone_arm64x_library_folded_keeps_its_ec_symbols() {
 /// The size guard: a fold that would make the library no smaller writes
 /// the unfolded library instead, lib.exe's bytes (with `/Brepro`), with
 /// nothing printed (but under `stats`), as a success even under `strict`;
-/// `size-guard=off` (on the command line or in `TURBOLIB_OPTIONS`) writes
+/// `size-guard=off` (on the command line or in `_LIB_`) writes
 /// the folded library anyway; and a fold that makes the library smaller
 /// is written as ever.
 #[test]
@@ -1265,7 +1269,7 @@ fn the_size_guard_writes_the_unfolded_library_when_folding_would_grow_it() {
         args.push(out_arg.as_str());
         args.extend_from_slice(inputs);
         let mut e = env_in(&dir);
-        e.turbonop_lib_options = Some(format!("--min-saving=0 {}", env.unwrap_or("")));
+        e.lib_options = Some(lib_env(format!("--min-saving=0 {}", env.unwrap_or(""))));
         let o = super::run(Flavor::Lib, &w(&args), &e);
         let data = std::fs::read(dir.join(out)).unwrap_or_default();
         let synthesized = turbonop_archive::Archive::parse(&data).map_or(0, |a| {
@@ -1324,13 +1328,15 @@ fn the_size_guard_writes_the_unfolded_library_when_folding_would_grow_it() {
             None,
         ),
         (&fold[..], Some("--size-guard=off")),
+        // (`_LIB_` is read after the command line, as lib.exe reads it: its
+        // options win.)
         (
             &[
                 "/TURBONOP:fold=identical",
-                "/TURBONOP:SIZE-GUARD=OFF",
+                "/TURBONOP:SIZE-GUARD=ON",
                 "/TURBONOP:stats",
             ][..],
-            Some("--size-guard=on"),
+            Some("--size-guard=off"),
         ),
     ] {
         let (o, data, n) = lib("forced.lib", &grows, more, env);
@@ -1346,12 +1352,12 @@ fn the_size_guard_writes_the_unfolded_library_when_folding_would_grow_it() {
             assert!(o.stdout.contains("; size guard off)"), "{o:?}");
         }
     }
-    // The command line's `on` over the environment's `off`.
+    // `_LIB_`'s `on` over the command line's `off`.
     let (_, data, _) = lib(
         "on.lib",
         &grows,
-        &["/TURBONOP:fold=identical", "/TURBONOP:size-guard=on"],
-        Some("--size-guard=off"),
+        &["/TURBONOP:fold=identical", "/TURBONOP:size-guard=off"],
+        Some("--size-guard=on"),
     );
     assert!(data == unfolded);
 
@@ -1378,7 +1384,7 @@ fn the_size_guard_writes_the_unfolded_library_when_folding_would_grow_it() {
 
 /// `pch=<path>`: PCH objects outside the library, here an archive of them
 /// at a path with a colon, a comma, and spaces, given on the command line,
-/// in a response file, in `TURBOLIB_OPTIONS`, and relative to the current
+/// in a response file, in `_LIB_`, and relative to the current
 /// directory: the same library each time, smaller than without, and
 /// without the PCH objects in it. One that can't be read is a warning (an
 /// error under `strict`), and the library is what it is without it.
@@ -1428,7 +1434,7 @@ fn pch_objects_outside_the_library() {
     std::fs::write(dir.join("args.rsp"), format!("\"/TURBONOP:pch={pch}\"\r\n")).unwrap();
     assert_eq!(lib(Flavor::Lib, "rsp.lib", &w(&["@args.rsp"]), &env), given);
     let mut from_env = env_in(&dir);
-    from_env.turbonop_lib_options = Some(format!("--pch=\"{pch}\""));
+    from_env.lib_options = Some(lib_env(format!("--pch=\"{pch}\"")));
     assert_eq!(lib(Flavor::Lib, "env.lib", &[], &from_env), given);
     assert_eq!(
         lib(
@@ -1531,7 +1537,9 @@ fn declared_sections_on_real_objects() {
         .unwrap();
         let fold = |options: &str| {
             let env = Env {
-                turbonop_lib_options: Some(format!("--fold=identical --strict --stats {options}")),
+                lib_options: Some(lib_env(format!(
+                    "--fold=identical --strict --stats {options}"
+                ))),
                 ..env_in(&dir)
             };
             let o = run(
@@ -1631,7 +1639,9 @@ fn preserve_folds_a_definer_with_initializers_and_keeps_the_index() {
     assert_eq!(original[&b"?get@?$Box@H@@SAHH@Z"[..]], "a_init.obj");
     let fold = |pull: &str| {
         let env = Env {
-            turbonop_lib_options: Some(format!("--fold=identical --strict --stats --pull={pull}")),
+            lib_options: Some(lib_env(format!(
+                "--fold=identical --strict --stats --pull={pull}"
+            ))),
             ..env_in(&dir)
         };
         let o = run(
@@ -1691,7 +1701,7 @@ fn folding_keeps_the_entries_of_aliases_in_several_members() {
     let alias = &b"??_E?$Box@H@@UEAAPEAXI@Z"[..];
     assert_eq!(before[alias], "d.obj", "the last of f, e, d");
     let env = Env {
-        turbonop_lib_options: Some("--fold=identical --strict --stats".into()),
+        lib_options: Some(lib_env("--fold=identical --strict --stats")),
         ..env_in(&dir)
     };
     let o = run(

@@ -1447,20 +1447,6 @@ pub fn fold(inputs: &[Input<'_>], options: &Options<'_>) -> (Vec<Output>, Report
             }
         }
     }
-    if std::env::var_os("TURBOLIB_MACHO_WHY").is_some() {
-        // (A diagnostic: each copy that stays, and why.)
-        for (m, p) in parsed.iter().enumerate() {
-            for (k, u) in p.units.iter().enumerate() {
-                if let Some(w) = why[m][k] {
-                    eprintln!(
-                        "{}: {}: {w}",
-                        String::from_utf8_lossy(inputs[m].name),
-                        String::from_utf8_lossy(&u.names[0])
-                    );
-                }
-            }
-        }
-    }
     for w in why.iter().flatten().flatten() {
         *report.kept.entry(w).or_default() += 1;
     }

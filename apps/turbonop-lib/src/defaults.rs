@@ -55,11 +55,29 @@ fn entries() -> Vec<Entry> {
     out
 }
 
-/// Runs `args` as turbonop-lib's personality for `tool` in `dir`, with
-/// `TURBOLIB_OPTIONS` as given (`None`: unset): the exit code, and what
-/// it printed.
-fn run(tool: &str, args: &[String], dir: &Path, options: Option<&str>) -> (i32, String) {
-    let options = options.map(String::from);
+/// `args` with turbonop-lib's options (`--name[=value]` words) put first,
+/// as `tool`'s personality spells them: `/TURBONOP:name[=value]` for `lib`
+/// and `llvm-lib`, `--name[=value]` for the others.
+fn with_options(tool: &str, args: &[String], options: Option<&str>) -> Vec<String> {
+    let lib = matches!(tool, "lib" | "llvm-lib");
+    options
+        .unwrap_or("")
+        .split_whitespace()
+        .map(|w| {
+            let o = w.strip_prefix("--").unwrap_or(w);
+            if lib {
+                format!("/TURBONOP:{o}")
+            } else {
+                format!("--{o}")
+            }
+        })
+        .chain(args.iter().cloned())
+        .collect()
+}
+
+/// Runs `args` as turbonop-lib's personality for `tool` in `dir`: the exit
+/// code, and what it printed.
+fn run(tool: &str, args: &[String], dir: &Path) -> (i32, String) {
     match tool {
         "lib" | "llvm-lib" => {
             let flavor = if tool == "lib" {
@@ -69,7 +87,6 @@ fn run(tool: &str, args: &[String], dir: &Path, options: Option<&str>) -> (i32, 
             };
             let env = crate::msvc::Env {
                 cwd: dir.to_path_buf(),
-                turbonop_lib_options: options,
                 ..Default::default()
             };
             let o = crate::msvc::run(flavor, args, &env);
@@ -78,7 +95,6 @@ fn run(tool: &str, args: &[String], dir: &Path, options: Option<&str>) -> (i32, 
         _ => {
             let env = crate::unix::Env {
                 cwd: dir.to_path_buf(),
-                turbonop_lib_options: options,
                 ..Default::default()
             };
             let o = if tool == "llvm-libtool-darwin" {
@@ -113,7 +129,7 @@ fn make(e: &Entry, tag: &str, options: Option<&str>) -> Vec<u8> {
         }
     }
     for c in &e.commands {
-        let (exit, printed) = run(&c[0], &c[1..], &dir, options);
+        let (exit, printed) = run(&c[0], &with_options(&c[0], &c[1..], options), &dir);
         assert_eq!(
             exit,
             0,
@@ -164,10 +180,6 @@ fn check(prefix: &str) {
         let ours = make(e, "none", None);
         if ours != golden {
             failures.push(format!("{}: {}", e.archive, difference(&ours, &golden)));
-        }
-        // An empty TURBOLIB_OPTIONS is no options too.
-        if make(e, "empty", Some("")) != golden {
-            failures.push(format!("{}: with TURBOLIB_OPTIONS empty", e.archive));
         }
     }
     assert!(n > 0, "no {prefix} archives in archives.txt");

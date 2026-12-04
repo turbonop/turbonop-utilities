@@ -140,7 +140,6 @@ fn the_fixtures() {
         let env = Env {
             lib_options: None,
             lib_path: None,
-            turbonop_lib_options: None,
             cwd: dir.clone(),
             ends_after: false,
         };

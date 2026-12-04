@@ -1,8 +1,8 @@
 //! turbonop-lib's own options, which every personality takes in its own
-//! spelling: `/TURBONOP:<option>` for `lib`, `--<option>` elsewhere, and in
-//! the `TURBOLIB_OPTIONS` environment variable (`--<option>` words, read
-//! before the command line's, so the command line wins), for build systems
-//! that can't add arguments.
+//! spelling: `/TURBONOP:<option>` for `lib` (on the command line, in a
+//! response file, or in `_LIB_`, as `lib.exe` reads its options), and
+//! `--<option>` elsewhere. turbonop-lib reads no environment variables of
+//! its own.
 //!
 //! An option is `name` or `name=value`, in any case:
 //!
@@ -32,8 +32,7 @@
 //! them, passes that library (or each object). The path is the rest of the
 //! option, as it is: it may hold colons (`C:\...`), commas, and `=`; with
 //! spaces, quote it as the personality's command line or response file
-//! quotes an argument (`"/TURBONOP:pch=C:\My PCHs\pch.lib"`, or in
-//! `TURBOLIB_OPTIONS`, `--pch="C:\My PCHs\pch.lib"`). A relative path is
+//! quotes an argument (`"/TURBONOP:pch=C:\My PCHs\pch.lib"`). A relative path is
 //! from the current directory. Each PCH object found is used only if it
 //! saves `min-saving` bytes, net (`turbonop_fold::coff::rewrite::external`);
 //! none is ever written to the library. A path that can't be opened is a
@@ -41,7 +40,7 @@
 //! ELF and Mach-O take it, and ignore it (it is CodeView's, as `precomp`
 //! is). A build system that tracks inputs by the archiver's arguments
 //! (Buck2) sees the file only if it is there, on the command line or in
-//! a response file made from them, not in `TURBOLIB_OPTIONS`.
+//! a response file made from them, not in `_LIB_`.
 //! | `sections` | `<pattern>:<kind>[,<pattern>:<kind>...]`: what sections turbonop-lib has no rule for hold (`data`, `initializers`; a pattern is a name, or its start and `*`), so that their members fold; given again, adds to the list; `none` empties it (see `turbonop_fold::sections`) |
 //!
 //! Every option's name and value are read in any case but `sections`'
@@ -75,13 +74,13 @@
 //!
 //! with the safe defaults of everything else (`pull=preserve`,
 //! `locals=keep`, `min-saving=4096`, `size-guard=on`, `verify=full`).
-//! An option that is named wins over what `compact` implies, wherever each
-//! is given (`TURBOLIB_OPTIONS` or the command line) and in whatever order:
+//! An option that is named wins over what `compact` implies, in whatever
+//! order:
 //! `compact` only fills in what no option names. So `compact precomp=none`
 //! folds without shared types, and `compact fold=none` turns compaction off
 //! (nothing folds, and `compact` implies no `precomp` either; a named
 //! `precomp` still applies). Among named options the usual rule holds: the
-//! last one wins, and the command line's come after `TURBOLIB_OPTIONS`'s.
+//! last one wins.
 
 /// The size guard's default for Mach-O archives (see
 /// [`Settings::size_guard`]).
@@ -355,29 +354,6 @@ impl Settings {
         Ok(())
     }
 
-    /// Applies `TURBOLIB_OPTIONS`'s words: `--name[=value]`, and `-j N` or
-    /// `-jN`. Words are separated by white space, but within double quotes
-    /// (which are removed), so that a value can hold spaces:
-    /// `--pch="C:\My PCHs\pch.lib"`. A backslash is a backslash.
-    pub fn apply_env(&mut self, text: &str) -> Result<(), String> {
-        let words = env_words(text)?;
-        let mut words = words.iter().map(String::as_str);
-        while let Some(w) = words.next() {
-            if w == "-j" {
-                let n = words.next().ok_or("-j needs a number")?;
-                self.apply(&format!("threads={n}"))?;
-            } else if let Some(n) = w.strip_prefix("-j") {
-                self.apply(&format!("threads={n}"))?;
-            } else if let Some(o) = w.strip_prefix("--") {
-                self.apply(o)?;
-            } else {
-                return Err(format!("{w}: options start with --"));
-            }
-        }
-        Ok(())
-    }
-
-    /// The declared sections, as folding and the self-check take them.
     pub fn sections(&self) -> turbonop_fold::Sections<'_> {
         turbonop_fold::Sections::new(&self.sections)
     }
@@ -436,28 +412,6 @@ impl Settings {
         }
         Ok(())
     }
-}
-
-/// `TURBOLIB_OPTIONS`'s words (see [`Settings::apply_env`]).
-fn env_words(text: &str) -> Result<Vec<String>, String> {
-    let mut words = Vec::new();
-    let mut word: Option<String> = None;
-    let mut quoted = false;
-    for c in text.chars() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                word.get_or_insert_with(String::new);
-            }
-            c if c.is_whitespace() && !quoted => words.extend(word.take()),
-            c => word.get_or_insert_with(String::new).push(c),
-        }
-    }
-    if quoted {
-        return Err("a double quote isn't closed".into());
-    }
-    words.extend(word);
-    Ok(words)
 }
 
 /// A path as an option's value: without the double quotes around it, if

@@ -26,6 +26,19 @@ pub(super) struct Side<'d> {
     /// exception data has), sorted: no name's extent runs past the next.
     starts: Vec<u32>,
     is64: bool,
+    /// Whether references through stubs are references to their targets
+    /// ([`Options::equivalent`]).
+    pub(super) through_stubs: bool,
+    /// The TLS template: its RVA and size (a thread-local datum's offset
+    /// in code is from its start).
+    tls: Option<(u32, u32)>,
+    /// Each section contribution's start, by its key (comparing for
+    /// equivalence: see [`biased`]).
+    contrib_starts: turbonop_hash::Map<String, u32>,
+    /// Comparing for equivalence: the names both images have, by where
+    /// each ends (a reference just past an object, `&x + 1`, is to its
+    /// end, whatever follows it in each image).
+    ends: turbonop_hash::Map<u32, Vec<String>>,
 }
 
 impl<'d> Side<'d> {
@@ -65,8 +78,22 @@ impl<'d> Side<'d> {
                     .or_insert(end.0.saturating_sub(begin.0));
             }
         }
+        let tls = pe.tls().and_then(|t| {
+            let start = u32::try_from(t.start_of_raw_data.0.checked_sub(base)?).ok()?;
+            let end = u32::try_from(t.end_of_raw_data.0.checked_sub(base)?).ok()?;
+            Some((start, end.checked_sub(start)?))
+        });
+        let contrib_starts = names
+            .contribution_starts()
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
         Ok(Side {
             data,
+            through_stubs: false,
+            tls,
+            contrib_starts,
+            ends: turbonop_hash::Map::default(),
             is64: opt.is_64(),
             pe,
             all: names.clone(),
@@ -126,6 +153,12 @@ impl<'d> Side<'d> {
             return (rva < headers).then(|| Some((vec![format!("headers+{rva:#x}")], 0)));
         }
         let shared = self.names.all_at(rva);
+        if shared.is_none()
+            && self.through_stubs
+            && let Some(target) = self.stub_target(rva)
+        {
+            return self.named(i64::from(target));
+        }
         let own = self.all.at(rva).map(|(n, _)| n.rva);
         if let (Some((_, off)), Some(start)) = (&shared, own)
             && start != rva - off
@@ -135,16 +168,44 @@ impl<'d> Side<'d> {
         Some(shared.map(|(n, off)| (n.into_iter().map(str::to_owned).collect(), off)))
     }
 
-    /// The bytes at `rva`, `len` of them (as many as the file has).
-    fn bytes(&self, rva: u32, len: u32) -> &'d [u8] {
+    /// Where the stub at `rva` jumps: a `jmp rel32` (x64) that no name
+    /// starts at, to a place in code other than itself; `None` if `rva`
+    /// isn't one.
+    fn stub_target(&self, rva: u32) -> Option<u32> {
+        if !self.is64 || !self.in_code(rva) || self.all.at(rva).is_some_and(|(n, _)| n.rva == rva) {
+            return None;
+        }
+        let b = self.bytes(rva, 5);
+        if b.len() != 5 || b[0] != 0xE9 {
+            return None;
+        }
+        let rel = i32::from_le_bytes([b[1], b[2], b[3], b[4]]);
+        let target = u32::try_from(i64::from(rva) + 5 + i64::from(rel)).ok()?;
+        (target != rva && self.in_code(target)).then_some(target)
+    }
+
+    /// The bytes at `rva`, `len` of them (no further than its section
+    /// reaches): what the file has, and zeros past it, to the section's
+    /// virtual size (its uninitialized part).
+    fn bytes(&self, rva: u32, len: u32) -> std::borrow::Cow<'d, [u8]> {
+        use std::borrow::Cow;
         for s in &self.sections {
-            if rva >= s.0 && rva < s.0.saturating_add(s.3) {
-                let start = (s.2 + (rva - s.0)) as usize;
-                let avail = (s.3 - (rva - s.0)).min(len) as usize;
-                return self.data.get(start..start + avail).unwrap_or(&[]);
+            let span = s.1.max(s.3);
+            if rva >= s.0 && rva < s.0.saturating_add(span) {
+                let at = rva - s.0;
+                let len = len.min(span - at) as usize;
+                let raw = (s.3.saturating_sub(at) as usize).min(len);
+                let start = (s.2 + at) as usize;
+                let have = self.data.get(start..start + raw).unwrap_or(&[]);
+                if have.len() == len {
+                    return Cow::Borrowed(have);
+                }
+                let mut v = have.to_vec();
+                v.resize(len, 0);
+                return Cow::Owned(v);
             }
         }
-        &[]
+        Cow::Borrowed(&[])
     }
 
     fn u16_at(&self, off: usize) -> Option<u16> {
@@ -184,8 +245,71 @@ impl<'d> Side<'d> {
             .checked_sub(self.base)
             .and_then(|r| u32::try_from(r).ok())
         {
-            Some(rva) => self.names.describe(rva),
+            Some(rva) => self.describe(rva),
             None => format!("{va:#x}"),
+        }
+    }
+
+    /// Comparing for equivalence, whether `x` here (named `nx`: see
+    /// [`Side::named`]) and `y` in `other` (named `ny`), which the names
+    /// both have don't settle, are the same place by how each link laid
+    /// out its inputs: as far into the same section contribution (an
+    /// object's unnamed table or string), or just past the same name
+    /// (`&x + 1`), unless both start a name there too (that, the names
+    /// decide: a full link has nothing between `__xd_a` and `__xd_z`, so
+    /// `&__xd_a + 1` is where `__xd_z` starts; an incremental link's slack
+    /// is between them).
+    pub(super) fn same_by_layout(
+        &self,
+        x: u64,
+        nx: &Option<Option<(Vec<String>, u32)>>,
+        other: &Side<'_>,
+        y: u64,
+        ny: &Option<Option<(Vec<String>, u32)>>,
+    ) -> bool {
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            return false;
+        };
+        // (Contributions alike in a module's, which can't be told apart,
+        // aren't the same place: see `symbols::contribution_ids`.)
+        if let (Some(cx), Some(cy)) = (self.all.contribution(x), other.all.contribution(y))
+            && cx == cy
+            && !cx.0.ends_with('~')
+        {
+            return true;
+        }
+        let starts = |n: &Option<Option<(Vec<String>, u32)>>| matches!(n, Some(Some((_, 0))));
+        !(starts(nx) && starts(ny))
+            && match (self.ends.get(&x), other.ends.get(&y)) {
+                (Some(ex), Some(ey)) => ex.iter().any(|n| ey.contains(n)),
+                _ => false,
+            }
+    }
+
+    /// Comparing for equivalence, the RVA of offset `v` in the TLS
+    /// template (where a thread-local's offset, in code, names it); `None`
+    /// past the template or otherwise.
+    pub(super) fn tls_place(&self, v: u64) -> Option<u64> {
+        let (start, size) = self.tls.filter(|_| self.through_stubs)?;
+        (v < u64::from(size)).then(|| u64::from(start) + v)
+    }
+
+    /// What is at `rva`, by the names both images have (through a stub,
+    /// comparing for equivalence: an incremental link's entry point and
+    /// callbacks are its stubs').
+    pub(super) fn describe(&self, rva: u32) -> String {
+        if !self.through_stubs || self.names.all_at(rva).is_some() {
+            return self.names.describe(rva);
+        }
+        // (Comparing for equivalence: through a stub; else, outside every
+        // name, by the section contribution that holds it, alike in two
+        // links of the same inputs however far each moved it.)
+        if let Some(t) = self.stub_target(rva) {
+            return self.names.describe(t);
+        }
+        match self.all.contribution(rva) {
+            Some((key, off)) => format!("[{key}]+{off:#x}"),
+            None => self.names.describe(rva),
         }
     }
 }
@@ -326,7 +450,7 @@ fn attribute(s: &Side<'_>, off: usize) -> String {
     }
     match s.rva_of_offset(off) {
         Some((i, rva)) => {
-            let mut what = format!("{} {}", s.sections[i].4, s.names.describe(rva));
+            let mut what = format!("{} {}", s.sections[i].4, s.describe(rva));
             for (d, name) in DIRECTORIES.iter().enumerate() {
                 let (start, size) = s.directory(d);
                 if d != 4 && size > 0 && rva >= start && rva < start.saturating_add(size) {
@@ -410,12 +534,30 @@ fn bytes(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     p
 }
 
+/// Header fields that only say how an image is laid out (and when it was
+/// linked): not compared for equivalence.
+const LAYOUT_FIELDS: &[&str] = &[
+    "NumberOfSections",
+    "TimeDateStamp",
+    "PointerToSymbolTable",
+    "NumberOfSymbols",
+    "SizeOfCode",
+    "SizeOfInitializedData",
+    "SizeOfUninitializedData",
+    "BaseOfCode",
+    "BaseOfData",
+    "SizeOfImage",
+    "SizeOfHeaders",
+    "CheckSum",
+];
+
 fn headers(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("headers", "Headers", o.rows);
     let (fa, fb) = (a.optional - 20, b.optional - 20);
+    let layout = |name: &str| o.equivalent && LAYOUT_FIELDS.contains(&name);
     for &(name, off, w) in FILE_HEADER {
         let (x, y) = (a.value(fa + off, w), b.value(fb + off, w));
-        if x != y {
+        if x != y && !layout(name) {
             p.add(format!(
                 "file header {name}: {:#x} | {:#x}",
                 x.unwrap_or(0),
@@ -437,12 +579,20 @@ fn headers(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             continue;
         }
         let (x, y) = (a.value(a.optional + off, w), b.value(b.optional + off, w));
-        if x != y {
+        if x != y && !layout(name) {
             let (x, y) = (x.unwrap_or(0), y.unwrap_or(0));
+            // (Comparing for equivalence, the entry point is what it is.)
+            if o.equivalent
+                && name == "AddressOfEntryPoint"
+                && a.describe(u32::try_from(x).unwrap_or(0))
+                    == b.describe(u32::try_from(y).unwrap_or(0))
+            {
+                continue;
+            }
             let extra = if name == "AddressOfEntryPoint" {
                 let (dx, dy) = (
-                    a.names.describe(u32::try_from(x).unwrap_or(0)),
-                    b.names.describe(u32::try_from(y).unwrap_or(0)),
+                    a.describe(u32::try_from(x).unwrap_or(0)),
+                    b.describe(u32::try_from(y).unwrap_or(0)),
                 );
                 if dx == dy {
                     format!(" (both {dx})")
@@ -460,8 +610,9 @@ fn headers(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         &a.data[..fa.min(a.data.len())],
         &b.data[..fb.min(b.data.len())],
     );
+    // (Comparing for equivalence, a note: the Rich header isn't compared.)
     if sa != sb {
-        p.add(format!(
+        let line = format!(
             "DOS header and stub (with the Rich header): {} | {} bytes, {}",
             sa.len(),
             sb.len(),
@@ -470,7 +621,12 @@ fn headers(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             } else {
                 "sizes differ"
             }
-        ));
+        );
+        if o.equivalent {
+            p.note(line);
+        } else {
+            p.add(line);
+        }
     }
     p
 }
@@ -550,7 +706,7 @@ fn directories(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         if x != y {
             // (An RVA that names the same thing in both differs only by
             // layout.)
-            let (dx, dy) = (a.names.describe(x.0), b.names.describe(y.0));
+            let (dx, dy) = (a.describe(x.0), b.describe(y.0));
             let same = if x.0 != 0 && dx == dy && !dx.starts_with("0x") {
                 format!(" (both {dx})")
             } else {
@@ -607,8 +763,15 @@ fn imports(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         let (da, db) = (read(a, delay), read(b, delay));
         let what = if delay { "delay-load " } else { "" };
         let order = |d: &[Dll]| d.iter().map(|x| x.0.clone()).collect::<Vec<_>>().join(", ");
+        // (Comparing for equivalence, a note: the order is the link's
+        // layout, and a DLL only one has is said below.)
         if order(&da) != order(&db) {
-            p.add(format!("{what}DLLs: {} | {}", order(&da), order(&db)));
+            let line = format!("{what}DLLs: {} | {}", order(&da), order(&db));
+            if o.equivalent {
+                p.note(line);
+            } else {
+                p.add(line);
+            }
         }
         for x in &da {
             let Some(y) = db.iter().find(|y| y.0.eq_ignore_ascii_case(&x.0)) else {
@@ -624,11 +787,15 @@ fn imports(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                 for f in sb.difference(&sa) {
                     p.add(format!("{what}{}: {f} only in b", x.0));
                 }
+                // (Comparing for equivalence, a note: each function's
+                // address is by its name, wherever its slot.)
                 if sa == sb {
-                    p.add(format!(
-                        "{what}{}: the same functions in another order",
-                        x.0
-                    ));
+                    let line = format!("{what}{}: the same functions in another order", x.0);
+                    if o.equivalent {
+                        p.note(line);
+                    } else {
+                        p.add(line);
+                    }
                 }
             }
             let (ta, tb) = (x.2, y.2);
@@ -664,7 +831,7 @@ fn exports(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             .iter()
             .map(|x| {
                 let target = match x.target {
-                    turbonop_pe_image::exports::ExportTarget::Rva(r) => s.names.describe(r.0),
+                    turbonop_pe_image::exports::ExportTarget::Rva(r) => s.describe(r.0),
                     turbonop_pe_image::exports::ExportTarget::Forwarder(f) => {
                         format!("-> {}", String::from_utf8_lossy(f))
                     }
@@ -692,7 +859,10 @@ fn exports(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         (Some(_), None) => p.add("only a exports"),
         (None, Some(_)) => p.add("only b exports"),
         (Some(x), Some(y)) => {
-            p.field("DLL name", &x.0, &y.0);
+            // (The output's own name: not compared for equivalence.)
+            if !o.equivalent {
+                p.field("DLL name", &x.0, &y.0);
+            }
             p.field("ordinal base", x.1, y.1);
             if x.2.len() != y.2.len() {
                 p.add(format!("count: {} | {}", x.2.len(), y.2.len()));
@@ -742,7 +912,7 @@ fn relocations(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let by_name = |s: &Side<'_>, r: &[(u32, u8)]| -> std::collections::BTreeMap<String, usize> {
         let mut m = std::collections::BTreeMap::new();
         for &(rva, kind) in r {
-            *m.entry(format!("{} (type {kind})", s.names.describe(rva)))
+            *m.entry(format!("{} (type {kind})", s.describe(rva)))
                 .or_insert(0) += 1;
         }
         m
@@ -775,15 +945,11 @@ fn exceptions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                 turbonop_pe_image::exception::RuntimeFunction::X64 { begin, end, unwind } => {
                     let info =
                         s.pe.x64_unwind_info(unwind)
-                            .map_or(&[][..], |u| s.bytes(unwind.0, u.size()));
-                    (
-                        s.names.describe(begin.0),
-                        end.0.saturating_sub(begin.0),
-                        info.to_vec(),
-                    )
+                            .map_or_else(Vec::new, |u| s.bytes(unwind.0, u.size()).into_owned());
+                    (s.describe(begin.0), end.0.saturating_sub(begin.0), info)
                 }
                 turbonop_pe_image::exception::RuntimeFunction::Arm { begin, unwind } => (
-                    s.names.describe(begin.0),
+                    s.describe(begin.0),
                     0,
                     if unwind & 3 != 0 {
                         unwind.to_le_bytes().to_vec()
@@ -1025,7 +1191,7 @@ fn load_config(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                    t: &turbonop_pe_image::GuardTable<'_>|
          -> std::collections::BTreeSet<String> {
             t.iter()
-                .map(|e| format!("{} [{:#x}]", s.names.describe(e.rva.0), e.flags))
+                .map(|e| format!("{} [{:#x}]", s.describe(e.rva.0), e.flags))
                 .collect()
         };
         let (sx, sy) = (set(a, &x), set(b, &y));
@@ -1070,7 +1236,11 @@ fn tls(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             let size = |t: &turbonop_pe_image::tls::TlsDirectory| {
                 t.end_of_raw_data.0.saturating_sub(t.start_of_raw_data.0)
             };
-            p.field("template size", size(&x), size(&y));
+            // (Comparing for equivalence, the template's layout isn't: its
+            // data are compared by name.)
+            if !o.equivalent {
+                p.field("template size", size(&x), size(&y));
+            }
             let cb = |s: &Side<'_>| {
                 s.pe.tls_callbacks()
                     .map(|v| s.describe_va(v.0))
@@ -1179,7 +1349,13 @@ fn debug(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         }
         let k = kind_name(x.kind());
         let (hx, hy) = (x.header, y.header);
-        if hx.time_date_stamp.get() != hy.time_date_stamp.get() {
+        // (Comparing for equivalence, when each was linked, and the
+        // CodeView record's PDB (its path, GUID, and age: the PDBs are
+        // compared on their own), aren't compared.)
+        if o.equivalent && x.codeview().is_some() && y.codeview().is_some() {
+            continue;
+        }
+        if hx.time_date_stamp.get() != hy.time_date_stamp.get() && !o.equivalent {
             p.add(format!(
                 "{k}: time stamp {:#x} | {:#x}",
                 hx.time_date_stamp.get(),
@@ -1363,6 +1539,94 @@ pub(super) enum Same {
 /// differ only in their references: each differing range explained by a
 /// 32-bit relative displacement (x64's RIP-relative operands and calls)
 /// or a pointer-sized address, whose targets in each image have one name.
+/// Whether `x` in `a` and `y` in `b` (32-bit fields) are a biased table
+/// base: a switch over values from N addresses its table as `table -
+/// N*scale`, which names no object; the table lies a little past it. So: a
+/// section contribution starting within 64 KiB past `x` that moved, from
+/// `a` to `b`, exactly as far as `y` is from `x`.
+fn biased(a: &Side<'_>, x: u32, b: &Side<'_>, y: u32) -> bool {
+    const REACH: u32 = 64 << 10;
+    let moved = i64::from(y) - i64::from(x);
+    a.all
+        .contributions_after(x, REACH)
+        .take(256)
+        .any(|(start, key)| {
+            b.contrib_starts
+                .get(key)
+                .is_some_and(|&there| i64::from(there) - i64::from(start) == moved)
+        })
+}
+
+/// What the field covering offset `i` of the copies refers to in each
+/// image, described (comparing for equivalence, to say why a difference
+/// isn't explained): the first field read that lands in both.
+fn refers_to(
+    a: &Side<'_>,
+    ra: u32,
+    x: &[u8],
+    b: &Side<'_>,
+    rb: u32,
+    y: &[u8],
+    i: usize,
+) -> Option<String> {
+    let x64 = a.pe.machine() == Machine::AMD64;
+    let ptr = if a.is64 { 8 } else { 4 };
+    // (The least ambiguous reading first: any four bytes, read as a rel32,
+    // land somewhere.)
+    let kinds: &[(usize, u8)] = if x64 {
+        &[(8, 1), (4, 3), (4, 2), (4, 0)]
+    } else {
+        &[(ptr, 1), (4, 3), (4, 2)]
+    };
+    // (From a field covering `i` to one in the instruction starting there.)
+    for &(w, how) in kinds {
+        for start in i.saturating_sub(w - 1)..=i + 11 {
+            let end = start + w;
+            if end > x.len() || x[start..end] == y[start..end] {
+                continue;
+            }
+            let read = |s: &Side<'_>, base: u32, bytes: &[u8]| -> Option<(u32, &'static str)> {
+                let v = &bytes[start..end];
+                let value = if w == 8 {
+                    u64::from_le_bytes(v.try_into().ok()?)
+                } else {
+                    u64::from(u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+                };
+                let rva = match how {
+                    0 => {
+                        let d = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+                        i64::from(base) + end as i64 + i64::from(d)
+                    }
+                    1 => i64::try_from(value.checked_sub(s.base)?).ok()?,
+                    2 => i64::try_from(value).ok()?,
+                    _ => {
+                        let (t, size) = s.tls?;
+                        let v = u32::try_from(value).ok().filter(|&v| v < size)?;
+                        i64::from(t + v)
+                    }
+                };
+                s.named(rva)?;
+                let what = ["rel32", "address", "RVA", "TLS offset"][usize::from(how)];
+                Some((u32::try_from(rva).ok()?, what))
+            };
+            if let (Some((px, what)), Some((py, _))) = (read(a, ra, x), read(b, rb, y))
+                && (px, py) != (0, 0)
+            {
+                return Some(format!(
+                    "{what} at +{start:#x} to {} | {}",
+                    a.describe(px),
+                    b.describe(py)
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// A field's target: its RVA, and what holds it there (see
+/// [`Side::named`]).
+type Target = (i64, Option<(Vec<String>, u32)>);
+
 fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u8]) -> Same {
     if x == y {
         return Same::Identical;
@@ -1398,15 +1662,16 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
         // Try a field covering `i`: a rel32 (x64), then an absolute
         // pointer; each starting up to its width before `i`.
         let mut explained = None;
-        // (width, how it's read: 0 relative, 1 an address, 2 an RVA)
+        // (width, how it's read: 0 relative, 1 an address, 2 an RVA, 3 an
+        // offset in the TLS template)
         // (A 64-bit image's pointers are 8 bytes, ARM64's too; only x64's
         // code has 32-bit relative displacements.)
         let fields: &[(usize, u8)] = if x64 {
-            &[(4, 0), (8, 1), (4, 2), (8, 2)]
+            &[(4, 0), (8, 1), (4, 2), (8, 2), (4, 3)]
         } else if a.is64 {
-            &[(8, 1), (4, 2), (8, 2)]
+            &[(8, 1), (4, 2), (8, 2), (4, 3)]
         } else {
-            &[(4, 1), (4, 2)]
+            &[(4, 1), (4, 2), (4, 3)]
         };
         'try_fields: for &(w, how) in fields {
             for start in i.saturating_sub(w - 1)..=i {
@@ -1414,10 +1679,7 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                 if end > x.len() {
                     continue;
                 }
-                let target = |s: &'_ Side<'_>,
-                              base: u32,
-                              bytes: &[u8]|
-                 -> Option<Option<(Vec<String>, u32)>> {
+                let target = |s: &'_ Side<'_>, base: u32, bytes: &[u8]| -> Option<Target> {
                     let v = &bytes[start..end];
                     let value = if w == 8 {
                         u64::from_le_bytes(v.try_into().ok()?)
@@ -1435,11 +1697,60 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                         1 if w == ptr => i64::try_from(value.checked_sub(s.base)?).ok()?,
                         // An RVA (an import's hint/name entry, a table's).
                         2 => i64::try_from(value).ok()?,
+                        // An offset in the TLS template (a thread-local
+                        // datum's, in code): only comparing for
+                        // equivalence, where templates are laid out apart.
+                        3 if s.through_stubs => {
+                            let (start, size) = s.tls?;
+                            let v = u32::try_from(value).ok().filter(|&v| v < size)?;
+                            i64::from(start + v)
+                        }
                         _ => return None,
                     };
-                    s.named(rva)
+                    Some((rva, s.named(rva)?))
                 };
-                match (target(a, ra, x), target(b, rb, y)) {
+                let (tx, ty) = (target(a, ra, x), target(b, rb, y));
+                // (Comparing for equivalence: a place as far from each copy
+                // as from the other, unnamed in both or named alike (a
+                // table the function's own code reaches, perhaps in what
+                // follows another's code), is the same place.)
+                if a.through_stubs
+                    && let (Some((px, nx)), Some((py, ny))) = (&tx, &ty)
+                    && px - i64::from(ra) == py - i64::from(rb)
+                    && match (nx, ny) {
+                        (None, None) => true,
+                        (Some(x), Some(y)) => x.0.iter().any(|n| y.0.contains(n)),
+                        _ => false,
+                    }
+                {
+                    explained = Some(end);
+                    break 'try_fields;
+                }
+                // (... or the same place by the layout's rules: see
+                // `Side::same_by_layout`.)
+                if a.through_stubs
+                    && let (Some((px, nx)), Some((py, ny))) = (&tx, &ty)
+                    && let (Ok(px), Ok(py)) = (u64::try_from(*px), u64::try_from(*py))
+                    && a.same_by_layout(px, &Some(nx.clone()), b, py, &Some(ny.clone()))
+                {
+                    explained = Some(end);
+                    break 'try_fields;
+                }
+                // (... or a biased table base: see `biased`.)
+                if a.through_stubs
+                    && w == 4
+                    && how == 2
+                    && let (Ok(vx), Ok(vy)) = (
+                        <[u8; 4]>::try_from(&x[start..end]).map(u32::from_le_bytes),
+                        <[u8; 4]>::try_from(&y[start..end]).map(u32::from_le_bytes),
+                    )
+                    && vx != vy
+                    && biased(a, vx, b, vy)
+                {
+                    explained = Some(end);
+                    break 'try_fields;
+                }
+                match (tx.map(|t| t.1), ty.map(|t| t.1)) {
                     // The same place: an offset into what has a name in both.
                     (Some(Some(tx)), Some(Some(ty)))
                         if tx.1 == ty.1 && tx.0.iter().any(|n| ty.0.contains(n)) =>
@@ -1448,7 +1759,9 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                         break 'try_fields;
                     }
                     // Into each image, but without a name in both.
-                    (Some(tx), Some(ty)) if tx.is_none() || ty.is_none() => {
+                    // (Comparing for equivalence, that explains nothing:
+                    // every place must be told the same.)
+                    (Some(tx), Some(ty)) if !a.through_stubs && (tx.is_none() || ty.is_none()) => {
                         unnamed = true;
                         explained = Some(end);
                         break 'try_fields;
@@ -1558,14 +1871,56 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         let (sa, sb) = (a.extent(ra, sa), b.extent(rb, sb));
         let size = sa.min(sb);
         let (x, y) = (a.bytes(ra, size), b.bytes(rb, size));
+        let (x, y) = (&x[..], &y[..]);
+        // (Comparing for equivalence, a copy longer only by padding, an
+        // extent found from the next name past an incremental link's
+        // slack, is as long as the other.)
+        let padded_longer = o.equivalent && sa != sb && {
+            let (s, r, long, short) = if sa > sb {
+                (a, ra, sa, sb)
+            } else {
+                (b, rb, sb, sa)
+            };
+            s.bytes(r + short, long - short)
+                .iter()
+                .all(|&c| c == 0xCC || c == 0)
+        };
         // (By their instructions where they decode; else by bytes.)
-        let same = if sa != sb && sa != 0 && sb != 0 {
+        let same = if sa != sb && sa != 0 && sb != 0 && !padded_longer {
             Same::Different(0)
         } else if x == y {
             Same::Identical
         } else {
-            super::code::compare(a, ra, x, b, rb, y)
-                .unwrap_or_else(|| compare_copies(a, ra, x, b, rb, y))
+            // (Where the instructions differ, the fields may still explain
+            // it: a switch's table after its code holds the RVAs of the
+            // function's own labels, which don't decode as instructions.)
+            match super::code::compare(a, ra, x, b, rb, y) {
+                // (The instructions explained up to `i`; the fields may
+                // explain the rest (a switch's table after the code), or
+                // the whole. Neither: from the later place, past what one
+                // or the other explained.)
+                Some(Same::Different(i)) => {
+                    // (From a little before, as wide as a field: where
+                    // the instructions stop may be inside a table's
+                    // entry, its start decoded as an instruction.)
+                    let from = i.saturating_sub(7);
+                    let rest = u32::try_from(from)
+                        .ok()
+                        .map(|k| compare_copies(a, ra + k, &x[from..], b, rb + k, &y[from..]));
+                    match rest {
+                        Some(Same::Different(_)) | None => {
+                            match compare_copies(a, ra, x, b, rb, y) {
+                                Same::Different(j) => Same::Different(i.max(j)),
+                                explained => explained,
+                            }
+                        }
+                        Some(Same::Identical) => Same::Moved,
+                        Some(explained) => explained,
+                    }
+                }
+                Some(same) => same,
+                None => compare_copies(a, ra, x, b, rb, y),
+            }
         };
         let bytes_at = |i: usize| {
             (
@@ -1574,7 +1929,13 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             )
         };
         let first = match same {
-            Same::Different(i) => Some((i, bytes_at(i))),
+            Same::Different(i) => Some((
+                i,
+                bytes_at(i),
+                o.equivalent
+                    .then(|| refers_to(a, ra, x, b, rb, y, i))
+                    .flatten(),
+            )),
             _ => None,
         };
         (name, same, sa, sb, ra, rb, first)
@@ -1591,8 +1952,9 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                 different += 1;
                 p.add_with(|| {
                     if sa == sb {
-                        let (at, (x, y)) = first.clone().unwrap_or_default();
-                        format!("{name}: contents differ ({sa:#x} bytes at {ra:#x} | {rb:#x}; from +{at:#x}: {x} | {y})")
+                        let (at, (x, y), refers) = first.clone().unwrap_or_default();
+                        let refers = refers.map_or_else(String::new, |r| format!("; {r}"));
+                        format!("{name}: contents differ ({sa:#x} bytes at {ra:#x} | {rb:#x}; from +{at:#x}: {x} | {y}{refers})")
                     } else {
                         format!("{name}: size {sa:#x} | {sb:#x}")
                     }
@@ -1628,6 +1990,8 @@ pub(crate) fn compare(
 ) -> Result<Report, String> {
     let mut sa = Side::open(a, &o.a, o.debug[0].as_deref(), o.map[0].as_deref(), slice)?;
     let mut sb = Side::open(b, &o.b, o.debug[1].as_deref(), o.map[1].as_deref(), slice)?;
+    sa.through_stubs = o.equivalent;
+    sb.through_stubs = o.equivalent;
     // Addresses are described by the names both have (a map's statics,
     // say, that the other image's names lack, would otherwise split its
     // functions differently).
@@ -1648,6 +2012,17 @@ pub(crate) fn compare(
     };
     sa.names = sa.all.restricted(&both, &spans(&sa));
     sb.names = sb.all.restricted(&both, &spans(&sb));
+    if o.equivalent {
+        for s in [&mut sa, &mut sb] {
+            let mut ends: turbonop_hash::Map<u32, Vec<String>> = turbonop_hash::Map::default();
+            for n in s.names.list.iter().filter(|n| n.size > 0) {
+                ends.entry(n.rva.saturating_add(n.size))
+                    .or_default()
+                    .push(n.name.clone());
+            }
+            s.ends = ends;
+        }
+    }
     for s in [&mut sa, &mut sb] {
         let mut starts: Vec<u32> = s
             .all
@@ -1679,7 +2054,20 @@ pub(crate) fn compare(
         ("functions", functions),
     ];
     o.check_parts(&parts.iter().map(|p| p.0).collect::<Vec<_>>())?;
-    let wanted: Vec<_> = parts.iter().filter(|(k, _)| o.wants(k)).collect();
+    // (Comparing for equivalence, the parts that only say where things are,
+    // the bytes, the section table and the data directories, aren't
+    // compared unless asked for by name: the others compare what they hold.
+    // Nor is the Rich header, which says what built the image (link.exe's
+    // incremental relink leaves its counts as they were).)
+    let layout = |k: &str| {
+        o.equivalent
+            && o.only.is_none()
+            && matches!(k, "bytes" | "sections" | "directories" | "rich")
+    };
+    let wanted: Vec<_> = parts
+        .iter()
+        .filter(|(k, _)| o.wants(k) && !layout(k))
+        .collect();
     let done = turbonop_par::map_balanced(&wanted, 1, |(_, f)| f(&sa, &sb, o));
     // A byte-identical pair is identical in every part.
     Ok(Report {

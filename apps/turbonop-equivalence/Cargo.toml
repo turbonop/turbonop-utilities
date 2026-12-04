@@ -1,0 +1,22 @@
+[package]
+name = "turbonop-equivalence"
+description = "Whether two links of the same inputs are equivalent (an incremental link and a full one), and the fuzzer that proves an incremental linker by it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "turbonop-equivalence"
+path = "src/main.rs"
+
+[dependencies]
+turbonop-binary-diff.workspace = true
+turbonop-global-alloc.workspace = true
+turbonop-macho.workspace = true
+
+[lints]
+workspace = true

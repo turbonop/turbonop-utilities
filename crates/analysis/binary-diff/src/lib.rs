@@ -39,6 +39,11 @@ pub struct Options {
     pub map: [Option<PathBuf>; 2],
     pub rows: usize,
     pub only: Option<Vec<String>>,
+    /// Equivalence, not sameness (two links of the same inputs, laid out
+    /// differently, as an incremental link and a full one): a reference
+    /// to a stub (an unnamed `jmp` to a named place, as an incremental
+    /// link's) is a reference to where it jumps.
+    pub equivalent: bool,
 }
 
 impl Options {
@@ -208,3 +213,6 @@ pub fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<Report
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod equivalence_tests;

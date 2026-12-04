@@ -77,7 +77,7 @@ impl<'data> PdbInfo<'data> {
     /// one's address (RVA) and name. (`keep` sees every public: a test of
     /// its bytes, before anything is demangled.)
     pub fn publics_matching(&self, keep: impl Fn(&[u8]) -> bool + Sync) -> Vec<(u64, &[u8])> {
-        let records: Vec<_> = SymbolIter::new(self.pdb.symbol_records(), 0).collect();
+        let records = self.pdb.live_symbol_records();
         turbonop_par::map_chunks(&records, 8192, |part| {
             part.iter()
                 .filter_map(|r| match r.parse().ok()? {
@@ -470,8 +470,10 @@ impl<'data> PdbInfo<'data> {
                     Ok::<_, Error>(out)
                 });
                 // Publics and global data, from the shared symbol record
-                // stream: its records found, then decoded on every core.
-                let records: Vec<_> = SymbolIter::new(self.pdb.symbol_records(), 0).collect();
+                // stream (those the hashes refer to: see
+                // `Pdb::live_symbol_records`): found, then decoded on every
+                // core.
+                let records = self.pdb.live_symbol_records();
                 let shared: Vec<DebugSymbol> = turbonop_par::map_chunks(&records, 8192, |part| {
                     part.iter()
                         .filter_map(|r| shared_symbol(sections, r.parse().ok()?))

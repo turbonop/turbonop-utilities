@@ -1074,6 +1074,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-equivalence"
+version = "0.0.7"
+dependencies = [
+ "turbonop-binary-diff",
+ "turbonop-global-alloc",
+ "turbonop-macho",
+]
+
+[[package]]
 name = "turbonop-etl"
 version = "0.0.7"
 dependencies = [

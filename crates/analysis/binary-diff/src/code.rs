@@ -83,7 +83,36 @@ impl Extent {
 /// two). `Some(unnamed)` if so (whether one was named in only one
 /// image), `None` if not.
 fn targets(a: &Side<'_>, b: &Side<'_>, tx: &[Extent], ty: &[Extent]) -> Option<bool> {
-    targets_by(&|at| a.named(at), &|at| b.named(at), tx, ty)
+    if !a.through_stubs {
+        return targets_by(&|at| a.named(at), &|at| b.named(at), tx, ty);
+    }
+    // (Comparing for equivalence, a place one image doesn't name is the
+    // same place only by the layout's rules: see `Side::same_by_layout`.)
+    if tx.is_empty() || tx.len() != ty.len() {
+        return None;
+    }
+    for (p, q) in tx.iter().zip(ty) {
+        if p.len != q.len || p.step != q.step {
+            return None;
+        }
+        let step = p.step.max(1);
+        let probes = (0..p.len.div_ceil(step))
+            .map(|k| k * step)
+            .chain((p.len > 1).then(|| p.len - 1));
+        for d in probes {
+            let (u, v) = (p.at.checked_add(d)?, q.at.checked_add(d)?);
+            let (nu, nv) = (
+                a.named(i64::try_from(u).ok()?),
+                b.named(i64::try_from(v).ok()?),
+            );
+            match same_place(&nu, &nv) {
+                Some(true) => {}
+                None if a.same_by_layout(u, &nu, b, v, &nv) => {}
+                _ => return None,
+            }
+        }
+    }
+    Some(false)
 }
 
 /// [`targets`], naming addresses with `na` and `nb`.
@@ -237,8 +266,15 @@ pub(super) fn compare(
         let len = match arch {
             turbonop_core::Arch::X64 => {
                 let (ax, ay) = (u64::from(ra) + o as u64, u64::from(rb) + o as u64);
-                let ix = turbonop_x86::decode(&x[o..], turbonop_x86::Mode::Bits64).ok()?;
-                let iy = turbonop_x86::decode(&y[o..], turbonop_x86::Mode::Bits64).ok()?;
+                // (What doesn't decode, a switch's table after the code,
+                // is where the instructions stop: the fields may explain
+                // the rest.)
+                let (Ok(ix), Ok(iy)) = (
+                    turbonop_x86::decode(&x[o..], turbonop_x86::Mode::Bits64),
+                    turbonop_x86::decode(&y[o..], turbonop_x86::Mode::Bits64),
+                ) else {
+                    return Some(Same::Different(o));
+                };
                 if ix.len() != iy.len() {
                     return Some(Same::Different(o));
                 }
@@ -384,6 +420,15 @@ fn x64_alike(
                     // the scan's reference says where.)
                     via_scan = true;
                 }
+            }
+            // (Comparing for equivalence: a thread-local's offset in the
+            // TLS template, which each link lays out apart, as the place
+            // it names: `mov ecx, offset _Init_thread_epoch`.)
+            (Operand::Immediate(u), Operand::Immediate(v))
+                if let (Some(px), Some(py)) = (a.tls_place(u.value), b.tls_place(v.value)) =>
+            {
+                tx.push(Extent::point(px));
+                ty.push(Extent::point(py));
             }
             (Operand::Immediate(_), Operand::Immediate(_)) => via_scan = true,
             _ => return None,

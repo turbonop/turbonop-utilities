@@ -157,6 +157,42 @@ relink:
 The PDB's GUID and age: the age increments on each relink, as link.exe's
 does, and the image's debug directory is updated to match.
 
+### Garbage collection, not a full link
+
+link.exe's incremental PDBs only grow: replaced module streams, types
+nothing refers to, and dead symbol records (the fuzzer found moved
+functions' old publics still in the symbol record stream). In time the
+PDB reaches a limit (its size, its block count, its 16-bit stream
+numbers), and link.exe falls back to a full link. We collect the PDB's
+garbage instead, and keep the image's relink incremental. Options, to be
+chosen by measurement:
+
+- **Never let rewritten streams grow the file.** A stream rewritten into
+  new blocks frees its old ones in the free block map, and later writes
+  reuse them. Growth is then only what is really new: types, ids,
+  strings.
+- **Compact what's append-only when the garbage passes a threshold** (a
+  share of the file, or a margin to a limit), during the relink:
+  - types and ids: unreferenced records dropped, the rest renumbered, and
+    every stream that holds a type index (modules' symbols, globals) has
+    those indices remapped. That is most of a full PDB write, but not a
+    relink of the image, and our PDB writer is the fast part of a full
+    link;
+  - the symbol record stream: only live records kept (the hashes'
+    targets);
+  - `/names`: strings nothing refers to dropped, offsets remapped.
+- **Or keep type indices stable:** a dead type's record is replaced by a
+  small placeholder of its own size class. Nothing is renumbered, so
+  nothing else is rewritten. It saves bytes but not indices, so a full
+  compaction is still needed eventually.
+- **When:** in the relink that crosses the threshold (its cost is paid
+  then, visibly), or spread over relinks (one stream class each time). Not
+  in a process that stays behind after the link: the debugger may have
+  the PDB open, and nothing should linger.
+- **Measured by the fuzzer:** the PDB's size, and its garbage, after each
+  step, with each option. A long sequence of edits must never hit a limit,
+  and must stay within a bounded factor of a full link's PDB.
+
 ## With turbonop-lib
 
 turbonop-lib's `compact` libraries fold duplicate COMDATs into synthesized
@@ -289,6 +325,48 @@ whose tester can't catch a wrong image only says that nothing crashed.
 - **Fallback statistics:** how often each fallback reason fires, per
   corpus. They say what to handle next.
 
+### The harness today
+
+`apps/turbonop-equivalence` has `compare` (the tester, images and their
+PDBs) and `fuzz`. `tools/equivalence/fuzz.cmd` runs it in the MSVC
+environment. Its program is generated, not a corpus project: units of
+functions (switches, local statics, string literals), globals,
+thread-locals, kernel32 imports, a class with a virtual function, and a
+shared struct every unit reads. Its edits are a developer's: functions
+changed, grown, shrunk, added and removed; globals and thread-locals
+added, removed and changed; an import toggled; the struct's layout
+changed; units added and removed.
+
+Until turbonop-link links incrementally, its incremental side is link.exe
+`/INCREMENTAL`. That proves the tester on a real incremental linker: what
+it flags is either a gap in the tester (fixed as found) or something
+link.exe does differently from a full link. In 960 steps (32 sequences of
+30), link.exe linked in full when an object was added or removed, and
+when a contribution's padding ran out ("padding exhausted").
+
+### What link.exe's incremental links do differently
+
+Found by the fuzzer, and allowed when link.exe is the incremental linker
+(`--omissions link.exe`). Each is a choice our own linker makes for
+itself.
+
+- **Left out:** volatile metadata; the POGO debug entry; once relinked, a
+  new function's `LF_FUNC_ID` in the PDB's IPI.
+- **Kept:** an import the program no longer calls (its slot, thunk,
+  hint/name entry, and PDB symbols).
+- **Reordered:** a new import's DLL goes first in the import directory.
+  Its import descriptors then come from another library, so the PDB's
+  import modules change.
+- **Stale:** the name of a DLL's import address table terminator stays
+  where a new import's slot now is. Dead symbol records stay in the PDB's
+  symbol record stream. turbonop-pdb now reads only the records the hashes
+  refer to (`Pdb::live_symbol_records`).
+- **Not the same copy:** on the full link it does in incremental mode
+  (after an object is removed), link.exe can keep a different copy of an
+  inline function (a COMDAT) than `/INCREMENTAL:NO` keeps. The code is the
+  same, but the PDB credits it to another module. The tester rightly
+  flags this. It is the fuzzer's one failure left with link.exe.
+
 ## Order of work
 
 1. This design, reviewed.
@@ -315,7 +393,16 @@ whose tester can't catch a wrong image only says that nothing crashed.
   references with an index of who refers to what avoid the extra jump, and
   the debugger's step-into lands where it should. Measure both.
 - **Slack sizes:** too little and functions move to overflow sections often,
-  too much and the image grows. Start with link.exe's choices, then tune with the fuzzer's
+  too much and the image grows. link.exe gives every contribution about
+  20% slack, data and thread-local data too: in clang's incremental image
+  the TLS template is 2,140 bytes against 1,352, the same eleven
+  contributions spaced out (788 bytes more per thread). Options, to be
+  measured with the fuzzer's statistics:
+  - the same slack everywhere, as link.exe;
+  - slack per section kind: code, data, and `.tls`, each its own;
+  - no slack in `.tls`, its growth moving the whole template into an
+    overflow section (it must stay one range);
+  - slack sized by how often a contribution has changed before. Start with link.exe's choices, then tune with the fuzzer's
   move statistics.
 - **Hot patching and Edit and Continue:** out of scope, but don't make the
   layout incompatible with them.

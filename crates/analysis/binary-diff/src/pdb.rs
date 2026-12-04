@@ -9,7 +9,7 @@
 //! those hashes, and without what only says where they are (their
 //! offsets, their parents' and ends' offsets).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, Hasher};
 
 use turbonop_codeview::types::{TypeIndex, TypeRecord};
@@ -25,6 +25,12 @@ type Canon = u64;
 struct Canonical {
     begin: u32,
     hashes: Vec<Canon>,
+    /// Each record's hash as a reference to it hashes it: its own, but
+    /// (comparing for equivalence) a named class's, structure's, union's
+    /// or enum's is its kind and name. A forward declaration and the
+    /// definition are one type, and so are two links' merges of it whose
+    /// members refer to one or the other.
+    as_ref: Vec<Canon>,
     /// A short description of each (its name, or its kind).
     names: Vec<String>,
 }
@@ -32,7 +38,7 @@ struct Canonical {
 impl Canonical {
     fn get(&self, ti: u32) -> Option<Canon> {
         ti.checked_sub(self.begin)
-            .and_then(|i| self.hashes.get(i as usize))
+            .and_then(|i| self.as_ref.get(i as usize))
             .copied()
     }
 }
@@ -62,14 +68,26 @@ fn canonicalize<'r>(
     types: Option<&Canonical>,
     names: Option<&turbonop_pdb::StringTable<'_>>,
     modules: &[String],
+    // Comparing for equivalence: an LF_UDT_MOD_SRC_LINE's module doesn't
+    // count (which module's copy of a type a link names may differ, the
+    // type's file and line the same), and a named UDT is referred to by
+    // its name (see `Canonical::as_ref`).
+    equivalent: bool,
 ) -> Canonical {
+    let with_module = !equivalent;
     let mut c = Canonical {
         begin,
         hashes: Vec::new(),
+        as_ref: Vec::new(),
         names: Vec::new(),
     };
     let mut refs = Vec::new();
-    for record in records {
+    // (Comparing for equivalence: each LF_MODIFIER's modifiers, merged
+    // with those of a modifier it modifies, and the type under them all,
+    // as a reference hashes it: `const` of `__unaligned T` is `const
+    // __unaligned T`.)
+    let mut modifiers: turbonop_hash::Map<u32, (u16, Canon)> = turbonop_hash::Map::default();
+    for (index, record) in (begin..).zip(records) {
         let mut h = hasher();
         h.write_u16(record.kind);
         refs.clear();
@@ -131,6 +149,7 @@ fn canonicalize<'r>(
                 .get(usize::from(m).wrapping_sub(1))
                 .or_else(|| modules.get(usize::from(m)))
             {
+                _ if !with_module => {}
                 Some(name) => h.write(name.as_bytes()),
                 None => h.write_u16(m),
             }
@@ -138,7 +157,48 @@ fn canonicalize<'r>(
         } else {
             h.write(rest);
         }
-        c.hashes.push(h.finish());
+        let own = h.finish();
+        c.hashes.push(own);
+        if equivalent && record.kind == 0x1001 && record.data.len() >= 6 {
+            let d = record.data;
+            let ti = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+            let flags = u16::from_le_bytes([d[4], d[5]]);
+            let (flags, under) = match modifiers.get(&ti) {
+                Some(&(f, u)) => (flags | f, u),
+                None => (flags, c.get(ti).unwrap_or(u64::from(ti))),
+            };
+            modifiers.insert(index, (flags, under));
+            let mut h = hasher();
+            h.write_u16(0x1001);
+            h.write_u16(flags);
+            h.write_u64(under);
+            c.as_ref.push(h.finish());
+        } else {
+            c.as_ref.push(match record.udt().filter(|_| equivalent) {
+                Some(u) => {
+                    let name = u.unique_name.unwrap_or(u.name);
+                    let anonymous = |n: &[u8]| {
+                        n.windows(7).any(|w| w == b"unnamed")
+                            || n.windows(9).any(|w| w == b"anonymous")
+                    };
+                    if name.is_empty() || anonymous(name) || anonymous(u.name) {
+                        own
+                    } else {
+                        let mut h = hasher();
+                        // (Its family: a class, structure and interface are
+                        // one; a union; an enum.)
+                        h.write_u8(match record.kind {
+                            0x1506 | 0x160A => 1,
+                            0x1507 => 2,
+                            _ => 0,
+                        });
+                        h.write(name);
+                        h.finish()
+                    }
+                }
+                None => own,
+            });
+        }
         let name = if record.kind == 0x1607 && record.data.len() >= 14 {
             // (udt, file, line, module)
             let u32_at = |o: usize| {
@@ -186,6 +246,7 @@ fn symbol_text(
     rec: &SymbolRecord<'_>,
     types: Option<&Canonical>,
     ids: Option<&Canonical>,
+    names: Option<&turbonop_pdb::names::StringTable<'_>>,
 ) -> String {
     let n = |s: &[u8]| String::from_utf8_lossy(s).into_owned();
     let t = |ti: TypeIndex| index_text(ti.0, types);
@@ -301,7 +362,17 @@ fn symbol_text(
             n(name)
         ),
         Ok(Symbol::End { kind: k }) => turbonop_codeview::symbols::kind::name(k).to_owned(),
-        Ok(Symbol::Other { kind: k, data }) => other_symbol(k, data, types, ids),
+        Ok(Symbol::Other { kind: k, data }) => other_symbol(k, data, types, ids, names),
+        Ok(Symbol::DefRange { kind: k, data }) => other_symbol(k, data, types, ids, names),
+        Ok(Symbol::Label {
+            offset,
+            segment,
+            flags,
+            name,
+        }) => format!(
+            "{kind} {} at {segment}:{offset:#x} flags={flags:#x}",
+            n(name)
+        ),
         Ok(other) => format!("{kind} {other:?}"),
         Err(_) => format!(
             "{kind} (unreadable) {}",
@@ -316,12 +387,14 @@ fn symbol_text(
 /// A symbol the decoder doesn't model, as canonical text: those that hold
 /// type or id indices with them mapped (S_CALLEES, S_CALLERS, S_INLINEES:
 /// a count and ids; S_HEAPALLOCSITE, S_CALLSITEINFO: an address and a
-/// type; S_FILESTATIC: a type first), the rest as bytes.
+/// type; S_FILESTATIC: a type, and its module's file name, by the string
+/// table's offset, as the name), the rest as bytes.
 fn other_symbol(
     kind: u16,
     data: &[u8],
     types: Option<&Canonical>,
     ids: Option<&Canonical>,
+    names: Option<&turbonop_pdb::names::StringTable<'_>>,
 ) -> String {
     let name = turbonop_codeview::symbols::kind::name(kind);
     let u32_at = |o: usize| {
@@ -341,16 +414,45 @@ fn other_symbol(
         }
         // S_HEAPALLOCSITE (offset, section, length, type); S_CALLSITEINFO
         // (offset, section, padding, type)
-        0x115E | 0x1139 => format!(
-            "{name} {} type={}",
-            hex(data.get(..8).unwrap_or(data)),
+        0x115E | 0x1139 if data.len() >= 12 => format!(
+            "{name} at {}:{:#x} {} type={}",
+            u16::from_le_bytes([data[4], data[5]]),
+            u32_at(0).unwrap_or(0),
+            hex(&data[6..8]),
             u32_at(8).map_or_else(String::new, |t| index_text(t, types))
         ),
+        // The S_DEFRANGE kinds: what precedes the range (its length by
+        // kind), the range (offset, section, length), and its gaps.
+        0x113F..=0x1143 | 0x1145 => {
+            let before = match kind {
+                0x113F | 0x1141 | 0x1142 => 4,
+                0x1140 | 0x1143 | 0x1145 => 8,
+                _ => 0,
+            };
+            match data.get(before..before + 8) {
+                Some(r) => format!(
+                    "{name} {} at {}:{:#x} len={:#x} gaps={}",
+                    hex(&data[..before]),
+                    u16::from_le_bytes([r[4], r[5]]),
+                    u32::from_le_bytes([r[0], r[1], r[2], r[3]]),
+                    u16::from_le_bytes([r[6], r[7]]),
+                    hex(&data[before + 8..])
+                ),
+                None => format!("{name} {}", hex(data)),
+            }
+        }
         // S_FILESTATIC (type, module's file name offset, flags, name)
-        0x1153 => format!(
-            "{name} type={} {}",
+        // S_FILESTATIC: type, the module file name's offset in the
+        // string table (which each link lays out its own way), flags, name.
+        0x1153 if data.len() >= 10 => format!(
+            "{name} type={} file={} flags={} {}",
             u32_at(0).map_or_else(String::new, |t| index_text(t, types)),
-            hex(data.get(4..).unwrap_or(&[]))
+            u32_at(4).and_then(|o| names?.get(o)).map_or_else(
+                || hex(&data[4..8]),
+                |f| String::from_utf8_lossy(f).into_owned()
+            ),
+            hex(&data[8..10]),
+            String::from_utf8_lossy(data[10..].split(|&b| b == 0).next().unwrap_or(&[]))
         ),
         _ => format!("{name} {}", hex(data)),
     }
@@ -398,17 +500,35 @@ struct Side<'d> {
     pdb: Pdb<'d>,
     types: Option<Canonical>,
     ids: Option<Canonical>,
+    /// Comparing for equivalence: each section contribution (section,
+    /// offset, size, key), sorted, but the linker's own (`* Linker *`: an
+    /// incremental link's stubs and padding). The key is the module's name
+    /// and the contribution's ordinal among its: alike in two links of the
+    /// same inputs, however laid out.
+    labels: Option<Vec<(u16, u32, u32, String)>>,
+    /// Comparing for equivalence: each module's key (see [`module_keys`]),
+    /// for a reference's module (S_PROCREF's, 1-based), by name.
+    modules: Vec<String>,
+    /// Comparing for equivalence: the public symbols' names by address (the
+    /// least, of names at one address), for what no contribution holds.
+    publics_at: turbonop_hash::Map<(u16, u32), String>,
 }
 
 impl<'d> Side<'d> {
-    fn open(data: &'d [u8], path: &std::path::Path) -> Result<Side<'d>, String> {
+    fn open(data: &'d [u8], path: &std::path::Path, equivalent: bool) -> Result<Side<'d>, String> {
         let pdb = Pdb::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
         let names = pdb.names().ok();
-        let modules = module_keys(&pdb);
-        let types = pdb
-            .types()
-            .ok()
-            .map(|t| canonicalize(t.begin().0, t.iter().map(|(_, r)| r), None, None, &[]));
+        let modules = module_keys(&pdb, equivalent);
+        let types = pdb.types().ok().map(|t| {
+            canonicalize(
+                t.begin().0,
+                t.iter().map(|(_, r)| r),
+                None,
+                None,
+                &[],
+                equivalent,
+            )
+        });
         let ids = pdb.ids().ok().map(|t| {
             canonicalize(
                 t.begin().0,
@@ -416,10 +536,186 @@ impl<'d> Side<'d> {
                 types.as_ref(),
                 names.as_ref(),
                 &modules,
+                equivalent,
             )
         });
-        Ok(Side { pdb, types, ids })
+        let labels = equivalent.then(|| contribution_keys(&pdb));
+        let publics_at = if equivalent {
+            public_names(&pdb)
+        } else {
+            turbonop_hash::Map::default()
+        };
+        let modules = if equivalent { modules } else { Vec::new() };
+        Ok(Side {
+            pdb,
+            types,
+            ids,
+            labels,
+            modules,
+            publics_at,
+        })
     }
+
+    /// `text` with each address in it (`section:0xoffset`) given as the
+    /// contribution that holds it, comparing for equivalence: `[key]+0xoff`.
+    fn norm(&self, text: String) -> String {
+        let Some(labels) = &self.labels else {
+            return text;
+        };
+        // (A reference's module by name: the modules' order is the link's.)
+        let text = match text.rfind(" module=") {
+            Some(i)
+                if let Some(m) = text[i + 8..]
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|m| self.modules.get(m.checked_sub(1)?)) =>
+            {
+                format!("{} module=[{m}]", &text[..i])
+            }
+            _ => text,
+        };
+        // (A thread-local's offset is in the TLS template, laid out apart
+        // in each link: the images' code says where each is.)
+        if text.starts_with("S_GTHREAD32") || text.starts_with("S_LTHREAD32") {
+            return match text.rfind(" at ") {
+                Some(i) => format!("{} at [tls]", &text[..i]),
+                None => text,
+            };
+        }
+        // (Sorted by section: the last's is the greatest.)
+        let last = labels.last().map_or(0, |l| l.0);
+        let b = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut i = 0;
+        while i < b.len() {
+            // A run of digits (not after a word character), ':0x', hex.
+            if b[i].is_ascii_digit()
+                && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+            {
+                let d = i + b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+                if text[d..].starts_with(":0x") {
+                    let h = d + 3;
+                    let e = h + b[h..].iter().take_while(|c| c.is_ascii_hexdigit()).count();
+                    if e > h
+                        && let (Ok(sec), Ok(off)) = (
+                            text[i..d].parse::<u16>(),
+                            u32::from_str_radix(&text[h..e], 16),
+                        )
+                    {
+                        let k = labels.partition_point(|l| (l.0, l.1) <= (sec, off));
+                        let before = k.checked_sub(1).map(|k| &labels[k]);
+                        if let Some(l) = before
+                            && l.0 == sec
+                            && off < l.1.saturating_add(l.2)
+                        {
+                            out.push_str(&format!("[{}]+{:#x}", l.3, off - l.1));
+                            i = e;
+                            continue;
+                        }
+                        // (What no contribution holds: a public symbol's
+                        // place, by its name; past every section,
+                        // absolute.)
+                        if let Some(n) = self.publics_at.get(&(sec, off)) {
+                            out.push_str(&format!("[public {n}]"));
+                            i = e;
+                            continue;
+                        }
+                        if sec > last {
+                            out.push_str(&format!("[absolute]+{off:#x}"));
+                            i = e;
+                            continue;
+                        }
+                        // (Last, a contribution's end: a label after a
+                        // function's last instruction.)
+                        if let Some(l) = before
+                            && l.0 == sec
+                            && off == l.1.saturating_add(l.2)
+                        {
+                            out.push_str(&format!("[{}]+{:#x}", l.3, off - l.1));
+                            i = e;
+                            continue;
+                        }
+                    }
+                }
+                out.push_str(&text[i..d]);
+                i = d;
+                continue;
+            }
+            let c = text[i..].chars().next().unwrap_or(' ');
+            out.push(c);
+            i += c.len_utf8();
+        }
+        out
+    }
+}
+
+/// The public symbols' names of `pdb`, by address (see
+/// [`Side::publics_at`]).
+fn public_names(pdb: &Pdb<'_>) -> turbonop_hash::Map<(u16, u32), String> {
+    let mut out: turbonop_hash::Map<(u16, u32), String> = turbonop_hash::Map::default();
+    let Ok(p) = pdb.publics() else {
+        return out;
+    };
+    let records = pdb.symbol_records();
+    for r in p.hash.records() {
+        let Some(off) = u32::try_from(r.offset.get())
+            .ok()
+            .and_then(|o| o.checked_sub(1))
+        else {
+            continue;
+        };
+        let Some(rec) = records
+            .get(off as usize..)
+            .and_then(|b| SymbolIter::new(b, off).next())
+        else {
+            continue;
+        };
+        if let Ok(Symbol::Public {
+            offset,
+            segment,
+            name,
+            ..
+        }) = rec.parse()
+        {
+            let name = String::from_utf8_lossy(name).into_owned();
+            out.entry((segment, offset))
+                .and_modify(|n| {
+                    if name < *n {
+                        n.clone_from(&name);
+                    }
+                })
+                .or_insert(name);
+        }
+    }
+    out
+}
+
+/// The section contributions of `pdb` (see [`Side::labels`]).
+fn contribution_keys(pdb: &Pdb<'_>) -> Vec<(u16, u32, u32, String)> {
+    let keys = module_keys(pdb, true);
+    let Ok(dbi) = pdb.dbi() else {
+        return Vec::new();
+    };
+    let Ok(list) = dbi.section_contribs() else {
+        return Vec::new();
+    };
+    let ids = crate::symbols::contribution_ids(&list);
+    let mut out = Vec::with_capacity(list.len());
+    for (i, c) in list.iter().enumerate() {
+        let m = c.module_index.get();
+        let key = keys.get(usize::from(m)).map_or("?", String::as_str);
+        if key.starts_with("* Linker *") {
+            continue;
+        }
+        let (Ok(off), Ok(size)) = (u32::try_from(c.offset.get()), u32::try_from(c.size.get()))
+        else {
+            continue;
+        };
+        let id = &ids[i];
+        out.push((c.section.get(), off, size, format!("{key}#{id}")));
+    }
+    out.sort_by_key(|l| (l.0, l.1));
+    out
 }
 
 fn info(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
@@ -522,13 +818,23 @@ fn records(
         );
     }
     for (_, d) in diffs {
-        p.add(d);
+        // (Comparing for equivalence, a note: link.exe names one module's
+        // copy or another's, from one link to the next.)
+        if o.equivalent && d.contains("LF_UDT_MOD_SRC_LINE") {
+            p.note(d);
+        } else {
+            p.add(d);
+        }
     }
     p
 }
 
 /// A module's key: its name and object name (and which copy of the pair).
-fn module_keys(pdb: &Pdb<'_>) -> Vec<String> {
+///
+/// Comparing for equivalence, the output's exports (the `.exp` the link
+/// writes beside it, a module of its own named after the output) are
+/// `[exports]`: two links' outputs are named apart.
+fn module_keys(pdb: &Pdb<'_>, equivalent: bool) -> Vec<String> {
     let Ok(dbi) = pdb.dbi() else {
         return Vec::new();
     };
@@ -536,11 +842,19 @@ fn module_keys(pdb: &Pdb<'_>) -> Vec<String> {
     dbi.modules()
         .iter()
         .map(|m| {
-            let k = format!(
-                "{} ({})",
-                String::from_utf8_lossy(m.name),
-                String::from_utf8_lossy(m.object_name)
-            );
+            let k = if equivalent
+                && m.name == m.object_name
+                && m.name.len() > 4
+                && m.name[m.name.len() - 4..].eq_ignore_ascii_case(b".exp")
+            {
+                "[exports]".to_owned()
+            } else {
+                format!(
+                    "{} ({})",
+                    String::from_utf8_lossy(m.name),
+                    String::from_utf8_lossy(m.object_name)
+                )
+            };
             let n = seen.entry(k.clone()).or_insert(0);
             *n += 1;
             if *n > 1 { format!("{k} #{n}") } else { k }
@@ -550,9 +864,21 @@ fn module_keys(pdb: &Pdb<'_>) -> Vec<String> {
 
 fn modules(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("modules", "Modules", o.rows);
-    let (ka, kb) = (module_keys(&a.pdb), module_keys(&b.pdb));
+    let (ka, kb) = (
+        module_keys(&a.pdb, o.equivalent),
+        module_keys(&b.pdb, o.equivalent),
+    );
     p.note(format!("{} | {} modules", ka.len(), kb.len()));
-    sequence_diff(&mut p, "module", &ka, &kb);
+    // (Comparing for equivalence, the modules' order is the link's: each
+    // is compared with its namesake.)
+    if o.equivalent {
+        multiset_diff(&mut p, "module", &ka, &kb);
+        if ka != kb && p.differences == 0 {
+            p.note("modules: the same, in another order");
+        }
+    } else {
+        sequence_diff(&mut p, "module", &ka, &kb);
+    }
     if let (Ok(da), Ok(db)) = (a.pdb.dbi(), b.pdb.dbi()) {
         p.field(
             "machine",
@@ -594,7 +920,7 @@ fn modules(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
 fn contributions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("contributions", "Section contributions", o.rows);
     let read = |s: &Side<'_>| -> Vec<String> {
-        let keys = module_keys(&s.pdb);
+        let keys = module_keys(&s.pdb, o.equivalent);
         let Ok(dbi) = s.pdb.dbi() else {
             return Vec::new();
         };
@@ -603,8 +929,14 @@ fn contributions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         };
         let mut v: Vec<String> = c
             .iter()
+            .filter(|e| {
+                s.labels.is_none()
+                    || !keys
+                        .get(usize::from(e.module_index.get()))
+                        .is_some_and(|k| k.starts_with("* Linker *"))
+            })
             .map(|e| {
-                format!(
+                s.norm(format!(
                     "{}:{:#x} size {:#x} chars {:#x} data crc {:#x} module {}",
                     e.section.get(),
                     e.offset.get(),
@@ -613,7 +945,7 @@ fn contributions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                     e.data_crc.get(),
                     keys.get(usize::from(e.module_index.get()))
                         .map_or("?", String::as_str)
-                )
+                ))
             })
             .collect();
         v.sort();
@@ -668,11 +1000,59 @@ fn module_text(s: &Side<'_>, index: usize) -> ModuleText {
     let Ok(Some(stream)) = s.pdb.module_stream(m) else {
         return out;
     };
-    for rec in stream.symbols() {
-        out.symbols
-            .push(symbol_text(&rec, s.types.as_ref(), s.ids.as_ref()));
-    }
     let names = s.pdb.names().ok();
+    // (Comparing for equivalence, a label as its procedure's start plus an
+    // offset: a label at a function's end is where the next contribution
+    // starts in a full link, and in padding in an incremental one. The
+    // scopes open, each with its procedure's start.)
+    let mut scopes: Vec<Option<(u16, u32)>> = Vec::new();
+    for rec in stream.symbols() {
+        let mut text = symbol_text(&rec, s.types.as_ref(), s.ids.as_ref(), names.as_ref());
+        if s.labels.is_some() {
+            match rec.parse() {
+                Ok(Symbol::Procedure {
+                    segment, offset, ..
+                }) => scopes.push(Some((segment, offset))),
+                // S_THUNK32, S_BLOCK32, S_SEPCODE: within the procedure.
+                _ if matches!(rec.kind, 0x1102 | 0x1103 | 0x1132) => {
+                    scopes.push(scopes.last().copied().flatten());
+                }
+                // S_END
+                _ if rec.kind == 0x0006 => {
+                    scopes.pop();
+                }
+                // (cvtres's object for the resources, named for a
+                // temporary file of each link's own.)
+                Ok(Symbol::ObjName { name, .. })
+                    if name.windows(5).any(|w| w.eq_ignore_ascii_case(b"\\lnk{"))
+                        && name.len() > 4
+                        && name[name.len() - 4..].eq_ignore_ascii_case(b".tmp") =>
+                {
+                    text = "S_OBJNAME [the link's temporary resource object]".to_owned();
+                }
+                Ok(Symbol::Label {
+                    offset,
+                    segment,
+                    flags,
+                    name,
+                }) => {
+                    if let Some(Some((sec, start))) = scopes.last()
+                        && *sec == segment
+                        && offset >= *start
+                    {
+                        text = format!(
+                            "{} {} at [procedure]+{:#x} flags={flags:#x}",
+                            turbonop_codeview::symbols::kind::name(rec.kind),
+                            String::from_utf8_lossy(name),
+                            offset - start
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.symbols.push(text);
+    }
     let file = |off: u32| -> String {
         stream
             .file_checksum(off)
@@ -749,6 +1129,14 @@ fn module_text(s: &Side<'_>, index: usize) -> ModuleText {
     out.lines.sort();
     out.checksums.sort();
     out.inlinees.sort();
+    for v in [
+        &mut out.symbols,
+        &mut out.lines,
+        &mut out.checksums,
+        &mut out.inlinees,
+    ] {
+        *v = std::mem::take(v).into_iter().map(|t| s.norm(t)).collect();
+    }
     out
 }
 
@@ -759,7 +1147,10 @@ fn module_parts(a: &Side<'_>, b: &Side<'_>, o: &Options) -> (Part, Part) {
         "Modules' lines, checksums, and inlinee lines",
         o.rows,
     );
-    let (ka, kb) = (module_keys(&a.pdb), module_keys(&b.pdb));
+    let (ka, kb) = (
+        module_keys(&a.pdb, o.equivalent),
+        module_keys(&b.pdb, o.equivalent),
+    );
     let index_b: turbonop_hash::Map<&str, usize> = kb
         .iter()
         .enumerate()
@@ -769,15 +1160,53 @@ fn module_parts(a: &Side<'_>, b: &Side<'_>, o: &Options) -> (Part, Part) {
         .iter()
         .enumerate()
         .filter_map(|(i, k)| index_b.get(k.as_str()).map(|&j| (i, j)))
+        // (Comparing for equivalence, the linker's own module, which says
+        // how the image is laid out, isn't compared: its trampolines (an
+        // incremental link's stubs), COFF groups, and sections.)
+        .filter(|&(i, _)| !(o.equivalent && ka[i].starts_with("* Linker *")))
         .collect();
     let texts =
         turbonop_par::map_balanced(&pairs, 4, |&(i, j)| (module_text(a, i), module_text(b, j)));
     let (mut sym_total, mut sym_same) = (0, 0);
+    // (Comparing for equivalence, the modules' S_UDTs and S_CONSTANTs as
+    // one set: link.exe keeps one module's copy of what many declare, which
+    // module's varying from one link to the next.)
+    let is_udt = |t: &String| t.starts_with("S_UDT ") || t.starts_with("S_CONSTANT ");
+    let (mut udts_a, mut udts_b) = (BTreeSet::new(), BTreeSet::new());
+    let texts: Vec<(ModuleText, ModuleText)> = if o.equivalent {
+        texts
+            .into_iter()
+            .map(|(mut x, mut y)| {
+                udts_a.extend(x.symbols.iter().filter(|t| is_udt(t)).cloned());
+                udts_b.extend(y.symbols.iter().filter(|t| is_udt(t)).cloned());
+                x.symbols.retain(|t| !is_udt(t));
+                y.symbols.retain(|t| !is_udt(t));
+                (x, y)
+            })
+            .collect()
+    } else {
+        texts
+    };
+    typedefs_by_name(&mut symbols, "typedef", &udts_a, &udts_b);
     for (&(i, _), (x, y)) in pairs.iter().zip(&texts) {
         sym_total += 1;
         let k = &ka[i];
         if x.symbols == y.symbols {
             sym_same += 1;
+        } else if o.equivalent && k.starts_with("Import:") {
+            // (Comparing for equivalence, an import library's thunks are in
+            // the order the link laid them out: an incremental relink's new
+            // import's last.)
+            let before = symbols.differences;
+            multiset_diff(
+                &mut symbols,
+                &format!("{k}: symbol"),
+                &x.symbols,
+                &y.symbols,
+            );
+            if symbols.differences == before {
+                sym_same += 1;
+            }
         } else {
             sequence_diff(
                 &mut symbols,
@@ -812,21 +1241,60 @@ fn module_parts(a: &Side<'_>, b: &Side<'_>, o: &Options) -> (Part, Part) {
     (symbols, lines)
 }
 
+/// Compares typedefs and named constants (S_UDT and S_CONSTANT records'
+/// text) by name, comparing for equivalence: one only one side has is a
+/// difference; one both have, of another type or value, a note. (Objects
+/// can declare a typedef differently, as the CRT's do `PUWSTR_C`, and
+/// enumerators of different enums share names; a link keeps one, the first
+/// it sees: which, varies.)
+fn typedefs_by_name(p: &mut Part, what: &str, a: &BTreeSet<String>, b: &BTreeSet<String>) {
+    let by_name = |s: &BTreeSet<String>| -> BTreeMap<String, Vec<String>> {
+        let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for t in s {
+            let name = t.rsplit_once(" type=").map_or(t.as_str(), |(n, _)| n);
+            m.entry(name.to_owned()).or_default().push(t.clone());
+        }
+        m
+    };
+    let (na, nb) = (by_name(a), by_name(b));
+    for (name, x) in &na {
+        match nb.get(name) {
+            None => p.add(format!("{what} only in a: {name}")),
+            Some(y) if x != y => p.note(format!(
+                "{what} {name}: another declaration ({} | {})",
+                x.join(", "),
+                y.join(", ")
+            )),
+            Some(_) => {}
+        }
+    }
+    for name in nb.keys().filter(|n| !na.contains_key(*n)) {
+        p.add(format!("{what} only in b: {name}"));
+    }
+}
+
 /// The global symbols (the symbol records the globals' hash table holds).
 fn globals_text(s: &Side<'_>) -> Vec<String> {
     let Ok(g) = s.pdb.globals() else {
         return Vec::new();
     };
     let records = s.pdb.symbol_records();
-    let mut v: Vec<String> = g
+    let names = s.pdb.names().ok();
+    let v: Vec<String> = g
         .records()
         .iter()
         .filter_map(|r| {
             let off = u32::try_from(r.offset.get()).ok()?.checked_sub(1)?;
             let rec = SymbolIter::new(records.get(off as usize..)?, off).next()?;
-            Some(symbol_text(&rec, s.types.as_ref(), s.ids.as_ref()))
+            Some(symbol_text(
+                &rec,
+                s.types.as_ref(),
+                s.ids.as_ref(),
+                names.as_ref(),
+            ))
         })
         .collect();
+    let mut v: Vec<String> = v.into_iter().map(|t| s.norm(t)).collect();
     v.sort();
     v
 }
@@ -836,7 +1304,7 @@ fn publics_text(s: &Side<'_>) -> Vec<String> {
         return Vec::new();
     };
     let records = s.pdb.symbol_records();
-    let mut v: Vec<String> = p
+    let v: Vec<String> = p
         .hash
         .records()
         .iter()
@@ -853,10 +1321,11 @@ fn publics_text(s: &Side<'_>) -> Vec<String> {
                     "{} at {segment}:{offset:#x} flags {flags:#x}",
                     String::from_utf8_lossy(name)
                 )),
-                _ => Some(symbol_text(&rec, None, None)),
+                _ => Some(symbol_text(&rec, None, None, None)),
             }
         })
         .collect();
+    let mut v: Vec<String> = v.into_iter().map(|t| s.norm(t)).collect();
     v.sort();
     v
 }
@@ -878,7 +1347,10 @@ fn names_text(s: &Side<'_>) -> Vec<String> {
 
 /// Compares the PDBs `a` and `b`.
 pub(crate) fn compare(a: &[u8], b: &[u8], o: &Options) -> Result<Report, String> {
-    let (sa, sb) = turbonop_par::join(|| Side::open(a, &o.a), || Side::open(b, &o.b));
+    let (sa, sb) = turbonop_par::join(
+        || Side::open(a, &o.a, o.equivalent),
+        || Side::open(b, &o.b, o.equivalent),
+    );
     let (sa, sb) = (sa?, sb?);
     o.check_parts(&[
         "info",
@@ -921,7 +1393,9 @@ pub(crate) fn compare(a: &[u8], b: &[u8], o: &Options) -> Result<Report, String>
     if o.wants("contributions") {
         parts.push(contributions(&sa, &sb, o));
     }
-    if o.wants("sectionmap") {
+    // (Comparing for equivalence, the section map, which only says where
+    // things are, isn't compared unless asked for.)
+    if o.wants("sectionmap") && !(o.equivalent && o.only.is_none()) {
         parts.push(section_map(&sa, &sb, o));
     }
     if o.wants("symbols") || o.wants("lines") {
@@ -935,8 +1409,21 @@ pub(crate) fn compare(a: &[u8], b: &[u8], o: &Options) -> Result<Report, String>
     }
     if o.wants("globals") {
         let mut p = Part::new("globals", "Global symbols", o.rows);
-        let (ga, gb) = (globals_text(&sa), globals_text(&sb));
+        let (mut ga, mut gb) = (globals_text(&sa), globals_text(&sb));
         p.note(format!("{} | {} globals", ga.len(), gb.len()));
+        // (Comparing for equivalence, typedefs by name: see
+        // `typedefs_by_name`.)
+        if o.equivalent {
+            let udts = |v: &mut Vec<String>| -> BTreeSet<String> {
+                let (u, rest): (Vec<String>, Vec<String>) = v
+                    .drain(..)
+                    .partition(|t| t.starts_with("S_UDT ") || t.starts_with("S_CONSTANT "));
+                *v = rest;
+                u.into_iter().collect()
+            };
+            let (ua, ub) = (udts(&mut ga), udts(&mut gb));
+            typedefs_by_name(&mut p, "global typedef", &ua, &ub);
+        }
         multiset_diff(&mut p, "global", &ga, &gb);
         parts.push(p);
     }
@@ -978,6 +1465,7 @@ pub(super) mod tests_api {
             None,
             None,
             &[],
+            false,
         )
         .hashes
     }

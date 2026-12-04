@@ -44,6 +44,7 @@ pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
         map: [None, None],
         rows: 20,
         only: None,
+        equivalent: false,
     };
     let mut json = false;
     let mut it = args.iter();

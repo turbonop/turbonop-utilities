@@ -24,6 +24,11 @@ pub(crate) struct Names {
     pub list: Vec<Named>,
     /// Where they came from ("the PDB", "the map", "none").
     pub source: String,
+    /// The PDB's section contributions, by address: (RVA, size, key), the
+    /// key the contributing module's name and the contribution's ordinal
+    /// among that module's (alike in two links of the same inputs, however
+    /// laid out).
+    pub contribs: Vec<(u32, u32, String)>,
 }
 
 impl Names {
@@ -99,6 +104,7 @@ impl Names {
         Names {
             list,
             source: self.source.clone(),
+            contribs: self.contribs.clone(),
         }
     }
 
@@ -164,6 +170,7 @@ pub(crate) fn load(
     sections: &[(u32, u32)],
     slice: turbonop_macho::SliceChoice,
 ) -> Result<Names, String> {
+    let mut contribs = Vec::new();
     let (mut raw, source): (Vec<(u32, u32, String)>, &str) = if let Some(m) = map {
         let text = std::fs::read(m).map_err(|e| format!("{}: {e}", m.display()))?;
         let list = read_map(&String::from_utf8_lossy(&text));
@@ -174,6 +181,7 @@ pub(crate) fn load(
     } else {
         match turbonop_program::Opened::open_with(image, debug, slice) {
             Ok(opened) => {
+                contribs = contributions(opened.debug_path(), sections);
                 let program = opened.program().map_err(|e| e.to_string())?;
                 let syms = program.symbols().map_err(|e| e.to_string())?;
                 let list = syms
@@ -225,5 +233,118 @@ pub(crate) fn load(
     Ok(Names {
         list,
         source: source.to_owned(),
+        contribs,
     })
+}
+
+/// The section contributions of the PDB at `pdb` (empty if it isn't one or
+/// can't be read), as RVAs of the image's `sections` (RVA, size), sorted.
+fn contributions(pdb: &Path, sections: &[(u32, u32)]) -> Vec<(u32, u32, String)> {
+    let Ok(map) = turbonop_mmap::Mmap::open(pdb) else {
+        return Vec::new();
+    };
+    let Ok(p) = turbonop_pdb::Pdb::parse(&map) else {
+        return Vec::new();
+    };
+    let Ok(dbi) = p.dbi() else {
+        return Vec::new();
+    };
+    let Ok(list) = dbi.section_contribs() else {
+        return Vec::new();
+    };
+    let modules = dbi.modules();
+    let ids = contribution_ids(&list);
+    let mut out = Vec::with_capacity(list.len());
+    for (i, c) in list.iter().enumerate() {
+        let (sec, m) = (c.section.get(), c.module_index.get());
+        let (Ok(off), Ok(size)) = (u32::try_from(c.offset.get()), u32::try_from(c.size.get()))
+        else {
+            continue;
+        };
+        let Some(&(start, _)) = usize::from(sec)
+            .checked_sub(1)
+            .and_then(|i| sections.get(i))
+        else {
+            continue;
+        };
+        let id = &ids[i];
+        let name = modules.get(usize::from(m)).map_or_else(
+            || format!("module {m}"),
+            |md| String::from_utf8_lossy(md.name).into_owned(),
+        );
+        out.push((start + off, size, format!("{name}#{id}")));
+    }
+    out.sort_by_key(|c| c.0);
+    out
+}
+
+/// Each contribution of `list`'s key within its module (index for index),
+/// alike in two links of the same inputs however laid out: its section in
+/// its object, where the PDB says (V2); else its kind (characteristics),
+/// contents (data CRC) and size. (Not its order among the module's: a full
+/// link merges `.tls` into `.data`, an incremental one doesn't.) Those of
+/// a module alike in all three can't be told apart: they share a key,
+/// marked `~` (see [`Names::contribution_starts`]).
+pub(crate) fn contribution_ids(list: &turbonop_pdb::dbi::SectionContribs<'_>) -> Vec<String> {
+    let key = |c: &turbonop_pdb::dbi::SectionContrib| {
+        (
+            c.module_index.get(),
+            c.characteristics.get(),
+            c.data_crc.get(),
+            c.size.get(),
+        )
+    };
+    let mut count: turbonop_hash::Map<(u16, u32, u32, i32), u32> = turbonop_hash::Map::default();
+    for (i, c) in list.iter().enumerate() {
+        if list.coff_section(i).is_none() {
+            *count.entry(key(c)).or_insert(0) += 1;
+        }
+    }
+    list.iter()
+        .enumerate()
+        .map(|(i, c)| match list.coff_section(i) {
+            Some(n) => format!("s{n}"),
+            None => {
+                let k = key(c);
+                let alike = if count.get(&k).copied().unwrap_or(0) > 1 {
+                    "~"
+                } else {
+                    ""
+                };
+                format!("{:#x}.{:08x}.{:#x}{alike}", k.1, k.2, k.3)
+            }
+        })
+        .collect()
+}
+
+impl Names {
+    /// The contributions starting at or after `rva`, up to `reach` bytes
+    /// past it: (start, key), in order.
+    pub fn contributions_after(&self, rva: u32, reach: u32) -> impl Iterator<Item = (u32, &str)> {
+        let i = self.contribs.partition_point(|c| c.0 < rva);
+        self.contribs[i..]
+            .iter()
+            .take_while(move |c| c.0 <= rva.saturating_add(reach))
+            .map(|c| (c.0, c.2.as_str()))
+    }
+
+    /// Each contribution's start, by its key (but those whose key is
+    /// shared: see [`contribution_ids`]).
+    pub fn contribution_starts(&self) -> turbonop_hash::Map<&str, u32> {
+        self.contribs
+            .iter()
+            .filter(|c| !c.2.ends_with('~'))
+            .map(|c| (c.2.as_str(), c.0))
+            .collect()
+    }
+
+    /// The contribution holding `rva`: its key, and how far into it.
+    pub fn contribution(&self, rva: u32) -> Option<(&str, u32)> {
+        let i = self
+            .contribs
+            .partition_point(|c| c.0 <= rva)
+            .checked_sub(1)?;
+        let (start, size, key) = &self.contribs[i];
+        (rva < start + size).then(|| (key.as_str(), rva - start))
+    }
 }

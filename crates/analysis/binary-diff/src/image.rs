@@ -1161,7 +1161,11 @@ fn tls(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             let size = |t: &turbonop_pe_image::tls::TlsDirectory| {
                 t.end_of_raw_data.0.saturating_sub(t.start_of_raw_data.0)
             };
-            p.field("template size", size(&x), size(&y));
+            // (Comparing for equivalence, the template's layout isn't: its
+            // data are compared by name.)
+            if !o.equivalent {
+                p.field("template size", size(&x), size(&y));
+            }
             let cb = |s: &Side<'_>| {
                 s.pe.tls_callbacks()
                     .map(|v| s.describe_va(v.0))
@@ -1270,7 +1274,13 @@ fn debug(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         }
         let k = kind_name(x.kind());
         let (hx, hy) = (x.header, y.header);
-        if hx.time_date_stamp.get() != hy.time_date_stamp.get() {
+        // (Comparing for equivalence, when each was linked, and the
+        // CodeView record's PDB (its path, GUID, and age: the PDBs are
+        // compared on their own), aren't compared.)
+        if o.equivalent && x.codeview().is_some() && y.codeview().is_some() {
+            continue;
+        }
+        if hx.time_date_stamp.get() != hy.time_date_stamp.get() && !o.equivalent {
             p.add(format!(
                 "{k}: time stamp {:#x} | {:#x}",
                 hx.time_date_stamp.get(),

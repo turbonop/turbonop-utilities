@@ -986,13 +986,48 @@ fn module_text(s: &Side<'_>, index: usize) -> ModuleText {
         return out;
     };
     let names = s.pdb.names().ok();
+    // (Comparing for equivalence, a label as its procedure's start plus an
+    // offset: a label at a function's end is where the next contribution
+    // starts in a full link, and in padding in an incremental one. The
+    // scopes open, each with its procedure's start.)
+    let mut scopes: Vec<Option<(u16, u32)>> = Vec::new();
     for rec in stream.symbols() {
-        out.symbols.push(symbol_text(
-            &rec,
-            s.types.as_ref(),
-            s.ids.as_ref(),
-            names.as_ref(),
-        ));
+        let mut text = symbol_text(&rec, s.types.as_ref(), s.ids.as_ref(), names.as_ref());
+        if s.labels.is_some() {
+            match rec.parse() {
+                Ok(Symbol::Procedure {
+                    segment, offset, ..
+                }) => scopes.push(Some((segment, offset))),
+                // S_THUNK32, S_BLOCK32, S_SEPCODE: within the procedure.
+                _ if matches!(rec.kind, 0x1102 | 0x1103 | 0x1132) => {
+                    scopes.push(scopes.last().copied().flatten());
+                }
+                // S_END
+                _ if rec.kind == 0x0006 => {
+                    scopes.pop();
+                }
+                Ok(Symbol::Label {
+                    offset,
+                    segment,
+                    flags,
+                    name,
+                }) => {
+                    if let Some(Some((sec, start))) = scopes.last()
+                        && *sec == segment
+                        && offset >= *start
+                    {
+                        text = format!(
+                            "{} {} at [procedure]+{:#x} flags={flags:#x}",
+                            turbonop_codeview::symbols::kind::name(rec.kind),
+                            String::from_utf8_lossy(name),
+                            offset - start
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.symbols.push(text);
     }
     let file = |off: u32| -> String {
         stream
@@ -1106,10 +1141,10 @@ fn module_parts(a: &Side<'_>, b: &Side<'_>, o: &Options) -> (Part, Part) {
     let texts =
         turbonop_par::map_balanced(&pairs, 4, |&(i, j)| (module_text(a, i), module_text(b, j)));
     let (mut sym_total, mut sym_same) = (0, 0);
-    // (Comparing for equivalence, the modules' S_UDTs as one set: link.exe
-    // keeps one module's copy of a typedef many declare, which module's
-    // varying from one link to the next.)
-    let is_udt = |t: &String| t.starts_with("S_UDT ");
+    // (Comparing for equivalence, the modules' S_UDTs and S_CONSTANTs as
+    // one set: link.exe keeps one module's copy of what many declare, which
+    // module's varying from one link to the next.)
+    let is_udt = |t: &String| t.starts_with("S_UDT ") || t.starts_with("S_CONSTANT ");
     let (mut udts_a, mut udts_b) = (BTreeSet::new(), BTreeSet::new());
     let texts: Vec<(ModuleText, ModuleText)> = if o.equivalent {
         texts
@@ -1179,11 +1214,12 @@ fn module_parts(a: &Side<'_>, b: &Side<'_>, o: &Options) -> (Part, Part) {
     (symbols, lines)
 }
 
-/// Compares typedefs (S_UDT records' text) by name, comparing for
-/// equivalence: one only one side has is a difference; one both have, of
-/// another type, a note. (Objects can declare a typedef differently, as
-/// the CRT's do `PUWSTR_C`, and a link keeps one declaration, the first it
-/// sees: which, varies.)
+/// Compares typedefs and named constants (S_UDT and S_CONSTANT records'
+/// text) by name, comparing for equivalence: one only one side has is a
+/// difference; one both have, of another type or value, a note. (Objects
+/// can declare a typedef differently, as the CRT's do `PUWSTR_C`, and
+/// enumerators of different enums share names; a link keeps one, the first
+/// it sees: which, varies.)
 fn typedefs_by_name(p: &mut Part, what: &str, a: &BTreeSet<String>, b: &BTreeSet<String>) {
     let by_name = |s: &BTreeSet<String>| -> BTreeMap<String, Vec<String>> {
         let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1352,8 +1388,9 @@ pub(crate) fn compare(a: &[u8], b: &[u8], o: &Options) -> Result<Report, String>
         // `typedefs_by_name`.)
         if o.equivalent {
             let udts = |v: &mut Vec<String>| -> BTreeSet<String> {
-                let (u, rest): (Vec<String>, Vec<String>) =
-                    v.drain(..).partition(|t| t.starts_with("S_UDT "));
+                let (u, rest): (Vec<String>, Vec<String>) = v
+                    .drain(..)
+                    .partition(|t| t.starts_with("S_UDT ") || t.starts_with("S_CONSTANT "));
                 *v = rest;
                 u.into_iter().collect()
             };

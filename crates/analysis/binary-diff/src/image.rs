@@ -32,6 +32,9 @@ pub(super) struct Side<'d> {
     /// The TLS template: its RVA and size (a thread-local datum's offset
     /// in code is from its start).
     tls: Option<(u32, u32)>,
+    /// Each section contribution's start, by its key (comparing for
+    /// equivalence: see [`biased`]).
+    contrib_starts: turbonop_hash::Map<String, u32>,
 }
 
 impl<'d> Side<'d> {
@@ -76,10 +79,16 @@ impl<'d> Side<'d> {
             let end = u32::try_from(t.end_of_raw_data.0.checked_sub(base)?).ok()?;
             Some((start, end.checked_sub(start)?))
         });
+        let contrib_starts = names
+            .contribution_starts()
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
         Ok(Side {
             data,
             through_stubs: false,
             tls,
+            contrib_starts,
             is64: opt.is_64(),
             pe,
             all: names.clone(),
@@ -1464,6 +1473,24 @@ pub(super) enum Same {
 /// differ only in their references: each differing range explained by a
 /// 32-bit relative displacement (x64's RIP-relative operands and calls)
 /// or a pointer-sized address, whose targets in each image have one name.
+/// Whether `x` in `a` and `y` in `b` (32-bit fields) are a biased table
+/// base: a switch over values from N addresses its table as `table -
+/// N*scale`, which names no object; the table lies a little past it. So: a
+/// section contribution starting within 64 KiB past `x` that moved, from
+/// `a` to `b`, exactly as far as `y` is from `x`.
+fn biased(a: &Side<'_>, x: u32, b: &Side<'_>, y: u32) -> bool {
+    const REACH: u32 = 64 << 10;
+    let moved = i64::from(y) - i64::from(x);
+    a.all
+        .contributions_after(x, REACH)
+        .take(256)
+        .any(|(start, key)| {
+            b.contrib_starts
+                .get(key)
+                .is_some_and(|&there| i64::from(there) - i64::from(start) == moved)
+        })
+}
+
 /// A field's target: its RVA, and what holds it there (see
 /// [`Side::named`]).
 type Target = (i64, Option<(Vec<String>, u32)>);
@@ -1563,6 +1590,20 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                         (Some(x), Some(y)) => x.0.iter().any(|n| y.0.contains(n)),
                         _ => false,
                     }
+                {
+                    explained = Some(end);
+                    break 'try_fields;
+                }
+                // (... or a biased table base: see `biased`.)
+                if a.through_stubs
+                    && w == 4
+                    && how == 2
+                    && let (Ok(vx), Ok(vy)) = (
+                        <[u8; 4]>::try_from(&x[start..end]).map(u32::from_le_bytes),
+                        <[u8; 4]>::try_from(&y[start..end]).map(u32::from_le_bytes),
+                    )
+                    && vx != vy
+                    && biased(a, vx, b, vy)
                 {
                     explained = Some(end);
                     break 'try_fields;

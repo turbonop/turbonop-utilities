@@ -280,6 +280,21 @@ fn contributions(pdb: &Path, sections: &[(u32, u32)]) -> Vec<(u32, u32, String)>
 }
 
 impl Names {
+    /// The contributions starting at or after `rva`, up to `reach` bytes
+    /// past it: (start, key), in order.
+    pub fn contributions_after(&self, rva: u32, reach: u32) -> impl Iterator<Item = (u32, &str)> {
+        let i = self.contribs.partition_point(|c| c.0 < rva);
+        self.contribs[i..]
+            .iter()
+            .take_while(move |c| c.0 <= rva.saturating_add(reach))
+            .map(|c| (c.0, c.2.as_str()))
+    }
+
+    /// Each contribution's start, by its key.
+    pub fn contribution_starts(&self) -> turbonop_hash::Map<&str, u32> {
+        self.contribs.iter().map(|c| (c.2.as_str(), c.0)).collect()
+    }
+
     /// The contribution holding `rva`: its key, and how far into it.
     pub fn contribution(&self, rva: u32) -> Option<(&str, u32)> {
         let i = self

@@ -47,6 +47,7 @@ Times are the median of three runs.
 | turbolink, 2026-12-03 morning | 48.5 s | 29.0 GB |
 | turbolink, after #167–#175 | 9.05 s | 13.6 GB |
 | turbolink, main after #181 (2026-12-04) | 8.16 s (median of five, beside link.exe's 18.36 s and lld-link's 28.65 s that day) | |
+| turbolink, after #184 and the PDB tail (2026-12-04) | 7.0 s (median of five, outputs left in place as a build leaves them; link.exe 20.1 s, lld-link 28.0 s the same way) | |
 
 ### Incremental: the number to beat
 
@@ -64,6 +65,10 @@ One function is then added to `driver.cpp` and only that file recompiled.
 turbolink's full link takes 9.20 s, slower than link.exe's 5.15 s incremental
 relink. The warm server should relink in well under a second, with output
 identical to a full link's.
+
+The warm server's relink of clang (the release options, all inputs
+unchanged) is **5.2 s** after #184 and the PDB tail: level with link.exe's
+incremental relink of a debug build, with output identical to a full link.
 
 ## What it took
 
@@ -95,6 +100,21 @@ identical to a full link's.
   and said so. The 3.2 s Windows takes to reclaim the worker's memory and
   mappings, on one kernel thread, no longer counts.
 
+- **The PDB's globals flattened** (#184). A module's globals were a
+  `Vec<u8>` each: 3.56 million allocations, then a serial `retain` and
+  frees. Each module's are now one buffer of whole records. 7.77 s to
+  7.13 s.
+- **No sort in the merge's order step** (#184). One type server's winners,
+  sorted on one thread, held up the rest. They are now placed by record
+  index, and each source numbers its own winners at once (atomics, no
+  serial scatter). 7.13 s to 6.91 s.
+- **Outputs written over in place** (#184). Writing a new 1 GB file takes
+  its pages from the standby list, and 27 threads then wait on its lock
+  (`MiLockStandbyLookasidePage`, 80% of the samples): 0.95 s in the warm
+  server. An output that is there already is now written over, its cached
+  pages reused: 0.30 s. If another process has it open, a new file is
+  written and renamed into place, as before.
+
 ## What was learned
 
 - **Page faults are Windows' scalability limit.** Touching a fresh page,
@@ -112,6 +132,14 @@ identical to a full link's.
   error 1300).
 - **Process exit costs seconds** for a process with tens of GB, all of it
   on one thread.
+- **New file pages cost more than reused ones.** With memory full of the
+  file cache, a new page is taken from the standby list under one lock. A
+  benchmark that deletes its outputs before each link frees pages and
+  hides this. Builds don't delete their outputs, so benchmark that way too
+  (`bench.ps1 -Keep`).
+- **Load balance by measurement too.** Taking the dearest modules and
+  sources first (`par::map_costed`) was 0.3–0.4 s slower than taking them
+  in order as threads finish.
 - **Measure, don't guess.** Every guess about the walk was wrong (a
   quadratic loop, then dropping maps). The traces were right.
   `trace-analysis`'s `hotcallers` (inverted CPU stacks, kernel symbols
@@ -121,7 +149,10 @@ identical to a full link's.
 ## Tried, and not kept
 
 - **Finishing the module streams in parallel:** slower (14.00 s against
-  13.56 s), page faults again.
+  13.56 s), page faults again. Tried again on 2026-12-04: still 0.23 s
+  slower.
+- **The dearest modules and sources first** (`par::map_costed`): 0.3–0.4 s
+  slower.
 - **The definitions map in 64 parts:** slower than one thread.
 - **A larger minimum working set** (`SetProcessWorkingSetSize`, tried from
   outside): no change; the trimming isn't what costs.

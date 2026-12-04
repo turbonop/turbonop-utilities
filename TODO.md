@@ -2086,7 +2086,8 @@ same but for the PDB's GUID, age, and name.
   under `/DEBUG` with `/OPT:REF`; the Rich
   header's walk when a library is searched in several passes (each pass's
   modules made in offset order?).
-- **Speed.** On a quiet machine, `llc` (73 MB, every target) links in
+- **Speed** (the plan and the clang benchmark: [docs/turbolink-speed.md](docs/turbolink-speed.md),
+  whose "Next" is the list). Earlier: on a quiet machine, `llc` (73 MB, every target) links in
   1.29 s (median of five) against link.exe's 3.15 s. On a loaded machine
   (other programs on every core, the disk busy) turbolink on all threads
   lost to turbolink on one (11-27 s against 4-6 s, link.exe 8-12 s),

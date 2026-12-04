@@ -34,7 +34,8 @@ as the rest of this repository is.
   the PDB's types from native objects) goes on meanwhile.
 - **No PGO in the first version.**
 - **Incremental linking:** `/INCREMENTAL` is accepted and ignored, as
-  lld-link does: a full link fast enough makes it unnecessary.
+  lld-link does, for now. The plan is a warm link server whose output is a
+  full link's, byte for byte ([turbolink-speed.md](turbolink-speed.md)).
 - **Faster than lld-link by a wide margin.** mold is several times faster
   than lld on ELF; the same is the aim on PE, with the PDB (where
   `link.exe` spends most of a large link's time) the largest part.
@@ -548,7 +549,9 @@ lists every COFF group with its address and size) and by experiment:
    `/OPT:REF` and `/OPT:ICF`, `/MERGE`, `/SECTION`, `/ORDER`, `/MAP`.
 3. **The PDB**: written by turbolink, in parallel; checked with DIA,
    WinDbg, and this repository's PDB reader.
-4. **Speed**: large links measured and made faster.
+4. **Speed**: large links measured and made faster
+   ([turbolink-speed.md](turbolink-speed.md): clang's full `/DEBUG` link
+   in 9.05 s, against link.exe's 20.0 s and lld-link's 30.0 s).
 5. **LTCG**, from what prong 2 learns. Started: `/GL` objects and
    libraries of them link and run, with `CodeGen6`'s three lists as
    link.exe makes them (`docs/turbolink-c2.md`, "turbolink's LTCG"); the

@@ -29,10 +29,10 @@ use crate::resolve::{Def, FileKind, GeneratedCode, LinkError, Ltcg, LtcgView, NO
 /// Where the back end is: `TURBOLINK_C2`, else `c2.dll` beside the
 /// `link.exe` (or `cl.exe`) found on `PATH`, else on `PATH` itself.
 pub fn find_backend() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("TURBOLINK_C2") {
+    if let Some(p) = crate::env::var_os("TURBOLINK_C2") {
         return Some(PathBuf::from(p));
     }
-    let path = std::env::var_os("PATH")?;
+    let path = crate::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|dir| {
         let c2 = dir.join("c2.dll");
         (c2.is_file() && (dir.join("link.exe").is_file() || dir.join("cl.exe").is_file()))
@@ -781,12 +781,12 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
         }
     }
     if link.config.time {
-        eprintln!(
+        crate::tell(&format!(
             "turbolink:   LTCG lists: {} roots, {} imports, {} dead",
             roots.len(),
             imports.len(),
             dead.len()
-        );
+        ));
     }
     (roots, imports, dead)
 }

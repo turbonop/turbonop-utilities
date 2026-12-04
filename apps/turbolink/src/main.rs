@@ -3,6 +3,8 @@
 
 use turbonop_global_alloc as _;
 
+mod server;
+
 use std::process::ExitCode;
 
 use turbonop_linker::resolve::LinkError;
@@ -58,9 +60,16 @@ fn library_manager(rest: &[String]) -> i32 {
     }
 }
 
-/// The link (or `/LIB`), and its exit code.
+/// The link (or `/LIB`), and its exit code: of this process's arguments.
 fn run() -> i32 {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    run_with(std::env::args().skip(1).collect(), &|name| {
+        std::env::var(name).ok()
+    })
+}
+
+/// The link (or `/LIB`) of `argv`, with `var`'s environment variables, and
+/// its exit code.
+fn run_with(argv: Vec<String>, var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let option = |a: &str, name: &str| {
         a.strip_prefix(['/', '-'])
             .is_some_and(|o| o.eq_ignore_ascii_case(name))
@@ -72,8 +81,8 @@ fn run() -> i32 {
         turbonop_linker::say(USAGE);
         return 0;
     }
-    let link = std::env::var("LINK").ok();
-    let link_after = std::env::var("_LINK_").ok();
+    let link = var("LINK");
+    let link_after = var("_LINK_");
     let words = match args::command_line(argv, link.as_deref(), link_after.as_deref(), &|p| {
         std::fs::read(p)
     }) {
@@ -121,7 +130,10 @@ fn run() -> i32 {
     }
     if time {
         for (name, t) in &outcome.times {
-            eprintln!("turbolink: {name}: {:.3} ms", t.as_secs_f64() * 1000.0);
+            turbonop_linker::tell(&format!(
+                "turbolink: {name}: {:.3} ms",
+                t.as_secs_f64() * 1000.0
+            ));
         }
     }
     if outcome.written {
@@ -152,6 +164,17 @@ const DONE: &[u8] = b"\x01turbolink worker done ";
 fn main() -> ExitCode {
     // A batch program: keep freed memory for reuse (see the function).
     turbonop_global_alloc::for_batch_work();
+    if std::env::args().nth(1).as_deref() == Some(server::SERVE) {
+        server::serve(&run_with);
+        return ExitCode::SUCCESS;
+    }
+    // (With TURBOLINK_SERVER, the link is the warm server's if there is one.)
+    if std::env::var_os("TURBOLINK_SERVER").is_some()
+        && std::env::var_os(WORKER).is_none()
+        && let Some(code) = server::link_in_server()
+    {
+        std::process::exit(code);
+    }
     if std::env::var_os(WORKER).is_some() {
         let code = run();
         // (The sign to the parent, last on each: its output is all written.)

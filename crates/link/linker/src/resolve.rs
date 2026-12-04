@@ -352,11 +352,10 @@ pub struct IlPlace {
     pub after: u32,
 }
 
-/// Maps `path`, for the rest of the process (inputs are never unmapped:
-/// what refers to them lives as long, and the process's exit unmaps them).
+/// `path`'s bytes, for the rest of the process (inputs are never let go:
+/// what refers to them lives as long; see [`crate::inputs`]).
 fn map(path: &Path) -> std::io::Result<&'static [u8]> {
-    let map = turbonop_mmap::Mmap::open(path)?;
-    Ok(&Box::leak(Box::new(map))[..])
+    crate::inputs::read(path)
 }
 
 /// What a file holds, by its first bytes.
@@ -1876,7 +1875,7 @@ pub fn resolve_with(
     ltcg: Option<Box<dyn Ltcg>>,
     errors: &mut Vec<LinkError>,
 ) -> Option<Resolved> {
-    let lib_env = std::env::var_os("LIB")
+    let lib_env = crate::env::var_os("LIB")
         .map(|v| std::env::split_paths(&v).collect())
         .unwrap_or_default();
     let mut l = Linker {
@@ -2072,11 +2071,11 @@ pub fn resolve_with(
     times.push(("    of which: indexes", l.t_index));
     times.push(("    of which: members parsed", l.t_members));
     if l.config.time {
-        eprintln!(
+        crate::tell(&format!(
             "turbolink:     library members: {} parsed, {} loaded",
             PARSED.load(std::sync::atomic::Ordering::Relaxed),
             l.libraries.iter().map(|b| b.loaded.len()).sum::<usize>()
-        );
+        ));
     }
     times.push(("  (all files' symbols added)", l.t_add));
 

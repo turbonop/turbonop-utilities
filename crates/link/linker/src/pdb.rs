@@ -207,8 +207,7 @@ fn read_server(name: &[u8], object_path: &str, member: bool) -> Result<Source<'s
         .into_iter()
         .find(|p| p.is_file())
         .ok_or_else(|| format!("type server '{name}' not found"))?;
-    let map = turbonop_mmap::Mmap::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let data: &'static [u8] = Box::leak(Box::new(map)).as_slice();
+    let data = crate::inputs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let pdb = turbonop_pdb::Pdb::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
     let pdb: &'static turbonop_pdb::Pdb<'static> = Box::leak(Box::new(pdb));
     let types = in_place(pdb.whole_type_records().map_err(|e| e.to_string())?);

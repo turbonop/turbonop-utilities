@@ -346,7 +346,7 @@ type Definitions<'a> =
 /// given) in parts, as it finds them: types and ids, duplicates and all.
 pub fn merge(
     sources: &[Source<'_>],
-    roots: impl Fn(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>,
+    roots: impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>,
 ) -> Merged {
     let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
     let mut last = std::time::Instant::now();
@@ -522,11 +522,7 @@ pub fn merge(
         };
         (g >= 0x1000).then(|| (class, g - 0x1000))
     };
-    for _ in 0..9 {
-        std::hint::black_box(roots(&maps));
-    }
     let found = roots(&maps);
-    lap("reach: roots (TEMP)");
     // Each forward reference's definitions (by tag key, in order): the
     // keys worked out in parallel.
     let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {

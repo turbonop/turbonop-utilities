@@ -150,19 +150,29 @@ pub fn link_in_server() -> Option<i32> {
 }
 
 /// Starts a server, on its own (it outlives this process).
+///
+/// Not spawned directly: a process this one creates inherits its
+/// inheritable handles, among them the pipes its caller reads its output
+/// from, and a caller reading to their end would wait for the server to
+/// end. PowerShell's `Start-Process` creates the server inheriting
+/// nothing; the PowerShell between holds the handles only while it runs.
 fn start_server() {
     use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x8;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe)
-            .arg(SERVE)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-            .spawn();
-    }
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let quoted = exe.to_string_lossy().replace('\'', "''");
+    let _ = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!(
+            "Start-Process -FilePath '{quoted}' -ArgumentList '{SERVE}' -WindowStyle Hidden"
+        ))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
 }
 
 /// A link: its arguments and environment variables to its exit code.

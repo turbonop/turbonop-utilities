@@ -1497,12 +1497,18 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                     Some((rva, s.named(rva)?))
                 };
                 let (tx, ty) = (target(a, ra, x), target(b, rb, y));
-                // (Comparing for equivalence: a place neither image names,
-                // as far from each copy as from the other, is the same
-                // place, a table the function's own code reaches.)
+                // (Comparing for equivalence: a place as far from each copy
+                // as from the other, unnamed in both or named alike (a
+                // table the function's own code reaches, perhaps in what
+                // follows another's code), is the same place.)
                 if a.through_stubs
-                    && let (Some((px, None)), Some((py, None))) = (&tx, &ty)
+                    && let (Some((px, nx)), Some((py, ny))) = (&tx, &ty)
                     && px - i64::from(ra) == py - i64::from(rb)
+                    && match (nx, ny) {
+                        (None, None) => true,
+                        (Some(x), Some(y)) => x.0.iter().any(|n| y.0.contains(n)),
+                        _ => false,
+                    }
                 {
                     explained = Some(end);
                     break 'try_fields;

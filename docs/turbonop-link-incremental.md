@@ -397,6 +397,35 @@ gives that offset only in a thread-local's record (`S_LTHREAD32`,
 Not yet: static functions through stubs, which to measure; the state
 file; the relink itself.
 
+### Two relinks, measured floors
+
+clang on the ThreadRipper, turbonop-link's phases (`/TIME+`):
+
+| | full link | incremental layout |
+|---|---|---|
+| resolve (library search 0.8 s) | 0.91 s | 0.92 s |
+| layout (ICF 1.2 s, marking 0.3 s) | 2.46 s | 1.37 s |
+| base relocations | 0.31 s | 0.42 s |
+| write and PDB (type merging) | 2.46 s | 3.41 s |
+
+link.exe's incremental relink after a one-function edit: 5.5 s.
+
+- **(B) Pinned:** a relink resolves and lays out every input again, as a
+  full link does, but places each contribution it can match to the last
+  link at its old address (into its slack, else into an overflow section),
+  then writes only what changed, and updates the PDB. Its floor is resolve,
+  layout and base relocations: about 2.7 s on clang, half of link.exe's
+  relink. It reuses the whole linker, so it is simple to make right.
+- **(A) From the state file:** a relink rereads only the changed inputs,
+  and takes the rest (symbols, places, cross references) from the state
+  file. Its floor is well under a second.
+
+(A) is (B) with its front half replaced: placing into slack and overflow
+sections, patching in place, and updating the PDB are the same work. So
+(B) is built first and proven by the fuzzer, then measured, and (A)
+replaces its front half where the measurements say. Neither is a decision
+yet.
+
 ## Order of work
 
 1. This design, reviewed.

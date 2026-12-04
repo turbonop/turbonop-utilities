@@ -523,6 +523,7 @@ pub fn merge(
         (g >= 0x1000).then(|| (class, g - 0x1000))
     };
     let found = roots(&maps);
+    lap("reach: roots (TEMP)");
     // Each forward reference's definitions (by tag key, in order): the
     // keys worked out in parallel.
     let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {

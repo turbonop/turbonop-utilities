@@ -1080,6 +1080,7 @@ dependencies = [
  "turbonop-binary-diff",
  "turbonop-global-alloc",
  "turbonop-macho",
+ "turbonop-pdb",
 ]
 
 [[package]]

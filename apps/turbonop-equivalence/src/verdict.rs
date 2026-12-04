@@ -29,7 +29,9 @@ pub enum Omissions {
     LinkExe,
     /// turbonop-link's, in its incremental layout: type and id records
     /// nothing refers to kept (so that each keeps its index from one link
-    /// to the next), only in the incremental PDB. (A reference to such a
+    /// to the next), and the strings they name in `/names`, only in the
+    /// incremental PDB; its source lines (`LF_UDT_MOD_SRC_LINE`) left out
+    /// for now, and so the strings only they name. (A reference to such a
     /// record instead of the right one is still a difference: in the
     /// symbols or records that hold it.)
     TurbonopLink,
@@ -51,7 +53,11 @@ impl Omissions {
         match self {
             Omissions::None => return false,
             Omissions::TurbonopLink => {
-                return matches!(key, "types" | "ids") && line.starts_with("only in b: ");
+                return (matches!(key, "types" | "ids") && line.starts_with("only in b: "))
+                    // (`/names` strings matter through what refers to them,
+                    // compared by name: checksums, file statics. Source
+                    // lines, which name some, are left out for now.)
+                    || (key == "names" && line.starts_with("string only in "));
             }
             Omissions::LinkExe => {}
         }

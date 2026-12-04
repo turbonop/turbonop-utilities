@@ -301,7 +301,11 @@ pub struct TypeWork {
 }
 
 /// The PDB's types for the link `r`, before its layout ([`TypeWork`]).
-pub fn types(r: &Resolved) -> TypeWork {
+/// In the incremental layout, the last link's PDB (if there is
+/// one: `last_pdb`) is the first source: each record it has keeps its
+/// index, and what is new is numbered after it (the type and id streams
+/// append-only).
+pub fn types(r: &Resolved, last_pdb: Option<&Path>) -> TypeWork {
     let mut warnings = Vec::new();
     let n = r.files.len();
     let files: Vec<usize> = (0..n).collect();
@@ -319,6 +323,16 @@ pub fn types(r: &Resolved) -> TypeWork {
     // 2. The type sources: objects' records (a /Yu object's after its
     // precompiled header's), and type servers, each read once.
     let mut sources: Vec<SourceOrPrehashed<'static>> = Vec::new();
+    // (Read, not mapped: this link writes the same file.)
+    if let Some(path) = last_pdb
+        && let Ok(data) = std::fs::read(path)
+    {
+        let data: &'static [u8] = Box::leak(data.into_boxed_slice());
+        if let Ok(src) = server_source(path, data) {
+            sources.push(SourceOrPrehashed::Source(src));
+        }
+        lap("the last link's types");
+    }
     let mut types: Vec<Types> = Vec::with_capacity(n);
     let mut servers: turbonop_hash::Map<Vec<u8>, usize> = turbonop_hash::Map::default();
     // Precompiled headers by signature: their .debug$P records.
@@ -640,7 +654,13 @@ pub fn build(
                 source_module[*s] = m;
             }
         }
-        let lines = std::mem::take(&mut merged.src_lines);
+        let mut lines = std::mem::take(&mut merged.src_lines);
+        // (Not in the incremental layout: appended after the ids each link,
+        // they would take the next link's new ids' places. Its source lines
+        // are left out for now, as link.exe defers an incremental link's.)
+        if incremental {
+            lines.clear();
+        }
         let ids = &mut merged.ids;
         for (udt, file, line, source) in lines {
             let module = source_module.get(source as usize).copied().unwrap_or(0);
@@ -775,6 +795,18 @@ pub fn build(
             modules.push((info, None));
             continue;
         };
+        // (Each S_FILESTATIC's file name, from the object's string table to
+        // the PDB's.)
+        {
+            let strings = &b.strings;
+            b.stream.remap_file_statics(&mut |off| {
+                let name = strings
+                    .get(off as usize..)
+                    .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
+                    .unwrap_or_default();
+                names.insert(name)
+            });
+        }
         if !b.checksums.is_empty() {
             // Each entry: name offset (in the object's string table), size,
             // kind, the checksum, padded to 4.

@@ -343,6 +343,48 @@ fn shrink(s: &Settings, plan: &Plan) -> Result<Plan, String> {
     })
 }
 
+/// A PDB's type and id records (kind and contents), in index order.
+type Records = (Vec<(u16, Vec<u8>)>, Vec<(u16, Vec<u8>)>);
+
+/// The type and id records of the PDB at `path`.
+fn pdb_records(path: &Path) -> Option<Records> {
+    let data = std::fs::read(path).ok()?;
+    let pdb = turbonop_pdb::Pdb::parse(&data).ok()?;
+    let types = pdb
+        .types()
+        .ok()?
+        .iter()
+        .map(|(_, r)| (r.kind, r.data.to_vec()))
+        .collect();
+    let ids = pdb
+        .ids()
+        .ok()?
+        .iter()
+        .map(|(_, r)| (r.kind, r.data.to_vec()))
+        .collect();
+    Some((types, ids))
+}
+
+/// Why `now`'s records don't keep `last`'s indices (each of `last`'s
+/// records where it was, the new ones after them), if they don't.
+fn indices_not_kept(last: &Records, now: &Records) -> Option<String> {
+    for (what, a, b) in [("type", &last.0, &now.0), ("id", &last.1, &now.1)] {
+        if let Some(i) = a.iter().zip(b.iter()).position(|(x, y)| x != y) {
+            return Some(format!(
+                "the {what} record at {:#x} isn't the last link's",
+                0x1000 + i
+            ));
+        }
+        if b.len() < a.len() {
+            return Some(format!(
+                "{} {what} records of the last link's are gone",
+                a.len() - b.len()
+            ));
+        }
+    }
+    None
+}
+
 fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     if dir.exists() {
@@ -363,6 +405,10 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         log: vec![format!("seed {}: {} units", plan.seed, project.units.len())],
         failure: None,
     };
+    // (turbonop-link's incremental layout keeps each type and id record's
+    // index: the last link's records checked to be the new ones' first.)
+    let check_indices = s.omissions == Omissions::TurbonopLink;
+    let mut last_records: Option<Records> = None;
     // Step 0 links what was generated; each step after it, one edit.
     for step in 0..=plan.steps.len() {
         let edit = match step.checked_sub(1).map(|i| plan.steps[i]) {
@@ -403,6 +449,16 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         if !v.equivalent {
             run.failure = Some((step, v.text));
             return Ok(run);
+        }
+        if check_indices {
+            let now = pdb_records(&inc.join("p.pdb"));
+            if let (Some(last), Some(now)) = (&last_records, &now)
+                && let Some(why) = indices_not_kept(last, now)
+            {
+                run.failure = Some((step, format!("the incremental PDB's indices: {why}\n")));
+                return Ok(run);
+            }
+            last_records = now;
         }
     }
     let _ = std::fs::write(dir.join("log.txt"), run.log.join("\n") + "\n");

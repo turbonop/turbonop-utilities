@@ -17,6 +17,7 @@ path = "src/main.rs"
 turbonop-binary-diff.workspace = true
 turbonop-global-alloc.workspace = true
 turbonop-macho.workspace = true
+turbonop-pdb.workspace = true
 
 [lints]
 workspace = true

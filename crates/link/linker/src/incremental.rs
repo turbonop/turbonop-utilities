@@ -854,8 +854,9 @@ pub fn load_hashes(path: &Path, key: PdbKey) -> Option<[Vec<u128>; 2]> {
     Some(out)
 }
 
-/// One module's globals to keep: its key, its records, and whether the
-/// last link's kept ones are still its (a module copied).
+/// One module's globals to keep: its key, and its records, unless the
+/// last link's kept ones are still its (a module copied: `unchanged`, its
+/// records left empty).
 pub struct ModuleGlobals {
     pub key: Vec<u8>,
     pub records: Vec<u8>,
@@ -865,44 +866,69 @@ pub struct ModuleGlobals {
 /// Writes each module's globals of the PDB `key` to `path`, for a relink
 /// that copies a module: if the PDB is the last one (`last`'s) updated,
 /// only the changed modules', appended (a later module's of a key is the
-/// one), unless the file would be more than twice what it holds.
+/// one), unless the file would be more than twice what it holds; else all
+/// of them, the unchanged ones' from `kept` (the last ones, read from this
+/// file: given up before it is written).
 pub fn save_globals(
     path: &Path,
     key: PdbKey,
     globals: &[ModuleGlobals],
     last: Option<PdbKey>,
+    kept: Option<KeptGlobals>,
 ) -> std::io::Result<()> {
-    let entry = |out: &mut Vec<u8>, g: &ModuleGlobals| {
-        for part in [&g.key, &g.records] {
+    let records = |g: &'_ ModuleGlobals, kept: Option<&'_ KeptGlobals>| -> Option<Vec<u8>> {
+        if g.unchanged {
+            kept?.get(&g.key).map(<[u8]>::to_vec)
+        } else {
+            Some(g.records.clone())
+        }
+    };
+    let size_of = |g: &ModuleGlobals| {
+        8 + g.key.len()
+            + if g.unchanged {
+                kept.as_ref()
+                    .and_then(|k| k.get(&g.key))
+                    .map_or(0, <[u8]>::len)
+            } else {
+                g.records.len()
+            }
+    };
+    let live: usize = globals.iter().map(size_of).sum();
+    let added: usize = globals.iter().filter(|g| !g.unchanged).map(size_of).sum();
+    let size = std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
+    let last = last.filter(|_| size.saturating_add(added as u64) <= 2 * live as u64 + 28);
+    let entry = |out: &mut Vec<u8>, k: &[u8], r: &[u8]| {
+        for part in [k, r] {
             out.extend_from_slice(&crate::n32(part.len()).to_le_bytes());
             out.extend_from_slice(part);
         }
     };
-    let live: usize = globals
-        .iter()
-        .map(|g| 8 + g.key.len() + g.records.len())
-        .sum();
-    let added: usize = globals
-        .iter()
-        .filter(|g| !g.unchanged)
-        .map(|g| 8 + g.key.len() + g.records.len())
-        .sum();
-    let size = std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
-    let last = last.filter(|_| size.saturating_add(added as u64) <= 2 * live as u64 + 28);
+    let mut kept = kept;
+    if last.is_some() {
+        kept = None;
+    }
     save_side(
         path,
         GLOBALS_MAGIC,
         key,
         last,
         &mut |out| {
+            // (Every module's: an unchanged one's from the last file.)
+            let k = kept.take();
             out.reserve(live);
             for g in globals {
-                entry(out, g);
+                if g.unchanged {
+                    if let Some(r) = records(g, k.as_ref()) {
+                        entry(out, &g.key, &r);
+                    }
+                } else {
+                    entry(out, &g.key, &g.records);
+                }
             }
         },
         &mut |out| {
             for g in globals.iter().filter(|g| !g.unchanged) {
-                entry(out, g);
+                entry(out, &g.key, &g.records);
             }
         },
     )
@@ -1116,14 +1142,16 @@ mod tests {
             key(1),
             &[g("a", &big, false), g("b", b"bb", false)],
             None,
+            None,
         )
         .unwrap();
         let whole = std::fs::metadata(&path).unwrap().len();
         save_globals(
             &path,
             key(2),
-            &[g("a", &big, true), g("b", b"BBB", false)],
+            &[g("a", &[], true), g("b", b"BBB", false)],
             Some(key(1)),
+            load_globals(&path, key(1)),
         )
         .unwrap();
         let kept = load_globals(&path, key(2)).unwrap();
@@ -1139,8 +1167,9 @@ mod tests {
             save_globals(
                 &path,
                 key(age),
-                &[g("a", &changed, false), g("b", b"BBB", true)],
+                &[g("a", &changed, false), g("b", &[], true)],
                 Some(key(age - 1)),
+                load_globals(&path, key(age - 1)),
             )
             .unwrap();
             let kept = load_globals(&path, key(age)).unwrap();

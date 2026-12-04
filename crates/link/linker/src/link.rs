@@ -324,6 +324,7 @@ pub fn link(mut config: Config) -> Outcome {
                 hashes: record_hashes,
                 module_globals,
                 last,
+                kept_globals,
             }) => {
                 for w in warnings {
                     out.diagnostics.push(LinkError {
@@ -404,6 +405,7 @@ pub fn link(mut config: Config) -> Outcome {
                             key,
                             &module_globals,
                             last.map(|(k, _)| k),
+                            kept_globals,
                         )
                     });
                     if let Err(e) = saved {

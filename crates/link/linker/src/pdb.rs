@@ -553,6 +553,8 @@ pub struct BuiltPdb {
     /// The last PDB, if this one is it updated, and how many type and id
     /// records it had (for the side files: appended to).
     pub last: Option<(crate::incremental::PdbKey, [u32; 2])>,
+    /// The last link's modules' globals (see [`BuiltPdb::module_globals`]).
+    pub kept_globals: Option<crate::incremental::KeptGlobals>,
 }
 
 /// A PDB's bytes: a whole file, or an in-place update of the last one.
@@ -684,21 +686,6 @@ pub fn build(
     // found on every core once the sources' maps exist.
     let incremental = r.config.turbonop.incremental;
     let roots = |maps: &[IndexMap]| -> Vec<(Vec<u32>, Vec<u32>)> {
-        // (In the incremental layout, nothing is pruned: every record is
-        // kept, so that each keeps its index from one link to the next.)
-        if incremental {
-            return turbonop_par::map(maps, 1, |m| {
-                if m.is_id.is_empty() {
-                    (m.types.clone(), m.ids.clone())
-                } else {
-                    let (mut t, mut i) = (Vec::new(), Vec::new());
-                    for (&g, &id) in m.types.iter().zip(&m.is_id) {
-                        if id { i.push(g) } else { t.push(g) }
-                    }
-                    (t, i)
-                }
-            });
-        }
         let none = IndexMap::default();
         turbonop_par::map_balanced(&files, 1, |&f| {
             let mut t = Vec::new();
@@ -759,7 +746,13 @@ pub fn build(
             (t, i)
         })
     };
-    let mut merged = prepared.finish(roots);
+    // (In the incremental layout, nothing is pruned: every record is kept,
+    // so that each keeps its index from one link to the next.)
+    let mut merged = if incremental {
+        prepared.finish_all()
+    } else {
+        prepared.finish(roots)
+    };
     lap("merge");
     // (Each record's hash, for the next incremental link's merge.)
     let record_hashes = if incremental {
@@ -1093,7 +1086,11 @@ pub fn build(
         if incremental {
             module_globals.push(crate::incremental::ModuleGlobals {
                 key: globals_key(&info.name, &info.obj),
-                records: b.stream.globals.clone(),
+                records: if unchanged {
+                    Vec::new()
+                } else {
+                    b.stream.globals.clone()
+                },
                 unchanged,
             });
         }
@@ -1621,7 +1618,6 @@ pub fn build(
         PdbOut::Updated(_) => last_key.map(|k| (k, merged_known)),
         PdbOut::Whole(_) => None,
     };
-    drop(last_globals);
     drop(last_parsed);
     drop(last_pdb);
     lap("streams and MSF");
@@ -1632,6 +1628,7 @@ pub fn build(
         hashes: record_hashes,
         module_globals,
         last,
+        kept_globals: last_globals,
     })
 }
 

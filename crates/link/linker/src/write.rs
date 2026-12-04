@@ -961,6 +961,10 @@ impl<'a> Image<'a> {
             if sec.raw_size == 0 {
                 continue;
             }
+            // (A gap before it, in a relink's file: what was there before.)
+            let gap = sec.file_offset.saturating_sub(at) as usize;
+            rest = std::mem::take(&mut rest).split_at_mut(gap).1;
+            at += crate::n32(gap);
             debug_assert_eq!(sec.file_offset, at);
             let (mine, tail) = rest.split_at_mut(sec.raw_size as usize);
             rest = tail;

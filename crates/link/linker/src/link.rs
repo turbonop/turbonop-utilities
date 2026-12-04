@@ -428,7 +428,13 @@ pub fn link(mut config: Config) -> Outcome {
     if out.diagnostics.iter().any(|d| !d.warning) {
         return out;
     }
-    if let Err(e) = crate::output::write(&path, &bytes) {
+    // (In the incremental layout, the pages that changed alone.)
+    let written = if resolved.config.turbonop.incremental {
+        crate::output::write_changed(&path, &bytes)
+    } else {
+        crate::output::write(&path, &bytes)
+    };
+    if let Err(e) = written {
         out.diagnostics.push(LinkError {
             code: 1104,
             message: format!("cannot open file '{}': {e}", path.display()),

@@ -27,6 +27,27 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
+/// Writes `bytes` to `path` as [`write`] does, but a page the file has
+/// already, the same, isn't written again (an incremental relink's image,
+/// most of it what the last link wrote: its pages not dirtied, not written
+/// back to the disk).
+pub fn write_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    const PAGE: usize = 4096;
+    write_by(path, bytes.len(), &mut |views| {
+        turbonop_par::for_each_chunk_mut(views, 1, |vs| {
+            for (at, v) in vs.iter_mut() {
+                let len = v.len();
+                let new = &bytes[*at..*at + len];
+                for (dst, src) in v.chunks_mut(PAGE).zip(new.chunks(PAGE)) {
+                    if dst != src {
+                        dst.copy_from_slice(src);
+                    }
+                }
+            }
+        });
+    })
+}
+
 /// What writes a file's bytes into views of it: (offset, bytes).
 pub type Fill<'a> = dyn FnMut(&mut [(usize, &mut [u8])]) + 'a;
 

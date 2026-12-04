@@ -594,7 +594,15 @@ fn pins(
             .sections
             .iter()
             .filter(|s| s.name != b".reloc")
-            .map(|s| (s.name.clone(), s.characteristics, s.rva, s.virtual_size))
+            .map(|s| {
+                (
+                    s.name.clone(),
+                    s.characteristics,
+                    s.rva,
+                    s.virtual_size,
+                    s.file_offset,
+                )
+            })
             .collect(),
     }
 }

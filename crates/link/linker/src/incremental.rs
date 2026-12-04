@@ -837,6 +837,16 @@ pub fn prepare(
                 } else if now.binary_search_by_key(&name, |o| o.0).is_err()
                     || last.objects.binary_search_by_key(&name, |o| o.0).is_err()
                 {
+                    if unknown.len() < 3 {
+                        crate::tell(&format!(
+                            "turbonop-link:   incremental, not in the state: {} library {:?} member {:?} now {} last {}",
+                            file.name,
+                            file.library,
+                            file.member,
+                            now.binary_search_by_key(&name, |o| o.0).is_ok(),
+                            last.objects.binary_search_by_key(&name, |o| o.0).is_ok(),
+                        ));
+                    }
                     unknown.push(&file.name);
                 } else if !unchanged[f] {
                     changed.push(&file.name);

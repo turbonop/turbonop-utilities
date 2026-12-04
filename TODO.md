@@ -50,8 +50,9 @@ leave this list when they ship.
           chunks 0.33 s; or the state-based relink, (A);
        d. the fuzzer: a link killed mid-update leaving a PDB the next link
           reads or replaces;
-       e. x86: a copied module's FRAMEDATA (new FPO) isn't carried over
-          (x64 has none).
+       e. x86: modules aren't copied (their FRAMEDATA, the DBI's new FPO,
+          is made each link from the relocated debug sections); carrying it
+          over would let them be.
   - the incremental layout (branch incremental-layout,
     `/TURBONOP:incremental`): done as a full link (sections apart, slack,
     stubs), equivalent under the fuzzer; next, a regression test for

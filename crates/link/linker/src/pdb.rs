@@ -626,8 +626,15 @@ pub fn build(
     // stream. Not an import library's own pieces: the linker writes their
     // modules' symbols itself. Decided once: a copied module's debug
     // sections aren't relocated.)
+    // (Not for x86: its objects' frame data (FRAMEDATA) goes to the DBI's
+    // new FPO stream, made each link from the relocated debug sections.)
+    let x86 = r.config.machine == Some(crate::config::Machine::X86)
+        || r.files.iter().any(|f| {
+            matches!(&f.kind, FileKind::Object { object, .. }
+                if object.machine == turbonop_coff::Machine::I386)
+        });
     let copy_from = turbonop_par::map_balanced(&files, 16, |&f| {
-        if !copied.get(f).copied().unwrap_or(false) || r.files[f].idata.is_some() {
+        if x86 || !copied.get(f).copied().unwrap_or(false) || r.files[f].idata.is_some() {
             return None;
         }
         let p = last_parsed.as_ref()?;

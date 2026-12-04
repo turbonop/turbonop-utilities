@@ -122,6 +122,15 @@ pub struct State {
     pub stamps: Vec<ObjectStamp>,
 }
 
+/// An object's key in the state: its name, its library and its offset
+/// there (a name alone isn't one object's: an import library's pieces, or
+/// two libraries' members, share theirs).
+fn object_key(file: &crate::resolve::File) -> Id {
+    let library = file.library.unwrap_or(u32::MAX).to_le_bytes();
+    let member = file.member.unwrap_or(u64::MAX).to_le_bytes();
+    stable_id(&[file.name.as_bytes(), &library, &member])
+}
+
 /// The objects' contents' hashes and their files' stamps (see
 /// [`object_contents`]).
 pub type Contents = (Vec<(Id, Id)>, Vec<ObjectStamp>);
@@ -382,7 +391,7 @@ fn object_types(r: &Resolved) -> Vec<(Id, Id)> {
             .filter(|s| s.name == b".debug$T")
             .map(|s| s.data)
             .collect();
-        Some((stable_id(&[file.name.as_bytes()]), stable_id(&types)))
+        Some((object_key(file), stable_id(&types)))
     })
     .into_iter()
     .flatten()
@@ -407,7 +416,7 @@ pub fn object_contents(
         let FileKind::Object { object, kept, .. } = &file.kind else {
             return None;
         };
-        let name = stable_id(&[file.name.as_bytes()]);
+        let name = object_key(file);
         // (A library's member: the library's stamp. Else the object's
         // file's, if it is one: not one the linker made.)
         let now = match file.library {
@@ -806,7 +815,7 @@ pub fn prepare(
             if !p.in_place.get(f).copied().unwrap_or(false) || file.idata.is_some() {
                 continue;
             }
-            let name = stable_id(&[file.name.as_bytes()]);
+            let name = object_key(file);
             let (Ok(a), Ok(b)) = (
                 now.binary_search_by_key(&name, |o| o.0),
                 last.objects.binary_search_by_key(&name, |o| o.0),

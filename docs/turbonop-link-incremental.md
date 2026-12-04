@@ -289,6 +289,48 @@ whose tester can't catch a wrong image only says that nothing crashed.
 - **Fallback statistics:** how often each fallback reason fires, per
   corpus. They say what to handle next.
 
+### The harness today
+
+`apps/turbonop-equivalence` has `compare` (the tester, images and their
+PDBs) and `fuzz`. `tools/equivalence/fuzz.cmd` runs it in the MSVC
+environment. Its program is generated, not a corpus project: units of
+functions (switches, local statics, string literals), globals,
+thread-locals, kernel32 imports, a class with a virtual function, and a
+shared struct every unit reads. Its edits are a developer's: functions
+changed, grown, shrunk, added and removed; globals and thread-locals
+added, removed and changed; an import toggled; the struct's layout
+changed; units added and removed.
+
+Until turbonop-link links incrementally, its incremental side is link.exe
+`/INCREMENTAL`. That proves the tester on a real incremental linker: what
+it flags is either a gap in the tester (fixed as found) or something
+link.exe does differently from a full link. In 960 steps (32 sequences of
+30), link.exe linked in full when an object was added or removed, and
+when a contribution's padding ran out ("padding exhausted").
+
+### What link.exe's incremental links do differently
+
+Found by the fuzzer, and allowed when link.exe is the incremental linker
+(`--omissions link.exe`). Each is a choice our own linker makes for
+itself.
+
+- **Left out:** volatile metadata; the POGO debug entry; once relinked, a
+  new function's `LF_FUNC_ID` in the PDB's IPI.
+- **Kept:** an import the program no longer calls (its slot, thunk,
+  hint/name entry, and PDB symbols).
+- **Reordered:** a new import's DLL goes first in the import directory.
+  Its import descriptors then come from another library, so the PDB's
+  import modules change.
+- **Stale:** the name of a DLL's import address table terminator stays
+  where a new import's slot now is. Dead symbol records stay in the PDB's
+  symbol record stream. turbonop-pdb now reads only the records the hashes
+  refer to (`Pdb::live_symbol_records`).
+- **Not the same copy:** on the full link it does in incremental mode
+  (after an object is removed), link.exe can keep a different copy of an
+  inline function (a COMDAT) than `/INCREMENTAL:NO` keeps. The code is the
+  same, but the PDB credits it to another module. The tester rightly
+  flags this. It is the fuzzer's one failure left with link.exe.
+
 ## Order of work
 
 1. This design, reviewed.

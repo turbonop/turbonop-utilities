@@ -6,19 +6,18 @@ leave this list when they ship.
 
 ## TurboNOP's tools
 
-- **Rename turbonop-lib to turbonop-lib ("the TurboNOP Librarian") and
-  turbonop-link to turbonop-link.** "turbonop-lib" is too close to another
-  product's name. Both the binaries and the crates: `apps/turbonop-lib`,
-  `apps/turbonop-link`, their package and binary names, `turbonop-linker` and
-  the other crates named for them, docs (`turbonop-lib.md`,
-  `turbonop-lib-guide.md`, `turbonop-link*.md`), tools (`tools/turbonop-lib`), the
-  release workflows and their tags, options and environment variables
-  (`/TURBONOP:`, `TURBOLINK_*`), messages, and the README. The drop-in
-  copies still install as `lib.exe` and `link.exe`. "né turbonop-lib" in the
-  history is fine. Whenever convenient, as one PR.
-- **turbonop-link's `/INCREMENTAL`** (docs/turbonop-link-incremental.md): the
-  equivalence tester in `turbonop-binary-diff`, the fuzzer, then the
-  incremental link.
+- **turbonop-link's `/INCREMENTAL`** (docs/turbonop-link-incremental.md).
+  The equivalence tester (`turbonop-binary-diff`'s equivalence mode) and
+  the fuzzer (`apps/turbonop-equivalence`) work, proven on link.exe's own
+  incremental links. Next:
+  - the tester on clang's pair: the PDB half is too slow on its 1.3 and
+    1.7 GB PDBs (hours), so find the part that is superlinear;
+  - shrinking a failing sequence, and keeping it as a regression test;
+  - the robustness edits (a link killed, the state file damaged);
+  - edits to libraries (turbonop-lib's and lib.exe's members);
+  - COMDAT copies: an equivalence rule for the same code kept from
+    another object (link.exe's incremental-mode full links do it);
+  - then the incremental layout and state file, and the relink.
 
 - **`hexcavator diff`, what's still to do.**
   - Code is compared by its instructions, decoded (x64, ARM64: branches,

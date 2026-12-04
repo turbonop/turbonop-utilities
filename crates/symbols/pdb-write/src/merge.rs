@@ -502,10 +502,7 @@ pub fn merge(
         .filter(|&x| claim(x))
         .collect();
     let parallel = ty.len() + id.len() >= 4096;
-    let visits = std::sync::atomic::AtomicUsize::new(0);
-    let roots_n = roots.len();
     turbonop_par::traverse(roots, parallel, Vec::new, |(is_id, g), more, refs| {
-        visits.fetch_add(1, Ordering::Relaxed);
         let list = if is_id { &id } else { &ty };
         let p = &list[g as usize].0;
         let r = record(p);
@@ -537,19 +534,7 @@ pub fn merge(
             }
         }
     });
-    if timing {
-        eprintln!(
-            "  merge: walk: {} roots, {} visits, {} types, {} ids, {} keys",
-            roots_n,
-            visits.load(Ordering::Relaxed),
-            ty.len(),
-            id.len(),
-            defs.len()
-        );
-    }
-    lap("reach: traverse");
     drop(defs);
-    lap("reach: drop defs");
     // Kept: what was reached, but source lines (written apart).
     let kept = |list: &[(Place, u32, u32)], seen: &[AtomicBool]| -> Vec<bool> {
         turbonop_par::map_range(list.len(), 4096, |g| {

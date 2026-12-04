@@ -329,7 +329,22 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>) -> TypeWork {
     {
         let data: &'static [u8] = Box::leak(data.into_boxed_slice());
         if let Ok(src) = server_source(path, data) {
-            sources.push(SourceOrPrehashed::Source(src));
+            // (Its records' hashes, as the last link's merge kept them, if
+            // they are this PDB's: not hashed again.)
+            let guid = turbonop_pdb::Pdb::parse(data).map(|p| p.info().guid()).ok();
+            let kept = guid
+                .and_then(|g| crate::incremental::load_hashes(&path.with_extension("hashes"), g));
+            match kept {
+                Some([t, i]) => match merge::Prehashed::from_hashes(src, t, i) {
+                    Some(p) => sources.push(SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))),
+                    None => {
+                        if let Ok(src) = server_source(path, data) {
+                            sources.push(SourceOrPrehashed::Source(src));
+                        }
+                    }
+                },
+                None => sources.push(SourceOrPrehashed::Source(src)),
+            }
         }
         lap("the last link's types");
     }
@@ -479,6 +494,11 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>) -> TypeWork {
     }
 }
 
+/// A PDB built: the file, warnings, and its type and id records' hashes
+/// (for the next incremental link's merge; empty but in the incremental
+/// layout).
+pub type BuiltPdb = (turbonop_pdb_write::Written, Vec<String>, [Vec<u128>; 2]);
+
 /// Builds the PDB for the image `image` (laid out as `l`), its types begun
 /// (`work`, [`types`]). Returns the file, its GUID and age, and warnings.
 pub fn build(
@@ -487,7 +507,7 @@ pub fn build(
     image: &Image<'_>,
     pdb_path: &Path,
     work: TypeWork,
-) -> Result<(turbonop_pdb_write::Written, Vec<String>), String> {
+) -> Result<BuiltPdb, String> {
     let TypeWork {
         types,
         prepared,
@@ -634,6 +654,12 @@ pub fn build(
     };
     let mut merged = prepared.finish(roots);
     lap("merge");
+    // (Each record's hash, for the next incremental link's merge.)
+    let record_hashes = if incremental {
+        std::mem::take(&mut merged.hashes)
+    } else {
+        Default::default()
+    };
     for (i, m) in merged.maps.iter().enumerate() {
         if let Some(e) = &m.error {
             warnings.push(format!(
@@ -1335,7 +1361,7 @@ pub fn build(
     let written = turbonop_pdb_write::write(input, 4096).map_err(|e| e.0)?;
     lap("streams and MSF");
 
-    Ok((written, warnings))
+    Ok((written, warnings, record_hashes))
 }
 
 #[cfg(test)]

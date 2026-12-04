@@ -603,6 +603,52 @@ turbonop-link: incremental types: {types_same} objects the same, {types_changed}
     (ids, Some(message))
 }
 
+/// The record hashes file's first bytes (and its format's version).
+const HASHES_MAGIC: &[u8; 8] = b"TNHSH001";
+
+/// Writes the hashes of the PDB (whose GUID is `guid`)'s type and id
+/// records (`hashes`: [`turbonop_pdb_write::merge::Merged::hashes`]) to
+/// `path`, for the next link's merge.
+pub fn save_hashes(path: &Path, guid: [u8; 16], hashes: &[Vec<u128>; 2]) -> std::io::Result<()> {
+    let mut out = Vec::with_capacity(40 + 16 * (hashes[0].len() + hashes[1].len()));
+    out.extend_from_slice(HASHES_MAGIC);
+    out.extend_from_slice(&guid);
+    for h in hashes {
+        out.extend_from_slice(&crate::n32(h.len()).to_le_bytes());
+    }
+    for h in hashes.iter().flatten() {
+        out.extend_from_slice(&h.to_le_bytes());
+    }
+    std::fs::write(path, out)
+}
+
+/// The hashes at `path` of the PDB whose GUID is `guid`; `None` if they are
+/// another PDB's (or none, or damaged).
+pub fn load_hashes(path: &Path, guid: [u8; 16]) -> Option<[Vec<u128>; 2]> {
+    let data = std::fs::read(path).ok()?;
+    let mut r = Reader {
+        data: data.strip_prefix(HASHES_MAGIC)?,
+    };
+    let (g, rest) = r.data.split_first_chunk::<16>()?;
+    if *g != guid {
+        return None;
+    }
+    r.data = rest;
+    let (n, m) = (r.u32()? as usize, r.u32()? as usize);
+    if r.data.len() != 16 * (n + m) {
+        return None;
+    }
+    let all: Vec<u128> = r
+        .data
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|c| u128::from_le_bytes(*c))
+        .collect();
+    let (t, i) = all.split_at(n);
+    Some([t.to_vec(), i.to_vec()])
+}
+
 /// Writes `s` to `path`.
 pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
     let mut out = Vec::with_capacity(64 + 64 * s.places.len());

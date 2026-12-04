@@ -165,3 +165,57 @@ fn prehashed_sources_merge_as_sources() {
         assert_eq!(m.maps[1].ids, plain.maps[1].ids);
     }
 }
+
+/// A merged stream's records, one slice each.
+fn records_of(s: &turbonop_pdb_write::merge::Stream) -> Vec<&[u8]> {
+    let mut ends: Vec<usize> = s.offsets.iter().skip(1).map(|&o| o as usize).collect();
+    ends.push(s.records.len());
+    s.offsets
+        .iter()
+        .zip(ends)
+        .map(|(&from, to)| &s.records[from as usize..to])
+        .collect()
+}
+
+/// A merge's PDB, its records' hashes kept (`Merged::hashes`), merges in
+/// the next merge as it would have hashed again (an incremental link's
+/// last PDB, not hashed again).
+#[test]
+fn a_merges_kept_hashes_are_its_pdbs() {
+    let types = [ptr(0x74), arglist(&[0x1000]), procedure(0x74, 0x1001)];
+    let ids = [func_id(0x1002, "f")];
+    let obj = [ptr(0x70), ptr(0x74), arglist(&[0x1001])];
+    let first = merge(
+        &[
+            Source::Object(obj.iter().map(Vec::as_slice).collect()),
+            Source::Pdb {
+                types: types.iter().map(Vec::as_slice).collect(),
+                ids: ids.iter().map(Vec::as_slice).collect(),
+                names: None,
+            },
+        ],
+        keep_all,
+    );
+    assert_eq!(first.hashes[0].len(), first.types.offsets.len());
+    assert_eq!(first.hashes[1].len(), first.ids.offsets.len());
+    let last = || Source::Pdb {
+        types: records_of(&first.types).into_iter().collect(),
+        ids: records_of(&first.ids).into_iter().collect(),
+        names: None,
+    };
+    let next = [ptr(0x71), ptr(0x74)];
+    let object = || Source::Object(next.iter().map(Vec::as_slice).collect());
+    let plain = merge(&[last(), object()], keep_all);
+    let kept = Prehashed::from_hashes(last(), first.hashes[0].clone(), first.hashes[1].clone())
+        .expect("as many hashes as records");
+    let m = prepare_inputs(vec![
+        SourceOrPrehashed::Prehashed(std::sync::Arc::new(kept)),
+        SourceOrPrehashed::Source(object()),
+    ])
+    .finish(keep_all);
+    assert_eq!(m.types.records, plain.types.records);
+    assert_eq!(m.ids.records, plain.ids.records);
+    assert_eq!(m.maps[1].types, plain.maps[1].types);
+    // (Too few hashes: not a source's.)
+    assert!(Prehashed::from_hashes(last(), Vec::new(), first.hashes[1].clone()).is_none());
+}

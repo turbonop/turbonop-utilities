@@ -296,7 +296,7 @@ pub fn link(mut config: Config) -> Outcome {
     }
     if let Some(pdb) = pdb {
         match pdb {
-            Ok((mut written, warnings)) => {
+            Ok((mut written, warnings, record_hashes)) => {
                 for w in warnings {
                     out.diagnostics.push(LinkError {
                         code: 4099,
@@ -340,6 +340,16 @@ pub fn link(mut config: Config) -> Outcome {
                         warning: false,
                         source: None,
                     });
+                }
+                // (Its records' hashes, for the next incremental link.)
+                if resolved.config.turbonop.incremental
+                    && let Err(e) = crate::incremental::save_hashes(
+                        &pdb_path.with_extension("hashes"),
+                        written.guid,
+                        &record_hashes,
+                    )
+                {
+                    crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
                 }
                 lap("PDB written", &mut out);
             }

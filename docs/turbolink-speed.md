@@ -133,6 +133,58 @@ identical to a full link's.
 
 ## Next
 
+### The warm server: the design
+
+**Output is a full link's because the server runs the full link.** The
+server's first version runs exactly the full link's code. Only where the
+inputs come from changes: they come from its memory, parsed and hashed
+already, instead of the disk. It doesn't change what a link does with
+them, so a warm link can't differ from a cold one. The test suite runs
+every link both ways and compares them byte for byte.
+
+Most of a large full link is page faults, reads, parsing and the type
+servers' hashing. In clang's link the pipeline's own work after those is
+a few seconds. Deeper incremental work comes after that, one stage at a
+time, each checked against the cold link: re-resolving only what changed,
+and renumbering only the types that moved.
+
+**Holding no locks between links.** A compiler that rewrites an object
+fails while another process has it mapped. So the server keeps copies,
+or what it derived from them, and closes every handle when a link ends.
+It holds:
+- objects' and libraries' bytes, parsed, keyed by path, size and last
+  write time;
+- the type servers' records' hashes, and the records the merge kept.
+
+An input whose size or time changed is read again; the rest are trusted.
+For clang this is about 15 GB, so the server takes a memory cap and evicts
+what was least recently used. A link whose inputs were evicted is a cold
+link, nothing worse.
+
+**The client is turbolink itself,** as with the worker today:
+- it passes its command line, working directory and environment (`LIB`,
+  `LINK`, `_LINK_`) to the user's server, starting one if there is none;
+- it relays the output line by line and exits with the server's code;
+- with no server reachable, it links in its own process.
+
+The server runs several links at once (a build links in parallel), sharing
+its caches. It ends after a while without links.
+
+**Steps,** each a PR, each measured on clang's relink against link.exe's
+5.15 s:
+1. The transport: the client, the server and the fallback, with no caches.
+   A server's link is a cold link.
+2. The inputs' bytes and their parsing, cached.
+3. The type servers' hashes, cached.
+4. Then whatever the traces show: resolve and layout incremental, and the
+   PDB's unchanged module streams reused.
+
+Open questions:
+- How to authenticate the client to the server. Rust's standard library
+  has no Windows named pipes, and local TCP needs a token only the user can
+  read.
+- buck2's job objects, and how its persistent workers fit.
+
 These are ordered by what the traces show.
 
 - **Inputs' page faults.** The first 1.8 s keep about 5 of 32 threads busy,

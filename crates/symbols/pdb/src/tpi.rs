@@ -264,6 +264,20 @@ impl<'s> TypeStream<'s> {
         })
     }
 
+    /// Iterates over all records in order, each whole (its length, kind
+    /// and data, as the stream holds it), without copying.
+    pub fn whole_records(&self) -> impl Iterator<Item = &[u8]> + '_ {
+        let bytes: &[u8] = &self.records;
+        let mut at = 0usize;
+        std::iter::from_fn(move || {
+            let len = bytes.get(at..at + 2)?;
+            let end = at + 2 + usize::from(u16::from_le_bytes([len[0], len[1]]));
+            let whole = bytes.get(at..end)?;
+            at = end;
+            Some(whole)
+        })
+    }
+
     fn index_offsets(&self) -> &[TypeIndexOffset] {
         let b = &self.header.index_offset_buffer;
         read_slice_at(

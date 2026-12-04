@@ -1139,8 +1139,8 @@ pub fn load_globals(path: &Path, key: PdbKey) -> Option<KeptGlobals> {
     Some(KeptGlobals { map, at })
 }
 
-/// Writes `s` to `path`.
-pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
+/// The state `s`, as its file holds it.
+pub fn encode(s: &State) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + 64 * s.places.len());
     out.extend_from_slice(MAGIC);
     let u32s = |out: &mut Vec<u8>, v: &[u32]| {
@@ -1186,7 +1186,12 @@ pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
             out.extend_from_slice(&hash.to_le_bytes());
         }
     }
-    std::fs::write(path, out)
+    out
+}
+
+/// Writes `s` to `path`.
+pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
+    std::fs::write(path, encode(s))
 }
 
 /// Reads the state at `path`; `None` if there is none, or it isn't one

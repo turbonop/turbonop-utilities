@@ -1560,7 +1560,15 @@ fn biased(a: &Side<'_>, x: u32, b: &Side<'_>, y: u32) -> bool {
 /// What the field covering offset `i` of the copies refers to in each
 /// image, described (comparing for equivalence, to say why a difference
 /// isn't explained): the first field read that lands in both.
-fn refers_to(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u8], i: usize) -> Option<String> {
+fn refers_to(
+    a: &Side<'_>,
+    ra: u32,
+    x: &[u8],
+    b: &Side<'_>,
+    rb: u32,
+    y: &[u8],
+    i: usize,
+) -> Option<String> {
     let x64 = a.pe.machine() == Machine::AMD64;
     let ptr = if a.is64 { 8 } else { 4 };
     // (The least ambiguous reading first: any four bytes, read as a rel32,
@@ -1896,9 +1904,9 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                     // the instructions stop may be inside a table's
                     // entry, its start decoded as an instruction.)
                     let from = i.saturating_sub(7);
-                    let rest = u32::try_from(from).ok().map(|k| {
-                        compare_copies(a, ra + k, &x[from..], b, rb + k, &y[from..])
-                    });
+                    let rest = u32::try_from(from)
+                        .ok()
+                        .map(|k| compare_copies(a, ra + k, &x[from..], b, rb + k, &y[from..]));
                     match rest {
                         Some(Same::Different(_)) | None => {
                             match compare_copies(a, ra, x, b, rb, y) {

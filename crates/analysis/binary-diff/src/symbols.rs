@@ -306,7 +306,11 @@ pub(crate) fn contribution_ids(list: &turbonop_pdb::dbi::SectionContribs<'_>) ->
             Some(n) => format!("s{n}"),
             None => {
                 let k = key(c);
-                let alike = if count.get(&k).copied().unwrap_or(0) > 1 { "~" } else { "" };
+                let alike = if count.get(&k).copied().unwrap_or(0) > 1 {
+                    "~"
+                } else {
+                    ""
+                };
                 format!("{:#x}.{:08x}.{:#x}{alike}", k.1, k.2, k.3)
             }
         })

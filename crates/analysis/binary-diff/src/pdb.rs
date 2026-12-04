@@ -82,7 +82,12 @@ fn canonicalize<'r>(
         names: Vec::new(),
     };
     let mut refs = Vec::new();
-    for record in records {
+    // (Comparing for equivalence: each LF_MODIFIER's modifiers, merged
+    // with those of a modifier it modifies, and the type under them all,
+    // as a reference hashes it: `const` of `__unaligned T` is `const
+    // __unaligned T`.)
+    let mut modifiers: turbonop_hash::Map<u32, (u16, Canon)> = turbonop_hash::Map::default();
+    for (index, record) in (begin..).zip(records) {
         let mut h = hasher();
         h.write_u16(record.kind);
         refs.clear();
@@ -154,29 +159,46 @@ fn canonicalize<'r>(
         }
         let own = h.finish();
         c.hashes.push(own);
-        c.as_ref.push(match record.udt().filter(|_| equivalent) {
-            Some(u) => {
-                let name = u.unique_name.unwrap_or(u.name);
-                let anonymous = |n: &[u8]| {
-                    n.windows(7).any(|w| w == b"unnamed") || n.windows(9).any(|w| w == b"anonymous")
-                };
-                if name.is_empty() || anonymous(name) || anonymous(u.name) {
-                    own
-                } else {
-                    let mut h = hasher();
-                    // (Its family: a class, structure and interface are
-                    // one; a union; an enum.)
-                    h.write_u8(match record.kind {
-                        0x1506 | 0x160A => 1,
-                        0x1507 => 2,
-                        _ => 0,
-                    });
-                    h.write(name);
-                    h.finish()
+        if equivalent && record.kind == 0x1001 && record.data.len() >= 6 {
+            let d = record.data;
+            let ti = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+            let flags = u16::from_le_bytes([d[4], d[5]]);
+            let (flags, under) = match modifiers.get(&ti) {
+                Some(&(f, u)) => (flags | f, u),
+                None => (flags, c.get(ti).unwrap_or(u64::from(ti))),
+            };
+            modifiers.insert(index, (flags, under));
+            let mut h = hasher();
+            h.write_u16(0x1001);
+            h.write_u16(flags);
+            h.write_u64(under);
+            c.as_ref.push(h.finish());
+        } else {
+            c.as_ref.push(match record.udt().filter(|_| equivalent) {
+                Some(u) => {
+                    let name = u.unique_name.unwrap_or(u.name);
+                    let anonymous = |n: &[u8]| {
+                        n.windows(7).any(|w| w == b"unnamed")
+                            || n.windows(9).any(|w| w == b"anonymous")
+                    };
+                    if name.is_empty() || anonymous(name) || anonymous(u.name) {
+                        own
+                    } else {
+                        let mut h = hasher();
+                        // (Its family: a class, structure and interface are
+                        // one; a union; an enum.)
+                        h.write_u8(match record.kind {
+                            0x1506 | 0x160A => 1,
+                            0x1507 => 2,
+                            _ => 0,
+                        });
+                        h.write(name);
+                        h.finish()
+                    }
                 }
-            }
-            None => own,
-        });
+                None => own,
+            });
+        }
         let name = if record.kind == 0x1607 && record.data.len() >= 14 {
             // (udt, file, line, module)
             let u32_at = |o: usize| {
@@ -425,9 +447,10 @@ fn other_symbol(
         0x1153 if data.len() >= 10 => format!(
             "{name} type={} file={} flags={} {}",
             u32_at(0).map_or_else(String::new, |t| index_text(t, types)),
-            u32_at(4)
-                .and_then(|o| names?.get(o))
-                .map_or_else(|| hex(&data[4..8]), |f| String::from_utf8_lossy(f).into_owned()),
+            u32_at(4).and_then(|o| names?.get(o)).map_or_else(
+                || hex(&data[4..8]),
+                |f| String::from_utf8_lossy(f).into_owned()
+            ),
             hex(&data[8..10]),
             String::from_utf8_lossy(data[10..].split(|&b| b == 0).next().unwrap_or(&[]))
         ),
@@ -496,10 +519,16 @@ impl<'d> Side<'d> {
         let pdb = Pdb::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
         let names = pdb.names().ok();
         let modules = module_keys(&pdb);
-        let types = pdb
-            .types()
-            .ok()
-            .map(|t| canonicalize(t.begin().0, t.iter().map(|(_, r)| r), None, None, &[], equivalent));
+        let types = pdb.types().ok().map(|t| {
+            canonicalize(
+                t.begin().0,
+                t.iter().map(|(_, r)| r),
+                None,
+                None,
+                &[],
+                equivalent,
+            )
+        });
         let ids = pdb.ids().ok().map(|t| {
             canonicalize(
                 t.begin().0,
@@ -1086,7 +1115,12 @@ fn module_parts(a: &Side<'_>, b: &Side<'_>, o: &Options) -> (Part, Part) {
             // the order the link laid them out: an incremental relink's new
             // import's last.)
             let before = symbols.differences;
-            multiset_diff(&mut symbols, &format!("{k}: symbol"), &x.symbols, &y.symbols);
+            multiset_diff(
+                &mut symbols,
+                &format!("{k}: symbol"),
+                &x.symbols,
+                &y.symbols,
+            );
             if symbols.differences == before {
                 sym_same += 1;
             }
@@ -1137,7 +1171,12 @@ fn globals_text(s: &Side<'_>) -> Vec<String> {
         .filter_map(|r| {
             let off = u32::try_from(r.offset.get()).ok()?.checked_sub(1)?;
             let rec = SymbolIter::new(records.get(off as usize..)?, off).next()?;
-            Some(symbol_text(&rec, s.types.as_ref(), s.ids.as_ref(), names.as_ref()))
+            Some(symbol_text(
+                &rec,
+                s.types.as_ref(),
+                s.ids.as_ref(),
+                names.as_ref(),
+            ))
         })
         .collect();
     let mut v: Vec<String> = v.into_iter().map(|t| s.norm(t)).collect();

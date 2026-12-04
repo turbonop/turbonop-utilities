@@ -101,7 +101,10 @@ fn targets(a: &Side<'_>, b: &Side<'_>, tx: &[Extent], ty: &[Extent]) -> Option<b
             .chain((p.len > 1).then(|| p.len - 1));
         for d in probes {
             let (u, v) = (p.at.checked_add(d)?, q.at.checked_add(d)?);
-            let (nu, nv) = (a.named(i64::try_from(u).ok()?), b.named(i64::try_from(v).ok()?));
+            let (nu, nv) = (
+                a.named(i64::try_from(u).ok()?),
+                b.named(i64::try_from(v).ok()?),
+            );
             match same_place(&nu, &nv) {
                 Some(true) => {}
                 None if a.same_by_layout(u, &nu, b, v, &nv) => {}

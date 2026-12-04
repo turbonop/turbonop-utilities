@@ -2,7 +2,8 @@
 //! step, its changed sources compiled, an incremental link and a full link
 //! of the same objects, and the two compared for equivalence. Sequences run
 //! side by side (one per pair of cores: each step's compile and links use
-//! a few).
+//! a few). A failing sequence is kept, and shrunk to the fewest edits that
+//! still fail: a plan (`plan.txt`) that `fuzz --replay` runs again.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,6 +28,61 @@ pub struct Settings {
     pub omissions: Omissions,
     /// Sequences run at once.
     pub jobs: usize,
+    /// Whether a failing sequence is shrunk.
+    pub shrink: bool,
+}
+
+/// A sequence of edits, replayable: the program's seed, and each step's
+/// edit with a seed of its own (so that with steps removed, each other
+/// still makes its own choices).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub seed: u64,
+    pub units: usize,
+    pub steps: Vec<(Edit, u64)>,
+}
+
+impl Plan {
+    pub fn random(seed: u64, units: usize, steps: usize) -> Plan {
+        let mut r = Random::new(seed ^ 0x5EED_5EED_5EED_5EED);
+        Plan {
+            seed,
+            units,
+            steps: (0..steps).map(|_| (Edit::pick(&mut r), r.next())).collect(),
+        }
+    }
+
+    /// As text: `seed N`, `units N`, then an edit and its seed a line.
+    pub fn text(&self) -> String {
+        let mut s = format!("seed {}\nunits {}\n", self.seed, self.units);
+        for (e, seed) in &self.steps {
+            s.push_str(&format!("{} {seed}\n", e.name()));
+        }
+        s
+    }
+
+    pub fn parse(text: &str) -> Result<Plan, String> {
+        let mut p = Plan {
+            seed: 0,
+            units: 0,
+            steps: Vec::new(),
+        };
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let bad = || format!("plan line {}: {line}", n + 1);
+            let (k, v) = line.split_once(' ').ok_or_else(bad)?;
+            let v: u64 = v.trim().parse().map_err(|_| bad())?;
+            match k {
+                "seed" => p.seed = v,
+                "units" => p.units = usize::try_from(v).map_err(|_| bad())?,
+                _ => p.steps.push((Edit::from_name(k).ok_or_else(bad)?, v)),
+            }
+        }
+        Ok(p)
+    }
 }
 
 /// One step's outcome.
@@ -37,6 +93,14 @@ struct Step {
     full: f64,
     /// Why the incremental linker linked in full, if it says.
     fell_back: Option<String>,
+}
+
+/// A plan's run: its steps, and its first failing step's (its number, the
+/// report).
+struct Run {
+    steps: Vec<Step>,
+    log: Vec<String>,
+    failure: Option<(usize, String)>,
 }
 
 /// A sequence's outcome: its steps, and the first failure.
@@ -58,7 +122,7 @@ pub fn run(s: &Settings) -> Result<bool, String> {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(&seed) = seeds.get(i) else { break };
-                    let o = sequence(s, seed);
+                    let o = sequence(s, &Plan::random(seed, s.units, s.steps));
                     if let Ok(mut v) = outcomes.lock() {
                         v.push(o);
                     }
@@ -69,6 +133,14 @@ pub fn run(s: &Settings) -> Result<bool, String> {
     let mut outcomes = outcomes.into_inner().map_err(|_| "a sequence panicked")?;
     outcomes.sort_by_key(|o| o.seed);
     Ok(summarize(&outcomes))
+}
+
+/// Runs the plan in `file` once (a failure kept, and shrunk if asked).
+pub fn replay(s: &Settings, file: &Path) -> Result<bool, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let plan = Plan::parse(&text)?;
+    std::fs::create_dir_all(&s.work).map_err(|e| format!("{}: {e}", s.work.display()))?;
+    Ok(summarize(&[sequence(s, &plan)]))
 }
 
 fn summarize(outcomes: &[Outcome]) -> bool {
@@ -118,20 +190,88 @@ fn summarize(outcomes: &[Outcome]) -> bool {
     failures.is_empty()
 }
 
-fn sequence(s: &Settings, seed: u64) -> Outcome {
+fn sequence(s: &Settings, plan: &Plan) -> Outcome {
+    let dir = s.work.join(format!("seq-{}", plan.seed));
     let mut out = Outcome {
-        seed,
+        seed: plan.seed,
         steps: Vec::new(),
         failure: None,
     };
-    let dir = s.work.join(format!("seq-{seed}"));
-    if let Err(e) = run_sequence(s, seed, &dir, &mut out) {
-        out.failure = Some(e);
+    match run_plan(s, plan, &dir) {
+        Err(e) => out.failure = Some(e),
+        Ok(run) => {
+            out.steps = run.steps;
+            if let Some((step, report)) = run.failure {
+                // The plan to the failing step, and what it left.
+                let failed = Plan {
+                    steps: plan.steps[..step].to_vec(),
+                    ..plan.clone()
+                };
+                let kept = keep_failure(s, &failed, step, &dir, &run.log, &report);
+                let edit = if step == 0 { "the first link" } else { plan.steps[step - 1].0.name() };
+                let mut message = match &kept {
+                    Ok(k) => format!("step {step} ({edit}) not equivalent; kept in {}", k.display()),
+                    Err(e) => format!("step {step} ({edit}) not equivalent; not kept: {e}"),
+                };
+                if s.shrink
+                    && step > 1
+                    && let Ok(k) = &kept
+                {
+                    match shrink(s, &failed) {
+                        Ok(min) => {
+                            let _ = std::fs::write(k.join("minimal.txt"), min.text());
+                            message.push_str(&format!(
+                                "; shrunk to {} of {} edits (minimal.txt)",
+                                min.steps.len(),
+                                failed.steps.len()
+                            ));
+                        }
+                        Err(e) => message.push_str(&format!("; not shrunk: {e}")),
+                    }
+                }
+                out.failure = Some(message);
+            }
+        }
     }
     out
 }
 
-fn run_sequence(s: &Settings, seed: u64, dir: &Path, out: &mut Outcome) -> Result<(), String> {
+/// The fewest of `plan`'s edits, in its order, that still fail (any step
+/// not equivalent): chunks removed, halving, then edits one by one.
+fn shrink(s: &Settings, plan: &Plan) -> Result<Plan, String> {
+    let dir = s.work.join(format!("shrink-{}", plan.seed));
+    let mut steps = plan.steps.clone();
+    // Whether these steps still fail; if so, the steps to the failure.
+    let fails = |steps: &[(Edit, u64)]| -> Result<Option<Vec<(Edit, u64)>>, String> {
+        let p = Plan {
+            steps: steps.to_vec(),
+            ..plan.clone()
+        };
+        Ok(run_plan(s, &p, &dir)?
+            .failure
+            .map(|(step, _)| steps[..step].to_vec()))
+    };
+    let mut chunk = (steps.len() / 2).max(1);
+    loop {
+        let mut i = 0;
+        while i < steps.len() {
+            let mut candidate = steps.clone();
+            candidate.drain(i..(i + chunk).min(steps.len()));
+            match fails(&candidate)? {
+                Some(shorter) => steps = shorter,
+                None => i += chunk,
+            }
+        }
+        if chunk == 1 {
+            break;
+        }
+        chunk /= 2;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(Plan { steps, ..plan.clone() })
+}
+
+fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     if dir.exists() {
         std::fs::remove_dir_all(dir).map_err(|e| io(dir, e))?;
@@ -140,16 +280,17 @@ fn run_sequence(s: &Settings, seed: u64, dir: &Path, out: &mut Outcome) -> Resul
     for d in [&src, &obj, &inc, &full] {
         std::fs::create_dir_all(d).map_err(|e| io(d, e))?;
     }
-    let mut r = Random::new(seed);
-    let mut project = Project::new(&mut r, s.units);
-    let mut log = vec![format!("seed {seed}: {} units", project.units.len())];
+    let mut project = Project::new(&mut Random::new(plan.seed), plan.units);
+    let mut run = Run {
+        steps: Vec::new(),
+        log: vec![format!("seed {}: {} units", plan.seed, project.units.len())],
+        failure: None,
+    };
     // Step 0 links what was generated; each step after it, one edit.
-    for step in 0..=s.steps {
-        let edit = if step == 0 {
-            Edit::AddUnit
-        } else {
-            let e = Edit::pick(&mut r);
-            project.apply(e, &mut r)
+    for step in 0..=plan.steps.len() {
+        let edit = match step.checked_sub(1).map(|i| plan.steps[i]) {
+            None => Edit::AddUnit,
+            Some((e, seed)) => project.apply(e, &mut Random::new(seed)),
         };
         let compiled = write_and_compile(&project, &src, &obj)?;
         let objects = objects(&obj)?;
@@ -159,7 +300,7 @@ fn run_sequence(s: &Settings, seed: u64, dir: &Path, out: &mut Outcome) -> Resul
         let started = Instant::now();
         link(&s.linker, &objects, &full, false)?;
         let full_time = started.elapsed().as_secs_f64();
-        log.push(format!(
+        run.log.push(format!(
             "step {step}: {} ({compiled} compiled; incremental {incremental:.3} s{}, full {full_time:.3} s)",
             edit.name(),
             fell_back
@@ -167,7 +308,7 @@ fn run_sequence(s: &Settings, seed: u64, dir: &Path, out: &mut Outcome) -> Resul
                 .map_or_else(String::new, |r| format!(", linked in full: {r}"))
         ));
         let v = verdict::compare(&full.join("p.exe"), &inc.join("p.exe"), s.omissions)?;
-        out.steps.push(Step {
+        run.steps.push(Step {
             edit,
             compiled,
             incremental,
@@ -175,16 +316,12 @@ fn run_sequence(s: &Settings, seed: u64, dir: &Path, out: &mut Outcome) -> Resul
             fell_back: if step == 0 { None } else { fell_back },
         });
         if !v.equivalent {
-            let kept = keep_failure(s, seed, step, dir, &log, &v.text)?;
-            return Err(format!(
-                "step {step} ({}) not equivalent; kept in {}",
-                edit.name(),
-                kept.display()
-            ));
+            run.failure = Some((step, v.text));
+            return Ok(run);
         }
     }
-    let _ = std::fs::write(dir.join("log.txt"), log.join("\n") + "\n");
-    Ok(())
+    let _ = std::fs::write(dir.join("log.txt"), run.log.join("\n") + "\n");
+    Ok(run)
 }
 
 /// Writes the sources whose text changed, and compiles the units among
@@ -288,12 +425,13 @@ fn link(linker: &Path, objects: &[PathBuf], dir: &Path, incremental: bool) -> Re
         }))
 }
 
-/// Keeps a failing step's sources, objects and outputs, with the log and
-/// the report, under `work`\failures.
-fn keep_failure(s: &Settings, seed: u64, step: usize, dir: &Path, log: &[String], report: &str) -> Result<PathBuf, String> {
-    let kept = s.work.join("failures").join(format!("seed-{seed}-step-{step}"));
+/// Keeps a failing step's sources, objects and outputs, with its plan, the
+/// log and the report, under `work`\failures.
+fn keep_failure(s: &Settings, plan: &Plan, step: usize, dir: &Path, log: &[String], report: &str) -> Result<PathBuf, String> {
+    let kept = s.work.join("failures").join(format!("seed-{}-step-{step}", plan.seed));
     let _ = std::fs::remove_dir_all(&kept);
     copy_dir(dir, &kept).map_err(|e| format!("{}: {e}", kept.display()))?;
+    let _ = std::fs::write(kept.join("plan.txt"), plan.text());
     let _ = std::fs::write(kept.join("log.txt"), log.join("\n") + "\n");
     let _ = std::fs::write(kept.join("report.txt"), report);
     Ok(kept)
@@ -311,4 +449,28 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plan_reads_back_as_written() {
+        let p = Plan::random(7, 5, 30);
+        assert_eq!(Plan::parse(&p.text()).unwrap(), p);
+    }
+
+    #[test]
+    fn a_plan_is_the_same_for_the_same_seed() {
+        assert_eq!(Plan::random(11, 6, 20), Plan::random(11, 6, 20));
+        assert_ne!(Plan::random(11, 6, 20), Plan::random(12, 6, 20));
+    }
+
+    #[test]
+    fn every_edit_has_a_name_that_names_it() {
+        for &e in Edit::ALL {
+            assert_eq!(Edit::from_name(e.name()), Some(e));
+        }
+    }
 }

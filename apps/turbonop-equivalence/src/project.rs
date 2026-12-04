@@ -183,6 +183,11 @@ impl Edit {
         }
     }
 
+    /// The edit `name` names (see [`Edit::name`]).
+    pub fn from_name(name: &str) -> Option<Edit> {
+        Edit::ALL.iter().copied().find(|e| e.name() == name)
+    }
+
     /// A random edit, weighted.
     pub fn pick(r: &mut Random) -> Edit {
         let total: usize = Edit::ALL.iter().map(|e| e.weight()).sum();

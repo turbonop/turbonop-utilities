@@ -5,7 +5,7 @@
 //!     turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe]
 //!     turbonop-equivalence fuzz [--seed N] [--sequences N] [--steps N] [--units N]
 //!         [--work DIR] [--linker PATH] [--incremental-linker PATH]
-//!         [--omissions none|link.exe] [--jobs N]
+//!         [--omissions none|link.exe] [--jobs N] [--shrink yes|no] [--replay plan.txt]
 //!
 //! `compare` compares the images and, beside each, its PDB. Exits 0 if
 //! equivalent, 1 if not, 2 for an error. `fuzz` needs cl.exe and the
@@ -25,7 +25,8 @@ use verdict::Omissions;
 const USAGE: &str = "usage:
   turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe]
   turbonop-equivalence fuzz [--seed N] [--sequences N] [--steps N] [--units N] [--work DIR]
-      [--linker PATH] [--incremental-linker PATH] [--omissions none|link.exe] [--jobs N]";
+      [--linker PATH] [--incremental-linker PATH] [--omissions none|link.exe] [--jobs N]
+      [--shrink yes|no] [--replay plan.txt]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -100,8 +101,16 @@ fn run(args: &[String]) -> Result<bool, String> {
                 linker,
                 incremental_linker,
                 jobs: count("jobs", (threads / 2).max(1))?,
+                shrink: match values.get("shrink").copied() {
+                    None | Some("yes") => true,
+                    Some("no") => false,
+                    Some(v) => return Err(format!("--shrink: yes or no, not {v}")),
+                },
             };
-            fuzz::run(&s)
+            match values.get("replay") {
+                Some(plan) => fuzz::replay(&s, std::path::Path::new(plan)),
+                None => fuzz::run(&s),
+            }
         }
         _ => Err(USAGE.to_owned()),
     }

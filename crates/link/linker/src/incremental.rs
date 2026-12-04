@@ -672,6 +672,7 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
         false
     };
     let (types_same, types_changed, types_new) = types_compared(r, &last);
+    note("types compared");
     // The modules the same as the last link's.
     let mut unchanged = vec![false; r.files.len()];
     let mut contents: Option<Vec<(Id, Id)>> = None;
@@ -683,6 +684,7 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
         == sections(&mut last.sections.iter().map(|s| &s.name[..]));
     if pinned && same_sections {
         let now = contents.get_or_insert_with(|| object_contents(r));
+        note("contents");
         for (f, file) in r.files.iter().enumerate() {
             // (Not an import library's own pieces: the linker writes their
             // modules' symbols itself.)
@@ -699,6 +701,7 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
             unchanged[f] = now[a].1 == last.objects[b].1;
         }
     }
+    note("modules compared");
     let copied = unchanged.iter().filter(|&&u| u).count();
     let message = format!(
         "turbonop-link: incremental: {} the same, {} in their room, {} overflowed, {} added, {} removed{}

@@ -1,5 +1,5 @@
 //! Tests of shared types (`--precomp=library`), on the fixtures that
-//! `tools/turbolib/debug/build.cmd` builds (`testdata/coff/fold`).
+//! `tools/turbonop-lib/debug/build.cmd` builds (`testdata/coff/fold`).
 //!
 //! The main check reads every `.debug$S` of every member twice, as the
 //! member was and as it is written, in the canonical form of the debug
@@ -42,7 +42,7 @@ pub(crate) fn datas(names: &[&str]) -> Vec<Vec<u8>> {
 pub(crate) fn pchs<'o>(out: &'o Output<'_>) -> Vec<&'o [u8]> {
     out.members
         .iter()
-        .filter(|m| m.synthesized && m.name.starts_with(b"turbolib-types-"))
+        .filter(|m| m.synthesized && m.name.starts_with(b"turbonop-lib-types-"))
         .map(|m| &m.data[..])
         .collect()
 }
@@ -163,7 +163,7 @@ pub(crate) fn check_members_through<'a>(
     let facts: Vec<(Vec<u8>, Vec<u8>, u32, usize)> = out
         .members
         .iter()
-        .filter(|m| m.synthesized && m.name.starts_with(b"turbolib-types-"))
+        .filter(|m| m.synthesized && m.name.starts_with(b"turbonop-lib-types-"))
         .map(|m| {
             let (symbol, signature, count) = check_pch(&m.data, &m.name);
             (m.name.to_vec(), symbol, signature, count)

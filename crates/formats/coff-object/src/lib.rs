@@ -51,7 +51,7 @@
 //!   `src/read/tests.rs`, `src/write/tests.rs`).
 //! - Every object the tools wrote: `examples/roundtrip.rs` (private:
 //!   testdata's and MSVC 14.52's libraries' 93,922 objects, see TODO.md's
-//!   step 6; and turbolib's corpus) writes each back byte for byte, lays it
+//!   step 6; and turbonop-lib's corpus) writes each back byte for byte, lays it
 //!   out afresh as its tool did, converts it to the other header and back,
 //!   and checks its section definitions and COMDAT checksums.
 //! - `lib /DEF` and `llvm-lib /DEF`: import objects are what they write,

@@ -9,7 +9,7 @@
 //! ordinal among identical ones in its module. Where several labels
 //! start at one address, the first of publics, procedures, data, and
 //! contributions names it (and, among those, the least name). Names of
-//! turbolib's renamed copies are taken without their prefix, so a call to
+//! turbonop-lib's renamed copies are taken without their prefix, so a call to
 //! a renamed copy names the function it copies.
 
 use std::borrow::Cow;
@@ -36,9 +36,9 @@ pub(crate) mod priority {
 pub(crate) struct Label {
     pub rva: u32,
     pub priority: u8,
-    /// The name, canonical (without turbolib's prefix).
+    /// The name, canonical (without turbonop-lib's prefix).
     pub name: Box<[u8]>,
-    /// Whether the name had turbolib's prefix.
+    /// Whether the name had turbonop-lib's prefix.
     pub renamed: bool,
 }
 

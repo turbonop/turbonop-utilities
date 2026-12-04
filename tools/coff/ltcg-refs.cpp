@@ -1,7 +1,7 @@
 // /GL (LTCG) IL references where their compressed fields take more than
 // one byte: lib.exe indexes an inline function only if something it
 // indexes refers to it, so each field read wrong loses names from the
-// index (as `use_shared` of tools/turbolib/incremental lost 14).
+// index (as `use_shared` of tools/turbonop-lib/incremental lost 14).
 //
 // - `wide`: refers to 150 inline functions (a count past 0x7F);
 // - `hammer`: names `counter` 200 times (a use count past 0x7F), then

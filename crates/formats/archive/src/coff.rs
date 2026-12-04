@@ -236,7 +236,7 @@ pub enum Definer {
     Common,
     /// A weak external whose search is `IMAGE_WEAK_EXTERN_SEARCH_ALIAS`,
     /// undefined (as clang-cl writes `??_E` vector deleting destructors,
-    /// aliases of `??_G`, and turbolib a moved name in the member that gave
+    /// aliases of `??_G`, and turbonop-lib a moved name in the member that gave
     /// it up).
     Alias,
 }
@@ -281,11 +281,11 @@ pub struct MemberSymbols<'a> {
 /// definition and after one; an alias in two and three members, with
 /// members between; an alias before and after a definition, a COMDAT one,
 /// and a common one, and between two; aliases whose member also has a
-/// plain undefined record of the name, as turbolib's givers do; weak
+/// plain undefined record of the name, as turbonop-lib's givers do; weak
 /// externals in a section and absolute, which count as definitions, and
 /// with a value, which counts as a common symbol. x64, x86, and
 /// ARM64, and in an ARM64X archive, the linker members' and
-/// `/<ECSYMBOLS>/`'s each by the same rule. `tools/turbolib/aliases`.
+/// `/<ECSYMBOLS>/`'s each by the same rule. `tools/turbonop-lib/aliases`.
 /// lib.exe refuses aliases of one name with different defaults, LNK1227;
 /// llvm-lib takes them.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

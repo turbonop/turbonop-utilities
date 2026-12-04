@@ -1,10 +1,10 @@
 @echo off
-rem Builds turbolib's tests of ARM64X libraries archived again into
+rem Builds turbonop-lib's tests of ARM64X libraries archived again into
 rem testdata\coff\arm64x, from the .def files in arm64x\: import libraries
 rem lib /DEF makes (x.lib, ARM64X: ec.def's ARM64EC half and native.def's
 rem ARM64 one; ec.lib, ARM64EC; c.lib, ARM64X with constants; x64.lib,
 rem x64b.lib, x64; nat.lib, ARM64), and what lib.exe 14.52 makes of them
-rem archived again (lib-*.lib; see the commands below), which turbolib's
+rem archived again (lib-*.lib; see the commands below), which turbonop-lib's
 rem tests compare with byte for byte.
 setlocal
 rem (Run from R:, the repository mapped: see ..\neutral.cmd.)

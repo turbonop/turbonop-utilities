@@ -5,8 +5,8 @@
 //! has our license and all of their notices. After a dependency or a
 //! license file changes, regenerate the notices with
 //! `HEXCAVATOR_UPDATE_NOTICES=1 cargo test -p hexcavator --test it licenses::`.
-//! turbolib's release has its own (apps/turbolib/THIRD_PARTY_NOTICES.txt,
-//! shipped beside `turbolib.exe`), made and checked here too, so that the
+//! turbonop-lib's release has its own (apps/turbonop-lib/THIRD_PARTY_NOTICES.txt,
+//! shipped beside `turbonop-lib.exe`), made and checked here too, so that the
 //! repository's licensing is checked in one place.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -216,7 +216,7 @@ fn third_party_licenses_are_permissive() {
     let m = metadata();
     let programs = linked(&m, "hexcavator")
         .into_iter()
-        .chain(linked(&m, "turbonop-turbolib"));
+        .chain(linked(&m, "turbonop-lib"));
     for p in programs.filter(|p| !p["source"].is_null()) {
         let name = p["name"].as_str().unwrap();
         let license = p["license"]
@@ -393,12 +393,12 @@ fn notices_are_current() {
     );
 }
 
-/// turbolib's, for its release's zip (turbolib-release.yml); regenerated
+/// turbonop-lib's, for its release's zip (turbonop-lib-release.yml); regenerated
 /// with the same HEXCAVATOR_UPDATE_NOTICES=1.
 #[test]
-fn turbolib_notices_are_current() {
-    let path = root().join("apps/turbolib/THIRD_PARTY_NOTICES.txt");
-    let want = notices("turbonop-turbolib", "turbolib");
+fn turbonop_lib_notices_are_current() {
+    let path = root().join("apps/turbonop-lib/THIRD_PARTY_NOTICES.txt");
+    let want = notices("turbonop-lib", "turbonop-lib");
     if std::env::var_os("HEXCAVATOR_UPDATE_NOTICES").is_some() {
         std::fs::write(&path, &want).unwrap();
     }
@@ -407,6 +407,6 @@ fn turbolib_notices_are_current() {
         .replace("\r\n", "\n");
     assert!(
         have == want,
-        "apps/turbolib/THIRD_PARTY_NOTICES.txt is out of date: HEXCAVATOR_UPDATE_NOTICES=1 cargo test -p hexcavator --test it licenses::"
+        "apps/turbonop-lib/THIRD_PARTY_NOTICES.txt is out of date: HEXCAVATOR_UPDATE_NOTICES=1 cargo test -p hexcavator --test it licenses::"
     );
 }

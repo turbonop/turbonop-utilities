@@ -453,7 +453,7 @@ fn patterns_wildcards_and_case() {
             "{other}"
         );
     }
-    // The names turbolib knows keep their rules: a .CRT$XCU declared data
+    // The names turbonop-lib knows keep their rules: a .CRT$XCU declared data
     // is still an initializer.
     let crt = with_comdat(|o, _, _| {
         plain(o, b".CRT$XCU", 8);

@@ -379,7 +379,7 @@ fn building_the_index() {
 /// `lib.exe` lets a later member take an alias's entry (any later
 /// definer) and a common one's (a later definition or common one, not an
 /// alias), in the linker members and `/<ECSYMBOLS>/` alike; `llvm-lib`
-/// keeps the first (measured: `tools/turbolib/aliases`).
+/// keeps the first (measured: `tools/turbonop-lib/aliases`).
 #[test]
 fn aliases_in_the_index() {
     let of = |definer: Definer| {

@@ -1,0 +1,314 @@
+# turbonop-link: speed
+
+turbonop-link should link much faster than link.exe and lld-link, on every
+core. The priorities, in order:
+
+1. **Full native links with debug information** (a full PDB).
+2. **Incremental links.** They should be far faster and scale far better
+   than link.exe's, and be more robust. The first plan, a warm link server
+   whose output is a full link's byte for byte, saved only 27% and holds
+   memory between links. It is shelved in favor of a real `/INCREMENTAL`
+   for debug builds ([turbonop-link-incremental.md](turbonop-link-incremental.md)).
+3. **LTCG.** Start the back end (`c2.dll`) as early as possible, and do the
+   linker's own work while the back end's single-threaded analysis leaves
+   cores idle.
+
+Full links come first for three reasons. They are what most links are:
+clean builds, CI, release builds, cache misses and remote execution. They
+are the warm server's fallback. And a warm relink with identical output
+redoes most of a full link's back half anyway: layout, relocations,
+writing the image, and the PDB's addresses. Each phase should be built as
+per-input work plus a cheap combine. That shape parallelizes best, and it
+is what the warm server will keep and rerun.
+
+## The benchmark
+
+The benchmark is clang, from LLVM built with `/Zi` (`LLVM_ENABLE_PDB`,
+every target), linked with `/DEBUG /OPT:REF /OPT:ICF`:
+
+- 6,049 objects (4.6 GB) and 583 compile PDBs (14.4 GB), of which the
+  link reads 308;
+- a 167 MB image and a 1.07 GB PDB;
+- 106 million type records in, 7.3 million types and 2.4 million ids out.
+
+It runs on a Threadripper 1950X (16 cores, 32 threads, 128 GB, NVMe), with
+the build on NTFS. The response files are rebuilt from `build.ninja`. The
+scripts and traces stay on that machine.
+
+Every change is checked by linking clang twice, before and after, with
+`/Brepro` and the same linker and output paths, and comparing the image
+and the PDB byte for byte. The PDB's `S_ENVBLOCK` records both paths.
+Times are the median of three runs.
+
+| | full `/DEBUG` link of clang | peak private memory |
+|---|---|---|
+| link.exe 14.52 | 20.0 s | 11.3 GB |
+| lld-link (built from the same LLVM checkout) | 30.0 s | 13.1 GB |
+| turbonop-link, 2026-12-03 morning | 48.5 s | 29.0 GB |
+| turbonop-link, after #167–#175 | 9.05 s | 13.6 GB |
+| turbonop-link, main after #181 (2026-12-04) | 8.16 s (median of five, beside link.exe's 18.36 s and lld-link's 28.65 s that day) | |
+| turbonop-link, after #187 (2026-12-04) | 6.57 s (median of five, outputs left in place as a build leaves them; link.exe 20.1 s, lld-link 28.0 s the same way) | |
+
+### Incremental: the number to beat
+
+This measurement links clang with a debug build's options (`/DEBUG
+/OPT:NOREF /OPT:NOICF`). link.exe ignores `/INCREMENTAL` with `/OPT:REF`.
+One function is then added to `driver.cpp` and only that file recompiled.
+
+| | |
+|---|---|
+| link.exe `/INCREMENTAL`, first link | 18.89 s |
+| link.exe, full | 17.68 s |
+| turbonop-link, full | 9.20 s |
+| link.exe `/INCREMENTAL`, the relink after the edit | 5.15 s |
+
+turbonop-link's full link takes 9.20 s, slower than link.exe's 5.15 s incremental
+relink. The warm server should relink in well under a second, with output
+identical to a full link's.
+
+After #185, the same edit with the debug options (`inc2.ps1`, outputs
+left in place):
+
+| | |
+|---|---|
+| link.exe `/INCREMENTAL`, first link | 19.12 s |
+| turbonop-link, full, in its own process | 7.08 s |
+| link.exe `/INCREMENTAL`, the relink after the edit | 5.51 s |
+| turbonop-link's warm server, the relink after the edit | **5.09 s** |
+
+The server's relink is a full link, byte-identical to a cold one, and
+already faster than link.exe's incremental relink. There's no padding and
+no thunks, and it never falls back.
+
+## What it took
+
+- **A work queue that shuffled instead of working** (#167). The type
+  merge's reachability walk took 16.6 s for 7 million visits.
+  `turbonop_par::traverse` let a thread take half the queue (930,000
+  roots), and each visit then handed all but 128 of them back under the
+  lock. A thread now takes at most 128: the walk takes 0.45 s.
+- **Type servers read at once, in place** (#168, #171). The 308 compile
+  PDBs used to be read whole, one after another, and every record was
+  copied. Each type stream was also gathered into one buffer, because a
+  compile PDB's 4 KB blocks are scattered: 5.9 GB copied. Now the PDBs are
+  read in parallel, mapped, and each record is read where it lies. Only
+  records that cross into a non-adjacent block are copied.
+- **The merge's memory** (#170, #172). The merge used to keep 64 bytes per
+  input record, then looked each hash up again at random across 64 shard
+  tables. Now the flags are kept apart from the hashes, each bin holds its
+  entries' hashes in order, each shard records the slot each entry found,
+  and there are 256 shards. Peak memory fell from 29 GB to 12.5 GB.
+- **Roots claimed in parallel** (#174). 29.4 million references, mostly
+  duplicates, used to be gathered and claimed on one thread.
+- **Output written on every core** (#169). The image and the PDB are
+  written through mapped views of a new file, then renamed into place.
+- **The allocator keeps freed memory** (#173). mimalloc otherwise returns
+  freed memory to Windows after 10 ms, and the next allocation faults it
+  back in (below).
+- **Exiting before the teardown** (#175). The link runs in a worker
+  process, and turbonop-link exits as soon as the worker has written the files
+  and said so. The 3.2 s Windows takes to reclaim the worker's memory and
+  mappings, on one kernel thread, no longer counts.
+
+- **The PDB's globals flattened** (#184). A module's globals were a
+  `Vec<u8>` each: 3.56 million allocations, then a serial `retain` and
+  frees. Each module's are now one buffer of whole records. 7.77 s to
+  7.13 s.
+- **No sort in the merge's order step** (#184). One type server's winners,
+  sorted on one thread, held up the rest. They are now placed by record
+  index (#184), and each source numbers its own winners at once (atomics,
+  no serial scatter; #185). 7.13 s to 6.91 s.
+- **Type servers' records packed** (#185). Each record was a 24-byte `Cow`,
+  then a 16-byte slice: 4.2 GB to touch for 106 million records. Now each
+  is a 4-byte offset into the PDB's file (or into a buffer of the few that
+  cross blocks). Type sources 1.10 s to 0.97 s; 6.85 s.
+- **The PDB's big streams written in pieces** (#186). The type and id
+  records were copied behind their 56-byte headers, and the globals' records
+  into one buffer, before the MSF copied them all again. `msf::write` now
+  takes each stream as pieces. 6.85 s to 6.65 s.
+- **The PDB written straight into the output** (#187). The 1 GB file was
+  built in memory, then copied into the output's mapping. Now `msf::Plan`
+  says where each block goes, and each view of the output is filled from
+  the streams directly. The GUID is hashed from the views. 6.65 s to
+  6.57 s; the warm relink 5.0 s to 4.8 s.
+- **Outputs written over in place** (#185). Writing a new 1 GB file takes
+  its pages from the standby list, and 27 threads then wait on its lock
+  (`MiLockStandbyLookasidePage`, 80% of the samples): 0.95 s in the warm
+  server. An output that is there already is now written over, its cached
+  pages reused: 0.30 s. If another process has it open, a new file is
+  written and renamed into place, as before.
+
+## What was learned
+
+- **Page faults are Windows' scalability limit.** Touching a fresh page,
+  or a mapped file's page, updates the process's working set under one
+  lock (`MiAddWorkingSetEntries`, `MiAllocateWsle`, `MiUserFault`). In a
+  large link that is a fifth to a third of all CPU time. Several threads
+  allocating at once can be slower than one thread. Finishing the module
+  streams in parallel was slower than doing it serially, and so was
+  building the definition map in 64 shards. Measure before parallelizing
+  anything that allocates.
+
+  So: touch less memory, reuse what has been touched, and keep the big
+  structures compact. Large pages would help, but they need the
+  lock-memory privilege, which accounts don't have by default (mimalloc:
+  error 1300).
+- **Process exit costs seconds** for a process with tens of GB, all of it
+  on one thread.
+- **How Windows faults pages in, measured** (`mmap`'s `faults` example,
+  4 GB, 1.05 million faults each way, on the benchmark machine):
+  - Our own fresh memory: 0.36 s sequential on one thread, **0.07 s**
+    with 32 threads each touching its own slice. Random order is 3–7 times
+    slower (1.23 s, and 0.49 s on 32 threads). Touching it in slices first,
+    then writing it at random, takes 0.09 s in all.
+  - A mapped file already in the cache: 1.29 s on one thread, 0.47 s on 32
+    (about 8.5 GB/s at best), about the same in random order.
+  - Batching doesn't help: `VirtualLock` (2–3.4 s) and
+    `PrefetchVirtualMemory` (0.86 s) still fault each page and cost more.
+    Reading with `ReadFile` instead of mapping is slower too (2.9 GB/s on
+    32 threads, even into memory touched first): the cache manager's copy
+    doesn't scale.
+
+  In clang's link the faults are 31% of the CPU (38,000 of 120,000
+  samples). 43% of those are reading the type servers' records (mapped
+  file pages) and 31% are copies (relocated sections from mapped objects,
+  and the outputs). First touches of our own memory are about 1%. So the
+  order of touching our own memory matters little here. Mapped inputs are
+  the cost: touch fewer of their pages, or keep them (the warm server).
+  `hotcallers` with `CALLERS=KiPageFault` shows who faults.
+- **New file pages cost more than reused ones.** With memory full of the
+  file cache, a new page is taken from the standby list under one lock. A
+  benchmark that deletes its outputs before each link frees pages and
+  hides this. Builds don't delete their outputs, so benchmark that way too
+  (`bench.ps1 -Keep`).
+- **Load balance by measurement too.** Taking the dearest modules and
+  sources first (`par::map_costed`) was 0.3–0.4 s slower than taking them
+  in order as threads finish.
+- **Measure, don't guess.** Every guess about the walk was wrong (a
+  quadratic loop, then dropping maps). The traces were right.
+  `trace-analysis`'s `hotcallers` (inverted CPU stacks, kernel symbols
+  fetched, a time window) and `busy` (busy processors over time) are what
+  found these.
+
+## Tried, and not kept
+
+- **Finishing the module streams in parallel:** slower (14.00 s against
+  13.56 s), page faults again. Tried again on 2026-12-04: still 0.23 s
+  slower.
+- **The dearest modules and sources first** (`par::map_costed`): 0.3–0.4 s
+  slower.
+- **The definitions map in 64 parts:** slower than one thread.
+- **A larger minimum working set** (`SetProcessWorkingSetSize`, tried from
+  outside): no change; the trimming isn't what costs.
+- **Pre-sized bins in the merge's hashing:** no change.
+- **Reading type servers ahead, as resolve loads the objects naming them:**
+  slower (8.22 s against 7.92 s). It adds page faults to resolve, which
+  already spends most of its time faulting: the cores aren't the limit, the
+  faults are.
+
+## Next
+
+### The warm server: the design
+
+**Output is a full link's because the server runs the full link.** The
+server's first version runs exactly the full link's code. Only where the
+inputs come from changes: they come from its memory, parsed and hashed
+already, instead of the disk. It doesn't change what a link does with
+them, so a warm link can't differ from a cold one. The test suite runs
+every link both ways and compares them byte for byte.
+
+Most of a large full link is page faults, reads, parsing and the type
+servers' hashing. In clang's link the pipeline's own work after those is
+a few seconds. Deeper incremental work comes after that, one stage at a
+time, each checked against the cold link: re-resolving only what changed,
+and renumbering only the types that moved.
+
+**Holding no locks between links.** A compiler that rewrites an object
+fails while another process has it mapped. So the server keeps copies,
+or what it derived from them, and closes every handle when a link ends.
+It holds:
+- objects' and libraries' bytes, parsed, keyed by path, size and last
+  write time;
+- the type servers' records' hashes, and the records the merge kept.
+
+An input whose size or time changed is read again; the rest are trusted.
+For clang this is about 15 GB, so the server takes a memory cap and evicts
+what was least recently used. A link whose inputs were evicted is a cold
+link, nothing worse.
+
+**The client is turbonop-link itself,** as with the worker today:
+- it passes its command line, working directory and environment (`LIB`,
+  `LINK`, `_LINK_`) to the user's server, starting one if there is none;
+- it relays the output line by line and exits with the server's code;
+- with no server reachable, it links in its own process.
+
+The server runs several links at once (a build links in parallel), sharing
+its caches. It ends after a while without links.
+
+**Steps,** each a PR, each measured on clang's relink against link.exe's
+5.15 s:
+1. The transport: the client, the server and the fallback, with no caches.
+   A server's link is a cold link.
+2. The inputs' bytes and their parsing, cached.
+3. The type servers' hashes, cached.
+4. Then whatever the traces show: resolve and layout incremental, and the
+   PDB's unchanged module streams reused.
+
+**Where it was (steps 1–3; removed with the rename to turbonop-link, as
+turbonop-link reads no environment variables of its own).**
+- The client finds the server through `%LOCALAPPDATA%\turbonop-link\server`
+  (port, token, process). It talks TCP on 127.0.0.1 and checks the token.
+  Without a server it starts one and links in its own process.
+- The server keeps inputs' bytes (not yet their parsing), keyed by path,
+  size and last write time. It closes every file. It also keeps each type
+  server's records hashed (`merge::Prehashed`) for as long as its bytes
+  are the same.
+- Links run one at a time: the working directory is the process's. The
+  variables a link reads come from its request (`crate::env`); its output
+  goes back to the client as it comes.
+- The server starts through PowerShell's `Start-Process`. A process spawned
+  directly inherits its client's inheritable handles, among them the pipes
+  a build tool reads the client's output from. The tool then waits on them
+  until the server exits.
+- A job object that kills its processes when it closes (an ssh session's,
+  perhaps buck2's) kills the server too. The next link then starts another.
+
+clang, warm (the third link on one server): **6.5–6.8 s, byte-identical
+to the cold link** (image and PDB). Cold is 8.0 s; link.exe's incremental
+relink is 5.15 s. Inside the server's link, resolve takes 0.7 s, layout
+1.2 s, and write and PDB 3.9 s. Keeping inputs' bytes saved about 1 s, and
+keeping the type servers hashed 0.4 s more. The PDB's tail after the type
+merge is now the critical path: the merge's reach and emit, `/names`, the
+globals' table and the stream assembly. That is the next work, and it
+helps full links as much.
+
+Open questions:
+- How to authenticate the client to the server. Rust's standard library
+  has no Windows named pipes, and local TCP needs a token only the user can
+  read.
+- buck2's job objects, and how its persistent workers fit.
+
+These are ordered by what the traces show.
+
+- **Inputs' page faults.** The first 1.8 s keep about 5 of 32 threads busy,
+  mostly in the kernel, faulting in the mapped objects (4.6 GB) and
+  building their page tables (`MiResolvePageTablePage`).
+- **The library search.** Each loaded member's symbols are added on one
+  thread: about 8 million symbols from 4,190 members, 0.4 s.
+- **The PDB's serial tail.** About 1 s on one thread: the globals' hash
+  table (0.9 s), `/names`, and the stream assembly.
+- **The merge's hashing** (0.95 s) **and reading the type servers** (1.1 s,
+  two `Msf::read` calls per record).
+- **A Dev Drive.** One is set up on the benchmark machine (`X:`, ReFS). The
+  build should be timed there too, against NTFS.
+- **The warm server,** after the full link. The worker split is its first
+  piece: a process that holds the link's state, and a client that passes
+  its output on. Open questions:
+  - **Inputs kept mapped lock them against rewriting.** The worker holds
+    them mapped through its teardown, and a warm server would hold them
+    for as long as it lives. The server will need to read inputs into its
+    own memory, or map them in a way that lets compilers replace them.
+  - **buck2:** persistent workers, and the job objects that may kill a
+    started server.
+- **LTCG overlap:** native objects, the PDB's types and the libraries,
+  while `CodeGen6` runs.

@@ -1,5 +1,5 @@
-//! ELF: `turbolib compare-images` for two ELF programs ([`compare`]), and
-//! `turbolib verify` for GNU and BSD archives of ELF objects
+//! ELF: `turbonop-lib compare-images` for two ELF programs ([`compare`]), and
+//! `turbonop-lib verify` for GNU and BSD archives of ELF objects
 //! ([`library`]).
 //!
 //! **`compare`** reads the two programs alone (they carry their symbols

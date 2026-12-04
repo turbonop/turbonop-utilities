@@ -212,37 +212,8 @@ fn read_server(
         .find(|p| p.is_file())
         .ok_or_else(|| format!("type server '{name}' not found"))?;
     let data = crate::inputs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if !crate::inputs::keeping() {
-        return Ok(SourceOrPrehashed::Source(server_source(&path, data)?));
-    }
-    // (A server keeps each type server's records hashed, while its bytes
-    // are the same.)
-    let key = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
-    if let Some((bytes, kept)) = SERVERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key)
-        && std::ptr::eq(*bytes, data)
-    {
-        return Ok(SourceOrPrehashed::Prehashed(std::sync::Arc::clone(kept)));
-    }
-    let kept = std::sync::Arc::new(merge::Prehashed::new(server_source(&path, data)?));
-    SERVERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key, (data, std::sync::Arc::clone(&kept)));
-    Ok(SourceOrPrehashed::Prehashed(kept))
+    Ok(SourceOrPrehashed::Source(server_source(&path, data)?))
 }
-
-/// Type servers kept hashed (in a warm server: [`crate::inputs::keeping`]),
-/// by path: the bytes they were read from, and their records hashed.
-type KeptServers = turbonop_hash::Map<
-    std::path::PathBuf,
-    (&'static [u8], std::sync::Arc<merge::Prehashed<'static>>),
->;
-
-static SERVERS: std::sync::LazyLock<std::sync::Mutex<KeptServers>> =
-    std::sync::LazyLock::new(Default::default);
 
 /// The type server at `path` (its bytes `data`) as a merge's source: its
 /// TPI and IPI records, and its names.
@@ -334,7 +305,7 @@ pub fn types(r: &Resolved) -> TypeWork {
     let mut warnings = Vec::new();
     let n = r.files.len();
     let files: Vec<usize> = (0..n).collect();
-    let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
+    let timing = r.config.time_detail;
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
         if timing {
@@ -512,7 +483,7 @@ pub fn build(
     let n = r.files.len();
     // Files by index, for work split by size as threads finish theirs.
     let files: Vec<usize> = (0..n).collect();
-    let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
+    let timing = r.config.time_detail;
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
         if timing {
@@ -894,7 +865,7 @@ pub fn build(
         for v in [0u16, 0, 0, 0, 14, 52, 0, 0] {
             c.extend_from_slice(&v.to_le_bytes());
         }
-        c.extend_from_slice(b"turbolink\0");
+        c.extend_from_slice(b"turbonop-link\0");
         link.add_record(0x113C, &c); // S_COMPILE3
     };
     let objname = |link: &mut ModuleStream, name: &[u8]| {
@@ -1329,7 +1300,7 @@ mod tests {
     #[test]
     fn a_members_type_server_is_looked_for_beside_its_library() {
         let dir =
-            std::env::temp_dir().join(format!("turbolink-server (x86)-{}", std::process::id()));
+            std::env::temp_dir().join(format!("turbonop-link-server (x86)-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let lib = dir.join("LIBCMT (1).lib");
         std::fs::write(&lib, b"!<arch>\n").unwrap();

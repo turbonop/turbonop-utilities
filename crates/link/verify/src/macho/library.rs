@@ -1,4 +1,4 @@
-//! Mach-O: `turbolib verify` for Darwin (and BSD) archives of Mach-O
+//! Mach-O: `turbonop-lib verify` for Darwin (and BSD) archives of Mach-O
 //! objects ([`verify`]), written apart from the folding engine
 //! (`turbonop_fold::macho`).
 //!
@@ -17,7 +17,7 @@
 //!
 //! Checked: every original member present, in order, and every added one
 //! synthesized (it defines an anchor, a private external absolute
-//! `~turbolib.anchor.` symbol); in each rewritten member, the header and
+//! `~turbonop-lib.anchor.` symbol); in each rewritten member, the header and
 //! load commands but the symbol table's and segments' sizes unchanged,
 //! every atom of the original present with the same canonical form, or
 //! lost, and then a weak-definition unit held identically by a
@@ -46,8 +46,8 @@ use turbonop_macho_object::{Command, Object, Section, relocation};
 
 use crate::hash::H128;
 
-/// A canonical form's hash, and (with `TURBOLIB_VERIFY_DUMP` set) its
-/// parts as text, to show where two atoms differ.
+/// A canonical form's hash, and (when `log` is kept) its parts as text,
+/// to show where two atoms differ.
 struct Canon {
     h: H128,
     log: Option<Vec<String>>,
@@ -57,7 +57,7 @@ impl Canon {
     fn new() -> Self {
         Self {
             h: H128::new(),
-            log: std::env::var_os("TURBOLIB_VERIFY_DUMP").map(|_| Vec::new()),
+            log: None,
         }
     }
     fn u64(&mut self, v: u64) {
@@ -86,7 +86,7 @@ use crate::report::{Report, show};
 use crate::{Options, Pull};
 
 use turbonop_macho::nlist::{N_ALT_ENTRY, N_WEAK_DEF, N_WEAK_REF};
-const ANCHOR: &[u8] = b"~turbolib.anchor.";
+const ANCHOR: &[u8] = b"~turbonop-lib.anchor.";
 
 /// Whether `data` is an archive whose first object is Mach-O.
 pub fn is_macho_archive(data: &[u8]) -> bool {
@@ -107,7 +107,7 @@ struct Atom {
     /// definitions, at least one).
     unit: bool,
     names: Vec<Vec<u8>>,
-    /// Its canonical form's parts (with `TURBOLIB_VERIFY_DUMP`).
+    /// Its canonical form's parts (when kept).
     desc: Vec<String>,
 }
 
@@ -1035,7 +1035,7 @@ pub fn verify(a: &[u8], b: &[u8], options: &Options) -> Result<Report, String> {
         .collect();
     for &j in &synth {
         for at in &lb.members[j].atoms {
-            if at.key == b"l_turbolib.pad" {
+            if at.key == b"l_turbonop_lib.pad" {
                 continue;
             }
             if !at.unit {
@@ -1060,23 +1060,7 @@ pub fn verify(a: &[u8], b: &[u8], options: &Options) -> Result<Report, String> {
             });
             if !ok {
                 rep.fail("lost units no anchored synthesized member holds", || {
-                    let mut s = format!("{}: {}", show(&la.members[*k].name), show(&key));
-                    if std::env::var_os("TURBOLIB_VERIFY_DUMP").is_some() {
-                        // The lost atom's form, and that of each synthesized
-                        // atom of its key.
-                        let mine = la.members[*k].atoms.iter().find(|a| a.key == key);
-                        s += &format!("\n      lost: {:?}", mine.map(|a| &a.desc));
-                        for &j in &synth {
-                            for at in lb.members[j].atoms.iter().filter(|a| a.key == key) {
-                                s += &format!(
-                                    "\n      in {}: {:?}",
-                                    show(&lb.members[j].name),
-                                    at.desc
-                                );
-                            }
-                        }
-                    }
-                    s
+                    format!("{}: {}", show(&la.members[*k].name), show(&key))
                 });
             }
         }

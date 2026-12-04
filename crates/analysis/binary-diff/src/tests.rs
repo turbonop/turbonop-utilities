@@ -15,9 +15,9 @@ fn maps_of_both_linkers() {
         symbols::read_map(link),
         [(0x1000, "main".to_owned()), (0x1040, "printf".to_owned())]
     );
-    let turbolink = "00001000  main  hello.obj\n00002000  __xi_a  x.lib(y.obj)\n";
+    let turbonop_link = "00001000  main  hello.obj\n00002000  __xi_a  x.lib(y.obj)\n";
     assert_eq!(
-        symbols::read_map(turbolink),
+        symbols::read_map(turbonop_link),
         [(0x1000, "main".to_owned()), (0x2000, "__xi_a".to_owned())]
     );
 }

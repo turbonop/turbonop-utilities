@@ -957,7 +957,7 @@ fn anchor_name(hashes: &[u128], env: u128) -> Vec<u8> {
     for &x in hashes {
         h.u128(x);
     }
-    format!("__turbolib.anchor.{:032x}", h.finish()).into_bytes()
+    format!("__turbonop.anchor.{:032x}", h.finish()).into_bytes()
 }
 
 /// Writes `value` (`size` bytes, in `endian`) at `at` in `bytes`.
@@ -2501,7 +2501,7 @@ pub fn fold_parts(
                 report.debug_tombstoned += d.tombstoned;
                 report.debug_bytes += d.bytes;
                 out.push(Output {
-                    name: format!("__turbolib.{k}.o").into_bytes(),
+                    name: format!("__turbonop.{k}.o").into_bytes(),
                     data: Some(bytes),
                     written: None,
                     input: None,

@@ -21,7 +21,7 @@
 use crate::resolve::{FileKind, Resolved};
 
 /// link.exe 14.52.37029's own entry (product 0x102, build 37029): the
-/// linker whose output turbolink's is.
+/// linker whose output turbonop-link's is.
 pub const LINKER_COMP_ID: u32 = 0x0102_90A5;
 
 /// link.exe 14.52.37029's export object's entry (product 0x100): what it

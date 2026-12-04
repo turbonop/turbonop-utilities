@@ -1,4 +1,4 @@
-//! turbolib's engine: finding what a static library's members duplicate,
+//! turbonop-lib's engine: finding what a static library's members duplicate,
 //! and folding it, for each format a peer:
 //!
 //! - [`coff`]: COMDATs and, under `/Z7`, CodeView types (`lib.exe`'s
@@ -10,7 +10,7 @@
 //! One driver runs them ([`fold`], over a format's [`Engine`]), with one
 //! [`Input`] and one [`Options`] for all three.
 //!
-//! See `docs/turbolib.md` for the plan.
+//! See `docs/turbonop-lib.md` for the plan.
 
 // COFF and CodeView sizes and offsets are 32-bit.
 #![allow(clippy::cast_possible_truncation)]

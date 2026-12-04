@@ -41,7 +41,7 @@ const MI_OPTION_EAGER_COMMIT: libmimalloc_sys::mi_option_t = 3;
 /// for reuse rather than returned to the operating system after mimalloc's
 /// purge delay (10 ms). A program that frees and allocates large amounts
 /// again and again otherwise spends much of its time returning pages and
-/// faulting them back in (turbolib's ELF folding: about two fifths of its
+/// faulting them back in (turbonop-lib's ELF folding: about two fifths of its
 /// CPU time was system time, and `MIMALLOC_PURGE_DELAY=-1` cut that about
 /// fourfold). Not for long-running programs, whose memory would then only
 /// grow to its peak and stay there.
@@ -50,7 +50,7 @@ const MI_OPTION_EAGER_COMMIT: libmimalloc_sys::mi_option_t = 3;
 /// thread takes one (mimalloc's default after a thread's first segment):
 /// a program whose threads come and go (`turbonop_par` makes them for each
 /// parallel step) otherwise holds a mostly unused 32 MiB segment for each.
-/// Measured on turbolib making `clangSema.lib` (984 MiB) on 8 threads, its
+/// Measured on turbonop-lib making `clangSema.lib` (984 MiB) on 8 threads, its
 /// peak commit went from 289 MiB to 167 MiB without folding, in the same
 /// CPU time.
 ///

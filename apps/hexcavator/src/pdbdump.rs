@@ -20,8 +20,8 @@ options:
   -sizes            where the file's bytes go: each stream by its role (types,
                     ids, DBI substreams, globals, publics, modules' symbols,
                     lines, checksums, ...), the blocks each takes, and the
-                    record kinds that take the most; modules of turbolib's
-                    synthesized members (S_OBJNAME turbolib:...) apart
+                    record kinds that take the most; modules of turbonop-lib's
+                    synthesized members (S_OBJNAME turbonop-lib:...) apart
   -modules          modules and their source files
   -contribs         section contributions
   -publics          public symbols (in address order)
@@ -253,7 +253,7 @@ fn obj_name<'s>(stream: &'s turbonop_pdb::ModuleStream<'_>) -> Option<&'s [u8]> 
     Some(&name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())])
 }
 
-/// `-sizes`: every stream by its role, with the modules of turbolib's
+/// `-sizes`: every stream by its role, with the modules of turbonop-lib's
 /// synthesized members apart from the others.
 fn sizes(out: &mut dyn Write, pdb: &Pdb<'_>, dbi: &turbonop_pdb::DbiStream<'_>) -> io::Result<()> {
     use std::collections::HashMap;
@@ -375,8 +375,8 @@ fn sizes(out: &mut dyn Write, pdb: &Pdb<'_>, dbi: &turbonop_pdb::DbiStream<'_>) 
             continue;
         };
         seen[i as usize] = true;
-        let t = usize::from(obj_name(&stream).is_some_and(|n| n.starts_with(b"turbolib:")));
-        let g = ["modules", "turbolib modules"][t];
+        let t = usize::from(obj_name(&stream).is_some_and(|n| n.starts_with(b"turbonop-lib:")));
+        let g = ["modules", "turbonop-lib modules"][t];
         let h = m.header;
         let total = size(i);
         let sym = u64::from(h.sym_byte_size.get());
@@ -469,7 +469,7 @@ fn sizes(out: &mut dyn Write, pdb: &Pdb<'_>, dbi: &turbonop_pdb::DbiStream<'_>) 
             writeln!(out, "    {:<56} {c:>9} {b:>14}", leaf::name(k))?;
         }
     }
-    for (n, label) in ["modules", "turbolib modules"].iter().enumerate() {
+    for (n, label) in ["modules", "turbonop-lib modules"].iter().enumerate() {
         if sym_kinds[n].is_empty() {
             continue;
         }

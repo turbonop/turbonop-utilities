@@ -5,7 +5,7 @@
 //!   everything that moves with it), its environment, its types hashed
 //!   structurally, and the bytes of each by category.
 //! - [`analyze`]: what folding would save in a library, under each of
-//!   turbolib's modes, without writing anything (`turbolib analyze`).
+//!   turbonop-lib's modes, without writing anything (`turbonop-lib analyze`).
 //! - [`rewrite`]: folding: a library's members rewritten, and the
 //!   synthesized members that hold what they shared.
 

@@ -149,7 +149,7 @@ fn folds_identical_weak_definitions() {
     assert_eq!(report.synthesized, 1);
     assert_eq!(out.len(), 3);
     // The synthesized member first, defining `_inl` and the anchor.
-    assert_eq!(out[0].name, b"__turbolib.0.o");
+    assert_eq!(out[0].name, b"__turbonop.0.o");
     let s = Object::parse(out[0].data.as_deref().unwrap()).unwrap();
     let def = s.symbols.iter().find(|y| &*y.name == b"_inl").unwrap();
     assert!(def.in_section() && def.n_desc & N_WEAK_DEF != 0);
@@ -237,12 +237,12 @@ fn different_copies_stay() {
 }
 
 /// The classes named in the DWARF of a synthesized member of the
-/// `--debug-types` fixture (`tools/turbolib/macho-types`), each with
+/// `--debug-types` fixture (`tools/turbonop-lib/macho-types`), each with
 /// whether it is a declaration.
 fn synthesized_classes(debug_types: DebugTypes) -> BTreeMap<String, bool> {
     use turbonop_dwarf::consts::{DW_AT_DECLARATION, DW_AT_NAME, DW_TAG_STRUCTURE_TYPE};
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../testdata/turbolib/macho-types");
+        .join("../../../testdata/turbonop-lib/macho-types");
     let a = std::fs::read(dir.join("a-arm64.o")).unwrap();
     let b = std::fs::read(dir.join("b-arm64.o")).unwrap();
     let inputs = [

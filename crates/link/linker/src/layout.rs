@@ -469,7 +469,7 @@ fn mark(r: &Resolved, roots: &[u32], folded: &Map<(u32, u32), (u32, u32)>) -> Li
     }
     if r.config.time {
         eprintln!(
-            "turbolink:     mark: setup {:.3} ms, traversal {:.3} ms, {total} sections",
+            "turbonop-link:     mark: setup {:.3} ms, traversal {:.3} ms, {total} sections",
             setup.as_secs_f64() * 1e3,
             (started.elapsed() - setup).as_secs_f64() * 1e3
         );
@@ -561,7 +561,7 @@ pub fn layout(
     let mut note = |what: &str| {
         if r.config.time {
             eprintln!(
-                "turbolink:   layout, {what}: {:.3} ms",
+                "turbonop-link:   layout, {what}: {:.3} ms",
                 lap.elapsed().as_secs_f64() * 1e3
             );
         }
@@ -975,7 +975,7 @@ pub fn layout(
         section_chunks[f as usize][s as usize] = c;
     }
 
-    // The import tables' order, as link.exe's (see docs/turbolink.md): the
+    // The import tables' order, as link.exe's (see docs/turbonop-link.md): the
     // pieces in the order they loaded (each import; each DLL's import
     // descriptor and null thunk, from its import library). The directory
     // and the names keep that order; the lookup tables and the IAT are

@@ -73,7 +73,8 @@ fn forward_and_unknown_records_are_counted() {
 }
 
 fn read(name: &str) -> (Vec<u8>, Vec<u8>) {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/turbolib");
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/turbonop-lib");
     (
         std::fs::read(dir.join(format!("{name}.exe"))).unwrap(),
         std::fs::read(dir.join(format!("{name}.pdb"))).unwrap(),
@@ -135,7 +136,7 @@ fn a_source_line_in_another_copy_of_a_header_is_a_pick() {
     assert!(super::file_name(sdk_a).eq_ignore_ascii_case(super::file_name(sdk_b)));
 }
 
-/// `compare_symbols` of the Debug fixture's programs (testdata/turbolib/
+/// `compare_symbols` of the Debug fixture's programs (testdata/turbonop-lib/
 /// equiv: the original and the folded), the second's reduction changed by
 /// `change`.
 fn symbols_changed(change: impl FnOnce(&mut Reduced)) -> Report {

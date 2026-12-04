@@ -1,5 +1,5 @@
 //! Link-time code generation (`/LTCG`, for `/GL` objects), as link.exe does
-//! it (docs/turbolink-c2.md). Symbol resolution drives it (`resolve.rs`'s
+//! it (docs/turbonop-link-c2.md). Symbol resolution drives it (`resolve.rs`'s
 //! [`Ltcg`]), through [`Host`]:
 //!
 //! 1. Each `/GL` object, on the command line or a library's member, is
@@ -26,13 +26,13 @@ use crate::c2::{Backend, IlObject, Lists};
 use crate::config::Config;
 use crate::resolve::{Def, FileKind, GeneratedCode, LinkError, Ltcg, LtcgView, NONE};
 
-/// Where the back end is: `TURBOLINK_C2`, else `c2.dll` beside the
-/// `link.exe` (or `cl.exe`) found on `PATH`, else on `PATH` itself.
-pub fn find_backend() -> Option<PathBuf> {
-    if let Some(p) = crate::env::var_os("TURBOLINK_C2") {
-        return Some(PathBuf::from(p));
+/// Where the back end is: `/TURBONOP:c2=<path>`, else `c2.dll` beside the
+/// `link.exe` (or `cl.exe`) found on `PATH`.
+pub fn find_backend(config: &Config) -> Option<PathBuf> {
+    if let Some(p) = &config.turbonop.c2 {
+        return Some(p.clone());
     }
-    let path = crate::env::var_os("PATH")?;
+    let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|dir| {
         let c2 = dir.join("c2.dll");
         (c2.is_file() && (dir.join("link.exe").is_file() || dir.join("cl.exe").is_file()))
@@ -94,8 +94,8 @@ impl Ltcg for Host {
         data: &'static [u8],
     ) -> Result<&'static [u8], String> {
         if self.backend.is_none() {
-            let c2 = find_backend().ok_or(
-                "link-time code generation needs the compiler's back end, c2.dll: not found (set TURBOLINK_C2, or run from a Visual C++ developer prompt)",
+            let c2 = find_backend(config).ok_or(
+                "link-time code generation needs the compiler's back end, c2.dll: not found (give /TURBONOP:c2=<path>, or run from a Visual C++ developer prompt)",
             )?;
             self.backend = Some(Backend::load(&c2, &init_switches(config))?);
         }
@@ -143,13 +143,13 @@ impl Ltcg for Host {
         crate::say("Generating code");
         let mut generated = backend.generate(&switches, &lists).map_err(err)?;
         crate::say("Finished generating code");
-        if let Some(p) = std::env::var_os("TURBOLINK_LTCG_KEEP_RAW") {
+        if let Some(p) = &link.config.turbonop.ltcg_keep_raw {
             // (The generated object as the back end gives it, before its
             // sections are put in link.exe's order: for study.)
             let _ = std::fs::write(p, &generated.coff);
         }
         let new_number = order_code(&mut generated.coff, &generated.code_order);
-        if let Some(p) = std::env::var_os("TURBOLINK_LTCG_KEEP") {
+        if let Some(p) = &link.config.turbonop.ltcg_keep {
             // (The generated object, kept for study.)
             let _ = std::fs::write(p, &generated.coff);
         }
@@ -343,7 +343,7 @@ fn is_definition(kind: u32) -> bool {
     matches!(kind, 2 | 4)
 }
 
-/// `CodeGen6`'s three lists, as link.exe makes them (docs/turbolink-c2.md),
+/// `CodeGen6`'s three lists, as link.exe makes them (docs/turbonop-link-c2.md),
 /// from one walk of what is reachable before code generation, across the
 /// native objects' sections and the IL's definitions (`RgISymRefs`):
 ///
@@ -782,7 +782,7 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
     }
     if link.config.time {
         crate::tell(&format!(
-            "turbolink:   LTCG lists: {} roots, {} imports, {} dead",
+            "turbonop-link:   LTCG lists: {} roots, {} imports, {} dead",
             roots.len(),
             imports.len(),
             dead.len()

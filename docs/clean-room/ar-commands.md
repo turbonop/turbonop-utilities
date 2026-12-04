@@ -145,11 +145,11 @@ SHA-256 of what the tool printed (`GNU_TEXT_SHA256` in
 * **H-G3**, the version: five lines naming the program (`{name}`), the
   binutils release (2.46), its copyright, and its license.
 
-turbolib prints its own texts in their places, which name it and describe
-the options it takes (apps/turbolib/src/unix/texts.rs), and its own help's
-last line names turbolib's issues. Its version is one line:
-`turbolib {version} (TurboNOP), an archiver compatible with GNU ar` (for
-ranlib, `an archive indexer compatible with GNU ranlib`). With `--turbolib`
+turbonop-lib prints its own texts in their places, which name it and describe
+the options it takes (apps/turbonop-lib/src/unix/texts.rs), and its own help's
+last line names turbonop-lib's issues. Its version is one line:
+`turbonop-lib {version} (TurboNOP), an archiver compatible with GNU ar` (for
+ranlib, `an archive indexer compatible with GNU ranlib`). With `--turbonop-lib`
 the experiments expect these instead.
 
 [E-HELP, E-NOARGS, E-NAME, E-VER]
@@ -162,19 +162,19 @@ H-L1 is the text of `printArHelp` in [L llvm-ar.cpp] with `ToolName` =
 `       {stem} -M [< mri-script]\n\n`, then the `OPTIONS:` … `[V] - display the version and exit\n`
 block verbatim. H-L2 is `printRanLibHelp` likewise (`OVERVIEW: LLVM ranlib\n\nGenerate an index for archives\n\nUSAGE: {stem} archive...\n\nOPTIONS:\n…`).
 Both are reproduced byte-for-byte in the experiment script (constants
-`LLVM_AR_HELP`, `LLVM_RANLIB_HELP`). turbolib prints its own help and version in
-their places too (`turbolib {version} (TurboNOP), an archiver compatible
+`LLVM_AR_HELP`, `LLVM_RANLIB_HELP`). turbonop-lib prints its own help and version in
+their places too (`turbonop-lib {version} (TurboNOP), an archiver compatible
 with llvm-ar`; for llvm-ranlib, `an archive indexer compatible with
 llvm-ranlib`). H-L3 is
 `LLVM (http://llvm.org/):\n  LLVM version 24.0.0git\n  Optimized build.\n` for
 this build (the third line depends on the build). [E-HELP, E-VER]
 
-### 3.1 turbolib's wording of GNU's diagnostics
+### 3.1 turbonop-lib's wording of GNU's diagnostics
 
 The messages this document quotes for G are what GNU's tools print, as
-measured. turbolib's GNU personalities print none of GNU's wording: every
+measured. turbonop-lib's GNU personalities print none of GNU's wording: every
 error, warning, and MRI message is worded as `llvm-ar` words it where it has
-an equivalent, else in turbolib's own plain words. Behaviour is unchanged:
+an equivalent, else in turbonop-lib's own plain words. Behaviour is unchanged:
 the exit status (9 included), the stream, when it is printed, and the help
 after a usage error are GNU's. Data formats are kept: archive bytes, `t` and
 `tv` listings, `x - NAME`-style verbose lines, `p`'s `\n<NAME>\n\n` headers,
@@ -186,7 +186,7 @@ The format is `llvm-ar`'s: errors `{prog}: error: MSG`, warnings
 Messages G printed without a prefix get it too, but for those on stdout.
 (The prefix after a bad key letter stays the argument before it, C105.)
 
-| G prints | turbolib prints |
+| G prints | turbonop-lib prints |
 |---|---|
 | `invalid option -- 'c'` | error `unknown option c` (ranlib, which goes on: warning) |
 | `unrecognized option '--x'` | error `unknown option --x` (ranlib: warning) |
@@ -225,7 +225,7 @@ Messages G printed without a prefix get it too, but for those on stdout.
 | MRI: `Current open archive is A` (stdout) | `open archive: A` (stdout) |
 
 Any other G error line `{prog}: MSG` is `{prog}: error: MSG`. With
-`--turbolib` the experiments map the measured texts by these rules
+`--turbonop-lib` the experiments map the measured texts by these rules
 (`ours()` in `tools/clean-room/ar/command_experiments.py`).
 
 ---

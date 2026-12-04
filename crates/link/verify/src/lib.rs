@@ -1,10 +1,10 @@
-//! Proving that turbolib's output is equivalent to its input.
+//! Proving that turbonop-lib's output is equivalent to its input.
 //!
 //! For each format a peer, each with both checks:
 //!
-//! - [`coff`]: `turbolib verify`, the static check ([`coff::library`]: a
+//! - [`coff`]: `turbonop-lib verify`, the static check ([`coff::library`]: a
 //!   rewritten library against the original, from the two files alone),
-//!   and `turbolib compare-images`, the link check ([`coff::image`]: two
+//!   and `turbonop-lib compare-images`, the link check ([`coff::image`]: two
 //!   programs, an image and its PDB each, linked from the original and the
 //!   rewritten libraries, compared structurally, since folding changes
 //!   addresses; [`coff::pdb`], the structural comparison of their PDBs);
@@ -14,7 +14,7 @@
 //! What they share: their [`Options`], and [`report`], what each found, by
 //! category, in plain words.
 //!
-//! See `docs/turbolib.md` ("Verification") for what each can and can't
+//! See `docs/turbonop-lib.md` ("Verification") for what each can and can't
 //! prove.
 
 // COFF, PE, and PDB sizes and offsets are 32-bit.

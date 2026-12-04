@@ -1,6 +1,6 @@
 //! Phase 4's less conservative folding: `--fold=select-any` with `--pick`,
 //! `--locals=copy` and `merge`, and `--report odr`, on the fixtures that
-//! `tools/turbolib/loose/build.cmd` builds (`testdata/coff/loose`) and on
+//! `tools/turbonop-lib/loose/build.cmd` builds (`testdata/coff/loose`) and on
 //! objects made here.
 
 use super::gathered as rewrite;
@@ -38,7 +38,7 @@ fn options(fold: Fold, locals: Locals, pull: Pull) -> Options<'static> {
 
 const SELECT_ANY: Fold = Fold::SelectAny(Pick::First);
 
-/// The three objects of a build of tools/turbolib/loose, as members.
+/// The three objects of a build of tools/turbonop-lib/loose, as members.
 fn loose(prefix: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
     ["a", "b", "c"]
         .iter()
@@ -80,7 +80,7 @@ fn synthesized(out: &Output<'_>) -> Vec<usize> {
         .collect()
 }
 
-/// Every output member is an object turbolib reads back.
+/// Every output member is an object turbonop-lib reads back.
 fn readable(out: &Output<'_>) {
     for m in &out.members {
         let o = object(&m.data);

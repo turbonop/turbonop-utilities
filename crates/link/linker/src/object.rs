@@ -141,7 +141,7 @@ impl Symbol {
     /// Whether the symbol is external (in the link's symbol table). An
     /// absolute symbol is external only by its storage class: `@feat.00`
     /// and `@comp.id` are static, a PCH object's `__@@_PchSym_` (cl's
-    /// `/Yc`, turbolib's precompiled-types member) is external.
+    /// `/Yc`, turbonop-lib's precompiled-types member) is external.
     pub fn is_external(&self) -> bool {
         match self.kind {
             SymbolKind::Defined { .. }

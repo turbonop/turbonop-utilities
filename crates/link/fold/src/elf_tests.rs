@@ -352,7 +352,7 @@ fn bytes_of<'o>(o: &'o Object<'_>, name: &[u8]) -> (usize, &'o [u8]) {
 fn anchor_of(o: &Object<'_>) -> Vec<u8> {
     o.symbols()
         .iter()
-        .find(|s| s.name.starts_with(b"__turbolib.anchor."))
+        .find(|s| s.name.starts_with(b"__turbonop.anchor."))
         .unwrap()
         .name
         .to_vec()
@@ -377,7 +377,7 @@ fn identical_copies_fold() {
     assert_eq!((report.debug_moved, report.debug_dropped), (0, 1));
     assert_eq!(out.len(), 3);
     let synth = Object::parse(out[2].data.as_ref().unwrap()).unwrap();
-    assert_eq!(out[2].name, b"__turbolib.0.o");
+    assert_eq!(out[2].name, b"__turbonop.0.o");
     let anchor = anchor_of(&synth);
     for (i, o) in out.iter().take(2).enumerate() {
         let bytes = o.data.as_ref().unwrap();
@@ -397,7 +397,7 @@ fn identical_copies_fold() {
         // The anchor: a strong reference, the first global.
         let t = obj.symtab().unwrap();
         let a = &obj.symbols()[obj.sections[t.index()].info as usize];
-        assert!(a.name.starts_with(b"__turbolib.anchor."));
+        assert!(a.name.starts_with(b"__turbonop.anchor."));
         assert_eq!(
             (a.shndx, a.bind().0, a.visibility().0),
             (section_index::UNDEF, 1, 2)
@@ -456,7 +456,7 @@ fn identical_copies_fold() {
     let a = synth
         .symbols()
         .iter()
-        .find(|s| s.name.starts_with(b"__turbolib.anchor."))
+        .find(|s| s.name.starts_with(b"__turbonop.anchor."))
         .unwrap();
     assert_eq!(
         (a.bind().0, a.visibility().0, a.shndx),
@@ -698,7 +698,7 @@ fn synthesized_members_refer_to_each_other_through_anchors() {
             .unwrap()
             .symbols()
             .iter()
-            .filter(|x| x.name.starts_with(b"__turbolib.anchor."))
+            .filter(|x| x.name.starts_with(b"__turbonop.anchor."))
             .count()
     };
     assert_eq!((anchors(&out[0]), anchors(&out[2])), (2, 1));

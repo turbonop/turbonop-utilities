@@ -13,9 +13,9 @@ use turbonop_elf::{
 use super::program::Program;
 use crate::report::{Report, show};
 
-/// The prefix of turbolib's anchors (absolute symbols that only folded
+/// The prefix of turbonop-lib's anchors (absolute symbols that only folded
 /// libraries' synthesized members define).
-pub(crate) const ANCHOR: &[u8] = b"__turbolib.anchor.";
+pub(crate) const ANCHOR: &[u8] = b"__turbonop.anchor.";
 
 /// Compares two lists in order; failures under `what`.
 pub(crate) fn lists(a: &[String], b: &[String], what: &str, rep: &mut Report) {
@@ -194,7 +194,9 @@ pub(crate) fn symbols(a: &Program<'_>, b: &Program<'_>, rep: &mut Report) {
     for k in db.keys() {
         if !da.contains_key(k) {
             if is_anchor(k) {
-                rep.expect("turbolib's anchors, only in the second program", || show(k));
+                rep.expect("turbonop-lib's anchors, only in the second program", || {
+                    show(k)
+                });
             } else {
                 rep.fail("symbols only in the second program", || show(k));
             }

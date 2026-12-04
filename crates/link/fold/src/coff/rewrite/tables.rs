@@ -2,7 +2,7 @@
 //! split when fold units move to a synthesized member.
 //!
 //! What each holds, as cl 14.52 and clang-cl 24 write them (see
-//! `docs/turbolib.md`, "Side tables"):
+//! `docs/turbonop-lib.md`, "Side tables"):
 //!
 //! - `.gfids$y` (`/guard:cf`): the functions whose address is taken, as
 //!   32-bit symbol table indices. `.giats$y`: the `__imp_` symbols whose
@@ -48,7 +48,7 @@
 //! - A table in a COMDAT associated with code that stays can't give an
 //!   entry away, so a unit whose local symbol it names doesn't fold.
 //!
-//! A table turbolib can't read makes its member pass through
+//! A table turbonop-lib can't read makes its member pass through
 //! ([`Unfoldable::SideTables`]).
 
 use turbonop_coff::StorageClass;
@@ -185,7 +185,7 @@ pub fn moves_with_unit(name: &[u8]) -> bool {
     name == b".debug$F"
 }
 
-/// Reads a member's side tables. `Err` says what turbolib can't read, and
+/// Reads a member's side tables. `Err` says what turbonop-lib can't read, and
 /// the member passes through.
 pub fn find(object: &Object<'_>) -> Result<Tables, String> {
     let mut tables = Tables::default();
@@ -202,7 +202,7 @@ pub fn find(object: &Object<'_>) -> Result<Tables, String> {
             b".voltbl" => Kind::Volatile,
             b".retplne" => Kind::Retpoline,
             b".llvm_addrsig" => Kind::Addrsig,
-            _ => return Err(what("a side table turbolib doesn't know")),
+            _ => return Err(what("a side table turbonop-lib doesn't know")),
         };
         if matches!(sec.data, SectionData::Uninitialized(n) if n > 0) {
             return Err(what("uninitialized"));

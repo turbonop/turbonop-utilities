@@ -539,7 +539,7 @@ fn number(
     sources: &[&Source<'_>],
     pre: &[Option<&Prehashed<'_>>],
 ) -> (Vec<Winner>, Vec<Winner>, Vec<IndexMap>) {
-    let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
+    let timing = crate::timing();
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
         if timing {
@@ -735,7 +735,7 @@ impl Prepared<'_, '_> {
             maps,
         } = self;
         let sources = held.get();
-        let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
+        let timing = crate::timing();
         let mut last = std::time::Instant::now();
         let mut lap = |what: &str| {
             if timing {

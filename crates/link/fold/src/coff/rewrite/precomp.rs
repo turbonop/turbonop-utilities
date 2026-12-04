@@ -27,7 +27,7 @@
 //!    then hash: the same for any thread count), as `.debug$P`, then
 //!    `LF_ENDPRECOMP` with the signature (a hash of the records), an
 //!    `S_OBJNAME` with the signature, and the defined
-//!    `__@@_PchSym_turbolib_<hash>`. One for each machine whose members
+//!    `__@@_PchSym_turbonop_<hash>`. One for each machine whose members
 //!    share records.
 //! 4. **Each member that shares** ([`Plan::edit`]): its `.debug$T` becomes
 //!    `LF_PRECOMP(0x1000, |shared|, signature, name)` and the records it
@@ -61,7 +61,7 @@ use turbonop_hash::Map as HashMap;
 pub mod cluster;
 
 /// The start of the PCH symbol's name (then the PCH's hash, in hex).
-pub const PCH_SYMBOL_PREFIX: &[u8] = b"__@@_PchSym_turbolib_";
+pub const PCH_SYMBOL_PREFIX: &[u8] = b"__@@_PchSym_turbonop_";
 
 /// A record's kind can be shared.
 const SHAREABLE: u8 = 1;
@@ -100,7 +100,7 @@ pub(super) struct Member {
     reached: Vec<u32>,
     /// Why a member that could share doesn't, for reports.
     why_not: Option<String>,
-    /// A precompiled-types member turbolib made (the library is being
+    /// A precompiled-types member turbonop-lib made (the library is being
     /// folded again): the members of its machine keep their types as they
     /// are (see [`plan`]); were one shared again, every record of it would
     /// count for it, as each was shared.
@@ -208,7 +208,7 @@ fn shareable(kind: u16) -> bool {
 /// ([`scan`]): the objects aren't kept once read (see [`super::Objects`]).
 #[derive(Clone, Debug, Default)]
 pub(super) struct Scan<'a> {
-    /// It defines a precompiled-types member's symbol of turbolib's.
+    /// It defines a precompiled-types member's symbol of turbonop-lib's.
     ours: bool,
     /// Why its `.debug$S` can't be renumbered (an index that is neither
     /// one of its records nor its PCH's, or a field not known), if so.
@@ -587,7 +587,7 @@ fn shards() -> u64 {
 /// are chosen ([`cluster`]); without, there is one for each machine.
 pub(super) fn plan(parsed: &[Parsed<'_>], min: u32, clustering: Option<&Clustering<'_>>) -> Plan {
     // A library folded before, folded again: where it holds a
-    // precompiled-types member turbolib made, the members of that machine
+    // precompiled-types member turbonop-lib made, the members of that machine
     // keep their types as they are, and no other such member is made for
     // it. Its users' records are shared already; shared again, they would
     // go into a new member beside it (which its other users keep), and the
@@ -1142,7 +1142,7 @@ fn pch(
     };
     let mut symbol = PCH_SYMBOL_PREFIX.to_vec();
     symbol.extend_from_slice(format!("{hash:032x}").as_bytes());
-    let name = format!("turbolib-types-{:016x}.obj", (hash >> 64) as u64).into_bytes();
+    let name = format!("turbonop-lib-types-{:016x}.obj", (hash >> 64) as u64).into_bytes();
     let mut precomp = Vec::new();
     write::precomp(FIRST, count, signature, &name)
         .write_type(&mut precomp)
@@ -1462,7 +1462,7 @@ impl Plan {
         // link.exe pairs a user with a PCH object whose S_OBJNAME path, or
         // the name it is linked under (its member's), equals the user's
         // path, ignoring case, and whose signature is the user's (measured
-        // with link.exe 14.52). With `turbolib:` before it, only the member
+        // with link.exe 14.52). With `turbonop-lib:` before it, only the member
         // name matched, so a library re-archived under other member names
         // (lib.exe keeps the paths it is given) lost every user's types.
         write::obj_name(pch.signature, &pch.name)

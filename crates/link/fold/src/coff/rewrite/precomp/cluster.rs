@@ -6,7 +6,7 @@
 //! **The cost model.** A link that loads any member of a group merges all
 //! of that group's precompiled-types member (lld-link puts every record of
 //! it in the PDB; link.exe reads it all). Which members links load isn't
-//! known to turbolib, but what each member needs from the library is: a
+//! known to turbonop-lib, but what each member needs from the library is: a
 //! link that loads member `s` loads every member that defines (as the
 //! archive index's first definer) a name `s` refers to and doesn't define
 //! itself, and so on, its *closure*. Each sharing member is taken as one
@@ -94,7 +94,7 @@ pub(super) struct Choice {
 /// `llvm-tblgen` use), 1 removed 0 to 4% of the records lld-link's PDBs
 /// gain from `--precomp=library`, 4 removed 21 to 40%, 16 removed 64 to
 /// 79% (the libraries 2.3% larger than `library`'s), and 64 and 256 65 to
-/// 85% and 76 to 92% (3.1% and 3.8% larger). See `docs/turbolib.md`.
+/// 85% and 76 to 92% (3.1% and 3.8% larger). See `docs/turbonop-lib.md`.
 pub const WEIGHT: u64 = 16;
 
 /// The search's bound on sweeps over the members.

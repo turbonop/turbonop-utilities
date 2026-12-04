@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-fold"
-description = "Folding the duplicate COMDATs and CodeView types of static libraries' members (turbolib's engine)"
+description = "Folding the duplicate COMDATs and CodeView types of static libraries' members (turbonop-lib's engine)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1276,6 +1276,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-lib"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "turbonop-archive",
+ "turbonop-coff",
+ "turbonop-coff-object",
+ "turbonop-core",
+ "turbonop-demangle",
+ "turbonop-elf",
+ "turbonop-fold",
+ "turbonop-global-alloc",
+ "turbonop-hash",
+ "turbonop-linker",
+ "turbonop-macho",
+ "turbonop-macho-object",
+ "turbonop-mmap",
+ "turbonop-moduledef",
+ "turbonop-object",
+ "turbonop-par",
+ "turbonop-verify",
+]
+
+[[package]]
+name = "turbonop-link"
+version = "0.0.1"
+dependencies = [
+ "turbonop-global-alloc",
+ "turbonop-linker",
+ "turbonop-pdb",
+]
+
+[[package]]
+name = "turbonop-link-lldtests"
+version = "0.0.1"
+dependencies = [
+ "turbonop-global-alloc",
+ "turbonop-par",
+]
+
+[[package]]
 name = "turbonop-linker"
 version = "0.0.7"
 dependencies = [
@@ -1701,48 +1743,6 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-trace",
  "turbonop-trace-analysis",
-]
-
-[[package]]
-name = "turbonop-turbolib"
-version = "0.0.1"
-dependencies = [
- "serde",
- "serde_json",
- "turbonop-archive",
- "turbonop-coff",
- "turbonop-coff-object",
- "turbonop-core",
- "turbonop-demangle",
- "turbonop-elf",
- "turbonop-fold",
- "turbonop-global-alloc",
- "turbonop-hash",
- "turbonop-linker",
- "turbonop-macho",
- "turbonop-macho-object",
- "turbonop-mmap",
- "turbonop-moduledef",
- "turbonop-object",
- "turbonop-par",
- "turbonop-verify",
-]
-
-[[package]]
-name = "turbonop-turbolink"
-version = "0.0.1"
-dependencies = [
- "turbonop-global-alloc",
- "turbonop-linker",
- "turbonop-pdb",
-]
-
-[[package]]
-name = "turbonop-turbolink-lldtests"
-version = "0.0.1"
-dependencies = [
- "turbonop-global-alloc",
- "turbonop-par",
 ]
 
 [[package]]

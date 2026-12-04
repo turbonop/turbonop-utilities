@@ -59,7 +59,7 @@ pub fn write_by(path: &Path, len: usize, fill: &mut Fill<'_>) -> io::Result<()> 
             return Ok(());
         }
         let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".turbolink-{}.tmp", std::process::id()));
+        name.push(format!(".turbonop-link-{}.tmp", std::process::id()));
         let temp = path.with_file_name(name);
         // (A file of this name left by an earlier process of this id.)
         let _ = std::fs::remove_file(&temp);

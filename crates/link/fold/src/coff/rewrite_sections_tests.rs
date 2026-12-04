@@ -64,7 +64,7 @@ fn folding_name() -> Vec<u8> {
         .find(|s| {
             s.is_external()
                 && s.section.id().is_some()
-                && !s.name.as_bytes().starts_with(b"__turbolib")
+                && !s.name.as_bytes().starts_with(b"__turbonop")
         })
         .map(|s| s.name.as_bytes().to_vec())
         .unwrap()

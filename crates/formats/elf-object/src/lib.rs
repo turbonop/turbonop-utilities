@@ -9,7 +9,7 @@
 //! (`ImageFile`); `turbonop_elf::file_kind` tells which a file is.
 //!
 //! [`Object`] holds an object's header and its [`Section`]s, each with its
-//! contents in a typed form where turbolib edits them ([`Data`]): symbol
+//! contents in a typed form where turbonop-lib edits them ([`Data`]): symbol
 //! tables ([`Symbol`]), relocations ([`Relocation`], `SHT_REL` and
 //! `SHT_RELA`), COMDAT groups ([`Group`]), and extended section indexes
 //! (`SHT_SYMTAB_SHNDX`, kept in step with the symbols); everything else is

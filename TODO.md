@@ -6,17 +6,17 @@ leave this list when they ship.
 
 ## TurboNOP's tools
 
-- **Rename turbolib to turbonop-lib ("the TurboNOP Librarian") and
-  turbolink to turbonop-link.** "turbolib" is too close to another
-  product's name. Both the binaries and the crates: `apps/turbolib`,
-  `apps/turbolink`, their package and binary names, `turbonop-linker` and
-  the other crates named for them, docs (`turbolib.md`,
-  `turbolib-guide.md`, `turbolink*.md`), tools (`tools/turbolib`), the
+- **Rename turbonop-lib to turbonop-lib ("the TurboNOP Librarian") and
+  turbonop-link to turbonop-link.** "turbonop-lib" is too close to another
+  product's name. Both the binaries and the crates: `apps/turbonop-lib`,
+  `apps/turbonop-link`, their package and binary names, `turbonop-linker` and
+  the other crates named for them, docs (`turbonop-lib.md`,
+  `turbonop-lib-guide.md`, `turbonop-link*.md`), tools (`tools/turbonop-lib`), the
   release workflows and their tags, options and environment variables
-  (`/TURBOLIB:`, `TURBOLINK_*`), messages, and the README. The drop-in
-  copies still install as `lib.exe` and `link.exe`. "né turbolib" in the
+  (`/TURBONOP:`, `TURBOLINK_*`), messages, and the README. The drop-in
+  copies still install as `lib.exe` and `link.exe`. "né turbonop-lib" in the
   history is fine. Whenever convenient, as one PR.
-- **turbonop-link's `/INCREMENTAL`** (docs/turbolink-incremental.md): the
+- **turbonop-link's `/INCREMENTAL`** (docs/turbonop-link-incremental.md): the
   equivalence tester in `turbonop-binary-diff`, the fuzzer, then the
   incremental link.
 
@@ -39,7 +39,7 @@ leave this list when they ship.
   - link.exe's own PDBs differ from one `/Brepro` link of the same inputs
     to the next (same GUID): which module's copy of a type
     `LF_UDT_MOD_SRC_LINE` names, and which copy of a type S_UDT names. A
-    turbolink PDB should be compared knowing that. (compare-images now
+    turbonop-link PDB should be compared knowing that. (compare-images now
     compares those picks by what they say: the globals' and every
     module's top-level S_UDT and S_CONSTANT as one set, tag-blind; a
     UDT's source line in the same header file, or one line in common,
@@ -390,7 +390,7 @@ In this order:
    (LLVM 24, llvm-project `c74b358f44c3`), with LICENSE-LLVM in the
    crate and an entry in THIRD_PARTY_NOTICES.md. GNU's archive code was
    rewritten in a clean room (#127), and its texts and messages replaced
-   by turbolib's own (#127, #129).
+   by turbonop-lib's own (#127, #129).
 2. **Base primitives** in `turbonop-core`. Done (2026-11-29): LEB128
    (lenient, bounded, and WebAssembly's strict rules) and reads in either
    byte order, replacing about 27 decoders and 20 helpers (#131); CRC-32,
@@ -409,7 +409,7 @@ In this order:
    `ImageFile` and the image-only tables; `turbonop-pe` is gone, and
    `turbonop-image`'s `Image` has `Pe` and `CoffObject` (its section
    layout made once at parse). The linker's, hexcavator's, and
-   turbolib's own copies of the constants, and the machine mappings above
+   turbonop-lib's own copies of the constants, and the machine mappings above
    formats, are `turbonop-coff`'s (but turbonop-process's, a peer of the
    formats layer).
    ELF done (2026-11-29): `turbonop-elf` holds ELF's definitions once (a
@@ -449,10 +449,10 @@ In this order:
    hexcavator's readobj relocation names (x86, x86-64, and ARM64's only)
    gave way to LLVM's `getRelocationTypeName` (ARM's and PowerPC's now
    named, as llvm-readobj names them); `Tool` has LLVM's `TOOL_DSYMUTIL`;
-   turbolib's `-arch_only` table is TextAPI's (`armv8m.main` is
+   turbonop-lib's `-arch_only` table is TextAPI's (`armv8m.main` is
    `CPU_SUBTYPE_ARM_V8M_BASE`, `arm64e.x1` `CPU_SUBTYPE_ARM64E_X1`, as
    llvm-libtool-darwin has them). fold's, verify's, size's, deps',
-   archive's, hexcavator's, and turbolib's own copies of the constants
+   archive's, hexcavator's, and turbonop-lib's own copies of the constants
    and CPU numbers are `turbonop-macho`'s. Left:
    - The flag sets are constants everywhere (COFF's
      `file_characteristics` and `section_characteristics`, ELF's
@@ -577,7 +577,7 @@ In this order:
    The `Any` enums exhaustive: `Image`, `Format`, and `Kind` lost
    `#[non_exhaustive]`, and the `_` arms that hid a format, a file kind,
    or a dependency kind name them (checksec, info, size's section
-   descriptions, deps, archive's member formats per archiver, turbolib's
+   descriptions, deps, archive's member formats per archiver, turbonop-lib's
    Unix fold, COFF's `FileKind` in bitcode, coff-object, fold, and
    verify, ELF's in the view and info).
    `turbonop-object` holds the object view, `ObjectView` (sections,
@@ -594,7 +594,7 @@ In this order:
    files, and tlcorpus's Mach-O objects and archives (every command,
    `--arch` too: 27,888 runs), once a Mach-O object's section segment names
    were fixed (the comparison found them); the round-trip examples gave the
-   same summaries, and turbolib the same libraries and analyses. Left:
+   same summaries, and turbonop-lib the same libraries and analyses. Left:
    - (Done in step 9: the enum is `AnyImage`; the trait stays
      `ImageView`, `Image` being the images crates' models' name.)
    - size's loader relocations (`relocations`: each table, its type names,
@@ -672,10 +672,10 @@ In this order:
    `MIN_SAVING`; `Options` holds what any engine reads, each documented as
    reading its own, and `Options::DEFAULT`), and one driver:
    `turbonop_fold::fold::<E>` over a format's `Engine` (`Coff`, `Elf`,
-   `MachO`), which turbolib's `lib` and `ar` personalities call. The engines
+   `MachO`), which turbonop-lib's `lib` and `ar` personalities call. The engines
    behind it: COFF's 9,776 lines to 9,685, ELF's 2,713 to 2,698, Mach-O's
    5,086 to 5,083 (outside tests), and 207 shared.
-   Nothing folded changed: turbolib old (c479e7d1) and new made the same
+   Nothing folded changed: turbonop-lib old (c479e7d1) and new made the same
    libraries, byte for byte, with the same output text and exit codes, of
    MSVC 14.52's 477 libraries (every architecture) under `--compact`,
    `--compact --verify=links`, and `--fold=select-any --locals=merge`
@@ -724,7 +724,7 @@ In this order:
      thing; Mach-O's are whole bytes) and one `Report` (ELF's and Mach-O's
      are nearly one) come with it.
    - **COFF's fold units are still found twice**: `coff::member` (on the
-     zero-copy `ObjectFile`, for `turbolib analyze`) and
+     zero-copy `ObjectFile`, for `turbonop-lib analyze`) and
      `coff::rewrite::units` (on the model, for folding). They differ:
      `member` analyzes members with sections it doesn't know (`units`
      passes them through), keeps `NODUPLICATES` and `NEWEST` leaders as
@@ -733,7 +733,7 @@ In this order:
      `S_COMPILE3`, and a `/Zi` type server), and hashes identities without
      the COMDAT checksum and with symbols named otherwise; so `analyze`'s
      estimates aren't of the units `rewrite` folds. One finder (`units`,
-     `analyze` reading members as models) changes `turbolib analyze`'s
+     `analyze` reading members as models) changes `turbonop-lib analyze`'s
      numbers, and its speed (a model per member): to measure.
    - The models' raw fields (`shndx`, `n_sect`, `symbolnum`, ELF's
      `link`/`info`) are numbers beside typed accessors; Mach-O's
@@ -809,7 +809,7 @@ In this order:
    object crates, bitcode, wasm}; bitcode-embedded -> {archive, object-any,
    bitcode, wasm, macho}; nothing in the formats layer depends on
    bitcode-embedded.
-   Nothing changed: turbolib old (6d24633b) and new made the same
+   Nothing changed: turbonop-lib old (6d24633b) and new made the same
    libraries, byte for byte, with the same output and exit codes, of MSVC
    14.52's 477 libraries (every architecture) as `lib.exe` (`/OUT`, `/LIST`,
    `--compact`, `--fold=select-any --locals=merge`, and for the 146 ARM64
@@ -849,7 +849,7 @@ In this order:
      the view (as LLVM's `COFFImportFile` is a symbolic file) would let the
      rules take it too. `lib.exe`'s rules for archiving import objects again
      (`archived_import_symbols`'s caller), the import descriptors' copies in
-     `/<ECSYMBOLS>/`, and LTCG objects' IL symbols are still turbolib's
+     `/<ECSYMBOLS>/`, and LTCG objects' IL symbols are still turbonop-lib's
      (`msvc/library.rs`): the last needs the demangler, a higher layer;
      `coff::Contents::reindex` lists import objects as `lib /DEF` does and
      refuses LTCG objects (`set_index` takes what a caller computes).
@@ -996,8 +996,8 @@ In this order:
    resources, init, signature, ltcg: 13,958 runs) and a sample of the
    corpus (353 of System32's images, 40 of MSVC 14.52's libraries, 254 of
    WSL's and tlcorpus's ELF files, 191 of its Mach-O files: 8,380 runs),
-   and turbolib old and new the same libraries, output, and exit codes
-   over those 40 libraries (`/LIST`, `/OUT`, `/TURBOLIB:compact`, as
+   and turbonop-lib old and new the same libraries, output, and exit codes
+   over those 40 libraries (`/LIST`, `/OUT`, `/TURBONOP:compact`, as
    `llvm-lib`) and 73 ELF and Mach-O archives (`ar t`, `llvm-ar t`,
    `ranlib`, `llvm-ranlib`, `ar s` under `--compact`): 525 comparisons,
    the compacted libraries' members' time stamps aside (the clock's); the extension's tests and harness passed, the wasm targets
@@ -1079,7 +1079,7 @@ In this order:
     a module file `foo.rs`'s sibling `foo_tests.rs` (`#[cfg(test)]
     #[path = "foo_tests.rs"] mod tests;`, the form size's, dwarf's, and a
     few others already had), a crate root's or a `mod.rs`'s `tests.rs`. A
-    test module's own child is `foo_bar_tests.rs` (turbolib's
+    test module's own child is `foo_bar_tests.rs` (turbonop-lib's
     `run_links_tests.rs`, verify's `image_equiv_tests.rs` and
     `library_links_tests.rs`). Each file was compiled against its crate's
     public items alone (its module's imports beside them) to tell which:
@@ -1088,12 +1088,12 @@ In this order:
     exp, exports, imports, option; wasm-isa's code; archive's COFF
     symbols; fold's COFF analysis and units; the linker's argument words;
     verify's report; codeview's C13, remap, type references, writing;
-    pdb-write's merge) and 26 became siblings (turbolib's nine: a program
+    pdb-write's merge) and 26 became siblings (turbonop-lib's nine: a program
     has no public API); the 4 directories of test files beneath others
-    (turbolib's `msvc/run/` and `run/tests/`, verify's `image/tests/` and
+    (turbonop-lib's `msvc/run/` and `run/tests/`, verify's `image/tests/` and
     `library/tests/`) went too. For one layout, the 10 `foo/tests.rs` in
     directories of foo's other submodules moved as well: 8 siblings
-    (hexcavator's diff, turbolib's unix, archive's COFF, fold's rewrite,
+    (hexcavator's diff, turbonop-lib's unix, archive's COFF, fold's rewrite,
     precomp, DWARF, ELF, verify's COFF PDB; the rewrite's `loose_tests`
     is `rewrite_loose_tests.rs`), 2 to `tests/it` (fold's Mach-O, verify's
     ELF). Each move by `git mv`; only `use` lines changed (and a module's
@@ -1223,7 +1223,7 @@ disassembly, `size` with its findings, and the extension's pages.
   as lib.exe tells them.
 - **The other IL sections.** `.cil$ex` (each function's IL), `.cil$sy`
   (its locals), and `.cil$in`: their contents.
-- **The back end's interface, the rest** (docs/turbolink-c2.md): the
+- **The back end's interface, the rest** (docs/turbonop-link-c2.md): the
   back-end switches each link option produces (the probe over a matrix
   of options), `CodeGen6`'s outputs, `SymType`'s values (1, 2, 4, 6 and
   8 seen), and what hands native objects to the back end.
@@ -1343,7 +1343,7 @@ x64. Where the 3.5 MB went:
 - **Base relocations, +88 KB**: more pointers in data (vtables, tables
   of strings).
 
-## turbolib
+## turbonop-lib
 
 COFF is the supported, recommended format. ELF and Mach-O are kept in
 full but are **experimental: a proof of concept, not profitable** (ELF
@@ -1351,7 +1351,7 @@ folding saves 1.0 to 2.4%; Mach-O folding makes archives 5.0% larger by
 default; DWARF isn't per function as CodeView is). With no options,
 every personality writes the replaced tool's archive, byte for byte, for
 every format, permanently (the defaults test:
-`apps/turbolib/src/defaults.rs`, and CI's `turbolib-defaults` job);
+`apps/turbonop-lib/src/defaults.rs`, and CI's `turbonop-lib-defaults` job);
 compaction is opt-in, with `compact` (the plan's "Settings").
 
 - **Option parity across formats.** Every option is accepted in every
@@ -1363,7 +1363,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   - `precomp`: an error (CodeView's only; DWARF has no counterpart yet);
   - `verify`, `strict`, `inject-failure`: accepted and ignored (no
     self-check in these personalities, so a failed fold isn't caught and
-    written unfolded; `turbolib verify` checks by hand);
+    written unfolded; `turbonop-lib verify` checks by hand);
   - `report=odr`, `extract-whole`, `diagnose`: accepted and ignored;
   - `debug-types` is Mach-O's only (ignored for COFF and ELF);
   - `compact` is `fold=identical` with the size guard on (no `precomp`).
@@ -1372,9 +1372,9 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     `lib` personality only. Wiring it into the `ar` personalities (with
     the `llvm-ar` COFF dialect's writer and index, `precomp`, the budget,
     and the self-check) would let `llvm-ar --compact` compact Rust
-    `.rlib`s; today `turbolib lib /TURBOLIB:compact` does, and writes the
-    same plain archive (turbolib.md's "Rust's `.rlib` archives").
-- **Rust `.rlib`s** (turbolib.md's "Rust's `.rlib` archives",
+    `.rlib`s; today `turbonop-lib lib /TURBONOP:compact` does, and writes the
+    same plain archive (turbonop-lib.md's "Rust's `.rlib` archives").
+- **Rust `.rlib`s** (turbonop-lib.md's "Rust's `.rlib` archives",
   2026-12-01: windows-rs). Open:
   - `compact` saves 5.8% on Debug rlibs, all of it shared types: Rust's
     objects have almost no COMDATs (198 units in 67 rlibs, none folded).
@@ -1388,7 +1388,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     back byte for byte (the defaults test has no rustc archive).
 - **Sections of your own (`sections=`, the plan's "Sections of your
   own").** Done 2026-11-30: `data` and `initializers` by name or prefix,
-  in every personality, the self-check, `turbolib verify`, and `turbolib
+  in every personality, the self-check, `turbonop-lib verify`, and `turbonop-lib
   analyze`; `stats` lists the names that kept members from folding.
   Open:
   - not tried on real ELF or Mach-O objects with sections of their own
@@ -1404,24 +1404,24 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     same code from two objects (clang-cl's dynamic initializers of
     `static`s) by their lines' object, so after a fold moves their
     addresses lld-link `/OPT:NOREF` images "differ" in line blocks
-    (`tools/turbolib/sections/run.py`); likely a pairing to fix in
+    (`tools/turbonop-lib/sections/run.py`); likely a pairing to fix in
     compare-images, not shown.
 - (Done 2026-11-30: `--pull=preserve`'s side-effects rule is gone on
   COFF, with the weak-external technique's remains (the `weak_externals`
   option, renamed copies, their accounting); the self-check now requires
   every index entry where it was. The plan's "`--pull=relaxed` on LLVM"
-  has the evidence, `tools/turbolib/preserve/run.py` the adversarial
+  has the evidence, `tools/turbonop-lib/preserve/run.py` the adversarial
   links. Open: ELF and Mach-O keep the rule, having no aliases; and
   whether `relaxed` is still worth having, for 0.2% more saving.)
 - **`preserve` doesn't survive archiving a folded library with other
-  inputs unfolded** (`lib.exe`, or turbolib without `compact`): the
+  inputs unfolded** (`lib.exe`, or turbonop-lib without `compact`): the
   synthesized members' definitions take the givers' aliases' index
   entries (the plan's "The alias technique"). Since the side-effects rule
   is gone, that can drop a member with initializers from a link. Options:
   find a giver record that `lib.exe` indexes as a definition and the
-  linkers resolve as an alias; or have turbolib's `lib` keep a folded
+  linkers resolve as an alias; or have turbonop-lib's `lib` keep a folded
   input's index (no longer `lib.exe`'s bytes for such inputs).
-- **The rest of phase 0 of [the plan](docs/turbolib.md).**
+- **The rest of phase 0 of [the plan](docs/turbonop-lib.md).**
   - Whether incremental linking uses `.chks64`: neither linker checks it
     in a full link.
   - Which sections of ASan and SanCov objects are per object.
@@ -1429,14 +1429,14 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     library's count as side effects for `--pull=preserve`.
 - **Side tables (2.3): what is untested.** A large `/guard:cf` library
   (the corpus is built without it); whether the EH continuation checks
-  were enforced when `tools/turbolib/tables` ran (CET shadow stacks); the
+  were enforced when `tools/turbonop-lib/tables` ran (CET shadow stacks); the
   ARM64 programs, linked but not run; `.voltbl` and `.retplne` from
   compilers other than cl 14.52.
-- **Hardening (docs/turbolib-guide.md).** Done: a failed fold (panic,
+- **Hardening (docs/turbonop-lib-guide.md).** Done: a failed fold (panic,
   layout, self-check) writes the unfolded library with one warning;
   `verify` (`full` by default; `links`, `off`), `strict`, `inject-failure`; output retries and
-  cleanup; `tools/turbolib/incremental` (incremental, FASTLINK, LTCG,
-  lld-link; x64, x86, ARM64); `tools/turbolib/corpus/everylib.py`. Open:
+  cleanup; `tools/turbonop-lib/incremental` (incremental, FASTLINK, LTCG,
+  lld-link; x64, x86, ARM64); `tools/turbonop-lib/corpus/everylib.py`. Open:
   - the self-check, made cheaper (the plan's "The self-check"), still
     adds about 0.65-0.70x folding's CPU (`clangSema.lib`, `LLVMCore.lib`,
     loaded machine) and a quarter more peak working set. Left: a third of
@@ -1457,7 +1457,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     are then written unfolded, with the warning. Likely `links`' check of
     which synthesized member holds a moved COMDAT keys environments
     otherwise than the fold does; not yet looked into;
-  - **Bug: folding a `libtool`-made Mach-O archive with `turbolib ar s`
+  - **Bug: folding a `libtool`-made Mach-O archive with `turbonop-lib ar s`
     falls back** ("indexes not computed from their members"), while the
     builds' own archiver commands (`llvm-ar qc` then `llvm-ranlib`,
     `llvm-libtool-darwin -static`) fold the same members fine (found in
@@ -1468,14 +1468,14 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     what is computed, so not fixed by it;
   - (Found: the 305 SDK libraries whose `--fold=none /Brepro` output
     wasn't lib.exe's were lib.exe copying a lone library input byte for
-    byte; turbolib now copies it too, also when folding leaves it
+    byte; turbonop-lib now copies it too, also when folding leaves it
     unchanged or falls back.) (Done: ARM64X libraries archived again as
     lib.exe 14.52 does: for ARM64, ARM64EC and x64 members left out; the
     machine inferred from the first member in output order;
     `/<ECSYMBOLS>/` only for `/MACHINE:ARM64EC|ARM64X`; import objects
     listed with `__imp_aux_`, `__auximpcopy_`, `__impchk_`; see
     `tools/coff/arm64x.cmd`.) Left: of the SDK's and MSVC's 477 ARM64
-    libraries archived again (`tools/turbolib/corpus/rearchive.py`, the
+    libraries archived again (`tools/turbonop-lib/corpus/rearchive.py`, the
     threadripper's VS 2026 Professional), 47 differ in bytes and 4 in
     messages only without `/MACHINE`, 63 and 44 with `/MACHINE:ARM64X`
     (the rest are lib.exe's bytes and messages);
@@ -1483,27 +1483,27 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     LNK4006 between them, which members keep a name). Known in the
     fixtures: where an ARM64EC and an x64 import define one name in an EC
     archive, lib.exe sends `__imp_X` and `__auximpcopy_X` to the later
-    (x64) one and warns about the other four (turbolib: all to the first,
+    (x64) one and warns about the other four (turbonop-lib: all to the first,
     no LNK4006 in `/<ECSYMBOLS>/`), and doesn't warn about x64 and ARM64
-    descriptor objects' common names (turbolib does). Not yet tested:
+    descriptor objects' common names (turbonop-lib does). Not yet tested:
     whether any of it changes a link (link.exe on the differing pairs);
   - (Done: `libucrt.lib`'s and `Uuid.lib`'s fallbacks were cl's C and C++
     front ends' copies of one COMDAT, kept apart by the environment's
     `@comp.id`/`S_COMPILE3`: verify allows them now; `BufferOverflow.lib`'s,
     verify comparing `.retplne` as bytes: its records are entries now.)
-  - `turbolib verify` (not the self-check, which skips index checks the
+  - `turbonop-lib verify` (not the self-check, which skips index checks the
     original fails too) reports Microsoft's ARM64X libraries' EC
     definitions as missing from the index: it doesn't read
     `/<ECSYMBOLS>/`;
   - folding a folded library works (the plan's "Folding a folded
-    library"; `tools/turbolib/refold/run.py`). Done: `lib.exe` (/WX)
+    library"; `tools/turbonop-lib/refold/run.py`). Done: `lib.exe` (/WX)
     combines folded libraries without LNK4006: the aliases' default is now
-    `__ImageBase`, which the linkers define, not `__turbolib$alias`, which
+    `__ImageBase`, which the linkers define, not `__turbonop$alias`, which
     every synthesized member defined (the alias technique has the options
     measured); libraries in the old form fold again into the new. Open:
     a link of an old-form and a new-form library of the same code fails
     with lld-link (duplicate symbols; could the new form keep the name
-    `__turbolib$alias`, as a NOLIBRARY weak external defaulting to
+    `__turbonop$alias`, as a NOLIBRARY weak external defaulting to
     `__ImageBase`? measure both linkers); `refold/run.py` fails on main
     too: link.exe's PDBs differ between links in UDTs' source lines (which
     cases, at random), and lld-link's clang-od `more` programs differ under
@@ -1543,13 +1543,13 @@ compaction is opt-in, with `compact` (the plan's "Settings").
 - **Why link.exe ended library sweeps early** with the anchors last (fixed
   by putting them first; see the plan's "The alias technique"): it
   reproduces with `LLVMObject.lib`'s `Error`, `Binary`, `ObjectFactory`,
-  `Archive` and `SymbolicFile` members and `turbolib197.obj` (anchored by
+  `Archive` and `SymbolicFile` members and `turbonop_lib197.obj` (anchored by
   `Binary` alone), and not without `Error`; hand-made objects of that shape
   (aliases, plain records, anchors, unresolved names) didn't. Knowing the
   rule would show whether some other shape of input can still end a sweep
   early.
-- **Link equivalence (phase 2.6).** `turbolib verify` and
-  `turbolib compare-images` are done (`turbonop-verify`; see the plan's
+- **Link equivalence (phase 2.6).** `turbonop-lib verify` and
+  `turbonop-lib compare-images` are done (`turbonop-verify`; see the plan's
   "The tools"), and `relink.py` runs compare-images over link.exe and
   lld-link, /OPT:REF and NOREF, /DEBUG:FULL and GHASH. Still open:
   - compare-images on x86 (32-bit) images: decode x86 code, so relative
@@ -1562,7 +1562,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     inlinees (frame data, cross-scope imports and exports) in
     compare-images.
   - Rules the red-team pass (`image::tests::equiv`, on
-    `tools/turbolib/equiv`'s Debug fixture) left loose: an aligned RVA
+    `tools/turbonop-lib/equiv`'s Debug fixture) left loose: an aligned RVA
     in data whose bytes are equal in both images isn't checked to name the
     same thing (only jump tables' entries are now); an equal 32-bit
     displacement `SECREL` (`/O2`'s `mov eax, [rcx+SECREL]`) isn't checked
@@ -1571,7 +1571,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     still differs); a synthesized member's own module records
     (`S_OBJNAME`, `S_COMPILE3`) are compared with nothing.
   - **The proof run's relinks compare equivalent** (branch
-    turbolib-equiv; see the plan's "The tools" for the rules): llvm-objdump,
+    turbonop-lib-equiv; see the plan's "The tools" for the rules): llvm-objdump,
     clang, lld, and opt, relinked against the 205 folded libraries of the
     Debug /Z7 /RTC1 PCH build, link.exe /OPT:REF and NOREF, lld-link REF
     and NOREF, FULL and GHASH. Every failure was compare-images's own, or
@@ -1597,33 +1597,33 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     `min-saving=4096` links them all. Left: link.exe's exact limits
     (incremental and not) on a synthetic library, and a guard that keeps
     a link's synthesized members well below them whatever the option.
-  - The proof run (the plan's "The proof run"): done. With turbolib
+  - The proof run (the plan's "The proof run"): done. With turbonop-lib
     `3079a7f6`, `fold=identical` and `compact`, `check-llvm`, `check-lld`
     and the full `check-clang` have every test's outcome the same as
     lib.exe's build. Left: each library archived alone
-    (`proof.py archive-times`) for turbolib's time against lib.exe's on a
+    (`proof.py archive-times`) for turbonop-lib's time against lib.exe's on a
     quiet machine; the proof again on ARM64 and x86 builds, `/Zi`, and
     clang-cl.
 - **Phase 2.4's open ends** (folded units' CodeView, done for x64 MSVC
   and clang-cl).
   - (Done: lld-link loaded members link.exe didn't, 2.8 MiB more code in
     `llvm-nm`, because a member that gave up a copy had the name
-    undefined. With [the alias technique](docs/turbolib.md#the-alias-technique),
+    undefined. With [the alias technique](docs/turbonop-lib.md#the-alias-technique),
     lld-link's images against folded libraries have the original's
     sections to the byte in size.)
   - (Done 2026-11-30: the self-check reads `.llvm_addrsig`, a side table
     of ULEB128 symbol indices, as the engine splits it; before, every
     fold of clang-cl objects with one failed the self-check and was
     written unfolded. Older fixtures still use `-fno-addrsig`;
-    `testdata/turbolib/sections`' clang-cl objects have the table.)
-  - (Done 2026-11-30: turbolib's index of clang-cl objects is
+    `testdata/turbonop-lib/sections`' clang-cl objects have the table.)
+  - (Done 2026-11-30: turbonop-lib's index of clang-cl objects is
     `lib.exe`'s. `lib.exe` lets a later member take an alias's entry (any
     definer) and a common symbol's (a definition or common one); the
     writer, the self-check's and verify's index model follow it, and the
     defaults test has clang-cl objects whose `??_E` is an alias in three
-    members. Folding keeps every entry (turbolib indexes its own aliases
+    members. Folding keeps every entry (turbonop-lib indexes its own aliases
     as definitions). Open: `lib.exe` refuses two aliases of one name with
-    different defaults (LNK1227), turbolib's `lib` takes them.)
+    different defaults (LNK1227), turbonop-lib's `lib` takes them.)
   - Untested: x86 frame data and cross-scope imports and exports in a
     COMDAT's `.debug$S` (renumbered, but no compiler seen writing them
     there), `/Zi` objects in a link, and clang-cl's PCHs.
@@ -1847,7 +1847,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     member's DWARF relocations are RELA even when its units' are CREL.
 - **Smaller ELF and Mach-O libraries beyond folding** (measured in the
   plan's "What else could make ELF and Mach-O libraries smaller"; tools in
-  `tools/turbolib/unix-size`). In order:
+  `tools/turbonop-lib/unix-size`). In order:
   1. **Fold members with compressed debug sections** (`-gz`,
      `-gz=zstd`). Today `fold::dwarf` refuses them ("compressed debug
      sections", `dwarf.rs`) and `verify`'s DWARF check skips them, so a
@@ -1908,7 +1908,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   86 Mach-O members; on ELF, 1.74× `llvm-ar`'s CPU and more private
   memory on the clang build), threads that don't pay for plain archiving
   (more memory, no gain measured), mimalloc's 32 MiB at start (a
-  single-architecture `llvm-ar` peaks at 10 MiB private, turbolib 26 MiB);
+  single-architecture `llvm-ar` peaks at 10 MiB private, turbonop-lib 26 MiB);
   Apple's `libtool` format (`__.SYMDEF SORTED`) isn't written.
 - **Phase 7: Mach-O** (see the plan's "Phase 7 results"). Done: Darwin
   archives and the `libtool -static` personality (7.1), the object model
@@ -1919,7 +1919,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   dsymutil's keeping rules read and applied: givers without named types
   no keepable DIE reaches, synthesized members declaring the classes
   their givers define (opt-in: `--debug-types=shared`), single-use strings inline (7.6), and the corpus
-  scripts (`tools/turbolib/macho-corpus`). Still open:
+  scripts (`tools/turbonop-lib/macho-corpus`). Still open:
   - **The size DWARF costs, and class versions** (7.6): by default
     (`--debug-types=complete`, 7.5's classes and dSYMs) the folded `llvm-ar`
     archives are still 5.0% larger (7.5: 5.9%). `--debug-types=shared`
@@ -1982,7 +1982,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
 - **COFF speed and memory (the plan's Phase 5, "Memory and many
   processes").** Done: compact members, objects read one at a time when
   folding identical copies, a bounded writer, mimalloc's eager commit off,
-  slots shared among turbolib processes. Left:
+  slots shared among turbonop-lib processes. Left:
   - Done (2026-11-28, the plan's "Speed on a 16-core Threadripper"): the
     matrix on a quiet machine, both LLVM builds (PCH and not), against
     `lib.exe` and llvm-lib, and links against compact libraries; an ETW
@@ -2006,11 +2006,11 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     `lib.exe`'s libraries' (the plan's "Linking against compact
     libraries").
   - mimalloc commits the main thread's first segment whole (32 MiB) during
-    its own process start, before any initializer of turbolib's can turn
+    its own process start, before any initializer of turbonop-lib's can turn
     eager commit off (tried `.CRT$XCU`, `XCB`, `XIAA`); only
     `MIMALLOC_EAGER_COMMIT=0` or building mimalloc with
     `MI_DEFAULT_EAGER_COMMIT=0` (every binary of the workspace) avoids it.
-    llvm-lib's peak commit is 2 MiB on a small library, turbolib's 38.
+    llvm-lib's peak commit is 2 MiB on a small library, turbonop-lib's 38.
   - The output's old file is deleted when the new one replaces it (0.1 s
     for a 1 GiB library, in a rebuild): could be renamed away first and
     deleted while the library is made.
@@ -2032,7 +2032,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   scales 3.2× from 1 thread to 8 on this PC. Its shards now read only
   their own units and records. Measure again, and profile with
   Stackrabbit.
-- **compare-images on C++/WinRT** (`tools/turbolib/winrt`, the plan's
+- **compare-images on C++/WinRT** (`tools/turbonop-lib/winrt`, the plan's
   "C++/WinRT"): compact links it can't prove equivalent, though they run
   and hexcavator finds their functions and data the same by name. Each
   class a false positive so far, none reduced to a fixture yet:
@@ -2057,9 +2057,9 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   differs when its function moved; data at the end of `.data` without
   file bytes differs from the same zeros with them.
 
-## turbolink
+## turbonop-link
 
-[The plan](docs/turbolink.md). What links so far: C and C++ with every
+[The plan](docs/turbonop-link.md). What links so far: C and C++ with every
 CRT, DLLs and import libraries, resources, delay loading, `/DEBUG` (the
 PDB), LLVM's `llvm-tblgen`. Byte for byte link.exe's images (time stamps
 aside): C and C++ with the dynamic, static, and debug CRTs, a DLL with
@@ -2078,14 +2078,14 @@ same but for the PDB's GUID, age, and name.
   `/MERGE` cycles' error (LNK1145, found so far: `.text=.text` and `.rdata=.text .text=.rdata` are
   errors, for `.text`; `.text=.rdata .rdata=.x .x=.text` is, for `.x`; `.x=.text .text=.y .y=.x`
   isn't, `.text` going to `.x`; cycles of absent sections aren't; plus LNK4254 for
-  merges of different attributes; turbolink checks none: data in
-  C:\jm\dev-private\turbolink\mismatch\m*.cmd), long-form import objects (old `.idata$`
+  merges of different attributes; turbonop-link checks none: data in
+  C:\jm\dev-private\turbonop-link\mismatch\m*.cmd), long-form import objects (old `.idata$`
   members), `IMAGE_REL_AMD64_TOKEN` (CLR's: link.exe 14.52 crashes on
   it in a native link).
 - **Exports' diagnostics:** link.exe warns LNK4197 for a name exported
-  twice (turbolink keeps the first silently, as link.exe does) and reports
+  twice (turbonop-link keeps the first silently, as link.exe does) and reports
   LNK2001 for a forwarder `x = dll.f` when nothing defines `f` (seen on
-  the command line and in a `.def` file; turbolink links it); the map's
+  the command line and in a `.def` file; turbonop-link links it); the map's
   statics for a forwarder (the `.exp`'s static named for the export, at
   its string) aren't checked against link.exe's map.
 - **Byte identity, still different:** the import library and export
@@ -2100,11 +2100,11 @@ same but for the PDB's GUID, age, and name.
   under `/DEBUG` with `/OPT:REF`; the Rich
   header's walk when a library is searched in several passes (each pass's
   modules made in offset order?).
-- **Speed** (the plan and the clang benchmark: [docs/turbolink-speed.md](docs/turbolink-speed.md),
+- **Speed** (the plan and the clang benchmark: [docs/turbonop-link-speed.md](docs/turbonop-link-speed.md),
   whose "Next" is the list). Earlier: on a quiet machine, `llc` (73 MB, every target) links in
   1.29 s (median of five) against link.exe's 3.15 s. On a loaded machine
-  (other programs on every core, the disk busy) turbolink on all threads
-  lost to turbolink on one (11-27 s against 4-6 s, link.exe 8-12 s),
+  (other programs on every core, the disk busy) turbonop-link on all threads
+  lost to turbonop-link on one (11-27 s against 4-6 s, link.exe 8-12 s),
   using no more CPU: its threads wait on each other. The mark (twice,
   32 steps each) was most of it; it is one traversal now
   (`turbonop_par::traverse`, no steps), 1.1-2.0 s to 60-160 ms each under
@@ -2133,7 +2133,7 @@ same but for the PDB's GUID, age, and name.
     file written as it is built (or mapped).
   - **Agreement:** about 20 more ids than link.exe's (it keeps fewer
     `LF_UDT_MOD_SRC_LINE`s: which?), and with `/Zi` 7 fewer types (what
-    link.exe roots that turbolink doesn't).
+    link.exe roots that turbonop-link doesn't).
     On a `/MT` program (`hexcavator diff` of the PDBs, after the CRT's
     type servers are found beside their libraries): 74 fewer ids (the
     `LF_UDT_MOD_SRC_LINE`s), section contributions without their CRCs
@@ -2144,15 +2144,15 @@ same but for the PDB's GUID, age, and name.
   - **Not written:** `/LinkInfo`, `/TMCache`, `/UDTSRCLINEUNDONE`; x86
     FPO (only `FRAMEDATA`); incremental PDBs; page sizes over 4 KB (a PDB
     whose directory needs more than one block's list).
-- **lld's COFF tests** ([the results](docs/turbolink-lldtests.md),
-  `apps/turbolink-lldtests`): the images that differ, compared with
+- **lld's COFF tests** ([the results](docs/turbonop-link-lldtests.md),
+  `apps/turbonop-link-lldtests`): the images that differ, compared with
   link.exe's; `/GUARD:NOLONGJMP` (no longjmp table; not supported yet);
   run ARM64 and 32-bit x86 tests once those machines link.
 - **hexcavator diff, sections of one name:** two `.foo` sections pair by
   name, so their contents are reported as differing when the images are
   the same.
-- **LTCG: the rest** ([docs/turbolink-c2.md](docs/turbolink-c2.md),
-  "turbolink's LTCG"). `/GL` objects, on the command line and in
+- **LTCG: the rest** ([docs/turbonop-link-c2.md](docs/turbonop-link-c2.md),
+  "turbonop-link's LTCG"). `/GL` objects, on the command line and in
   libraries, link and run as `link.exe /LTCG`'s builds do, with
   `CodeGen6`'s three lists and `Init`'s switches as link.exe's. Still to
   do:
@@ -2168,7 +2168,7 @@ same but for the PDB's GUID, age, and name.
   - **The map's statics of discarded sections:** link.exe lists some at
     negative offsets (`0002:ffffc000`, an unused DLL's `.idata$6`, import
     objects' `.debug$S` and the CRT's `__guard_fids_*` with `/DEBUG`);
-    turbolink doesn't. Not LTCG's alone, likely.
+    turbonop-link doesn't. Not LTCG's alone, likely.
   - **COMDATs against native copies:** the generated copy replaces a
     native object's earlier one unless that is a "largest" copy at least
     as large (the CRT's `std::exception` vtable), as seen in

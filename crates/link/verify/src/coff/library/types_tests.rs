@@ -1,5 +1,5 @@
 //! The types check on libraries the engine shared types of, on the
-//! fixtures of `tools/turbolib/debug` (`testdata/coff/fold`): users of PCH
+//! fixtures of `tools/turbonop-lib/debug` (`testdata/coff/fold`): users of PCH
 //! objects outside the library (`xpch.lib`), and of one in it.
 
 use super::super::tests::{archive, fails};
@@ -114,7 +114,7 @@ fn a_changed_shared_record_is_caught() {
     let mut rewritten = shared(&members, &[&lib]);
     let pch = rewritten
         .iter_mut()
-        .find(|(n, _)| n.starts_with(b"turbolib-types-"))
+        .find(|(n, _)| n.starts_with(b"turbonop-lib-types-"))
         .expect("a precompiled-types member");
     let File::Object(mut o) = File::parse(&pch.1).unwrap() else {
         panic!("an object");

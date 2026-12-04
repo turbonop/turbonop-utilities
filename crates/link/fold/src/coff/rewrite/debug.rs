@@ -45,7 +45,7 @@
 //!   object is in the library (found by `LF_PRECOMP`'s signature and its
 //!   `LF_ENDPRECOMP`); otherwise its units with debug information don't
 //!   fold ([`Unfoldable::PrecompMissing`]).
-//! - a per-object `.debug$S`: `S_OBJNAME` (`turbolib:<member name>`),
+//! - a per-object `.debug$S`: `S_OBJNAME` (`turbonop-lib:<member name>`),
 //!   `S_COMPILE3` copied from the first unit's member (the environment key
 //!   holds it, so the units' members all have the same), the inlinee lines
 //!   of the functions inlined in its units, the file checksums its units'
@@ -1241,7 +1241,7 @@ impl<'p, 'a> Builder<'p, 'a> {
         let parsed = self.parsed;
         let d0 = &parsed[m0].debug;
         let mut symbols = Vec::new();
-        let mut objname = b"turbolib:".to_vec();
+        let mut objname = b"turbonop-lib:".to_vec();
         objname.extend_from_slice(name);
         write::obj_name(0, &objname)
             .write_symbol(&mut symbols, 1)

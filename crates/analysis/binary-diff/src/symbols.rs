@@ -1,6 +1,6 @@
 //! Names for addresses in an image, for `diff`: from its PDB (found as
 //! every command finds it, or given), or from a linker map (link.exe's
-//! `/MAP` format, or turbolink's: `rva  name  file`).
+//! `/MAP` format, or turbonop-link's: `rva  name  file`).
 
 use std::path::Path;
 
@@ -114,7 +114,7 @@ impl Names {
 
 /// Reads a linker map: link.exe's (its `Publics by Value` and static
 /// symbols lines, `0001:00000000  name  0000000140001000 f  obj`, made
-/// relative to its preferred load address) or turbolink's (`rva  name
+/// relative to its preferred load address) or turbonop-link's (`rva  name
 /// file`, hexadecimal).
 pub(crate) fn read_map(text: &str) -> Vec<(u32, String)> {
     let mut base: u64 = 0;
@@ -140,7 +140,7 @@ pub(crate) fn read_map(text: &str) -> Vec<(u32, String)> {
             }
             continue;
         }
-        // turbolink: "00001000  name  file".
+        // turbonop-link: "00001000  name  file".
         let mut parts = line.splitn(3, "  ");
         if let (Some(rva), Some(name)) = (parts.next(), parts.next())
             && rva.len() == 8

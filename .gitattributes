@@ -18,9 +18,9 @@ tools/clr/*.txt -text
 # reviews and diffs on GitHub.
 crates/isa/*/src/generated/** linguist-generated=true
 # Compared byte for byte with what the real archivers wrote.
-testdata/turbolib/defaults/*/* -text
-testdata/turbolib/winrt/*.lib -text
-testdata/turbolib/funclets/* -text
+testdata/turbonop-lib/defaults/*/* -text
+testdata/turbonop-lib/winrt/*.lib -text
+testdata/turbonop-lib/funclets/* -text
 # The object models' goldens (their dumps too), compared byte for byte.
 testdata/elf/model/* -text
 testdata/macho/model/* -text

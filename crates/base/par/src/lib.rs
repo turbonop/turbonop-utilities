@@ -16,7 +16,7 @@ std::thread_local! {
 
 /// A value each worker thread this crate starts has while it works: the
 /// starting thread's. For a caller that needs to know, on a worker, which
-/// of its operations the work is for (turbolib's panic guard names the
+/// of its operations the work is for (turbonop-lib's panic guard names the
 /// catch a panic belongs to by it). 0 unless [`with_inherited`] set it.
 pub fn inherited() -> u64 {
     INHERITED.with(std::cell::Cell::get)
@@ -66,16 +66,31 @@ pub fn threads() -> usize {
 /// The threads [`threads`] gives without a limit.
 pub fn configured() -> usize {
     *THREADS.get_or_init(|| {
-        std::env::var("TURBONOP_THREADS")
-            .ok()
+        let from_env = if IGNORE_ENVIRONMENT.load(std::sync::atomic::Ordering::Relaxed) {
+            None
+        } else {
+            std::env::var("TURBONOP_THREADS").ok()
+        };
+        from_env
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|&n| n > 0)
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, NonZero::get))
     })
 }
 
+/// Whether `TURBONOP_THREADS` is ignored ([`ignore_environment`]).
+static IGNORE_ENVIRONMENT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// From now on `TURBONOP_THREADS` is ignored: for a program that takes no
+/// environment variables of its own (a linker, a librarian), whose threads
+/// are its options' or the machine's.
+pub fn ignore_environment() {
+    IGNORE_ENVIRONMENT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The most threads, for now (0: no limit): a program sharing the machine
-/// with others (see turbolib's slots) changes it as it goes. Work already
+/// with others (see turbonop-lib's slots) changes it as it goes. Work already
 /// split keeps its threads.
 pub fn set_limit(n: usize) {
     LIMIT.store(n, std::sync::atomic::Ordering::Relaxed);

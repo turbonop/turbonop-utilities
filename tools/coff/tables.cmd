@@ -1,5 +1,5 @@
 @echo off
-rem Builds turbolib's side-table test objects into testdata\coff\tables, from
+rem Builds turbonop-lib's side-table test objects into testdata\coff\tables, from
 rem tables\one.cpp and tables\two.cpp (which share tables\shared.h's inline
 rem functions, so each object has a copy of each, with its table entries):
 rem

@@ -1,9 +1,9 @@
-//! `compare` on `tools/turbolib/winrt/funclets/run.cmd`'s programs
-//! (testdata/turbolib/funclets): a class's two constructors, each with an
+//! `compare` on `tools/turbonop-lib/winrt/funclets/run.cmd`'s programs
+//! (testdata/turbonop-lib/funclets): a class's two constructors, each with an
 //! exception funclet the PDB names `` `Box::Box'::`1'::dtor$0 ``, in two
 //! members of a library, linked against it (`lib`) and against it folded
 //! (`fold`), where the funclets moved with their constructors into
-//! turbolib's synthesized member. Their labels, qualified with their
+//! turbonop-lib's synthesized member. Their labels, qualified with their
 //! modules, paired in address order: equivalent; and a byte of a moved
 //! funclet changed, caught.
 
@@ -33,7 +33,7 @@ fn funclets_of_one_name_moved_by_folding_pair() {
     let funclet = l
         .labels
         .iter()
-        .find(|x| x.name.starts_with(b"`Box::Box'::`1'::dtor$0 (turbolib"))
+        .find(|x| x.name.starts_with(b"`Box::Box'::`1'::dtor$0 (turbonop-lib"))
         .expect("a moved funclet")
         .rva;
     let at = offset(&b, funclet);

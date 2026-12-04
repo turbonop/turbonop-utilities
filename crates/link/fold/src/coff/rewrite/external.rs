@@ -9,7 +9,7 @@
 //! can't fold its units with debug information at all
 //! ([`Unfoldable::PrecompMissing`](super::Unfoldable::PrecompMissing)).
 //! Given the files that hold those PCH objects ([`crate::PchFile`]: an
-//! object, or an archive whose members are searched), turbolib uses them
+//! object, or an archive whose members are searched), turbonop-lib uses them
 //! as it uses a PCH object in the library:
 //!
 //! - **Finding them** ([`read`]): the signatures the library's users name

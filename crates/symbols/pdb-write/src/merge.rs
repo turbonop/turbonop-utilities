@@ -216,7 +216,7 @@ impl HashedTable {
     }
 
     fn len(&self) -> usize {
-        self.hashes.len()
+        self.flags.len()
     }
 
     /// The hash of the record at `ti` (a type index), unless it is dropped.
@@ -274,7 +274,7 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
     }
 }
 
-const SHARDS: usize = 64;
+const SHARDS: usize = 256;
 
 /// A hasher for keys that are hashes already: their high 64 bits.
 #[derive(Default)]
@@ -310,9 +310,17 @@ type Place = (u32, u8, u32);
 /// A winner: its place, its shard, its slot there.
 type Winner = (Place, u32, u32);
 
-/// A source's records by shard: each one's table (the top bit: 0 types or
-/// object, 1 PDB ids) and index.
-type Bins = Vec<Vec<u32>>;
+/// A source's records by shard: each one's hash, and its table (the top
+/// bit: 0 types or object, 1 PDB ids) and index, apart (so that a shard
+/// reads its hashes in order).
+#[derive(Clone, Default)]
+struct Bin {
+    hashes: Vec<u128>,
+    entries: Vec<u32>,
+}
+
+/// A source's bins, one per shard.
+type Bins = Vec<Bin>;
 
 /// A bin entry's table and index.
 fn bin_entry(e: u32) -> (u8, u32) {
@@ -353,16 +361,20 @@ pub fn merge(
     // (Each source's records binned by shard as they are hashed.)
     let (hashed, binned): (Vec<Result<HashedSource, String>>, Vec<Bins>) =
         turbonop_par::map_balanced(sources, 1, |src| {
-            let h = hash_source(src);
-            let mut bins: Bins = vec![Vec::new(); SHARDS];
-            if let Ok((a, b)) = &h {
-                for (t, list) in [(0u32, a), (1u32, b)] {
+            let mut h = hash_source(src);
+            let mut bins: Bins = vec![Bin::default(); SHARDS];
+            if let Ok((a, b)) = &mut h {
+                for (t, list) in [(0u32, &mut *a), (1u32, &mut *b)] {
                     for (i, (&hash, &f)) in list.hashes.iter().zip(&list.flags).enumerate() {
                         if f & DROPPED == 0 {
                             assert!(i < 1 << 31, "fewer than 2 billion records in a source");
-                            bins[shard(hash)].push(t << 31 | crate::n32(i));
+                            let bin = &mut bins[shard(hash)];
+                            bin.hashes.push(hash);
+                            bin.entries.push(t << 31 | crate::n32(i));
                         }
                     }
+                    // (The bins have the hashes now: only the flags stay.)
+                    list.hashes = Vec::new();
                 }
             }
             (h, bins)
@@ -382,16 +394,16 @@ pub fn merge(
     // keys are hashes already: their high half is the map's hash), and the
     // slot each entry found (so that no hash is looked up again).
     let shards: Vec<Shard> = turbonop_par::map_range(SHARDS, 1, |k| {
-        let n: usize = binned.iter().map(|b| b[k].len()).sum();
+        let n: usize = binned.iter().map(|b| b[k].entries.len()).sum();
         let mut map = HashMap::with_capacity_and_hasher(n, Default::default());
         let mut winners: Vec<Place> = Vec::new();
         let mut slots: Vec<u32> = Vec::with_capacity(n);
         let mut starts: Vec<usize> = Vec::with_capacity(binned.len());
         for (s, bins) in binned.iter().enumerate() {
             starts.push(slots.len());
-            for &e in &bins[k] {
+            let bin = &bins[k];
+            for (&hash, &e) in bin.hashes.iter().zip(&bin.entries) {
                 let (t, i) = bin_entry(e);
-                let hash = table(s, t).hashes[i as usize];
                 let slot = *map.entry(hash).or_insert_with(|| {
                     winners.push((u32::try_from(s).expect("few sources"), t, i));
                     u32::try_from(winners.len() - 1).expect("small")
@@ -454,7 +466,7 @@ pub fn merge(
             let mut ids = vec![0u32; b.len()];
             for (k, sh) in shards.iter().enumerate() {
                 let slots = &sh.slots[sh.starts[s]..];
-                for (&e, &slot) in binned[s][k].iter().zip(slots) {
+                for (&e, &slot) in binned[s][k].entries.iter().zip(slots) {
                     let (t, i) = bin_entry(e);
                     let v = new_index[k][slot as usize];
                     if t == 0 {

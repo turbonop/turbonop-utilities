@@ -408,9 +408,9 @@ pub fn build(
     // The merge keeps only what the image's symbols refer to (as link.exe
     // prunes): the indices each object's symbols and inlinee lines hold,
     // found on every core once the sources' maps exist.
-    let roots = |maps: &[IndexMap]| -> (Vec<u32>, Vec<u32>) {
+    let roots = |maps: &[IndexMap]| -> Vec<(Vec<u32>, Vec<u32>)> {
         let none = IndexMap::default();
-        let found: Vec<(Vec<u32>, Vec<u32>)> = turbonop_par::map_balanced(&files, 1, |&f| {
+        turbonop_par::map_balanced(&files, 1, |&f| {
             let mut t = Vec::new();
             let mut i = Vec::new();
             let Some(d) = debug[f].as_ref() else {
@@ -467,14 +467,7 @@ pub fn build(
                 }
             }
             (t, i)
-        });
-        let mut type_roots = Vec::new();
-        let mut id_roots = Vec::new();
-        for (t, i) in found {
-            type_roots.extend(t);
-            id_roots.extend(i);
-        }
-        (type_roots, id_roots)
+        })
     };
     let mut merged = merge::merge(&sources, roots);
     lap("merge");

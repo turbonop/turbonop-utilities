@@ -341,10 +341,12 @@ struct Shard {
 type Definitions<'a> =
     turbonop_hash::Map<(u16, &'a [u8]), (std::sync::atomic::AtomicBool, Vec<u32>)>;
 
-/// Merges `sources`' records.
+/// Merges `sources`' records. `roots` gives what the image refers to (the
+/// symbols' types and ids, each source's indices mapped by the maps it is
+/// given) in parts, as it finds them: types and ids, duplicates and all.
 pub fn merge(
     sources: &[Source<'_>],
-    roots: impl FnOnce(&[IndexMap]) -> (Vec<u32>, Vec<u32>),
+    roots: impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>,
 ) -> Merged {
     let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
     let mut last = std::time::Instant::now();
@@ -520,7 +522,7 @@ pub fn merge(
         };
         (g >= 0x1000).then(|| (class, g - 0x1000))
     };
-    let (type_roots, id_roots) = roots(&maps);
+    let found = roots(&maps);
     // Each forward reference's definitions (by tag key, in order): the
     // keys worked out in parallel.
     let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {
@@ -549,18 +551,23 @@ pub fn merge(
         seen.get(g as usize)
             .is_some_and(|b| !b.swap(true, Ordering::Relaxed))
     };
-    let roots: Vec<(bool, u32)> = type_roots
-        .iter()
-        .filter(|&&t| t >= 0x1000)
-        .map(|&t| (false, t - 0x1000))
-        .chain(
-            id_roots
-                .iter()
-                .filter(|&&t| t >= 0x1000)
-                .map(|&t| (true, t - 0x1000)),
-        )
-        .filter(|&x| claim(x))
-        .collect();
+    // (Each part's roots claimed at once: those claimed first start the
+    // walk; the rest are duplicates, of which there are millions.)
+    let roots: Vec<(bool, u32)> = turbonop_par::map(&found, 1, |(types, ids)| {
+        types
+            .iter()
+            .filter(|&&t| t >= 0x1000)
+            .map(|&t| (false, t - 0x1000))
+            .chain(
+                ids.iter()
+                    .filter(|&&t| t >= 0x1000)
+                    .map(|&t| (true, t - 0x1000)),
+            )
+            .filter(|&x| claim(x))
+            .collect::<Vec<_>>()
+    })
+    .concat();
+    drop(found);
     let parallel = ty.len() + id.len() >= 4096;
     turbonop_par::traverse(roots, parallel, Vec::new, |(is_id, g), more, refs| {
         let list = if is_id { &id } else { &ty };

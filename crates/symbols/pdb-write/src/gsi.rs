@@ -213,11 +213,26 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
         matches!(kind, 0x1108 | 0x1107 | 0x110D | 0x1113)
             .then(|| usize::try_from(state.hash_one(*g) % DEDUP_SHARDS as u64).unwrap_or(0))
     });
+    // (Each part's records, in order: gathered by stretches at once, each
+    // stretch's by part, then each part's stretches in order.)
+    const STRETCH: usize = 1 << 16;
+    let stretches: Vec<Vec<Vec<u32>>> =
+        turbonop_par::map_range(globals.len().div_ceil(STRETCH), 1, |c| {
+            let mut parts = vec![Vec::new(); DEDUP_SHARDS];
+            let end = ((c + 1) * STRETCH).min(globals.len());
+            for (i, k) in shard_of.iter().enumerate().take(end).skip(c * STRETCH) {
+                if let Some(k) = k {
+                    parts[*k].push(crate::n32(i));
+                }
+            }
+            parts
+        });
     let copies: Vec<Vec<usize>> = turbonop_par::map_range(DEDUP_SHARDS, 1, |k| {
         let mut seen = turbonop_hash::Set::default();
         let mut copies = Vec::new();
-        for (i, g) in globals.iter().enumerate() {
-            if shard_of[i] == Some(k) && !seen.insert(*g) {
+        for i in stretches.iter().flat_map(|parts| &parts[k]) {
+            let i = *i as usize;
+            if !seen.insert(globals[i]) {
                 copies.push(i);
             }
         }

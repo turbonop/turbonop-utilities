@@ -437,7 +437,11 @@ pub fn traverse<T: Send, A: Send>(
                     return acc;
                 }
                 if !q.items.is_empty() {
-                    let take = q.items.len().div_ceil(2);
+                    // At most KEEP: a thread taking more than it may keep
+                    // would hand the rest straight back, under the lock,
+                    // after its next visit (with a million roots queued,
+                    // the threads did little but move them back and forth).
+                    let take = q.items.len().div_ceil(2).min(KEEP);
                     let from = q.items.len() - take;
                     stack.extend(q.items.drain(from..));
                     queued.store(q.items.len(), Ordering::Relaxed);

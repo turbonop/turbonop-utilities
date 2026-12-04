@@ -183,6 +183,17 @@ impl<'data> Pdb<'data> {
         Ok(self.ipi.get_or_init(|| t))
     }
 
+    /// The type stream's (TPI's) records, whole, read where they lie (see
+    /// [`tpi::whole_records_in_place`]).
+    pub fn whole_type_records(&self) -> Result<Vec<StreamData<'data>>> {
+        tpi::whole_records_in_place(&self.msf, stream::TPI)
+    }
+
+    /// The id stream's (IPI's) records, whole, read where they lie.
+    pub fn whole_id_records(&self) -> Result<Vec<StreamData<'data>>> {
+        tpi::whole_records_in_place(&self.msf, stream::IPI)
+    }
+
     /// The type stream (TPI), read a record at a time (see
     /// [`LazyTypeStream`]).
     pub fn lazy_types(&self) -> Result<LazyTypeStream<'_, 'data>> {

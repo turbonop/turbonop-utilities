@@ -189,25 +189,53 @@ fn record_hash(
     Ok(h.finish())
 }
 
-/// A source's records' hashes: its types (or every record, for an object)
-/// and its ids.
-type HashedSource = (Vec<Hashed>, Vec<Hashed>);
-
-/// One record's place: its hash, whether it is an id, whether it is
-/// dropped.
-#[derive(Clone, Copy)]
-struct Hashed {
-    hash: u128,
-    id: bool,
-    dropped: bool,
+/// A table of records' hashes, and each one's flags ([`ID`], [`DROPPED`]),
+/// apart (a hash and its flags together would take 32 bytes, padded).
+#[derive(Default)]
+struct HashedTable {
+    hashes: Vec<u128>,
+    flags: Vec<u8>,
 }
 
+/// The record is an id (it goes in the IPI).
+const ID: u8 = 1;
+/// The record is dropped (it describes how types were stored).
+const DROPPED: u8 = 2;
+
+impl HashedTable {
+    fn with_capacity(n: usize) -> HashedTable {
+        HashedTable {
+            hashes: Vec::with_capacity(n),
+            flags: Vec::with_capacity(n),
+        }
+    }
+
+    fn push(&mut self, hash: u128, flags: u8) {
+        self.hashes.push(hash);
+        self.flags.push(flags);
+    }
+
+    fn len(&self) -> usize {
+        self.hashes.len()
+    }
+
+    /// The hash of the record at `ti` (a type index), unless it is dropped.
+    fn hash_of(&self, ti: u32) -> Option<u128> {
+        let i = (ti - 0x1000) as usize;
+        (self.flags.get(i)? & DROPPED == 0).then(|| self.hashes[i])
+    }
+}
+
+/// A source's records' hashes: its types (or every record, for an object)
+/// and its ids.
+type HashedSource = (HashedTable, HashedTable);
+
 /// Hashes a source's records (or says why they can't be).
-fn hash_source(source: &Source<'_>) -> Result<(Vec<Hashed>, Vec<Hashed>), String> {
+fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
     let mut refs = Vec::new();
     match source {
         Source::Object(records) => {
-            let mut out: Vec<Hashed> = Vec::with_capacity(records.len());
+            let mut out = HashedTable::with_capacity(records.len());
             for r in records {
                 let kind = if r.len() >= 4 {
                     u16::from_le_bytes([r[2], r[3]])
@@ -215,48 +243,31 @@ fn hash_source(source: &Source<'_>) -> Result<(Vec<Hashed>, Vec<Hashed>), String
                     0
                 };
                 if is_dropped_kind(kind) {
-                    out.push(Hashed {
-                        hash: 0,
-                        id: false,
-                        dropped: true,
-                    });
+                    out.push(0, DROPPED);
                     continue;
                 }
-                let hash = record_hash(r, &mut refs, |ti, _| {
-                    let h = out.get((ti - 0x1000) as usize)?;
-                    (!h.dropped).then_some(h.hash)
-                })?;
-                out.push(Hashed {
-                    hash,
-                    id: is_id_kind(kind),
-                    dropped: false,
-                });
+                let hash = record_hash(r, &mut refs, |ti, _| out.hash_of(ti))?;
+                out.push(hash, if is_id_kind(kind) { ID } else { 0 });
             }
-            Ok((out, Vec::new()))
+            Ok((out, HashedTable::default()))
         }
         Source::Pdb { types, ids, .. } => {
-            let mut t: Vec<Hashed> = Vec::with_capacity(types.len());
+            let mut t = HashedTable::with_capacity(types.len());
             for r in types {
-                let hash = record_hash(r, &mut refs, |ti, _| {
-                    t.get((ti - 0x1000) as usize).map(|h| h.hash)
-                })?;
-                t.push(Hashed {
-                    hash,
-                    id: false,
-                    dropped: false,
-                });
+                let hash = record_hash(r, &mut refs, |ti, _| t.hash_of(ti))?;
+                t.push(hash, 0);
             }
-            let mut d: Vec<Hashed> = Vec::with_capacity(ids.len());
+            let mut d = HashedTable::with_capacity(ids.len());
             for r in ids {
-                let hash = record_hash(r, &mut refs, |ti, id| {
-                    let table = if id { &d } else { &t };
-                    table.get((ti - 0x1000) as usize).map(|h| h.hash)
-                })?;
-                d.push(Hashed {
-                    hash,
-                    id: true,
-                    dropped: false,
-                });
+                let hash =
+                    record_hash(
+                        r,
+                        &mut refs,
+                        |ti, id| {
+                            if id { d.hash_of(ti) } else { t.hash_of(ti) }
+                        },
+                    )?;
+                d.push(hash, ID);
             }
             Ok((t, d))
         }
@@ -299,8 +310,28 @@ type Place = (u32, u8, u32);
 /// A winner: its place, its shard, its slot there.
 type Winner = (Place, u32, u32);
 
-/// A source's records by shard: (hash, table, index).
-type Bins = Vec<Vec<(u128, u8, u32)>>;
+/// A source's records by shard: each one's table (the top bit: 0 types or
+/// object, 1 PDB ids) and index.
+type Bins = Vec<Vec<u32>>;
+
+/// A bin entry's table and index.
+fn bin_entry(e: u32) -> (u8, u32) {
+    (u8::from(e >> 31 != 0), e & 0x7FFF_FFFF)
+}
+
+/// A shard's winners in (source, record) order, the slot each of its bin
+/// entries found (every source's, in source order), and where each
+/// source's entries start among those.
+struct Shard {
+    winners: Vec<Place>,
+    slots: Vec<u32>,
+    starts: Vec<usize>,
+}
+
+/// Each tag key's definitions (winners' indices), and whether a forward
+/// reference has reached them yet.
+type Definitions<'a> =
+    turbonop_hash::Map<(u16, &'a [u8]), (std::sync::atomic::AtomicBool, Vec<u32>)>;
 
 /// Merges `sources`' records.
 pub fn merge(
@@ -323,12 +354,13 @@ pub fn merge(
     let (hashed, binned): (Vec<Result<HashedSource, String>>, Vec<Bins>) =
         turbonop_par::map_balanced(sources, 1, |src| {
             let h = hash_source(src);
-            let mut bins: Vec<Vec<(u128, u8, u32)>> = vec![Vec::new(); SHARDS];
+            let mut bins: Bins = vec![Vec::new(); SHARDS];
             if let Ok((a, b)) = &h {
-                for (t, list) in [(0u8, a), (1u8, b)] {
-                    for (i, x) in list.iter().enumerate() {
-                        if !x.dropped {
-                            bins[shard(x.hash)].push((x.hash, t, crate::n32(i)));
+                for (t, list) in [(0u32, a), (1u32, b)] {
+                    for (i, (&hash, &f)) in list.hashes.iter().zip(&list.flags).enumerate() {
+                        if f & DROPPED == 0 {
+                            assert!(i < 1 << 31, "fewer than 2 billion records in a source");
+                            bins[shard(hash)].push(t << 31 | crate::n32(i));
                         }
                     }
                 }
@@ -340,42 +372,50 @@ pub fn merge(
     lap("hash");
     // 2. Each source's records, by shard (records that are dropped, or of
     // a source that failed, take no part).
-    let empty: (Vec<Hashed>, Vec<Hashed>) = (Vec::new(), Vec::new());
-    let tables = |s: usize| -> &(Vec<Hashed>, Vec<Hashed>) { hashed[s].as_ref().unwrap_or(&empty) };
+    let empty: HashedSource = (HashedTable::default(), HashedTable::default());
+    let tables = |s: usize| -> &HashedSource { hashed[s].as_ref().unwrap_or(&empty) };
+    let table = |s: usize, t: u8| -> &HashedTable {
+        let (a, b) = tables(s);
+        if t == 0 { a } else { b }
+    };
     // 3. Each shard's first occurrences, in (source, record) order (the
-    // keys are hashes already: their high half is the map's hash).
-    let shards: Vec<(HashMap, Vec<Place>)> = turbonop_par::map_range(SHARDS, 1, |k| {
+    // keys are hashes already: their high half is the map's hash), and the
+    // slot each entry found (so that no hash is looked up again).
+    let shards: Vec<Shard> = turbonop_par::map_range(SHARDS, 1, |k| {
         let n: usize = binned.iter().map(|b| b[k].len()).sum();
         let mut map = HashMap::with_capacity_and_hasher(n, Default::default());
         let mut winners: Vec<Place> = Vec::new();
+        let mut slots: Vec<u32> = Vec::with_capacity(n);
+        let mut starts: Vec<usize> = Vec::with_capacity(binned.len());
         for (s, bins) in binned.iter().enumerate() {
-            for &(hash, t, i) in &bins[k] {
-                map.entry(hash).or_insert_with(|| {
+            starts.push(slots.len());
+            for &e in &bins[k] {
+                let (t, i) = bin_entry(e);
+                let hash = table(s, t).hashes[i as usize];
+                let slot = *map.entry(hash).or_insert_with(|| {
                     winners.push((u32::try_from(s).expect("few sources"), t, i));
                     u32::try_from(winners.len() - 1).expect("small")
                 });
+                slots.push(slot);
             }
         }
-        (map, winners)
+        Shard {
+            winners,
+            slots,
+            starts,
+        }
     });
-    drop(binned);
     lap("shards");
     // 4. The winners in order, types and ids apart; their new indices.
-    let is_id = |&(s, t, i): &Place| {
-        let (a, b) = tables(s as usize);
-        if t == 0 {
-            a[i as usize].id
-        } else {
-            b[i as usize].id
-        }
-    };
+    let is_id = |&(s, t, i): &Place| table(s as usize, t).flags[i as usize] & ID != 0;
     // Each shard's winners are in source order: each source gathers its
     // own from every shard, in parallel, and puts them in record order.
     let per_source: Vec<(Vec<Winner>, Vec<Winner>)> =
         turbonop_par::map_range(sources.len(), 1, |s| {
             let s32 = u32::try_from(s).expect("few sources");
             let mut mine: Vec<(Place, u32, u32)> = Vec::new();
-            for (k, (_, w)) in shards.iter().enumerate() {
+            for (k, sh) in shards.iter().enumerate() {
+                let w = &sh.winners;
                 let from = w.partition_point(|p| p.0 < s32);
                 let to = w.partition_point(|p| p.0 <= s32);
                 for (slot, p) in w[from..to].iter().enumerate() {
@@ -391,7 +431,7 @@ pub fn merge(
         ty.extend(t);
         id.extend(i);
     }
-    let mut new_index: Vec<Vec<u32>> = shards.iter().map(|(_, w)| vec![0; w.len()]).collect();
+    let mut new_index: Vec<Vec<u32>> = shards.iter().map(|sh| vec![0; sh.winners.len()]).collect();
     for list in [&ty, &id] {
         for (n, &(_, k, slot)) in list.iter().enumerate() {
             new_index[k as usize][slot as usize] =
@@ -399,14 +439,8 @@ pub fn merge(
         }
     }
     lap("order");
-    // 5. Each source's map, in parallel.
-    let lookup = |h: u128| -> u32 {
-        let k = shard(h);
-        shards[k]
-            .0
-            .get(&h)
-            .map_or(0, |&slot| new_index[k][slot as usize])
-    };
+    // 5. Each source's map, in parallel: each record's new index, from the
+    // slot its shard found for it.
     let order: Vec<usize> = (0..sources.len()).collect();
     let maps: Vec<IndexMap> = turbonop_par::map_balanced(&order, 1, |&s| match &hashed[s] {
         Err(e) => IndexMap {
@@ -415,20 +449,35 @@ pub fn merge(
             is_id: Vec::new(),
             error: Some(e.clone()),
         },
-        Ok((a, b)) => IndexMap {
-            types: a
-                .iter()
-                .map(|h| if h.dropped { 0 } else { lookup(h.hash) })
-                .collect(),
-            ids: b.iter().map(|h| lookup(h.hash)).collect(),
-            is_id: if matches!(sources[s], Source::Object(_)) {
-                a.iter().map(|h| h.id).collect()
-            } else {
-                Vec::new()
-            },
-            error: None,
-        },
+        Ok((a, b)) => {
+            let mut types = vec![0u32; a.len()];
+            let mut ids = vec![0u32; b.len()];
+            for (k, sh) in shards.iter().enumerate() {
+                let slots = &sh.slots[sh.starts[s]..];
+                for (&e, &slot) in binned[s][k].iter().zip(slots) {
+                    let (t, i) = bin_entry(e);
+                    let v = new_index[k][slot as usize];
+                    if t == 0 {
+                        types[i as usize] = v;
+                    } else {
+                        ids[i as usize] = v;
+                    }
+                }
+            }
+            IndexMap {
+                types,
+                ids,
+                is_id: if matches!(sources[s], Source::Object(_)) {
+                    a.flags.iter().map(|&f| f & ID != 0).collect()
+                } else {
+                    Vec::new()
+                },
+                error: None,
+            }
+        }
     });
+    drop(binned);
+    drop(shards);
     lap("maps");
     // 6. What the image refers to: the roots (from the maps), and what
     // they name, through the sources' records.
@@ -466,16 +515,21 @@ pub fn merge(
         Some((false, class, key)) => Some((class, key)),
         _ => None,
     });
-    let mut defs: turbonop_hash::Map<(u16, &[u8]), Vec<u32>> = turbonop_hash::Map::default();
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // (Each key's definitions with whether they have been reached yet: a
+    // key's list is walked once, however many forward references name it.)
+    let mut defs: Definitions<'_> = turbonop_hash::Map::default();
     for (g, k) in keys.into_iter().enumerate() {
         if let Some(k) = k {
-            defs.entry(k).or_default().push(crate::n32(g));
+            defs.entry(k)
+                .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
+                .1
+                .push(crate::n32(g));
         }
     }
     lap("reach: definitions");
     // Everything the roots reach, by whichever thread is free (the result
     // is the same in any order).
-    use std::sync::atomic::{AtomicBool, Ordering};
     let seen_t: Vec<AtomicBool> = (0..ty.len()).map(|_| AtomicBool::new(false)).collect();
     let seen_i: Vec<AtomicBool> = (0..id.len()).map(|_| AtomicBool::new(false)).collect();
     let claim = |(is_id, g): (bool, u32)| {
@@ -516,8 +570,12 @@ pub fn merge(
                 more.push(x);
             }
         }
-        if !is_id && let Some((true, class, key)) = tag_key(r) {
-            for &d in defs.get(&(class, key)).into_iter().flatten() {
+        if !is_id
+            && let Some((true, class, key)) = tag_key(r)
+            && let Some((walked, list)) = defs.get(&(class, key))
+            && !walked.swap(true, Ordering::Relaxed)
+        {
+            for &d in list {
                 if claim((false, d)) {
                     more.push((false, d));
                 }

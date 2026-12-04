@@ -1875,7 +1875,7 @@ pub fn resolve_with(
     ltcg: Option<Box<dyn Ltcg>>,
     errors: &mut Vec<LinkError>,
 ) -> Option<Resolved> {
-    let lib_env = crate::env::var_os("LIB")
+    let lib_env = std::env::var_os("LIB")
         .map(|v| std::env::split_paths(&v).collect())
         .unwrap_or_default();
     let mut l = Linker {

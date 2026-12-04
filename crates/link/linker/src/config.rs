@@ -300,6 +300,58 @@ pub enum Manifest {
     },
 }
 
+/// turbonop-link's own options, `/TURBONOP:<setting>` (turbonop-link reads
+/// no environment variables but those link.exe reads):
+///
+/// | Setting | Means |
+/// |---|---|
+/// | `c2=<path>` | the LTCG back end (`c2.dll`), in place of the one found beside `link.exe` or `cl.exe` on `PATH` |
+/// | `in-process` | link in this process (no worker process: for debugging) |
+/// | `threads=<n>` | how many threads (default: every processor; 1 links on one) |
+/// | `ltcg-keep=<path>` | write the LTCG back end's object there, as linked (for study) |
+/// | `ltcg-keep-raw=<path>` | ... as the back end gave it, before its sections are put in link.exe's order |
+/// | `worker` | (internal: the worker process's mark) |
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Turbonop {
+    pub c2: Option<PathBuf>,
+    pub in_process: bool,
+    pub threads: Option<usize>,
+    pub ltcg_keep: Option<PathBuf>,
+    pub ltcg_keep_raw: Option<PathBuf>,
+    pub worker: bool,
+}
+
+impl Turbonop {
+    /// Applies one setting (`name[=value]`, the name in any case).
+    pub fn apply(&mut self, setting: &str) -> Result<(), String> {
+        let (name, value) = match setting.split_once('=') {
+            Some((n, v)) => (n.to_ascii_lowercase(), Some(v)),
+            None => (setting.to_ascii_lowercase(), None),
+        };
+        let path = |v: Option<&str>| match v {
+            Some(v) if !v.is_empty() => Ok(PathBuf::from(v)),
+            _ => Err(format!("{name} needs a path")),
+        };
+        match (name.as_str(), value) {
+            ("c2", v) => self.c2 = Some(path(v)?),
+            ("in-process", None) => self.in_process = true,
+            ("threads", Some(v)) => {
+                self.threads = Some(
+                    v.parse()
+                        .ok()
+                        .filter(|&n| n > 0)
+                        .ok_or("threads needs a number")?,
+                );
+            }
+            ("ltcg-keep", v) => self.ltcg_keep = Some(path(v)?),
+            ("ltcg-keep-raw", v) => self.ltcg_keep_raw = Some(path(v)?),
+            ("worker", None) => self.worker = true,
+            _ => return Err(format!("no setting '{setting}'")),
+        }
+        Ok(())
+    }
+}
+
 /// What a command line asks for.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -475,6 +527,10 @@ pub struct Config {
     pub verbose: bool,
     /// `/TIME`.
     pub time: bool,
+    /// `/TIME+`: the phases in more detail (the PDB's too).
+    pub time_detail: bool,
+    /// `/TURBONOP:<setting>`: turbonop-link's own options.
+    pub turbonop: Turbonop,
     /// `/LTCG` (any form): link-time code generation is asked for.
     pub ltcg: bool,
     /// `/INCREMENTAL`; turbonop-link links fully, always.
@@ -571,6 +627,8 @@ impl Default for Config {
             no_logo: false,
             verbose: false,
             time: false,
+            time_detail: false,
+            turbonop: Turbonop::default(),
             ltcg: false,
             incremental: None,
             kernel: false,
@@ -1328,7 +1386,15 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         }
         "nologo" => c.no_logo = true,
         "verbose" => c.verbose = true,
-        "time" | "time+" => c.time = true,
+        "time" => c.time = true,
+        "time+" => {
+            c.time = true;
+            c.time_detail = true;
+        }
+        "turbonop" => match value.map(|v| c.turbonop.apply(v)) {
+            Some(Ok(())) => {}
+            _ => bad(d),
+        },
         "ltcg" | "ltcgout" | "useprofile" | "genprofile" | "fastgenprofile" => {
             let v = value.map(str::to_ascii_lowercase);
             if name == "ltcg" && v.as_deref() == Some("off") {

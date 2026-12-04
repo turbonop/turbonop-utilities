@@ -247,7 +247,7 @@ pub fn link(mut config: Config) -> Outcome {
                 types.map(|t| {
                     let waited = std::time::Instant::now();
                     let work = t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-                    if std::env::var_os("TURBOLINK_PDB_TIME").is_some() {
+                    if resolved.config.time_detail {
                         crate::tell(&format!(
                             "pdb: waited for the types: {:.1} ms",
                             waited.elapsed().as_secs_f64() * 1000.0

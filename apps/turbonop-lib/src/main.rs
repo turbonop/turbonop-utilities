@@ -428,6 +428,8 @@ fn run_libtool(argv0: &str, args: &[String]) -> ! {
 fn main() -> ExitCode {
     // A batch program: keep freed memory for reuse (see the function).
     turbonop_global_alloc::for_batch_work();
+    // (Threads are the options' or the machine's: no environment variable.)
+    turbonop_par::ignore_environment();
     // (Arguments that aren't valid Unicode, which `std::env::args` panics
     // on, are read lossily: they name no file either tool could open.)
     let mut argv = std::env::args_os().map(|a| a.to_string_lossy().into_owned());

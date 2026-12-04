@@ -175,6 +175,21 @@ impl Written {
     }
 }
 
+/// Whether the phases' times are printed (to standard error), as the
+/// caller asks ([`set_timing`]).
+static TIMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Prints each phase's time from now on (`on`), or not: a linker's
+/// `/TIME+`.
+pub fn set_timing(on: bool) {
+    TIMING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`set_timing`] asked for the phases' times.
+pub(crate) fn timing() -> bool {
+    TIMING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Fixed streams' numbers.
 mod stream {
     pub const INFO: usize = 1;
@@ -228,7 +243,7 @@ pub fn write(input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
             )
         },
     );
-    let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
+    let timing = timing();
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
         if timing {

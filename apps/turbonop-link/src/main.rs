@@ -3,10 +3,6 @@
 
 use turbonop_global_alloc as _;
 
-// (The warm server is Windows's: its requests carry wide strings.)
-#[cfg(windows)]
-mod server;
-
 use std::process::ExitCode;
 
 use turbonop_linker::resolve::LinkError;
@@ -62,16 +58,8 @@ fn library_manager(rest: &[String]) -> i32 {
     }
 }
 
-/// The link (or `/LIB`), and its exit code: of this process's arguments.
-fn run() -> i32 {
-    run_with(std::env::args().skip(1).collect(), &|name| {
-        std::env::var(name).ok()
-    })
-}
-
-/// The link (or `/LIB`) of `argv`, with `var`'s environment variables, and
-/// its exit code.
-fn run_with(argv: Vec<String>, var: &dyn Fn(&str) -> Option<String>) -> i32 {
+/// The link (or `/LIB`) of `argv`, and its exit code.
+fn run(argv: Vec<String>) -> i32 {
     let option = |a: &str, name: &str| {
         a.strip_prefix(['/', '-'])
             .is_some_and(|o| o.eq_ignore_ascii_case(name))
@@ -83,8 +71,8 @@ fn run_with(argv: Vec<String>, var: &dyn Fn(&str) -> Option<String>) -> i32 {
         turbonop_linker::say(USAGE);
         return 0;
     }
-    let link = var("LINK");
-    let link_after = var("_LINK_");
+    let link = std::env::var("LINK").ok();
+    let link_after = std::env::var("_LINK_").ok();
     let words = match args::command_line(argv, link.as_deref(), link_after.as_deref(), &|p| {
         std::fs::read(p)
     }) {
@@ -96,6 +84,7 @@ fn run_with(argv: Vec<String>, var: &dyn Fn(&str) -> Option<String>) -> i32 {
     };
     let mut diags = Vec::new();
     let config = config::parse(&words, &mut diags);
+    turbonop_linker::start(&config);
     let mut failed = false;
     for d in &diags {
         match d {
@@ -151,8 +140,8 @@ fn run_with(argv: Vec<String>, var: &dyn Fn(&str) -> Option<String>) -> i32 {
         .map_or(1, |d| i32::try_from(d.code).unwrap_or(1))
 }
 
-/// Set for the process that does the link (see [`main`]).
-const WORKER: &str = "TURBOLINK_WORKER";
+/// The first argument of the process that does the link (see [`main`]).
+const WORKER: &str = "/TURBONOP:worker";
 
 /// What a worker writes last on its output and its error output: then its
 /// exit code (no line of a link's output starts with this byte).
@@ -162,40 +151,51 @@ const DONE: &[u8] = b"\x01turbonop_link worker done ";
 /// one passes on; when the worker has written the link's files and said so,
 /// this one exits with its exit code, while the system takes back the
 /// worker's memory and mappings (for a large link, seconds of one thread
-/// in the kernel). `TURBOLINK_IN_PROCESS` links in this process instead.
+/// in the kernel). `/TURBONOP:in-process` (on the command line, or in
+/// `LINK` or `_LINK_`) links in this process instead.
 fn main() -> ExitCode {
     // A batch program: keep freed memory for reuse (see the function).
     turbonop_global_alloc::for_batch_work();
-    #[cfg(windows)]
-    if std::env::args().nth(1).as_deref() == Some(server::SERVE) {
-        server::serve(&run_with);
-        return ExitCode::SUCCESS;
-    }
-    // (With TURBOLINK_SERVER, the link is the warm server's if there is one.)
-    #[cfg(windows)]
-    if std::env::var_os("TURBOLINK_SERVER").is_some()
-        && std::env::var_os(WORKER).is_none()
-        && let Some(code) = server::link_in_server()
-    {
-        std::process::exit(code);
-    }
-    if std::env::var_os(WORKER).is_some() {
-        let code = run();
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().is_some_and(|a| a == WORKER) {
+        argv.remove(0);
+        let code = run(argv);
         // (The sign to the parent, last on each: its output is all written.)
         use std::io::Write;
-        let mark = [DONE, code.to_string().as_bytes(), b"\n"].concat();
+        let mark = [
+            DONE,
+            code.to_string().as_bytes(),
+            b"
+",
+        ]
+        .concat();
         let _ = std::io::stdout().lock().write_all(&mark);
         let _ = std::io::stdout().lock().flush();
         let _ = std::io::stderr().lock().write_all(&mark);
         let _ = std::io::stderr().lock().flush();
         std::process::exit(code);
     }
-    if std::env::var_os("TURBOLINK_IN_PROCESS").is_none()
+    if !in_process(&argv)
         && let Some(code) = in_worker()
     {
         std::process::exit(code);
     }
-    std::process::exit(run());
+    std::process::exit(run(argv));
+}
+
+/// Whether `/TURBONOP:in-process` is asked for: on the command line, or in
+/// `LINK` or `_LINK_` (not in a response file: it is read by the worker).
+fn in_process(argv: &[String]) -> bool {
+    let is = |w: &str| {
+        w.trim_matches('"')
+            .strip_prefix(['/', '-'])
+            .is_some_and(|o| o.eq_ignore_ascii_case("turbonop:in-process"))
+    };
+    let env: Vec<String> = ["LINK", "_LINK_"]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .collect();
+    argv.iter().any(|a| is(a)) || env.iter().flat_map(|v| v.split_whitespace()).any(is)
 }
 
 /// Runs the link in a worker (this program again) and passes its output
@@ -206,8 +206,8 @@ fn in_worker() -> Option<i32> {
     use std::io::{BufRead, Read, Write};
     let exe = std::env::current_exe().ok()?;
     let mut child = std::process::Command::new(exe)
+        .arg(WORKER)
         .args(std::env::args_os().skip(1))
-        .env(WORKER, "1")
         .stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

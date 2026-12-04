@@ -11,9 +11,8 @@
 //! attempt per slot tried (some microseconds each on Windows), so small
 //! libraries, whose work is on one thread anyway, take none.
 //!
-//! `TURBOLIB_OPTIONS=-j N` (or `/TURBONOP:threads=N`, or
-//! `TURBONOP_THREADS`) sets the number of threads instead: no slots are
-//! taken.
+//! `/TURBONOP:threads=N` (or `--threads=N`, `-j N`) sets the number of
+//! threads instead: no slots are taken.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::PathBuf;

@@ -315,7 +315,14 @@ whose tester can't catch a wrong image only says that nothing crashed.
   references with an index of who refers to what avoid the extra jump, and
   the debugger's step-into lands where it should. Measure both.
 - **Slack sizes:** too little and functions move to overflow sections often,
-  too much and the image grows. Start with link.exe's choices, then tune with the fuzzer's
+  too much and the image grows. link.exe gives every contribution about
+  20% slack, data and thread-local data too: in clang's incremental image
+  the TLS template is 2,140 bytes against 1,352, the same eleven
+  contributions spaced out, so 788 bytes more per thread. Choose slack per
+  section kind: per function for code; less or none for data; none for
+  `.tls`, whose growth (rare) moves the whole template into an overflow
+  section (it must stay one range; code reaches it through relocations
+  that are rewritten anyway). Start with link.exe's choices, then tune with the fuzzer's
   move statistics.
 - **Hot patching and Edit and Continue:** out of scope, but don't make the
   layout incompatible with them.

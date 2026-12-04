@@ -190,19 +190,22 @@ fn summarize(outcomes: &[Outcome]) -> bool {
     );
     // The fallbacks: how often each edit made the incremental linker link
     // in full, and why.
-    let mut by_edit: std::collections::BTreeMap<&str, (usize, usize)> = Default::default();
+    let mut by_edit: std::collections::BTreeMap<&str, (usize, usize, usize)> = Default::default();
     let mut reasons: std::collections::BTreeMap<&str, usize> = Default::default();
     for s in &steps {
         let e = by_edit.entry(s.edit.name()).or_default();
         e.0 += 1;
+        if matches!(s.patch, Some(Ok(()))) {
+            e.2 += 1;
+        }
         if let Some(r) = &s.fell_back {
             e.1 += 1;
             *reasons.entry(r.as_str()).or_default() += 1;
         }
     }
-    println!("edits (steps, of them linked in full):");
-    for (e, (n, full)) in &by_edit {
-        println!("  {e}: {n}, {full}");
+    println!("edits (steps, of them linked in full, of them a patch relink could do):");
+    for (e, (n, full, patch)) in &by_edit {
+        println!("  {e}: {n}, {full}, {patch}");
     }
     if !reasons.is_empty() {
         println!("why linked in full:");

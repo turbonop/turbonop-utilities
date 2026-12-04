@@ -272,7 +272,7 @@ pub fn link(mut config: Config) -> Outcome {
                         bytes[at..at + 16].copy_from_slice(&written.guid);
                     }
                 }
-                if let Err(e) = std::fs::write(&pdb_path, &written.file) {
+                if let Err(e) = crate::output::write(&pdb_path, &written.file) {
                     out.diagnostics.push(LinkError {
                         code: 1201,
                         message: format!(
@@ -331,7 +331,7 @@ pub fn link(mut config: Config) -> Outcome {
     if out.diagnostics.iter().any(|d| !d.warning) {
         return out;
     }
-    if let Err(e) = std::fs::write(&path, &bytes) {
+    if let Err(e) = crate::output::write(&path, &bytes) {
         out.diagnostics.push(LinkError {
             code: 1104,
             message: format!("cannot open file '{}': {e}", path.display()),

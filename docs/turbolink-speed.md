@@ -179,6 +179,33 @@ its caches. It ends after a while without links.
 4. Then whatever the traces show: resolve and layout incremental, and the
    PDB's unchanged module streams reused.
 
+**Where it is (steps 1–3, opt-in with `TURBOLINK_SERVER=1`).**
+- The client finds the server through `%LOCALAPPDATA%\turbolink\server`
+  (port, token, process). It talks TCP on 127.0.0.1 and checks the token.
+  Without a server it starts one and links in its own process.
+- The server keeps inputs' bytes (not yet their parsing), keyed by path,
+  size and last write time. It closes every file. It also keeps each type
+  server's records hashed (`merge::Prehashed`) for as long as its bytes
+  are the same.
+- Links run one at a time: the working directory is the process's. The
+  variables a link reads come from its request (`crate::env`); its output
+  goes back to the client as it comes.
+- The server starts through PowerShell's `Start-Process`. A process spawned
+  directly inherits its client's inheritable handles, among them the pipes
+  a build tool reads the client's output from. The tool then waits on them
+  until the server exits.
+- A job object that kills its processes when it closes (an ssh session's,
+  perhaps buck2's) kills the server too. The next link then starts another.
+
+clang, warm (the third link on one server): **6.5–6.8 s, byte-identical
+to the cold link** (image and PDB). Cold is 8.0 s; link.exe's incremental
+relink is 5.15 s. Inside the server's link, resolve takes 0.7 s, layout
+1.2 s, and write and PDB 3.9 s. Keeping inputs' bytes saved about 1 s, and
+keeping the type servers hashed 0.4 s more. The PDB's tail after the type
+merge is now the critical path: the merge's reach and emit, `/names`, the
+globals' table and the stream assembly. That is the next work, and it
+helps full links as much.
+
 Open questions:
 - How to authenticate the client to the server. Rust's standard library
   has no Windows named pipes, and local TCP needs a token only the user can

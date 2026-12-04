@@ -896,14 +896,20 @@ fn relocations(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     };
     let (ra, rb) = (read(a), read(b));
     let blocks = |s: &Side<'_>| s.pe.base_relocation_blocks().count();
+    // (Comparing for equivalence, the pages only say where things are.)
     if ra.len() != rb.len() || blocks(a) != blocks(b) {
-        p.add(format!(
+        let line = format!(
             "{} relocations in {} pages | {} in {}",
             ra.len(),
             blocks(a),
             rb.len(),
             blocks(b)
-        ));
+        );
+        if o.equivalent && ra.len() == rb.len() {
+            p.note(line);
+        } else {
+            p.add(line);
+        }
     }
     if ra == rb {
         return p;
@@ -2063,7 +2069,10 @@ pub(crate) fn compare(
     let layout = |k: &str| {
         o.equivalent
             && o.only.is_none()
-            && matches!(k, "bytes" | "sections" | "directories" | "rich" | "coffgroups")
+            && matches!(
+                k,
+                "bytes" | "sections" | "directories" | "rich" | "coffgroups"
+            )
     };
     let wanted: Vec<_> = parts
         .iter()

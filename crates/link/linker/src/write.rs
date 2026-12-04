@@ -791,15 +791,62 @@ impl<'a> Image<'a> {
         };
         let sec = &object.sections[s as usize];
         let mut out = sec.data.to_vec();
+        // (A SECREL in a thread-local's record, S_LTHREAD32 or S_GTHREAD32,
+        // is its offset in the TLS template, as in code; in any other
+        // record, as link.exe writes it, its offset in its section: the
+        // TLS template's own symbols, `_tls_start`, are data.)
+        let thread = if sec.name.starts_with(b".debug$S") {
+            Self::thread_records(sec.data)
+        } else {
+            Vec::new()
+        };
         for rel in sec.relocations {
             let at = rel.virtual_address.get() as usize;
             let target = self.symbol(f, rel.symbol_table_index.get());
+            if rel.kind.get() == amd64::SECREL
+                && !thread.iter().any(|r| r.contains(&at))
+                && let Target::Rva(rva) = target
+                && let Some(field) = out.get_mut(at..at + 4)
+            {
+                let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
+                let v = old.wrapping_add(self.section_offset(rva).1);
+                field.copy_from_slice(&v.to_le_bytes());
+                continue;
+            }
             let _ = self.relocate(&mut out, at, rel.kind.get(), target, 0);
         }
         out
     }
 
-    /// The section (1-based) and offset of `rva`.
+    /// The byte ranges of a `.debug$S` section's thread-local records
+/// (S_LTHREAD32, S_GTHREAD32) in its symbol subsections.
+fn thread_records(data: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let u32_at = |o: usize| {
+        data.get(o..o + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    };
+    // (A signature, then subsections: kind, length, contents, each on 4.)
+    let mut at = 4;
+    while let (Some(kind), Some(len)) = (u32_at(at), u32_at(at + 4)) {
+        let (start, end) = (at + 8, (at + 8).saturating_add(len).min(data.len()));
+        if kind == 0xF1 {
+            let mut r = start;
+            while r + 4 <= end {
+                let size = usize::from(u16::from_le_bytes([data[r], data[r + 1]]));
+                let rec = u16::from_le_bytes([data[r + 2], data[r + 3]]);
+                if matches!(rec, 0x1112 | 0x1113) {
+                    out.push(r..(r + 2 + size).min(end));
+                }
+                r += 2 + size;
+            }
+        }
+        at = (end + 3) & !3;
+    }
+    out
+}
+
+/// The section (1-based) and offset of `rva`.
     pub fn section_offset(&self, rva: u32) -> (u16, u32) {
         match self.section_number(rva) {
             0 => (0, rva),

@@ -9,7 +9,7 @@
 //! those hashes, and without what only says where they are (their
 //! offsets, their parents' and ends' offsets).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, Hasher};
 
 use turbonop_codeview::types::{TypeIndex, TypeRecord};
@@ -1105,6 +1105,31 @@ fn module_parts(a: &Side<'_>, b: &Side<'_>, o: &Options) -> (Part, Part) {
     let texts =
         turbonop_par::map_balanced(&pairs, 4, |&(i, j)| (module_text(a, i), module_text(b, j)));
     let (mut sym_total, mut sym_same) = (0, 0);
+    // (Comparing for equivalence, the modules' S_UDTs as one set: link.exe
+    // keeps one module's copy of a typedef many declare, which module's
+    // varying from one link to the next.)
+    let is_udt = |t: &String| t.starts_with("S_UDT ");
+    let (mut udts_a, mut udts_b) = (BTreeSet::new(), BTreeSet::new());
+    let texts: Vec<(ModuleText, ModuleText)> = if o.equivalent {
+        texts
+            .into_iter()
+            .map(|(mut x, mut y)| {
+                udts_a.extend(x.symbols.iter().filter(|t| is_udt(t)).cloned());
+                udts_b.extend(y.symbols.iter().filter(|t| is_udt(t)).cloned());
+                x.symbols.retain(|t| !is_udt(t));
+                y.symbols.retain(|t| !is_udt(t));
+                (x, y)
+            })
+            .collect()
+    } else {
+        texts
+    };
+    for t in udts_a.difference(&udts_b) {
+        symbols.add(format!("typedef only in a: {t}"));
+    }
+    for t in udts_b.difference(&udts_a) {
+        symbols.add(format!("typedef only in b: {t}"));
+    }
     for (&(i, _), (x, y)) in pairs.iter().zip(&texts) {
         sym_total += 1;
         let k = &ka[i];

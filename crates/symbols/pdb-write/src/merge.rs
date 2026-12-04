@@ -302,6 +302,11 @@ type Winner = (Place, u32, u32);
 /// A source's records by shard: (hash, table, index).
 type Bins = Vec<Vec<(u128, u8, u32)>>;
 
+/// Each tag key's definitions (winners' indices), and whether a forward
+/// reference has reached them yet.
+type Definitions<'a> =
+    turbonop_hash::Map<(u16, &'a [u8]), (std::sync::atomic::AtomicBool, Vec<u32>)>;
+
 /// Merges `sources`' records.
 pub fn merge(
     sources: &[Source<'_>],
@@ -466,16 +471,21 @@ pub fn merge(
         Some((false, class, key)) => Some((class, key)),
         _ => None,
     });
-    let mut defs: turbonop_hash::Map<(u16, &[u8]), Vec<u32>> = turbonop_hash::Map::default();
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // (Each key's definitions with whether they have been reached yet: a
+    // key's list is walked once, however many forward references name it.)
+    let mut defs: Definitions<'_> = turbonop_hash::Map::default();
     for (g, k) in keys.into_iter().enumerate() {
         if let Some(k) = k {
-            defs.entry(k).or_default().push(crate::n32(g));
+            defs.entry(k)
+                .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
+                .1
+                .push(crate::n32(g));
         }
     }
     lap("reach: definitions");
     // Everything the roots reach, by whichever thread is free (the result
     // is the same in any order).
-    use std::sync::atomic::{AtomicBool, Ordering};
     let seen_t: Vec<AtomicBool> = (0..ty.len()).map(|_| AtomicBool::new(false)).collect();
     let seen_i: Vec<AtomicBool> = (0..id.len()).map(|_| AtomicBool::new(false)).collect();
     let claim = |(is_id, g): (bool, u32)| {
@@ -516,8 +526,12 @@ pub fn merge(
                 more.push(x);
             }
         }
-        if !is_id && let Some((true, class, key)) = tag_key(r) {
-            for &d in defs.get(&(class, key)).into_iter().flatten() {
+        if !is_id
+            && let Some((true, class, key)) = tag_key(r)
+            && let Some((walked, list)) = defs.get(&(class, key))
+            && !walked.swap(true, Ordering::Relaxed)
+        {
+            for &d in list {
                 if claim((false, d)) {
                     more.push((false, d));
                 }

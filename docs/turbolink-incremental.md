@@ -214,8 +214,11 @@ turbolink owns both ends, so it can avoid all of these:
   equivalence tester proves turbolib's compaction as well as turbolink's
   incremental links.
 
-turbolib's link.exe work (PR #166) is parked meanwhile. Its lessons stay
-the record of what link.exe needs.
+turbolib's link.exe incremental work (`previous=`, sticky fold decisions,
+commons; PR #166) is backed out, unmerged. turbolib's output stays
+deterministic: a function of its inputs and options only, never of an
+earlier output. The PR's branch keeps the record of link.exe's rules and
+of what was tried.
 
 ## Proving it: the equivalence tester
 

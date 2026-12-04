@@ -47,7 +47,7 @@ Times are the median of three runs.
 | turbolink, 2026-12-03 morning | 48.5 s | 29.0 GB |
 | turbolink, after #167–#175 | 9.05 s | 13.6 GB |
 | turbolink, main after #181 (2026-12-04) | 8.16 s (median of five, beside link.exe's 18.36 s and lld-link's 28.65 s that day) | |
-| turbolink, after #184 and the PDB tail (2026-12-04) | 7.0 s (median of five, outputs left in place as a build leaves them; link.exe 20.1 s, lld-link 28.0 s the same way) | |
+| turbolink, after #184 and #185 (2026-12-04) | 6.85 s (median of five, outputs left in place as a build leaves them; link.exe 20.1 s, lld-link 28.0 s the same way) | |
 
 ### Incremental: the number to beat
 
@@ -67,7 +67,7 @@ relink. The warm server should relink in well under a second, with output
 identical to a full link's.
 
 The warm server's relink of clang (the release options, all inputs
-unchanged) is **5.2 s** after #184 and the PDB tail: level with link.exe's
+unchanged) is **5.0 s** after #184 and #185: level with link.exe's
 incremental relink of a debug build, with output identical to a full link.
 
 ## What it took
@@ -106,9 +106,13 @@ incremental relink of a debug build, with output identical to a full link.
   7.13 s.
 - **No sort in the merge's order step** (#184). One type server's winners,
   sorted on one thread, held up the rest. They are now placed by record
-  index, and each source numbers its own winners at once (atomics, no
-  serial scatter). 7.13 s to 6.91 s.
-- **Outputs written over in place** (#184). Writing a new 1 GB file takes
+  index (#184), and each source numbers its own winners at once (atomics,
+  no serial scatter; #185). 7.13 s to 6.91 s.
+- **Type servers' records packed** (#185). Each record was a 24-byte `Cow`,
+  then a 16-byte slice: 4.2 GB to touch for 106 million records. Now each
+  is a 4-byte offset into the PDB's file (or into a buffer of the few that
+  cross blocks). Type sources 1.10 s to 0.97 s; 6.85 s.
+- **Outputs written over in place** (#185). Writing a new 1 GB file takes
   its pages from the standby list, and 27 threads then wait on its lock
   (`MiLockStandbyLookasidePage`, 80% of the samples): 0.95 s in the warm
   server. An output that is there already is now written over, its cached

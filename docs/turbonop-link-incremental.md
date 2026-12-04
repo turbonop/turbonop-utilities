@@ -597,11 +597,59 @@ PDB. Next, by size:
      link's too;
    - the PDB: the GSI rebuilt whole (0.41 s), publics (0.11).
 
-   An option, not taken: knowing an object unchanged by its file's size
-   and time, as link.exe and build systems do, rather than by its
-   contents' hash. It saves most of the 0.31 s, but trusts timestamps (a
-   file rewritten with the same size and time is taken as unchanged).
-   The hash stays until that trade is chosen.
+   Knowing an object unchanged by its file's size and times (as link.exe
+   and build systems do, chosen by the user) took the contents' hash from
+   0.31 s to 0.01: an object whose file's stamp is the last link's isn't
+   read for it.
+
+   **A one-object edit, measured.** The driver's object compiled again
+   (a function's body changed: `Z:\jm	mp\editprep.ps1`), then a relink
+   (`editrelink-nr.cmd`, without `/Brepro`: an incremental debug link has
+   none; its image hash alone was 0.3 s). Before the GSI work, 3.65 s:
+   resolve 0.92, layout 1.15, base relocations 0.20, the image and the
+   PDB at once 1.14 (the image 0.43, the PDB the long pole: its GSI made
+   afresh 0.32, the symbol records written again, every copied module's
+   globals restored for it). With the GSI updated in place (`<pdb>.gsi`:
+   each module's records where they are, the records kept once counted;
+   a changed module's records appended to the symbol record stream, the
+   old ones dropped from the globals' table and the new put in their
+   buckets, the publics kept when they are the same; afresh past as many
+   dead bytes as live), its state read while the image is laid out and
+   written while the image is: the image and the PDB 0.70, the relink
+   3.2 s.
+
+   **What is left is the front half.** Resolve (0.92 s: every input's
+   symbols added, the libraries searched) and layout (1.16 s: marking,
+   chunks, and the relink's matching and pinning, 0.75 of it) are two
+   thirds of an edit's relink, and they do whole-program work. Shaving
+   them within (B) might save half a second. Under a second needs (A)'s
+   front half, as a patch relink:
+   1. **When.** Every changed object (by stamp, then hash) has the shape
+      it had: the same symbols (names, kinds, sections, and the external
+      ones' values), sections (names, characteristics, COMDAT
+      selections), relocations' targets and directives; and each of its
+      contributions fits its room. Then resolution, marking and the
+      layout are the last link's, and no other object's bytes change
+      (calls reach changed functions through their stubs). Anything else
+      relinks as (B) does.
+   2. **The state, more of it.** Each object's shape hash; every global's
+      address (by name, mapped and searched, as the known types are);
+      what the relocations of the changed objects need beyond that.
+   3. **A small link.** The changed objects alone are resolved against
+      the state's addresses (and stubs), laid out at their pinned
+      places, and written with the image writer as it is, chunk by chunk.
+   4. **The image patched.** Their contributions' pages written into the
+      last image, `.pdata`'s entries for their functions replaced (the
+      table stays sorted: the functions are where they were), the base
+      relocations of their pages (the table read back, patched,
+      written: within `.reloc`'s room, else (B)), the CodeView age.
+   5. **The PDB patched.** Their types merged (as now), their modules'
+      streams and globals (the GSI as now), the DBI's contributions'
+      sizes and module infos, `/names` appended; the publics kept.
+   Its floor: the changed objects' work, the state's lookups, and the
+   writes (the PDB's types for a PCH user, 0.2 s today, the largest).
+
+
 2. The image: keep each section's file offset, and write only the chunks
    whose bytes changed (and the headers, `.pdata`, `.reloc`).
 3. Preparing the relink: done, on every core (1.6 s on clang, now 0.8 s:

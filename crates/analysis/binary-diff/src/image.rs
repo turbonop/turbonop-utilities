@@ -777,7 +777,10 @@ fn exports(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         (Some(_), None) => p.add("only a exports"),
         (None, Some(_)) => p.add("only b exports"),
         (Some(x), Some(y)) => {
-            p.field("DLL name", &x.0, &y.0);
+            // (The output's own name: not compared for equivalence.)
+            if !o.equivalent {
+                p.field("DLL name", &x.0, &y.0);
+            }
             p.field("ordinal base", x.1, y.1);
             if x.2.len() != y.2.len() {
                 p.add(format!("count: {} | {}", x.2.len(), y.2.len()));
@@ -1823,7 +1826,16 @@ pub(crate) fn compare(
         ("functions", functions),
     ];
     o.check_parts(&parts.iter().map(|p| p.0).collect::<Vec<_>>())?;
-    let wanted: Vec<_> = parts.iter().filter(|(k, _)| o.wants(k)).collect();
+    // (Comparing for equivalence, the parts that only say where things are,
+    // the bytes, the section table and the data directories, aren't
+    // compared unless asked for by name: the others compare what they hold.)
+    let layout = |k: &str| {
+        o.equivalent && o.only.is_none() && matches!(k, "bytes" | "sections" | "directories")
+    };
+    let wanted: Vec<_> = parts
+        .iter()
+        .filter(|(k, _)| o.wants(k) && !layout(k))
+        .collect();
     let done = turbonop_par::map_balanced(&wanted, 1, |(_, f)| f(&sa, &sb, o));
     // A byte-identical pair is identical in every part.
     Ok(Report {

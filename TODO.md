@@ -50,7 +50,10 @@ leave this list when they ship.
           info, changed modules) written into free blocks; then the
           directory into free blocks, and the superblock last, the other
           free block map named (so an interrupted update leaves the last
-          PDB whole);
+          PDB whole): done in the MSF (`msf::Update`: streams kept,
+          appended to or new; the new blocks past the old end, the old
+          free blocks not reused yet; DIA reads updated MSVC PDBs as their
+          originals); the linker's use of it next;
        d. the GUID kept and the age incremented, as link.exe does;
        e. the fuzzer: the same checks, and a link killed mid-update leaving
           a PDB the next link reads or replaces.

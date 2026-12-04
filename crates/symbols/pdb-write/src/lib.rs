@@ -2,7 +2,9 @@
 //! TPI and IPI streams and the `/names` table ([`streams`]), the DBI
 //! stream ([`dbi`]), the globals and publics ([`gsi`]), module streams
 //! ([`module`]), and merging CodeView types from many objects on every
-//! core ([`merge`]). [`write`] puts it all in a file.
+//! core ([`merge`]). [`write`] puts it all in a file; [`msf::Update`]
+//! turns an existing file into another in place, writing only what
+//! changed (an incremental link's).
 //!
 //! The PDB's GUID is a hash of its contents (with the GUID zeroed), so
 //! the same inputs give the same file; the image's debug directory is

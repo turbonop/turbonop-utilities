@@ -663,7 +663,9 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
     if pinned {
         let now = object_contents(r);
         for (f, file) in r.files.iter().enumerate() {
-            if !p.in_place.get(f).copied().unwrap_or(false) {
+            // (Not an import library's own pieces: the linker writes their
+            // modules' symbols itself.)
+            if !p.in_place.get(f).copied().unwrap_or(false) || file.idata.is_some() {
                 continue;
             }
             let name = stable_id(&[file.name.as_bytes()]);

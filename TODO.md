@@ -20,15 +20,19 @@ leave this list when they ship.
   - the in-place PDB (branch incremental-pdb; docs: "What stands in the
     way"): append-only type/id numbering done (the last PDB the merge's
     first source; source lines left out; S_FILESTATIC remapped). Next:
-    1. the merge keeps each kept record's ghash (number(): a hash beside
+    1. done: the merge keeps each kept record's ghash (number(): a hash beside
        each winner; finish(): filtered by keep) in `Merged`; the linker
        saves them in the state; a relink builds the last PDB's source as
        `Prehashed` from them (not hashed again);
-    2. a relink's merge sources only the last PDB and the changed
-       objects; unchanged modules' streams copied from the last PDB (module
-       slots kept by file identity, `/names` seeded from the last one,
-       globals of copied modules read back from the last PDB with module
-       indices remapped);
+    2. done but switched off (`COPY_MODULES` in link.rs): a relink's merge
+       sources only the last PDB and the changed objects, and unchanged
+       modules' streams are copied from the last PDB (`/names` append-only
+       is done and on). What's missing: a copied module's globals. Its
+       stream doesn't hold its typedefs, constants and data (they're only
+       in the globals), so each module's globals buffer must be kept beside
+       the PDB (`<pdb>.globals`, with its GUID, like `<pdb>.hashes`), and,
+       copied, its S_PROCREF/S_LPROCREF/S_DATAREF module index set to the
+       new one. Then switch it on and fuzz.
     3. the MSF updated in place (free block maps alternated, TPI/IPI
        appended, rewritten streams into free blocks; GUID kept, age + 1).
   - the incremental layout (branch incremental-layout,

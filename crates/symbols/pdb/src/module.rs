@@ -32,6 +32,13 @@ impl<'s> ModuleStream<'s> {
         }
     }
 
+    /// The module's symbol records' bytes, as they are (the signature
+    /// aside).
+    pub fn symbol_bytes(&self) -> &[u8] {
+        let end = self.symbols_len.min(self.data.len());
+        self.data.get(SIGNATURE_SIZE..end).unwrap_or(&[])
+    }
+
     /// The module's symbols. Offsets are relative to the stream start (as
     /// S_PROCREF and parent/end fields use them).
     pub fn symbols(&self) -> SymbolIter<'_> {

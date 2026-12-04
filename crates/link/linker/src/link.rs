@@ -72,6 +72,10 @@ fn function_order(
 }
 
 /// Links.
+/// Whether a relink copies its unchanged modules' streams from the last
+/// PDB (see `crate::pdb::types`): not until their globals are kept too.
+const COPY_MODULES: bool = false;
+
 pub fn link(mut config: Config) -> Outcome {
     let mut out = Outcome::default();
     if let Some(def) = config.def.clone() {
@@ -231,20 +235,20 @@ pub fn link(mut config: Config) -> Outcome {
     let mut incremental_ids: Option<Vec<crate::incremental::Id>> = None;
     // The PDB's types begun at once, while the image is laid out (they
     // need only the inputs); then the image and the PDB, at once.
+    // (The incremental layout's last PDB, if there is one; with the last
+    // link's state, a relink: its types begun once it is pinned, knowing
+    // which modules are copied, and so which objects take no part.)
+    let last_pdb = resolved
+        .config
+        .turbonop
+        .incremental
+        .then_some(pdb_path.as_path())
+        .filter(|p| p.is_file());
+    let relink = last_pdb.is_some() && path.with_extension("ilk").is_file();
+    let resolved_ref = &resolved;
     let (layout, (bytes, problems), pdb) = std::thread::scope(|scope| {
-        let types = debug.then(|| {
-            scope.spawn(|| {
-                crate::pdb::types(
-                    &resolved,
-                    resolved
-                        .config
-                        .turbonop
-                        .incremental
-                        .then_some(pdb_path.as_path())
-                        .filter(|p| p.is_file()),
-                )
-            })
-        });
+        let mut types = (debug && !relink)
+            .then(|| scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &[])));
         let mut layout = layout::layout(&resolved, &roots, export_table, resources, &order);
         if debug {
             layout.set_codeview_name(crate::pdb::image_pdb_name(&resolved, &pdb_path));
@@ -255,6 +259,18 @@ pub fn link(mut config: Config) -> Outcome {
                 crate::incremental::prepare(&resolved, &mut layout, &path.with_extension("ilk"));
             if let Some(m) = &prepared.message {
                 crate::tell(m);
+            }
+            if debug && relink {
+                // (Not yet: a copied module's globals must be kept from the
+                // last link too: the typedefs, constants and data a module
+                // stream doesn't hold. Until then, every module is built.)
+                let copied = if COPY_MODULES {
+                    prepared.unchanged
+                } else {
+                    Vec::new()
+                };
+                types =
+                    Some(scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &copied)));
             }
             incremental_ids = Some(prepared.ids);
         }

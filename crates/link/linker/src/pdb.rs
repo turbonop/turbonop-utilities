@@ -300,6 +300,8 @@ pub struct TypeWork {
     warnings: Vec<String>,
     /// The last link's PDB (the incremental layout's), if it was read.
     last: Option<&'static [u8]>,
+    /// By file: whether its module stream is copied from the last PDB.
+    copied: Vec<bool>,
 }
 
 /// The PDB's types for the link `r`, before its layout ([`TypeWork`]).
@@ -307,7 +309,11 @@ pub struct TypeWork {
 /// one: `last_pdb`) is the first source: each record it has keeps its
 /// index, and what is new is numbered after it (the type and id streams
 /// append-only).
-pub fn types(r: &Resolved, last_pdb: Option<&Path>) -> TypeWork {
+///
+/// The objects `copied` names (by file) have the same module as the last
+/// link's: their records are its PDB's already, and their module streams
+/// are copied from it ([`build`]), so they take no part in the merge.
+pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork {
     let mut warnings = Vec::new();
     let n = r.files.len();
     let files: Vec<usize> = (0..n).collect();
@@ -418,11 +424,15 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>) -> TypeWork {
         .zip(&first_named)
         .map(|(src, (key, _, _))| (key.clone(), src))
         .collect();
-    for (file, (t, p)) in r.files.iter().zip(records) {
+    for (f, (file, (t, p))) in r.files.iter().zip(records).enumerate() {
         let FileKind::Object { .. } = &file.kind else {
             types.push(Types::None);
             continue;
         };
+        if copied.get(f).copied().unwrap_or(false) {
+            types.push(Types::None);
+            continue;
+        }
         match t.first().map(|x| kind_of(x)) {
             // LF_TYPESERVER2: GUID, age, name.
             Some(0x1515) => {
@@ -495,7 +505,27 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>) -> TypeWork {
         types,
         prepared,
         warnings,
+        copied: if last.is_some() {
+            copied.to_vec()
+        } else {
+            Vec::new()
+        },
         last,
+    }
+}
+
+/// A file's module's name and object name, as its PDB names them: a
+/// library member's, the member and the library; an object's, its path.
+fn module_key(name: &str) -> (Vec<u8>, Vec<u8>) {
+    match name.rfind('(') {
+        Some(p) if name.ends_with(')') => (
+            name.as_bytes()[p + 1..name.len() - 1].to_vec(),
+            full_path(&name[..p]).into_bytes(),
+        ),
+        _ => {
+            let abs = full_path(name).into_bytes();
+            (abs.clone(), abs)
+        }
     }
 }
 
@@ -518,7 +548,21 @@ pub fn build(
         prepared,
         mut warnings,
         last: last_pdb,
+        copied,
     } = work;
+    // (The last PDB's modules, by key, for those copied.)
+    let last_parsed = last_pdb.and_then(|d| turbonop_pdb::Pdb::parse(d).ok());
+    let last_modules: turbonop_hash::Map<(Vec<u8>, Vec<u8>), usize> = last_parsed
+        .as_ref()
+        .and_then(|p| p.dbi().ok())
+        .map(|d| {
+            d.modules()
+                .iter()
+                .enumerate()
+                .map(|(i, m)| ((m.name.to_vec(), m.object_name.to_vec()), i))
+                .collect()
+        })
+        .unwrap_or_default();
     let source_count = prepared.source_count();
     let n = r.files.len();
     // Files by index, for work split by size as threads finish theirs.
@@ -757,10 +801,43 @@ pub fn build(
         strings: Vec<u8>,
         checksums: Vec<u8>,
         frames: Vec<u8>,
+        /// Copied from the last PDB: its checksums' and file statics'
+        /// names are `/names`' offsets already.
+        copied: bool,
     }
     let built: Vec<Option<Built>> = turbonop_par::map_balanced(&files, 1, |&f| {
-        let d = debug[f].as_ref()?;
         let m = module_of[f]?;
+        // (A module the same as the last link's: its stream copied, its
+        // symbols run through again only for its globals' sake.)
+        // (Not an import library's own pieces: the linker writes their
+        // modules' symbols itself.)
+        if copied.get(f).copied().unwrap_or(false)
+            && r.files[f].idata.is_none()
+            && let Some(p) = &last_parsed
+            && let Some(&old) = last_modules.get(&module_key(&r.files[f].name))
+            && let Ok(dbi) = p.dbi()
+            && let Some(om) = dbi.modules().get(old)
+            && let Ok(Some(ms)) = p.module_stream(om)
+        {
+            let mut stream = ModuleStream::default();
+            stream.add_symbols(ms.symbol_bytes(), &|ti, _| ti, &|t| t, m);
+            let mut checksums = Vec::new();
+            for (kind, data) in ms.subsections() {
+                match kind {
+                    sub::CHECKSUMS if checksums.is_empty() => checksums = data.to_vec(),
+                    sub::CHECKSUMS => {}
+                    _ => stream.add_subsection(kind, data),
+                }
+            }
+            return Some(Built {
+                stream,
+                strings: Vec::new(),
+                checksums,
+                frames: Vec::new(),
+                copied: true,
+            });
+        }
+        let d = debug[f].as_ref()?;
         let map = map_of(f);
         let mut stream = ModuleStream::default();
         let mut strings = Vec::new();
@@ -802,6 +879,7 @@ pub fn build(
             strings,
             checksums,
             frames,
+            copied: false,
         })
     });
 
@@ -815,19 +893,10 @@ pub fn build(
     for (f, b) in built.into_iter().enumerate() {
         let Some(m) = module_of[f] else { continue };
         let file = &r.files[f];
-        let (module_name, obj_name) = match file.name.rfind('(') {
-            Some(p) if file.name.ends_with(')') => (
-                file.name[p + 1..file.name.len() - 1].to_owned(),
-                full_path(&file.name[..p]),
-            ),
-            _ => {
-                let abs = full_path(&file.name);
-                (abs.clone(), abs)
-            }
-        };
+        let (module_name, obj_name) = module_key(&file.name);
         let mut info = ModuleInfo {
-            name: module_name.into_bytes(),
-            obj: obj_name.into_bytes(),
+            name: module_name,
+            obj: obj_name,
             first: Contrib {
                 section: 0xFFFF,
                 module: 0xFFFF,
@@ -840,9 +909,29 @@ pub fn build(
             modules.push((info, None));
             continue;
         };
+        // (A copied module's checksums and file statics name `/names`'
+        // offsets already, the last PDB's, kept: its files, by them.)
+        if b.copied {
+            let old_names = last_parsed.as_ref().and_then(|p| p.names().ok());
+            let c = &b.checksums;
+            let mut at = 0usize;
+            while at + 6 <= c.len() {
+                let off = u32::from_le_bytes(c[at..at + 4].try_into().expect("4"));
+                let len = usize::from(c[at + 4]);
+                let name = old_names
+                    .as_ref()
+                    .and_then(|n| n.get(off))
+                    .unwrap_or_default();
+                info.files.push(name.to_vec());
+                at = (at + 6 + len).next_multiple_of(4);
+            }
+            if !c.is_empty() {
+                b.stream.add_subsection(sub::CHECKSUMS, c);
+            }
+        }
         // (Each S_FILESTATIC's file name, from the object's string table to
         // the PDB's.)
-        {
+        if !b.copied {
             let strings = &b.strings;
             b.stream.remap_file_statics(&mut |off| {
                 let name = strings
@@ -852,7 +941,7 @@ pub fn build(
                 names.insert(name)
             });
         }
-        if !b.checksums.is_empty() {
+        if !b.copied && !b.checksums.is_empty() {
             // Each entry: name offset (in the object's string table), size,
             // kind, the checksum, padded to 4.
             let mut c = b.checksums.clone();

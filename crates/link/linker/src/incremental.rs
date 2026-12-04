@@ -824,6 +824,39 @@ pub fn prepare(
             };
             unchanged[f] = now[a].1 == last.objects[b].1;
         }
+        // (/TIME+: why modules aren't the same, by cause, and a few names.)
+        if r.config.time_detail {
+            let (mut moved, mut unknown, mut changed) = (Vec::new(), Vec::new(), Vec::new());
+            for (f, file) in r.files.iter().enumerate() {
+                if file.idata.is_some() || !matches!(file.kind, FileKind::Object { .. }) {
+                    continue;
+                }
+                let name = object_key(file);
+                if !p.in_place.get(f).copied().unwrap_or(false) {
+                    moved.push(&file.name);
+                } else if now.binary_search_by_key(&name, |o| o.0).is_err()
+                    || last.objects.binary_search_by_key(&name, |o| o.0).is_err()
+                {
+                    unknown.push(&file.name);
+                } else if !unchanged[f] {
+                    changed.push(&file.name);
+                }
+            }
+            for (what, list) in [
+                ("moved", &moved),
+                ("not in the state", &unknown),
+                ("changed", &changed),
+            ] {
+                crate::tell(&format!(
+                    "turbonop-link:   incremental, modules not the same: {} {what}{}",
+                    list.len(),
+                    list.iter()
+                        .take(3)
+                        .map(|n| format!("; {n}"))
+                        .collect::<String>()
+                ));
+            }
+        }
     }
     note("modules compared");
     let copied = unchanged.iter().filter(|&&u| u).count();

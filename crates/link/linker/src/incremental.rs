@@ -462,9 +462,9 @@ pub fn object_contents(
     if r.config.time_detail {
         let objects = both.iter().flatten().count();
         let stamped = both.iter().flatten().filter(|x| x.1.is_some()).count();
-        let trusted = libraries.iter().flatten().count();
+        let libraries_stamped = libraries.iter().flatten().count();
         crate::tell(&format!(
-            "turbonop-link:   incremental, contents: {objects} objects, {stamped} stamped; {trusted} of {} libraries stamped",
+            "turbonop-link:   incremental, contents: {objects} objects, {stamped} stamped; {libraries_stamped} of {} libraries stamped",
             libraries.len()
         ));
     }

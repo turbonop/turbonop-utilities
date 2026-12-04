@@ -582,7 +582,8 @@ impl<'d> Side<'d> {
                 None => text,
             };
         }
-        let last = labels.iter().map(|l| l.0).max().unwrap_or(0);
+        // (Sorted by section: the last's is the greatest.)
+        let last = labels.last().map_or(0, |l| l.0);
         let b = text.as_bytes();
         let mut out = String::with_capacity(text.len());
         let mut i = 0;

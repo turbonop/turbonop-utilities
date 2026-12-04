@@ -280,3 +280,44 @@ fn a_merge_appends_to_a_known_pdb_what_a_whole_merge_would() {
     // (And its hashes, all of them, for the next.)
     assert_eq!(appended.hashes, whole.hashes);
 }
+
+/// A merge that keeps every record without walking them is the merge whose
+/// roots are every map's records.
+#[test]
+fn a_merge_keeping_all_is_one_rooted_in_every_record() {
+    let a = [
+        ptr(0x70),
+        arglist(&[0x1000]),
+        procedure(0x74, 0x1001),
+        func_id(0x1002, "f"),
+    ];
+    let b = [
+        ptr(0x71),
+        ptr(0x70),
+        arglist(&[0x1001, 0x1000]),
+        procedure(0x70, 0x1002),
+        func_id(0x1003, "g"),
+        func_id(0x1003, "h"),
+    ];
+    let sources = || {
+        vec![
+            Source::Object(a.iter().map(Vec::as_slice).collect()),
+            Source::Object(b.iter().map(Vec::as_slice).collect()),
+        ]
+    };
+    let rooted = merge(&sources(), keep_all);
+    let all = prepare_inputs(
+        sources()
+            .into_iter()
+            .map(SourceOrPrehashed::Source)
+            .collect(),
+    )
+    .finish_all();
+    assert_eq!(records_of(&all.types), records_of(&rooted.types));
+    assert_eq!(records_of(&all.ids), records_of(&rooted.ids));
+    for (x, y) in all.maps.iter().zip(&rooted.maps) {
+        assert_eq!(x.types, y.types);
+        assert_eq!(x.ids, y.ids);
+    }
+    assert_eq!(all.hashes, rooted.hashes);
+}

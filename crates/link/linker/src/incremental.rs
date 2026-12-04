@@ -248,7 +248,9 @@ fn kind_name(k: ChunkKind) -> String {
 }
 
 /// The state this link leaves (`ids`: see [`identities`]).
-pub fn state(r: &Resolved, l: &Layout, ids: &[Id]) -> State {
+/// (`contents`: the objects' contents' hashes, if [`prepare`] worked them
+/// out already.)
+pub fn state(r: &Resolved, l: &Layout, ids: &[Id], contents: Option<Vec<(Id, Id)>>) -> State {
     let mut places = Vec::with_capacity(l.chunks.len());
     for (c, chunk) in l.chunks.iter().enumerate() {
         // (Those made after the identities, `.reloc`'s, have none.)
@@ -292,7 +294,7 @@ pub fn state(r: &Resolved, l: &Layout, ids: &[Id]) -> State {
         stubs,
         stub_room,
         types: object_types(r),
-        objects: object_contents(r),
+        objects: contents.unwrap_or_else(|| object_contents(r)),
     }
 }
 
@@ -594,7 +596,15 @@ fn pins(
             .sections
             .iter()
             .filter(|s| s.name != b".reloc")
-            .map(|s| (s.name.clone(), s.characteristics, s.rva, s.virtual_size))
+            .map(|s| {
+                (
+                    s.name.clone(),
+                    s.characteristics,
+                    s.rva,
+                    s.virtual_size,
+                    s.file_offset,
+                )
+            })
             .collect(),
     }
 }
@@ -611,6 +621,9 @@ pub struct Prepared {
     pub ids: Vec<Id>,
     pub message: Option<String>,
     pub unchanged: Vec<bool>,
+    /// The objects' contents' hashes, if it worked them out (for the
+    /// state: see [`state`]).
+    pub contents: Option<Vec<(Id, Id)>>,
 }
 
 pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
@@ -632,6 +645,7 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
             unchanged: vec![false; r.files.len()],
             ids,
             message: None,
+            contents: None,
         };
     };
     note("state read");
@@ -660,6 +674,7 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
     let (types_same, types_changed, types_new) = types_compared(r, &last);
     // The modules the same as the last link's.
     let mut unchanged = vec![false; r.files.len()];
+    let mut contents: Option<Vec<(Id, Id)>> = None;
     // (Only with as many sections as the last link had: an absolute
     // symbol's section, in debug information, is the one after the last.)
     let sections =
@@ -667,7 +682,7 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
     let same_sections = sections(&mut l.sections.iter().map(|s| &s.name[..]))
         == sections(&mut last.sections.iter().map(|s| &s.name[..]));
     if pinned && same_sections {
-        let now = object_contents(r);
+        let now = contents.get_or_insert_with(|| object_contents(r));
         for (f, file) in r.files.iter().enumerate() {
             // (Not an import library's own pieces: the linker writes their
             // modules' symbols itself.)
@@ -703,97 +718,295 @@ turbonop-link: incremental types: {types_same} objects the same, {types_changed}
         ids,
         message: Some(message),
         unchanged,
+        contents,
     }
 }
 
 /// The record hashes file's first bytes (and its format's version).
-const HASHES_MAGIC: &[u8; 8] = b"TNHSH001";
+const HASHES_MAGIC: &[u8; 8] = b"TNHSH002";
 
-/// Writes the hashes of the PDB (whose GUID is `guid`)'s type and id
-/// records (`hashes`: [`turbonop_pdb_write::merge::Merged::hashes`]) to
-/// `path`, for the next link's merge.
-pub fn save_hashes(path: &Path, guid: [u8; 16], hashes: &[Vec<u128>; 2]) -> std::io::Result<()> {
-    let mut out = Vec::with_capacity(40 + 16 * (hashes[0].len() + hashes[1].len()));
-    out.extend_from_slice(HASHES_MAGIC);
-    out.extend_from_slice(&guid);
-    for h in hashes {
-        out.extend_from_slice(&crate::n32(h.len()).to_le_bytes());
+/// The kept globals file's first bytes (and its format's version).
+const GLOBALS_MAGIC: &[u8; 8] = b"TNGLB002";
+
+/// Which PDB a side file (the records' hashes, the modules' globals) is
+/// of: its GUID and age. (An in-place update keeps the GUID; the age tells
+/// one update's PDB from the next's.)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PdbKey {
+    pub guid: [u8; 16],
+    pub age: u32,
+}
+
+/// A side file's header: its magic, the PDB's key.
+fn side_header(magic: &[u8; 8], key: PdbKey) -> [u8; 28] {
+    let mut h = [0u8; 28];
+    h[..8].copy_from_slice(magic);
+    h[8..24].copy_from_slice(&key.guid);
+    h[24..].copy_from_slice(&key.age.to_le_bytes());
+    h
+}
+
+/// The side file `data`'s contents after its header, if it is `magic`'s
+/// and `key`'s PDB's.
+fn side_contents<'a>(data: &'a [u8], magic: &[u8; 8], key: PdbKey) -> Option<&'a [u8]> {
+    let (head, rest) = data.split_first_chunk::<28>()?;
+    (*head == side_header(magic, key)).then_some(rest)
+}
+
+/// Writes a side file: whole (`append` empty: `whole`, after the header;
+/// none, if `whole` says there is none),
+/// or, if it is the PDB `append`'s key names', the bytes `tail` appended
+/// to it. Either way the header (the PDB's key, `key`) is written last, so
+/// that a link cut short leaves a file of no PDB's.
+fn save_side(
+    path: &Path,
+    magic: &[u8; 8],
+    key: PdbKey,
+    append: Option<PdbKey>,
+    whole: &mut dyn FnMut(&mut Vec<u8>) -> bool,
+    tail: &mut dyn FnMut(&mut Vec<u8>),
+) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    if let Some(old) = append
+        && let Ok(mut f) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+    {
+        let mut head = [0u8; 28];
+        if f.read_exact(&mut head).is_ok() && head == side_header(magic, old) {
+            let mut out = Vec::new();
+            tail(&mut out);
+            // (No PDB's while the tail is written.)
+            f.seek(SeekFrom::Start(0))?;
+            f.write_all(&[0u8; 28])?;
+            f.flush()?;
+            f.seek(SeekFrom::End(0))?;
+            f.write_all(&out)?;
+            f.flush()?;
+            f.seek(SeekFrom::Start(0))?;
+            return f.write_all(&side_header(magic, key));
+        }
     }
-    for h in hashes.iter().flatten() {
-        out.extend_from_slice(&h.to_le_bytes());
+    let mut out = vec![0u8; 28];
+    if !whole(&mut out) {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
     }
+    out[..28].copy_from_slice(&side_header(magic, key));
     std::fs::write(path, out)
 }
 
-/// The hashes at `path` of the PDB whose GUID is `guid`; `None` if they are
-/// another PDB's (or none, or damaged).
-pub fn load_hashes(path: &Path, guid: [u8; 16]) -> Option<[Vec<u128>; 2]> {
-    let data = std::fs::read(path).ok()?;
-    let mut r = Reader {
-        data: data.strip_prefix(HASHES_MAGIC)?,
+/// Writes the hashes of the PDB `key`'s type and id records (`hashes`:
+/// [`turbonop_pdb_write::merge::Merged::hashes`]) to `path`, for the next
+/// link's merge: if the PDB is the last one (`last`'s) updated, its
+/// records first (`known`: how many), the new ones appended.
+pub fn save_hashes(
+    path: &Path,
+    key: PdbKey,
+    hashes: &[Vec<u128>; 2],
+    last: Option<(PdbKey, [u32; 2])>,
+) -> std::io::Result<()> {
+    // (Chunks: types' and ids' counts, then their hashes.)
+    let chunk = |out: &mut Vec<u8>, from: [usize; 2]| {
+        let (t, i) = (&hashes[0][from[0]..], &hashes[1][from[1]..]);
+        out.reserve(8 + 16 * (t.len() + i.len()));
+        out.extend_from_slice(&crate::n32(t.len()).to_le_bytes());
+        out.extend_from_slice(&crate::n32(i.len()).to_le_bytes());
+        for h in t.iter().chain(i) {
+            out.extend_from_slice(&h.to_le_bytes());
+        }
     };
-    let (g, rest) = r.data.split_first_chunk::<16>()?;
-    if *g != guid {
-        return None;
-    }
-    r.data = rest;
-    let (n, m) = (r.u32()? as usize, r.u32()? as usize);
-    if r.data.len() != 16 * (n + m) {
-        return None;
-    }
-    let all: Vec<u128> = r
-        .data
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .map(|c| u128::from_le_bytes(*c))
-        .collect();
-    let (t, i) = all.split_at(n);
-    Some([t.to_vec(), i.to_vec()])
+    let from = last.map_or([0, 0], |(_, k)| {
+        [
+            (k[0] as usize).min(hashes[0].len()),
+            (k[1] as usize).min(hashes[1].len()),
+        ]
+    });
+    save_side(
+        path,
+        HASHES_MAGIC,
+        key,
+        last.map(|(k, _)| k),
+        &mut |out| {
+            chunk(out, [0, 0]);
+            true
+        },
+        &mut |out| chunk(out, from),
+    )
 }
 
-/// The kept globals file's first bytes (and its format's version).
-const GLOBALS_MAGIC: &[u8; 8] = b"TNGLB001";
+/// The hashes at `path` of the PDB `key`; `None` if they are another
+/// PDB's (or none, or damaged).
+pub fn load_hashes(path: &Path, key: PdbKey) -> Option<[Vec<u128>; 2]> {
+    let data = std::fs::read(path).ok()?;
+    let mut r = Reader {
+        data: side_contents(&data, HASHES_MAGIC, key)?,
+    };
+    let mut out = [Vec::new(), Vec::new()];
+    while !r.data.is_empty() {
+        let (n, m) = (r.u32()? as usize, r.u32()? as usize);
+        for (k, v) in [n, m].into_iter().zip(out.iter_mut()) {
+            let (bytes, rest) = r.data.split_at_checked(16 * k)?;
+            v.extend(
+                bytes
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|c| u128::from_le_bytes(*c)),
+            );
+            r.data = rest;
+        }
+    }
+    Some(out)
+}
 
-/// Writes each module's globals (`globals`: key and records) of the PDB
-/// whose GUID is `guid` to `path`, for a relink that copies a module.
+/// One module's globals to keep: its key, and its records, unless the
+/// last link's kept ones are still its (a module copied: `unchanged`, its
+/// records left empty).
+pub struct ModuleGlobals {
+    pub key: Vec<u8>,
+    pub records: Vec<u8>,
+    pub unchanged: bool,
+}
+
+/// Writes each module's globals of the PDB `key` to `path`, for a relink
+/// that copies a module: if the PDB is the last one (`last`'s) updated,
+/// only the changed modules', appended (a later module's of a key is the
+/// one), unless the file would be more than twice what it holds; else all
+/// of them, the unchanged ones' from `kept` (the last ones, read from this
+/// file: given up before it is written).
 pub fn save_globals(
     path: &Path,
-    guid: [u8; 16],
-    globals: &[(Vec<u8>, Vec<u8>)],
+    key: PdbKey,
+    globals: &[ModuleGlobals],
+    last: Option<PdbKey>,
+    kept: Option<KeptGlobals>,
 ) -> std::io::Result<()> {
-    let mut out = Vec::new();
-    out.extend_from_slice(GLOBALS_MAGIC);
-    out.extend_from_slice(&guid);
-    out.extend_from_slice(&crate::n32(globals.len()).to_le_bytes());
-    for (key, records) in globals {
-        for part in [key, records] {
+    let records = |g: &'_ ModuleGlobals, kept: Option<&'_ KeptGlobals>| -> Option<Vec<u8>> {
+        if g.unchanged {
+            kept?.get(&g.key).map(<[u8]>::to_vec)
+        } else {
+            Some(g.records.clone())
+        }
+    };
+    let live = globals_live(globals, kept.as_ref());
+    let last = last.filter(|_| kept.is_none() || globals_append_fits(path, globals, kept.as_ref()));
+    let entry = |out: &mut Vec<u8>, k: &[u8], r: &[u8]| {
+        for part in [k, r] {
             out.extend_from_slice(&crate::n32(part.len()).to_le_bytes());
             out.extend_from_slice(part);
         }
+    };
+    let mut kept = kept;
+    if last.is_some() {
+        kept = None;
     }
-    std::fs::write(path, out)
+    save_side(
+        path,
+        GLOBALS_MAGIC,
+        key,
+        last,
+        &mut |out| {
+            // (Every module's: an unchanged one's from the last file. If
+            // one isn't there, no file: the next link writes its PDB whole.)
+            let k = kept.take();
+            out.reserve(live);
+            for g in globals {
+                if g.unchanged {
+                    let Some(r) = records(g, k.as_ref()) else {
+                        return false;
+                    };
+                    entry(out, &g.key, &r);
+                } else {
+                    entry(out, &g.key, &g.records);
+                }
+            }
+            true
+        },
+        &mut |out| {
+            for g in globals.iter().filter(|g| !g.unchanged) {
+                entry(out, &g.key, &g.records);
+            }
+        },
+    )
 }
 
-/// The modules' globals at `path`, of the PDB whose GUID is `guid`; `None`
-/// if they are another PDB's (or none, or damaged).
-pub fn load_globals(path: &Path, guid: [u8; 16]) -> Option<Map<Vec<u8>, Vec<u8>>> {
-    let data = std::fs::read(path).ok()?;
+/// The bytes the globals file holds for `globals` (the unchanged ones',
+/// as `kept` has them).
+fn globals_live(globals: &[ModuleGlobals], kept: Option<&KeptGlobals>) -> usize {
+    globals
+        .iter()
+        .map(|g| {
+            8 + g.key.len()
+                + if g.unchanged {
+                    kept.and_then(|k| k.get(&g.key)).map_or(0, <[u8]>::len)
+                } else {
+                    g.records.len()
+                }
+        })
+        .sum::<usize>()
+        + 28
+}
+
+/// Whether the globals file at `path` takes `globals` appended (the
+/// changed modules') without being more than twice what it holds then
+/// (the unchanged modules' as `kept` has them): if so, [`save_globals`]
+/// needs no kept globals.
+pub fn globals_append_fits(
+    path: &Path,
+    globals: &[ModuleGlobals],
+    kept: Option<&KeptGlobals>,
+) -> bool {
+    let added: usize = globals
+        .iter()
+        .filter(|g| !g.unchanged)
+        .map(|g| 8 + g.key.len() + g.records.len())
+        .sum();
+    let size = std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
+    size.saturating_add(added as u64) <= 2 * globals_live(globals, kept) as u64
+}
+
+/// Whether the globals file at `path` is the PDB `key`'s.
+pub fn globals_are(path: &Path, key: PdbKey) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 28];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok_and(|()| head == side_header(GLOBALS_MAGIC, key))
+}
+
+/// The modules' globals kept for the PDB `key`, read where they lie.
+pub struct KeptGlobals {
+    map: turbonop_mmap::Mmap,
+    /// Each key's records: where they are in the file (the last of the
+    /// key's).
+    at: Map<Vec<u8>, (usize, usize)>,
+}
+
+impl KeptGlobals {
+    /// The module `key`'s records.
+    pub fn get(&self, key: &[u8]) -> Option<&[u8]> {
+        self.at.get(key).map(|&(a, n)| &self.map[a..a + n])
+    }
+}
+
+/// The modules' globals at `path`, of the PDB `key`; `None` if they are
+/// another PDB's (or none, or damaged).
+pub fn load_globals(path: &Path, key: PdbKey) -> Option<KeptGlobals> {
+    let map = turbonop_mmap::Mmap::open(path).ok()?;
     let mut r = Reader {
-        data: data.strip_prefix(GLOBALS_MAGIC)?,
+        data: side_contents(&map, GLOBALS_MAGIC, key)?,
     };
-    let (g, rest) = r.data.split_first_chunk::<16>()?;
-    if *g != guid {
-        return None;
+    let mut at = Map::default();
+    while !r.data.is_empty() {
+        let k = r.bytes()?.to_vec();
+        let n = r.bytes()?.len();
+        at.insert(k, (map.len() - r.data.len() - n, n));
     }
-    r.data = rest;
-    let n = r.u32()?;
-    let mut out = turbonop_hash::map_with_capacity(n as usize);
-    for _ in 0..n {
-        let key = r.bytes()?.to_vec();
-        out.insert(key, r.bytes()?.to_vec());
-    }
-    r.data.is_empty().then_some(out)
+    Some(KeptGlobals { map, at })
 }
 
 /// Writes `s` to `path`.
@@ -924,6 +1137,106 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn side_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("turbonop-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The hashes file: written whole, then an update's appended (under the
+    /// PDB's next age), read back as one; another age's file is none.
+    #[test]
+    fn record_hashes_are_appended_per_update() {
+        let dir = side_dir("hashes");
+        let path = dir.join("p.hashes");
+        let key = |age| PdbKey { guid: [7; 16], age };
+        let first = [vec![1u128, 2, 3], vec![10u128]];
+        save_hashes(&path, key(1), &first, None).unwrap();
+        assert_eq!(load_hashes(&path, key(1)), Some(first.clone()));
+        let next = [vec![1u128, 2, 3, 4, 5], vec![10u128, 11]];
+        save_hashes(&path, key(2), &next, Some((key(1), [3, 1]))).unwrap();
+        assert_eq!(load_hashes(&path, key(2)), Some(next.clone()));
+        assert_eq!(load_hashes(&path, key(1)), None);
+        // (Appended: the file is the first's and the tail.)
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(len, 28 + (8 + 4 * 16) + (8 + 3 * 16));
+        // (A file of another PDB than the one named: written whole.)
+        save_hashes(&path, key(4), &next, Some((key(3), [3, 1]))).unwrap();
+        assert_eq!(load_hashes(&path, key(4)), Some(next));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The globals file: the changed modules' appended, the later of a key
+    /// the one read; rewritten whole once it would be over twice what it
+    /// holds.
+    #[test]
+    fn module_globals_are_appended_and_compacted() {
+        let dir = side_dir("globals");
+        let path = dir.join("p.globals");
+        let key = |age| PdbKey { guid: [9; 16], age };
+        let g = |k: &str, r: &[u8], unchanged| ModuleGlobals {
+            key: k.as_bytes().to_vec(),
+            records: r.to_vec(),
+            unchanged,
+        };
+        let big = vec![5u8; 1000];
+        save_globals(
+            &path,
+            key(1),
+            &[g("a", &big, false), g("b", b"bb", false)],
+            None,
+            None,
+        )
+        .unwrap();
+        let whole = std::fs::metadata(&path).unwrap().len();
+        save_globals(
+            &path,
+            key(2),
+            &[g("a", &[], true), g("b", b"BBB", false)],
+            Some(key(1)),
+            load_globals(&path, key(1)),
+        )
+        .unwrap();
+        let kept = load_globals(&path, key(2)).unwrap();
+        assert_eq!(kept.get(b"a"), Some(&big[..]));
+        assert_eq!(kept.get(b"b"), Some(&b"BBB"[..]));
+        assert_eq!(kept.get(b"c"), None);
+        drop(kept);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), whole + 8 + 1 + 3);
+        assert!(load_globals(&path, key(1)).is_none());
+        // (The big one changed, again and again: compacted.)
+        for age in 3..8 {
+            let changed = vec![u8::try_from(age).unwrap(); 1000];
+            save_globals(
+                &path,
+                key(age),
+                &[g("a", &changed, false), g("b", &[], true)],
+                Some(key(age - 1)),
+                load_globals(&path, key(age - 1)),
+            )
+            .unwrap();
+            let kept = load_globals(&path, key(age)).unwrap();
+            assert_eq!(kept.get(b"a"), Some(&changed[..]));
+            assert_eq!(kept.get(b"b"), Some(&b"BBB"[..]));
+            drop(kept);
+            assert!(std::fs::metadata(&path).unwrap().len() <= 2 * whole + 28);
+        }
+        assert!(globals_are(&path, key(7)));
+        // (Written whole, an unchanged module's records not at hand: no
+        // file, of no PDB, rather than one without them.)
+        save_globals(
+            &path,
+            key(8),
+            &[g("a", b"new", false), g("b", &[], true)],
+            Some(key(1)),
+            None,
+        )
+        .unwrap();
+        assert!(!path.exists());
+        assert!(!globals_are(&path, key(8)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn an_identity_is_stable_and_tells_its_parts_apart() {

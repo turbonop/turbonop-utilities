@@ -2067,8 +2067,8 @@ pub struct Pins {
     /// Each pinned chunk's RVA.
     pub at: Map<u32, u32>,
     /// The last link's sections (but `.reloc`), in order: name,
-    /// characteristics, RVA, virtual size.
-    pub sections: Vec<(Vec<u8>, u32, u32, u32)>,
+    /// characteristics, RVA, virtual size, file offset.
+    pub sections: Vec<(Vec<u8>, u32, u32, u32, u32)>,
 }
 
 /// An overflow section's name, by its characteristics: where a relink puts
@@ -2259,7 +2259,11 @@ impl Layout {
         for (i, s) in self.sections.iter_mut().enumerate() {
             let last = pins.sections.get(i).filter(|p| p.0 == s.name);
             s.rva = last.map_or(rva, |p| p.2);
-            s.file_offset = file;
+            // (Where it was in the file, unless what precedes it now needs
+            // more: then after it, as a full link places it. One that had
+            // nothing in the file, none.)
+            s.file_offset = last.filter(|p| p.4 != 0).map_or(file, |p| p.4.max(file));
+            file = s.file_offset;
             let mut at = 0u32;
             // (A pinned section keeps its size, but `.pdata`, packed, whose
             // size its data directory gives: no zero entries.)
@@ -2283,7 +2287,7 @@ impl Layout {
                 }
             }
             s.virtual_size = end.max(at);
-            s.raw_size = align_up(init_end, self.file_align);
+            s.raw_size = align_up(init_end, self.section_align);
             if s.raw_size == 0 {
                 s.file_offset = 0;
             }
@@ -2344,7 +2348,14 @@ impl Layout {
                 }
             }
             s.virtual_size = at;
-            s.raw_size = align_up(init_end, self.file_align);
+            // (In the incremental layout, to the page: a relink's section can
+            // grow in its page without moving the next in the file.)
+            let raw_align = if self.header_room > 0 {
+                self.section_align
+            } else {
+                self.file_align
+            };
+            s.raw_size = align_up(init_end, raw_align);
             if s.raw_size == 0 {
                 s.file_offset = 0;
             }

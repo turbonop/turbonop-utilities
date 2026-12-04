@@ -232,7 +232,14 @@ pub fn link(mut config: Config) -> Outcome {
     };
     let debug = resolved.config.debug != crate::config::Debug::None;
     let pdb_path = crate::pdb::pdb_path(&resolved, &path);
-    let mut incremental_ids: Option<Vec<crate::incremental::Id>> = None;
+    #[allow(
+        clippy::type_complexity,
+        reason = "the identities, and the objects' hashes"
+    )]
+    let mut incremental_ids: Option<(
+        Vec<crate::incremental::Id>,
+        Option<Vec<(crate::incremental::Id, crate::incremental::Id)>>,
+    )> = None;
     // The PDB's types begun at once, while the image is laid out (they
     // need only the inputs); then the image and the PDB, at once.
     // (The incremental layout's last PDB, if there is one; with the last
@@ -271,7 +278,7 @@ pub fn link(mut config: Config) -> Outcome {
                 types =
                     Some(scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &copied)));
             }
-            incremental_ids = Some(prepared.ids);
+            incremental_ids = Some((prepared.ids, prepared.contents));
         }
         lap("layout", &mut out);
         let sites = Image::new(&resolved, &layout).base_relocation_sites();
@@ -303,7 +310,7 @@ pub fn link(mut config: Config) -> Outcome {
     // The incremental layout's state, for the next link.
     if let Some(ids) = &incremental_ids {
         let ilk = path.with_extension("ilk");
-        let state = crate::incremental::state(&resolved, &layout, ids);
+        let state = crate::incremental::state(&resolved, &layout, &ids.0, ids.1.clone());
         if let Err(e) = crate::incremental::save(&ilk, &state) {
             crate::tell(&format!("turbonop-link: {}: {e}", ilk.display()));
         }
@@ -316,6 +323,8 @@ pub fn link(mut config: Config) -> Outcome {
                 warnings,
                 hashes: record_hashes,
                 module_globals,
+                last,
+                kept_globals,
             }) => {
                 for w in warnings {
                     out.diagnostics.push(LinkError {
@@ -334,22 +343,41 @@ pub fn link(mut config: Config) -> Outcome {
                     .find(|c| c.kind == crate::layout::ChunkKind::CodeView)
                     .and_then(|c| layout.file_offset_of(c.rva + 4))
                     .map(|at| at as usize);
-                if resolved.config.repro
-                    && let Some(at) = guid_at
-                {
-                    let mut guid = [0u8; 16];
-                    guid.copy_from_slice(&bytes[at..at + 16]);
-                    written.set_guid(guid);
-                }
-                let len = written.len();
-                let result = crate::output::write_by(&pdb_path, len, &mut |views| {
-                    written.write_into(views);
-                });
-                if !resolved.config.repro
-                    && let Some(at) = guid_at
-                {
-                    bytes[at..at + 16].copy_from_slice(&written.guid);
-                }
+                let (result, guid, age) = match &mut written {
+                    crate::pdb::PdbOut::Whole(written) => {
+                        if resolved.config.repro
+                            && let Some(at) = guid_at
+                        {
+                            let mut guid = [0u8; 16];
+                            guid.copy_from_slice(&bytes[at..at + 16]);
+                            written.set_guid(guid);
+                        }
+                        let len = written.len();
+                        let result = crate::output::write_by(&pdb_path, len, &mut |views| {
+                            written.write_into(views);
+                        });
+                        if !resolved.config.repro
+                            && let Some(at) = guid_at
+                        {
+                            bytes[at..at + 16].copy_from_slice(&written.guid);
+                        }
+                        (result, written.guid, written.age)
+                    }
+                    // (The last PDB updated in place: its GUID kept, its
+                    // age the next.)
+                    crate::pdb::PdbOut::Updated(u) => {
+                        if let Some(at) = guid_at {
+                            bytes[at..at + 16].copy_from_slice(&u.guid);
+                            bytes[at + 16..at + 20].copy_from_slice(&u.age.to_le_bytes());
+                        }
+                        (
+                            crate::output::write_updates(&pdb_path, u.len, &u.writes),
+                            u.guid,
+                            u.age,
+                        )
+                    }
+                };
+                lap("PDB written: the file", &mut out);
                 if let Err(e) = result {
                     out.diagnostics.push(LinkError {
                         code: 1201,
@@ -364,23 +392,27 @@ pub fn link(mut config: Config) -> Outcome {
                 // (Its records' hashes, and its modules' globals, for the
                 // next incremental link.)
                 if resolved.config.turbonop.incremental {
+                    let key = crate::incremental::PdbKey { guid, age };
                     let saved = crate::incremental::save_hashes(
                         &pdb_path.with_extension("hashes"),
-                        written.guid,
+                        key,
                         &record_hashes,
+                        last,
                     )
                     .and_then(|()| {
                         crate::incremental::save_globals(
                             &pdb_path.with_extension("globals"),
-                            written.guid,
+                            key,
                             &module_globals,
+                            last.map(|(k, _)| k),
+                            kept_globals,
                         )
                     });
                     if let Err(e) = saved {
                         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
                     }
                 }
-                lap("PDB written", &mut out);
+                lap("PDB written: hashes and globals kept", &mut out);
             }
             Err(m) => out.diagnostics.push(LinkError {
                 code: 1201,
@@ -428,7 +460,13 @@ pub fn link(mut config: Config) -> Outcome {
     if out.diagnostics.iter().any(|d| !d.warning) {
         return out;
     }
-    if let Err(e) = crate::output::write(&path, &bytes) {
+    // (In the incremental layout, the pages that changed alone.)
+    let written = if resolved.config.turbonop.incremental {
+        crate::output::write_changed(&path, &bytes)
+    } else {
+        crate::output::write(&path, &bytes)
+    };
+    if let Err(e) = written {
         out.diagnostics.push(LinkError {
             code: 1104,
             message: format!("cannot open file '{}': {e}", path.display()),

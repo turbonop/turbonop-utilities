@@ -27,6 +27,27 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
+/// Writes `bytes` to `path` as [`write`] does, but a page the file has
+/// already, the same, isn't written again (an incremental relink's image,
+/// most of it what the last link wrote: its pages not dirtied, not written
+/// back to the disk).
+pub fn write_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    const PAGE: usize = 4096;
+    write_by(path, bytes.len(), &mut |views| {
+        turbonop_par::for_each_chunk_mut(views, 1, |vs| {
+            for (at, v) in vs.iter_mut() {
+                let len = v.len();
+                let new = &bytes[*at..*at + len];
+                for (dst, src) in v.chunks_mut(PAGE).zip(new.chunks(PAGE)) {
+                    if dst != src {
+                        dst.copy_from_slice(src);
+                    }
+                }
+            }
+        });
+    })
+}
+
 /// What writes a file's bytes into views of it: (offset, bytes).
 pub type Fill<'a> = dyn FnMut(&mut [(usize, &mut [u8])]) + 'a;
 
@@ -87,3 +108,22 @@ pub fn write_by(path: &Path, len: usize, fill: &mut Fill<'_>) -> io::Result<()> 
 /// The size of a view of an output (a multiple of 64 KB, where a view can
 /// start, and of 1 MB).
 const VIEW: usize = 8 << 20;
+
+/// Updates the file `path` in place: its length `len`, then `writes` (each
+/// an offset and bytes) in order (the last, an update's superblock, last).
+pub fn write_updates(
+    path: &Path,
+    len: u64,
+    writes: &[turbonop_pdb_write::msf::Write],
+) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+    if f.metadata()?.len() < len {
+        f.set_len(len)?;
+    }
+    for w in writes {
+        f.seek(SeekFrom::Start(w.offset))?;
+        f.write_all(&w.bytes)?;
+    }
+    f.flush()
+}

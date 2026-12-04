@@ -808,6 +808,21 @@ impl Prepared<'_, '_> {
     /// The rest of the merge: `roots` gives what the image refers to (see
     /// [`merge`]).
     pub fn finish(self, roots: impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>) -> Merged {
+        self.finish_with(Some(roots))
+    }
+
+    /// The rest of the merge, every record kept (but source lines, written
+    /// apart): what [`Prepared::finish`] keeps with every map's records as
+    /// roots, without walking them (an incremental link's, whose records
+    /// keep their indices from one link to the next).
+    pub fn finish_all(self) -> Merged {
+        self.finish_with(None::<fn(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>>)
+    }
+
+    fn finish_with(
+        self,
+        roots: Option<impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>>,
+    ) -> Merged {
         let Prepared {
             sources: held,
             ty,
@@ -856,103 +871,109 @@ impl Prepared<'_, '_> {
             (g >= 0x1000).then(|| (class, g - 0x1000))
         };
         use std::sync::atomic::{AtomicBool, Ordering};
-        // Each forward reference's definitions (by tag key, in order), found
-        // while the roots are (the keys worked out in parallel). (Each key's
-        // definitions with whether they have been reached yet: a key's list
-        // is walked once, however many forward references name it.)
-        let (defs, found) = turbonop_par::join(
-            || {
-                let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {
-                    Some((false, class, key)) => Some((class, key)),
-                    _ => None,
-                });
-                let mut defs: Definitions<'_> = turbonop_hash::Map::default();
-                for (g, k) in keys.into_iter().enumerate() {
-                    if let Some(k) = k {
-                        defs.entry(k)
-                            .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
-                            .1
-                            .push(crate::n32(g));
-                    }
-                }
-                defs
-            },
-            || roots(&maps),
-        );
-        lap("reach: definitions");
-        // Everything the roots reach, by whichever thread is free (the result
-        // is the same in any order).
-        let seen_t: Vec<AtomicBool> = (0..ty.len()).map(|_| AtomicBool::new(false)).collect();
-        let seen_i: Vec<AtomicBool> = (0..id.len()).map(|_| AtomicBool::new(false)).collect();
-        let claim = |(is_id, g): (bool, u32)| {
-            let seen = if is_id { &seen_i } else { &seen_t };
-            seen.get(g as usize)
-                .is_some_and(|b| !b.swap(true, Ordering::Relaxed))
-        };
-        // (Each part's roots claimed at once: those claimed first start the
-        // walk; the rest are duplicates, of which there are millions.)
-        let roots: Vec<(bool, u32)> = turbonop_par::map(&found, 1, |(types, ids)| {
-            types
-                .iter()
-                .filter(|&&t| t >= 0x1000)
-                .map(|&t| (false, t - 0x1000))
-                .chain(
-                    ids.iter()
-                        .filter(|&&t| t >= 0x1000)
-                        .map(|&t| (true, t - 0x1000)),
-                )
-                .filter(|&x| claim(x))
-                .collect::<Vec<_>>()
-        })
-        .concat();
-        drop(found);
-        let parallel = ty.len() + id.len() >= 4096;
-        turbonop_par::traverse(roots, parallel, Vec::new, |(is_id, g), more, refs| {
-            let list = if is_id { &id } else { &ty };
-            let p = &list[g as usize].0;
-            let r = record(p);
-            let kind = u16::from_le_bytes([r[2], r[3]]);
-            // (Source lines are written apart, below.)
-            if matches!(kind, 0x1606 | 0x1607) {
-                return;
-            }
-            refs.clear();
-            let _ = type_refs::refs(kind, &r[4..], refs);
-            for f in refs.iter() {
-                let o = 4 + f.offset as usize;
-                let ti = u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
-                if let Some(x) = target(p.0 as usize, ti, f.id)
-                    && claim(x)
-                {
-                    more.push(x);
-                }
-            }
-            if !is_id
-                && let Some((true, class, key)) = tag_key(r)
-                && let Some((walked, list)) = defs.get(&(class, key))
-                && !walked.swap(true, Ordering::Relaxed)
-            {
-                for &d in list {
-                    if claim((false, d)) {
-                        more.push((false, d));
-                    }
-                }
-            }
-        });
-        drop(defs);
-        // Kept: what was reached, but source lines (written apart).
-        let kept = |list: &[(Place, u32, u32)], seen: &[AtomicBool]| -> Vec<bool> {
+        // (Each record kept if `reached`, but source lines: written apart.)
+        let kept = |list: &[(Place, u32, u32)], reached: &(dyn Fn(usize) -> bool + Sync)| {
             turbonop_par::map_range(list.len(), 4096, |g| {
-                seen[g].load(Ordering::Relaxed) && {
+                reached(g) && {
                     let r = record(&list[g].0);
                     !matches!(u16::from_le_bytes([r[2], r[3]]), 0x1606 | 0x1607)
                 }
             })
         };
-        let keep_t = kept(&ty, &seen_t);
-        let keep_i = kept(&id, &seen_i);
-        drop((seen_t, seen_i));
-        lap("reach: walk");
+        let (keep_t, keep_i) = if let Some(roots) = roots {
+            // Each forward reference's definitions (by tag key, in order), found
+            // while the roots are (the keys worked out in parallel). (Each key's
+            // definitions with whether they have been reached yet: a key's list
+            // is walked once, however many forward references name it.)
+            let (defs, found) = turbonop_par::join(
+                || {
+                    let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {
+                        Some((false, class, key)) => Some((class, key)),
+                        _ => None,
+                    });
+                    let mut defs: Definitions<'_> = turbonop_hash::Map::default();
+                    for (g, k) in keys.into_iter().enumerate() {
+                        if let Some(k) = k {
+                            defs.entry(k)
+                                .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
+                                .1
+                                .push(crate::n32(g));
+                        }
+                    }
+                    defs
+                },
+                || roots(&maps),
+            );
+            lap("reach: definitions");
+            // Everything the roots reach, by whichever thread is free (the result
+            // is the same in any order).
+            let seen_t: Vec<AtomicBool> = (0..ty.len()).map(|_| AtomicBool::new(false)).collect();
+            let seen_i: Vec<AtomicBool> = (0..id.len()).map(|_| AtomicBool::new(false)).collect();
+            let claim = |(is_id, g): (bool, u32)| {
+                let seen = if is_id { &seen_i } else { &seen_t };
+                seen.get(g as usize)
+                    .is_some_and(|b| !b.swap(true, Ordering::Relaxed))
+            };
+            // (Each part's roots claimed at once: those claimed first start the
+            // walk; the rest are duplicates, of which there are millions.)
+            let roots: Vec<(bool, u32)> = turbonop_par::map(&found, 1, |(types, ids)| {
+                types
+                    .iter()
+                    .filter(|&&t| t >= 0x1000)
+                    .map(|&t| (false, t - 0x1000))
+                    .chain(
+                        ids.iter()
+                            .filter(|&&t| t >= 0x1000)
+                            .map(|&t| (true, t - 0x1000)),
+                    )
+                    .filter(|&x| claim(x))
+                    .collect::<Vec<_>>()
+            })
+            .concat();
+            drop(found);
+            let parallel = ty.len() + id.len() >= 4096;
+            turbonop_par::traverse(roots, parallel, Vec::new, |(is_id, g), more, refs| {
+                let list = if is_id { &id } else { &ty };
+                let p = &list[g as usize].0;
+                let r = record(p);
+                let kind = u16::from_le_bytes([r[2], r[3]]);
+                // (Source lines are written apart, below.)
+                if matches!(kind, 0x1606 | 0x1607) {
+                    return;
+                }
+                refs.clear();
+                let _ = type_refs::refs(kind, &r[4..], refs);
+                for f in refs.iter() {
+                    let o = 4 + f.offset as usize;
+                    let ti = u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
+                    if let Some(x) = target(p.0 as usize, ti, f.id)
+                        && claim(x)
+                    {
+                        more.push(x);
+                    }
+                }
+                if !is_id
+                    && let Some((true, class, key)) = tag_key(r)
+                    && let Some((walked, list)) = defs.get(&(class, key))
+                    && !walked.swap(true, Ordering::Relaxed)
+                {
+                    for &d in list {
+                        if claim((false, d)) {
+                            more.push((false, d));
+                        }
+                    }
+                }
+            });
+            drop(defs);
+            // Kept: what was reached, but source lines (written apart).
+            let keep_t = kept(&ty, &|g| seen_t[g].load(Ordering::Relaxed));
+            let keep_i = kept(&id, &|g| seen_i[g].load(Ordering::Relaxed));
+            drop((seen_t, seen_i));
+            lap("reach: walk");
+            (keep_t, keep_i)
+        } else {
+            (kept(&ty, &|_| true), kept(&id, &|_| true))
+        };
         // Source lines of kept UDTs, one each (the first source's).
         let mut lined = vec![false; ty.len()];
         let mut src_lines: Vec<(u32, Vec<u8>, u32, u32)> = Vec::new();

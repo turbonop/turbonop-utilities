@@ -298,8 +298,9 @@ pub struct TypeWork {
     types: Vec<Types>,
     prepared: merge::Prepared<'static, 'static>,
     warnings: Vec<String>,
-    /// The last link's PDB (the incremental layout's), if it was read.
-    last: Option<&'static [u8]>,
+    /// The last link's PDB (the incremental layout's), if this link updates
+    /// it in place (its types a known source).
+    last: Option<turbonop_mmap::Mmap>,
     /// By file: whether its module stream is copied from the last PDB.
     copied: Vec<bool>,
 }
@@ -331,30 +332,36 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork
     // 2. The type sources: objects' records (a /Yu object's after its
     // precompiled header's), and type servers, each read once.
     let mut sources: Vec<SourceOrPrehashed<'static>> = Vec::new();
-    let mut last: Option<&'static [u8]> = None;
-    // (Read, not mapped: this link writes the same file.)
+    let mut last: Option<turbonop_mmap::Mmap> = None;
+    // (Mapped, and given up before this link updates it in place. Its
+    // records' hashes as the last link's merge kept them, if they are this
+    // PDB's: a known source, its records neither read nor written again.
+    // Else no last PDB: this link writes one afresh.)
     if let Some(path) = last_pdb
-        && let Ok(data) = std::fs::read(path)
+        && let Ok(map) = turbonop_mmap::Mmap::open(path)
     {
-        let data: &'static [u8] = Box::leak(data.into_boxed_slice());
-        last = Some(data);
-        if let Ok(src) = server_source(path, data) {
-            // (Its records' hashes, as the last link's merge kept them, if
-            // they are this PDB's: not hashed again.)
-            let guid = turbonop_pdb::Pdb::parse(data).map(|p| p.info().guid()).ok();
-            let kept = guid
-                .and_then(|g| crate::incremental::load_hashes(&path.with_extension("hashes"), g));
-            match kept {
-                Some([t, i]) => match merge::Prehashed::from_hashes(src, t, i) {
-                    Some(p) => sources.push(SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))),
-                    None => {
-                        if let Ok(src) = server_source(path, data) {
-                            sources.push(SourceOrPrehashed::Source(src));
-                        }
-                    }
+        let key = turbonop_pdb::Pdb::parse(&map)
+            .map(|p| crate::incremental::PdbKey {
+                guid: p.info().guid(),
+                age: p.info().age(),
+            })
+            .ok();
+        // (Its modules' globals must be its too: copied modules take theirs.)
+        let kept = key
+            .filter(|&k| crate::incremental::globals_are(&path.with_extension("globals"), k))
+            .and_then(|k| crate::incremental::load_hashes(&path.with_extension("hashes"), k));
+        if let Some([t, i]) = kept
+            && let Some(p) = merge::Prehashed::from_hashes(
+                Source::Known {
+                    types: crate::n32(t.len()),
+                    ids: crate::n32(i.len()),
                 },
-                None => sources.push(SourceOrPrehashed::Source(src)),
-            }
+                t,
+                i,
+            )
+        {
+            sources.push(SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)));
+            last = Some(map);
         }
         lap("the last link's types");
     }
@@ -538,13 +545,26 @@ fn module_key(name: &str) -> (Vec<u8>, Vec<u8>) {
 /// (for the next incremental link's merge; empty but in the incremental
 /// layout).
 pub struct BuiltPdb {
-    pub written: turbonop_pdb_write::Written,
+    pub written: PdbOut,
     pub warnings: Vec<String>,
     /// The type and id records' hashes (the incremental layout's).
     pub hashes: [Vec<u128>; 2],
     /// Each module's globals, by its key (name, NUL, object name): the
     /// incremental layout's, for a relink that copies the module.
-    pub module_globals: Vec<(Vec<u8>, Vec<u8>)>,
+    pub module_globals: Vec<crate::incremental::ModuleGlobals>,
+    /// The last PDB, if this one is it updated, and how many type and id
+    /// records it had (for the side files: appended to).
+    pub last: Option<(crate::incremental::PdbKey, [u32; 2])>,
+    /// The last link's modules' globals (see [`BuiltPdb::module_globals`]).
+    pub kept_globals: Option<crate::incremental::KeptGlobals>,
+}
+
+/// A PDB's bytes: a whole file, or an in-place update of the last one.
+pub enum PdbOut {
+    /// A whole file.
+    Whole(Box<turbonop_pdb_write::Written>),
+    /// The last link's PDB's update (an incremental relink's).
+    Updated(turbonop_pdb_write::Updated),
 }
 
 /// A module's key in the kept globals (see [`BuiltPdb::module_globals`]).
@@ -590,7 +610,9 @@ pub fn build(
         copied,
     } = work;
     // (The last PDB's modules, by key, for those copied.)
-    let last_parsed = last_pdb.and_then(|d| turbonop_pdb::Pdb::parse(d).ok());
+    let last_parsed = last_pdb
+        .as_deref()
+        .and_then(|d| turbonop_pdb::Pdb::parse(d).ok());
     let last_modules: turbonop_hash::Map<(Vec<u8>, Vec<u8>), usize> = last_parsed
         .as_ref()
         .and_then(|p| p.dbi().ok())
@@ -666,21 +688,6 @@ pub fn build(
     // found on every core once the sources' maps exist.
     let incremental = r.config.turbonop.incremental;
     let roots = |maps: &[IndexMap]| -> Vec<(Vec<u32>, Vec<u32>)> {
-        // (In the incremental layout, nothing is pruned: every record is
-        // kept, so that each keeps its index from one link to the next.)
-        if incremental {
-            return turbonop_par::map(maps, 1, |m| {
-                if m.is_id.is_empty() {
-                    (m.types.clone(), m.ids.clone())
-                } else {
-                    let (mut t, mut i) = (Vec::new(), Vec::new());
-                    for (&g, &id) in m.types.iter().zip(&m.is_id) {
-                        if id { i.push(g) } else { t.push(g) }
-                    }
-                    (t, i)
-                }
-            });
-        }
         let none = IndexMap::default();
         turbonop_par::map_balanced(&files, 1, |&f| {
             let mut t = Vec::new();
@@ -741,7 +748,13 @@ pub fn build(
             (t, i)
         })
     };
-    let mut merged = prepared.finish(roots);
+    // (In the incremental layout, nothing is pruned: every record is kept,
+    // so that each keeps its index from one link to the next.)
+    let mut merged = if incremental {
+        prepared.finish_all()
+    } else {
+        prepared.finish(roots)
+    };
     lap("merge");
     // (Each record's hash, for the next incremental link's merge.)
     let record_hashes = if incremental {
@@ -763,8 +776,7 @@ pub fn build(
     // (In the incremental layout, the last PDB's strings first, at their
     // offsets: `/names` append-only, so that what holds an offset into it
     // keeps it.)
-    if let Some(data) = last_pdb
-        && let Ok(pdb) = turbonop_pdb::Pdb::parse(data)
+    if let Some(pdb) = &last_parsed
         && let Ok(old) = pdb.names()
     {
         let mut strings: Vec<(u32, &[u8])> = old.iter().collect();
@@ -821,11 +833,38 @@ pub fn build(
             }
         })
         .collect();
+    // (Appended to the last PDB's: the records it has aren't in `merged`,
+    // but read from it, one by one, when wanted.)
+    let merged_known = merged.known;
+    let [known_types, known_ids] = merged_known;
+    let last_msf = last_pdb
+        .as_deref()
+        .filter(|_| known_types > 0 || known_ids > 0)
+        .and_then(|d| turbonop_pdb::Msf::parse(d).ok());
+    let last_stream = |n: u32| {
+        last_msf
+            .as_ref()
+            .and_then(|m| turbonop_pdb::tpi::LazyTypeStream::new(m, n).ok())
+    };
+    let (last_tpi, last_ipi) = (last_stream(2), last_stream(4));
     let func_type = |id: u32| -> u32 {
-        id.checked_sub(0x1000)
-            .and_then(|i| func_types.get(i as usize))
-            .copied()
-            .unwrap_or(0)
+        let Some(i) = id.checked_sub(0x1000) else {
+            return 0;
+        };
+        match i.checked_sub(known_ids) {
+            Some(i) => func_types.get(i as usize).copied().unwrap_or(0),
+            None => last_ipi
+                .as_ref()
+                .and_then(|s| {
+                    s.with_record(turbonop_codeview::types::TypeIndex(id), |r| {
+                        (matches!(r.kind, 0x1601 | 0x1602) && r.data.len() >= 8).then(|| {
+                            u32::from_le_bytes([r.data[4], r.data[5], r.data[6], r.data[7]])
+                        })
+                    })
+                })
+                .flatten()
+                .unwrap_or(0),
+        }
     };
     let none = IndexMap::default();
     let map_of = |f: usize| -> &IndexMap {
@@ -843,6 +882,9 @@ pub fn build(
         /// Copied from the last PDB: its checksums' and file statics'
         /// names are `/names`' offsets already.
         copied: bool,
+        /// Copied: the last PDB's stream, and its symbols' and C13
+        /// subsections' sizes (the stream kept as it is).
+        old: Option<(u32, u32, u32)>,
     }
     let built: Vec<Option<Built>> = turbonop_par::map_balanced(&files, 1, |&f| {
         let m = module_of[f]?;
@@ -868,12 +910,16 @@ pub fn build(
                     _ => stream.add_subsection(kind, data),
                 }
             }
+            let h = om.header;
             return Some(Built {
                 stream,
                 strings: Vec::new(),
                 checksums,
                 frames: Vec::new(),
                 copied: true,
+                old: om
+                    .stream()
+                    .map(|s| (s, h.sym_byte_size.get(), h.c13_byte_size.get())),
             });
         }
         let d = debug[f].as_ref()?;
@@ -919,6 +965,7 @@ pub fn build(
             checksums,
             frames,
             copied: false,
+            old: None,
         })
     });
 
@@ -926,14 +973,17 @@ pub fn build(
     // 4. File checksums' names into /names (in order), and each module's
     // source files.
     let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = Vec::new();
-    let mut module_globals: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    // (The last link's modules' globals, if they are its PDB's.)
-    let last_globals: turbonop_hash::Map<Vec<u8>, Vec<u8>> = last_parsed
-        .as_ref()
-        .map(|p| p.info().guid())
-        .and_then(|g| crate::incremental::load_globals(&pdb_path.with_extension("globals"), g))
-        .unwrap_or_default();
+    let mut module_globals: Vec<crate::incremental::ModuleGlobals> = Vec::new();
+    // (The last link's PDB, and its modules' globals, if they are its.)
+    let last_key = last_parsed.as_ref().map(|p| crate::incremental::PdbKey {
+        guid: p.info().guid(),
+        age: p.info().age(),
+    });
+    let last_globals = last_key
+        .and_then(|k| crate::incremental::load_globals(&pdb_path.with_extension("globals"), k));
     let mut new_fpo = Vec::new();
+    // (By module with a stream: the last PDB's stream, if kept.)
+    let mut kept: Vec<Option<u32>> = Vec::new();
     let mut globals: Vec<Vec<u8>> = Vec::new();
     let mut unknown = Vec::new();
     for (f, b) in built.into_iter().enumerate() {
@@ -1025,19 +1075,26 @@ pub fn build(
         }
         // (A copied module's globals, as the last link kept them, its
         // module's number now; and each module's kept, for the next.)
+        let mut unchanged = false;
         if b.copied {
             let key = globals_key(&info.name, &info.obj);
-            b.stream.globals = match last_globals.get(&key) {
-                Some(g) => {
-                    let mut g = g.clone();
-                    set_module(&mut g, m);
-                    g
-                }
-                None => std::mem::take(&mut b.stream.globals),
-            };
+            if let Some(g) = last_globals.as_ref().and_then(|l| l.get(&key)) {
+                let mut g = g.to_vec();
+                set_module(&mut g, m);
+                b.stream.globals = g;
+                unchanged = true;
+            }
         }
         if incremental {
-            module_globals.push((globals_key(&info.name, &info.obj), b.stream.globals.clone()));
+            module_globals.push(crate::incremental::ModuleGlobals {
+                key: globals_key(&info.name, &info.obj),
+                records: if unchanged {
+                    Vec::new()
+                } else {
+                    b.stream.globals.clone()
+                },
+                unchanged,
+            });
         }
         if !b.stream.globals.is_empty() {
             globals.push(std::mem::take(&mut b.stream.globals));
@@ -1046,8 +1103,18 @@ pub fn build(
             modules.push((info, None));
             continue;
         }
+        // (A copied module's stream kept as the last PDB has it: its
+        // sizes, its stream's number among those kept.)
+        if let Some((old, sym, c13)) = b.old {
+            info.sym_bytes = sym;
+            info.c13_bytes = c13;
+            kept.push(Some(old));
+            modules.push((info, Some(Vec::new())));
+            continue;
+        }
         info.sym_bytes = b.stream.sym_bytes();
         info.c13_bytes = b.stream.c13_bytes();
+        kept.push(None);
         modules.push((info, Some(b.stream.finish())));
     }
     for k in unknown {
@@ -1065,10 +1132,25 @@ pub fn build(
         let ti = u32::from_le_bytes([g[4], g[5], g[6], g[7]]);
         let name = &g[8..];
         let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
-        let Some(&o) = ti
-            .checked_sub(0x1000)
-            .and_then(|i| merged.types.offsets.get(i as usize))
-        else {
+        let Some(i) = ti.checked_sub(0x1000) else {
+            return true;
+        };
+        // (A known type: the last PDB's record, whole.)
+        let Some(i) = i.checked_sub(known_types) else {
+            let whole = last_tpi.as_ref().and_then(|s| {
+                s.with_record(turbonop_codeview::types::TypeIndex(ti), |r| {
+                    let mut w = Vec::with_capacity(4 + r.data.len());
+                    w.extend_from_slice(&crate::n16(2 + r.data.len()).to_le_bytes());
+                    w.extend_from_slice(&r.kind.to_le_bytes());
+                    w.extend_from_slice(r.data);
+                    w
+                })
+            });
+            return whole.is_none_or(|w| {
+                turbonop_pdb_write::streams::tag_name(&w).is_none_or(|n| n != name)
+            });
+        };
+        let Some(&o) = merged.types.offsets.get(i as usize) else {
             return true;
         };
         // (The type's record only: its length first.)
@@ -1528,7 +1610,24 @@ pub fn build(
         new_fpo,
     };
     lap("publics, headers");
-    let written = turbonop_pdb_write::write(input, 4096).map_err(|e| e.0)?;
+    let written = match &last_pdb {
+        Some(old) => PdbOut::Updated(turbonop_pdb_write::update(old, input, &kept)?),
+        None => PdbOut::Whole(Box::new(
+            turbonop_pdb_write::write(input, 4096).map_err(|e| e.0)?,
+        )),
+    };
+    let last = match &written {
+        PdbOut::Updated(_) => last_key.map(|k| (k, merged_known)),
+        PdbOut::Whole(_) => None,
+    };
+    // (The kept globals given up here, at once with the image's writing,
+    // unless the side file is to be written whole, with them.)
+    let globals_path = pdb_path.with_extension("globals");
+    let kept_globals = last_globals.filter(|k| {
+        !crate::incremental::globals_append_fits(&globals_path, &module_globals, Some(k))
+    });
+    drop(last_parsed);
+    drop(last_pdb);
     lap("streams and MSF");
 
     Ok(BuiltPdb {
@@ -1536,6 +1635,8 @@ pub fn build(
         warnings,
         hashes: record_hashes,
         module_globals,
+        last,
+        kept_globals,
     })
 }
 

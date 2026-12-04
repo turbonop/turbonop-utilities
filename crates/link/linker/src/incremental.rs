@@ -1049,6 +1049,29 @@ impl KnownTable {
 
     fn find(part: &[u8], n: usize, hash: u128) -> Option<u32> {
         let (mut lo, mut hi) = (0, n);
+        // (The hashes are spread evenly: each probe placed by where the
+        // hash falls between the ends' — a few, then halving, should they
+        // not close in.)
+        let top = |h: u128| (h >> 64) as u64;
+        for _ in 0..6 {
+            if hi - lo < 16 {
+                break;
+            }
+            let (a, b) = (top(entry_at(part, lo).0), top(entry_at(part, hi - 1).0));
+            let t = top(hash);
+            if t < a || t > b || a == b {
+                break;
+            }
+            let span = (hi - 1 - lo) as u128;
+            let guess =
+                lo + usize::try_from(span * u128::from(t - a) / u128::from(b - a)).unwrap_or(0);
+            let (h, v) = entry_at(part, guess);
+            match h.cmp(&hash) {
+                std::cmp::Ordering::Less => lo = guess + 1,
+                std::cmp::Ordering::Greater => hi = guess,
+                std::cmp::Ordering::Equal => return Some(v),
+            }
+        }
         while lo < hi {
             let mid = usize::midpoint(lo, hi);
             let (h, v) = entry_at(part, mid);
@@ -1895,6 +1918,38 @@ mod tests {
         save_gsi(&path, key(2), &g).unwrap();
         assert_eq!(load_gsi(&path, key(2)), Some(g));
         assert_eq!(load_gsi(&path, key(1)), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A large table finds every record it has (its lookups placed by
+    /// where a hash falls) and none it hasn't.
+    #[test]
+    fn a_large_known_table_finds_its_records() {
+        use turbonop_pdb_write::merge::KnownIndices;
+        let dir = side_dir("bighashes");
+        let path = dir.join("p.hashes");
+        let key = PdbKey {
+            guid: [8; 16],
+            age: 1,
+        };
+        let h = |i: u64| stable_id(&[&i.to_le_bytes()]);
+        let types: Vec<u128> = (0..150_000).map(h).collect();
+        let ids: Vec<u128> = (150_000..200_000).map(h).collect();
+        save_hashes(&path, key, &[types.clone(), ids.clone()], None).unwrap();
+        let t = KnownTable::open(&path, key).unwrap();
+        for (i, &x) in types.iter().enumerate() {
+            assert_eq!(t.index_of(x), Some(0x1000 + crate::n32(i)));
+        }
+        for (i, &x) in ids.iter().enumerate() {
+            assert_eq!(t.index_of(x), Some(0x1000 + crate::n32(i)));
+        }
+        for i in 200_000..210_000 {
+            assert_eq!(t.index_of(h(i)), None);
+        }
+        // (Hashes past either end.)
+        assert_eq!(t.index_of(0), None);
+        assert_eq!(t.index_of(u128::MAX), None);
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

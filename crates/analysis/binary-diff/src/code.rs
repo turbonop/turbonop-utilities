@@ -263,8 +263,15 @@ pub(super) fn compare(
         let len = match arch {
             turbonop_core::Arch::X64 => {
                 let (ax, ay) = (u64::from(ra) + o as u64, u64::from(rb) + o as u64);
-                let ix = turbonop_x86::decode(&x[o..], turbonop_x86::Mode::Bits64).ok()?;
-                let iy = turbonop_x86::decode(&y[o..], turbonop_x86::Mode::Bits64).ok()?;
+                // (What doesn't decode, a switch's table after the code,
+                // is where the instructions stop: the fields may explain
+                // the rest.)
+                let (Ok(ix), Ok(iy)) = (
+                    turbonop_x86::decode(&x[o..], turbonop_x86::Mode::Bits64),
+                    turbonop_x86::decode(&y[o..], turbonop_x86::Mode::Bits64),
+                ) else {
+                    return Some(Same::Different(o));
+                };
                 if ix.len() != iy.len() {
                     return Some(Same::Different(o));
                 }

@@ -450,6 +450,9 @@ struct Side<'d> {
     /// and the contribution's ordinal among its: alike in two links of the
     /// same inputs, however laid out.
     labels: Option<Vec<(u16, u32, u32, String)>>,
+    /// Comparing for equivalence: each module's key (see [`module_keys`]),
+    /// for a reference's module (S_PROCREF's, 1-based), by name.
+    modules: Vec<String>,
     /// Comparing for equivalence: the public symbols' names by address (the
     /// least, of names at one address), for what no contribution holds.
     publics_at: turbonop_hash::Map<(u16, u32), String>,
@@ -480,11 +483,13 @@ impl<'d> Side<'d> {
         } else {
             turbonop_hash::Map::default()
         };
+        let modules = if equivalent { modules } else { Vec::new() };
         Ok(Side {
             pdb,
             types,
             ids,
             labels,
+            modules,
             publics_at,
         })
     }
@@ -494,6 +499,18 @@ impl<'d> Side<'d> {
     fn norm(&self, text: String) -> String {
         let Some(labels) = &self.labels else {
             return text;
+        };
+        // (A reference's module by name: the modules' order is the link's.)
+        let text = match text.rfind(" module=") {
+            Some(i)
+                if let Some(m) = text[i + 8..]
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|m| self.modules.get(m.checked_sub(1)?)) =>
+            {
+                format!("{} module=[{m}]", &text[..i])
+            }
+            _ => text,
         };
         // (A thread-local's offset is in the TLS template, laid out apart
         // in each link: the images' code says where each is.)
@@ -738,7 +755,13 @@ fn records(
         );
     }
     for (_, d) in diffs {
-        p.add(d);
+        // (Comparing for equivalence, a note: link.exe names one module's
+        // copy or another's, from one link to the next.)
+        if o.equivalent && d.contains("LF_UDT_MOD_SRC_LINE") {
+            p.note(d);
+        } else {
+            p.add(d);
+        }
     }
     p
 }
@@ -768,7 +791,16 @@ fn modules(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("modules", "Modules", o.rows);
     let (ka, kb) = (module_keys(&a.pdb), module_keys(&b.pdb));
     p.note(format!("{} | {} modules", ka.len(), kb.len()));
-    sequence_diff(&mut p, "module", &ka, &kb);
+    // (Comparing for equivalence, the modules' order is the link's: each
+    // is compared with its namesake.)
+    if o.equivalent {
+        multiset_diff(&mut p, "module", &ka, &kb);
+        if ka != kb && p.differences == 0 {
+            p.note("modules: the same, in another order");
+        }
+    } else {
+        sequence_diff(&mut p, "module", &ka, &kb);
+    }
     if let (Ok(da), Ok(db)) = (a.pdb.dbi(), b.pdb.dbi()) {
         p.field(
             "machine",

@@ -763,8 +763,15 @@ fn imports(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         let (da, db) = (read(a, delay), read(b, delay));
         let what = if delay { "delay-load " } else { "" };
         let order = |d: &[Dll]| d.iter().map(|x| x.0.clone()).collect::<Vec<_>>().join(", ");
+        // (Comparing for equivalence, a note: the order is the link's
+        // layout, and a DLL only one has is said below.)
         if order(&da) != order(&db) {
-            p.add(format!("{what}DLLs: {} | {}", order(&da), order(&db)));
+            let line = format!("{what}DLLs: {} | {}", order(&da), order(&db));
+            if o.equivalent {
+                p.note(line);
+            } else {
+                p.add(line);
+            }
         }
         for x in &da {
             let Some(y) = db.iter().find(|y| y.0.eq_ignore_ascii_case(&x.0)) else {
@@ -1885,8 +1892,12 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                 // the whole. Neither: from the later place, past what one
                 // or the other explained.)
                 Some(Same::Different(i)) => {
-                    let rest = u32::try_from(i).ok().map(|k| {
-                        compare_copies(a, ra + k, &x[i..], b, rb + k, &y[i..])
+                    // (From a little before, as wide as a field: where
+                    // the instructions stop may be inside a table's
+                    // entry, its start decoded as an instruction.)
+                    let from = i.saturating_sub(7);
+                    let rest = u32::try_from(from).ok().map(|k| {
+                        compare_copies(a, ra + k, &x[from..], b, rb + k, &y[from..])
                     });
                     match rest {
                         Some(Same::Different(_)) | None => {

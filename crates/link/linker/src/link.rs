@@ -72,6 +72,10 @@ fn function_order(
 }
 
 /// Links.
+/// Whether a relink copies its unchanged modules' streams (and globals)
+/// from the last PDB (see `crate::pdb::types`).
+const COPY_MODULES: bool = true;
+
 pub fn link(mut config: Config) -> Outcome {
     let mut out = Outcome::default();
     if let Some(def) = config.def.clone() {
@@ -231,20 +235,43 @@ pub fn link(mut config: Config) -> Outcome {
     let mut incremental_ids: Option<Vec<crate::incremental::Id>> = None;
     // The PDB's types begun at once, while the image is laid out (they
     // need only the inputs); then the image and the PDB, at once.
+    // (The incremental layout's last PDB, if there is one; with the last
+    // link's state, a relink: its types begun once it is pinned, knowing
+    // which modules are copied, and so which objects take no part.)
+    let last_pdb = resolved
+        .config
+        .turbonop
+        .incremental
+        .then_some(pdb_path.as_path())
+        .filter(|p| p.is_file());
+    let relink = last_pdb.is_some() && path.with_extension("ilk").is_file();
+    let resolved_ref = &resolved;
     let (layout, (bytes, problems), pdb) = std::thread::scope(|scope| {
-        let types = debug.then(|| scope.spawn(|| crate::pdb::types(&resolved)));
+        let mut types = (debug && !relink)
+            .then(|| scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &[])));
         let mut layout = layout::layout(&resolved, &roots, export_table, resources, &order);
         if debug {
             layout.set_codeview_name(crate::pdb::image_pdb_name(&resolved, &pdb_path));
         }
         // (The incremental layout: pinned to the last link's, if it can be.)
         if resolved.config.turbonop.incremental {
-            let (ids, message) =
+            let prepared =
                 crate::incremental::prepare(&resolved, &mut layout, &path.with_extension("ilk"));
-            if let Some(m) = message {
-                crate::tell(&m);
+            if let Some(m) = &prepared.message {
+                crate::tell(m);
             }
-            incremental_ids = Some(ids);
+            if debug && relink {
+                // (The modules the same as the last link's copied, their
+                // objects left out of the merge.)
+                let copied = if COPY_MODULES {
+                    prepared.unchanged
+                } else {
+                    Vec::new()
+                };
+                types =
+                    Some(scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &copied)));
+            }
+            incremental_ids = Some(prepared.ids);
         }
         lap("layout", &mut out);
         let sites = Image::new(&resolved, &layout).base_relocation_sites();
@@ -284,7 +311,12 @@ pub fn link(mut config: Config) -> Outcome {
     }
     if let Some(pdb) = pdb {
         match pdb {
-            Ok((mut written, warnings)) => {
+            Ok(crate::pdb::BuiltPdb {
+                mut written,
+                warnings,
+                hashes: record_hashes,
+                module_globals,
+            }) => {
                 for w in warnings {
                     out.diagnostics.push(LinkError {
                         code: 4099,
@@ -328,6 +360,25 @@ pub fn link(mut config: Config) -> Outcome {
                         warning: false,
                         source: None,
                     });
+                }
+                // (Its records' hashes, and its modules' globals, for the
+                // next incremental link.)
+                if resolved.config.turbonop.incremental {
+                    let saved = crate::incremental::save_hashes(
+                        &pdb_path.with_extension("hashes"),
+                        written.guid,
+                        &record_hashes,
+                    )
+                    .and_then(|()| {
+                        crate::incremental::save_globals(
+                            &pdb_path.with_extension("globals"),
+                            written.guid,
+                            &module_globals,
+                        )
+                    });
+                    if let Err(e) = saved {
+                        crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
+                    }
                 }
                 lap("PDB written", &mut out);
             }

@@ -40,6 +40,12 @@ pub enum Source<'a> {
         /// Its `/names` (what its `LF_UDT_MOD_SRC_LINE` records name).
         names: Option<turbonop_pdb::StringTable<'a>>,
     },
+    /// A PDB whose records are written already (an incremental link's last
+    /// one, appended to): how many types and ids, known by their hashes
+    /// alone ([`Prehashed::from_hashes`]). Numbered first, its records
+    /// keep their indices; none of them is emitted (see
+    /// [`Merged::known`]).
+    Known { types: u32, ids: u32 },
 }
 
 /// A PDB's type or id records, whole: slices, or packed (the PDB's file
@@ -144,6 +150,12 @@ pub struct Merged {
     /// `LF_UDT_MOD_SRC_LINE`: the UDT, its file's name, its line, and the
     /// source.
     pub src_lines: Vec<(u32, Vec<u8>, u32, u32)>,
+    /// Each kept type's and id's hash, in order (the TPI's, the IPI's): a
+    /// next merge's [`Prehashed::from_hashes`] for this one's PDB.
+    pub hashes: [Vec<u128>; 2],
+    /// How many of the types and ids (first) a [`Source::Known`] has: not
+    /// in `types` and `ids`, which hold the records after them.
+    pub known: [u32; 2],
 }
 
 /// A 128-bit hash, two lanes of folded multiplies.
@@ -295,6 +307,7 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
             }
             Ok((out, HashedTable::default()))
         }
+        Source::Known { .. } => Err("a known PDB's records come with their hashes".to_owned()),
         Source::Pdb { types, ids, .. } => {
             let mut t = HashedTable::with_capacity(types.len());
             for r in types.iter() {
@@ -319,6 +332,10 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
 }
 
 const SHARDS: usize = 256;
+
+/// What a [`Source::Known`]'s record reads as: a record of no kind, with
+/// no references (it is written already, and never emitted).
+const KNOWN_RECORD: &[u8] = &[2, 0, 0, 0];
 
 /// A hasher for keys that are hashes already: their high 64 bits.
 #[derive(Default)]
@@ -369,8 +386,19 @@ type Bins = Vec<Bin>;
 /// A source's records hashed and binned (or why they can't be).
 fn hash_and_bin(src: &Source<'_>) -> (Result<HashedSource, String>, Bins) {
     let mut h = hash_source(src);
+    let bins = match &mut h {
+        Ok(hashed) => bin(hashed),
+        Err(_) => vec![Bin::default(); SHARDS],
+    };
+    (h, bins)
+}
+
+/// A source's records' hashes, binned by shard (the table's hashes moved
+/// into the bins: only the flags stay).
+fn bin(h: &mut HashedSource) -> Bins {
     let mut bins: Bins = vec![Bin::default(); SHARDS];
-    if let Ok((a, b)) = &mut h {
+    {
+        let (a, b) = h;
         for (t, list) in [(0u32, &mut *a), (1u32, &mut *b)] {
             for (i, (&hash, &f)) in list.hashes.iter().zip(&list.flags).enumerate() {
                 if f & DROPPED == 0 {
@@ -384,7 +412,7 @@ fn hash_and_bin(src: &Source<'_>) -> (Result<HashedSource, String>, Bins) {
             list.hashes = Vec::new();
         }
     }
-    (h, bins)
+    bins
 }
 
 /// A source with its records hashed already: for a source that takes part
@@ -405,6 +433,43 @@ impl<'a> Prehashed<'a> {
             hashed,
             bins,
         }
+    }
+
+    /// A PDB `source`, its records' hashes known (`types`, `ids`: a
+    /// [`Merged::hashes`] of the merge that wrote it), not hashed again.
+    /// `None` if their counts aren't its records'.
+    pub fn from_hashes(
+        source: Source<'a>,
+        types: Vec<u128>,
+        ids: Vec<u128>,
+    ) -> Option<Prehashed<'a>> {
+        let (t, d) = match &source {
+            Source::Pdb {
+                types: t, ids: d, ..
+            } => (t.len(), d.len()),
+            Source::Known { types: t, ids: d } => (*t as usize, *d as usize),
+            Source::Object(_) => return None,
+        };
+        if t != types.len() || d != ids.len() {
+            return None;
+        }
+        let (n, m) = (types.len(), ids.len());
+        let mut hashed: HashedSource = (
+            HashedTable {
+                hashes: types,
+                flags: vec![0; n],
+            },
+            HashedTable {
+                hashes: ids,
+                flags: vec![ID; m],
+            },
+        );
+        let bins = bin(&mut hashed);
+        Some(Prehashed {
+            source,
+            hashed: Ok(hashed),
+            bins,
+        })
     }
 
     /// The source.
@@ -447,6 +512,8 @@ fn bin_entry(e: u32) -> (u8, u32) {
 /// source's entries start among those.
 struct Shard {
     winners: Vec<Place>,
+    /// Each winner's hash.
+    hashes: Vec<u128>,
     slots: Vec<u32>,
     starts: Vec<usize>,
 }
@@ -475,6 +542,8 @@ pub struct Prepared<'s, 'a> {
     ty: Vec<Winner>,
     id: Vec<Winner>,
     maps: Vec<IndexMap>,
+    /// Each winner's hash (types', ids').
+    hashes: [Vec<u128>; 2],
 }
 
 /// The sources a [`Prepared`] merge has: lent it, or its own.
@@ -503,12 +572,13 @@ impl<'a> Held<'_, 'a> {
 /// The merge's first part ([`Prepared`]), of sources it is lent.
 pub fn prepare<'s, 'a>(sources: &'s [Source<'a>]) -> Prepared<'s, 'a> {
     let refs: Vec<&Source<'a>> = sources.iter().collect();
-    let (ty, id, maps) = number(&refs, &vec![None; sources.len()]);
+    let (ty, id, maps, hashes) = number(&refs, &vec![None; sources.len()]);
     Prepared {
         sources: Held::Lent(sources),
         ty,
         id,
         maps,
+        hashes,
     }
 }
 
@@ -524,12 +594,13 @@ pub fn prepare_inputs<'a>(inputs: Vec<SourceOrPrehashed<'a>>) -> Prepared<'a, 'a
     let refs: Vec<&Source<'_>> = inputs.iter().map(SourceOrPrehashed::source).collect();
     let pre: Vec<Option<&Prehashed<'_>>> =
         inputs.iter().map(SourceOrPrehashed::prehashed).collect();
-    let (ty, id, maps) = number(&refs, &pre);
+    let (ty, id, maps, hashes) = number(&refs, &pre);
     Prepared {
         sources: Held::Own(inputs),
         ty,
         id,
         maps,
+        hashes,
     }
 }
 
@@ -538,7 +609,7 @@ pub fn prepare_inputs<'a>(inputs: Vec<SourceOrPrehashed<'a>>) -> Prepared<'a, 'a
 fn number(
     sources: &[&Source<'_>],
     pre: &[Option<&Prehashed<'_>>],
-) -> (Vec<Winner>, Vec<Winner>, Vec<IndexMap>) {
+) -> (Vec<Winner>, Vec<Winner>, Vec<IndexMap>, [Vec<u128>; 2]) {
     let timing = crate::timing();
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -582,6 +653,7 @@ fn number(
         let n: usize = binned.iter().map(|b| b[k].entries.len()).sum();
         let mut map = HashMap::with_capacity_and_hasher(n, Default::default());
         let mut winners: Vec<Place> = Vec::new();
+        let mut hashes: Vec<u128> = Vec::new();
         let mut slots: Vec<u32> = Vec::with_capacity(n);
         let mut starts: Vec<usize> = Vec::with_capacity(binned.len());
         for (s, bins) in binned.iter().enumerate() {
@@ -591,6 +663,7 @@ fn number(
                 let (t, i) = bin_entry(e);
                 let slot = *map.entry(hash).or_insert_with(|| {
                     winners.push((u32::try_from(s).expect("few sources"), t, i));
+                    hashes.push(hash);
                     u32::try_from(winners.len() - 1).expect("small")
                 });
                 slots.push(slot);
@@ -598,6 +671,7 @@ fn number(
         }
         Shard {
             winners,
+            hashes,
             slots,
             starts,
         }
@@ -708,9 +782,15 @@ fn number(
     drop(binned);
     drop(hashed);
     drop(fresh);
-    drop(shards);
     lap("maps");
-    (ty, id, maps)
+    // (Each winner's hash, in order: a merge's record hashes, for the next.)
+    let hashes = [&ty, &id].map(|list| {
+        turbonop_par::map(list, 1 << 14, |&(_, k, slot)| {
+            shards[k as usize].hashes[slot as usize]
+        })
+    });
+    drop(shards);
+    (ty, id, maps, hashes)
 }
 
 impl Prepared<'_, '_> {
@@ -733,6 +813,7 @@ impl Prepared<'_, '_> {
             ty,
             id,
             maps,
+            hashes,
         } = self;
         let sources = held.get();
         let timing = crate::timing();
@@ -751,6 +832,9 @@ impl Prepared<'_, '_> {
         let record = |&(s, t, i): &Place| -> &[u8] {
             match &sources[s as usize] {
                 Source::Object(r) => r[i as usize],
+                // (Written already: no references to follow, and never
+                // emitted.)
+                Source::Known { .. } => KNOWN_RECORD,
                 Source::Pdb { types, ids, .. } => if t == 0 { types } else { ids }
                     .get(i as usize)
                     .expect("a winner's record"),
@@ -897,6 +981,7 @@ impl Prepared<'_, '_> {
                     Source::Pdb { ids, .. } => {
                         src.checked_sub(0x1000).and_then(|i| ids.get(i as usize))
                     }
+                    Source::Known { .. } => None,
                 };
                 match string {
                     Some(x) if x.len() > 8 && u16::from_le_bytes([x[2], x[3]]) == 0x1605 => {
@@ -978,8 +1063,10 @@ impl Prepared<'_, '_> {
             .collect();
         lap("reach");
         // 7. The kept records, rewritten, in parallel.
+        // (Not what a known source has: it is written already.)
+        let known = |s: u32| matches!(sources[s as usize], Source::Known { .. });
         let emit = |list: &[(Place, u32, u32)]| -> Stream {
-            let places: Vec<Place> = list.iter().map(|x| x.0).collect();
+            let places: Vec<Place> = list.iter().map(|x| x.0).filter(|p| !known(p.0)).collect();
             let sizes: Vec<u32> = places
                 .iter()
                 .map(|p| u32::try_from(record(p).len().next_multiple_of(4)).expect("small"))
@@ -1039,7 +1126,7 @@ impl Prepared<'_, '_> {
                                 ]);
                                 let id = match &sources[p.0 as usize] {
                                     Source::Object(_) => false,
-                                    Source::Pdb { .. } => f.id,
+                                    Source::Pdb { .. } | Source::Known { .. } => f.id,
                                 };
                                 dst[o..o + 4].copy_from_slice(&map.map(ti, id).to_le_bytes());
                             }
@@ -1057,13 +1144,29 @@ impl Prepared<'_, '_> {
                 sources: places.iter().map(|p| p.0).collect(),
             }
         };
+        let known_count =
+            |list: &[(Place, u32, u32)]| crate::n32(list.iter().filter(|x| known(x.0.0)).count());
+        let known_counts = [known_count(&ty), known_count(&id)];
         let (types, ids) = turbonop_par::join(|| emit(&ty), || emit(&id));
         lap("emit");
+        let [ty_hashes, id_hashes] = hashes;
+        let kept_hashes = |h: Vec<u128>, keep: &[bool]| -> Vec<u128> {
+            h.into_iter()
+                .zip(keep)
+                .filter(|(_, k)| **k)
+                .map(|(h, _)| h)
+                .collect()
+        };
         Merged {
             types,
             ids,
             maps,
             src_lines,
+            hashes: [
+                kept_hashes(ty_hashes, &keep_t),
+                kept_hashes(id_hashes, &keep_i),
+            ],
+            known: known_counts,
         }
     }
 }

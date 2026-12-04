@@ -17,6 +17,43 @@ leave this list when they ship.
   - edits to libraries (turbonop-lib's and lib.exe's members);
   - COMDAT copies: an equivalence rule for the same code kept from
     another object (link.exe's incremental-mode full links do it);
+  - the in-place PDB (branch incremental-pdb; docs: "What stands in the
+    way"): append-only type/id numbering done (the last PDB the merge's
+    first source; source lines left out; S_FILESTATIC remapped). Next:
+    1. done: the merge keeps each kept record's ghash (number(): a hash beside
+       each winner; finish(): filtered by keep) in `Merged`; the linker
+       saves them in the state; a relink builds the last PDB's source as
+       `Prehashed` from them (not hashed again);
+    2. done and on (equivalent in 672 fuzzed steps): a relink's merge
+       sources only the last PDB and the changed objects, and unchanged
+       modules' streams are copied from the last PDB (`/names` append-only
+       is done and on). What's missing: a copied module's globals. Its
+       stream doesn't hold its typedefs, constants and data (they're only
+       in the globals), so each module's globals buffer must be kept beside
+       the PDB (`<pdb>.globals`, with its GUID, like `<pdb>.hashes`), and,
+       copied, its S_PROCREF/S_LPROCREF/S_DATAREF module index set to the
+       new one: done. Small win left: gather type records only for the
+       objects not copied (0.9 s on clang).
+    3. the MSF updated in place. In parts:
+       a. the merge in append mode: the last PDB a source of hashes only
+          (from `<pdb>.hashes`; no record bytes read), numbered first as
+          now; only the other sources' winners emitted (the new records,
+          after the last PDB's counts); the last PDB not read at all;
+       b. the TPI/IPI streams: their headers rewritten (end index, record
+          bytes), the new records appended into the streams' last blocks
+          and new ones; their hash streams appended (each record's
+          `type_hash`, an index offset each 8 KB);
+       c. turbonop-pdb-write's MSF in an update mode: open the last file,
+          read its directory and free block map; streams the same as before
+          (a copied module's, when its bytes are) kept in their blocks;
+          every other stream (DBI, GSI, publics, symbol records, /names,
+          info, changed modules) written into free blocks; then the
+          directory into free blocks, and the superblock last, the other
+          free block map named (so an interrupted update leaves the last
+          PDB whole);
+       d. the GUID kept and the age incremented, as link.exe does;
+       e. the fuzzer: the same checks, and a link killed mid-update leaving
+          a PDB the next link reads or replaces.
   - the incremental layout (branch incremental-layout,
     `/TURBONOP:incremental`): done as a full link (sections apart, slack,
     stubs), equivalent under the fuzzer; next, a regression test for

@@ -27,6 +27,14 @@ pub enum Omissions {
     ///   descriptors' modules (whose library's `__NULL_IMPORT_DESCRIPTOR`
     ///   is the terminator, and so which module is which of a library's).
     LinkExe,
+    /// turbonop-link's, in its incremental layout: type and id records
+    /// nothing refers to kept (so that each keeps its index from one link
+    /// to the next), and the strings they name in `/names`, only in the
+    /// incremental PDB; its source lines (`LF_UDT_MOD_SRC_LINE`) left out
+    /// for now, and so the strings only they name. (A reference to such a
+    /// record instead of the right one is still a difference: in the
+    /// symbols or records that hold it.)
+    TurbonopLink,
 }
 
 impl Omissions {
@@ -34,6 +42,7 @@ impl Omissions {
         match s {
             "none" => Some(Omissions::None),
             "link.exe" | "link" => Some(Omissions::LinkExe),
+            "turbonop-link" => Some(Omissions::TurbonopLink),
             _ => None,
         }
     }
@@ -41,8 +50,16 @@ impl Omissions {
     /// Whether `line`, one of part `key`'s, is a difference this allows
     /// (see [`Context`]).
     fn allows(self, key: &str, line: &str, c: &Context) -> bool {
-        if self == Omissions::None {
-            return false;
+        match self {
+            Omissions::None => return false,
+            Omissions::TurbonopLink => {
+                return (matches!(key, "types" | "ids") && line.starts_with("only in b: "))
+                    // (`/names` strings matter through what refers to them,
+                    // compared by name: checksums, file statics. Source
+                    // lines, which name some, are left out for now.)
+                    || (key == "names" && line.starts_with("string only in "));
+            }
+            Omissions::LinkExe => {}
         }
         let (kept, reordered) = (&c.functions, c.reordered);
         // (A kept DLL's: anything of its modules, descriptor, terminator,

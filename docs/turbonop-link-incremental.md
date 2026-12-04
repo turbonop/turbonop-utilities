@@ -489,6 +489,45 @@ PDB. Next, by size:
    - **The GUID** is a hash of the whole file; the age is always 1. A
      relink keeps the GUID and increments the age, as link.exe does.
 
+   Done, as a first step: the incremental layout prunes nothing, and its
+   merge takes the last link's PDB as its first source, so each record
+   keeps its index and what's new is appended (the fuzzer checks the last
+   PDB's records are the new one's first, every relink). Source lines
+   (`LF_UDT_MOD_SRC_LINE`) are left out for now: appended after the ids
+   each link, they would take the next link's new ids' places. On clang it
+   is slower, as expected: the last PDB read (0.76 s) and hashed again
+   with every object (the hash 0.98 to 1.68 s; the write and PDB 2.4 to
+   4.2 s). The next step makes it fast: the hash-to-index table kept in
+   the state, so that only the changed objects' records are hashed and
+   looked up, nothing else read.
+
+   The hashes are now kept (`<pdb>.hashes`, with the PDB's GUID, and
+   `Prehashed::from_hashes`, tested to merge as hashed again): clang's
+   hash is back to 0.98 s. But reading the last PDB and its hashes takes
+   1.1 s, and the PDB, unpruned, is larger to write: a relink's write and
+   PDB is 4.8 s, against a full link's 2.4. The saving comes with the next
+   stage: a relink's merge sources only the last PDB and the changed
+   objects, and the unchanged modules' streams are copied, so neither the
+   unchanged objects' records nor the last PDB's need be read beyond what
+   is kept.
+
+   Copying unchanged modules is done too: a relink's merge sources only
+   the last PDB and the changed objects; an unchanged module's stream is
+   copied (its symbols run through again, its C13 subsections as they
+   are), and its globals restored from `<pdb>.globals` (its references'
+   module renumbered). An unchanged module: its object's contents the same
+   (a hash in the state), its contributions in place, the relink pinned,
+   and as many sections as the last link (an absolute symbol's section is
+   the one after the last). Equivalent in 672 fuzzed steps. On clang, a
+   relink with nothing changed copies all 4,141 modules, but its PDB still
+   takes 5.2 s, all of it the whole PDB read and written again: the last
+   PDB read (1.0 s), the objects' type records gathered (0.9 s, needlessly
+   for the copied ones), its 7.4 million records numbered (0.65 s) and
+   emitted again (1.0 s), the 1.2 GB file written (2.0 s). That is what
+   updating the MSF in place removes: the last PDB's types never read or
+   merged, only the new records numbered (against a hash-to-index table
+   from the kept hashes) and appended.
+
    In stages, each under the fuzzer: (a) stable numbering and no pruning
    in the incremental layout (a full link), with the tester allowing
    unreferenced types; (b) the numbering's tables in the state, a relink

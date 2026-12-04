@@ -19,7 +19,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK003";
+const MAGIC: &[u8; 8] = b"TNILK004";
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +110,11 @@ pub struct State {
     /// Each object's types (its `.debug$T`'s contents), by the object's
     /// name: a hash, sorted by name's (what an in-place PDB could keep).
     pub types: Vec<(Id, Id)>,
+    /// Each object's contents (its sections' bytes and relocations, and
+    /// which of them the link kept), by the object's name: a hash, sorted
+    /// by name's (an object the same as the last link's, its contributions
+    /// in place, has the same module stream).
+    pub objects: Vec<(Id, Id)>,
 }
 
 /// A contribution's identity (see the module's description): a stable
@@ -287,6 +292,7 @@ pub fn state(r: &Resolved, l: &Layout, ids: &[Id]) -> State {
         stubs,
         stub_room,
         types: object_types(r),
+        objects: object_contents(r),
     }
 }
 
@@ -304,6 +310,47 @@ fn object_types(r: &Resolved) -> Vec<(Id, Id)> {
             .map(|s| s.data)
             .collect();
         Some((stable_id(&[file.name.as_bytes()]), stable_id(&types)))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    v.sort_unstable();
+    v
+}
+
+/// Each object's contents' hash (see [`State::objects`]), by its name's,
+/// sorted.
+pub fn object_contents(r: &Resolved) -> Vec<(Id, Id)> {
+    let mut v: Vec<(Id, Id)> = turbonop_par::map(&r.files, 4, |file| {
+        let FileKind::Object { object, kept, .. } = &file.kind else {
+            return None;
+        };
+        // (Each section's name, characteristics, size and relocations, then
+        // its bytes, as they are: not copied.)
+        let kept: Vec<u8> = kept.iter().map(|&k| u8::from(k)).collect();
+        let heads: Vec<Vec<u8>> = object
+            .sections
+            .iter()
+            .map(|sec| {
+                let mut head = Vec::with_capacity(sec.name.len() + 8 + 10 * sec.relocations.len());
+                head.extend_from_slice(sec.name);
+                head.extend_from_slice(&sec.characteristics.to_le_bytes());
+                head.extend_from_slice(&sec.size.to_le_bytes());
+                for rel in sec.relocations {
+                    head.extend_from_slice(&rel.virtual_address.get().to_le_bytes());
+                    head.extend_from_slice(&rel.symbol_table_index.get().to_le_bytes());
+                    head.extend_from_slice(&rel.kind.get().to_le_bytes());
+                }
+                head
+            })
+            .collect();
+        let mut parts: Vec<&[u8]> = Vec::with_capacity(2 * heads.len() + 1);
+        parts.push(&kept);
+        for (head, sec) in heads.iter().zip(&object.sections) {
+            parts.push(head);
+            parts.push(sec.data);
+        }
+        Some((stable_id(&[file.name.as_bytes()]), stable_id(&parts)))
     })
     .into_iter()
     .flatten()
@@ -343,6 +390,9 @@ pub struct Plan {
     /// Why it couldn't be pinned (a full link), if it can't: each kind of
     /// reason once (its first instance).
     pub fall_back: Vec<String>,
+    /// By file: whether every one of its contributions is where it was,
+    /// the same size.
+    pub in_place: Vec<bool>,
 }
 
 /// What a relink of `l` (`ids`: see [`identities`]) pinned to `last` would
@@ -441,6 +491,14 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         }
     });
     let mut matched = 0u32;
+    p.in_place = vec![true; r.files.len()];
+    for (c, o) in outcomes.iter().enumerate() {
+        if let ChunkKind::Input(f, _) = l.chunks[c].kind
+            && !matches!(o, Outcome::Same | Outcome::None | Outcome::Matched)
+        {
+            p.in_place[f as usize] = false;
+        }
+    }
     for (c, o) in outcomes.into_iter().enumerate() {
         match o {
             Outcome::None => {}
@@ -545,7 +603,17 @@ fn pins(
 /// identities (for the state it leaves: see [`state`]), and, if the last
 /// link left its state, what a relink pinned to it does: if it can,
 /// pinned (see [`Layout::pin`]). Says what it did.
-pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> (Vec<Id>, Option<String>) {
+/// What [`prepare`] found: the chunks' identities; what it says; and, by
+/// file, whether its module is the same as the last link's (the object's
+/// contents the same, its contributions where they were, the relink
+/// pinned): its stream can be copied.
+pub struct Prepared {
+    pub ids: Vec<Id>,
+    pub message: Option<String>,
+    pub unchanged: Vec<bool>,
+}
+
+pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> Prepared {
     // (/TIME+'s breakdown.)
     let mut lap = std::time::Instant::now();
     let mut note = |what: &str| {
@@ -560,7 +628,11 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> (Vec<Id>, Option<Str
     let ids = identities(r, l);
     note("identities");
     let Some(last) = load(ilk) else {
-        return (ids, None);
+        return Prepared {
+            unchanged: vec![false; r.files.len()],
+            ids,
+            message: None,
+        };
     };
     note("state read");
     let found = last.places.find(&ids);
@@ -586,6 +658,33 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> (Vec<Id>, Option<Str
         false
     };
     let (types_same, types_changed, types_new) = types_compared(r, &last);
+    // The modules the same as the last link's.
+    let mut unchanged = vec![false; r.files.len()];
+    // (Only with as many sections as the last link had: an absolute
+    // symbol's section, in debug information, is the one after the last.)
+    let sections =
+        |names: &mut dyn Iterator<Item = &[u8]>| names.filter(|n| *n != b".reloc").count();
+    let same_sections = sections(&mut l.sections.iter().map(|s| &s.name[..]))
+        == sections(&mut last.sections.iter().map(|s| &s.name[..]));
+    if pinned && same_sections {
+        let now = object_contents(r);
+        for (f, file) in r.files.iter().enumerate() {
+            // (Not an import library's own pieces: the linker writes their
+            // modules' symbols itself.)
+            if !p.in_place.get(f).copied().unwrap_or(false) || file.idata.is_some() {
+                continue;
+            }
+            let name = stable_id(&[file.name.as_bytes()]);
+            let (Ok(a), Ok(b)) = (
+                now.binary_search_by_key(&name, |o| o.0),
+                last.objects.binary_search_by_key(&name, |o| o.0),
+            ) else {
+                continue;
+            };
+            unchanged[f] = now[a].1 == last.objects[b].1;
+        }
+    }
+    let copied = unchanged.iter().filter(|&&u| u).count();
     let message = format!(
         "turbonop-link: incremental: {} the same, {} in their room, {} overflowed, {} added, {} removed{}
 turbonop-link: incremental types: {types_same} objects the same, {types_changed} changed, {types_new} new",
@@ -595,12 +694,106 @@ turbonop-link: incremental types: {types_same} objects the same, {types_changed}
         p.added,
         p.removed,
         if pinned {
-            "; pinned".to_owned()
+            format!("; pinned, {copied} modules the same")
         } else {
             format!("; a relink would link in full: {}", p.fall_back.join(" & "))
         }
     );
-    (ids, Some(message))
+    Prepared {
+        ids,
+        message: Some(message),
+        unchanged,
+    }
+}
+
+/// The record hashes file's first bytes (and its format's version).
+const HASHES_MAGIC: &[u8; 8] = b"TNHSH001";
+
+/// Writes the hashes of the PDB (whose GUID is `guid`)'s type and id
+/// records (`hashes`: [`turbonop_pdb_write::merge::Merged::hashes`]) to
+/// `path`, for the next link's merge.
+pub fn save_hashes(path: &Path, guid: [u8; 16], hashes: &[Vec<u128>; 2]) -> std::io::Result<()> {
+    let mut out = Vec::with_capacity(40 + 16 * (hashes[0].len() + hashes[1].len()));
+    out.extend_from_slice(HASHES_MAGIC);
+    out.extend_from_slice(&guid);
+    for h in hashes {
+        out.extend_from_slice(&crate::n32(h.len()).to_le_bytes());
+    }
+    for h in hashes.iter().flatten() {
+        out.extend_from_slice(&h.to_le_bytes());
+    }
+    std::fs::write(path, out)
+}
+
+/// The hashes at `path` of the PDB whose GUID is `guid`; `None` if they are
+/// another PDB's (or none, or damaged).
+pub fn load_hashes(path: &Path, guid: [u8; 16]) -> Option<[Vec<u128>; 2]> {
+    let data = std::fs::read(path).ok()?;
+    let mut r = Reader {
+        data: data.strip_prefix(HASHES_MAGIC)?,
+    };
+    let (g, rest) = r.data.split_first_chunk::<16>()?;
+    if *g != guid {
+        return None;
+    }
+    r.data = rest;
+    let (n, m) = (r.u32()? as usize, r.u32()? as usize);
+    if r.data.len() != 16 * (n + m) {
+        return None;
+    }
+    let all: Vec<u128> = r
+        .data
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|c| u128::from_le_bytes(*c))
+        .collect();
+    let (t, i) = all.split_at(n);
+    Some([t.to_vec(), i.to_vec()])
+}
+
+/// The kept globals file's first bytes (and its format's version).
+const GLOBALS_MAGIC: &[u8; 8] = b"TNGLB001";
+
+/// Writes each module's globals (`globals`: key and records) of the PDB
+/// whose GUID is `guid` to `path`, for a relink that copies a module.
+pub fn save_globals(
+    path: &Path,
+    guid: [u8; 16],
+    globals: &[(Vec<u8>, Vec<u8>)],
+) -> std::io::Result<()> {
+    let mut out = Vec::new();
+    out.extend_from_slice(GLOBALS_MAGIC);
+    out.extend_from_slice(&guid);
+    out.extend_from_slice(&crate::n32(globals.len()).to_le_bytes());
+    for (key, records) in globals {
+        for part in [key, records] {
+            out.extend_from_slice(&crate::n32(part.len()).to_le_bytes());
+            out.extend_from_slice(part);
+        }
+    }
+    std::fs::write(path, out)
+}
+
+/// The modules' globals at `path`, of the PDB whose GUID is `guid`; `None`
+/// if they are another PDB's (or none, or damaged).
+pub fn load_globals(path: &Path, guid: [u8; 16]) -> Option<Map<Vec<u8>, Vec<u8>>> {
+    let data = std::fs::read(path).ok()?;
+    let mut r = Reader {
+        data: data.strip_prefix(GLOBALS_MAGIC)?,
+    };
+    let (g, rest) = r.data.split_first_chunk::<16>()?;
+    if *g != guid {
+        return None;
+    }
+    r.data = rest;
+    let n = r.u32()?;
+    let mut out = turbonop_hash::map_with_capacity(n as usize);
+    for _ in 0..n {
+        let key = r.bytes()?.to_vec();
+        out.insert(key, r.bytes()?.to_vec());
+    }
+    r.data.is_empty().then_some(out)
 }
 
 /// Writes `s` to `path`.
@@ -643,10 +836,12 @@ pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
         bytes(&mut out, name);
         u32s(&mut out, &[*n]);
     }
-    u32s(&mut out, &[crate::n32(s.types.len())]);
-    for (name, types) in &s.types {
-        out.extend_from_slice(&name.to_le_bytes());
-        out.extend_from_slice(&types.to_le_bytes());
+    for list in [&s.types, &s.objects] {
+        u32s(&mut out, &[crate::n32(list.len())]);
+        for (name, hash) in list {
+            out.extend_from_slice(&name.to_le_bytes());
+            out.extend_from_slice(&hash.to_le_bytes());
+        }
     }
     std::fs::write(path, out)
 }
@@ -694,6 +889,9 @@ pub fn load(path: &Path) -> Option<State> {
     }
     for _ in 0..r.u32()? {
         s.types.push((r.u128()?, r.u128()?));
+    }
+    for _ in 0..r.u32()? {
+        s.objects.push((r.u128()?, r.u128()?));
     }
     r.data.is_empty().then_some(s)
 }

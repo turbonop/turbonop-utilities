@@ -61,6 +61,26 @@ impl ModuleStream {
     /// Adds the symbol records `data` (a `DEBUG_S_SYMBOLS` subsection's),
     /// with `map` renumbering a type (`false`) or id (`true`) index, for
     /// module `module` (0-based).
+    /// Rewrites each S_FILESTATIC's module file name (an offset into the
+    /// object's string table) by `f` (to the PDB's `/names`).
+    pub fn remap_file_statics(&mut self, f: &mut dyn FnMut(u32) -> u32) {
+        let mut at = 0usize;
+        while at + 4 <= self.symbols.len() {
+            let len = usize::from(u16_at(&self.symbols, at));
+            if len < 2 {
+                break;
+            }
+            let kind = u16_at(&self.symbols, at + 2);
+            // S_FILESTATIC: type, the file name's offset, flags, name.
+            if kind == 0x1153 && at + 12 <= self.symbols.len() {
+                let field = &mut self.symbols[at + 8..at + 12];
+                let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
+                field.copy_from_slice(&f(old).to_le_bytes());
+            }
+            at += 2 + len;
+        }
+    }
+
     pub fn add_symbols(
         &mut self,
         data: &[u8],

@@ -64,8 +64,10 @@ is `target\release\turbonop-lib.exe`.
 - **MSBuild.** `/p:LibToolPath=C:\path\to\dir` (the directory holding the
   copy named `lib.exe`), and in the project or a `Directory.Build.props`:
   `<Lib><AdditionalOptions>/TURBONOP:compact %(AdditionalOptions)</AdditionalOptions></Lib>`.
-- **Anything else.** Set `TURBOLIB_OPTIONS=--compact` in the environment
-  the archiver runs in.
+- **Anything else.** Set `_LIB_=/TURBONOP:compact` in the environment the
+  archiver runs in: `lib.exe` reads more options from `_LIB_`, after its
+  command line's, and so does turbonop-lib. (It reads no environment
+  variables of its own.)
 
 The real `lib.exe` warns about `/TURBONOP:` options it doesn't know
 (LNK4044) and ignores them, so flags left in place while the real tool
@@ -74,8 +76,8 @@ is swapped back in cost a warning, not a failure (unless the build uses
 
 ## Options
 
-On the `lib.exe` command line, `/TURBONOP:<option>` (one option each);
-in `TURBOLIB_OPTIONS`, `--<option>` words. Names and values are in any case.
+On the `lib.exe` command line, in a response file, or in `_LIB_`,
+`/TURBONOP:<option>` (one option each). Names and values are in any case.
 
 `compact` is the one to use; the others tune it, or are for testing and
 for the less conservative modes.
@@ -88,18 +90,18 @@ for the less conservative modes.
 | `min-saving=<bytes>` | `4096` | a synthesized member is made only if it saves at least this many bytes of the library, net: what it removes from the members that gave up copies, less everything it adds (its own bytes and headers, the records each giver gains, its index entries), counted so the saving is never overstated. The copies of one that would save less stay where they are. Each synthesized member a link loads is a module of the program's PDB, a stream of at least one 4 KiB block, so a smaller one costs every PDB more than it saves in the library. `0` makes every one, even one that makes the library larger |
 | `max-members=auto[,min=<bytes>][,cap=<p>%]`, `none` | `none` (`auto` under `compact`) | fewer synthesized members, each worth making: `auto` makes only those that save at least 256 KiB each, and no more than half as many as the library has members. `min=` changes the minimum (`64k`, `1m`), `cap=` the cap (`100%`, `none`). A group of copies whose own set of members gets no member folds into the member of a subset of that set (the others keep their copies) or doesn't fold; no link loads, defines, or keeps anything it didn't. On LLVM's Debug build `auto` keeps about two thirds of folding's saving with a thirtieth of the members (the plan's 2.9). `none`: one member for each set of members that share copies |
 | `pch=<path>` | none | an object, or a library of objects, holding PCH objects (`/Yc`) the library's `/Yu` members use but the library doesn't hold; repeatable. See [PCH objects in another library](#pch-objects-in-another-library) |
-| `size-guard=on\|off` | `on` | after folding, if the folded library wouldn't be smaller than the unfolded one, write the unfolded one (`lib.exe`'s library) instead. Nothing is printed (`stats` says so), and it isn't a failure, under `strict` too. `off` writes the folded library whatever its size. COFF and ELF; off by default for Mach-O, and on there under `compact`. The `ar`, `llvm-ar`, and `libtool` personalities take `--size-guard=` too, on the command line or in `TURBOLIB_OPTIONS` |
+| `size-guard=on\|off` | `on` | after folding, if the folded library wouldn't be smaller than the unfolded one, write the unfolded one (`lib.exe`'s library) instead. Nothing is printed (`stats` says so), and it isn't a failure, under `strict` too. `off` writes the folded library whatever its size. COFF and ELF; off by default for Mach-O, and on there under `compact`. The `ar`, `llvm-ar`, and `libtool` personalities take `--size-guard=` too, on the command line |
 | `verify=full\|links\|off` | `full` | after folding, check the written library against the unfolded one (`turbonop-lib verify`'s checks, in the same process); if the check fails, write the unfolded library instead. `full` (also spelled `on`, or `verify` alone) is every check; `links` is lighter and proves less (see [Checking a library](#checking-a-library)); `off` checks nothing |
 | `strict` | off | a fold that fails is an error (`LNK1000`) and nothing is written, instead of the unfolded library: for testing turbonop-lib, not for builds |
 | `stats` | off | print what was folded and shared, and how long each stage took |
 | `diagnose` | off | say what was passed through, and why |
 | `threads=N` | one per core, at most 16, shared with the other turbonop-lib processes running | `N` threads; `1` creates none. The output is the same for every `N` |
-| `sections=<pattern>:<kind>[,...]` | none | what sections of your own hold, so that the members holding them fold (see [Sections of your own](#sections-of-your-own)): `data` or `initializers`, for each name or `start*` pattern (`.myinit$*:initializers,.mytable:data`). Section names keep their case. Given again, adds to the list; `sections=none` empties it. Every personality takes it (`--sections=` for `ar`, `llvm-ar`, `libtool`, and in `TURBOLIB_OPTIONS`), and `turbonop-lib verify --sections=` checks with it |
+| `sections=<pattern>:<kind>[,...]` | none | what sections of your own hold, so that the members holding them fold (see [Sections of your own](#sections-of-your-own)): `data` or `initializers`, for each name or `start*` pattern (`.myinit$*:initializers,.mytable:data`). Section names keep their case. Given again, adds to the list; `sections=none` empties it. Every personality takes it (`--sections=` for `ar`, `llvm-ar`, `libtool`), and `turbonop-lib verify --sections=` checks with it |
 | `pull`, `locals`, `pick`, `report=odr`, `extract-whole` | | less conservative modes and reports: see turbonop-lib.md. `pull=relaxed` lets a link stop loading a member it loaded only for a folded name, for little more saving than the default `pull=preserve` now (on LLVM's Debug build, 0.2% more of `compact`'s saving) |
 
 **Tuning `compact`.** An option that is named wins over what `compact`
-implies, before or after it, and whether each is on the command line or
-in `TURBOLIB_OPTIONS`: `compact` only fills in what no option names. So
+implies, before or after it, wherever each is given: `compact` only
+fills in what no option names. So
 `/TURBONOP:compact /TURBONOP:precomp=none` folds without shared types,
 and `/TURBONOP:compact /TURBONOP:fold=none` turns compaction off (nothing
 folds, and `compact` implies no shared types either; a named `precomp`
@@ -107,12 +109,12 @@ still shares them); `/TURBONOP:compact /TURBONOP:max-members=none`
 makes a synthesized member for each set of members that saves at least
 `min-saving`, as before the budget, and
 `/TURBONOP:max-members=auto,min=64k` keeps more of the saving with more
-members. The budget and shared types are independent of each other. That lets a build set `TURBOLIB_OPTIONS=--compact`
-everywhere and turn it off for one library with `/TURBONOP:fold=none`,
-or set `TURBOLIB_OPTIONS=--fold=none` to turn every library's
-`/TURBONOP:compact` off for a build. Between options that are named, the command
-line's win over `TURBOLIB_OPTIONS`'s (which is read first), and the last
-one given wins.
+members. The budget and shared types are independent of each other.
+That lets a build pass `/TURBONOP:compact` to every library and turn it
+off for one with `/TURBONOP:fold=none`, or set
+`_LIB_=/TURBONOP:fold=none` to turn every library's `/TURBONOP:compact`
+off for a build. Between options that are named, the last one given
+wins, and `_LIB_`'s come after the command line's.
 
 **Compaction is deterministic.** With `/Brepro`, `compact`'s library
 depends only on the input bytes, the member names the command line gives
@@ -174,16 +176,16 @@ members keep everything. `pch=<path>` gives turbonop-lib those PCH objects:
 
 - **The path** is the rest of the option, as given: colons, commas, and
   `=` are part of it. Quote it if it has spaces, as the command line or
-  the response file quotes any argument: `"/TURBONOP:pch=C:\My PCHs\all.lib"`,
-  or in `TURBOLIB_OPTIONS`, `--pch="C:\My PCHs\all.lib"`. A relative path
+  the response file quotes any argument: `"/TURBONOP:pch=C:\My PCHs\all.lib"`.
+  A relative path
   is from the archiver's current directory. A file that can't be read is
   a warning, and folding goes on without it (under `strict`, an error).
 - **The self-check** reads every member whose types changed through the
   PCH objects, those given included (see
   [Checking a library](#checking-a-library)).
 - **ELF and Mach-O** (`ar`, `llvm-ar`, `ranlib`, `libtool`): `--pch=<path>`
-  is accepted, on the command line, in a response file, and in
-  `TURBOLIB_OPTIONS`, and does nothing: it is CodeView's, as `precomp` is.
+  is accepted, on the command line and in a response file, and does
+  nothing: it is CodeView's, as `precomp` is.
 
 **Buck2 must see the PCH library as an input of the archive action.**
 Buck2 tracks the artifacts that appear in an action's command line, and
@@ -192,7 +194,7 @@ execution) and part of the action's cache key. So the PCH library (or
 object) has to be an artifact in the archiver's own arguments, on the
 command line or in the response file Buck2 writes from them, as the
 `/TURBONOP:pch=` argument: not found through a directory the action
-searches, and not in `TURBOLIB_OPTIONS`, which Buck2 neither tracks nor
+searches, and not in `_LIB_`, which Buck2 neither tracks nor
 passes to remote execution. Otherwise the action may run without the
 file (turbonop-lib then warns and leaves those users as they are) or be
 served from the cache after the PCH library changed. How the archiver's
@@ -297,7 +299,7 @@ if anything failed.
 
 What each mode proves, of the folded library against the unfolded one
 (the self-check runs in the `lib` and `llvm-lib` personalities; the
-others accept the option in `TURBOLIB_OPTIONS` and have no self-check):
+others accept the option and have no self-check):
 
 | | `full` (default) | `links` | `off` |
 |---|---|---|---|
@@ -339,7 +341,7 @@ Experimental (see [Formats](#in-one-paragraph)). Named `ar`, `llvm-ar`,
 `ranlib`, `llvm-ranlib`, `libtool`, or `llvm-libtool-darwin` (or run as
 `turbonop-lib ar ...`, `turbonop-lib libtool ...`), turbonop-lib takes that tool's
 command line. turbonop-lib's options are `--<option>` words there (and
-`-j N`), or `TURBOLIB_OPTIONS`; their names and meanings are COFF's (the
+`-j N`), anywhere before a `--`; their names and meanings are COFF's (the
 gaps are listed in TODO.md's turbonop-lib section).
 
 **Without options nothing is folded**, in every personality and for every

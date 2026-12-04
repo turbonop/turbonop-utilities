@@ -37,7 +37,7 @@ options, turbonop-lib's output is byte for byte what `lib.exe`, `llvm-lib`,
 personality and for every format. Compaction is always opt-in; there is
 no plan to make folding the default. One option turns it on, in its
 complete, recommended mode: `compact` (`/TURBONOP:compact`, or
-`--compact` in `TURBOLIB_OPTIONS` and on the `ar`, `ranlib`, and
+`/TURBONOP:compact` in `_LIB_`, and `--compact` on the `ar`, `ranlib`, and
 `libtool` command lines; see [Settings](#settings-compact-and-the-defaults)).
 The defaults test holds this (`apps/turbonop-lib/src/defaults.rs`, against
 archives the real tools made of our own objects, for all three formats;
@@ -582,7 +582,7 @@ now, in the second.
 
 `turbonop_fold::coff::rewrite` folds a library's members as "Rewriting a
 library" describes, and the `lib` personality runs it with
-`/TURBONOP:fold=identical` (or `TURBOLIB_OPTIONS=--fold=identical`).
+`/TURBONOP:fold=identical` (or `_LIB_=/TURBONOP:fold=identical`).
 Every step is parallel and decided in member order, so the output doesn't
 depend on the thread count.
 
@@ -618,7 +618,7 @@ What doesn't fold, and why (`--diagnose` will say it per unit;
   4 copies held back).
 
 **On the corpus** (`build-z7`, with the build's own archiver commands,
-`relib.py` and `TURBOLIB_OPTIONS=--fold=identical`), 188 of the 245
+`relib.py` and `_LIB_=/TURBONOP:fold=identical`), 188 of the 245
 libraries change (the rest have nothing to fold), from 13.21 GiB to 11.38
 GiB (13.9%), in 59 s. The analyzer projects 2.7 GiB for
 `identical, pull=preserve`; the difference is still to account for.
@@ -649,7 +649,7 @@ type and id records (lld-link's keep them all; not explained yet).
 `tools/turbonop-lib/proof` builds LLVM, clang, and lld (Debug, `/Z7`, PCH,
 X86 and AArch64, tests on, link.exe `/INCREMENTAL`) with `lib.exe`
 (`base`), with turbonop-lib installed as `lib.exe` and
-`TURBOLIB_OPTIONS=--fold=identical` (`fold`), and with
+`_LIB_=/TURBONOP:fold=identical` (`fold`), and with
 `/TURBONOP:fold=identical /TURBONOP:precomp=library` in
 `CMAKE_STATIC_LINKER_FLAGS` (`fold-types`); the self-check on (the
 default) in both. The turbonop-lib builds reuse the baseline's objects
@@ -729,7 +729,7 @@ suites, from scratch, is on a 32-thread machine (`proof/run.ps1`; below).
 **On the 32-thread machine** (Threadripper 1950X, 128 GB, quiet; MSVC
 14.52; the same LLVM commit; every build from scratch, `proof/run.ps1`;
 turbonop-lib `8f6cb7fe`, main `3012a65e` with #111's `--min-saving` 4096):
-`base` lib.exe; `fold` `TURBOLIB_OPTIONS=--fold=identical`; `fold-types`
+`base` lib.exe; `fold` `_LIB_=/TURBONOP:fold=identical`; `fold-types`
 `/TURBONOP:fold=identical /TURBONOP:precomp=library`. Every program linked
 in all three builds (no LNK1140), and neither turbonop-lib build printed a
 turbonop-lib warning or fell back.
@@ -764,7 +764,7 @@ in the build directory's path in the generated `clang-driver.cpp`'s frame.
 
 **The final run** (2026-11-29, the same machine): turbonop-lib `3079a7f6`
 (#126, on #125's member budget), `build-fold` and `build-fold-types` built
-afresh, `build-base` as above. `fold`: `TURBOLIB_OPTIONS=--fold=identical`
+afresh, `build-base` as above. `fold`: `_LIB_=/TURBONOP:fold=identical`
 (every other option at its default); `fold-types`:
 `CMAKE_STATIC_LINKER_FLAGS=/machine:x64 /TURBONOP:compact`. Both record
 their archiver and options in `proof-mode.json`. No turbonop-lib warning or
@@ -1080,7 +1080,7 @@ library is `lib.exe`'s). An unfolded library too large to lay out (past
 4 GiB) can't be written at all, so the folded one is, whatever the guard.
 `size-guard=off` writes the folded library whatever its size. ELF archives
 have the same guard (the `ar`, `llvm-ar`, and `ranlib` personalities,
-`--size-guard=` on the command line or in `TURBOLIB_OPTIONS`). For Mach-O
+`--size-guard=` on the command line or in `_LIB_`). For Mach-O
 the code is the same, but it is off by default
 (`settings::MACHO_SIZE_GUARD`; `size-guard=on` turns it on): the default
 `--debug-types=complete` makes folded archives about 5% larger on purpose.
@@ -1423,7 +1423,7 @@ them synthesized, against lib.exe's 651; llvm-objdump 783 and 77, against
 ## Phase 3 results
 
 `--precomp=library` (`/TURBONOP:precomp=library`, or in
-`TURBOLIB_OPTIONS`) writes one precompiled-types member for each machine
+`_LIB_`) writes one precompiled-types member for each machine
 whose members share records (`turbonop_fold::coff::rewrite::precomp`), with or
 without `--fold`. As [Shared types](#shared-types-phase-3) says, with
 these choices and findings:
@@ -1808,7 +1808,7 @@ archive whose members are searched) names those PCH objects
   colons, commas, `=`), in every spelling: `/TURBONOP:pch=C:\...`,
   `--pch=` in the `ar`, `llvm-ar`, `ranlib`, and `libtool` personalities
   (taken and ignored: CodeView's, as `precomp` is) and in
-  `TURBOLIB_OPTIONS` (whose words may now be double-quoted, for spaces),
+  the options (a value may be quoted, for spaces),
   and in response files with their own quoting. Relative paths are from
   the current directory. A file that can't be read is a warning (an
   error under `strict`). For Buck2, the PCH library has to be an artifact
@@ -1829,7 +1829,7 @@ the same in every order and repeat of the files, and files of no use
 changing nothing. `verify`'s `types_tests.rs`: users of outside and
 in-library PCH objects read the same; without the files, unchecked; a
 changed shared record fails. The app's tests: the option's spellings
-(`/TURBONOP:`, a response file, `TURBOLIB_OPTIONS`, a relative path, a
+(`/TURBONOP:`, a response file, `_LIB_`, a relative path, a
 path with a colon, a comma, and spaces, `llvm-lib`), a file that can't be
 read, and every `ar` and `ranlib` personality and `libtool` taking it.
 
@@ -1916,7 +1916,7 @@ translation unit's copy kept) and the same counts as `compact`'s. With
 
 `--fold=select-any` with `--pick`, `--locals=copy` and `merge`, and
 `--report odr` (`/TURBONOP:fold=select-any`, `pick=largest`,
-`locals=copy`, `report=odr`, or in `TURBOLIB_OPTIONS`), in
+`locals=copy`, `report=odr`, or in `_LIB_`), in
 `turbonop_fold::coff::rewrite` and `rewrite::locals`; what each folds, refuses,
 and gives up is in [Conservativeness](#conservativeness). The defaults
 are unchanged (`identical`, `locals=keep`; and the `lib` personality's
@@ -2175,7 +2175,7 @@ them.
 `--<name>[=<value>]` for `compact`, `fold`, `pick`, `pull`, `locals`,
 `precomp`, `debug-types`, `report`, `threads`, `diagnose`, `stats`, and
 `size-guard`, and `-j N` or `-jN`, taken out before the tool's own
-parsing; `TURBOLIB_OPTIONS` adds more. With folding asked for, the
+parsing; `_LIB_` adds more. With folding asked for, the
 archive's members go to `turbonop_fold::elf` (or `::macho`, for Mach-O
 members, as in 7.3), the folded members are written in their places and
 the synthesized ones after them, and as for COFF (2.8, and Verification)
@@ -3460,7 +3460,7 @@ Mach-O is archived plainly: as `llvm-ar`, `llvm-ranlib`, and
 `llvm-libtool-darwin` archive it, byte for byte. How it is chosen: by
 neither the personality nor the members' format. `fold` is `none` unless
 an option (`--fold=identical` on the command line, or in
-`TURBOLIB_OPTIONS`) asks for folding, in every personality (`lib`,
+`_LIB_`) asks for folding, in every personality (`lib`,
 `llvm-lib`, `ar`, `llvm-ar`, `ranlib`, `llvm-ranlib`, `libtool`) and for
 every member format, as for COFF and ELF: the defaults are the tools
 turbonop-lib replaces, permanently. An explicit `--fold=identical` (or
@@ -4393,7 +4393,7 @@ most objects, almost nothing folds. `--sections=<pattern>:<kind>[,...]`
   case and all, as the linkers compare names; a long name (`/123`) by the
   name it stands for. Only names turbonop-lib has no rule for (its rules win:
   `units::known`), and of several declarations that match, the last.
-  Every declaration adds to the list (from `TURBOLIB_OPTIONS` and the
+  Every declaration adds to the list (from `_LIB_` and the
   command line alike); `sections=none` empties it. The default is none,
   and `compact` declares none: without options the output is `lib.exe`'s.
 - **`data`**: contents the linker only concatenates. Outside a COMDAT, it
@@ -4565,16 +4565,16 @@ library's format, with the safe defaults of everything else
 
 The other options tune it. **An option that is named wins over what
 `compact` implies**, whatever their order, and whether each is on the
-command line or in `TURBOLIB_OPTIONS`: `compact` fills in only what no
+command line or in `_LIB_`: `compact` fills in only what no
 option names. So `compact precomp=none` folds without shared types,
 `compact max-members=none` makes one synthesized member for each set of
 members (as before the budget), and
 `compact fold=none` turns compaction off (nothing folds, and `compact`
 implies no `precomp` or `size-guard` either; a named `precomp` still
 applies). Between named options the settings precedence is as before:
-`TURBOLIB_OPTIONS` is read first and the command line after it, the last
+the command line is read first and `_LIB_` after it, the last
 one given winning, so the command line wins. A build can set
-`TURBOLIB_OPTIONS=--compact` and turn one library off with
+`_LIB_=/TURBONOP:compact` and turn one library off with
 `/TURBONOP:fold=none`, or set `--fold=none` in the environment to keep a
 command line's `compact` from folding anything.
 
@@ -5104,7 +5104,7 @@ Within a personality, the format of the output follows the inputs (or
   `--sections` ([sections of your own](#sections-of-your-own---sections)), and
   `-j`. A personality accepts
   them in its own spelling (`/TURBONOP:<option>` for `lib`) or from the
-  `TURBOLIB_OPTIONS` environment variable, so a build system that can't
+  `_LIB_` environment variable (as `lib.exe` reads it), so a build system that can't
   add arguments can still set them.
 - `turbonop-lib compact in.lib -o out.lib [options]`: rewrites an existing
   library.
@@ -6195,7 +6195,7 @@ keeps its heaps, the 32 MiB mimalloc commits before `main`).
 - **Turning compaction on** is one flag in every build system:
   `/TURBONOP:compact` in the archiver's flags (Buck2's `archiver_flags`,
   CMake's `CMAKE_STATIC_LINKER_FLAGS`, MSBuild's `<Lib><AdditionalOptions>`),
-  or `TURBOLIB_OPTIONS=--compact` (see the guide).
+  or `_LIB_=/TURBONOP:compact` (see the guide).
 
 ## Risks
 

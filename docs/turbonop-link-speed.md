@@ -254,7 +254,8 @@ its caches. It ends after a while without links.
 4. Then whatever the traces show: resolve and layout incremental, and the
    PDB's unchanged module streams reused.
 
-**Where it is (steps 1–3, opt-in with `TURBOLINK_SERVER=1`).**
+**Where it was (steps 1–3; removed with the rename to turbonop-link, as
+turbonop-link reads no environment variables of its own).**
 - The client finds the server through `%LOCALAPPDATA%\turbonop-link\server`
   (port, token, process). It talks TCP on 127.0.0.1 and checks the token.
   Without a server it starts one and links in its own process.

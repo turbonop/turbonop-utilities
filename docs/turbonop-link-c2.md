@@ -66,7 +66,7 @@ symbol resolution (`resolve::resolve_with`, through its `Ltcg` trait)
 drives. There is one resolve, as link.exe has one pass:
 
 1. **Find the back end, when a `/GL` object first loads.** It uses
-   `TURBOLINK_C2` if that is set. Otherwise it takes `c2.dll` from the
+   `/TURBONOP:c2=<path>` if it is given. Otherwise it takes `c2.dll` from the
    first `PATH` directory that also has `link.exe` or `cl.exe` (a
    developer prompt's `bin\Hostx64\x64`). A link with no `/GL` object
    never loads it.

@@ -319,5 +319,5 @@ whose tester can't catch a wrong image only says that nothing crashed.
   move statistics.
 - **Hot patching and Edit and Continue:** out of scope, but don't make the
   layout incompatible with them.
-- **The warm server's code:** it stays opt-in until the incremental link
-  works, then goes.
+- **The warm server's code** was removed with the rename to turbonop-link
+  (it was reached only through an environment variable).

@@ -41,6 +41,22 @@ as the rest of this repository is.
   than lld on ELF; the same is the aim on PE, with the PDB (where
   `link.exe` spends most of a large link's time) the largest part.
 
+## Its own options
+
+turbonop-link takes link.exe's command line, and reads the environment
+variables link.exe reads (`LINK`, `_LINK_`, `LIB`, `PATH`), and no others.
+Its own options are `/TURBONOP:<setting>` (in any case):
+
+| Setting | Means |
+|---|---|
+| `c2=<path>` | the LTCG back end (`c2.dll`), in place of the one beside the `link.exe` or `cl.exe` found on `PATH` |
+| `threads=<n>` | how many threads (default: every processor; 1 links on one) |
+| `in-process` | link in this process, with no worker process (for debugging; on the command line, or in `LINK` or `_LINK_`) |
+| `ltcg-keep=<path>` | write the LTCG back end's object there, as linked (for study) |
+| `ltcg-keep-raw=<path>` | the same, as the back end gave it, before its sections are put in link.exe's order |
+
+`/TIME+` prints the phases in more detail, the PDB's too.
+
 ## Design
 
 The ideas come from mold (MIT, Rui Ueyama) and wild (MIT or Apache-2.0,

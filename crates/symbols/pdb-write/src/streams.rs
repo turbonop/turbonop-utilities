@@ -243,9 +243,10 @@ pub fn type_hash(record: &[u8]) -> u32 {
     hash_record(record)
 }
 
-/// A TPI or IPI stream (header and records) and its hash stream, for
-/// `records` (each whole, 4-byte aligned, the first index 0x1000), with
-/// `hashes` each record's [`type_hash`], `hash_stream` its stream number.
+/// A TPI or IPI stream's header (`records` follow it in the stream) and
+/// its hash stream, for `records` (each whole, 4-byte aligned, the first
+/// index 0x1000), with `hashes` each record's [`type_hash`], `hash_stream`
+/// its stream number.
 pub fn tpi_streams(
     records: &[u8],
     offsets: &[u32],
@@ -271,7 +272,7 @@ pub fn tpi_streams(
         size += len;
     }
     hash.extend_from_slice(&index_offsets);
-    let mut out = Vec::with_capacity(56 + records.len());
+    let mut out = Vec::with_capacity(56);
     let end = 0x1000 + u32::try_from(offsets.len()).expect("small");
     for v in [
         20_040_203u32,
@@ -292,6 +293,5 @@ pub fn tpi_streams(
     for v in [0, values, values, index_len, values, 0] {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    out.extend_from_slice(records);
     (out, hash)
 }

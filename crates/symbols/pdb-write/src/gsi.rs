@@ -140,9 +140,11 @@ fn record_name(record: &[u8]) -> &[u8] {
 }
 
 /// The symbol record stream, the globals stream, and the publics stream.
-pub struct Built {
-    /// The records: publics, then globals.
+pub struct Built<'a> {
+    /// The records: the publics'...
     pub records: Vec<u8>,
+    /// ... then the globals' (in place: not copied together).
+    pub global_records: Vec<&'a [u8]>,
     /// The globals' hash table.
     pub globals: Vec<u8>,
     /// The publics' header, hash table, and address map.
@@ -165,7 +167,7 @@ pub fn records(buffer: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// Builds the streams for `publics` and `globals` (buffers of whole
 /// records, [`records`]; duplicate `S_UDT` and `S_CONSTANT` records are
 /// dropped here, the first kept).
-pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
+pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built<'_> {
     // The globals, in order (found in each buffer at once).
     let buffers: Vec<usize> = (0..globals.len()).collect();
     let globals: Vec<&[u8]> = turbonop_par::map_balanced(&buffers, 1, |&b| {
@@ -217,11 +219,11 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
         .filter(|(_, k)| **k)
         .map(|(g, _)| *g)
         .collect();
-    records.reserve(kept.iter().map(|g| g.len()).sum());
     let mut glob_offsets = Vec::with_capacity(kept.len());
+    let mut at = records.len();
     for g in &kept {
-        glob_offsets.push(u32::try_from(records.len()).expect("under 4 GB"));
-        records.extend_from_slice(g);
+        glob_offsets.push(u32::try_from(at).expect("under 4 GB"));
+        at += g.len();
     }
     let glob_names: Vec<&[u8]> = turbonop_par::map(&kept, 4096, |r| record_name(r));
     let pub_names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
@@ -249,6 +251,7 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
     }
     Built {
         records,
+        global_records: kept,
         globals: globals_table,
         publics: out,
     }

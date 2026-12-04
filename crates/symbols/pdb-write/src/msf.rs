@@ -35,10 +35,49 @@ fn is_fpm(block: u32, bs: u32) -> bool {
     m == 1 || m == 2
 }
 
+/// A stream's bytes: pieces, one after another (a stream's header and its
+/// records, say, without copying them together first).
+pub type Pieces<'a> = Vec<&'a [u8]>;
+
+/// Copies the bytes of `pieces` (which start at `starts`) from `at` into
+/// `dst`, as many as it holds.
+fn copy_from(pieces: &[&[u8]], starts: &[usize], mut at: usize, dst: &mut [u8]) {
+    let mut k = starts.partition_point(|&s| s <= at).saturating_sub(1);
+    let mut done = 0;
+    while done < dst.len() && k < pieces.len() {
+        let p = pieces[k];
+        let o = at - starts[k];
+        let n = p.len().saturating_sub(o).min(dst.len() - done);
+        dst[done..done + n].copy_from_slice(&p[o..o + n]);
+        done += n;
+        at += n;
+        k += 1;
+    }
+}
+
 /// The MSF file holding `streams` (stream 0 is the old directory, usually
-/// empty), with blocks of `block_size` bytes (4096; larger for files over
-/// 4 GB of blocks... the directory's block map must fit one block).
-pub fn write(streams: &[&[u8]], block_size: u32) -> Result<(Vec<u8>, Layout), TooLarge> {
+/// empty), each in pieces, with blocks of `block_size` bytes (4096; larger
+/// for files over 4 GB of blocks... the directory's block map must fit one
+/// block).
+pub fn write(streams: &[Pieces<'_>], block_size: u32) -> Result<(Vec<u8>, Layout), TooLarge> {
+    // Each stream's length, and where each of its pieces starts in it.
+    let starts: Vec<Vec<usize>> = streams
+        .iter()
+        .map(|p| {
+            let mut at = 0;
+            p.iter()
+                .map(|piece| {
+                    let s = at;
+                    at += piece.len();
+                    s
+                })
+                .collect()
+        })
+        .collect();
+    let lens: Vec<usize> = streams
+        .iter()
+        .map(|p| p.iter().map(|piece| piece.len()).sum())
+        .collect();
     let bs = block_size;
     let mut next = 3u32;
     let mut alloc = |n: usize| -> Vec<u32> {
@@ -52,13 +91,13 @@ pub fn write(streams: &[&[u8]], block_size: u32) -> Result<(Vec<u8>, Layout), To
         v
     };
     let per = |len: usize| len.div_ceil(bs as usize);
-    let blocks: Vec<Vec<u32>> = streams.iter().map(|s| alloc(per(s.len()))).collect();
+    let blocks: Vec<Vec<u32>> = lens.iter().map(|&len| alloc(per(len))).collect();
     let total_blocks: usize = blocks.iter().map(Vec::len).sum();
     let mut directory = Vec::with_capacity(4 + 4 * streams.len() + 4 * total_blocks);
     let n = u32::try_from(streams.len()).map_err(|_| TooLarge("too many streams".into()))?;
     directory.extend_from_slice(&n.to_le_bytes());
-    for s in streams {
-        let len = u32::try_from(s.len()).map_err(|_| TooLarge("a stream over 4 GB".into()))?;
+    for &len in &lens {
+        let len = u32::try_from(len).map_err(|_| TooLarge("a stream over 4 GB".into()))?;
         directory.extend_from_slice(&len.to_le_bytes());
     }
     for b in blocks.iter().flatten() {
@@ -116,30 +155,43 @@ pub fn write(streams: &[&[u8]], block_size: u32) -> Result<(Vec<u8>, Layout), To
 
     // The stream data, the directory, and its block map: each block of
     // the file from its source, in parallel.
-    let mut sources: Vec<Option<&[u8]>> = vec![None; num_blocks as usize];
-    fn chunk(data: &[u8], i: usize, bs: u32) -> &[u8] {
-        let s = i * bs as usize;
-        &data[s..data.len().min(s + bs as usize)]
+    #[derive(Clone, Copy)]
+    enum Source {
+        /// A stream's block: the stream, the block's offset in it.
+        Stream(usize, usize),
+        /// The directory's block: its offset in it.
+        Directory(usize),
+        /// The directory's block map.
+        Map,
     }
-    for (s, bl) in streams.iter().zip(&blocks) {
+    let mut sources: Vec<Option<Source>> = vec![None; num_blocks as usize];
+    for (s, bl) in blocks.iter().enumerate() {
         for (i, &b) in bl.iter().enumerate() {
-            sources[b as usize] = Some(chunk(s, i, bs));
+            sources[b as usize] = Some(Source::Stream(s, i * bs as usize));
         }
     }
     for (i, &b) in dir_blocks.iter().enumerate() {
-        sources[b as usize] = Some(chunk(&directory, i, bs));
+        sources[b as usize] = Some(Source::Directory(i * bs as usize));
     }
     let map: Vec<u8> = dir_blocks.iter().flat_map(|b| b.to_le_bytes()).collect();
-    sources[map_block as usize] = Some(&map);
-    let mut parts: Vec<(&mut [u8], Option<&[u8]>)> = out
+    sources[map_block as usize] = Some(Source::Map);
+    let mut parts: Vec<(&mut [u8], Source)> = out
         .chunks_mut(bs as usize)
         .zip(sources)
-        .filter(|(_, s)| s.is_some())
+        .filter_map(|(dst, s)| s.map(|s| (dst, s)))
         .collect();
     turbonop_par::for_each_chunk_mut(&mut parts, 256, |part| {
         for (dst, src) in part.iter_mut() {
-            if let Some(src) = src {
-                dst[..src.len()].copy_from_slice(src);
+            match *src {
+                Source::Stream(s, at) => {
+                    let n = (lens[s] - at).min(dst.len());
+                    copy_from(&streams[s], &starts[s], at, &mut dst[..n]);
+                }
+                Source::Directory(at) => {
+                    let n = (directory.len() - at).min(dst.len());
+                    dst[..n].copy_from_slice(&directory[at..at + n]);
+                }
+                Source::Map => dst[..map.len()].copy_from_slice(&map),
             }
         }
     });
@@ -159,11 +211,26 @@ pub fn write(streams: &[&[u8]], block_size: u32) -> Result<(Vec<u8>, Layout), To
 mod tests {
     use super::*;
 
+    /// A stream in pieces reads back as the pieces one after another, the
+    /// pieces crossing blocks anywhere (and some empty).
+    #[test]
+    fn pieces_read_back_whole() {
+        let a: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        let b: Vec<u8> = (0..9000u32).map(|i| (i % 241) as u8).collect();
+        let pieces: Vec<&[u8]> = vec![b"head", &a, b"", &b, b"x", b""];
+        let whole: Vec<u8> = pieces.concat();
+        let (file, _) = write(&[vec![], pieces, vec![b"two"]], 4096).unwrap();
+        let msf = turbonop_pdb::msf::Msf::parse(&file).unwrap();
+        assert_eq!(msf.stream_or_empty(1).unwrap().to_vec(), whole);
+        assert_eq!(msf.stream_or_empty(2).unwrap().to_vec(), b"two");
+    }
+
     #[test]
     fn read_back() {
         let big: Vec<u8> = (0..40_000u32).flat_map(u32::to_le_bytes).collect();
         let streams: Vec<&[u8]> = vec![b"", b"one", &big, b"", b"tail"];
-        let (file, layout) = write(&streams, 4096).unwrap();
+        let pieces: Vec<Pieces<'_>> = streams.iter().map(|s| vec![*s]).collect();
+        let (file, layout) = write(&pieces, 4096).unwrap();
         let msf = turbonop_pdb::msf::Msf::parse(&file).unwrap();
         assert_eq!(msf.stream_count(), 5);
         for (i, s) in streams.iter().enumerate() {
@@ -180,7 +247,7 @@ mod tests {
     fn skips_the_free_block_maps() {
         // Over one interval of blocks: blocks 4097 and 4098 are maps.
         let big = vec![7u8; 4096 * 5000];
-        let (file, layout) = write(&[b"", &big], 4096).unwrap();
+        let (file, layout) = write(&[vec![b""], vec![&big]], 4096).unwrap();
         assert!(
             layout.blocks[1]
                 .iter()

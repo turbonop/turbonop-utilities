@@ -47,7 +47,7 @@ Times are the median of three runs.
 | turbolink, 2026-12-03 morning | 48.5 s | 29.0 GB |
 | turbolink, after #167–#175 | 9.05 s | 13.6 GB |
 | turbolink, main after #181 (2026-12-04) | 8.16 s (median of five, beside link.exe's 18.36 s and lld-link's 28.65 s that day) | |
-| turbolink, after #184 and #185 (2026-12-04) | 6.85 s (median of five, outputs left in place as a build leaves them; link.exe 20.1 s, lld-link 28.0 s the same way) | |
+| turbolink, after #186 (2026-12-04) | 6.65 s (median of five, outputs left in place as a build leaves them; link.exe 20.1 s, lld-link 28.0 s the same way) | |
 
 ### Incremental: the number to beat
 
@@ -66,9 +66,19 @@ turbolink's full link takes 9.20 s, slower than link.exe's 5.15 s incremental
 relink. The warm server should relink in well under a second, with output
 identical to a full link's.
 
-The warm server's relink of clang (the release options, all inputs
-unchanged) is **5.0 s** after #184 and #185: level with link.exe's
-incremental relink of a debug build, with output identical to a full link.
+After #185, the same edit with the debug options (`inc2.ps1`, outputs
+left in place):
+
+| | |
+|---|---|
+| link.exe `/INCREMENTAL`, first link | 19.12 s |
+| turbolink, full, in its own process | 7.08 s |
+| link.exe `/INCREMENTAL`, the relink after the edit | 5.51 s |
+| turbolink's warm server, the relink after the edit | **5.09 s** |
+
+The server's relink is a full link, byte-identical to a cold one, and
+already faster than link.exe's incremental relink. There's no padding and
+no thunks, and it never falls back.
 
 ## What it took
 
@@ -112,6 +122,10 @@ incremental relink of a debug build, with output identical to a full link.
   then a 16-byte slice: 4.2 GB to touch for 106 million records. Now each
   is a 4-byte offset into the PDB's file (or into a buffer of the few that
   cross blocks). Type sources 1.10 s to 0.97 s; 6.85 s.
+- **The PDB's big streams written in pieces** (#186). The type and id
+  records were copied behind their 56-byte headers, and the globals' records
+  into one buffer, before the MSF copied them all again. `msf::write` now
+  takes each stream as pieces. 6.85 s to 6.65 s.
 - **Outputs written over in place** (#185). Writing a new 1 GB file takes
   its pages from the standby list, and 27 threads then wait on its lock
   (`MiLockStandbyLookasidePage`, 80% of the samples): 0.95 s in the warm

@@ -155,6 +155,27 @@ no thunks, and it never falls back.
   error 1300).
 - **Process exit costs seconds** for a process with tens of GB, all of it
   on one thread.
+- **How Windows faults pages in, measured** (`mmap`'s `faults` example,
+  4 GB, 1.05 million faults each way, on the benchmark machine):
+  - Our own fresh memory: 0.36 s sequential on one thread, **0.07 s**
+    with 32 threads each touching its own slice. Random order is 3–7 times
+    slower (1.23 s, and 0.49 s on 32 threads). Touching it in slices first,
+    then writing it at random, takes 0.09 s in all.
+  - A mapped file already in the cache: 1.29 s on one thread, 0.47 s on 32
+    (about 8.5 GB/s at best), about the same in random order.
+  - Batching doesn't help: `VirtualLock` (2–3.4 s) and
+    `PrefetchVirtualMemory` (0.86 s) still fault each page and cost more.
+    Reading with `ReadFile` instead of mapping is slower too (2.9 GB/s on
+    32 threads, even into memory touched first): the cache manager's copy
+    doesn't scale.
+
+  In clang's link the faults are 31% of the CPU (38,000 of 120,000
+  samples). 43% of those are reading the type servers' records (mapped
+  file pages) and 31% are copies (relocated sections from mapped objects,
+  and the outputs). First touches of our own memory are about 1%. So the
+  order of touching our own memory matters little here. Mapped inputs are
+  the cost: touch fewer of their pages, or keep them (the warm server).
+  `hotcallers` with `CALLERS=KiPageFault` shows who faults.
 - **New file pages cost more than reused ones.** With memory full of the
   file cache, a new page is taken from the standby list under one lock. A
   benchmark that deletes its outputs before each link frees pages and

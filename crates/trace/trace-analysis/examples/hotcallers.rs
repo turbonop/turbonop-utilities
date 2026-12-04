@@ -171,7 +171,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some((text, focused)) => {
                 println!("\nCPU (sampled), callers of \"{text}\":");
                 let mut tree = Tree::new(focused);
-                print(&mut tree, &trace, &keys, &symbols, NodeId::ROOT, 0, 12, "samples");
+                print(
+                    &mut tree,
+                    &trace,
+                    &keys,
+                    &symbols,
+                    NodeId::ROOT,
+                    0,
+                    12,
+                    "samples",
+                );
             }
             None => println!("\nno function's name holds CALLERS"),
         }

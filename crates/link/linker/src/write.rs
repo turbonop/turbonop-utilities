@@ -1511,6 +1511,44 @@ pub(crate) fn vc_feature_counts(comp_id: Option<u32>, feat_00: Option<u32>) -> [
 mod tests {
     use super::*;
 
+    /// A `.debug$S` section: the signature, then a symbols subsection of
+    /// `records` (kind, payload), each record's length its kind and payload.
+    fn debug_s(records: &[(u16, &[u8])]) -> Vec<u8> {
+        let mut symbols = Vec::new();
+        for (kind, payload) in records {
+            let len = u16::try_from(2 + payload.len()).unwrap();
+            symbols.extend_from_slice(&len.to_le_bytes());
+            symbols.extend_from_slice(&kind.to_le_bytes());
+            symbols.extend_from_slice(payload);
+        }
+        let mut out = 4u32.to_le_bytes().to_vec();
+        out.extend_from_slice(&0xF1u32.to_le_bytes());
+        out.extend_from_slice(&u32::try_from(symbols.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(&symbols);
+        out
+    }
+
+    #[test]
+    fn only_thread_locals_records_take_tls_template_offsets() {
+        // S_GDATA32 _tls_start (type, offset, section, name), then
+        // S_LTHREAD32 tl_a, then S_GDATA32 again: only the middle record
+        // is a thread-local's (its SECREL from the TLS template's start).
+        let data: &[u8] = &[0x70, 0, 0, 0, 0, 0, 0, 0, 2, 0, b'x', 0];
+        let s = debug_s(&[(0x110D, data), (0x1113, data), (0x110D, data)]);
+        let ranges = Image::thread_records(&s);
+        let record = 2 + 2 + data.len();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 12 + record..12 + 2 * record);
+        // A field of the S_LTHREAD32 is in it; the S_GDATA32s' aren't.
+        assert!(ranges[0].contains(&(12 + record + 8)));
+        assert!(!ranges[0].contains(&(12 + 8)));
+        assert!(!ranges[0].contains(&(12 + 2 * record + 8)));
+        // In another kind of subsection (lines, 0xF2), none.
+        let mut lines = s.clone();
+        lines[4] = 0xF2;
+        assert!(Image::thread_records(&lines).is_empty());
+    }
+
     /// link.exe 14.52's counts for one object besides a cl object, as its
     /// images' VC_FEATURE entries gave them.
     #[test]

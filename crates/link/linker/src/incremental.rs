@@ -57,7 +57,7 @@ impl Places {
             .filter(|&(_, &id)| id != 0)
             .map(|(i, &id)| (id, crate::n32(i)))
             .collect();
-        order.sort_unstable();
+        turbonop_par::sort_by(&mut order, |a, b| a.0.cmp(&b.0));
         let mut out = vec![None; ids.len()];
         let mut at = self.0.iter().peekable();
         for (id, i) in order {
@@ -71,7 +71,7 @@ impl Places {
 
     /// The places, sorted (and each identity's first kept).
     pub fn new(mut v: Vec<(Id, Place)>) -> Places {
-        v.sort_unstable_by_key(|p| p.0);
+        turbonop_par::sort_by(&mut v, |a, b| a.0.cmp(&b.0));
         v.dedup_by_key(|p| p.0);
         Places(v)
     }
@@ -403,34 +403,71 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
             &mut p,
         );
     }
-    let mut matched = 0u32;
-    for (c, chunk) in l.chunks.iter().enumerate() {
-        let id = ids.get(c).copied().unwrap_or(0);
-        if id == 0 {
-            continue;
+    // Each chunk's outcome, on every core; then added up.
+    #[derive(Clone, Copy)]
+    enum Outcome {
+        None,
+        Matched,
+        Same,
+        InRoom,
+        Overflowed,
+        Added,
+        Changed(u32),
+        New,
+    }
+    let outcomes = turbonop_par::map_range(l.chunks.len(), 1 << 14, |c| {
+        let chunk = &l.chunks[c];
+        if ids.get(c).copied().unwrap_or(0) == 0 {
+            return Outcome::None;
         }
         let was = found[c].as_ref();
-        matched += u32::from(was.is_some());
         // (The stubs' room is the stubs' own, and .pdata's its section's:
         // see above and below.)
         if chunk.kind == ChunkKind::Stubs || pdata.contains(&crate::n32(c)) {
-            continue;
+            return if was.is_some() {
+                Outcome::Matched
+            } else {
+                Outcome::None
+            };
         }
         let roomy = l.slack.has(crate::n32(c));
         match was {
-            Some(was) if was.size == chunk.size => p.same += 1,
-            Some(was) if roomy && chunk.size <= was.size + was.room => p.in_room += 1,
-            Some(_) if roomy => p.overflowed += 1,
-            None if roomy => p.added += 1,
-            Some(was) => {
+            Some(was) if was.size == chunk.size => Outcome::Same,
+            Some(was) if roomy && chunk.size <= was.size + was.room => Outcome::InRoom,
+            Some(_) if roomy => Outcome::Overflowed,
+            None if roomy => Outcome::Added,
+            Some(was) => Outcome::Changed(was.size),
+            None => Outcome::New,
+        }
+    });
+    let mut matched = 0u32;
+    for (c, o) in outcomes.into_iter().enumerate() {
+        match o {
+            Outcome::None => {}
+            Outcome::Matched => matched += 1,
+            Outcome::Same => {
+                matched += 1;
+                p.same += 1;
+            }
+            Outcome::InRoom => {
+                matched += 1;
+                p.in_room += 1;
+            }
+            Outcome::Overflowed => {
+                matched += 1;
+                p.overflowed += 1;
+            }
+            Outcome::Added => p.added += 1,
+            Outcome::Changed(was) => {
+                matched += 1;
                 let kind = kind_of(r, l, c);
                 fall_back(
-                    format!("{kind} changed size ({:#x} to {:#x})", was.size, chunk.size),
+                    format!("{kind} changed size ({was:#x} to {:#x})", l.chunks[c].size),
                     format!("{kind} changed size"),
                     &mut p,
                 );
             }
-            None => {
+            Outcome::New => {
                 let kind = kind_of(r, l, c);
                 fall_back(format!("{kind} is new"), format!("{kind} is new"), &mut p);
             }

@@ -57,6 +57,7 @@ impl Omissions {
                 && (line.contains(&format!("Import:{d} ("))
                     || line.contains(&format!("[{d} ("))
                     || line.starts_with(&format!("{d} ("))
+                    || line.contains(&format!(": {d} ("))
                     || line.contains(&format!("__IMPORT_DESCRIPTOR_{stem} "))
                     || line.contains(&format!("{stem}_NULL_THUNK_DATA"))
                     || line == format!("`string': \"{d}\": only in b")))

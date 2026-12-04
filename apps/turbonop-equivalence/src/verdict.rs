@@ -19,7 +19,8 @@ pub enum Omissions {
     /// - the POGO debug entry left out (so its COFF groups);
     /// - once it has relinked: a new function's id record (LF_FUNC_ID,
     ///   LF_MFUNC_ID) left out of the PDB's IPI; an import no longer called
-    ///   kept (its slot, thunk, and hint/name entry); and the name of a
+    ///   kept (its slot, thunk, and hint/name entry), or a whole DLL no
+    ///   longer called (its descriptor and modules too); and the name of a
     ///   DLL's import address table terminator left where a new import's
     ///   slot now is;
     /// - with its DLLs reordered (a new import's DLL first): the import
@@ -37,12 +38,32 @@ impl Omissions {
         }
     }
 
-    /// Whether `line`, one of part `key`'s, is a difference this allows;
-    /// `kept` the imports only the incremental image has, `reordered`
-    /// whether its DLLs are in another order.
-    fn allows(self, key: &str, line: &str, kept: &[String], reordered: bool) -> bool {
+    /// Whether `line`, one of part `key`'s, is a difference this allows
+    /// (see [`Context`]).
+    fn allows(self, key: &str, line: &str, c: &Context) -> bool {
         if self == Omissions::None {
             return false;
+        }
+        let (kept, reordered) = (&c.functions, c.reordered);
+        // (A kept DLL's: anything of its modules, descriptor, terminator,
+        // or name.)
+        let of_kept_dll = c.dlls.iter().any(|d| {
+            let stem = d
+                .strip_suffix(".dll")
+                .or_else(|| d.strip_suffix(".DLL"))
+                .unwrap_or(d);
+            let only_b = line.contains("only in b") || line.contains(" more times in b");
+            (only_b
+                && (line.contains(&format!("Import:{d} ("))
+                    || line.contains(&format!("[{d} ("))
+                    || line.starts_with(&format!("{d} ("))
+                    || line.contains(&format!("__IMPORT_DESCRIPTOR_{stem} "))
+                    || line.contains(&format!("{stem}_NULL_THUNK_DATA"))
+                    || line == format!("`string': \"{d}\": only in b")))
+                || line == format!("{d} is only in b")
+        });
+        if of_kept_dll {
+            return true;
         }
         // (An import descriptor's module: `X.dll (...lib)`.)
         let descriptor = |l: &str| {
@@ -50,7 +71,9 @@ impl Omissions {
                 && (l.contains("#0xc0300040.00000000.0x14")
                     || l.contains("__IMPORT_DESCRIPTOR_")
                     || l.contains("__NULL_IMPORT_DESCRIPTOR")
-                    || (l.split_once(".dll (").is_some_and(|(m, _)| !m.contains(' '))
+                    || (l
+                        .split_once(".dll (")
+                        .is_some_and(|(m, _)| !m.contains(' '))
                         && (l.contains(": symbol only in ") || l.contains(" more times in "))
                         && (l.contains(" S_COMPILE2 ") || l.contains(" S_OBJNAME "))))
         };
@@ -61,7 +84,10 @@ impl Omissions {
             kept.iter().any(|f| {
                 name == f
                     || name.strip_prefix("__imp_") == Some(f.as_str())
-                    || name.strip_prefix("`string': \"").and_then(|n| n.strip_suffix('"')) == Some(f.as_str())
+                    || name
+                        .strip_prefix("`string': \"")
+                        .and_then(|n| n.strip_suffix('"'))
+                        == Some(f.as_str())
             })
         };
         match key {
@@ -69,7 +95,9 @@ impl Omissions {
                 line.starts_with("[PE Directory] Load Config+0x100 (type 10): 1 | 0")
                     || one_relocation_fewer(line)
             }
-            "loadconfig" => line.starts_with("VolatileMetadataPointer:") && line.ends_with("| 0x0 (0)"),
+            "loadconfig" => {
+                line.starts_with("VolatileMetadataPointer:") && line.ends_with("| 0x0 (0)")
+            }
             "debug" => line
                 .strip_prefix("entries: ")
                 .and_then(|e| e.split_once(" | "))
@@ -78,7 +106,9 @@ impl Omissions {
             "imports" => imported_only_in_b(line).is_some(),
             "functions" => {
                 line == "__volatile_metadata: only in a"
-                    || (line.starts_with("folded in b only: __imp_") && line.contains("_NULL_THUNK_DATA"))
+                    || (line.starts_with("folded in b only: __imp_")
+                        && line.contains("_NULL_THUNK_DATA"))
+                    || line.contains("_NULL_THUNK_DATA: size ")
                     || line.strip_suffix(": only in b").is_some_and(kept_name)
             }
             "ids" => {
@@ -90,12 +120,14 @@ impl Omissions {
             "contributions" => {
                 !kept.is_empty()
                     && (line.starts_with("contribution only in b: [Import:")
-                        || (line.starts_with("contribution ") && line.contains(" more times in b: [Import:")))
+                        || (line.starts_with("contribution ")
+                            && line.contains(" more times in b: [Import:")))
             }
             "symbols" => {
                 !kept.is_empty()
                     && line.starts_with("Import:")
-                    && (line.contains(": symbol only in b: ") || line.contains(" more times in b: "))
+                    && (line.contains(": symbol only in b: ")
+                        || line.contains(" more times in b: "))
             }
             "globals" => line.contains("__volatile_metadata"),
             "publics" => {
@@ -152,6 +184,54 @@ fn options(a: &Path, b: &Path, debug: [Option<PathBuf>; 2]) -> Options {
     }
 }
 
+/// What the image report says the incremental linker kept or reordered,
+/// for judging both reports.
+#[derive(Default)]
+struct Context {
+    /// The functions imported only by the incremental image (by name).
+    functions: Vec<String>,
+    /// The DLLs only the incremental image imports.
+    dlls: Vec<String>,
+    /// Whether its DLLs are in another order.
+    reordered: bool,
+}
+
+impl Context {
+    fn of(image: &Report, pdb: Option<&Report>) -> Context {
+        let imports = || image.parts.iter().filter(|p| p.key == "imports");
+        let dlls: Vec<String> = imports()
+            .flat_map(|p| &p.lines)
+            .filter_map(|l| l.strip_suffix(" is only in b"))
+            .map(str::to_owned)
+            .collect();
+        let mut functions = kept_imports(image);
+        // (A kept DLL's functions: the publics of its import module, only
+        // in the incremental PDB.)
+        for p in pdb
+            .iter()
+            .flat_map(|r| &r.parts)
+            .filter(|p| p.key == "publics")
+        {
+            for l in &p.lines {
+                if let Some((name, at)) = l
+                    .strip_prefix("public only in b: ")
+                    .and_then(|l| l.split_once(" at "))
+                    && dlls
+                        .iter()
+                        .any(|d| at.starts_with(&format!("[Import:{d} (")))
+                {
+                    functions.push(name.strip_prefix("__imp_").unwrap_or(name).to_owned());
+                }
+            }
+        }
+        Context {
+            functions,
+            dlls,
+            reordered: reordered(image),
+        }
+    }
+}
+
 /// Whether the image report notes its DLLs in another order.
 fn reordered(report: &Report) -> bool {
     report
@@ -173,16 +253,13 @@ fn kept_imports(report: &Report) -> Vec<String> {
 }
 
 /// Whether `report` finds more than `omit` allows: in each part, its
-/// differences more than the lines it allows (`kept`: the imports only
-/// the incremental image has). Every line is kept: see [`compare`].
-fn differs(report: &Report, omit: Omissions, kept: &[String], reordered: bool) -> bool {
-    report.parts.iter().any(|p: &Part| {
-        p.differences
-            > p.lines
-                .iter()
-                .filter(|l| omit.allows(p.key, l, kept, reordered))
-                .count()
-    })
+/// differences more than the lines it allows. Every line is kept: see
+/// [`compare`].
+fn differs(report: &Report, omit: Omissions, c: &Context) -> bool {
+    report
+        .parts
+        .iter()
+        .any(|p: &Part| p.differences > p.lines.iter().filter(|l| omit.allows(p.key, l, c)).count())
 }
 
 /// Compares the full link `a` with the incremental `b` (images, and their
@@ -192,20 +269,26 @@ pub fn compare(a: &Path, b: &Path, omit: Omissions) -> Result<Verdict, String> {
     let mut text = String::new();
     let mut equivalent = true;
     // (Every line kept, to judge them all.)
-    let o = options(a, b, pdbs.clone());
-    let r = turbonop_binary_diff::compare(&o, turbonop_macho::SliceChoice::default())?;
-    let (kept, moved) = (kept_imports(&r), reordered(&r));
-    if differs(&r, omit, &kept, moved) {
-        equivalent = false;
-        text.push_str(&r.text(&o));
-    }
-    if let [Some(pa), Some(pb)] = pdbs {
-        let o = options(&pa, &pb, [None, None]);
-        let r = turbonop_binary_diff::compare(&o, turbonop_macho::SliceChoice::default())?;
-        if differs(&r, omit, &kept, moved) {
-            equivalent = false;
-            text.push_str(&r.text(&o));
+    let oi = options(a, b, pdbs.clone());
+    let image = turbonop_binary_diff::compare(&oi, turbonop_macho::SliceChoice::default())?;
+    let pdb = match &pdbs {
+        [Some(pa), Some(pb)] => {
+            let o = options(pa, pb, [None, None]);
+            let r = turbonop_binary_diff::compare(&o, turbonop_macho::SliceChoice::default())?;
+            Some((o, r))
         }
+        _ => None,
+    };
+    let c = Context::of(&image, pdb.as_ref().map(|(_, r)| r));
+    if differs(&image, omit, &c) {
+        equivalent = false;
+        text.push_str(&image.text(&oi));
+    }
+    if let Some((o, r)) = &pdb
+        && differs(r, omit, &c)
+    {
+        equivalent = false;
+        text.push_str(&r.text(o));
     }
     Ok(Verdict { equivalent, text })
 }

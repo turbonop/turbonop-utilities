@@ -296,7 +296,10 @@ impl Unit {
             self.class_variant
         );
         // The anchor: what main calls; it reaches every function.
-        let _ = writeln!(s, "int u{k}_anchor(int x) {{\n    static Impl{k} impl;\n    Base& b = impl;\n    int r = b.run(x) + g_shared.last;");
+        let _ = writeln!(
+            s,
+            "int u{k}_anchor(int x) {{\n    static Impl{k} impl;\n    Base& b = impl;\n    int r = b.run(x) + g_shared.last;"
+        );
         if let Some(i) = self.import {
             let _ = writeln!(s, "    r += (int)({}() & 1);", IMPORTS[i]);
         }
@@ -320,7 +323,12 @@ impl Unit {
             let _ = match i % 4 {
                 0 => writeln!(s, "    r = (r ^ (r >> {})) + {c};", 1 + i % 7),
                 1 => writeln!(s, "    r = r * {} - {c};", 3 + i % 5),
-                2 => writeln!(s, "    if (r & {}) r += {c}; else r -= {};", 1 << (i % 8), c / 3),
+                2 => writeln!(
+                    s,
+                    "    if (r & {}) r += {c}; else r -= {};",
+                    1 << (i % 8),
+                    c / 3
+                ),
                 _ => writeln!(s, "    r += \"s{}_{}\"[r & 3];", self.strings, i),
             };
         }
@@ -448,7 +456,9 @@ impl Project {
             let _ = writeln!(h, "    int extra{i};");
         }
         h.push_str("    int last;\n};\nextern Shared g_shared;\n\n");
-        h.push_str("struct Base {\n    virtual ~Base() {}\n    virtual int run(int x) = 0;\n};\n\n");
+        h.push_str(
+            "struct Base {\n    virtual ~Base() {}\n    virtual int run(int x) = 0;\n};\n\n",
+        );
         h.push_str("int seed(int x);\n");
         for u in &self.units {
             let _ = writeln!(h, "int u{}_anchor(int x);", u.id);

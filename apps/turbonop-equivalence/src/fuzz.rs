@@ -208,9 +208,16 @@ fn sequence(s: &Settings, plan: &Plan) -> Outcome {
                     ..plan.clone()
                 };
                 let kept = keep_failure(s, &failed, step, &dir, &run.log, &report);
-                let edit = if step == 0 { "the first link" } else { plan.steps[step - 1].0.name() };
+                let edit = if step == 0 {
+                    "the first link"
+                } else {
+                    plan.steps[step - 1].0.name()
+                };
                 let mut message = match &kept {
-                    Ok(k) => format!("step {step} ({edit}) not equivalent; kept in {}", k.display()),
+                    Ok(k) => format!(
+                        "step {step} ({edit}) not equivalent; kept in {}",
+                        k.display()
+                    ),
                     Err(e) => format!("step {step} ({edit}) not equivalent; not kept: {e}"),
                 };
                 if s.shrink
@@ -268,7 +275,10 @@ fn shrink(s: &Settings, plan: &Plan) -> Result<Plan, String> {
         chunk /= 2;
     }
     let _ = std::fs::remove_dir_all(&dir);
-    Ok(Plan { steps, ..plan.clone() })
+    Ok(Plan {
+        steps,
+        ..plan.clone()
+    })
 }
 
 fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
@@ -276,7 +286,12 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
     if dir.exists() {
         std::fs::remove_dir_all(dir).map_err(|e| io(dir, e))?;
     }
-    let (src, obj, inc, full) = (dir.join("src"), dir.join("obj"), dir.join("inc"), dir.join("full"));
+    let (src, obj, inc, full) = (
+        dir.join("src"),
+        dir.join("obj"),
+        dir.join("inc"),
+        dir.join("full"),
+    );
     for d in [&src, &obj, &inc, &full] {
         std::fs::create_dir_all(d).map_err(|e| io(d, e))?;
     }
@@ -352,7 +367,10 @@ fn write_and_compile(p: &Project, src: &Path, obj: &Path) -> Result<usize, Strin
     }
     // What was removed: its source and object.
     let live: std::collections::HashSet<String> = sources.iter().map(|(n, _)| n.clone()).collect();
-    for e in std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))?.flatten() {
+    for e in std::fs::read_dir(src)
+        .map_err(|e| format!("{}: {e}", src.display()))?
+        .flatten()
+    {
         let name = e.file_name().to_string_lossy().into_owned();
         if !live.contains(&name) {
             let _ = std::fs::remove_file(e.path());
@@ -364,7 +382,9 @@ fn write_and_compile(p: &Project, src: &Path, obj: &Path) -> Result<usize, Strin
     }
     let mut c = Command::new("cl");
     c.current_dir(src)
-        .args(["/c", "/nologo", "/Od", "/Z7", "/RTC1", "/EHsc", "/MDd", "/Brepro", "/MP"])
+        .args([
+            "/c", "/nologo", "/Od", "/Z7", "/RTC1", "/EHsc", "/MDd", "/Brepro", "/MP",
+        ])
         .arg(format!("/Fo{}\\", obj.display()))
         .args(&compile);
     let o = c.output().map_err(|e| format!("cl: {e}"))?;
@@ -388,8 +408,14 @@ fn objects(obj: &Path) -> Result<Vec<PathBuf>, String> {
         .filter(|p| p.extension().is_some_and(|x| x == "obj"))
         .collect();
     let key = |p: &PathBuf| {
-        let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        (stem != "main", stem.trim_start_matches('u').parse::<u64>().unwrap_or(0))
+        let stem = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        (
+            stem != "main",
+            stem.trim_start_matches('u').parse::<u64>().unwrap_or(0),
+        )
     };
     v.sort_by_key(key);
     Ok(v)
@@ -397,10 +423,19 @@ fn objects(obj: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// Links `objects` into `dir`\p.exe; incrementally, or not. Returns, for an
 /// incremental link, why it linked in full if it says so.
-fn link(linker: &Path, objects: &[PathBuf], dir: &Path, incremental: bool) -> Result<Option<String>, String> {
+fn link(
+    linker: &Path,
+    objects: &[PathBuf],
+    dir: &Path,
+    incremental: bool,
+) -> Result<Option<String>, String> {
     let mut c = Command::new(linker);
     c.args(["/nologo", "/DEBUG", "/SUBSYSTEM:CONSOLE"])
-        .arg(if incremental { "/INCREMENTAL" } else { "/INCREMENTAL:NO" })
+        .arg(if incremental {
+            "/INCREMENTAL"
+        } else {
+            "/INCREMENTAL:NO"
+        })
         .arg(format!("/OUT:{}", dir.join("p.exe").display()))
         .arg(format!("/PDB:{}", dir.join("p.pdb").display()))
         .args(objects)
@@ -408,8 +443,11 @@ fn link(linker: &Path, objects: &[PathBuf], dir: &Path, incremental: bool) -> Re
     if incremental {
         c.arg("/VERBOSE:INCR");
     }
-    let o = c.output().map_err(|e| format!("{}: {e}", linker.display()))?;
-    let text = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    let o = c
+        .output()
+        .map_err(|e| format!("{}: {e}", linker.display()))?;
+    let text =
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
     if !o.status.success() {
         return Err(format!("{} failed: {text}", linker.display()));
     }
@@ -420,15 +458,36 @@ fn link(linker: &Path, objects: &[PathBuf], dir: &Path, incremental: bool) -> Re
             // (The reason, without the paths that name this sequence's.)
             let l = l.trim();
             let l = l.strip_prefix("LINK : ").unwrap_or(l);
-            let dirs = [dir.display().to_string(), dir.parent().map(|p| p.display().to_string()).unwrap_or_default()];
-            dirs.iter().fold(l.to_owned(), |acc, d| if d.is_empty() { acc } else { acc.replace(d.as_str(), "") })
+            let dirs = [
+                dir.display().to_string(),
+                dir.parent()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
+            ];
+            dirs.iter().fold(l.to_owned(), |acc, d| {
+                if d.is_empty() {
+                    acc
+                } else {
+                    acc.replace(d.as_str(), "")
+                }
+            })
         }))
 }
 
 /// Keeps a failing step's sources, objects and outputs, with its plan, the
 /// log and the report, under `work`\failures.
-fn keep_failure(s: &Settings, plan: &Plan, step: usize, dir: &Path, log: &[String], report: &str) -> Result<PathBuf, String> {
-    let kept = s.work.join("failures").join(format!("seed-{}-step-{step}", plan.seed));
+fn keep_failure(
+    s: &Settings,
+    plan: &Plan,
+    step: usize,
+    dir: &Path,
+    log: &[String],
+    report: &str,
+) -> Result<PathBuf, String> {
+    let kept = s
+        .work
+        .join("failures")
+        .join(format!("seed-{}-step-{step}", plan.seed));
     let _ = std::fs::remove_dir_all(&kept);
     copy_dir(dir, &kept).map_err(|e| format!("{}: {e}", kept.display()))?;
     let _ = std::fs::write(kept.join("plan.txt"), plan.text());

@@ -54,9 +54,10 @@ fn run(args: &[String]) -> Result<bool, String> {
         }
     }
     let number = |name: &str, default: u64| -> Result<u64, String> {
-        values
-            .get(name)
-            .map_or(Ok(default), |v| v.parse().map_err(|_| format!("--{name}: not a number: {v}")))
+        values.get(name).map_or(Ok(default), |v| {
+            v.parse()
+                .map_err(|_| format!("--{name}: not a number: {v}"))
+        })
     };
     let count = |name: &str, default: usize| -> Result<usize, String> {
         let n = number(name, default as u64)?;
@@ -79,7 +80,9 @@ fn run(args: &[String]) -> Result<bool, String> {
             Ok(v.equivalent)
         }
         "fuzz" => {
-            let linker = values.get("linker").map_or_else(|| PathBuf::from("link.exe"), PathBuf::from);
+            let linker = values
+                .get("linker")
+                .map_or_else(|| PathBuf::from("link.exe"), PathBuf::from);
             let incremental_linker = values
                 .get("incremental-linker")
                 .map_or_else(|| linker.clone(), PathBuf::from);
@@ -89,9 +92,10 @@ fn run(args: &[String]) -> Result<bool, String> {
                 sequences: count("sequences", 8)?,
                 steps: count("steps", 20)?,
                 units: count("units", 6)?,
-                work: values
-                    .get("work")
-                    .map_or_else(|| std::env::temp_dir().join("turbonop-equivalence"), PathBuf::from),
+                work: values.get("work").map_or_else(
+                    || std::env::temp_dir().join("turbonop-equivalence"),
+                    PathBuf::from,
+                ),
                 // (link.exe incrementally: its own omissions allowed.)
                 omissions: omissions(if values.contains_key("incremental-linker") {
                     Omissions::None

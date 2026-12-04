@@ -408,16 +408,33 @@ fn pins(r: &Resolved, l: &mut Layout, ids: &[Id], last: &State) -> crate::layout
 /// link left its state, what a relink pinned to it does: if it can,
 /// pinned (see [`Layout::pin`]). Says what it did.
 pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> (Vec<Id>, Option<String>) {
+    // (/TIME+'s breakdown.)
+    let mut lap = std::time::Instant::now();
+    let mut note = |what: &str| {
+        if r.config.time_detail {
+            crate::tell(&format!(
+                "turbonop-link:   incremental, {what}: {:.1} ms",
+                lap.elapsed().as_secs_f64() * 1e3
+            ));
+        }
+        lap = std::time::Instant::now();
+    };
     let ids = identities(r, l);
+    note("identities");
     let Some(last) = load(ilk) else {
         return (ids, None);
     };
+    note("state read");
     let mut p = plan(r, l, &ids, &last);
+    note("plan");
     // (The stubs need numbers within their room: checked by the plan.)
     let pinned = if p.fall_back.is_empty() {
         let saved = (l.chunks.clone(), l.slack.clone(), l.stubs.clone());
         let pins = pins(r, l, &ids, &last);
-        match l.pin(pins) {
+        note("pins");
+        let pinned = l.pin(pins);
+        note("pinned");
+        match pinned {
             Ok(()) => true,
             Err(why) => {
                 (l.chunks, l.slack, l.stubs) = saved;

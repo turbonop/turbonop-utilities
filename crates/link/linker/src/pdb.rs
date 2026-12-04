@@ -174,6 +174,29 @@ fn server_candidates(name: &str, object_path: &str, member: bool) -> Vec<PathBuf
     candidates
 }
 
+/// Records read where they lie, as slices: those the file holds whole are
+/// its own bytes; the few copied (across a block boundary) are kept in one
+/// arena.
+fn in_place(records: Vec<std::borrow::Cow<'static, [u8]>>) -> Vec<&'static [u8]> {
+    use std::borrow::Cow;
+    let mut arena: Vec<u8> = Vec::new();
+    let spans: Vec<Result<&'static [u8], (usize, usize)>> = records
+        .into_iter()
+        .map(|r| match r {
+            Cow::Borrowed(b) => Ok(b),
+            Cow::Owned(v) => {
+                arena.extend_from_slice(&v);
+                Err((arena.len() - v.len(), v.len()))
+            }
+        })
+        .collect();
+    let arena: &'static [u8] = Box::leak(arena.into_boxed_slice());
+    spans
+        .into_iter()
+        .map(|s| s.unwrap_or_else(|(at, len)| &arena[at..at + len]))
+        .collect()
+}
+
 /// Reads a type server (a `/Zi` object's `LF_TYPESERVER2` names it) as a
 /// source: its TPI and IPI records, where its mapped streams hold them.
 fn read_server(name: &[u8], object_path: &str, member: bool) -> Result<Source<'static>, String> {
@@ -187,11 +210,8 @@ fn read_server(name: &[u8], object_path: &str, member: bool) -> Result<Source<'s
     let data: &'static [u8] = Box::leak(Box::new(map)).as_slice();
     let pdb = turbonop_pdb::Pdb::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
     let pdb: &'static turbonop_pdb::Pdb<'static> = Box::leak(Box::new(pdb));
-    let whole = |s: &'static turbonop_pdb::TypeStream<'static>| -> Vec<&'static [u8]> {
-        s.whole_records().collect()
-    };
-    let types = whole(pdb.types().map_err(|e| e.to_string())?);
-    let ids = whole(pdb.ids().map_err(|e| e.to_string())?);
+    let types = in_place(pdb.whole_type_records().map_err(|e| e.to_string())?);
+    let ids = in_place(pdb.whole_id_records().map_err(|e| e.to_string())?);
     Ok(Source::Pdb {
         types,
         ids,

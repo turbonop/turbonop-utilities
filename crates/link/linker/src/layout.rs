@@ -60,6 +60,10 @@ pub enum ChunkKind {
     Common(u32),
     /// An import's thunk (`jmp [__imp_x]`): the import's file.
     Thunk(u32),
+    /// The incremental layout's stubs (`jmp rel32`, five bytes each): what
+    /// code and data refer to for each function, so that a relink that
+    /// moves a function rewrites its stub alone (see [`Layout::stubs`]).
+    Stubs,
     /// The import directory's entries (one per DLL).
     ImportDirectory,
     /// The import directory's null entry (`.idata$3`).
@@ -195,6 +199,9 @@ pub struct Layout {
     pub import_slots: Map<u32, (u32, u32)>,
     /// For each import file with a thunk, the thunk's chunk.
     pub thunk_chunks: Map<u32, u32>,
+    /// The incremental layout's stub of each global defined in code (the
+    /// stub's number in the [`ChunkKind::Stubs`] chunk).
+    pub stubs: Map<u32, u32>,
     /// Each locally imported `__imp_x` global's pointer chunk.
     pub local_imports: Map<u32, u32>,
     /// The DLLs imported from, in the import tables' order (by name).
@@ -231,6 +238,15 @@ pub struct Layout {
     pub optional_size: u32,
     /// `/FUNCTIONPADMIN`'s bytes before each piece of code (0 without it).
     pub function_pad: u32,
+    /// The incremental layout's room after each contribution (by chunk),
+    /// for a relink to grow it in place: see [`incremental_slack`].
+    pub slack: Room,
+    /// The incremental layout's room in the headers for more section
+    /// headers (a relink's overflow sections, appended without moving
+    /// anything): how many.
+    pub header_room: u32,
+    /// A relink's pins (see [`Layout::pin`]), if it is one.
+    pub pins: Option<Pins>,
     /// The chunks that padding goes before: code with a function symbol
     /// in it (COMDAT or not; not an assembler's, whose symbols have no
     /// type) and import thunks.
@@ -599,8 +615,16 @@ pub fn layout(
         .iter()
         .map(|(a, b)| (a.as_bytes().to_vec(), b.as_bytes().to_vec()))
         .collect();
+    // (The incremental layout keeps apart what link.exe keeps apart in an
+    // incremental image: the imports, delay-load imports, load
+    // configuration's guard pointers, and the TLS template.)
+    let apart: &[&str] = if config.turbonop.incremental {
+        &[".idata", ".didat", ".00cfg", ".tls"]
+    } else {
+        &[]
+    };
     for (a, b) in DEFAULT_MERGES {
-        if !merges.iter().any(|(f, _)| f == a.as_bytes()) {
+        if !apart.contains(a) && !merges.iter().any(|(f, _)| f == a.as_bytes()) {
             merges.push((a.as_bytes().to_vec(), b.as_bytes().to_vec()));
         }
     }
@@ -973,6 +997,43 @@ pub fn layout(
     for (&(f, s), &(lf, ls)) in &folded {
         let c = section_chunks[lf as usize][ls as usize];
         section_chunks[f as usize][s as usize] = c;
+    }
+    // The incremental layout's stubs: one for each global defined in code
+    // that's kept, in the globals' order, and room for more (as after each
+    // contribution). First in .text (`.text$il` before `.text$mn`), as
+    // link.exe's incremental linking table. (Not with /GUARD:CF yet: its
+    // tables would list the stubs.)
+    let mut stubs: Map<u32, u32> = Map::default();
+    if config.turbonop.incremental && !config.guard_cf {
+        for (g, global) in r.globals.iter().enumerate() {
+            if let Def::Section { file, section, .. } = global.def
+                && section_chunks
+                    .get(file as usize)
+                    .and_then(|s| s.get(section as usize))
+                    .is_some_and(|&c| c != u32::MAX)
+                && let FileKind::Object { object, .. } = &r.files[file as usize].kind
+                && object.sections[section as usize].characteristics & scn::MEM_EXECUTE != 0
+            {
+                let n = crate::n32(stubs.len());
+                stubs.insert(crate::n32(g), n);
+            }
+        }
+        if !stubs.is_empty() {
+            let n = crate::n32(stubs.len());
+            let room = n * config.turbonop.slack.unwrap_or(DEFAULT_SLACK) / 100;
+            add(
+                b".text$il",
+                scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ,
+                Chunk {
+                    kind: ChunkKind::Stubs,
+                    align: 16,
+                    size: 5 * (n + room),
+                    uninitialized: false,
+                    rva: 0,
+                },
+                &mut chunks,
+            );
+        }
     }
 
     // The import tables' order, as link.exe's (see docs/turbonop-link.md): the
@@ -1876,6 +1937,7 @@ pub fn layout(
         common_chunks,
         import_slots,
         thunk_chunks,
+        stubs,
         local_imports,
         dlls,
         directory_order,
@@ -1894,6 +1956,9 @@ pub fn layout(
         padded: turbonop_hash::Set::default(),
         group_starts: Map::default(),
         // (link.exe's default: 6 bytes on x64, 5 on x86.)
+        slack: Room::default(),
+        header_room: 0,
+        pins: None,
         function_pad: config.function_pad_min.map_or(0, |n| match n {
             0 if optional == 240 => 6,
             0 => 5,
@@ -1945,9 +2010,123 @@ pub fn layout(
             }
         }
     }
+    if config.turbonop.incremental {
+        l.slack = incremental_slack(
+            &l,
+            config.turbonop.slack.unwrap_or(DEFAULT_SLACK),
+            config.turbonop.slack_in.as_deref(),
+        );
+        l.header_room = HEADER_ROOM;
+    }
     l.size_headers(header_sections);
     l.assign_addresses();
     l
+}
+
+/// The incremental layout's room after each chunk (see [`Layout::slack`]),
+/// by chunk: none for one that can't have room (`Room::NONE`), or how much
+/// (perhaps 0).
+#[derive(Clone, Debug, Default)]
+pub struct Room(pub Vec<u32>);
+
+impl Room {
+    pub const NONE: u32 = u32::MAX;
+
+    /// Whether chunk `c` can have room.
+    pub fn has(&self, c: u32) -> bool {
+        self.0.get(c as usize).is_some_and(|&r| r != Room::NONE)
+    }
+
+    /// Chunk `c`'s room (0 if it can't have any).
+    pub fn of(&self, c: u32) -> u32 {
+        self.0
+            .get(c as usize)
+            .copied()
+            .filter(|&r| r != Room::NONE)
+            .unwrap_or(0)
+    }
+
+    /// Gives chunk `c` room `r`.
+    pub fn set(&mut self, c: u32, r: u32) {
+        if self.0.len() <= c as usize {
+            self.0.resize(c as usize + 1, Room::NONE);
+        }
+        self.0[c as usize] = r;
+    }
+
+    /// Whether no chunk can have room.
+    pub fn is_empty(&self) -> bool {
+        !self.0.iter().any(|&r| r != Room::NONE)
+    }
+}
+
+/// A relink's pins: where the last link put what this one keeps in place
+/// (see [`Layout::pin`]).
+#[derive(Clone, Debug, Default)]
+pub struct Pins {
+    /// Each pinned chunk's RVA.
+    pub at: Map<u32, u32>,
+    /// The last link's sections (but `.reloc`), in order: name,
+    /// characteristics, RVA, virtual size.
+    pub sections: Vec<(Vec<u8>, u32, u32, u32)>,
+}
+
+/// An overflow section's name, by its characteristics: where a relink puts
+/// what no longer fits its place.
+fn overflow_name(chars: u32) -> &'static [u8] {
+    if chars & scn::MEM_EXECUTE != 0 {
+        b".ovtext"
+    } else if chars & scn::CNT_UNINITIALIZED_DATA != 0 {
+        b".ovbss"
+    } else if chars & scn::MEM_WRITE != 0 {
+        b".ovdata"
+    } else {
+        b".ovrdata"
+    }
+}
+
+/// The incremental layout's room after a contribution, by default: as
+/// link.exe's measured, about a fifth of its size. (An option to measure:
+/// `/TURBONOP:slack=N`.)
+const DEFAULT_SLACK: u32 = 20;
+
+/// The incremental layout's room for more section headers: about a page's
+/// worth (see [`Layout::header_room`]).
+const HEADER_ROOM: u32 = 100;
+
+/// The room after each contribution of plain code and data, `percent` of
+/// its size (see [`Layout::slack`]). Not after what the image reads as
+/// one table: initializer and TLS-callback lists (a zero ends the
+/// callbacks), the TLS template (each variable's offset is in code), the
+/// imports, unwind and exception data, guard and debug data, resources.
+fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[String]>) -> Room {
+    let mut out = Room(vec![Room::NONE; l.chunks.len()]);
+    for s in &l.sections {
+        for (group, chunks) in &s.groups {
+            let base = group
+                .iter()
+                .position(|&b| b == b'$')
+                .map_or(&group[..], |i| &group[..i]);
+            let plain = match groups {
+                Some(g) => g.iter().any(|g| g.as_bytes() == base),
+                None => matches!(base, b".text" | b".data" | b".rdata" | b".bss"),
+            } && !matches!(&group[..], b".rdata$voltmd" | b".rdata$zzzdbg");
+            if !plain {
+                continue;
+            }
+            for &c in chunks {
+                let chunk = &l.chunks[c as usize];
+                if matches!(chunk.kind, ChunkKind::Input(..) | ChunkKind::Common(_)) {
+                    let room = u32::try_from(u64::from(chunk.size) * u64::from(percent) / 100)
+                        .unwrap_or(u32::MAX);
+                    // (Even none: a contribution that can have room, so
+                    // that a relink can move it to an overflow section.)
+                    out.set(c, room);
+                }
+            }
+        }
+    }
+    out
 }
 
 pub(crate) fn align_up(v: u32, a: u32) -> u32 {
@@ -1969,12 +2148,159 @@ impl Layout {
         );
         let pe = crate::rich::pe_offset(entries.len(), padding);
         self.rich.2 = pe;
-        let headers = pe + 4 + 20 + self.optional_size + 40 * crate::n32(header_sections);
+        let headers = pe
+            + 4
+            + 20
+            + self.optional_size
+            + 40 * (crate::n32(header_sections) + self.header_room);
         self.headers_size = align_up(headers, self.file_align);
+    }
+
+    /// Pins a relink's layout to the last link's (`pins`): each output
+    /// section where it was, each pinned chunk where it was; the sections
+    /// the last link added for what overflowed, again; `.pdata` packed in
+    /// its section again (it is sorted whole); and what isn't pinned (a
+    /// contribution new, or grown past its room) moved to overflow sections
+    /// appended after them, by kind. Lays the image out again. An error
+    /// (and nothing changed) if a chunk that can't move isn't pinned.
+    pub fn pin(&mut self, pins: Pins) -> Result<(), String> {
+        // The last link's sections, in order, matched by name (base, then
+        // overflow): each section's chunks that stay, and what moves.
+        let in_section = |rva: u32| {
+            pins.sections
+                .iter()
+                .position(|s| rva >= s.2 && rva < s.2.saturating_add(s.3.max(1)))
+        };
+        let mut kept: Vec<Vec<u32>> = vec![Vec::new(); pins.sections.len()];
+        let mut moved: Vec<(u32, u32)> = Vec::new();
+        for s in &self.sections {
+            let pdata = s.name == b".pdata";
+            let Some(home) = pins.sections.iter().position(|p| p.0 == s.name) else {
+                return Err(format!("{} is new", String::from_utf8_lossy(&s.name)));
+            };
+            for &c in &s.chunks {
+                match pins.at.get(&c) {
+                    _ if pdata => kept[home].push(c),
+                    Some(&rva) => match in_section(rva) {
+                        Some(i) => kept[i].push(c),
+                        None => return Err(format!("chunk {c} pinned outside every section")),
+                    },
+                    None if self.slack.has(c) => moved.push((c, s.characteristics)),
+                    None => {
+                        return Err(format!(
+                            "a chunk of {} can't move",
+                            String::from_utf8_lossy(&s.name)
+                        ));
+                    }
+                }
+            }
+        }
+        // The sections: the last link's (base and overflow), then new
+        // overflow sections, one per kind, in the order first needed.
+        let old = std::mem::take(&mut self.sections);
+        let mut sections: Vec<OutputSection> = pins
+            .sections
+            .iter()
+            .zip(kept)
+            .map(|((name, chars, ..), chunks)| {
+                let base = old.iter().find(|s| &s.name == name);
+                OutputSection {
+                    name: name.clone(),
+                    characteristics: base.map_or(*chars, |b| b.characteristics),
+                    chunks,
+                    rva: 0,
+                    virtual_size: 0,
+                    raw_size: 0,
+                    file_offset: 0,
+                    groups: base.map_or_else(Vec::new, |b| b.groups.clone()),
+                }
+            })
+            .collect();
+        // (Within a section, the chunks by address: the pinned ones'.)
+        for s in &mut sections {
+            if s.name != b".pdata" {
+                s.chunks
+                    .sort_by_key(|c| pins.at.get(c).copied().unwrap_or(u32::MAX));
+            }
+        }
+        let first_new = sections.len();
+        for (c, chars) in moved {
+            let name = overflow_name(chars);
+            match sections[first_new..].iter_mut().find(|s| s.name == name) {
+                Some(s) => s.chunks.push(c),
+                None => sections.push(OutputSection {
+                    name: name.to_vec(),
+                    characteristics: chars,
+                    chunks: vec![c],
+                    rva: 0,
+                    virtual_size: 0,
+                    raw_size: 0,
+                    file_offset: 0,
+                    groups: Vec::new(),
+                }),
+            }
+        }
+        self.sections = sections;
+        self.pins = Some(pins);
+        self.assign_addresses();
+        Ok(())
+    }
+
+    /// [`Layout::assign_addresses`], pinned (see [`Layout::pin`]): the
+    /// last link's sections where they were, their pinned chunks where they
+    /// were, `.pdata` packed; the rest after them, as a full link places
+    /// them. File offsets follow one another.
+    fn assign_pinned(&mut self) {
+        let Some(pins) = self.pins.take() else {
+            return;
+        };
+        let mut rva = align_up(self.headers_size, self.section_align);
+        let mut file = self.headers_size;
+        for (i, s) in self.sections.iter_mut().enumerate() {
+            let last = pins.sections.get(i).filter(|p| p.0 == s.name);
+            s.rva = last.map_or(rva, |p| p.2);
+            s.file_offset = file;
+            let mut at = 0u32;
+            // (A pinned section keeps its size, but `.pdata`, packed, whose
+            // size its data directory gives: no zero entries.)
+            let mut end = last.filter(|_| s.name != b".pdata").map_or(0, |p| p.3);
+            let mut init_end = 0u32;
+            for &c in &s.chunks {
+                let chunk = &mut self.chunks[c as usize];
+                let room = self.slack.of(c);
+                match pins.at.get(&c) {
+                    Some(&pinned) if s.name != b".pdata" => chunk.rva = pinned,
+                    _ => {
+                        at = align_up(at, chunk.align);
+                        chunk.rva = s.rva + at;
+                        at += chunk.size + room;
+                    }
+                }
+                let to = chunk.rva - s.rva + chunk.size + room;
+                end = end.max(to);
+                if !chunk.uninitialized {
+                    init_end = init_end.max(to);
+                }
+            }
+            s.virtual_size = end.max(at);
+            s.raw_size = align_up(init_end, self.file_align);
+            if s.raw_size == 0 {
+                s.file_offset = 0;
+            }
+            file += s.raw_size;
+            rva = align_up(s.rva + s.virtual_size.max(1), self.section_align);
+        }
+        self.image_size = rva;
+        self.file_size = file;
+        self.pins = Some(pins);
     }
 
     /// Gives every section and chunk its address and file offset.
     pub fn assign_addresses(&mut self) {
+        if self.pins.is_some() {
+            self.assign_pinned();
+            return;
+        }
         let mut rva = align_up(self.headers_size, self.section_align);
         let mut file = self.headers_size;
         for s in &mut self.sections {
@@ -2011,6 +2337,8 @@ impl Layout {
                 at = align_up(at, chunk.align.max(group_align));
                 chunk.rva = rva + at;
                 at += chunk.size;
+                // (The incremental layout's room after it.)
+                at += self.slack.of(c);
                 if !chunk.uninitialized {
                     init_end = at;
                 }

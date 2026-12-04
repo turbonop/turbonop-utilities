@@ -104,6 +104,10 @@ fn run(args: &[String]) -> Result<bool, String> {
                 })?,
                 linker,
                 incremental_linker,
+                incremental_options: values
+                    .get("incremental-options")
+                    .map(|v| v.split_whitespace().map(str::to_owned).collect())
+                    .unwrap_or_default(),
                 jobs: count("jobs", (threads / 2).max(1))?,
                 shrink: match values.get("shrink").copied() {
                     None | Some("yes") => true,

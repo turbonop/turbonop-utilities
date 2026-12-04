@@ -367,6 +367,145 @@ itself.
   same, but the PDB credits it to another module. The tester rightly
   flags this. It is the fuzzer's one failure left with link.exe.
 
+### The incremental layout today
+
+`/TURBONOP:incremental` (opt-in, for now) makes a full link in the
+incremental layout:
+
+- `.idata`, `.didat`, `.00cfg` and `.tls` are kept apart, as link.exe keeps
+  them in an incremental image;
+- room is left after each plain code and data contribution (`.text`,
+  `.data`, `.rdata`, `.bss` groups): `/TURBONOP:slack=N` percent of its
+  size, 20 by default (link.exe's, measured). There is none in what the
+  image reads as one table: initializer and TLS-callback lists, the TLS
+  template, imports, unwind data, guard and debug data, resources;
+- a table of `jmp rel32` stubs (`.text$il`, first in `.text`), one for each
+  external symbol defined in kept code, with room for more. Code and data
+  refer to functions through it; unwind and exception data and debug
+  information refer to the functions themselves. There are no stubs with
+  `/GUARD:CF` yet;
+- no folding (`/OPT:ICF` off), as link.exe does incrementally.
+
+The fuzzer proves it: turbonop-link's incremental layout against its own
+full link, with nothing allowed, compares equivalent in 336 steps of 16
+sequences. Doing so found a full-link bug: a SECREL in debug information
+was given its TLS-template offset for any symbol in `.tls` (so the PDB put
+`_tls_start` at the start of `.rdata` where `.tls` is merged). link.exe
+gives that offset only in a thread-local's record (`S_LTHREAD32`,
+`S_GTHREAD32`), and so does turbonop-link now.
+
+Not yet: static functions through stubs, which to measure; the state
+file; the relink itself.
+
+### Two relinks, measured floors
+
+clang on the ThreadRipper, turbonop-link's phases (`/TIME+`):
+
+| | full link | incremental layout |
+|---|---|---|
+| resolve (library search 0.8 s) | 0.91 s | 0.92 s |
+| layout (ICF 1.2 s, marking 0.3 s) | 2.46 s | 1.37 s |
+| base relocations | 0.31 s | 0.42 s |
+| write and PDB (type merging) | 2.46 s | 3.41 s |
+
+link.exe's incremental relink after a one-function edit: 5.5 s.
+
+- **(B) Pinned:** a relink resolves and lays out every input again, as a
+  full link does, but places each contribution it can match to the last
+  link at its old address (into its slack, else into an overflow section),
+  then writes only what changed, and updates the PDB. Its floor is resolve,
+  layout and base relocations: about 2.7 s on clang, half of link.exe's
+  relink. It reuses the whole linker, so it is simple to make right.
+- **(A) From the state file:** a relink rereads only the changed inputs,
+  and takes the rest (symbols, places, cross references) from the state
+  file. Its floor is well under a second.
+
+**What a pinned relink would do, measured.** Each incremental link
+writes its state (`<output>.ilk`: each contribution's place and room, by
+an identity that survives recompiles; the stubs' numbers) and says what a
+relink pinned to the last link's state would do. The fuzzer adds these
+up. Over 640 relinks (32 sequences of 20 edits):
+
+| room after contributions in | would link in full | why (relinks) |
+|---|---|---|
+| .text, .data, .rdata, .bss | 167 | `.xdata` changed or new 120, TLS 40, new import 10, RTC lists 7 |
+| the same and `.xdata` | 54 | TLS 40, new import 10, RTC lists 7 |
+
+The rest are pinned: the same contributions in place, grown ones in
+their room (617) or overflowed (184), new ones (249) to an overflow
+section. Settings to compare: `/TURBONOP:slack=N` and
+`/TURBONOP:slack-in=.text,.data,...` (or `+` between them). What remains
+is the next policy question: room for TLS (a thread-local added or
+removed), for new imports (the open question above), and for initializer
+lists (`.rtc$IMZ`/`.rtc$TMZ` appear with a unit's first `/RTC` object).
+
+**The pinned relink, built.** `/TURBONOP:incremental` with a state
+behind it lays out every input again, then pins the layout to the last
+one (`Layout::pin`). Under the fuzzer, against turbonop-link's own full
+link, it is equivalent in every one of 672 steps, 586 of the 640 relinks
+pinned. On clang, a relink with nothing changed is pinned (732,379
+contributions in place). Its time, today (ThreadRipper):
+
+| | |
+|---|---|
+| resolve | 0.91 s |
+| layout (as a full link's, 1.4 s; preparing the relink, 1.6 s) | 3.1 s |
+| base relocations | 0.19 s |
+| write and PDB (the PDB's types the long pole) | 2.5 s |
+| the state written | 0.33 s |
+
+So it is as slow as a full link: it still writes the whole image and
+PDB. Next, by size:
+1. The PDB. Measured under the fuzzer (each object's `.debug$T` hashed in
+   the state): over 640 relinks, 36,533 objects' types were the same as
+   the last link's, 542 changed, 7 new; but in only 157 relinks (a
+   quarter) was every object's the same. So keeping the last PDB's type
+   and id streams whole would serve a quarter of relinks. What serves all
+   of them is the design above: the type and id streams append-only, a
+   changed object's records merged against the last link's (its hash
+   tables kept in the state, so the unchanged objects' aren't rehashed),
+   and the unchanged modules' streams kept as they are.
+   What stands in the way, in turbonop-link's PDB writer today:
+   - **Numbering is global.** A record's index is its first occurrence in
+     (source, record) order, counted across all sources before it; then
+     types nothing reaches are dropped and the rest renumbered densely.
+     One changed object renumbers everything after it. The relink needs an
+     append model: the last link's hash-to-index table kept (its 256
+     shards), a changed object's records looked up there, misses appended
+     at the end of the TPI or IPI; and no pruning (unreferenced records
+     stay: the tester must allow types nothing refers to).
+   - **Module streams hold more than types:** module indices (in
+     `S_PROCREF`, contributions, `LF_UDT_MOD_SRC_LINE`), `/names` offsets
+     (in checksums), and addresses. So: a module's slot kept by its file's
+     identity; `/names` append-only; and the layout pinned (it is), or a
+     moved function's records patched. Which COMDAT's `.debug$S` is kept
+     must not change, else that module is rebuilt.
+   - **Globals and publics** are rebuilt each link (fine), but an unchanged
+     module's globals come from its last stream, so they are read back or
+     kept in the state.
+   - **The MSF writer** always lays out a fresh file. It needs a mode that
+     opens the last file, rewrites streams into free blocks, appends to
+     the TPI and IPI, and alternates the free block maps.
+   - **The GUID** is a hash of the whole file; the age is always 1. A
+     relink keeps the GUID and increments the age, as link.exe does.
+
+   In stages, each under the fuzzer: (a) stable numbering and no pruning
+   in the incremental layout (a full link), with the tester allowing
+   unreferenced types; (b) the numbering's tables in the state, a relink
+   merging only changed objects' types; (c) module slots and `/names`
+   kept, unchanged modules' streams copied; (d) the MSF updated in place.
+2. The image: keep each section's file offset, and write only the chunks
+   whose bytes changed (and the headers, `.pdata`, `.reloc`).
+3. Preparing the relink: done, on every core (1.6 s on clang, now 0.8 s:
+   identities 0.16, the state read 0.09, matched 0.10, the plan 0.10, the
+   pins 0.14, the layout pinned 0.19).
+
+(A) is (B) with its front half replaced: placing into slack and overflow
+sections, patching in place, and updating the PDB are the same work. So
+(B) is built first and proven by the fuzzer, then measured, and (A)
+replaces its front half where the measurements say. Neither is a decision
+yet.
+
 ## Order of work
 
 1. This design, reviewed.

@@ -37,6 +37,8 @@ pub struct Image<'a> {
     tls: Option<(u32, u32)>,
     /// The delay-load chunks' addresses, by kind.
     delay: turbonop_hash::Map<ChunkKind, u32>,
+    /// The incremental layout's stubs' address, if it has them.
+    stubs: Option<u32>,
 }
 
 impl<'a> Image<'a> {
@@ -72,6 +74,11 @@ impl<'a> Image<'a> {
                 }
             }
         }
+        let stubs = l
+            .chunks
+            .iter()
+            .find(|c| c.kind == ChunkKind::Stubs)
+            .map(|c| c.rva);
         Image {
             r,
             l,
@@ -79,6 +86,7 @@ impl<'a> Image<'a> {
             iat,
             tls,
             delay,
+            stubs,
         }
     }
 
@@ -160,6 +168,30 @@ impl<'a> Image<'a> {
             };
         }
         Target::None
+    }
+
+    /// Where symbol `i` of file `f` is referred to from code and data: its
+    /// stub, if it has one (see [`Layout::stubs`]); else where it is.
+    fn symbol_through_stub(&self, f: u32, i: u32) -> Target {
+        if let FileKind::Object { globals, .. } = &self.r.files[f as usize].kind
+            && let Some(&g) = globals.get(i as usize)
+            && g != NONE
+        {
+            // (Through aliases, to the global defined.)
+            let mut g = g;
+            for _ in 0..64 {
+                match self.r.globals[g as usize].def {
+                    Def::Alias(t) => g = t,
+                    _ => break,
+                }
+            }
+            if let Some(&n) = self.l.stubs.get(&g)
+                && let Some(stubs) = self.stubs
+            {
+                return Target::Rva(stubs + 5 * n);
+            }
+        }
+        self.symbol(f, i)
     }
 
     /// Where symbol `i` of file `f` is.
@@ -254,10 +286,22 @@ impl<'a> Image<'a> {
                 // image, DWARF's to a discarded COMDAT's: left as it is,
                 // as link.exe leaves it.)
                 let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
+                // (In the incremental layout, code and data refer to each
+                // function through its stub; unwind and exception data, to
+                // the function.)
+                let through_stubs = !self.l.stubs.is_empty()
+                    && !discardable
+                    && !sec.name.starts_with(b".pdata")
+                    && !sec.name.starts_with(b".xdata");
                 for rel in sec.relocations {
                     let at = rel.virtual_address.get() as usize;
                     let kind = rel.kind.get();
-                    let target = self.symbol(f, rel.symbol_table_index.get());
+                    let target = if through_stubs && !matches!(kind, amd64::SECREL | amd64::SECTION)
+                    {
+                        self.symbol_through_stub(f, rel.symbol_table_index.get())
+                    } else {
+                        self.symbol(f, rel.symbol_table_index.get())
+                    };
                     if discardable && target == Target::None {
                         continue;
                     }
@@ -278,6 +322,20 @@ impl<'a> Image<'a> {
                 }
             }
             ChunkKind::Common(_) | ChunkKind::NullImportDescriptor => {}
+            ChunkKind::Stubs => {
+                // jmp rel32, to each function; the room after them int3.
+                out.fill(0xCC);
+                for (&g, &n) in &self.l.stubs {
+                    let at = 5 * n as usize;
+                    let Target::Rva(to) = self.global(g) else {
+                        continue;
+                    };
+                    let disp = i64::from(to) - i64::from(chunk.rva) - at as i64 - 5;
+                    out[at] = 0xE9;
+                    out[at + 1..at + 5]
+                        .copy_from_slice(&i32::try_from(disp).unwrap_or(0).to_le_bytes());
+                }
+            }
             ChunkKind::Thunk(f) => {
                 // jmp qword ptr [rip + disp32]
                 out[..2].copy_from_slice(&[0xFF, 0x25]);
@@ -791,10 +849,57 @@ impl<'a> Image<'a> {
         };
         let sec = &object.sections[s as usize];
         let mut out = sec.data.to_vec();
+        // (A SECREL in a thread-local's record, S_LTHREAD32 or S_GTHREAD32,
+        // is its offset in the TLS template, as in code; in any other
+        // record, as link.exe writes it, its offset in its section: the
+        // TLS template's own symbols, `_tls_start`, are data.)
+        let thread = if sec.name.starts_with(b".debug$S") {
+            Self::thread_records(sec.data)
+        } else {
+            Vec::new()
+        };
         for rel in sec.relocations {
             let at = rel.virtual_address.get() as usize;
             let target = self.symbol(f, rel.symbol_table_index.get());
+            if rel.kind.get() == amd64::SECREL
+                && !thread.iter().any(|r| r.contains(&at))
+                && let Target::Rva(rva) = target
+                && let Some(field) = out.get_mut(at..at + 4)
+            {
+                let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
+                let v = old.wrapping_add(self.section_offset(rva).1);
+                field.copy_from_slice(&v.to_le_bytes());
+                continue;
+            }
             let _ = self.relocate(&mut out, at, rel.kind.get(), target, 0);
+        }
+        out
+    }
+
+    /// The byte ranges of a `.debug$S` section's thread-local records
+    /// (S_LTHREAD32, S_GTHREAD32) in its symbol subsections.
+    fn thread_records(data: &[u8]) -> Vec<std::ops::Range<usize>> {
+        let mut out = Vec::new();
+        let u32_at = |o: usize| {
+            data.get(o..o + 4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        };
+        // (A signature, then subsections: kind, length, contents, each on 4.)
+        let mut at = 4;
+        while let (Some(kind), Some(len)) = (u32_at(at), u32_at(at + 4)) {
+            let (start, end) = (at + 8, (at + 8).saturating_add(len).min(data.len()));
+            if kind == 0xF1 {
+                let mut r = start;
+                while r + 4 <= end {
+                    let size = usize::from(u16::from_le_bytes([data[r], data[r + 1]]));
+                    let rec = u16::from_le_bytes([data[r + 2], data[r + 3]]);
+                    if matches!(rec, 0x1112 | 0x1113) {
+                        out.push(r..(r + 2 + size).min(end));
+                    }
+                    r += 2 + size;
+                }
+            }
+            at = (end + 3) & !3;
         }
         out
     }
@@ -1407,6 +1512,44 @@ pub(crate) fn vc_feature_counts(comp_id: Option<u32>, feat_00: Option<u32>) -> [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `.debug$S` section: the signature, then a symbols subsection of
+    /// `records` (kind, payload), each record's length its kind and payload.
+    fn debug_s(records: &[(u16, &[u8])]) -> Vec<u8> {
+        let mut symbols = Vec::new();
+        for (kind, payload) in records {
+            let len = u16::try_from(2 + payload.len()).unwrap();
+            symbols.extend_from_slice(&len.to_le_bytes());
+            symbols.extend_from_slice(&kind.to_le_bytes());
+            symbols.extend_from_slice(payload);
+        }
+        let mut out = 4u32.to_le_bytes().to_vec();
+        out.extend_from_slice(&0xF1u32.to_le_bytes());
+        out.extend_from_slice(&u32::try_from(symbols.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(&symbols);
+        out
+    }
+
+    #[test]
+    fn only_thread_locals_records_take_tls_template_offsets() {
+        // S_GDATA32 _tls_start (type, offset, section, name), then
+        // S_LTHREAD32 tl_a, then S_GDATA32 again: only the middle record
+        // is a thread-local's (its SECREL from the TLS template's start).
+        let data: &[u8] = &[0x70, 0, 0, 0, 0, 0, 0, 0, 2, 0, b'x', 0];
+        let s = debug_s(&[(0x110D, data), (0x1113, data), (0x110D, data)]);
+        let ranges = Image::thread_records(&s);
+        let record = 2 + 2 + data.len();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 12 + record..12 + 2 * record);
+        // A field of the S_LTHREAD32 is in it; the S_GDATA32s' aren't.
+        assert!(ranges[0].contains(&(12 + record + 8)));
+        assert!(!ranges[0].contains(&(12 + 8)));
+        assert!(!ranges[0].contains(&(12 + 2 * record + 8)));
+        // In another kind of subsection (lines, 0xF2), none.
+        let mut lines = s.clone();
+        lines[4] = 0xF2;
+        assert!(Image::thread_records(&lines).is_empty());
+    }
 
     /// link.exe 14.52's counts for one object besides a cl object, as its
     /// images' VC_FEATURE entries gave them.

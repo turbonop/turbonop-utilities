@@ -17,6 +17,7 @@ pub mod exports;
 pub mod guard;
 pub mod icf;
 pub mod implib;
+pub mod incremental;
 pub mod inputs;
 pub mod layout;
 pub mod link;

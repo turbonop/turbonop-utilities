@@ -25,6 +25,8 @@ pub struct Settings {
     pub linker: PathBuf,
     /// The incremental link's.
     pub incremental_linker: PathBuf,
+    /// More options for the incremental link (`/TURBONOP:incremental`).
+    pub incremental_options: Vec<String>,
     pub omissions: Omissions,
     /// Sequences run at once.
     pub jobs: usize,
@@ -85,14 +87,30 @@ impl Plan {
     }
 }
 
+/// What turbonop-link says a relink pinned to the last link would do:
+/// contributions the same, in their room, overflowed, added, removed; and
+/// why it would link in full, if it would.
+type RelinkPlan = ([u64; 5], Vec<String>);
+
+/// What an incremental link says: why it linked in full (if it says),
+/// its relink plan, and its objects' types against the last link's (the
+/// same, changed, new).
+type LinkSays = (Option<String>, Option<RelinkPlan>, Option<[u64; 3]>);
+
 /// One step's outcome.
 struct Step {
     edit: Edit,
     compiled: usize,
     incremental: f64,
     full: f64,
+
     /// Why the incremental linker linked in full, if it says.
     fell_back: Option<String>,
+    /// See [`RelinkPlan`].
+    plan: Option<RelinkPlan>,
+    /// What turbonop-link says of the objects' types against the last
+    /// link's: the same, changed, new.
+    types: Option<[u64; 3]>,
 }
 
 /// A plan's run: its steps, and its first failing step's (its number, the
@@ -183,6 +201,50 @@ fn summarize(outcomes: &[Outcome]) -> bool {
         for (r, n) in &reasons {
             println!("  {n}: {r}");
         }
+    }
+    // What turbonop-link says a pinned relink would do.
+    let plans: Vec<&RelinkPlan> = steps.iter().filter_map(|s| s.plan.as_ref()).collect();
+    if !plans.is_empty() {
+        let mut total = [0u64; 5];
+        let mut why: std::collections::BTreeMap<&str, usize> = Default::default();
+        for (n, w) in &plans {
+            for (t, x) in total.iter_mut().zip(n) {
+                *t += x;
+            }
+            for w in w {
+                *why.entry(w.as_str()).or_default() += 1;
+            }
+        }
+        println!(
+            "a pinned relink, over {} relinks: {} contributions the same, {} in their room, {} overflowed, {} added, {} removed; {} would link in full",
+            plans.len(),
+            total[0],
+            total[1],
+            total[2],
+            total[3],
+            total[4],
+            plans.iter().filter(|(_, w)| !w.is_empty()).count()
+        );
+        for (w, n) in &why {
+            println!("  {n}: {w}");
+        }
+    }
+    let types: Vec<&[u64; 3]> = steps.iter().filter_map(|s| s.types.as_ref()).collect();
+    if !types.is_empty() {
+        let mut t = [0u64; 3];
+        for x in &types {
+            for (a, b) in t.iter_mut().zip(x.iter()) {
+                *a += b;
+            }
+        }
+        let all_same = types.iter().filter(|x| x[1] == 0 && x[2] == 0).count();
+        println!(
+            "objects' types, over {} relinks: {} the same, {} changed, {} new; in {all_same} relinks, every object's the same",
+            types.len(),
+            t[0],
+            t[1],
+            t[2]
+        );
     }
     for o in &failures {
         println!("seed {}: {}", o.seed, o.failure.as_deref().unwrap_or(""));
@@ -310,10 +372,16 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         let compiled = write_and_compile(&project, &src, &obj)?;
         let objects = objects(&obj)?;
         let started = Instant::now();
-        let fell_back = link(&s.incremental_linker, &objects, &inc, true)?;
+        let (fell_back, plan, types) = link(
+            &s.incremental_linker,
+            &s.incremental_options,
+            &objects,
+            &inc,
+            true,
+        )?;
         let incremental = started.elapsed().as_secs_f64();
         let started = Instant::now();
-        link(&s.linker, &objects, &full, false)?;
+        link(&s.linker, &[], &objects, &full, false)?;
         let full_time = started.elapsed().as_secs_f64();
         run.log.push(format!(
             "step {step}: {} ({compiled} compiled; incremental {incremental:.3} s{}, full {full_time:.3} s)",
@@ -329,6 +397,8 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
             incremental,
             full: full_time,
             fell_back: if step == 0 { None } else { fell_back },
+            types: plan.as_ref().and(types),
+            plan,
         });
         if !v.equivalent {
             run.failure = Some((step, v.text));
@@ -425,10 +495,11 @@ fn objects(obj: &Path) -> Result<Vec<PathBuf>, String> {
 /// incremental link, why it linked in full if it says so.
 fn link(
     linker: &Path,
+    options: &[String],
     objects: &[PathBuf],
     dir: &Path,
     incremental: bool,
-) -> Result<Option<String>, String> {
+) -> Result<LinkSays, String> {
     let mut c = Command::new(linker);
     c.args(["/nologo", "/DEBUG", "/SUBSYSTEM:CONSOLE"])
         .arg(if incremental {
@@ -439,7 +510,8 @@ fn link(
         .arg(format!("/OUT:{}", dir.join("p.exe").display()))
         .arg(format!("/PDB:{}", dir.join("p.pdb").display()))
         .args(objects)
-        .arg("kernel32.lib");
+        .arg("kernel32.lib")
+        .args(options);
     if incremental {
         c.arg("/VERBOSE:INCR");
     }
@@ -451,8 +523,58 @@ fn link(
     if !o.status.success() {
         return Err(format!("{} failed: {text}", linker.display()));
     }
-    Ok(text
+    Ok((
+        fell_back(&text, dir),
+        relink_plan(&text),
+        relink_types(&text),
+    ))
+}
+
+/// turbonop-link's `incremental:` line: its counts, and why a relink would
+/// link in full (the contribution it names reduced to its section's name).
+fn relink_plan(text: &str) -> Option<RelinkPlan> {
+    let line = text
         .lines()
+        .find_map(|l| l.trim().strip_prefix("turbonop-link: incremental: "))?;
+    let (counts, why) = match line.split_once("; a relink would link in full: ") {
+        Some((c, w)) => (c, Some(w)),
+        None => (line, None),
+    };
+    let mut n = [0u64; 5];
+    for (slot, part) in n.iter_mut().zip(counts.split(", ")) {
+        *slot = part.split(' ').next()?.parse().ok()?;
+    }
+    // (Each reason, its contribution reduced to its section's name.)
+    let reasons = why.map_or_else(Vec::new, |w| {
+        w.split(" & ")
+            .map(|w| match w.split_once(" changed size") {
+                Some((id, _)) => format!("{} changed size", id.split('|').nth(1).unwrap_or(id)),
+                None => match w.strip_suffix(" is new") {
+                    Some(id) => format!("{} is new", id.split('|').nth(1).unwrap_or(id)),
+                    None => w.to_owned(),
+                },
+            })
+            .collect()
+    });
+    Some((n, reasons))
+}
+
+/// turbonop-link's `incremental types:` line: objects whose types are the
+/// same, changed, new.
+fn relink_types(text: &str) -> Option<[u64; 3]> {
+    let line = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("turbonop-link: incremental types: "))?;
+    let mut n = [0u64; 3];
+    for (slot, part) in n.iter_mut().zip(line.split(", ")) {
+        *slot = part.split(' ').next()?.parse().ok()?;
+    }
+    Some(n)
+}
+
+/// Why the incremental linker linked in full, if it says.
+fn fell_back(text: &str, dir: &Path) -> Option<String> {
+    text.lines()
         .find(|l| l.contains("performing full link") || l.contains("full link"))
         .map(|l| {
             // (The reason, without the paths that name this sequence's.)
@@ -471,7 +593,7 @@ fn link(
                     acc.replace(d.as_str(), "")
                 }
             })
-        }))
+        })
 }
 
 /// Keeps a failing step's sources, objects and outputs, with its plan, the

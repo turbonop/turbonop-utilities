@@ -896,14 +896,20 @@ fn relocations(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     };
     let (ra, rb) = (read(a), read(b));
     let blocks = |s: &Side<'_>| s.pe.base_relocation_blocks().count();
+    // (Comparing for equivalence, the pages only say where things are.)
     if ra.len() != rb.len() || blocks(a) != blocks(b) {
-        p.add(format!(
+        let line = format!(
             "{} relocations in {} pages | {} in {}",
             ra.len(),
             blocks(a),
             rb.len(),
             blocks(b)
-        ));
+        );
+        if o.equivalent && ra.len() == rb.len() {
+            p.note(line);
+        } else {
+            p.add(line);
+        }
     }
     if ra == rb {
         return p;
@@ -1366,6 +1372,11 @@ fn debug(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             != (hy.major_version.get(), hy.minor_version.get())
         {
             p.add(format!("{k}: version differs"));
+        }
+        // (Comparing for equivalence, the POGO entry is its COFF groups,
+        // which only say where things are: not compared.)
+        if o.equivalent && k.starts_with("POGO") {
+            continue;
         }
         if hx.size_of_data.get() != hy.size_of_data.get() {
             p.add(format!(
@@ -2058,11 +2069,15 @@ pub(crate) fn compare(
     // the bytes, the section table and the data directories, aren't
     // compared unless asked for by name: the others compare what they hold.
     // Nor is the Rich header, which says what built the image (link.exe's
-    // incremental relink leaves its counts as they were).)
+    // incremental relink leaves its counts as they were), nor the POGO
+    // entry's COFF groups, which say where each group lies.)
     let layout = |k: &str| {
         o.equivalent
             && o.only.is_none()
-            && matches!(k, "bytes" | "sections" | "directories" | "rich")
+            && matches!(
+                k,
+                "bytes" | "sections" | "directories" | "rich" | "coffgroups"
+            )
     };
     let wanted: Vec<_> = parts
         .iter()

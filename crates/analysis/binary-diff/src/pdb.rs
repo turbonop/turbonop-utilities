@@ -506,6 +506,9 @@ struct Side<'d> {
     /// and the contribution's ordinal among its: alike in two links of the
     /// same inputs, however laid out.
     labels: Option<Vec<(u16, u32, u32, String)>>,
+    /// Comparing for equivalence: the linker's own contributions (what it
+    /// makes: `__volatile_metadata`, an incremental link's stubs), apart.
+    linker: Vec<(u16, u32, u32)>,
     /// Comparing for equivalence: each module's key (see [`module_keys`]),
     /// for a reference's module (S_PROCREF's, 1-based), by name.
     modules: Vec<String>,
@@ -539,7 +542,12 @@ impl<'d> Side<'d> {
                 equivalent,
             )
         });
-        let labels = equivalent.then(|| contribution_keys(&pdb));
+        let (labels, linker) = if equivalent {
+            let (l, k) = contribution_keys(&pdb);
+            (Some(l), k)
+        } else {
+            (None, Vec::new())
+        };
         let publics_at = if equivalent {
             public_names(&pdb)
         } else {
@@ -551,6 +559,7 @@ impl<'d> Side<'d> {
             types,
             ids,
             labels,
+            linker,
             modules,
             publics_at,
         })
@@ -617,6 +626,16 @@ impl<'d> Side<'d> {
                         // absolute.)
                         if let Some(n) = self.publics_at.get(&(sec, off)) {
                             out.push_str(&format!("[public {n}]"));
+                            i = e;
+                            continue;
+                        }
+                        // (... in what the linker made: as far into it.)
+                        let k = self.linker.partition_point(|l| (l.0, l.1) <= (sec, off));
+                        if let Some(l) = k.checked_sub(1).map(|k| &self.linker[k])
+                            && l.0 == sec
+                            && off < l.1.saturating_add(l.2)
+                        {
+                            out.push_str(&format!("[* Linker *]+{:#x}", off - l.1));
                             i = e;
                             continue;
                         }
@@ -691,31 +710,36 @@ fn public_names(pdb: &Pdb<'_>) -> turbonop_hash::Map<(u16, u32), String> {
 }
 
 /// The section contributions of `pdb` (see [`Side::labels`]).
-fn contribution_keys(pdb: &Pdb<'_>) -> Vec<(u16, u32, u32, String)> {
+/// (And, apart, the linker's own: (section, offset, size), sorted.)
+#[allow(clippy::type_complexity, reason = "two lists of tuples")]
+fn contribution_keys(pdb: &Pdb<'_>) -> (Vec<(u16, u32, u32, String)>, Vec<(u16, u32, u32)>) {
     let keys = module_keys(pdb, true);
     let Ok(dbi) = pdb.dbi() else {
-        return Vec::new();
+        return Default::default();
     };
     let Ok(list) = dbi.section_contribs() else {
-        return Vec::new();
+        return Default::default();
     };
     let ids = crate::symbols::contribution_ids(&list);
     let mut out = Vec::with_capacity(list.len());
+    let mut linker = Vec::new();
     for (i, c) in list.iter().enumerate() {
         let m = c.module_index.get();
         let key = keys.get(usize::from(m)).map_or("?", String::as_str);
-        if key.starts_with("* Linker *") {
-            continue;
-        }
         let (Ok(off), Ok(size)) = (u32::try_from(c.offset.get()), u32::try_from(c.size.get()))
         else {
             continue;
         };
+        if key.starts_with("* Linker *") {
+            linker.push((c.section.get(), off, size));
+            continue;
+        }
         let id = &ids[i];
         out.push((c.section.get(), off, size, format!("{key}#{id}")));
     }
     out.sort_by_key(|l| (l.0, l.1));
-    out
+    linker.sort_unstable();
+    (out, linker)
 }
 
 fn info(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {

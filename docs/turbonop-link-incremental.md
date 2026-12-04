@@ -439,6 +439,33 @@ is the next policy question: room for TLS (a thread-local added or
 removed), for new imports (the open question above), and for initializer
 lists (`.rtc$IMZ`/`.rtc$TMZ` appear with a unit's first `/RTC` object).
 
+**The pinned relink, built.** `/TURBONOP:incremental` with a state
+behind it lays out every input again, then pins the layout to the last
+one (`Layout::pin`). Under the fuzzer, against turbonop-link's own full
+link, it is equivalent in every one of 672 steps, 586 of the 640 relinks
+pinned. On clang, a relink with nothing changed is pinned (732,379
+contributions in place). Its time, today (ThreadRipper):
+
+| | |
+|---|---|
+| resolve | 0.91 s |
+| layout (as a full link's, 1.4 s; preparing the relink, 1.6 s) | 3.1 s |
+| base relocations | 0.19 s |
+| write and PDB (the PDB's types the long pole) | 2.5 s |
+| the state written | 0.33 s |
+
+So it is as slow as a full link: it still writes the whole image and
+PDB. Next, by size:
+1. The PDB: an edit's object usually has the same types, so reuse the last
+   PDB's type and id streams, and its unchanged modules' streams, as
+   they are (the merge's hash tables in the state, so a changed object's
+   types are matched without rehashing the others'). Measure how often
+   the types are unchanged in an edit loop first.
+2. The image: keep each section's file offset, and write only the chunks
+   whose bytes changed (and the headers, `.pdata`, `.reloc`).
+3. Preparing the relink: its loops over every chunk on one core (1.6 s on
+   clang), on every core.
+
 (A) is (B) with its front half replaced: placing into slack and overflow
 sections, patching in place, and updating the PDB are the same work. So
 (B) is built first and proven by the fuzzer, then measured, and (A)

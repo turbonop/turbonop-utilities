@@ -47,22 +47,54 @@ pub struct State {
     /// The output sections.
     pub sections: Vec<SectionState>,
     /// Each contribution's place, by identity.
-    pub places: Map<String, Place>,
+    pub places: Map<Id, Place>,
     /// Each stub's number, by its global's name; and how many stubs there
     /// is room for.
     pub stubs: Map<Vec<u8>, u32>,
     pub stub_room: u32,
 }
 
-/// Each chunk's identity (see the module's description), by chunk.
-pub fn identities(r: &Resolved, l: &Layout) -> Vec<String> {
+/// A contribution's identity (see the module's description): a stable
+/// 128-bit hash of what names it; 0 for none.
+pub type Id = u128;
+
+/// A stable hash of `parts` (the same in every process, unlike
+/// `turbonop_hash`'s, which is seeded for each): two lanes of
+/// multiply-and-rotate over each part's length and bytes.
+fn stable_id(parts: &[&[u8]]) -> Id {
+    const K: [u64; 2] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F];
+    let mut h = [0x243F_6A88_85A3_08D3u64, 0x1319_8A2E_0370_7344u64];
+    let mut mix = |w: u64| {
+        for (lane, k) in h.iter_mut().zip(K) {
+            *lane = (*lane ^ w).wrapping_mul(k).rotate_left(29);
+        }
+    };
+    for part in parts {
+        mix(part.len() as u64);
+        let (words, tail) = part.as_chunks::<8>();
+        for w in words {
+            mix(u64::from_le_bytes(*w));
+        }
+        let mut last = [0u8; 8];
+        last[..tail.len()].copy_from_slice(tail);
+        mix(u64::from_le_bytes(last));
+    }
+    let fold = |x: u64| {
+        let x = (x ^ (x >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+        x ^ (x >> 33)
+    };
+    let id = (u128::from(fold(h[0])) << 64) | u128::from(fold(h[1]));
+    id.max(1)
+}
+
+/// Each chunk's identity (see the module's description), by chunk; each
+/// file's sections' worked out on every core.
+pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
     // Each input section's: per file, (name, COMDAT symbol) and the
     // ordinal among those alike.
-    let mut section_ids: Vec<Vec<String>> = Vec::with_capacity(r.files.len());
-    for file in &r.files {
+    let section_ids: Vec<Vec<Id>> = turbonop_par::map(&r.files, 16, |file| {
         let FileKind::Object { object, .. } = &file.kind else {
-            section_ids.push(Vec::new());
-            continue;
+            return Vec::new();
         };
         // (A COMDAT's symbol: the first symbol defined in it other than
         // the section's own.)
@@ -82,7 +114,7 @@ pub fn identities(r: &Resolved, l: &Layout) -> Vec<String> {
             }
         }
         let mut seen: Map<(&[u8], &[u8]), u32> = Map::default();
-        let ids = object
+        object
             .sections
             .iter()
             .enumerate()
@@ -90,19 +122,17 @@ pub fn identities(r: &Resolved, l: &Layout) -> Vec<String> {
                 let lead = leader[i].unwrap_or(b"");
                 let n = seen.entry((sec.name, lead)).or_insert(0);
                 *n += 1;
-                format!(
-                    "{}|{}|{}|{}",
-                    file.name,
-                    String::from_utf8_lossy(sec.name),
-                    String::from_utf8_lossy(lead),
-                    *n - 1
-                )
+                stable_id(&[
+                    file.name.as_bytes(),
+                    sec.name,
+                    lead,
+                    &(*n - 1).to_le_bytes(),
+                ])
             })
-            .collect();
-        section_ids.push(ids);
-    }
+            .collect()
+    });
     // The chunks: an input's by its section's; the linker's by group.
-    let mut out = vec![String::new(); l.chunks.len()];
+    let mut out = vec![0; l.chunks.len()];
     for s in &l.sections {
         for (group, chunks) in &s.groups {
             let mut ordinal: Map<String, u32> = Map::default();
@@ -112,25 +142,37 @@ pub fn identities(r: &Resolved, l: &Layout) -> Vec<String> {
                     ChunkKind::Input(f, sec) => section_ids
                         .get(f as usize)
                         .and_then(|ids| ids.get(sec as usize))
-                        .cloned()
-                        .unwrap_or_default(),
+                        .copied()
+                        .unwrap_or(0),
                     // (A common symbol's, by its name.)
-                    ChunkKind::Common(g) => format!(
-                        "[common]|{}|{}",
-                        String::from_utf8_lossy(group),
-                        String::from_utf8_lossy(r.globals[g as usize].name)
-                    ),
+                    ChunkKind::Common(g) => {
+                        stable_id(&[b"[common]", group, r.globals[g as usize].name])
+                    }
                     _ => {
                         let kind = kind_name(chunk.kind);
                         let n = ordinal.entry(kind.clone()).or_insert(0);
                         *n += 1;
-                        format!("[{}]|{kind}|{}", String::from_utf8_lossy(group), *n - 1)
+                        stable_id(&[b"[linker]", group, kind.as_bytes(), &(*n - 1).to_le_bytes()])
                     }
                 };
             }
         }
     }
     out
+}
+
+/// What kind of contribution chunk `c` is, for messages: its section's
+/// name (an input's), or the linker's chunk's kind.
+fn kind_of(r: &Resolved, l: &Layout, c: usize) -> String {
+    match l.chunks[c].kind {
+        ChunkKind::Input(f, s) => match &r.files[f as usize].kind {
+            FileKind::Object { object, .. } => {
+                String::from_utf8_lossy(object.sections[s as usize].name).into_owned()
+            }
+            FileKind::Import { .. } => "import".to_owned(),
+        },
+        k => kind_name(k),
+    }
 }
 
 /// A chunk kind's name, without the indices that an edit renumbers.
@@ -143,15 +185,15 @@ fn kind_name(k: ChunkKind) -> String {
 }
 
 /// The state this link leaves (`ids`: see [`identities`]).
-pub fn state(r: &Resolved, l: &Layout, ids: &[String]) -> State {
-    let mut places = Map::default();
+pub fn state(r: &Resolved, l: &Layout, ids: &[Id]) -> State {
+    let mut places = turbonop_hash::map_with_capacity(l.chunks.len());
     for (c, chunk) in l.chunks.iter().enumerate() {
         // (Those made after the identities, `.reloc`'s, have none.)
-        let Some(id) = ids.get(c).filter(|id| !id.is_empty()) else {
+        let Some(&id) = ids.get(c).filter(|&&id| id != 0) else {
             continue;
         };
         places.insert(
-            id.clone(),
+            id,
             Place {
                 rva: chunk.rva,
                 size: chunk.size,
@@ -208,7 +250,7 @@ pub struct Plan {
 
 /// What a relink of `l` (`ids`: see [`identities`]) pinned to `last` would
 /// do.
-pub fn plan(r: &Resolved, l: &Layout, ids: &[String], last: &State) -> Plan {
+pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], last: &State) -> Plan {
     let mut p = Plan::default();
     // (Each kind of reason once: what precedes a contribution's identity,
     // or the whole.)
@@ -264,42 +306,40 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[String], last: &State) -> Plan {
             &mut p,
         );
     }
-    let mut seen = turbonop_hash::Set::<&str>::default();
+    let mut matched = 0u32;
     for (c, chunk) in l.chunks.iter().enumerate() {
-        let id = ids[c].as_str();
-        if id.is_empty() {
+        let id = ids.get(c).copied().unwrap_or(0);
+        if id == 0 {
             continue;
         }
-        seen.insert(id);
+        matched += u32::from(last.places.contains_key(&id));
         // (The stubs' room is the stubs' own, and .pdata's its section's:
         // see above and below.)
         if chunk.kind == ChunkKind::Stubs || pdata.contains(&crate::n32(c)) {
             continue;
         }
         let roomy = l.slack.contains_key(&crate::n32(c));
-        match last.places.get(id) {
+        let was = last.places.get(&id);
+        match was {
             Some(was) if was.size == chunk.size => p.same += 1,
             Some(was) if roomy && chunk.size <= was.size + was.room => p.in_room += 1,
             Some(_) if roomy => p.overflowed += 1,
             None if roomy => p.added += 1,
-            Some(was) => fall_back(
-                format!("{id} changed size ({:#x} to {:#x})", was.size, chunk.size),
-                format!("{} changed size", id.split('|').nth(1).unwrap_or(id)),
-                &mut p,
-            ),
-            None => fall_back(
-                format!("{id} is new"),
-                format!("{} is new", id.split('|').nth(1).unwrap_or(id)),
-                &mut p,
-            ),
+            Some(was) => {
+                let kind = kind_of(r, l, c);
+                fall_back(
+                    format!("{kind} changed size ({:#x} to {:#x})", was.size, chunk.size),
+                    format!("{kind} changed size"),
+                    &mut p,
+                );
+            }
+            None => {
+                let kind = kind_of(r, l, c);
+                fall_back(format!("{kind} is new"), format!("{kind} is new"), &mut p);
+            }
         }
     }
-    p.removed = crate::n32(
-        last.places
-            .keys()
-            .filter(|k| !seen.contains(k.as_str()))
-            .count(),
-    );
+    p.removed = crate::n32(last.places.len()).saturating_sub(matched);
     // The stubs: each global keeps its number; new ones take the room.
     let new_stubs = l
         .stubs
@@ -319,10 +359,10 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[String], last: &State) -> Plan {
 /// A relink's pins (see [`Layout::pin`]) from the last link's state, and
 /// the stubs numbered as the last link numbered them (a new global's
 /// next): when [`plan`] says it can be pinned.
-fn pins(r: &Resolved, l: &mut Layout, ids: &[String], last: &State) -> crate::layout::Pins {
+fn pins(r: &Resolved, l: &mut Layout, ids: &[Id], last: &State) -> crate::layout::Pins {
     let mut at = Map::default();
     for (c, chunk) in l.chunks.iter_mut().enumerate() {
-        let Some(was) = last.places.get(&ids[c]) else {
+        let Some(was) = ids.get(c).and_then(|id| last.places.get(id)) else {
             continue;
         };
         let roomy = l.slack.contains_key(&crate::n32(c));
@@ -367,7 +407,7 @@ fn pins(r: &Resolved, l: &mut Layout, ids: &[String], last: &State) -> crate::la
 /// identities (for the state it leaves: see [`state`]), and, if the last
 /// link left its state, what a relink pinned to it does: if it can,
 /// pinned (see [`Layout::pin`]). Says what it did.
-pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> (Vec<String>, Option<String>) {
+pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> (Vec<Id>, Option<String>) {
     let ids = identities(r, l);
     let Some(last) = load(ilk) else {
         return (ids, None);
@@ -432,11 +472,11 @@ pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
         );
     }
     // (In a stable order: the same state, the same bytes.)
-    let mut places: Vec<(&String, &Place)> = s.places.iter().collect();
-    places.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let mut places: Vec<(&Id, &Place)> = s.places.iter().collect();
+    places.sort_unstable_by_key(|p| *p.0);
     u32s(&mut out, &[crate::n32(places.len())]);
     for (id, p) in places {
-        bytes(&mut out, id.as_bytes());
+        out.extend_from_slice(&id.to_le_bytes());
         u32s(&mut out, &[p.rva, p.size, p.room]);
     }
     let mut stubs: Vec<(&Vec<u8>, &u32)> = s.stubs.iter().collect();
@@ -468,8 +508,10 @@ pub fn load(path: &Path) -> Option<State> {
             raw_size: r.u32()?,
         });
     }
-    for _ in 0..r.u32()? {
-        let id = String::from_utf8(r.bytes()?.to_vec()).ok()?;
+    let n = r.u32()?;
+    s.places = turbonop_hash::map_with_capacity(n as usize);
+    for _ in 0..n {
+        let id = r.u128()?;
         let place = Place {
             rva: r.u32()?,
             size: r.u32()?,
@@ -497,6 +539,12 @@ impl<'a> Reader<'a> {
         Some(u32::from_le_bytes(*v))
     }
 
+    fn u128(&mut self) -> Option<u128> {
+        let (v, rest) = self.data.split_first_chunk::<16>()?;
+        self.data = rest;
+        Some(u128::from_le_bytes(*v))
+    }
+
     fn bytes(&mut self) -> Option<&'a [u8]> {
         let n = self.u32()? as usize;
         let v = self.data.get(..n)?;
@@ -508,6 +556,20 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_identity_is_stable_and_tells_its_parts_apart() {
+        // (The same in every process: a value fixed here.)
+        let a = stable_id(&[b"a.obj", b".text$mn"]);
+        assert_eq!(a, stable_id(&[b"a.obj", b".text$mn"]));
+        assert_ne!(a, 0);
+        // (Where one part ends and the next begins counts.)
+        assert_ne!(a, stable_id(&[b"a.ob", b"j.text$mn"]));
+        assert_ne!(a, stable_id(&[b"a.obj", b".text$mn", b""]));
+        // (Fixed: a change of the hash makes every state file stale, so a
+        // new format's version with it.)
+        assert_eq!(a, 0x07ec_f918_fe50_01c0_6f67_8e58_d7f2_2a31);
+    }
 
     #[test]
     fn a_state_reads_back_as_written() {
@@ -524,7 +586,7 @@ mod tests {
             ..State::default()
         };
         s.places.insert(
-            "a.obj|.text$mn|f|0".to_owned(),
+            stable_id(&[b"a.obj", b".text$mn", b"f", &0u32.to_le_bytes()]),
             Place {
                 rva: 0x1010,
                 size: 0x40,

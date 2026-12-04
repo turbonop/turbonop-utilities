@@ -228,7 +228,7 @@ pub fn link(mut config: Config) -> Outcome {
     };
     let debug = resolved.config.debug != crate::config::Debug::None;
     let pdb_path = crate::pdb::pdb_path(&resolved, &path);
-    let mut incremental_ids: Option<Vec<String>> = None;
+    let mut incremental_ids: Option<Vec<crate::incremental::Id>> = None;
     // The PDB's types begun at once, while the image is laid out (they
     // need only the inputs); then the image and the PDB, at once.
     let (layout, (bytes, problems), pdb) = std::thread::scope(|scope| {

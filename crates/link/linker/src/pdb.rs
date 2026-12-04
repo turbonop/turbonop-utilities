@@ -138,28 +138,6 @@ fn full_path(path: &str) -> String {
     std::path::absolute(path).map_or_else(|_| path.to_owned(), |p| p.to_string_lossy().into_owned())
 }
 
-/// A file checksums subsection's entries: each one's offset in it, and the
-/// name (in the object's string table, `strings`) it gives. Each entry:
-/// the name's offset, size, kind, the checksum, padded to 4.
-fn checksum_names<'a>(
-    checksums: &[u8],
-    strings: &'a [u8],
-) -> impl Iterator<Item = (usize, &'a [u8])> {
-    let mut entries = Vec::new();
-    let mut at = 0usize;
-    while at + 6 <= checksums.len() {
-        let off = u32::from_le_bytes(checksums[at..at + 4].try_into().expect("4")) as usize;
-        let len = usize::from(checksums[at + 4]);
-        let name = strings
-            .get(off..)
-            .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
-            .unwrap_or_default();
-        entries.push((at, name));
-        at = (at + 6 + len).next_multiple_of(4);
-    }
-    entries.into_iter()
-}
-
 /// The library a member's file name (`x.lib(member.obj)`) names: the
 /// longest prefix before a `(` that is a file (a library's path may hold
 /// parentheses, `C:\Program Files (x86)\...`, and so may a member's name).
@@ -755,31 +733,14 @@ pub fn build(
     });
 
     lap("modules");
-    // 4. File checksums' names into /names, in order (a name's offset is
-    // where it was first put): each module's names' new offsets.
-    let mut renamed: Vec<Vec<u32>> = Vec::with_capacity(built.len());
-    for (f, b) in built.iter().enumerate() {
-        let mut mine = Vec::new();
-        if let (Some(_), Some(b)) = (module_of[f], b) {
-            for (_, name) in checksum_names(&b.checksums, &b.strings) {
-                mine.push(names.insert(name));
-            }
-        }
-        renamed.push(mine);
-    }
-    // Each module's streams finished, its source files named, its frames
-    // relocated, on every core.
-    struct Finished {
-        info: ModuleInfo,
-        stream: Option<Vec<u8>>,
-        fpo: Vec<u8>,
-        globals: Vec<Vec<u8>>,
-        unknown: Vec<u16>,
-    }
-    let built: Vec<std::sync::Mutex<Option<Built>>> =
-        built.into_iter().map(std::sync::Mutex::new).collect();
-    let finished: Vec<Option<Finished>> = turbonop_par::map_balanced(&files, 1, |&f| {
-        module_of[f]?;
+    // 4. File checksums' names into /names (in order), and each module's
+    // source files.
+    let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = Vec::new();
+    let mut new_fpo = Vec::new();
+    let mut globals: Vec<Vec<u8>> = Vec::new();
+    let mut unknown = Vec::new();
+    for (f, b) in built.into_iter().enumerate() {
+        let Some(m) = module_of[f] else { continue };
         let file = &r.files[f];
         let (module_name, obj_name) = match file.name.rfind('(') {
             Some(p) if file.name.ends_with(')') => (
@@ -801,26 +762,28 @@ pub fn build(
             },
             ..ModuleInfo::default()
         };
-        let mut done = Finished {
-            info: ModuleInfo::default(),
-            stream: None,
-            fpo: Vec::new(),
-            globals: Vec::new(),
-            unknown: Vec::new(),
-        };
-        let taken = built[f]
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let Some(mut b) = taken else {
-            done.info = info;
-            return Some(done);
+        let _ = m;
+        let Some(mut b) = b else {
+            modules.push((info, None));
+            continue;
         };
         if !b.checksums.is_empty() {
+            // Each entry: name offset (in the object's string table), size,
+            // kind, the checksum, padded to 4.
             let mut c = b.checksums.clone();
-            for ((at, name), new) in checksum_names(&b.checksums, &b.strings).zip(&renamed[f]) {
+            let mut at = 0usize;
+            while at + 6 <= c.len() {
+                let off = u32::from_le_bytes(c[at..at + 4].try_into().expect("4")) as usize;
+                let len = usize::from(c[at + 4]);
+                let name = b
+                    .strings
+                    .get(off..)
+                    .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
+                    .unwrap_or_default();
+                let new = names.insert(name);
                 info.files.push(name.to_vec());
                 c[at..at + 4].copy_from_slice(&new.to_le_bytes());
+                at = (at + 6 + len).next_multiple_of(4);
             }
             b.stream.add_subsection(sub::CHECKSUMS, &c);
         }
@@ -829,35 +792,25 @@ pub fn build(
             // records (32 bytes) whose start is relative to it.
             let base = u32::from_le_bytes(b.frames[0..4].try_into().expect("4"));
             for rec in b.frames[4..].as_chunks::<32>().0 {
+                let mut rec = rec.to_vec();
                 let start = u32::from_le_bytes(rec[0..4].try_into().expect("4"));
-                done.fpo.extend_from_slice(&start.wrapping_add(base).to_le_bytes());
-                done.fpo.extend_from_slice(&rec[4..]);
+                rec[0..4].copy_from_slice(&start.wrapping_add(base).to_le_bytes());
+                new_fpo.extend_from_slice(&rec);
             }
         }
-        done.unknown = std::mem::take(&mut b.stream.unknown_kinds);
-        done.globals = std::mem::take(&mut b.stream.globals);
-        if !b.stream.is_empty() {
-            info.sym_bytes = b.stream.sym_bytes();
-            info.c13_bytes = b.stream.c13_bytes();
-            done.stream = Some(b.stream.finish());
-        }
-        done.info = info;
-        Some(done)
-    });
-    drop(built);
-    let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = Vec::new();
-    let mut new_fpo = Vec::new();
-    let mut globals: Vec<Vec<u8>> = Vec::new();
-    let mut unknown = Vec::new();
-    for mut done in finished.into_iter().flatten() {
-        for k in done.unknown {
-            if !unknown.contains(&k) {
-                unknown.push(k);
+        for k in &b.stream.unknown_kinds {
+            if !unknown.contains(k) {
+                unknown.push(*k);
             }
         }
-        new_fpo.append(&mut done.fpo);
-        globals.append(&mut done.globals);
-        modules.push((done.info, done.stream));
+        globals.append(&mut b.stream.globals);
+        if b.stream.is_empty() {
+            modules.push((info, None));
+            continue;
+        }
+        info.sym_bytes = b.stream.sym_bytes();
+        info.c13_bytes = b.stream.c13_bytes();
+        modules.push((info, Some(b.stream.finish())));
     }
     for k in unknown {
         warnings.push(format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)"));
@@ -883,6 +836,7 @@ pub fn build(
         turbonop_pdb_write::streams::tag(&merged.types.records[o as usize..])
             .is_none_or(|(_, n, _)| n != name)
     });
+    lap("  names: globals' typedefs, found");
     let mut wanted = wanted.into_iter();
     globals.retain(|_| wanted.next().unwrap_or(true));
     lap(&format!("  names: globals' typedefs ({} globals)", globals.len()));

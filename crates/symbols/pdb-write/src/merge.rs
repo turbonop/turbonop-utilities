@@ -478,7 +478,8 @@ pub fn prepare_owned<'a>(sources: Vec<Source<'a>>) -> Prepared<'a, 'a> {
 /// with it): those hashed already aren't hashed again.
 pub fn prepare_inputs<'a>(inputs: Vec<SourceOrPrehashed<'a>>) -> Prepared<'a, 'a> {
     let refs: Vec<&Source<'_>> = inputs.iter().map(SourceOrPrehashed::source).collect();
-    let pre: Vec<Option<&Prehashed<'_>>> = inputs.iter().map(SourceOrPrehashed::prehashed).collect();
+    let pre: Vec<Option<&Prehashed<'_>>> =
+        inputs.iter().map(SourceOrPrehashed::prehashed).collect();
     let (ty, id, maps) = number(&refs, &pre);
     Prepared {
         sources: Held::Own(inputs),

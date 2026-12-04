@@ -200,7 +200,11 @@ fn in_place(records: Vec<std::borrow::Cow<'static, [u8]>>) -> Vec<&'static [u8]>
 
 /// Reads a type server (a `/Zi` object's `LF_TYPESERVER2` names it) as a
 /// source: its TPI and IPI records, where its mapped streams hold them.
-fn read_server(name: &[u8], object_path: &str, member: bool) -> Result<SourceOrPrehashed<'static>, String> {
+fn read_server(
+    name: &[u8],
+    object_path: &str,
+    member: bool,
+) -> Result<SourceOrPrehashed<'static>, String> {
     let name = String::from_utf8_lossy(name).into_owned();
     let candidates = server_candidates(&name, object_path, member);
     let path = candidates

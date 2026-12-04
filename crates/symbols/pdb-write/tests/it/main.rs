@@ -2,5 +2,5 @@
 
 use turbonop_global_alloc as _;
 
-mod merge;
 mod gsi;
+mod merge;

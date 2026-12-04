@@ -194,9 +194,8 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
     let state = turbonop_hash::State::default();
     let shard_of: Vec<Option<usize>> = turbonop_par::map(&globals, 4096, |g| {
         let kind = u16::from_le_bytes([g[2], g[3]]);
-        matches!(kind, 0x1108 | 0x1107 | 0x110D | 0x1113).then(|| {
-            usize::try_from(state.hash_one(*g) % DEDUP_SHARDS as u64).unwrap_or(0)
-        })
+        matches!(kind, 0x1108 | 0x1107 | 0x110D | 0x1113)
+            .then(|| usize::try_from(state.hash_one(*g) % DEDUP_SHARDS as u64).unwrap_or(0))
     });
     let copies: Vec<Vec<usize>> = turbonop_par::map_range(DEDUP_SHARDS, 1, |k| {
         let mut seen = turbonop_hash::Set::default();

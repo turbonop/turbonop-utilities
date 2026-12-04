@@ -489,6 +489,18 @@ PDB. Next, by size:
    - **The GUID** is a hash of the whole file; the age is always 1. A
      relink keeps the GUID and increments the age, as link.exe does.
 
+   Done, as a first step: the incremental layout prunes nothing, and its
+   merge takes the last link's PDB as its first source, so each record
+   keeps its index and what's new is appended (the fuzzer checks the last
+   PDB's records are the new one's first, every relink). Source lines
+   (`LF_UDT_MOD_SRC_LINE`) are left out for now: appended after the ids
+   each link, they would take the next link's new ids' places. On clang it
+   is slower, as expected: the last PDB read (0.76 s) and hashed again
+   with every object (the hash 0.98 to 1.68 s; the write and PDB 2.4 to
+   4.2 s). The next step makes it fast: the hash-to-index table kept in
+   the state, so that only the changed objects' records are hashed and
+   looked up, nothing else read.
+
    In stages, each under the fuzzer: (a) stable numbering and no pruning
    in the incremental layout (a full link), with the tester allowing
    unreferenced types; (b) the numbering's tables in the state, a relink

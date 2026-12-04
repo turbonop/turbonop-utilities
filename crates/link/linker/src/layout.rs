@@ -241,6 +241,10 @@ pub struct Layout {
     /// The incremental layout's room after each contribution (by chunk),
     /// for a relink to grow it in place: see [`incremental_slack`].
     pub slack: Map<u32, u32>,
+    /// The incremental layout's room in the headers for more section
+    /// headers (a relink's overflow sections, appended without moving
+    /// anything): how many.
+    pub header_room: u32,
     /// The chunks that padding goes before: code with a function symbol
     /// in it (COMDAT or not; not an assembler's, whose symbols have no
     /// type) and import thunks.
@@ -1951,6 +1955,7 @@ pub fn layout(
         group_starts: Map::default(),
         // (link.exe's default: 6 bytes on x64, 5 on x86.)
         slack: Map::default(),
+        header_room: 0,
         function_pad: config.function_pad_min.map_or(0, |n| match n {
             0 if optional == 240 => 6,
             0 => 5,
@@ -2004,6 +2009,7 @@ pub fn layout(
     }
     if config.turbonop.incremental {
         l.slack = incremental_slack(&l, config.turbonop.slack.unwrap_or(DEFAULT_SLACK));
+        l.header_room = HEADER_ROOM;
     }
     l.size_headers(header_sections);
     l.assign_addresses();
@@ -2014,6 +2020,10 @@ pub fn layout(
 /// link.exe's measured, about a fifth of its size. (An option to measure:
 /// `/TURBONOP:slack=N`.)
 const DEFAULT_SLACK: u32 = 20;
+
+/// The incremental layout's room for more section headers: about a page's
+/// worth (see [`Layout::header_room`]).
+const HEADER_ROOM: u32 = 100;
 
 /// The room after each contribution of plain code and data, `percent` of
 /// its size (see [`Layout::slack`]). Not after what the image reads as
@@ -2064,7 +2074,11 @@ impl Layout {
         );
         let pe = crate::rich::pe_offset(entries.len(), padding);
         self.rich.2 = pe;
-        let headers = pe + 4 + 20 + self.optional_size + 40 * crate::n32(header_sections);
+        let headers = pe
+            + 4
+            + 20
+            + self.optional_size
+            + 40 * (crate::n32(header_sections) + self.header_room);
         self.headers_size = align_up(headers, self.file_align);
     }
 

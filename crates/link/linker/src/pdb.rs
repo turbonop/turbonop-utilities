@@ -75,7 +75,7 @@ mod sub {
 
 /// An object's debug subsections, relocated: in order, (kind, data), as
 /// slices of the relocated section.
-fn subsections(data: &'static [u8]) -> Vec<(u32, &'static [u8])> {
+fn subsections(data: &[u8]) -> Vec<(u32, std::ops::Range<usize>)> {
     let mut out = Vec::new();
     if data.len() < 4 || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != 4 {
         return out;
@@ -87,7 +87,7 @@ fn subsections(data: &'static [u8]) -> Vec<(u32, &'static [u8])> {
         let start = at + 8;
         let end = (start + len).min(data.len());
         if kind & sub::IGNORE == 0 {
-            out.push((kind, &data[start..end]));
+            out.push((kind, start..end));
         }
         at = (start + len).next_multiple_of(4);
     }
@@ -223,7 +223,19 @@ fn read_server(name: &[u8], object_path: &str, member: bool) -> Result<Source<'s
 /// What one object gives the PDB, read in parallel: its relocated
 /// subsections.
 struct ObjectDebug {
-    subsections: Vec<(u32, &'static [u8])>,
+    /// The relocated sections.
+    sections: Vec<Vec<u8>>,
+    /// Each subsection: its kind, its section, where it is in that.
+    subsections: Vec<(u32, usize, std::ops::Range<usize>)>,
+}
+
+impl ObjectDebug {
+    /// The subsections, in order: (kind, data).
+    fn subs(&self) -> impl Iterator<Item = (u32, &[u8])> {
+        self.subsections
+            .iter()
+            .map(|(kind, s, r)| (*kind, &self.sections[*s][r.clone()]))
+    }
 }
 
 /// A whole symbol record of `kind` and `body` (as a subsection holds it).
@@ -257,7 +269,6 @@ fn section_record(n: u16, sec: &crate::layout::OutputSection) -> Vec<u8> {
 /// the type sources found and read, and their records numbered (see
 /// [`merge::prepare`]). A link does this while it lays out the image.
 pub struct TypeWork {
-    sources: &'static [Source<'static>],
     types: Vec<Types>,
     prepared: merge::Prepared<'static, 'static>,
     warnings: Vec<String>,
@@ -419,11 +430,9 @@ pub fn types(r: &Resolved) -> TypeWork {
         }
     }
     lap("type sources");
-    let sources: &'static [Source<'static>] = Box::leak(sources.into_boxed_slice());
-    let prepared = merge::prepare(sources);
+    let prepared = merge::prepare_owned(sources);
     lap("types numbered");
     TypeWork {
-        sources,
         types,
         prepared,
         warnings,
@@ -440,11 +449,11 @@ pub fn build(
     work: TypeWork,
 ) -> Result<(turbonop_pdb_write::Written, Vec<String>), String> {
     let TypeWork {
-        sources,
         types,
         prepared,
         mut warnings,
     } = work;
+    let source_count = prepared.sources().len();
     let n = r.files.len();
     // Files by index, for work split by size as threads finish theirs.
     let files: Vec<usize> = (0..n).collect();
@@ -466,19 +475,24 @@ pub fn build(
         };
         let chunks = &l.section_chunks[f];
         let mut subs = Vec::new();
+        let mut sections = Vec::new();
         for (s, sec) in object.sections.iter().enumerate() {
             if sec.name == b".debug$S" && kept_debug(object, chunks, s) {
-                // (Kept for the link's life, as its inputs are: the
-                // subsections are slices of it, not copies.)
-                let relocated: &'static [u8] = Box::leak(
-                    image
-                        .relocated(crate::n32(f), crate::n32(s))
-                        .into_boxed_slice(),
+                // (The subsections are ranges of it, not copies.)
+                let relocated = image.relocated(crate::n32(f), crate::n32(s));
+                let at = sections.len();
+                subs.extend(
+                    subsections(&relocated)
+                        .into_iter()
+                        .map(|(kind, range)| (kind, at, range)),
                 );
-                subs.extend(subsections(relocated));
+                sections.push(relocated);
             }
         }
-        Some(ObjectDebug { subsections: subs })
+        Some(ObjectDebug {
+            sections,
+            subsections: subs,
+        })
     });
 
     lap("relocate debug sections");
@@ -514,8 +528,8 @@ pub fn build(
                 Types::None => &none,
             };
             let mut refs = Vec::new();
-            for (kind, data) in &d.subsections {
-                match *kind {
+            for (kind, data) in d.subs() {
+                match kind {
                     sub::SYMBOLS => {
                         let mut at = 0usize;
                         while at + 4 <= data.len() {
@@ -576,7 +590,7 @@ pub fn build(
     // first object of the record's source).
     let mut names = StringTable::default();
     {
-        let mut source_module = vec![u16::MAX; sources.len()];
+        let mut source_module = vec![u16::MAX; source_count];
         for (f, t) in types.iter().enumerate() {
             if let (Types::Source(s) | Types::Server(s), Some(m)) = (t, module_of[f])
                 && source_module[*s] == u16::MAX
@@ -646,13 +660,13 @@ pub fn build(
         let mut checksums = Vec::new();
         let mut frames = Vec::new();
         let remap = |ti: u32, id: bool| map.map(ti, id);
-        for (kind, data) in &d.subsections {
-            match *kind {
+        for (kind, data) in d.subs() {
+            match kind {
                 sub::SYMBOLS => stream.add_symbols(data, &remap, &func_type, m),
                 sub::STRINGS if strings.is_empty() => strings = data.to_vec(),
                 sub::CHECKSUMS if checksums.is_empty() => checksums = data.to_vec(),
                 sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS => {
-                    stream.add_subsection(*kind, data);
+                    stream.add_subsection(kind, data);
                 }
                 sub::INLINEE_LINES => {
                     let mut v = data.to_vec();
@@ -670,7 +684,7 @@ pub fn build(
                             }
                         }
                     }
-                    stream.add_subsection(*kind, &v);
+                    stream.add_subsection(kind, &v);
                 }
                 sub::FRAMEDATA => frames.extend_from_slice(data),
                 _ => {}

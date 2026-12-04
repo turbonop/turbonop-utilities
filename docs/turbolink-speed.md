@@ -46,7 +46,7 @@ Times are the median of three runs.
 | lld-link (built from the same LLVM checkout) | 30.0 s | 13.1 GB |
 | turbolink, 2026-12-03 morning | 48.5 s | 29.0 GB |
 | turbolink, after #167–#175 | 9.05 s | 13.6 GB |
-| turbolink, with #174 and #178–#181 too (under review) | about 7.9 s (median of five; runs vary by ±0.5 s) | |
+| turbolink, main after #181 (2026-12-04) | 8.16 s (median of five, beside link.exe's 18.36 s and lld-link's 28.65 s that day) | |
 
 ## What it took
 

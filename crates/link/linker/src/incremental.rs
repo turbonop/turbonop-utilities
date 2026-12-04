@@ -41,13 +41,45 @@ pub struct SectionState {
     pub raw_size: u32,
 }
 
+/// Each contribution's place, by identity: sorted by identity (one each).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Places(Vec<(Id, Place)>);
+
+impl Places {
+    /// The places, sorted (and each identity's first kept).
+    pub fn new(mut v: Vec<(Id, Place)>) -> Places {
+        v.sort_unstable_by_key(|p| p.0);
+        v.dedup_by_key(|p| p.0);
+        Places(v)
+    }
+
+    pub fn get(&self, id: &Id) -> Option<&Place> {
+        self.0
+            .binary_search_by_key(id, |p| p.0)
+            .ok()
+            .map(|i| &self.0[i].1)
+    }
+
+    pub fn contains_key(&self, id: &Id) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// What the last incremental link left.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
     /// The output sections.
     pub sections: Vec<SectionState>,
     /// Each contribution's place, by identity.
-    pub places: Map<Id, Place>,
+    pub places: Places,
     /// Each stub's number, by its global's name; and how many stubs there
     /// is room for.
     pub stubs: Map<Vec<u8>, u32>,
@@ -186,21 +218,22 @@ fn kind_name(k: ChunkKind) -> String {
 
 /// The state this link leaves (`ids`: see [`identities`]).
 pub fn state(r: &Resolved, l: &Layout, ids: &[Id]) -> State {
-    let mut places = turbonop_hash::map_with_capacity(l.chunks.len());
+    let mut places = Vec::with_capacity(l.chunks.len());
     for (c, chunk) in l.chunks.iter().enumerate() {
         // (Those made after the identities, `.reloc`'s, have none.)
         let Some(&id) = ids.get(c).filter(|&&id| id != 0) else {
             continue;
         };
-        places.insert(
+        places.push((
             id,
             Place {
                 rva: chunk.rva,
                 size: chunk.size,
                 room: l.slack.get(&crate::n32(c)).copied().unwrap_or(0),
             },
-        );
+        ));
     }
+    let places = Places::new(places);
     let stubs = l
         .stubs
         .iter()
@@ -489,10 +522,8 @@ pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
         );
     }
     // (In a stable order: the same state, the same bytes.)
-    let mut places: Vec<(&Id, &Place)> = s.places.iter().collect();
-    places.sort_unstable_by_key(|p| *p.0);
-    u32s(&mut out, &[crate::n32(places.len())]);
-    for (id, p) in places {
+    u32s(&mut out, &[crate::n32(s.places.len())]);
+    for (id, p) in &s.places.0 {
         out.extend_from_slice(&id.to_le_bytes());
         u32s(&mut out, &[p.rva, p.size, p.room]);
     }
@@ -526,7 +557,7 @@ pub fn load(path: &Path) -> Option<State> {
         });
     }
     let n = r.u32()?;
-    s.places = turbonop_hash::map_with_capacity(n as usize);
+    let mut places = Vec::with_capacity(n as usize);
     for _ in 0..n {
         let id = r.u128()?;
         let place = Place {
@@ -534,8 +565,13 @@ pub fn load(path: &Path) -> Option<State> {
             size: r.u32()?,
             room: r.u32()?,
         };
-        s.places.insert(id, place);
+        places.push((id, place));
     }
+    // (Written sorted: kept so, but checked.)
+    if !places.is_sorted_by_key(|p| p.0) {
+        return None;
+    }
+    s.places = Places(places);
     let (n, room) = (r.u32()?, r.u32()?);
     s.stub_room = room;
     for _ in 0..n {
@@ -602,14 +638,14 @@ mod tests {
             stub_room: 12,
             ..State::default()
         };
-        s.places.insert(
+        s.places = Places::new(vec![(
             stable_id(&[b"a.obj", b".text$mn", b"f", &0u32.to_le_bytes()]),
             Place {
                 rva: 0x1010,
                 size: 0x40,
                 room: 0xC,
             },
-        );
+        )]);
         s.stubs.insert(b"f".to_vec(), 0);
         let dir = std::env::temp_dir().join(format!("turbonop-ilk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

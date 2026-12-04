@@ -48,6 +48,23 @@ Times are the median of three runs.
 | turbolink, after #167–#175 | 9.05 s | 13.6 GB |
 | turbolink, main after #181 (2026-12-04) | 8.16 s (median of five, beside link.exe's 18.36 s and lld-link's 28.65 s that day) | |
 
+### Incremental: the number to beat
+
+This measurement links clang with a debug build's options (`/DEBUG
+/OPT:NOREF /OPT:NOICF`). link.exe ignores `/INCREMENTAL` with `/OPT:REF`.
+One function is then added to `driver.cpp` and only that file recompiled.
+
+| | |
+|---|---|
+| link.exe `/INCREMENTAL`, first link | 18.89 s |
+| link.exe, full | 17.68 s |
+| turbolink, full | 9.20 s |
+| link.exe `/INCREMENTAL`, the relink after the edit | 5.15 s |
+
+turbolink's full link takes 9.20 s, slower than link.exe's 5.15 s incremental
+relink. The warm server should relink in well under a second, with output
+identical to a full link's.
+
 ## What it took
 
 - **A work queue that shuffled instead of working** (#167). The type

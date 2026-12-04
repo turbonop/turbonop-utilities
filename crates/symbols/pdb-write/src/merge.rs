@@ -509,8 +509,15 @@ fn number(
     // 1. Every source's hashes, in parallel (those not hashed already).
     // (Each source's records binned by shard as they are hashed.)
     let order: Vec<usize> = (0..sources.len()).collect();
+    // (Each source's records: the dearest sources taken first.)
+    let size = |s: usize| -> u64 {
+        match sources[s] {
+            Source::Object(r) => r.len() as u64,
+            Source::Pdb { types, ids, .. } => (types.len() + ids.len()) as u64,
+        }
+    };
     let fresh: Vec<Option<(Result<HashedSource, String>, Bins)>> =
-        turbonop_par::map_balanced(&order, 1, |&s| {
+        turbonop_par::map_costed(sources.len(), size, |s| {
             pre[s].is_none().then(|| hash_and_bin(sources[s]))
         });
     let (hashed, binned): (Vec<&Result<HashedSource, String>>, Vec<&Bins>) = fresh
@@ -565,39 +572,40 @@ fn number(
     // own from every shard, in parallel, and puts them in record order:
     // each one placed by its record's index (no sort: one source can hold
     // millions).
-    let per_source: Vec<(Vec<Winner>, Vec<Winner>)> = turbonop_par::map_balanced(&order, 1, |&s| {
-        let s32 = u32::try_from(s).expect("few sources");
-        let (a, b) = tables(s);
-        // Each record's winner (its shard and slot), by table and index;
-        // u32::MAX for a record that isn't one.
-        const NONE: (u32, u32) = (u32::MAX, 0);
-        let mut at = [vec![NONE; a.len()], vec![NONE; b.len()]];
-        for (k, sh) in shards.iter().enumerate() {
-            let w = &sh.winners;
-            let from = w.partition_point(|p| p.0 < s32);
-            let to = w.partition_point(|p| p.0 <= s32);
-            for (slot, p) in w[from..to].iter().enumerate() {
-                at[usize::from(p.1)][p.2 as usize] = (crate::n32(k), crate::n32(from + slot));
-            }
-        }
-        let mut types: Vec<Winner> = Vec::new();
-        let mut ids: Vec<Winner> = Vec::new();
-        for (t, list) in at.iter().enumerate() {
-            let t = u8::try_from(t).expect("two tables");
-            for (i, &(k, slot)) in list.iter().enumerate() {
-                if k == u32::MAX {
-                    continue;
-                }
-                let place: Place = (s32, t, crate::n32(i));
-                if is_id(&place) {
-                    ids.push((place, k, slot));
-                } else {
-                    types.push((place, k, slot));
+    let per_source: Vec<(Vec<Winner>, Vec<Winner>)> =
+        turbonop_par::map_costed(sources.len(), size, |s| {
+            let s32 = u32::try_from(s).expect("few sources");
+            let (a, b) = tables(s);
+            // Each record's winner (its shard and slot), by table and index;
+            // u32::MAX for a record that isn't one.
+            const NONE: (u32, u32) = (u32::MAX, 0);
+            let mut at = [vec![NONE; a.len()], vec![NONE; b.len()]];
+            for (k, sh) in shards.iter().enumerate() {
+                let w = &sh.winners;
+                let from = w.partition_point(|p| p.0 < s32);
+                let to = w.partition_point(|p| p.0 <= s32);
+                for (slot, p) in w[from..to].iter().enumerate() {
+                    at[usize::from(p.1)][p.2 as usize] = (crate::n32(k), crate::n32(from + slot));
                 }
             }
-        }
-        (types, ids)
-    });
+            let mut types: Vec<Winner> = Vec::new();
+            let mut ids: Vec<Winner> = Vec::new();
+            for (t, list) in at.iter().enumerate() {
+                let t = u8::try_from(t).expect("two tables");
+                for (i, &(k, slot)) in list.iter().enumerate() {
+                    if k == u32::MAX {
+                        continue;
+                    }
+                    let place: Place = (s32, t, crate::n32(i));
+                    if is_id(&place) {
+                        ids.push((place, k, slot));
+                    } else {
+                        types.push((place, k, slot));
+                    }
+                }
+            }
+            (types, ids)
+        });
     let mut ty: Vec<(Place, u32, u32)> = Vec::new();
     let mut id: Vec<(Place, u32, u32)> = Vec::new();
     for (t, i) in per_source {
@@ -614,7 +622,7 @@ fn number(
     lap("order");
     // 5. Each source's map, in parallel: each record's new index, from the
     // slot its shard found for it.
-    let maps: Vec<IndexMap> = turbonop_par::map_balanced(&order, 1, |&s| match hashed[s] {
+    let maps: Vec<IndexMap> = turbonop_par::map_costed(sources.len(), size, |s| match hashed[s] {
         Err(e) => IndexMap {
             types: Vec::new(),
             ids: Vec::new(),

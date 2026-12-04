@@ -23,6 +23,7 @@ pub mod ltcg;
 pub mod manifest;
 pub mod msqsort;
 pub mod object;
+pub mod output;
 pub mod pdb;
 pub mod resolve;
 pub mod resources;

@@ -29,6 +29,9 @@ pub(super) struct Side<'d> {
     /// Whether references through stubs are references to their targets
     /// ([`Options::equivalent`]).
     through_stubs: bool,
+    /// The TLS template: its RVA and size (a thread-local datum's offset
+    /// in code is from its start).
+    tls: Option<(u32, u32)>,
 }
 
 impl<'d> Side<'d> {
@@ -68,9 +71,15 @@ impl<'d> Side<'d> {
                     .or_insert(end.0.saturating_sub(begin.0));
             }
         }
+        let tls = pe.tls().and_then(|t| {
+            let start = u32::try_from(t.start_of_raw_data.0.checked_sub(base)?).ok()?;
+            let end = u32::try_from(t.end_of_raw_data.0.checked_sub(base)?).ok()?;
+            Some((start, end.checked_sub(start)?))
+        });
         Ok(Side {
             data,
             through_stubs: false,
+            tls,
             is64: opt.is_64(),
             pe,
             all: names.clone(),
@@ -1436,15 +1445,16 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
         // Try a field covering `i`: a rel32 (x64), then an absolute
         // pointer; each starting up to its width before `i`.
         let mut explained = None;
-        // (width, how it's read: 0 relative, 1 an address, 2 an RVA)
+        // (width, how it's read: 0 relative, 1 an address, 2 an RVA, 3 an
+        // offset in the TLS template)
         // (A 64-bit image's pointers are 8 bytes, ARM64's too; only x64's
         // code has 32-bit relative displacements.)
         let fields: &[(usize, u8)] = if x64 {
-            &[(4, 0), (8, 1), (4, 2), (8, 2)]
+            &[(4, 0), (8, 1), (4, 2), (8, 2), (4, 3)]
         } else if a.is64 {
-            &[(8, 1), (4, 2), (8, 2)]
+            &[(8, 1), (4, 2), (8, 2), (4, 3)]
         } else {
-            &[(4, 1), (4, 2)]
+            &[(4, 1), (4, 2), (4, 3)]
         };
         'try_fields: for &(w, how) in fields {
             for start in i.saturating_sub(w - 1)..=i {
@@ -1473,6 +1483,14 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                         1 if w == ptr => i64::try_from(value.checked_sub(s.base)?).ok()?,
                         // An RVA (an import's hint/name entry, a table's).
                         2 => i64::try_from(value).ok()?,
+                        // An offset in the TLS template (a thread-local
+                        // datum's, in code): only comparing for
+                        // equivalence, where templates are laid out apart.
+                        3 if s.through_stubs => {
+                            let (start, size) = s.tls?;
+                            let v = u32::try_from(value).ok().filter(|&v| v < size)?;
+                            i64::from(start + v)
+                        }
                         _ => return None,
                     };
                     s.named(rva)

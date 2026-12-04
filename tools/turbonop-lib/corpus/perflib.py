@@ -8,7 +8,7 @@ them). Windows only (it reads the counters through the Win32 API).
                       [--rounds R] [--json FILE]
 
 A tool is `label=path`, optionally `;NAME=VALUE` after it for an
-environment variable (TURBOLIB_OPTIONS), as in timelib.py; the program is
+environment variable (_LIB_), as in timelib.py; the program is
 run on each library's command line in the archiver's place (for turbonop-lib's
 `lib` personality, a copy of turbonop-lib.exe named lib.exe).
 

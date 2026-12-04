@@ -22,6 +22,23 @@ import subprocess
 import sys
 import tempfile
 
+
+def lib_env(options):
+    """turbonop-lib's options, given as --name[=value] words (and -j N), as
+    _LIB_ holds them for the lib personality: /TURBONOP:name[=value]."""
+    words, out = options.split(), []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "-j" and i + 1 < len(words):
+            out.append("/TURBONOP:threads=" + words[i + 1])
+            i += 2
+            continue
+        out.append("/TURBONOP:threads=" + w[2:] if w.startswith("-j")
+                   else "/TURBONOP:" + w[2:] if w.startswith("--") else w)
+        i += 1
+    return " ".join(out)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 FIXTURES = os.path.join(ROOT, "testdata", "coff", "fold")
@@ -66,7 +83,7 @@ def main():
     ap.add_argument("turbonop-lib")
     ap.add_argument("--work")
     ap.add_argument("--options", default="--fold=identical --min-saving=0",
-                    help="turbonop-lib's options (TURBOLIB_OPTIONS), --stats added")
+                    help="turbonop-lib's options (--name[=value], given in _LIB_), --stats added")
     a = ap.parse_args()
     work = a.work or tempfile.mkdtemp(prefix="turbonop-lib-debug-")
     os.makedirs(work, exist_ok=True)
@@ -84,7 +101,7 @@ def main():
         run([cl, "/nologo", "/c", "/Od", "/Z7", "/GS-", *defines,
              os.path.join(HERE, "main.cpp"), f"/Fo:{main_obj}"], work, env, log)
         run([lib_exe, "/nologo", f"/out:{name}-original.lib", *objs], work, env, log)
-        fold_env = dict(env, TURBOLIB_OPTIONS=a.options + " --stats")
+        fold_env = dict(env, _LIB_=lib_env(a.options + " --stats"))
         run([turbonop_lib, "/nologo", f"/out:{name}-folded.lib", *objs], work, fold_env, log)
         for linker in ("link", "lld-link"):
             exe = link if linker == "link" else os.path.join(LLVM_BIN, "lld-link.exe")

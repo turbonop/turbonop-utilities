@@ -95,7 +95,7 @@ def main():
 
         def lib(out, *options):
             env = dict(os.environ)
-            env.pop("TURBOLIB_OPTIONS", None)
+            env.pop("_LIB_", None)
             cmd = [a.turbonop_lib, "lib", "/nologo", "/Brepro", "/MACHINE:X64", f"/OUT:{out}", *names,
                    *[f"/TURBONOP:{o}" for o in options]]
             r = run(cmd, cwd=work, env=env)

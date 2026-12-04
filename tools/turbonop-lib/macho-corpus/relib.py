@@ -2,7 +2,7 @@
 """Remakes every archive of the Mach-O corpus (build.py's) by the same
 commands with turbonop-lib in place of llvm-ar, llvm-ranlib, and
 llvm-libtool-darwin, and compares the results with the corpus's, byte for
-byte. With --options, turbonop-lib runs with TURBOLIB_OPTIONS (folding: the
+byte. With --options, turbonop-lib runs with those options (folding: the
 results then differ, and are kept for relink.py and verify).
 
     relib.py --turbonop-lib PATH [--out DIR] [--options TEXT] [--time] [--jobs N]
@@ -24,6 +24,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build  # noqa: E402
 
 
+def install(tool_dir, name, turbonop_lib, options):
+    """turbonop-lib in tool_dir as the tool `name`: a link to it, or with
+    options, a script that runs `turbonop-lib <name> <options> ...` (the ar
+    personalities take turbonop-lib's options as arguments)."""
+    p = os.path.join(tool_dir, name)
+    if os.path.lexists(p):
+        os.unlink(p)
+    if not options:
+        os.symlink(os.path.abspath(turbonop_lib), p)
+        return
+    with open(p, "w") as f:
+        f.write(f'#!/bin/sh\nexec "{os.path.abspath(turbonop_lib)}" {name} {options} "$@"\n')
+    os.chmod(p, 0o755)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--turbonop-lib", required=True)
@@ -38,17 +53,13 @@ def main():
     tools.mkdir(parents=True, exist_ok=True)
     for n in ("llvm-ar", "llvm-ranlib", "llvm-libtool-darwin"):
         p = tools / n
-        if p.is_symlink() or p.exists():
-            p.unlink()
-        p.symlink_to(os.path.abspath(a.turbonop_lib))
+        install(str(tools), n, a.turbonop_lib, a.options)
     libs, _ = build.ninja_libs()
     wanted = sorted(f"lib/{p.name}" for p in (build.OUT / "lib" / "llvm-ar" / "arm64").glob("*.a"))
     if a.largest:
         wanted = sorted(wanted, key=lambda w: -(build.OUT / "lib" / "llvm-ar" / "arm64" / Path(w).name).stat().st_size)[:a.largest]
     ours = build.archive_jobs(wanted, libs, tools, out / "lib")
     env = dict(os.environ)
-    if a.options:
-        env["TURBOLIB_OPTIONS"] = a.options
 
     def run(cmds, e):
         for c in cmds:

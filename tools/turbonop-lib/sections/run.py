@@ -36,6 +36,23 @@ import subprocess
 import sys
 import tempfile
 
+
+def lib_env(options):
+    """turbonop-lib's options, given as --name[=value] words (and -j N), as
+    _LIB_ holds them for the lib personality: /TURBONOP:name[=value]."""
+    words, out = options.split(), []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "-j" and i + 1 < len(words):
+            out.append("/TURBONOP:threads=" + words[i + 1])
+            i += 2
+            continue
+        out.append("/TURBONOP:threads=" + w[2:] if w.startswith("-j")
+                   else "/TURBONOP:" + w[2:] if w.startswith("--") else w)
+        i += 1
+    return " ".join(out)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOADS = os.path.join(HERE, "..", "loads", "loads.py")
 LLVM_BIN = os.environ.get("LLVM_BIN", r"C:\jm\dev\llvm-project\build-release\bin")
@@ -136,8 +153,8 @@ def main():
         for pull, locals in FOLDS:
             lib = f"{pull}-{locals}.lib"
             fenv = dict(env)
-            fenv["TURBOLIB_OPTIONS"] = (f"--fold=identical --pull={pull} --locals={locals} --strict "
-                                        f"--min-saving=0 --size-guard=off --stats --sections={SECTIONS}")
+            fenv["_LIB_"] = lib_env(f"--fold=identical --pull={pull} --locals={locals} --strict "
+                                    f"--min-saving=0 --size-guard=off --stats --sections={SECTIONS}")
             _, stats = run([turbonop_lib, "lib", "/nologo", "/Brepro", f"/out:{lib}", "plain.lib"], fenv, d)
             verify = [turbonop_lib, "verify", f"--pull={pull}", f"--locals={locals}",
                       f"--sections={SECTIONS}", "plain.lib", lib]

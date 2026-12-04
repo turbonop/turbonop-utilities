@@ -63,8 +63,7 @@ fn options_in_any_case() {
 }
 
 /// `max-members`: `auto` with its two knobs, or `none` (the default);
-/// anything else is refused. The last one given wins, the command line's
-/// over `TURBOLIB_OPTIONS`'s.
+/// anything else is refused. The last one given wins.
 #[test]
 fn max_members() {
     use turbonop_fold::coff::rewrite::budget::{Auto, MaxMembers};

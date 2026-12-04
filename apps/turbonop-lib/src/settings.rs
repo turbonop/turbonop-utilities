@@ -387,8 +387,8 @@ impl Settings {
         }
     }
 
-    /// Completes the settings once every option is applied (all of
-    /// `TURBOLIB_OPTIONS`'s and the command line's), for a personality
+    /// Completes the settings once every option is applied, for a
+    /// personality
     /// whose libraries are of `format` (`Format::Elf` for the `ar` and
     /// `libtool` personalities: `compact` means the same for ELF and
     /// Mach-O). `compact` sets what no option named: `fold`, then, if

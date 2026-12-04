@@ -81,8 +81,7 @@ def archive(a):
             if os.path.exists(os.path.join(a.build_dir, l["out"]))
             and (not a.only or l["out"] in a.only)]
     env = dict(os.environ)
-    env.pop("TURBOLIB_OPTIONS", None)
-    env["TURBONOP_THREADS"] = str(a.threads)
+    env.pop("_LIB_", None)
     extra = [f"/TURBONOP:{o}" for o in a.option] + ["/TURBONOP:stats", f"/TURBONOP:threads={a.threads}"]
     # The largest first, so that the last ones aren't the slow ones.
     libs.sort(key=lambda l: -os.path.getsize(os.path.join(a.build_dir, l["out"])))

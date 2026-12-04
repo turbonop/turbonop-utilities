@@ -9,7 +9,7 @@ PDB's bytes go: types, ids, modules, synthesized members' modules apart).
 <link.cmd> is a link command as proof.py's relinks save it: `@cd /d <build
 dir>`, then the link.exe line. Each `lib\\<name>.lib` it names is folded
 from the build's library (lib.exe's) into <out dir>\\lib with the options
-(TURBOLIB_OPTIONS), every library at once, at below-normal priority; with
+(given in _LIB_), every library at once, at below-normal priority; with
 no --options they are copied, for the baseline. The program is linked into
 <out dir> (/OUT, /PDB, /IMPLIB replaced), by link.exe or, with --lld-link,
 by lld-link with the same arguments. Results go to <out dir>\\result.json
@@ -27,6 +27,23 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from proof import LLD, REPO, vs_env  # noqa: E402
+
+
+def lib_env(options):
+    """turbonop-lib's options, given as --name[=value] words (and -j N), as
+    _LIB_ holds them for the lib personality: /TURBONOP:name[=value]."""
+    words, out = options.split(), []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "-j" and i + 1 < len(words):
+            out.append("/TURBONOP:threads=" + words[i + 1])
+            i += 2
+            continue
+        out.append("/TURBONOP:threads=" + w[2:] if w.startswith("-j")
+                   else "/TURBONOP:" + w[2:] if w.startswith("--") else w)
+        i += 1
+    return " ".join(out)
 
 BELOW_NORMAL = 0x00004000
 
@@ -57,7 +74,7 @@ def main():
     libdir = os.path.abspath(a.libs) if a.libs else os.path.join(out, "lib")
     libs = sorted(set(re.findall(r"(?<= )lib\\([^ ]+?\.lib)(?= )", line)))
     env = vs_env()
-    env.pop("TURBOLIB_OPTIONS", None)
+    env.pop("_LIB_", None)
 
     fold_seconds = 0.0
     if not a.libs:
@@ -71,7 +88,7 @@ def main():
                 shutil.copyfile(src, dst)
                 return name, 0, ""
             e = dict(env)
-            e["TURBOLIB_OPTIONS"] = a.options
+            e["_LIB_"] = lib_env(a.options)
             r = subprocess.run([a.turbonop_lib, "lib", "/nologo", f"/out:{dst}", src], env=e,
                                capture_output=True, text=True, creationflags=BELOW_NORMAL,
                                timeout=1800)

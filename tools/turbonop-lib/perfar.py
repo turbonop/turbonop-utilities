@@ -24,7 +24,7 @@ resident set (VmHWM; mapped input pages count) and peak private memory
 (RssAnon), both sampled every millisecond (so a peak shorter than that can
 be missed). Reported: each
 library's median over the rounds, the totals of those medians, and the load
-average before and after. --threads N sets turbonop-lib's -j (TURBOLIB_OPTIONS).
+average before and after. --threads N gives turbonop-lib --threads=N (through wrappers named as the tools).
 """
 
 import argparse
@@ -184,17 +184,19 @@ def main():
         p = tl / n
         if p.is_symlink() or p.exists():
             p.unlink()
-        p.symlink_to(os.path.abspath(a.turbonop_lib))
+        if a.threads:
+            # (turbonop-lib's personality for n, with --threads: a script.)
+            p.write_text(f'#!/bin/sh\nexec "{os.path.abspath(a.turbonop_lib)}" {n} --threads={a.threads} "$@"\n')
+            p.chmod(0o755)
+        else:
+            p.symlink_to(os.path.abspath(a.turbonop_lib))
     sets.append(("turbonop-lib", str(tl)))
     if a.corpus == "macho":
         jobs = macho_jobs(a.top, set(filter(None, a.kinds.split(","))), work)
     else:
         jobs = elf_jobs(os.path.abspath(a.build), a.top)
     env = dict(os.environ)
-    env.pop("TURBOLIB_OPTIONS", None)
     tl_env = dict(env)
-    if a.threads:
-        tl_env["TURBOLIB_OPTIONS"] = f"-j {a.threads}"
     for name, _ in sets:
         for j in jobs:
             d = Path(fill(j["out"], "", str(work / ("out-" + name)))).parent

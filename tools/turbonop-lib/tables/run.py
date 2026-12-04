@@ -5,7 +5,7 @@ For each configuration (an architecture, a compiler, and its options), this
 compiles tools/coff/tables/one.cpp and two.cpp and three.cpp here (which
 share shared.h's inline functions) into orig.lib with lib.exe, and folds
 them into fold.lib with turbonop-lib's lib personality
-(TURBOLIB_OPTIONS=--fold=identical). Then main.cpp is linked against each
+(_LIB_=/TURBONOP:fold=identical). Then main.cpp is linked against each
 with link.exe and lld-link, under /OPT:NOREF and /OPT:REF, and:
 
 - the load config's tables (GuardFidTable, GuardIatTable, GuardLJmpTable,
@@ -29,6 +29,23 @@ import shutil
 import struct
 import subprocess
 import sys
+
+
+def lib_env(options):
+    """turbonop-lib's options, given as --name[=value] words (and -j N), as
+    _LIB_ holds them for the lib personality: /TURBONOP:name[=value]."""
+    words, out = options.split(), []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "-j" and i + 1 < len(words):
+            out.append("/TURBONOP:threads=" + words[i + 1])
+            i += 2
+            continue
+        out.append("/TURBONOP:threads=" + w[2:] if w.startswith("-j")
+                   else "/TURBONOP:" + w[2:] if w.startswith("--") else w)
+        i += 1
+    return " ".join(out)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -180,7 +197,7 @@ def config(cfg):
         run(f'{cc} /nologo /c /O2 /EHsc {cflags} "{os.path.join(HERE, src)}"', d, e)
     run("lib /nologo /out:orig.lib one.obj two.obj three.obj", d, e)
     shutil.copy(TURBONOP_LIB, os.path.join(d, "lib.exe"))
-    fe = dict(e, TURBOLIB_OPTIONS="--fold=identical --stats --min-saving=0")
+    fe = dict(e, _LIB_=lib_env("--fold=identical --stats --min-saving=0"))
     stats = run(r".\lib.exe /nologo /out:fold.lib one.obj two.obj three.obj", d, fe)
     report.append("  turbonop-lib: " + " ".join((stats.stdout + stats.stderr).split())[:400])
     runnable = arch in ("x64", "x86")

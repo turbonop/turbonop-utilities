@@ -46,8 +46,8 @@ use turbonop_macho_object::{Command, Object, Section, relocation};
 
 use crate::hash::H128;
 
-/// A canonical form's hash, and (with `TURBOLIB_VERIFY_DUMP` set) its
-/// parts as text, to show where two atoms differ.
+/// A canonical form's hash, and (when `log` is kept) its parts as text,
+/// to show where two atoms differ.
 struct Canon {
     h: H128,
     log: Option<Vec<String>>,
@@ -107,7 +107,7 @@ struct Atom {
     /// definitions, at least one).
     unit: bool,
     names: Vec<Vec<u8>>,
-    /// Its canonical form's parts (with `TURBOLIB_VERIFY_DUMP`).
+    /// Its canonical form's parts (when kept).
     desc: Vec<String>,
 }
 

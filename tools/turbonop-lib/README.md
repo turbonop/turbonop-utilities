@@ -97,7 +97,7 @@ configuration: cl for x64 (`/guard:cf /guard:ehcont`, with and without
 `/Gy`; `/volatileMetadata`; `/d2guardretpoline`), x86 (`/guard:cf`, with
 SafeSEH and FPO), and ARM64, and clang-cl for x64 and x86. It makes
 `orig.lib` with lib.exe and `fold.lib` with turbonop-lib
-(`TURBOLIB_OPTIONS=--fold=identical`), links `main.cpp` against each with
+(`_LIB_=/TURBONOP:fold=identical`), links `main.cpp` against each with
 link.exe and lld-link, under `/OPT:NOREF` and `/OPT:REF`, and compares the
 images' tables by name (from the map file): the load config's CFG,
 longjmp, EH continuation, and SafeSEH tables, the volatile metadata, the

@@ -27,6 +27,23 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
+
+def lib_env(options):
+    """turbonop-lib's options, given as --name[=value] words (and -j N), as
+    _LIB_ holds them for the lib personality: /TURBONOP:name[=value]."""
+    words, out = options.split(), []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "-j" and i + 1 < len(words):
+            out.append("/TURBONOP:threads=" + words[i + 1])
+            i += 2
+            continue
+        out.append("/TURBONOP:threads=" + w[2:] if w.startswith("-j")
+                   else "/TURBONOP:" + w[2:] if w.startswith("--") else w)
+        i += 1
+    return " ".join(out)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 LOW = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
@@ -62,9 +79,9 @@ def one(i, lib, a, scratch):
 
     def run(args, options=None):
         env = dict(os.environ)
-        env.pop("TURBOLIB_OPTIONS", None)
+        env.pop("_LIB_", None)
         if options is not None:
-            env["TURBOLIB_OPTIONS"] = options
+            env["_LIB_"] = lib_env(options)
         p = subprocess.run(args, capture_output=True, text=True, errors="replace", env=env,
                            timeout=TIMEOUT, creationflags=LOW)
         return p.returncode, p.stdout + p.stderr

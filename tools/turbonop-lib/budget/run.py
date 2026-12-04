@@ -41,6 +41,23 @@ import subprocess
 import sys
 import tempfile
 
+
+def lib_env(options):
+    """turbonop-lib's options, given as --name[=value] words (and -j N), as
+    _LIB_ holds them for the lib personality: /TURBONOP:name[=value]."""
+    words, out = options.split(), []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "-j" and i + 1 < len(words):
+            out.append("/TURBONOP:threads=" + words[i + 1])
+            i += 2
+            continue
+        out.append("/TURBONOP:threads=" + w[2:] if w.startswith("-j")
+                   else "/TURBONOP:" + w[2:] if w.startswith("--") else w)
+        i += 1
+    return " ".join(out)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 MERGE = os.path.join(HERE, "merge")
 VS = r"C:\Program Files\Microsoft Visual Studio\18\Enterprise"
@@ -173,7 +190,7 @@ def main():
                 options += f" --max-members={budget}"
             text = r.must([turbonop_lib, "/nologo", "/Brepro", f"/out:{folded}",
                            *(objs[f"{x}{k}"] for x in "pi" for k in range(1, 6))],
-                          env=dict(env, TURBOLIB_OPTIONS=options))
+                          env=dict(env, _LIB_=lib_env(options)))
             synth = re.search(r"(\d+) synthesized", text)
             kept = re.search(r"keeping (\d+) copies", text)
             removed = re.search(r"(\d+) copies removed", text)

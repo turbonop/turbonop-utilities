@@ -16,7 +16,7 @@ LIB = lib_exe()
 T = sys.argv[1]; dirs = sys.argv[2:]
 libs = sorted(os.path.join(d, f) for top in dirs for d, _, fs in os.walk(top) for f in fs if f.lower().endswith('.lib'))
 scratch = tempfile.mkdtemp(prefix='rearchive-')
-env = dict(os.environ); env.pop('TURBOLIB_OPTIONS', None)
+env = dict(os.environ); env.pop('_LIB_', None)
 LOW = subprocess.BELOW_NORMAL_PRIORITY_CLASS
 def one(a):
     i, lib, mach = a

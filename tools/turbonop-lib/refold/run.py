@@ -51,6 +51,23 @@ import subprocess
 import sys
 import tempfile
 
+
+def lib_env(options):
+    """turbonop-lib's options, given as --name[=value] words (and -j N), as
+    _LIB_ holds them for the lib personality: /TURBONOP:name[=value]."""
+    words, out = options.split(), []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "-j" and i + 1 < len(words):
+            out.append("/TURBONOP:threads=" + words[i + 1])
+            i += 2
+            continue
+        out.append("/TURBONOP:threads=" + w[2:] if w.startswith("-j")
+                   else "/TURBONOP:" + w[2:] if w.startswith("--") else w)
+        i += 1
+    return " ".join(out)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOOSE = os.path.join(HERE, "..", "loose")
 VS = r"C:\Program Files\Microsoft Visual Studio\18\Enterprise"
@@ -159,7 +176,7 @@ def main():
         r.must([lib_exe, "/nologo", "/Brepro", f"/out:{everything}",
                 *(objs[m] for m in "abcde")])
         for mode, options in MODES.items():
-            fold_env = dict(env, TURBOLIB_OPTIONS=options + " --strict --stats")
+            fold_env = dict(env, _LIB_=lib_env(options + " --strict --stats"))
 
             def lib(out, inputs, tool, wx=False):
                 path = os.path.join(d, f"{mode}-{out}.lib")

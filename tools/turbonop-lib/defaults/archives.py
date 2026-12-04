@@ -12,7 +12,7 @@ llvm-ar, llvm-ranlib, and llvm-libtool-darwin (LLVM_BIN, else PATH);
 build.sh call it once the objects are made.
 
 `check` runs every command with turbonop-lib (as `turbonop-lib <tool> ...`, no
-options, TURBOLIB_OPTIONS unset), and compares what it wrote with the
+options, _LIB_ unset), and compares what it wrote with the
 committed archive; and, for each `live` archive whose real tool is on
 this machine, runs the real tool too and compares turbonop-lib's archive
 with its. Found: lib.exe by vswhere (or on PATH), GNU ar and ranlib on
@@ -132,7 +132,7 @@ def run_commands(archive, cmds, tools, work):
             shutil.copy(os.path.join(src, name), work)
     out = os.path.basename(archive)
     env = dict(os.environ)
-    env.pop("TURBOLIB_OPTIONS", None)
+    env.pop("_LIB_", None)
     for cmd in cmds:
         argv = tools[cmd[0]] + [a.replace("{out}", out) for a in cmd[1:]]
         r = subprocess.run(argv, cwd=work, env=env, capture_output=True, text=True)

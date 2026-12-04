@@ -18,6 +18,23 @@ import subprocess
 import sys
 import tempfile
 
+
+def lib_env(options):
+    """turbonop-lib's options, given as --name[=value] words (and -j N), as
+    _LIB_ holds them for the lib personality: /TURBONOP:name[=value]."""
+    words, out = options.split(), []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "-j" and i + 1 < len(words):
+            out.append("/TURBONOP:threads=" + words[i + 1])
+            i += 2
+            continue
+        out.append("/TURBONOP:threads=" + w[2:] if w.startswith("-j")
+                   else "/TURBONOP:" + w[2:] if w.startswith("--") else w)
+        i += 1
+    return " ".join(out)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 FIXTURES = os.path.join(ROOT, "testdata", "coff", "loose")
@@ -112,7 +129,7 @@ def main():
         must([lib_exe, "/nologo", f"/out:{name}-original.lib", *objs], work, env, log)
         for mi, (options, verify) in enumerate(MODES):
             folded = f"{name}-{mi}.lib"
-            fold_env = dict(env, TURBOLIB_OPTIONS=options + " --stats")
+            fold_env = dict(env, _LIB_=lib_env(options + " --stats"))
             must([turbonop_lib, "/nologo", f"/out:{folded}", *objs], work, fold_env, log)
             v = run([a.turbonop_lib, "verify", *verify.split(), f"{name}-original.lib", folded],
                     work, env, log)

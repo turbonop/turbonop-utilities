@@ -44,6 +44,23 @@ import shutil
 import subprocess
 import sys
 
+
+def lib_env(options):
+    """turbonop-lib's options, given as --name[=value] words (and -j N), as
+    _LIB_ holds them for the lib personality: /TURBONOP:name[=value]."""
+    words, out = options.split(), []
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "-j" and i + 1 < len(words):
+            out.append("/TURBONOP:threads=" + words[i + 1])
+            i += 2
+            continue
+        out.append("/TURBONOP:threads=" + w[2:] if w.startswith("-j")
+                   else "/TURBONOP:" + w[2:] if w.startswith("--") else w)
+        i += 1
+    return " ".join(out)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 WORK = os.path.join(ROOT, "target", "fixtures", "turbonop-lib-incremental")
@@ -130,7 +147,7 @@ def compile_all(d, env, config, version=1, main_version=1, only=None):
 def archive(d, env, machine, turbonop_lib, out, members, fold):
     if fold:
         e = dict(env)
-        e["TURBOLIB_OPTIONS"] = "--fold=identical --precomp=library --strict --min-saving=0"
+        e["_LIB_"] = lib_env("--fold=identical --precomp=library --strict --min-saving=0")
         text = run([turbonop_lib, "lib", "/nologo", f"/MACHINE:{machine}", f"/OUT:{out}"] + members, d, e)
     else:
         text = run(["lib", "/nologo", f"/MACHINE:{machine}", f"/OUT:{out}"] + members, d, env)
@@ -239,7 +256,7 @@ def one(arch, config, turbonop_lib, diadump):
         # Against turbonop-lib's own unfolded library too, which is lib.exe's
         # (the /GL member's index entries too: its IL references read whole).
         e = dict(env)
-        e["TURBOLIB_OPTIONS"] = "--fold=none"
+        e["_LIB_"] = lib_env("--fold=none")
         run([turbonop_lib, "lib", "/nologo", f"/MACHINE:{machine}", f"/OUT:plain{suffix}.lib"] + members,
             d, e)
         for original in ("unfolded", "plain"):

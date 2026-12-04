@@ -8,7 +8,7 @@ build's command for each of the N largest libraries the build made, R times;
 the best of the R is kept for each library and tool. Inputs are read once
 first, so the times are with a warm file cache. A tool may be written
 `label=path` to name it in the report, and `label=path;NAME=VALUE` to run it
-with an environment variable set (for TURBOLIB_OPTIONS).
+with an environment variable set (for _LIB_).
 
 The outputs go to a scratch directory and are deleted.
 """

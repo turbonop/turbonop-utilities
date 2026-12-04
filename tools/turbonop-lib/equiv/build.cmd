@@ -42,9 +42,9 @@ copy /y "%TURBONOP_LIB%" fold\lib.exe >nul || exit /b 1
 set CL_FLAGS=/nologo /c /std:c++17 /Od /Z7 /RTC1 /EHsc /MDd /Brepro
 cl %CL_FLAGS% "%SRC%a.cpp" "%SRC%b.cpp" "%SRC%c.cpp" "%SRC%main.cpp" || exit /b 1
 lib /nologo /Brepro /out:original.lib a.obj b.obj c.obj || exit /b 1
-set TURBOLIB_OPTIONS=--fold=identical --strict
+set _LIB_=/TURBONOP:fold=identical /TURBONOP:strict
 fold\lib.exe /nologo /Brepro /out:folded.lib a.obj b.obj c.obj || exit /b 1
-set TURBOLIB_OPTIONS=
+set _LIB_=
 "%TURBONOP_LIB%" verify original.lib folded.lib || exit /b 1
 rem The folded library broken as a fault in folding could: classify's
 rem "case 4: return 53" returning 54; shared_all's call of twin_b sent to

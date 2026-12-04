@@ -29,6 +29,21 @@ import sys
 import tempfile
 import time
 
+
+def install(tool_dir, name, turbonop_lib, options):
+    """turbonop-lib in tool_dir as the tool `name`: a link to it, or with
+    options, a script that runs `turbonop-lib <name> <options> ...` (the ar
+    personalities take turbonop-lib's options as arguments)."""
+    p = os.path.join(tool_dir, name)
+    if os.path.lexists(p):
+        os.unlink(p)
+    if not options:
+        os.symlink(os.path.abspath(turbonop_lib), p)
+        return
+    with open(p, "w") as f:
+        f.write(f'#!/bin/sh\nexec "{os.path.abspath(turbonop_lib)}" {name} {options} "$@"\n')
+    os.chmod(p, 0o755)
+
 ARCHIVERS = ("ar", "ranlib", "llvm-ar", "llvm-ranlib")
 
 
@@ -87,7 +102,7 @@ def main():
     ap.add_argument("-j", type=int, default=os.cpu_count())
     ap.add_argument("--time", action="store_true")
     ap.add_argument("--top", type=int, default=20)
-    ap.add_argument("--options", default="", help="TURBOLIB_OPTIONS for turbonop-lib's runs (e.g. --fold=identical)")
+    ap.add_argument("--options", default="", help="turbonop-lib's options for its runs (e.g. --fold=identical)")
     ap.add_argument(
         "--against",
         help="--time: run the commands with the archivers of this directory (ar, ranlib, llvm-ar,"
@@ -96,13 +111,12 @@ def main():
     ap.add_argument("-v", action="store_true")
     args = ap.parse_args()
     env = dict(os.environ)
-    env["TURBOLIB_OPTIONS"] = args.options
     build = os.path.abspath(args.build)
     out = os.path.abspath(args.out or os.path.join(build, "relib"))
     os.makedirs(out, exist_ok=True)
     tools = tempfile.mkdtemp(prefix="relib-tools-")
     for n in ARCHIVERS:
-        os.symlink(os.path.abspath(args.turbonop_lib), os.path.join(tools, n))
+        install(tools, n, args.turbonop_lib, args.options)
     libs = library_commands(build)
     if not libs:
         sys.exit("no static libraries' commands found")

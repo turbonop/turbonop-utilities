@@ -13,7 +13,7 @@ turbonop-lib can stand in for lib.exe on a large /Z7 project.
 
 <mode> is one of
   base        lib.exe (the build's own, found by CMake);
-  fold        turbonop-lib as lib.exe, TURBOLIB_OPTIONS=--fold=identical;
+  fold        turbonop-lib as lib.exe, _LIB_=/TURBONOP:fold=identical;
   fold-types  turbonop-lib as lib.exe, /TURBONOP:fold=identical and
               /TURBONOP:precomp=library in CMAKE_STATIC_LINKER_FLAGS (the
               other spelling, so both are exercised).
@@ -100,9 +100,9 @@ def tool(name, env):
 
 def mode_env(mode, env):
     env = dict(env)
-    env.pop("TURBOLIB_OPTIONS", None)
+    env.pop("_LIB_", None)
     if mode == "fold":
-        env["TURBOLIB_OPTIONS"] = "--fold=identical"
+        env["_LIB_"] = "/TURBONOP:fold=identical"
     return env
 
 
@@ -167,7 +167,7 @@ def configure(a):
         # What this build's archiver is and how it is told to fold.
         archiver = turbonop_lib_copy(a.build_dir, a.mode, a.turbonop_lib) if a.mode != "base" else "lib.exe"
         mode = {"mode": a.mode, "archiver": archiver,
-                "TURBOLIB_OPTIONS": env.get("TURBOLIB_OPTIONS"), "static_linker_flags": flags}
+                "_LIB_": env.get("_LIB_"), "static_linker_flags": flags}
         if a.mode != "base":
             banner = subprocess.run([archiver, "/?"], capture_output=True, text=True,
                                     errors="replace").stdout.splitlines()

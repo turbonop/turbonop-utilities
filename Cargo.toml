@@ -96,6 +96,7 @@ turbonop-object = { path = "crates/formats/object" }
 turbonop-object-any = { path = "crates/formats/object-any" }
 turbonop-debuginfo = { path = "crates/symbols/debuginfo" }
 turbonop-size = { path = "crates/analysis/size" }
+turbonop-binary-diff = { path = "crates/analysis/binary-diff" }
 turbonop-x86 = { path = "crates/isa/x86" }
 turbonop-arm64 = { path = "crates/isa/arm64" }
 turbonop-arm32 = { path = "crates/isa/arm32" }

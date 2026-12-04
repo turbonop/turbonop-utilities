@@ -77,6 +77,9 @@ fn function_order(
 const COPY_MODULES: bool = true;
 
 pub fn link(mut config: Config) -> Outcome {
+    // (When the link began: an input written since can't be trusted by its
+    // stamp alone.)
+    let started = std::time::SystemTime::now();
     let mut out = Outcome::default();
     if let Some(def) = config.def.clone() {
         let parsed = std::fs::read(&def)
@@ -238,7 +241,7 @@ pub fn link(mut config: Config) -> Outcome {
     )]
     let mut incremental_ids: Option<(
         Vec<crate::incremental::Id>,
-        Option<Vec<(crate::incremental::Id, crate::incremental::Id)>>,
+        Option<crate::incremental::Contents>,
     )> = None;
     // The PDB's types begun at once, while the image is laid out (they
     // need only the inputs); then the image and the PDB, at once.
@@ -262,8 +265,12 @@ pub fn link(mut config: Config) -> Outcome {
         }
         // (The incremental layout: pinned to the last link's, if it can be.)
         if resolved.config.turbonop.incremental {
-            let prepared =
-                crate::incremental::prepare(&resolved, &mut layout, &path.with_extension("ilk"));
+            let prepared = crate::incremental::prepare(
+                &resolved,
+                &mut layout,
+                &path.with_extension("ilk"),
+                started,
+            );
             if let Some(m) = &prepared.message {
                 crate::tell(m);
             }
@@ -298,6 +305,7 @@ pub fn link(mut config: Config) -> Outcome {
                                 &layout,
                                 &ids.0,
                                 ids.1.clone(),
+                                started,
                             );
                             crate::incremental::encode(&state)
                         })

@@ -518,7 +518,7 @@ impl<'d> Side<'d> {
     fn open(data: &'d [u8], path: &std::path::Path, equivalent: bool) -> Result<Side<'d>, String> {
         let pdb = Pdb::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
         let names = pdb.names().ok();
-        let modules = module_keys(&pdb);
+        let modules = module_keys(&pdb, equivalent);
         let types = pdb.types().ok().map(|t| {
             canonicalize(
                 t.begin().0,
@@ -692,7 +692,7 @@ fn public_names(pdb: &Pdb<'_>) -> turbonop_hash::Map<(u16, u32), String> {
 
 /// The section contributions of `pdb` (see [`Side::labels`]).
 fn contribution_keys(pdb: &Pdb<'_>) -> Vec<(u16, u32, u32, String)> {
-    let keys = module_keys(pdb);
+    let keys = module_keys(pdb, true);
     let Ok(dbi) = pdb.dbi() else {
         return Vec::new();
     };
@@ -830,7 +830,11 @@ fn records(
 }
 
 /// A module's key: its name and object name (and which copy of the pair).
-fn module_keys(pdb: &Pdb<'_>) -> Vec<String> {
+///
+/// Comparing for equivalence, the output's exports (the `.exp` the link
+/// writes beside it, a module of its own named after the output) are
+/// `[exports]`: two links' outputs are named apart.
+fn module_keys(pdb: &Pdb<'_>, equivalent: bool) -> Vec<String> {
     let Ok(dbi) = pdb.dbi() else {
         return Vec::new();
     };
@@ -838,11 +842,19 @@ fn module_keys(pdb: &Pdb<'_>) -> Vec<String> {
     dbi.modules()
         .iter()
         .map(|m| {
-            let k = format!(
-                "{} ({})",
-                String::from_utf8_lossy(m.name),
-                String::from_utf8_lossy(m.object_name)
-            );
+            let k = if equivalent
+                && m.name == m.object_name
+                && m.name.len() > 4
+                && m.name[m.name.len() - 4..].eq_ignore_ascii_case(b".exp")
+            {
+                "[exports]".to_owned()
+            } else {
+                format!(
+                    "{} ({})",
+                    String::from_utf8_lossy(m.name),
+                    String::from_utf8_lossy(m.object_name)
+                )
+            };
             let n = seen.entry(k.clone()).or_insert(0);
             *n += 1;
             if *n > 1 { format!("{k} #{n}") } else { k }
@@ -852,7 +864,10 @@ fn module_keys(pdb: &Pdb<'_>) -> Vec<String> {
 
 fn modules(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("modules", "Modules", o.rows);
-    let (ka, kb) = (module_keys(&a.pdb), module_keys(&b.pdb));
+    let (ka, kb) = (
+        module_keys(&a.pdb, o.equivalent),
+        module_keys(&b.pdb, o.equivalent),
+    );
     p.note(format!("{} | {} modules", ka.len(), kb.len()));
     // (Comparing for equivalence, the modules' order is the link's: each
     // is compared with its namesake.)
@@ -905,7 +920,7 @@ fn modules(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
 fn contributions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     let mut p = Part::new("contributions", "Section contributions", o.rows);
     let read = |s: &Side<'_>| -> Vec<String> {
-        let keys = module_keys(&s.pdb);
+        let keys = module_keys(&s.pdb, o.equivalent);
         let Ok(dbi) = s.pdb.dbi() else {
             return Vec::new();
         };
@@ -1005,6 +1020,15 @@ fn module_text(s: &Side<'_>, index: usize) -> ModuleText {
                 // S_END
                 _ if rec.kind == 0x0006 => {
                     scopes.pop();
+                }
+                // (cvtres's object for the resources, named for a
+                // temporary file of each link's own.)
+                Ok(Symbol::ObjName { name, .. })
+                    if name.windows(5).any(|w| w.eq_ignore_ascii_case(b"\lnk{"))
+                        && name.len() > 4
+                        && name[name.len() - 4..].eq_ignore_ascii_case(b".tmp") =>
+                {
+                    text = "S_OBJNAME [the link's temporary resource object]".to_owned();
                 }
                 Ok(Symbol::Label {
                     offset,
@@ -1123,7 +1147,10 @@ fn module_parts(a: &Side<'_>, b: &Side<'_>, o: &Options) -> (Part, Part) {
         "Modules' lines, checksums, and inlinee lines",
         o.rows,
     );
-    let (ka, kb) = (module_keys(&a.pdb), module_keys(&b.pdb));
+    let (ka, kb) = (
+        module_keys(&a.pdb, o.equivalent),
+        module_keys(&b.pdb, o.equivalent),
+    );
     let index_b: turbonop_hash::Map<&str, usize> = kb
         .iter()
         .enumerate()

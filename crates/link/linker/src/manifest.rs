@@ -11,7 +11,7 @@
 //! fragment in their place, or none with `/MANIFESTUAC:NO`), then each
 //! dependency (each once, the command line's first), CRLF line ends.
 //! With `/MANIFESTINPUT`s, link.exe has `mt.exe` merge them with its own
-//! manifest and embeds what `mt.exe` writes; turbolink runs `mt.exe` the
+//! manifest and embeds what `mt.exe` writes; turbonop-link runs `mt.exe` the
 //! same way (`/MANIFESTINPUT` needs `/MANIFEST:EMBED`, LNK1220).
 
 use std::path::{Path, PathBuf};
@@ -118,7 +118,7 @@ fn beside(out: &Path) -> PathBuf {
 fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, String> {
     let dir = std::env::temp_dir();
     let tag = format!(
-        "turbolink-{}-{:?}",
+        "turbonop-link-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     );

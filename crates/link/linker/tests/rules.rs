@@ -1,4 +1,4 @@
-//! link.exe's rules that turbolink follows, each checked on a small link of
+//! link.exe's rules that turbonop-link follows, each checked on a small link of
 //! objects (and libraries) made here: what link.exe 14.52 does with the same
 //! inputs, found by experiment, is what each test expects.
 
@@ -179,7 +179,7 @@ fn archive(members: &[(&str, Vec<u8>, &[&str])]) -> Vec<u8> {
 
 /// A scratch directory of its own for test `name`.
 fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("turbolink-rules-{}-{name}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("turbonop-link-rules-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -871,7 +871,7 @@ fn delay_tables_are_in_link_exes_sort() {
         std::fs::write(dir.join(file), archive(&members)).unwrap();
     };
     let words = |s: &str| -> Vec<String> { s.split(' ').map(str::to_owned).collect() };
-    // (Each link's inputs are new files: turbolink maps its inputs for good.)
+    // (Each link's inputs are new files: turbonop-link maps its inputs for good.)
     let links = std::cell::Cell::new(0);
     let link = |calls: &[String], libs: &[&str], extra: &[&str]| {
         let main = format!("main{}.obj", links.replace(links.get() + 1));
@@ -883,7 +883,7 @@ fn delay_tables_are_in_link_exes_sort() {
         w.push("delay.lib");
         delay_tables(&run(&dir, &w).expect("links"))
     };
-    // One DLL: the five orders of docs/turbolink.md, then 7, 8 and 20
+    // One DLL: the five orders of docs/turbonop-link.md, then 7, 8 and 20
     // imports.
     for (i, (loads, want)) in [
         ("C D", "D C"),

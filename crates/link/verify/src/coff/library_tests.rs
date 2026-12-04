@@ -1,5 +1,5 @@
-//! `verify` on libraries made from `testdata/turbolib/verify.lib`'s
-//! members: the library as `lib.exe` wrote it, rewritten as turbolib's
+//! `verify` on libraries made from `testdata/turbonop-lib/verify.lib`'s
+//! members: the library as `lib.exe` wrote it, rewritten as turbonop-lib's
 //! folds would (correctly, and broken in each way the checks look for),
 //! and archived again by a small Microsoft-dialect writer here.
 
@@ -11,7 +11,7 @@ use turbonop_coff_object::{Aux, Object, SectionNumber, Symbol, SymbolId};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../testdata/turbolib")
+        .join("../../../testdata/turbonop-lib")
         .join(name);
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
@@ -164,10 +164,10 @@ pub(crate) fn fails(report: &Report, want: &[&str]) {
 
 const SHARED_ADD: &[u8] = b"?shared_add@@YAHHH@Z";
 const TWICE: &[u8] = b"??$twice@H@@YAHH@Z";
-const ANCHOR: &[u8] = b"__turbolib$anchor$0";
+const ANCHOR: &[u8] = b"__turbonop$anchor$0";
 /// The anchor of the synthesized member for a.obj and b.obj alone (which
 /// alone hold `twice<int>`).
-const ANCHOR_AB: &[u8] = b"__turbolib$anchor$ab";
+const ANCHOR_AB: &[u8] = b"__turbonop$anchor$ab";
 
 /// `data` with one more undefined reference, to `anchor`.
 fn anchoring(data: &[u8], anchor: &[u8]) -> Vec<u8> {
@@ -368,8 +368,8 @@ fn folded() -> Vec<(Vec<u8>, Vec<u8>)> {
         );
     }
     m[c].1 = without(&m[c].1, &[SHARED_ADD], false, Some(ANCHOR));
-    m.push((b"turbolib-0.obj".to_vec(), s));
-    m.push((b"turbolib-ab.obj".to_vec(), t));
+    m.push((b"turbonop-lib-0.obj".to_vec(), s));
+    m.push((b"turbonop-lib-ab.obj".to_vec(), t));
     m
 }
 
@@ -386,7 +386,7 @@ fn merged() -> Vec<(Vec<u8>, Vec<u8>)> {
         m[i].1 = without(&m[i].1, &[SHARED_ADD, TWICE], false, Some(ANCHOR));
     }
     m[c].1 = without(&m[c].1, &[SHARED_ADD], false, Some(ANCHOR));
-    m.push((b"turbolib-0.obj".to_vec(), s));
+    m.push((b"turbonop-lib-0.obj".to_vec(), s));
     m
 }
 
@@ -400,7 +400,7 @@ fn partially_folded() -> Vec<(Vec<u8>, Vec<u8>)> {
         let i = find(&m, name);
         m[i].1 = without(&m[i].1, &[SHARED_ADD, TWICE], false, Some(ANCHOR));
     }
-    m.push((b"turbolib-0.obj".to_vec(), s));
+    m.push((b"turbonop-lib-0.obj".to_vec(), s));
     m
 }
 
@@ -438,7 +438,7 @@ fn a_merge_of_two_sets_is_caught_and_a_partial_fold_passes() {
     }
 }
 
-/// The weak-external technique, which turbolib never shipped (it failed
+/// The weak-external technique, which turbonop-lib never shipped (it failed
 /// in link.exe): c.obj, the definer the index names for `shared_add`,
 /// keeps its copy, and so does b.obj, the definer of `twice<int>`; the
 /// others get `NOLIBRARY` weak externals whose default is the synthesized
@@ -450,7 +450,7 @@ fn folded_with_weak_externals() -> Vec<(Vec<u8>, Vec<u8>)> {
     let a = find(&m, b"a.obj");
     m[a].1 = without(&m[a].1, &[SHARED_ADD, TWICE], true, Some(ANCHOR));
     m[b].1 = without(&m[b].1, &[SHARED_ADD], true, Some(ANCHOR));
-    m.push((b"turbolib-0.obj".to_vec(), s));
+    m.push((b"turbonop-lib-0.obj".to_vec(), s));
     m
 }
 
@@ -533,7 +533,7 @@ fn moving_a_definer_with_side_effects_fails_preserve() {
         let i = find(&f, name);
         f[i].1 = without(&f[i].1, &[SHARED_ADD], false, Some(ANCHOR));
     }
-    f.insert(0, (b"turbolib-0.obj".to_vec(), s));
+    f.insert(0, (b"turbonop-lib-0.obj".to_vec(), s));
     let ours = archive(&f, None);
     fails(&verify_with(&original, &ours, Pull::Relaxed), &[]);
     let r = verify_with(&original, &ours, Pull::Preserve);
@@ -544,7 +544,7 @@ fn moving_a_definer_with_side_effects_fails_preserve() {
 }
 
 /// The weak-external technique's renamed copies and `NOLIBRARY` weak
-/// externals aren't turbolib's form.
+/// externals aren't turbonop-lib's form.
 #[test]
 fn the_weak_external_technique_fails() {
     let lib = fixture("verify.lib");
@@ -607,7 +607,7 @@ fn moving_a_strong_definition_is_caught() {
     let compute: &[u8] = b"?compute@@YAHXZ";
     let s = synthesized(&m[b].1, &[compute], false, ANCHOR);
     m[b].1 = without(&m[b].1, &[compute], false, Some(ANCHOR));
-    m.push((b"turbolib-0.obj".to_vec(), s));
+    m.push((b"turbonop-lib-0.obj".to_vec(), s));
     let r = verify_with(&lib, &archive(&m, None), Pull::Relaxed);
     fails(
         &r,
@@ -624,8 +624,8 @@ fn a_copy_in_two_synthesized_members_is_caught() {
     let mut m = folded();
     let b = find(&m, b"b.obj");
     let orig = members();
-    let again = synthesized(&orig[b].1, &[TWICE], false, b"__turbolib$anchor$1");
-    m.push((b"turbolib-1.obj".to_vec(), again));
+    let again = synthesized(&orig[b].1, &[TWICE], false, b"__turbonop$anchor$1");
+    m.push((b"turbonop-lib-1.obj".to_vec(), again));
     let r = verify_with(&lib, &archive(&m, None), Pull::Relaxed);
     fails(&r, &["COMDATs held by more than one synthesized member"]);
 }
@@ -736,7 +736,7 @@ fn a_lost_side_table_entry_is_caught() {
     let vftable: &[u8] = b"??_7Square@@6B@";
     let s = synthesized(&m[b].1, &[vftable], false, ANCHOR);
     m[b].1 = without(&m[b].1, &[vftable], false, Some(ANCHOR));
-    m.push((b"turbolib-0.obj".to_vec(), s));
+    m.push((b"turbonop-lib-0.obj".to_vec(), s));
     let r = verify_with(&lib, &archive(&m, None), Pull::Relaxed);
     fails(&r, &[]);
     let s = m.len() - 1;
@@ -854,8 +854,8 @@ fn aliased(data: &[u8], leaders: &[&[u8]], default: &[u8], anchor: &[u8]) -> Vec
     o.write().unwrap()
 }
 
-/// `data` with `__turbolib$alias` defined, as every synthesized member of a
-/// library an earlier turbolib folded has.
+/// `data` with `__turbonop$alias` defined, as every synthesized member of a
+/// library an earlier turbonop-lib folded has.
 fn with_legacy_alias_default(data: &[u8]) -> Vec<u8> {
     let mut o = Object::parse(data).unwrap().into_owned();
     o.push_symbol(Symbol::new(
@@ -870,7 +870,7 @@ fn with_legacy_alias_default(data: &[u8]) -> Vec<u8> {
 
 /// The index the engine writes under `--pull=preserve`: each name sent to
 /// the first member that defines it or has it as an alias, a synthesized
-/// member (named `turbolib-*`) listed for its anchors alone.
+/// member (named `turbonop-lib-*`) listed for its anchors alone.
 fn engine_index(members: &[(Vec<u8>, Vec<u8>)]) -> Vec<(Vec<u8>, usize)> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -880,7 +880,9 @@ fn engine_index(members: &[(Vec<u8>, Vec<u8>)]) -> Vec<(Vec<u8>, usize)> {
                 .definitions
                 .iter()
                 .map(|d| d.name.to_vec())
-                .filter(|n| !name.starts_with(b"turbolib-") || n.starts_with(b"__turbolib$anchor$"))
+                .filter(|n| {
+                    !name.starts_with(b"turbonop-lib-") || n.starts_with(b"__turbonop$anchor$")
+                })
                 .chain(
                     c.weak
                         .iter()
@@ -931,13 +933,13 @@ fn folded_with_aliases_of(
         );
     }
     m[c].1 = aliased(&m[c].1, &[SHARED_ADD], default, ANCHOR);
-    m.insert(0, (b"turbolib-ab.obj".to_vec(), t));
-    m.insert(0, (b"turbolib-0.obj".to_vec(), s));
+    m.insert(0, (b"turbonop-lib-ab.obj".to_vec(), t));
+    m.insert(0, (b"turbonop-lib-0.obj".to_vec(), s));
     m
 }
 
 /// `data` as the engine writes a member of a library folded before: each
-/// external record of `__turbolib$alias` an undefined `__ImageBase`.
+/// external record of `__turbonop$alias` an undefined `__ImageBase`.
 fn renewed(data: &[u8]) -> Vec<u8> {
     let Ok(o) = Object::parse(data) else {
         return data.to_vec(); // (an import object)
@@ -1017,11 +1019,11 @@ fn the_engines_alias_fold_passes_preserve_exactly() {
     );
 }
 
-/// A library an earlier turbolib folded, with its synthesized member's
-/// absolute `__turbolib$alias`, passes as it is, and so does it in the new
+/// A library an earlier turbonop-lib folded, with its synthesized member's
+/// absolute `__turbonop$alias`, passes as it is, and so does it in the new
 /// form (each record of the old default an undefined `__ImageBase`, as the
 /// engine writes it folding the library again). (Against a folded library
-/// as the original, `apps/turbolib`'s tests.)
+/// as the original, `apps/turbonop-lib`'s tests.)
 #[test]
 fn the_old_form_and_its_renewal_pass() {
     let lib = fixture("verify.lib");
@@ -1050,18 +1052,18 @@ fn aliases_of_both_defaults_are_caught() {
     let r = verify_with(&lib, &archive(&m, Some(engine_index(&m))), Pull::Preserve);
     fails(
         &r,
-        &["aliases of both defaults, __turbolib$alias and __ImageBase (LNK1227)"],
+        &["aliases of both defaults, __turbonop$alias and __ImageBase (LNK1227)"],
     );
 }
 
 #[test]
 fn an_alias_with_another_default_is_caught() {
     let lib = fixture("verify.lib");
-    let m = folded_with_aliases(b"__turbolib$other");
+    let m = folded_with_aliases(b"__turbonop$other");
     let r = verify_with(&lib, &archive(&m, Some(engine_index(&m))), Pull::Preserve);
     fails(
         &r,
-        &["alias weak externals whose default isn't __ImageBase (or the old __turbolib$alias)"],
+        &["alias weak externals whose default isn't __ImageBase (or the old __turbonop$alias)"],
     );
 }
 
@@ -1077,7 +1079,7 @@ fn an_alias_no_anchored_member_defines_is_caught() {
         &orig[a0].1,
         &[SHARED_ADD, TWICE],
         alias_default(Machine::AMD64),
-        b"__turbolib$anchor$9",
+        b"__turbonop$anchor$9",
     );
     let r = verify_with(&lib, &archive(&m, Some(engine_index(&m))), Pull::Preserve);
     assert!(
@@ -1276,7 +1278,7 @@ fn declared_fold(declared: &str) -> (Vec<u8>, Vec<u8>) {
     assert!(
         folded
             .iter()
-            .any(|(n, d)| n.starts_with(b"turbolib") && d.windows(9).any(|w| w == b".mymeta$x"))
+            .any(|(n, d)| n.starts_with(b"turbonop-lib") && d.windows(9).any(|w| w == b".mymeta$x"))
     );
     (
         archive(&members, None),
@@ -1343,7 +1345,7 @@ fn declared_sections_are_checked_as_folding_took_them() {
 }
 
 /// `lib.exe`'s and `llvm-lib`'s libraries of clang-cl objects whose `??_E`
-/// is an alias in three members (testdata/turbolib/defaults): `lib.exe`
+/// is an alias in three members (testdata/turbonop-lib/defaults): `lib.exe`
 /// sends it to the last of them, `llvm-lib` to the first, and each library
 /// verifies against itself.
 #[test]

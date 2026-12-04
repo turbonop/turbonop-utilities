@@ -210,7 +210,7 @@ index (`dbi.rs`) but doesn't parse it yet.
 
 ## Phase 0: measurements
 
-- **A corpus with RTTI.** turbolib's LLVM corpus builds with
+- **A corpus with RTTI.** turbonop-lib's LLVM corpus builds with
   `LLVM_ENABLE_RTTI` off. Use our own program's release builds (LTCG), and
   one public template-heavy program with RTTI.
 - **The prize.** Total name bytes in `.data$r`; the image's size against

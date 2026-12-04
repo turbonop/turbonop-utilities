@@ -25,7 +25,7 @@ pub enum Fold {
     SelectAny,
 }
 
-/// How much a check proves (turbolib's `verify=full` and `verify=links`).
+/// How much a check proves (turbonop-lib's `verify=full` and `verify=links`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Depth {
     /// Every check in the module's documentation: units and sections are
@@ -60,7 +60,7 @@ pub struct Options<'a> {
     pub locals: bool,
     pub depth: Depth,
     /// The sections the user declared (`--sections`), as folding took
-    /// them: what turbolib has no rule for. A COFF member's sections
+    /// them: what turbonop-lib has no rule for. A COFF member's sections
     /// declared `initializers` outside COMDATs are side effects, as
     /// `.CRT$X*`'s are; a COMDAT holding one, or a section of a kind
     /// neither known nor declared, must not move (nor must any COMDAT of a

@@ -349,7 +349,7 @@ fn syncing_section_definitions() {
 
 #[test]
 fn folding_every_any_comdat_of_a_real_object() {
-    // As turbolib's rewrite does: each COMDAT leader becomes an undefined
+    // As turbonop-lib's rewrite does: each COMDAT leader becomes an undefined
     // external, and its section goes with its associative sections.
     let data = testdata("objects.obj");
     let mut o = Object::parse(&data).unwrap();

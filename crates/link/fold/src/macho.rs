@@ -135,11 +135,11 @@ use turbonop_macho::nlist::{N_ALT_ENTRY, N_WEAK_DEF, N_WEAK_REF};
 /// The prefix of anchors' names: `~` sorts after the names compilers make
 /// (`_`, letters, `l`, `L`), so a member's anchors come after its other
 /// undefined names in LLVM's order.
-pub const ANCHOR_PREFIX: &[u8] = b"~turbolib.anchor.";
+pub const ANCHOR_PREFIX: &[u8] = b"~turbonop-lib.anchor.";
 
 /// The local label of an alignment gap between a synthesized member's
 /// units (an atom of its own).
-pub const PAD: &[u8] = b"l_turbolib.pad";
+pub const PAD: &[u8] = b"l_turbonop_lib.pad";
 
 /// `--debug-types`: how a synthesized member describes the classes its
 /// moved code names (and those it is a member of).
@@ -553,7 +553,7 @@ fn parse<'a>(input: &Input<'a>, sections_declared: Sections<'_>) -> Parsed<'a> {
         lsda_section: None,
     };
     let Ok(o) = Object::parse(input.data) else {
-        p.why_not = Some("not a Mach-O object turbolib reads".into());
+        p.why_not = Some("not a Mach-O object turbonop-lib reads".into());
         return p;
     };
     if o.header.filetype != FileType::OBJECT {
@@ -1543,7 +1543,7 @@ pub fn fold(inputs: &[Input<'_>], options: &Options<'_>) -> (Vec<Output>, Report
         }
         let v = h128(&h);
         s.anchor = [ANCHOR_PREFIX, format!("{v:032x}").as_bytes()].concat();
-        s.name = format!("__turbolib.{i}.o").into_bytes();
+        s.name = format!("__turbonop.{i}.o").into_bytes();
     }
 
     lap(&mut report, "choosing");

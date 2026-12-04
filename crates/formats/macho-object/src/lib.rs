@@ -96,7 +96,7 @@
 //!   and symbols, of the object and of its fresh layout.
 //! - LLVM's `MachObjectWriter`, by its output: `examples/roundtrip.rs`
 //!   (private: the corpus's objects and archives, 5,732 objects; see
-//!   docs/turbolib.md and TODO.md's step 6) writes each back byte for
+//!   docs/turbonop-lib.md and TODO.md's step 6) writes each back byte for
 //!   byte, lays it out afresh as LLVM did, byte for byte, and moves every
 //!   section and back to the same bytes; `examples/remove_section.rs` and
 //!   `examples/cut_atoms.rs` (private: `corpus/build.sh`'s objects) check

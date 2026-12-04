@@ -1,4 +1,4 @@
-//! `turbolib verify` for GNU and BSD archives of ELF objects: a folded
+//! `turbonop-lib verify` for GNU and BSD archives of ELF objects: a folded
 //! library against the original, from the two files alone.
 //!
 //! Each COMDAT group (`GRP_COMDAT`) of a member is a unit, reduced to a
@@ -20,7 +20,7 @@
 //! It checks:
 //!
 //! - **members**: every original member present, by name, in order;
-//!   every added one synthesized (it defines a `__turbolib.anchor.` name:
+//!   every added one synthesized (it defines a `__turbonop.anchor.` name:
 //!   hidden, weak, absolute); unchanged members byte for byte.
 //! - **each rewritten member against the original**: its environment;
 //!   its sections outside groups (names, types, flags, in order) the same,

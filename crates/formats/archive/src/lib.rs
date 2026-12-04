@@ -49,7 +49,7 @@
 //! and each tool's index computed from the members. Leaves out: reading
 //! the members themselves (the object crates' work, through the view),
 //! WebAssembly members in `llvm-ar`'s index (refused: "not modeled"), and
-//! LTCG objects' IL symbols in `lib.exe`'s (turbolib's).
+//! LTCG objects' IL symbols in `lib.exe`'s (turbonop-lib's).
 //!
 //! Its oracles, and how they're checked:
 //!
@@ -69,8 +69,8 @@
 //! - Every library the tools wrote: `examples/roundtrip.rs` and
 //!   `examples/roundtrip_unix.rs` (private: the LLVM corpora's, the
 //!   Windows SDK's and MSVC 14.52's 1,851 libraries, the clang build's 265
-//!   archives; see docs/turbolib.md) write each back byte for byte and
-//!   compute its index from the members; turbolib's comparisons with the
+//!   archives; see docs/turbonop-lib.md) write each back byte for byte and
+//!   compute its index from the members; turbonop-lib's comparisons with the
 //!   tools themselves are in TODO.md's step 7 (private).
 //! - The reader's and writers' parts: the unit tests (`src/tests.rs`,
 //!   `src/coff/tests.rs`, `src/coff/symbols/tests.rs`).

@@ -57,10 +57,10 @@ use turbonop_coff_object::{Object, Style};
 const ARCHIVE_HEADER: u64 = 60;
 /// A COFF file header.
 const FILE_HEADER: u64 = 20;
-/// The length of an anchor's name (`__turbolib$anchor$` and 32 hex
+/// The length of an anchor's name (`__turbonop$anchor$` and 32 hex
 /// digits; see `anchor_name`).
 pub(super) const ANCHOR: u64 = 18 + 32;
-/// The shortest synthesized member name (`turbolib0-` and a 12-digit tag
+/// The shortest synthesized member name (`turbonop_lib0-` and a 12-digit tag
 /// and `.obj`).
 const SHORTEST_NAME: u64 = 10 + 12 + 4;
 

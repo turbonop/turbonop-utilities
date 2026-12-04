@@ -1378,7 +1378,7 @@ pub type Names = Map<&'static [u8], u32>;
 ///
 /// With an `@comp.id`, by its product: VS2015's and later's (`0x104` to
 /// `0x109`) count as C/C++, with `@feat.00`'s `/GS` (0x100), `/sdl`
-/// (0x200), and `/guard:cf` (0x800) bits. Without one (turbolib's
+/// (0x200), and `/guard:cf` (0x800) bits. Without one (turbonop-lib's
 /// precompiled-types member: `@feat.00` and its PCH symbol alone),
 /// link.exe 14.52 goes by `@feat.00`, as measured on such an object with
 /// each value: none, nothing; without 0x10 (0, 0x80, 0x100, 0x180, 0x200,
@@ -1421,7 +1421,7 @@ mod tests {
             vc_feature_counts(Some(0x0104_90A5), Some(0x8001_0090)),
             [0, 1, 0, 0, 0]
         );
-        // Another product's (0x103): not counted (as turbolink counted
+        // Another product's (0x103): not counted (as turbonop-link counted
         // before; not measured here).
         assert_eq!(vc_feature_counts(Some(0x0103_90A5), Some(0x10)), [0; 5]);
         // Without @comp.id.

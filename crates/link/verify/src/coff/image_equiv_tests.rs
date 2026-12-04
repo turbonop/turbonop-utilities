@@ -1,4 +1,4 @@
-//! `compare` on the Debug programs `tools/turbolib/equiv/build.cmd` links
+//! `compare` on the Debug programs `tools/turbonop-lib/equiv/build.cmd` links
 //! (`/Od /Z7 /RTC1`: switch tables, inline thread_locals, a lambda,
 //! exceptions, RTTI) against a library and against it folded: equivalent;
 //! and each change made here to the folded program, or to its library, as a
@@ -124,7 +124,7 @@ fn debug_programs_against_a_folded_library_are_equivalent() {
         assert!(
             r.finding(
                 Severity::Expected,
-                "turbolib's synthesized members loaded by the second link"
+                "turbonop-lib's synthesized members loaded by the second link"
             )
             .is_some(),
             "{linker}: nothing folded:\n{}",

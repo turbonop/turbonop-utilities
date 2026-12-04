@@ -4,7 +4,7 @@
 //! import descriptor, the null thunk (`\x7fx_NULL_THUNK_DATA`), and a
 //! short import object for each export not `PRIVATE`; with both linker
 //! members (symbol tables) and a long-names member. As link.exe 14.52
-//! writes it (docs/turbolink.md, "The import library"):
+//! writes it (docs/turbonop-link.md, "The import library"):
 //!
 //! - every member's date is -1, with or without `/Brepro`;
 //! - each member's time stamp is the first 4 bytes of the SHA-256 of the

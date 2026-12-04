@@ -1,5 +1,5 @@
-//! What folding would save in a library, under each of turbolib's modes
-//! (`turbolib analyze`). Nothing is written.
+//! What folding would save in a library, under each of turbonop-lib's modes
+//! (`turbonop-lib analyze`). Nothing is written.
 //!
 //! COMDATs are grouped by leader name. Within a group, the modes differ in
 //! which copies count as one:

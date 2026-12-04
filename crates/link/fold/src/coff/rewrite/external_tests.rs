@@ -1,5 +1,5 @@
 //! Tests of PCH objects outside the library (`--pch`), on the fixtures
-//! that `tools/turbolib/debug/external-pch.cmd` builds
+//! that `tools/turbonop-lib/debug/external-pch.cmd` builds
 //! (`testdata/coff/fold`): users of PCH A (`xa1` to `xa3`, naming its
 //! symbol), of PCH B (`xb1`, `xb2`, built with `/Yl-`), and of PCH C (`xc1`,
 //! `xc2`: a large type graph and nothing of their own, so unprofitable),

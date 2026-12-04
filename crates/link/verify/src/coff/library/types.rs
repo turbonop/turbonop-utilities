@@ -1,9 +1,9 @@
 //! Members' debug information read through their types (`verify=full`):
-//! each member whose type records turbolib rewrote (shared types,
+//! each member whose type records turbonop-lib rewrote (shared types,
 //! `--precomp`) must read the same as it did.
 //!
 //! A member's `.debug$S` names type and id records by index: its own, in
-//! its `.debug$T`, and for a PCH user (`/Yu`, or a member sharing turbolib's
+//! its `.debug$T`, and for a PCH user (`/Yu`, or a member sharing turbonop-lib's
 //! precompiled types) those of its PCH object below its `LF_PRECOMP`'s
 //! count. Sharing renumbers every index, moves records into a
 //! precompiled-types member, and (for a user of a PCH whose object isn't

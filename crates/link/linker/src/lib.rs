@@ -1,5 +1,5 @@
-//! turbolink's engine: a PE/COFF linker that accepts what `link.exe`
-//! accepts and does the same, on every core (see `docs/turbolink.md`).
+//! turbonop-link's engine: a PE/COFF linker that accepts what `link.exe`
+//! accepts and does the same, on every core (see `docs/turbonop-link.md`).
 //!
 //! The phases: the command line ([`args`], [`config`]); the inputs read
 //! and their symbols resolved, libraries searched as `link.exe` searches

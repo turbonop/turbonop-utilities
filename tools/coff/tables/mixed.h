@@ -1,7 +1,7 @@
 /* COMDATs that a C and a C++ translation unit both define, as UCRT's C
    and C++ sources share _Fenv1 and floating-point constants: cl's C and
    C++ front ends write the same bytes, under their own @comp.id and
-   S_COMPILE3, so turbolib keeps the two languages' copies apart. */
+   S_COMPILE3, so turbonop-lib keeps the two languages' copies apart. */
 #pragma once
 #ifdef __cplusplus
 extern "C" {

@@ -110,7 +110,7 @@ fn members_with_holes() {
     }
 }
 
-/// The size of the `lib.exe /Brepro` archive of `members` (as turbolib
+/// The size of the `lib.exe /Brepro` archive of `members` (as turbonop-lib
 /// writes it: under Preserve, each synthesized member indexed for its
 /// anchor alone).
 fn archive_size(members: &[OutputMember<'_>]) -> u64 {
@@ -367,7 +367,7 @@ fn members_after_one_not_made_are_named_as_if_it_never_was() {
                 let names = synthesized(&last);
                 for (k, name) in names.iter().enumerate() {
                     assert!(
-                        name.starts_with(format!("turbolib{k}-").as_bytes()),
+                        name.starts_with(format!("turbonop-lib{k}-").as_bytes()),
                         "{:?}",
                         String::from_utf8_lossy(name)
                     );
@@ -443,7 +443,7 @@ fn identical_copies_fold_into_one_synthesized_member() {
     let anchor: Vec<u8> = synth
         .symbols
         .iter()
-        .find(|s| s.name.as_bytes().starts_with(b"__turbolib$anchor$"))
+        .find(|s| s.name.as_bytes().starts_with(b"__turbonop$anchor$"))
         .map(|s| s.name.as_bytes().to_vec())
         .expect("an anchor");
     for m in &out.members[..2] {
@@ -463,7 +463,7 @@ fn anchors_come_before_every_other_external_record() {
     let out = rewrite(&inputs(&[(b"a.obj", &a), (b"b.obj", &b)]), PRESERVE);
     for (m, original) in out.members[..2].iter().zip([&a, &b]) {
         let o = object(&m.data);
-        let is_anchor = |s: &Symbol<'_>| s.name.as_bytes().starts_with(b"__turbolib$anchor$");
+        let is_anchor = |s: &Symbol<'_>| s.name.as_bytes().starts_with(b"__turbonop$anchor$");
         let external =
             |s: &Symbol<'_>| s.is_external() || s.storage_class == StorageClass::WEAK_EXTERNAL;
         let anchors: Vec<usize> = (0..o.symbols.len())
@@ -533,7 +533,7 @@ type Indexed<'a> = (&'a [u8], Vec<u8>, Option<Vec<Vec<u8>>>);
 
 /// The archive index `lib.exe` builds for `members` (each name to its
 /// first member in archive order), with each synthesized member listed
-/// for its [`OutputMember::index_only`] names, as turbolib writes it: each
+/// for its [`OutputMember::index_only`] names, as turbonop-lib writes it: each
 /// name, and its member's name.
 fn index_of(members: &[Indexed<'_>]) -> HashMap<Vec<u8>, Vec<u8>> {
     use turbonop_archive::coff::Tool;
@@ -692,7 +692,7 @@ fn passed_through_members_are_unchanged() {
 #[test]
 fn max_members_folds_only_within_the_givers() {
     use super::budget::MaxMembers;
-    const ANCHOR: &[u8] = b"__turbolib$anchor$";
+    const ANCHOR: &[u8] = b"__turbonop$anchor$";
     let mut partial = 0;
     let mut checked = 0;
     for set in fixture_sets() {
@@ -735,7 +735,7 @@ fn max_members_folds_only_within_the_givers() {
                         }
                         anchored += 1;
                         let k = i.iter().position(|x| x.name == &*m.name).unwrap();
-                        for d in defs.iter().filter(|n| !n.starts_with(b"__turbolib$")) {
+                        for d in defs.iter().filter(|n| !n.starts_with(b"__turbonop$")) {
                             assert!(
                                 before.get(*d).is_some_and(|v| v.contains(&k)),
                                 "{name} {limit}: {} anchors a member defining {} it didn't",

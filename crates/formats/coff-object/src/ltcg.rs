@@ -49,7 +49,7 @@
 //! naming one symbol 1 to 361 times, one naming 150 symbols, and bodies
 //! whose growing value passes 0x7F, which a single byte had read wrong:
 //! every reference after it was lost, as in `use_shared` of
-//! `tools/turbolib/incremental`.)
+//! `tools/turbonop-lib/incremental`.)
 
 use alloc::vec::Vec;
 use turbonop_coff::{LTCG_CLASS_ID, Machine};

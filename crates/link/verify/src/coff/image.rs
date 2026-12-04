@@ -1,5 +1,5 @@
-//! `turbolib compare-images`: whether two programs, linked from the same
-//! inputs except that one used turbolib's rewritten libraries, are
+//! `turbonop-lib compare-images`: whether two programs, linked from the same
+//! inputs except that one used turbonop-lib's rewritten libraries, are
 //! equivalent.
 //!
 //! Folding moves COMDATs between members, and so changes the order the
@@ -21,7 +21,7 @@
 //!   names and characteristics, in order.
 //! - **PDBs**, by content ([`crate::coff::pdb`]).
 //!
-//! What this proves, and what it doesn't, is in `docs/turbolib.md`
+//! What this proves, and what it doesn't, is in `docs/turbonop-lib.md`
 //! ("Verification").
 
 pub(crate) mod program;
@@ -250,7 +250,7 @@ fn headers(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
 }
 
 /// A contribution's key: the symbol labeling its start, or its own label;
-/// and whether that symbol was one of turbolib's renamed copies.
+/// and whether that symbol was one of turbonop-lib's renamed copies.
 fn key<'p>(p: &'p Linked<'_>, c: &'p Contribution) -> (&'p [u8], bool) {
     match p.label_at(c.rva) {
         Some(l) if l.priority < priority::CONTRIBUTION => (&l.name, l.renamed),
@@ -589,7 +589,7 @@ fn contents(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
         let (k, renamed) = key(b, c);
         if renamed {
             rep.expect(
-                "turbolib's renamed copies only in the second program (unreferenced, kept under /OPT:NOREF)",
+                "turbonop-lib's renamed copies only in the second program (unreferenced, kept under /OPT:NOREF)",
                 || show(k),
             );
         } else {

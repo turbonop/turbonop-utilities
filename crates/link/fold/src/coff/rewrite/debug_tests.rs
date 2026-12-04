@@ -1,5 +1,5 @@
 //! Tests of synthesized members' CodeView, on the fixtures that
-//! `tools/turbolib/debug/build.cmd` builds (`testdata/coff/fold`).
+//! `tools/turbonop-lib/debug/build.cmd` builds (`testdata/coff/fold`).
 //!
 //! The main check reads each folded unit's `.debug$S` twice, in the member
 //! the copy came from and in the synthesized member, as a canonical form
@@ -432,7 +432,7 @@ pub(crate) fn well_formed(o: &Object<'_>, name: &[u8]) {
     let x = &c13::section_subsections(first.bytes()).unwrap()[0];
     let records = c13::symbol_records(x.data).unwrap();
     assert_eq!(records[0].kind, sym::S_OBJNAME);
-    let mut want = b"turbolib:".to_vec();
+    let mut want = b"turbonop-lib:".to_vec();
     want.extend_from_slice(name);
     want.push(0);
     assert_eq!(&records[0].data[4..], &want[..]);

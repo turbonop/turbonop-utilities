@@ -1,5 +1,5 @@
 //! Link-time code generation (`/LTCG`, for `/GL` objects), as link.exe does
-//! it (docs/turbolink-c2.md). Symbol resolution drives it (`resolve.rs`'s
+//! it (docs/turbonop-link-c2.md). Symbol resolution drives it (`resolve.rs`'s
 //! [`Ltcg`]), through [`Host`]:
 //!
 //! 1. Each `/GL` object, on the command line or a library's member, is
@@ -343,7 +343,7 @@ fn is_definition(kind: u32) -> bool {
     matches!(kind, 2 | 4)
 }
 
-/// `CodeGen6`'s three lists, as link.exe makes them (docs/turbolink-c2.md),
+/// `CodeGen6`'s three lists, as link.exe makes them (docs/turbonop-link-c2.md),
 /// from one walk of what is reachable before code generation, across the
 /// native objects' sections and the IL's definitions (`RgISymRefs`):
 ///
@@ -782,7 +782,7 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
     }
     if link.config.time {
         crate::tell(&format!(
-            "turbolink:   LTCG lists: {} roots, {} imports, {} dead",
+            "turbonop-link:   LTCG lists: {} roots, {} imports, {} dead",
             roots.len(),
             imports.len(),
             dead.len()

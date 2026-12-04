@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn kept_until_changed() {
         keep_inputs();
-        let dir = std::env::temp_dir().join(format!("turbolink-inputs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("turbonop-link-inputs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("a.obj");
         std::fs::write(&p, b"first").unwrap();

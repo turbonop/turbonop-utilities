@@ -1,14 +1,14 @@
-//! turbolib's precompiled-types members (`--precomp=library`) against their
+//! turbonop-lib's precompiled-types members (`--precomp=library`) against their
 //! users, as link.exe pairs them.
 //!
 //! link.exe pairs a user's `LF_PRECOMP` (a path and a signature) with a PCH
 //! object whose signature equals that signature and whose `S_OBJNAME` path,
 //! or the name it is linked under (its file or member name), equals that
 //! path, ignoring case; if none does, it warns LNK4206 and links the user
-//! without its types (measured with link.exe 14.52). turbolib writes the
+//! without its types (measured with link.exe 14.52). turbonop-lib writes the
 //! PCH member's `S_OBJNAME` as the name its users give, so both hold; this
 //! checks that the `S_OBJNAME` one does, which survives re-archiving. lld-link pairs by signature (and by file name when no PCH has
-//! the signature) and checks the type count. So each user of a turbolib
+//! the signature) and checks the type count. So each user of a turbonop-lib
 //! PCH member must name a member of the library whose `S_OBJNAME` path and
 //! signature match, whose `LF_ENDPRECOMP` signature matches too, and whose
 //! records before `LF_ENDPRECOMP` number what the user's `LF_PRECOMP` says.
@@ -16,8 +16,8 @@
 use turbonop_coff_object::{File, Object};
 use turbonop_core::{u16_le_at, u32_le_at};
 
-/// The file names turbolib gives its precompiled-types members.
-const PREFIX: &[u8] = b"turbolib-types-";
+/// The file names turbonop-lib gives its precompiled-types members.
+const PREFIX: &[u8] = b"turbonop-lib-types-";
 
 const CV_SIGNATURE_C13: u32 = 4;
 const DEBUG_S_SYMBOLS: u32 = 0xF1;
@@ -132,8 +132,8 @@ pub fn pch_in(o: &Object<'_>) -> Option<Pch> {
     None
 }
 
-/// Whether `path`'s file name is one turbolib gives a PCH member.
-pub fn names_turbolib_pch(path: &[u8]) -> bool {
+/// Whether `path`'s file name is one turbonop-lib gives a PCH member.
+pub fn names_turbonop_lib_pch(path: &[u8]) -> bool {
     let file = path
         .rsplit(|&c| c == b'\\' || c == b'/')
         .next()

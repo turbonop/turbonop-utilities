@@ -34,7 +34,7 @@ which `hexcavator licenses` prints; a test keeps it current.
   [`crates/isa/llvm-ir`](crates/isa/llvm-ir/LICENSE-LLVM),
   [`crates/formats/moduledef`](crates/formats/moduledef/LICENSE-LLVM),
   [`crates/formats/archive`](crates/formats/archive/LICENSE-LLVM),
-  [`apps/turbolib`](apps/turbolib/LICENSE-LLVM), and
+  [`apps/turbonop-lib`](apps/turbonop-lib/LICENSE-LLVM), and
   [`apps/hexcavator`](apps/hexcavator/LICENSE-LLVM))
 - Product code: the Itanium C++ demangler (`crates/symbols/demangle/src/itanium`)
   and the Rust demangler (`crates/symbols/demangle/src/rust/`) follow the grammar
@@ -96,10 +96,10 @@ which `hexcavator licenses` prints; a test keeps it current.
   (`crates/formats/moduledef`), and ARM64EC's names `Mangler.cpp`'s
   manglings (`crates/formats/coff`);
   `llvm-ar`'s archives follow `ArchiveWriter.cpp`
-  (`crates/formats/archive`), and turbolib's `llvm-ar` and `llvm-ranlib`
+  (`crates/formats/archive`), and turbonop-lib's `llvm-ar` and `llvm-ranlib`
   personalities follow `llvm-ar.cpp`, `CommandLine.cpp`'s response files,
   and `Archive.cpp`, and its `ar` and `ranlib` personalities word their
-  messages as `llvm-ar.cpp` does (`apps/turbolib/src/unix`). Each crate's
+  messages as `llvm-ar.cpp` does (`apps/turbonop-lib/src/unix`). Each crate's
   `Provenance` section names the files and the LLVM version (LLVM 24,
   llvm-project `c74b358f44c3`). Under the LLVM Exceptions, binaries need not
   reproduce the notice; `hexcavator licenses` prints it anyway.
@@ -212,10 +212,10 @@ which `hexcavator licenses` prints; a test keeps it current.
 
 - Source: <https://github.com/microsoft/windows-rs>
 - License: MIT, Copyright (c) Microsoft Corporation
-  ([`testdata/turbolib/winrt/LICENSE-windows-rs`](testdata/turbolib/winrt/LICENSE-windows-rs))
-- Test data: `testdata/turbolib/winrt/winrt.lib` holds objects compiled
+  ([`testdata/turbonop-lib/winrt/LICENSE-windows-rs`](testdata/turbonop-lib/winrt/LICENSE-windows-rs))
+- Test data: `testdata/turbonop-lib/winrt/winrt.lib` holds objects compiled
   from its C++/WinRT interop tests (`crates/tests/interop`: two fixtures'
   `client.cpp`, the harness's `main.cpp` and `check.h`) and the headers
-  its `cppwinrt` generated for them. `tools/turbolib/winrt/run.py` builds
+  its `cppwinrt` generated for them. `tools/turbonop-lib/winrt/run.py` builds
   them from a separate checkout; none of windows-rs's sources are in this
   repository.

@@ -1,8 +1,8 @@
-//! `turbolib verify`: whether a rewritten static library is equivalent to
+//! `turbonop-lib verify`: whether a rewritten static library is equivalent to
 //! the original, read from the two libraries alone.
 //!
-//! The rewritten library may differ from the original only as turbolib's
-//! folding does (see `docs/turbolib.md`, "How it works"): COMDAT units move
+//! The rewritten library may differ from the original only as turbonop-lib's
+//! folding does (see `docs/turbonop-lib.md`, "How it works"): COMDAT units move
 //! out of original members into synthesized members, the symbols they
 //! defined become alias weak externals whose default is [`alias_default`]
 //! (or undefined, under `--pull=relaxed`), and each member that gave units away refers to the anchor of each
@@ -49,10 +49,10 @@
 //!   loaded (the engine keeps each moved name defined in its member, as an
 //!   alias, so that nothing about which members a link loads changes).
 //!   Nothing here follows references: that a link loads the same members
-//!   in the same order is what `tools/turbolib/loads` measures.
+//!   in the same order is what `tools/turbonop-lib/loads` measures.
 //!
 //! - **Libraries folded before** ([`LEGACY_ALIAS_DEFAULT`]): a library an
-//!   earlier turbolib folded is accepted in its own form (every alias's
+//!   earlier turbonop-lib folded is accepted in its own form (every alias's
 //!   default [`LEGACY_ALIAS_DEFAULT`]), and, folded again, in the new form:
 //!   the input members' records of the old default become undefined
 //!   references to [`alias_default`]. A library with aliases of both
@@ -88,10 +88,10 @@ pub fn alias_default(machine: Machine) -> &'static [u8] {
     }
 }
 
-/// The aliases' default in libraries an earlier turbolib folded: each
+/// The aliases' default in libraries an earlier turbonop-lib folded: each
 /// synthesized member defined it, as the absolute 0 (which made `lib.exe`
 /// warn LNK4006 combining them). The index never lists it.
-pub const LEGACY_ALIAS_DEFAULT: &[u8] = b"__turbolib$alias";
+pub const LEGACY_ALIAS_DEFAULT: &[u8] = b"__turbonop$alias";
 
 /// Whether `name` is an alias default, of either form.
 fn is_alias_default(name: &[u8], machine: Machine) -> bool {
@@ -112,7 +112,7 @@ fn same_weak(o: &member::Weak<'_>, r: &member::Weak<'_>, machine: Machine) -> bo
 
 /// The start of a precompiled-types member's symbol (`--precomp=library`),
 /// which the members that share its types refer to as they do to anchors.
-pub const PCH_SYMBOL: &[u8] = b"__@@_PchSym_turbolib_";
+pub const PCH_SYMBOL: &[u8] = b"__@@_PchSym_turbonop_";
 
 use turbonop_coff::{ComdatSelection, Machine};
 
@@ -242,7 +242,7 @@ pub type LaidOut<'a> = (Cow<'a, [u8]>, u64, &'a [u8]);
 /// written in one piece: `head` is its start (the signature, the linker
 /// members, and the long names, as `turbonop_archive::coff::Layout::head`
 /// gives it), and `members` each member's name, header offset, and bytes.
-/// turbolib's own check of what it wrote, against the library it would
+/// turbonop-lib's own check of what it wrote, against the library it would
 /// have written without folding.
 pub fn verify_laid_out(
     head: &[u8],
@@ -452,7 +452,7 @@ struct Facts<'s> {
     original_names: Sharded<&'s [u8], ()>,
     /// The synthesized members that define each name.
     synthesized_definitions: Map<&'s [u8], Vec<usize>>,
-    /// turbolib's precompiled-types members in the rewritten library that
+    /// turbonop-lib's precompiled-types members in the rewritten library that
     /// hold types alone (they define their PCH symbols and nothing else,
     /// and have no side effects, so loading one resolves no other name),
     /// by their PCH symbols.
@@ -559,7 +559,7 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
     let new_form = forms.iter().position(|f| f.1);
     if let (Some(i), Some(j)) = (old_form, new_form) {
         report.fail(
-            "aliases of both defaults, __turbolib$alias and __ImageBase (LNK1227)",
+            "aliases of both defaults, __turbonop$alias and __ImageBase (LNK1227)",
             || format!("{} and {}", r.name(i), r.name(j)),
         );
     }
@@ -676,7 +676,7 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
             .filter_map(|(j, m)| {
                 let c = m.body.coff()?;
                 let types_alone = c.pch.is_some()
-                    && pch::names_turbolib_pch(&m.name)
+                    && pch::names_turbonop_lib_pch(&m.name)
                     && !c.side_effects
                     && !c.definitions.is_empty()
                     && c.definitions.iter().all(|d| d.name.starts_with(PCH_SYMBOL));
@@ -777,7 +777,7 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
         .holders
         .iter()
         // (Copies from two compilers' members, in two synthesized members
-        // that each name their own compiler, as turbolib keeps them apart.)
+        // that each name their own compiler, as turbonop-lib keeps them apart.)
         .filter(|(k, (_, h))| {
             let mut compilers: Vec<u128> = h
                 .iter()
@@ -834,8 +834,8 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
 
 /// The names each member puts in the archive index, with their definers:
 /// its [`indexed`] names and its alias weak externals ([`Class::Alias`];
-/// but turbolib's own, whose default is the alias default, which turbolib
-/// indexes as definitions: `turbolib`'s `own_aliases_as_definitions`).
+/// but turbonop-lib's own, whose default is the alias default, which turbonop-lib
+/// indexes as definitions: `turbonop-lib`'s `own_aliases_as_definitions`).
 fn index_names<'s>(lib: &'s Library<'_>, indexed: &'s [Indexed<'s>]) -> Definitions<'s> {
     let alias = Kind {
         class: Class::Alias,
@@ -1332,7 +1332,7 @@ fn check_moved(
             );
         } else if !is_alias_default(w.alternate, machine) {
             rep.fail(
-                "alias weak externals whose default isn't __ImageBase (or the old __turbolib$alias)",
+                "alias weak externals whose default isn't __ImageBase (or the old __turbonop$alias)",
                 || format!("{}: {}", name(), show(d.name)),
             );
         } else if !facts
@@ -1437,9 +1437,9 @@ fn check_index(
     let found = turbonop_par::map_range(entries.len().div_ceil(chunk), 1, |c| {
         let mut f: Vec<(usize, bool, String)> = Vec::new();
         for &(name, offset) in &entries[c * chunk..entries.len().min((c + 1) * chunk)] {
-            // (lib.exe indexes the absolute `__turbolib$alias` of the
-            // synthesized members of a library an earlier turbolib folded
-            // when it archives one again; turbolib never does. It never
+            // (lib.exe indexes the absolute `__turbonop$alias` of the
+            // synthesized members of a library an earlier turbonop-lib folded
+            // when it archives one again; turbonop-lib never does. It never
             // decides what a link loads: a member referring to it, as its
             // aliases' default, refers to an anchor too, whose member
             // defines it.)
@@ -1541,9 +1541,9 @@ fn check_pull(o: &Library<'_>, r: &Library<'_>, p: &Pairing, options: &Options, 
     let found = turbonop_par::map_range(entries.len().div_ceil(chunk), 1, |c| {
         let mut f: Vec<String> = Vec::new();
         for &(name, offset) in &entries[c * chunk..entries.len().min((c + 1) * chunk)] {
-            // (lib.exe indexes the absolute `__turbolib$alias` of the
-            // synthesized members of a library an earlier turbolib folded
-            // when it archives one again; turbolib never does. It never
+            // (lib.exe indexes the absolute `__turbonop$alias` of the
+            // synthesized members of a library an earlier turbonop-lib folded
+            // when it archives one again; turbonop-lib never does. It never
             // decides what a link loads: a member referring to it, as its
             // aliases' default, refers to an anchor too, whose member
             // defines it.)
@@ -1580,14 +1580,14 @@ fn check_pull(o: &Library<'_>, r: &Library<'_>, p: &Pairing, options: &Options, 
     }
 }
 
-/// Each user of a turbolib precompiled-types member names one of the
+/// Each user of a turbonop-lib precompiled-types member names one of the
 /// library's as link.exe pairs them (see [`pch`]).
 fn check_pch(r: &Library<'_>, rep: &mut Report) {
     let pchs: Vec<(usize, &pch::Pch)> = r
         .members
         .iter()
         .enumerate()
-        .filter(|(_, m)| pch::names_turbolib_pch(&m.name))
+        .filter(|(_, m)| pch::names_turbonop_lib_pch(&m.name))
         .filter_map(|(j, m)| m.body.coff().and_then(|c| c.pch.as_ref()).map(|p| (j, p)))
         .collect();
     let uses: Vec<Option<&pch::Use>> = r
@@ -1597,12 +1597,12 @@ fn check_pch(r: &Library<'_>, rep: &mut Report) {
             m.body
                 .coff()
                 .and_then(|c| c.pch_use.as_ref())
-                .filter(|u| pch::names_turbolib_pch(&u.path))
+                .filter(|u| pch::names_turbonop_lib_pch(&u.path))
         })
         .collect();
     for (j, u) in uses.iter().enumerate() {
         let Some(u) = u else { continue };
-        rep.checked("users of turbolib's precompiled-types members", 1);
+        rep.checked("users of turbonop-lib's precompiled-types members", 1);
         let named: Vec<&(usize, &pch::Pch)> = pchs
             .iter()
             .filter(|(k, p)| pch::names(u, p, &r.members[*k].name))

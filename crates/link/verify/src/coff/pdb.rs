@@ -33,7 +33,7 @@
 //! - **modules** (the loaded members), by name: their other records
 //!   (`S_OBJNAME`, `S_COMPILE3`, `S_BUILDINFO`, their own UDTs and data,
 //!   ...); a module in only the second PDB whose `S_OBJNAME` starts with
-//!   `turbolib:` is a synthesized member, expected;
+//!   `turbonop-lib:` is a synthesized member, expected;
 //! - **lines**, by what each block's start names: code size, and each
 //!   file's name and lines (offsets, numbers, flags, columns);
 //! - **inlinees' lines** (`DEBUG_S_INLINEELINES`): the inlinee's id, its
@@ -60,7 +60,7 @@ use types::Hashes;
 
 /// A contribution, as compared: section, characteristics, size, CRCs.
 type ContributionKey = (Vec<u8>, u32, u32, u32, u32);
-/// A module's name, whether turbolib synthesized it, and its own records:
+/// A module's name, whether turbonop-lib synthesized it, and its own records:
 /// their hashes, descriptions, and hashes without translation units' tags.
 type ModuleRecords = (Vec<u8>, bool, Vec<u128>, Vec<String>, Vec<u128>);
 /// A line block: what its start names, its hash, its code size if it is
@@ -114,7 +114,7 @@ struct Reduced {
     /// module's top level: (hash, hash blind to translation units' tags,
     /// description).
     udts: Vec<(u128, u128, String)>,
-    /// It has a module of a precompiled-types member turbolib made.
+    /// It has a module of a precompiled-types member turbonop-lib made.
     pch: bool,
     /// The hashes of the types and ids something in the PDB reaches (see
     /// [`types::live`]), sorted, each once.
@@ -261,7 +261,7 @@ fn compare_types(a: &Linked<'_>, b: &Linked<'_>, ra: &Reduced, rb: &Reduced, rep
                 // the second has the first's and more.
                 rep.expect(
                     &format!(
-                        "{what} only in the second PDB, which has turbolib's                          precompiled-types members (each brings all its records)"
+                        "{what} only in the second PDB, which has turbonop-lib's                          precompiled-types members (each brings all its records)"
                     ),
                     || describe(b, ids, y, h),
                 );
@@ -433,7 +433,7 @@ fn compare_udt_lines(ra: &Reduced, rb: &Reduced, rep: &mut Report) {
 fn compare_symbols(a: &Linked<'_>, b: &Linked<'_>, ra: &Reduced, rb: &Reduced, rep: &mut Report) {
     // Publics.
     rep.checked("publics", ra.publics.len() as u64);
-    // (turbolib's own names on either side: the first program may be
+    // (turbonop-lib's own names on either side: the first program may be
     // linked against a library folded before, as when a folded library
     // is folded again.)
     multisets(
@@ -451,7 +451,7 @@ fn compare_symbols(a: &Linked<'_>, b: &Linked<'_>, ra: &Reduced, rb: &Reduced, r
     for (_, d, renamed) in ra.publics.iter().chain(&rb.publics) {
         if *renamed {
             rep.expect(
-                "publics of turbolib's renamed copies, anchors, and PCH symbols",
+                "publics of turbonop-lib's renamed copies, anchors, and PCH symbols",
                 || d.clone(),
             );
         }
@@ -640,7 +640,7 @@ fn compare_symbols(a: &Linked<'_>, b: &Linked<'_>, ra: &Reduced, rb: &Reduced, r
             }
             (None, Some((true, _, _, _))) => {
                 rep.expect(
-                    "turbolib's synthesized members loaded by the second link",
+                    "turbonop-lib's synthesized members loaded by the second link",
                     || show(n),
                 );
             }
@@ -766,7 +766,7 @@ fn compare_rest(ra: &Reduced, rb: &Reduced, rep: &mut Report) {
         }
     }
     // link.exe leaves some contributions' CRCs 0 (most of the data of
-    // turbolib's synthesized members, and of some objects): those pair
+    // turbonop-lib's synthesized members, and of some objects): those pair
     // with one of the same section, characteristics, and size. (Their
     // bytes are compared in the images.)
     let mut unpaired: Map<(&[u8], u32, u32), Vec<&ContributionKey>> = Map::default();
@@ -1245,12 +1245,12 @@ fn module(
         root_ids: Vec::new(),
         udts: Vec::new(),
     };
-    // A synthesized member: its S_OBJNAME says so (`turbolib:...`), or,
+    // A synthesized member: its S_OBJNAME says so (`turbonop-lib:...`), or,
     // until its debug information is written (2.4), its name is the
-    // engine's (`turbolib<n>.obj`, and since `turbolib<n>-<hex>.obj`).
+    // engine's (`turbonop-lib<n>.obj`, and since `turbonop-lib<n>-<hex>.obj`).
     out.synthesized = m
         .name
-        .strip_prefix(b"turbolib")
+        .strip_prefix(b"turbonop-lib")
         .and_then(|r| r.strip_suffix(b".obj"))
         .is_some_and(|n| {
             let (number, tag) = match n.iter().position(|&c| c == b'-') {
@@ -1300,7 +1300,7 @@ fn module(
             && let Ok(Symbol::ObjName { name, .. }) = s.parse()
         {
             out.synthesized |=
-                name.starts_with(b"turbolib:") || m.name.starts_with(b"turbolib-types-");
+                name.starts_with(b"turbonop-lib:") || m.name.starts_with(b"turbonop-lib-types-");
         }
         let mut h = H128::new();
         // The linker's sections and COFF groups: their sizes and places
@@ -1665,7 +1665,7 @@ fn reduce(p: &Linked<'_>) -> Result<Reduced, String> {
         }
         r.layout.extend(m.layout);
         r.udts.extend(m.udts);
-        r.pch |= m.synthesized && m.name.starts_with(b"turbolib-types-");
+        r.pch |= m.synthesized && m.name.starts_with(b"turbonop-lib-types-");
         r.modules.push((
             m.name,
             m.synthesized,
@@ -1693,7 +1693,7 @@ fn reduce(p: &Linked<'_>) -> Result<Reduced, String> {
     };
     r.live_types = pick(&lt, &r.types);
     r.live_ids = pick(&li, &r.ids);
-    // Contributions, but not those of turbolib's renamed copies.
+    // Contributions, but not those of turbonop-lib's renamed copies.
     for c in &p.contributions {
         if p.label_at(c.rva).is_some_and(|l| l.renamed) {
             continue;

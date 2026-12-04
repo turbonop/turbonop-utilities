@@ -2,12 +2,12 @@
 //! once, in a synthesized member, and the members that held copies refer
 //! to it.
 //!
-//! The steps, as `docs/turbolib.md` ("Rewriting a library") describes
+//! The steps, as `docs/turbonop-lib.md` ("Rewriting a library") describes
 //! them:
 //!
 //! 1. **Read** every member in parallel into the object model, and find its
 //!    fold units ([`units`]). Import objects, `/GL` objects, and members
-//!    with sections turbolib doesn't know are passed through.
+//!    with sections turbonop-lib doesn't know are passed through.
 //! 2. **Group** units by identity, and decide for each group whether it
 //!    folds: at least two copies foldable, and under [`Pull::Preserve`]
 //!    every definition of its names in the library a copy with the same
@@ -112,12 +112,12 @@ pub enum Unfoldable {
     Ltcg,
     /// Another anonymous object, passed through.
     Anonymous,
-    /// Not an object turbolib can read, passed through.
+    /// Not an object turbonop-lib can read, passed through.
     Unreadable,
-    /// The member has a section of a kind turbolib doesn't know, which the
+    /// The member has a section of a kind turbonop-lib doesn't know, which the
     /// user didn't declare (`--sections`).
     UnknownSection,
-    /// The member has a side table turbolib can't read.
+    /// The member has a side table turbonop-lib can't read.
     SideTables,
     /// The unit has COFF line numbers.
     LineNumbers,
@@ -187,7 +187,7 @@ impl Unfoldable {
             Unfoldable::Anonymous => "anonymous object",
             Unfoldable::Unreadable => "not a readable object",
             Unfoldable::UnknownSection => "a section of an unknown kind",
-            Unfoldable::SideTables => "a side table turbolib can't read",
+            Unfoldable::SideTables => "a side table turbonop-lib can't read",
             Unfoldable::LineNumbers => "COFF line numbers",
             Unfoldable::Initializer => {
                 "an initializer, terminator, or TLS callback (.CRT$X*, or a section declared initializers)"
@@ -197,13 +197,13 @@ impl Unfoldable {
             Unfoldable::LocalReference => "refers to a local symbol outside it",
             Unfoldable::InternalLinkage => "internal linkage (a local COMDAT)",
             Unfoldable::ReferencedLocally => "a local symbol of it is referred to from outside",
-            Unfoldable::RawAuxiliary => "an auxiliary record turbolib can't read",
+            Unfoldable::RawAuxiliary => "an auxiliary record turbonop-lib can't read",
             Unfoldable::Single => "only one copy",
             Unfoldable::CopyUnfoldable => "another copy can't be folded",
             Unfoldable::OtherDefinitions => {
                 "its symbols are defined elsewhere with other code (--pull=preserve)"
             }
-            Unfoldable::DebugInfo => "debug information turbolib can't carry",
+            Unfoldable::DebugInfo => "debug information turbonop-lib can't carry",
             Unfoldable::PrecompMissing => "its PCH is neither named nor in the library",
             Unfoldable::WritableLocal => "reaches a writable local (--locals=copy)",
             Unfoldable::LocalDebug => {
@@ -243,7 +243,7 @@ pub struct OutputMember<'a> {
     /// Where `data` has the symbol table (and the string table after it),
     /// for a member with holes (see [`turbonop_coff_object::Skeleton`]).
     pub symbol_table: Option<u32>,
-    /// Made by turbolib.
+    /// Made by turbonop-lib.
     pub synthesized: bool,
     /// The names the archive index lists for this member, if not the ones
     /// it defines: under [`Pull::Preserve`], a synthesized member is listed
@@ -333,7 +333,7 @@ pub struct Report {
     pub index_changes: IndexChanges,
 }
 
-/// A section name turbolib has no rule for, not declared (`--sections`),
+/// A section name turbonop-lib has no rule for, not declared (`--sections`),
 /// and what it kept from folding: the members holding it, passed through
 /// whole ([`Unfoldable::UnknownSection`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -365,11 +365,11 @@ pub struct IndexChanges {
     /// The members with side effects of their own (initializers,
     /// terminators, TLS callbacks, `/INCLUDE` directives: see
     /// [`units::Facts::side_effects`]) among them, and those passed through
-    /// (whose side effects turbolib didn't read; but import objects, which
+    /// (whose side effects turbonop-lib didn't read; but import objects, which
     /// have none), each with the names taken from it, in member order:
     /// those whose not loading can change what a program does by itself.
     /// (Not loading the others can too, through what they refer to: only a
-    /// link shows that; see `tools/turbolib/loads`.)
+    /// link shows that; see `tools/turbonop-lib/loads`.)
     pub with_side_effects: Vec<EntriesTaken>,
 }
 
@@ -481,7 +481,7 @@ struct Parsed<'a> {
     references: Vec<u128>,
     /// What its file is to `--min-saving`'s accounting ([`cost`]).
     bytes: cost::MemberBytes,
-    /// Passed through for sections turbolib has no rule for and the user
+    /// Passed through for sections turbonop-lib has no rule for and the user
     /// didn't declare: their names, and the units it would have had with
     /// them declared `data` (when [`Needs::unknown_sections`]).
     unknown: Option<Box<Unknown<'a>>>,
@@ -510,7 +510,7 @@ struct Needs<'s> {
     accounting: bool,
     /// Keep the object (tests).
     keep: bool,
-    /// For a member passed through for sections turbolib doesn't know, what
+    /// For a member passed through for sections turbonop-lib doesn't know, what
     /// it would have given ([`UnknownSections`]).
     unknown_sections: bool,
 }
@@ -1220,7 +1220,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
     lap(2);
     // Names and anchors, of the members in `list`.
     //
-    // `turbolib<n>-<the end of its anchor's hash>.obj`: a name no other
+    // `turbonop-lib<n>-<the end of its anchor's hash>.obj`: a name no other
     // library's synthesized members have, so that a library made of folded
     // libraries (or lib.exe's combination of them) has no two members of
     // one name, which is one too many (lib.exe replaces one with the other
@@ -1240,7 +1240,7 @@ pub fn rewrite<'a>(inputs: &[Input<'a>], options: Options<'a>) -> Output<'a> {
             .map(|anchor| {
                 let tag = &anchor[anchor.len().saturating_sub(12)..];
                 loop {
-                    let mut name = format!("turbolib{k}-").into_bytes();
+                    let mut name = format!("turbonop-lib{k}-").into_bytes();
                     name.extend_from_slice(tag);
                     name.extend_from_slice(b".obj");
                     k += 1;
@@ -1614,7 +1614,7 @@ impl<'a> Decider<'_, '_, 'a> {
     }
 
     /// Copies of one name, selection, and environment, under select-any:
-    /// what the linker could choose among (see `docs/turbolib.md`,
+    /// what the linker could choose among (see `docs/turbonop-lib.md`,
     /// "`--fold`").
     fn select_any(&mut self, c: &[(usize, usize)]) {
         let first = c[0];
@@ -2023,7 +2023,7 @@ fn anchor_name(n: usize, s: &Synth, inputs: &[Input<'_>], parsed: &[Parsed<'_>])
     for &(m, u) in &s.units {
         h.u128(parsed[m].facts.units[u].identity);
     }
-    format!("__turbolib$anchor${:032x}", h.finish()).into_bytes()
+    format!("__turbonop$anchor${:032x}", h.finish()).into_bytes()
 }
 
 /// The default of the alias weak externals that keep each moved copy's names
@@ -2056,13 +2056,13 @@ pub fn alias_default(machine: Machine) -> &'static [u8] {
     }
 }
 
-/// The aliases' default as turbolib wrote it before [`alias_default`]: a
+/// The aliases' default as turbonop-lib wrote it before [`alias_default`]: a
 /// name every synthesized member defined, as the absolute 0. A library
 /// folded then and folded again comes out in the new form: each record of
 /// the name, an alias's default or a definition, becomes an undefined
 /// reference to [`alias_default`] ([`renew_alias_default`]), so that one
 /// library never has aliases of one name with two defaults (LNK1227).
-pub const LEGACY_ALIAS_DEFAULT: &[u8] = b"__turbolib$alias";
+pub const LEGACY_ALIAS_DEFAULT: &[u8] = b"__turbonop$alias";
 
 /// Turns each external record of [`LEGACY_ALIAS_DEFAULT`] in `object` (an
 /// alias's default, or a synthesized member's absolute definition) into an
@@ -2089,7 +2089,7 @@ fn renew_alias_default(object: &mut Object<'_>) -> bool {
 }
 
 /// Whether a member may hold [`LEGACY_ALIAS_DEFAULT`] (a quick look at its
-/// bytes, for the name, which only turbolib writes).
+/// bytes, for the name, which only turbonop-lib writes).
 fn may_have_legacy_alias_default(data: &[u8]) -> bool {
     memchr::memmem::find(data, LEGACY_ALIAS_DEFAULT).is_some()
 }
@@ -2698,7 +2698,7 @@ fn synthesize<'a>(
                     .or_insert(0);
                 if *n > 0 {
                     let mut v = sym.name.as_bytes().to_vec();
-                    v.extend_from_slice(format!("$turbolib{n}").as_bytes());
+                    v.extend_from_slice(format!("$turbonop-lib{n}").as_bytes());
                     copy.name = Name::new(v);
                 }
                 *n += 1;

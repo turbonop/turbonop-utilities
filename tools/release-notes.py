@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Drafts a tool's release notes from the pull requests merged since the
-release before it (for hexcavator-release.yml and turbolib-release.yml,
+release before it (for hexcavator-release.yml and turbonop-lib-release.yml,
 which publish them; edit them on the release afterwards if they need it).
 
     python tools/release-notes.py hexcavator-v0.0.12 > notes.md
-    python tools/release-notes.py turbolib-v0.0.2 > notes.md
+    python tools/release-notes.py turbonop-lib-v0.0.2 > notes.md
     python tools/release-notes.py --self-test
 
 The tool is the tag's name before `-v` (TOOLS). The pull requests are
@@ -38,18 +38,18 @@ TOOLS = {
         "commands": "### Commands",
         "intro": None,
     },
-    "turbolib": {
-        "package": "turbonop-turbolib",
-        "own": ("apps/turbolib/",),
-        "commands": "### turbolib",
-        # (The guide's words: docs/turbolib-guide.md, "In one paragraph".)
+    "turbonop-lib": {
+        "package": "turbonop-lib",
+        "own": ("apps/turbonop-lib/",),
+        "commands": "### turbonop-lib",
+        # (The guide's words: docs/turbonop-lib-guide.md, "In one paragraph".)
         "intro": (
-            "turbolib is a drop-in replacement for `lib.exe` (and `llvm-lib`) that "
+            "turbonop-lib is a drop-in replacement for `lib.exe` (and `llvm-lib`) that "
             "can keep one copy of what C++ objects duplicate: inline functions, "
             "template instantiations and other COMDATs, and `/Z7` type records. "
-            "**With no options, turbolib writes exactly what `lib.exe` or `ar` "
-            "would**; `/TURBOLIB:compact` compacts the library. See the "
-            "[guide](https://github.com/{repo}/blob/{tag}/docs/turbolib-guide.md).\n\n"
+            "**With no options, turbonop-lib writes exactly what `lib.exe` or `ar` "
+            "would**; `/TURBONOP:compact` compacts the library. See the "
+            "[guide](https://github.com/{repo}/blob/{tag}/docs/turbonop-lib-guide.md).\n\n"
             "**Formats.** COFF (`lib.exe`, `llvm-lib`) is the supported, "
             "recommended format. ELF and Mach-O (the `ar`, `llvm-ar`, `ranlib`, "
             "and `libtool` personalities) are **experimental: a proof of "
@@ -60,7 +60,7 @@ TOOLS = {
 
 
 def tool_of(tag):
-    """`turbolib-v0.0.1`'s tool: `turbolib`."""
+    """`turbonop-lib-v0.0.1`'s tool: `turbonop-lib`."""
     tool = tag.rsplit("-v", 1)[0]
     if tool not in TOOLS:
         sys.exit(f"{tag}: not a tool's tag (TOOLS: {', '.join(TOOLS)})")
@@ -238,8 +238,8 @@ def self_test():
     dirs = ["crates/isa/arm64/", "crates/analysis/size/"]
     assert relevant(["apps/hexcavator/src/lib.rs"], dirs)
     assert relevant(["crates/isa/arm64/build.rs", "TODO.md"], dirs)
-    assert not relevant(["TODO.md", "docs/turbolib.md"], dirs)
-    assert not relevant(["crates/link/fold/src/lib.rs", "apps/turbolib/src/main.rs"], dirs)
+    assert not relevant(["TODO.md", "docs/turbonop-lib.md"], dirs)
+    assert not relevant(["crates/link/fold/src/lib.rs", "apps/turbonop-lib/src/main.rs"], dirs)
     body = "## Heading\n\nFirst paragraph,\nwrapped.\n\n- a list\n\nSecond."
     assert first_paragraph(body) == "First paragraph, wrapped."
     assert first_paragraph("- only\n- a list") == ""
@@ -276,26 +276,26 @@ def self_test():
         ]},
     }
     assert linked_dirs(metadata) == ["apps/hexcavator/", "crates/isa/arm64/"]
-    # turbolib's: its own tags, its section, its introduction, and its
+    # turbonop-lib's: its own tags, its section, its introduction, and its
     # first release.
-    assert tool_of("turbolib-v0.0.1") == "turbolib"
-    tags += ["turbolib-v0.0.1"]
-    assert previous_tag("turbolib-v0.0.2", tags) == "turbolib-v0.0.1"
-    assert previous_tag("turbolib-v0.0.1", tags) is None
+    assert tool_of("turbonop-lib-v0.0.1") == "turbonop-lib"
+    tags += ["turbonop-lib-v0.0.1"]
+    assert previous_tag("turbonop-lib-v0.0.2", tags) == "turbonop-lib-v0.0.1"
+    assert previous_tag("turbonop-lib-v0.0.1", tags) is None
     assert previous_tag("hexcavator-v0.0.12", tags) == "hexcavator-v0.0.11"
-    own = TOOLS["turbolib"]["own"]
-    assert relevant(["apps/turbolib/src/main.rs"], [], own)
+    own = TOOLS["turbonop-lib"]["own"]
+    assert relevant(["apps/turbonop-lib/src/main.rs"], [], own)
     assert not relevant(["apps/hexcavator/src/lib.rs"], [], own)
-    assert group("turbolib: compact is deterministic", "turbolib") == "Commands"
-    assert group("hexcavator size: x", "turbolib") == "Other changes"
-    first = notes("turbolib-v0.0.1", None, [])
-    assert first.startswith("## What's new in turbolib 0.0.1\n\nturbolib is a drop-in")
+    assert group("turbonop-lib: compact is deterministic", "turbonop-lib") == "Commands"
+    assert group("hexcavator size: x", "turbonop-lib") == "Other changes"
+    first = notes("turbonop-lib-v0.0.1", None, [])
+    assert first.startswith("## What's new in turbonop-lib 0.0.1\n\nturbonop_lib is a drop-in")
     assert "**experimental: a proof of concept, not profitable**" in first
-    assert "/blob/turbolib-v0.0.1/docs/turbolib-guide.md" in first
-    assert "The first release of turbolib." in first
-    assert first.endswith("commits/turbolib-v0.0.1\n")
-    later = notes("turbolib-v0.0.2", "turbolib-v0.0.1", [(9, "turbolib: faster", "")])
-    assert "### turbolib\n\n- **turbolib: faster** ([#9](" in later
+    assert "/blob/turbonop-lib-v0.0.1/docs/turbonop-lib-guide.md" in first
+    assert "The first release of turbonop-lib." in first
+    assert first.endswith("commits/turbonop-lib-v0.0.1\n")
+    later = notes("turbonop-lib-v0.0.2", "turbonop-lib-v0.0.1", [(9, "turbonop-lib: faster", "")])
+    assert "### turbonop-lib\n\n- **turbonop-lib: faster** ([#9](" in later
     assert "The first release" not in later
     print("release-notes: self-test passed")
 

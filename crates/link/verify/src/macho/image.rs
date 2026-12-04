@@ -1,11 +1,11 @@
-//! Mach-O: `turbolib compare-images` for two linked Mach-O images
+//! Mach-O: `turbonop-lib compare-images` for two linked Mach-O images
 //! ([`compare`]), as for ELF programs ([`crate::elf`]): everything by what
 //! addresses name, since folding moves code between members and the linker
 //! lays it out in another order.
 //!
 //! **Names.** Every address is named by a label at or below it and the
 //! distance from it: the image's symbols (defined in a section; not the
-//! anchors, `~turbolib.anchor.`, which are absolute), external ones by
+//! anchors, `~turbonop-lib.anchor.`, which are absolute), external ones by
 //! their names, local ones by theirs where no other symbol has them, else
 //! an LSDA (`GCC_except_table*`) by the function whose unwind information
 //! names it (`lsda:` and its name), anything else by the object the debug
@@ -56,7 +56,7 @@ use crate::elf::dwarf::Addresses;
 use crate::elf::program::CONTENT;
 use crate::report::{Report, show};
 
-const ANCHOR: &[u8] = b"~turbolib.anchor.";
+const ANCHOR: &[u8] = b"~turbonop-lib.anchor.";
 const UNWIND_MODE_MASK: u32 = 0x0F00_0000;
 /// How many bytes a name by contents holds at most.
 const CONTENT_BYTES: usize = 4096;

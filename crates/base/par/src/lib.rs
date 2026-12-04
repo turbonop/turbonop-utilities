@@ -16,7 +16,7 @@ std::thread_local! {
 
 /// A value each worker thread this crate starts has while it works: the
 /// starting thread's. For a caller that needs to know, on a worker, which
-/// of its operations the work is for (turbolib's panic guard names the
+/// of its operations the work is for (turbonop-lib's panic guard names the
 /// catch a panic belongs to by it). 0 unless [`with_inherited`] set it.
 pub fn inherited() -> u64 {
     INHERITED.with(std::cell::Cell::get)
@@ -75,7 +75,7 @@ pub fn configured() -> usize {
 }
 
 /// The most threads, for now (0: no limit): a program sharing the machine
-/// with others (see turbolib's slots) changes it as it goes. Work already
+/// with others (see turbonop-lib's slots) changes it as it goes. Work already
 /// split keeps its threads.
 pub fn set_limit(n: usize) {
     LIMIT.store(n, std::sync::atomic::Ordering::Relaxed);

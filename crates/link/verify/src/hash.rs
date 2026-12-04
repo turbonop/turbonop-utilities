@@ -126,7 +126,7 @@ mod tests {
         };
         assert_ne!(two(b"ab", b"c"), two(b"a", b"bc"));
         // The lanes differ, so the halves aren't one 64-bit hash twice.
-        let v = h(b"turbolib");
+        let v = h(b"turbonop-lib");
         assert_ne!(v as u64, (v >> 64) as u64);
     }
 }

@@ -4,7 +4,7 @@
 //! entries; and its directives.
 //!
 //! A **unit** is a COMDAT leader's section with its associative sections,
-//! transitively (as turbolib folds them). Its **fingerprint** is a 128-bit
+//! transitively (as turbonop-lib folds them). Its **fingerprint** is a 128-bit
 //! hash of its canonical form:
 //!
 //! - its selection (and, for `EXACT_MATCH`, its checksum);
@@ -29,7 +29,7 @@
 //! names its own translation unit's `$SG12345` matches a copy that names
 //! the synthesized member's copy of the same bytes.
 //!
-//! Names are compared without turbolib's prefix ([`RENAMED`]), which a
+//! Names are compared without turbonop-lib's prefix ([`RENAMED`]), which a
 //! renamed copy of the weak-external technique (studied, never shipped)
 //! would have had.
 //! Debug sections aren't part of a fingerprint: under phase 2.4 the
@@ -48,10 +48,10 @@ use turbonop_hash::Map;
 use super::pch;
 use crate::hash::H128;
 
-/// The prefix of the symbols turbolib makes (each synthesized member's
+/// The prefix of the symbols turbonop-lib makes (each synthesized member's
 /// anchor; the weak-external technique's renamed copies): no compiler
 /// makes a name that starts with it.
-pub const RENAMED: &[u8] = b"__turbolib$";
+pub const RENAMED: &[u8] = b"__turbonop$";
 
 /// `name` without [`RENAMED`].
 pub fn canonical(name: &[u8]) -> &[u8] {
@@ -278,7 +278,7 @@ pub struct Coff<'d> {
     pub side_effects: bool,
     /// Whether it has a `.debug$S` or `.debug$T` (not compared here).
     pub debug: bool,
-    /// It has a section of a kind turbolib has no rule for, not declared
+    /// It has a section of a kind turbonop-lib has no rule for, not declared
     /// (`--sections`): folding passes it through whole.
     pub unknown_sections: bool,
     /// The leaders of its COMDATs holding initializer entries (`.CRT$X*`,
@@ -311,7 +311,7 @@ pub enum Body<'d> {
 }
 
 impl<'d> Body<'d> {
-    /// Whether turbolib passes the member through as it is.
+    /// Whether turbonop-lib passes the member through as it is.
     pub fn passed_through(&self) -> bool {
         !matches!(self, Body::Coff(_))
     }
@@ -407,7 +407,7 @@ pub fn read_as<'d>(data: &'d [u8], reading: Reading<'_>) -> Body<'d> {
 /// What tells compilers apart beyond `verify`'s environment (machine,
 /// `@feat.00`, `/FAILIFMISMATCH`): the static absolute `@` markers other
 /// than `@feat.00` (`@comp.id`, `@vol.md`), and the first `S_COMPILE3` of
-/// the `.debug$S` outside COMDATs. turbolib's environment has the markers
+/// the `.debug$S` outside COMDATs. turbonop-lib's environment has the markers
 /// and `S_COMPILE3`, so copies of one COMDAT from two compilers (cl's C and
 /// C++ front ends: `libucrt.lib`'s `_Fenv1` and `__real@0000000000000000`)
 /// go to two synthesized members, each with its own compiler's `@comp.id`
@@ -542,7 +542,7 @@ fn side_effect_section(name: &[u8], sections: turbonop_fold::Sections<'_>) -> bo
 }
 
 /// What the user declared a section of this name (`--sections`), if
-/// turbolib has no rule of its own for it.
+/// turbonop-lib has no rule of its own for it.
 fn declared(
     name: &[u8],
     sections: turbonop_fold::Sections<'_>,

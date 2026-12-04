@@ -1,5 +1,5 @@
 //! External absolute symbols define names, as link.exe's do: a PCH
-//! object's `__@@_PchSym_...` (cl's `/Yc` object, turbolib's
+//! object's `__@@_PchSym_...` (cl's `/Yc` object, turbonop-lib's
 //! precompiled-types member) is one, which its users refer to. Static
 //! absolute symbols (`@feat.00`, `@comp.id`) aren't in the link's symbol
 //! table. (Issue #151: a library's types member, loaded for its PCH
@@ -9,7 +9,7 @@ use turbonop_linker::object::Object;
 use turbonop_linker::resolve::{self, Def};
 use turbonop_linker::{args, config};
 
-const PCH_SYMBOL: &str = "__@@_PchSym_turbolib_0123456789abcdef";
+const PCH_SYMBOL: &str = "__@@_PchSym_turbonop_0123456789abcdef";
 
 fn n32(n: usize) -> u32 {
     u32::try_from(n).unwrap()
@@ -171,7 +171,7 @@ fn an_absolute_symbol_is_external_by_its_storage_class() {
 /// types member for it, and its absolute definition resolves it.
 #[test]
 fn a_librarys_pch_symbol_is_resolved_by_its_absolute_definition() {
-    let dir = std::env::temp_dir().join(format!("turbolink-absolute-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("turbonop-link-absolute-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // main calls a; a's member refers to the PCH symbol (no relocation,

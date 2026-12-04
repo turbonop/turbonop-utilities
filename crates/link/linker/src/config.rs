@@ -3,7 +3,7 @@
 //! `link.exe` would give for them.
 //!
 //! Every option `link.exe` knows is known here (its option table, from
-//! the 14.52 tools, is [`KNOWN`]): an option turbolink doesn't implement
+//! the 14.52 tools, is [`KNOWN`]): an option turbonop-link doesn't implement
 //! yet is reported as such ([`Diagnostic::NotYet`]), never mistaken for a
 //! misspelling, which `link.exe` ignores with LNK4044.
 
@@ -126,8 +126,8 @@ pub enum Debug {
     /// `/DEBUG` or `/DEBUG:FULL`: a PDB with everything.
     Full,
     /// `/DEBUG:FASTLINK`: a PDB that refers to the objects' debug
-    /// information (turbolink writes a full one instead, which is as
-    /// fast for it: see `docs/turbolink.md`).
+    /// information (turbonop-link writes a full one instead, which is as
+    /// fast for it: see `docs/turbonop-link.md`).
     FastLink,
 }
 
@@ -477,7 +477,7 @@ pub struct Config {
     pub time: bool,
     /// `/LTCG` (any form): link-time code generation is asked for.
     pub ltcg: bool,
-    /// `/INCREMENTAL`; turbolink links fully, always.
+    /// `/INCREMENTAL`; turbonop-link links fully, always.
     pub incremental: Option<bool>,
     /// `/DRIVER` or `/KERNEL`.
     pub kernel: bool,
@@ -607,9 +607,9 @@ impl Config {
 pub enum Diagnostic {
     /// An option `link.exe` doesn't know (LNK4044: ignored).
     Unknown(String),
-    /// An option `link.exe` knows that turbolink doesn't do yet.
+    /// An option `link.exe` knows that turbonop-link doesn't do yet.
     NotYet(String),
-    /// An option turbolink accepts and has no use for (it means nothing
+    /// An option turbonop-link accepts and has no use for (it means nothing
     /// for a native user-mode image, or only to `link.exe`'s internals).
     Ignored(String),
     /// A bad value (`link.exe` stops: LNK1117 and others).
@@ -892,7 +892,7 @@ pub const KNOWN: &[&str] = &[
     "wx",
 ];
 
-/// Options that mean nothing for a native user-mode image turbolink
+/// Options that mean nothing for a native user-mode image turbonop-link
 /// writes (managed code, `link.exe`'s own machinery, its tools'
 /// switches), accepted and ignored.
 const IGNORED: &[&str] = &[

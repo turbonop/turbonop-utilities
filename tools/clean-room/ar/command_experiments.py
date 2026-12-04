@@ -86,8 +86,8 @@ GNU_REPORT_BUGS = "Report bugs to <https://sourceware.org/bugzilla/>\n"
 class Text:
     """An expected text: literal strings and named texts in a row, matched
     in order. A named text (kind, prog) is GNU's, by hash, or with
-    --turbolib, turbolib's own, which begins with the prefix
-    turbolib_prefix(kind, prog) and ends with a newline (turbolib's tests
+    --turbonop-lib, turbonop-lib's own, which begins with the prefix
+    turbonop_lib_prefix(kind, prog) and ends with a newline (turbonop-lib's tests
     check its exact texts)."""
 
     def __init__(self, parts):
@@ -118,7 +118,7 @@ class Text:
         return f"Text({self.parts!r})"
 
 
-def turbolib_prefix(kind, prog):
+def turbonop_lib_prefix(kind, prog):
     return {
         "ar-help": f"Usage: {prog} [-]<operation>[modifiers] ",
         "ranlib-help": f"Usage: {prog} [options] archive...\n",
@@ -129,15 +129,15 @@ def turbolib_prefix(kind, prog):
 
 def named_matches(named, text):
     kind, prog = named
-    if TURBOLIB:
-        return text.startswith(turbolib_prefix(kind, prog))
+    if TURBONOP_LIB:
+        return text.startswith(turbonop_lib_prefix(kind, prog))
     return hashlib.sha256(text.encode()).hexdigest() == GNU_TEXT_SHA256[(kind, prog)]
 
 
 def report_bugs():
-    """The line after GNU's help: GNU's, or with --turbolib, turbolib's,
+    """The line after GNU's help: GNU's, or with --turbonop-lib, turbonop-lib's,
     naming its issues."""
-    if TURBOLIB:
+    if TURBONOP_LIB:
         return "Report bugs to <https://github.com/turbonop/turbonop-utilities/issues>\n"
     return GNU_REPORT_BUGS
 
@@ -172,12 +172,12 @@ class Hashed:
 
 def version(tool):
     """What `tool` (gnu-ar, gnu-ranlib, llvm-ar, llvm-ranlib) prints for its
-    version: the real tool's text (H-G3, H-L3), or with --turbolib,
-    turbolib's own banner, which it prints in their place."""
-    if TURBOLIB:
+    version: the real tool's text (H-G3, H-L3), or with --turbonop-lib,
+    turbonop-lib's own banner, which it prints in their place."""
+    if TURBONOP_LIB:
         what = "an archive indexer" if tool.endswith("ranlib") else "an archiver"
         name = {"gnu-ar": "GNU ar", "gnu-ranlib": "GNU ranlib"}.get(tool, tool)
-        return Regex(r"turbolib [0-9][0-9A-Za-z.+-]* \(TurboNOP\), "
+        return Regex(r"turbonop-lib [0-9][0-9A-Za-z.+-]* \(TurboNOP\), "
                      + what + " compatible with " + name + r"\n")
     if tool.startswith("gnu-"):
         return Hashed(GNU_TEXT_SHA256[(tool[4:] + "-version", tool[4:])])
@@ -258,15 +258,15 @@ OPTIONS:
 
 
 def llvm_help(s="llvm-ar"):
-    """llvm-ar's help (H-L1), or with --turbolib, turbolib's."""
-    if TURBOLIB:
+    """llvm-ar's help (H-L1), or with --turbonop-lib, turbonop-lib's."""
+    if TURBONOP_LIB:
         return Text([("llvm-ar-help", s)])
     return LLVM_AR_HELP.format(s=s)
 
 
 def llvm_ranlib_help(s="llvm-ranlib"):
-    """llvm-ranlib's help (H-L2), or with --turbolib, turbolib's."""
-    if TURBOLIB:
+    """llvm-ranlib's help (H-L2), or with --turbonop-lib, turbonop-lib's."""
+    if TURBONOP_LIB:
         return Text([("llvm-ranlib-help", s)])
     return LLVM_RANLIB_HELP.format(s=s)
 
@@ -293,7 +293,7 @@ ANY = Regex(".*")
 FAILURES = []
 RESULTS = {}
 VERBOSE = False
-TURBOLIB = False
+TURBONOP_LIB = False
 
 
 class Mismatch(Exception):
@@ -301,15 +301,15 @@ class Mismatch(Exception):
 
 
 # --------------------------------------------------------------------------
-# turbolib's wording of GNU's diagnostics. turbolib's GNU personalities
+# turbonop-lib's wording of GNU's diagnostics. turbonop-lib's GNU personalities
 # behave as GNU's tools do (statuses, streams, when they print) but word
 # their messages as llvm-ar does (its format "PROG: error: MSG" and
 # "PROG: warning: MSG", in an MRI script "PROG: error: script line N: MSG",
 # and its phrases where it has them; docs/clean-room/ar-commands.md, 3.1).
-# ours() maps what the real tools print to what turbolib prints.
+# ours() maps what the real tools print to what turbonop-lib prints.
 # --------------------------------------------------------------------------
 
-# The strerror texts turbolib prints (run::io_text).
+# The strerror texts turbonop-lib prints (run::io_text).
 STRERRORS = ("Operation not permitted|No such file or directory|Input/output error|"
              "Permission denied|Device or resource busy|File exists|Invalid cross-device link|"
              "Not a directory|Is a directory|Invalid argument|Too many open files|Text file busy|"
@@ -318,7 +318,7 @@ STRERRORS = ("Operation not permitted|No such file or directory|Input/output err
 
 
 def _ours_line(s, tool, prog, rc, line):
-    """One line (without its newline) of a GNU tool's output, as turbolib
+    """One line (without its newline) of a GNU tool's output, as turbonop-lib
     prints it: `prog` is argv[0], `rc` the exit status, `line` the MRI
     script line of the command the line's error is from (None outside a
     script)."""
@@ -418,7 +418,7 @@ def _ours_line(s, tool, prog, rc, line):
 
 
 def ours(text, tool="gnu-ar", prog=None, rc=None, line=None):
-    """What turbolib prints where GNU's `tool` (gnu-ar or gnu-ranlib, run
+    """What turbonop-lib prints where GNU's `tool` (gnu-ar or gnu-ranlib, run
     as `prog`, exiting with `rc`) prints `text`; `line` is the MRI script
     line its errors are from. A Text's literal strings are mapped, its
     named texts kept; other expectations (Regex, Hashed, None) are kept."""
@@ -431,9 +431,9 @@ def ours(text, tool="gnu-ar", prog=None, rc=None, line=None):
 
 
 def expected(text, tool, prog=None, rc=None, line=None):
-    """`text`, a GNU tool's output as measured; with --turbolib, turbolib's
+    """`text`, a GNU tool's output as measured; with --turbonop-lib, turbonop-lib's
     for it (ours())."""
-    if TURBOLIB and tool.startswith("gnu-"):
+    if TURBONOP_LIB and tool.startswith("gnu-"):
         return ours(text, tool, prog, rc, line)
     return text
 
@@ -1940,7 +1940,7 @@ def mri(x, tool, script, **kw):
 
 def mri_check(x, fam, script, out="", err="", rc=0, archives=None):
     """Runs `script`; `err` may be (line, text), its errors from that
-    script line (turbolib's GNU personality names it)."""
+    script line (turbonop-lib's GNU personality names it)."""
     A = AR(fam)
     line = None
     if isinstance(err, tuple):
@@ -2072,7 +2072,7 @@ def _(x, fam):
     mri_check(x, fam, "open lib.a\nextract zz\nend\n", err=(2, "ar: can't find module file zz\n"))
     mri_setup(x)
     o, e, c = mri(x, "gnu-ar", "open lib.a\nlist\nend\n")
-    x.eq("list", True, re.fullmatch((r"open archive: " if TURBOLIB else r"Current open archive is ")
+    x.eq("list", True, re.fullmatch((r"open archive: " if TURBONOP_LIB else r"Current open archive is ")
                                    + r"st[A-Za-z0-9]{6}\n"
                                    r"rw-r--r-- 0/0      2 Jan  1 00:00 1970 c\n"
                                    r"rw-r--r-- 0/0      2 Jan  1 00:00 1970 d\n", o) is not None)
@@ -2185,14 +2185,14 @@ def _(x, fam):
 # ==========================================================================
 
 def main():
-    global LLVM_BIN, VERBOSE, GNU_AR, GNU_RANLIB, TURBOLIB
+    global LLVM_BIN, VERBOSE, GNU_AR, GNU_RANLIB, TURBONOP_LIB
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--llvm-bin", default=os.environ.get("LLVM_BIN", LLVM_BIN))
     ap.add_argument("--gnu-ar", default=GNU_AR, help="the program run as GNU ar")
     ap.add_argument("--gnu-ranlib", default=GNU_RANLIB, help="the program run as GNU ranlib")
     ap.add_argument("-k", default="", help="run experiments whose ID contains this")
-    ap.add_argument("--turbolib", action="store_true",
-                    help="the tools are turbolib's stand-ins: expect its own version banner")
+    ap.add_argument("--turbonop-lib", action="store_true",
+                    help="the tools are turbonop-lib's stand-ins: expect its own version banner")
     ap.add_argument("-v", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep the temporary directory")
     a = ap.parse_args()
@@ -2200,7 +2200,7 @@ def main():
     GNU_AR = a.gnu_ar
     GNU_RANLIB = a.gnu_ranlib
     VERBOSE = a.v
-    TURBOLIB = a.turbolib
+    TURBONOP_LIB = a.turbonop_lib
     if not os.path.exists(executable("llvm-ar")):
         sys.exit(f"llvm-ar not found in {LLVM_BIN}")
     root = tempfile.mkdtemp(prefix="ar-cli-exp-")

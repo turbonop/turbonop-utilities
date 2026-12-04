@@ -48,7 +48,7 @@ pub enum Fold {
     /// Copies whose identities are equal.
     Identical,
     /// Copies the linker could substitute for each other, by their
-    /// selection (see `docs/turbolib.md`, "`--fold`"), the survivor chosen
+    /// selection (see `docs/turbonop-lib.md`, "`--fold`"), the survivor chosen
     /// by the [`Pick`]: `ANY` copies of one name whatever their code;
     /// `SAME_SIZE` and `EXACT_MATCH` ones when their sizes (and checksums)
     /// agree, identical ones otherwise; `LARGEST` ones keeping the largest.
@@ -84,7 +84,7 @@ pub enum Locals {
 /// - COFF ([`crate::coff::rewrite`]): all but `salt` and `debug_types`.
 /// - ELF ([`crate::elf`]) and Mach-O ([`crate::macho`]): `pull`, and Mach-O
 ///   `salt` and `debug_types`. They fold identical copies whatever `fold`
-///   says, keep units that reach locals whatever `locals` says (turbolib
+///   says, keep units that reach locals whatever `locals` says (turbonop-lib
 ///   refuses the others for them), and have no CodeView (`precomp`,
 ///   `pch_files`), no ODR report, and no member budget.
 #[derive(Clone, Copy, Debug)]
@@ -123,9 +123,9 @@ pub struct Options<'a> {
     /// and none is ever written to the library.
     pub pch_files: &'a [PchFile<'a>],
     /// The sections the user declared (`--sections`): what sections
-    /// turbolib has no rule for hold, so that their members can fold
+    /// turbonop-lib has no rule for hold, so that their members can fold
     /// ([`crate::sections`]). Each format reads them where it has such
-    /// sections (see `docs/turbolib.md`).
+    /// sections (see `docs/turbonop-lib.md`).
     pub sections: Sections<'a>,
     /// Find, for each section name that keeps members from folding (no
     /// rule, and not declared), how many members and bytes it keeps

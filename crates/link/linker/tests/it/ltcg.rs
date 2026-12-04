@@ -275,7 +275,7 @@ impl Ltcg for FakeBackEnd {
 /// for afterwards.
 #[test]
 fn a_librarys_gl_member_is_generated_with_the_rest() {
-    let dir = std::env::temp_dir().join(format!("turbolink-ltcg-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("turbonop-link-ltcg-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let native = object(&[0xC3], &[], &[("native_g", 1)]);

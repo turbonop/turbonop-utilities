@@ -1,4 +1,4 @@
-//! Mach-O: `turbolib verify` for Darwin (and BSD) archives of Mach-O
+//! Mach-O: `turbonop-lib verify` for Darwin (and BSD) archives of Mach-O
 //! objects ([`verify`]), written apart from the folding engine
 //! (`turbonop_fold::macho`).
 //!
@@ -17,7 +17,7 @@
 //!
 //! Checked: every original member present, in order, and every added one
 //! synthesized (it defines an anchor, a private external absolute
-//! `~turbolib.anchor.` symbol); in each rewritten member, the header and
+//! `~turbonop-lib.anchor.` symbol); in each rewritten member, the header and
 //! load commands but the symbol table's and segments' sizes unchanged,
 //! every atom of the original present with the same canonical form, or
 //! lost, and then a weak-definition unit held identically by a
@@ -86,7 +86,7 @@ use crate::report::{Report, show};
 use crate::{Options, Pull};
 
 use turbonop_macho::nlist::{N_ALT_ENTRY, N_WEAK_DEF, N_WEAK_REF};
-const ANCHOR: &[u8] = b"~turbolib.anchor.";
+const ANCHOR: &[u8] = b"~turbonop-lib.anchor.";
 
 /// Whether `data` is an archive whose first object is Mach-O.
 pub fn is_macho_archive(data: &[u8]) -> bool {
@@ -1035,7 +1035,7 @@ pub fn verify(a: &[u8], b: &[u8], options: &Options) -> Result<Report, String> {
         .collect();
     for &j in &synth {
         for at in &lb.members[j].atoms {
-            if at.key == b"l_turbolib.pad" {
+            if at.key == b"l_turbonop_lib.pad" {
                 continue;
             }
             if !at.unit {

@@ -1,5 +1,5 @@
-//! COFF: `turbolib verify` for `lib.exe`'s libraries ([`library`]), and
-//! `turbolib compare-images` for two PE images and their PDBs ([`image`],
+//! COFF: `turbonop-lib verify` for `lib.exe`'s libraries ([`library`]), and
+//! `turbonop-lib compare-images` for two PE images and their PDBs ([`image`],
 //! [`pdb`]).
 
 pub mod image;

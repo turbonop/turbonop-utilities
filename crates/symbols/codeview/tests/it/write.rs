@@ -143,7 +143,7 @@ fn numerics_take_the_fewest_bytes_and_read_back() {
 }
 
 #[test]
-fn builders_and_the_records_turbolib_makes() {
+fn builders_and_the_records_turbonop_lib_makes() {
     let mut out = Vec::new();
     precomp(0x1000, 0x30, 0xDEAD_BEEF, b"pch.obj")
         .write_type(&mut out)

@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-verify"
-description = "Proving a rewritten static library equivalent to the original, and programs linked from each equivalent (turbolib verify and compare-images)"
+description = "Proving a rewritten static library equivalent to the original, and programs linked from each equivalent (turbonop-lib verify and compare-images)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

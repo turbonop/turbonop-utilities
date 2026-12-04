@@ -1,6 +1,6 @@
 //! The DWARF of two linked ELF programs, compared by content.
 //!
-//! Folding moves a function's code, and (once turbolib moves debug
+//! Folding moves a function's code, and (once turbonop-lib moves debug
 //! information) its DWARF, into another unit; a link of the original keeps
 //! one copy's DWARF and tombstones the rest. So DWARF is compared by what
 //! it describes, not where it is:
@@ -1597,7 +1597,7 @@ pub(crate) fn compare_with<'d>(
         if let Some((rank, s, other)) = worst {
             match rank {
                 // The same DIEs and rows, from another unit: a link keeps the
-                // first loaded copy's, turbolib the first member's.
+                // first loaded copy's, turbonop-lib the first member's.
                 0 => rep.expect(
                     "subprograms described by another unit's copy (the same DIEs and line rows)",
                     || {

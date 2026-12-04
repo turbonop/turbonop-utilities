@@ -10,12 +10,12 @@
 //!   symbol (by name, which means the same in any object);
 //! - nothing outside it refers to one of its non-external symbols;
 //! - it has no COFF line numbers, and only sections of known kinds: names
-//!   turbolib has a rule for ([`known`]), or the user declared
+//!   turbonop-lib has a rule for ([`known`]), or the user declared
 //!   (`--sections`, [`Sections`]); a member with a section of any other
 //!   name passes through whole.
 //!
 //! Side tables' entries count as references too ([`tables`](super::tables)
-//! says how); a member with one turbolib can't read folds nothing.
+//! says how); a member with one turbonop-lib can't read folds nothing.
 //!
 //! Under `--locals=copy` and `merge` ([`Mode::copy_locals`]), a unit that
 //! reaches internal-linkage symbols outside it can fold too, with copies of
@@ -218,12 +218,12 @@ pub struct Mode<'s> {
     /// `--report odr`), whether or not such units fold. Implied by
     /// `copy_locals`.
     pub structural: bool,
-    /// What the sections turbolib has no rule for are (`--sections`): a
+    /// What the sections turbonop-lib has no rule for are (`--sections`): a
     /// member with one that isn't declared passes through whole.
     pub sections: Sections<'s>,
 }
 
-/// Section names (prefixes) whose meaning turbolib knows. A member with a
+/// Section names (prefixes) whose meaning turbonop-lib knows. A member with a
 /// section of any other name is passed through, unless the user declared
 /// it (`--sections`).
 const KNOWN_SECTIONS: &[&[u8]] = &[
@@ -259,7 +259,7 @@ fn starts_with_any(name: &[u8], prefixes: &[&[u8]]) -> bool {
     prefixes.iter().any(|p| name.starts_with(p))
 }
 
-/// Whether turbolib has a rule for sections of this name (the user's
+/// Whether turbonop-lib has a rule for sections of this name (the user's
 /// declarations apply only to the others).
 pub fn known(name: &[u8]) -> bool {
     starts_with_any(name, KNOWN_SECTIONS)
@@ -294,7 +294,7 @@ pub fn registration(name: &[u8], sections: Sections<'_>) -> bool {
         || (!known(name) && sections.kind(name) == Some(SectionKind::Initializers))
 }
 
-/// The sections of `object` turbolib has no rule for and the user didn't
+/// The sections of `object` turbonop-lib has no rule for and the user didn't
 /// declare, by name, in section order (each once): what keeps a member
 /// from folding ([`Unfoldable::UnknownSection`]).
 pub fn unknown_sections<'a>(object: &Object<'a>, sections: Sections<'_>) -> Vec<Cow<'a, [u8]>> {

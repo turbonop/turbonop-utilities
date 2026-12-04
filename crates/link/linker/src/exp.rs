@@ -15,7 +15,7 @@
 //!   order mark before it).
 //!
 //! The time stamps are 0xFFFFFFFF, as link.exe's. What can't be link.exe's
-//! bytes: the linker's path in `S_ENVBLOCK` (turbolink's own).
+//! bytes: the linker's path in `S_ENVBLOCK` (turbonop-link's own).
 
 use crate::config::Export;
 use crate::exports::Directory;

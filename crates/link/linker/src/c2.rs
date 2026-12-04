@@ -1,9 +1,9 @@
 //! The compiler's back end (`c2.dll`), driven for link-time code generation
-//! through the interface `link.exe` uses (docs/turbolink-c2.md): open each
+//! through the interface `link.exe` uses (docs/turbonop-link-c2.md): open each
 //! `/GL` object, read its publics and directives, generate code for the
 //! whole program, and read the generated object back as COFF.
 //!
-//! This is the one place turbolink needs unsafe code: the back end is a
+//! This is the one place turbonop-link needs unsafe code: the back end is a
 //! DLL with COM-style interfaces, so every call goes through its objects'
 //! vtables (by the slots `hexcavator vtables` reads from its public
 //! symbols), and the objects it calls back on are ours, laid out as COM
@@ -65,7 +65,7 @@ pub struct Generated {
 }
 
 /// The three lists of handles code generation (`CodeGen6`) takes, as
-/// link.exe makes them (docs/turbolink-c2.md).
+/// link.exe makes them (docs/turbonop-link-c2.md).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Lists<'a> {
     /// The IL definitions something outside the IL refers to.
@@ -610,7 +610,7 @@ mod imp {
             }
             let h9 = qi(h6, &IID_OBJ_HANDLER9)?;
             // (By its full path, beside c2.dll: link.exe names it plainly,
-            // found beside itself, in the toolset's directory; turbolink
+            // found beside itself, in the toolset's directory; turbonop-link
             // isn't there.)
             let pdb_dll = c2.with_file_name("mspdbcore.dll");
             let pdb = wide(&pdb_dll.display().to_string());

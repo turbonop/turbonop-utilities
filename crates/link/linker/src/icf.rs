@@ -496,7 +496,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
     }
     if r.config.time {
         eprintln!(
-            "turbolink:     ICF: {} candidates gathered {:.3} ms, hashed {:.3} ms, classes {:.3} ms, {rounds} rounds {:.3} ms, leaders {:.3} ms",
+            "turbonop-link:     ICF: {} candidates gathered {:.3} ms, hashed {:.3} ms, classes {:.3} ms, {rounds} rounds {:.3} ms, leaders {:.3} ms",
             candidates.len(),
             gathered.as_secs_f64() * 1e3,
             (hashed - gathered).as_secs_f64() * 1e3,

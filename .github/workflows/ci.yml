@@ -35,13 +35,13 @@ jobs:
       # (Every test binary at once: see apps/xtask.)
       - run: cargo xtask test
 
-  # turbolib's promise: with no options, the archive the tool it replaces
-  # writes, byte for byte. `cargo xtask test` compares turbolib's with the
-  # committed archives on every runner (apps/turbolib/src/defaults.rs);
+  # turbonop-lib's promise: with no options, the archive the tool it replaces
+  # writes, byte for byte. `cargo xtask test` compares turbonop-lib's with the
+  # committed archives on every runner (apps/turbonop-lib/src/defaults.rs);
   # here the runner's own lib.exe (/Brepro), and GNU ar and ranlib (D),
-  # make them again too, and turbolib's must be theirs
-  # (tools/turbolib/defaults/archives.py; a missing tool fails the job).
-  turbolib-defaults:
+  # make them again too, and turbonop-lib's must be theirs
+  # (tools/turbonop-lib/defaults/archives.py; a missing tool fails the job).
+  turbonop-lib-defaults:
     strategy:
       fail-fast: false
       matrix:
@@ -56,8 +56,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo build --release -p turbonop-turbolib
-      - run: ${{ matrix.python }} tools/turbolib/defaults/archives.py check --turbolib target/release/turbolib --require ${{ matrix.require }}
+      - run: cargo build --release -p turbonop-lib
+      - run: ${{ matrix.python }} tools/turbonop-lib/defaults/archives.py check --turbonop-lib target/release/turbonop-lib --require ${{ matrix.require }}
 
   # Hosts without memory mapping (WebAssembly) read files into memory
   # instead; check that everything still builds for one.

@@ -21,7 +21,7 @@ options:
   -debug <path>   a's debug information (its PDB), for names (default: found
                   as every command finds it)
   -debug2 <path>  b's
-  -map <path>     a's linker map (link.exe's /MAP, or turbolink's), for names
+  -map <path>     a's linker map (link.exe's /MAP, or turbonop-link's), for names
                   when there is no PDB
   -map2 <path>    b's
   -n <n>          differences listed in each part (default 20; 0: all)

@@ -894,7 +894,7 @@ pub fn build(
         for v in [0u16, 0, 0, 0, 14, 52, 0, 0] {
             c.extend_from_slice(&v.to_le_bytes());
         }
-        c.extend_from_slice(b"turbolink\0");
+        c.extend_from_slice(b"turbonop-link\0");
         link.add_record(0x113C, &c); // S_COMPILE3
     };
     let objname = |link: &mut ModuleStream, name: &[u8]| {
@@ -1329,7 +1329,7 @@ mod tests {
     #[test]
     fn a_members_type_server_is_looked_for_beside_its_library() {
         let dir =
-            std::env::temp_dir().join(format!("turbolink-server (x86)-{}", std::process::id()));
+            std::env::temp_dir().join(format!("turbonop-link-server (x86)-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let lib = dir.join("LIBCMT (1).lib");
         std::fs::write(&lib, b"!<arch>\n").unwrap();

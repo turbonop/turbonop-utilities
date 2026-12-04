@@ -6,7 +6,7 @@
 //! symbols, and with `/MAPINFO:EXPORTS` the exports. Lines end in CRLF.
 //!
 //! Only the time stamp's date differs from link.exe's: link.exe prints it
-//! in local time, turbolink in UTC.
+//! in local time, turbonop-link in UTC.
 
 use std::fmt::Write as _;
 
@@ -304,7 +304,7 @@ impl Image<'_> {
                     value,
                 } => {
                     let fi = &r.files[file as usize];
-                    // An import library's own pieces: where turbolink's
+                    // An import library's own pieces: where turbonop-link's
                     // tables put them.
                     if let Some(piece) = &fi.idata {
                         if let Some(rva) = self.piece_rva(piece, name) {
@@ -904,7 +904,7 @@ impl Image<'_> {
     }
 
     /// Where an import library's piece's symbol `name` is in the tables
-    /// turbolink builds: a DLL's import descriptor (its directory entry),
+    /// turbonop-link builds: a DLL's import descriptor (its directory entry),
     /// the null import descriptor, a DLL's null thunk (after its IAT).
     fn piece_rva(&self, piece: &IdataPiece, name: &[u8]) -> Option<u32> {
         let chunk = |k: ChunkKind| self.l.chunks.iter().find(|c| c.kind == k);

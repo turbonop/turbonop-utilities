@@ -489,7 +489,7 @@ fn passes_through(data: &[u8]) -> bool {
 }
 
 #[test]
-fn tables_turbolib_can_t_read_make_the_member_pass_through() {
+fn tables_turbonop_lib_can_t_read_make_the_member_pass_through() {
     let (a, _) = pair("msvc-x64-cf");
     // An index naming an auxiliary record (the .drectve's section
     // definition), one past the symbol table, and a partial index.

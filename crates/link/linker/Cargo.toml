@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-linker"
-description = "turbolink's engine: a fast PE/COFF linker, a drop-in for link.exe"
+description = "turbonop-link's engine: a fast PE/COFF linker, a drop-in for link.exe"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

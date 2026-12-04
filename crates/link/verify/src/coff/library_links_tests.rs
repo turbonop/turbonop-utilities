@@ -1,4 +1,4 @@
-//! `Depth::Links` (turbolib's `verify=links`) against `Depth::Full`, on the
+//! `Depth::Links` (turbonop-lib's `verify=links`) against `Depth::Full`, on the
 //! fixture's rewritings of the parent module: every library the full check
 //! passes, links passes; every break that isn't of contents, links fails
 //! in the same categories as full; and the breaks of contents that links
@@ -131,7 +131,7 @@ fn links_catches_a_missing_definition() {
     let compute: &[u8] = b"?compute@@YAHXZ";
     let s = synthesized(&m[b].1, &[compute], false, ANCHOR);
     m[b].1 = without(&m[b].1, &[compute], false, Some(ANCHOR));
-    m.push((b"turbolib-0.obj".to_vec(), s));
+    m.push((b"turbonop-lib-0.obj".to_vec(), s));
     both(
         &lib,
         &archive(&m, None),
@@ -189,7 +189,7 @@ fn links_catches_a_changed_load_order() {
         let i = find(&f, name);
         f[i].1 = without(&f[i].1, &[SHARED_ADD], false, Some(ANCHOR));
     }
-    f.insert(0, (b"turbolib-0.obj".to_vec(), s));
+    f.insert(0, (b"turbonop-lib-0.obj".to_vec(), s));
     let ours = archive(&f, None);
     both(&original, &ours, Pull::Relaxed, &[]);
     both(
@@ -232,8 +232,8 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
     let mut m = folded();
     let b = find(&m, b"b.obj");
     let orig = members();
-    let again = synthesized(&orig[b].1, &[TWICE], false, b"__turbolib$anchor$1");
-    m.push((b"turbolib-1.obj".to_vec(), again));
+    let again = synthesized(&orig[b].1, &[TWICE], false, b"__turbonop$anchor$1");
+    m.push((b"turbonop-lib-1.obj".to_vec(), again));
     both(
         &lib,
         &archive(&m, None),
@@ -282,12 +282,12 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
         &["moved symbols left weak externals that aren't aliases"],
     );
     // An alias with another default.
-    let m = folded_with_aliases(b"__turbolib$other");
+    let m = folded_with_aliases(b"__turbonop$other");
     both(
         &lib,
         &archive(&m, Some(engine_index(&m))),
         Pull::Preserve,
-        &["alias weak externals whose default isn't __ImageBase (or the old __turbolib$alias)"],
+        &["alias weak externals whose default isn't __ImageBase (or the old __turbonop$alias)"],
     );
     // Aliases of both defaults in one library (link.exe's LNK1227).
     let mut m = folded_with_aliases(alias_default(Machine::AMD64));
@@ -299,7 +299,7 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
         &lib,
         &archive(&m, Some(engine_index(&m))),
         Pull::Preserve,
-        &["aliases of both defaults, __turbolib$alias and __ImageBase (LNK1227)"],
+        &["aliases of both defaults, __turbonop$alias and __ImageBase (LNK1227)"],
     );
     // Aliases no anchored synthesized member defines.
     let mut m = folded_with_aliases(alias_default(Machine::AMD64));
@@ -309,7 +309,7 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
         &orig[a0].1,
         &[SHARED_ADD, TWICE],
         alias_default(Machine::AMD64),
-        b"__turbolib$anchor$9",
+        b"__turbonop$anchor$9",
     );
     let rewritten = archive(&m, Some(engine_index(&m)));
     let full = verify_at(&lib, &rewritten, Pull::Preserve, Depth::Full);
@@ -326,7 +326,7 @@ fn links_catches_the_other_breaks_of_names_and_kinds() {
     let vftable: &[u8] = b"??_7Square@@6B@";
     let s = synthesized(&m[b].1, &[vftable], false, ANCHOR);
     m[b].1 = without(&m[b].1, &[vftable], false, Some(ANCHOR));
-    m.push((b"turbolib-0.obj".to_vec(), s));
+    m.push((b"turbonop-lib-0.obj".to_vec(), s));
     both(&lib, &archive(&m, None), Pull::Relaxed, &[]);
     let s = m.len() - 1;
     let mut o = Object::parse(&m[s].1).unwrap().into_owned();

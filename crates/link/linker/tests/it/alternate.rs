@@ -14,7 +14,7 @@ use crate::absolute::{Sym, archive, object};
 /// objects' references, not the directives).
 #[test]
 fn alternate_targets_load_in_the_order_of_the_names_they_stand_for() {
-    let dir = std::env::temp_dir().join(format!("turbolink-alternate-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("turbonop-link-alternate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // main calls my_tick and b; b calls my_sleep.

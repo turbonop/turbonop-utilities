@@ -11,7 +11,7 @@
 //! over from the first. So a symbol that becomes undefined while the third
 //! library is searched comes from the third library if it defines it,
 //! even if the first does too (lld-link takes it from the first, always).
-//! turbolink does as `link.exe` does. The members one step of a search
+//! turbonop-link does as `link.exe` does. The members one step of a search
 //! loads are parsed in parallel, and added in the order of their offsets.
 //!
 //! # `/GL` objects
@@ -117,7 +117,7 @@ pub struct File {
     /// What it is.
     pub kind: FileKind,
     /// For an import library's own pieces (its import descriptor, null
-    /// import descriptor, and null thunks): which. turbolink builds the
+    /// import descriptor, and null thunks): which. turbonop-link builds the
     /// import tables itself; these are loaded as link.exe loads them, for
     /// their place in the order of the tables' contents.
     pub idata: Option<IdataPiece>,
@@ -2072,7 +2072,7 @@ pub fn resolve_with(
     times.push(("    of which: members parsed", l.t_members));
     if l.config.time {
         crate::tell(&format!(
-            "turbolink:     library members: {} parsed, {} loaded",
+            "turbonop-link:     library members: {} parsed, {} loaded",
             PARSED.load(std::sync::atomic::Ordering::Relaxed),
             l.libraries.iter().map(|b| b.loaded.len()).sum::<usize>()
         ));

@@ -1,4 +1,4 @@
-//! Sections the user declares (`--sections`): names of sections turbolib
+//! Sections the user declares (`--sections`): names of sections turbonop-lib
 //! has no rule for, each told what its contents are to a linker, so that a
 //! member holding one can still fold.
 //!
@@ -20,7 +20,7 @@
 //!   concatenates; `initializers`, entries of a table that runs, whose
 //!   order matters, as the C runtime's `.CRT$XC*` are.
 //!
-//! Declarations apply only to names turbolib has no rule for (its own
+//! Declarations apply only to names turbonop-lib has no rule for (its own
 //! rules win: `.text*:data` changes nothing), and when several match a
 //! name, the last one given decides.
 
@@ -131,7 +131,7 @@ pub struct Sections<'a> {
 }
 
 impl<'a> Sections<'a> {
-    /// No declarations (the default): every section turbolib has no rule
+    /// No declarations (the default): every section turbonop-lib has no rule
     /// for keeps its member from folding.
     pub const NONE: Sections<'static> = Sections { declarations: &[] };
 
@@ -149,7 +149,7 @@ impl<'a> Sections<'a> {
     }
 
     /// The kind declared for `name`: the last declaration that matches it.
-    /// (Whether turbolib has its own rule for the name is the caller's to
+    /// (Whether turbonop-lib has its own rule for the name is the caller's to
     /// ask first.)
     pub fn kind(&self, name: &[u8]) -> Option<SectionKind> {
         self.declarations

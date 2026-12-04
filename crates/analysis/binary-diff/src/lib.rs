@@ -1,5 +1,5 @@
 //! What differs between two images, or two PDBs, and why (the engine of
-//! `hexcavator diff`): a linker's output against another's (turbolink's against
+//! `hexcavator diff`): a linker's output against another's (turbonop-link's against
 //! link.exe's), down to the byte.
 //!
 //! For images: whether they are identical; each range of bytes that

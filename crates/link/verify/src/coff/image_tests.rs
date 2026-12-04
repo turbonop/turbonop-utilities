@@ -1,4 +1,4 @@
-//! `compare` on the programs `tools/turbolib/verify/build.cmd` links: the
+//! `compare` on the programs `tools/turbonop-lib/verify/build.cmd` links: the
 //! same inputs linked twice, in other orders, with lld-link's GHASH, and
 //! against a broken library; and images changed here.
 
@@ -7,7 +7,7 @@ use crate::report::Severity;
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../testdata/turbolib")
+        .join("../../../testdata/turbonop-lib")
         .join(name);
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }

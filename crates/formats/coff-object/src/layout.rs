@@ -2,7 +2,7 @@
 //!
 //! Tools differ in how they place an object's parts, and an object written
 //! back unchanged must be the file it was. What the objects of the
-//! turbolib corpus and of the tools here show (MSVC 14.52, LLVM 24, and
+//! turbonop-lib corpus and of the tools here show (MSVC 14.52, LLVM 24, and
 //! the assemblers):
 //!
 //! - `cl.exe` and `lib.exe`: the header and section table, then each

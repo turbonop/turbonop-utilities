@@ -199,12 +199,17 @@ fn main() {
     let _ = std::fs::read(&path).map(|v| v.len());
     // The file read into private memory instead, each thread reading its
     // slice at its offset (fresh memory: the reads' copies fault it in).
-    for t in [1, threads] {
+    // (And into memory touched first, in slices on every core: the time
+    // includes the touching.)
+    for (t, first) in [(1, false), (threads, false), (threads, true)] {
         // SAFETY: a fresh region, released below.
         let base = unsafe { VirtualAlloc(std::ptr::null_mut(), len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
         let file = std::fs::File::open(&path).unwrap();
         let f0 = faults();
         let t0 = Instant::now();
+        if first {
+            touch(base, &sequential, threads, true);
+        }
         let part = (len / t).div_ceil(1 << 20) << 20;
         std::thread::scope(|s| {
             for i in 0..t {
@@ -225,7 +230,14 @@ fn main() {
                 });
             }
         });
-        report(&format!("ReadFile into private memory, {t} thread(s)"), t0, f0);
+        report(
+            &format!(
+                "ReadFile into private memory, {t} thread(s){}",
+                if first { ", touched first" } else { "" }
+            ),
+            t0,
+            f0,
+        );
         // SAFETY: the region allocated above.
         unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
     }

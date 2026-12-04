@@ -31,7 +31,7 @@ Options are link.exe's (/OUT, /DLL, /DEBUG, /ENTRY, /SUBSYSTEM, /DEF,
 
 /// `/LIB` first, as link.exe takes it: the library manager, which is
 /// turbolib (beside turbolink) with the rest of the command line.
-fn library_manager(rest: &[String]) -> ExitCode {
+fn library_manager(rest: &[String]) -> i32 {
     let exe = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("turbolib.exe")))
@@ -42,23 +42,24 @@ fn library_manager(rest: &[String]) -> ExitCode {
             false,
             "/LIB needs turbolib.exe in turbolink's directory".to_owned(),
         ));
-        return ExitCode::FAILURE;
+        return 1;
     };
     match std::process::Command::new(&exe).args(rest).status() {
-        Ok(s) if s.success() => ExitCode::SUCCESS,
-        Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
+        Ok(s) if s.success() => 0,
+        Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
             say(&error(
                 0,
                 false,
                 format!("can't run {}: {e}", exe.display()),
             ));
-            ExitCode::FAILURE
+            1
         }
     }
 }
 
-fn main() -> ExitCode {
+/// The link (or `/LIB`), and its exit code.
+fn run() -> i32 {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let option = |a: &str, name: &str| {
         a.strip_prefix(['/', '-'])
@@ -69,7 +70,7 @@ fn main() -> ExitCode {
     }
     if argv.is_empty() || argv.iter().any(|a| option(a, "help") || option(a, "?")) {
         turbonop_linker::say(USAGE);
-        return ExitCode::SUCCESS;
+        return 0;
     }
     let link = std::env::var("LINK").ok();
     let link_after = std::env::var("_LINK_").ok();
@@ -79,7 +80,7 @@ fn main() -> ExitCode {
         Ok(w) => w,
         Err(e) => {
             say(&error(0, false, e.to_string()));
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     let mut diags = Vec::new();
@@ -106,11 +107,11 @@ fn main() -> ExitCode {
         }
     }
     if failed {
-        return ExitCode::FAILURE;
+        return 1;
     }
     if config.inputs.is_empty() {
         say(&error(0, false, "no input files".to_owned()));
-        return ExitCode::FAILURE;
+        return 1;
     }
     let time = config.time;
     let outcome = turbonop_linker::link::link(config);
@@ -124,15 +125,92 @@ fn main() -> ExitCode {
         }
     }
     if outcome.written {
-        return ExitCode::SUCCESS;
+        return 0;
     }
     // A failed link's exit code is its fatal error's number, as link.exe's
     // is (1120, 1169, 1181...).
-    let fatal = outcome
+    outcome
         .diagnostics
         .iter()
         .rev()
         .find(|d| (1000..2000).contains(&d.code) && !d.warning)
-        .map_or(1, |d| i32::try_from(d.code).unwrap_or(1));
-    std::process::exit(fatal);
+        .map_or(1, |d| i32::try_from(d.code).unwrap_or(1))
+}
+
+/// Set for the process that does the link (see [`main`]).
+const WORKER: &str = "TURBOLINK_WORKER";
+
+/// What a worker writes last on its output and its error output: then its
+/// exit code (no line of a link's output starts with this byte).
+const DONE: &[u8] = b"\x01turbolink worker done ";
+
+/// The link is done by a second turbolink, the worker, whose output this
+/// one passes on; when the worker has written the link's files and said so,
+/// this one exits with its exit code, while the system takes back the
+/// worker's memory and mappings (for a large link, seconds of one thread
+/// in the kernel). `TURBOLINK_IN_PROCESS` links in this process instead.
+fn main() -> ExitCode {
+    if std::env::var_os(WORKER).is_some() {
+        let code = run();
+        // (The sign to the parent, last on each: its output is all written.)
+        use std::io::Write;
+        let mark = [DONE, code.to_string().as_bytes(), b"\n"].concat();
+        let _ = std::io::stdout().lock().write_all(&mark);
+        let _ = std::io::stdout().lock().flush();
+        let _ = std::io::stderr().lock().write_all(&mark);
+        let _ = std::io::stderr().lock().flush();
+        std::process::exit(code);
+    }
+    if std::env::var_os("TURBOLINK_IN_PROCESS").is_none()
+        && let Some(code) = in_worker()
+    {
+        std::process::exit(code);
+    }
+    std::process::exit(run());
+}
+
+/// Runs the link in a worker (this program again) and passes its output
+/// on, line by line as it comes: its exit code once it has said it is
+/// done, or when it ends without saying so (a crash), its exit status's.
+/// `None` if the worker can't be started.
+fn in_worker() -> Option<i32> {
+    use std::io::{BufRead, Read, Write};
+    let exe = std::env::current_exe().ok()?;
+    let mut child = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env(WORKER, "1")
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    let out = child.stdout.take()?;
+    let err = child.stderr.take()?;
+    // Each stream's lines passed on until the worker's sign: its code.
+    fn relay(from: impl Read, to: &mut dyn Write) -> Option<i32> {
+        let mut from = std::io::BufReader::new(from);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match from.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => return None,
+                Ok(_) => {}
+            }
+            if let Some(code) = line.strip_prefix(DONE) {
+                return std::str::from_utf8(code).ok()?.trim().parse().ok();
+            }
+            let _ = to.write_all(&line);
+            let _ = to.flush();
+        }
+    }
+    let (a, b) = std::thread::scope(|scope| {
+        let e = scope.spawn(|| relay(err, &mut std::io::stderr()));
+        let o = relay(out, &mut std::io::stdout());
+        (o, e.join().ok().flatten())
+    });
+    match (a, b) {
+        (Some(code), Some(_)) => Some(code),
+        // (It ended without saying it was done.)
+        _ => Some(child.wait().ok()?.code().unwrap_or(1)),
+    }
 }

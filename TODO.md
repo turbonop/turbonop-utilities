@@ -6,6 +6,20 @@ leave this list when they ship.
 
 ## TurboNOP's tools
 
+- **Rename turbolib to turbonop-lib ("the TurboNOP Librarian") and
+  turbolink to turbonop-link.** "turbolib" is too close to another
+  product's name. Both the binaries and the crates: `apps/turbolib`,
+  `apps/turbolink`, their package and binary names, `turbonop-linker` and
+  the other crates named for them, docs (`turbolib.md`,
+  `turbolib-guide.md`, `turbolink*.md`), tools (`tools/turbolib`), the
+  release workflows and their tags, options and environment variables
+  (`/TURBOLIB:`, `TURBOLINK_*`), messages, and the README. The drop-in
+  copies still install as `lib.exe` and `link.exe`. "né turbolib" in the
+  history is fine. Whenever convenient, as one PR.
+- **turbonop-link's `/INCREMENTAL`** (docs/turbolink-incremental.md): the
+  equivalence tester in `turbonop-binary-diff`, the fuzzer, then the
+  incremental link.
+
 - **`hexcavator diff`, what's still to do.**
   - Code is compared by its instructions, decoded (x64, ARM64: branches,
     RIP-relative operands, ADRP pairs, literal loads, each access in

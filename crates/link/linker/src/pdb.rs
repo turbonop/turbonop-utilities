@@ -867,8 +867,7 @@ pub fn build(
     // Typedefs of a tag to its own name (`typedef enum X X`) aren't
     // globals in link.exe's PDBs: the type has the name.
     // (Each one decided in parallel.)
-    // (In batches as threads finish: the typedefs cluster.)
-    let wanted = turbonop_par::map_balanced(&globals, 4096, |g| {
+    let wanted = turbonop_par::map(&globals, 4096, |g| {
         if g.len() < 12 || u16::from_le_bytes([g[2], g[3]]) != 0x1108 {
             return true;
         }
@@ -886,7 +885,7 @@ pub fn build(
     });
     let mut wanted = wanted.into_iter();
     globals.retain(|_| wanted.next().unwrap_or(true));
-    lap("  names: globals' typedefs");
+    lap(&format!("  names: globals' typedefs ({} globals)", globals.len()));
     // 5. Each imported DLL's modules, as link.exe makes them: one named
     // for the DLL (the import library's descriptor), and `Import:` with a
     // thunk for each function imported by name.

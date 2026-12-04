@@ -157,6 +157,66 @@ relink:
 The PDB's GUID and age: the age increments on each relink, as link.exe's
 does, and the image's debug directory is updated to match.
 
+## With turbolib
+
+turbolib's `compact` libraries fold duplicate COMDATs into synthesized
+members and share types through precompiled-types members. Against
+link.exe's `/INCREMENTAL` they were hard to make work (PR #166 and
+docs/turbolib.md's "Incremental linking"):
+
+- link.exe knows a library member by its offset and time stamp, and
+  re-reads modules where they used to be (LNK1235, LNK1236, LNK1107).
+- It refuses a re-read member that only refers to a COMDAT name unless
+  the index names the member whose copy the image uses. Folding moves
+  copies between members, so a header edit or a fresh fold after a sync
+  meant a full link (9 s became 56 s at work).
+- `previous=`, sticky fold decisions and commons were needed to keep
+  members and offsets still. `previous` reads the old output, so it doesn't
+  suit remote-cached builds (Buck2).
+- It re-reads every precompiled-types member at every relink (about 2 ms
+  each, plus 1 ms per MB), and each becomes a PDB module: two streams per
+  module in an incremental PDB, 16-bit stream numbers (LNK1140), and about
+  11% more PDB from padding.
+
+turbolink owns both ends, so it can avoid all of these:
+
+- **Contents, not members.** The state file knows each contribution by
+  a hash of its contents, and each symbol by the contribution that
+  defines it, never by member or offset. A COMDAT that moved from one
+  member to another, unchanged, is no change. Folding afresh after every
+  sync costs a relink nothing, so turbolib needs no `previous` for
+  turbolink's links, and remote-cached builds can fold however they like.
+  Member time stamps aren't trusted for anything.
+- **The copy a full link would keep.** Where copies of a COMDAT differ
+  (an initializer's, or an ODR violation), an incremental link keeps
+  exactly the copy a full link of the same inputs would. The names
+  involved are re-resolved under the full link's rule, which is cheap. The
+  tester compares initializer tables, so a difference is a failure.
+- **Types-only members are type sources, not modules.** A synthesized
+  types member has no symbols and no lines, so it needs no PDB module (the
+  tester checks that the debugger sees the same program). That removes
+  the stream count, LNK1140, and the padding. Its records' hashes stay in
+  the state file, so an unchanged one costs a relink nothing.
+- **Work done at archive time (optional).** turbolib reads every member
+  anyway. In `compact` mode it could store, in an index member that other
+  linkers ignore:
+  - each COMDAT's content hash;
+  - each shared type record's hash (GHASH-like);
+  - the symbol table in turbolink's form.
+
+  turbolink would then skip hashing those types and most of the library
+  search, in full links as much as incremental ones. The index changes
+  nothing for link.exe or lld-link, and nothing about what `compact` means.
+- **One tester for both.** "A `compact` library links to an equivalent
+  program" is the same check as "an incremental link is equivalent to a
+  full link". The bar is the same: functions may move, but code, data,
+  initialization order and debug information must not change. The
+  equivalence tester proves turbolib's compaction as well as turbolink's
+  incremental links.
+
+turbolib's link.exe work (PR #166) is parked meanwhile. Its lessons stay
+the record of what link.exe needs.
+
 ## Proving it: the equivalence tester
 
 An incremental link must be **equivalent** to a full link of the same

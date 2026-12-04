@@ -283,6 +283,15 @@ pub fn build(
     });
 
     lap("relocate debug sections");
+    if timing {
+        let (n, bytes) = debug.iter().flatten().fold((0usize, 0usize), |(n, b), d| {
+            (
+                n + d.subsections.len(),
+                b + d.subsections.iter().map(|(_, s)| s.len()).sum::<usize>(),
+            )
+        });
+        eprintln!("pdb:   ({n} subsections, {} MB)", bytes >> 20);
+    }
     // 2. The type sources: objects' records (a /Yu object's after its
     // precompiled header's), and type servers, each read once.
     let mut sources: Vec<Source<'static>> = Vec::new();
@@ -389,6 +398,20 @@ pub fn build(
         }
     }
     lap("type sources");
+    if timing {
+        let (n, bytes) = sources.iter().fold((0usize, 0usize), |(n, b), s| match s {
+            Source::Object(r) => (n + r.len(), b + r.iter().map(|x| x.len()).sum::<usize>()),
+            Source::Pdb { types, ids, .. } => (
+                n + types.len() + ids.len(),
+                b + types.iter().chain(ids).map(|x| x.len()).sum::<usize>(),
+            ),
+        });
+        eprintln!(
+            "pdb:   ({} sources, {n} type records, {} MB)",
+            sources.len(),
+            bytes >> 20
+        );
+    }
     // Modules: one per object (ids from 0), then each DLL's two, then
     // `* Linker *`.
     let module_of: Vec<Option<u16>> = {

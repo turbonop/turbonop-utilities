@@ -226,23 +226,35 @@ pub fn link(mut config: Config) -> Outcome {
         },
         None => turbonop_hash::Map::default(),
     };
-    let mut layout = layout::layout(&resolved, &roots, export_table, resources, &order);
     let debug = resolved.config.debug != crate::config::Debug::None;
     let pdb_path = crate::pdb::pdb_path(&resolved, &path);
-    if debug {
-        layout.set_codeview_name(crate::pdb::image_pdb_name(&resolved, &pdb_path));
-    }
-    lap("layout", &mut out);
-    let sites = Image::new(&resolved, &layout).base_relocation_sites();
-    layout.add_base_relocations(base_relocation_blocks(&sites));
-    lap("base relocations", &mut out);
-
+    // The PDB's types begun at once, while the image is laid out (they
+    // need only the inputs); then the image and the PDB, at once.
+    let (layout, (bytes, problems), pdb) = std::thread::scope(|scope| {
+        let types = debug.then(|| scope.spawn(|| crate::pdb::types(&resolved)));
+        let mut layout = layout::layout(&resolved, &roots, export_table, resources, &order);
+        if debug {
+            layout.set_codeview_name(crate::pdb::image_pdb_name(&resolved, &pdb_path));
+        }
+        lap("layout", &mut out);
+        let sites = Image::new(&resolved, &layout).base_relocation_sites();
+        layout.add_base_relocations(base_relocation_blocks(&sites));
+        lap("base relocations", &mut out);
+        let image = Image::new(&resolved, &layout);
+        let (written, pdb) = turbonop_par::join(
+            || image.write(resolved.entry),
+            || {
+                types.map(|t| {
+                    let work = t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+                    crate::pdb::build(&resolved, &layout, &image, &pdb_path, work)
+                })
+            },
+        );
+        drop(image);
+        (layout, written, pdb)
+    });
+    let mut bytes = bytes;
     let image = Image::new(&resolved, &layout);
-    // The image and the PDB, at once.
-    let ((mut bytes, problems), pdb) = turbonop_par::join(
-        || image.write(resolved.entry),
-        || debug.then(|| crate::pdb::build(&resolved, &layout, &image, &pdb_path)),
-    );
     lap("write (and PDB)", &mut out);
     if let Some(pdb) = pdb {
         match pdb {

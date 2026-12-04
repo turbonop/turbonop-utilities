@@ -252,17 +252,20 @@ fn section_record(n: u16, sec: &crate::layout::OutputSection) -> Vec<u8> {
     b
 }
 
-/// Builds the PDB for the image `image` (laid out as `l`). Returns the
-/// file, its GUID and age, and warnings.
-pub fn build(
-    r: &Resolved,
-    l: &Layout,
-    image: &Image<'_>,
-    pdb_path: &Path,
-) -> Result<(turbonop_pdb_write::Written, Vec<String>), String> {
+/// The PDB's types, as far as they can go before the image is laid out:
+/// the type sources found and read, and their records numbered (see
+/// [`merge::prepare`]). A link does this while it lays out the image.
+pub struct TypeWork {
+    sources: &'static [Source<'static>],
+    types: Vec<Types>,
+    prepared: merge::Prepared<'static, 'static>,
+    warnings: Vec<String>,
+}
+
+/// The PDB's types for the link `r`, before its layout ([`TypeWork`]).
+pub fn types(r: &Resolved) -> TypeWork {
     let mut warnings = Vec::new();
     let n = r.files.len();
-    // Files by index, for work split by size as threads finish theirs.
     let files: Vec<usize> = (0..n).collect();
     let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
     let mut last = std::time::Instant::now();
@@ -275,22 +278,6 @@ pub fn build(
         }
         last = std::time::Instant::now();
     };
-    // 1. Each object's debug sections, relocated, in parallel.
-    let debug: Vec<Option<ObjectDebug>> = turbonop_par::map_balanced(&files, 1, |&f| {
-        let FileKind::Object { object, .. } = &r.files[f].kind else {
-            return None;
-        };
-        let chunks = &l.section_chunks[f];
-        let mut subs = Vec::new();
-        for (s, sec) in object.sections.iter().enumerate() {
-            if sec.name == b".debug$S" && kept_debug(object, chunks, s) {
-                subs.extend(subsections(&image.relocated(crate::n32(f), crate::n32(s))));
-            }
-        }
-        Some(ObjectDebug { subsections: subs })
-    });
-
-    lap("relocate debug sections");
     // 2. The type sources: objects' records (a /Yu object's after its
     // precompiled header's), and type servers, each read once.
     let mut sources: Vec<Source<'static>> = Vec::new();
@@ -431,6 +418,62 @@ pub fn build(
         }
     }
     lap("type sources");
+    let sources: &'static [Source<'static>] = Box::leak(sources.into_boxed_slice());
+    let prepared = merge::prepare(sources);
+    lap("types numbered");
+    TypeWork {
+        sources,
+        types,
+        prepared,
+        warnings,
+    }
+}
+
+/// Builds the PDB for the image `image` (laid out as `l`), its types begun
+/// (`work`, [`types`]). Returns the file, its GUID and age, and warnings.
+pub fn build(
+    r: &Resolved,
+    l: &Layout,
+    image: &Image<'_>,
+    pdb_path: &Path,
+    work: TypeWork,
+) -> Result<(turbonop_pdb_write::Written, Vec<String>), String> {
+    let TypeWork {
+        sources,
+        types,
+        prepared,
+        mut warnings,
+    } = work;
+    let n = r.files.len();
+    // Files by index, for work split by size as threads finish theirs.
+    let files: Vec<usize> = (0..n).collect();
+    let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
+    let mut last = std::time::Instant::now();
+    let mut lap = |what: &str| {
+        if timing {
+            eprintln!(
+                "pdb: {what}: {:.1} ms",
+                last.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        last = std::time::Instant::now();
+    };
+    // 1. Each object's debug sections, relocated, in parallel.
+    let debug: Vec<Option<ObjectDebug>> = turbonop_par::map_balanced(&files, 1, |&f| {
+        let FileKind::Object { object, .. } = &r.files[f].kind else {
+            return None;
+        };
+        let chunks = &l.section_chunks[f];
+        let mut subs = Vec::new();
+        for (s, sec) in object.sections.iter().enumerate() {
+            if sec.name == b".debug$S" && kept_debug(object, chunks, s) {
+                subs.extend(subsections(&image.relocated(crate::n32(f), crate::n32(s))));
+            }
+        }
+        Some(ObjectDebug { subsections: subs })
+    });
+
+    lap("relocate debug sections");
     // Modules: one per object (ids from 0), then each DLL's two, then
     // `* Linker *`.
     let module_of: Vec<Option<u16>> = {
@@ -511,7 +554,7 @@ pub fn build(
             (t, i)
         })
     };
-    let mut merged = merge::merge(&sources, roots);
+    let mut merged = prepared.finish(roots);
     lap("merge");
     for (i, m) in merged.maps.iter().enumerate() {
         if let Some(e) = &m.error {

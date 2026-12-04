@@ -568,6 +568,40 @@ PDB. Next, by size:
    all), modules' files from `/names` (0.43 s), the globals' typedef
    filter (0.21 s), the GSI rebuilt (0.37 s), the DBI and the update's
    blocks (0.4 s).
+
+   Then, each step under the fuzzer (672 steps equivalent each time),
+   and full links unchanged (clang's image and PDB byte-identical to the
+   linker's before, run from the same path):
+   - the known records a table (`<pdb>.hashes`: their indices by hash,
+     sorted, a base and a delta, mapped and searched in place;
+     `Prehashed::known`): another source's record is looked up in it, and
+     only the new ones are numbered. The last link's types 0.32 s to
+     0.02, their numbering 0.66 s to 0.01;
+   - a copied module's kept globals restored on every core, its symbols
+     not run through again, its debug sections not relocated, its
+     globals kept filtered (each module's filtered as it is built):
+     modules' files 0.54 s to 0.04, the typedef filter 0.21 s to none,
+     the relocation 0.16 s to none;
+   - the state encoded with the image and the PDB, and written last
+     (0.34 s to 0.08, and never ahead of the image).
+
+   A relink with nothing changed: 6.0 s to 3.9 s. Resolve 0.92, layout
+   1.47, base relocations 0.19, the image, the PDB and the state at once
+   1.08, the PDB's file 0.09, the image's 0.05, the state's 0.08. What is
+   left, by size:
+   - the layout's incremental part, 1.0 s: the objects' contents hashed
+     (0.31 s), the layout pinned (0.19), the pins (0.13, a copy of the
+     chunks among them), the identities (0.16), the state read (0.10),
+     the chunks found (0.10), the plan (0.10);
+   - resolve (0.92 s) and the layout's full-link part (0.33 s): a full
+     link's too;
+   - the PDB: the GSI rebuilt whole (0.41 s), publics (0.11).
+
+   An option, not taken: knowing an object unchanged by its file's size
+   and time, as link.exe and build systems do, rather than by its
+   contents' hash. It saves most of the 0.31 s, but trusts timestamps (a
+   file rewritten with the same size and time is taken as unchanged).
+   The hash stays until that trade is chosen.
 2. The image: keep each section's file offset, and write only the chunks
    whose bytes changed (and the headers, `.pdata`, `.reloc`).
 3. Preparing the relink: done, on every core (1.6 s on clang, now 0.8 s:

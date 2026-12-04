@@ -38,17 +38,20 @@ leave this list when they ship.
        modules' streams kept, the old file's free blocks reused, the GUID
        kept and the age on; side files appended to, keyed by GUID and age).
        Equivalent in 672 fuzzed steps; clang's no-change relink 8.5 to
-       6.0 s. Next, by size (docs: "Measured on clang"):
-       a. the known hashes: read 148 MB and numbered again each relink
-          (0.98 s): keep the hash-to-index table itself, or map it;
-       b. the GSI rebuilt whole (0.37 s) and the globals' typedef filter
-          (0.21 s): keep unchanged modules' filtered globals;
-       c. modules' files from `/names` (0.43 s): keep each module's file
-          list beside its globals;
-       d. the front half: resolve 0.91 s, layout 1.45 s (the state-based
-          relink, (A));
-       e. the fuzzer: a link killed mid-update leaving a PDB the next link
-          reads or replaces.
+       6.0 s, then 3.9 s (branch incremental-next: the known records a
+       table, copied modules' globals restored on every core, the state
+       written last). Next, by size (docs: "Measured on clang"):
+       a. the layout's incremental part (1.0 s): pinned 0.19, pins 0.13
+          (a copy of the chunks), identities 0.16, state read, found and
+          plan 0.1 each; the contents' hash 0.31 (an option: file size and
+          time instead, as link.exe; not taken without the user);
+       b. the GSI rebuilt whole (0.41 s);
+       c. the front half shared with full links: resolve 0.92 s, mark and
+          chunks 0.33 s; or the state-based relink, (A);
+       d. the fuzzer: a link killed mid-update leaving a PDB the next link
+          reads or replaces;
+       e. x86: a copied module's FRAMEDATA (new FPO) isn't carried over
+          (x64 has none).
   - the incremental layout (branch incremental-layout,
     `/TURBONOP:incremental`): done as a full link (sections apart, slack,
     stubs), equivalent under the fuzzer; next, a regression test for

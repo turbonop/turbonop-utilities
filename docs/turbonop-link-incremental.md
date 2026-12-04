@@ -465,10 +465,40 @@ PDB. Next, by size:
    changed object's records merged against the last link's (its hash
    tables kept in the state, so the unchanged objects' aren't rehashed),
    and the unchanged modules' streams kept as they are.
+   What stands in the way, in turbonop-link's PDB writer today:
+   - **Numbering is global.** A record's index is its first occurrence in
+     (source, record) order, counted across all sources before it; then
+     types nothing reaches are dropped and the rest renumbered densely.
+     One changed object renumbers everything after it. The relink needs an
+     append model: the last link's hash-to-index table kept (its 256
+     shards), a changed object's records looked up there, misses appended
+     at the end of the TPI or IPI; and no pruning (unreferenced records
+     stay: the tester must allow types nothing refers to).
+   - **Module streams hold more than types:** module indices (in
+     `S_PROCREF`, contributions, `LF_UDT_MOD_SRC_LINE`), `/names` offsets
+     (in checksums), and addresses. So: a module's slot kept by its file's
+     identity; `/names` append-only; and the layout pinned (it is), or a
+     moved function's records patched. Which COMDAT's `.debug$S` is kept
+     must not change, else that module is rebuilt.
+   - **Globals and publics** are rebuilt each link (fine), but an unchanged
+     module's globals come from its last stream, so they are read back or
+     kept in the state.
+   - **The MSF writer** always lays out a fresh file. It needs a mode that
+     opens the last file, rewrites streams into free blocks, appends to
+     the TPI and IPI, and alternates the free block maps.
+   - **The GUID** is a hash of the whole file; the age is always 1. A
+     relink keeps the GUID and increments the age, as link.exe does.
+
+   In stages, each under the fuzzer: (a) stable numbering and no pruning
+   in the incremental layout (a full link), with the tester allowing
+   unreferenced types; (b) the numbering's tables in the state, a relink
+   merging only changed objects' types; (c) module slots and `/names`
+   kept, unchanged modules' streams copied; (d) the MSF updated in place.
 2. The image: keep each section's file offset, and write only the chunks
    whose bytes changed (and the headers, `.pdata`, `.reloc`).
-3. Preparing the relink: its loops over every chunk on one core (1.6 s on
-   clang), on every core.
+3. Preparing the relink: done, on every core (1.6 s on clang, now 0.8 s:
+   identities 0.16, the state read 0.09, matched 0.10, the plan 0.10, the
+   pins 0.14, the layout pinned 0.19).
 
 (A) is (B) with its front half replaced: placing into slack and overflow
 sections, patching in place, and updating the PDB are the same work. So

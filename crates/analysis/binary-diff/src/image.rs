@@ -1513,6 +1513,17 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                     explained = Some(end);
                     break 'try_fields;
                 }
+                // (... or in the same section contribution of the same
+                // module, as far into it: an unnamed table of an object's.)
+                if a.through_stubs
+                    && let (Some((px, _)), Some((py, _))) = (&tx, &ty)
+                    && let (Ok(px), Ok(py)) = (u32::try_from(*px), u32::try_from(*py))
+                    && let (Some(cx), Some(cy)) = (a.all.contribution(px), b.all.contribution(py))
+                    && cx == cy
+                {
+                    explained = Some(end);
+                    break 'try_fields;
+                }
                 match (tx.map(|t| t.1), ty.map(|t| t.1)) {
                     // The same place: an offset into what has a name in both.
                     (Some(Some(tx)), Some(Some(ty)))

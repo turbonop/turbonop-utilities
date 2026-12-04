@@ -24,6 +24,11 @@ pub(crate) struct Names {
     pub list: Vec<Named>,
     /// Where they came from ("the PDB", "the map", "none").
     pub source: String,
+    /// The PDB's section contributions, by address: (RVA, size, key), the
+    /// key the contributing module's name and the contribution's ordinal
+    /// among that module's (alike in two links of the same inputs, however
+    /// laid out).
+    pub contribs: Vec<(u32, u32, String)>,
 }
 
 impl Names {
@@ -99,6 +104,7 @@ impl Names {
         Names {
             list,
             source: self.source.clone(),
+            contribs: self.contribs.clone(),
         }
     }
 
@@ -164,6 +170,7 @@ pub(crate) fn load(
     sections: &[(u32, u32)],
     slice: turbonop_macho::SliceChoice,
 ) -> Result<Names, String> {
+    let mut contribs = Vec::new();
     let (mut raw, source): (Vec<(u32, u32, String)>, &str) = if let Some(m) = map {
         let text = std::fs::read(m).map_err(|e| format!("{}: {e}", m.display()))?;
         let list = read_map(&String::from_utf8_lossy(&text));
@@ -174,6 +181,7 @@ pub(crate) fn load(
     } else {
         match turbonop_program::Opened::open_with(image, debug, slice) {
             Ok(opened) => {
+                contribs = contributions(opened.debug_path(), sections);
                 let program = opened.program().map_err(|e| e.to_string())?;
                 let syms = program.symbols().map_err(|e| e.to_string())?;
                 let list = syms
@@ -225,5 +233,60 @@ pub(crate) fn load(
     Ok(Names {
         list,
         source: source.to_owned(),
+        contribs,
     })
+}
+
+/// The section contributions of the PDB at `pdb` (empty if it isn't one or
+/// can't be read), as RVAs of the image's `sections` (RVA, size), sorted.
+fn contributions(pdb: &Path, sections: &[(u32, u32)]) -> Vec<(u32, u32, String)> {
+    let Ok(map) = turbonop_mmap::Mmap::open(pdb) else {
+        return Vec::new();
+    };
+    let Ok(p) = turbonop_pdb::Pdb::parse(&map) else {
+        return Vec::new();
+    };
+    let Ok(dbi) = p.dbi() else {
+        return Vec::new();
+    };
+    let Ok(list) = dbi.section_contribs() else {
+        return Vec::new();
+    };
+    let modules = dbi.modules();
+    let mut ordinal: turbonop_hash::Map<u16, u32> = turbonop_hash::Map::default();
+    let mut out = Vec::with_capacity(list.len());
+    for c in list.iter() {
+        let (sec, m) = (c.section.get(), c.module_index.get());
+        let (Ok(off), Ok(size)) = (u32::try_from(c.offset.get()), u32::try_from(c.size.get()))
+        else {
+            continue;
+        };
+        let Some(&(start, _)) = usize::from(sec)
+            .checked_sub(1)
+            .and_then(|i| sections.get(i))
+        else {
+            continue;
+        };
+        let k = ordinal.entry(m).or_insert(0);
+        let name = modules.get(usize::from(m)).map_or_else(
+            || format!("module {m}"),
+            |md| String::from_utf8_lossy(md.name).into_owned(),
+        );
+        out.push((start + off, size, format!("{name}#{k}")));
+        *k += 1;
+    }
+    out.sort_by_key(|c| c.0);
+    out
+}
+
+impl Names {
+    /// The contribution holding `rva`: its key, and how far into it.
+    pub fn contribution(&self, rva: u32) -> Option<(&str, u32)> {
+        let i = self
+            .contribs
+            .partition_point(|c| c.0 <= rva)
+            .checked_sub(1)?;
+        let (start, size, key) = &self.contribs[i];
+        (rva < start + size).then(|| (key.as_str(), rva - start))
+    }
 }

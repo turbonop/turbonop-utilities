@@ -1628,7 +1628,9 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                         break 'try_fields;
                     }
                     // Into each image, but without a name in both.
-                    (Some(tx), Some(ty)) if tx.is_none() || ty.is_none() => {
+                    // (Comparing for equivalence, that explains nothing:
+                    // every place must be told the same.)
+                    (Some(tx), Some(ty)) if !a.through_stubs && (tx.is_none() || ty.is_none()) => {
                         unnamed = true;
                         explained = Some(end);
                         break 'try_fields;

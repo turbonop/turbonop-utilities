@@ -212,6 +212,108 @@ fn n16(n: usize) -> u16 {
 
 /// Writes the PDB (`block_size` 4096, unless the file needs larger).
 pub fn write(input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
+    let age = input.age;
+    let parts = parts_of(input, &[0; 16]);
+    let started = std::time::Instant::now();
+    let lens: Vec<usize> = parts
+        .pieces()
+        .iter()
+        .map(|p| p.iter().map(|piece| piece.len()).sum())
+        .collect();
+    let plan = msf::Plan::new(&lens, block_size)?;
+    if timing() {
+        eprintln!(
+            "  write: msf: {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    // The GUID, in the info stream at offset 12 (zero until written).
+    let guid_at: [usize; 16] =
+        std::array::from_fn(|i| plan.layout().file_offset(stream::INFO, 12 + i));
+    Ok(Written {
+        parts,
+        plan,
+        guid: [0; 16],
+        age,
+        guid_at,
+        given: false,
+    })
+}
+
+/// A PDB updated in place ([`update`]): the writes that make the last one
+/// this one, in order (the superblock last), the file's length, and its
+/// GUID (the last one's) and age.
+pub struct Updated {
+    pub writes: Vec<msf::Write>,
+    pub len: u64,
+    pub guid: [u8; 16],
+    pub age: u32,
+}
+
+/// The PDB `input` describes, as an in-place update of the last one (`old`,
+/// its file's bytes) that it extends (an incremental relink's): its type
+/// and id records appended to the last one's (`input.merged`'s are those
+/// after them: see [`merge::Merged::known`]), the modules that `kept` names
+/// (by their place among the modules with streams: the last PDB's stream)
+/// kept as they are, every other stream new. The GUID is the last one's,
+/// the age one more. An error if `old` isn't a PDB this can update.
+pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Updated, String> {
+    let last = turbonop_pdb::Pdb::parse(old).map_err(|e| e.to_string())?;
+    let guid = last.info().guid();
+    let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;
+    let stream = |i: u32| -> Result<Vec<u8>, String> {
+        msf.stream(i).map(|d| d.to_vec()).map_err(|e| e.to_string())
+    };
+    let tpi_old = stream(2)?;
+    let ipi_old = stream(4)?;
+    let hash_of = |head: &[u8]| -> Result<Vec<u8>, String> {
+        let h = head.get(20..22).ok_or("a TPI header too short")?;
+        stream(u32::from(u16::from_le_bytes([h[0], h[1]])))
+    };
+    let (tpi_hash_old, ipi_hash_old) = (hash_of(&tpi_old)?, hash_of(&ipi_old)?);
+    input.age = last.info().age() + 1;
+    let age = input.age;
+    let mut parts = parts_of(input, &guid);
+    let appended = |head: &[u8], hash: &[u8], m: &merge::Stream| {
+        streams::tpi_streams_appended(head, hash, &m.records, &m.offsets, &m.hashes)
+            .ok_or_else(|| "the last PDB's type streams aren't ones this writes".to_owned())
+    };
+    parts.tpi = appended(&tpi_old, &tpi_hash_old, &parts.merged.types)?;
+    parts.ipi = appended(&ipi_old, &ipi_hash_old, &parts.merged.ids)?;
+    let pieces = parts.pieces();
+    let streams: Vec<msf::NewStream<'_>> = pieces
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| match i {
+            0 => msf::NewStream::Fresh(Vec::new()),
+            2 => msf::NewStream::Append {
+                old: 2,
+                head: &parts.tpi.0,
+                tail: vec![&parts.merged.types.records],
+            },
+            4 => msf::NewStream::Append {
+                old: 4,
+                head: &parts.ipi.0,
+                tail: vec![&parts.merged.ids.records],
+            },
+            i if i >= stream::FIRST_MODULE => match kept.get(i - stream::FIRST_MODULE) {
+                Some(&Some(o)) => msf::NewStream::Keep(o),
+                _ => msf::NewStream::Fresh(p),
+            },
+            _ => msf::NewStream::Fresh(p),
+        })
+        .collect();
+    let u = msf::Update::new(old, &streams).map_err(|e| e.to_string())?;
+    Ok(Updated {
+        writes: u.writes(),
+        len: u.len(),
+        guid,
+        age,
+    })
+}
+
+/// The streams `input` makes, the info stream's GUID `guid`.
+fn parts_of(input: Input, guid: &[u8; 16]) -> Parts {
     let Input {
         machine,
         age,
@@ -288,14 +390,14 @@ pub fn write(input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
         &debug,
     );
     let names = names.serialize();
-    let zero = [0u8; 16];
     let info = streams::info_stream(
         signature,
         age,
-        &zero,
+        guid,
         &[("/names", u32::from(n16(stream::NAMES)))],
     );
-    let parts = Parts {
+    lap("dbi, names, info");
+    Parts {
         info,
         tpi,
         ipi,
@@ -307,26 +409,7 @@ pub fn write(input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
         section_headers,
         new_fpo,
         module_streams,
-    };
-    let lens: Vec<usize> = parts
-        .pieces()
-        .iter()
-        .map(|p| p.iter().map(|piece| piece.len()).sum())
-        .collect();
-    lap("dbi, names, info");
-    let plan = msf::Plan::new(&lens, block_size)?;
-    lap("msf");
-    // The GUID, in the info stream at offset 12 (zero until written).
-    let guid_at: [usize; 16] =
-        std::array::from_fn(|i| plan.layout().file_offset(stream::INFO, 12 + i));
-    Ok(Written {
-        parts,
-        plan,
-        guid: [0; 16],
-        age,
-        guid_at,
-        given: false,
-    })
+    }
 }
 
 /// [`content_guid`] of a file of `len` bytes in `views` ((offset, bytes),

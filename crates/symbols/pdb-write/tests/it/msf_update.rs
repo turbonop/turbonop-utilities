@@ -456,3 +456,78 @@ fn an_updated_pdb_is_a_full_links() {
     assert_eq!(types.len(), all.len());
     assert!(types.iter().zip(&all).all(|(a, b)| a == b));
 }
+
+/// `turbonop_pdb_write::update`: a PDB extended in place by an incremental
+/// relink's new type records has the streams a full write of them all
+/// has (the TPI's and its hash stream's), the last one's GUID, its age on.
+#[test]
+fn a_pdb_updated_with_appended_types_is_as_written_whole() {
+    use turbonop_pdb_write::merge::{Merged, Stream};
+    use turbonop_pdb_write::streams::type_hash;
+    fn ptr(to: u32) -> Vec<u8> {
+        let mut v = vec![10, 0, 0x02, 0x10];
+        v.extend_from_slice(&to.to_le_bytes());
+        v.extend_from_slice(&0x1000c_u32.to_le_bytes());
+        v
+    }
+    fn stream(records: &[Vec<u8>]) -> Stream {
+        let mut s = Stream::default();
+        for r in records {
+            s.offsets.push(u32::try_from(s.records.len()).unwrap());
+            s.hashes.push(type_hash(r));
+            s.records.extend_from_slice(r);
+        }
+        s
+    }
+    let input = |records: &[Vec<u8>], ids: &[Vec<u8>], age: u32| turbonop_pdb_write::Input {
+        machine: 0x8664,
+        age,
+        signature: 0x1234_5678,
+        merged: Merged {
+            types: stream(records),
+            ids: stream(ids),
+            ..Merged::default()
+        },
+        modules: Vec::new(),
+        contribs: Vec::new(),
+        sections: Vec::new(),
+        section_headers: vec![0; 40],
+        publics: Vec::new(),
+        globals: Vec::new(),
+        names: turbonop_pdb_write::StringTable::default(),
+        ec_names: turbonop_pdb_write::StringTable::default(),
+        new_fpo: Vec::new(),
+    };
+    // Enough records to cross 8 KB index offsets, and several blocks.
+    let first: Vec<Vec<u8>> = (0..3000).map(|i| ptr(0x70 + (i % 7))).collect();
+    let more: Vec<Vec<u8>> = (0..1700).map(|i| ptr(0x1000 + i)).collect();
+    let all: Vec<Vec<u8>> = first.iter().chain(&more).cloned().collect();
+    let ids = [ptr(0x74)];
+    let old = turbonop_pdb_write::write(input(&first, &ids, 1), 4096)
+        .unwrap()
+        .to_vec();
+    let full = turbonop_pdb_write::write(input(&all, &ids, 2), 4096)
+        .unwrap()
+        .to_vec();
+    // The relink's: only the new types, no new ids.
+    let u = turbonop_pdb_write::update(&old, input(&more, &[], 1), &[]).unwrap();
+    let mut new = old.clone();
+    new.resize(usize::try_from(u.len).unwrap(), 0);
+    for w in &u.writes {
+        let at = usize::try_from(w.offset).unwrap();
+        new[at..at + w.bytes.len()].copy_from_slice(&w.bytes);
+    }
+    let (got, want) = (streams_of(&new), streams_of(&full));
+    for (i, name) in [(2, "TPI"), (4, "IPI"), (6, "TPI hash"), (7, "IPI hash")] {
+        assert_eq!(got[i], want[i], "the {name} stream");
+    }
+    let (last, pdb) = (
+        turbonop_pdb::Pdb::parse(&old).unwrap(),
+        turbonop_pdb::Pdb::parse(&new).unwrap(),
+    );
+    assert_eq!(pdb.info().guid(), last.info().guid());
+    assert_eq!((pdb.info().age(), u.age), (2, 2));
+    let types: Vec<&[u8]> = pdb.types().unwrap().whole_records().collect();
+    assert_eq!(types.len(), all.len());
+    assert!(types.iter().zip(&all).all(|(a, b)| a == b));
+}

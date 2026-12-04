@@ -24,7 +24,7 @@ leave this list when they ship.
        each winner; finish(): filtered by keep) in `Merged`; the linker
        saves them in the state; a relink builds the last PDB's source as
        `Prehashed` from them (not hashed again);
-    2. done but switched off (`COPY_MODULES` in link.rs): a relink's merge
+    2. done and on (equivalent in 672 fuzzed steps): a relink's merge
        sources only the last PDB and the changed objects, and unchanged
        modules' streams are copied from the last PDB (`/names` append-only
        is done and on). What's missing: a copied module's globals. Its
@@ -32,7 +32,8 @@ leave this list when they ship.
        in the globals), so each module's globals buffer must be kept beside
        the PDB (`<pdb>.globals`, with its GUID, like `<pdb>.hashes`), and,
        copied, its S_PROCREF/S_LPROCREF/S_DATAREF module index set to the
-       new one. Then switch it on and fuzz.
+       new one: done. Small win left: gather type records only for the
+       objects not copied (0.9 s on clang).
     3. the MSF updated in place (free block maps alternated, TPI/IPI
        appended, rewritten streams into free blocks; GUID kept, age + 1).
   - the incremental layout (branch incremental-layout,

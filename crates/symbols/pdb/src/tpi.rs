@@ -142,8 +142,102 @@ pub fn whole_records_in_place<'data>(
     msf: &Msf<'data>,
     stream: u32,
 ) -> Result<Vec<StreamData<'data>>> {
+    let mut out = Vec::new();
+    walk_whole(msf, stream, |r| match r {
+        Whole::Expect(count) => out.reserve(count),
+        Whole::InFile(_, b) => out.push(StreamData::Borrowed(b)),
+        Whole::Copied(c) => out.push(c),
+    })?;
+    Ok(out)
+}
+
+/// A type stream's records, whole, each one 4 bytes: where it lies in the
+/// file, or (with [`PackedRecords::COPIED`] set) where it is in `copies`,
+/// for a record that crosses into a block elsewhere. A record's length is
+/// its first two bytes. (A `&[u8]` each would be 16 bytes: for the 100
+/// million records of a large link's type servers, 1.2 GB more to touch.)
+#[derive(Clone, Debug, Default)]
+pub struct PackedRecords {
+    /// Each record's offset: in the file, or in `copies`.
+    pub offsets: Vec<u32>,
+    /// The records that cross blocks, copied.
+    pub copies: Vec<u8>,
+}
+
+impl PackedRecords {
+    /// The bit of an offset that says it is in `copies`.
+    pub const COPIED: u32 = 1 << 31;
+
+    /// How many records.
+    pub fn len(&self) -> usize {
+        self.offsets.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.offsets.is_empty()
+    }
+
+    /// Record `i`, whole, of a PDB whose file is `file`.
+    pub fn get<'a>(&'a self, file: &'a [u8], i: usize) -> Option<&'a [u8]> {
+        let o = *self.offsets.get(i)?;
+        let (from, at) = if o & Self::COPIED != 0 {
+            (&self.copies[..], (o & !Self::COPIED) as usize)
+        } else {
+            (file, o as usize)
+        };
+        let len = usize::from(u16::from_le_bytes([*from.get(at)?, *from.get(at + 1)?])) + 2;
+        from.get(at..at + len)
+    }
+}
+
+/// [`whole_records_in_place`], packed ([`PackedRecords`]). Unsupported for
+/// a file of 2 GB or more (its offsets don't fit).
+pub fn whole_records_packed(msf: &Msf<'_>, stream: u32) -> Result<PackedRecords> {
+    let mut out = PackedRecords::default();
+    let mut large = false;
+    walk_whole(msf, stream, |r| match r {
+        Whole::Expect(count) => out.offsets.reserve(count),
+        Whole::InFile(at, _) => match u32::try_from(at) {
+            Ok(o) if o & PackedRecords::COPIED == 0 => out.offsets.push(o),
+            _ => large = true,
+        },
+        Whole::Copied(c) => match u32::try_from(out.copies.len()) {
+            Ok(o) if o & PackedRecords::COPIED == 0 => {
+                out.offsets.push(o | PackedRecords::COPIED);
+                out.copies.extend_from_slice(&c);
+            }
+            _ => large = true,
+        },
+    })?;
+    if large {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            0,
+            "a PDB of 2 GB or more, packed",
+        ));
+    }
+    Ok(out)
+}
+
+/// A whole record as [`walk_whole`] finds it: in the file (its offset
+/// there, and its bytes), or copied; first, how many there may be.
+enum Whole<'data> {
+    Expect(usize),
+    InFile(u64, &'data [u8]),
+    Copied(StreamData<'data>),
+}
+
+/// Walks the whole records of stream `stream` (see
+/// [`whole_records_in_place`]): `each` is told how many there may be,
+/// then given each one, in order.
+fn walk_whole<'data>(
+    msf: &Msf<'data>,
+    stream: u32,
+    mut each: impl FnMut(Whole<'data>),
+) -> Result<()> {
     if stream == u32::from(SN_NIL) || msf.stream_size(stream).is_none() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let head = msf.read(stream, 0, std::mem::size_of::<TpiHeader>() as u64)?;
     let header: TpiHeader = *read_at::<TpiHeader>(&head, 0)?;
@@ -160,14 +254,16 @@ pub fn whole_records_in_place<'data>(
         .type_index_end
         .get()
         .saturating_sub(header.type_index_begin.get());
-    let mut out = Vec::with_capacity((count as usize).min((end - start) as usize / 4));
+    each(Whole::Expect(
+        (count as usize).min((end - start) as usize / 4),
+    ));
     // The records are sliced from the run of blocks that holds them, read
     // once (when the file is mapped); one that crosses into the next run is
     // read on its own.
     let runs = msf.stream_runs(stream).unwrap_or_default();
     let mut run = 0usize;
-    // The current run: its offset in the stream and its bytes.
-    let mut current: Option<(u64, &'data [u8])> = None;
+    // The current run: its offset in the stream, in the file, and its bytes.
+    let mut current: Option<(u64, u64, &'data [u8])> = None;
     let mut at = start;
     while at + 2 <= end {
         while run < runs.len() && runs[run].0 + runs[run].2 <= at {
@@ -178,15 +274,17 @@ pub fn whole_records_in_place<'data>(
             && let Some(&(s, f, n)) = runs.get(run)
             && let Ok(StreamData::Borrowed(b)) = msf.file_bytes(f, n)
         {
-            current = Some((s, b));
+            current = Some((s, f, b));
         }
-        let within = |n: u64| -> Option<&'data [u8]> {
-            let (s, b) = current?;
+        // (Where `n` bytes from `at` are in the current run: their offset
+        // in the file, and the bytes.)
+        let within = |n: u64| -> Option<(u64, &'data [u8])> {
+            let (s, f, b) = current?;
             let o = usize::try_from(at - s).ok()?;
-            b.get(o..o + usize::try_from(n).ok()?)
+            Some((f + (at - s), b.get(o..o + usize::try_from(n).ok()?)?))
         };
         let len = match within(2) {
-            Some(b) => [b[0], b[1]],
+            Some((_, b)) => [b[0], b[1]],
             None => {
                 let l = msf.read(stream, at, 2)?;
                 if l.len() < 2 {
@@ -199,20 +297,19 @@ pub fn whole_records_in_place<'data>(
         if at + whole > end {
             break;
         }
-        let record = match within(whole) {
-            Some(b) => StreamData::Borrowed(b),
+        match within(whole) {
+            Some((f, b)) => each(Whole::InFile(f, b)),
             None => {
                 let r = msf.read(stream, at, whole)?;
                 if r.len() as u64 != whole {
                     break;
                 }
-                r
+                each(Whole::Copied(r));
             }
-        };
-        out.push(record);
+        }
         at += whole;
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The offsets of up to `count` records of `records` from offset `at`

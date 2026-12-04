@@ -34,12 +34,56 @@ pub enum Source<'a> {
     /// A type server's (a PDB's) TPI and IPI records.
     Pdb {
         /// TPI records.
-        types: Vec<&'a [u8]>,
+        types: Records<'a>,
         /// IPI records.
-        ids: Vec<&'a [u8]>,
+        ids: Records<'a>,
         /// Its `/names` (what its `LF_UDT_MOD_SRC_LINE` records name).
         names: Option<turbonop_pdb::StringTable<'a>>,
     },
+}
+
+/// A PDB's type or id records, whole: slices, or packed (the PDB's file
+/// and where each record is: 4 bytes a record rather than 16).
+pub enum Records<'a> {
+    Slices(Vec<&'a [u8]>),
+    Packed {
+        file: &'a [u8],
+        records: turbonop_pdb::tpi::PackedRecords,
+    },
+}
+
+impl Records<'_> {
+    /// How many records.
+    pub fn len(&self) -> usize {
+        match self {
+            Records::Slices(v) => v.len(),
+            Records::Packed { records, .. } => records.len(),
+        }
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Record `i`, whole.
+    pub fn get(&self, i: usize) -> Option<&[u8]> {
+        match self {
+            Records::Slices(v) => v.get(i).copied(),
+            Records::Packed { file, records } => records.get(file, i),
+        }
+    }
+
+    /// The records, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &[u8]> {
+        (0..self.len()).map_while(|i| self.get(i))
+    }
+}
+
+impl<'a> FromIterator<&'a [u8]> for Records<'a> {
+    fn from_iter<I: IntoIterator<Item = &'a [u8]>>(records: I) -> Self {
+        Records::Slices(records.into_iter().collect())
+    }
 }
 
 /// A source's new indices.
@@ -253,12 +297,12 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
         }
         Source::Pdb { types, ids, .. } => {
             let mut t = HashedTable::with_capacity(types.len());
-            for r in types {
+            for r in types.iter() {
                 let hash = record_hash(r, &mut refs, |ti, _| t.hash_of(ti))?;
                 t.push(hash, 0);
             }
             let mut d = HashedTable::with_capacity(ids.len());
-            for r in ids {
+            for r in ids.iter() {
                 let hash =
                     record_hash(
                         r,
@@ -707,13 +751,9 @@ impl Prepared<'_, '_> {
         let record = |&(s, t, i): &Place| -> &[u8] {
             match &sources[s as usize] {
                 Source::Object(r) => r[i as usize],
-                Source::Pdb { types, ids, .. } => {
-                    if t == 0 {
-                        types[i as usize]
-                    } else {
-                        ids[i as usize]
-                    }
-                }
+                Source::Pdb { types, ids, .. } => if t == 0 { types } else { ids }
+                    .get(i as usize)
+                    .expect("a winner's record"),
             }
         };
         // A source's local index (in its types, or ids if `id`) as a winner:
@@ -854,10 +894,9 @@ impl Prepared<'_, '_> {
                         .checked_sub(0x1000)
                         .and_then(|i| recs.get(i as usize))
                         .copied(),
-                    Source::Pdb { ids, .. } => src
-                        .checked_sub(0x1000)
-                        .and_then(|i| ids.get(i as usize))
-                        .copied(),
+                    Source::Pdb { ids, .. } => {
+                        src.checked_sub(0x1000).and_then(|i| ids.get(i as usize))
+                    }
                 };
                 match string {
                     Some(x) if x.len() > 8 && u16::from_le_bytes([x[2], x[3]]) == 0x1605 => {

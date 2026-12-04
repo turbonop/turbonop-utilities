@@ -249,8 +249,25 @@ static SERVERS: std::sync::LazyLock<std::sync::Mutex<KeptServers>> =
 fn server_source(path: &Path, data: &'static [u8]) -> Result<Source<'static>, String> {
     let pdb = turbonop_pdb::Pdb::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
     let pdb: &'static turbonop_pdb::Pdb<'static> = Box::leak(Box::new(pdb));
-    let types = in_place(pdb.whole_type_records().map_err(|e| e.to_string())?);
-    let ids = in_place(pdb.whole_id_records().map_err(|e| e.to_string())?);
+    // (Packed, 4 bytes a record; a PDB too large to pack, as slices.)
+    let (types, ids) = match (pdb.packed_type_records(), pdb.packed_id_records()) {
+        (Ok(types), Ok(ids)) => (
+            merge::Records::Packed {
+                file: data,
+                records: types,
+            },
+            merge::Records::Packed {
+                file: data,
+                records: ids,
+            },
+        ),
+        _ => (
+            merge::Records::Slices(in_place(
+                pdb.whole_type_records().map_err(|e| e.to_string())?,
+            )),
+            merge::Records::Slices(in_place(pdb.whole_id_records().map_err(|e| e.to_string())?)),
+        ),
+    };
     Ok(Source::Pdb {
         types,
         ids,

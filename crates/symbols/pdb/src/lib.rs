@@ -194,6 +194,17 @@ impl<'data> Pdb<'data> {
         tpi::whole_records_in_place(&self.msf, stream::IPI)
     }
 
+    /// The type stream's (TPI's) records, packed (see
+    /// [`tpi::PackedRecords`]).
+    pub fn packed_type_records(&self) -> Result<tpi::PackedRecords> {
+        tpi::whole_records_packed(&self.msf, stream::TPI)
+    }
+
+    /// The id stream's (IPI's) records, packed.
+    pub fn packed_id_records(&self) -> Result<tpi::PackedRecords> {
+        tpi::whole_records_packed(&self.msf, stream::IPI)
+    }
+
     /// The type stream (TPI), read a record at a time (see
     /// [`LazyTypeStream`]).
     pub fn lazy_types(&self) -> Result<LazyTypeStream<'_, 'data>> {

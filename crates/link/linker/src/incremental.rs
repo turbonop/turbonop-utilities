@@ -450,6 +450,15 @@ pub fn object_contents(
         let contents = stable_id(&[&sections.to_le_bytes(), &kept]);
         Some(((name, contents), now.map(|s| (name, s, sections))))
     });
+    if r.config.time_detail {
+        let objects = both.iter().flatten().count();
+        let stamped = both.iter().flatten().filter(|x| x.1.is_some()).count();
+        let trusted = libraries.iter().flatten().count();
+        crate::tell(&format!(
+            "turbonop-link:   incremental, contents: {objects} objects, {stamped} stamped; {trusted} of {} libraries stamped",
+            libraries.len()
+        ));
+    }
     let mut contents: Vec<(Id, Id)> = Vec::new();
     let mut stamps: Vec<ObjectStamp> = Vec::new();
     for (c, s) in both.into_iter().flatten() {

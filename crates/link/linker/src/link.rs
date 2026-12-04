@@ -232,7 +232,19 @@ pub fn link(mut config: Config) -> Outcome {
     // The PDB's types begun at once, while the image is laid out (they
     // need only the inputs); then the image and the PDB, at once.
     let (layout, (bytes, problems), pdb) = std::thread::scope(|scope| {
-        let types = debug.then(|| scope.spawn(|| crate::pdb::types(&resolved)));
+        let types = debug.then(|| {
+            scope.spawn(|| {
+                crate::pdb::types(
+                    &resolved,
+                    resolved
+                        .config
+                        .turbonop
+                        .incremental
+                        .then_some(pdb_path.as_path())
+                        .filter(|p| p.is_file()),
+                )
+            })
+        });
         let mut layout = layout::layout(&resolved, &roots, export_table, resources, &order);
         if debug {
             layout.set_codeview_name(crate::pdb::image_pdb_name(&resolved, &pdb_path));

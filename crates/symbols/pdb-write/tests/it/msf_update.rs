@@ -155,8 +155,8 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
     let layout = update.layout();
     assert_eq!(&layout.blocks[..streams.len()], &new_blocks[..]);
 
-    // Kept blocks are the old ones; written ones are new, past the old
-    // file's end.
+    // Kept blocks are the old ones; written ones are new: the old file's
+    // free blocks, or past its end.
     let old_end = old_num_blocks.max(u32::try_from(old.len().div_ceil(bs as usize)).unwrap());
     for (s, stream) in streams.iter().enumerate() {
         let mine = &new_blocks[s];
@@ -174,11 +174,24 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
                     if kept {
                         assert_eq!(b, theirs[i], "stream {s}, block {i}");
                     } else {
-                        assert!(b >= old_end, "stream {s}, block {i}: {b}");
+                        assert!(!old_used.contains(&b), "stream {s}, block {i}: {b}");
                     }
                 }
             }
-            NewStream::Fresh(_) => assert!(mine.iter().all(|&b| b >= old_end), "stream {s}"),
+            NewStream::Fresh(_) => {
+                assert!(mine.iter().all(|&b| !old_used.contains(&b)), "stream {s}");
+            }
+        }
+    }
+    // The file grows only once the old file's free blocks are used up.
+    let new_all = used_blocks(&new, 0);
+    if num_blocks > old_end {
+        for b in 1..old_end {
+            let fpm = b % bs == 1 || b % bs == 2;
+            assert!(
+                fpm || old_used.contains(&b) || new_all.contains(&b) || b == u32_at(&new, 52),
+                "block {b} free in the old file, unused, and the file grew"
+            );
         }
     }
 
@@ -530,4 +543,49 @@ fn a_pdb_updated_with_appended_types_is_as_written_whole() {
     let types: Vec<&[u8]> = pdb.types().unwrap().whole_records().collect();
     assert_eq!(types.len(), all.len());
     assert!(types.iter().zip(&all).all(|(a, b)| a == b));
+}
+
+/// Updates one after another that each rewrite the same streams (as an
+/// incremental link's do its globals, publics and DBI) reuse the blocks
+/// the one before freed: the file stops growing.
+#[test]
+fn updates_reuse_the_blocks_freed_before() {
+    let bs = 4096usize;
+    let kept = bytes(40 * bs, 1);
+    let mut file = file_of(&[vec![], kept.clone(), bytes(10 * bs + 7, 2)], 4096);
+    let mut lens = Vec::new();
+    for round in 0..8u32 {
+        let fresh = bytes(10 * bs + 7, 10 + round);
+        let types = bytes(300, 20 + round);
+        let streams = [
+            NewStream::Fresh(vec![]),
+            NewStream::Keep(1),
+            NewStream::Fresh(vec![&fresh]),
+            NewStream::Fresh(vec![&types]),
+        ];
+        // (After the first round, stream 3 is the last's: appended to.)
+        let appended;
+        let streams: &[NewStream<'_>] = if round == 0 {
+            &streams
+        } else {
+            appended = [
+                NewStream::Fresh(vec![]),
+                NewStream::Keep(1),
+                NewStream::Fresh(vec![&fresh]),
+                NewStream::Append {
+                    old: 3,
+                    head: &[],
+                    tail: vec![&types],
+                },
+            ];
+            &appended
+        };
+        file = update(&file, streams).0;
+        lens.push(file.len());
+    }
+    // Each round frees what the round before wrote of stream 2 (11
+    // blocks), its directory and map; the file grows only by the
+    // appended stream's bytes (a block every 13 or so rounds).
+    let grown = lens[7] - lens[2];
+    assert!(grown <= 2 * bs, "the file grew {grown} bytes: {lens:?}");
 }

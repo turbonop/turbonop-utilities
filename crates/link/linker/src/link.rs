@@ -374,6 +374,7 @@ pub fn link(mut config: Config) -> Outcome {
                         )
                     }
                 };
+                lap("PDB written: the file", &mut out);
                 if let Err(e) = result {
                     out.diagnostics.push(LinkError {
                         code: 1201,
@@ -404,7 +405,7 @@ pub fn link(mut config: Config) -> Outcome {
                         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
                     }
                 }
-                lap("PDB written", &mut out);
+                lap("PDB written: hashes and globals kept", &mut out);
             }
             Err(m) => out.diagnostics.push(LinkError {
                 code: 1201,

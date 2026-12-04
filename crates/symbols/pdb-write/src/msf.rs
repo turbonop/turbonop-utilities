@@ -429,15 +429,20 @@ enum NewBlock {
     DirectoryMap,
 }
 
-/// Hands out new blocks in order from a first one, skipping the free block
-/// maps' blocks (as [`Plan::new`] does).
+/// Hands out blocks: first those of the old file it may reuse (in order),
+/// then new ones in order from a first one, skipping the free block maps'
+/// blocks (as [`Plan::new`] does).
 struct Allocator {
+    reuse: std::vec::IntoIter<u32>,
     next: u32,
     block_size: u32,
 }
 
 impl Allocator {
     fn one(&mut self) -> u32 {
+        if let Some(b) = self.reuse.next() {
+            return b;
+        }
         while is_fpm(self.next, self.block_size) {
             self.next += 1;
         }
@@ -461,12 +466,13 @@ impl Allocator {
 /// the old file's end; the free block map the old superblock doesn't name
 /// is the new file's, written whole; the new superblock names it. Until
 /// the superblock is written, the file is the old one (its new blocks
-/// past its end, unused), so an update cut short leaves the old file
-/// whole.
+/// past its end, or in its free blocks, unused), so an update cut short
+/// leaves the old file whole.
 ///
-/// (The old file's free blocks are never reused: the file only grows. To
-/// reuse them, taking them from the old free block map, less the old
-/// directory's blocks, is a later improvement, a garbage collection.)
+/// Blocks within the old file that it doesn't use (no stream's, nor its
+/// directory's or block map's: those of streams an update before dropped
+/// or rewrote) are new blocks first, in order; the file grows only for
+/// what doesn't fit in them.
 pub struct Update<'a> {
     old: &'a [u8],
     block_size: u32,
@@ -479,6 +485,8 @@ pub struct Update<'a> {
     free_map: u32,
     /// Each new block's, from `old_end`.
     new_blocks: Vec<NewBlock>,
+    /// The old file's free blocks used, each with what it holds, in order.
+    reused: Vec<(u32, NewBlock)>,
     /// The old streams' blocks (empty where nil).
     old_blocks: Vec<Vec<u32>>,
     /// Each new stream's bytes, as segments, and where each starts.
@@ -549,8 +557,22 @@ impl<'a> Update<'a> {
             return Err(UpdateError::FreeBlockMapInUse(old_map_block));
         }
 
+        // (The blocks within the old file it doesn't use: the superblock,
+        // the free block maps', its streams', its directory's and block
+        // map's are used. A stream's blocks past its bytes are used too:
+        // the old file names them.)
+        let mut used = vec![false; old_end as usize];
+        used[0] = true;
+        used[old_map_block as usize] = true;
+        for &b in old_blocks.iter().flatten().chain(&dir_blocks) {
+            used[b as usize] = true;
+        }
+        let reuse: Vec<u32> = (0..old_end)
+            .filter(|&b| !used[b as usize] && !is_fpm(b, bs))
+            .collect();
         let too_large = |why: &str| UpdateError::TooLarge(TooLarge(why.into()));
         let mut alloc = Allocator {
+            reuse: reuse.into_iter(),
             next: old_end,
             block_size: bs,
         };
@@ -682,14 +704,22 @@ impl<'a> Update<'a> {
                 }
             })
             .collect();
-        let slot = |b: u32| (b - old_end) as usize;
+        let mut reused: Vec<(u32, NewBlock)> = Vec::new();
+        let mut put = |b: u32, what: NewBlock| {
+            if b < old_end {
+                reused.push((b, what));
+            } else {
+                new_blocks[(b - old_end) as usize] = what;
+            }
+        };
         for &(b, s, at) in &written {
-            new_blocks[slot(b)] = NewBlock::Stream(s, at);
+            put(b, NewBlock::Stream(s, at));
         }
         for (i, &b) in new_dir_blocks.iter().enumerate() {
-            new_blocks[slot(b)] = NewBlock::Directory(i * bs as usize);
+            put(b, NewBlock::Directory(i * bs as usize));
         }
-        new_blocks[slot(map_block)] = NewBlock::DirectoryMap;
+        put(map_block, NewBlock::DirectoryMap);
+        reused.sort_unstable_by_key(|&(b, _)| b);
 
         // The new free block map: every block free but the superblock, the
         // free block maps' blocks, and the new file's streams', directory's
@@ -739,6 +769,7 @@ impl<'a> Update<'a> {
             num_blocks,
             free_map,
             new_blocks,
+            reused,
             old_blocks,
             segments,
             starts,
@@ -805,6 +836,27 @@ impl<'a> Update<'a> {
             });
             k += self.block_size;
         }
+        // The old file's free blocks reused: a write per run of them in a
+        // row (filled on every core).
+        let mut runs: Vec<&[(u32, NewBlock)]> = Vec::new();
+        let mut from = 0;
+        for i in 1..=self.reused.len() {
+            if i == self.reused.len() || self.reused[i].0 != self.reused[i - 1].0 + 1 {
+                runs.push(&self.reused[from..i]);
+                from = i;
+            }
+        }
+        let filled: Vec<Write> = turbonop_par::map_balanced(&runs, 1, |run| {
+            let mut bytes = vec![0u8; run.len() * bs];
+            for ((_, what), block) in run.iter().zip(bytes.chunks_mut(bs)) {
+                self.fill_block(what, block);
+            }
+            Write {
+                offset: u64::from(run[0].0) * bs as u64,
+                bytes,
+            }
+        });
+        writes.extend(filled);
         if self.num_blocks > self.old_end {
             let mut bytes = vec![0u8; (self.num_blocks - self.old_end) as usize * bs];
             let part = 256 * bs;
@@ -844,7 +896,12 @@ impl<'a> Update<'a> {
 
     /// Writes new block `i` (counted from the old file's end) into `dst`.
     fn fill_new_block(&self, i: usize, dst: &mut [u8]) {
-        let n = match self.new_blocks[i] {
+        self.fill_block(&self.new_blocks[i], dst);
+    }
+
+    /// Writes a block that holds `what` into `dst`.
+    fn fill_block(&self, what: &NewBlock, dst: &mut [u8]) {
+        let n = match *what {
             NewBlock::FreeMap(first) => {
                 self.fill_free_map(first, dst);
                 dst.len()

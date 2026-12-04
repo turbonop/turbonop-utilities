@@ -264,8 +264,15 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     let stream = |i: u32| -> Result<Vec<u8>, String> {
         msf.stream(i).map(|d| d.to_vec()).map_err(|e| e.to_string())
     };
-    let tpi_old = stream(2)?;
-    let ipi_old = stream(4)?;
+    // (Of the type streams, only their headers: the records stay where
+    // they are.)
+    let head = |i: u32| -> Result<Vec<u8>, String> {
+        msf.read(i, 0, 56)
+            .map(|d| d.to_vec())
+            .map_err(|e| e.to_string())
+    };
+    let tpi_old = head(2)?;
+    let ipi_old = head(4)?;
     let hash_of = |head: &[u8]| -> Result<Vec<u8>, String> {
         let h = head.get(20..22).ok_or("a TPI header too short")?;
         stream(u32::from(u16::from_le_bytes([h[0], h[1]])))

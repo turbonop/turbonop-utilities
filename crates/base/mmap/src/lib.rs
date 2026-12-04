@@ -390,28 +390,48 @@ impl Output {
     /// can fail on a full disk with no way to report it but a crash: the
     /// file is removed again and an error returned.
     pub fn create_new(path: &Path, len: u64) -> io::Result<Self> {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-        const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
-        const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x800;
+        use std::os::windows::fs::OpenOptionsExt;
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
             .share_mode(0)
             .open(path)?;
-        let checked = file.metadata().and_then(|m| {
-            if m.file_attributes() & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED) != 0 {
-                return Err(io::Error::other("a compressed or sparse file"));
-            }
-            // (NTFS allocates the clusters here: a full disk is this
-            // error, not a failed write to a view.)
-            file.set_len(len)
-        });
-        if let Err(e) = checked {
-            drop(file);
+        Self::sized(file, len).inspect_err(|_| {
             let _ = std::fs::remove_file(path);
-            return Err(e);
+        })
+    }
+
+    /// Opens the file at `path`, which must exist, to be written whole
+    /// again, `len` bytes long: in place, so that its pages in the file
+    /// cache are written over rather than new ones taken (taking millions
+    /// of pages from the standby list contends on its lock). Fails if any
+    /// other handle has it open (a running image, a debugger's PDB), or if
+    /// it is compressed or sparse (see [`Output::create_new`]); the file
+    /// is then as it was, unless its length couldn't be set.
+    pub fn open_existing(path: &Path, len: u64) -> io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(path)?;
+        Self::sized(file, len)
+    }
+
+    /// `file` as an output of `len` bytes, unless it is compressed or
+    /// sparse.
+    fn sized(file: File, len: u64) -> io::Result<Self> {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+        const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x800;
+        let m = file.metadata()?;
+        if m.file_attributes() & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED) != 0 {
+            return Err(io::Error::other("a compressed or sparse file"));
         }
+        // (NTFS allocates the clusters here: a full disk is this error,
+        // not a failed write to a view.)
+        file.set_len(len)?;
         Ok(Self { file, len })
     }
 

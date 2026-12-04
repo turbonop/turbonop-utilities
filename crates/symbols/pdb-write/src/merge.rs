@@ -34,12 +34,56 @@ pub enum Source<'a> {
     /// A type server's (a PDB's) TPI and IPI records.
     Pdb {
         /// TPI records.
-        types: Vec<&'a [u8]>,
+        types: Records<'a>,
         /// IPI records.
-        ids: Vec<&'a [u8]>,
+        ids: Records<'a>,
         /// Its `/names` (what its `LF_UDT_MOD_SRC_LINE` records name).
         names: Option<turbonop_pdb::StringTable<'a>>,
     },
+}
+
+/// A PDB's type or id records, whole: slices, or packed (the PDB's file
+/// and where each record is: 4 bytes a record rather than 16).
+pub enum Records<'a> {
+    Slices(Vec<&'a [u8]>),
+    Packed {
+        file: &'a [u8],
+        records: turbonop_pdb::tpi::PackedRecords,
+    },
+}
+
+impl Records<'_> {
+    /// How many records.
+    pub fn len(&self) -> usize {
+        match self {
+            Records::Slices(v) => v.len(),
+            Records::Packed { records, .. } => records.len(),
+        }
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Record `i`, whole.
+    pub fn get(&self, i: usize) -> Option<&[u8]> {
+        match self {
+            Records::Slices(v) => v.get(i).copied(),
+            Records::Packed { file, records } => records.get(file, i),
+        }
+    }
+
+    /// The records, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &[u8]> {
+        (0..self.len()).map_while(|i| self.get(i))
+    }
+}
+
+impl<'a> FromIterator<&'a [u8]> for Records<'a> {
+    fn from_iter<I: IntoIterator<Item = &'a [u8]>>(records: I) -> Self {
+        Records::Slices(records.into_iter().collect())
+    }
 }
 
 /// A source's new indices.
@@ -253,12 +297,12 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
         }
         Source::Pdb { types, ids, .. } => {
             let mut t = HashedTable::with_capacity(types.len());
-            for r in types {
+            for r in types.iter() {
                 let hash = record_hash(r, &mut refs, |ti, _| t.hash_of(ti))?;
                 t.push(hash, 0);
             }
             let mut d = HashedTable::with_capacity(ids.len());
-            for r in ids {
+            for r in ids.iter() {
                 let hash =
                     record_hash(
                         r,
@@ -598,19 +642,32 @@ fn number(
         }
         (types, ids)
     });
-    let mut ty: Vec<(Place, u32, u32)> = Vec::new();
-    let mut id: Vec<(Place, u32, u32)> = Vec::new();
-    for (t, i) in per_source {
-        ty.extend(t);
-        id.extend(i);
+    // Each source's winners are numbered on from the sources' before it:
+    // each source numbers its own, at once.
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let new_index: Vec<Vec<AtomicU32>> = turbonop_par::map_range(SHARDS, 1, |k| {
+        (0..shards[k].winners.len())
+            .map(|_| AtomicU32::new(0))
+            .collect()
+    });
+    let mut firsts: Vec<(u32, u32)> = Vec::with_capacity(per_source.len());
+    let (mut types_before, mut ids_before) = (0u32, 0u32);
+    for (t, i) in &per_source {
+        firsts.push((types_before, ids_before));
+        types_before += crate::n32(t.len());
+        ids_before += crate::n32(i.len());
     }
-    let mut new_index: Vec<Vec<u32>> = shards.iter().map(|sh| vec![0; sh.winners.len()]).collect();
-    for list in [&ty, &id] {
-        for (n, &(_, k, slot)) in list.iter().enumerate() {
-            new_index[k as usize][slot as usize] =
-                0x1000 + u32::try_from(n).expect("fewer than 4 billion");
+    turbonop_par::map_balanced(&order, 1, |&s| {
+        let (t, i) = &per_source[s];
+        for (list, first) in [(t, firsts[s].0), (i, firsts[s].1)] {
+            for (n, &(_, k, slot)) in list.iter().enumerate() {
+                new_index[k as usize][slot as usize]
+                    .store(0x1000 + first + crate::n32(n), Ordering::Relaxed);
+            }
         }
-    }
+    });
+    let (ty, id): (Vec<Vec<Winner>>, Vec<Vec<Winner>>) = per_source.into_iter().unzip();
+    let (ty, id) = turbonop_par::join(|| ty.concat(), || id.concat());
     lap("order");
     // 5. Each source's map, in parallel: each record's new index, from the
     // slot its shard found for it.
@@ -628,7 +685,7 @@ fn number(
                 let slots = &sh.slots[sh.starts[s]..];
                 for (&e, &slot) in binned[s][k].entries.iter().zip(slots) {
                     let (t, i) = bin_entry(e);
-                    let v = new_index[k][slot as usize];
+                    let v = new_index[k][slot as usize].load(Ordering::Relaxed);
                     if t == 0 {
                         types[i as usize] = v;
                     } else {
@@ -694,13 +751,9 @@ impl Prepared<'_, '_> {
         let record = |&(s, t, i): &Place| -> &[u8] {
             match &sources[s as usize] {
                 Source::Object(r) => r[i as usize],
-                Source::Pdb { types, ids, .. } => {
-                    if t == 0 {
-                        types[i as usize]
-                    } else {
-                        ids[i as usize]
-                    }
-                }
+                Source::Pdb { types, ids, .. } => if t == 0 { types } else { ids }
+                    .get(i as usize)
+                    .expect("a winner's record"),
             }
         };
         // A source's local index (in its types, or ids if `id`) as a winner:
@@ -718,25 +771,30 @@ impl Prepared<'_, '_> {
             };
             (g >= 0x1000).then(|| (class, g - 0x1000))
         };
-        let found = roots(&maps);
-        // Each forward reference's definitions (by tag key, in order): the
-        // keys worked out in parallel.
-        let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {
-            Some((false, class, key)) => Some((class, key)),
-            _ => None,
-        });
         use std::sync::atomic::{AtomicBool, Ordering};
-        // (Each key's definitions with whether they have been reached yet: a
-        // key's list is walked once, however many forward references name it.)
-        let mut defs: Definitions<'_> = turbonop_hash::Map::default();
-        for (g, k) in keys.into_iter().enumerate() {
-            if let Some(k) = k {
-                defs.entry(k)
-                    .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
-                    .1
-                    .push(crate::n32(g));
-            }
-        }
+        // Each forward reference's definitions (by tag key, in order), found
+        // while the roots are (the keys worked out in parallel). (Each key's
+        // definitions with whether they have been reached yet: a key's list
+        // is walked once, however many forward references name it.)
+        let (defs, found) = turbonop_par::join(
+            || {
+                let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {
+                    Some((false, class, key)) => Some((class, key)),
+                    _ => None,
+                });
+                let mut defs: Definitions<'_> = turbonop_hash::Map::default();
+                for (g, k) in keys.into_iter().enumerate() {
+                    if let Some(k) = k {
+                        defs.entry(k)
+                            .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
+                            .1
+                            .push(crate::n32(g));
+                    }
+                }
+                defs
+            },
+            || roots(&maps),
+        );
         lap("reach: definitions");
         // Everything the roots reach, by whichever thread is free (the result
         // is the same in any order).
@@ -836,10 +894,9 @@ impl Prepared<'_, '_> {
                         .checked_sub(0x1000)
                         .and_then(|i| recs.get(i as usize))
                         .copied(),
-                    Source::Pdb { ids, .. } => src
-                        .checked_sub(0x1000)
-                        .and_then(|i| ids.get(i as usize))
-                        .copied(),
+                    Source::Pdb { ids, .. } => {
+                        src.checked_sub(0x1000).and_then(|i| ids.get(i as usize))
+                    }
                 };
                 match string {
                     Some(x) if x.len() > 8 && u16::from_le_bytes([x[2], x[3]]) == 0x1605 => {

@@ -323,6 +323,7 @@ pub fn link(mut config: Config) -> Outcome {
                 warnings,
                 hashes: record_hashes,
                 module_globals,
+                last,
             }) => {
                 for w in warnings {
                     out.diagnostics.push(LinkError {
@@ -341,7 +342,7 @@ pub fn link(mut config: Config) -> Outcome {
                     .find(|c| c.kind == crate::layout::ChunkKind::CodeView)
                     .and_then(|c| layout.file_offset_of(c.rva + 4))
                     .map(|at| at as usize);
-                let (result, guid) = match &mut written {
+                let (result, guid, age) = match &mut written {
                     crate::pdb::PdbOut::Whole(written) => {
                         if resolved.config.repro
                             && let Some(at) = guid_at
@@ -359,7 +360,7 @@ pub fn link(mut config: Config) -> Outcome {
                         {
                             bytes[at..at + 16].copy_from_slice(&written.guid);
                         }
-                        (result, written.guid)
+                        (result, written.guid, written.age)
                     }
                     // (The last PDB updated in place: its GUID kept, its
                     // age the next.)
@@ -371,6 +372,7 @@ pub fn link(mut config: Config) -> Outcome {
                         (
                             crate::output::write_updates(&pdb_path, u.len, &u.writes),
                             u.guid,
+                            u.age,
                         )
                     }
                 };
@@ -389,16 +391,19 @@ pub fn link(mut config: Config) -> Outcome {
                 // (Its records' hashes, and its modules' globals, for the
                 // next incremental link.)
                 if resolved.config.turbonop.incremental {
+                    let key = crate::incremental::PdbKey { guid, age };
                     let saved = crate::incremental::save_hashes(
                         &pdb_path.with_extension("hashes"),
-                        guid,
+                        key,
                         &record_hashes,
+                        last,
                     )
                     .and_then(|()| {
                         crate::incremental::save_globals(
                             &pdb_path.with_extension("globals"),
-                            guid,
+                            key,
                             &module_globals,
+                            last.map(|(k, _)| k),
                         )
                     });
                     if let Err(e) = saved {

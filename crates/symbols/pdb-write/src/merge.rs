@@ -356,14 +356,53 @@ pub fn merge(
 /// linker can do it while it lays out the image; [`Prepared::finish`] then
 /// takes what the image refers to.
 pub struct Prepared<'s, 'a> {
-    sources: &'s [Source<'a>],
+    sources: Held<'s, 'a>,
     ty: Vec<Winner>,
     id: Vec<Winner>,
     maps: Vec<IndexMap>,
 }
 
-/// The merge's first part ([`Prepared`]).
+/// The sources a [`Prepared`] merge has: lent it, or its own.
+enum Held<'s, 'a> {
+    Lent(&'s [Source<'a>]),
+    Own(Vec<Source<'a>>),
+}
+
+impl<'a> Held<'_, 'a> {
+    fn get(&self) -> &[Source<'a>] {
+        match self {
+            Held::Lent(s) => s,
+            Held::Own(v) => v,
+        }
+    }
+}
+
+/// The merge's first part ([`Prepared`]), of sources it is lent.
 pub fn prepare<'s, 'a>(sources: &'s [Source<'a>]) -> Prepared<'s, 'a> {
+    let (ty, id, maps) = number(sources);
+    Prepared {
+        sources: Held::Lent(sources),
+        ty,
+        id,
+        maps,
+    }
+}
+
+/// The merge's first part ([`Prepared`]), of sources it keeps (and frees
+/// with it).
+pub fn prepare_owned(sources: Vec<Source<'_>>) -> Prepared<'static, '_> {
+    let (ty, id, maps) = number(&sources);
+    Prepared {
+        sources: Held::Own(sources),
+        ty,
+        id,
+        maps,
+    }
+}
+
+/// The sources' records numbered: the winners (types and ids) in order,
+/// and each source's map.
+fn number(sources: &[Source<'_>]) -> (Vec<Winner>, Vec<Winner>, Vec<IndexMap>) {
     let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -509,12 +548,7 @@ pub fn prepare<'s, 'a>(sources: &'s [Source<'a>]) -> Prepared<'s, 'a> {
     drop(binned);
     drop(shards);
     lap("maps");
-    Prepared {
-        sources,
-        ty,
-        id,
-        maps,
-    }
+    (ty, id, maps)
 }
 
 impl Prepared<'_, '_> {
@@ -524,15 +558,21 @@ impl Prepared<'_, '_> {
         &self.maps
     }
 
+    /// The sources.
+    pub fn sources(&self) -> &[Source<'_>] {
+        self.sources.get()
+    }
+
     /// The rest of the merge: `roots` gives what the image refers to (see
     /// [`merge`]).
     pub fn finish(self, roots: impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>) -> Merged {
         let Prepared {
-            sources,
+            sources: held,
             ty,
             id,
             maps,
         } = self;
+        let sources = held.get();
         let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
         let mut last = std::time::Instant::now();
         let mut lap = |what: &str| {

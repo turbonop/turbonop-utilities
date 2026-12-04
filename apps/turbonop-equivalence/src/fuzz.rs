@@ -92,16 +92,25 @@ impl Plan {
 /// why it would link in full, if it would.
 type RelinkPlan = ([u64; 5], Vec<String>);
 
+/// What an incremental link says: why it linked in full (if it says),
+/// its relink plan, and its objects' types against the last link's (the
+/// same, changed, new).
+type LinkSays = (Option<String>, Option<RelinkPlan>, Option<[u64; 3]>);
+
 /// One step's outcome.
 struct Step {
     edit: Edit,
     compiled: usize,
     incremental: f64,
     full: f64,
+
     /// Why the incremental linker linked in full, if it says.
     fell_back: Option<String>,
     /// See [`RelinkPlan`].
     plan: Option<RelinkPlan>,
+    /// What turbonop-link says of the objects' types against the last
+    /// link's: the same, changed, new.
+    types: Option<[u64; 3]>,
 }
 
 /// A plan's run: its steps, and its first failing step's (its number, the
@@ -219,6 +228,23 @@ fn summarize(outcomes: &[Outcome]) -> bool {
         for (w, n) in &why {
             println!("  {n}: {w}");
         }
+    }
+    let types: Vec<&[u64; 3]> = steps.iter().filter_map(|s| s.types.as_ref()).collect();
+    if !types.is_empty() {
+        let mut t = [0u64; 3];
+        for x in &types {
+            for (a, b) in t.iter_mut().zip(x.iter()) {
+                *a += b;
+            }
+        }
+        let all_same = types.iter().filter(|x| x[1] == 0 && x[2] == 0).count();
+        println!(
+            "objects' types, over {} relinks: {} the same, {} changed, {} new; in {all_same} relinks, every object's the same",
+            types.len(),
+            t[0],
+            t[1],
+            t[2]
+        );
     }
     for o in &failures {
         println!("seed {}: {}", o.seed, o.failure.as_deref().unwrap_or(""));
@@ -346,7 +372,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         let compiled = write_and_compile(&project, &src, &obj)?;
         let objects = objects(&obj)?;
         let started = Instant::now();
-        let (fell_back, plan) = link(
+        let (fell_back, plan, types) = link(
             &s.incremental_linker,
             &s.incremental_options,
             &objects,
@@ -371,6 +397,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
             incremental,
             full: full_time,
             fell_back: if step == 0 { None } else { fell_back },
+            types: plan.as_ref().and(types),
             plan,
         });
         if !v.equivalent {
@@ -472,7 +499,7 @@ fn link(
     objects: &[PathBuf],
     dir: &Path,
     incremental: bool,
-) -> Result<(Option<String>, Option<RelinkPlan>), String> {
+) -> Result<LinkSays, String> {
     let mut c = Command::new(linker);
     c.args(["/nologo", "/DEBUG", "/SUBSYSTEM:CONSOLE"])
         .arg(if incremental {
@@ -496,7 +523,11 @@ fn link(
     if !o.status.success() {
         return Err(format!("{} failed: {text}", linker.display()));
     }
-    Ok((fell_back(&text, dir), relink_plan(&text)))
+    Ok((
+        fell_back(&text, dir),
+        relink_plan(&text),
+        relink_types(&text),
+    ))
 }
 
 /// turbonop-link's `incremental:` line: its counts, and why a relink would
@@ -526,6 +557,19 @@ fn relink_plan(text: &str) -> Option<RelinkPlan> {
             .collect()
     });
     Some((n, reasons))
+}
+
+/// turbonop-link's `incremental types:` line: objects whose types are the
+/// same, changed, new.
+fn relink_types(text: &str) -> Option<[u64; 3]> {
+    let line = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("turbonop-link: incremental types: "))?;
+    let mut n = [0u64; 3];
+    for (slot, part) in n.iter_mut().zip(line.split(", ")) {
+        *slot = part.split(' ').next()?.parse().ok()?;
+    }
+    Some(n)
 }
 
 /// Why the incremental linker linked in full, if it says.

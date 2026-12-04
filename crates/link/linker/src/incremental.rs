@@ -19,7 +19,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK002";
+const MAGIC: &[u8; 8] = b"TNILK003";
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +107,9 @@ pub struct State {
     /// is room for.
     pub stubs: Map<Vec<u8>, u32>,
     pub stub_room: u32,
+    /// Each object's types (its `.debug$T`'s contents), by the object's
+    /// name: a hash, sorted by name's (what an in-place PDB could keep).
+    pub types: Vec<(Id, Id)>,
 }
 
 /// A contribution's identity (see the module's description): a stable
@@ -283,7 +286,45 @@ pub fn state(r: &Resolved, l: &Layout, ids: &[Id]) -> State {
         places,
         stubs,
         stub_room,
+        types: object_types(r),
     }
+}
+
+/// Each object's types' hash (its `.debug$T`'s contents: see
+/// [`State::types`]), by its name's, sorted.
+fn object_types(r: &Resolved) -> Vec<(Id, Id)> {
+    let mut v: Vec<(Id, Id)> = turbonop_par::map(&r.files, 16, |file| {
+        let FileKind::Object { object, .. } = &file.kind else {
+            return None;
+        };
+        let types: Vec<&[u8]> = object
+            .sections
+            .iter()
+            .filter(|s| s.name == b".debug$T")
+            .map(|s| s.data)
+            .collect();
+        Some((stable_id(&[file.name.as_bytes()]), stable_id(&types)))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    v.sort_unstable();
+    v
+}
+
+/// How this link's objects' types compare with the last link's: the same,
+/// changed, new (see [`State::types`]).
+pub fn types_compared(r: &Resolved, last: &State) -> (u32, u32, u32) {
+    let now = object_types(r);
+    let (mut same, mut changed, mut new) = (0, 0, 0);
+    for (name, types) in &now {
+        match last.types.binary_search_by_key(name, |t| t.0) {
+            Ok(i) if last.types[i].1 == *types => same += 1,
+            Ok(_) => changed += 1,
+            Err(_) => new += 1,
+        }
+    }
+    (same, changed, new)
 }
 
 /// What a relink pinned to the last link's state would do.
@@ -507,8 +548,10 @@ pub fn prepare(r: &Resolved, l: &mut Layout, ilk: &Path) -> (Vec<Id>, Option<Str
     } else {
         false
     };
+    let (types_same, types_changed, types_new) = types_compared(r, &last);
     let message = format!(
-        "turbonop-link: incremental: {} the same, {} in their room, {} overflowed, {} added, {} removed{}",
+        "turbonop-link: incremental: {} the same, {} in their room, {} overflowed, {} added, {} removed{}
+turbonop-link: incremental types: {types_same} objects the same, {types_changed} changed, {types_new} new",
         p.same,
         p.in_room,
         p.overflowed,
@@ -563,6 +606,11 @@ pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
         bytes(&mut out, name);
         u32s(&mut out, &[*n]);
     }
+    u32s(&mut out, &[crate::n32(s.types.len())]);
+    for (name, types) in &s.types {
+        out.extend_from_slice(&name.to_le_bytes());
+        out.extend_from_slice(&types.to_le_bytes());
+    }
     std::fs::write(path, out)
 }
 
@@ -606,6 +654,9 @@ pub fn load(path: &Path) -> Option<State> {
     for _ in 0..n {
         let name = r.bytes()?.to_vec();
         s.stubs.insert(name, r.u32()?);
+    }
+    for _ in 0..r.u32()? {
+        s.types.push((r.u128()?, r.u128()?));
     }
     r.data.is_empty().then_some(s)
 }

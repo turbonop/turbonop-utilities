@@ -1,7 +1,7 @@
 turbonop-lib (from the Hexcavator repository) is licensed under the Apache
 License 2.0, below. Parts of it are derived from others' work and carry
-those works' licenses too, and the turbonop-lib program includes the third-party
-crates below; their notices follow.
+those works' licenses too, and the turbonop-lib program includes the
+third-party crates below; their notices follow.
 
 ============================================================================
 turbonop-lib (Apache-2.0)
@@ -215,9 +215,10 @@ limitations under the License.
 ============================================================================
 turbonop-archive, turbonop-arm64, turbonop-bitcode, turbonop-coff,
 turbonop-coff-object, turbonop-core, turbonop-demangle, turbonop-dwarf,
-turbonop-elf, turbonop-elf-object, turbonop-macho, turbonop-macho-image,
-turbonop-macho-object, turbonop-moduledef, turbonop-lib, turbonop-x86:
-derived in part from the LLVM Project (Apache-2.0 WITH LLVM-exception)
+turbonop-elf, turbonop-elf-object, turbonop-lib, turbonop-macho,
+turbonop-macho-image, turbonop-macho-object, turbonop-moduledef,
+turbonop-x86: derived in part from the LLVM Project (Apache-2.0 WITH
+LLVM-exception)
 ============================================================================
 
 ==============================================================================

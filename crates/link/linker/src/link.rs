@@ -253,7 +253,7 @@ pub fn link(mut config: Config) -> Outcome {
         .filter(|p| p.is_file());
     let relink = last_pdb.is_some() && path.with_extension("ilk").is_file();
     let resolved_ref = &resolved;
-    let (layout, (bytes, problems), pdb) = std::thread::scope(|scope| {
+    let (layout, (bytes, problems), pdb, ilk) = std::thread::scope(|scope| {
         let mut types = (debug && !relink)
             .then(|| scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &[])));
         let mut layout = layout::layout(&resolved, &roots, export_table, resources, &order);
@@ -285,8 +285,25 @@ pub fn link(mut config: Config) -> Outcome {
         layout.add_base_relocations(base_relocation_blocks(&sites));
         lap("base relocations", &mut out);
         let image = Image::new(&resolved, &layout);
-        let (written, pdb) = turbonop_par::join(
-            || image.write(resolved.entry),
+        // (The incremental layout's state for the next link, encoded at
+        // once with the image and the PDB; written last, once they are.)
+        let ((written, ilk), pdb) = turbonop_par::join(
+            || {
+                turbonop_par::join(
+                    || image.write(resolved.entry),
+                    || {
+                        incremental_ids.as_ref().map(|ids| {
+                            let state = crate::incremental::state(
+                                &resolved,
+                                &layout,
+                                &ids.0,
+                                ids.1.clone(),
+                            );
+                            crate::incremental::encode(&state)
+                        })
+                    },
+                )
+            },
             || {
                 types.map(|t| {
                     let waited = std::time::Instant::now();
@@ -302,20 +319,11 @@ pub fn link(mut config: Config) -> Outcome {
             },
         );
         drop(image);
-        (layout, written, pdb)
+        (layout, written, pdb, ilk)
     });
     let mut bytes = bytes;
     let image = Image::new(&resolved, &layout);
     lap("write (and PDB)", &mut out);
-    // The incremental layout's state, for the next link.
-    if let Some(ids) = &incremental_ids {
-        let ilk = path.with_extension("ilk");
-        let state = crate::incremental::state(&resolved, &layout, &ids.0, ids.1.clone());
-        if let Err(e) = crate::incremental::save(&ilk, &state) {
-            crate::tell(&format!("turbonop-link: {}: {e}", ilk.display()));
-        }
-        lap("incremental state", &mut out);
-    }
     if let Some(pdb) = pdb {
         match pdb {
             Ok(crate::pdb::BuiltPdb {
@@ -476,6 +484,15 @@ pub fn link(mut config: Config) -> Outcome {
         return out;
     }
     lap("output", &mut out);
+    // The incremental layout's state, for the next link: last, so that it
+    // never describes an image not written.
+    if let Some(state) = &ilk {
+        let ilk_path = path.with_extension("ilk");
+        if let Err(e) = std::fs::write(&ilk_path, state) {
+            crate::tell(&format!("turbonop-link: {}: {e}", ilk_path.display()));
+        }
+        lap("incremental state", &mut out);
+    }
     // The import library, for a DLL (or anything exporting).
     let c = &resolved.config;
     if let Some(t) = &layout.exports {

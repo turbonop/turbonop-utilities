@@ -174,8 +174,31 @@ fn server_candidates(name: &str, object_path: &str, member: bool) -> Vec<PathBuf
     candidates
 }
 
+/// Records read where they lie, as slices: those the file holds whole are
+/// its own bytes; the few copied (across a block boundary) are kept in one
+/// arena.
+fn in_place(records: Vec<std::borrow::Cow<'static, [u8]>>) -> Vec<&'static [u8]> {
+    use std::borrow::Cow;
+    let mut arena: Vec<u8> = Vec::new();
+    let spans: Vec<Result<&'static [u8], (usize, usize)>> = records
+        .into_iter()
+        .map(|r| match r {
+            Cow::Borrowed(b) => Ok(b),
+            Cow::Owned(v) => {
+                arena.extend_from_slice(&v);
+                Err((arena.len() - v.len(), v.len()))
+            }
+        })
+        .collect();
+    let arena: &'static [u8] = Box::leak(arena.into_boxed_slice());
+    spans
+        .into_iter()
+        .map(|s| s.unwrap_or_else(|(at, len)| &arena[at..at + len]))
+        .collect()
+}
+
 /// Reads a type server (a `/Zi` object's `LF_TYPESERVER2` names it) as a
-/// source: its TPI and IPI records, copied.
+/// source: its TPI and IPI records, where its mapped streams hold them.
 fn read_server(name: &[u8], object_path: &str, member: bool) -> Result<Source<'static>, String> {
     let name = String::from_utf8_lossy(name).into_owned();
     let candidates = server_candidates(&name, object_path, member);
@@ -183,27 +206,12 @@ fn read_server(name: &[u8], object_path: &str, member: bool) -> Result<Source<'s
         .into_iter()
         .find(|p| p.is_file())
         .ok_or_else(|| format!("type server '{name}' not found"))?;
-    let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let data: &'static [u8] = Box::leak(data.into_boxed_slice());
+    let map = turbonop_mmap::Mmap::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let data: &'static [u8] = Box::leak(Box::new(map)).as_slice();
     let pdb = turbonop_pdb::Pdb::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
     let pdb: &'static turbonop_pdb::Pdb<'static> = Box::leak(Box::new(pdb));
-    let whole = |s: &turbonop_pdb::TypeStream<'static>| -> Vec<&'static [u8]> {
-        s.iter()
-            .map(|(_, r)| {
-                let mut v = Vec::with_capacity(4 + r.data.len());
-                v.extend_from_slice(
-                    &u16::try_from(2 + r.data.len())
-                        .unwrap_or(u16::MAX)
-                        .to_le_bytes(),
-                );
-                v.extend_from_slice(&r.kind.to_le_bytes());
-                v.extend_from_slice(r.data);
-                &*Box::leak(v.into_boxed_slice())
-            })
-            .collect()
-    };
-    let types = whole(pdb.types().map_err(|e| e.to_string())?);
-    let ids = whole(pdb.ids().map_err(|e| e.to_string())?);
+    let types = in_place(pdb.whole_type_records().map_err(|e| e.to_string())?);
+    let ids = in_place(pdb.whole_id_records().map_err(|e| e.to_string())?);
     Ok(Source::Pdb {
         types,
         ids,
@@ -317,6 +325,41 @@ pub fn build(
             }
         }
     }
+    // The type servers' names, as LF_TYPESERVER2 records give them.
+    let server_name = |t: &[&'static [u8]]| -> Option<&'static [u8]> {
+        let rec = *t.first().filter(|x| kind_of(x) == 0x1515)?;
+        Some(
+            turbonop_codeview::TypeRecord {
+                kind: 0x1515,
+                data: rec.get(4..).unwrap_or_default(),
+            }
+            .type_server()
+            .map_or(&[][..], |server| server.name),
+        )
+    };
+    // Each type server, read once (the first object naming it says where
+    // to look), all of them at once.
+    let mut first_named: Vec<(Vec<u8>, &'static [u8], usize)> = Vec::new();
+    {
+        let mut named: turbonop_hash::Set<Vec<u8>> = turbonop_hash::Set::default();
+        for (f, (t, _)) in records.iter().enumerate() {
+            if let Some(name) = server_name(t) {
+                let key = name.to_ascii_lowercase();
+                if named.insert(key.clone()) {
+                    first_named.push((key, name, f));
+                }
+            }
+        }
+    }
+    let mut read: turbonop_hash::Map<Vec<u8>, Result<Source<'static>, String>> =
+        turbonop_par::map_balanced(&first_named, 1, |(_, name, f)| {
+            let file = &r.files[*f];
+            read_server(name, &file.name, file.library.is_some())
+        })
+        .into_iter()
+        .zip(&first_named)
+        .map(|(src, (key, _, _))| (key.clone(), src))
+        .collect();
     for (file, (t, p)) in r.files.iter().zip(records) {
         let FileKind::Object { .. } = &file.kind else {
             types.push(Types::None);
@@ -325,17 +368,16 @@ pub fn build(
         match t.first().map(|x| kind_of(x)) {
             // LF_TYPESERVER2: GUID, age, name.
             Some(0x1515) => {
-                let rec = t[0];
-                let name = turbonop_codeview::TypeRecord {
-                    kind: 0x1515,
-                    data: rec.get(4..).unwrap_or_default(),
-                }
-                .type_server()
-                .map_or(&[][..], |server| server.name);
+                let name = server_name(&t).unwrap_or_default();
                 let key = name.to_ascii_lowercase();
                 let s = match servers.get(&key) {
                     Some(&s) => Some(s),
-                    None => match read_server(name, &file.name, file.library.is_some()) {
+                    // (Read again, from this object's directory, when the
+                    // first object naming it couldn't find it.)
+                    None => match read
+                        .remove(&key)
+                        .unwrap_or_else(|| read_server(name, &file.name, file.library.is_some()))
+                    {
                         Ok(src) => {
                             sources.push(src);
                             servers.insert(key, sources.len() - 1);

@@ -16,8 +16,9 @@ pub struct ModuleStream {
     symbols: Vec<u8>,
     /// The C13 subsections.
     c13: Vec<u8>,
-    /// Records for the globals stream.
-    pub globals: Vec<Vec<u8>>,
+    /// Records for the globals stream: whole, one after another (each
+    /// 4-byte aligned, its length first; [`crate::gsi::records`]).
+    pub globals: Vec<u8>,
     /// Open scopes: each one's record offset (in the stream).
     scopes: Vec<u32>,
     /// Kinds seen that are neither known to have no index fields nor
@@ -120,14 +121,14 @@ impl ModuleStream {
             let depth = self.scopes.len();
             match kind {
                 S_GDATA32 | S_GTHREAD32 | S_PROCREF | S_LPROCREF | S_DATAREF if depth == 0 => {
-                    self.globals.push(rec);
+                    self.globals.extend_from_slice(&rec);
                     continue;
                 }
                 S_UDT | S_CONSTANT if depth == 0 => {
-                    self.globals.push(rec);
+                    self.globals.extend_from_slice(&rec);
                     continue;
                 }
-                S_LDATA32 | S_LTHREAD32 if depth == 0 => self.globals.push(rec.clone()),
+                S_LDATA32 | S_LTHREAD32 if depth == 0 => self.globals.extend_from_slice(&rec),
                 _ => {}
             }
             let offset = self.next();
@@ -148,7 +149,8 @@ impl ModuleStream {
                             | S_LPROC32_DPC_ID
                     )
                 {
-                    self.globals.push(procref(&rec, kind, offset, module));
+                    self.globals
+                        .extend_from_slice(&procref(&rec, kind, offset, module));
                 }
                 self.scopes.push(offset);
             } else if closes_scope(kind)

@@ -175,6 +175,22 @@ fn is_anonymous(name: &[u8]) -> bool {
 /// A class's, structure's, union's, or enum's properties, name, and unique
 /// name (`record` whole); `None` for other records.
 pub fn tag(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
+    let (props, name, rest) = tag_parts(record)?;
+    let unique = rest
+        .iter()
+        .position(|&b| b == 0)
+        .map_or(&[][..], |e| &rest[..e]);
+    Some((props, name, unique))
+}
+
+/// A class's, structure's, union's, or enum's name (`record` whole), as
+/// [`tag`] gives it, without looking for its unique name.
+pub fn tag_name(record: &[u8]) -> Option<&[u8]> {
+    tag_parts(record).map(|(_, name, _)| name)
+}
+
+/// A tag record's properties, name, and what follows the name.
+fn tag_parts(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
     use turbonop_codeview::types::leaf;
     let kind = u16::from_le_bytes([*record.get(2)?, *record.get(3)?]);
     let body = &record[4..];
@@ -192,13 +208,7 @@ pub fn tag(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
     }
     let rest = r.remaining();
     let end = rest.iter().position(|&b| b == 0)?;
-    let name = &rest[..end];
-    let rest = &rest[end + 1..];
-    let unique = rest
-        .iter()
-        .position(|&b| b == 0)
-        .map_or(&[][..], |e| &rest[..e]);
-    Some((props, name, unique))
+    Some((props, &rest[..end], &rest[end + 1..]))
 }
 
 /// A type record's hash, as the TPI hash stream keys it: a UDT by its

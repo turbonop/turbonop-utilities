@@ -122,7 +122,7 @@ pub fn link(mut config: Config) -> Outcome {
     lap("resolve", &mut out);
     out.times.extend(resolved.times.iter().copied());
     for line in &resolved.log {
-        eprintln!("{line}");
+        crate::tell(line);
     }
 
     let mut roots: Vec<u32> = resolved.entry.into_iter().collect();

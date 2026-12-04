@@ -12,11 +12,13 @@ use turbonop_global_alloc as _;
 pub mod args;
 pub mod c2;
 pub mod config;
+pub mod env;
 pub mod exp;
 pub mod exports;
 pub mod guard;
 pub mod icf;
 pub mod implib;
+pub mod inputs;
 pub mod layout;
 pub mod link;
 pub mod ltcg;
@@ -31,16 +33,34 @@ pub mod rich;
 pub mod write;
 
 /// Writes `text` to the output as link.exe writes its messages: each line
-/// ending with CR LF (its output is text), a last line ended too.
+/// ending with CR LF (its output is text), a last line ended too. (To the
+/// link's sink, when a server set one: [`env::set_link`].)
 pub fn say(text: &str) {
     use std::io::Write;
     let mut shown = text.replace("\r\n", "\n").replace('\n', "\r\n");
     if !shown.ends_with("\r\n") {
         shown.push_str("\r\n");
     }
+    if env::to_sink(env::Stream::Out, shown.as_bytes()) {
+        return;
+    }
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(shown.as_bytes());
     let _ = out.flush();
+}
+
+/// Writes a line to the error output (`/TIME`, `/VERBOSE`): to the link's
+/// sink, when a server set one.
+pub fn tell(line: &str) {
+    use std::io::Write;
+    let mut text = line.to_owned();
+    text.push('\n');
+    if env::to_sink(env::Stream::Err, text.as_bytes()) {
+        return;
+    }
+    let mut err = std::io::stderr().lock();
+    let _ = err.write_all(text.as_bytes());
+    let _ = err.flush();
 }
 
 /// `n` (a count or size the link computed) as a `u32`: an image and what

@@ -225,15 +225,28 @@ fn a_merges_kept_hashes_are_its_pdbs() {
 /// of the whole PDB would add after them, numbered as it would.
 #[test]
 fn a_merge_appends_to_a_known_pdb_what_a_whole_merge_would() {
-    let obj = [ptr(0x70), ptr(0x74), arglist(&[0x1001]), procedure(0x74, 0x1002)];
-    let first = merge(&[Source::Object(obj.iter().map(Vec::as_slice).collect())], keep_all);
+    let obj = [
+        ptr(0x70),
+        ptr(0x74),
+        arglist(&[0x1001]),
+        procedure(0x74, 0x1002),
+    ];
+    let first = merge(
+        &[Source::Object(obj.iter().map(Vec::as_slice).collect())],
+        keep_all,
+    );
     let last = || Source::Pdb {
         types: records_of(&first.types).into_iter().collect(),
         ids: records_of(&first.ids).into_iter().collect(),
         names: None,
     };
     // The next link's object: some records the last PDB has, some new.
-    let next = [ptr(0x74), ptr(0x71), arglist(&[0x1002]), procedure(0x70, 0x1003)];
+    let next = [
+        ptr(0x74),
+        ptr(0x71),
+        arglist(&[0x1002]),
+        procedure(0x70, 0x1003),
+    ];
     let object = || Source::Object(next.iter().map(Vec::as_slice).collect());
     let whole = merge(&[last(), object()], keep_all);
     let (n, m) = (first.types.offsets.len(), first.ids.offsets.len());
@@ -251,9 +264,15 @@ fn a_merge_appends_to_a_known_pdb_what_a_whole_merge_would() {
         SourceOrPrehashed::Source(object()),
     ])
     .finish(keep_all);
-    assert_eq!(appended.known, [u32::try_from(n).unwrap(), u32::try_from(m).unwrap()]);
+    assert_eq!(
+        appended.known,
+        [u32::try_from(n).unwrap(), u32::try_from(m).unwrap()]
+    );
     let tail = |s: &turbonop_pdb_write::merge::Stream, k: usize| {
-        s.offsets.get(k).map_or(&[][..], |&o| &s.records[o as usize..]).to_vec()
+        s.offsets
+            .get(k)
+            .map_or(&[][..], |&o| &s.records[o as usize..])
+            .to_vec()
     };
     assert_eq!(appended.types.records, tail(&whole.types, n));
     assert_eq!(appended.ids.records, tail(&whole.ids, m));

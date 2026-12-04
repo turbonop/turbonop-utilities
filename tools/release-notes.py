@@ -289,7 +289,7 @@ def self_test():
     assert group("turbonop-lib: compact is deterministic", "turbonop-lib") == "Commands"
     assert group("hexcavator size: x", "turbonop-lib") == "Other changes"
     first = notes("turbonop-lib-v0.0.1", None, [])
-    assert first.startswith("## What's new in turbonop-lib 0.0.1\n\nturbonop_lib is a drop-in")
+    assert first.startswith("## What's new in turbonop-lib 0.0.1\n\nturbonop-lib is a drop-in")
     assert "**experimental: a proof of concept, not profitable**" in first
     assert "/blob/turbonop-lib-v0.0.1/docs/turbonop-lib-guide.md" in first
     assert "The first release of turbonop-lib." in first

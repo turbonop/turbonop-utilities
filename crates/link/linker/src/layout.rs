@@ -2008,7 +2008,11 @@ pub fn layout(
         }
     }
     if config.turbonop.incremental {
-        l.slack = incremental_slack(&l, config.turbonop.slack.unwrap_or(DEFAULT_SLACK));
+        l.slack = incremental_slack(
+            &l,
+            config.turbonop.slack.unwrap_or(DEFAULT_SLACK),
+            config.turbonop.slack_in.as_deref(),
+        );
         l.header_room = HEADER_ROOM;
     }
     l.size_headers(header_sections);
@@ -2030,24 +2034,29 @@ const HEADER_ROOM: u32 = 100;
 /// one table: initializer and TLS-callback lists (a zero ends the
 /// callbacks), the TLS template (each variable's offset is in code), the
 /// imports, unwind and exception data, guard and debug data, resources.
-fn incremental_slack(l: &Layout, percent: u32) -> Map<u32, u32> {
+fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[String]>) -> Map<u32, u32> {
     let mut out = Map::default();
     for s in &l.sections {
         for (group, chunks) in &s.groups {
-            let base = group.iter().position(|&b| b == b'$').map_or(&group[..], |i| &group[..i]);
-            let plain = matches!(base, b".text" | b".data" | b".rdata" | b".bss")
-                && !matches!(&group[..], b".rdata$voltmd" | b".rdata$zzzdbg");
+            let base = group
+                .iter()
+                .position(|&b| b == b'$')
+                .map_or(&group[..], |i| &group[..i]);
+            let plain = match groups {
+                Some(g) => g.iter().any(|g| g.as_bytes() == base),
+                None => matches!(base, b".text" | b".data" | b".rdata" | b".bss"),
+            } && !matches!(&group[..], b".rdata$voltmd" | b".rdata$zzzdbg");
             if !plain {
                 continue;
             }
             for &c in chunks {
                 let chunk = &l.chunks[c as usize];
-                if let ChunkKind::Input(..) = chunk.kind {
+                if matches!(chunk.kind, ChunkKind::Input(..) | ChunkKind::Common(_)) {
                     let room = u32::try_from(u64::from(chunk.size) * u64::from(percent) / 100)
                         .unwrap_or(u32::MAX);
-                    if room > 0 {
-                        out.insert(c, room);
-                    }
+                    // (Even none: a contribution that can have room, so
+                    // that a relink can move it to an overflow section.)
+                    out.insert(c, room);
                 }
             }
         }

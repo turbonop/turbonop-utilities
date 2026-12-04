@@ -327,6 +327,10 @@ pub struct Turbonop {
     /// `slack=N`: with `incremental`, the room after each contribution, in
     /// percent of its size (an option to measure, not a decision).
     pub slack: Option<u32>,
+    /// `slack-in=.text,.data,...` (or `+`): with `incremental`, the groups (by name
+    /// before any `$`) that get room after each contribution (an option to
+    /// measure; by default .text, .data, .rdata and .bss).
+    pub slack_in: Option<Vec<String>>,
 }
 
 impl Turbonop {
@@ -355,6 +359,11 @@ impl Turbonop {
             ("ltcg-keep-raw", v) => self.ltcg_keep_raw = Some(path(v)?),
             ("worker", None) => self.worker = true,
             ("incremental", None) => self.incremental = true,
+            ("slack-in", Some(v)) => {
+                // (Separated by commas, or by `+`: a batch file's arguments
+                // split at commas.)
+                self.slack_in = Some(v.split([',', '+']).map(|g| g.trim().to_owned()).collect());
+            }
             ("slack", Some(v)) => {
                 self.slack = Some(v.parse().map_err(|_| "slack needs a percentage")?);
             }

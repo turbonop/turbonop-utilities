@@ -1,0 +1,411 @@
+//! The incremental layout's state (`<output>.ilk`, turbonop-link's own
+//! format): where the last link placed each contribution, and its room;
+//! the stubs' numbers; and the sections. And what a relink pinned to it
+//! would do (docs/turbonop-link-incremental.md, "Two relinks"): which
+//! contributions stay in place, grow into their room, or overflow, and why
+//! it would fall back to a full link.
+//!
+//! A contribution is known across links by its identity: its file's name,
+//! its section's name and COMDAT symbol (a function's, for code compiled
+//! `/Gy`), and its ordinal among the file's sections alike in both; a
+//! chunk the linker makes, by its group and ordinal there. Not by file or
+//! section index, which an edit renumbers.
+
+use std::path::Path;
+
+use turbonop_hash::Map;
+
+use crate::layout::{ChunkKind, Layout};
+use crate::resolve::{FileKind, Resolved};
+
+/// The state file's first bytes (and its format's version).
+const MAGIC: &[u8; 8] = b"TNILK001";
+
+/// One contribution's place in the last link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub rva: u32,
+    pub size: u32,
+    /// The room after it (see [`Layout::slack`]).
+    pub room: u32,
+}
+
+/// What the last incremental link left.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    /// The output sections: name, characteristics, RVA, virtual size.
+    pub sections: Vec<(Vec<u8>, u32, u32, u32)>,
+    /// Each contribution's place, by identity.
+    pub places: Map<String, Place>,
+    /// Each stub's number, by its global's name; and how many stubs there
+    /// is room for.
+    pub stubs: Map<Vec<u8>, u32>,
+    pub stub_room: u32,
+}
+
+/// Each chunk's identity (see the module's description), by chunk.
+pub fn identities(r: &Resolved, l: &Layout) -> Vec<String> {
+    // Each input section's: per file, (name, COMDAT symbol) and the
+    // ordinal among those alike.
+    let mut section_ids: Vec<Vec<String>> = Vec::with_capacity(r.files.len());
+    for file in &r.files {
+        let FileKind::Object { object, .. } = &file.kind else {
+            section_ids.push(Vec::new());
+            continue;
+        };
+        // (A COMDAT's symbol: the first symbol defined in it other than
+        // the section's own.)
+        let mut leader: Vec<Option<&[u8]>> = vec![None; object.sections.len()];
+        for s in &object.symbols {
+            let section = match s.kind {
+                crate::object::SymbolKind::Defined { section, .. }
+                | crate::object::SymbolKind::Local { section, .. } => section as usize,
+                _ => continue,
+            };
+            if let Some(sec) = object.sections.get(section)
+                && sec.comdat.is_some()
+                && leader[section].is_none()
+                && s.name != sec.name
+            {
+                leader[section] = Some(s.name);
+            }
+        }
+        let mut seen: Map<(&[u8], &[u8]), u32> = Map::default();
+        let ids = object
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(i, sec)| {
+                let lead = leader[i].unwrap_or(b"");
+                let n = seen.entry((sec.name, lead)).or_insert(0);
+                *n += 1;
+                format!(
+                    "{}|{}|{}|{}",
+                    file.name,
+                    String::from_utf8_lossy(sec.name),
+                    String::from_utf8_lossy(lead),
+                    *n - 1
+                )
+            })
+            .collect();
+        section_ids.push(ids);
+    }
+    // The chunks: an input's by its section's; the linker's by group.
+    let mut out = vec![String::new(); l.chunks.len()];
+    for s in &l.sections {
+        for (group, chunks) in &s.groups {
+            let mut ordinal: Map<String, u32> = Map::default();
+            for &c in chunks {
+                let chunk = &l.chunks[c as usize];
+                out[c as usize] = match chunk.kind {
+                    ChunkKind::Input(f, sec) => section_ids
+                        .get(f as usize)
+                        .and_then(|ids| ids.get(sec as usize))
+                        .cloned()
+                        .unwrap_or_default(),
+                    // (A common symbol's, by its name.)
+                    ChunkKind::Common(g) => format!(
+                        "[common]|{}|{}",
+                        String::from_utf8_lossy(group),
+                        String::from_utf8_lossy(r.globals[g as usize].name)
+                    ),
+                    _ => {
+                        let kind = kind_name(chunk.kind);
+                        let n = ordinal.entry(kind.clone()).or_insert(0);
+                        *n += 1;
+                        format!("[{}]|{kind}|{}", String::from_utf8_lossy(group), *n - 1)
+                    }
+                };
+            }
+        }
+    }
+    out
+}
+
+/// A chunk kind's name, without the indices that an edit renumbers.
+fn kind_name(k: ChunkKind) -> String {
+    let name = format!("{k:?}");
+    match name.split_once('(') {
+        Some((n, _)) => n.to_owned(),
+        None => name,
+    }
+}
+
+/// The state this link leaves (`ids`: see [`identities`]).
+pub fn state(r: &Resolved, l: &Layout, ids: &[String]) -> State {
+    let mut places = Map::default();
+    for (c, chunk) in l.chunks.iter().enumerate() {
+        let id = &ids[c];
+        if id.is_empty() {
+            continue;
+        }
+        places.insert(
+            id.clone(),
+            Place {
+                rva: chunk.rva,
+                size: chunk.size,
+                room: l.slack.get(&crate::n32(c)).copied().unwrap_or(0),
+            },
+        );
+    }
+    let stubs = l
+        .stubs
+        .iter()
+        .map(|(&g, &n)| (r.globals[g as usize].name.to_vec(), n))
+        .collect();
+    let stub_room = l
+        .chunks
+        .iter()
+        .find(|c| c.kind == ChunkKind::Stubs)
+        .map_or(0, |c| c.size / 5);
+    State {
+        sections: l
+            .sections
+            .iter()
+            .map(|s| (s.name.clone(), s.characteristics, s.rva, s.virtual_size))
+            .collect(),
+        places,
+        stubs,
+        stub_room,
+    }
+}
+
+/// What a relink pinned to the last link's state would do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// Contributions the same size as before, in place.
+    pub same: u32,
+    /// Grown or shrunk, and still in their place and its room.
+    pub in_room: u32,
+    /// Grown past their room: moved to an overflow section.
+    pub overflowed: u32,
+    /// Not in the last link: to an overflow section.
+    pub added: u32,
+    /// In the last link, not this one: a hole.
+    pub removed: u32,
+    /// Why it couldn't be pinned (a full link), if it can't: each kind of
+    /// reason once (its first instance).
+    pub fall_back: Vec<String>,
+}
+
+/// What a relink of `l` (`ids`: see [`identities`]) pinned to `last` would
+/// do.
+pub fn plan(r: &Resolved, l: &Layout, ids: &[String], last: &State) -> Plan {
+    let mut p = Plan::default();
+    // (Each kind of reason once: what precedes a contribution's identity,
+    // or the whole.)
+    let mut kinds = turbonop_hash::Set::<String>::default();
+    let mut fall_back = |why: String, kind: String, p: &mut Plan| {
+        if kinds.insert(kind) {
+            p.fall_back.push(why);
+        }
+    };
+    let sections: Vec<(&[u8], u32)> = l
+        .sections
+        .iter()
+        .map(|s| (&s.name[..], s.characteristics))
+        .collect();
+    let last_sections: Vec<(&[u8], u32)> = last.sections.iter().map(|s| (&s.0[..], s.1)).collect();
+    // (`.reloc`, rebuilt each link, aside.)
+    let without_reloc = |v: &[(&[u8], u32)]| -> Vec<(Vec<u8>, u32)> {
+        v.iter()
+            .filter(|s| s.0 != b".reloc")
+            .map(|s| (s.0.to_vec(), s.1))
+            .collect()
+    };
+    if without_reloc(&sections) != without_reloc(&last_sections) {
+        fall_back(
+            "the sections changed".to_owned(),
+            "sections".to_owned(),
+            &mut p,
+        );
+    }
+    // `.pdata` is one table, sorted whole each link: it must fit its
+    // section's room (to the next page).
+    let pdata: turbonop_hash::Set<u32> = l
+        .sections
+        .iter()
+        .filter(|s| s.name == b".pdata")
+        .flat_map(|s| s.chunks.iter().copied())
+        .collect();
+    let pdata_size: u64 = pdata
+        .iter()
+        .map(|&c| u64::from(l.chunks[c as usize].size))
+        .sum();
+    if let Some(was) = last.sections.iter().find(|s| s.0 == b".pdata")
+        && pdata_size > u64::from(crate::layout::align_up(was.3, l.section_align))
+    {
+        fall_back(
+            ".pdata ran out of room".to_owned(),
+            "pdata".to_owned(),
+            &mut p,
+        );
+    }
+    let mut seen = turbonop_hash::Set::<&str>::default();
+    for (c, chunk) in l.chunks.iter().enumerate() {
+        let id = ids[c].as_str();
+        if id.is_empty() {
+            continue;
+        }
+        seen.insert(id);
+        // (The stubs' room is the stubs' own, and .pdata's its section's:
+        // see above and below.)
+        if chunk.kind == ChunkKind::Stubs || pdata.contains(&crate::n32(c)) {
+            continue;
+        }
+        let roomy = l.slack.contains_key(&crate::n32(c));
+        match last.places.get(id) {
+            Some(was) if was.size == chunk.size => p.same += 1,
+            Some(was) if roomy && chunk.size <= was.size + was.room => p.in_room += 1,
+            Some(_) if roomy => p.overflowed += 1,
+            None if roomy => p.added += 1,
+            Some(was) => fall_back(
+                format!("{id} changed size ({:#x} to {:#x})", was.size, chunk.size),
+                format!("{} changed size", id.split('|').nth(1).unwrap_or(id)),
+                &mut p,
+            ),
+            None => fall_back(
+                format!("{id} is new"),
+                format!("{} is new", id.split('|').nth(1).unwrap_or(id)),
+                &mut p,
+            ),
+        }
+    }
+    p.removed = crate::n32(
+        last.places
+            .keys()
+            .filter(|k| !seen.contains(k.as_str()))
+            .count(),
+    );
+    // The stubs: each global keeps its number; new ones take the room.
+    let new_stubs = l
+        .stubs
+        .keys()
+        .filter(|&&g| !last.stubs.contains_key(r.globals[g as usize].name))
+        .count();
+    if crate::n32(last.stubs.len() + new_stubs) > last.stub_room {
+        fall_back(
+            "the stubs' room ran out".to_owned(),
+            "stubs".to_owned(),
+            &mut p,
+        );
+    }
+    p
+}
+
+/// Writes `s` to `path`.
+pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
+    let mut out = Vec::with_capacity(64 + 64 * s.places.len());
+    out.extend_from_slice(MAGIC);
+    let u32s = |out: &mut Vec<u8>, v: &[u32]| {
+        for x in v {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+    };
+    let bytes = |out: &mut Vec<u8>, b: &[u8]| {
+        out.extend_from_slice(&crate::n32(b.len()).to_le_bytes());
+        out.extend_from_slice(b);
+    };
+    u32s(&mut out, &[crate::n32(s.sections.len())]);
+    for (name, chars, rva, size) in &s.sections {
+        bytes(&mut out, name);
+        u32s(&mut out, &[*chars, *rva, *size]);
+    }
+    // (In a stable order: the same state, the same bytes.)
+    let mut places: Vec<(&String, &Place)> = s.places.iter().collect();
+    places.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    u32s(&mut out, &[crate::n32(places.len())]);
+    for (id, p) in places {
+        bytes(&mut out, id.as_bytes());
+        u32s(&mut out, &[p.rva, p.size, p.room]);
+    }
+    let mut stubs: Vec<(&Vec<u8>, &u32)> = s.stubs.iter().collect();
+    stubs.sort_unstable();
+    u32s(&mut out, &[crate::n32(stubs.len()), s.stub_room]);
+    for (name, n) in stubs {
+        bytes(&mut out, name);
+        u32s(&mut out, &[*n]);
+    }
+    std::fs::write(path, out)
+}
+
+/// Reads the state at `path`; `None` if there is none, or it isn't one
+/// (another linker's `.ilk`, an older format, a damaged file).
+pub fn load(path: &Path) -> Option<State> {
+    let data = std::fs::read(path).ok()?;
+    let mut r = Reader {
+        data: data.strip_prefix(MAGIC)?,
+    };
+    let mut s = State::default();
+    for _ in 0..r.u32()? {
+        let name = r.bytes()?.to_vec();
+        s.sections.push((name, r.u32()?, r.u32()?, r.u32()?));
+    }
+    for _ in 0..r.u32()? {
+        let id = String::from_utf8(r.bytes()?.to_vec()).ok()?;
+        let place = Place {
+            rva: r.u32()?,
+            size: r.u32()?,
+            room: r.u32()?,
+        };
+        s.places.insert(id, place);
+    }
+    let (n, room) = (r.u32()?, r.u32()?);
+    s.stub_room = room;
+    for _ in 0..n {
+        let name = r.bytes()?.to_vec();
+        s.stubs.insert(name, r.u32()?);
+    }
+    r.data.is_empty().then_some(s)
+}
+
+struct Reader<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn u32(&mut self) -> Option<u32> {
+        let (v, rest) = self.data.split_first_chunk::<4>()?;
+        self.data = rest;
+        Some(u32::from_le_bytes(*v))
+    }
+
+    fn bytes(&mut self) -> Option<&'a [u8]> {
+        let n = self.u32()? as usize;
+        let v = self.data.get(..n)?;
+        self.data = &self.data[n..];
+        Some(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_state_reads_back_as_written() {
+        let mut s = State {
+            sections: vec![(b".text".to_vec(), 0x6000_0020, 0x1000, 0x2345)],
+            stub_room: 12,
+            ..State::default()
+        };
+        s.places.insert(
+            "a.obj|.text$mn|f|0".to_owned(),
+            Place {
+                rva: 0x1010,
+                size: 0x40,
+                room: 0xC,
+            },
+        );
+        s.stubs.insert(b"f".to_vec(), 0);
+        let dir = std::env::temp_dir().join(format!("turbonop-ilk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("p.ilk");
+        save(&p, &s).unwrap();
+        assert_eq!(load(&p), Some(s));
+        // Another linker's file, or a damaged one, isn't a state.
+        std::fs::write(&p, b"Microsoft C/C++ MSF 7.00").unwrap();
+        assert_eq!(load(&p), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -263,6 +263,33 @@ pub fn link(mut config: Config) -> Outcome {
     let mut bytes = bytes;
     let image = Image::new(&resolved, &layout);
     lap("write (and PDB)", &mut out);
+    // The incremental layout's state, for the next link (and what a relink
+    // pinned to the last one would have done: see `incremental::plan`).
+    if resolved.config.turbonop.incremental {
+        let ilk = path.with_extension("ilk");
+        let ids = crate::incremental::identities(&resolved, &layout);
+        if let Some(last) = crate::incremental::load(&ilk) {
+            let p = crate::incremental::plan(&resolved, &layout, &ids, &last);
+            crate::tell(&format!(
+                "turbonop-link: incremental: {} the same, {} in their room, {} overflowed, {} added, {} removed{}",
+                p.same,
+                p.in_room,
+                p.overflowed,
+                p.added,
+                p.removed,
+                if p.fall_back.is_empty() {
+                    String::new()
+                } else {
+                    format!("; a relink would link in full: {}", p.fall_back.join(" & "))
+                }
+            ));
+        }
+        let state = crate::incremental::state(&resolved, &layout, &ids);
+        if let Err(e) = crate::incremental::save(&ilk, &state) {
+            crate::tell(&format!("turbonop-link: {}: {e}", ilk.display()));
+        }
+        lap("incremental state", &mut out);
+    }
     if let Some(pdb) = pdb {
         match pdb {
             Ok((mut written, warnings)) => {

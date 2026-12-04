@@ -420,6 +420,25 @@ link.exe's incremental relink after a one-function edit: 5.5 s.
   and takes the rest (symbols, places, cross references) from the state
   file. Its floor is well under a second.
 
+**What a pinned relink would do, measured.** Each incremental link
+writes its state (`<output>.ilk`: each contribution's place and room, by
+an identity that survives recompiles; the stubs' numbers) and says what a
+relink pinned to the last link's state would do. The fuzzer adds these
+up. Over 640 relinks (32 sequences of 20 edits):
+
+| room after contributions in | would link in full | why (relinks) |
+|---|---|---|
+| .text, .data, .rdata, .bss | 167 | `.xdata` changed or new 120, TLS 40, new import 10, RTC lists 7 |
+| the same and `.xdata` | 54 | TLS 40, new import 10, RTC lists 7 |
+
+The rest are pinned: the same contributions in place, grown ones in
+their room (617) or overflowed (184), new ones (249) to an overflow
+section. Settings to compare: `/TURBONOP:slack=N` and
+`/TURBONOP:slack-in=.text,.data,...` (or `+` between them). What remains
+is the next policy question: room for TLS (a thread-local added or
+removed), for new imports (the open question above), and for initializer
+lists (`.rtc$IMZ`/`.rtc$TMZ` appear with a unit's first `/RTC` object).
+
 (A) is (B) with its front half replaced: placing into slack and overflow
 sections, patching in place, and updating the PDB are the same work. So
 (B) is built first and proven by the fuzzer, then measured, and (A)

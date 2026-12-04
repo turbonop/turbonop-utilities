@@ -95,7 +95,12 @@ type RelinkPlan = ([u64; 5], Vec<String>);
 /// What an incremental link says: why it linked in full (if it says),
 /// its relink plan, and its objects' types against the last link's (the
 /// same, changed, new).
-type LinkSays = (Option<String>, Option<RelinkPlan>, Option<[u64; 3]>);
+type LinkSays = (
+    Option<String>,
+    Option<RelinkPlan>,
+    Option<[u64; 3]>,
+    Option<Result<(), String>>,
+);
 
 /// One step's outcome.
 struct Step {
@@ -111,6 +116,9 @@ struct Step {
     /// What turbonop-link says of the objects' types against the last
     /// link's: the same, changed, new.
     types: Option<[u64; 3]>,
+    /// Whether turbonop-link says a patch relink could have done it (or
+    /// why not).
+    patch: Option<Result<(), String>>,
 }
 
 /// A plan's run: its steps, and its first failing step's (its number, the
@@ -224,6 +232,23 @@ fn summarize(outcomes: &[Outcome]) -> bool {
             total[3],
             total[4],
             plans.iter().filter(|(_, w)| !w.is_empty()).count()
+        );
+        for (w, n) in &why {
+            println!("  {n}: {w}");
+        }
+    }
+    let patches: Vec<&Result<(), String>> = steps.iter().filter_map(|s| s.patch.as_ref()).collect();
+    if !patches.is_empty() {
+        let mut why: std::collections::BTreeMap<&str, usize> = Default::default();
+        for w in patches.iter().filter_map(|p| p.as_ref().err()) {
+            for w in w.split(" & ") {
+                *why.entry(w).or_default() += 1;
+            }
+        }
+        println!(
+            "a patch relink, over {} relinks: could do {}",
+            patches.len(),
+            patches.iter().filter(|p| p.is_ok()).count()
         );
         for (w, n) in &why {
             println!("  {n}: {w}");
@@ -436,7 +461,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         let compiled = write_and_compile(&project, &src, &obj)?;
         let objects = objects(&obj)?;
         let started = Instant::now();
-        let (fell_back, plan, types) = link(
+        let (fell_back, plan, types, patch) = link(
             &s.incremental_linker,
             &s.incremental_options,
             &objects,
@@ -462,6 +487,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
             full: full_time,
             fell_back: if step == 0 { None } else { fell_back },
             types: plan.as_ref().and(types),
+            patch: plan.as_ref().and(patch),
             plan,
         });
         if !v.equivalent {
@@ -601,6 +627,7 @@ fn link(
         fell_back(&text, dir),
         relink_plan(&text),
         relink_types(&text),
+        relink_patch(&text),
     ))
 }
 
@@ -631,6 +658,18 @@ fn relink_plan(text: &str) -> Option<RelinkPlan> {
             .collect()
     });
     Some((n, reasons))
+}
+
+/// turbonop-link's `incremental patch:` line: whether a patch relink could
+/// have done it, or why not.
+fn relink_patch(text: &str) -> Option<Result<(), String>> {
+    let line = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("turbonop-link: incremental patch: "))?;
+    Some(match line.strip_prefix("no: ") {
+        Some(why) => Err(why.to_owned()),
+        None => Ok(()),
+    })
 }
 
 /// turbonop-link's `incremental types:` line: objects whose types are the

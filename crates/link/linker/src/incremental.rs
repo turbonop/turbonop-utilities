@@ -19,7 +19,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK005";
+const MAGIC: &[u8; 8] = b"TNILK006";
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +120,86 @@ pub struct State {
     /// sections the link kept), by the object's name, sorted: an object
     /// whose file has the same stamp isn't read for its hash again.
     pub stamps: Vec<ObjectStamp>,
+    /// Each object's shape (see [`shape`]), by the object's key, sorted.
+    pub shapes: Vec<(Id, Id)>,
+}
+
+/// An object's shape: what of it reaches past its own bytes — what it
+/// defines and refers to outside itself, its sections as the layout sees
+/// them, and what each section's relocations point at — but not its bytes,
+/// its sections' sizes, its local symbols, or where its relocations are.
+/// Two objects of one shape (and sizes that fit) resolve, mark and lay out
+/// alike, and nothing else in the image refers to them differently.
+pub fn shape(object: &crate::object::Object) -> Id {
+    use crate::object::{Selection, SymbolKind};
+    let mut out: Vec<u8> = Vec::new();
+    let mut put = |b: &[u8]| {
+        out.extend_from_slice(&crate::n32(b.len()).to_le_bytes());
+        out.extend_from_slice(b);
+    };
+    put(&object.machine.0.to_le_bytes());
+    put(&object.feat_00.unwrap_or(u32::MAX).to_le_bytes());
+    for d in &object.directives {
+        put(format!("{d:?}").as_bytes());
+    }
+    for sec in &object.sections {
+        put(sec.name);
+        put(&sec.characteristics.to_le_bytes());
+        match sec.comdat {
+            None => put(b"-"),
+            // (Which copy the link keeps depends on these too.)
+            Some((Selection::ExactMatch, sum)) => put(format!("exact {sum}").as_bytes()),
+            Some((Selection::SameSize | Selection::Largest, _)) => {
+                put(format!("{:?} {}", sec.comdat, sec.size).as_bytes());
+            }
+            Some((sel, _)) => put(format!("{sel:?}").as_bytes()),
+        }
+    }
+    // What a symbol is, as others see it: an external one by its name and
+    // definition; a local one by its section alone.
+    let target = |i: u32| -> Vec<u8> {
+        let Some(sym) = object.symbols.get(i as usize) else {
+            return b"?".to_vec();
+        };
+        if sym.is_external() {
+            [b"e:".as_slice(), sym.name].concat()
+        } else {
+            match sym.kind {
+                SymbolKind::Local { section, .. } => format!("s:{section}").into_bytes(),
+                SymbolKind::Absolute(v) => format!("a:{v}").into_bytes(),
+                _ => b"o".to_vec(),
+            }
+        }
+    };
+    for sym in object.symbols.iter().filter(|s| s.is_external()) {
+        put(sym.name);
+        put(&sym.ty.to_le_bytes());
+        match sym.kind {
+            SymbolKind::Defined { section, value } => {
+                put(format!("d {section} {value}").as_bytes());
+            }
+            SymbolKind::Weak { default, search } => {
+                let mut w = format!("w {search} ").into_bytes();
+                w.extend(target(default));
+                put(&w);
+            }
+            k => put(format!("{k:?}").as_bytes()),
+        }
+    }
+    for sec in &object.sections {
+        let mut targets: Vec<Vec<u8>> = sec
+            .relocations
+            .iter()
+            .map(|r| target(r.symbol_table_index.get()))
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        put(&crate::n32(targets.len()).to_le_bytes());
+        for t in &targets {
+            put(t);
+        }
+    }
+    stable_id(&[&out])
 }
 
 /// An object's key in the state: its name, its library and its offset
@@ -133,16 +213,17 @@ fn object_key(file: &crate::resolve::File) -> Id {
 
 /// The objects' contents' hashes and their files' stamps (see
 /// [`object_contents`]).
-pub type Contents = (Vec<(Id, Id)>, Vec<ObjectStamp>);
+pub type Contents = (Vec<(Id, Id)>, Vec<ObjectStamp>, Vec<(Id, Id)>);
 
 /// An object's name's hash, its file's stamp, its sections' hash (see
 /// [`State::stamps`]).
-pub type ObjectStamp = (Id, Stamp, Id);
+pub type ObjectStamp = (Id, Stamp, Id, Id);
 
 impl State {
-    fn with_contents(mut self, (objects, stamps): Contents) -> State {
+    fn with_contents(mut self, (objects, stamps, shapes): Contents) -> State {
         self.objects = objects;
         self.stamps = stamps;
+        self.shapes = shapes;
         self
     }
 }
@@ -374,6 +455,7 @@ pub fn state(
         types: object_types(r),
         objects: Vec::new(),
         stamps: Vec::new(),
+        shapes: Vec::new(),
     }
     .with_contents(contents.unwrap_or_else(|| object_contents(r, None, started)))
 }
@@ -426,8 +508,10 @@ pub fn object_contents(
         let known = now.and_then(|now| {
             let last = last?;
             let i = last.stamps.binary_search_by_key(&name, |x| x.0).ok()?;
-            (last.stamps[i].1 == now).then_some(last.stamps[i].2)
+            (last.stamps[i].1 == now).then_some((last.stamps[i].2, last.stamps[i].3))
         });
+        let form = known.map_or_else(|| shape(object), |k| k.1);
+        let known = known.map(|k| k.0);
         // (Each section's name, characteristics, size and relocations,
         // then its bytes, as they are: not copied.)
         let sections = known.unwrap_or_else(|| {
@@ -457,7 +541,11 @@ pub fn object_contents(
         });
         let kept: Vec<u8> = kept.iter().map(|&k| u8::from(k)).collect();
         let contents = stable_id(&[&sections.to_le_bytes(), &kept]);
-        Some(((name, contents), now.map(|s| (name, s, sections))))
+        Some((
+            (name, contents),
+            now.map(|s| (name, s, sections, form)),
+            (name, form),
+        ))
     });
     if r.config.time_detail {
         let objects = both.iter().flatten().count();
@@ -470,14 +558,17 @@ pub fn object_contents(
     }
     let mut contents: Vec<(Id, Id)> = Vec::new();
     let mut stamps: Vec<ObjectStamp> = Vec::new();
-    for (c, s) in both.into_iter().flatten() {
+    let mut shapes: Vec<(Id, Id)> = Vec::new();
+    for (c, s, f) in both.into_iter().flatten() {
         contents.push(c);
         stamps.extend(s);
+        shapes.push(f);
     }
     contents.sort_unstable();
     stamps.sort_unstable_by_key(|x| x.0);
     stamps.dedup_by_key(|x| x.0);
-    (contents, stamps)
+    shapes.sort_unstable();
+    (contents, stamps, shapes)
 }
 
 /// How this link's objects' types compare with the last link's: the same,
@@ -807,7 +898,7 @@ pub fn prepare(
     let same_sections = sections(&mut l.sections.iter().map(|s| &s.name[..]))
         == sections(&mut last.sections.iter().map(|s| &s.name[..]));
     if pinned && same_sections {
-        let (now, _) = contents.get_or_insert_with(|| object_contents(r, Some(&last), started));
+        let (now, _, _) = contents.get_or_insert_with(|| object_contents(r, Some(&last), started));
         note("contents");
         for (f, file) in r.files.iter().enumerate() {
             // (Not an import library's own pieces: the linker writes their
@@ -859,10 +950,48 @@ pub fn prepare(
         }
     }
     note("modules compared");
+    // Whether a patch relink (see the design: only the changed objects
+    // linked, the image patched) could have done this one, and if not, why.
+    let mut no_patch: Vec<String> = Vec::new();
+    if pinned {
+        if p.overflowed + p.added + p.removed > 0 {
+            no_patch.push("contributions moved".to_owned());
+        }
+        if let Some((now, _, shapes)) = &contents {
+            if now.len() != last.objects.len() {
+                no_patch.push("objects added or removed".to_owned());
+            }
+            let mut changed_shape = 0usize;
+            for (key, c) in now {
+                match last.objects.binary_search_by_key(key, |o| o.0) {
+                    Ok(i) if last.objects[i].1 == *c => {}
+                    Ok(_) => {
+                        let form = |list: &[(Id, Id)]| {
+                            list.binary_search_by_key(key, |x| x.0)
+                                .ok()
+                                .map(|i| list[i].1)
+                        };
+                        if form(shapes).is_none() || form(shapes) != form(&last.shapes) {
+                            changed_shape += 1;
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            if changed_shape > 0 {
+                no_patch.push("an object's shape changed".to_owned());
+            }
+        } else {
+            no_patch.push("sections changed".to_owned());
+        }
+    } else {
+        no_patch.push("not pinned".to_owned());
+    }
     let copied = unchanged.iter().filter(|&&u| u).count();
     let message = format!(
         "turbonop-link: incremental: {} the same, {} in their room, {} overflowed, {} added, {} removed{}
-turbonop-link: incremental types: {types_same} objects the same, {types_changed} changed, {types_new} new",
+turbonop-link: incremental types: {types_same} objects the same, {types_changed} changed, {types_new} new
+turbonop-link: incremental patch: {}",
         p.same,
         p.in_room,
         p.overflowed,
@@ -872,6 +1001,11 @@ turbonop-link: incremental types: {types_same} objects the same, {types_changed}
             format!("; pinned, {copied} modules the same")
         } else {
             format!("; a relink would link in full: {}", p.fall_back.join(" & "))
+        },
+        if no_patch.is_empty() {
+            "yes".to_owned()
+        } else {
+            format!("no: {}", no_patch.join(" & "))
         }
     );
     Prepared {
@@ -1370,12 +1504,18 @@ pub fn encode(s: &State) -> Vec<u8> {
         }
     }
     u32s(&mut out, &[crate::n32(s.stamps.len())]);
-    for (name, stamp, hash) in &s.stamps {
+    for (name, stamp, hash, form) in &s.stamps {
         out.extend_from_slice(&name.to_le_bytes());
         for v in stamp {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(&hash.to_le_bytes());
+        out.extend_from_slice(&form.to_le_bytes());
+    }
+    u32s(&mut out, &[crate::n32(s.shapes.len())]);
+    for (name, form) in &s.shapes {
+        out.extend_from_slice(&name.to_le_bytes());
+        out.extend_from_slice(&form.to_le_bytes());
     }
     out
 }
@@ -1605,7 +1745,10 @@ pub fn load(path: &Path) -> Option<State> {
     for _ in 0..r.u32()? {
         let name = r.u128()?;
         let stamp = [r.u64()?, r.u64()?, r.u64()?, r.u64()?];
-        s.stamps.push((name, stamp, r.u128()?));
+        s.stamps.push((name, stamp, r.u128()?, r.u128()?));
+    }
+    for _ in 0..r.u32()? {
+        s.shapes.push((r.u128()?, r.u128()?));
     }
     // (Written sorted: kept so, but checked.)
     if !s.stamps.is_sorted_by_key(|x| x.0) {
@@ -1828,7 +1971,8 @@ mod tests {
         )]);
         s.stubs.insert(b"f".to_vec(), 0);
         s.objects = vec![(1, 2), (3, 4)];
-        s.stamps = vec![(1, [5, 6, 7, 8], 9), (3, [10, 11, 12, 13], 14)];
+        s.stamps = vec![(1, [5, 6, 7, 8], 9, 15), (3, [10, 11, 12, 13], 14, 16)];
+        s.shapes = vec![(1, 15), (3, 16)];
         let dir = std::env::temp_dir().join(format!("turbonop-ilk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("p.ilk");

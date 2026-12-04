@@ -231,6 +231,9 @@ pub struct Layout {
     pub optional_size: u32,
     /// `/FUNCTIONPADMIN`'s bytes before each piece of code (0 without it).
     pub function_pad: u32,
+    /// The incremental layout's room after each contribution (by chunk),
+    /// for a relink to grow it in place: see [`incremental_slack`].
+    pub slack: Map<u32, u32>,
     /// The chunks that padding goes before: code with a function symbol
     /// in it (COMDAT or not; not an assembler's, whose symbols have no
     /// type) and import thunks.
@@ -599,8 +602,16 @@ pub fn layout(
         .iter()
         .map(|(a, b)| (a.as_bytes().to_vec(), b.as_bytes().to_vec()))
         .collect();
+    // (The incremental layout keeps apart what link.exe keeps apart in an
+    // incremental image: the imports, delay-load imports, load
+    // configuration's guard pointers, and the TLS template.)
+    let apart: &[&str] = if config.turbonop.incremental {
+        &[".idata", ".didat", ".00cfg", ".tls"]
+    } else {
+        &[]
+    };
     for (a, b) in DEFAULT_MERGES {
-        if !merges.iter().any(|(f, _)| f == a.as_bytes()) {
+        if !apart.contains(a) && !merges.iter().any(|(f, _)| f == a.as_bytes()) {
             merges.push((a.as_bytes().to_vec(), b.as_bytes().to_vec()));
         }
     }
@@ -1894,6 +1905,7 @@ pub fn layout(
         padded: turbonop_hash::Set::default(),
         group_starts: Map::default(),
         // (link.exe's default: 6 bytes on x64, 5 on x86.)
+        slack: Map::default(),
         function_pad: config.function_pad_min.map_or(0, |n| match n {
             0 if optional == 240 => 6,
             0 => 5,
@@ -1945,9 +1957,47 @@ pub fn layout(
             }
         }
     }
+    if config.turbonop.incremental {
+        l.slack = incremental_slack(&l, config.turbonop.slack.unwrap_or(DEFAULT_SLACK));
+    }
     l.size_headers(header_sections);
     l.assign_addresses();
     l
+}
+
+/// The incremental layout's room after a contribution, by default: as
+/// link.exe's measured, about a fifth of its size. (An option to measure:
+/// `/TURBONOP:slack=N`.)
+const DEFAULT_SLACK: u32 = 20;
+
+/// The room after each contribution of plain code and data, `percent` of
+/// its size (see [`Layout::slack`]). Not after what the image reads as
+/// one table: initializer and TLS-callback lists (a zero ends the
+/// callbacks), the TLS template (each variable's offset is in code), the
+/// imports, unwind and exception data, guard and debug data, resources.
+fn incremental_slack(l: &Layout, percent: u32) -> Map<u32, u32> {
+    let mut out = Map::default();
+    for s in &l.sections {
+        for (group, chunks) in &s.groups {
+            let base = group.iter().position(|&b| b == b'$').map_or(&group[..], |i| &group[..i]);
+            let plain = matches!(base, b".text" | b".data" | b".rdata" | b".bss")
+                && !matches!(&group[..], b".rdata$voltmd" | b".rdata$zzzdbg");
+            if !plain {
+                continue;
+            }
+            for &c in chunks {
+                let chunk = &l.chunks[c as usize];
+                if let ChunkKind::Input(..) = chunk.kind {
+                    let room = u32::try_from(u64::from(chunk.size) * u64::from(percent) / 100)
+                        .unwrap_or(u32::MAX);
+                    if room > 0 {
+                        out.insert(c, room);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 pub(crate) fn align_up(v: u32, a: u32) -> u32 {
@@ -2011,6 +2061,8 @@ impl Layout {
                 at = align_up(at, chunk.align.max(group_align));
                 chunk.rva = rva + at;
                 at += chunk.size;
+                // (The incremental layout's room after it.)
+                at += self.slack.get(&c).copied().unwrap_or(0);
                 if !chunk.uninitialized {
                     init_end = at;
                 }

@@ -319,6 +319,14 @@ pub struct Turbonop {
     pub ltcg_keep: Option<PathBuf>,
     pub ltcg_keep_raw: Option<PathBuf>,
     pub worker: bool,
+    /// `incremental`: a full link in the incremental layout (being built:
+    /// docs/turbonop-link-incremental.md): the sections link.exe keeps apart
+    /// in an incremental image (.idata, .didat, .00cfg, .tls) not merged,
+    /// and room after each contribution of code and data. No folding.
+    pub incremental: bool,
+    /// `slack=N`: with `incremental`, the room after each contribution, in
+    /// percent of its size (an option to measure, not a decision).
+    pub slack: Option<u32>,
 }
 
 impl Turbonop {
@@ -346,6 +354,10 @@ impl Turbonop {
             ("ltcg-keep", v) => self.ltcg_keep = Some(path(v)?),
             ("ltcg-keep-raw", v) => self.ltcg_keep_raw = Some(path(v)?),
             ("worker", None) => self.worker = true,
+            ("incremental", None) => self.incremental = true,
+            ("slack", Some(v)) => {
+                self.slack = Some(v.parse().map_err(|_| "slack needs a percentage")?);
+            }
             _ => return Err(format!("no setting '{setting}'")),
         }
         Ok(())
@@ -656,7 +668,9 @@ impl Config {
     /// `/OPT:REF` is (whether link.exe's default follows an explicit
     /// `/OPT:REF` under `/DEBUG` is to be checked against it).
     pub fn icf(&self) -> bool {
-        self.opt_icf.unwrap_or_else(|| self.gc_sections())
+        // (Not in the incremental layout: a stub for each function, and two
+        // functions folded into one would be one address, or two stubs.)
+        !self.turbonop.incremental && self.opt_icf.unwrap_or_else(|| self.gc_sections())
     }
 }
 

@@ -25,6 +25,8 @@ pub struct Settings {
     pub linker: PathBuf,
     /// The incremental link's.
     pub incremental_linker: PathBuf,
+    /// More options for the incremental link (`/TURBONOP:incremental`).
+    pub incremental_options: Vec<String>,
     pub omissions: Omissions,
     /// Sequences run at once.
     pub jobs: usize,
@@ -310,10 +312,16 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         let compiled = write_and_compile(&project, &src, &obj)?;
         let objects = objects(&obj)?;
         let started = Instant::now();
-        let fell_back = link(&s.incremental_linker, &objects, &inc, true)?;
+        let fell_back = link(
+            &s.incremental_linker,
+            &s.incremental_options,
+            &objects,
+            &inc,
+            true,
+        )?;
         let incremental = started.elapsed().as_secs_f64();
         let started = Instant::now();
-        link(&s.linker, &objects, &full, false)?;
+        link(&s.linker, &[], &objects, &full, false)?;
         let full_time = started.elapsed().as_secs_f64();
         run.log.push(format!(
             "step {step}: {} ({compiled} compiled; incremental {incremental:.3} s{}, full {full_time:.3} s)",
@@ -425,6 +433,7 @@ fn objects(obj: &Path) -> Result<Vec<PathBuf>, String> {
 /// incremental link, why it linked in full if it says so.
 fn link(
     linker: &Path,
+    options: &[String],
     objects: &[PathBuf],
     dir: &Path,
     incremental: bool,
@@ -439,7 +448,8 @@ fn link(
         .arg(format!("/OUT:{}", dir.join("p.exe").display()))
         .arg(format!("/PDB:{}", dir.join("p.pdb").display()))
         .args(objects)
-        .arg("kernel32.lib");
+        .arg("kernel32.lib")
+        .args(options);
     if incremental {
         c.arg("/VERBOSE:INCR");
     }

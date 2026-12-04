@@ -2058,11 +2058,12 @@ pub(crate) fn compare(
     // the bytes, the section table and the data directories, aren't
     // compared unless asked for by name: the others compare what they hold.
     // Nor is the Rich header, which says what built the image (link.exe's
-    // incremental relink leaves its counts as they were).)
+    // incremental relink leaves its counts as they were), nor the POGO
+    // entry's COFF groups, which say where each group lies.)
     let layout = |k: &str| {
         o.equivalent
             && o.only.is_none()
-            && matches!(k, "bytes" | "sections" | "directories" | "rich")
+            && matches!(k, "bytes" | "sections" | "directories" | "rich" | "coffgroups")
     };
     let wanted: Vec<_> = parts
         .iter()

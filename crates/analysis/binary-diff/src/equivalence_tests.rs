@@ -41,13 +41,13 @@ fn differences(r: &Report) -> BTreeMap<&'static str, usize> {
 
 /// What link.exe leaves out of an incremental image: volatile metadata
 /// (the load configuration's pointer, its base relocation, and
-/// `__volatile_metadata`) and the POGO debug entry (and so its COFF groups).
+/// `__volatile_metadata`) and the POGO debug entry. (Its COFF groups, which
+/// say where each group lies, aren't compared.)
 fn baseline() -> BTreeMap<&'static str, usize> {
     [
         ("relocations", 2),
         ("loadconfig", 1),
         ("debug", 1),
-        ("coffgroups", 1),
         ("functions", 1),
     ]
     .into_iter()

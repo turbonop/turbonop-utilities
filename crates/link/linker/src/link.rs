@@ -297,7 +297,17 @@ pub fn link(mut config: Config) -> Outcome {
         let ((written, ilk), pdb) = turbonop_par::join(
             || {
                 turbonop_par::join(
-                    || image.write(resolved.entry),
+                    || {
+                        let started = std::time::Instant::now();
+                        let written = image.write(resolved.entry);
+                        if resolved.config.time_detail {
+                            crate::tell(&format!(
+                                "turbonop-link:   image written (in memory): {:.1} ms",
+                                started.elapsed().as_secs_f64() * 1000.0
+                            ));
+                        }
+                        written
+                    },
                     || {
                         incremental_ids.as_ref().map(|ids| {
                             let state = crate::incremental::state(

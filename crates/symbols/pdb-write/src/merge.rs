@@ -341,11 +341,29 @@ struct Shard {
 type Definitions<'a> =
     turbonop_hash::Map<(u16, &'a [u8]), (std::sync::atomic::AtomicBool, Vec<u32>)>;
 
-/// Merges `sources`' records.
+/// Merges `sources`' records. `roots` gives what the image refers to (the
+/// symbols' types and ids, each source's indices mapped by the maps it is
+/// given) in parts, as it finds them: types and ids, duplicates and all.
 pub fn merge(
     sources: &[Source<'_>],
-    roots: impl FnOnce(&[IndexMap]) -> (Vec<u32>, Vec<u32>),
+    roots: impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>,
 ) -> Merged {
+    prepare(sources).finish(roots)
+}
+
+/// The merge's first part, which needs only the sources: their records
+/// numbered (each source's map) and the first occurrences in order. A
+/// linker can do it while it lays out the image; [`Prepared::finish`] then
+/// takes what the image refers to.
+pub struct Prepared<'s, 'a> {
+    sources: &'s [Source<'a>],
+    ty: Vec<Winner>,
+    id: Vec<Winner>,
+    maps: Vec<IndexMap>,
+}
+
+/// The merge's first part ([`Prepared`]).
+pub fn prepare<'s, 'a>(sources: &'s [Source<'a>]) -> Prepared<'s, 'a> {
     let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -491,315 +509,360 @@ pub fn merge(
     drop(binned);
     drop(shards);
     lap("maps");
-    // 6. What the image refers to: the roots (from the maps), and what
-    // they name, through the sources' records.
-    let record = |&(s, t, i): &Place| -> &[u8] {
-        match &sources[s as usize] {
-            Source::Object(r) => r[i as usize],
-            Source::Pdb { types, ids, .. } => {
-                if t == 0 {
-                    types[i as usize]
-                } else {
-                    ids[i as usize]
+    Prepared {
+        sources,
+        ty,
+        id,
+        maps,
+    }
+}
+
+impl Prepared<'_, '_> {
+    /// Each source's map (its records' indices before what nothing refers
+    /// to is left out).
+    pub fn maps(&self) -> &[IndexMap] {
+        &self.maps
+    }
+
+    /// The rest of the merge: `roots` gives what the image refers to (see
+    /// [`merge`]).
+    pub fn finish(self, roots: impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>) -> Merged {
+        let Prepared {
+            sources,
+            ty,
+            id,
+            maps,
+        } = self;
+        let timing = std::env::var_os("TURBOLINK_PDB_TIME").is_some();
+        let mut last = std::time::Instant::now();
+        let mut lap = |what: &str| {
+            if timing {
+                eprintln!(
+                    "  merge: {what}: {:.1} ms",
+                    last.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            last = std::time::Instant::now();
+        };
+        // 6. What the image refers to: the roots (from the maps), and what
+        // they name, through the sources' records.
+        let record = |&(s, t, i): &Place| -> &[u8] {
+            match &sources[s as usize] {
+                Source::Object(r) => r[i as usize],
+                Source::Pdb { types, ids, .. } => {
+                    if t == 0 {
+                        types[i as usize]
+                    } else {
+                        ids[i as usize]
+                    }
                 }
             }
-        }
-    };
-    // A source's local index (in its types, or ids if `id`) as a winner:
-    // (whether it is an id, its index before pruning).
-    let target = |s: usize, ti: u32, id: bool| -> Option<(bool, u32)> {
-        if ti < 0x1000 {
-            return None;
-        }
-        let m = &maps[s];
-        let local = (ti - 0x1000) as usize;
-        let (class, g) = if m.is_id.is_empty() {
-            (id, m.map(ti, id))
-        } else {
-            (*m.is_id.get(local)?, *m.types.get(local)?)
         };
-        (g >= 0x1000).then(|| (class, g - 0x1000))
-    };
-    let (type_roots, id_roots) = roots(&maps);
-    // Each forward reference's definitions (by tag key, in order): the
-    // keys worked out in parallel.
-    let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {
-        Some((false, class, key)) => Some((class, key)),
-        _ => None,
-    });
-    use std::sync::atomic::{AtomicBool, Ordering};
-    // (Each key's definitions with whether they have been reached yet: a
-    // key's list is walked once, however many forward references name it.)
-    let mut defs: Definitions<'_> = turbonop_hash::Map::default();
-    for (g, k) in keys.into_iter().enumerate() {
-        if let Some(k) = k {
-            defs.entry(k)
-                .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
-                .1
-                .push(crate::n32(g));
+        // A source's local index (in its types, or ids if `id`) as a winner:
+        // (whether it is an id, its index before pruning).
+        let target = |s: usize, ti: u32, id: bool| -> Option<(bool, u32)> {
+            if ti < 0x1000 {
+                return None;
+            }
+            let m = &maps[s];
+            let local = (ti - 0x1000) as usize;
+            let (class, g) = if m.is_id.is_empty() {
+                (id, m.map(ti, id))
+            } else {
+                (*m.is_id.get(local)?, *m.types.get(local)?)
+            };
+            (g >= 0x1000).then(|| (class, g - 0x1000))
+        };
+        let found = roots(&maps);
+        // Each forward reference's definitions (by tag key, in order): the
+        // keys worked out in parallel.
+        let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {
+            Some((false, class, key)) => Some((class, key)),
+            _ => None,
+        });
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // (Each key's definitions with whether they have been reached yet: a
+        // key's list is walked once, however many forward references name it.)
+        let mut defs: Definitions<'_> = turbonop_hash::Map::default();
+        for (g, k) in keys.into_iter().enumerate() {
+            if let Some(k) = k {
+                defs.entry(k)
+                    .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
+                    .1
+                    .push(crate::n32(g));
+            }
         }
-    }
-    lap("reach: definitions");
-    // Everything the roots reach, by whichever thread is free (the result
-    // is the same in any order).
-    let seen_t: Vec<AtomicBool> = (0..ty.len()).map(|_| AtomicBool::new(false)).collect();
-    let seen_i: Vec<AtomicBool> = (0..id.len()).map(|_| AtomicBool::new(false)).collect();
-    let claim = |(is_id, g): (bool, u32)| {
-        let seen = if is_id { &seen_i } else { &seen_t };
-        seen.get(g as usize)
-            .is_some_and(|b| !b.swap(true, Ordering::Relaxed))
-    };
-    let roots: Vec<(bool, u32)> = type_roots
-        .iter()
-        .filter(|&&t| t >= 0x1000)
-        .map(|&t| (false, t - 0x1000))
-        .chain(
-            id_roots
+        lap("reach: definitions");
+        // Everything the roots reach, by whichever thread is free (the result
+        // is the same in any order).
+        let seen_t: Vec<AtomicBool> = (0..ty.len()).map(|_| AtomicBool::new(false)).collect();
+        let seen_i: Vec<AtomicBool> = (0..id.len()).map(|_| AtomicBool::new(false)).collect();
+        let claim = |(is_id, g): (bool, u32)| {
+            let seen = if is_id { &seen_i } else { &seen_t };
+            seen.get(g as usize)
+                .is_some_and(|b| !b.swap(true, Ordering::Relaxed))
+        };
+        // (Each part's roots claimed at once: those claimed first start the
+        // walk; the rest are duplicates, of which there are millions.)
+        let roots: Vec<(bool, u32)> = turbonop_par::map(&found, 1, |(types, ids)| {
+            types
                 .iter()
                 .filter(|&&t| t >= 0x1000)
-                .map(|&t| (true, t - 0x1000)),
-        )
-        .filter(|&x| claim(x))
-        .collect();
-    let parallel = ty.len() + id.len() >= 4096;
-    turbonop_par::traverse(roots, parallel, Vec::new, |(is_id, g), more, refs| {
-        let list = if is_id { &id } else { &ty };
-        let p = &list[g as usize].0;
-        let r = record(p);
-        let kind = u16::from_le_bytes([r[2], r[3]]);
-        // (Source lines are written apart, below.)
-        if matches!(kind, 0x1606 | 0x1607) {
-            return;
-        }
-        refs.clear();
-        let _ = type_refs::refs(kind, &r[4..], refs);
-        for f in refs.iter() {
-            let o = 4 + f.offset as usize;
-            let ti = u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
-            if let Some(x) = target(p.0 as usize, ti, f.id)
-                && claim(x)
-            {
-                more.push(x);
-            }
-        }
-        if !is_id
-            && let Some((true, class, key)) = tag_key(r)
-            && let Some((walked, list)) = defs.get(&(class, key))
-            && !walked.swap(true, Ordering::Relaxed)
-        {
-            for &d in list {
-                if claim((false, d)) {
-                    more.push((false, d));
-                }
-            }
-        }
-    });
-    drop(defs);
-    // Kept: what was reached, but source lines (written apart).
-    let kept = |list: &[(Place, u32, u32)], seen: &[AtomicBool]| -> Vec<bool> {
-        turbonop_par::map_range(list.len(), 4096, |g| {
-            seen[g].load(Ordering::Relaxed) && {
-                let r = record(&list[g].0);
-                !matches!(u16::from_le_bytes([r[2], r[3]]), 0x1606 | 0x1607)
-            }
+                .map(|&t| (false, t - 0x1000))
+                .chain(
+                    ids.iter()
+                        .filter(|&&t| t >= 0x1000)
+                        .map(|&t| (true, t - 0x1000)),
+                )
+                .filter(|&x| claim(x))
+                .collect::<Vec<_>>()
         })
-    };
-    let keep_t = kept(&ty, &seen_t);
-    let keep_i = kept(&id, &seen_i);
-    drop((seen_t, seen_i));
-    lap("reach: walk");
-    // Source lines of kept UDTs, one each (the first source's).
-    let mut lined = vec![false; ty.len()];
-    let mut src_lines: Vec<(u32, Vec<u8>, u32, u32)> = Vec::new();
-    for (p, _, _) in &id {
-        let r = record(p);
-        let kind = u16::from_le_bytes([r[2], r[3]]);
-        if !matches!(kind, 0x1606 | 0x1607) || r.len() < 16 {
-            continue;
-        }
-        let u32_at = |o: usize| u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
-        let s = p.0 as usize;
-        let Some((false, udt)) = target(s, u32_at(4), false) else {
-            continue;
-        };
-        if !keep_t[udt as usize] || lined[udt as usize] {
-            continue;
-        }
-        let file: Vec<u8> = if kind == 0x1606 {
-            // An LF_STRING_ID: the substring list, then the name.
-            let src = u32_at(8);
-            let string = match &sources[s] {
-                Source::Object(recs) => src
-                    .checked_sub(0x1000)
-                    .and_then(|i| recs.get(i as usize))
-                    .copied(),
-                Source::Pdb { ids, .. } => src
-                    .checked_sub(0x1000)
-                    .and_then(|i| ids.get(i as usize))
-                    .copied(),
-            };
-            match string {
-                Some(x) if x.len() > 8 && u16::from_le_bytes([x[2], x[3]]) == 0x1605 => {
-                    let n = &x[8..];
-                    n[..n.iter().position(|&b| b == 0).unwrap_or(n.len())].to_vec()
-                }
-                _ => continue,
+        .concat();
+        drop(found);
+        let parallel = ty.len() + id.len() >= 4096;
+        turbonop_par::traverse(roots, parallel, Vec::new, |(is_id, g), more, refs| {
+            let list = if is_id { &id } else { &ty };
+            let p = &list[g as usize].0;
+            let r = record(p);
+            let kind = u16::from_le_bytes([r[2], r[3]]);
+            // (Source lines are written apart, below.)
+            if matches!(kind, 0x1606 | 0x1607) {
+                return;
             }
-        } else {
-            match &sources[s] {
-                Source::Pdb {
-                    names: Some(names), ..
-                } => names.get(u32_at(8)).unwrap_or_default().to_vec(),
-                _ => continue,
-            }
-        };
-        lined[udt as usize] = true;
-        src_lines.push((udt, file, u32_at(12), p.0));
-    }
-    lap("reach: source lines");
-    // Renumbered: the kept records, in order.
-    let renumber = |keep: &[bool]| -> Vec<u32> {
-        let mut n = 0x1000u32;
-        keep.iter()
-            .map(|&k| {
-                if k {
-                    n += 1;
-                    n - 1
-                } else {
-                    0
-                }
-            })
-            .collect()
-    };
-    let new_t = renumber(&keep_t);
-    let new_i = renumber(&keep_i);
-    let to_new = |table: &[u32], g: u32| -> u32 {
-        if g < 0x1000 {
-            g
-        } else {
-            table.get((g - 0x1000) as usize).copied().unwrap_or(0)
-        }
-    };
-    for x in &mut src_lines {
-        x.0 = new_t[x.0 as usize];
-    }
-    let mut maps = maps;
-    turbonop_par::for_each_chunk_mut(&mut maps, 1, |ms| {
-        for m in ms.iter_mut() {
-            if m.is_id.is_empty() {
-                for v in &mut m.types {
-                    *v = to_new(&new_t, *v);
-                }
-                for v in &mut m.ids {
-                    *v = to_new(&new_i, *v);
-                }
-            } else {
-                for (v, &i) in m.types.iter_mut().zip(&m.is_id) {
-                    *v = if i {
-                        to_new(&new_i, *v)
-                    } else {
-                        to_new(&new_t, *v)
-                    };
+            refs.clear();
+            let _ = type_refs::refs(kind, &r[4..], refs);
+            for f in refs.iter() {
+                let o = 4 + f.offset as usize;
+                let ti = u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
+                if let Some(x) = target(p.0 as usize, ti, f.id)
+                    && claim(x)
+                {
+                    more.push(x);
                 }
             }
-        }
-    });
-    let ty: Vec<(Place, u32, u32)> = ty
-        .into_iter()
-        .zip(&keep_t)
-        .filter(|(_, k)| **k)
-        .map(|(x, _)| x)
-        .collect();
-    let id: Vec<(Place, u32, u32)> = id
-        .into_iter()
-        .zip(&keep_i)
-        .filter(|(_, k)| **k)
-        .map(|(x, _)| x)
-        .collect();
-    lap("reach");
-    // 7. The kept records, rewritten, in parallel.
-    let emit = |list: &[(Place, u32, u32)]| -> Stream {
-        let places: Vec<Place> = list.iter().map(|x| x.0).collect();
-        let sizes: Vec<u32> = places
-            .iter()
-            .map(|p| u32::try_from(record(p).len().next_multiple_of(4)).expect("small"))
-            .collect();
-        let mut offsets = Vec::with_capacity(sizes.len());
-        let mut total = 0u32;
-        for &z in &sizes {
-            offsets.push(total);
-            total = total.checked_add(z).expect("type records under 4 GB");
-        }
-        let mut records = vec![0u8; total as usize];
-        let mut hashes = vec![0u32; places.len()];
-        // Chunks of records, each given its part of the buffer.
-        const CHUNK: usize = 2048;
-        let mut parts: Vec<(usize, &mut [u8], &mut [u32])> = Vec::new();
-        let mut rest: &mut [u8] = &mut records;
-        let mut hrest: &mut [u32] = &mut hashes;
-        let mut start = 0usize;
-        while start < places.len() {
-            let end = (start + CHUNK).min(places.len());
-            let bytes = offsets.get(end).map_or(total, |&o| o) - offsets[start];
-            let (mine, tail) = rest.split_at_mut(bytes as usize);
-            let (hm, htail) = hrest.split_at_mut(end - start);
-            parts.push((start, mine, hm));
-            rest = tail;
-            hrest = htail;
-            start = end;
-        }
-        turbonop_par::for_each_chunk_mut(&mut parts, 1, |ps| {
-            let mut refs = Vec::new();
-            for (start, out, hs) in ps.iter_mut() {
-                let mut at = 0usize;
-                for (j, h) in hs.iter_mut().enumerate() {
-                    let p = &places[*start + j];
-                    let r = record(p);
-                    let n = r.len().next_multiple_of(4);
-                    let dst = &mut out[at..at + n];
-                    dst[..r.len()].copy_from_slice(r);
-                    // Padding (LF_PAD3, LF_PAD2, LF_PAD1), and the length.
-                    let pad = n - r.len();
-                    for (q, b) in dst[r.len()..].iter_mut().enumerate() {
-                        *b = 0xF0 + u8::try_from(pad - q).expect("small");
+            if !is_id
+                && let Some((true, class, key)) = tag_key(r)
+                && let Some((walked, list)) = defs.get(&(class, key))
+                && !walked.swap(true, Ordering::Relaxed)
+            {
+                for &d in list {
+                    if claim((false, d)) {
+                        more.push((false, d));
                     }
-                    let len = u16::try_from(n - 2).expect("a record under 64 KB");
-                    dst[..2].copy_from_slice(&len.to_le_bytes());
-                    let kind = u16::from_le_bytes([r[2], r[3]]);
-                    refs.clear();
-                    if type_refs::refs(kind, &r[4..], &mut refs).is_ok() {
-                        let map = &maps[p.0 as usize];
-                        for f in &refs {
-                            let o = 4 + f.offset as usize;
-                            let ti =
-                                u32::from_le_bytes([dst[o], dst[o + 1], dst[o + 2], dst[o + 3]]);
-                            let id = match &sources[p.0 as usize] {
-                                Source::Object(_) => false,
-                                Source::Pdb { .. } => f.id,
-                            };
-                            dst[o..o + 4].copy_from_slice(&map.map(ti, id).to_le_bytes());
-                        }
-                    }
-                    *h = crate::streams::type_hash(dst);
-                    at += n;
                 }
             }
         });
-        drop(parts);
-        Stream {
-            records,
-            offsets,
-            hashes,
-            sources: places.iter().map(|p| p.0).collect(),
+        drop(defs);
+        // Kept: what was reached, but source lines (written apart).
+        let kept = |list: &[(Place, u32, u32)], seen: &[AtomicBool]| -> Vec<bool> {
+            turbonop_par::map_range(list.len(), 4096, |g| {
+                seen[g].load(Ordering::Relaxed) && {
+                    let r = record(&list[g].0);
+                    !matches!(u16::from_le_bytes([r[2], r[3]]), 0x1606 | 0x1607)
+                }
+            })
+        };
+        let keep_t = kept(&ty, &seen_t);
+        let keep_i = kept(&id, &seen_i);
+        drop((seen_t, seen_i));
+        lap("reach: walk");
+        // Source lines of kept UDTs, one each (the first source's).
+        let mut lined = vec![false; ty.len()];
+        let mut src_lines: Vec<(u32, Vec<u8>, u32, u32)> = Vec::new();
+        for (p, _, _) in &id {
+            let r = record(p);
+            let kind = u16::from_le_bytes([r[2], r[3]]);
+            if !matches!(kind, 0x1606 | 0x1607) || r.len() < 16 {
+                continue;
+            }
+            let u32_at = |o: usize| u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
+            let s = p.0 as usize;
+            let Some((false, udt)) = target(s, u32_at(4), false) else {
+                continue;
+            };
+            if !keep_t[udt as usize] || lined[udt as usize] {
+                continue;
+            }
+            let file: Vec<u8> = if kind == 0x1606 {
+                // An LF_STRING_ID: the substring list, then the name.
+                let src = u32_at(8);
+                let string = match &sources[s] {
+                    Source::Object(recs) => src
+                        .checked_sub(0x1000)
+                        .and_then(|i| recs.get(i as usize))
+                        .copied(),
+                    Source::Pdb { ids, .. } => src
+                        .checked_sub(0x1000)
+                        .and_then(|i| ids.get(i as usize))
+                        .copied(),
+                };
+                match string {
+                    Some(x) if x.len() > 8 && u16::from_le_bytes([x[2], x[3]]) == 0x1605 => {
+                        let n = &x[8..];
+                        n[..n.iter().position(|&b| b == 0).unwrap_or(n.len())].to_vec()
+                    }
+                    _ => continue,
+                }
+            } else {
+                match &sources[s] {
+                    Source::Pdb {
+                        names: Some(names), ..
+                    } => names.get(u32_at(8)).unwrap_or_default().to_vec(),
+                    _ => continue,
+                }
+            };
+            lined[udt as usize] = true;
+            src_lines.push((udt, file, u32_at(12), p.0));
         }
-    };
-    let (types, ids) = turbonop_par::join(|| emit(&ty), || emit(&id));
-    lap("emit");
-    Merged {
-        types,
-        ids,
-        maps,
-        src_lines,
+        lap("reach: source lines");
+        // Renumbered: the kept records, in order.
+        let renumber = |keep: &[bool]| -> Vec<u32> {
+            let mut n = 0x1000u32;
+            keep.iter()
+                .map(|&k| {
+                    if k {
+                        n += 1;
+                        n - 1
+                    } else {
+                        0
+                    }
+                })
+                .collect()
+        };
+        let new_t = renumber(&keep_t);
+        let new_i = renumber(&keep_i);
+        let to_new = |table: &[u32], g: u32| -> u32 {
+            if g < 0x1000 {
+                g
+            } else {
+                table.get((g - 0x1000) as usize).copied().unwrap_or(0)
+            }
+        };
+        for x in &mut src_lines {
+            x.0 = new_t[x.0 as usize];
+        }
+        let mut maps = maps;
+        turbonop_par::for_each_chunk_mut(&mut maps, 1, |ms| {
+            for m in ms.iter_mut() {
+                if m.is_id.is_empty() {
+                    for v in &mut m.types {
+                        *v = to_new(&new_t, *v);
+                    }
+                    for v in &mut m.ids {
+                        *v = to_new(&new_i, *v);
+                    }
+                } else {
+                    for (v, &i) in m.types.iter_mut().zip(&m.is_id) {
+                        *v = if i {
+                            to_new(&new_i, *v)
+                        } else {
+                            to_new(&new_t, *v)
+                        };
+                    }
+                }
+            }
+        });
+        let ty: Vec<(Place, u32, u32)> = ty
+            .into_iter()
+            .zip(&keep_t)
+            .filter(|(_, k)| **k)
+            .map(|(x, _)| x)
+            .collect();
+        let id: Vec<(Place, u32, u32)> = id
+            .into_iter()
+            .zip(&keep_i)
+            .filter(|(_, k)| **k)
+            .map(|(x, _)| x)
+            .collect();
+        lap("reach");
+        // 7. The kept records, rewritten, in parallel.
+        let emit = |list: &[(Place, u32, u32)]| -> Stream {
+            let places: Vec<Place> = list.iter().map(|x| x.0).collect();
+            let sizes: Vec<u32> = places
+                .iter()
+                .map(|p| u32::try_from(record(p).len().next_multiple_of(4)).expect("small"))
+                .collect();
+            let mut offsets = Vec::with_capacity(sizes.len());
+            let mut total = 0u32;
+            for &z in &sizes {
+                offsets.push(total);
+                total = total.checked_add(z).expect("type records under 4 GB");
+            }
+            let mut records = vec![0u8; total as usize];
+            let mut hashes = vec![0u32; places.len()];
+            // Chunks of records, each given its part of the buffer.
+            const CHUNK: usize = 2048;
+            let mut parts: Vec<(usize, &mut [u8], &mut [u32])> = Vec::new();
+            let mut rest: &mut [u8] = &mut records;
+            let mut hrest: &mut [u32] = &mut hashes;
+            let mut start = 0usize;
+            while start < places.len() {
+                let end = (start + CHUNK).min(places.len());
+                let bytes = offsets.get(end).map_or(total, |&o| o) - offsets[start];
+                let (mine, tail) = rest.split_at_mut(bytes as usize);
+                let (hm, htail) = hrest.split_at_mut(end - start);
+                parts.push((start, mine, hm));
+                rest = tail;
+                hrest = htail;
+                start = end;
+            }
+            turbonop_par::for_each_chunk_mut(&mut parts, 1, |ps| {
+                let mut refs = Vec::new();
+                for (start, out, hs) in ps.iter_mut() {
+                    let mut at = 0usize;
+                    for (j, h) in hs.iter_mut().enumerate() {
+                        let p = &places[*start + j];
+                        let r = record(p);
+                        let n = r.len().next_multiple_of(4);
+                        let dst = &mut out[at..at + n];
+                        dst[..r.len()].copy_from_slice(r);
+                        // Padding (LF_PAD3, LF_PAD2, LF_PAD1), and the length.
+                        let pad = n - r.len();
+                        for (q, b) in dst[r.len()..].iter_mut().enumerate() {
+                            *b = 0xF0 + u8::try_from(pad - q).expect("small");
+                        }
+                        let len = u16::try_from(n - 2).expect("a record under 64 KB");
+                        dst[..2].copy_from_slice(&len.to_le_bytes());
+                        let kind = u16::from_le_bytes([r[2], r[3]]);
+                        refs.clear();
+                        if type_refs::refs(kind, &r[4..], &mut refs).is_ok() {
+                            let map = &maps[p.0 as usize];
+                            for f in &refs {
+                                let o = 4 + f.offset as usize;
+                                let ti = u32::from_le_bytes([
+                                    dst[o],
+                                    dst[o + 1],
+                                    dst[o + 2],
+                                    dst[o + 3],
+                                ]);
+                                let id = match &sources[p.0 as usize] {
+                                    Source::Object(_) => false,
+                                    Source::Pdb { .. } => f.id,
+                                };
+                                dst[o..o + 4].copy_from_slice(&map.map(ti, id).to_le_bytes());
+                            }
+                        }
+                        *h = crate::streams::type_hash(dst);
+                        at += n;
+                    }
+                }
+            });
+            drop(parts);
+            Stream {
+                records,
+                offsets,
+                hashes,
+                sources: places.iter().map(|p| p.0).collect(),
+            }
+        };
+        let (types, ids) = turbonop_par::join(|| emit(&ty), || emit(&id));
+        lap("emit");
+        Merged {
+            types,
+            ids,
+            maps,
+            src_lines,
+        }
     }
 }
 

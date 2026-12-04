@@ -41,13 +41,18 @@ fn public_record(p: &Public) -> Vec<u8> {
     r
 }
 
+/// How many parts the globals are deduplicated in.
+const DEDUP_SHARDS: usize = 64;
+
 /// `caseInsensitiveComparePchPchCchCch`: by length, then (for ASCII)
 /// case-insensitively, else by bytes.
 fn gsi_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     a.len().cmp(&b.len()).then_with(|| {
         if a.is_ascii() && b.is_ascii() {
-            let low = |s: &[u8]| -> Vec<u8> { s.to_ascii_lowercase() };
-            low(a).cmp(&low(b))
+            // (Byte by byte, lowered as compared: no copies.)
+            a.iter()
+                .map(u8::to_ascii_lowercase)
+                .cmp(b.iter().map(u8::to_ascii_lowercase))
         } else {
             a.cmp(b)
         }
@@ -162,19 +167,43 @@ pub fn build(mut publics: Vec<Public>, globals: Vec<Vec<u8>>) -> Built {
         pub_offsets.push(u32::try_from(records.len()).expect("under 4 GB"));
         records.extend_from_slice(r);
     }
-    let mut seen = turbonop_hash::Set::default();
-    let mut glob_offsets = Vec::with_capacity(globals.len());
-    let mut kept: Vec<&[u8]> = Vec::with_capacity(globals.len());
-    for g in &globals {
+    // Typedefs, constants, and global data (a selectany datum has a record
+    // in every object) once each, the first kept: found in DEDUP_SHARDS
+    // parts by the records' hashes, at once (a record and its copies fall
+    // in one part).
+    use std::hash::BuildHasher;
+    let state = turbonop_hash::State::default();
+    let shard_of: Vec<Option<usize>> = turbonop_par::map(&globals, 4096, |g| {
         let kind = u16::from_le_bytes([g[2], g[3]]);
-        // Typedefs, constants, and global data (a selectany datum has a
-        // record in every object) once each.
-        if matches!(kind, 0x1108 | 0x1107 | 0x110D | 0x1113) && !seen.insert(g.as_slice()) {
-            continue;
+        matches!(kind, 0x1108 | 0x1107 | 0x110D | 0x1113).then(|| {
+            usize::try_from(state.hash_one(g.as_slice()) % DEDUP_SHARDS as u64).unwrap_or(0)
+        })
+    });
+    let copies: Vec<Vec<usize>> = turbonop_par::map_range(DEDUP_SHARDS, 1, |k| {
+        let mut seen = turbonop_hash::Set::default();
+        let mut copies = Vec::new();
+        for (i, g) in globals.iter().enumerate() {
+            if shard_of[i] == Some(k) && !seen.insert(g.as_slice()) {
+                copies.push(i);
+            }
         }
+        copies
+    });
+    let mut keep = vec![true; globals.len()];
+    for i in copies.into_iter().flatten() {
+        keep[i] = false;
+    }
+    let kept: Vec<&[u8]> = globals
+        .iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|(g, _)| g.as_slice())
+        .collect();
+    records.reserve(kept.iter().map(|g| g.len()).sum());
+    let mut glob_offsets = Vec::with_capacity(kept.len());
+    for g in &kept {
         glob_offsets.push(u32::try_from(records.len()).expect("under 4 GB"));
         records.extend_from_slice(g);
-        kept.push(g);
     }
     let glob_names: Vec<&[u8]> = kept.iter().map(|r| record_name(r)).collect();
     let pub_names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();

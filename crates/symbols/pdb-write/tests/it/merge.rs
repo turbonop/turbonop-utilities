@@ -1,7 +1,7 @@
 use turbonop_pdb_write::merge::*;
 
 /// Roots that keep every record: each source's every index.
-fn keep_all(maps: &[IndexMap]) -> (Vec<u32>, Vec<u32>) {
+fn keep_all(maps: &[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)> {
     let mut t = Vec::new();
     let mut i = Vec::new();
     for m in maps {
@@ -14,7 +14,7 @@ fn keep_all(maps: &[IndexMap]) -> (Vec<u32>, Vec<u32>) {
             }
         }
     }
-    (t, i)
+    vec![(t, i)]
 }
 
 /// A whole record: length, kind, body (padded to 4 as compilers do).

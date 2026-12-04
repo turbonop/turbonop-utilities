@@ -161,20 +161,54 @@ pub fn whole_records_in_place<'data>(
         .get()
         .saturating_sub(header.type_index_begin.get());
     let mut out = Vec::with_capacity((count as usize).min((end - start) as usize / 4));
+    // The records are sliced from the run of blocks that holds them, read
+    // once (when the file is mapped); one that crosses into the next run is
+    // read on its own.
+    let runs = msf.stream_runs(stream).unwrap_or_default();
+    let mut run = 0usize;
+    // The current run: its offset in the stream and its bytes.
+    let mut current: Option<(u64, &'data [u8])> = None;
     let mut at = start;
     while at + 2 <= end {
-        let len = msf.read(stream, at, 2)?;
-        if len.len() < 2 {
-            break;
+        while run < runs.len() && runs[run].0 + runs[run].2 <= at {
+            run += 1;
+            current = None;
         }
-        let whole = 2 + u64::from(u16::from_le_bytes([len[0], len[1]]));
+        if current.is_none()
+            && let Some(&(s, f, n)) = runs.get(run)
+            && let Ok(StreamData::Borrowed(b)) = msf.file_bytes(f, n)
+        {
+            current = Some((s, b));
+        }
+        let within = |n: u64| -> Option<&'data [u8]> {
+            let (s, b) = current?;
+            let o = usize::try_from(at - s).ok()?;
+            b.get(o..o + usize::try_from(n).ok()?)
+        };
+        let len = match within(2) {
+            Some(b) => [b[0], b[1]],
+            None => {
+                let l = msf.read(stream, at, 2)?;
+                if l.len() < 2 {
+                    break;
+                }
+                [l[0], l[1]]
+            }
+        };
+        let whole = 2 + u64::from(u16::from_le_bytes(len));
         if at + whole > end {
             break;
         }
-        let record = msf.read(stream, at, whole)?;
-        if record.len() as u64 != whole {
-            break;
-        }
+        let record = match within(whole) {
+            Some(b) => StreamData::Borrowed(b),
+            None => {
+                let r = msf.read(stream, at, whole)?;
+                if r.len() as u64 != whole {
+                    break;
+                }
+                r
+            }
+        };
         out.push(record);
         at += whole;
     }

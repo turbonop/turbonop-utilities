@@ -298,6 +298,8 @@ pub struct TypeWork {
     types: Vec<Types>,
     prepared: merge::Prepared<'static, 'static>,
     warnings: Vec<String>,
+    /// The last link's PDB (the incremental layout's), if it was read.
+    last: Option<&'static [u8]>,
 }
 
 /// The PDB's types for the link `r`, before its layout ([`TypeWork`]).
@@ -323,11 +325,13 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>) -> TypeWork {
     // 2. The type sources: objects' records (a /Yu object's after its
     // precompiled header's), and type servers, each read once.
     let mut sources: Vec<SourceOrPrehashed<'static>> = Vec::new();
+    let mut last: Option<&'static [u8]> = None;
     // (Read, not mapped: this link writes the same file.)
     if let Some(path) = last_pdb
         && let Ok(data) = std::fs::read(path)
     {
         let data: &'static [u8] = Box::leak(data.into_boxed_slice());
+        last = Some(data);
         if let Ok(src) = server_source(path, data) {
             // (Its records' hashes, as the last link's merge kept them, if
             // they are this PDB's: not hashed again.)
@@ -491,6 +495,7 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>) -> TypeWork {
         types,
         prepared,
         warnings,
+        last,
     }
 }
 
@@ -512,6 +517,7 @@ pub fn build(
         types,
         prepared,
         mut warnings,
+        last: last_pdb,
     } = work;
     let source_count = prepared.source_count();
     let n = r.files.len();
@@ -671,6 +677,19 @@ pub fn build(
     // LF_UDT_MOD_SRC_LINE, the file's name in /names, and the module (the
     // first object of the record's source).
     let mut names = StringTable::default();
+    // (In the incremental layout, the last PDB's strings first, at their
+    // offsets: `/names` append-only, so that what holds an offset into it
+    // keeps it.)
+    if let Some(data) = last_pdb
+        && let Ok(pdb) = turbonop_pdb::Pdb::parse(data)
+        && let Ok(old) = pdb.names()
+    {
+        let mut strings: Vec<(u32, &[u8])> = old.iter().collect();
+        strings.sort_unstable_by_key(|s| s.0);
+        for (_, s) in strings {
+            names.insert(s);
+        }
+    }
     {
         let mut source_module = vec![u16::MAX; source_count];
         for (f, t) in types.iter().enumerate() {

@@ -343,8 +343,13 @@ fn shrink(s: &Settings, plan: &Plan) -> Result<Plan, String> {
     })
 }
 
-/// A PDB's type and id records (kind and contents), in index order.
-type Records = (Vec<(u16, Vec<u8>)>, Vec<(u16, Vec<u8>)>);
+/// A PDB's type and id records (kind and contents), in index order; and
+/// its `/names` strings, by offset.
+type Records = (
+    Vec<(u16, Vec<u8>)>,
+    Vec<(u16, Vec<u8>)>,
+    Vec<(u32, Vec<u8>)>,
+);
 
 /// The type and id records of the PDB at `path`.
 fn pdb_records(path: &Path) -> Option<Records> {
@@ -362,7 +367,12 @@ fn pdb_records(path: &Path) -> Option<Records> {
         .iter()
         .map(|(_, r)| (r.kind, r.data.to_vec()))
         .collect();
-    Some((types, ids))
+    let mut names: Vec<(u32, Vec<u8>)> = pdb
+        .names()
+        .map(|n| n.iter().map(|(o, s)| (o, s.to_vec())).collect())
+        .unwrap_or_default();
+    names.sort_unstable();
+    Some((types, ids, names))
 }
 
 /// Why `now`'s records don't keep `last`'s indices (each of `last`'s
@@ -381,6 +391,14 @@ fn indices_not_kept(last: &Records, now: &Records) -> Option<String> {
                 a.len() - b.len()
             ));
         }
+    }
+    let now_names: std::collections::HashMap<u32, &Vec<u8>> =
+        now.2.iter().map(|(o, s)| (*o, s)).collect();
+    if let Some((o, s)) = last.2.iter().find(|(o, s)| now_names.get(o) != Some(&s)) {
+        return Some(format!(
+            "the /names string at {o:#x} ({}) isn't where it was",
+            String::from_utf8_lossy(s)
+        ));
     }
     None
 }

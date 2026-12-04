@@ -46,9 +46,13 @@ Scope:
   place. Data sections get slack per object rather than per
   contribution: data grows less often, and a growth that doesn't fit
   just moves the datum.
-- **Slack at each section's end,** so that new and moved contributions
-  have somewhere to go. Sections are spaced in the virtual address space
-  with room to grow, so that a section's growth moves no other section.
+- **Room to grow at the end of the image.** A PE image's sections must
+  be ascending and adjacent (no gaps between them), so a section in the
+  middle can grow only into its own slack. What doesn't fit goes into a
+  new section appended after the last one (code in an executable one,
+  data in a data one): sections can have any names, and code can live in
+  any executable section. The headers keep room for about 100 more
+  section headers (a page), so appending never moves anything.
 - **A stub table.** Every function that other objects can call gets a
   stub: a `jmp` to the function. References from other objects go to the
   stub, so a function that moves costs one stub rewritten, not every
@@ -83,8 +87,8 @@ post-processing tool, a debugger's patch, a copy), that is a full link.
    symbol that changes which definition wins (a different COMDAT
    selection, a different weak target) falls back.
 3. Lay out each changed contribution: in place if it fits its slack, else
-   in the section's end slack (its old place becomes `int3` and slack).
-   New contributions go to the end slack.
+   in an overflow section appended to the image (its old place becomes `int3` and slack).
+   New contributions go to an overflow section too.
 4. Rewrite the changed contributions, their relocations, the stubs of
    moved functions, and the references into moved data. Rewrite each
    moved function's unwind and exception data, and the tables that list
@@ -94,11 +98,32 @@ post-processing tool, a debugger's patch, a copy), that is a full link.
 5. Update the PDB (below) and the debug directory.
 6. Commit.
 
+**Overflow, and compacting.** Running out of slack is never a reason for
+a full link. A function that outgrows its slack, a new function, or a new
+datum goes into an overflow section, and its old place becomes `int3` or
+zeros. The stub table grows the same way: stubs need not be contiguous. A
+few structures must be one contiguous range. They are moved whole into the
+overflow section, and their data directory is pointed at the new place:
+- the exception table (`.pdata`, one sorted table);
+- the base relocations, the CFG tables, and the debug directory.
+
+They are small, so moving one is cheap. Overflow sections and the holes
+they leave pile up, so a cap triggers a compacting full link: say 16
+overflow sections, or a quarter of the image wasted. That is a deliberate
+policy, not an error path.
+
+To check before relying on it: new imports. Code refers to each import's
+slot in the import address table by address, so the table can't move. A
+new import gets its own import descriptor with its own slots in the
+overflow section. Whether the loader writes slots outside the IAT data
+directory's range, in a read-only section, needs testing.
+
 **Falling back.** A full link when:
 - an option, a library list or the entry point changed;
-- a section, or the stub table, ran out of slack;
-- the import table must grow beyond its slack;
-- TLS, `.CRT$X*` ordering or resources changed;
+- the `.CRT$X*` initializer arrays or the TLS template must grow beyond
+  their slack (each must stay one range between its markers, and they
+  rarely grow);
+- resources changed;
 - a COMDAT or weak selection changed;
 - the state file is missing, stale or damaged;
 - anything not yet handled happens.
@@ -226,8 +251,8 @@ whose tester can't catch a wrong image only says that nothing crashed.
 - **Stubs or direct references:** stubs make a moved function cheap. Direct
   references with an index of who refers to what avoid the extra jump, and
   the debugger's step-into lands where it should. Measure both.
-- **Slack sizes:** too little and functions move often, too much and the
-  image grows. Start with link.exe's choices, then tune with the fuzzer's
+- **Slack sizes:** too little and functions move to overflow sections often,
+  too much and the image grows. Start with link.exe's choices, then tune with the fuzzer's
   move statistics.
 - **Hot patching and Edit and Continue:** out of scope, but don't make the
   layout incompatible with them.

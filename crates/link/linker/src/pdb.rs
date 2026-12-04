@@ -835,8 +835,13 @@ pub fn build(
         else {
             return true;
         };
-        turbonop_pdb_write::streams::tag(&merged.types.records[o as usize..])
-            .is_none_or(|(_, n, _)| n != name)
+        // (The type's record only: its length first.)
+        let records = &merged.types.records[o as usize..];
+        let len = records
+            .get(..2)
+            .map_or(0, |l| usize::from(u16::from_le_bytes([l[0], l[1]])) + 2);
+        turbonop_pdb_write::streams::tag_name(records.get(..len).unwrap_or(records))
+            .is_none_or(|n| n != name)
     };
     let globals: Vec<Vec<u8>> = turbonop_par::map_balanced(&globals, 1, |buffer| {
         let mut kept = Vec::with_capacity(buffer.len());

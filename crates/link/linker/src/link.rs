@@ -341,22 +341,39 @@ pub fn link(mut config: Config) -> Outcome {
                     .find(|c| c.kind == crate::layout::ChunkKind::CodeView)
                     .and_then(|c| layout.file_offset_of(c.rva + 4))
                     .map(|at| at as usize);
-                if resolved.config.repro
-                    && let Some(at) = guid_at
-                {
-                    let mut guid = [0u8; 16];
-                    guid.copy_from_slice(&bytes[at..at + 16]);
-                    written.set_guid(guid);
-                }
-                let len = written.len();
-                let result = crate::output::write_by(&pdb_path, len, &mut |views| {
-                    written.write_into(views);
-                });
-                if !resolved.config.repro
-                    && let Some(at) = guid_at
-                {
-                    bytes[at..at + 16].copy_from_slice(&written.guid);
-                }
+                let (result, guid) = match &mut written {
+                    crate::pdb::PdbOut::Whole(written) => {
+                        if resolved.config.repro
+                            && let Some(at) = guid_at
+                        {
+                            let mut guid = [0u8; 16];
+                            guid.copy_from_slice(&bytes[at..at + 16]);
+                            written.set_guid(guid);
+                        }
+                        let len = written.len();
+                        let result = crate::output::write_by(&pdb_path, len, &mut |views| {
+                            written.write_into(views);
+                        });
+                        if !resolved.config.repro
+                            && let Some(at) = guid_at
+                        {
+                            bytes[at..at + 16].copy_from_slice(&written.guid);
+                        }
+                        (result, written.guid)
+                    }
+                    // (The last PDB updated in place: its GUID kept, its
+                    // age the next.)
+                    crate::pdb::PdbOut::Updated(u) => {
+                        if let Some(at) = guid_at {
+                            bytes[at..at + 16].copy_from_slice(&u.guid);
+                            bytes[at + 16..at + 20].copy_from_slice(&u.age.to_le_bytes());
+                        }
+                        (
+                            crate::output::write_updates(&pdb_path, u.len, &u.writes),
+                            u.guid,
+                        )
+                    }
+                };
                 if let Err(e) = result {
                     out.diagnostics.push(LinkError {
                         code: 1201,
@@ -373,13 +390,13 @@ pub fn link(mut config: Config) -> Outcome {
                 if resolved.config.turbonop.incremental {
                     let saved = crate::incremental::save_hashes(
                         &pdb_path.with_extension("hashes"),
-                        written.guid,
+                        guid,
                         &record_hashes,
                     )
                     .and_then(|()| {
                         crate::incremental::save_globals(
                             &pdb_path.with_extension("globals"),
-                            written.guid,
+                            guid,
                             &module_globals,
                         )
                     });

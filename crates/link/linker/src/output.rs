@@ -108,3 +108,22 @@ pub fn write_by(path: &Path, len: usize, fill: &mut Fill<'_>) -> io::Result<()> 
 /// The size of a view of an output (a multiple of 64 KB, where a view can
 /// start, and of 1 MB).
 const VIEW: usize = 8 << 20;
+
+/// Updates the file `path` in place: its length `len`, then `writes` (each
+/// an offset and bytes) in order (the last, an update's superblock, last).
+pub fn write_updates(
+    path: &Path,
+    len: u64,
+    writes: &[turbonop_pdb_write::msf::Write],
+) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+    if f.metadata()?.len() < len {
+        f.set_len(len)?;
+    }
+    for w in writes {
+        f.seek(SeekFrom::Start(w.offset))?;
+        f.write_all(&w.bytes)?;
+    }
+    f.flush()
+}

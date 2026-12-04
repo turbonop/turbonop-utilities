@@ -250,6 +250,50 @@ impl<'d> Side<'d> {
         }
     }
 
+    /// Comparing for equivalence, whether `x` here (named `nx`: see
+    /// [`Side::named`]) and `y` in `other` (named `ny`), which the names
+    /// both have don't settle, are the same place by how each link laid
+    /// out its inputs: as far into the same section contribution (an
+    /// object's unnamed table or string), or just past the same name
+    /// (`&x + 1`), unless both start a name there too (that, the names
+    /// decide: a full link has nothing between `__xd_a` and `__xd_z`, so
+    /// `&__xd_a + 1` is where `__xd_z` starts; an incremental link's slack
+    /// is between them).
+    pub(super) fn same_by_layout(
+        &self,
+        x: u64,
+        nx: &Option<Option<(Vec<String>, u32)>>,
+        other: &Side<'_>,
+        y: u64,
+        ny: &Option<Option<(Vec<String>, u32)>>,
+    ) -> bool {
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            return false;
+        };
+        // (Contributions alike in a module's, which can't be told apart,
+        // aren't the same place: see `symbols::contribution_ids`.)
+        if let (Some(cx), Some(cy)) = (self.all.contribution(x), other.all.contribution(y))
+            && cx == cy
+            && !cx.0.ends_with('~')
+        {
+            return true;
+        }
+        let starts = |n: &Option<Option<(Vec<String>, u32)>>| matches!(n, Some(Some((_, 0))));
+        !(starts(nx) && starts(ny))
+            && match (self.ends.get(&x), other.ends.get(&y)) {
+                (Some(ex), Some(ey)) => ex.iter().any(|n| ey.contains(n)),
+                _ => false,
+            }
+    }
+
+    /// Comparing for equivalence, the RVA of offset `v` in the TLS
+    /// template (where a thread-local's offset, in code, names it); `None`
+    /// past the template or otherwise.
+    pub(super) fn tls_place(&self, v: u64) -> Option<u64> {
+        let (start, size) = self.tls.filter(|_| self.through_stubs)?;
+        (v < u64::from(size)).then(|| u64::from(start) + v)
+    }
+
     /// What is at `rva`, by the names both images have (through a stub,
     /// comparing for equivalence: an incremental link's entry point and
     /// callbacks are its stubs').
@@ -566,8 +610,9 @@ fn headers(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         &a.data[..fa.min(a.data.len())],
         &b.data[..fb.min(b.data.len())],
     );
+    // (Comparing for equivalence, a note: the Rich header isn't compared.)
     if sa != sb {
-        p.add(format!(
+        let line = format!(
             "DOS header and stub (with the Rich header): {} | {} bytes, {}",
             sa.len(),
             sb.len(),
@@ -576,7 +621,12 @@ fn headers(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             } else {
                 "sizes differ"
             }
-        ));
+        );
+        if o.equivalent {
+            p.note(line);
+        } else {
+            p.add(line);
+        }
     }
     p
 }
@@ -730,11 +780,15 @@ fn imports(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
                 for f in sb.difference(&sa) {
                     p.add(format!("{what}{}: {f} only in b", x.0));
                 }
+                // (Comparing for equivalence, a note: each function's
+                // address is by its name, wherever its slot.)
                 if sa == sb {
-                    p.add(format!(
-                        "{what}{}: the same functions in another order",
-                        x.0
-                    ));
+                    let line = format!("{what}{}: the same functions in another order", x.0);
+                    if o.equivalent {
+                        p.note(line);
+                    } else {
+                        p.add(line);
+                    }
                 }
             }
             let (ta, tb) = (x.2, y.2);
@@ -1657,17 +1711,12 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                     explained = Some(end);
                     break 'try_fields;
                 }
-                // (... or the end of the same name in both, unless both
-                // start a name there too (that, the names decide): see
-                // `Side::ends`. A full link has nothing between `__xd_a`
-                // and `__xd_z`, so `&__xd_a + 1` is where `__xd_z` starts;
-                // an incremental link's slack is between them.)
+                // (... or the same place by the layout's rules: see
+                // `Side::same_by_layout`.)
                 if a.through_stubs
                     && let (Some((px, nx)), Some((py, ny))) = (&tx, &ty)
-                    && !(matches!(nx, Some((_, 0))) && matches!(ny, Some((_, 0))))
-                    && let (Ok(px), Ok(py)) = (u32::try_from(*px), u32::try_from(*py))
-                    && let (Some(ex), Some(ey)) = (a.ends.get(&px), b.ends.get(&py))
-                    && ex.iter().any(|n| ey.contains(n))
+                    && let (Ok(px), Ok(py)) = (u64::try_from(*px), u64::try_from(*py))
+                    && a.same_by_layout(px, &Some(nx.clone()), b, py, &Some(ny.clone()))
                 {
                     explained = Some(end);
                     break 'try_fields;
@@ -1682,17 +1731,6 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                     )
                     && vx != vy
                     && biased(a, vx, b, vy)
-                {
-                    explained = Some(end);
-                    break 'try_fields;
-                }
-                // (... or in the same section contribution of the same
-                // module, as far into it: an unnamed table of an object's.)
-                if a.through_stubs
-                    && let (Some((px, _)), Some((py, _))) = (&tx, &ty)
-                    && let (Ok(px), Ok(py)) = (u32::try_from(*px), u32::try_from(*py))
-                    && let (Some(cx), Some(cy)) = (a.all.contribution(px), b.all.contribution(py))
-                    && cx == cy
                 {
                     explained = Some(end);
                     break 'try_fields;
@@ -1842,12 +1880,25 @@ fn functions(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
             // it: a switch's table after its code holds the RVAs of the
             // function's own labels, which don't decode as instructions.)
             match super::code::compare(a, ra, x, b, rb, y) {
-                // (Not explained either way: from the later place, past
-                // what one or the other explained.)
-                Some(Same::Different(i)) => match compare_copies(a, ra, x, b, rb, y) {
-                    Same::Different(j) => Same::Different(i.max(j)),
-                    explained => explained,
-                },
+                // (The instructions explained up to `i`; the fields may
+                // explain the rest (a switch's table after the code), or
+                // the whole. Neither: from the later place, past what one
+                // or the other explained.)
+                Some(Same::Different(i)) => {
+                    let rest = u32::try_from(i).ok().map(|k| {
+                        compare_copies(a, ra + k, &x[i..], b, rb + k, &y[i..])
+                    });
+                    match rest {
+                        Some(Same::Different(_)) | None => {
+                            match compare_copies(a, ra, x, b, rb, y) {
+                                Same::Different(j) => Same::Different(i.max(j)),
+                                explained => explained,
+                            }
+                        }
+                        Some(Same::Identical) => Same::Moved,
+                        Some(explained) => explained,
+                    }
+                }
                 Some(same) => same,
                 None => compare_copies(a, ra, x, b, rb, y),
             }
@@ -1986,9 +2037,13 @@ pub(crate) fn compare(
     o.check_parts(&parts.iter().map(|p| p.0).collect::<Vec<_>>())?;
     // (Comparing for equivalence, the parts that only say where things are,
     // the bytes, the section table and the data directories, aren't
-    // compared unless asked for by name: the others compare what they hold.)
+    // compared unless asked for by name: the others compare what they hold.
+    // Nor is the Rich header, which says what built the image (link.exe's
+    // incremental relink leaves its counts as they were).)
     let layout = |k: &str| {
-        o.equivalent && o.only.is_none() && matches!(k, "bytes" | "sections" | "directories")
+        o.equivalent
+            && o.only.is_none()
+            && matches!(k, "bytes" | "sections" | "directories" | "rich")
     };
     let wanted: Vec<_> = parts
         .iter()

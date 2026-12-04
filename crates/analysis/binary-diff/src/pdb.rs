@@ -191,6 +191,7 @@ fn symbol_text(
     rec: &SymbolRecord<'_>,
     types: Option<&Canonical>,
     ids: Option<&Canonical>,
+    names: Option<&turbonop_pdb::names::StringTable<'_>>,
 ) -> String {
     let n = |s: &[u8]| String::from_utf8_lossy(s).into_owned();
     let t = |ti: TypeIndex| index_text(ti.0, types);
@@ -306,8 +307,8 @@ fn symbol_text(
             n(name)
         ),
         Ok(Symbol::End { kind: k }) => turbonop_codeview::symbols::kind::name(k).to_owned(),
-        Ok(Symbol::Other { kind: k, data }) => other_symbol(k, data, types, ids),
-        Ok(Symbol::DefRange { kind: k, data }) => other_symbol(k, data, types, ids),
+        Ok(Symbol::Other { kind: k, data }) => other_symbol(k, data, types, ids, names),
+        Ok(Symbol::DefRange { kind: k, data }) => other_symbol(k, data, types, ids, names),
         Ok(Symbol::Label {
             offset,
             segment,
@@ -331,12 +332,14 @@ fn symbol_text(
 /// A symbol the decoder doesn't model, as canonical text: those that hold
 /// type or id indices with them mapped (S_CALLEES, S_CALLERS, S_INLINEES:
 /// a count and ids; S_HEAPALLOCSITE, S_CALLSITEINFO: an address and a
-/// type; S_FILESTATIC: a type first), the rest as bytes.
+/// type; S_FILESTATIC: a type, and its module's file name, by the string
+/// table's offset, as the name), the rest as bytes.
 fn other_symbol(
     kind: u16,
     data: &[u8],
     types: Option<&Canonical>,
     ids: Option<&Canonical>,
+    names: Option<&turbonop_pdb::names::StringTable<'_>>,
 ) -> String {
     let name = turbonop_codeview::symbols::kind::name(kind);
     let u32_at = |o: usize| {
@@ -384,10 +387,16 @@ fn other_symbol(
             }
         }
         // S_FILESTATIC (type, module's file name offset, flags, name)
-        0x1153 => format!(
-            "{name} type={} {}",
+        // S_FILESTATIC: type, the module file name's offset in the
+        // string table (which each link lays out its own way), flags, name.
+        0x1153 if data.len() >= 10 => format!(
+            "{name} type={} file={} flags={} {}",
             u32_at(0).map_or_else(String::new, |t| index_text(t, types)),
-            hex(data.get(4..).unwrap_or(&[]))
+            u32_at(4)
+                .and_then(|o| names?.get(o))
+                .map_or_else(|| hex(&data[4..8]), |f| String::from_utf8_lossy(f).into_owned()),
+            hex(&data[8..10]),
+            String::from_utf8_lossy(data[10..].split(|&b| b == 0).next().unwrap_or(&[]))
         ),
         _ => format!("{name} {}", hex(data)),
     }
@@ -610,7 +619,7 @@ fn contribution_keys(pdb: &Pdb<'_>) -> Vec<(u16, u32, u32, String)> {
     let Ok(list) = dbi.section_contribs() else {
         return Vec::new();
     };
-    let mut ordinal: turbonop_hash::Map<(u16, u32), u32> = turbonop_hash::Map::default();
+    let ids = crate::symbols::contribution_ids(&list);
     let mut out = Vec::with_capacity(list.len());
     for (i, c) in list.iter().enumerate() {
         let m = c.module_index.get();
@@ -622,16 +631,7 @@ fn contribution_keys(pdb: &Pdb<'_>) -> Vec<(u16, u32, u32, String)> {
         else {
             continue;
         };
-        // (The contribution's own section in its object, where the PDB
-        // says (V2); else its ordinal among the module's of its kind.)
-        let id = match list.coff_section(i) {
-            Some(n) => format!("s{n}"),
-            None => {
-                let k = ordinal.entry((m, c.characteristics.get())).or_insert(0);
-                *k += 1;
-                format!("{:#x}.{}", c.characteristics.get(), *k - 1)
-            }
-        };
+        let id = &ids[i];
         out.push((c.section.get(), off, size, format!("{key}#{id}")));
     }
     out.sort_by_key(|l| (l.0, l.1));
@@ -890,11 +890,15 @@ fn module_text(s: &Side<'_>, index: usize) -> ModuleText {
     let Ok(Some(stream)) = s.pdb.module_stream(m) else {
         return out;
     };
-    for rec in stream.symbols() {
-        out.symbols
-            .push(symbol_text(&rec, s.types.as_ref(), s.ids.as_ref()));
-    }
     let names = s.pdb.names().ok();
+    for rec in stream.symbols() {
+        out.symbols.push(symbol_text(
+            &rec,
+            s.types.as_ref(),
+            s.ids.as_ref(),
+            names.as_ref(),
+        ));
+    }
     let file = |off: u32| -> String {
         stream
             .file_checksum(off)
@@ -1012,6 +1016,15 @@ fn module_parts(a: &Side<'_>, b: &Side<'_>, o: &Options) -> (Part, Part) {
         let k = &ka[i];
         if x.symbols == y.symbols {
             sym_same += 1;
+        } else if o.equivalent && k.starts_with("Import:") {
+            // (Comparing for equivalence, an import library's thunks are in
+            // the order the link laid them out: an incremental relink's new
+            // import's last.)
+            let before = symbols.differences;
+            multiset_diff(&mut symbols, &format!("{k}: symbol"), &x.symbols, &y.symbols);
+            if symbols.differences == before {
+                sym_same += 1;
+            }
         } else {
             sequence_diff(
                 &mut symbols,
@@ -1052,13 +1065,14 @@ fn globals_text(s: &Side<'_>) -> Vec<String> {
         return Vec::new();
     };
     let records = s.pdb.symbol_records();
+    let names = s.pdb.names().ok();
     let v: Vec<String> = g
         .records()
         .iter()
         .filter_map(|r| {
             let off = u32::try_from(r.offset.get()).ok()?.checked_sub(1)?;
             let rec = SymbolIter::new(records.get(off as usize..)?, off).next()?;
-            Some(symbol_text(&rec, s.types.as_ref(), s.ids.as_ref()))
+            Some(symbol_text(&rec, s.types.as_ref(), s.ids.as_ref(), names.as_ref()))
         })
         .collect();
     let mut v: Vec<String> = v.into_iter().map(|t| s.norm(t)).collect();
@@ -1088,7 +1102,7 @@ fn publics_text(s: &Side<'_>) -> Vec<String> {
                     "{} at {segment}:{offset:#x} flags {flags:#x}",
                     String::from_utf8_lossy(name)
                 )),
-                _ => Some(symbol_text(&rec, None, None)),
+                _ => Some(symbol_text(&rec, None, None, None)),
             }
         })
         .collect();

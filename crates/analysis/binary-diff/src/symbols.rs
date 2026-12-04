@@ -253,7 +253,7 @@ fn contributions(pdb: &Path, sections: &[(u32, u32)]) -> Vec<(u32, u32, String)>
         return Vec::new();
     };
     let modules = dbi.modules();
-    let mut ordinal: turbonop_hash::Map<(u16, u32), u32> = turbonop_hash::Map::default();
+    let ids = contribution_ids(&list);
     let mut out = Vec::with_capacity(list.len());
     for (i, c) in list.iter().enumerate() {
         let (sec, m) = (c.section.get(), c.module_index.get());
@@ -267,14 +267,7 @@ fn contributions(pdb: &Path, sections: &[(u32, u32)]) -> Vec<(u32, u32, String)>
         else {
             continue;
         };
-        let id = match list.coff_section(i) {
-            Some(n) => format!("s{n}"),
-            None => {
-                let k = ordinal.entry((m, c.characteristics.get())).or_insert(0);
-                *k += 1;
-                format!("{:#x}.{}", c.characteristics.get(), *k - 1)
-            }
-        };
+        let id = &ids[i];
         let name = modules.get(usize::from(m)).map_or_else(
             || format!("module {m}"),
             |md| String::from_utf8_lossy(md.name).into_owned(),
@@ -283,6 +276,41 @@ fn contributions(pdb: &Path, sections: &[(u32, u32)]) -> Vec<(u32, u32, String)>
     }
     out.sort_by_key(|c| c.0);
     out
+}
+
+/// Each contribution of `list`'s key within its module (index for index),
+/// alike in two links of the same inputs however laid out: its section in
+/// its object, where the PDB says (V2); else its kind (characteristics),
+/// contents (data CRC) and size. (Not its order among the module's: a full
+/// link merges `.tls` into `.data`, an incremental one doesn't.) Those of
+/// a module alike in all three can't be told apart: they share a key,
+/// marked `~` (see [`Names::contribution_starts`]).
+pub(crate) fn contribution_ids(list: &turbonop_pdb::dbi::SectionContribs<'_>) -> Vec<String> {
+    let key = |c: &turbonop_pdb::dbi::SectionContrib| {
+        (
+            c.module_index.get(),
+            c.characteristics.get(),
+            c.data_crc.get(),
+            c.size.get(),
+        )
+    };
+    let mut count: turbonop_hash::Map<(u16, u32, u32, i32), u32> = turbonop_hash::Map::default();
+    for (i, c) in list.iter().enumerate() {
+        if list.coff_section(i).is_none() {
+            *count.entry(key(c)).or_insert(0) += 1;
+        }
+    }
+    list.iter()
+        .enumerate()
+        .map(|(i, c)| match list.coff_section(i) {
+            Some(n) => format!("s{n}"),
+            None => {
+                let k = key(c);
+                let alike = if count.get(&k).copied().unwrap_or(0) > 1 { "~" } else { "" };
+                format!("{:#x}.{:08x}.{:#x}{alike}", k.1, k.2, k.3)
+            }
+        })
+        .collect()
 }
 
 impl Names {
@@ -296,9 +324,14 @@ impl Names {
             .map(|c| (c.0, c.2.as_str()))
     }
 
-    /// Each contribution's start, by its key.
+    /// Each contribution's start, by its key (but those whose key is
+    /// shared: see [`contribution_ids`]).
     pub fn contribution_starts(&self) -> turbonop_hash::Map<&str, u32> {
-        self.contribs.iter().map(|c| (c.2.as_str(), c.0)).collect()
+        self.contribs
+            .iter()
+            .filter(|c| !c.2.ends_with('~'))
+            .map(|c| (c.2.as_str(), c.0))
+            .collect()
     }
 
     /// The contribution holding `rva`: its key, and how far into it.

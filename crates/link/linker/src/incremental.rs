@@ -252,7 +252,7 @@ pub fn state(r: &Resolved, l: &Layout, ids: &[Id]) -> State {
             Place {
                 rva: chunk.rva,
                 size: chunk.size,
-                room: l.slack.get(&crate::n32(c)).copied().unwrap_or(0),
+                room: l.slack.of(crate::n32(c)),
             },
         ));
     }
@@ -375,7 +375,7 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         if chunk.kind == ChunkKind::Stubs || pdata.contains(&crate::n32(c)) {
             continue;
         }
-        let roomy = l.slack.contains_key(&crate::n32(c));
+        let roomy = l.slack.has(crate::n32(c));
         match was {
             Some(was) if was.size == chunk.size => p.same += 1,
             Some(was) if roomy && chunk.size <= was.size + was.room => p.in_room += 1,
@@ -426,7 +426,7 @@ fn pins(
         let Some(was) = found.get(c).copied().flatten() else {
             continue;
         };
-        let roomy = l.slack.contains_key(&crate::n32(c));
+        let roomy = l.slack.has(crate::n32(c));
         if chunk.kind == ChunkKind::Stubs {
             // (The stubs where they were, as many as there was room for.)
             chunk.size = 5 * last.stub_room;
@@ -435,8 +435,7 @@ fn pins(
             at.insert(crate::n32(c), was.rva);
             // (Its room: what's left of the last link's.)
             if roomy {
-                l.slack
-                    .insert(crate::n32(c), was.size + was.room - chunk.size);
+                l.slack.set(crate::n32(c), was.size + was.room - chunk.size);
             }
         }
     }

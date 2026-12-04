@@ -240,7 +240,7 @@ pub struct Layout {
     pub function_pad: u32,
     /// The incremental layout's room after each contribution (by chunk),
     /// for a relink to grow it in place: see [`incremental_slack`].
-    pub slack: Map<u32, u32>,
+    pub slack: Room,
     /// The incremental layout's room in the headers for more section
     /// headers (a relink's overflow sections, appended without moving
     /// anything): how many.
@@ -1956,7 +1956,7 @@ pub fn layout(
         padded: turbonop_hash::Set::default(),
         group_starts: Map::default(),
         // (link.exe's default: 6 bytes on x64, 5 on x86.)
-        slack: Map::default(),
+        slack: Room::default(),
         header_room: 0,
         pins: None,
         function_pad: config.function_pad_min.map_or(0, |n| match n {
@@ -2023,6 +2023,43 @@ pub fn layout(
     l
 }
 
+/// The incremental layout's room after each chunk (see [`Layout::slack`]),
+/// by chunk: none for one that can't have room (`Room::NONE`), or how much
+/// (perhaps 0).
+#[derive(Clone, Debug, Default)]
+pub struct Room(pub Vec<u32>);
+
+impl Room {
+    pub const NONE: u32 = u32::MAX;
+
+    /// Whether chunk `c` can have room.
+    pub fn has(&self, c: u32) -> bool {
+        self.0.get(c as usize).is_some_and(|&r| r != Room::NONE)
+    }
+
+    /// Chunk `c`'s room (0 if it can't have any).
+    pub fn of(&self, c: u32) -> u32 {
+        self.0
+            .get(c as usize)
+            .copied()
+            .filter(|&r| r != Room::NONE)
+            .unwrap_or(0)
+    }
+
+    /// Gives chunk `c` room `r`.
+    pub fn set(&mut self, c: u32, r: u32) {
+        if self.0.len() <= c as usize {
+            self.0.resize(c as usize + 1, Room::NONE);
+        }
+        self.0[c as usize] = r;
+    }
+
+    /// Whether no chunk can have room.
+    pub fn is_empty(&self) -> bool {
+        !self.0.iter().any(|&r| r != Room::NONE)
+    }
+}
+
 /// A relink's pins: where the last link put what this one keeps in place
 /// (see [`Layout::pin`]).
 #[derive(Clone, Debug, Default)]
@@ -2062,8 +2099,8 @@ const HEADER_ROOM: u32 = 100;
 /// one table: initializer and TLS-callback lists (a zero ends the
 /// callbacks), the TLS template (each variable's offset is in code), the
 /// imports, unwind and exception data, guard and debug data, resources.
-fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[String]>) -> Map<u32, u32> {
-    let mut out = Map::default();
+fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[String]>) -> Room {
+    let mut out = Room(vec![Room::NONE; l.chunks.len()]);
     for s in &l.sections {
         for (group, chunks) in &s.groups {
             let base = group
@@ -2084,7 +2121,7 @@ fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[String]>) -> Map
                         .unwrap_or(u32::MAX);
                     // (Even none: a contribution that can have room, so
                     // that a relink can move it to an overflow section.)
-                    out.insert(c, room);
+                    out.set(c, room);
                 }
             }
         }
@@ -2148,7 +2185,7 @@ impl Layout {
                         Some(i) => kept[i].push(c),
                         None => return Err(format!("chunk {c} pinned outside every section")),
                     },
-                    None if self.slack.contains_key(&c) => moved.push((c, s.characteristics)),
+                    None if self.slack.has(c) => moved.push((c, s.characteristics)),
                     None => {
                         return Err(format!(
                             "a chunk of {} can't move",
@@ -2230,7 +2267,7 @@ impl Layout {
             let mut init_end = 0u32;
             for &c in &s.chunks {
                 let chunk = &mut self.chunks[c as usize];
-                let room = self.slack.get(&c).copied().unwrap_or(0);
+                let room = self.slack.of(c);
                 match pins.at.get(&c) {
                     Some(&pinned) if s.name != b".pdata" => chunk.rva = pinned,
                     _ => {
@@ -2301,7 +2338,7 @@ impl Layout {
                 chunk.rva = rva + at;
                 at += chunk.size;
                 // (The incremental layout's room after it.)
-                at += self.slack.get(&c).copied().unwrap_or(0);
+                at += self.slack.of(c);
                 if !chunk.uninitialized {
                     init_end = at;
                 }

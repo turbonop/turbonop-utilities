@@ -301,6 +301,7 @@ dependencies = [
  "serde_json",
  "turbonop-archive",
  "turbonop-arm64",
+ "turbonop-binary-diff",
  "turbonop-bitcode",
  "turbonop-bitcode-embedded",
  "turbonop-clr",
@@ -853,6 +854,27 @@ version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
  "turbonop-isa",
+]
+
+[[package]]
+name = "turbonop-binary-diff"
+version = "0.0.7"
+dependencies = [
+ "serde_json",
+ "turbonop-arm64",
+ "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-hash",
+ "turbonop-macho",
+ "turbonop-mmap",
+ "turbonop-par",
+ "turbonop-pdb",
+ "turbonop-pe-image",
+ "turbonop-program",
+ "turbonop-x86",
+ "turbonop-xref",
 ]
 
 [[package]]

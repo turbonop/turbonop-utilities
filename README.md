@@ -88,6 +88,7 @@ Each tool is released on its own, with tags named for it
 | `crates/analysis/size` (`turbonop-size`) | Size attribution: which sections, COFF groups, libraries, compilands, and symbols account for each byte (a SizeBench replacement), and bloaty-style reports by data source for images, objects, and libraries |
 | `crates/analysis/deps` (`turbonop-deps`) | What an executable or library loads: its libraries, found as each platform's loader would find them (PE, ELF, Mach-O), and the imports they lack |
 | `crates/analysis/xref` (`turbonop-xref`) | Cross-references: a graph of what each function and datum refers to (calls, branches, addresses code uses, pointers in data), found by disassembly, and why each is reachable from the image's roots |
+| `crates/analysis/binary-diff` (`turbonop-binary-diff`) | What differs between two images or two PDBs, and why: structures compared one by one, functions and data by name with references resolved to what they name, PDBs by what they say (types by structure, so renumbering is no difference); `hexcavator diff`'s engine |
 | `crates/trace/etw` (`turbonop-etw`) | Decoders for Windows kernel and trace-control events in ETL files |
 | `crates/trace/trace` (`turbonop-trace`) | A platform-neutral model of performance traces, and importers that build it |
 | `crates/trace/trace-analysis` (`turbonop-trace-analysis`) | Queries over traces: stack trees, callers and callees, CPU and wait analysis |

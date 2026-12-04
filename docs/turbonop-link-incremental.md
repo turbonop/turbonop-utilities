@@ -603,7 +603,7 @@ PDB. Next, by size:
    read for it.
 
    **A one-object edit, measured.** The driver's object compiled again
-   (a function's body changed: `Z:\jm	mp\editprep.ps1`), then a relink
+   (a function's body changed: `editprep.ps1`, on the ThreadRipper), then a relink
    (`editrelink-nr.cmd`, without `/Brepro`: an incremental debug link has
    none; its image hash alone was 0.3 s). Before the GSI work, 3.65 s:
    resolve 0.92, layout 1.15, base relocations 0.20, the image and the

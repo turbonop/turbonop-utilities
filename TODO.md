@@ -34,8 +34,26 @@ leave this list when they ship.
        copied, its S_PROCREF/S_LPROCREF/S_DATAREF module index set to the
        new one: done. Small win left: gather type records only for the
        objects not copied (0.9 s on clang).
-    3. the MSF updated in place (free block maps alternated, TPI/IPI
-       appended, rewritten streams into free blocks; GUID kept, age + 1).
+    3. the MSF updated in place. In parts:
+       a. the merge in append mode: the last PDB a source of hashes only
+          (from `<pdb>.hashes`; no record bytes read), numbered first as
+          now; only the other sources' winners emitted (the new records,
+          after the last PDB's counts); the last PDB not read at all;
+       b. the TPI/IPI streams: their headers rewritten (end index, record
+          bytes), the new records appended into the streams' last blocks
+          and new ones; their hash streams appended (each record's
+          `type_hash`, an index offset each 8 KB);
+       c. turbonop-pdb-write's MSF in an update mode: open the last file,
+          read its directory and free block map; streams the same as before
+          (a copied module's, when its bytes are) kept in their blocks;
+          every other stream (DBI, GSI, publics, symbol records, /names,
+          info, changed modules) written into free blocks; then the
+          directory into free blocks, and the superblock last, the other
+          free block map named (so an interrupted update leaves the last
+          PDB whole);
+       d. the GUID kept and the age incremented, as link.exe does;
+       e. the fuzzer: the same checks, and a link killed mid-update leaving
+          a PDB the next link reads or replaces.
   - the incremental layout (branch incremental-layout,
     `/TURBONOP:incremental`): done as a full link (sections apart, slack,
     stubs), equivalent under the fuzzer; next, a regression test for

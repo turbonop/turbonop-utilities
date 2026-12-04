@@ -73,8 +73,9 @@ mod sub {
     pub const IGNORE: u32 = 0x8000_0000;
 }
 
-/// An object's debug subsections, relocated: in order, (kind, data).
-fn subsections(data: &[u8]) -> Vec<(u32, Vec<u8>)> {
+/// An object's debug subsections, relocated: in order, (kind, data), as
+/// slices of the relocated section.
+fn subsections(data: &'static [u8]) -> Vec<(u32, &'static [u8])> {
     let mut out = Vec::new();
     if data.len() < 4 || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != 4 {
         return out;
@@ -86,7 +87,7 @@ fn subsections(data: &[u8]) -> Vec<(u32, Vec<u8>)> {
         let start = at + 8;
         let end = (start + len).min(data.len());
         if kind & sub::IGNORE == 0 {
-            out.push((kind, data[start..end].to_vec()));
+            out.push((kind, &data[start..end]));
         }
         at = (start + len).next_multiple_of(4);
     }
@@ -222,7 +223,7 @@ fn read_server(name: &[u8], object_path: &str, member: bool) -> Result<Source<'s
 /// What one object gives the PDB, read in parallel: its relocated
 /// subsections.
 struct ObjectDebug {
-    subsections: Vec<(u32, Vec<u8>)>,
+    subsections: Vec<(u32, &'static [u8])>,
 }
 
 /// A whole symbol record of `kind` and `body` (as a subsection holds it).
@@ -467,7 +468,14 @@ pub fn build(
         let mut subs = Vec::new();
         for (s, sec) in object.sections.iter().enumerate() {
             if sec.name == b".debug$S" && kept_debug(object, chunks, s) {
-                subs.extend(subsections(&image.relocated(crate::n32(f), crate::n32(s))));
+                // (Kept for the link's life, as its inputs are: the
+                // subsections are slices of it, not copies.)
+                let relocated: &'static [u8] = Box::leak(
+                    image
+                        .relocated(crate::n32(f), crate::n32(s))
+                        .into_boxed_slice(),
+                );
+                subs.extend(subsections(relocated));
             }
         }
         Some(ObjectDebug { subsections: subs })
@@ -641,13 +649,13 @@ pub fn build(
         for (kind, data) in &d.subsections {
             match *kind {
                 sub::SYMBOLS => stream.add_symbols(data, &remap, &func_type, m),
-                sub::STRINGS if strings.is_empty() => strings.clone_from(data),
-                sub::CHECKSUMS if checksums.is_empty() => checksums.clone_from(data),
+                sub::STRINGS if strings.is_empty() => strings = data.to_vec(),
+                sub::CHECKSUMS if checksums.is_empty() => checksums = data.to_vec(),
                 sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS => {
                     stream.add_subsection(*kind, data);
                 }
                 sub::INLINEE_LINES => {
-                    let mut v = data.clone();
+                    let mut v = data.to_vec();
                     if v.len() >= 4 {
                         let extra = u32::from_le_bytes(v[0..4].try_into().expect("4")) == 1;
                         let mut at = 4usize;

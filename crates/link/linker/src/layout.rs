@@ -2010,6 +2010,7 @@ pub fn layout(
             }
         }
     }
+    note("function padding");
     if config.turbonop.incremental {
         l.slack = incremental_slack(
             &l,
@@ -2018,8 +2019,10 @@ pub fn layout(
         );
         l.header_room = HEADER_ROOM;
     }
+    note("slack");
     l.size_headers(header_sections);
     l.assign_addresses();
+    note("addresses");
     l
 }
 

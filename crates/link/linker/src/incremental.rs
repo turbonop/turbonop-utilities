@@ -1990,7 +1990,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF002";
+const REFS_MAGIC: &[u8; 8] = b"TNREF003";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -2017,6 +2017,9 @@ pub struct ObjectReferences {
     /// section's, by identity.
     pub layout: Id,
     pub sections: Vec<(Id, Id)>,
+    /// Whether the link kept each section (a COMDAT another copy of which
+    /// won isn't), in the order of `sections`.
+    pub kept: Vec<bool>,
     pub names: Vec<Id>,
 }
 
@@ -2025,14 +2028,24 @@ impl References {
     pub fn of(r: &Resolved, link: Id) -> References {
         use crate::resolve::Def;
         let mut objects: Vec<ObjectReferences> = turbonop_par::map(&r.files, 4, |file| {
-            let FileKind::Object { object, .. } = &file.kind else {
+            let FileKind::Object { object, kept, .. } = &file.kind else {
                 return None;
             };
             let (layout, sections) = section_layouts(&file.name, object);
+            let ids = section_identities(&file.name, object);
+            let kept = sections
+                .iter()
+                .map(|(id, _)| {
+                    ids.iter()
+                        .position(|x| x == id)
+                        .is_none_or(|i| kept.get(i).copied().unwrap_or(true))
+                })
+                .collect();
             Some(ObjectReferences {
                 key: object_key(file),
                 layout,
                 sections,
+                kept,
                 names: references(object),
             })
         })
@@ -2108,9 +2121,10 @@ pub fn save_references(path: &Path, refs: &References) -> std::io::Result<()> {
         out.extend_from_slice(&o.key.to_le_bytes());
         out.extend_from_slice(&o.layout.to_le_bytes());
         out.extend_from_slice(&crate::n32(o.sections.len()).to_le_bytes());
-        for (id, l) in &o.sections {
+        for ((id, l), &k) in o.sections.iter().zip(&o.kept) {
             out.extend_from_slice(&id.to_le_bytes());
             out.extend_from_slice(&l.to_le_bytes());
+            out.push(u8::from(k));
         }
         out.extend_from_slice(&crate::n32(o.names.len()).to_le_bytes());
         for n in &o.names {
@@ -2152,8 +2166,12 @@ pub fn load_references(path: &Path, link: Id) -> Option<References> {
     for _ in 0..r.u32()? {
         let (key, layout) = (r.u128()?, r.u128()?);
         let mut sections = Vec::new();
+        let mut kept = Vec::new();
         for _ in 0..r.u32()? {
             sections.push((r.u128()?, r.u128()?));
+            let (&k, rest) = r.data.split_first()?;
+            r.data = rest;
+            kept.push(k != 0);
         }
         let n = r.u32()? as usize;
         let names = ids(&mut r, n)?;
@@ -2161,6 +2179,7 @@ pub fn load_references(path: &Path, link: Id) -> Option<References> {
             key,
             layout,
             sections,
+            kept,
             names,
         });
     }
@@ -2247,6 +2266,40 @@ impl SymbolTable {
             })
             .collect()
     }
+}
+
+/// Adds to the symbol table at `path` the globals `added` (each one's name
+/// and RVA; reached directly, no stub), the table sorted again and written
+/// by way of a file beside it. An error if one is there already.
+pub fn add_syms(path: &Path, added: &[(&[u8], u32)]) -> std::io::Result<()> {
+    if added.is_empty() {
+        return Ok(());
+    }
+    let bad = || std::io::Error::other("the symbol table isn't one");
+    let data = std::fs::read(path)?;
+    let (head, body) = data.split_at_checked(SYMS_HEAD).ok_or_else(bad)?;
+    let mut entries: Vec<[u8; SYMS_ENTRY]> = body.as_chunks::<SYMS_ENTRY>().0.to_vec();
+    for &(name, rva) in added {
+        let mut e = [0u8; SYMS_ENTRY];
+        e[..16].copy_from_slice(&stable_id(&[name]).to_le_bytes());
+        e[16..24].copy_from_slice(&u64::from(rva).to_le_bytes());
+        e[24] = 1;
+        entries.push(e);
+    }
+    let key = |e: &[u8; SYMS_ENTRY]| u128::from_le_bytes(e[..16].try_into().expect("16"));
+    entries.sort_unstable_by_key(key);
+    if entries.windows(2).any(|w| key(&w[0]) == key(&w[1])) {
+        return Err(std::io::Error::other("a global added is there already"));
+    }
+    let mut out = head.to_vec();
+    let n = SYMS_HEAD - 4;
+    out[n..].copy_from_slice(&crate::n32(entries.len()).to_le_bytes());
+    for e in &entries {
+        out.extend_from_slice(e);
+    }
+    let new = path.with_extension("syms-new");
+    std::fs::write(&new, out)?;
+    std::fs::rename(&new, path)
 }
 
 /// Writes into the symbol table at `path` the moved globals' new addresses
@@ -2754,6 +2807,8 @@ pub struct Offsets {
     inputs: Vec<usize>,
     /// Each section's virtual size's.
     sections: Vec<usize>,
+    /// The stubs' encoded bytes': where, how many.
+    stubs: (usize, usize),
 }
 
 /// A place's bytes in a state file: its identity, RVA, size and room.
@@ -2769,6 +2824,23 @@ pub fn load_with_offsets(path: &Path) -> Option<(State, Offsets)> {
 /// they aren't read (most of the file, after the places).
 pub fn load_for_patch(path: &Path) -> Option<(State, Offsets)> {
     load_state(path, false)
+}
+
+/// Reads `s`'s stubs (a patch's state, which left them unread: see
+/// [`load_for_patch`]) from its file at `path` (its records at `o`), so
+/// that it can be written whole.
+pub fn read_stubs(path: &Path, s: &mut State, o: &Offsets) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    if !s.stubs.unread {
+        return Ok(());
+    }
+    let mut f = std::fs::File::open(path)?;
+    f.seek(SeekFrom::Start(o.stubs.0 as u64))?;
+    let mut raw = vec![0u8; o.stubs.1];
+    f.read_exact(&mut raw)?;
+    s.stubs.raw = raw;
+    s.stubs.unread = false;
+    Ok(())
 }
 
 /// [`load_with_offsets`]: the stubs read if `stubs`.
@@ -2823,6 +2895,7 @@ fn load_state(path: &Path, stubs: bool) -> Option<(State, Offsets)> {
     let (n, room) = (r.u32()?, r.u32()?);
     s.stub_room = room;
     let raw = r.bytes()?;
+    o.stubs = (at(&r) - raw.len(), raw.len());
     s.stubs = Stubs {
         count: n,
         raw: if stubs { raw.to_vec() } else { Vec::new() },
@@ -3384,6 +3457,9 @@ mod tests {
         // (A patch's load: all but the stubs, which it doesn't read.)
         let (patch, patch_offsets) = load_for_patch(&p).unwrap();
         assert!(patch.stubs.unread && patch.stubs.raw.is_empty());
+        let mut read = patch.clone();
+        read_stubs(&p, &mut read, &patch_offsets).unwrap();
+        assert_eq!(read.stubs, s.stubs);
         assert_eq!(patch.places, s.places);
         assert_eq!(
             (
@@ -3528,6 +3604,7 @@ mod tests {
             key,
             layout: key * 10,
             sections: vec![(key * 100, 1), (key * 100 + 1, 2)],
+            kept: vec![true, false],
             names,
         };
         // Names 1 and 2 are members'; 3 an object's.
@@ -3552,6 +3629,39 @@ mod tests {
         data.pop();
         std::fs::write(&path, data).unwrap();
         assert_eq!(load_references(&path, 77), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Globals added to a symbol table are found there, the others still
+    /// are; one there already is an error; a moved one's address is
+    /// rewritten in place.
+    #[test]
+    fn a_symbol_table_takes_added_and_moved_globals() {
+        use crate::write::Target;
+        let dir = side_dir("syms");
+        let path = dir.join("p.syms");
+        let place = |rva, stub| SymbolPlace {
+            target: Target::Rva(rva),
+            stub,
+        };
+        let globals: Vec<(&[u8], SymbolPlace)> = vec![
+            (b"f", place(0x1000, Some(0x20))),
+            (b"g", place(0x2000, None)),
+        ];
+        save_syms(&path, 9, 0x1_4000_0000, None, Some(0x20), &globals).unwrap();
+        add_syms(&path, &[(b"h", 0x3000), (b"a", 0x3100)]).unwrap();
+        let t = SymbolTable::open(&path, 9).unwrap();
+        assert_eq!(t.place(b"f"), Some(place(0x1000, Some(0x20))));
+        assert_eq!(t.place(b"h"), Some(place(0x3000, None)));
+        assert_eq!(t.place(b"a"), Some(place(0x3100, None)));
+        assert_eq!(t.place(b"z"), None);
+        let moved = t.moved_entries(&[(b"f", 0x4000)]);
+        drop(t);
+        write_moved(&path, &moved).unwrap();
+        let t = SymbolTable::open(&path, 9).unwrap();
+        assert_eq!(t.place(b"f"), Some(place(0x4000, Some(0x20))));
+        drop(t);
+        assert!(add_syms(&path, &[(b"g", 1)]).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

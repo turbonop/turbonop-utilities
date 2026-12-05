@@ -88,6 +88,9 @@ pub struct Unit {
     pub class_variant: u32,
     /// Its string literals' text.
     pub strings: u32,
+    /// The static library it's archived in (its index), if it isn't
+    /// linked as an object of its own.
+    pub library: Option<usize>,
     /// The next number for a function, global or thread-local.
     next: u32,
 }
@@ -212,6 +215,7 @@ impl Unit {
             import: r.one_in(3).then(|| r.below(IMPORTS.len())),
             class_variant: r.number(1000),
             strings: r.number(1000),
+            library: None,
             next: 0,
         };
         for _ in 0..2 + r.below(6) {
@@ -364,6 +368,38 @@ impl Project {
         p
     }
 
+    /// Puts `count` of the units (chosen from `r`) in static libraries:
+    /// one, or (from two units on, half the time) two, each with at least
+    /// one. main reaches every unit's anchor, so each member is pulled in.
+    pub fn put_in_libraries(&mut self, r: &mut Random, count: usize) {
+        let count = count.min(self.units.len());
+        let two = count >= 2 && r.one_in(2);
+        let mut free: Vec<usize> = (0..self.units.len()).collect();
+        for n in 0..count {
+            let i = free.remove(r.below(free.len()));
+            self.units[i].library = Some(match (two, n) {
+                (false, _) => 0,
+                (true, 0 | 1) => n,
+                (true, _) => r.below(2),
+            });
+        }
+    }
+
+    /// The libraries' members (each a unit's number), each library's in
+    /// the units' order; a library with none left is empty.
+    pub fn libraries(&self) -> Vec<Vec<u32>> {
+        let mut out: Vec<Vec<u32>> = Vec::new();
+        for u in &self.units {
+            if let Some(l) = u.library {
+                if out.len() <= l {
+                    out.resize(l + 1, Vec::new());
+                }
+                out[l].push(u.id);
+            }
+        }
+        out
+    }
+
     fn add_unit(&mut self, r: &mut Random) {
         self.next_unit += 1;
         let u = Unit::new(self.next_unit, r);
@@ -480,5 +516,41 @@ impl Project {
             out.push((format!("u{}.cpp", u.id), u.source()));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn units_put_in_libraries_are_as_many_as_asked_and_seeded() {
+        for seed in 0..64 {
+            let mut p = Project::new(&mut Random::new(seed), 6);
+            p.put_in_libraries(&mut Random::new(seed), 4);
+            let libraries = p.libraries();
+            assert!((1..=2).contains(&libraries.len()));
+            assert!(libraries.iter().all(|l| !l.is_empty()));
+            assert_eq!(libraries.iter().map(Vec::len).sum::<usize>(), 4);
+            // (Each library's members in the units' order.)
+            assert!(libraries.iter().all(|l| l.is_sorted()));
+            let mut again = Project::new(&mut Random::new(seed), 6);
+            again.put_in_libraries(&mut Random::new(seed), 4);
+            assert_eq!(again.libraries(), libraries);
+        }
+        let mut p = Project::new(&mut Random::new(1), 3);
+        p.put_in_libraries(&mut Random::new(1), 9);
+        assert_eq!(p.libraries().iter().map(Vec::len).sum::<usize>(), 3);
+    }
+
+    #[test]
+    fn main_reaches_every_unit_in_a_library() {
+        let mut p = Project::new(&mut Random::new(5), 5);
+        p.put_in_libraries(&mut Random::new(5), 3);
+        let sources = p.sources();
+        let main = &sources.iter().find(|(n, _)| n == "main.cpp").unwrap().1;
+        for u in p.libraries().iter().flatten() {
+            assert!(main.contains(&format!("u{u}_anchor(")));
+        }
     }
 }

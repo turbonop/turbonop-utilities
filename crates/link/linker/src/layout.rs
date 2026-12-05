@@ -2115,6 +2115,20 @@ fn tail_of(incremental: bool, percent: u32, name: &[u8], size: u32) -> u32 {
     align_up(u32::try_from(room).unwrap_or(u32::MAX / 2), 16)
 }
 
+impl Layout {
+    /// Section `i`'s virtual size as its header gives it: its own, but in
+    /// the incremental layout as far as the next section, the room at its
+    /// end too (the loader takes an image whose sections leave a gap in
+    /// its addresses for none).
+    pub fn header_virtual_size(&self, i: usize) -> u32 {
+        let s = &self.sections[i];
+        match self.sections.get(i + 1) {
+            Some(next) if self.header_room > 0 => s.virtual_size.max(next.rva - s.rva),
+            _ => s.virtual_size,
+        }
+    }
+}
+
 /// The incremental layout's room for more section headers: about a page's
 /// worth (see [`Layout::header_room`]).
 const HEADER_ROOM: u32 = 100;

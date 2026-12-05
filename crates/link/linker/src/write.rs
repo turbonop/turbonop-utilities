@@ -1405,12 +1405,12 @@ impl<'a> Image<'a> {
         }
 
         // The section headers.
-        for s in sections {
+        for (i, s) in sections.iter().enumerate() {
             let mut name = [0u8; 8];
             let n = s.name.len().min(8);
             name[..n].copy_from_slice(&s.name[..n]);
             w.bytes(&name);
-            w.u32(s.virtual_size);
+            w.u32(self.l.header_virtual_size(i));
             w.u32(s.rva);
             w.u32(s.raw_size);
             w.u32(s.file_offset);

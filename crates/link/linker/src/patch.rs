@@ -906,14 +906,23 @@ pub fn relink(
                 matches!(sym.kind, SymbolKind::Defined { section, .. } if section as usize == s)
                     && syms.place(sym.name).is_none_or(|x| x.stub.is_none())
             });
-            if reached_directly
-                || head.guarded
-                || head.exports
-                || (head.entry >= p.rva && head.entry < p.rva + p.size.max(1))
-                || sec.characteristics & scn::CNT_UNINITIALIZED_DATA != 0
-                || sec.name.starts_with(b".pdata")
-            {
-                return Err(grew());
+            let why = if reached_directly {
+                Some("reached directly")
+            } else if head.guarded || head.exports {
+                Some("the image has guard tables or exports")
+            } else if head.entry >= p.rva && head.entry < p.rva + p.size.max(1) {
+                Some("the entry point")
+            } else if sec.characteristics & scn::CNT_UNINITIALIZED_DATA != 0 {
+                Some("uninitialized")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                return Err(format!(
+                    "{} ({why}, {})",
+                    grew(),
+                    String::from_utf8_lossy(sec.name)
+                ));
             }
             let i = last
                 .sections
@@ -1186,6 +1195,10 @@ pub fn relink(
         writes.push((at, vec![patcher.gap_fill(rva); size as usize]));
     }
     for &(old, _, _) in &moves {
+        // (`.pdata`'s: the table is written again whole.)
+        if old.rva >= pdata_range.0 && old.rva < pdata_range.1 {
+            continue;
+        }
         let at = patcher
             .file_offset(old.rva)
             .ok_or("a place outside the image's file")?;

@@ -43,18 +43,125 @@ pub struct SectionState {
 }
 
 /// Each contribution's place, by identity: sorted by identity (one each).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Places(Vec<(Id, Place)>);
+/// A full link's, made; a loaded state's, read where it is in the `.ilk`
+/// (700,000 of them on clang: decoding them was most of a patch's state
+/// read), places set since in a map beside them; added or removed, made.
+#[derive(Clone, Default)]
+pub struct Places(PlacesData);
+
+#[derive(Clone)]
+enum PlacesData {
+    Made(Vec<(Id, Place)>),
+    /// The `n` places at `at` in `view` (each [`PLACE_BYTES`]), and those
+    /// set since, by index.
+    Read {
+        view: std::sync::Arc<crate::ilk::View>,
+        at: usize,
+        n: usize,
+        set: Map<usize, Place>,
+    },
+}
+
+impl Default for PlacesData {
+    fn default() -> PlacesData {
+        PlacesData::Made(Vec::new())
+    }
+}
+
+impl std::fmt::Debug for Places {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+impl PartialEq for Places {
+    fn eq(&self, other: &Places) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for Places {}
 
 impl Places {
+    /// The places, sorted (and each identity's first kept).
+    pub fn new(mut v: Vec<(Id, Place)>) -> Places {
+        turbonop_par::sort_by(&mut v, |a, b| a.0.cmp(&b.0));
+        v.dedup_by_key(|p| p.0);
+        Places(PlacesData::Made(v))
+    }
+
+    /// The `n` places written at `at` in `view` (sorted, as written).
+    fn read(view: std::sync::Arc<crate::ilk::View>, at: usize, n: usize) -> Places {
+        Places(PlacesData::Read {
+            view,
+            at,
+            n,
+            set: Map::default(),
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        match &self.0 {
+            PlacesData::Made(v) => v.len(),
+            PlacesData::Read { n, .. } => *n,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Place `i`'s identity.
+    fn id_at(&self, i: usize) -> Id {
+        match &self.0 {
+            PlacesData::Made(v) => v[i].0,
+            PlacesData::Read { view, at, .. } => {
+                let e = at + PLACE_BYTES * i;
+                u128::from_le_bytes(view[e..e + 16].try_into().expect("16"))
+            }
+        }
+    }
+
+    /// Place `i`: its identity and place.
+    pub fn entry(&self, i: usize) -> (Id, Place) {
+        match &self.0 {
+            PlacesData::Made(v) => v[i],
+            PlacesData::Read { view, at, set, .. } => {
+                let e = &view[at + PLACE_BYTES * i..at + PLACE_BYTES * (i + 1)];
+                let id = u128::from_le_bytes(e[..16].try_into().expect("16"));
+                if let Some(p) = set.get(&i) {
+                    return (id, *p);
+                }
+                let u = |k: usize| u32::from_le_bytes(e[k..k + 4].try_into().expect("4"));
+                (
+                    id,
+                    Place {
+                        rva: u(16),
+                        size: u(20),
+                        room: u(24),
+                    },
+                )
+            }
+        }
+    }
+
     /// Every place, by identity.
-    pub fn iter(&self) -> impl Iterator<Item = &(Id, Place)> {
-        self.0.iter()
+    pub fn iter(&self) -> impl Iterator<Item = (Id, Place)> + '_ {
+        (0..self.len()).map(|i| self.entry(i))
     }
 
     /// Where `id` is among the places, if it has one.
     pub fn index_of(&self, id: Id) -> Option<usize> {
-        self.0.binary_search_by_key(&id, |p| p.0).ok()
+        let (mut lo, mut hi) = (0, self.len());
+        while lo < hi {
+            let mid = usize::midpoint(lo, hi);
+            match self.id_at(mid).cmp(&id) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(mid),
+            }
+        }
+        None
     }
 
     /// Each of `ids`' place (by index), if it has one: the identities
@@ -70,7 +177,7 @@ impl Places {
             .collect();
         turbonop_par::sort_by(&mut order, |a, b| a.0.cmp(&b.0));
         let mut out = vec![None; ids.len()];
-        let mut at = self.0.iter().peekable();
+        let mut at = self.iter().peekable();
         for (id, i) in order {
             while at.next_if(|p| p.0 < id).is_some() {}
             if let Some(p) = at.peek().filter(|p| p.0 == id) {
@@ -80,57 +187,55 @@ impl Places {
         out
     }
 
-    /// The places, sorted (and each identity's first kept).
-    pub fn new(mut v: Vec<(Id, Place)>) -> Places {
-        turbonop_par::sort_by(&mut v, |a, b| a.0.cmp(&b.0));
-        v.dedup_by_key(|p| p.0);
-        Places(v)
-    }
-
-    pub fn get(&self, id: &Id) -> Option<&Place> {
-        self.0
-            .binary_search_by_key(id, |p| p.0)
-            .ok()
-            .map(|i| &self.0[i].1)
+    pub fn get(&self, id: &Id) -> Option<Place> {
+        self.index_of(*id).map(|i| self.entry(i).1)
     }
 
     pub fn contains_key(&self, id: &Id) -> bool {
-        self.get(id).is_some()
+        self.index_of(*id).is_some()
+    }
+
+    /// The places, made (a read one decoded, on every core): to be added
+    /// to or removed from.
+    fn made(&mut self) -> &mut Vec<(Id, Place)> {
+        if let PlacesData::Read { .. } = self.0 {
+            let all: Vec<usize> = (0..self.len()).collect();
+            let v = turbonop_par::map(&all, 1 << 16, |&i| self.entry(i));
+            self.0 = PlacesData::Made(v);
+        }
+        match &mut self.0 {
+            PlacesData::Made(v) => v,
+            PlacesData::Read { .. } => unreachable!("made above"),
+        }
     }
 
     /// Removes `id`'s place, if it has one.
     pub fn remove(&mut self, id: Id) {
-        if let Ok(i) = self.0.binary_search_by_key(&id, |p| p.0) {
-            self.0.remove(i);
+        if let Some(i) = self.index_of(id) {
+            self.made().remove(i);
         }
     }
 
     /// Adds `id`'s place (or sets it, if it has one).
     pub fn insert(&mut self, id: Id, place: Place) {
-        match self.0.binary_search_by_key(&id, |p| p.0) {
-            Ok(i) => self.0[i].1 = place,
-            Err(i) => self.0.insert(i, (id, place)),
+        if self.index_of(id).is_some() {
+            self.set(id, place);
+            return;
         }
+        let v = self.made();
+        let i = v.partition_point(|p| p.0 < id);
+        v.insert(i, (id, place));
     }
 
     /// Sets `id`'s place, if it has one.
     pub fn set(&mut self, id: Id, place: Place) {
-        if let Ok(i) = self.0.binary_search_by_key(&id, |p| p.0) {
-            self.0[i].1 = place;
+        let Some(i) = self.index_of(id) else { return };
+        match &mut self.0 {
+            PlacesData::Made(v) => v[i].1 = place,
+            PlacesData::Read { set, .. } => {
+                set.insert(i, place);
+            }
         }
-    }
-
-    /// Each contribution's identity and place, by identity.
-    pub fn entries(&self) -> &[(Id, Place)] {
-        &self.0
-    }
-
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 }
 
@@ -2003,7 +2108,7 @@ pub fn encode(s: &State) -> Vec<u8> {
     }
     // (In a stable order: the same state, the same bytes.)
     u32s(&mut out, &[crate::n32(s.places.len())]);
-    for (id, p) in &s.places.0 {
+    for (id, p) in s.places.iter() {
         out.extend_from_slice(&id.to_le_bytes());
         u32s(&mut out, &[p.rva, p.size, p.room]);
     }
@@ -3061,8 +3166,8 @@ pub fn read_stubs(side: &Side, s: &mut State, o: &Offsets) -> std::io::Result<()
 /// [`load_with_offsets`]: the stubs read if `stubs`.
 fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
     // (Mapped, not read: it's tens of megabytes, its places most of it,
-    // decoded on every core.)
-    let map = side.read()?;
+    // which are read where they are.)
+    let map = std::sync::Arc::new(side.read()?);
     let data: &[u8] = &map[..];
     let mut o = Offsets::default();
     let mut r = Reader {
@@ -3086,27 +3191,12 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
             raw_size: r.u32()?,
         });
     }
-    let n = r.u32()?;
+    let n = r.u32()? as usize;
     o.places = at(&r);
-    let (raw, rest) = r.data.split_at_checked(PLACE_BYTES * n as usize)?;
+    // (Read where they are, not decoded: see [`Places`].)
+    let (_, rest) = r.data.split_at_checked(PLACE_BYTES * n)?;
     r.data = rest;
-    let places: Vec<(Id, Place)> =
-        turbonop_par::map(raw.as_chunks::<PLACE_BYTES>().0, 1 << 16, |e| {
-            let u = |at: usize| u32::from_le_bytes(e[at..at + 4].try_into().expect("4"));
-            (
-                u128::from_le_bytes(e[..16].try_into().expect("16")),
-                Place {
-                    rva: u(16),
-                    size: u(20),
-                    room: u(24),
-                },
-            )
-        });
-    // (Written sorted: kept so, but checked.)
-    if !places.is_sorted_by_key(|p| p.0) {
-        return None;
-    }
-    s.places = Places(places);
+    s.places = Places::read(map.clone(), o.places, n);
     let (n, room) = (r.u32()?, r.u32()?);
     s.stub_room = room;
     let raw = r.bytes()?;
@@ -3221,7 +3311,7 @@ pub fn update_records(
     let mut f = ();
     put(&mut f, 0, &[0u8; 8])?;
     for &i in places {
-        let (id, p) = s.places.0[i];
+        let (id, p) = s.places.entry(i);
         let mut b = id.to_le_bytes().to_vec();
         for v in [p.rva, p.size, p.room] {
             b.extend_from_slice(&v.to_le_bytes());
@@ -3748,7 +3838,9 @@ mod tests {
         };
         update_records(&crate::ilk::write_side(&p), &t, &o, &changed).unwrap();
         assert_eq!(load(&crate::ilk::read_side(&p)), Some(t));
-        std::fs::remove_dir_all(&dir).unwrap();
+        // (The states read hold the file mapped: their places are read
+        // where they are.)
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A GSI state's changes appended to its file read back as the state

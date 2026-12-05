@@ -49,9 +49,10 @@ impl<'a> Patcher<'a> {
         // (Each section's last contribution's start: the places' chunks'
         // on every core, then the greatest.)
         let n = last.sections.len();
-        let parts = turbonop_par::map_chunks(last.places.entries(), 1 << 16, |chunk| {
+        let all: Vec<usize> = (0..last.places.len()).collect();
+        let parts = turbonop_par::map_chunks(&all, 1 << 16, |chunk| {
             let mut starts = vec![0u32; n];
-            for (_, p) in chunk {
+            for p in chunk.iter().map(|&i| last.places.entry(i).1) {
                 if p.size == 0 {
                     continue;
                 }
@@ -104,8 +105,8 @@ impl<'a> Patcher<'a> {
             .map(|id| {
                 self.moved
                     .get(&id)
-                    .or_else(|| self.last.places.get(&id))
                     .copied()
+                    .or_else(|| self.last.places.get(&id))
             })
             .collect()
     }
@@ -836,8 +837,9 @@ pub fn relink(
     };
     let mut changed: Vec<Read> = Vec::new();
     let mut restamped: Vec<(String, Option<crate::incremental::Stamp>)> = Vec::new();
-    for (p, st) in &last.inputs {
-        let now = stamp(&path_of(p), started);
+    // (Each one's stamp at once, on many threads: a stat each, thousands.)
+    let inputs_now = turbonop_par::map(&last.inputs, 16, |(p, _)| stamp(&path_of(p), started));
+    for ((p, st), now) in last.inputs.iter().zip(inputs_now) {
         if st.is_some() && now == *st {
             continue;
         }
@@ -887,8 +889,9 @@ pub fn relink(
     // (The members the same: their stamps, the library's now.)
     let mut members_same: Vec<(crate::incremental::Id, Option<crate::incremental::Stamp>)> =
         Vec::new();
-    for (i, (p, st)) in last.libraries.iter().enumerate() {
-        let now = stamp(&path_of(p), started);
+    let libraries_stamped =
+        turbonop_par::map(&last.libraries, 4, |(p, _)| stamp(&path_of(p), started));
+    for (i, ((p, st), now)) in last.libraries.iter().zip(libraries_stamped).enumerate() {
         if st.is_some() && now == *st {
             continue;
         }
@@ -1149,7 +1152,6 @@ pub fn relink(
                         .iter()
                         .filter(|(_, p)| p.rva >= lo && p.rva < end)
                         .max_by_key(|(_, p)| p.rva + p.size)
-                        .copied()
                         .ok_or_else(no_room)?,
                 };
                 let at = crate::layout::align_up(prior.rva + prior.size, align);
@@ -1289,7 +1291,7 @@ pub fn relink(
     let mut removed_places: Vec<crate::incremental::Id> = Vec::new();
     for r in &changed {
         for id in &r.removed {
-            if let Some(&p) = last.places.get(id) {
+            if let Some(p) = last.places.get(id) {
                 patcher.removed.push((p.rva, p.size));
                 removed_places.push(*id);
             }
@@ -1798,7 +1800,7 @@ pub fn relink(
                 continue;
             }
             if let Some(i) = last.places.index_of(ids[s])
-                && let Some(p) = last.places.get(&ids[s]).copied()
+                && let Some(p) = last.places.get(&ids[s])
                 && p.size != sec.size
             {
                 records.places.push(i);

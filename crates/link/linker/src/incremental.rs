@@ -2064,9 +2064,8 @@ impl SymbolTable {
         })
     }
 
-    /// The place of the global named `name`, if the last image had it.
-    pub fn place(&self, name: &[u8]) -> Option<SymbolPlace> {
-        use crate::write::Target;
+    /// The entry of the global named `name`, if the last image had it.
+    fn index_of(&self, name: &[u8]) -> Option<usize> {
         let key = stable_id(&[name]);
         let entries = &self.map[SYMS_HEAD..];
         let at = |i: usize| -> u128 {
@@ -2082,24 +2081,57 @@ impl SymbolTable {
             match at(mid).cmp(&key) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => {
-                    let e = &entries[SYMS_ENTRY * mid..SYMS_ENTRY * (mid + 1)];
-                    let value = u64::from_le_bytes(e[16..24].try_into().expect("8"));
-                    let stub = u32::from_le_bytes(e[28..32].try_into().expect("4"));
-                    let target = match e[24] {
-                        1 => Target::Rva(u32::try_from(value).ok()?),
-                        2 => Target::Absolute(value),
-                        _ => Target::None,
-                    };
-                    return Some(SymbolPlace {
-                        target,
-                        stub: (stub != 0).then_some(stub),
-                    });
-                }
+                std::cmp::Ordering::Equal => return Some(mid),
             }
         }
         None
     }
+
+    /// The place of the global named `name`, if the last image had it.
+    pub fn place(&self, name: &[u8]) -> Option<SymbolPlace> {
+        use crate::write::Target;
+        let i = self.index_of(name)?;
+        let e = &self.map[SYMS_HEAD + SYMS_ENTRY * i..SYMS_HEAD + SYMS_ENTRY * (i + 1)];
+        let value = u64::from_le_bytes(e[16..24].try_into().expect("8"));
+        let stub = u32::from_le_bytes(e[28..32].try_into().expect("4"));
+        let target = match e[24] {
+            1 => Target::Rva(u32::try_from(value).ok()?),
+            2 => Target::Absolute(value),
+            _ => Target::None,
+        };
+        Some(SymbolPlace {
+            target,
+            stub: (stub != 0).then_some(stub),
+        })
+    }
+
+    /// Where in its file the entries of the globals named `moved` are, and
+    /// their new addresses (each one's RVA): for [`write_moved`].
+    pub fn moved_entries(&self, moved: &[(&[u8], u32)]) -> Vec<(usize, u32)> {
+        moved
+            .iter()
+            .filter_map(|&(name, rva)| {
+                self.index_of(name)
+                    .map(|i| (SYMS_HEAD + SYMS_ENTRY * i + 16, rva))
+            })
+            .collect()
+    }
+}
+
+/// Writes into the symbol table at `path` the moved globals' new addresses
+/// (`entries`: see [`SymbolTable::moved_entries`]), in place.
+pub fn write_moved(path: &Path, entries: &[(usize, u32)]) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+    for &(at, rva) in entries {
+        f.seek(SeekFrom::Start(at as u64))?;
+        // (Its value, an RVA: its kind already is.)
+        f.write_all(&u64::from(rva).to_le_bytes())?;
+    }
+    f.flush()
 }
 
 /// The precompiled headers' hashes side file's first bytes.
@@ -2589,6 +2621,8 @@ pub struct Offsets {
     stamps: usize,
     shapes: usize,
     inputs: Vec<usize>,
+    /// Each section's virtual size's.
+    sections: Vec<usize>,
 }
 
 /// A place's bytes in a state file: its identity, RVA, size and room.
@@ -2623,10 +2657,12 @@ fn load_state(path: &Path, stubs: bool) -> Option<(State, Offsets)> {
     };
     for _ in 0..r.u32()? {
         let name = r.bytes()?.to_vec();
+        let (characteristics, rva) = (r.u32()?, r.u32()?);
+        o.sections.push(at(&r));
         s.sections.push(SectionState {
             name,
-            characteristics: r.u32()?,
-            rva: r.u32()?,
+            characteristics,
+            rva,
             virtual_size: r.u32()?,
             file_offset: r.u32()?,
             raw_size: r.u32()?,
@@ -2728,6 +2764,8 @@ pub struct ChangedRecords {
     pub stamps: Vec<usize>,
     pub shapes: Vec<usize>,
     pub inputs: Vec<usize>,
+    /// Sections whose virtual size changed.
+    pub sections: Vec<usize>,
 }
 
 /// Writes into the state file at `path` (whose records are at `o`: see
@@ -2748,6 +2786,7 @@ pub fn update_records(
         stamps,
         shapes,
         inputs,
+        sections,
     } = changed;
     use std::io::{Seek, SeekFrom, Write};
     let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
@@ -2797,6 +2836,13 @@ pub fn update_records(
     };
     for &i in inputs {
         put(&mut f, o.inputs[i], &stamped(s.inputs[i].1))?;
+    }
+    for &i in sections {
+        put(
+            &mut f,
+            o.sections[i],
+            &s.sections[i].virtual_size.to_le_bytes(),
+        )?;
     }
     let len = usize::try_from(std::fs::metadata(path)?.len()).unwrap_or(0);
     put(&mut f, len - 33, &stamped(s.image))?;
@@ -3180,6 +3226,18 @@ mod tests {
         s.objects = vec![(1, 5), (3, 6)];
         s.stamps = vec![(1, [1, 2, 3, 4], 7, 8), (3, [5, 6, 7, 8], 9, 10)];
         s.shapes = vec![(1, 11), (3, 12)];
+        s.sections = [&b".text"[..], b".data"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| SectionState {
+                name: n.to_vec(),
+                characteristics: 0x6000_0020,
+                rva: 0x1000 * (u32::try_from(i).unwrap() + 1),
+                virtual_size: 0x800,
+                file_offset: 0x400,
+                raw_size: 0x1000,
+            })
+            .collect();
         s.inputs = vec![
             ("a.obj".to_owned(), None),
             ("bb.obj".to_owned(), Some([1, 1, 1, 1])),
@@ -3224,6 +3282,7 @@ mod tests {
         t.inputs[1].1 = Some([2, 2, 2, 2]);
         t.image = Some([9, 9, 9, 9]);
         t.shapes[1].1 = 70;
+        t.sections[1].virtual_size = 0x2345;
         let changed = ChangedRecords {
             places: vec![t.places.index_of(15).unwrap()],
             types: vec![1],
@@ -3231,6 +3290,7 @@ mod tests {
             stamps: vec![1],
             shapes: vec![1],
             inputs: vec![1],
+            sections: vec![1],
         };
         update_records(&p, &t, &o, &changed).unwrap();
         assert_eq!(load(&p), Some(t));

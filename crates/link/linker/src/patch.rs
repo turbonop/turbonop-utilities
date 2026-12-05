@@ -17,6 +17,13 @@ pub struct Patcher<'a> {
     /// Each of the last image's sections' last contribution's address:
     /// after it, the image writer's gap is zeros, not `int3`.
     last_starts: Vec<u32>,
+    /// What this patch moved: each moved contribution's new place, by its
+    /// identity; each external symbol it defines' new address, by name.
+    pub moved: turbonop_hash::Map<crate::incremental::Id, Place>,
+    pub moved_symbols: turbonop_hash::Map<Vec<u8>, u32>,
+    /// The sections that grew into their tails: each one's RVA and new
+    /// virtual size.
+    pub grown: Vec<(u32, u32)>,
 }
 
 impl<'a> Patcher<'a> {
@@ -60,6 +67,9 @@ impl<'a> Patcher<'a> {
             syms,
             relocator,
             last_starts,
+            moved: turbonop_hash::Map::default(),
+            moved_symbols: turbonop_hash::Map::default(),
+            grown: Vec::new(),
         }
     }
 
@@ -68,7 +78,12 @@ impl<'a> Patcher<'a> {
     pub fn places(&self, name: &str, object: &Object) -> Vec<Option<Place>> {
         crate::incremental::section_identities(name, object)
             .into_iter()
-            .map(|id| self.last.places.get(&id).copied())
+            .map(|id| {
+                self.moved
+                    .get(&id)
+                    .or_else(|| self.last.places.get(&id))
+                    .copied()
+            })
             .collect()
     }
 
@@ -89,7 +104,10 @@ impl<'a> Patcher<'a> {
                 Some(p) if through_stub && p.stub.is_some() => {
                     Target::Rva(p.stub.unwrap_or_default())
                 }
-                Some(p) => p.target,
+                Some(p) => match self.moved_symbols.get(sym.name) {
+                    Some(&rva) => Target::Rva(rva),
+                    None => p.target,
+                },
                 None => Target::None,
             };
         }
@@ -226,19 +244,43 @@ impl Patcher<'_> {
 /// function), each entry of `entries` whose function's start it has: a
 /// patched function is where it was, so the table stays sorted. Fails if
 /// one's function isn't there.
-pub fn replace_pdata(pdata: &mut [u8], entries: &[[u8; 12]]) -> Result<(), String> {
+pub fn replace_pdata(
+    pdata: &mut [u8],
+    entries: &[[u8; 12]],
+    moved: &[(u32, u32)],
+) -> Result<(), String> {
     let begin = |e: &[u8]| u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
     let table = pdata.as_chunks_mut::<12>().0;
+    // (The table's entries: up to its first empty one.)
+    let n = table
+        .iter()
+        .position(|t| begin(t) == 0)
+        .unwrap_or(table.len());
+    let in_moved = |b: u32| {
+        moved
+            .iter()
+            .any(|&(at, size)| b >= at && b < at + size.max(1))
+    };
+    let mut kept: Vec<[u8; 12]> = table[..n]
+        .iter()
+        .filter(|t| moved.is_empty() || !in_moved(begin(*t)))
+        .copied()
+        .collect();
     for e in entries {
         let b = begin(e);
         if b == 0 {
             continue;
         }
-        let i = table
-            .binary_search_by_key(&b, |t| begin(t))
-            .map_err(|_| format!("no .pdata entry for the function at {b:#x}"))?;
-        table[i] = *e;
+        match kept.binary_search_by_key(&b, |t| begin(t)) {
+            Ok(i) => kept[i] = *e,
+            Err(i) if !moved.is_empty() => kept.insert(i, *e),
+            Err(_) => return Err(format!("no .pdata entry for the function at {b:#x}")),
+        }
     }
+    if kept.len() != n {
+        return Err("the .pdata entries changed in number".to_owned());
+    }
+    table[..n].copy_from_slice(&kept);
     Ok(())
 }
 
@@ -627,7 +669,7 @@ pub fn relink(
         });
     }
     lap("inputs checked");
-    let patcher = Patcher::new(&last, &syms);
+    let mut patcher = Patcher::new(&last, &syms);
     lap("patcher");
     // Each changed section fits its room; its targets were in the image;
     // its base relocations are where they were.
@@ -648,6 +690,80 @@ pub fn relink(
         }
         None => Vec::new(),
     };
+    // Grown past their room: moved to the tail of their section (what its
+    // alignment leaves unused), where nothing outside the object reaches
+    // them but through stubs. (See the design, "Moving a function in a
+    // patch".)
+    let head = image_head(&mut image, &last)?;
+    let mut tails: Vec<u32> = last
+        .sections
+        .iter()
+        .map(|s| s.rva + s.virtual_size)
+        .collect();
+    // (Each move: the old place, the new, its section's index.)
+    let mut moves: Vec<(Place, Place, usize)> = Vec::new();
+    for r in &changed {
+        let ids = section_identities(&r.path, &r.object);
+        let places = patcher.places(&r.path, &r.object);
+        for (s, sec) in r.object.sections.iter().enumerate() {
+            let Some(p) = places[s] else { continue };
+            if sec.size <= p.size + p.room {
+                continue;
+            }
+            let grew = || format!("{}: a section grew past its room", r.path);
+            let reached_directly = r.object.symbols.iter().any(|sym| {
+                matches!(sym.kind, SymbolKind::Defined { section, .. } if section as usize == s)
+                    && syms.place(sym.name).is_none_or(|x| x.stub.is_none())
+            });
+            if reached_directly
+                || head.guarded
+                || head.exports
+                || (head.entry >= p.rva && head.entry < p.rva + p.size.max(1))
+                || sec.characteristics & scn::CNT_UNINITIALIZED_DATA != 0
+                || sec.name.starts_with(b".pdata")
+            {
+                return Err(grew());
+            }
+            let i = last
+                .sections
+                .iter()
+                .position(|x| p.rva >= x.rva && p.rva < x.rva + x.virtual_size.max(1))
+                .ok_or_else(grew)?;
+            let x = &last.sections[i];
+            let end = last
+                .sections
+                .get(i + 1)
+                .map_or(x.rva + x.raw_size, |n| n.rva)
+                .min(x.rva + x.raw_size);
+            let at = crate::layout::align_up(tails[i], section_alignment(sec.characteristics));
+            if at + sec.size > end {
+                return Err(format!(
+                    "{}: a section grew past its room and its section's tail",
+                    r.path
+                ));
+            }
+            tails[i] = at + sec.size;
+            let new = Place {
+                rva: at,
+                size: sec.size,
+                room: 0,
+            };
+            patcher.moved.insert(ids[s], new);
+            for sym in &r.object.symbols {
+                if let SymbolKind::Defined { section, value } = sym.kind
+                    && section as usize == s
+                {
+                    patcher.moved_symbols.insert(sym.name.to_vec(), at + value);
+                }
+            }
+            moves.push((p, new, i));
+        }
+    }
+    for (i, x) in last.sections.iter().enumerate() {
+        if tails[i] > x.rva + x.virtual_size {
+            patcher.grown.push((x.rva, tails[i] - x.rva));
+        }
+    }
     let mut writes: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut entries: Vec<[u8; 12]> = Vec::new();
     for r in &changed {
@@ -657,6 +773,8 @@ pub fn relink(
             if sec.size > p.size + p.room {
                 return Err(format!("{}: a section grew past its room", r.path));
             }
+            // (Moved: no base relocation where it was, or is.)
+            let was = moves.iter().find(|m| m.1.rva == p.rva).map(|m| m.0);
             let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
             let mut sites = Vec::new();
             for rel in sec.relocations {
@@ -684,7 +802,12 @@ pub fn relink(
                 .copied()
                 .filter(|&(a, _)| a >= p.rva && a < end)
                 .collect();
-            if sites != before {
+            let had_sites = was.is_some_and(|w| {
+                old_sites
+                    .iter()
+                    .any(|&(a, _)| a >= w.rva && a < w.rva + w.size.max(1))
+            });
+            if sites != before || (was.is_some() && (had_sites || !sites.is_empty())) {
                 return Err(format!("{}: its base relocations moved", r.path));
             }
             if sec.name.starts_with(b".pdata") {
@@ -705,6 +828,36 @@ pub fn relink(
             writes.push((at, buf));
         }
     }
+    // What moved: its old place filled as a gap; its stubs pointed at it.
+    for &(old, _, _) in &moves {
+        let at = patcher
+            .file_offset(old.rva)
+            .ok_or("a place outside the image's file")?;
+        writes.push((at, vec![patcher.gap_fill(old.rva); old.size as usize]));
+    }
+    for (name, &rva) in &patcher.moved_symbols {
+        if let Some(stub) = syms.place(name).and_then(|x| x.stub) {
+            let at = patcher
+                .file_offset(stub)
+                .ok_or("a stub outside the image's file")?;
+            let rel = rva.wrapping_sub(stub + 5);
+            let mut b = vec![0xE9];
+            b.extend_from_slice(&rel.to_le_bytes());
+            writes.push((at, b));
+        }
+    }
+    // (And the grown sections' headers.)
+    for &(rva, size) in &patcher.grown {
+        if let Some(at) = head
+            .section_headers
+            .iter()
+            .find(|h| h.1 == rva)
+            .map(|h| h.0)
+        {
+            writes.push((at + 8, size.to_le_bytes().to_vec()));
+        }
+    }
+    let moved_ranges: Vec<(u32, u32)> = moves.iter().map(|m| (m.0.rva, m.0.size)).collect();
     lap("sections patched");
     // The precompiled headers' objects the changed ones need.
     let mut pch: Vec<Read> = Vec::new();
@@ -772,6 +925,17 @@ pub fn relink(
         gsi_ahead.join().ok().flatten(),
     )?;
     lap("PDB made");
+    // (What moved, for the state and the symbol table: the patcher done.)
+    let moved_places = std::mem::take(&mut patcher.moved);
+    let grown = std::mem::take(&mut patcher.grown);
+    let moved_names: Vec<(Vec<u8>, u32)> = patcher.moved_symbols.drain().collect();
+    drop(patcher);
+    let moved_entries = syms.moved_entries(
+        &moved_names
+            .iter()
+            .map(|(n, r)| (n.as_slice(), *r))
+            .collect::<Vec<_>>(),
+    );
     let crate::pdb::PdbOut::Updated(u) = &built.written else {
         return Err("the PDB isn't an update".to_owned());
     };
@@ -810,7 +974,7 @@ pub fn relink(
             .seek(SeekFrom::Start(u64::from(p.file_offset)))
             .and_then(|_| image.read_exact(&mut b))
             .map_err(|e| e.to_string())?;
-        replace_pdata(&mut b, &entries)?;
+        replace_pdata(&mut b, &entries, &moved_ranges)?;
         image
             .seek(SeekFrom::Start(u64::from(p.file_offset)))
             .and_then(|_| image.write_all(&b))
@@ -877,6 +1041,9 @@ pub fn relink(
     // The state: the changed objects' contents, stamps, types and places,
     // rewritten where they are in its file.
     drop(syms);
+    // (The moved globals' addresses, before the state that relies on them.)
+    crate::incremental::write_moved(&out.with_extension("syms"), &moved_entries)
+        .map_err(|e| e.to_string())?;
     let mut records = crate::incremental::ChangedRecords::default();
     for file in files.iter().take(n_changed) {
         let crate::resolve::FileKind::Object { object, .. } = &file.kind else {
@@ -913,6 +1080,13 @@ pub fn relink(
         let ids = section_identities(&file.name, object);
         for (s, sec) in object.sections.iter().enumerate() {
             if let Some(i) = last.places.index_of(ids[s])
+                && let Some(&new) = moved_places.get(&ids[s])
+            {
+                records.places.push(i);
+                last.places.set(ids[s], new);
+                continue;
+            }
+            if let Some(i) = last.places.index_of(ids[s])
                 && let Some(p) = last.places.get(&ids[s]).copied()
                 && p.size != sec.size
             {
@@ -933,6 +1107,12 @@ pub fn relink(
         if let Some(i) = last.inputs.iter().position(|x| x.0 == p) {
             last.inputs[i].1 = st;
             records.inputs.push(i);
+        }
+    }
+    for (rva, size) in grown {
+        if let Some(i) = last.sections.iter().position(|x| x.rva == rva) {
+            last.sections[i].virtual_size = size;
+            records.sections.push(i);
         }
     }
     // (The changed references, before the state that relies on them.)
@@ -1031,4 +1211,64 @@ fn patch_headers(
         }
     }
     Ok(())
+}
+
+/// What a patch needs of the last image's headers.
+struct ImageHead {
+    /// Its entry point's RVA.
+    entry: u32,
+    /// Whether it exports anything, or has control flow guard's tables:
+    /// lists of functions' addresses, not through stubs.
+    exports: bool,
+    guarded: bool,
+    /// Each section header's offset in the file, and its section's RVA.
+    section_headers: Vec<(usize, u32)>,
+}
+
+/// The last image's (`image`'s, whose first section is `last`'s first)
+/// headers, read.
+fn image_head(image: &mut std::fs::File, last: &State) -> Result<ImageHead, String> {
+    use std::io::{Read as _, Seek, SeekFrom};
+    let len = last
+        .sections
+        .first()
+        .map_or(0x400, |s| s.file_offset as usize);
+    let mut b = vec![0u8; len.min(1 << 20)];
+    image
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| image.read_exact(&mut b))
+        .map_err(|e| e.to_string())?;
+    let u16_at = |at: usize| b.get(at..at + 2).map(|x| u16::from_le_bytes([x[0], x[1]]));
+    let u32_at = |at: usize| {
+        b.get(at..at + 4)
+            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
+    };
+    let bad = || "the last image's headers aren't read".to_owned();
+    let pe = u32_at(0x3C).ok_or_else(bad)? as usize;
+    let count = usize::from(u16_at(pe + 6).ok_or_else(bad)?);
+    let optional = usize::from(u16_at(pe + 20).ok_or_else(bad)?);
+    let opt = pe + 24;
+    let is64 = u16_at(opt).ok_or_else(bad)? == 0x20B;
+    let dirs = opt + if is64 { 112 } else { 96 };
+    let dir_size = |k: usize| u32_at(dirs + 8 * k + 4).unwrap_or(0);
+    let table = opt + optional;
+    Ok(ImageHead {
+        entry: u32_at(opt + 16).ok_or_else(bad)?,
+        exports: dir_size(0) != 0,
+        guarded: u16_at(opt + 70).ok_or_else(bad)? & 0x4000 != 0,
+        section_headers: (0..count)
+            .map(|k| {
+                let at = table + 40 * k;
+                u32_at(at + 12).map(|rva| (at, rva)).ok_or_else(bad)
+            })
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+/// A section's alignment, by its characteristics (16 if they say none).
+fn section_alignment(characteristics: u32) -> u32 {
+    match (characteristics >> 20) & 0xF {
+        0 => 16,
+        n => 1 << (n - 1),
+    }
 }

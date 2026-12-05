@@ -209,6 +209,18 @@ pub fn references(object: &crate::object::Object) -> Vec<Id> {
 /// and the externals defined in it. An added section leaves the others'
 /// as they were.
 pub fn section_layouts(name: &str, object: &crate::object::Object) -> (Id, Vec<(Id, Id)>) {
+    layouts_of(name, object, true)
+}
+
+/// [`section_layouts`]' sections without where in each the externals it
+/// defines are (their values): two sections of one form but other layouts
+/// differ only in where their symbols are.
+pub fn section_forms(name: &str, object: &crate::object::Object) -> Vec<(Id, Id)> {
+    layouts_of(name, object, false).1
+}
+
+/// [`section_layouts`], the externals' values in them if `values`.
+fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, Vec<(Id, Id)>) {
     use crate::object::{Selection, SymbolKind};
     let ids = section_identities(name, object);
     let mut rest: Vec<u8> = Vec::new();
@@ -261,7 +273,9 @@ pub fn section_layouts(name: &str, object: &crate::object::Object) -> (Id, Vec<(
                 if let Some(out) = each.get_mut(section as usize) {
                     put(out, sym.name);
                     put(out, &sym.ty.to_le_bytes());
-                    put(out, &value.to_le_bytes());
+                    if values {
+                        put(out, &value.to_le_bytes());
+                    }
                 }
             }
             SymbolKind::Undefined => {}
@@ -2040,7 +2054,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF006";
+const REFS_MAGIC: &[u8; 8] = b"TNREF007";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -2071,6 +2085,9 @@ pub struct ObjectReferences {
     /// section's, by identity.
     pub layout: Id,
     pub sections: Vec<(Id, Id)>,
+    /// Each section's form (see [`section_forms`]), in the order of
+    /// `sections`.
+    pub forms: Vec<Id>,
     /// Whether the link kept each section (a COMDAT another copy of which
     /// won isn't), in the order of `sections`.
     pub kept: Vec<bool>,
@@ -2092,6 +2109,10 @@ impl References {
                 return None;
             };
             let (layout, sections) = section_layouts(&file.name, object);
+            let forms = section_forms(&file.name, object)
+                .into_iter()
+                .map(|f| f.1)
+                .collect();
             let ids = section_identities(&file.name, object);
             let index = |id: &Id| ids.iter().position(|x| x == id);
             let kept = sections
@@ -2112,6 +2133,7 @@ impl References {
                 order: crate::n32(f),
                 layout,
                 sections,
+                forms,
                 kept,
                 plain,
                 names: references(object),
@@ -2197,9 +2219,10 @@ pub fn save_references(path: &Path, refs: &References) -> std::io::Result<()> {
         out.extend_from_slice(&o.order.to_le_bytes());
         out.extend_from_slice(&o.layout.to_le_bytes());
         out.extend_from_slice(&crate::n32(o.sections.len()).to_le_bytes());
-        for (((id, l), &k), &p) in o.sections.iter().zip(&o.kept).zip(&o.plain) {
+        for ((((id, l), &k), &p), f) in o.sections.iter().zip(&o.kept).zip(&o.plain).zip(&o.forms) {
             out.extend_from_slice(&id.to_le_bytes());
             out.extend_from_slice(&l.to_le_bytes());
+            out.extend_from_slice(&f.to_le_bytes());
             out.push(u8::from(k) | u8::from(p) << 1);
         }
         for list in [&o.names, &o.defines] {
@@ -2246,8 +2269,10 @@ pub fn load_references(path: &Path, link: Id) -> Option<References> {
         let mut sections = Vec::new();
         let mut kept = Vec::new();
         let mut plain = Vec::new();
+        let mut forms = Vec::new();
         for _ in 0..r.u32()? {
             sections.push((r.u128()?, r.u128()?));
+            forms.push(r.u128()?);
             let (&k, rest) = r.data.split_first()?;
             r.data = rest;
             kept.push(k & 1 != 0);
@@ -2262,6 +2287,7 @@ pub fn load_references(path: &Path, link: Id) -> Option<References> {
             order,
             layout,
             sections,
+            forms,
             kept,
             plain,
             names,
@@ -3719,6 +3745,7 @@ mod tests {
             order: u32::try_from(key).unwrap(),
             layout: key * 10,
             sections: vec![(key * 100, 1), (key * 100 + 1, 2)],
+            forms: vec![3, 4],
             kept: vec![true, false],
             plain: vec![true, false],
             names,

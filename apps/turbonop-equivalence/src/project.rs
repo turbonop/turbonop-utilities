@@ -305,7 +305,13 @@ impl Unit {
             "int u{k}_anchor(int x) {{\n    static Impl{k} impl;\n    Base& b = impl;\n    int r = b.run(x) + g_shared.last;"
         );
         if let Some(i) = self.import {
-            let _ = writeln!(s, "    r += (int)({}() & 1);", IMPORTS[i]);
+            // (Called, its result kept from the exit code: a process id or a
+            // tick count differs from run to run, and both images run.)
+            let _ = writeln!(
+                s,
+                "    static volatile unsigned long long sink;\n    sink = {}();",
+                IMPORTS[i]
+            );
         }
         for f in &self.functions {
             let _ = writeln!(s, "    r += u{k}_f{}(r & 0xff);", f.id);

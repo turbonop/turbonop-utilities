@@ -42,7 +42,9 @@ leave this list when they ship.
     1.7 GB PDBs (hours), so find the part that is superlinear;
   - shrinking a failing sequence, and keeping it as a regression test;
   - the robustness edits (a link killed, the state file damaged);
-  - edits to libraries (turbonop-lib's and lib.exe's members);
+  - edits to libraries: the fuzzer archives units in lib.exe libraries
+    (`--library-units N|FRACTION`, `--library-update rebuild|replace`);
+    next, run it against turbonop-link, and turbonop-lib's libraries too;
   - COMDAT copies: an equivalence rule for the same code kept from
     another object (link.exe's incremental-mode full links do it);
   - the in-place PDB (branch incremental-pdb; docs: "What stands in the

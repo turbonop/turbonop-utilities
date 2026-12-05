@@ -1035,27 +1035,45 @@ pub fn types_of(
     // (The headers' own sources too: all their records hashed already.)
     let mut prehash: Vec<(usize, u32, usize)> = with_prefix.clone();
     prehash.extend(shared_of.iter().map(|(&sig, &(i, n))| (i, sig, n)));
-    let prehashed: Vec<Option<merge::Prehashed<'static>>> =
-        turbonop_par::map_balanced(&prehash, 1, |&(i, sig, count)| {
-            let SourceOrPrehashed::Source(Source::Object(recs)) = &sources[i] else {
-                return None;
+    // (Each one's records moved out, to be hashed: not copied.)
+    #[allow(clippy::type_complexity)]
+    let mut work: Vec<(
+        usize,
+        u32,
+        usize,
+        Vec<&'static [u8]>,
+        Option<merge::Prehashed<'static>>,
+    )> = prehash
+        .into_iter()
+        .filter(|&(_, sig, _)| pch_hashes.contains_key(&sig))
+        .filter_map(|(i, sig, count)| match &mut sources[i] {
+            SourceOrPrehashed::Source(Source::Object(recs)) => {
+                Some((i, sig, count, std::mem::take(recs), None))
+            }
+            _ => None,
+        })
+        .collect();
+    turbonop_par::for_each_chunk_mut(&mut work, 1, |chunk| {
+        for (i, sig, count, recs, out) in chunk.iter_mut() {
+            let (i, sig, count) = (*i, *sig, *count);
+            let recs = std::mem::take(recs);
+            let Some(all) = pch_hashes.get(&sig) else {
+                continue;
             };
-            let prefix = &pch_hashes.get(&sig)?[..count.min(pch_hashes.get(&sig)?.len())];
-            if let Some(fixed) = fixed_for(sig, count) {
-                return Some(merge::Prehashed::with_prefix(recs.clone(), prefix, fixed));
-            }
-            match shared_of.get(&sig) {
-                Some(&(from, n)) if from != i && n == count => Some(
-                    merge::Prehashed::with_shared_prefix(recs.clone(), prefix, from),
-                ),
-                _ => Some(merge::Prehashed::with_prefix(
-                    recs.clone(),
-                    prefix,
-                    Vec::new(),
-                )),
-            }
-        });
-    for (&(i, _, _), p) in prehash.iter().zip(prehashed) {
+            let prefix = &all[..count.min(all.len())];
+            *out = Some(if let Some(fixed) = fixed_for(sig, count) {
+                merge::Prehashed::with_prefix(recs, prefix, fixed)
+            } else {
+                match shared_of.get(&sig) {
+                    Some(&(from, n)) if from != i && n == count => {
+                        merge::Prehashed::with_shared_prefix(recs, prefix, from)
+                    }
+                    _ => merge::Prehashed::with_prefix(recs, prefix, Vec::new()),
+                }
+            });
+        }
+    });
+    for (i, _, _, _, p) in work {
         if let Some(p) = p {
             sources[i] = SourceOrPrehashed::Prehashed(std::sync::Arc::new(p));
         }

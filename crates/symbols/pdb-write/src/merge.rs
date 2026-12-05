@@ -271,6 +271,12 @@ impl HashedTable {
         self.flags.push(flags);
     }
 
+    /// `records`' hashes and flags added, at once.
+    fn extend_from(&mut self, records: &[(u128, u8)]) {
+        self.hashes.extend(records.iter().map(|r| r.0));
+        self.flags.extend(records.iter().map(|r| r.1));
+    }
+
     fn len(&self) -> usize {
         self.flags.len()
     }
@@ -423,7 +429,15 @@ const NO_FIXED: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
 /// `skip` of the first table, another source's: see
 /// [`Prehashed::with_shared_prefix`]).
 fn bin(h: &mut HashedSource, fixed: &[Vec<u32>; 2], skip: usize) -> Bins {
-    let mut bins: Bins = vec![Bin::default(); SHARDS];
+    // (Each about as large as its share, and a little: grown rarely.)
+    let n = (h.0.len() + h.1.len()).saturating_sub(skip);
+    let each = n / SHARDS + n / SHARDS / 8 + 4;
+    let mut bins: Bins = (0..SHARDS)
+        .map(|_| Bin {
+            hashes: Vec::with_capacity(each),
+            entries: Vec::with_capacity(each),
+        })
+        .collect();
     {
         let (a, b) = h;
         for (t, list) in [(0u32, &mut *a), (1u32, &mut *b)] {
@@ -499,9 +513,7 @@ impl<'a> Prehashed<'a> {
     ) -> Prehashed<'a> {
         let fixed = [fixed, Vec::new()];
         let mut out = HashedTable::with_capacity(records.len());
-        for &(h, f) in prefix.iter().take(records.len()) {
-            out.push(h, f);
-        }
+        out.extend_from(&prefix[..prefix.len().min(records.len())]);
         let start = out.len();
         let hashed = hash_object(&records[start..], &mut out, &mut Vec::new())
             .map(|()| (out, HashedTable::default()));
@@ -532,9 +544,7 @@ impl<'a> Prehashed<'a> {
         from: usize,
     ) -> Prehashed<'a> {
         let mut out = HashedTable::with_capacity(records.len());
-        for &(h, f) in prefix.iter().take(records.len()) {
-            out.push(h, f);
-        }
+        out.extend_from(&prefix[..prefix.len().min(records.len())]);
         let start = out.len();
         let mut hashed = hash_object(&records[start..], &mut out, &mut Vec::new())
             .map(|()| (out, HashedTable::default()));

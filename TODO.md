@@ -10,6 +10,11 @@ leave this list when they ship.
   The equivalence tester (`turbonop-binary-diff`'s equivalence mode) and
   the fuzzer (`apps/turbonop-equivalence`) work, proven on link.exe's own
   incremental links. Next:
+  - CI's `web` job (editors/web/test/run.py, the runtime page) fails
+    intermittently: `hexcavator serve` in WebAssembly ends with no exit code
+    and nothing on stderr before info, size and xref answer (3 of 4 runs on
+    PRs #205 and #218, which don't touch it; main passed). Likely a race in
+    the wasm runtime's threads or its memory: find and fix.
   - the patch relink, coverage (2026-12-05, PRs #203-#212): of 672 fuzzed
     steps, 410 patch with /Gy and 381 without (175 and 167 before), all
     equivalent. Left, and what was learned:

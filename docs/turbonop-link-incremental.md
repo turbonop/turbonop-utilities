@@ -754,6 +754,37 @@ sections, patching in place, and updating the PDB are the same work. So
 replaces its front half where the measurements say. Neither is a decision
 yet.
 
+## One `.ilk` (planned)
+
+An incremental link keeps its state in eight files today: `<out>.ilk`,
+`.syms` and `.refs`, and `<pdb>.hashes`, `.globals`, `.gsi`, `.pch` and
+`.tsh`. A build system (Buck2's above all) must declare its outputs, and
+eight undeclared ones beside the image are a problem; the user wants one
+`.ilk`, as link.exe has, and hyper-efficient: mapped, its tables read
+where they are, not decoded (today reading the state takes about 47 ms of a
+0.5 s patch of clang, most of it decoding a million places).
+
+The file: 4 KB pages; two superblocks (pages 0 and 1, the one with the
+higher generation current: an update writes the other, last, so a link
+cut short leaves the last state whole), each naming the directory: one
+entry per region (its kind, the PDB's key it holds data of if any, offset,
+length and capacity; page-aligned, with room to grow). The regions are
+today's files' contents, as tables a patch reads in place:
+
+- the state's fixed-size tables (places, objects, types, stamps, shapes,
+  sections), each sorted and searched where it is; its variable parts
+  (inputs and libraries, kept bits, precompiled headers, stubs) apart;
+- the symbol table, the references, the record hashes (base and delta),
+  the modules' globals and the GSI state (each a base and an append log),
+  the precompiled headers' and type servers' hashes.
+
+An update writes what changed where it is (a fixed record in place, a log
+appended within its capacity); a region that outgrows its capacity is
+written again at the end of the file (twice its length), its old pages
+dead until a full link (which writes the file whole, packed) or a patch
+that finds more than half the file dead compacts it. A standalone full link
+(no `/TURBONOP:incremental`) writes no `.ilk` at all.
+
 ## Order of work
 
 1. This design, reviewed.

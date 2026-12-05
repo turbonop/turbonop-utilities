@@ -73,6 +73,17 @@ impl<'a> Patcher<'a> {
         }
     }
 
+    /// Grows the section at `rva` to `size` (what moved into its tail): its
+    /// symbols' sections and offsets are reckoned by it.
+    pub fn grow(&mut self, rva: u32, size: u32) {
+        for s in &mut self.relocator.sections {
+            if s.0 == rva {
+                s.1 = s.1.max(size);
+            }
+        }
+        self.grown.push((rva, size));
+    }
+
     /// Where each of `object`'s sections was in the last image (the object
     /// named `name`), if it was there.
     pub fn places(&self, name: &str, object: &Object) -> Vec<Option<Place>> {
@@ -761,7 +772,7 @@ pub fn relink(
     }
     for (i, x) in last.sections.iter().enumerate() {
         if tails[i] > x.rva + x.virtual_size {
-            patcher.grown.push((x.rva, tails[i] - x.rva));
+            patcher.grow(x.rva, tails[i] - x.rva);
         }
     }
     let mut writes: Vec<(usize, Vec<u8>)> = Vec::new();

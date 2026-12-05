@@ -2046,12 +2046,14 @@ pub fn build(
 
 /// The last PDB's (`last`'s) publics, those named in `moved` at their new
 /// addresses (RVAs; their sections by `headers`, the image's section
-/// headers); and those `added` names (with their flags), at theirs.
+/// headers); and those `added` names (with their flags), at theirs; but
+/// those whose names' identities are `removed`.
 fn publics_moved(
     last: &turbonop_pdb::Pdb<'_>,
     headers: &[u8],
     moved: &turbonop_hash::Map<Vec<u8>, u32>,
     added: &turbonop_hash::Map<Vec<u8>, u32>,
+    removed: &turbonop_hash::Set<crate::incremental::Id>,
 ) -> Result<Vec<Public>, String> {
     use turbonop_codeview::symbols::Symbol;
     let publics = last.publics().map_err(|e| e.to_string())?;
@@ -2098,6 +2100,9 @@ fn publics_moved(
         else {
             return Err("a public of the last PDB not read".to_owned());
         };
+        if !removed.is_empty() && removed.contains(&crate::incremental::stable_id(&[name])) {
+            continue;
+        }
         let (segment, offset) = match moved.get(name) {
             Some(&rva) => place_of(rva)?,
             None => (segment, offset),
@@ -2553,6 +2558,16 @@ pub fn build_patch(
             }
         })
         .collect();
+    // (Removed sections' contributions left out.)
+    if !patcher.removed.is_empty() {
+        contribs.retain(|c| {
+            !(fresh.contains_key(&usize::from(c.module))
+                && patcher
+                    .removed
+                    .iter()
+                    .any(|r| r.0 == section_rva(c.section) + c.offset))
+        });
+    }
     for &(rva, size, characteristics, module) in &added_contribs {
         let (section, offset) = section_of(rva).ok_or("an added section outside every section")?;
         contribs.push(Contrib {
@@ -2787,7 +2802,7 @@ pub fn build_patch(
         .collect();
     // (The publics kept, but the moved symbols': all made again, those at
     // their new addresses.)
-    let moved_publics = if patcher.moved_symbols.is_empty() {
+    let moved_publics = if patcher.moved_symbols.is_empty() && patcher.removed_names.is_empty() {
         None
     } else {
         Some(publics_moved(
@@ -2795,6 +2810,7 @@ pub fn build_patch(
             &headers,
             &patcher.moved_symbols,
             &patcher.added_symbols,
+            &patcher.removed_names,
         )?)
     };
     let (gsi_update, gsi_state) = update_gsi(st, moved_publics, &globals, &gsi_modules, &old)?;

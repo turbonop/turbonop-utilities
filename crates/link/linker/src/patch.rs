@@ -27,6 +27,10 @@ pub struct Patcher<'a> {
     /// The external symbols added (by an added section), each one's
     /// publics' flags: in `moved_symbols` too, but new to the image.
     pub added_symbols: turbonop_hash::Map<Vec<u8>, u32>,
+    /// The places of the sections removed (RVA, size), and the names they
+    /// defined (each one's identity).
+    pub removed: Vec<(u32, u32)>,
+    pub removed_names: turbonop_hash::Set<crate::incremental::Id>,
 }
 
 impl<'a> Patcher<'a> {
@@ -74,6 +78,8 @@ impl<'a> Patcher<'a> {
             moved_symbols: turbonop_hash::Map::default(),
             grown: Vec::new(),
             added_symbols: turbonop_hash::Map::default(),
+            removed: Vec::new(),
+            removed_names: turbonop_hash::Set::default(),
         }
     }
 
@@ -259,16 +265,17 @@ impl Patcher<'_> {
     }
 }
 
-/// Replaces, in the last image's `.pdata` (`pdata`: its bytes, sorted by
-/// function), each entry of `entries` whose function's start it has: a
-/// patched function is where it was, so the table stays sorted. Fails if
-/// one's function isn't there.
+/// Writes into the last image's `.pdata` (`pdata`: its bytes, as large as
+/// the section may be, sorted by function) the changed objects' entries
+/// (`entries`): every old entry for a function in their code as it was
+/// (`owned`: its places, RVA and size) left out, theirs put in, the table
+/// sorted again (as long as it is now, the rest of the old one cleared).
+/// How many entries it has now.
 pub fn replace_pdata(
     pdata: &mut [u8],
     entries: &[[u8; 12]],
-    moved: &[(u32, u32)],
-    added: usize,
-) -> Result<(), String> {
+    owned: &[(u32, u32)],
+) -> Result<usize, String> {
     let begin = |e: &[u8]| u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
     let table = pdata.as_chunks_mut::<12>().0;
     // (The table's entries: up to its first empty one.)
@@ -276,32 +283,35 @@ pub fn replace_pdata(
         .iter()
         .position(|t| begin(t) == 0)
         .unwrap_or(table.len());
-    let in_moved = |b: u32| {
-        moved
+    let mine = |b: u32| {
+        owned
             .iter()
             .any(|&(at, size)| b >= at && b < at + size.max(1))
     };
-    let mut kept: Vec<[u8; 12]> = table[..n]
-        .iter()
-        .filter(|t| moved.is_empty() || !in_moved(begin(*t)))
-        .copied()
-        .collect();
-    for e in entries {
-        let b = begin(e);
-        if b == 0 {
-            continue;
+    // (The others' entries are in order already: the changed objects'
+    // sorted and merged in, not the whole table sorted again.)
+    let mut theirs: Vec<[u8; 12]> = entries.iter().filter(|e| begin(*e) != 0).copied().collect();
+    theirs.sort_unstable_by_key(|e| begin(e));
+    let mut now: Vec<[u8; 12]> = Vec::with_capacity(n + theirs.len());
+    let mut next = theirs.iter().peekable();
+    for t in table[..n].iter().filter(|t| !mine(begin(*t))) {
+        while let Some(e) = next.next_if(|e| begin(*e) < begin(t)) {
+            now.push(*e);
         }
-        match kept.binary_search_by_key(&b, |t| begin(t)) {
-            Ok(i) => kept[i] = *e,
-            Err(i) if !moved.is_empty() || added > 0 => kept.insert(i, *e),
-            Err(_) => return Err(format!("no .pdata entry for the function at {b:#x}")),
-        }
+        now.push(*t);
     }
-    if kept.len() != n + added || kept.len() > table.len() {
-        return Err("the .pdata entries changed in number".to_owned());
+    now.extend(next.copied());
+    if now.windows(2).any(|w| begin(&w[0]) == begin(&w[1])) {
+        return Err("two .pdata entries for one function".to_owned());
     }
-    table[..kept.len()].copy_from_slice(&kept);
-    Ok(())
+    if now.len() > table.len() {
+        return Err("the .pdata entries past their section".to_owned());
+    }
+    table[..now.len()].copy_from_slice(&now);
+    for t in &mut table[now.len()..n.max(now.len())] {
+        *t = [0; 12];
+    }
+    Ok(now.len())
 }
 
 /// Sets the last image's time stamps (`image`: its file) to `stamp`, as a
@@ -492,6 +502,18 @@ struct Read {
     /// bits by its sections now (if they're others than the state's).
     added: Vec<usize>,
     kept: Option<Vec<u8>>,
+    /// Its sections removed (by identity), and the names they defined.
+    removed: Vec<crate::incremental::Id>,
+    removed_names: Vec<crate::incremental::Id>,
+}
+
+/// How a changed object's sections changed (see [`Read`]).
+#[derive(Default)]
+struct Changes {
+    added: Vec<usize>,
+    kept: Option<Vec<u8>>,
+    removed: Vec<crate::incremental::Id>,
+    removed_names: Vec<crate::incremental::Id>,
 }
 
 /// Reads the object at `path` (kept for the process: the patch's objects
@@ -626,7 +648,7 @@ pub fn relink(
     let mut refers_anew = |object: &crate::object::Object,
                            key,
                            p: &str|
-     -> Result<(Vec<usize>, Option<Vec<u8>>), String> {
+     -> Result<Changes, String> {
         let shape_changed = || format!("{p}: its shape changed");
         if config.gc_sections() {
             return Err(shape_changed());
@@ -646,7 +668,10 @@ pub fn relink(
         if was.layout != rest {
             return Err(format!("{p}: its layout changed"));
         }
-        for &(id, layout) in &was.sections {
+        // (Removed ones: plain code or data, whose names no other object
+        // refers to or defines.)
+        let mut removed: Vec<crate::incremental::Id> = Vec::new();
+        for (j, &(id, layout)) in was.sections.iter().enumerate() {
             match sections.binary_search_by_key(&id, |x| x.0) {
                 Ok(k) if sections[k].1 == layout => {}
                 Ok(k) => {
@@ -660,9 +685,28 @@ pub fn relink(
                         String::from_utf8_lossy(name)
                     ));
                 }
-                Err(_) => return Err(format!("{p}: a section removed")),
+                Err(_) if was.plain.get(j).copied().unwrap_or(false) => removed.push(id),
+                Err(_) => return Err(format!("{p}: a section removed (of a table)")),
             }
         }
+        let defines = crate::incremental::definitions(object);
+        let removed_names: Vec<crate::incremental::Id> = was
+            .defines
+            .iter()
+            .filter(|n| defines.binary_search(n).is_err())
+            .copied()
+            .collect();
+        for n in &removed_names {
+            let elsewhere = refs.objects.iter().enumerate().any(|(j, o)| {
+                j != i && (o.names.binary_search(n).is_ok() || o.defines.binary_search(n).is_ok())
+            });
+            if elsewhere {
+                return Err(format!(
+                    "{p}: a name removed that another object refers to or defines"
+                ));
+            }
+        }
+        let was = &refs.objects[i];
         let ids = crate::incremental::section_identities(p, object);
         let added: Vec<usize> = (0..ids.len())
             .filter(|&k| was.sections.binary_search_by_key(&ids[k], |x| x.0).is_err())
@@ -723,11 +767,28 @@ pub fn relink(
                     .is_none_or(|j| kept_now[j] != 0)
             })
             .collect();
+        let plain: Vec<bool> = sections
+            .iter()
+            .map(|(id, _)| {
+                ids.iter().position(|x| x == id).is_some_and(|j| {
+                    let sec = &object.sections[j];
+                    crate::incremental::is_plain(sec.name, sec.characteristics)
+                })
+            })
+            .collect();
         let entry = &mut refs.objects[i];
         entry.names = names;
         entry.sections = sections;
         entry.kept = kept_sorted;
-        Ok((added.clone(), (!added.is_empty()).then_some(kept_now)))
+        entry.plain = plain;
+        entry.defines = defines;
+        let reshaped = !added.is_empty() || !removed.is_empty();
+        Ok(Changes {
+            added,
+            kept: reshaped.then_some(kept_now),
+            removed,
+            removed_names,
+        })
     };
     let mut changed: Vec<Read> = Vec::new();
     let mut restamped: Vec<(String, Option<crate::incremental::Stamp>)> = Vec::new();
@@ -754,16 +815,18 @@ pub fn relink(
             .binary_search_by_key(&key, |s| s.0)
             .ok()
             .map(|i| last.shapes[i].1);
-        let (added, kept) = if form == Some(shape(&object)) {
-            (Vec::new(), None)
+        let changes = if form == Some(shape(&object)) {
+            Changes::default()
         } else {
             refers_anew(&object, key, p)?
         };
         changed.push(Read {
             path: p.clone(),
             object,
-            added,
-            kept,
+            added: changes.added,
+            kept: changes.kept,
+            removed: changes.removed,
+            removed_names: changes.removed_names,
         });
     }
     lap("inputs checked");
@@ -861,7 +924,6 @@ pub fn relink(
     // object's others of their name are; `.pdata`'s, at the end of its
     // table).
     let mut added_places: Vec<(crate::incremental::Id, Place)> = Vec::new();
-    let mut pdata_added = 0usize;
     for r in changed.iter().filter(|r| !r.added.is_empty()) {
         let ids = section_identities(&r.path, &r.object);
         let places = patcher.places(&r.path, &r.object);
@@ -906,9 +968,6 @@ pub fn relink(
             };
             patcher.moved.insert(ids[k], place);
             added_places.push((ids[k], place));
-            if sec.name.starts_with(b".pdata") {
-                pdata_added += sec.data.len() / 12;
-            }
             for sym in &r.object.symbols {
                 if let SymbolKind::Defined { section, value } = sym.kind
                     && section as usize == k
@@ -919,6 +978,19 @@ pub fn relink(
                 }
             }
         }
+    }
+    // Removed: their places given up, their names gone.
+    let mut removed_places: Vec<crate::incremental::Id> = Vec::new();
+    for r in &changed {
+        for id in &r.removed {
+            if let Some(&p) = last.places.get(id) {
+                patcher.removed.push((p.rva, p.size));
+                removed_places.push(*id);
+            }
+        }
+        patcher
+            .removed_names
+            .extend(r.removed_names.iter().copied());
     }
     for (i, x) in last.sections.iter().enumerate() {
         if tails[i] > x.rva + x.virtual_size {
@@ -989,7 +1061,24 @@ pub fn relink(
             writes.push((at, buf));
         }
     }
-    // What moved: its old place filled as a gap; its stubs pointed at it.
+    // What moved or was removed: its old place filled as a gap; a moved
+    // one's stubs pointed at it.
+    // (But in `.pdata`: the table is written again, its removed
+    // functions' entries left out, without gaps.)
+    let pdata_range = last
+        .sections
+        .iter()
+        .find(|x| x.name == b".pdata")
+        .map_or((0, 0), |x| (x.rva, x.rva + x.raw_size));
+    for &(rva, size) in &patcher.removed {
+        if rva >= pdata_range.0 && rva < pdata_range.1 {
+            continue;
+        }
+        let at = patcher
+            .file_offset(rva)
+            .ok_or("a place outside the image's file")?;
+        writes.push((at, vec![patcher.gap_fill(rva); size as usize]));
+    }
     for &(old, _, _) in &moves {
         let at = patcher
             .file_offset(old.rva)
@@ -1018,13 +1107,19 @@ pub fn relink(
             writes.push((at + 8, size.to_le_bytes().to_vec()));
         }
     }
-    // (And the exception directory, entries added.)
-    if pdata_added > 0 {
-        let (at, size) = head.exceptions;
-        let now = size + 12 * crate::n32(pdata_added);
-        writes.push((at, now.to_le_bytes().to_vec()));
+    // (The changed objects' code as it was, and what was removed: their
+    // functions' old `.pdata` entries left out.)
+    let mut owned: Vec<(u32, u32)> = patcher.removed.clone();
+    for r in &changed {
+        let ids = section_identities(&r.path, &r.object);
+        for (s, sec) in r.object.sections.iter().enumerate() {
+            if sec.characteristics & scn::MEM_EXECUTE != 0
+                && let Some(p) = last.places.get(&ids[s])
+            {
+                owned.push((p.rva, p.size));
+            }
+        }
     }
-    let moved_ranges: Vec<(u32, u32)> = moves.iter().map(|m| (m.0.rva, m.0.size)).collect();
     lap("sections patched");
     // The precompiled headers' objects the changed ones need.
     let mut pch: Vec<Read> = Vec::new();
@@ -1048,6 +1143,8 @@ pub fn relink(
                     path: p,
                     added: Vec::new(),
                     kept: None,
+                    removed: Vec::new(),
+                    removed_names: Vec::new(),
                 });
             }
         }
@@ -1101,6 +1198,7 @@ pub fn relink(
     let moved_places = std::mem::take(&mut patcher.moved);
     let grown = std::mem::take(&mut patcher.grown);
     let moved_names: Vec<(Vec<u8>, u32)> = patcher.moved_symbols.drain().collect();
+    let gone: Vec<crate::incremental::Id> = patcher.removed_names.iter().copied().collect();
     // (Those new to the image: added to the symbol table.)
     let added_names: Vec<(Vec<u8>, u32)> = moved_names
         .iter()
@@ -1157,7 +1255,15 @@ pub fn relink(
             .seek(SeekFrom::Start(u64::from(p.file_offset)))
             .and_then(|_| image.read_exact(&mut b))
             .map_err(|e| e.to_string())?;
-        replace_pdata(&mut b, &entries, &moved_ranges, pdata_added)?;
+        let count = replace_pdata(&mut b, &entries, &owned)?;
+        // (And the exception directory, if entries were added or removed.)
+        let table = crate::n32(12 * count);
+        if table != head.exceptions.1 {
+            image
+                .seek(SeekFrom::Start(head.exceptions.0 as u64))
+                .and_then(|_| image.write_all(&table.to_le_bytes()))
+                .map_err(|e| e.to_string())?;
+        }
         image
             .seek(SeekFrom::Start(u64::from(p.file_offset)))
             .and_then(|_| image.write_all(&b))
@@ -1223,8 +1329,10 @@ pub fn relink(
     lap("side files written");
     // The state: the changed objects' contents, stamps, types and places,
     // rewritten where they are in its file.
-    drop(syms);
-    // (The moved globals' addresses, before the state that relies on them.)
+    // (The removed globals gone, and the moved globals' addresses, before
+    // the state that relies on them.)
+    crate::incremental::write_gone(&out.with_extension("syms"), syms, &gone)
+        .map_err(|e| e.to_string())?;
     crate::incremental::write_moved(&out.with_extension("syms"), &moved_entries)
         .map_err(|e| e.to_string())?;
     crate::incremental::add_syms(
@@ -1313,6 +1421,10 @@ pub fn relink(
                 );
             }
         }
+    }
+    for id in &removed_places {
+        last.places.remove(*id);
+        whole = true;
     }
     for (p, st) in restamped {
         if let Some(i) = last.inputs.iter().position(|x| x.0 == p) {

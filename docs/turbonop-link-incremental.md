@@ -754,36 +754,42 @@ sections, patching in place, and updating the PDB are the same work. So
 replaces its front half where the measurements say. Neither is a decision
 yet.
 
-## One `.ilk` (planned)
+## One `.ilk`
 
-An incremental link keeps its state in eight files today: `<out>.ilk`,
-`.syms` and `.refs`, and `<pdb>.hashes`, `.globals`, `.gsi`, `.pch` and
-`.tsh`. A build system (Buck2's above all) must declare its outputs, and
-eight undeclared ones beside the image are a problem; the user wants one
-`.ilk`, as link.exe has, and hyper-efficient: mapped, its tables read
-where they are, not decoded (today reading the state takes about 47 ms of a
-0.5 s patch of clang, most of it decoding a million places).
+An incremental link kept its state in eight files: `<out>.ilk`, `.syms`
+and `.refs`, and `<pdb>.hashes`, `.globals`, `.gsi`, `.pch` and `.tsh`. A
+build system (Buck2's above all) must declare its outputs, and eight
+undeclared ones beside the image are a problem. Now there is one `.ilk`,
+as link.exe has (`crates/link/linker/src/ilk.rs`), mapped, each kind of
+state a region of it, read where it is.
 
 The file: 4 KB pages; two superblocks (pages 0 and 1, the one with the
-higher generation current: an update writes the other, last, so a link
-cut short leaves the last state whole), each naming the directory: one
-entry per region (its kind, the PDB's key it holds data of if any, offset,
-length and capacity; page-aligned, with room to grow). The regions are
-today's files' contents, as tables a patch reads in place:
+higher generation and a sound checksum current), each naming the
+directory: one entry per region (its kind, offset, length and capacity;
+page-aligned, with room to grow: a quarter more when written whole, twice
+its length when it outgrows it). An update writes:
 
-- the state's fixed-size tables (places, objects, types, stamps, shapes,
-  sections), each sorted and searched where it is; its variable parts
-  (inputs and libraries, kept bits, precompiled headers, stubs) apart;
-- the symbol table, the references, the record hashes (base and delta),
-  the modules' globals and the GSI state (each a base and an append log),
-  the precompiled headers' and type servers' hashes.
+- a region written whole into fresh pages past the file's end;
+- a log appended within its capacity, or a fixed record, in place (each
+  region's own header cleared first and written last, as the side files'
+  were);
+- at the end, its directory after the new pages, then the other
+  superblock, last. Until then the file is the last link's: a link cut
+  short leaves it whole, its new pages dead.
 
-An update writes what changed where it is (a fixed record in place, a log
-appended within its capacity); a region that outgrows its capacity is
-written again at the end of the file (twice its length), its old pages
-dead until a full link (which writes the file whole, packed) or a patch
-that finds more than half the file dead compacts it. A standalone full link
-(no `/TURBONOP:incremental`) writes no `.ilk` at all.
+A file with more dead pages than twice its live ones (and 16 MB more) is
+compacted when it's opened: its live regions copied into a fresh file
+that takes its place. A first link, or one whose `.ilk` isn't one (an
+older format, link.exe's), writes it afresh beside it and renames it into
+place. A standalone full link (no `/TURBONOP:incremental`) writes no
+`.ilk` at all.
+
+The regions keep the side files' formats, the PDB's key in each that held
+one: the PDB can be written without the `.ilk` committed (a link cut short
+between them), and a region of another PDB's is none. Still to do: the
+state's fixed-size tables read in place rather than decoded (reading the
+state takes about 47 ms of a 0.5 s patch of clang, most of it decoding a
+million places).
 
 ## Order of work
 

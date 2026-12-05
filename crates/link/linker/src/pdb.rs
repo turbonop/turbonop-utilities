@@ -597,6 +597,10 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork
     types_of(&all, r.config.time_detail, last_pdb, copied)
 }
 
+/// A precompiled header's records' hashes and flags, and whether they were
+/// made in this link (else kept from the last).
+type HeaderHashes = (Vec<(u128, u8)>, bool);
+
 /// [`types`], of the files `all` (a link's, or a patch's changed objects
 /// and their precompiled headers' objects); `timing`: `/TIME+`.
 pub fn types_of(
@@ -686,13 +690,40 @@ pub fn types_of(
     }
     // Each precompiled header's records hashed once, on every core: its
     // users' sources take their hashes rather than hash them again.
+    // (In the incremental layout, kept beside the PDB from one link to the
+    // next, by their records' hash.)
     let sigs: Vec<u32> = pch.keys().copied().collect();
-    let pch_hashes: turbonop_hash::Map<u32, Vec<(u128, u8)>> =
-        turbonop_par::map_balanced(&sigs, 1, |sig| merge::hash_records(&pch[sig]).ok())
-            .into_iter()
-            .zip(&sigs)
-            .filter_map(|(h, &sig)| h.map(|h| (sig, h)))
+    let cache_path = last_pdb.map(|p| p.with_extension("pch"));
+    let cached = cache_path
+        .as_deref()
+        .map(crate::incremental::load_pch_hashes)
+        .unwrap_or_default();
+    let keys: Vec<crate::incremental::Id> =
+        turbonop_par::map_balanced(&sigs, 1, |sig| crate::incremental::stable_id(&pch[sig]));
+    let made: Vec<Option<HeaderHashes>> =
+        turbonop_par::map_balanced(&(0..sigs.len()).collect::<Vec<_>>(), 1, |&i| {
+            match cached.get(&keys[i]) {
+                Some(h) => Some((h.clone(), false)),
+                None => merge::hash_records(&pch[&sigs[i]]).ok().map(|h| (h, true)),
+            }
+        });
+    if let Some(path) = &cache_path
+        && made.iter().flatten().any(|m| m.1)
+    {
+        let entries: Vec<(crate::incremental::Id, &[(u128, u8)])> = keys
+            .iter()
+            .zip(&made)
+            .filter_map(|(&k, m)| m.as_ref().map(|m| (k, m.0.as_slice())))
             .collect();
+        if let Err(e) = crate::incremental::save_pch_hashes(path, &entries) {
+            warnings.push(format!("{}: {e}", path.display()));
+        }
+    }
+    let pch_hashes: turbonop_hash::Map<u32, Vec<(u128, u8)>> = made
+        .into_iter()
+        .zip(&sigs)
+        .filter_map(|(h, &sig)| h.map(|h| (sig, h.0)))
+        .collect();
     // (The sources to hash on from their headers': each one's place among
     // the sources, its header's signature, how many of its records.)
     let mut with_prefix: Vec<(usize, u32, usize)> = Vec::new();

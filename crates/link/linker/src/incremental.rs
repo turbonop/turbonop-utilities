@@ -1904,6 +1904,52 @@ impl SymbolTable {
     }
 }
 
+/// The precompiled headers' hashes side file's first bytes.
+const PCH_MAGIC: &[u8; 8] = b"TNPCH001";
+
+/// Writes each precompiled header's records' hashes and flags (see
+/// `merge::hash_records`), by its records' hash, to `path`.
+pub fn save_pch_hashes(path: &Path, entries: &[(Id, &[(u128, u8)])]) -> std::io::Result<()> {
+    let mut out = PCH_MAGIC.to_vec();
+    out.extend_from_slice(&crate::n32(entries.len()).to_le_bytes());
+    for (key, list) in entries {
+        out.extend_from_slice(&key.to_le_bytes());
+        out.extend_from_slice(&crate::n32(list.len()).to_le_bytes());
+        for (h, f) in *list {
+            out.extend_from_slice(&h.to_le_bytes());
+            out.push(*f);
+        }
+    }
+    std::fs::write(path, out)
+}
+
+/// The precompiled headers' hashes at `path` (see [`save_pch_hashes`]);
+/// none if there are none (or they're damaged).
+pub fn load_pch_hashes(path: &Path) -> Map<Id, Vec<(u128, u8)>> {
+    let read = || -> Option<Map<Id, Vec<(u128, u8)>>> {
+        let data = std::fs::read(path).ok()?;
+        let mut r = Reader {
+            data: data.strip_prefix(PCH_MAGIC)?,
+        };
+        let mut out = Map::default();
+        for _ in 0..r.u32()? {
+            let key = r.u128()?;
+            let n = r.u32()? as usize;
+            let (bytes, rest) = r.data.split_at_checked(17 * n)?;
+            r.data = rest;
+            let list = bytes
+                .as_chunks::<17>()
+                .0
+                .iter()
+                .map(|e| (u128::from_le_bytes(e[..16].try_into().expect("16")), e[16]))
+                .collect();
+            out.insert(key, list);
+        }
+        r.data.is_empty().then_some(out)
+    };
+    read().unwrap_or_default()
+}
+
 /// The GSI side file's first bytes (and its format's version).
 const GSI_MAGIC: &[u8; 8] = b"TNGSI002";
 

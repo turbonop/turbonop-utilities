@@ -527,6 +527,9 @@ struct Read {
 /// How a changed object's sections changed (see [`Read`]).
 #[derive(Default)]
 struct Changes {
+    /// The names it defined before (when its shape changed: see
+    /// `refers_anew`).
+    defined_before: Option<Vec<crate::incremental::Id>>,
     added: Vec<usize>,
     kept: Option<Vec<u8>>,
     removed: Vec<crate::incremental::Id>,
@@ -816,10 +819,11 @@ pub fn relink(
         entry.sections = sections;
         entry.kept = kept_sorted;
         entry.plain = plain;
-        entry.defines = defines;
+        let defined_before = std::mem::replace(&mut entry.defines, defines);
         entry.forms = forms.into_iter().map(|f| f.1).collect();
         let reshaped = !added.is_empty() || !removed.is_empty();
         Ok(Changes {
+            defined_before: Some(defined_before),
             added,
             kept: reshaped.then_some(kept_now),
             removed,
@@ -887,34 +891,47 @@ pub fn relink(
         }
         // (A stamp not to be trusted, a library just written: its members
         // hashed, as an object's are. A resource file has no layout.)
-        let layout = last.layouts.get(i).copied().unwrap_or(0);
-        if layout == 0 {
+        let Some(layout) = last.layouts.get(i).filter(|l| l.order != 0) else {
             return Err(format!("{p} changed"));
-        }
+        };
         let data = crate::inputs::read(&path_of(p)).map_err(|e| format!("{p}: {e}"))?;
         let archive = turbonop_archive::Archive::parse(data).map_err(|e| format!("{p}: {e:?}"))?;
-        if crate::incremental::library_layout(&archive) != layout {
-            return Err(format!(
-                "{p}: its members, or which defines a name, changed"
-            ));
+        let now_layout = crate::incremental::library_layout(&archive);
+        if now_layout.order != layout.order || now_layout.names.len() != layout.names.len() {
+            return Err(format!("{p}: its members changed"));
         }
+        // (Members whose names in the symbol table changed: one the last
+        // link didn't take may name nothing the image has (else a link might
+        // take it now); one it took must have changed (see below).)
+        let first = crate::incremental::first_names(&archive);
+        let mut renamed: Vec<usize> = Vec::new();
         let ordinals = crate::incremental::member_ordinals(&archive);
         let lib = crate::n32(i);
-        let members: Vec<(String, crate::incremental::Id, u32, &'static [u8])> = archive
-            .files()
-            .filter_map(|m| {
-                let name = format!("{p}({})", String::from_utf8_lossy(&m.name));
-                let ordinal = ordinals.get(&m.header_offset).copied().unwrap_or(0);
-                let key = crate::incremental::key_of(&name, Some(lib), Some(ordinal));
-                last.objects
-                    .binary_search_by_key(&key, |o| o.0)
-                    .is_ok()
-                    .then_some((name, key, ordinal, m.data))
-            })
-            .collect();
+        let mut members: Vec<(String, crate::incremental::Id, u32, &'static [u8], usize)> =
+            Vec::new();
+        for (at, m) in archive.files().enumerate() {
+            let name = format!("{p}({})", String::from_utf8_lossy(&m.name));
+            let ordinal = ordinals.get(&m.header_offset).copied().unwrap_or(0);
+            let key = crate::incremental::key_of(&name, Some(lib), Some(ordinal));
+            let taken = last.objects.binary_search_by_key(&key, |o| o.0).is_ok();
+            if now_layout.names[at] != layout.names[at] {
+                if !taken {
+                    if first[at].iter().any(|n| syms.place(n).is_some()) {
+                        return Err(format!(
+                            "{name}: a member not taken names what the image has"
+                        ));
+                    }
+                } else {
+                    renamed.push(at);
+                }
+            }
+            if taken {
+                members.push((name, key, ordinal, m.data, at));
+            }
+        }
         // (Each one parsed and hashed, on every core.)
         let read: Vec<Result<Option<Object>, String>> =
-            turbonop_par::map(&members, 1, |(name, key, _, data)| {
+            turbonop_par::map(&members, 1, |(name, key, _, data, _)| {
                 let object = Object::parse(data).map_err(|e| format!("{name}: {e:?}"))?;
                 let kept =
                     kept_of(&last, *key).ok_or_else(|| format!("{name}: not in the state"))?;
@@ -926,8 +943,13 @@ pub fn relink(
                     .map(|i| last.objects[i].1);
                 Ok((was != Some(contents)).then_some(object))
             });
-        for ((name, key, ordinal, _), r) in members.into_iter().zip(read) {
+        for ((name, key, ordinal, _, at), r) in members.into_iter().zip(read) {
             let Some(object) = r? else {
+                if renamed.contains(&at) {
+                    return Err(format!(
+                        "{name}: names in its library's symbol table changed"
+                    ));
+                }
                 members_same.push((key, now));
                 continue;
             };
@@ -941,6 +963,18 @@ pub fn relink(
             } else {
                 refers_anew(&object, key, &name)?
             };
+            // (Its names in the symbol table changed: each one new to it a
+            // name the image hasn't, which no other object defines.)
+            if renamed.contains(&at) {
+                let before = changes.defined_before.as_deref().ok_or_else(|| {
+                    format!("{name}: names in its library's symbol table changed")
+                })?;
+                if first[at].iter().any(|n| {
+                    before.binary_search(&stable_id(&[n])).is_err() && syms.place(n).is_some()
+                }) {
+                    return Err(format!("{name}: it's the first of a name the image has"));
+                }
+            }
             changed.push(Read {
                 path: name,
                 key,

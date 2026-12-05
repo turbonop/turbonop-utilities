@@ -20,7 +20,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK011";
+const MAGIC: &[u8; 8] = b"TNILK012";
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,10 +166,11 @@ pub struct State {
     /// it could be trusted.
     pub inputs: Vec<(String, Option<Stamp>)>,
     pub libraries: Vec<(String, Option<Stamp>)>,
-    /// Each of `libraries`' layout (see [`library_layout`]; none, 0, for a
-    /// resource file): a patch takes a library's changed members only if
-    /// it's the same.
-    pub layouts: Vec<Id>,
+    /// Each of `libraries`' layout (see [`library_layout`]; none, an
+    /// order of 0, for a resource file): a patch takes a library's changed
+    /// members only if it's the same, but for names its changed members
+    /// define.
+    pub layouts: Vec<LibraryLayout>,
     /// Each object's sections the link kept (a COMDAT that lost to another
     /// copy wasn't), by its key, sorted: a byte each.
     pub kept: Vec<(Id, Vec<u8>)>,
@@ -463,45 +464,74 @@ pub fn member_ordinals(archive: &turbonop_archive::Archive<'_>) -> Map<u64, u32>
         .collect()
 }
 
-/// A library's layout: its members' names in order, and which member
-/// (by its place) each name its symbol table has is the first of: what
-/// decides which members a link takes, and in which order. A library
-/// whose layout is the same, its members' contents aside, resolves alike.
-pub fn library_layout(archive: &turbonop_archive::Archive<'_>) -> Id {
-    let mut out = Vec::new();
-    let mut place: Map<u64, u32> = Map::default();
+/// A library's layout: its members' names in order (`order`), and the
+/// names each member is the first of in its symbol table (`names`, a hash
+/// per member, in order): what decides which members a link takes, and in
+/// which order. A library whose order is the same, and whose members'
+/// names are but for those a patch may change, resolves alike.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LibraryLayout {
+    pub order: Id,
+    pub names: Vec<Id>,
+}
+
+/// `archive`'s [`LibraryLayout`].
+pub fn library_layout(archive: &turbonop_archive::Archive<'_>) -> LibraryLayout {
+    let mut order = Vec::new();
+    for m in archive.files() {
+        order.extend_from_slice(&crate::n32(m.name.len()).to_le_bytes());
+        order.extend_from_slice(&m.name);
+    }
+    let names = first_names(archive)
+        .iter()
+        .map(|list| {
+            let mut out = Vec::new();
+            for n in list {
+                out.extend_from_slice(&crate::n32(n.len()).to_le_bytes());
+                out.extend_from_slice(n);
+            }
+            stable_id(&[&out])
+        })
+        .collect();
+    LibraryLayout {
+        order: stable_id(&[&order]),
+        names,
+    }
+}
+
+/// The names each of `archive`'s members (in order) is the first of in its
+/// symbol table, sorted.
+pub fn first_names<'a>(archive: &turbonop_archive::Archive<'a>) -> Vec<Vec<&'a [u8]>> {
+    let mut place: Map<u64, usize> = Map::default();
     for (i, m) in archive.files().enumerate() {
-        place.insert(m.header_offset, crate::n32(i));
-        out.extend_from_slice(&crate::n32(m.name.len()).to_le_bytes());
-        out.extend_from_slice(&m.name);
+        place.insert(m.header_offset, i);
     }
-    let mut first: Map<&[u8], u32> = Map::default();
+    let mut out: Vec<Vec<&'a [u8]>> = vec![Vec::new(); place.len()];
+    let mut seen: turbonop_hash::Set<&'a [u8]> = turbonop_hash::Set::default();
     for s in archive.symbols() {
-        first
-            .entry(s.name)
-            .or_insert_with(|| place.get(&s.member).copied().unwrap_or(u32::MAX));
+        if seen.insert(s.name)
+            && let Some(&i) = place.get(&s.member)
+        {
+            out[i].push(s.name);
+        }
     }
-    let mut names: Vec<(&[u8], u32)> = first.into_iter().collect();
-    names.sort_unstable();
-    for (name, member) in names {
-        out.extend_from_slice(&crate::n32(name.len()).to_le_bytes());
-        out.extend_from_slice(name);
-        out.extend_from_slice(&member.to_le_bytes());
+    for list in &mut out {
+        list.sort_unstable();
     }
-    stable_id(&[&out])
+    out
 }
 
 /// Each of the link's libraries' layout ([`library_layout`]), on every
-/// core; then a 0 for each resource file (see [`State::layouts`]).
-fn library_layouts(r: &Resolved) -> Vec<Id> {
+/// core; then none for each resource file (see [`State::layouts`]).
+fn library_layouts(r: &Resolved) -> Vec<LibraryLayout> {
     turbonop_par::map(&r.library_paths, 1, |p| {
         crate::inputs::read(p)
             .ok()
             .and_then(|d| turbonop_archive::Archive::parse(d).ok())
-            .map_or(0, |a| library_layout(&a))
+            .map_or_else(LibraryLayout::default, |a| library_layout(&a))
     })
     .into_iter()
-    .chain(r.resources.iter().map(|_| 0))
+    .chain(r.resources.iter().map(|_| LibraryLayout::default()))
     .collect()
 }
 
@@ -2016,7 +2046,11 @@ pub fn encode(s: &State) -> Vec<u8> {
     }
     u32s(&mut out, &[crate::n32(s.layouts.len())]);
     for l in &s.layouts {
-        out.extend_from_slice(&l.to_le_bytes());
+        out.extend_from_slice(&l.order.to_le_bytes());
+        u32s(&mut out, &[crate::n32(l.names.len())]);
+        for n in &l.names {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
     }
     u32s(&mut out, &[crate::n32(s.kept.len())]);
     for (key, bits) in &s.kept {
@@ -3119,7 +3153,9 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
         }
     }
     for _ in 0..r.u32()? {
-        s.layouts.push(r.u128()?);
+        let order = r.u128()?;
+        let names = (0..r.u32()?).map(|_| r.u128()).collect::<Option<_>>()?;
+        s.layouts.push(LibraryLayout { order, names });
     }
     for _ in 0..r.u32()? {
         let key = r.u128()?;
@@ -3467,7 +3503,10 @@ mod tests {
             ("b.obj".to_owned(), None),
         ];
         s.libraries = vec![("x.lib".to_owned(), Some([5, 6, 7, 8]))];
-        s.layouts = vec![0x123];
+        s.layouts = vec![LibraryLayout {
+            order: 0x123,
+            names: vec![],
+        }];
         s.kept = vec![(1, vec![1, 0, 1])];
         s.pch = vec![(0x1234, "pch.obj".to_owned())];
         s.image = Some([9, 10, 11, 12]);
@@ -3644,7 +3683,10 @@ mod tests {
             ("bb.obj".to_owned(), Some([1, 1, 1, 1])),
         ];
         s.libraries = vec![("x.lib".to_owned(), None)];
-        s.layouts = vec![0xABC];
+        s.layouts = vec![LibraryLayout {
+            order: 0xABC,
+            names: vec![1, 2],
+        }];
         s.image = Some([4, 3, 2, 1]);
         s.stubs = Stubs::from_map(
             [(b"f".to_vec(), 3), (b"g".to_vec(), 7)]
@@ -3934,6 +3976,10 @@ mod tests {
         ordinals.sort_unstable();
         assert_eq!(ordinals.iter().map(|o| o.1).collect::<Vec<_>>(), [0, 0, 1]);
         let layout = library_layout(&a);
+        assert_eq!(
+            first_names(&a),
+            [vec![&b"f"[..]], vec![&b"g"[..]], vec![&b"h"[..]]]
+        );
         // (A member's contents changed, its size too: the same layout.)
         let grown = archive(
             &[
@@ -3951,12 +3997,16 @@ mod tests {
             symbols,
         );
         let m = turbonop_archive::Archive::parse(&moved).unwrap();
-        assert_ne!(library_layout(&m), layout);
+        assert_ne!(library_layout(&m).order, layout.order);
         let renamed = archive(
             &[(b"x.obj", b"aa"), (b"y.obj", b"b"), (b"x.obj", b"c")],
             &[(b"f", 0), (b"g", 1), (b"h", 1)],
         );
         let r = turbonop_archive::Archive::parse(&renamed).unwrap();
-        assert_ne!(library_layout(&r), layout);
+        let now = library_layout(&r);
+        assert_eq!(now.order, layout.order);
+        assert_eq!(now.names[0], layout.names[0]);
+        assert_ne!(now.names[1], layout.names[1]);
+        assert_ne!(now.names[2], layout.names[2]);
     }
 }

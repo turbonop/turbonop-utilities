@@ -212,9 +212,10 @@ pub fn section_layouts(name: &str, object: &crate::object::Object) -> (Id, Vec<(
     layouts_of(name, object, true)
 }
 
-/// [`section_layouts`]' sections without where in each the externals it
-/// defines are (their values): two sections of one form but other layouts
-/// differ only in where their symbols are.
+/// [`section_layouts`]' sections without the externals each defines: two
+/// sections of one form but other layouts differ only in which externals
+/// they define, and where (functions added to, or removed from, an object's
+/// one `.text$mn`, the others moved within it).
 pub fn section_forms(name: &str, object: &crate::object::Object) -> Vec<(Id, Id)> {
     layouts_of(name, object, false).1
 }
@@ -270,12 +271,10 @@ fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, 
     for sym in object.symbols.iter().filter(|s| s.is_external()) {
         match sym.kind {
             SymbolKind::Defined { section, value } => {
-                if let Some(out) = each.get_mut(section as usize) {
+                if values && let Some(out) = each.get_mut(section as usize) {
                     put(out, sym.name);
                     put(out, &sym.ty.to_le_bytes());
-                    if values {
-                        put(out, &value.to_le_bytes());
-                    }
+                    put(out, &value.to_le_bytes());
                 }
             }
             SymbolKind::Undefined => {}
@@ -2054,7 +2053,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF007";
+const REFS_MAGIC: &[u8; 8] = b"TNREF008";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an

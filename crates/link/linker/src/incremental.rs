@@ -19,7 +19,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK008";
+const MAGIC: &[u8; 8] = b"TNILK009";
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +117,7 @@ pub struct State {
     pub places: Places,
     /// Each stub's number, by its global's name; and how many stubs there
     /// is room for.
-    pub stubs: Map<Vec<u8>, u32>,
+    pub stubs: Stubs,
     pub stub_room: u32,
     /// Each object's types (its `.debug$T`'s contents), by the object's
     /// name: a hash, sorted by name's (what an in-place PDB could keep).
@@ -312,6 +312,73 @@ pub fn stamp_of(path: &Path) -> Option<Stamp> {
     Some([m.len(), nanos(written)?, a, b])
 }
 
+/// The stubs' numbers, by their globals' names: as the state file has
+/// them (each name, then its number), decoded only when asked (a patch
+/// relink never asks: it writes them back as they were).
+#[derive(Clone, Debug, Default)]
+pub struct Stubs {
+    count: u32,
+    raw: Vec<u8>,
+    map: std::sync::OnceLock<Map<Vec<u8>, u32>>,
+}
+
+// (Two are the same by their encoding: one may be decoded, the other not.)
+impl PartialEq for Stubs {
+    fn eq(&self, other: &Stubs) -> bool {
+        self.count == other.count && self.raw == other.raw
+    }
+}
+
+impl Eq for Stubs {}
+
+impl Stubs {
+    /// The stubs of `map`, encoded (in names' order: the same state, the
+    /// same bytes).
+    pub fn from_map(map: Map<Vec<u8>, u32>) -> Stubs {
+        let mut list: Vec<(&Vec<u8>, &u32)> = map.iter().collect();
+        list.sort_unstable();
+        let mut raw = Vec::new();
+        for (name, n) in &list {
+            raw.extend_from_slice(&crate::n32(name.len()).to_le_bytes());
+            raw.extend_from_slice(name);
+            raw.extend_from_slice(&n.to_le_bytes());
+        }
+        let count = crate::n32(list.len());
+        let lock = std::sync::OnceLock::new();
+        let _ = lock.set(map);
+        Stubs {
+            count,
+            raw,
+            map: lock,
+        }
+    }
+
+    /// The stubs, decoded (once).
+    pub fn map(&self) -> &Map<Vec<u8>, u32> {
+        self.map.get_or_init(|| {
+            let mut m = turbonop_hash::map_with_capacity(self.count as usize);
+            let mut r = Reader { data: &self.raw };
+            for _ in 0..self.count {
+                let (Some(name), Some(n)) = (r.bytes(), r.u32()) else {
+                    break;
+                };
+                m.insert(name.to_vec(), n);
+            }
+            m
+        })
+    }
+
+    /// How many stubs.
+    pub fn len(&self) -> usize {
+        self.count as usize
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+}
+
 /// A contribution's identity (see the module's description): a stable
 /// 128-bit hash of what names it; 0 for none.
 pub type Id = u128;
@@ -470,11 +537,12 @@ pub fn state(
         ));
     }
     let places = Places::new(places);
-    let stubs = l
-        .stubs
-        .iter()
-        .map(|(&g, &n)| (r.globals[g as usize].name.to_vec(), n))
-        .collect();
+    let stubs = Stubs::from_map(
+        l.stubs
+            .iter()
+            .map(|(&g, &n)| (r.globals[g as usize].name.to_vec(), n))
+            .collect(),
+    );
     let stub_room = l
         .chunks
         .iter()
@@ -863,7 +931,7 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
     let new_stubs = l
         .stubs
         .keys()
-        .filter(|&&g| !last.stubs.contains_key(r.globals[g as usize].name))
+        .filter(|&&g| !last.stubs.map().contains_key(r.globals[g as usize].name))
         .count();
     if crate::n32(last.stubs.len() + new_stubs) > last.stub_room {
         fall_back(
@@ -902,11 +970,11 @@ fn pins(
             }
         }
     }
-    let mut next = last.stubs.values().max().map_or(0, |&n| n + 1);
+    let mut next = last.stubs.map().values().max().map_or(0, |&n| n + 1);
     let mut globals: Vec<u32> = l.stubs.keys().copied().collect();
     globals.sort_unstable();
     for g in globals {
-        let n = match last.stubs.get(r.globals[g as usize].name) {
+        let n = match last.stubs.map().get(r.globals[g as usize].name) {
             Some(&n) => n,
             None => {
                 next += 1;
@@ -1634,13 +1702,12 @@ pub fn encode(s: &State) -> Vec<u8> {
         out.extend_from_slice(&id.to_le_bytes());
         u32s(&mut out, &[p.rva, p.size, p.room]);
     }
-    let mut stubs: Vec<(&Vec<u8>, &u32)> = s.stubs.iter().collect();
-    stubs.sort_unstable();
-    u32s(&mut out, &[crate::n32(stubs.len()), s.stub_room]);
-    for (name, n) in stubs {
-        bytes(&mut out, name);
-        u32s(&mut out, &[*n]);
-    }
+    // (The stubs as encoded: their count, room, bytes' length, bytes.)
+    u32s(
+        &mut out,
+        &[s.stubs.count, s.stub_room, crate::n32(s.stubs.raw.len())],
+    );
+    out.extend_from_slice(&s.stubs.raw);
     for list in [&s.types, &s.objects] {
         u32s(&mut out, &[crate::n32(list.len())]);
         for (name, hash) in list {
@@ -2047,10 +2114,12 @@ pub fn load(path: &Path) -> Option<State> {
     s.places = Places(places);
     let (n, room) = (r.u32()?, r.u32()?);
     s.stub_room = room;
-    for _ in 0..n {
-        let name = r.bytes()?.to_vec();
-        s.stubs.insert(name, r.u32()?);
-    }
+    let raw = r.bytes()?.to_vec();
+    s.stubs = Stubs {
+        count: n,
+        raw,
+        map: std::sync::OnceLock::new(),
+    };
     for _ in 0..r.u32()? {
         s.types.push((r.u128()?, r.u128()?));
     }
@@ -2307,7 +2376,7 @@ mod tests {
                 room: 0xC,
             },
         )]);
-        s.stubs.insert(b"f".to_vec(), 0);
+        s.stubs = Stubs::from_map([(b"f".to_vec(), 0)].into_iter().collect());
         s.objects = vec![(1, 2), (3, 4)];
         s.stamps = vec![(1, [5, 6, 7, 8], 9, 15), (3, [10, 11, 12, 13], 14, 16)];
         s.shapes = vec![(1, 15), (3, 16)];
@@ -2391,7 +2460,7 @@ mod tests {
             ..GsiState::default()
         };
         g.modules.insert(
-            b"a.obj a.obj".to_vec(),
+            b"a.obj\0a.obj".to_vec(),
             ModuleGsi {
                 index: 3,
                 own: vec![(300, 20), (320, 24)],

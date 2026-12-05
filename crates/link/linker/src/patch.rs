@@ -214,8 +214,7 @@ pub fn replace_pdata(pdata: &mut [u8], entries: &[[u8; 12]]) -> Result<(), Strin
 }
 
 /// Sets the last image's time stamps (`image`: its file) to `stamp`, as a
-/// link writes them: the file header's, each debug directory entry's, and
-/// the export directory's.
+/// link writes them: the file header's and each debug directory entry's.
 pub fn set_time_stamps(image: &mut [u8], stamp: u32) -> Option<()> {
     let u16_at = |b: &[u8], at: usize| -> Option<u16> {
         Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
@@ -248,21 +247,14 @@ pub fn set_time_stamps(image: &mut [u8], stamp: u32) -> Option<()> {
     image
         .get_mut(pe + 8..pe + 12)?
         .copy_from_slice(&stamp.to_le_bytes());
-    // (The export directory: entry 0; the debug directory: entry 6.)
+    // (The debug directory: entry 6. The export directory's stamp is
+    // link.exe's all ones, whatever the link's.)
     let dir = |image: &[u8], k: usize| -> Option<(u32, u32)> {
         Some((
             u32_at(image, dirs + 8 * k)?,
             u32_at(image, dirs + 8 * k + 4)?,
         ))
     };
-    if let Some((rva, size)) = dir(image, 0).filter(|d| d.1 >= 8)
-        && let Some(at) = file_offset(rva)
-    {
-        let _ = size;
-        image
-            .get_mut(at + 4..at + 8)?
-            .copy_from_slice(&stamp.to_le_bytes());
-    }
     if let Some((rva, size)) = dir(image, 6).filter(|d| d.1 >= 28)
         && let Some(at) = file_offset(rva)
     {

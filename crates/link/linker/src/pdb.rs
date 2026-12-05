@@ -315,10 +315,20 @@ pub struct TypeWork {
 /// link's: their records are its PDB's already, and their module streams
 /// are copied from it ([`build`]), so they take no part in the merge.
 pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork {
+    types_of(&r.files, r.config.time_detail, last_pdb, copied)
+}
+
+/// [`types`], of the files `all` (a link's, or a patch's changed objects
+/// and their precompiled headers' objects); `timing`: `/TIME+`.
+pub fn types_of(
+    all: &[crate::resolve::File],
+    timing: bool,
+    last_pdb: Option<&Path>,
+    copied: &[bool],
+) -> TypeWork {
     let mut warnings = Vec::new();
-    let n = r.files.len();
+    let n = all.len();
     let files: Vec<usize> = (0..n).collect();
-    let timing = r.config.time_detail;
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
         if timing {
@@ -365,7 +375,7 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork
     let mut pch: turbonop_hash::Map<u32, Vec<&'static [u8]>> = turbonop_hash::Map::default();
     // Each object's .debug$T and .debug$P records, found on every core.
     let records: Vec<(Records, Records)> = turbonop_par::map_balanced(&files, 1, |&f| {
-        let FileKind::Object { object, .. } = &r.files[f].kind else {
+        let FileKind::Object { object, .. } = &all[f].kind else {
             return (Vec::new(), Vec::new());
         };
         let find = |name: &[u8]| {
@@ -423,14 +433,14 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork
     }
     let mut read: turbonop_hash::Map<Vec<u8>, Result<SourceOrPrehashed<'static>, String>> =
         turbonop_par::map_balanced(&first_named, 1, |(_, name, f)| {
-            let file = &r.files[*f];
+            let file = &all[*f];
             read_server(name, &file.name, file.library.is_some())
         })
         .into_iter()
         .zip(&first_named)
         .map(|(src, (key, _, _))| (key.clone(), src))
         .collect();
-    for (f, (file, (t, p))) in r.files.iter().zip(records).enumerate() {
+    for (f, (file, (t, p))) in all.iter().zip(records).enumerate() {
         let FileKind::Object { .. } = &file.kind else {
             types.push(Types::None);
             continue;

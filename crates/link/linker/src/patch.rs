@@ -645,151 +645,149 @@ pub fn relink(
     // kept). Each one's references, for the side file.
     let mut referred: Option<Option<crate::incremental::References>> = None;
     #[allow(clippy::type_complexity)]
-    let mut refers_anew = |object: &crate::object::Object,
-                           key,
-                           p: &str|
-     -> Result<Changes, String> {
-        let shape_changed = || format!("{p}: its shape changed");
-        if config.gc_sections() {
-            return Err(shape_changed());
-        }
-        let refs = referred
-            .get_or_insert_with(|| {
-                crate::incremental::load_references(&out.with_extension("refs"), last.link)
-            })
-            .as_mut()
-            .ok_or_else(shape_changed)?;
-        let i = refs.index_of(key).ok_or_else(shape_changed)?;
-        // (Section by section: each one's as it was, none removed. Added
-        // ones: COMDATs, code (with their unwind data) or debug information,
-        // whose names nothing in the last image defines.)
-        let (rest, sections) = crate::incremental::section_layouts(p, object);
-        let was = &refs.objects[i];
-        if was.layout != rest {
-            return Err(format!("{p}: its layout changed"));
-        }
-        // (Removed ones: plain code or data, whose names no other object
-        // refers to or defines.)
-        let mut removed: Vec<crate::incremental::Id> = Vec::new();
-        for (j, &(id, layout)) in was.sections.iter().enumerate() {
-            match sections.binary_search_by_key(&id, |x| x.0) {
-                Ok(k) if sections[k].1 == layout => {}
-                Ok(k) => {
-                    let ids = crate::incremental::section_identities(p, object);
-                    let name = ids
-                        .iter()
-                        .position(|&x| x == sections[k].0)
-                        .map_or(&b"?"[..], |j| object.sections[j].name);
+    let mut refers_anew =
+        |object: &crate::object::Object, key, p: &str| -> Result<Changes, String> {
+            let shape_changed = || format!("{p}: its shape changed");
+            if config.gc_sections() {
+                return Err(shape_changed());
+            }
+            let refs = referred
+                .get_or_insert_with(|| {
+                    crate::incremental::load_references(&out.with_extension("refs"), last.link)
+                })
+                .as_mut()
+                .ok_or_else(shape_changed)?;
+            let i = refs.index_of(key).ok_or_else(shape_changed)?;
+            // (Section by section: each one's as it was, none removed. Added
+            // ones: COMDATs, code (with their unwind data) or debug information,
+            // whose names nothing in the last image defines.)
+            let (rest, sections) = crate::incremental::section_layouts(p, object);
+            let was = &refs.objects[i];
+            if was.layout != rest {
+                return Err(format!("{p}: its layout changed"));
+            }
+            // (Removed ones: plain code or data, whose names no other object
+            // refers to or defines.)
+            let mut removed: Vec<crate::incremental::Id> = Vec::new();
+            for (j, &(id, layout)) in was.sections.iter().enumerate() {
+                match sections.binary_search_by_key(&id, |x| x.0) {
+                    Ok(k) if sections[k].1 == layout => {}
+                    Ok(k) => {
+                        let ids = crate::incremental::section_identities(p, object);
+                        let name = ids
+                            .iter()
+                            .position(|&x| x == sections[k].0)
+                            .map_or(&b"?"[..], |j| object.sections[j].name);
+                        return Err(format!(
+                            "{p}: a section's layout changed ({})",
+                            String::from_utf8_lossy(name)
+                        ));
+                    }
+                    Err(_) if was.plain.get(j).copied().unwrap_or(false) => removed.push(id),
+                    Err(_) => return Err(format!("{p}: a section removed (of a table)")),
+                }
+            }
+            let defines = crate::incremental::definitions(object);
+            let removed_names: Vec<crate::incremental::Id> = was
+                .defines
+                .iter()
+                .filter(|n| defines.binary_search(n).is_err())
+                .copied()
+                .collect();
+            for n in &removed_names {
+                let elsewhere = refs.objects.iter().enumerate().any(|(j, o)| {
+                    j != i
+                        && (o.names.binary_search(n).is_ok() || o.defines.binary_search(n).is_ok())
+                });
+                if elsewhere {
                     return Err(format!(
-                        "{p}: a section's layout changed ({})",
-                        String::from_utf8_lossy(name)
+                        "{p}: a name removed that another object refers to or defines"
                     ));
                 }
-                Err(_) if was.plain.get(j).copied().unwrap_or(false) => removed.push(id),
-                Err(_) => return Err(format!("{p}: a section removed (of a table)")),
             }
-        }
-        let defines = crate::incremental::definitions(object);
-        let removed_names: Vec<crate::incremental::Id> = was
-            .defines
-            .iter()
-            .filter(|n| defines.binary_search(n).is_err())
-            .copied()
-            .collect();
-        for n in &removed_names {
-            let elsewhere = refs.objects.iter().enumerate().any(|(j, o)| {
-                j != i && (o.names.binary_search(n).is_ok() || o.defines.binary_search(n).is_ok())
-            });
-            if elsewhere {
-                return Err(format!(
-                    "{p}: a name removed that another object refers to or defines"
-                ));
-            }
-        }
-        let was = &refs.objects[i];
-        let ids = crate::incremental::section_identities(p, object);
-        let added: Vec<usize> = (0..ids.len())
-            .filter(|&k| was.sections.binary_search_by_key(&ids[k], |x| x.0).is_err())
-            .collect();
-        for &k in &added {
-            let sec = &object.sections[k];
-            let name = String::from_utf8_lossy(sec.name);
-            let kind = sec.characteristics & scn::MEM_DISCARDABLE != 0
-                || (sec.name.starts_with(b".text") && sec.characteristics & scn::MEM_EXECUTE != 0)
-                || sec.name.starts_with(b".pdata")
-                || sec.name.starts_with(b".xdata");
-            if sec.comdat.is_none() || !kind {
-                return Err(format!("{p}: a section added ({name})"));
-            }
-            for sym in &object.symbols {
-                if let crate::object::SymbolKind::Defined { section, .. } = sym.kind
-                    && section as usize == k
-                    && syms.place(sym.name).is_some()
-                {
-                    return Err(format!("{p}: a name added that the last image defines"));
+            let was = &refs.objects[i];
+            let ids = crate::incremental::section_identities(p, object);
+            let added: Vec<usize> = (0..ids.len())
+                .filter(|&k| was.sections.binary_search_by_key(&ids[k], |x| x.0).is_err())
+                .collect();
+            for &k in &added {
+                let sec = &object.sections[k];
+                let name = String::from_utf8_lossy(sec.name);
+                // (Plain code or data, or debug information: not a piece of a
+                // table the image reads whole.)
+                let kind = crate::incremental::is_plain(sec.name, sec.characteristics);
+                if sec.comdat.is_none() || !kind {
+                    return Err(format!("{p}: a section added ({name})"));
+                }
+                for sym in &object.symbols {
+                    if let crate::object::SymbolKind::Defined { section, .. } = sym.kind
+                        && section as usize == k
+                        && syms.place(sym.name).is_some()
+                    {
+                        return Err(format!("{p}: a name added that the last image defines"));
+                    }
                 }
             }
-        }
-        // (Its sections kept, by its sections now: as they were, the added
-        // ones too.)
-        let kept_now: Vec<u8> = ids
-            .iter()
-            .map(|id| {
-                was.sections
-                    .binary_search_by_key(id, |x| x.0)
-                    .map_or(1, |j| u8::from(was.kept.get(j).copied().unwrap_or(true)))
-            })
-            .collect();
-        let names = crate::incremental::references(object);
-        for sym in &object.symbols {
-            if !matches!(sym.kind, crate::object::SymbolKind::Undefined) {
-                continue;
-            }
-            let id = stable_id(&[sym.name]);
-            if refs.objects[i].names.binary_search(&id).is_err()
-                && syms
-                    .place(sym.name)
-                    .is_none_or(|x| x.target == Target::None)
-            {
-                return Err(format!("{p}: a reference to what the last image hadn't"));
-            }
-        }
-        if !refs.may_refer_to(i, &names) {
-            return Err(format!(
-                "{p}: it refers anew, or no longer, to a library member's name"
-            ));
-        }
-        let kept_sorted: Vec<bool> = sections
-            .iter()
-            .map(|(id, _)| {
-                ids.iter()
-                    .position(|x| x == id)
-                    .is_none_or(|j| kept_now[j] != 0)
-            })
-            .collect();
-        let plain: Vec<bool> = sections
-            .iter()
-            .map(|(id, _)| {
-                ids.iter().position(|x| x == id).is_some_and(|j| {
-                    let sec = &object.sections[j];
-                    crate::incremental::is_plain(sec.name, sec.characteristics)
+            // (Its sections kept, by its sections now: as they were, the added
+            // ones too.)
+            let kept_now: Vec<u8> = ids
+                .iter()
+                .map(|id| {
+                    was.sections
+                        .binary_search_by_key(id, |x| x.0)
+                        .map_or(1, |j| u8::from(was.kept.get(j).copied().unwrap_or(true)))
                 })
+                .collect();
+            let names = crate::incremental::references(object);
+            for sym in &object.symbols {
+                if !matches!(sym.kind, crate::object::SymbolKind::Undefined) {
+                    continue;
+                }
+                let id = stable_id(&[sym.name]);
+                if refs.objects[i].names.binary_search(&id).is_err()
+                    && syms
+                        .place(sym.name)
+                        .is_none_or(|x| x.target == Target::None)
+                {
+                    return Err(format!("{p}: a reference to what the last image hadn't"));
+                }
+            }
+            if !refs.may_refer_to(i, &names) {
+                return Err(format!(
+                    "{p}: it refers anew, or no longer, to a library member's name"
+                ));
+            }
+            let kept_sorted: Vec<bool> = sections
+                .iter()
+                .map(|(id, _)| {
+                    ids.iter()
+                        .position(|x| x == id)
+                        .is_none_or(|j| kept_now[j] != 0)
+                })
+                .collect();
+            let plain: Vec<bool> = sections
+                .iter()
+                .map(|(id, _)| {
+                    ids.iter().position(|x| x == id).is_some_and(|j| {
+                        let sec = &object.sections[j];
+                        crate::incremental::is_plain(sec.name, sec.characteristics)
+                    })
+                })
+                .collect();
+            let entry = &mut refs.objects[i];
+            entry.names = names;
+            entry.sections = sections;
+            entry.kept = kept_sorted;
+            entry.plain = plain;
+            entry.defines = defines;
+            let reshaped = !added.is_empty() || !removed.is_empty();
+            Ok(Changes {
+                added,
+                kept: reshaped.then_some(kept_now),
+                removed,
+                removed_names,
             })
-            .collect();
-        let entry = &mut refs.objects[i];
-        entry.names = names;
-        entry.sections = sections;
-        entry.kept = kept_sorted;
-        entry.plain = plain;
-        entry.defines = defines;
-        let reshaped = !added.is_empty() || !removed.is_empty();
-        Ok(Changes {
-            added,
-            kept: reshaped.then_some(kept_now),
-            removed,
-            removed_names,
-        })
-    };
+        };
     let mut changed: Vec<Read> = Vec::new();
     let mut restamped: Vec<(String, Option<crate::incremental::Stamp>)> = Vec::new();
     for (p, st) in &last.inputs {
@@ -951,13 +949,17 @@ pub fn relink(
             }
             .ok_or_else(no_room)?;
             let x = &last.sections[i];
-            let end = last
-                .sections
-                .get(i + 1)
-                .map_or(x.rva + x.raw_size, |n| n.rva)
-                .min(x.rva + x.raw_size);
+            // (Uninitialized data has no bytes in the file: up to the next
+            // section. Else as far as the section's bytes in the file go.)
+            let uninitialized = sec.characteristics & scn::CNT_UNINITIALIZED_DATA != 0;
+            let next = last.sections.get(i + 1).map(|n| n.rva);
+            let end = if uninitialized {
+                next.unwrap_or(x.rva + x.virtual_size)
+            } else {
+                next.map_or(x.rva + x.raw_size, |n| n.min(x.rva + x.raw_size))
+            };
             let at = crate::layout::align_up(tails[i], section_alignment(sec.characteristics));
-            if at + sec.size > end {
+            if at + sec.size > end || (!uninitialized && tails[i] > x.rva + x.raw_size) {
                 return Err(no_room());
             }
             tails[i] = at + sec.size;
@@ -973,7 +975,15 @@ pub fn relink(
                     && section as usize == k
                 {
                     patcher.moved_symbols.insert(sym.name.to_vec(), at + value);
-                    let flags = if sym.ty & 0xF0 == 0x20 { 2 } else { 1 };
+                    // (As the full link's publics: a function's, code's,
+                    // or data's.)
+                    let flags = if sym.ty & 0xF0 == 0x20 {
+                        2
+                    } else if sec.characteristics & scn::MEM_EXECUTE != 0 {
+                        1
+                    } else {
+                        0
+                    };
                     patcher.added_symbols.insert(sym.name.to_vec(), flags);
                 }
             }

@@ -307,6 +307,7 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     let last = turbonop_pdb::Pdb::parse(old).map_err(|e| e.to_string())?;
     let guid = last.info().guid();
     let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;
+    let old_streams = msf.stream_count().min(stream::FIRST_MODULE);
     let stream = |i: u32| -> Result<Vec<u8>, String> {
         msf.stream(i).map(|d| d.to_vec()).map_err(|e| e.to_string())
     };
@@ -352,7 +353,10 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
                 tail: vec![&parts.merged.ids.records],
             },
             // (The globals and publics as changes to the last PDB's.)
-            stream::GLOBALS if let Some(u) = &gsi_update => msf::NewStream::Fresh(vec![&u.globals]),
+            stream::GLOBALS if let Some(u) = &gsi_update => msf::NewStream::Replace {
+                old: n32(stream::GLOBALS),
+                pieces: vec![&u.globals],
+            },
             stream::PUBLICS if let Some(u) = &gsi_update => match &u.publics {
                 Some(p) => msf::NewStream::Fresh(vec![p]),
                 None => msf::NewStream::Keep(n32(stream::PUBLICS)),
@@ -365,6 +369,12 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
             i if i >= stream::FIRST_MODULE => match kept.get(i - stream::FIRST_MODULE) {
                 Some(&Some(o)) => msf::NewStream::Keep(o),
                 _ => msf::NewStream::Fresh(p),
+            },
+            // (The others the last PDB had, made again whole: their blocks
+            // that haven't changed kept, the DBI's mostly.)
+            i if i < old_streams => msf::NewStream::Replace {
+                old: n32(i),
+                pieces: p,
             },
             _ => msf::NewStream::Fresh(p),
         })

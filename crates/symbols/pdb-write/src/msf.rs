@@ -311,6 +311,16 @@ pub enum NewStream<'a> {
     },
     /// New bytes, in pieces, written into new blocks.
     Fresh(Pieces<'a>),
+    /// New bytes, in pieces, for the old file's stream `old`: each block
+    /// whose bytes are the old stream's block's at that place kept (not
+    /// written), the others written into new blocks. For a stream made
+    /// again whole that mostly hasn't changed (a DBI stream).
+    Replace {
+        /// The old stream's number.
+        old: u32,
+        /// The new bytes, in pieces.
+        pieces: Pieces<'a>,
+    },
 }
 
 /// Why an update can't be made.
@@ -655,6 +665,63 @@ impl<'a> Update<'a> {
                     ];
                     parts.extend(tail.iter().map(|p| Segment::New(p)));
                     segments.push(parts);
+                }
+                NewStream::Replace { old: s, pieces } => {
+                    let s = *s;
+                    name(s)?;
+                    let len: usize = pieces.iter().map(|p| p.len()).sum();
+                    sizes.push(
+                        u32::try_from(len)
+                            .ok()
+                            .filter(|&n| n != u32::MAX)
+                            .ok_or_else(|| too_large("a stream over 4 GB"))?,
+                    );
+                    let mine = &old_blocks[s as usize];
+                    // (Each new block's bytes against the old one's there:
+                    // the same, kept; else written anew.)
+                    let bsz = bs as usize;
+                    let same: Vec<bool> = turbonop_par::map_range(per(len), 64, |i| {
+                        let Some(&b) = mine.get(i) else {
+                            return false;
+                        };
+                        let at = i * bsz;
+                        let n = bsz.min(len - at);
+                        let Some(was) = old.get(b as usize * bsz..b as usize * bsz + n) else {
+                            return false;
+                        };
+                        // (The new bytes there, across pieces.)
+                        let mut k = 0usize;
+                        let mut off = 0usize;
+                        for p in pieces {
+                            if off + p.len() <= at {
+                                off += p.len();
+                                continue;
+                            }
+                            let from = at.saturating_sub(off);
+                            let take = (p.len() - from).min(n - k);
+                            if p[from..from + take] != was[k..k + take] {
+                                return false;
+                            }
+                            k += take;
+                            off += p.len();
+                            if k == n {
+                                break;
+                            }
+                        }
+                        k == n
+                    });
+                    let mut list = Vec::with_capacity(per(len));
+                    for (i, &keep) in same.iter().enumerate() {
+                        if keep {
+                            list.push(mine[i]);
+                        } else {
+                            let b = alloc.one();
+                            written.push((b, index, i * bsz));
+                            list.push(b);
+                        }
+                    }
+                    blocks.push(list);
+                    segments.push(pieces.iter().map(|p| Segment::New(p)).collect());
                 }
                 NewStream::Fresh(pieces) => {
                     let len: usize = pieces.iter().map(|p| p.len()).sum();

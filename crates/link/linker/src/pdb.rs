@@ -2754,17 +2754,15 @@ pub fn build_patch(
             ec_names.insert(s);
         }
     }
-    // The GSI: the changed modules' globals, the publics kept.
-    // (Past as many dead bytes as live, the GSI is made afresh, from every
-    // module's globals: a full relink's to do, not a patch's.)
+    // The GSI: the changed modules' globals, the publics kept. (Past as
+    // many dead bytes as live, made afresh: from every module's globals, the
+    // unchanged ones' as the side file keeps them.)
     let st = match read_ahead {
         Some((k, st)) if k == last_key => Some(st),
         _ => crate::incremental::load_gsi(&pdb_path.with_extension("gsi"), last_key),
     }
     .ok_or("the last PDB's GSI state isn't at hand")?;
-    if !st.worth_updating() {
-        return Err("the GSI is to be made afresh".to_owned());
-    }
+    let afresh = !st.worth_updating();
     lap("the GSI's state read");
     let mut gsi_modules: Vec<GsiModule> = st
         .modules
@@ -2789,6 +2787,70 @@ pub fn build_patch(
                 unchanged: true,
             });
         }
+    }
+    if afresh {
+        let kept_now =
+            crate::incremental::load_globals(&pdb_path.with_extension("globals"), last_key)
+                .ok_or("the last PDB's globals aren't at hand")?;
+        let mut all: Vec<Vec<u8>> = Vec::new();
+        let mut every: Vec<GsiModule> = Vec::new();
+        for (i, (info, _)) in modules.iter().enumerate() {
+            let key = globals_key(&info.name, &info.obj);
+            let records = match fresh_globals.get(&i) {
+                Some(&b) => globals[b].clone(),
+                None => kept_now.get(&key).map(<[u8]>::to_vec).unwrap_or_default(),
+            };
+            if !records.is_empty() {
+                every.push((key, crate::n16(i), Some(Some(all.len()))));
+                all.push(records);
+            }
+        }
+        let publics = publics_moved(
+            &last,
+            &headers,
+            &patcher.moved_symbols,
+            &patcher.added_symbols,
+            &patcher.removed_names,
+        )?;
+        let hash = crate::incremental::publics_hash(&publics);
+        drop(lookups);
+        let input = Input {
+            machine,
+            age: 1,
+            signature: time_stamp,
+            merged,
+            modules,
+            contribs,
+            sections,
+            section_headers: headers,
+            publics,
+            globals: all,
+            names,
+            ec_names,
+            new_fpo,
+            gsi_update: None,
+            file_info: kept_files,
+        };
+        let updated = turbonop_pdb_write::update(&old, input, &kept)?;
+        lap("the update made, the GSI afresh");
+        let gsi = updated
+            .gsi
+            .as_ref()
+            .map(|g| gsi_state_of(&g.offsets, g.publics_bytes, &g.globals, &every, hash));
+        drop(dbi);
+        drop(last);
+        drop(old);
+        return Ok(BuiltPdb {
+            written: PdbOut::Updated(updated),
+            warnings,
+            hashes: record_hashes,
+            module_globals,
+            last: Some((last_key, last_known)),
+            kept_globals: Some(kept_now),
+            gsi,
+            gsi_changes: None,
+            servers,
+        });
     }
     // (What of the GSI's state changes: the changed modules, and the records
     // kept once they had or have.)

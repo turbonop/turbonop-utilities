@@ -1,5 +1,7 @@
 //! Data parallelism: work over a slice split across every core, in order,
-//! with scoped threads (no pool, no dependencies). Below a size where
+//! on a pool of threads started once (rayon's: a thread started per call
+//! cost about 80 µs on Windows, hundreds of them a link; [`traverse`]'s
+//! threads, which wait for one another, are its own). Below a size where
 //! threads cost more than they save, the work runs on the caller's thread.
 
 #[cfg(test)]
@@ -33,6 +35,32 @@ pub fn with_inherited<R>(value: u64, f: impl FnOnce() -> R) -> R {
     }
     let _restore = Restore(INHERITED.with(|c| c.replace(value)));
     f()
+}
+
+/// The pool, started once with [`configured`]'s threads (rayon's global
+/// one: [`join`] runs its second closure on the caller's thread with
+/// `rayon::in_place_scope`, which takes the global pool).
+fn pool_ready() {
+    static READY: OnceLock<()> = OnceLock::new();
+    READY.get_or_init(|| {
+        // (Built already, by another of the program's crates: its size.)
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(configured())
+            .thread_name(|i| format!("turbonop-{i}"))
+            .build_global();
+    });
+}
+
+/// `f` of each of `jobs`, each a task on the pool (run as threads are
+/// free), the results in order; each job inherits [`inherited`].
+fn run_all<J: Send, R: Send>(jobs: Vec<J>, f: impl Fn(J) -> R + Sync) -> Vec<R> {
+    use rayon::prelude::*;
+    pool_ready();
+    let value = inherited();
+    jobs.into_par_iter()
+        .with_max_len(1)
+        .map(|j| with_inherited(value, || f(j)))
+        .collect()
 }
 
 /// `scope.spawn(f)`, the worker inheriting [`inherited`].
@@ -130,18 +158,10 @@ pub fn map_into<T: Send, R: Send>(
         parts.push(items.split_off(at));
     }
     parts.reverse();
-    let f = &f;
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = parts
-            .into_iter()
-            .map(|part| spawn(scope, move || part.into_iter().map(f).collect::<Vec<R>>()))
-            .collect();
-        let mut out = Vec::new();
-        for h in handles {
-            out.extend(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
-        }
-        out
-    })
+    run_all(parts, |part| part.into_iter().map(&f).collect::<Vec<R>>())
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// `f` of each index of `0..len`, in order; split across the threads when
@@ -150,22 +170,14 @@ pub fn map_range<R: Send>(len: usize, min: usize, f: impl Fn(usize) -> R + Sync)
     let Some(size) = chunk(len, min) else {
         return (0..len).map(f).collect();
     };
-    let f = &f;
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..len)
-            .step_by(size)
-            .map(|at| {
-                spawn(scope, move || {
-                    (at..len.min(at + size)).map(f).collect::<Vec<R>>()
-                })
-            })
-            .collect();
-        let mut out = Vec::with_capacity(len);
-        for h in handles {
-            out.extend(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
-        }
-        out
-    })
+    let starts: Vec<usize> = (0..len).step_by(size).collect();
+    let mut out = Vec::with_capacity(len);
+    for part in run_all(starts, |at| {
+        (at..len.min(at + size)).map(&f).collect::<Vec<R>>()
+    }) {
+        out.extend(part);
+    }
+    out
 }
 
 /// `f` of each chunk of `items` (each chunk's results in order, the
@@ -179,18 +191,12 @@ pub fn map_chunks<T: Sync, R: Send>(
     let Some(size) = chunk(items.len(), min) else {
         return f(items);
     };
-    let f = &f;
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = items
-            .chunks(size)
-            .map(|part| spawn(scope, move || f(part)))
-            .collect();
-        let mut out = Vec::with_capacity(items.len());
-        for h in handles {
-            out.extend(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
-        }
-        out
-    })
+    let parts: Vec<&[T]> = items.chunks(size).collect();
+    let mut out = Vec::with_capacity(items.len());
+    for part in run_all(parts, &f) {
+        out.extend(part);
+    }
+    out
 }
 
 /// `f` of each item, in order, for items whose costs differ widely (one
@@ -210,30 +216,20 @@ pub fn map_balanced<T: Sync, R: Send>(
     }
     let next = AtomicUsize::new(0);
     let (f, next) = (&f, &next);
-    let done: Vec<Vec<(usize, Vec<R>)>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .map(|_| {
-                spawn(scope, move || {
-                    let mut mine = Vec::new();
-                    loop {
-                        let b = next.fetch_add(1, Ordering::Relaxed);
-                        let start = b.saturating_mul(batch);
-                        let Some(part) = items.get(start..items.len().min(start + batch)) else {
-                            break;
-                        };
-                        if part.is_empty() {
-                            break;
-                        }
-                        mine.push((b, part.iter().map(f).collect()));
-                    }
-                    mine
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
+    let done: Vec<Vec<(usize, Vec<R>)>> = run_all((0..threads).collect(), |_| {
+        let mut mine = Vec::new();
+        loop {
+            let b = next.fetch_add(1, Ordering::Relaxed);
+            let start = b.saturating_mul(batch);
+            let Some(part) = items.get(start..items.len().min(start + batch)) else {
+                break;
+            };
+            if part.is_empty() {
+                break;
+            }
+            mine.push((b, part.iter().map(f).collect()));
+        }
+        mine
     });
     let mut parts: Vec<Option<Vec<R>>> = (0..batches).map(|_| None).collect();
     for (b, part) in done.into_iter().flatten() {
@@ -264,22 +260,12 @@ pub fn map_costed<R: Send>(
     order.sort_by_key(|&i| std::cmp::Reverse(cost(i)));
     let next = AtomicUsize::new(0);
     let (f, next, order) = (&f, &next, &order);
-    let done: Vec<Vec<(usize, R)>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .map(|_| {
-                spawn(scope, move || {
-                    let mut mine = Vec::new();
-                    while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        mine.push((i, f(i)));
-                    }
-                    mine
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
+    let done: Vec<Vec<(usize, R)>> = run_all((0..threads).collect(), |_| {
+        let mut mine = Vec::new();
+        while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+            mine.push((i, f(i)));
+        }
+        mine
     });
     let mut slots: Vec<Option<R>> = (0..len).map(|_| None).collect();
     for (i, r) in done.into_iter().flatten() {
@@ -294,12 +280,7 @@ pub fn for_each_chunk_mut<T: Send>(items: &mut [T], min: usize, f: impl Fn(&mut 
         f(items);
         return;
     };
-    let f = &f;
-    std::thread::scope(|scope| {
-        for part in items.chunks_mut(size) {
-            spawn(scope, move || f(part));
-        }
-    });
+    run_all(items.chunks_mut(size).collect(), &f);
 }
 
 /// Sorts `v` stably by `cmp`, on every core: each chunk sorted on its
@@ -317,31 +298,16 @@ pub fn sort_by<T: Send>(v: &mut Vec<T>, cmp: impl Fn(&T, &T) -> std::cmp::Orderi
         runs.push(v.split_off(at));
     }
     runs.reverse();
-    std::thread::scope(|scope| {
-        for run in &mut runs {
-            spawn(scope, move || run.sort_by(cmp));
-        }
-    });
+    run_all(runs.iter_mut().collect(), |run| run.sort_by(cmp));
     while runs.len() > 1 {
         let mut pairs = Vec::with_capacity(runs.len().div_ceil(2));
         let mut it = runs.into_iter();
         while let Some(a) = it.next() {
             pairs.push((a, it.next()));
         }
-        runs = std::thread::scope(|scope| {
-            let handles: Vec<_> = pairs
-                .into_iter()
-                .map(|(a, b)| {
-                    spawn(scope, move || match b {
-                        Some(b) => merge(a, b, cmp),
-                        None => a,
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-                .collect()
+        runs = run_all(pairs, |(a, b)| match b {
+            Some(b) => merge(a, b, cmp),
+            None => a,
         });
     }
     *v = runs.pop().unwrap_or_default();
@@ -489,11 +455,14 @@ pub fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> 
     if threads() < 2 {
         return (a(), b());
     }
-    std::thread::scope(|scope| {
-        let a = spawn(scope, a);
-        let b = b();
-        (a.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), b)
-    })
+    pool_ready();
+    let value = inherited();
+    let mut first = None;
+    let second = rayon::in_place_scope(|scope| {
+        scope.spawn(|_| first = Some(with_inherited(value, a)));
+        b()
+    });
+    (first.expect("joined"), second)
 }
 
 #[cfg(test)]

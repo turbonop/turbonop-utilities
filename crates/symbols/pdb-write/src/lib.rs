@@ -304,6 +304,17 @@ pub struct GsiLayout {
 /// the age one more. An error if `old` isn't a PDB this can update.
 pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Updated, String> {
     let gsi_update = input.gsi_update.take();
+    let timing = timing();
+    let mut lap_at = std::time::Instant::now();
+    let mut lap = |what: &str| {
+        if timing {
+            eprintln!(
+                "  update: {what}: {:.1} ms",
+                lap_at.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        lap_at = std::time::Instant::now();
+    };
     let last = turbonop_pdb::Pdb::parse(old).map_err(|e| e.to_string())?;
     let guid = last.info().guid();
     let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;
@@ -324,18 +335,22 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
         let h = head.get(20..22).ok_or("a TPI header too short")?;
         stream(u32::from(u16::from_le_bytes([h[0], h[1]])))
     };
+    lap("the last PDB parsed");
     let (tpi_hash_old, ipi_hash_old) = (hash_of(&tpi_old)?, hash_of(&ipi_old)?);
+    lap("the last hash streams read");
     input.age = last.info().age() + 1;
     let age = input.age;
     // (Updated as changes: the tables aren't made afresh, only to be
     // dropped.)
     let mut parts = parts_of(input, &guid, gsi_update.is_none());
+    lap("the streams made");
     let appended = |head: &[u8], hash: &[u8], m: &merge::Stream| {
         streams::tpi_streams_appended(head, hash, &m.records, &m.offsets, &m.hashes)
             .ok_or_else(|| "the last PDB's type streams aren't ones this writes".to_owned())
     };
     parts.tpi = appended(&tpi_old, &tpi_hash_old, &parts.merged.types)?;
     parts.ipi = appended(&ipi_old, &ipi_hash_old, &parts.merged.ids)?;
+    lap("the type streams appended");
     let pieces = parts.pieces();
     let streams: Vec<msf::NewStream<'_>> = pieces
         .into_iter()
@@ -380,9 +395,11 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
         })
         .collect();
     let u = msf::Update::new(old, &streams).map_err(|e| e.to_string())?;
+    lap("the MSF's update planned");
     let writes = u.writes();
     let len = u.len();
     drop(u);
+    lap("its writes made");
     let gsi = gsi_update.is_none().then(|| GsiLayout {
         publics_bytes: n32(parts.gsi.records.len()),
         offsets: std::mem::take(&mut parts.gsi.offsets),

@@ -24,6 +24,9 @@ pub struct Patcher<'a> {
     /// The sections that grew into their tails: each one's RVA and new
     /// virtual size.
     pub grown: Vec<(u32, u32)>,
+    /// The external symbols added (by an added section), each one's
+    /// publics' flags: in `moved_symbols` too, but new to the image.
+    pub added_symbols: turbonop_hash::Map<Vec<u8>, u32>,
 }
 
 impl<'a> Patcher<'a> {
@@ -70,6 +73,7 @@ impl<'a> Patcher<'a> {
             moved: turbonop_hash::Map::default(),
             moved_symbols: turbonop_hash::Map::default(),
             grown: Vec::new(),
+            added_symbols: turbonop_hash::Map::default(),
         }
     }
 
@@ -119,7 +123,11 @@ impl<'a> Patcher<'a> {
                     Some(&rva) => Target::Rva(rva),
                     None => p.target,
                 },
-                None => Target::None,
+                // (Added by this patch: reached directly.)
+                None => self
+                    .moved_symbols
+                    .get(sym.name)
+                    .map_or(Target::None, |&rva| Target::Rva(rva)),
             };
         }
         match sym.kind {
@@ -259,6 +267,7 @@ pub fn replace_pdata(
     pdata: &mut [u8],
     entries: &[[u8; 12]],
     moved: &[(u32, u32)],
+    added: usize,
 ) -> Result<(), String> {
     let begin = |e: &[u8]| u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
     let table = pdata.as_chunks_mut::<12>().0;
@@ -284,14 +293,14 @@ pub fn replace_pdata(
         }
         match kept.binary_search_by_key(&b, |t| begin(t)) {
             Ok(i) => kept[i] = *e,
-            Err(i) if !moved.is_empty() => kept.insert(i, *e),
+            Err(i) if !moved.is_empty() || added > 0 => kept.insert(i, *e),
             Err(_) => return Err(format!("no .pdata entry for the function at {b:#x}")),
         }
     }
-    if kept.len() != n {
+    if kept.len() != n + added || kept.len() > table.len() {
         return Err("the .pdata entries changed in number".to_owned());
     }
-    table[..n].copy_from_slice(&kept);
+    table[..kept.len()].copy_from_slice(&kept);
     Ok(())
 }
 
@@ -479,6 +488,10 @@ pub struct Patched {
 struct Read {
     path: String,
     object: Object,
+    /// Its sections added since the last link (by index), and its kept
+    /// bits by its sections now (if they're others than the state's).
+    added: Vec<usize>,
+    kept: Option<Vec<u8>>,
 }
 
 /// Reads the object at `path` (kept for the process: the patch's objects
@@ -609,7 +622,11 @@ pub fn relink(
     // unreferenced sections are left out (references then decide what's
     // kept). Each one's references, for the side file.
     let mut referred: Option<Option<crate::incremental::References>> = None;
-    let mut refers_anew = |object: &crate::object::Object, key, p: &str| -> Result<(), String> {
+    #[allow(clippy::type_complexity)]
+    let mut refers_anew = |object: &crate::object::Object,
+                           key,
+                           p: &str|
+     -> Result<(Vec<usize>, Option<Vec<u8>>), String> {
         let shape_changed = || format!("{p}: its shape changed");
         if config.gc_sections() {
             return Err(shape_changed());
@@ -621,8 +638,9 @@ pub fn relink(
             .as_mut()
             .ok_or_else(shape_changed)?;
         let i = refs.index_of(key).ok_or_else(shape_changed)?;
-        // (Section by section: each one's as it was, none removed; added
-        // ones not yet patched.)
+        // (Section by section: each one's as it was, none removed. Added
+        // ones: COMDATs, code (with their unwind data) or debug information,
+        // whose names nothing in the last image defines.)
         let (rest, sections) = crate::incremental::section_layouts(p, object);
         let was = &refs.objects[i];
         if was.layout != rest {
@@ -645,9 +663,39 @@ pub fn relink(
                 Err(_) => return Err(format!("{p}: a section removed")),
             }
         }
-        if sections.len() != was.sections.len() {
-            return Err(format!("{p}: a section added"));
+        let ids = crate::incremental::section_identities(p, object);
+        let added: Vec<usize> = (0..ids.len())
+            .filter(|&k| was.sections.binary_search_by_key(&ids[k], |x| x.0).is_err())
+            .collect();
+        for &k in &added {
+            let sec = &object.sections[k];
+            let name = String::from_utf8_lossy(sec.name);
+            let kind = sec.characteristics & scn::MEM_DISCARDABLE != 0
+                || (sec.name.starts_with(b".text") && sec.characteristics & scn::MEM_EXECUTE != 0)
+                || sec.name.starts_with(b".pdata")
+                || sec.name.starts_with(b".xdata");
+            if sec.comdat.is_none() || !kind {
+                return Err(format!("{p}: a section added ({name})"));
+            }
+            for sym in &object.symbols {
+                if let crate::object::SymbolKind::Defined { section, .. } = sym.kind
+                    && section as usize == k
+                    && syms.place(sym.name).is_some()
+                {
+                    return Err(format!("{p}: a name added that the last image defines"));
+                }
+            }
         }
+        // (Its sections kept, by its sections now: as they were, the added
+        // ones too.)
+        let kept_now: Vec<u8> = ids
+            .iter()
+            .map(|id| {
+                was.sections
+                    .binary_search_by_key(id, |x| x.0)
+                    .map_or(1, |j| u8::from(was.kept.get(j).copied().unwrap_or(true)))
+            })
+            .collect();
         let names = crate::incremental::references(object);
         for sym in &object.symbols {
             if !matches!(sym.kind, crate::object::SymbolKind::Undefined) {
@@ -667,8 +715,19 @@ pub fn relink(
                 "{p}: it refers anew, or no longer, to a library member's name"
             ));
         }
-        refs.objects[i].names = names;
-        Ok(())
+        let kept_sorted: Vec<bool> = sections
+            .iter()
+            .map(|(id, _)| {
+                ids.iter()
+                    .position(|x| x == id)
+                    .is_none_or(|j| kept_now[j] != 0)
+            })
+            .collect();
+        let entry = &mut refs.objects[i];
+        entry.names = names;
+        entry.sections = sections;
+        entry.kept = kept_sorted;
+        Ok((added.clone(), (!added.is_empty()).then_some(kept_now)))
     };
     let mut changed: Vec<Read> = Vec::new();
     let mut restamped: Vec<(String, Option<crate::incremental::Stamp>)> = Vec::new();
@@ -695,12 +754,16 @@ pub fn relink(
             .binary_search_by_key(&key, |s| s.0)
             .ok()
             .map(|i| last.shapes[i].1);
-        if form != Some(shape(&object)) {
-            refers_anew(&object, key, p)?;
-        }
+        let (added, kept) = if form == Some(shape(&object)) {
+            (Vec::new(), None)
+        } else {
+            refers_anew(&object, key, p)?
+        };
         changed.push(Read {
             path: p.clone(),
             object,
+            added,
+            kept,
         });
     }
     lap("inputs checked");
@@ -792,6 +855,69 @@ pub fn relink(
                 }
             }
             moves.push((p, new, i));
+        }
+    }
+    // Added: placed in the tail of the section their kind's in (where the
+    // object's others of their name are; `.pdata`'s, at the end of its
+    // table).
+    let mut added_places: Vec<(crate::incremental::Id, Place)> = Vec::new();
+    let mut pdata_added = 0usize;
+    for r in changed.iter().filter(|r| !r.added.is_empty()) {
+        let ids = section_identities(&r.path, &r.object);
+        let places = patcher.places(&r.path, &r.object);
+        for &k in &r.added {
+            let sec = &r.object.sections[k];
+            if sec.characteristics & scn::MEM_DISCARDABLE != 0 {
+                continue;
+            }
+            let name = String::from_utf8_lossy(sec.name).into_owned();
+            let no_room = || format!("{}: no room for a section added ({name})", r.path);
+            let i = if sec.name.starts_with(b".pdata") {
+                last.sections.iter().position(|x| x.name == b".pdata")
+            } else {
+                r.object
+                    .sections
+                    .iter()
+                    .zip(&places)
+                    .find(|(o, p)| o.name == sec.name && p.is_some())
+                    .and_then(|(_, p)| {
+                        let rva = p.map_or(0, |p| p.rva);
+                        last.sections
+                            .iter()
+                            .position(|x| rva >= x.rva && rva < x.rva + x.virtual_size.max(1))
+                    })
+            }
+            .ok_or_else(no_room)?;
+            let x = &last.sections[i];
+            let end = last
+                .sections
+                .get(i + 1)
+                .map_or(x.rva + x.raw_size, |n| n.rva)
+                .min(x.rva + x.raw_size);
+            let at = crate::layout::align_up(tails[i], section_alignment(sec.characteristics));
+            if at + sec.size > end {
+                return Err(no_room());
+            }
+            tails[i] = at + sec.size;
+            let place = Place {
+                rva: at,
+                size: sec.size,
+                room: 0,
+            };
+            patcher.moved.insert(ids[k], place);
+            added_places.push((ids[k], place));
+            if sec.name.starts_with(b".pdata") {
+                pdata_added += sec.data.len() / 12;
+            }
+            for sym in &r.object.symbols {
+                if let SymbolKind::Defined { section, value } = sym.kind
+                    && section as usize == k
+                {
+                    patcher.moved_symbols.insert(sym.name.to_vec(), at + value);
+                    let flags = if sym.ty & 0xF0 == 0x20 { 2 } else { 1 };
+                    patcher.added_symbols.insert(sym.name.to_vec(), flags);
+                }
+            }
         }
     }
     for (i, x) in last.sections.iter().enumerate() {
@@ -892,6 +1018,12 @@ pub fn relink(
             writes.push((at + 8, size.to_le_bytes().to_vec()));
         }
     }
+    // (And the exception directory, entries added.)
+    if pdata_added > 0 {
+        let (at, size) = head.exceptions;
+        let now = size + 12 * crate::n32(pdata_added);
+        writes.push((at, now.to_le_bytes().to_vec()));
+    }
     let moved_ranges: Vec<(u32, u32)> = moves.iter().map(|m| (m.0.rva, m.0.size)).collect();
     lap("sections patched");
     // The precompiled headers' objects the changed ones need.
@@ -914,6 +1046,8 @@ pub fn relink(
                 pch.push(Read {
                     object: read_object(&p)?,
                     path: p,
+                    added: Vec::new(),
+                    kept: None,
                 });
             }
         }
@@ -924,7 +1058,10 @@ pub fn relink(
         .into_iter()
         .chain(pch)
         .map(|r| {
-            let kept = kept_of(&last, key_of(&r.path))
+            let kept = r
+                .kept
+                .clone()
+                .or_else(|| kept_of(&last, key_of(&r.path)))
                 .unwrap_or_default()
                 .into_iter()
                 .map(|k| k != 0)
@@ -964,6 +1101,12 @@ pub fn relink(
     let moved_places = std::mem::take(&mut patcher.moved);
     let grown = std::mem::take(&mut patcher.grown);
     let moved_names: Vec<(Vec<u8>, u32)> = patcher.moved_symbols.drain().collect();
+    // (Those new to the image: added to the symbol table.)
+    let added_names: Vec<(Vec<u8>, u32)> = moved_names
+        .iter()
+        .filter(|(n, _)| patcher.added_symbols.contains_key(n))
+        .cloned()
+        .collect();
     drop(patcher);
     let moved_entries = syms.moved_entries(
         &moved_names
@@ -1004,12 +1147,17 @@ pub fn relink(
             .map_err(|e| e.to_string())?;
     }
     if let Some(p) = last.sections.iter().find(|s| s.name == b".pdata") {
-        let mut b = vec![0u8; p.virtual_size.min(p.raw_size) as usize];
+        // (As large as it grew, entries added.)
+        let size = grown
+            .iter()
+            .find(|g| g.0 == p.rva)
+            .map_or(p.virtual_size, |g| g.1);
+        let mut b = vec![0u8; size.min(p.raw_size) as usize];
         image
             .seek(SeekFrom::Start(u64::from(p.file_offset)))
             .and_then(|_| image.read_exact(&mut b))
             .map_err(|e| e.to_string())?;
-        replace_pdata(&mut b, &entries, &moved_ranges)?;
+        replace_pdata(&mut b, &entries, &moved_ranges, pdata_added)?;
         image
             .seek(SeekFrom::Start(u64::from(p.file_offset)))
             .and_then(|_| image.write_all(&b))
@@ -1079,13 +1227,34 @@ pub fn relink(
     // (The moved globals' addresses, before the state that relies on them.)
     crate::incremental::write_moved(&out.with_extension("syms"), &moved_entries)
         .map_err(|e| e.to_string())?;
+    crate::incremental::add_syms(
+        &out.with_extension("syms"),
+        &added_names
+            .iter()
+            .map(|(n, r)| (n.as_slice(), *r))
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|e| e.to_string())?;
     let mut records = crate::incremental::ChangedRecords::default();
+    // (Places or kept bits added: the state written whole, not in place.)
+    let mut whole = false;
     for file in files.iter().take(n_changed) {
-        let crate::resolve::FileKind::Object { object, .. } = &file.kind else {
+        let crate::resolve::FileKind::Object {
+            object,
+            kept: kept_bits,
+            ..
+        } = &file.kind
+        else {
             continue;
         };
         let key = object_key(file);
-        let kept = kept_of(&last, key).unwrap_or_default();
+        let kept: Vec<u8> = kept_bits.iter().map(|&k| u8::from(k)).collect();
+        if let Ok(i) = last.kept.binary_search_by_key(&key, |k| k.0)
+            && last.kept[i].1 != kept
+        {
+            last.kept[i].1.clone_from(&kept);
+            whole = true;
+        }
         let sections = sections_hash(object);
         if let Ok(i) = last.objects.binary_search_by_key(&key, |o| o.0) {
             last.objects[i].1 = stable_id(&[&sections.to_le_bytes(), &kept]);
@@ -1114,6 +1283,13 @@ pub fn relink(
         restamped.push((file.name.clone(), now));
         let ids = section_identities(&file.name, object);
         for (s, sec) in object.sections.iter().enumerate() {
+            if last.places.index_of(ids[s]).is_none()
+                && let Some(&new) = moved_places.get(&ids[s])
+            {
+                last.places.insert(ids[s], new);
+                whole = true;
+                continue;
+            }
             if let Some(i) = last.places.index_of(ids[s])
                 && let Some(&new) = moved_places.get(&ids[s])
             {
@@ -1156,8 +1332,17 @@ pub fn relink(
             .map_err(|e| e.to_string())?;
     }
     last.image = stamp_of(out);
-    crate::incremental::update_records(&out.with_extension("ilk"), &last, &offsets, &records)
-        .map_err(|e| e.to_string())?;
+    let ilk = out.with_extension("ilk");
+    if whole {
+        crate::incremental::read_stubs(&ilk, &mut last, &offsets).map_err(|e| e.to_string())?;
+        let new = out.with_extension("ilk-new");
+        std::fs::write(&new, crate::incremental::encode(&last))
+            .and_then(|()| std::fs::rename(&new, &ilk))
+            .map_err(|e| e.to_string())?;
+    } else {
+        crate::incremental::update_records(&ilk, &last, &offsets, &records)
+            .map_err(|e| e.to_string())?;
+    }
     lap("state written (the GSI's still being)");
     if let Ok(Err(e)) = gsi_saving.join() {
         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
@@ -1258,6 +1443,8 @@ struct ImageHead {
     guarded: bool,
     /// Each section header's offset in the file, and its section's RVA.
     section_headers: Vec<(usize, u32)>,
+    /// The exception directory's size's offset in the file, and its size.
+    exceptions: (usize, u32),
 }
 
 /// The last image's (`image`'s, whose first section is `last`'s first)
@@ -1291,6 +1478,7 @@ fn image_head(image: &mut std::fs::File, last: &State) -> Result<ImageHead, Stri
         entry: u32_at(opt + 16).ok_or_else(bad)?,
         exports: dir_size(0) != 0,
         guarded: u16_at(opt + 70).ok_or_else(bad)? & 0x4000 != 0,
+        exceptions: (dirs + 8 * 3 + 4, dir_size(3)),
         section_headers: (0..count)
             .map(|k| {
                 let at = table + 40 * k;

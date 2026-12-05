@@ -335,6 +335,10 @@ pub struct Turbonop {
     /// checks the patch (the last image patched from the state alone)
     /// against what it writes, and says how they compare (for the fuzzer).
     pub check_patch: bool,
+    /// `patch`: with `incremental`, a relink a patch relink can do is done
+    /// so (the changed objects alone linked, the image and the PDB patched),
+    /// without the link's resolution or layout.
+    pub patch: bool,
 }
 
 impl Turbonop {
@@ -364,6 +368,7 @@ impl Turbonop {
             ("worker", None) => self.worker = true,
             ("incremental", None) => self.incremental = true,
             ("check-patch", None) => self.check_patch = true,
+            ("patch", None) => self.patch = true,
             ("slack-in", Some(v)) => {
                 // (Separated by commas, or by `+`: a batch file's arguments
                 // split at commas.)

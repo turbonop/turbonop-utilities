@@ -62,7 +62,7 @@ impl<'a> Patcher<'a> {
 
     /// Where symbol `i` of `object` is (its sections at `places`), and
     /// whether a reference to it goes through its stub (`through_stub`).
-    fn target(
+    pub(crate) fn target(
         &self,
         object: &Object,
         places: &[Option<Place>],
@@ -144,6 +144,33 @@ impl Patcher<'_> {
         (rva - s.rva < s.raw_size).then(|| (s.file_offset + (rva - s.rva)) as usize)
     }
 
+    /// What the image writer fills the rest of a contribution's place at
+    /// `rva` with: `int3` in code, but after its section's last
+    /// contribution, zeros.
+    pub fn gap_fill(&self, rva: u32) -> u8 {
+        let last_in_section = self
+            .last
+            .sections
+            .iter()
+            .position(|x| rva >= x.rva && rva < x.rva + x.virtual_size.max(1))
+            .is_some_and(|i| self.last_starts[i] == rva);
+        if self.is_code(rva) && !last_in_section {
+            0xCC
+        } else {
+            0
+        }
+    }
+
+    /// Whether the last image's section at `rva` is discardable (its base
+    /// relocations aren't made).
+    pub fn is_discardable(&self, rva: u32) -> bool {
+        self.last
+            .sections
+            .iter()
+            .find(|s| rva >= s.rva && rva < s.rva + s.virtual_size.max(1))
+            .is_some_and(|s| s.characteristics & scn::MEM_DISCARDABLE != 0)
+    }
+
     /// Whether the last image's section at `rva` is code (its gaps are
     /// `int3`, as the image writer fills them).
     pub fn is_code(&self, rva: u32) -> bool {
@@ -177,17 +204,7 @@ impl Patcher<'_> {
             .get_mut(at..at + old)
             .ok_or("its place is past the last image's end")?;
         self.section(object, places, s, &mut dst[..sec.data.len()])?;
-        let last_in_section = self
-            .last
-            .sections
-            .iter()
-            .position(|x| place.rva >= x.rva && place.rva < x.rva + x.virtual_size.max(1))
-            .is_some_and(|i| self.last_starts[i] == place.rva);
-        let fill = if self.is_code(place.rva) && !last_in_section {
-            0xCC
-        } else {
-            0
-        };
+        let fill = self.gap_fill(place.rva);
         dst[sec.data.len()..].fill(fill);
         Ok(())
     }
@@ -383,4 +400,482 @@ pub fn compare_updates(
                 .join("; ")
         )
     }
+}
+
+/// What a patch relink did (see [`relink`]).
+pub struct Patched {
+    /// How many objects it patched in.
+    pub changed: usize,
+    /// The PDB's warnings.
+    pub warnings: Vec<String>,
+}
+
+/// An object on the command line, read for a patch.
+struct Read {
+    path: String,
+    object: Object,
+}
+
+/// Reads the object at `path` (kept for the process: the patch's objects
+/// are read as the link reads them).
+fn read_object(path: &str) -> Result<Object, String> {
+    let data: &'static [u8] = Box::leak(
+        std::fs::read(path)
+            .map_err(|e| format!("{path}: {e}"))?
+            .into_boxed_slice(),
+    );
+    Object::parse(data).map_err(|e| format!("{path}: {e:?}"))
+}
+
+/// An object on the command line's key in the state (see
+/// `incremental::object_key`): its path, no library, no member.
+fn key_of(path: &str) -> crate::incremental::Id {
+    crate::incremental::stable_id(&[
+        path.as_bytes(),
+        &u32::MAX.to_le_bytes(),
+        &u64::MAX.to_le_bytes(),
+    ])
+}
+
+/// The base relocations' sites (address and type) in the last image's
+/// `.reloc` (`reloc`: its bytes).
+fn reloc_sites(reloc: &[u8]) -> Vec<(u32, u16)> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at + 8 <= reloc.len() {
+        let page = u32::from_le_bytes(reloc[at..at + 4].try_into().expect("4"));
+        let size = u32::from_le_bytes(reloc[at + 4..at + 8].try_into().expect("4")) as usize;
+        if size < 8 {
+            break;
+        }
+        for e in reloc[at + 8..(at + size).min(reloc.len())]
+            .as_chunks::<2>()
+            .0
+        {
+            let v = u16::from_le_bytes(*e);
+            if v >> 12 != 0 {
+                out.push((page + u32::from(v & 0xFFF), v >> 12));
+            }
+        }
+        at += size;
+    }
+    out
+}
+
+/// A patch relink: the changed objects on the command line linked alone,
+/// against the last link's state and symbol table, into the last image
+/// and PDB, in place. `Err`: why it can't (the link then links as it
+/// would), before anything is written.
+#[allow(clippy::too_many_lines)]
+pub fn relink(
+    config: &crate::config::Config,
+    out: &std::path::Path,
+    pdb_path: &std::path::Path,
+    started: std::time::SystemTime,
+) -> Result<Patched, String> {
+    use crate::incremental::{
+        load, object_key, save, save_globals, save_gsi, save_hashes, section_identities,
+        sections_hash, shape, stable_id, stamp, stamp_of, types_hash,
+    };
+    use std::io::{Read as _, Seek, SeekFrom, Write};
+    let path_of = |p: &str| std::path::PathBuf::from(p);
+    let mut last = load(&out.with_extension("ilk")).ok_or("no state")?;
+    if last.command != config.command {
+        return Err("the command line changed".to_owned());
+    }
+    if last.image.is_none() || stamp_of(out) != last.image {
+        return Err("the image isn't the last link's".to_owned());
+    }
+    if !pdb_path.is_file() {
+        return Err("no PDB".to_owned());
+    }
+    // (Every input one the state has: an object on the command line, or a
+    // library, whose stamps it keeps. A `.res` file or a `.def` isn't.)
+    if config.def.is_some() {
+        return Err("a .def file".to_owned());
+    }
+    for i in &config.inputs {
+        let lib = std::path::Path::new(i)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lib"));
+        if !lib && !last.inputs.iter().any(|x| x.0 == *i) {
+            return Err(format!("{i}: an input the state doesn't have"));
+        }
+    }
+    let syms = SymbolTable::open(&out.with_extension("syms"), last.link)
+        .ok_or("no symbol table of the last link")?;
+    for (p, st) in &last.libraries {
+        if st.is_none() || stamp(&path_of(p), started) != *st {
+            return Err(format!("{p} changed"));
+        }
+    }
+    // The changed objects: by stamp, then by contents.
+    let kept_of = |last: &State, key| {
+        last.kept
+            .binary_search_by_key(&key, |k| k.0)
+            .ok()
+            .map(|i| last.kept[i].1.clone())
+    };
+    let mut changed: Vec<Read> = Vec::new();
+    let mut restamped: Vec<(String, Option<crate::incremental::Stamp>)> = Vec::new();
+    for (p, st) in &last.inputs {
+        let now = stamp(&path_of(p), started);
+        if st.is_some() && now == *st {
+            continue;
+        }
+        let object = read_object(p)?;
+        let key = key_of(p);
+        let kept = kept_of(&last, key).ok_or_else(|| format!("{p}: not in the state"))?;
+        let contents = stable_id(&[&sections_hash(&object).to_le_bytes(), &kept]);
+        let was = last
+            .objects
+            .binary_search_by_key(&key, |o| o.0)
+            .ok()
+            .map(|i| last.objects[i].1);
+        if was == Some(contents) {
+            restamped.push((p.clone(), now));
+            continue;
+        }
+        let form = last
+            .shapes
+            .binary_search_by_key(&key, |s| s.0)
+            .ok()
+            .map(|i| last.shapes[i].1);
+        if form != Some(shape(&object)) {
+            return Err(format!("{p}: its shape changed"));
+        }
+        changed.push(Read {
+            path: p.clone(),
+            object,
+        });
+    }
+    let patcher = Patcher::new(&last, &syms);
+    // Each changed section fits its room; its targets were in the image;
+    // its base relocations are where they were.
+    let reloc_section = last.sections.iter().find(|s| s.name == b".reloc");
+    let mut image = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(out)
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    let old_sites = match reloc_section {
+        Some(r) => {
+            let mut b = vec![0u8; r.virtual_size.min(r.raw_size) as usize];
+            image
+                .seek(SeekFrom::Start(u64::from(r.file_offset)))
+                .and_then(|_| image.read_exact(&mut b))
+                .map_err(|e| e.to_string())?;
+            reloc_sites(&b)
+        }
+        None => Vec::new(),
+    };
+    let mut writes: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut entries: Vec<[u8; 12]> = Vec::new();
+    for r in &changed {
+        let places = patcher.places(&r.path, &r.object);
+        for (s, sec) in r.object.sections.iter().enumerate() {
+            let Some(p) = places[s] else { continue };
+            if sec.size > p.size + p.room {
+                return Err(format!("{}: a section grew past its room", r.path));
+            }
+            let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
+            let mut sites = Vec::new();
+            for rel in sec.relocations {
+                let target =
+                    patcher.target(&r.object, &places, rel.symbol_table_index.get(), false);
+                if !discardable && target == Target::None {
+                    return Err(format!(
+                        "{}: a reference to what the last image hadn't",
+                        r.path
+                    ));
+                }
+                let ty = match rel.kind.get() {
+                    amd64::ADDR64 => 10,
+                    amd64::ADDR32 => 3,
+                    _ => continue,
+                };
+                if matches!(target, Target::Rva(_)) && !patcher.is_discardable(p.rva) {
+                    sites.push((p.rva + rel.virtual_address.get(), ty));
+                }
+            }
+            sites.sort_unstable();
+            let end = p.rva + p.size.max(sec.size);
+            let before: Vec<(u32, u16)> = old_sites
+                .iter()
+                .copied()
+                .filter(|&(a, _)| a >= p.rva && a < end)
+                .collect();
+            if sites != before {
+                return Err(format!("{}: its base relocations moved", r.path));
+            }
+            if sec.name.starts_with(b".pdata") {
+                let mut buf = vec![0u8; sec.data.len()];
+                patcher.section(&r.object, &places, s, &mut buf)?;
+                entries.extend(buf.as_chunks::<12>().0.iter().copied());
+                continue;
+            }
+            if sec.data.is_empty() {
+                continue;
+            }
+            let at = patcher
+                .file_offset(p.rva)
+                .ok_or("a place outside the image's file")?;
+            let mut buf = vec![0u8; p.size.max(sec.size) as usize];
+            patcher.section(&r.object, &places, s, &mut buf[..sec.data.len()])?;
+            buf[sec.data.len()..].fill(patcher.gap_fill(p.rva));
+            writes.push((at, buf));
+        }
+    }
+    // The precompiled headers' objects the changed ones need.
+    let mut pch: Vec<Read> = Vec::new();
+    for r in &changed {
+        let Some(t) = r.object.sections.iter().find(|s| s.name == b".debug$T") else {
+            continue;
+        };
+        // (LF_PRECOMP first: start, count, signature, name.)
+        let d = t.data;
+        if d.len() >= 20 && u16::from_le_bytes([d[6], d[7]]) == 0x1509 {
+            let sig = u32::from_le_bytes([d[16], d[17], d[18], d[19]]);
+            let p = last
+                .pch
+                .iter()
+                .find(|x| x.0 == sig)
+                .map(|x| x.1.clone())
+                .ok_or("a precompiled header's object isn't known")?;
+            if !pch.iter().any(|x| x.path == p) && !changed.iter().any(|x| x.path == p) {
+                pch.push(Read {
+                    object: read_object(&p)?,
+                    path: p,
+                });
+            }
+        }
+    }
+    // The PDB: updated in place for the changed objects.
+    let n_changed = changed.len();
+    let files: Vec<crate::resolve::File> = changed
+        .into_iter()
+        .chain(pch)
+        .map(|r| {
+            let kept = kept_of(&last, key_of(&r.path))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|k| k != 0)
+                .collect();
+            crate::resolve::File {
+                name: r.path,
+                kind: crate::resolve::FileKind::Object {
+                    object: r.object,
+                    globals: Vec::new(),
+                    kept,
+                },
+                idata: None,
+                library: None,
+                member: None,
+            }
+        })
+        .collect();
+    let refs: Vec<&crate::resolve::File> = files.iter().collect();
+    let stamp_now = crate::write::timestamp(config);
+    let machine = config
+        .machine
+        .unwrap_or(crate::config::Machine::X64)
+        .coff()
+        .0;
+    let built = crate::pdb::build_patch(
+        &refs,
+        n_changed,
+        &patcher,
+        pdb_path,
+        machine,
+        stamp_now,
+        config.time_detail,
+    )?;
+    let crate::pdb::PdbOut::Updated(u) = &built.written else {
+        return Err("the PDB isn't an update".to_owned());
+    };
+    // Written: the image's sections, `.pdata`, time stamps; the PDB; the
+    // image's CodeView record; the side files; the state.
+    for (at, bytes) in &writes {
+        image
+            .seek(SeekFrom::Start(*at as u64))
+            .and_then(|_| image.write_all(bytes))
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(p) = last.sections.iter().find(|s| s.name == b".pdata") {
+        let mut b = vec![0u8; p.virtual_size.min(p.raw_size) as usize];
+        image
+            .seek(SeekFrom::Start(u64::from(p.file_offset)))
+            .and_then(|_| image.read_exact(&mut b))
+            .map_err(|e| e.to_string())?;
+        replace_pdata(&mut b, &entries)?;
+        image
+            .seek(SeekFrom::Start(u64::from(p.file_offset)))
+            .and_then(|_| image.write_all(&b))
+            .map_err(|e| e.to_string())?;
+    }
+    crate::output::write_updates(pdb_path, u.len, &u.writes).map_err(|e| e.to_string())?;
+    patch_headers(&mut image, stamp_now, &u.guid, u.age)?;
+    image.flush().map_err(|e| e.to_string())?;
+    drop(image);
+    let key = crate::incremental::PdbKey {
+        guid: u.guid,
+        age: u.age,
+    };
+    let saved = save_hashes(
+        &pdb_path.with_extension("hashes"),
+        key,
+        &built.hashes,
+        built.last,
+    )
+    .and_then(|()| {
+        save_globals(
+            &pdb_path.with_extension("globals"),
+            key,
+            &built.module_globals,
+            built.last.map(|(k, _)| k),
+            built.kept_globals,
+        )
+    })
+    .and_then(|()| match &built.gsi {
+        Some(g) => save_gsi(&pdb_path.with_extension("gsi"), key, g),
+        None => Ok(()),
+    });
+    if let Err(e) = saved {
+        crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
+    }
+    // The state: the changed objects' contents, stamps, types and places.
+    drop(syms);
+    for file in files.iter().take(n_changed) {
+        let crate::resolve::FileKind::Object { object, .. } = &file.kind else {
+            continue;
+        };
+        let key = object_key(file);
+        let kept = kept_of(&last, key).unwrap_or_default();
+        let sections = sections_hash(object);
+        if let Ok(i) = last.objects.binary_search_by_key(&key, |o| o.0) {
+            last.objects[i].1 = stable_id(&[&sections.to_le_bytes(), &kept]);
+        }
+        if let Ok(i) = last.types.binary_search_by_key(&key, |o| o.0) {
+            last.types[i].1 = types_hash(object);
+        }
+        let now = stamp(&path_of(&file.name), started);
+        match (last.stamps.binary_search_by_key(&key, |x| x.0), now) {
+            (Ok(i), Some(st)) => {
+                last.stamps[i].1 = st;
+                last.stamps[i].2 = sections;
+            }
+            (Ok(i), None) => {
+                last.stamps.remove(i);
+            }
+            (Err(i), Some(st)) => last.stamps.insert(i, (key, st, sections, shape(object))),
+            (Err(_), None) => {}
+        }
+        restamped.push((file.name.clone(), now));
+        let ids = section_identities(&file.name, object);
+        for (s, sec) in object.sections.iter().enumerate() {
+            if let Some(p) = last.places.get(&ids[s]).copied()
+                && p.size != sec.size
+            {
+                let room = (p.size + p.room).saturating_sub(sec.size);
+                last.places.set(
+                    ids[s],
+                    Place {
+                        rva: p.rva,
+                        size: sec.size,
+                        room,
+                    },
+                );
+            }
+        }
+    }
+    for (p, st) in restamped {
+        if let Some(x) = last.inputs.iter_mut().find(|x| x.0 == p) {
+            x.1 = st;
+        }
+    }
+    last.image = stamp_of(out);
+    save(&out.with_extension("ilk"), &last).map_err(|e| e.to_string())?;
+    Ok(Patched {
+        changed: n_changed,
+        warnings: built.warnings,
+    })
+}
+
+/// Sets the image's (`image`: its file) time stamps to `stamp` (as
+/// [`set_time_stamps`]), and its CodeView record's PDB GUID and age.
+fn patch_headers(
+    image: &mut std::fs::File,
+    stamp: u32,
+    guid: &[u8; 16],
+    age: u32,
+) -> Result<(), String> {
+    use std::io::{Read as _, Seek, SeekFrom, Write};
+    let e = |e: std::io::Error| e.to_string();
+    let mut head = vec![0u8; 0x1000];
+    image.seek(SeekFrom::Start(0)).map_err(e)?;
+    let n = image.read(&mut head).map_err(e)?;
+    head.truncate(n);
+    let u32_at = |b: &[u8], at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    };
+    let u16_at = |b: &[u8], at: usize| -> Option<u16> {
+        Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
+    };
+    let bad = || "the image's headers aren't readable".to_owned();
+    let pe = u32_at(&head, 0x3C).ok_or_else(bad)? as usize;
+    let sections = usize::from(u16_at(&head, pe + 6).ok_or_else(bad)?);
+    let optional = usize::from(u16_at(&head, pe + 20).ok_or_else(bad)?);
+    let opt = pe + 24;
+    let is64 = u16_at(&head, opt).ok_or_else(bad)? == 0x20B;
+    let dirs = opt + if is64 { 112 } else { 96 };
+    let table = opt + optional;
+    head.get_mut(pe + 8..pe + 12)
+        .ok_or_else(bad)?
+        .copy_from_slice(&stamp.to_le_bytes());
+    let file_offset = |rva: u32| -> Option<u64> {
+        (0..sections).find_map(|i| {
+            let h = table + 40 * i;
+            let (at, raw, off) = (
+                u32_at(&head, h + 12)?,
+                u32_at(&head, h + 16)?,
+                u32_at(&head, h + 20)?,
+            );
+            (rva >= at && rva < at + raw).then(|| u64::from(off + (rva - at)))
+        })
+    };
+    let (dir_rva, dir_size) = (
+        u32_at(&head, dirs + 48).ok_or_else(bad)?,
+        u32_at(&head, dirs + 52).ok_or_else(bad)?,
+    );
+    let dir_at = file_offset(dir_rva);
+    image.seek(SeekFrom::Start(0)).map_err(e)?;
+    image.write_all(&head).map_err(e)?;
+    // The debug directory's entries: each one's stamp; the CodeView
+    // record's GUID and age.
+    if let Some(at) = dir_at {
+        let mut dir = vec![0u8; dir_size as usize];
+        image.seek(SeekFrom::Start(at)).map_err(e)?;
+        image.read_exact(&mut dir).map_err(e)?;
+        let mut codeview = None;
+        for k in 0..dir.len() / 28 {
+            let entry = &mut dir[28 * k..28 * (k + 1)];
+            entry[4..8].copy_from_slice(&stamp.to_le_bytes());
+            if u32::from_le_bytes(entry[12..16].try_into().expect("4")) == 2 {
+                codeview = Some(u64::from(u32::from_le_bytes(
+                    entry[24..28].try_into().expect("4"),
+                )));
+            }
+        }
+        image.seek(SeekFrom::Start(at)).map_err(e)?;
+        image.write_all(&dir).map_err(e)?;
+        if let Some(cv) = codeview {
+            // ("RSDS", the GUID, the age.)
+            let mut rec = Vec::with_capacity(20);
+            rec.extend_from_slice(guid);
+            rec.extend_from_slice(&age.to_le_bytes());
+            image.seek(SeekFrom::Start(cv + 4)).map_err(e)?;
+            image.write_all(&rec).map_err(e)?;
+        }
+    }
+    Ok(())
 }

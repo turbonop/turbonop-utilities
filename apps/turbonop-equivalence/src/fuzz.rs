@@ -102,6 +102,7 @@ type LinkSays = (
     Option<Result<(), String>>,
     Option<(u64, Option<String>, Option<String>)>,
     Option<String>,
+    Option<String>,
 );
 
 /// One step's outcome.
@@ -488,7 +489,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         let compiled = write_and_compile(&project, &src, &obj)?;
         let objects = objects(&obj)?;
         let started = Instant::now();
-        let (fell_back, plan, types, patch, patch_differs, pdb_patch) = link(
+        let (fell_back, plan, types, patch, patch_differs, pdb_patch, patch_done) = link(
             &s.incremental_linker,
             &s.incremental_options,
             &objects,
@@ -511,6 +512,10 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         run.patched.extend(patched);
         if let Some(p) = pdb_patch {
             run.patched.push(format!("the PDB: {p}"));
+        }
+        // (A patch relink done, or why not.)
+        if let Some(l) = patch_done {
+            run.patched.push(l);
         }
         if let Some(m) = patch_differs {
             run.failure = Some((step, format!("a patch relink would differ: {m}")));
@@ -671,6 +676,21 @@ fn link(
                 .strip_prefix("turbonop-link: incremental patch check, the PDB: ")
                 .map(str::to_owned)
         }),
+        text.lines().find_map(|l| {
+            let l = l
+                .trim()
+                .strip_prefix("turbonop-link: incremental patch: ")?;
+            if l.starts_with("done") {
+                Some("a patch relink done".to_owned())
+            } else {
+                l.strip_prefix("not done: ").map(|w| {
+                    format!(
+                        "a patch relink not done: {}",
+                        w.split(": ").last().unwrap_or(w)
+                    )
+                })
+            }
+        }),
     ))
 }
 
@@ -746,9 +766,12 @@ fn patch_check(text: &str) -> Option<(u64, Option<String>, Option<String>)> {
 /// turbonop-link's `incremental patch:` line: whether a patch relink could
 /// have done it, or why not.
 fn relink_patch(text: &str) -> Option<Result<(), String>> {
-    let line = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("turbonop-link: incremental patch: "))?;
+    let line = text.lines().find_map(|l| {
+        let l = l
+            .trim()
+            .strip_prefix("turbonop-link: incremental patch: ")?;
+        (l == "yes" || l.starts_with("no: ")).then_some(l)
+    })?;
     Some(match line.strip_prefix("no: ") {
         Some(why) => Err(why.to_owned()),
         None => Ok(()),

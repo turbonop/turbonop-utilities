@@ -87,6 +87,13 @@ impl Places {
         self.get(id).is_some()
     }
 
+    /// Sets `id`'s place, if it has one.
+    pub fn set(&mut self, id: Id, place: Place) {
+        if let Ok(i) = self.0.binary_search_by_key(&id, |p| p.0) {
+            self.0[i].1 = place;
+        }
+    }
+
     /// Each contribution's identity and place, by identity.
     pub fn entries(&self) -> &[(Id, Place)] {
         &self.0
@@ -228,7 +235,7 @@ pub fn shape(object: &crate::object::Object) -> Id {
 /// An object's key in the state: its name, its library and its offset
 /// there (a name alone isn't one object's: an import library's pieces, or
 /// two libraries' members, share theirs).
-fn object_key(file: &crate::resolve::File) -> Id {
+pub fn object_key(file: &crate::resolve::File) -> Id {
     let library = file.library.unwrap_or(u32::MAX).to_le_bytes();
     let member = file.member.unwrap_or(u64::MAX).to_le_bytes();
     stable_id(&[file.name.as_bytes(), &library, &member])
@@ -557,19 +564,53 @@ fn object_types(r: &Resolved) -> Vec<(Id, Id)> {
         let FileKind::Object { object, .. } = &file.kind else {
             return None;
         };
-        let types: Vec<&[u8]> = object
-            .sections
-            .iter()
-            .filter(|s| s.name == b".debug$T")
-            .map(|s| s.data)
-            .collect();
-        Some((object_key(file), stable_id(&types)))
+        Some((object_key(file), types_hash(object)))
     })
     .into_iter()
     .flatten()
     .collect();
     v.sort_unstable();
     v
+}
+
+/// An object's sections' hash: each one's name, characteristics, size and
+/// relocations, then its bytes, as they are (not copied). See
+/// [`State::stamps`].
+pub fn sections_hash(object: &crate::object::Object) -> Id {
+    let heads: Vec<Vec<u8>> = object
+        .sections
+        .iter()
+        .map(|sec| {
+            let mut head = Vec::with_capacity(sec.name.len() + 8 + 10 * sec.relocations.len());
+            head.extend_from_slice(sec.name);
+            head.extend_from_slice(&sec.characteristics.to_le_bytes());
+            head.extend_from_slice(&sec.size.to_le_bytes());
+            for rel in sec.relocations {
+                head.extend_from_slice(&rel.virtual_address.get().to_le_bytes());
+                head.extend_from_slice(&rel.symbol_table_index.get().to_le_bytes());
+                head.extend_from_slice(&rel.kind.get().to_le_bytes());
+            }
+            head
+        })
+        .collect();
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(2 * heads.len());
+    for (head, sec) in heads.iter().zip(&object.sections) {
+        parts.push(head);
+        parts.push(sec.data);
+    }
+    stable_id(&parts)
+}
+
+/// An object's types' hash: its `.debug$T`'s contents (see
+/// [`State::types`]).
+pub fn types_hash(object: &crate::object::Object) -> Id {
+    let types: Vec<&[u8]> = object
+        .sections
+        .iter()
+        .filter(|s| s.name == b".debug$T")
+        .map(|s| s.data)
+        .collect();
+    stable_id(&types)
 }
 
 /// Each object's contents' hashes (see [`State::objects`]), and its file's
@@ -602,33 +643,7 @@ pub fn object_contents(
         });
         let form = known.map_or_else(|| shape(object), |k| k.1);
         let known = known.map(|k| k.0);
-        // (Each section's name, characteristics, size and relocations,
-        // then its bytes, as they are: not copied.)
-        let sections = known.unwrap_or_else(|| {
-            let heads: Vec<Vec<u8>> = object
-                .sections
-                .iter()
-                .map(|sec| {
-                    let mut head =
-                        Vec::with_capacity(sec.name.len() + 8 + 10 * sec.relocations.len());
-                    head.extend_from_slice(sec.name);
-                    head.extend_from_slice(&sec.characteristics.to_le_bytes());
-                    head.extend_from_slice(&sec.size.to_le_bytes());
-                    for rel in sec.relocations {
-                        head.extend_from_slice(&rel.virtual_address.get().to_le_bytes());
-                        head.extend_from_slice(&rel.symbol_table_index.get().to_le_bytes());
-                        head.extend_from_slice(&rel.kind.get().to_le_bytes());
-                    }
-                    head
-                })
-                .collect();
-            let mut parts: Vec<&[u8]> = Vec::with_capacity(2 * heads.len());
-            for (head, sec) in heads.iter().zip(&object.sections) {
-                parts.push(head);
-                parts.push(sec.data);
-            }
-            stable_id(&parts)
-        });
+        let sections = known.unwrap_or_else(|| sections_hash(object));
         let kept: Vec<u8> = kept.iter().map(|&k| u8::from(k)).collect();
         let contents = stable_id(&[&sections.to_le_bytes(), &kept]);
         Some((

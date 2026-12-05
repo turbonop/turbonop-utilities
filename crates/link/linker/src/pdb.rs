@@ -50,13 +50,40 @@ pub fn image_pdb_name(r: &Resolved, pdb: &Path) -> Vec<u8> {
 
 /// Whether an object's section is debug information that stays: a
 /// `.debug$S` not a COMDAT's, or one whose COMDAT is in the image.
-fn kept_debug(object: &Object, chunks: &[u32], s: usize) -> bool {
+fn kept_debug(object: &Object, placed: &dyn Fn(usize) -> bool, s: usize) -> bool {
     match object.sections[s].comdat {
-        Some((Selection::Associative(parent), _)) => {
-            chunks.get(parent as usize).is_some_and(|&c| c != u32::MAX)
-        }
+        Some((Selection::Associative(parent), _)) => placed(parent as usize),
         Some(_) => false,
         None => true,
+    }
+}
+
+/// An object's debug information: its `.debug$S` sections the link keeps
+/// (`placed`: whether a section is in the image), each relocated
+/// (`relocated`), and their subsections.
+fn object_debug(
+    object: &Object,
+    placed: &dyn Fn(usize) -> bool,
+    relocated: &dyn Fn(usize) -> Vec<u8>,
+) -> ObjectDebug {
+    let mut subs = Vec::new();
+    let mut sections = Vec::new();
+    for (s, sec) in object.sections.iter().enumerate() {
+        if sec.name == b".debug$S" && kept_debug(object, placed, s) {
+            // (The subsections are ranges of it, not copies.)
+            let relocated = relocated(s);
+            let at = sections.len();
+            subs.extend(
+                subsections(&relocated)
+                    .into_iter()
+                    .map(|(kind, range)| (kind, at, range)),
+            );
+            sections.push(relocated);
+        }
+    }
+    ObjectDebug {
+        sections,
+        subsections: subs,
     }
 }
 
@@ -752,28 +779,14 @@ pub fn build(
             return None;
         };
         let chunks = &l.section_chunks[f];
-        let mut subs = Vec::new();
-        let mut sections = Vec::new();
         if copy_from[f].is_some() {
             return None;
         }
-        for (s, sec) in object.sections.iter().enumerate() {
-            if sec.name == b".debug$S" && kept_debug(object, chunks, s) {
-                // (The subsections are ranges of it, not copies.)
-                let relocated = image.relocated(crate::n32(f), crate::n32(s));
-                let at = sections.len();
-                subs.extend(
-                    subsections(&relocated)
-                        .into_iter()
-                        .map(|(kind, range)| (kind, at, range)),
-                );
-                sections.push(relocated);
-            }
-        }
-        Some(ObjectDebug {
-            sections,
-            subsections: subs,
-        })
+        Some(object_debug(
+            object,
+            &|s| chunks.get(s).is_some_and(|&c| c != u32::MAX),
+            &|s| image.relocated(crate::n32(f), crate::n32(s)),
+        ))
     });
 
     lap("relocate debug sections");

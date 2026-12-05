@@ -1536,6 +1536,7 @@ pub fn relink(
             }
         }
     }
+    lap("precompiled headers' objects read");
     // The PDB: updated in place for the changed objects.
     let n_changed = changed.len();
     let files: Vec<crate::resolve::File> = changed

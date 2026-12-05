@@ -2938,9 +2938,11 @@ pub fn build_patch(
     let updated = turbonop_pdb_write::update(&old, input, &kept)?;
     lap("the update made");
     let kept_globals = crate::incremental::load_globals(&ilk.side(kind::GLOBALS), last_key);
+    lap("the kept globals read");
     drop(dbi);
     drop(last);
     drop(old);
+    lap("the last PDB given up");
     Ok(BuiltPdb {
         written: PdbOut::Updated(updated),
         warnings,

@@ -483,7 +483,7 @@ pub fn link(mut config: Config) -> Outcome {
         if let Some(p) = last.sections.iter().find(|s| s.name == b".pdata") {
             let range = p.file_offset as usize..(p.file_offset + p.virtual_size) as usize;
             if let Some(pdata) = patched.get_mut(range) {
-                let _ = crate::patch::replace_pdata(pdata, &entries, &[]);
+                let _ = crate::patch::replace_pdata(pdata, &entries, &[], 0);
             }
         }
         if let Some(stamp) = bytes

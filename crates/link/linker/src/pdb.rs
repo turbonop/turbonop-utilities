@@ -2046,11 +2046,12 @@ pub fn build(
 
 /// The last PDB's (`last`'s) publics, those named in `moved` at their new
 /// addresses (RVAs; their sections by `headers`, the image's section
-/// headers).
+/// headers); and those `added` names (with their flags), at theirs.
 fn publics_moved(
     last: &turbonop_pdb::Pdb<'_>,
     headers: &[u8],
     moved: &turbonop_hash::Map<Vec<u8>, u32>,
+    added: &turbonop_hash::Map<Vec<u8>, u32>,
 ) -> Result<Vec<Public>, String> {
     use turbonop_codeview::symbols::Symbol;
     let publics = last.publics().map_err(|e| e.to_string())?;
@@ -2066,7 +2067,26 @@ fn publics_moved(
             )
         })
         .collect();
-    let mut out = Vec::with_capacity(publics.address_map().len());
+    let place_of = |rva: u32| -> Result<(u16, u32), String> {
+        let i = sections
+            .iter()
+            .position(|&(at, size)| rva >= at && rva < at + size.max(1))
+            .ok_or("a moved public outside every section")?;
+        Ok((crate::n16(i + 1), rva - sections[i].0))
+    };
+    let mut out = Vec::with_capacity(publics.address_map().len() + added.len());
+    for (name, &flags) in added {
+        let rva = *moved
+            .get(name)
+            .ok_or("an added public without an address")?;
+        let (segment, offset) = place_of(rva)?;
+        out.push(Public {
+            name: name.clone(),
+            flags,
+            segment,
+            offset,
+        });
+    }
     for off in publics.address_map() {
         let parsed = turbonop_pdb::gsi::symbol_at(records, off.get()).and_then(|r| r.parse().ok());
         let Some(Symbol::Public {
@@ -2079,13 +2099,7 @@ fn publics_moved(
             return Err("a public of the last PDB not read".to_owned());
         };
         let (segment, offset) = match moved.get(name) {
-            Some(&rva) => {
-                let i = sections
-                    .iter()
-                    .position(|&(at, size)| rva >= at && rva < at + size.max(1))
-                    .ok_or("a moved public outside every section")?;
-                (crate::n16(i + 1), rva - sections[i].0)
-            }
+            Some(&rva) => place_of(rva)?,
             None => (segment, offset),
         };
         out.push(Public {
@@ -2407,6 +2421,8 @@ pub fn build_patch(
     // (Each changed section's size now, by its address; and those whose size
     // changed: where, the size before and now.)
     let mut sizes: turbonop_hash::Map<u32, (u32, u32)> = turbonop_hash::Map::default();
+    // (Added sections' contributions: RVA, size, characteristics, module.)
+    let mut added_contribs: Vec<(u32, u32, u32, u16)> = Vec::new();
     let mut resized: Vec<(u32, u32, u32)> = Vec::new();
     for (f, file) in files.iter().enumerate().take(changed) {
         let FileKind::Object { object, .. } = &file.kind else {
@@ -2421,6 +2437,11 @@ pub fn build_patch(
         let ids = crate::incremental::section_identities(&file.name, object);
         for (s, sec) in object.sections.iter().enumerate() {
             if let Some(p) = places[s] {
+                // (Added: a contribution of its own, after.)
+                if patcher.last.places.get(&ids[s]).is_none() {
+                    added_contribs.push((p.rva, sec.size, sec.characteristics, m));
+                    continue;
+                }
                 // (By where it was: a moved one's contribution moves.)
                 let was = patcher.last.places.get(&ids[s]).copied().unwrap_or(p);
                 sizes.insert(was.rva, (p.rva, sec.size));
@@ -2532,6 +2553,18 @@ pub fn build_patch(
             }
         })
         .collect();
+    for &(rva, size, characteristics, module) in &added_contribs {
+        let (section, offset) = section_of(rva).ok_or("an added section outside every section")?;
+        contribs.push(Contrib {
+            section,
+            offset,
+            size,
+            characteristics,
+            module,
+            data_crc: 0,
+            reloc_crc: 0,
+        });
+    }
     // (By section and offset again: moved ones, with them.)
     if !patcher.moved.is_empty() {
         contribs.sort_by_key(|c| (c.section, c.offset));
@@ -2757,7 +2790,12 @@ pub fn build_patch(
     let moved_publics = if patcher.moved_symbols.is_empty() {
         None
     } else {
-        Some(publics_moved(&last, &headers, &patcher.moved_symbols)?)
+        Some(publics_moved(
+            &last,
+            &headers,
+            &patcher.moved_symbols,
+            &patcher.added_symbols,
+        )?)
     };
     let (gsi_update, gsi_state) = update_gsi(st, moved_publics, &globals, &gsi_modules, &old)?;
     shared.extend(

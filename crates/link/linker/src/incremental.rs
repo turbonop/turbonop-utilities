@@ -92,6 +92,14 @@ impl Places {
         self.get(id).is_some()
     }
 
+    /// Adds `id`'s place (or sets it, if it has one).
+    pub fn insert(&mut self, id: Id, place: Place) {
+        match self.0.binary_search_by_key(&id, |p| p.0) {
+            Ok(i) => self.0[i].1 = place,
+            Err(i) => self.0.insert(i, (id, place)),
+        }
+    }
+
     /// Sets `id`'s place, if it has one.
     pub fn set(&mut self, id: Id, place: Place) {
         if let Ok(i) = self.0.binary_search_by_key(&id, |p| p.0) {

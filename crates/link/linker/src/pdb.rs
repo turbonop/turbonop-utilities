@@ -1955,17 +1955,19 @@ pub fn build(
     // 8. The section headers, as the image's.
     let mut headers = Vec::with_capacity(40 * l.sections.len());
     let mut sections = Vec::with_capacity(l.sections.len());
-    for s in &l.sections {
+    for (i, s) in l.sections.iter().enumerate() {
         let mut name = [0u8; 8];
         let k = s.name.len().min(8);
         name[..k].copy_from_slice(&s.name[..k]);
         headers.extend_from_slice(&name);
-        for v in [s.virtual_size, s.rva, s.raw_size, s.file_offset, 0, 0] {
+        let header_size = l.header_virtual_size(i);
+        for v in [header_size, s.rva, s.raw_size, s.file_offset, 0, 0] {
             headers.extend_from_slice(&v.to_le_bytes());
         }
         headers.extend_from_slice(&[0; 4]);
         headers.extend_from_slice(&s.characteristics.to_le_bytes());
-        sections.push((s.characteristics, s.virtual_size));
+        // (The section map's: as the header gives it.)
+        sections.push((s.characteristics, header_size));
     }
 
     // The globals and publics: as changes to the last PDB's, if its GSI
@@ -2751,6 +2753,7 @@ pub fn build_patch(
     for h in headers.as_chunks_mut::<40>().0 {
         let rva = u32::from_le_bytes(h[12..16].try_into().expect("4"));
         if let Some(&(_, size)) = patcher.grown.iter().find(|g| g.0 == rva) {
+            let size = size.max(crate::patch::span_to_next(&patcher.last.sections, rva));
             h[8..12].copy_from_slice(&size.to_le_bytes());
         }
     }

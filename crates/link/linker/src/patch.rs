@@ -547,6 +547,18 @@ fn key_of(path: &str) -> crate::incremental::Id {
     ])
 }
 
+/// How far the section at `rva` reaches before the next one starts (0 for
+/// the last): what its header's virtual size is at least, in the
+/// incremental layout.
+pub(crate) fn span_to_next(sections: &[crate::incremental::SectionState], rva: u32) -> u32 {
+    sections
+        .iter()
+        .map(|s| s.rva)
+        .filter(|&r| r > rva)
+        .min()
+        .map_or(0, |next| next - rva)
+}
+
 /// The base relocations' sites (address and type) in the last image's
 /// `.reloc` (`reloc`: its bytes).
 fn reloc_sites(reloc: &[u8]) -> Vec<(u32, u16)> {
@@ -1280,7 +1292,8 @@ pub fn relink(
             writes.push((at, b));
         }
     }
-    // (And the grown sections' headers.)
+    // (And the grown sections' headers: as far as the next section still,
+    // if they were, as the image's sections leave no gap.)
     for &(rva, size) in &patcher.grown {
         if let Some(at) = head
             .section_headers
@@ -1288,6 +1301,7 @@ pub fn relink(
             .find(|h| h.1 == rva)
             .map(|h| h.0)
         {
+            let size = size.max(span_to_next(&last.sections, rva));
             writes.push((at + 8, size.to_le_bytes().to_vec()));
         }
     }

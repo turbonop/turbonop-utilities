@@ -1018,6 +1018,12 @@ pub fn relink(
             writes.push((at + 8, size.to_le_bytes().to_vec()));
         }
     }
+    // (And the exception directory, entries added.)
+    if pdata_added > 0 {
+        let (at, size) = head.exceptions;
+        let now = size + 12 * crate::n32(pdata_added);
+        writes.push((at, now.to_le_bytes().to_vec()));
+    }
     let moved_ranges: Vec<(u32, u32)> = moves.iter().map(|m| (m.0.rva, m.0.size)).collect();
     lap("sections patched");
     // The precompiled headers' objects the changed ones need.
@@ -1437,6 +1443,8 @@ struct ImageHead {
     guarded: bool,
     /// Each section header's offset in the file, and its section's RVA.
     section_headers: Vec<(usize, u32)>,
+    /// The exception directory's size's offset in the file, and its size.
+    exceptions: (usize, u32),
 }
 
 /// The last image's (`image`'s, whose first section is `last`'s first)
@@ -1470,6 +1478,7 @@ fn image_head(image: &mut std::fs::File, last: &State) -> Result<ImageHead, Stri
         entry: u32_at(opt + 16).ok_or_else(bad)?,
         exports: dir_size(0) != 0,
         guarded: u16_at(opt + 70).ok_or_else(bad)? & 0x4000 != 0,
+        exceptions: (dirs + 8 * 3 + 4, dir_size(3)),
         section_headers: (0..count)
             .map(|k| {
                 let at = table + 40 * k;

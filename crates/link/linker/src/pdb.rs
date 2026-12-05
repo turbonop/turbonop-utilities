@@ -1953,7 +1953,8 @@ pub fn build(
         }
         headers.extend_from_slice(&[0; 4]);
         headers.extend_from_slice(&s.characteristics.to_le_bytes());
-        sections.push((s.characteristics, s.virtual_size));
+        // (The section map's: as the header gives it.)
+        sections.push((s.characteristics, header_size));
     }
 
     // The globals and publics: as changes to the last PDB's, if its GSI

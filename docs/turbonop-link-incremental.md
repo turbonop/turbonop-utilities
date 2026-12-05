@@ -716,8 +716,30 @@ PDB. Next, by size:
    - `/TURBONOP:check-patch` can't compare such a patch with the pinned
      relink (which uses overflow sections): it says so, and the fuzzer's
      equivalence check is what proves it.
-   Next after it: new functions in the tail, with new stubs from the stub
-   room.
+   Done (PR #205): under the fuzzer with /Gy, 303 of 672 steps patch (175
+   before the reference and move work), 191 without /Gy; every step
+   equivalent.
+
+   **Adding a function in a patch (planned).** The largest group left is
+   a layout changed (206 /Gy steps): functions and data added or
+   removed. Sections are known by name, COMDAT symbol and ordinal, so an
+   added one leaves the others' identities as they were. First step,
+   additions only:
+   - `<out>.refs` keeps each object's sections' layouts (by identity:
+     name, characteristics, selection, the externals defined in it), not
+     one hash; a patch compares them section by section;
+   - an added code COMDAT whose names nothing in the last image defines
+     (else resolution, or which copy a full link keeps, could change),
+     with its associated `.pdata` and `.xdata`, is placed in the tails of
+     `.text`, `.pdata` (its entry added, the table sorted again) and
+     `.rdata`;
+   - its externals are reached directly (no stub: nothing outside the
+     object refers to them yet), so it doesn't move later; the symbol
+     table gains them (written again, sorted), and the publics;
+   - the state gains places and kept bits: written whole (the stubs read
+     after all), not in place;
+   - the PDB gains contributions (sorted again) and the publics.
+   Removed sections and data next.
 
 
 2. The image: keep each section's file offset, and write only the chunks

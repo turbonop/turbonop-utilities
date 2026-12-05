@@ -498,7 +498,10 @@ pub fn relink(
         let lib = std::path::Path::new(i)
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("lib"));
-        if !lib && !last.inputs.iter().any(|x| x.0 == *i) {
+        if !lib
+            && !last.inputs.iter().any(|x| x.0 == *i)
+            && !last.libraries.iter().any(|x| x.0 == *i)
+        {
             return Err(format!("{i}: an input the state doesn't have"));
         }
     }

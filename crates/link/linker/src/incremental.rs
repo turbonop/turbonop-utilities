@@ -140,8 +140,9 @@ pub struct State {
     /// The command line's hash (see `Config::command`).
     pub command: Id,
     /// The objects on the command line (not libraries' members), and the
-    /// libraries: each one's path and its file's stamp, if it could be
-    /// trusted.
+    /// other files the link read (libraries, resource files: if one changes,
+    /// a relink can't be a patch): each one's path and its file's stamp, if
+    /// it could be trusted.
     pub inputs: Vec<(String, Option<Stamp>)>,
     pub libraries: Vec<(String, Option<Stamp>)>,
     /// Each object's sections the link kept (a COMDAT that lost to another
@@ -506,6 +507,11 @@ pub fn state(
             .library_paths
             .iter()
             .map(|p| (p.to_string_lossy().into_owned(), stamp(p, started)))
+            .chain(
+                r.resources
+                    .iter()
+                    .map(|(name, _)| (name.clone(), stamp(Path::new(name), started))),
+            )
             .collect(),
         kept: Vec::new(),
         pch: pch_of(r),

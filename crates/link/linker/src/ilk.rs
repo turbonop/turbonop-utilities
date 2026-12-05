@@ -85,6 +85,18 @@ pub struct Ilk {
     /// in its place at commit): there was none, or it wasn't sound.
     fresh: bool,
     pending: Mutex<Pending>,
+    /// (Tests': committed when dropped.)
+    #[cfg(test)]
+    commit_on_drop: bool,
+}
+
+#[cfg(test)]
+impl Drop for Ilk {
+    fn drop(&mut self) {
+        if self.commit_on_drop {
+            self.commit().expect("committed");
+        }
+    }
 }
 
 impl Ilk {
@@ -118,6 +130,8 @@ impl Ilk {
                 end,
                 ..Pending::default()
             }),
+            #[cfg(test)]
+            commit_on_drop: false,
         }
     }
 
@@ -138,6 +152,8 @@ impl Ilk {
                 end,
                 ..Pending::default()
             }),
+            #[cfg(test)]
+            commit_on_drop: false,
         }
     }
 
@@ -154,6 +170,8 @@ impl Ilk {
                 end: 2 * PAGE,
                 ..Pending::default()
             }),
+            #[cfg(test)]
+            commit_on_drop: false,
         }
     }
 
@@ -186,24 +204,34 @@ impl Ilk {
     /// Region `kind` grown by `bytes` at its end: in its pages if they hold
     /// them, else the whole of it written into fresh ones (twice as many).
     pub fn append(&self, kind: u32, bytes: &[u8]) -> std::io::Result<()> {
+        let at = self.len(kind).unwrap_or(0);
+        self.write_from(kind, at, bytes)
+    }
+
+    /// Region `kind`'s bytes from `at` on now `bytes` (it ends after them):
+    /// in its pages if they hold them, else the whole of it written into
+    /// fresh ones (twice as many).
+    pub fn write_from(&self, kind: u32, at: u64, bytes: &[u8]) -> std::io::Result<()> {
         let mut p = self.lock();
-        let Some(r) = p
-            .regions
-            .get(&kind)
-            .copied()
-            .or_else(|| self.regions.get(&kind).copied())
-        else {
+        let Some(r) = self.current(&p, kind) else {
             drop(p);
+            if at != 0 {
+                return Err(std::io::Error::other("no such region"));
+            }
             return self.replace(kind, bytes);
         };
-        let len = r.len + bytes.len() as u64;
+        if at > r.len {
+            return Err(std::io::Error::other("a write past its region"));
+        }
+        let len = at + bytes.len() as u64;
         if len <= r.capacity {
-            self.write(&mut p, r.at + r.len, bytes)?;
+            self.write(&mut p, r.at + at, bytes)?;
             p.regions.insert(kind, Region { len, ..r });
+            p.removed.retain(|&k| k != kind);
             return Ok(());
         }
-        // (Moved: what it had, read back, then what's added.)
-        let mut whole = self.read_region(&mut p, r)?;
+        // (Moved: what it keeps, read back, then what's written.)
+        let mut whole = self.read_region(&mut p, Region { len: at, ..r })?;
         whole.extend_from_slice(bytes);
         let capacity = round_up(2 * len).max(PAGE);
         let at = p.end;
@@ -214,14 +242,22 @@ impl Ilk {
         Ok(())
     }
 
+    /// Region `kind` as this update has it (none if it removed it).
+    fn current(&self, p: &Pending, kind: u32) -> Option<Region> {
+        if let Some(r) = p.regions.get(&kind) {
+            return Some(*r);
+        }
+        if p.removed.contains(&kind) {
+            return None;
+        }
+        self.regions.get(&kind).copied()
+    }
+
     /// `bytes` written into region `kind` at `at`, in place (within it).
     pub fn write_at(&self, kind: u32, at: u64, bytes: &[u8]) -> std::io::Result<()> {
         let mut p = self.lock();
-        let r = p
-            .regions
-            .get(&kind)
-            .copied()
-            .or_else(|| self.regions.get(&kind).copied())
+        let r = self
+            .current(&p, kind)
             .ok_or_else(|| std::io::Error::other("no such region"))?;
         if at + bytes.len() as u64 > r.len {
             return Err(std::io::Error::other("a write past its region"));
@@ -299,13 +335,15 @@ impl Ilk {
     /// Region `kind`'s length now (as this update has it).
     pub fn len(&self, kind: u32) -> Option<u64> {
         let p = self.lock();
-        if p.removed.contains(&kind) && !p.regions.contains_key(&kind) {
-            return None;
+        self.current(&p, kind).map(|r| r.len)
+    }
+
+    /// Region `kind`, to read and write as the file it once was.
+    pub fn side(self: &Arc<Self>, kind: u32) -> Side {
+        Side {
+            ilk: Arc::clone(self),
+            kind,
         }
-        p.regions
-            .get(&kind)
-            .or_else(|| self.regions.get(&kind))
-            .map(|r| r.len)
     }
 
     /// Region `kind`, as last committed, as bytes that own their `Ilk`.
@@ -375,6 +413,51 @@ impl std::ops::Deref for View {
     }
 }
 
+/// One region of an [`Ilk`], read and written as a file of its own: what
+/// each kind of state was before they were one file.
+#[derive(Clone)]
+pub struct Side {
+    ilk: Arc<Ilk>,
+    kind: u32,
+}
+
+impl Side {
+    /// Its bytes as last committed, if it has any.
+    pub fn read(&self) -> Option<View> {
+        self.ilk.view(self.kind)
+    }
+
+    /// Its bytes now `bytes`.
+    pub fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+        self.ilk.replace(self.kind, bytes)
+    }
+
+    /// `bytes` written at `at`, in place (within it).
+    pub fn write_at(&self, at: u64, bytes: &[u8]) -> std::io::Result<()> {
+        self.ilk.write_at(self.kind, at, bytes)
+    }
+
+    /// Its bytes from `at` on now `bytes`.
+    pub fn write_from(&self, at: u64, bytes: &[u8]) -> std::io::Result<()> {
+        self.ilk.write_from(self.kind, at, bytes)
+    }
+
+    /// `bytes` added at its end.
+    pub fn append(&self, bytes: &[u8]) -> std::io::Result<()> {
+        self.ilk.append(self.kind, bytes)
+    }
+
+    /// Given up: none.
+    pub fn remove(&self) {
+        self.ilk.remove(self.kind);
+    }
+
+    /// Its size now, if it has any.
+    pub fn size(&self) -> Option<u64> {
+        self.ilk.len(self.kind)
+    }
+}
+
 /// `path` opened to write regions into (and read moved ones back): a
 /// fresh file emptied first, its superblocks' pages zero.
 fn open_for_writing(path: &Path, fresh: bool) -> std::io::Result<std::fs::File> {
@@ -398,7 +481,9 @@ fn compact(
     regions: &Map<u32, Region>,
     generation: u64,
 ) -> std::io::Result<()> {
-    let fresh = Ilk::fresh(path);
+    let mut fresh = Ilk::fresh(path);
+    // (Its generation the old one's: the next commit's the one after.)
+    fresh.generation = generation;
     let mut kinds: Vec<u32> = regions.keys().copied().collect();
     kinds.sort_unstable();
     for k in kinds {
@@ -411,11 +496,6 @@ fn compact(
         fresh.replace(k, bytes)?;
     }
     drop(map);
-    // (Its generation the old one's: the next commit's the one after.)
-    let fresh = Ilk {
-        generation,
-        ..fresh
-    };
     fresh.commit()
 }
 
@@ -464,6 +544,46 @@ fn check(bytes: &[u8]) -> u64 {
 /// `n` rounded up to a page.
 fn round_up(n: u64) -> u64 {
     n.div_ceil(PAGE) * PAGE
+}
+
+/// (Tests': the region of the `.ilk` at `path` that its extension names
+/// (`.hashes`, `.globals`, `.gsi`, `.tsh`, `.refs`, `.syms`; else the
+/// state), to read.)
+#[cfg(test)]
+pub(crate) fn read_side(path: &Path) -> Side {
+    Arc::new(Ilk::open(path)).side(test_kind(path))
+}
+
+/// (Tests': [`read_side`], to write: committed once given up.)
+#[cfg(test)]
+pub(crate) fn write_side(path: &Path) -> Side {
+    let mut ilk = Ilk::open(path);
+    ilk.commit_on_drop = true;
+    Arc::new(ilk).side(test_kind(path))
+}
+
+/// (Tests': the region at `path` ([`read_side`]) one byte shorter.)
+#[cfg(test)]
+pub(crate) fn truncate_side(path: &Path) {
+    let r = read_side(path);
+    let mut data = r.read().expect("a region").to_vec();
+    drop(r);
+    data.pop();
+    write_side(path).write(&data).expect("written");
+}
+
+#[cfg(test)]
+fn test_kind(path: &Path) -> u32 {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("hashes") => kind::HASHES,
+        Some("globals") => kind::GLOBALS,
+        Some("gsi") => kind::GSI,
+        Some("tsh") => kind::SERVERS,
+        Some("refs") => kind::REFERENCES,
+        Some("syms") => kind::SYMBOLS,
+        Some("pch") => kind::PCH,
+        _ => kind::STATE,
+    }
 }
 
 #[cfg(test)]

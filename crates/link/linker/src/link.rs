@@ -1,6 +1,9 @@
 //! A link, from its configuration to the image written.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::ilk::{Ilk, kind};
 use std::time::Instant;
 
 use crate::config::Config;
@@ -276,12 +279,21 @@ pub fn link(mut config: Config) -> Outcome {
     };
     let debug = resolved.config.debug != crate::config::Debug::None;
     let pdb_path = crate::pdb::pdb_path(&resolved, &path);
+    // (The incremental layout's state: its one file, `<out>.ilk`, mapped.)
+    let state_file = resolved
+        .config
+        .turbonop
+        .incremental
+        .then(|| Arc::new(Ilk::open(&path.with_extension("ilk"))));
+    let state_ref = state_file.as_ref();
     // (The incremental layout's last GSI state, read while the image is
     // laid out.)
-    let gsi_ahead =
-        (debug && resolved.config.turbonop.incremental && pdb_path.is_file()).then(|| {
-            let p = pdb_path.clone();
-            std::thread::spawn(move || crate::incremental::load_gsi_beside(&p))
+    let gsi_ahead = state_file
+        .as_ref()
+        .filter(|_| debug && pdb_path.is_file())
+        .map(|f| {
+            let (p, side) = (pdb_path.clone(), f.side(kind::GSI));
+            std::thread::spawn(move || crate::incremental::load_gsi_beside(&p, &side))
         });
     #[allow(
         clippy::type_complexity,
@@ -305,23 +317,20 @@ pub fn link(mut config: Config) -> Outcome {
         .incremental
         .then_some(pdb_path.as_path())
         .filter(|p| p.is_file());
-    let relink = last_pdb.is_some() && path.with_extension("ilk").is_file();
+    let relink = last_pdb.is_some() && state_file.as_ref().is_some_and(|f| f.has(kind::STATE));
     let resolved_ref = &resolved;
     let (layout, (bytes, problems), pdb, ilk) = std::thread::scope(|scope| {
-        let mut types = (debug && !relink)
-            .then(|| scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &[])));
+        let mut types = (debug && !relink).then(|| {
+            scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &[], state_ref))
+        });
         let mut layout = layout::layout(&resolved, &roots, export_table, resources, &order);
         if debug {
             layout.set_codeview_name(crate::pdb::image_pdb_name(&resolved, &pdb_path));
         }
         // (The incremental layout: pinned to the last link's, if it can be.)
-        if resolved.config.turbonop.incremental {
-            let prepared = crate::incremental::prepare(
-                &resolved,
-                &mut layout,
-                &path.with_extension("ilk"),
-                started,
-            );
+        if let Some(f) = state_ref {
+            let prepared =
+                crate::incremental::prepare(&resolved, &mut layout, &f.side(kind::STATE), started);
             if let Some(m) = &prepared.message {
                 crate::tell(m);
             }
@@ -334,7 +343,9 @@ pub fn link(mut config: Config) -> Outcome {
                     Vec::new()
                 };
                 types =
-                    Some(scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &copied)));
+                    Some(scope.spawn(move || {
+                        crate::pdb::types(resolved_ref, last_pdb, &copied, state_ref)
+                    }));
             }
             patch_plan = prepared.patch;
             incremental_ids = Some((prepared.ids, prepared.contents));
@@ -402,7 +413,9 @@ pub fn link(mut config: Config) -> Outcome {
                         ));
                     }
                     let ahead = gsi_ahead.and_then(|h| h.join().ok()).flatten();
-                    crate::pdb::build(&resolved, &layout, &image, &pdb_path, work, ahead)
+                    crate::pdb::build(
+                        &resolved, &layout, &image, &pdb_path, work, ahead, state_ref,
+                    )
                 })
             },
         );
@@ -434,8 +447,8 @@ pub fn link(mut config: Config) -> Outcome {
     };
     if let Some((last, changed)) = &patch_plan
         && resolved.config.turbonop.check_patch
-        && let Some(syms) =
-            crate::incremental::SymbolTable::open(&path.with_extension("syms"), last.link)
+        && let Some(f) = state_ref
+        && let Some(syms) = crate::incremental::SymbolTable::open(&f.side(kind::SYMBOLS), last.link)
         && {
             let image_now = Image::new(&resolved, &layout);
             let not = unstubbed(&syms, &image_now);
@@ -655,6 +668,7 @@ pub fn link(mut config: Config) -> Outcome {
                     .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
                 false,
                 None,
+                f,
             ) {
                 Err(e) => format!("not made: {e}"),
                 Ok(crate::pdb::BuiltPdb {
@@ -758,17 +772,17 @@ pub fn link(mut config: Config) -> Outcome {
                 }
                 // (Its records' hashes, and its modules' globals, for the
                 // next incremental link.)
-                if resolved.config.turbonop.incremental {
+                if let Some(f) = state_ref {
                     let key = crate::incremental::PdbKey { guid, age };
                     let saved = crate::incremental::save_hashes(
-                        &pdb_path.with_extension("hashes"),
+                        &f.side(kind::HASHES),
                         key,
                         &record_hashes,
                         last,
                     )
                     .and_then(|()| {
                         crate::incremental::save_globals(
-                            &pdb_path.with_extension("globals"),
+                            &f.side(kind::GLOBALS),
                             key,
                             &module_globals,
                             last.map(|(k, _)| k),
@@ -778,10 +792,10 @@ pub fn link(mut config: Config) -> Outcome {
                     // (The GSI state written meanwhile, on its own: waited for
                     // at the end.)
                     if let Some(g) = gsi {
-                        let p = pdb_path.with_extension("gsi");
+                        let p = f.side(kind::GSI);
                         gsi_saving = Some(std::thread::spawn(move || {
                             crate::incremental::save_gsi(&p, key, &g)
-                                .map_err(|e| format!("turbonop-link: {}: {e}", p.display()))
+                                .map_err(|e| format!("turbonop-link: the GSI's state: {e}"))
                         }));
                     }
                     if let Err(e) = saved {
@@ -856,20 +870,19 @@ pub fn link(mut config: Config) -> Outcome {
     // never describes an image not written.
     let mut syms_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
     if let Some((mut state, (places, base, tls, stubs, refs))) = ilk {
-        let ilk_path = path.with_extension("ilk");
+        let f = state_file.as_ref().expect("the incremental layout's");
         // (The image's stamp, as written: a patch patches only that image.)
         crate::incremental::set_image_stamp(&mut state, crate::incremental::stamp_of(&path));
-        if let Err(e) = std::fs::write(&ilk_path, state) {
-            crate::tell(&format!("turbonop-link: {}: {e}", ilk_path.display()));
+        if let Err(e) = f.side(kind::STATE).write(&state) {
+            crate::tell(&format!("turbonop-link: the incremental state: {e}"));
         }
         // (The symbol table, written meanwhile: waited for at the end.)
-        let syms = path.with_extension("syms");
-        let refs_path = path.with_extension("refs");
+        let (syms, refs_side) = (f.side(kind::SYMBOLS), f.side(kind::REFERENCES));
         syms_saving = Some(std::thread::spawn(move || {
             crate::incremental::save_syms(&syms, link_id, base, tls, stubs, &places)
-                .map_err(|e| format!("turbonop-link: {}: {e}", syms.display()))?;
-            crate::incremental::save_references(&refs_path, &refs)
-                .map_err(|e| format!("turbonop-link: {}: {e}", refs_path.display()))
+                .map_err(|e| format!("turbonop-link: the symbol table: {e}"))?;
+            crate::incremental::save_references(&refs_side, &refs)
+                .map_err(|e| format!("turbonop-link: the references: {e}"))
         }));
         lap("incremental state", &mut out);
     }
@@ -884,6 +897,17 @@ pub fn link(mut config: Config) -> Outcome {
             crate::tell(&m);
         }
         lap("GSI state written", &mut out);
+    }
+    // (All of the state the `.ilk`'s at once: its new directory, then its
+    // superblock. Not if the image wasn't written: it's the last link's.)
+    if let Some(f) = &state_file {
+        if let Err(e) = f.commit() {
+            crate::tell(&format!(
+                "turbonop-link: {}: {e}",
+                path.with_extension("ilk").display()
+            ));
+        }
+        lap(".ilk committed", &mut out);
     }
     // The import library, for a DLL (or anything exporting).
     let c = &resolved.config;

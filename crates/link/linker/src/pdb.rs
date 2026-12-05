@@ -2064,6 +2064,16 @@ pub fn build_patch(
     time_stamp: u32,
     timing: bool,
 ) -> Result<BuiltPdb, String> {
+    let mut lap_at = std::time::Instant::now();
+    let mut lap = |what: &str| {
+        if timing {
+            eprintln!(
+                "pdb (patch): {what}: {:.1} ms",
+                lap_at.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        lap_at = std::time::Instant::now();
+    };
     use turbonop_pdb_write::dbi::Contrib;
     let copied: Vec<bool> = (0..files.len()).map(|f| f >= changed).collect();
     let TypeWork {
@@ -2075,6 +2085,7 @@ pub fn build_patch(
     } = types_of(files, timing, Some(pdb_path), &copied);
     let old = last_pdb.ok_or("the last PDB's types aren't known")?;
     let merged = prepared.finish_all();
+    lap("types merged");
     let record_hashes = merged.hashes.clone();
     let last_known = merged.known;
     let last = turbonop_pdb::Pdb::parse(&old).map_err(|e| e.to_string())?;
@@ -2162,6 +2173,7 @@ pub fn build_patch(
     for k in unknown {
         warnings.push(format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)"));
     }
+    lap("modules built");
     // The contributions: the last PDB's, the changed sections' sizes now.
     let section_rva = |section: u16| {
         patcher
@@ -2327,6 +2339,7 @@ pub fn build_patch(
             None => modules.push((info, None)),
         }
     }
+    lap("contributions and modules");
     // The section headers, as they were; the EC names too.
     let headers = dbi
         .debug_stream(turbonop_pdb_write::dbi::debug_stream::SECTION_HEADERS)
@@ -2360,6 +2373,7 @@ pub fn build_patch(
     if !st.worth_updating() {
         return Err("the GSI is to be made afresh".to_owned());
     }
+    lap("the GSI's state read");
     let mut gsi_modules: Vec<GsiModule> = st
         .modules
         .iter()
@@ -2386,6 +2400,7 @@ pub fn build_patch(
     }
     let (gsi_update, gsi_state) = update_gsi(st, None, &globals, &gsi_modules, &old)?;
     drop(lookups);
+    lap("the GSI updated");
     let input = Input {
         machine,
         age: 1,
@@ -2403,6 +2418,7 @@ pub fn build_patch(
         gsi_update: Some(gsi_update),
     };
     let updated = turbonop_pdb_write::update(&old, input, &kept)?;
+    lap("the update made");
     let kept_globals =
         crate::incremental::load_globals(&pdb_path.with_extension("globals"), last_key);
     drop(dbi);

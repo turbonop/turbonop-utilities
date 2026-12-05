@@ -293,6 +293,117 @@ struct Built {
     in_gsi: bool,
 }
 
+/// What building a module looks up in the types: an id's function type
+/// (LF_FUNC_ID's and LF_MFUNC_ID's: at 8), and whether a typedef names its
+/// own tag; in the merged records (`merged`), or, for those the merge knows
+/// by hash alone, the last PDB's (read one by one, when wanted).
+struct TypeLookups<'a> {
+    merged: &'a merge::Merged,
+    func_types: Vec<u32>,
+    last_tpi: Option<turbonop_pdb::tpi::LazyTypeStream<'a, 'a>>,
+    last_ipi: Option<turbonop_pdb::tpi::LazyTypeStream<'a, 'a>>,
+}
+
+impl<'a> TypeLookups<'a> {
+    fn new(merged: &'a merge::Merged, last: Option<&'a turbonop_pdb::Msf<'a>>) -> TypeLookups<'a> {
+        let func_types: Vec<u32> = merged
+            .ids
+            .offsets
+            .iter()
+            .map(|&o| {
+                let r = &merged.ids.records[o as usize..];
+                let kind = u16::from_le_bytes([r[2], r[3]]);
+                if matches!(kind, 0x1601 | 0x1602) && r.len() >= 12 {
+                    u32::from_le_bytes([r[8], r[9], r[10], r[11]])
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let stream = |n: u32| last.and_then(|m| turbonop_pdb::tpi::LazyTypeStream::new(m, n).ok());
+        TypeLookups {
+            merged,
+            func_types,
+            last_tpi: stream(2),
+            last_ipi: stream(4),
+        }
+    }
+
+    /// Id `id`'s function type (0 if none).
+    fn func_type(&self, id: u32) -> u32 {
+        let Some(i) = id.checked_sub(0x1000) else {
+            return 0;
+        };
+        match i.checked_sub(self.merged.known[1]) {
+            Some(i) => self.func_types.get(i as usize).copied().unwrap_or(0),
+            None => self
+                .last_ipi
+                .as_ref()
+                .and_then(|s| {
+                    s.with_record(turbonop_codeview::types::TypeIndex(id), |r| {
+                        (matches!(r.kind, 0x1601 | 0x1602) && r.data.len() >= 8).then(|| {
+                            u32::from_le_bytes([r.data[4], r.data[5], r.data[6], r.data[7]])
+                        })
+                    })
+                })
+                .flatten()
+                .unwrap_or(0),
+        }
+    }
+
+    /// Whether global record `g` is kept: typedefs of a tag to its own name
+    /// (`typedef enum X X`) aren't globals in link.exe's PDBs (the type has
+    /// the name).
+    fn wanted(&self, g: &[u8]) -> bool {
+        if g.len() < 12 || u16::from_le_bytes([g[2], g[3]]) != 0x1108 {
+            return true;
+        }
+        let ti = u32::from_le_bytes([g[4], g[5], g[6], g[7]]);
+        let name = &g[8..];
+        let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
+        let Some(i) = ti.checked_sub(0x1000) else {
+            return true;
+        };
+        // (A known type: the last PDB's record, whole.)
+        let Some(i) = i.checked_sub(self.merged.known[0]) else {
+            let whole = self.last_tpi.as_ref().and_then(|s| {
+                s.with_record(turbonop_codeview::types::TypeIndex(ti), |r| {
+                    let mut w = Vec::with_capacity(4 + r.data.len());
+                    w.extend_from_slice(&crate::n16(2 + r.data.len()).to_le_bytes());
+                    w.extend_from_slice(&r.kind.to_le_bytes());
+                    w.extend_from_slice(r.data);
+                    w
+                })
+            });
+            return whole.is_none_or(|w| {
+                turbonop_pdb_write::streams::tag_name(&w).is_none_or(|n| n != name)
+            });
+        };
+        let Some(&o) = self.merged.types.offsets.get(i as usize) else {
+            return true;
+        };
+        // (The type's record only: its length first.)
+        let records = &self.merged.types.records[o as usize..];
+        let len = records
+            .get(..2)
+            .map_or(0, |l| usize::from(u16::from_le_bytes([l[0], l[1]])) + 2);
+        turbonop_pdb_write::streams::tag_name(records.get(..len).unwrap_or(records))
+            .is_none_or(|n| n != name)
+    }
+
+    /// The records of `buffer` (a module's globals) kept (see
+    /// [`TypeLookups::wanted`]).
+    fn filtered(&self, buffer: &[u8]) -> Vec<u8> {
+        let mut kept = Vec::with_capacity(buffer.len());
+        for g in turbonop_pdb_write::gsi::records(buffer) {
+            if self.wanted(g) {
+                kept.extend_from_slice(g);
+            }
+        }
+        kept
+    }
+}
+
 /// A module's finishing steps (`b`, built: see [`module_built`]): a fresh
 /// one's file statics' and checksums' names put in `/names` (`names`), and
 /// its files (`files`); its frame data put in `new_fpo`; the symbol kinds it
@@ -1002,54 +1113,17 @@ pub fn build(
             ids.sources.push(source);
             ids.records.extend_from_slice(&n);
         }
-    } // Each id's function type (LF_FUNC_ID's and LF_MFUNC_ID's: at 8).
-    let func_types: Vec<u32> = merged
-        .ids
-        .offsets
-        .iter()
-        .map(|&o| {
-            let r = &merged.ids.records[o as usize..];
-            let kind = u16::from_le_bytes([r[2], r[3]]);
-            if matches!(kind, 0x1601 | 0x1602) && r.len() >= 12 {
-                u32::from_le_bytes([r[8], r[9], r[10], r[11]])
-            } else {
-                0
-            }
-        })
-        .collect();
+    }
     // (Appended to the last PDB's: the records it has aren't in `merged`,
     // but read from it, one by one, when wanted.)
     let merged_known = merged.known;
-    let [known_types, known_ids] = merged_known;
     let last_msf = last_pdb
         .as_deref()
-        .filter(|_| known_types > 0 || known_ids > 0)
+        .filter(|_| merged_known != [0, 0])
         .and_then(|d| turbonop_pdb::Msf::parse(d).ok());
-    let last_stream = |n: u32| {
-        last_msf
-            .as_ref()
-            .and_then(|m| turbonop_pdb::tpi::LazyTypeStream::new(m, n).ok())
-    };
-    let (last_tpi, last_ipi) = (last_stream(2), last_stream(4));
-    let func_type = |id: u32| -> u32 {
-        let Some(i) = id.checked_sub(0x1000) else {
-            return 0;
-        };
-        match i.checked_sub(known_ids) {
-            Some(i) => func_types.get(i as usize).copied().unwrap_or(0),
-            None => last_ipi
-                .as_ref()
-                .and_then(|s| {
-                    s.with_record(turbonop_codeview::types::TypeIndex(id), |r| {
-                        (matches!(r.kind, 0x1601 | 0x1602) && r.data.len() >= 8).then(|| {
-                            u32::from_le_bytes([r.data[4], r.data[5], r.data[6], r.data[7]])
-                        })
-                    })
-                })
-                .flatten()
-                .unwrap_or(0),
-        }
-    };
+    let lookups = TypeLookups::new(&merged, last_msf.as_ref());
+    let func_type = |id: u32| lookups.func_type(id);
+    let filtered = |buffer: &[u8]| lookups.filtered(buffer);
     let none = IndexMap::default();
     let map_of = |f: usize| -> &IndexMap {
         match types[f] {
@@ -1058,54 +1132,6 @@ pub fn build(
         }
     };
 
-    // Typedefs of a tag to its own name (`typedef enum X X`) aren't
-    // globals in link.exe's PDBs: the type has the name. (Each module's
-    // globals filtered as its module is built; kept filtered.)
-    let wanted = |g: &[u8]| {
-        if g.len() < 12 || u16::from_le_bytes([g[2], g[3]]) != 0x1108 {
-            return true;
-        }
-        let ti = u32::from_le_bytes([g[4], g[5], g[6], g[7]]);
-        let name = &g[8..];
-        let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
-        let Some(i) = ti.checked_sub(0x1000) else {
-            return true;
-        };
-        // (A known type: the last PDB's record, whole.)
-        let Some(i) = i.checked_sub(known_types) else {
-            let whole = last_tpi.as_ref().and_then(|s| {
-                s.with_record(turbonop_codeview::types::TypeIndex(ti), |r| {
-                    let mut w = Vec::with_capacity(4 + r.data.len());
-                    w.extend_from_slice(&crate::n16(2 + r.data.len()).to_le_bytes());
-                    w.extend_from_slice(&r.kind.to_le_bytes());
-                    w.extend_from_slice(r.data);
-                    w
-                })
-            });
-            return whole.is_none_or(|w| {
-                turbonop_pdb_write::streams::tag_name(&w).is_none_or(|n| n != name)
-            });
-        };
-        let Some(&o) = merged.types.offsets.get(i as usize) else {
-            return true;
-        };
-        // (The type's record only: its length first.)
-        let records = &merged.types.records[o as usize..];
-        let len = records
-            .get(..2)
-            .map_or(0, |l| usize::from(u16::from_le_bytes([l[0], l[1]])) + 2);
-        turbonop_pdb_write::streams::tag_name(records.get(..len).unwrap_or(records))
-            .is_none_or(|n| n != name)
-    };
-    let filtered = |buffer: &[u8]| -> Vec<u8> {
-        let mut kept = Vec::with_capacity(buffer.len());
-        for g in turbonop_pdb_write::gsi::records(buffer) {
-            if wanted(g) {
-                kept.extend_from_slice(g);
-            }
-        }
-        kept
-    };
     // (The last link's PDB, and its modules' globals, if they are its.)
     let last_key = last_parsed.as_ref().map(|p| crate::incremental::PdbKey {
         guid: p.info().guid(),

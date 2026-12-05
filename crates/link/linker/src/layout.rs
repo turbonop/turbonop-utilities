@@ -245,6 +245,9 @@ pub struct Layout {
     /// headers (a relink's overflow sections, appended without moving
     /// anything): how many.
     pub header_room: u32,
+    /// The incremental layout's room at the end of each section of plain
+    /// code and data, in percent of its size (see [`Layout::tail_of`]).
+    pub tail_room: u32,
     /// A relink's pins (see [`Layout::pin`]), if it is one.
     pub pins: Option<Pins>,
     /// The chunks that padding goes before: code with a function symbol
@@ -1958,6 +1961,7 @@ pub fn layout(
         // (link.exe's default: 6 bytes on x64, 5 on x86.)
         slack: Room::default(),
         header_room: 0,
+        tail_room: 0,
         pins: None,
         function_pad: config.function_pad_min.map_or(0, |n| match n {
             0 if optional == 240 => 6,
@@ -2018,6 +2022,7 @@ pub fn layout(
             config.turbonop.slack_in.as_deref(),
         );
         l.header_room = HEADER_ROOM;
+        l.tail_room = config.turbonop.tail.unwrap_or(DEFAULT_TAIL);
     }
     note("slack");
     l.size_headers(header_sections);
@@ -2092,6 +2097,23 @@ fn overflow_name(chars: u32) -> &'static [u8] {
 /// link.exe's measured, about a fifth of its size. (An option to measure:
 /// `/TURBONOP:slack=N`.)
 const DEFAULT_SLACK: u32 = 20;
+
+/// The incremental layout's room at the end of each section of plain code
+/// and data, by default, in percent of its size (the user's: up to 10% is
+/// fine; image size matters little in a debug build).
+const DEFAULT_TAIL: u32 = 10;
+
+/// The room at the end of a section named `name` of `size` bytes in the
+/// incremental layout (`incremental`; `percent` of its size): plain code
+/// and data's, and `.pdata`'s (a patch's new entries); none in a full
+/// link's.
+fn tail_of(incremental: bool, percent: u32, name: &[u8], size: u32) -> u32 {
+    if !incremental || !matches!(name, b".text" | b".rdata" | b".data" | b".pdata") {
+        return 0;
+    }
+    let room = u64::from(size) * u64::from(percent) / 100;
+    align_up(u32::try_from(room).unwrap_or(u32::MAX / 2), 16)
+}
 
 /// The incremental layout's room for more section headers: about a page's
 /// worth (see [`Layout::header_room`]).
@@ -2290,12 +2312,30 @@ impl Layout {
                 }
             }
             s.virtual_size = end.max(at);
-            s.raw_size = align_up(init_end, self.section_align);
+            // (The room at its end again, as the full link's: as far as the
+            // next section, where it's pinned, allows.)
+            let room = tail_of(true, self.tail_room, &s.name, s.virtual_size);
+            let in_file = if init_end >= s.virtual_size && init_end > 0 {
+                room
+            } else {
+                0
+            };
+            let mut raw = align_up(init_end + in_file, self.section_align);
+            if let Some(next) = pins
+                .sections
+                .get(i + 1)
+                .filter(|p| p.4 != 0 && s.file_offset != 0)
+            {
+                raw = raw
+                    .min(next.4.saturating_sub(s.file_offset))
+                    .max(align_up(init_end, self.section_align));
+            }
+            s.raw_size = raw;
             if s.raw_size == 0 {
                 s.file_offset = 0;
             }
             file += s.raw_size;
-            rva = align_up(s.rva + s.virtual_size.max(1), self.section_align);
+            rva = align_up(s.rva + (s.virtual_size + room).max(1), self.section_align);
         }
         self.image_size = rva;
         self.file_size = file;
@@ -2310,6 +2350,7 @@ impl Layout {
         }
         let mut rva = align_up(self.headers_size, self.section_align);
         let mut file = self.headers_size;
+        let (incremental, percent) = (self.header_room > 0, self.tail_room);
         for s in &mut self.sections {
             s.rva = rva;
             s.file_offset = file;
@@ -2352,18 +2393,26 @@ impl Layout {
             }
             s.virtual_size = at;
             // (In the incremental layout, to the page: a relink's section can
-            // grow in its page without moving the next in the file.)
+            // grow in its page without moving the next in the file. And the
+            // room at its end: in the file for a section all of whose bytes
+            // are, else only in its addresses, for uninitialized data.)
             let raw_align = if self.header_room > 0 {
                 self.section_align
             } else {
                 self.file_align
             };
-            s.raw_size = align_up(init_end, raw_align);
+            let room = tail_of(incremental, percent, &s.name, at);
+            let in_file = if init_end == at && init_end > 0 {
+                room
+            } else {
+                0
+            };
+            s.raw_size = align_up(init_end + in_file, raw_align);
             if s.raw_size == 0 {
                 s.file_offset = 0;
             }
             file += s.raw_size;
-            rva = align_up(rva + at.max(1), self.section_align);
+            rva = align_up(rva + (at + room).max(1), self.section_align);
         }
         self.image_size = rva;
         self.file_size = file;

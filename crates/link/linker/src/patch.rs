@@ -621,8 +621,22 @@ pub fn relink(
             .as_mut()
             .ok_or_else(shape_changed)?;
         let i = refs.index_of(key).ok_or_else(shape_changed)?;
-        if refs.objects[i].layout != crate::incremental::layout_shape(object) {
+        // (Section by section: each one's as it was, none removed; added
+        // ones not yet patched.)
+        let (rest, sections) = crate::incremental::section_layouts(p, object);
+        let was = &refs.objects[i];
+        if was.layout != rest {
             return Err(format!("{p}: its layout changed"));
+        }
+        for &(id, layout) in &was.sections {
+            match sections.binary_search_by_key(&id, |x| x.0) {
+                Ok(k) if sections[k].1 == layout => {}
+                Ok(_) => return Err(format!("{p}: a section's layout changed")),
+                Err(_) => return Err(format!("{p}: a section removed")),
+            }
+        }
+        if sections.len() != was.sections.len() {
+            return Err(format!("{p}: a section added"));
         }
         let names = crate::incremental::references(object);
         for sym in &object.symbols {

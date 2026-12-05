@@ -170,13 +170,8 @@ pub fn shape(object: &crate::object::Object) -> Id {
     shape_of(object, true)
 }
 
-/// An object's [`shape`] but for what it refers to: its undefined external
-/// symbols, and its relocations' targets ([`references`]). Two objects of
-/// one layout shape lay out alike; where they refer differently, a patch
-/// checks the references themselves (see `<out>.refs`).
-pub fn layout_shape(object: &crate::object::Object) -> Id {
-    shape_of(object, false)
-}
+// (An object's shape without its references is its layout: see
+// [`section_layouts`], which keeps it section by section.)
 
 /// The names an object refers to without defining them (its undefined
 /// external symbols'), each one's [`stable_id`], sorted, once each.
@@ -192,7 +187,90 @@ pub fn references(object: &crate::object::Object) -> Vec<Id> {
     out
 }
 
-/// [`shape`], or (without `references`) [`layout_shape`].
+/// An object's (its file named `name`'s) layout, section by section: what
+/// of it isn't any one section's (its machine, directives, weak, common and
+/// absolute externals), and each section's, by its identity (see
+/// [`section_identities`]), sorted: its name, characteristics, selection,
+/// and the externals defined in it. An added section leaves the others'
+/// as they were.
+pub fn section_layouts(name: &str, object: &crate::object::Object) -> (Id, Vec<(Id, Id)>) {
+    use crate::object::{Selection, SymbolKind};
+    let ids = section_identities(name, object);
+    let mut rest: Vec<u8> = Vec::new();
+    let put = |out: &mut Vec<u8>, b: &[u8]| {
+        out.extend_from_slice(&crate::n32(b.len()).to_le_bytes());
+        out.extend_from_slice(b);
+    };
+    put(&mut rest, &object.machine.0.to_le_bytes());
+    put(&mut rest, &object.feat_00.unwrap_or(u32::MAX).to_le_bytes());
+    for d in &object.directives {
+        put(&mut rest, format!("{d:?}").as_bytes());
+    }
+    let mut each: Vec<Vec<u8>> = object
+        .sections
+        .iter()
+        .map(|sec| {
+            let mut out = Vec::new();
+            put(&mut out, sec.name);
+            put(&mut out, &sec.characteristics.to_le_bytes());
+            match sec.comdat {
+                None => put(&mut out, b"-"),
+                Some((Selection::ExactMatch, sum)) => {
+                    put(&mut out, format!("exact {sum}").as_bytes());
+                }
+                Some((Selection::SameSize | Selection::Largest, _)) => {
+                    put(
+                        &mut out,
+                        format!("{:?} {}", sec.comdat, sec.size).as_bytes(),
+                    );
+                }
+                Some((sel, _)) => put(&mut out, format!("{sel:?}").as_bytes()),
+            }
+            out
+        })
+        .collect();
+    // (A symbol's section, by its identity.)
+    let section_id = |section: u32| ids.get(section as usize).copied().unwrap_or(0);
+    for sym in object.symbols.iter().filter(|s| s.is_external()) {
+        match sym.kind {
+            SymbolKind::Defined { section, value } => {
+                if let Some(out) = each.get_mut(section as usize) {
+                    put(out, sym.name);
+                    put(out, &sym.ty.to_le_bytes());
+                    put(out, &value.to_le_bytes());
+                }
+            }
+            SymbolKind::Undefined => {}
+            SymbolKind::Weak { default, search } => {
+                put(&mut rest, sym.name);
+                let to = object.symbols.get(default as usize);
+                let target = match to.map(|t| (t.is_external(), t.kind)) {
+                    Some((true, _)) => to.map_or(&[][..], |t| t.name).to_vec(),
+                    Some((false, SymbolKind::Local { section, value })) => [
+                        section_id(section).to_le_bytes(),
+                        u128::from(value).to_le_bytes(),
+                    ]
+                    .concat(),
+                    _ => Vec::new(),
+                };
+                put(&mut rest, &[&search.to_le_bytes()[..], &target].concat());
+            }
+            k => {
+                put(&mut rest, sym.name);
+                put(&mut rest, format!("{k:?}").as_bytes());
+            }
+        }
+    }
+    let mut sections: Vec<(Id, Id)> = ids
+        .iter()
+        .zip(&mut each)
+        .map(|(&id, out)| (id, stable_id(&[out])))
+        .collect();
+    sections.sort_unstable();
+    (stable_id(&[&rest]), sections)
+}
+
+/// [`shape`], or without what it refers to.
 fn shape_of(object: &crate::object::Object, references: bool) -> Id {
     use crate::object::{Selection, SymbolKind};
     let mut out: Vec<u8> = Vec::new();
@@ -1878,7 +1956,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF001";
+const REFS_MAGIC: &[u8; 8] = b"TNREF002";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -1892,7 +1970,7 @@ pub struct References {
     /// The names a library's member (an import's too) defines, each one's
     /// [`stable_id`], sorted.
     pub members: Vec<Id>,
-    /// Each object's (by key, sorted): its [`layout_shape`] and its
+    /// Each object's (by key, sorted): its [`section_layouts`] and its
     /// [`references`].
     pub objects: Vec<ObjectReferences>,
 }
@@ -1901,7 +1979,10 @@ pub struct References {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ObjectReferences {
     pub key: Id,
+    /// Its [`section_layouts`]: what isn't any one section's, and each
+    /// section's, by identity.
     pub layout: Id,
+    pub sections: Vec<(Id, Id)>,
     pub names: Vec<Id>,
 }
 
@@ -1913,9 +1994,11 @@ impl References {
             let FileKind::Object { object, .. } = &file.kind else {
                 return None;
             };
+            let (layout, sections) = section_layouts(&file.name, object);
             Some(ObjectReferences {
                 key: object_key(file),
-                layout: layout_shape(object),
+                layout,
+                sections,
                 names: references(object),
             })
         })
@@ -1990,6 +2073,11 @@ pub fn save_references(path: &Path, refs: &References) -> std::io::Result<()> {
     for o in &refs.objects {
         out.extend_from_slice(&o.key.to_le_bytes());
         out.extend_from_slice(&o.layout.to_le_bytes());
+        out.extend_from_slice(&crate::n32(o.sections.len()).to_le_bytes());
+        for (id, l) in &o.sections {
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&l.to_le_bytes());
+        }
         out.extend_from_slice(&crate::n32(o.names.len()).to_le_bytes());
         for n in &o.names {
             out.extend_from_slice(&n.to_le_bytes());
@@ -2029,9 +2117,18 @@ pub fn load_references(path: &Path, link: Id) -> Option<References> {
     refs.members = ids(&mut r, n)?;
     for _ in 0..r.u32()? {
         let (key, layout) = (r.u128()?, r.u128()?);
+        let mut sections = Vec::new();
+        for _ in 0..r.u32()? {
+            sections.push((r.u128()?, r.u128()?));
+        }
         let n = r.u32()? as usize;
         let names = ids(&mut r, n)?;
-        refs.objects.push(ObjectReferences { key, layout, names });
+        refs.objects.push(ObjectReferences {
+            key,
+            layout,
+            sections,
+            names,
+        });
     }
     let sorted = refs.members.is_sorted()
         && refs.objects.is_sorted_by_key(|o| o.key)
@@ -3396,6 +3493,7 @@ mod tests {
         let object = |key, names: Vec<Id>| ObjectReferences {
             key,
             layout: key * 10,
+            sections: vec![(key * 100, 1), (key * 100 + 1, 2)],
             names,
         };
         // Names 1 and 2 are members'; 3 an object's.

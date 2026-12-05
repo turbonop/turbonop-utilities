@@ -902,12 +902,8 @@ pub fn relink(
                     format!("{}: a section's alignment grew past its place", r.path)
                 }
             };
-            let reached_directly = r.object.symbols.iter().any(|sym| {
-                matches!(sym.kind, SymbolKind::Defined { section, .. } if section as usize == s)
-                    && syms.place(sym.name).is_none_or(|x| x.stub.is_none())
-            });
-            let why = if reached_directly {
-                Some("reached directly")
+            let why = if !crate::incremental::is_plain(sec.name, sec.characteristics) {
+                Some("of a table")
             } else if head.guarded || head.exports {
                 Some("the image has guard tables or exports")
             } else if head.entry >= p.rva && head.entry < p.rva + p.size.max(1) {
@@ -1046,7 +1042,6 @@ pub fn relink(
     for r in changed.iter().filter(|r| !r.shifted.is_empty()) {
         let ids = section_identities(&r.path, &r.object);
         let places = patcher.places(&r.path, &r.object);
-        let me = key_of(&r.path);
         for id in &r.shifted {
             let Some(s) = ids.iter().position(|x| x == id) else {
                 continue;
@@ -1074,21 +1069,6 @@ pub fn relink(
                 };
                 if was.target == Target::Rva(now) {
                     continue;
-                }
-                let referred_to = referred
-                    .as_ref()
-                    .and_then(Option::as_ref)
-                    .is_none_or(|refs| {
-                        let n = stable_id(&[sym.name]);
-                        refs.objects
-                            .iter()
-                            .any(|o| o.key != me && o.names.binary_search(&n).is_ok())
-                    });
-                if was.stub.is_none() && referred_to {
-                    return Err(format!(
-                        "{}: a datum moved that another object refers to",
-                        r.path
-                    ));
                 }
                 patcher.moved_symbols.insert(sym.name.to_vec(), now);
             }
@@ -1173,6 +1153,73 @@ pub fn relink(
             let mut buf = vec![0u8; p.size.max(sec.size) as usize];
             patcher.section(&r.object, &places, s, &mut buf[..sec.data.len()])?;
             buf[sec.data.len()..].fill(patcher.gap_fill(p.rva));
+            writes.push((at, buf));
+        }
+    }
+    // What other objects reach directly (a datum, or a function without a
+    // stub) that moved: those objects' sections that refer to it relocated
+    // again where they are (they're not changed themselves). Only the
+    // command line's objects: a library member's reference declines.
+    let directly: Vec<&Vec<u8>> = patcher
+        .moved_symbols
+        .keys()
+        .filter(|n| !patcher.added_symbols.contains_key(*n))
+        .filter(|n| syms.place(n).is_some_and(|x| x.stub.is_none()))
+        .collect();
+    let mut dependents: Vec<String> = Vec::new();
+    if !directly.is_empty() {
+        let refs = match &referred {
+            Some(Some(r)) => Some(r.clone()),
+            _ => crate::incremental::load_references(&out.with_extension("refs"), last.link),
+        }
+        .ok_or("what moved is reached directly, by objects unknown")?;
+        let mine: Vec<crate::incremental::Id> = changed.iter().map(|r| key_of(&r.path)).collect();
+        for n in directly {
+            let id = stable_id(&[n]);
+            for o in refs
+                .objects
+                .iter()
+                .filter(|o| !mine.contains(&o.key) && o.names.binary_search(&id).is_ok())
+            {
+                let path = last
+                    .inputs
+                    .iter()
+                    .map(|x| &x.0)
+                    .find(|x| key_of(x) == o.key)
+                    .ok_or("what moved is reached directly by a library's member")?;
+                if !dependents.contains(path) {
+                    dependents.push(path.clone());
+                }
+            }
+        }
+    }
+    for path in &dependents {
+        let object = read_object(path)?;
+        let places = patcher.places(path, &object);
+        for (s, sec) in object.sections.iter().enumerate() {
+            let Some(p) = places[s] else { continue };
+            if sec.data.is_empty()
+                || sec.name.starts_with(b".pdata")
+                || sec.characteristics & scn::MEM_DISCARDABLE != 0
+            {
+                continue;
+            }
+            let refers = sec.relocations.iter().any(|rel| {
+                object
+                    .symbols
+                    .get(rel.symbol_table_index.get() as usize)
+                    .is_some_and(|sym| {
+                        sym.is_external() && patcher.moved_symbols.contains_key(sym.name)
+                    })
+            });
+            if !refers {
+                continue;
+            }
+            let at = patcher
+                .file_offset(p.rva)
+                .ok_or("a place outside the image's file")?;
+            let mut buf = vec![0u8; sec.data.len()];
+            patcher.section(&object, &places, s, &mut buf)?;
             writes.push((at, buf));
         }
     }

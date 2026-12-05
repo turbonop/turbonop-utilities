@@ -95,7 +95,13 @@ type RelinkPlan = ([u64; 5], Vec<String>);
 /// What an incremental link says: why it linked in full (if it says),
 /// its relink plan, and its objects' types against the last link's (the
 /// same, changed, new).
-type LinkSays = (Option<String>, Option<RelinkPlan>, Option<[u64; 3]>);
+type LinkSays = (
+    Option<String>,
+    Option<RelinkPlan>,
+    Option<[u64; 3]>,
+    Option<Result<(), String>>,
+    Option<(u64, Option<String>, Option<String>)>,
+);
 
 /// One step's outcome.
 struct Step {
@@ -111,6 +117,9 @@ struct Step {
     /// What turbonop-link says of the objects' types against the last
     /// link's: the same, changed, new.
     types: Option<[u64; 3]>,
+    /// Whether turbonop-link says a patch relink could have done it (or
+    /// why not).
+    patch: Option<Result<(), String>>,
 }
 
 /// A plan's run: its steps, and its first failing step's (its number, the
@@ -119,6 +128,10 @@ struct Run {
     steps: Vec<Step>,
     log: Vec<String>,
     failure: Option<(usize, String)>,
+    /// How many sections a patch relocated, checked against the link's.
+    patch_checked: u64,
+    /// Each patched image: how it compares with the link's.
+    patched: Vec<String>,
 }
 
 /// A sequence's outcome: its steps, and the first failure.
@@ -126,6 +139,9 @@ struct Outcome {
     seed: u64,
     steps: Vec<Step>,
     failure: Option<String>,
+    /// See [`Run::patch_checked`] and [`Run::patched`].
+    patch_checked: u64,
+    patched: Vec<String>,
 }
 
 /// Runs the sequences; returns whether all were equivalent throughout.
@@ -182,19 +198,22 @@ fn summarize(outcomes: &[Outcome]) -> bool {
     );
     // The fallbacks: how often each edit made the incremental linker link
     // in full, and why.
-    let mut by_edit: std::collections::BTreeMap<&str, (usize, usize)> = Default::default();
+    let mut by_edit: std::collections::BTreeMap<&str, (usize, usize, usize)> = Default::default();
     let mut reasons: std::collections::BTreeMap<&str, usize> = Default::default();
     for s in &steps {
         let e = by_edit.entry(s.edit.name()).or_default();
         e.0 += 1;
+        if matches!(s.patch, Some(Ok(()))) {
+            e.2 += 1;
+        }
         if let Some(r) = &s.fell_back {
             e.1 += 1;
             *reasons.entry(r.as_str()).or_default() += 1;
         }
     }
-    println!("edits (steps, of them linked in full):");
-    for (e, (n, full)) in &by_edit {
-        println!("  {e}: {n}, {full}");
+    println!("edits (steps, of them linked in full, of them a patch relink could do):");
+    for (e, (n, full, patch)) in &by_edit {
+        println!("  {e}: {n}, {full}, {patch}");
     }
     if !reasons.is_empty() {
         println!("why linked in full:");
@@ -229,6 +248,32 @@ fn summarize(outcomes: &[Outcome]) -> bool {
             println!("  {n}: {w}");
         }
     }
+    let patches: Vec<&Result<(), String>> = steps.iter().filter_map(|s| s.patch.as_ref()).collect();
+    if !patches.is_empty() {
+        let mut why: std::collections::BTreeMap<&str, usize> = Default::default();
+        for w in patches.iter().filter_map(|p| p.as_ref().err()) {
+            for w in w.split(" & ") {
+                *why.entry(w).or_default() += 1;
+            }
+        }
+        println!(
+            "a patch relink, over {} relinks: could do {}; {} sections it relocated checked",
+            patches.len(),
+            patches.iter().filter(|p| p.is_ok()).count(),
+            outcomes.iter().map(|o| o.patch_checked).sum::<u64>()
+        );
+        for (w, n) in &why {
+            println!("  {n}: {w}");
+        }
+        let mut patched: std::collections::BTreeMap<&str, usize> = Default::default();
+        for p in outcomes.iter().flat_map(|o| &o.patched) {
+            *patched.entry(p.as_str()).or_default() += 1;
+        }
+        println!("the last images patched, against the links':");
+        for (w, n) in &patched {
+            println!("  {n}: {w}");
+        }
+    }
     let types: Vec<&[u64; 3]> = steps.iter().filter_map(|s| s.types.as_ref()).collect();
     if !types.is_empty() {
         let mut t = [0u64; 3];
@@ -258,11 +303,15 @@ fn sequence(s: &Settings, plan: &Plan) -> Outcome {
         seed: plan.seed,
         steps: Vec::new(),
         failure: None,
+        patch_checked: 0,
+        patched: Vec::new(),
     };
     match run_plan(s, plan, &dir) {
         Err(e) => out.failure = Some(e),
         Ok(run) => {
             out.steps = run.steps;
+            out.patch_checked = run.patch_checked;
+            out.patched = run.patched;
             if let Some((step, report)) = run.failure {
                 // The plan to the failing step, and what it left.
                 let failed = Plan {
@@ -422,6 +471,8 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         steps: Vec::new(),
         log: vec![format!("seed {}: {} units", plan.seed, project.units.len())],
         failure: None,
+        patch_checked: 0,
+        patched: Vec::new(),
     };
     // (turbonop-link's incremental layout keeps each type and id record's
     // index: the last link's records checked to be the new ones' first.)
@@ -436,7 +487,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         let compiled = write_and_compile(&project, &src, &obj)?;
         let objects = objects(&obj)?;
         let started = Instant::now();
-        let (fell_back, plan, types) = link(
+        let (fell_back, plan, types, patch, patch_differs) = link(
             &s.incremental_linker,
             &s.incremental_options,
             &objects,
@@ -454,6 +505,13 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
                 .as_ref()
                 .map_or_else(String::new, |r| format!(", linked in full: {r}"))
         ));
+        let (checked, patch_differs, patched) = patch_differs.unwrap_or((0, None, None));
+        run.patch_checked += checked;
+        run.patched.extend(patched);
+        if let Some(m) = patch_differs {
+            run.failure = Some((step, format!("a patch relink would differ: {m}")));
+            return Ok(run);
+        }
         let v = verdict::compare(&full.join("p.exe"), &inc.join("p.exe"), s.omissions)?;
         run.steps.push(Step {
             edit,
@@ -462,6 +520,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
             full: full_time,
             fell_back: if step == 0 { None } else { fell_back },
             types: plan.as_ref().and(types),
+            patch: plan.as_ref().and(patch),
             plan,
         });
         if !v.equivalent {
@@ -601,6 +660,8 @@ fn link(
         fell_back(&text, dir),
         relink_plan(&text),
         relink_types(&text),
+        relink_patch(&text),
+        patch_check(&text),
     ))
 }
 
@@ -631,6 +692,49 @@ fn relink_plan(text: &str) -> Option<RelinkPlan> {
             .collect()
     });
     Some((n, reasons))
+}
+
+/// turbonop-link's `incremental patch check:` line: how many sections a
+/// patch relocated, and the line, if it says one differs from what the link
+/// wrote.
+fn patch_check(text: &str) -> Option<(u64, Option<String>, Option<String>)> {
+    let line = text.lines().find_map(|l| {
+        l.trim()
+            .strip_prefix("turbonop-link: incremental patch check: ")
+    })?;
+    let sections: u64 = line.split(' ').next()?.parse().ok()?;
+    let differ: u64 = line.split(", ").nth(1)?.split(' ').next()?.parse().ok()?;
+    // (The image patched: exact, or where it differs, by section.)
+    if let Some(image) = line.split_once("; the image patched: ").map(|x| x.1) {
+        let mut names: Vec<String> = image
+            .split("; ")
+            .skip(1)
+            .filter_map(|r| r.split(" at ").next().map(str::to_owned))
+            .collect();
+        names.sort();
+        names.dedup();
+        let what = if image.starts_with("0 runs differ") {
+            "exact".to_owned()
+        } else if names.is_empty() {
+            image.to_owned()
+        } else {
+            format!("differs in {}", names.join(", "))
+        };
+        return Some((sections, (differ > 0).then(|| line.to_owned()), Some(what)));
+    }
+    Some((sections, (differ > 0).then(|| line.to_owned()), None))
+}
+
+/// turbonop-link's `incremental patch:` line: whether a patch relink could
+/// have done it, or why not.
+fn relink_patch(text: &str) -> Option<Result<(), String>> {
+    let line = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("turbonop-link: incremental patch: "))?;
+    Some(match line.strip_prefix("no: ") {
+        Some(why) => Err(why.to_owned()),
+        None => Ok(()),
+    })
 }
 
 /// turbonop-link's `incremental types:` line: objects whose types are the

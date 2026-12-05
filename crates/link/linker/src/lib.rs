@@ -26,6 +26,7 @@ pub mod manifest;
 pub mod msqsort;
 pub mod object;
 pub mod output;
+pub mod patch;
 pub mod pdb;
 pub mod resolve;
 pub mod resources;

@@ -479,7 +479,18 @@ pub fn relink(
     };
     use std::io::{Read as _, Seek, SeekFrom, Write};
     let path_of = |p: &str| std::path::PathBuf::from(p);
+    let mut lap_at = std::time::Instant::now();
+    let mut lap = |what: &str| {
+        if config.time_detail {
+            crate::tell(&format!(
+                "turbonop-link:   patch, {what}: {:.1} ms",
+                lap_at.elapsed().as_secs_f64() * 1e3
+            ));
+        }
+        lap_at = std::time::Instant::now();
+    };
     let mut last = load(&out.with_extension("ilk")).ok_or("no state")?;
+    lap("state read");
     if last.command != config.command {
         return Err("the command line changed".to_owned());
     }
@@ -552,7 +563,9 @@ pub fn relink(
             object,
         });
     }
+    lap("inputs checked");
     let patcher = Patcher::new(&last, &syms);
+    lap("patcher");
     // Each changed section fits its room; its targets were in the image;
     // its base relocations are where they were.
     let reloc_section = last.sections.iter().find(|s| s.name == b".reloc");
@@ -629,6 +642,7 @@ pub fn relink(
             writes.push((at, buf));
         }
     }
+    lap("sections patched");
     // The precompiled headers' objects the changed ones need.
     let mut pch: Vec<Read> = Vec::new();
     for r in &changed {
@@ -693,6 +707,7 @@ pub fn relink(
         stamp_now,
         config.time_detail,
     )?;
+    lap("PDB made");
     let crate::pdb::PdbOut::Updated(u) = &built.written else {
         return Err("the PDB isn't an update".to_owned());
     };
@@ -720,6 +735,7 @@ pub fn relink(
     patch_headers(&mut image, stamp_now, &u.guid, u.age)?;
     image.flush().map_err(|e| e.to_string())?;
     drop(image);
+    lap("image and PDB written");
     let key = crate::incremental::PdbKey {
         guid: u.guid,
         age: u.age,
@@ -746,6 +762,7 @@ pub fn relink(
     if let Err(e) = saved {
         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
     }
+    lap("side files written");
     // The state: the changed objects' contents, stamps, types and places.
     drop(syms);
     for file in files.iter().take(n_changed) {
@@ -798,6 +815,7 @@ pub fn relink(
     }
     last.image = stamp_of(out);
     save(&out.with_extension("ilk"), &last).map_err(|e| e.to_string())?;
+    lap("state written");
     Ok(Patched {
         changed: n_changed,
         warnings: built.warnings,

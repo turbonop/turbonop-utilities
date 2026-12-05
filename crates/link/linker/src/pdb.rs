@@ -2044,6 +2044,60 @@ pub fn build(
     })
 }
 
+/// The last PDB's (`last`'s) publics, those named in `moved` at their new
+/// addresses (RVAs; their sections by `headers`, the image's section
+/// headers).
+fn publics_moved(
+    last: &turbonop_pdb::Pdb<'_>,
+    headers: &[u8],
+    moved: &turbonop_hash::Map<Vec<u8>, u32>,
+) -> Result<Vec<Public>, String> {
+    use turbonop_codeview::symbols::Symbol;
+    let publics = last.publics().map_err(|e| e.to_string())?;
+    let records = last.symbol_records();
+    let sections: Vec<(u32, u32)> = headers
+        .as_chunks::<40>()
+        .0
+        .iter()
+        .map(|h| {
+            (
+                u32::from_le_bytes(h[12..16].try_into().expect("4")),
+                u32::from_le_bytes(h[8..12].try_into().expect("4")),
+            )
+        })
+        .collect();
+    let mut out = Vec::with_capacity(publics.address_map().len());
+    for off in publics.address_map() {
+        let parsed = turbonop_pdb::gsi::symbol_at(records, off.get()).and_then(|r| r.parse().ok());
+        let Some(Symbol::Public {
+            flags,
+            offset,
+            segment,
+            name,
+        }) = parsed
+        else {
+            return Err("a public of the last PDB not read".to_owned());
+        };
+        let (segment, offset) = match moved.get(name) {
+            Some(&rva) => {
+                let i = sections
+                    .iter()
+                    .position(|&(at, size)| rva >= at && rva < at + size.max(1))
+                    .ok_or("a moved public outside every section")?;
+                (crate::n16(i + 1), rva - sections[i].0)
+            }
+            None => (segment, offset),
+        };
+        out.push(Public {
+            name: name.to_vec(),
+            flags,
+            segment,
+            offset,
+        });
+    }
+    Ok(out)
+}
+
 /// A module's globals for the GSI: its key, its number, and where its
 /// globals are: `None`, where they are in the last PDB; else the buffer of
 /// the link's globals that holds them, if any.
@@ -2352,7 +2406,7 @@ pub fn build_patch(
         turbonop_hash::Map::default();
     // (Each changed section's size now, by its address; and those whose size
     // changed: where, the size before and now.)
-    let mut sizes: turbonop_hash::Map<u32, u32> = turbonop_hash::Map::default();
+    let mut sizes: turbonop_hash::Map<u32, (u32, u32)> = turbonop_hash::Map::default();
     let mut resized: Vec<(u32, u32, u32)> = Vec::new();
     for (f, file) in files.iter().enumerate().take(changed) {
         let FileKind::Object { object, .. } = &file.kind else {
@@ -2364,10 +2418,13 @@ pub fn build_patch(
             .ok_or_else(|| format!("{}: not a module of the last PDB", file.name))?;
         let m = crate::n16(i);
         let places = patcher.places(&file.name, object);
+        let ids = crate::incremental::section_identities(&file.name, object);
         for (s, sec) in object.sections.iter().enumerate() {
             if let Some(p) = places[s] {
-                sizes.insert(p.rva, sec.size);
-                if p.size != sec.size {
+                // (By where it was: a moved one's contribution moves.)
+                let was = patcher.last.places.get(&ids[s]).copied().unwrap_or(p);
+                sizes.insert(was.rva, (p.rva, sec.size));
+                if was.rva == p.rva && p.size != sec.size {
                     resized.push((p.rva, p.size, sec.size));
                 }
             }
@@ -2429,22 +2486,40 @@ pub fn build_patch(
             .get(usize::from(section).wrapping_sub(1))
             .map_or(0, |s| s.rva)
     };
-    let contribs: Vec<Contrib> = dbi
+    // (A section and offset by RVA, the grown sections' tails theirs.)
+    let section_of = |rva: u32| -> Option<(u16, u32)> {
+        patcher
+            .last
+            .sections
+            .iter()
+            .enumerate()
+            .find(|(_, x)| {
+                let size = patcher
+                    .grown
+                    .iter()
+                    .find(|g| g.0 == x.rva)
+                    .map_or(x.virtual_size, |g| g.1);
+                rva >= x.rva && rva < x.rva + size.max(1)
+            })
+            .map(|(i, x)| (crate::n16(i + 1), rva - x.rva))
+    };
+    let mut contribs: Vec<Contrib> = dbi
         .section_contribs()
         .map_err(|e| e.to_string())?
         .iter()
         .map(|c| {
-            let section = c.section.get();
-            let offset = u32::try_from(c.offset.get()).unwrap_or(0);
+            let mut section = c.section.get();
+            let mut offset = u32::try_from(c.offset.get()).unwrap_or(0);
             let size = u32::try_from(c.size.get()).unwrap_or(0);
             let module = c.module_index.get();
-            let now = if fresh.contains_key(&usize::from(module)) {
-                sizes
-                    .get(&(section_rva(section) + offset))
-                    .copied()
-                    .unwrap_or(size)
-            } else {
-                size
+            let now = match sizes.get(&(section_rva(section) + offset)) {
+                Some(&(rva, now)) if fresh.contains_key(&usize::from(module)) => {
+                    if let Some((s, o)) = section_of(rva) {
+                        (section, offset) = (s, o);
+                    }
+                    now
+                }
+                _ => size,
             };
             Contrib {
                 section,
@@ -2457,6 +2532,10 @@ pub fn build_patch(
             }
         })
         .collect();
+    // (By section and offset again: moved ones, with them.)
+    if !patcher.moved.is_empty() {
+        contribs.sort_by_key(|c| (c.section, c.offset));
+    }
     // The modules: the last PDB's (their streams kept), the changed ones
     // afresh.
     let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = Vec::new();
@@ -2593,12 +2672,19 @@ pub fn build_patch(
         }
     }
     lap("contributions and modules");
-    // The section headers, as they were; the EC names too.
-    let headers = dbi
+    // The section headers, as they were (but the virtual sizes of those
+    // that grew into their tails); the EC names too.
+    let mut headers = dbi
         .debug_stream(turbonop_pdb_write::dbi::debug_stream::SECTION_HEADERS)
         .and_then(|s| msf.stream(s).ok())
         .map(|d| d.to_vec())
         .unwrap_or_default();
+    for h in headers.as_chunks_mut::<40>().0 {
+        let rva = u32::from_le_bytes(h[12..16].try_into().expect("4"));
+        if let Some(&(_, size)) = patcher.grown.iter().find(|g| g.0 == rva) {
+            h[8..12].copy_from_slice(&size.to_le_bytes());
+        }
+    }
     let sections: Vec<(u32, u32)> = headers
         .as_chunks::<40>()
         .0
@@ -2666,7 +2752,14 @@ pub fn build_patch(
         .filter_map(|k| st.modules.get(k))
         .flat_map(|m| m.shared.iter().copied())
         .collect();
-    let (gsi_update, gsi_state) = update_gsi(st, None, &globals, &gsi_modules, &old)?;
+    // (The publics kept, but the moved symbols': all made again, those at
+    // their new addresses.)
+    let moved_publics = if patcher.moved_symbols.is_empty() {
+        None
+    } else {
+        Some(publics_moved(&last, &headers, &patcher.moved_symbols)?)
+    };
+    let (gsi_update, gsi_state) = update_gsi(st, moved_publics, &globals, &gsi_modules, &old)?;
     shared.extend(
         touched
             .iter()

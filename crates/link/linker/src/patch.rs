@@ -288,13 +288,19 @@ pub fn replace_pdata(
             .iter()
             .any(|&(at, size)| b >= at && b < at + size.max(1))
     };
-    let mut now: Vec<[u8; 12]> = table[..n]
-        .iter()
-        .filter(|t| !mine(begin(*t)))
-        .copied()
-        .collect();
-    now.extend(entries.iter().filter(|e| begin(*e) != 0).copied());
-    now.sort_unstable_by_key(|e| begin(e));
+    // (The others' entries are in order already: the changed objects'
+    // sorted and merged in, not the whole table sorted again.)
+    let mut theirs: Vec<[u8; 12]> = entries.iter().filter(|e| begin(*e) != 0).copied().collect();
+    theirs.sort_unstable_by_key(|e| begin(e));
+    let mut now: Vec<[u8; 12]> = Vec::with_capacity(n + theirs.len());
+    let mut next = theirs.iter().peekable();
+    for t in table[..n].iter().filter(|t| !mine(begin(*t))) {
+        while let Some(e) = next.next_if(|e| begin(*e) < begin(t)) {
+            now.push(*e);
+        }
+        now.push(*t);
+    }
+    now.extend(next.copied());
     if now.windows(2).any(|w| begin(&w[0]) == begin(&w[1])) {
         return Err("two .pdata entries for one function".to_owned());
     }

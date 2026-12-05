@@ -26,7 +26,7 @@ const USAGE: &str = "usage:
   turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe|turbonop-link]
   turbonop-equivalence fuzz [--seed N] [--sequences N] [--steps N] [--units N] [--work DIR]
       [--linker PATH] [--incremental-linker PATH] [--omissions none|link.exe|turbonop-link] [--jobs N]
-      [--shrink yes|no] [--replay plan.txt]";
+      [--incremental-options \"...\"] [--compile-options \"...\"] [--shrink yes|no] [--replay plan.txt]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -108,6 +108,10 @@ fn run(args: &[String]) -> Result<bool, String> {
                 incremental_linker,
                 incremental_options: values
                     .get("incremental-options")
+                    .map(|v| v.split_whitespace().map(str::to_owned).collect())
+                    .unwrap_or_default(),
+                compile_options: values
+                    .get("compile-options")
                     .map(|v| v.split_whitespace().map(str::to_owned).collect())
                     .unwrap_or_default(),
                 jobs: count("jobs", (threads / 2).max(1))?,

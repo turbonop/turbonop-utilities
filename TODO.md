@@ -13,9 +13,15 @@ leave this list when they ship.
   - the patch relink (`/TURBONOP:patch`): clang's one-object edit 0.57 s
     (link.exe's `/INCREMENTAL` relink of it 4.7-5.1 s). Next: a type
     server's records' indices in the last PDB kept beside its hashes (the
-    known-table lookups, 50 ms); per-symbol reference counts so that a
-    shape change that only adds a call patches (403 of 672 fuzzed steps
-    decline on shape); the patch the default once proven; a thread pool
+    known-table lookups, 50 ms: done, 0.525 s); reference changes patched
+    when /OPT:REF is off and no library member's name is referred to anew
+    or no longer (`<out>.refs`; members are pulled in in first-reference
+    order); fuzz with `--compile-options /Gy` too (most debug builds have
+    it): 244 of 672 steps patch with /Gy, 179 without. Next: a function that
+    outgrows its room or moves within its section, moved and its stub
+    rewritten (as link.exe does; the largest group left); `/OPT:REF` in the
+    incremental layout (options for the user); the patch the default once
+    proven; a thread pool
     for turbonop-par (338 threads a patch, 27 ms; needs unsafe or rayon,
     the user to decide);
   - the tester on clang's pair: the PDB half is too slow on its 1.3 and

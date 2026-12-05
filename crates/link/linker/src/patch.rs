@@ -548,6 +548,51 @@ pub fn relink(
             .ok()
             .map(|i| last.kept[i].1.clone())
     };
+    // An object laid out as it was that refers to other names: patched if
+    // every name it refers to is in the last image (resolved as it is), and
+    // no name a library's member defines is referred to anew or no longer
+    // (a full link would pull in its members, imports too, in another
+    // order); not if
+    // unreferenced sections are left out (references then decide what's
+    // kept). Each one's references, for the side file.
+    let mut referred: Option<Option<crate::incremental::References>> = None;
+    let mut refers_anew = |object: &crate::object::Object, key, p: &str| -> Result<(), String> {
+        let shape_changed = || format!("{p}: its shape changed");
+        if config.gc_sections() {
+            return Err(shape_changed());
+        }
+        let refs = referred
+            .get_or_insert_with(|| {
+                crate::incremental::load_references(&out.with_extension("refs"), last.link)
+            })
+            .as_mut()
+            .ok_or_else(shape_changed)?;
+        let i = refs.index_of(key).ok_or_else(shape_changed)?;
+        if refs.objects[i].layout != crate::incremental::layout_shape(object) {
+            return Err(format!("{p}: its layout changed"));
+        }
+        let names = crate::incremental::references(object);
+        for sym in &object.symbols {
+            if !matches!(sym.kind, crate::object::SymbolKind::Undefined) {
+                continue;
+            }
+            let id = stable_id(&[sym.name]);
+            if refs.objects[i].names.binary_search(&id).is_err()
+                && syms
+                    .place(sym.name)
+                    .is_none_or(|x| x.target == Target::None)
+            {
+                return Err(format!("{p}: a reference to what the last image hadn't"));
+            }
+        }
+        if !refs.may_refer_to(i, &names) {
+            return Err(format!(
+                "{p}: it refers anew, or no longer, to a library member's name"
+            ));
+        }
+        refs.objects[i].names = names;
+        Ok(())
+    };
     let mut changed: Vec<Read> = Vec::new();
     let mut restamped: Vec<(String, Option<crate::incremental::Stamp>)> = Vec::new();
     for (p, st) in &last.inputs {
@@ -574,7 +619,7 @@ pub fn relink(
             .ok()
             .map(|i| last.shapes[i].1);
         if form != Some(shape(&object)) {
-            return Err(format!("{p}: its shape changed"));
+            refers_anew(&object, key, p)?;
         }
         changed.push(Read {
             path: p.clone(),
@@ -851,10 +896,18 @@ pub fn relink(
         let now = stamp(&path_of(&file.name), started);
         // (In place: a stamp not to be trusted, all zeros, which no file's
         // is; an object with none gets none, and is hashed next time.)
+        let form = shape(object);
         if let Ok(i) = last.stamps.binary_search_by_key(&key, |x| x.0) {
             last.stamps[i].1 = now.unwrap_or_default();
             last.stamps[i].2 = sections;
+            last.stamps[i].3 = form;
             records.stamps.push(i);
+        }
+        if let Ok(i) = last.shapes.binary_search_by_key(&key, |x| x.0)
+            && last.shapes[i].1 != form
+        {
+            last.shapes[i].1 = form;
+            records.shapes.push(i);
         }
         restamped.push((file.name.clone(), now));
         let ids = section_identities(&file.name, object);
@@ -881,6 +934,11 @@ pub fn relink(
             last.inputs[i].1 = st;
             records.inputs.push(i);
         }
+    }
+    // (The changed references, before the state that relies on them.)
+    if let Some(Some(r)) = &referred {
+        crate::incremental::save_references(&out.with_extension("refs"), r)
+            .map_err(|e| e.to_string())?;
     }
     last.image = stamp_of(out);
     crate::incremental::update_records(&out.with_extension("ilk"), &last, &offsets, &records)

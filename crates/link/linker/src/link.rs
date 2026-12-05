@@ -380,9 +380,12 @@ pub fn link(mut config: Config) -> Outcome {
                                     )
                                 });
                             let (relocator, stubs) = image.relocator();
+                            // (And what each object refers to, for a patch
+                            // whose references change.)
+                            let refs = crate::incremental::References::of(&resolved, link_id);
                             (
                                 crate::incremental::encode(&state),
-                                (places, relocator.base, relocator.tls, stubs),
+                                (places, relocator.base, relocator.tls, stubs, refs),
                             )
                         })
                     },
@@ -816,7 +819,7 @@ pub fn link(mut config: Config) -> Outcome {
     // The incremental layout's state, for the next link: last, so that it
     // never describes an image not written.
     let mut syms_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
-    if let Some((mut state, (places, base, tls, stubs))) = ilk {
+    if let Some((mut state, (places, base, tls, stubs, refs))) = ilk {
         let ilk_path = path.with_extension("ilk");
         // (The image's stamp, as written: a patch patches only that image.)
         crate::incremental::set_image_stamp(&mut state, crate::incremental::stamp_of(&path));
@@ -825,9 +828,12 @@ pub fn link(mut config: Config) -> Outcome {
         }
         // (The symbol table, written meanwhile: waited for at the end.)
         let syms = path.with_extension("syms");
+        let refs_path = path.with_extension("refs");
         syms_saving = Some(std::thread::spawn(move || {
             crate::incremental::save_syms(&syms, link_id, base, tls, stubs, &places)
-                .map_err(|e| format!("turbonop-link: {}: {e}", syms.display()))
+                .map_err(|e| format!("turbonop-link: {}: {e}", syms.display()))?;
+            crate::incremental::save_references(&refs_path, &refs)
+                .map_err(|e| format!("turbonop-link: {}: {e}", refs_path.display()))
         }));
         lap("incremental state", &mut out);
     }

@@ -167,6 +167,33 @@ pub struct State {
 /// Two objects of one shape (and sizes that fit) resolve, mark and lay out
 /// alike, and nothing else in the image refers to them differently.
 pub fn shape(object: &crate::object::Object) -> Id {
+    shape_of(object, true)
+}
+
+/// An object's [`shape`] but for what it refers to: its undefined external
+/// symbols, and its relocations' targets ([`references`]). Two objects of
+/// one layout shape lay out alike; where they refer differently, a patch
+/// checks the references themselves (see `<out>.refs`).
+pub fn layout_shape(object: &crate::object::Object) -> Id {
+    shape_of(object, false)
+}
+
+/// The names an object refers to without defining them (its undefined
+/// external symbols'), each one's [`stable_id`], sorted, once each.
+pub fn references(object: &crate::object::Object) -> Vec<Id> {
+    let mut out: Vec<Id> = object
+        .symbols
+        .iter()
+        .filter(|s| matches!(s.kind, crate::object::SymbolKind::Undefined))
+        .map(|s| stable_id(&[s.name]))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// [`shape`], or (without `references`) [`layout_shape`].
+fn shape_of(object: &crate::object::Object, references: bool) -> Id {
     use crate::object::{Selection, SymbolKind};
     let mut out: Vec<u8> = Vec::new();
     let mut put = |b: &[u8]| {
@@ -208,6 +235,9 @@ pub fn shape(object: &crate::object::Object) -> Id {
         }
     };
     for sym in object.symbols.iter().filter(|s| s.is_external()) {
+        if !references && matches!(sym.kind, SymbolKind::Undefined) {
+            continue;
+        }
         put(sym.name);
         put(&sym.ty.to_le_bytes());
         match sym.kind {
@@ -222,7 +252,7 @@ pub fn shape(object: &crate::object::Object) -> Id {
             k => put(format!("{k:?}").as_bytes()),
         }
     }
-    for sec in &object.sections {
+    for sec in object.sections.iter().filter(|_| references) {
         let mut targets: Vec<Vec<u8>> = sec
             .relocations
             .iter()
@@ -1847,6 +1877,175 @@ pub fn save_syms(
     std::fs::write(path, out)
 }
 
+/// The references side file's first bytes (`<out>.refs`).
+const REFS_MAGIC: &[u8; 8] = b"TNREF001";
+
+/// What each object of a link refers to, and which names a library's
+/// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
+/// object whose references changed, to tell whether a full link would
+/// still pull in the same library members. Written whole by a full link;
+/// its changed objects' entries by a patch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct References {
+    /// The link's id ([`State::link`]).
+    pub link: Id,
+    /// The names a library's member (an import's too) defines, each one's
+    /// [`stable_id`], sorted.
+    pub members: Vec<Id>,
+    /// Each object's (by key, sorted): its [`layout_shape`] and its
+    /// [`references`].
+    pub objects: Vec<ObjectReferences>,
+}
+
+/// One object's entry in [`References`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ObjectReferences {
+    pub key: Id,
+    pub layout: Id,
+    pub names: Vec<Id>,
+}
+
+impl References {
+    /// The link `r`'s (its id `link`).
+    pub fn of(r: &Resolved, link: Id) -> References {
+        use crate::resolve::Def;
+        let mut objects: Vec<ObjectReferences> = turbonop_par::map(&r.files, 4, |file| {
+            let FileKind::Object { object, .. } = &file.kind else {
+                return None;
+            };
+            Some(ObjectReferences {
+                key: object_key(file),
+                layout: layout_shape(object),
+                names: references(object),
+            })
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        objects.sort_unstable_by_key(|o| o.key);
+        // (A global's file, through its aliases: a few at most.)
+        let file_of = |mut g: u32| -> Option<u32> {
+            for _ in 0..16 {
+                match r.globals.get(g as usize)?.def {
+                    Def::Section { file, .. }
+                    | Def::Common { file, .. }
+                    | Def::ImportAddress(file)
+                    | Def::ImportThunk(file) => return Some(file),
+                    Def::Alias(to) => g = to,
+                    _ => return None,
+                }
+            }
+            None
+        };
+        let mut members: Vec<Id> = turbonop_par::map_range(r.globals.len(), 4096, |g| {
+            let f = file_of(crate::n32(g))?;
+            r.files
+                .get(f as usize)?
+                .library
+                .map(|_| stable_id(&[r.globals[g].name]))
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        members.sort_unstable();
+        members.dedup();
+        References {
+            link,
+            members,
+            objects,
+        }
+    }
+
+    /// The entry of the object whose key is `key`, if it has one.
+    pub fn index_of(&self, key: Id) -> Option<usize> {
+        self.objects.binary_search_by_key(&key, |o| o.key).ok()
+    }
+
+    /// Whether a full link would still pull in the same members if object
+    /// `i` referred to `names` instead: each name it no longer refers to
+    /// is referred to by another object, or no library's member defines
+    /// it. (Names it newly refers to are the caller's to find in the
+    /// image.)
+    pub fn may_refer_to(&self, i: usize, names: &[Id]) -> bool {
+        let was = &self.objects[i].names;
+        let gone: Vec<Id> = was
+            .iter()
+            .filter(|n| names.binary_search(n).is_err())
+            .copied()
+            .collect();
+        gone.iter().all(|n| {
+            self.members.binary_search(n).is_err()
+                || self
+                    .objects
+                    .iter()
+                    .enumerate()
+                    .any(|(j, o)| j != i && o.names.binary_search(n).is_ok())
+        })
+    }
+}
+
+/// Writes `refs` to `path` (by way of a file beside it, renamed: never
+/// half written).
+pub fn save_references(path: &Path, refs: &References) -> std::io::Result<()> {
+    let mut out = REFS_MAGIC.to_vec();
+    out.extend_from_slice(&refs.link.to_le_bytes());
+    out.extend_from_slice(&crate::n32(refs.members.len()).to_le_bytes());
+    for m in &refs.members {
+        out.extend_from_slice(&m.to_le_bytes());
+    }
+    out.extend_from_slice(&crate::n32(refs.objects.len()).to_le_bytes());
+    for o in &refs.objects {
+        out.extend_from_slice(&o.key.to_le_bytes());
+        out.extend_from_slice(&o.layout.to_le_bytes());
+        out.extend_from_slice(&crate::n32(o.names.len()).to_le_bytes());
+        for n in &o.names {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+    }
+    let new = path.with_extension("refs-new");
+    std::fs::write(&new, out)?;
+    std::fs::rename(&new, path)
+}
+
+/// The references at `path` of the link `link`; `None` if they're
+/// another's (or none, or damaged).
+pub fn load_references(path: &Path, link: Id) -> Option<References> {
+    let map = turbonop_mmap::Mmap::open(path).ok()?;
+    let mut r = Reader {
+        data: map.strip_prefix(REFS_MAGIC)?,
+    };
+    let mut refs = References {
+        link: r.u128()?,
+        ..References::default()
+    };
+    if refs.link != link {
+        return None;
+    }
+    let ids = |r: &mut Reader<'_>, n: usize| -> Option<Vec<Id>> {
+        let (b, rest) = r.data.split_at_checked(16 * n)?;
+        r.data = rest;
+        Some(
+            b.as_chunks::<16>()
+                .0
+                .iter()
+                .map(|c| u128::from_le_bytes(*c))
+                .collect(),
+        )
+    };
+    let n = r.u32()? as usize;
+    refs.members = ids(&mut r, n)?;
+    for _ in 0..r.u32()? {
+        let (key, layout) = (r.u128()?, r.u128()?);
+        let n = r.u32()? as usize;
+        let names = ids(&mut r, n)?;
+        refs.objects.push(ObjectReferences { key, layout, names });
+    }
+    let sorted = refs.members.is_sorted()
+        && refs.objects.is_sorted_by_key(|o| o.key)
+        && refs.objects.iter().all(|o| o.names.is_sorted());
+    (sorted && r.data.is_empty()).then_some(refs)
+}
+
 impl SymbolTable {
     /// The table at `path` of the link `link`; `None` if it is another's
     /// (or none, or damaged).
@@ -2395,6 +2594,7 @@ pub struct Offsets {
     types: usize,
     objects: usize,
     stamps: usize,
+    shapes: usize,
     inputs: Vec<usize>,
 }
 
@@ -2486,7 +2686,9 @@ fn load_state(path: &Path, stubs: bool) -> Option<(State, Offsets)> {
         let stamp = [r.u64()?, r.u64()?, r.u64()?, r.u64()?];
         s.stamps.push((name, stamp, r.u128()?, r.u128()?));
     }
-    for _ in 0..r.u32()? {
+    let n = r.u32()?;
+    o.shapes = at(&r);
+    for _ in 0..n {
         s.shapes.push((r.u128()?, r.u128()?));
     }
     s.command = r.u128()?;
@@ -2531,6 +2733,7 @@ pub struct ChangedRecords {
     pub types: Vec<usize>,
     pub objects: Vec<usize>,
     pub stamps: Vec<usize>,
+    pub shapes: Vec<usize>,
     pub inputs: Vec<usize>,
 }
 
@@ -2550,6 +2753,7 @@ pub fn update_records(
         types,
         objects,
         stamps,
+        shapes,
         inputs,
     } = changed;
     use std::io::{Seek, SeekFrom, Write};
@@ -2570,6 +2774,7 @@ pub fn update_records(
     for (list, base, idx) in [
         (&s.types, o.types, types.as_slice()),
         (&s.objects, o.objects, objects.as_slice()),
+        (&s.shapes, o.shapes, shapes.as_slice()),
     ] {
         for &i in idx {
             let (k, v) = list[i];
@@ -2981,6 +3186,7 @@ mod tests {
         s.types = vec![(1, 2), (3, 4)];
         s.objects = vec![(1, 5), (3, 6)];
         s.stamps = vec![(1, [1, 2, 3, 4], 7, 8), (3, [5, 6, 7, 8], 9, 10)];
+        s.shapes = vec![(1, 11), (3, 12)];
         s.inputs = vec![
             ("a.obj".to_owned(), None),
             ("bb.obj".to_owned(), Some([1, 1, 1, 1])),
@@ -3024,11 +3230,13 @@ mod tests {
         t.stamps[1] = (3, [0; 4], 90, 10);
         t.inputs[1].1 = Some([2, 2, 2, 2]);
         t.image = Some([9, 9, 9, 9]);
+        t.shapes[1].1 = 70;
         let changed = ChangedRecords {
             places: vec![t.places.index_of(15).unwrap()],
             types: vec![1],
             objects: vec![0],
             stamps: vec![1],
+            shapes: vec![1],
             inputs: vec![1],
         };
         update_records(&p, &t, &o, &changed).unwrap();
@@ -3121,6 +3329,42 @@ mod tests {
         data.pop();
         std::fs::write(&path, data).unwrap();
         assert_eq!(load_server_hashes(&path), TypeServers::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The references side file reads back as written (another link's is
+    /// none); an object may stop referring to a name another object refers
+    /// to, or that no library's member defines, but not to the last
+    /// reference to a member's.
+    #[test]
+    fn references_say_which_members_a_full_link_keeps() {
+        let dir = side_dir("refs");
+        let path = dir.join("p.refs");
+        let object = |key, names: Vec<Id>| ObjectReferences {
+            key,
+            layout: key * 10,
+            names,
+        };
+        // Names 1 and 2 are members'; 3 an object's.
+        let refs = References {
+            link: 77,
+            members: vec![1, 2],
+            objects: vec![object(5, vec![1, 2, 3]), object(6, vec![2])],
+        };
+        save_references(&path, &refs).unwrap();
+        assert_eq!(load_references(&path, 77), Some(refs.clone()));
+        assert_eq!(load_references(&path, 78), None);
+        // (Dropping 3: an object's, kept anyway; 2: object 6 refers to it
+        // too; 1: the last reference to a member's.)
+        assert!(refs.may_refer_to(0, &[1, 2]));
+        assert!(refs.may_refer_to(0, &[1]));
+        assert!(!refs.may_refer_to(0, &[2, 3]));
+        assert!(refs.may_refer_to(0, &[1, 2, 3, 4]));
+        assert!(refs.may_refer_to(1, &[]));
+        let mut data = std::fs::read(&path).unwrap();
+        data.pop();
+        std::fs::write(&path, data).unwrap();
+        assert_eq!(load_references(&path, 77), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

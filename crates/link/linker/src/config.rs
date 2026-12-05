@@ -331,6 +331,10 @@ pub struct Turbonop {
     /// before any `$`) that get room after each contribution (an option to
     /// measure; by default .text, .data, .rdata and .bss).
     pub slack_in: Option<Vec<String>>,
+    /// `tail=N`: with `incremental`, the room at the end of each section of
+    /// plain code and data (and `.pdata`), in percent of its size: where a
+    /// patch puts what grew or is new (10 by default).
+    pub tail: Option<u32>,
     /// `check-patch`: with `incremental`, a relink a patch relink could do
     /// checks the patch (the last image patched from the state alone)
     /// against what it writes, and says how they compare (for the fuzzer).
@@ -383,6 +387,9 @@ impl Turbonop {
                 // (Separated by commas, or by `+`: a batch file's arguments
                 // split at commas.)
                 self.slack_in = Some(v.split([',', '+']).map(|g| g.trim().to_owned()).collect());
+            }
+            ("tail", Some(v)) => {
+                self.tail = Some(v.parse().map_err(|_| "tail needs a percentage")?);
             }
             ("slack", Some(v)) => {
                 self.slack = Some(v.parse().map_err(|_| "slack needs a percentage")?);

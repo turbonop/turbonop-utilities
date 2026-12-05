@@ -10,6 +10,22 @@ leave this list when they ship.
   The equivalence tester (`turbonop-binary-diff`'s equivalence mode) and
   the fuzzer (`apps/turbonop-equivalence`) work, proven on link.exe's own
   incremental links. Next:
+  - the patch relink, coverage (2026-12-05, PRs #203-#212): of 672 fuzzed
+    steps, 410 patch with /Gy and 381 without (175 and 167 before), all
+    equivalent. Left, and what was learned:
+    - `.rdata`/`.data` "layout changed" (about 36 steps): a data section
+      whose alignment grew with its size (8 to 16 bytes, a string table
+      grown by an added global). Taking alignment out of the section's form
+      (and moving it when its place lacks the alignment) gave 16
+      inequivalent steps under the fuzzer, at REL32 references to the
+      moved strings from the same object; not understood yet (replay:
+      seed 4, units 6, `add-global 13367495140280064269`, /Gy);
+    - re-relocating the objects that refer to a datum that moved (built on
+      branch incremental-dependents, dropped): never needed by the fuzzer's
+      edits; worth it once data moves are;
+    - `.tls$` added or changed: the TLS template is one table; and an
+      object becoming a library member name's first referrer (the
+      members' order would change).
   - the patch relink (`/TURBONOP:patch`): clang's one-object edit 0.57 s
     (link.exe's `/INCREMENTAL` relink of it 4.7-5.1 s). Next: a type
     server's records' indices in the last PDB kept beside its hashes (the

@@ -399,3 +399,23 @@ fn a_merge_keeping_all_is_one_rooted_in_every_record() {
     }
     assert_eq!(all.hashes, rooted.hashes);
 }
+
+/// An object whose precompiled header's records' hashes are kept
+/// (`Prehashed::with_prefix`) merges as the object hashed whole.
+#[test]
+fn an_object_with_its_headers_hashes_kept_merges_as_one_hashed_whole() {
+    let pch = [ptr(0x70), arglist(&[0x1000]), procedure(0x74, 0x1001)];
+    let own = [ptr(0x1002), func_id(0x1002, "f")];
+    let records: Vec<&[u8]> = pch.iter().chain(&own).map(Vec::as_slice).collect();
+    let header: Vec<&[u8]> = pch.iter().map(Vec::as_slice).collect();
+    let prefix = hash_records(&header).unwrap();
+    let whole = merge(&[Source::Object(records.clone())], keep_all);
+    let kept = prepare_inputs(vec![SourceOrPrehashed::Prehashed(std::sync::Arc::new(
+        Prehashed::with_prefix(records, &prefix),
+    ))])
+    .finish(keep_all);
+    assert_eq!(records_of(&kept.types), records_of(&whole.types));
+    assert_eq!(records_of(&kept.ids), records_of(&whole.ids));
+    assert_eq!(kept.maps[0].types, whole.maps[0].types);
+    assert_eq!(kept.hashes, whole.hashes);
+}

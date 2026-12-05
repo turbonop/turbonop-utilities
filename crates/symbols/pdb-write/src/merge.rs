@@ -292,19 +292,7 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
     match source {
         Source::Object(records) => {
             let mut out = HashedTable::with_capacity(records.len());
-            for r in records {
-                let kind = if r.len() >= 4 {
-                    u16::from_le_bytes([r[2], r[3]])
-                } else {
-                    0
-                };
-                if is_dropped_kind(kind) {
-                    out.push(0, DROPPED);
-                    continue;
-                }
-                let hash = record_hash(r, &mut refs, |ti, _| out.hash_of(ti))?;
-                out.push(hash, if is_id_kind(kind) { ID } else { 0 });
-            }
+            hash_object(records, &mut out, &mut refs)?;
             Ok((out, HashedTable::default()))
         }
         Source::Known { .. } => Err("a known PDB's records come with their hashes".to_owned()),
@@ -329,6 +317,38 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
             Ok((t, d))
         }
     }
+}
+
+/// An object's `records` hashed in order onto `out` (which may hold the
+/// hashes of records before them: a precompiled header's).
+fn hash_object(
+    records: &[&[u8]],
+    out: &mut HashedTable,
+    refs: &mut Vec<Ref>,
+) -> Result<(), String> {
+    for r in records {
+        let kind = if r.len() >= 4 {
+            u16::from_le_bytes([r[2], r[3]])
+        } else {
+            0
+        };
+        if is_dropped_kind(kind) {
+            out.push(0, DROPPED);
+            continue;
+        }
+        let hash = record_hash(r, refs, |ti, _| out.hash_of(ti))?;
+        out.push(hash, if is_id_kind(kind) { ID } else { 0 });
+    }
+    Ok(())
+}
+
+/// The hashes and flags (see [`Prehashed::with_prefix`]) of an object's
+/// `records`, hashed as [`merge`] hashes them: a precompiled header's, to
+/// be kept for its users.
+pub fn hash_records(records: &[&[u8]]) -> Result<Vec<(u128, u8)>, String> {
+    let mut out = HashedTable::with_capacity(records.len());
+    hash_object(records, &mut out, &mut Vec::new())?;
+    Ok(out.hashes.into_iter().zip(out.flags).collect())
 }
 
 const SHARDS: usize = 256;
@@ -440,6 +460,30 @@ impl<'a> Prehashed<'a> {
         let (hashed, bins) = hash_and_bin(&source);
         Prehashed {
             source,
+            hashed,
+            bins,
+            table: None,
+        }
+    }
+
+    /// An object's `records` (as [`Source::Object`]'s) whose first ones'
+    /// hashes and flags are `prefix` ([`hash_records`]: a precompiled
+    /// header's, kept): only the rest hashed.
+    pub fn with_prefix(records: Vec<&'a [u8]>, prefix: &[(u128, u8)]) -> Prehashed<'a> {
+        let mut out = HashedTable::with_capacity(records.len());
+        for &(h, f) in prefix.iter().take(records.len()) {
+            out.push(h, f);
+        }
+        let start = out.len();
+        let hashed = hash_object(&records[start..], &mut out, &mut Vec::new())
+            .map(|()| (out, HashedTable::default()));
+        let mut hashed = hashed;
+        let bins = match &mut hashed {
+            Ok(h) => bin(h),
+            Err(_) => vec![Bin::default(); SHARDS],
+        };
+        Prehashed {
+            source: Source::Object(records),
             hashed,
             bins,
             table: None,

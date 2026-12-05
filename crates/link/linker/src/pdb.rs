@@ -684,6 +684,18 @@ pub fn types_of(
             }
         }
     }
+    // Each precompiled header's records hashed once, on every core: its
+    // users' sources take their hashes rather than hash them again.
+    let sigs: Vec<u32> = pch.keys().copied().collect();
+    let pch_hashes: turbonop_hash::Map<u32, Vec<(u128, u8)>> =
+        turbonop_par::map_balanced(&sigs, 1, |sig| merge::hash_records(&pch[sig]).ok())
+            .into_iter()
+            .zip(&sigs)
+            .filter_map(|(h, &sig)| h.map(|h| (sig, h)))
+            .collect();
+    // (The sources to hash on from their headers': each one's place among
+    // the sources, its header's signature, how many of its records.)
+    let mut with_prefix: Vec<(usize, u32, usize)> = Vec::new();
     // The type servers' names, as LF_TYPESERVER2 records give them.
     let server_name = |t: &[&'static [u8]]| -> Option<&'static [u8]> {
         let rec = *t.first().filter(|x| kind_of(x) == 0x1515)?;
@@ -772,6 +784,9 @@ pub fn types_of(
                         let mut recs: Vec<&'static [u8]> =
                             h.iter().take(count as usize).copied().collect();
                         recs.extend_from_slice(&t[1..]);
+                        if pch_hashes.contains_key(&sig) {
+                            with_prefix.push((sources.len(), sig, count as usize));
+                        }
                         sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
                         types.push(Types::Source(sources.len() - 1));
                     }
@@ -791,6 +806,23 @@ pub fn types_of(
                 types.push(Types::Source(sources.len() - 1));
             }
             _ => types.push(Types::None),
+        }
+    }
+    // (Hashed on from their headers', on every core.)
+    let prehashed: Vec<Option<merge::Prehashed<'static>>> =
+        turbonop_par::map_balanced(&with_prefix, 1, |&(i, sig, count)| {
+            let SourceOrPrehashed::Source(Source::Object(recs)) = &sources[i] else {
+                return None;
+            };
+            let prefix = pch_hashes.get(&sig)?;
+            Some(merge::Prehashed::with_prefix(
+                recs.clone(),
+                &prefix[..count.min(prefix.len())],
+            ))
+        });
+    for (&(i, _, _), p) in with_prefix.iter().zip(prehashed) {
+        if let Some(p) = p {
+            sources[i] = SourceOrPrehashed::Prehashed(std::sync::Arc::new(p));
         }
     }
     lap("type sources");

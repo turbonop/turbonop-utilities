@@ -1014,9 +1014,18 @@ pub fn relink(
                 .seek(SeekFrom::Start(u64::from(r.file_offset)))
                 .and_then(|_| image.read_exact(&mut b))
                 .map_err(|e| e.to_string())?;
-            reloc_sites(&b)
+            // (Sorted, to be searched by range: one changed object's
+            // hundreds of sections each looked a million sites through.)
+            let mut v = reloc_sites(&b);
+            v.sort_unstable();
+            v
         }
         None => Vec::new(),
+    };
+    let sites_in = |from: u32, to: u32| -> &[(u32, u16)] {
+        let lo = old_sites.partition_point(|&(a, _)| a < from);
+        let hi = old_sites.partition_point(|&(a, _)| a < to);
+        &old_sites[lo..hi.max(lo)]
     };
     // Grown past their room: moved to the tail of their section (what its
     // alignment leaves unused), where nothing outside the object reaches
@@ -1340,16 +1349,8 @@ pub fn relink(
             }
             sites.sort_unstable();
             let end = p.rva + p.size.max(sec.size);
-            let before: Vec<(u32, u16)> = old_sites
-                .iter()
-                .copied()
-                .filter(|&(a, _)| a >= p.rva && a < end)
-                .collect();
-            let had_sites = was.is_some_and(|w| {
-                old_sites
-                    .iter()
-                    .any(|&(a, _)| a >= w.rva && a < w.rva + w.size.max(1))
-            });
+            let before = sites_in(p.rva, end);
+            let had_sites = was.is_some_and(|w| !sites_in(w.rva, w.rva + w.size.max(1)).is_empty());
             if sites != before || (was.is_some() && (had_sites || !sites.is_empty())) {
                 return Err(format!("{}: its base relocations moved", r.path));
             }

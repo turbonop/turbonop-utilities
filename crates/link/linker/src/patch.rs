@@ -1423,6 +1423,7 @@ pub fn relink(
             .and_then(|_| image.write_all(bytes))
             .map_err(|e| e.to_string())?;
     }
+    lap("the image's sections written");
     if let Some(p) = last.sections.iter().find(|s| s.name == b".pdata") {
         // (As large as it grew, entries added.)
         let size = grown
@@ -1448,7 +1449,16 @@ pub fn relink(
             .and_then(|_| image.write_all(&b))
             .map_err(|e| e.to_string())?;
     }
+    lap(".pdata written");
     crate::output::write_updates(pdb_path, u.len, &u.writes).map_err(|e| e.to_string())?;
+    if config.time_detail {
+        let bytes: usize = u.writes.iter().map(|w| w.bytes.len()).sum();
+        crate::tell(&format!(
+            "turbonop-link:   patch, the PDB's writes: {} of {bytes} bytes",
+            u.writes.len()
+        ));
+    }
+    lap("the PDB written");
     // (The GSI's state written meanwhile, once the PDB is: of its key.)
     let gsi_saving = {
         let (g, changes, p, k, from) = (

@@ -889,10 +889,19 @@ pub fn relink(
         let places = patcher.places(&r.path, &r.object);
         for (s, sec) in r.object.sections.iter().enumerate() {
             let Some(p) = places[s] else { continue };
-            if sec.size <= p.size + p.room {
+            // (In its place still, if it fits and the place has its
+            // alignment: else moved.)
+            let aligned = p.rva % section_alignment(sec.characteristics) == 0;
+            if sec.size <= p.size + p.room && aligned {
                 continue;
             }
-            let grew = || format!("{}: a section grew past its room", r.path);
+            let grew = || {
+                if aligned {
+                    format!("{}: a section grew past its room", r.path)
+                } else {
+                    format!("{}: a section's alignment grew past its place", r.path)
+                }
+            };
             let reached_directly = r.object.symbols.iter().any(|sym| {
                 matches!(sym.kind, SymbolKind::Defined { section, .. } if section as usize == s)
                     && syms.place(sym.name).is_none_or(|x| x.stub.is_none())

@@ -2832,7 +2832,7 @@ pub fn load_server_hashes(side: &Side) -> TypeServers {
 }
 
 /// The GSI side file's first bytes (and its format's version).
-const GSI_MAGIC: &[u8; 8] = b"TNGSI002";
+const GSI_MAGIC: &[u8; 8] = b"TNGSI003";
 
 /// Where the last PDB's global and public records are in its symbol
 /// record stream, so that a relink updates its tables rather than making
@@ -2848,11 +2848,262 @@ pub struct GsiState {
     pub publics: Id,
     pub publics_bytes: u32,
     /// Each module's records, by its key (name, NUL, object name).
-    pub modules: Map<Vec<u8>, ModuleGsi>,
+    pub modules: GsiModules,
     /// The records kept once (see `turbonop_pdb_write::gsi::deduplicated`),
     /// by their bytes' hash: where, how long, and how many modules have one.
-    pub shared: Map<Id, SharedRecord>,
+    pub shared: GsiShared,
 }
+
+/// A GSI state's base as written in the `.ilk`, read where it is (clang's
+/// is tens of megabytes: decoding it was a patch's longest wait): each
+/// module's record's place (in its keys' order), and its records kept
+/// once (by hash, 28 bytes each).
+struct GsiBase {
+    view: crate::ilk::View,
+    modules: Vec<u32>,
+    shared_at: usize,
+    shared_n: usize,
+}
+
+impl std::fmt::Debug for GsiBase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GsiBase")
+            .field("modules", &self.modules.len())
+            .field("shared", &self.shared_n)
+            .finish()
+    }
+}
+
+impl GsiBase {
+    /// Module `i`'s key and number (its lists not read).
+    fn module_index(&self, i: usize) -> Option<(Vec<u8>, u16)> {
+        let mut r = Reader {
+            data: self.view.get(self.modules[i] as usize..)?,
+        };
+        let key = r.bytes()?.to_vec();
+        Some((key, u16::try_from(r.u32()?).ok()?))
+    }
+
+    fn module_at(&self, i: usize) -> Option<(Vec<u8>, ModuleGsi)> {
+        let mut r = Reader {
+            data: self.view.get(self.modules[i] as usize..)?,
+        };
+        read_module(&mut r)
+    }
+
+    fn module_key(&self, i: usize) -> Option<&[u8]> {
+        let mut r = Reader {
+            data: self.view.get(self.modules[i] as usize..)?,
+        };
+        r.bytes()
+    }
+
+    fn find_module(&self, key: &[u8]) -> Option<usize> {
+        let (mut lo, mut hi) = (0, self.modules.len());
+        while lo < hi {
+            let mid = usize::midpoint(lo, hi);
+            match self.module_key(mid)?.cmp(key) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(mid),
+            }
+        }
+        None
+    }
+
+    fn shared_at(&self, i: usize) -> Option<(Id, SharedRecord)> {
+        let at = self.shared_at + 28 * i;
+        read_shared(&mut Reader {
+            data: self.view.get(at..at + 28)?,
+        })
+    }
+
+    fn find_shared(&self, h: Id) -> Option<SharedRecord> {
+        let (mut lo, mut hi) = (0, self.shared_n);
+        while lo < hi {
+            let mid = usize::midpoint(lo, hi);
+            let (k, r) = self.shared_at(mid)?;
+            match k.cmp(&h) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(r),
+            }
+        }
+        None
+    }
+}
+
+/// The modules of a [`GsiState`]: its base's, read where they are, and
+/// those changed since (`None`: removed).
+#[derive(Clone, Debug, Default)]
+pub struct GsiModules {
+    base: Option<std::sync::Arc<GsiBase>>,
+    changed: Map<Vec<u8>, Option<ModuleGsi>>,
+}
+
+impl GsiModules {
+    pub fn get(&self, key: &[u8]) -> Option<ModuleGsi> {
+        if let Some(m) = self.changed.get(key) {
+            return m.clone();
+        }
+        let b = self.base.as_ref()?;
+        b.module_at(b.find_module(key)?).map(|x| x.1)
+    }
+
+    pub fn contains_key(&self, key: &[u8]) -> bool {
+        self.get(key).is_some()
+    }
+
+    /// Sets `key`'s records; the ones it had, if it had any.
+    pub fn insert(&mut self, key: Vec<u8>, m: ModuleGsi) -> Option<ModuleGsi> {
+        let old = self.get(&key);
+        self.changed.insert(key, Some(m));
+        old
+    }
+
+    pub fn remove(&mut self, key: &[u8]) -> Option<ModuleGsi> {
+        let old = self.get(key);
+        if old.is_some() {
+            self.changed.insert(key.to_vec(), None);
+        }
+        old
+    }
+
+    /// Every module's key.
+    pub fn keys(&self) -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = self
+            .base
+            .iter()
+            .flat_map(|b| (0..b.modules.len()).filter_map(|i| b.module_key(i)))
+            .filter(|k| !self.changed.contains_key(*k))
+            .map(<[u8]>::to_vec)
+            .collect();
+        out.extend(
+            self.changed
+                .iter()
+                .filter(|(_, m)| m.is_some())
+                .map(|(k, _)| k.clone()),
+        );
+        out
+    }
+
+    /// Every module's key and number.
+    pub fn indices(&self) -> Vec<(Vec<u8>, u16)> {
+        let mut out: Vec<(Vec<u8>, u16)> = self
+            .base
+            .iter()
+            .flat_map(|b| (0..b.modules.len()).filter_map(|i| b.module_index(i)))
+            .filter(|(k, _)| !self.changed.contains_key(k))
+            .collect();
+        out.extend(
+            self.changed
+                .iter()
+                .filter_map(|(k, m)| m.as_ref().map(|m| (k.clone(), m.index))),
+        );
+        out
+    }
+
+    /// Every module, by key, sorted.
+    pub fn all(&self) -> Vec<(Vec<u8>, ModuleGsi)> {
+        let mut out: Vec<(Vec<u8>, ModuleGsi)> = self
+            .base
+            .iter()
+            .flat_map(|b| (0..b.modules.len()).filter_map(|i| b.module_at(i)))
+            .filter(|(k, _)| !self.changed.contains_key(k))
+            .collect();
+        out.extend(
+            self.changed
+                .iter()
+                .filter_map(|(k, m)| m.clone().map(|m| (k.clone(), m))),
+        );
+        out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// The records kept once of a [`GsiState`]: its base's, read where they
+/// are, and those changed since (`None`: removed).
+#[derive(Clone, Debug, Default)]
+pub struct GsiShared {
+    base: Option<std::sync::Arc<GsiBase>>,
+    changed: Map<Id, Option<SharedRecord>>,
+}
+
+impl GsiShared {
+    pub fn get(&self, h: &Id) -> Option<SharedRecord> {
+        if let Some(r) = self.changed.get(h) {
+            return *r;
+        }
+        self.base.as_ref()?.find_shared(*h)
+    }
+
+    /// `h`'s record, to change (copied from the base first).
+    pub fn get_mut(&mut self, h: &Id) -> Option<&mut SharedRecord> {
+        if !self.changed.contains_key(h) {
+            let r = self.base.as_ref()?.find_shared(*h)?;
+            self.changed.insert(*h, Some(r));
+        }
+        self.changed.get_mut(h)?.as_mut()
+    }
+
+    pub fn insert(&mut self, h: Id, r: SharedRecord) {
+        self.changed.insert(h, Some(r));
+    }
+
+    pub fn remove(&mut self, h: &Id) {
+        self.changed.insert(*h, None);
+    }
+
+    /// Every record, by hash, sorted.
+    pub fn all(&self) -> Vec<(Id, SharedRecord)> {
+        let mut out: Vec<(Id, SharedRecord)> = self
+            .base
+            .iter()
+            .flat_map(|b| (0..b.shared_n).filter_map(|i| b.shared_at(i)))
+            .filter(|(h, _)| !self.changed.contains_key(h))
+            .collect();
+        out.extend(self.changed.iter().filter_map(|(h, r)| r.map(|r| (*h, r))));
+        out.sort_unstable_by_key(|x| x.0);
+        out
+    }
+
+    /// Each record's length.
+    pub fn lens(&self) -> impl Iterator<Item = u32> {
+        self.all().into_iter().map(|x| x.1.len)
+    }
+
+    /// Adds `h`'s record, or one more module's of it (its count).
+    pub fn add_one(&mut self, h: Id, r: SharedRecord) {
+        match self.get_mut(&h) {
+            Some(e) => e.count += 1,
+            None => self.insert(h, SharedRecord { count: 1, ..r }),
+        }
+    }
+}
+
+impl PartialEq for GsiModules {
+    fn eq(&self, other: &GsiModules) -> bool {
+        self.all() == other.all()
+    }
+}
+
+impl Eq for GsiModules {}
+
+impl PartialEq for GsiShared {
+    fn eq(&self, other: &GsiShared) -> bool {
+        self.all() == other.all()
+    }
+}
+
+impl Eq for GsiShared {}
 
 /// A module's global records (see [`GsiState`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2918,23 +3169,24 @@ pub fn load_gsi_beside(pdb: &Path, side: &Side) -> Option<(PdbKey, GsiState)> {
 
 /// Writes the GSI state of the PDB `key` to `path`.
 pub fn save_gsi(side: &Side, key: PdbKey, g: &GsiState) -> std::io::Result<()> {
+    // (Modules by key, records kept once by hash: read where they are,
+    // each found by a search.)
+    let modules = g.modules.all();
+    let shared = g.shared.all();
     let size = 128
-        + g.modules
+        + modules
             .iter()
             .map(|(k, m)| 16 + k.len() + 8 * m.own.len() + 16 * m.shared.len())
             .sum::<usize>()
-        + 28 * g.shared.len();
+        + 28 * shared.len();
     let mut out = Vec::with_capacity(size);
     out.extend_from_slice(&gsi_header(key, g, 0));
-    let mut modules: Vec<(&Vec<u8>, &ModuleGsi)> = g.modules.iter().collect();
-    modules.sort_unstable_by_key(|m| m.0);
     out.extend_from_slice(&crate::n32(modules.len()).to_le_bytes());
-    for (key, m) in modules {
+    for (key, m) in &modules {
         put_module(&mut out, key, m);
     }
-    out.extend_from_slice(&crate::n32(g.shared.len()).to_le_bytes());
-    // (In the map's order: read back into a map, it needs none.)
-    for (h, r) in &g.shared {
+    out.extend_from_slice(&crate::n32(shared.len()).to_le_bytes());
+    for (h, r) in &shared {
         put_shared(&mut out, *h, r);
     }
     let base_end = out.len() as u64;
@@ -3038,7 +3290,7 @@ pub fn save_gsi_changes(
         match g.modules.get(k) {
             Some(m) => {
                 out.push(1);
-                put_module(&mut out, k, m);
+                put_module(&mut out, k, &m);
             }
             None => {
                 out.push(0);
@@ -3052,7 +3304,7 @@ pub fn save_gsi_changes(
         match g.shared.get(h) {
             Some(r) => {
                 out.push(1);
-                put_shared(&mut out, *h, r);
+                put_shared(&mut out, *h, &r);
             }
             None => {
                 out.push(0);
@@ -3068,9 +3320,12 @@ pub fn save_gsi_changes(
 /// The GSI state at `path` of the PDB `key`; `None` if it is another
 /// PDB's (or none, or damaged).
 pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
-    let data = side.read()?;
-    let side = side_contents(&data, GSI_MAGIC, key)?;
-    let mut r = Reader { data: side };
+    let view = side.read()?;
+    let start = side_contents(&view, GSI_MAGIC, key)?.as_ptr() as usize - view.as_ptr() as usize;
+    let mut r = Reader {
+        data: view.get(start..)?,
+    };
+    let at = |r: &Reader<'_>| view.len() - r.data.len();
     let mut g = GsiState {
         records_len: r.u32()?,
         live: r.u64()?,
@@ -3079,14 +3334,32 @@ pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
         ..GsiState::default()
     };
     let _base_end = r.u64()?;
-    for _ in 0..r.u32()? {
-        let (k, m) = read_module(&mut r)?;
-        g.modules.insert(k, m);
+    // (The base's modules: where each one's record is, its lists skipped;
+    // its records kept once: where they start.)
+    let n = r.u32()? as usize;
+    let mut modules = Vec::with_capacity(n);
+    for _ in 0..n {
+        modules.push(u32::try_from(at(&r)).ok()?);
+        r.bytes()?;
+        r.u32()?;
+        let own = r.u32()? as usize;
+        r.data = r.data.get(8 * own..)?;
+        let shared = r.u32()? as usize;
+        r.data = r.data.get(16 * shared..)?;
     }
-    for _ in 0..r.u32()? {
-        let (h, x) = read_shared(&mut r)?;
-        g.shared.insert(h, x);
-    }
+    let shared_n = r.u32()? as usize;
+    let shared_at = at(&r);
+    r.data = r.data.get(28 * shared_n..)?;
+    let log = r.data.to_vec();
+    let base = std::sync::Arc::new(GsiBase {
+        view,
+        modules,
+        shared_at,
+        shared_n,
+    });
+    g.modules.base = Some(base.clone());
+    g.shared.base = Some(base);
+    let mut r = Reader { data: &log };
     // (The log: each change, in order.)
     while let Some((&tag, rest)) = r.data.split_first() {
         r.data = rest;

@@ -10,6 +10,14 @@ leave this list when they ship.
   The equivalence tester (`turbonop-binary-diff`'s equivalence mode) and
   the fuzzer (`apps/turbonop-equivalence`) work, proven on link.exe's own
   incremental links. Next:
+  - the patch relink (`/TURBONOP:patch`): clang's one-object edit 0.57 s
+    (link.exe's `/INCREMENTAL` relink of it 4.7-5.1 s). Next: a type
+    server's records' indices in the last PDB kept beside its hashes (the
+    known-table lookups, 50 ms); per-symbol reference counts so that a
+    shape change that only adds a call patches (403 of 672 fuzzed steps
+    decline on shape); the patch the default once proven; a thread pool
+    for turbonop-par (338 threads a patch, 27 ms; needs unsafe or rayon,
+    the user to decide);
   - the tester on clang's pair: the PDB half is too slow on its 1.3 and
     1.7 GB PDBs (hours), so find the part that is superlinear;
   - shrinking a failing sequence, and keeping it as a regression test;

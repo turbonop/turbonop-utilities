@@ -2951,7 +2951,11 @@ impl GsiModules {
     pub fn contains_key(&self, key: &[u8]) -> bool {
         match self.changed.get(key) {
             Some(m) => m.is_some(),
-            None => self.base.as_ref().and_then(|b| b.find_module(key)).is_some(),
+            None => self
+                .base
+                .as_ref()
+                .and_then(|b| b.find_module(key))
+                .is_some(),
         }
     }
 

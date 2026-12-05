@@ -3896,4 +3896,67 @@ mod tests {
         drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// A library's members of one name are told apart by their place among
+    /// them, not their offsets; its layout is its members' names in order
+    /// and which member each name is the first of, not their contents.
+    #[test]
+    fn library_members_and_layouts() {
+        use std::borrow::Cow;
+        use turbonop_archive::IndexSymbol;
+        use turbonop_archive::coff::{Index, NewMember, SizeLimit, Style};
+        let archive = |members: &[(&[u8], &[u8])], symbols: &[(&[u8], u32)]| {
+            let style = Style::LibExeBrepro;
+            let fields = style.object_fields(0, false);
+            let new: Vec<NewMember<'_>> = members
+                .iter()
+                .map(|&(name, data)| NewMember { name, fields, data })
+                .collect();
+            let index = Index {
+                symbols: symbols
+                    .iter()
+                    .map(|&(n, member)| IndexSymbol {
+                        name: Cow::Borrowed(n),
+                        member,
+                    })
+                    .collect(),
+                ..Index::default()
+            };
+            turbonop_archive::coff::write(&new, &index, style, SizeLimit::FourGiB).unwrap()
+        };
+        let symbols: &[(&[u8], u32)] = &[(b"f", 0), (b"g", 1), (b"h", 2)];
+        let one = archive(
+            &[(b"x.obj", b"aa"), (b"y.obj", b"b"), (b"x.obj", b"c")],
+            symbols,
+        );
+        let a = turbonop_archive::Archive::parse(&one).unwrap();
+        let mut ordinals: Vec<(u64, u32)> = member_ordinals(&a).into_iter().collect();
+        ordinals.sort_unstable();
+        assert_eq!(ordinals.iter().map(|o| o.1).collect::<Vec<_>>(), [0, 0, 1]);
+        let layout = library_layout(&a);
+        // (A member's contents changed, its size too: the same layout.)
+        let grown = archive(
+            &[
+                (b"x.obj", b"a longer member"),
+                (b"y.obj", b"b"),
+                (b"x.obj", b"c"),
+            ],
+            symbols,
+        );
+        let g = turbonop_archive::Archive::parse(&grown).unwrap();
+        assert_eq!(library_layout(&g), layout);
+        // (Members in another order, or a name another's: another layout.)
+        let moved = archive(
+            &[(b"y.obj", b"b"), (b"x.obj", b"aa"), (b"x.obj", b"c")],
+            symbols,
+        );
+        let m = turbonop_archive::Archive::parse(&moved).unwrap();
+        assert_ne!(library_layout(&m), layout);
+        let renamed = archive(
+            &[(b"x.obj", b"aa"), (b"y.obj", b"b"), (b"x.obj", b"c")],
+            &[(b"f", 0), (b"g", 1), (b"h", 1)],
+        );
+        let r = turbonop_archive::Archive::parse(&renamed).unwrap();
+        assert_ne!(library_layout(&r), layout);
+    }
 }

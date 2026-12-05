@@ -873,8 +873,10 @@ pub fn relink(
         if st.is_some() && now == *st {
             continue;
         }
+        // (A stamp not to be trusted, a library just written: its members
+        // hashed, as an object's are. A resource file has no layout.)
         let layout = last.layouts.get(i).copied().unwrap_or(0);
-        if st.is_none() || layout == 0 {
+        if layout == 0 {
             return Err(format!("{p} changed"));
         }
         let data = crate::inputs::read(&path_of(p)).map_err(|e| format!("{p}: {e}"))?;

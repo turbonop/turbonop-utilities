@@ -2232,8 +2232,8 @@ fn update_gsi(
     let gone: Vec<Vec<u8>> = st
         .modules
         .keys()
+        .into_iter()
         .filter(|k| !present.contains(k.as_slice()))
-        .cloned()
         .collect();
     for k in gone {
         olds.extend(st.modules.remove(&k));
@@ -2333,14 +2333,14 @@ fn gsi_state_of(
                 end = end.max(at + len);
                 if gsi::deduplicated(rec) {
                     let h = crate::incremental::stable_id(&[rec]);
-                    st.shared
-                        .entry(h)
-                        .or_insert(SharedRecord {
+                    st.shared.add_one(
+                        h,
+                        SharedRecord {
                             offset: at,
                             len,
                             count: 0,
-                        })
-                        .count += 1;
+                        },
+                    );
                     mine.shared.push(h);
                 } else {
                     mine.own.push((at, len));
@@ -2351,11 +2351,12 @@ fn gsi_state_of(
     }
     st.live += st
         .modules
-        .values()
-        .flat_map(|m| &m.own)
+        .all()
+        .iter()
+        .flat_map(|m| &m.1.own)
         .map(|&(_, n)| u64::from(n))
         .sum::<u64>()
-        + st.shared.values().map(|r| u64::from(r.len)).sum::<u64>();
+        + st.shared.lens().map(u64::from).sum::<u64>();
     st.records_len = end;
     st
 }
@@ -2791,8 +2792,9 @@ pub fn build_patch(
     lap("the GSI's state read");
     let mut gsi_modules: Vec<GsiModule> = st
         .modules
-        .iter()
-        .map(|(k, m)| (k.clone(), m.index, None))
+        .indices()
+        .into_iter()
+        .map(|(k, index)| (k, index, None))
         .collect();
     let mut module_globals: Vec<crate::incremental::ModuleGlobals> = Vec::new();
     for (i, (info, _)) in modules.iter().enumerate() {
@@ -2882,6 +2884,7 @@ pub fn build_patch(
             servers,
         });
     }
+    lap("the GSI's modules");
     // (What of the GSI's state changes: the changed modules, and the records
     // kept once they had or have.)
     let touched: Vec<Vec<u8>> = gsi_modules
@@ -2892,7 +2895,7 @@ pub fn build_patch(
     let mut shared: Vec<crate::incremental::Id> = touched
         .iter()
         .filter_map(|k| st.modules.get(k))
-        .flat_map(|m| m.shared.iter().copied())
+        .flat_map(|m| m.shared)
         .collect();
     // (The publics kept, but the moved symbols': all made again, those at
     // their new addresses.)
@@ -2907,12 +2910,13 @@ pub fn build_patch(
             &patcher.removed_names,
         )?)
     };
+    lap("the publics moved");
     let (gsi_update, gsi_state) = update_gsi(st, moved_publics, &globals, &gsi_modules, &old)?;
     shared.extend(
         touched
             .iter()
             .filter_map(|k| gsi_state.modules.get(k))
-            .flat_map(|m| m.shared.iter().copied()),
+            .flat_map(|m| m.shared),
     );
     shared.sort_unstable();
     shared.dedup();

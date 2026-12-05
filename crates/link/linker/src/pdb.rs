@@ -2884,6 +2884,7 @@ pub fn build_patch(
             servers,
         });
     }
+    lap("the GSI's modules");
     // (What of the GSI's state changes: the changed modules, and the records
     // kept once they had or have.)
     let touched: Vec<Vec<u8>> = gsi_modules
@@ -2909,6 +2910,7 @@ pub fn build_patch(
             &patcher.removed_names,
         )?)
     };
+    lap("the publics moved");
     let (gsi_update, gsi_state) = update_gsi(st, moved_publics, &globals, &gsi_modules, &old)?;
     shared.extend(
         touched

@@ -102,7 +102,20 @@ pub fn write_by(path: &Path, len: usize, fill: &mut Fill<'_>) -> io::Result<()> 
         .collect();
     fill(&mut parts);
     drop(parts);
-    std::fs::write(path, bytes)
+    // (Where it can't be written over, a program just run whose image the
+    // system still has mapped (`ERROR_USER_MAPPED_FILE`): written beside
+    // it and renamed into its place.)
+    std::fs::write(path, &bytes).or_else(|e| {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".turbonop-link-{}.tmp", std::process::id()));
+        let temp = path.with_file_name(name);
+        let replaced = std::fs::write(&temp, &bytes).and_then(|()| std::fs::rename(&temp, path));
+        if replaced.is_err() {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e);
+        }
+        Ok(())
+    })
 }
 
 /// The size of a view of an output (a multiple of 64 KB, where a view can

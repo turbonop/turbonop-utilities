@@ -1957,7 +1957,7 @@ pub fn load_pch_hashes(path: &Path) -> Map<Id, Vec<(u128, u8)>> {
 }
 
 /// The type servers' hashes side file's first bytes.
-const TSH_MAGIC: &[u8; 8] = b"TNTSH002";
+const TSH_MAGIC: &[u8; 8] = b"TNTSH003";
 
 /// How many of a type server's records one of [`ServerHashes`]' chunk
 /// ids is of: each chunk's bytes hashed apart, on every core.
@@ -1965,13 +1965,15 @@ pub const SERVER_CHUNK: usize = 4096;
 
 /// What a patch kept of a type server: its types' and ids' counts, their
 /// records' bytes' hashes ([`SERVER_CHUNK`] records each, the last
-/// perhaps fewer), and their records' hashes (see
-/// `merge::Prehashed::pdb_with_prefix`).
+/// perhaps fewer), their records' hashes (see
+/// `merge::Prehashed::pdb_with_prefix`), and their indices in the PDB the
+/// patch wrote (0 for none; see [`TypeServers`]' key).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerHashes {
     pub counts: [u32; 2],
     pub chunks: [Vec<Id>; 2],
     pub hashes: [Vec<u128>; 2],
+    pub indices: [Vec<u32>; 2],
 }
 
 impl ServerHashes {
@@ -1982,9 +1984,25 @@ impl ServerHashes {
     }
 }
 
-/// Writes the type servers' hashes (`servers`: by path) to `path`.
-pub fn save_server_hashes(path: &Path, servers: &[(String, ServerHashes)]) -> std::io::Result<()> {
+/// The type servers' side file (`<pdb>.tsh`): the PDB whose indices they
+/// hold (its key: the indices are only that PDB's), and each server's
+/// hashes, by path.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypeServers {
+    pub key: Option<PdbKey>,
+    pub servers: Map<String, ServerHashes>,
+}
+
+/// Writes the type servers' hashes (`servers`: by path), their indices
+/// those of the PDB `key`, to `path`.
+pub fn save_server_hashes(
+    path: &Path,
+    key: PdbKey,
+    servers: &[(String, ServerHashes)],
+) -> std::io::Result<()> {
     let mut out = TSH_MAGIC.to_vec();
+    out.extend_from_slice(&key.guid);
+    out.extend_from_slice(&key.age.to_le_bytes());
     out.extend_from_slice(&crate::n32(servers.len()).to_le_bytes());
     for (p, s) in servers {
         out.extend_from_slice(&crate::n32(p.len()).to_le_bytes());
@@ -1999,18 +2017,28 @@ pub fn save_server_hashes(path: &Path, servers: &[(String, ServerHashes)]) -> st
             for h in &s.hashes[k] {
                 out.extend_from_slice(&h.to_le_bytes());
             }
+            out.extend_from_slice(&crate::n32(s.indices[k].len()).to_le_bytes());
+            for v in &s.indices[k] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
         }
     }
     std::fs::write(path, out)
 }
 
-/// The type servers' hashes at `path`, by path (see
-/// [`save_server_hashes`]); none if there are none (or they're damaged).
-pub fn load_server_hashes(path: &Path) -> Map<String, ServerHashes> {
-    let read = || -> Option<Map<String, ServerHashes>> {
+/// The type servers' hashes at `path` (see [`save_server_hashes`]); none
+/// if there are none (or they're damaged).
+pub fn load_server_hashes(path: &Path) -> TypeServers {
+    let read = || -> Option<TypeServers> {
         let data = std::fs::read(path).ok()?;
         let mut r = Reader {
             data: data.strip_prefix(TSH_MAGIC)?,
+        };
+        let (guid, rest) = r.data.split_first_chunk::<16>()?;
+        r.data = rest;
+        let key = PdbKey {
+            guid: *guid,
+            age: r.u32()?,
         };
         let mut out = Map::default();
         for _ in 0..r.u32()? {
@@ -2030,10 +2058,22 @@ pub fn load_server_hashes(path: &Path) -> Map<String, ServerHashes> {
                     .iter()
                     .map(|c| u128::from_le_bytes(*c))
                     .collect();
+                let n = r.u32()? as usize;
+                let (b, rest) = r.data.split_at_checked(4 * n)?;
+                r.data = rest;
+                s.indices[k] = b
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| u32::from_le_bytes(*c))
+                    .collect();
             }
             out.insert(p, s);
         }
-        r.data.is_empty().then_some(out)
+        r.data.is_empty().then_some(TypeServers {
+            key: Some(key),
+            servers: out,
+        })
     };
     read().unwrap_or_default()
 }
@@ -3059,21 +3099,28 @@ mod tests {
             counts: [5000, 3],
             chunks: [vec![1, 2], vec![3]],
             hashes: [vec![7; 5000], vec![8, 9, 10]],
+            indices: [vec![0x1000; 5000], vec![0, 0x1001, 0x1002]],
         };
         let b = ServerHashes::default();
+        let key = PdbKey {
+            guid: [3; 16],
+            age: 9,
+        };
         save_server_hashes(
             &path,
+            key,
             &[("a.pdb".into(), a.clone()), ("b.pdb".into(), b.clone())],
         )
         .unwrap();
         let got = load_server_hashes(&path);
-        assert_eq!(got.len(), 2);
-        assert_eq!(got.get("a.pdb"), Some(&a));
-        assert_eq!(got.get("b.pdb"), Some(&b));
+        assert_eq!(got.key, Some(key));
+        assert_eq!(got.servers.len(), 2);
+        assert_eq!(got.servers.get("a.pdb"), Some(&a));
+        assert_eq!(got.servers.get("b.pdb"), Some(&b));
         let mut data = std::fs::read(&path).unwrap();
         data.pop();
         std::fs::write(&path, data).unwrap();
-        assert!(load_server_hashes(&path).is_empty());
+        assert_eq!(load_server_hashes(&path), TypeServers::default());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

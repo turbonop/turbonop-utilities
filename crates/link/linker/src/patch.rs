@@ -716,7 +716,7 @@ pub fn relink(
         .unwrap_or(crate::config::Machine::X64)
         .coff()
         .0;
-    let built = crate::pdb::build_patch(
+    let mut built = crate::pdb::build_patch(
         &refs,
         n_changed,
         &patcher,
@@ -729,6 +729,27 @@ pub fn relink(
     lap("PDB made");
     let crate::pdb::PdbOut::Updated(u) = &built.written else {
         return Err("the PDB isn't an update".to_owned());
+    };
+    // (The type servers' hashes and indices written meanwhile, under a
+    // name of their own: given the side file's once the PDB they're of is
+    // written.)
+    let tsh = pdb_path.with_extension("tsh");
+    let tsh_new = pdb_path.with_extension("tsh-new");
+    let servers_saving = {
+        let (servers, p, k) = (
+            std::mem::take(&mut built.servers),
+            tsh_new.clone(),
+            crate::incremental::PdbKey {
+                guid: u.guid,
+                age: u.age,
+            },
+        );
+        std::thread::spawn(move || {
+            if servers.is_empty() {
+                return Ok(false);
+            }
+            crate::incremental::save_server_hashes(&p, k, &servers).map(|()| true)
+        })
     };
     // Written: the image's sections, `.pdata`, time stamps; the PDB; the
     // image's CodeView record; the side files; the state.
@@ -793,6 +814,16 @@ pub fn relink(
             built.last.map(|(k, _)| k),
             built.kept_globals,
         )
+    });
+    // (The type servers' hashes and indices: of this PDB, now it's
+    // written.)
+    let saved = saved.and_then(|()| match servers_saving.join() {
+        Ok(Ok(true)) => std::fs::rename(&tsh_new, &tsh),
+        Ok(Ok(false)) => Ok(()),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(std::io::Error::other(
+            "the type servers' hashes not written",
+        )),
     });
     if let Err(e) = saved {
         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));

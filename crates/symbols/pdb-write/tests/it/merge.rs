@@ -443,10 +443,17 @@ fn a_type_server_hashed_on_from_kept_hashes_merges_as_one_hashed_whole() {
         names: None,
     };
     let whole = merge(&[server()], keep_all);
-    let (_, all) = Prehashed::pdb_with_prefix(server(), &[], &[]).unwrap();
+    let (_, all) =
+        Prehashed::pdb_with_prefix(server(), &[], &[], [Vec::new(), Vec::new()]).unwrap();
     let all = all.unwrap();
     for (k, m) in [(0, 0), (2, 1), (all[0].len(), all[1].len())] {
-        let (p, again) = Prehashed::pdb_with_prefix(server(), &all[0][..k], &all[1][..m]).unwrap();
+        let (p, again) = Prehashed::pdb_with_prefix(
+            server(),
+            &all[0][..k],
+            &all[1][..m],
+            [Vec::new(), Vec::new()],
+        )
+        .unwrap();
         assert_eq!(again.unwrap(), all);
         let kept = prepare_inputs(vec![SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))])
             .finish(keep_all);
@@ -454,4 +461,74 @@ fn a_type_server_hashed_on_from_kept_hashes_merges_as_one_hashed_whole() {
         assert_eq!(records_of(&kept.ids), records_of(&whole.ids));
         assert_eq!(kept.hashes, whole.hashes);
     }
+}
+
+/// A type server's first records' indices fixed (the known PDB's they
+/// were: kept from the last merge) merge as looked up: the same records
+/// appended, the same maps, the same hashes; with some of them not fixed
+/// (0) too.
+#[test]
+fn a_type_servers_fixed_indices_merge_as_looked_up() {
+    let obj = [
+        ptr(0x70),
+        ptr(0x74),
+        arglist(&[0x1001]),
+        procedure(0x74, 0x1002),
+        func_id(0x1003, "f"),
+    ];
+    let first = merge(
+        &[Source::Object(obj.iter().map(Vec::as_slice).collect())],
+        keep_all,
+    );
+    let next = [
+        ptr(0x74),
+        ptr(0x71),
+        arglist(&[0x1001]),
+        procedure(0x70, 0x1002),
+        func_id(0x1003, "f"),
+        func_id(0x1003, "g"),
+    ];
+    // (The server now: its records then, and more.)
+    let grown = merge(
+        &[
+            Source::Object(obj.iter().map(Vec::as_slice).collect()),
+            Source::Object(next.iter().map(Vec::as_slice).collect()),
+        ],
+        keep_all,
+    );
+    let server = || Source::Pdb {
+        types: records_of(&grown.types).into_iter().collect(),
+        ids: records_of(&grown.ids).into_iter().collect(),
+        names: None,
+    };
+    let (n, m) = (first.types.offsets.len(), first.ids.offsets.len());
+    let (n32, m32) = (u32::try_from(n).unwrap(), u32::try_from(m).unwrap());
+    let run = |fixed: [Vec<u32>; 2]| {
+        let known = Prehashed::known(n32, m32, Box::new(Table::of(&first.hashes)));
+        let (p, _) = Prehashed::pdb_with_prefix(server(), &[], &[], fixed).unwrap();
+        prepare_inputs(vec![
+            SourceOrPrehashed::Prehashed(std::sync::Arc::new(known)),
+            SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)),
+        ])
+        .finish_all()
+    };
+    let looked_up = run([Vec::new(), Vec::new()]);
+    let fixed = [
+        looked_up.maps[1].types[..n].to_vec(),
+        looked_up.maps[1].ids[..m].to_vec(),
+    ];
+    assert!(fixed[0].iter().chain(&fixed[1]).all(|&v| v >= 0x1000));
+    let mut some = fixed.clone();
+    some[0][1] = 0;
+    some[1][0] = 0;
+    for f in [fixed, some] {
+        let got = run(f);
+        assert_eq!(got.types.records, looked_up.types.records);
+        assert_eq!(got.ids.records, looked_up.ids.records);
+        assert_eq!(got.maps[1].types, looked_up.maps[1].types);
+        assert_eq!(got.maps[1].ids, looked_up.maps[1].ids);
+        assert_eq!(got.hashes, looked_up.hashes);
+    }
+    // (Something new in both spaces.)
+    assert!(!looked_up.types.records.is_empty() && !looked_up.ids.records.is_empty());
 }

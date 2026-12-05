@@ -943,7 +943,7 @@ impl<'a> Image<'a> {
 
     /// The byte ranges of a `.debug$S` section's thread-local records
     /// (S_LTHREAD32, S_GTHREAD32) in its symbol subsections.
-    fn thread_records(data: &[u8]) -> Vec<std::ops::Range<usize>> {
+    pub(crate) fn thread_records(data: &[u8]) -> Vec<std::ops::Range<usize>> {
         let mut out = Vec::new();
         let u32_at = |o: usize| {
             data.get(o..o + 4)

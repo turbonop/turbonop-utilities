@@ -335,6 +335,10 @@ pub struct Turbonop {
     /// checks the patch (the last image patched from the state alone)
     /// against what it writes, and says how they compare (for the fuzzer).
     pub check_patch: bool,
+    /// `patch`: with `incremental`, a relink a patch relink can do is done
+    /// so (the changed objects alone linked, the image and the PDB patched),
+    /// without the link's resolution or layout.
+    pub patch: bool,
 }
 
 impl Turbonop {
@@ -364,6 +368,7 @@ impl Turbonop {
             ("worker", None) => self.worker = true,
             ("incremental", None) => self.incremental = true,
             ("check-patch", None) => self.check_patch = true,
+            ("patch", None) => self.patch = true,
             ("slack-in", Some(v)) => {
                 // (Separated by commas, or by `+`: a batch file's arguments
                 // split at commas.)
@@ -565,6 +570,9 @@ pub struct Config {
     pub kernel: bool,
     /// `/THROWINGNEW`.
     pub throwing_new: bool,
+    /// The command line's hash (its words, after response files and `LINK`):
+    /// an incremental relink patches only an image the same command made.
+    pub command: u128,
 }
 
 impl Default for Config {
@@ -659,6 +667,7 @@ impl Default for Config {
             incremental: None,
             kernel: false,
             throwing_new: false,
+            command: 0,
         }
     }
 }
@@ -1032,6 +1041,17 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             Arg::Option { name, value } => apply(&mut c, name, value.as_deref(), a, diags),
         }
     }
+    // (Its words, as the command line has them.)
+    c.command = crate::incremental::stable_id(&[args
+        .iter()
+        .map(|a| {
+            format!(
+                "{a:?}
+"
+            )
+        })
+        .collect::<String>()
+        .as_bytes()]);
     c
 }
 

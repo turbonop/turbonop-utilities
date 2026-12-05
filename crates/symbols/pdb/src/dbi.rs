@@ -312,36 +312,70 @@ impl<'s> DbiStream<'s> {
     /// The source files of each module (as offsets into the file name
     /// buffer, resolved).
     pub fn module_files(&self, module: usize) -> Result<Vec<&'s [u8]>> {
-        // PDBs with no modules (managed code) have no file info at all.
-        if self.file_info.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut r = Reader::new(self.file_info);
-        let modules = usize::from(r.u16_le()?);
-        let _ignored = r.u16_le()?;
-        let indices: &[U16Le] = r.read_slice(modules)?;
-        let counts: &[U16Le] = r.read_slice(modules)?;
-        let total: usize = counts.iter().map(|c| usize::from(c.get())).sum();
-        let offsets: &[U32Le] = r.read_slice(total)?;
-        let names = r.remaining();
-        let (Some(start), Some(count)) = (indices.get(module), counts.get(module)) else {
-            return Ok(Vec::new());
-        };
-        // Some writers leave the start indices unset; compute them.
-        let start: usize = if start.get() == 0 && module > 0 {
-            counts[..module].iter().map(|c| usize::from(c.get())).sum()
-        } else {
-            usize::from(start.get())
-        };
-        let mut out = Vec::new();
-        for off in offsets.iter().skip(start).take(usize::from(count.get())) {
-            out.push(turbonop_core::cstr_at(names, u64::from(off.get()))?);
-        }
-        Ok(out)
+        files_of(self.file_info, module)
     }
 
     /// The EC (edit and continue) name table.
     pub fn ec_names(&self) -> Result<crate::names::StringTable<'s>> {
         crate::names::StringTable::parse(self.ec)
+    }
+}
+
+/// Module `module`'s source files, from the DBI's file info substream
+/// (`file_info`).
+fn files_of(file_info: &[u8], module: usize) -> Result<Vec<&[u8]>> {
+    // PDBs with no modules (managed code) have no file info at all.
+    if file_info.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut r = Reader::new(file_info);
+    let modules = usize::from(r.u16_le()?);
+    let _ignored = r.u16_le()?;
+    let _indices: &[U16Le] = r.read_slice(modules)?;
+    let counts: &[U16Le] = r.read_slice(modules)?;
+    let total: usize = counts.iter().map(|c| usize::from(c.get())).sum();
+    let offsets: &[U32Le] = r.read_slice(total)?;
+    let names = r.remaining();
+    let Some(count) = counts.get(module) else {
+        return Ok(Vec::new());
+    };
+    // (The start indices are 16-bit: past 65,535 files they wrap, and some
+    // writers leave them unset. The counts before it are the start.)
+    let start: usize = counts[..module].iter().map(|c| usize::from(c.get())).sum();
+    let mut out = Vec::new();
+    for off in offsets.iter().skip(start).take(usize::from(count.get())) {
+        out.push(turbonop_core::cstr_at(names, u64::from(off.get()))?);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod files_tests {
+    /// Past 65,535 files, a module's 16-bit start index wraps: its files
+    /// are found by the counts before it.
+    #[test]
+    fn a_module_past_65535_files_has_its_own() {
+        let counts = [40_000u16, 40_000, 1];
+        let total: usize = counts.iter().map(|&c| usize::from(c)).sum();
+        let mut d = Vec::new();
+        d.extend_from_slice(&3u16.to_le_bytes());
+        d.extend_from_slice(&(total as u16).to_le_bytes());
+        let mut start = 0u32;
+        for c in counts {
+            d.extend_from_slice(&(start as u16).to_le_bytes());
+            start += u32::from(c);
+        }
+        for c in counts {
+            d.extend_from_slice(&c.to_le_bytes());
+        }
+        // (Every file "a", but the last module's, "z".)
+        for i in 0..total {
+            let off: u32 = if i + 1 == total { 2 } else { 0 };
+            d.extend_from_slice(&off.to_le_bytes());
+        }
+        d.extend_from_slice(b"a z ");
+        assert_eq!(super::files_of(&d, 2).unwrap(), vec![&b"z"[..]]);
+        assert_eq!(super::files_of(&d, 1).unwrap().len(), 40_000);
+        assert_eq!(super::files_of(&d, 0).unwrap()[0], b"a");
     }
 }

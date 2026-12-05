@@ -50,13 +50,40 @@ pub fn image_pdb_name(r: &Resolved, pdb: &Path) -> Vec<u8> {
 
 /// Whether an object's section is debug information that stays: a
 /// `.debug$S` not a COMDAT's, or one whose COMDAT is in the image.
-fn kept_debug(object: &Object, chunks: &[u32], s: usize) -> bool {
+fn kept_debug(object: &Object, placed: &dyn Fn(usize) -> bool, s: usize) -> bool {
     match object.sections[s].comdat {
-        Some((Selection::Associative(parent), _)) => {
-            chunks.get(parent as usize).is_some_and(|&c| c != u32::MAX)
-        }
+        Some((Selection::Associative(parent), _)) => placed(parent as usize),
         Some(_) => false,
         None => true,
+    }
+}
+
+/// An object's debug information: its `.debug$S` sections the link keeps
+/// (`placed`: whether a section is in the image), each relocated
+/// (`relocated`), and their subsections.
+fn object_debug(
+    object: &Object,
+    placed: &dyn Fn(usize) -> bool,
+    relocated: &dyn Fn(usize) -> Vec<u8>,
+) -> ObjectDebug {
+    let mut subs = Vec::new();
+    let mut sections = Vec::new();
+    for (s, sec) in object.sections.iter().enumerate() {
+        if sec.name == b".debug$S" && kept_debug(object, placed, s) {
+            // (The subsections are ranges of it, not copies.)
+            let relocated = relocated(s);
+            let at = sections.len();
+            subs.extend(
+                subsections(&relocated)
+                    .into_iter()
+                    .map(|(kind, range)| (kind, at, range)),
+            );
+            sections.push(relocated);
+        }
+    }
+    ObjectDebug {
+        sections,
+        subsections: subs,
     }
 }
 
@@ -246,6 +273,257 @@ fn server_source(path: &Path, data: &'static [u8]) -> Result<Source<'static>, St
     })
 }
 
+/// A module, built: its stream, and what its finishing steps need.
+struct Built {
+    stream: ModuleStream,
+    strings: Vec<u8>,
+    checksums: Vec<u8>,
+    frames: Vec<u8>,
+    /// Copied from the last PDB: its checksums' and file statics'
+    /// names are `/names`' offsets already.
+    copied: bool,
+    /// Copied: the last PDB's stream, and its symbols' and C13
+    /// subsections' sizes (the stream kept as it is).
+    old: Option<(u32, u32, u32)>,
+    /// Copied: its globals as the last link kept them (its module's
+    /// number now).
+    kept_globals: Option<Vec<u8>>,
+    /// Copied, its globals where they are in the last PDB (see
+    /// `last_gsi`): `kept_globals` empty.
+    in_gsi: bool,
+}
+
+/// What building a module looks up in the types: an id's function type
+/// (LF_FUNC_ID's and LF_MFUNC_ID's: at 8), and whether a typedef names its
+/// own tag; in the merged records (`merged`), or, for those the merge knows
+/// by hash alone, the last PDB's (read one by one, when wanted).
+struct TypeLookups<'a> {
+    merged: &'a merge::Merged,
+    func_types: Vec<u32>,
+    last_tpi: Option<turbonop_pdb::tpi::LazyTypeStream<'a, 'a>>,
+    last_ipi: Option<turbonop_pdb::tpi::LazyTypeStream<'a, 'a>>,
+}
+
+impl<'a> TypeLookups<'a> {
+    fn new(merged: &'a merge::Merged, last: Option<&'a turbonop_pdb::Msf<'a>>) -> TypeLookups<'a> {
+        let func_types: Vec<u32> = merged
+            .ids
+            .offsets
+            .iter()
+            .map(|&o| {
+                let r = &merged.ids.records[o as usize..];
+                let kind = u16::from_le_bytes([r[2], r[3]]);
+                if matches!(kind, 0x1601 | 0x1602) && r.len() >= 12 {
+                    u32::from_le_bytes([r[8], r[9], r[10], r[11]])
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let stream = |n: u32| last.and_then(|m| turbonop_pdb::tpi::LazyTypeStream::new(m, n).ok());
+        TypeLookups {
+            merged,
+            func_types,
+            last_tpi: stream(2),
+            last_ipi: stream(4),
+        }
+    }
+
+    /// Id `id`'s function type (0 if none).
+    fn func_type(&self, id: u32) -> u32 {
+        let Some(i) = id.checked_sub(0x1000) else {
+            return 0;
+        };
+        match i.checked_sub(self.merged.known[1]) {
+            Some(i) => self.func_types.get(i as usize).copied().unwrap_or(0),
+            None => self
+                .last_ipi
+                .as_ref()
+                .and_then(|s| {
+                    s.with_record(turbonop_codeview::types::TypeIndex(id), |r| {
+                        (matches!(r.kind, 0x1601 | 0x1602) && r.data.len() >= 8).then(|| {
+                            u32::from_le_bytes([r.data[4], r.data[5], r.data[6], r.data[7]])
+                        })
+                    })
+                })
+                .flatten()
+                .unwrap_or(0),
+        }
+    }
+
+    /// Whether global record `g` is kept: typedefs of a tag to its own name
+    /// (`typedef enum X X`) aren't globals in link.exe's PDBs (the type has
+    /// the name).
+    fn wanted(&self, g: &[u8]) -> bool {
+        if g.len() < 12 || u16::from_le_bytes([g[2], g[3]]) != 0x1108 {
+            return true;
+        }
+        let ti = u32::from_le_bytes([g[4], g[5], g[6], g[7]]);
+        let name = &g[8..];
+        let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
+        let Some(i) = ti.checked_sub(0x1000) else {
+            return true;
+        };
+        // (A known type: the last PDB's record, whole.)
+        let Some(i) = i.checked_sub(self.merged.known[0]) else {
+            let whole = self.last_tpi.as_ref().and_then(|s| {
+                s.with_record(turbonop_codeview::types::TypeIndex(ti), |r| {
+                    let mut w = Vec::with_capacity(4 + r.data.len());
+                    w.extend_from_slice(&crate::n16(2 + r.data.len()).to_le_bytes());
+                    w.extend_from_slice(&r.kind.to_le_bytes());
+                    w.extend_from_slice(r.data);
+                    w
+                })
+            });
+            return whole.is_none_or(|w| {
+                turbonop_pdb_write::streams::tag_name(&w).is_none_or(|n| n != name)
+            });
+        };
+        let Some(&o) = self.merged.types.offsets.get(i as usize) else {
+            return true;
+        };
+        // (The type's record only: its length first.)
+        let records = &self.merged.types.records[o as usize..];
+        let len = records
+            .get(..2)
+            .map_or(0, |l| usize::from(u16::from_le_bytes([l[0], l[1]])) + 2);
+        turbonop_pdb_write::streams::tag_name(records.get(..len).unwrap_or(records))
+            .is_none_or(|n| n != name)
+    }
+
+    /// The records of `buffer` (a module's globals) kept (see
+    /// [`TypeLookups::wanted`]).
+    fn filtered(&self, buffer: &[u8]) -> Vec<u8> {
+        let mut kept = Vec::with_capacity(buffer.len());
+        for g in turbonop_pdb_write::gsi::records(buffer) {
+            if self.wanted(g) {
+                kept.extend_from_slice(g);
+            }
+        }
+        kept
+    }
+}
+
+/// A module's finishing steps (`b`, built: see [`module_built`]): a fresh
+/// one's file statics' and checksums' names put in `/names` (`names`), and
+/// its files (`files`); its frame data put in `new_fpo`; the symbol kinds it
+/// kept as they were noted in `unknown`.
+fn finish_module(
+    b: &mut Built,
+    names: &mut StringTable,
+    files: &mut Vec<Vec<u8>>,
+    new_fpo: &mut Vec<u8>,
+    unknown: &mut Vec<u16>,
+) {
+    // (Each S_FILESTATIC's file name, from the object's string table to
+    // the PDB's.)
+    if !b.copied {
+        let strings = &b.strings;
+        b.stream.remap_file_statics(&mut |off| {
+            let name = strings
+                .get(off as usize..)
+                .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
+                .unwrap_or_default();
+            names.insert(name)
+        });
+    }
+    if !b.copied && !b.checksums.is_empty() {
+        // Each entry: name offset (in the object's string table), size,
+        // kind, the checksum, padded to 4.
+        let mut c = b.checksums.clone();
+        let mut at = 0usize;
+        while at + 6 <= c.len() {
+            let off = u32::from_le_bytes(c[at..at + 4].try_into().expect("4")) as usize;
+            let len = usize::from(c[at + 4]);
+            let name = b
+                .strings
+                .get(off..)
+                .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
+                .unwrap_or_default();
+            let new = names.insert(name);
+            files.push(name.to_vec());
+            c[at..at + 4].copy_from_slice(&new.to_le_bytes());
+            at = (at + 6 + len).next_multiple_of(4);
+        }
+        b.stream.add_subsection(sub::CHECKSUMS, &c);
+    }
+    if b.frames.len() >= 4 {
+        // A relocated base (the function's address), then FRAMEDATA
+        // records (32 bytes) whose start is relative to it.
+        let base = u32::from_le_bytes(b.frames[0..4].try_into().expect("4"));
+        for rec in b.frames[4..].as_chunks::<32>().0 {
+            let mut rec = rec.to_vec();
+            let start = u32::from_le_bytes(rec[0..4].try_into().expect("4"));
+            rec[0..4].copy_from_slice(&start.wrapping_add(base).to_le_bytes());
+            new_fpo.extend_from_slice(&rec);
+        }
+    }
+    for k in &b.stream.unknown_kinds {
+        if !unknown.contains(k) {
+            unknown.push(*k);
+        }
+    }
+}
+
+/// A module built afresh from its object's debug information (`d`): its
+/// symbols' and subsections' type indices renumbered by `map` (ids'
+/// function types by `func_type`), as module `m`; its globals filtered by
+/// `filtered`.
+fn module_built(
+    d: &ObjectDebug,
+    map: &IndexMap,
+    func_type: &(dyn Fn(u32) -> u32 + Sync),
+    m: u16,
+    filtered: &dyn Fn(&[u8]) -> Vec<u8>,
+) -> Built {
+    let mut stream = ModuleStream::default();
+    let mut strings = Vec::new();
+    let mut checksums = Vec::new();
+    let mut frames = Vec::new();
+    let remap = |ti: u32, id: bool| map.map(ti, id);
+    for (kind, data) in d.subs() {
+        match kind {
+            sub::SYMBOLS => stream.add_symbols(data, &remap, &func_type, m),
+            sub::STRINGS if strings.is_empty() => strings = data.to_vec(),
+            sub::CHECKSUMS if checksums.is_empty() => checksums = data.to_vec(),
+            sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS => {
+                stream.add_subsection(kind, data);
+            }
+            sub::INLINEE_LINES => {
+                let mut v = data.to_vec();
+                if v.len() >= 4 {
+                    let extra = u32::from_le_bytes(v[0..4].try_into().expect("4")) == 1;
+                    let mut at = 4usize;
+                    while at + 12 <= v.len() {
+                        let ti = u32::from_le_bytes(v[at..at + 4].try_into().expect("4"));
+                        v[at..at + 4].copy_from_slice(&map.map(ti, true).to_le_bytes());
+                        at += 12;
+                        if extra && at + 4 <= v.len() {
+                            let k =
+                                u32::from_le_bytes(v[at..at + 4].try_into().expect("4")) as usize;
+                            at += 4 + 4 * k;
+                        }
+                    }
+                }
+                stream.add_subsection(kind, &v);
+            }
+            sub::FRAMEDATA => frames.extend_from_slice(data),
+            _ => {}
+        }
+    }
+    stream.globals = filtered(&stream.globals);
+    Built {
+        stream,
+        strings,
+        checksums,
+        frames,
+        copied: false,
+        old: None,
+        kept_globals: None,
+        in_gsi: false,
+    }
+}
+
 /// What one object gives the PDB, read in parallel: its relocated
 /// subsections.
 struct ObjectDebug {
@@ -315,10 +593,21 @@ pub struct TypeWork {
 /// link's: their records are its PDB's already, and their module streams
 /// are copied from it ([`build`]), so they take no part in the merge.
 pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork {
+    let all: Vec<&crate::resolve::File> = r.files.iter().collect();
+    types_of(&all, r.config.time_detail, last_pdb, copied)
+}
+
+/// [`types`], of the files `all` (a link's, or a patch's changed objects
+/// and their precompiled headers' objects); `timing`: `/TIME+`.
+pub fn types_of(
+    all: &[&crate::resolve::File],
+    timing: bool,
+    last_pdb: Option<&Path>,
+    copied: &[bool],
+) -> TypeWork {
     let mut warnings = Vec::new();
-    let n = r.files.len();
+    let n = all.len();
     let files: Vec<usize> = (0..n).collect();
-    let timing = r.config.time_detail;
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
         if timing {
@@ -365,7 +654,7 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork
     let mut pch: turbonop_hash::Map<u32, Vec<&'static [u8]>> = turbonop_hash::Map::default();
     // Each object's .debug$T and .debug$P records, found on every core.
     let records: Vec<(Records, Records)> = turbonop_par::map_balanced(&files, 1, |&f| {
-        let FileKind::Object { object, .. } = &r.files[f].kind else {
+        let FileKind::Object { object, .. } = &all[f].kind else {
             return (Vec::new(), Vec::new());
         };
         let find = |name: &[u8]| {
@@ -423,14 +712,14 @@ pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork
     }
     let mut read: turbonop_hash::Map<Vec<u8>, Result<SourceOrPrehashed<'static>, String>> =
         turbonop_par::map_balanced(&first_named, 1, |(_, name, f)| {
-            let file = &r.files[*f];
+            let file = &all[*f];
             read_server(name, &file.name, file.library.is_some())
         })
         .into_iter()
         .zip(&first_named)
         .map(|(src, (key, _, _))| (key.clone(), src))
         .collect();
-    for (f, (file, (t, p))) in r.files.iter().zip(records).enumerate() {
+    for (f, (file, (t, p))) in all.iter().zip(records).enumerate() {
         let FileKind::Object { .. } = &file.kind else {
             types.push(Types::None);
             continue;
@@ -663,28 +952,14 @@ pub fn build(
             return None;
         };
         let chunks = &l.section_chunks[f];
-        let mut subs = Vec::new();
-        let mut sections = Vec::new();
         if copy_from[f].is_some() {
             return None;
         }
-        for (s, sec) in object.sections.iter().enumerate() {
-            if sec.name == b".debug$S" && kept_debug(object, chunks, s) {
-                // (The subsections are ranges of it, not copies.)
-                let relocated = image.relocated(crate::n32(f), crate::n32(s));
-                let at = sections.len();
-                subs.extend(
-                    subsections(&relocated)
-                        .into_iter()
-                        .map(|(kind, range)| (kind, at, range)),
-                );
-                sections.push(relocated);
-            }
-        }
-        Some(ObjectDebug {
-            sections,
-            subsections: subs,
-        })
+        Some(object_debug(
+            object,
+            &|s| chunks.get(s).is_some_and(|&c| c != u32::MAX),
+            &|s| image.relocated(crate::n32(f), crate::n32(s)),
+        ))
     });
 
     lap("relocate debug sections");
@@ -839,54 +1114,17 @@ pub fn build(
             ids.sources.push(source);
             ids.records.extend_from_slice(&n);
         }
-    } // Each id's function type (LF_FUNC_ID's and LF_MFUNC_ID's: at 8).
-    let func_types: Vec<u32> = merged
-        .ids
-        .offsets
-        .iter()
-        .map(|&o| {
-            let r = &merged.ids.records[o as usize..];
-            let kind = u16::from_le_bytes([r[2], r[3]]);
-            if matches!(kind, 0x1601 | 0x1602) && r.len() >= 12 {
-                u32::from_le_bytes([r[8], r[9], r[10], r[11]])
-            } else {
-                0
-            }
-        })
-        .collect();
+    }
     // (Appended to the last PDB's: the records it has aren't in `merged`,
     // but read from it, one by one, when wanted.)
     let merged_known = merged.known;
-    let [known_types, known_ids] = merged_known;
     let last_msf = last_pdb
         .as_deref()
-        .filter(|_| known_types > 0 || known_ids > 0)
+        .filter(|_| merged_known != [0, 0])
         .and_then(|d| turbonop_pdb::Msf::parse(d).ok());
-    let last_stream = |n: u32| {
-        last_msf
-            .as_ref()
-            .and_then(|m| turbonop_pdb::tpi::LazyTypeStream::new(m, n).ok())
-    };
-    let (last_tpi, last_ipi) = (last_stream(2), last_stream(4));
-    let func_type = |id: u32| -> u32 {
-        let Some(i) = id.checked_sub(0x1000) else {
-            return 0;
-        };
-        match i.checked_sub(known_ids) {
-            Some(i) => func_types.get(i as usize).copied().unwrap_or(0),
-            None => last_ipi
-                .as_ref()
-                .and_then(|s| {
-                    s.with_record(turbonop_codeview::types::TypeIndex(id), |r| {
-                        (matches!(r.kind, 0x1601 | 0x1602) && r.data.len() >= 8).then(|| {
-                            u32::from_le_bytes([r.data[4], r.data[5], r.data[6], r.data[7]])
-                        })
-                    })
-                })
-                .flatten()
-                .unwrap_or(0),
-        }
-    };
+    let lookups = TypeLookups::new(&merged, last_msf.as_ref());
+    let func_type = |id: u32| lookups.func_type(id);
+    let filtered = |buffer: &[u8]| lookups.filtered(buffer);
     let none = IndexMap::default();
     let map_of = |f: usize| -> &IndexMap {
         match types[f] {
@@ -895,72 +1133,6 @@ pub fn build(
         }
     };
 
-    struct Built {
-        stream: ModuleStream,
-        strings: Vec<u8>,
-        checksums: Vec<u8>,
-        frames: Vec<u8>,
-        /// Copied from the last PDB: its checksums' and file statics'
-        /// names are `/names`' offsets already.
-        copied: bool,
-        /// Copied: the last PDB's stream, and its symbols' and C13
-        /// subsections' sizes (the stream kept as it is).
-        old: Option<(u32, u32, u32)>,
-        /// Copied: its globals as the last link kept them (its module's
-        /// number now).
-        kept_globals: Option<Vec<u8>>,
-        /// Copied, its globals where they are in the last PDB (see
-        /// `last_gsi`): `kept_globals` empty.
-        in_gsi: bool,
-    }
-    // Typedefs of a tag to its own name (`typedef enum X X`) aren't
-    // globals in link.exe's PDBs: the type has the name. (Each module's
-    // globals filtered as its module is built; kept filtered.)
-    let wanted = |g: &[u8]| {
-        if g.len() < 12 || u16::from_le_bytes([g[2], g[3]]) != 0x1108 {
-            return true;
-        }
-        let ti = u32::from_le_bytes([g[4], g[5], g[6], g[7]]);
-        let name = &g[8..];
-        let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
-        let Some(i) = ti.checked_sub(0x1000) else {
-            return true;
-        };
-        // (A known type: the last PDB's record, whole.)
-        let Some(i) = i.checked_sub(known_types) else {
-            let whole = last_tpi.as_ref().and_then(|s| {
-                s.with_record(turbonop_codeview::types::TypeIndex(ti), |r| {
-                    let mut w = Vec::with_capacity(4 + r.data.len());
-                    w.extend_from_slice(&crate::n16(2 + r.data.len()).to_le_bytes());
-                    w.extend_from_slice(&r.kind.to_le_bytes());
-                    w.extend_from_slice(r.data);
-                    w
-                })
-            });
-            return whole.is_none_or(|w| {
-                turbonop_pdb_write::streams::tag_name(&w).is_none_or(|n| n != name)
-            });
-        };
-        let Some(&o) = merged.types.offsets.get(i as usize) else {
-            return true;
-        };
-        // (The type's record only: its length first.)
-        let records = &merged.types.records[o as usize..];
-        let len = records
-            .get(..2)
-            .map_or(0, |l| usize::from(u16::from_le_bytes([l[0], l[1]])) + 2);
-        turbonop_pdb_write::streams::tag_name(records.get(..len).unwrap_or(records))
-            .is_none_or(|n| n != name)
-    };
-    let filtered = |buffer: &[u8]| -> Vec<u8> {
-        let mut kept = Vec::with_capacity(buffer.len());
-        for g in turbonop_pdb_write::gsi::records(buffer) {
-            if wanted(g) {
-                kept.extend_from_slice(g);
-            }
-        }
-        kept
-    };
     // (The last link's PDB, and its modules' globals, if they are its.)
     let last_key = last_parsed.as_ref().map(|p| crate::incremental::PdbKey {
         guid: p.info().guid(),
@@ -1035,53 +1207,7 @@ pub fn build(
             });
         }
         let d = debug[f].as_ref()?;
-        let map = map_of(f);
-        let mut stream = ModuleStream::default();
-        let mut strings = Vec::new();
-        let mut checksums = Vec::new();
-        let mut frames = Vec::new();
-        let remap = |ti: u32, id: bool| map.map(ti, id);
-        for (kind, data) in d.subs() {
-            match kind {
-                sub::SYMBOLS => stream.add_symbols(data, &remap, &func_type, m),
-                sub::STRINGS if strings.is_empty() => strings = data.to_vec(),
-                sub::CHECKSUMS if checksums.is_empty() => checksums = data.to_vec(),
-                sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS => {
-                    stream.add_subsection(kind, data);
-                }
-                sub::INLINEE_LINES => {
-                    let mut v = data.to_vec();
-                    if v.len() >= 4 {
-                        let extra = u32::from_le_bytes(v[0..4].try_into().expect("4")) == 1;
-                        let mut at = 4usize;
-                        while at + 12 <= v.len() {
-                            let ti = u32::from_le_bytes(v[at..at + 4].try_into().expect("4"));
-                            v[at..at + 4].copy_from_slice(&map.map(ti, true).to_le_bytes());
-                            at += 12;
-                            if extra && at + 4 <= v.len() {
-                                let k = u32::from_le_bytes(v[at..at + 4].try_into().expect("4"))
-                                    as usize;
-                                at += 4 + 4 * k;
-                            }
-                        }
-                    }
-                    stream.add_subsection(kind, &v);
-                }
-                sub::FRAMEDATA => frames.extend_from_slice(data),
-                _ => {}
-            }
-        }
-        stream.globals = filtered(&stream.globals);
-        Some(Built {
-            stream,
-            strings,
-            checksums,
-            frames,
-            copied: false,
-            old: None,
-            kept_globals: None,
-            in_gsi: false,
-        })
+        Some(module_built(d, map_of(f), &func_type, m, &filtered))
     });
 
     lap("modules");
@@ -1134,54 +1260,13 @@ pub fn build(
                 b.stream.add_subsection(sub::CHECKSUMS, c);
             }
         }
-        // (Each S_FILESTATIC's file name, from the object's string table to
-        // the PDB's.)
-        if !b.copied {
-            let strings = &b.strings;
-            b.stream.remap_file_statics(&mut |off| {
-                let name = strings
-                    .get(off as usize..)
-                    .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
-                    .unwrap_or_default();
-                names.insert(name)
-            });
-        }
-        if !b.copied && !b.checksums.is_empty() {
-            // Each entry: name offset (in the object's string table), size,
-            // kind, the checksum, padded to 4.
-            let mut c = b.checksums.clone();
-            let mut at = 0usize;
-            while at + 6 <= c.len() {
-                let off = u32::from_le_bytes(c[at..at + 4].try_into().expect("4")) as usize;
-                let len = usize::from(c[at + 4]);
-                let name = b
-                    .strings
-                    .get(off..)
-                    .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
-                    .unwrap_or_default();
-                let new = names.insert(name);
-                info.files.push(name.to_vec());
-                c[at..at + 4].copy_from_slice(&new.to_le_bytes());
-                at = (at + 6 + len).next_multiple_of(4);
-            }
-            b.stream.add_subsection(sub::CHECKSUMS, &c);
-        }
-        if b.frames.len() >= 4 {
-            // A relocated base (the function's address), then FRAMEDATA
-            // records (32 bytes) whose start is relative to it.
-            let base = u32::from_le_bytes(b.frames[0..4].try_into().expect("4"));
-            for rec in b.frames[4..].as_chunks::<32>().0 {
-                let mut rec = rec.to_vec();
-                let start = u32::from_le_bytes(rec[0..4].try_into().expect("4"));
-                rec[0..4].copy_from_slice(&start.wrapping_add(base).to_le_bytes());
-                new_fpo.extend_from_slice(&rec);
-            }
-        }
-        for k in &b.stream.unknown_kinds {
-            if !unknown.contains(k) {
-                unknown.push(*k);
-            }
-        }
+        finish_module(
+            &mut b,
+            &mut names,
+            &mut info.files,
+            &mut new_fpo,
+            &mut unknown,
+        );
         // (A copied module's globals, as the last link kept them, its
         // module's number now; and each module's kept, for the next.)
         let mut unchanged = false;
@@ -1663,7 +1748,7 @@ pub fn build(
     let (gsi_update, gsi_state, publics, globals) = match (last_gsi, &last_pdb) {
         (Some(st), Some(old)) => {
             lap("publics");
-            let (u, st) = update_gsi(st, publics, &globals, &gsi_modules, old)?;
+            let (u, st) = update_gsi(st, Some(publics), &globals, &gsi_modules, old)?;
             lap("the GSI updated");
             (Some(u), Some(st), Vec::new(), Vec::new())
         }
@@ -1753,7 +1838,7 @@ type GsiModule = (Vec<u8>, u16, Option<Option<usize>>);
 /// their buffers.
 fn update_gsi(
     mut st: crate::incremental::GsiState,
-    publics: Vec<Public>,
+    publics: Option<Vec<Public>>,
     globals: &[Vec<u8>],
     modules: &[GsiModule],
     old: &[u8],
@@ -1770,18 +1855,23 @@ fn update_gsi(
     let mut tail: Vec<u8> = Vec::new();
     // (Where each record added starts in `tail`.)
     let mut added: Vec<u32> = Vec::new();
-    // The publics: kept if they are the last link's; else made again,
-    // after the last records.
-    let hash = crate::incremental::publics_hash(&publics);
-    let publics_stream = if hash == st.publics {
-        None
-    } else {
+    // The publics: kept if they are the last link's (`None`: known to be,
+    // a patch's); else made again, after the last records.
+    let publics = publics
+        .map(|p| {
+            let h = crate::incremental::publics_hash(&p);
+            (p, h)
+        })
+        .filter(|&(_, h)| h != st.publics);
+    let publics_stream = if let Some((publics, hash)) = publics {
         let (records, stream) = gsi::publics_at(publics, base);
         st.live = st.live - u64::from(st.publics_bytes) + records.len() as u64;
         st.publics_bytes = crate::n32(records.len());
         st.publics = hash;
         tail.extend_from_slice(&records);
         Some(stream)
+    } else {
+        None
     };
     // The changed modules' records first (a record kept once that a
     // changed module still has stays where it is), then the old ones
@@ -1955,6 +2045,398 @@ fn gsi_state_of(
         + st.shared.values().map(|r| u64::from(r.len)).sum::<u64>();
     st.records_len = end;
     st
+}
+
+/// A patch relink's PDB: the last one updated for the changed objects
+/// alone, from the last link's state (`patcher`) and PDB, without this
+/// link's resolution or layout. `files`: the changed objects (the first
+/// `changed` of them), then the objects that hold their precompiled
+/// headers' types. Everything else is the last PDB's: its modules (their
+/// streams kept), contributions (the changed modules' sizes now), section
+/// headers, `/names` (appended to), publics.
+#[allow(clippy::too_many_arguments)]
+pub fn build_patch(
+    files: &[&crate::resolve::File],
+    changed: usize,
+    patcher: &crate::patch::Patcher<'_>,
+    pdb_path: &Path,
+    machine: u16,
+    time_stamp: u32,
+    timing: bool,
+    read_ahead: Option<(crate::incremental::PdbKey, crate::incremental::GsiState)>,
+) -> Result<BuiltPdb, String> {
+    let mut lap_at = std::time::Instant::now();
+    let mut lap = |what: &str| {
+        if timing {
+            eprintln!(
+                "pdb (patch): {what}: {:.1} ms",
+                lap_at.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        lap_at = std::time::Instant::now();
+    };
+    use turbonop_pdb_write::dbi::Contrib;
+    let copied: Vec<bool> = (0..files.len()).map(|f| f >= changed).collect();
+    let TypeWork {
+        types,
+        prepared,
+        mut warnings,
+        last: last_pdb,
+        ..
+    } = types_of(files, timing, Some(pdb_path), &copied);
+    let old = last_pdb.ok_or("the last PDB's types aren't known")?;
+    let merged = prepared.finish_all();
+    lap("types merged");
+    let record_hashes = merged.hashes.clone();
+    let last_known = merged.known;
+    let last = turbonop_pdb::Pdb::parse(&old).map_err(|e| e.to_string())?;
+    let last_key = crate::incremental::PdbKey {
+        guid: last.info().guid(),
+        age: last.info().age(),
+    };
+    let dbi = last.dbi().map_err(|e| e.to_string())?;
+    let msf = last.msf();
+    let lookups = TypeLookups::new(&merged, Some(msf));
+    let func_type = |id: u32| lookups.func_type(id);
+    let filtered = |buffer: &[u8]| lookups.filtered(buffer);
+    let none = IndexMap::default();
+    // The last PDB's modules, by key.
+    let by_key: turbonop_hash::Map<(Vec<u8>, Vec<u8>), usize> = dbi
+        .modules()
+        .iter()
+        .enumerate()
+        .map(|(i, m)| ((m.name.to_vec(), m.object_name.to_vec()), i))
+        .collect();
+    // `/names`: the last PDB's strings first, at their offsets.
+    let mut names = StringTable::default();
+    if let Ok(old_names) = last.names() {
+        let mut strings: Vec<(u32, &[u8])> = old_names.iter().collect();
+        strings.sort_unstable_by_key(|s| s.0);
+        for (_, s) in strings {
+            names.insert(s);
+        }
+    }
+    // Each changed module, built afresh: (its place among the last PDB's
+    // modules, its info, its stream, its globals).
+    let mut new_fpo = Vec::new();
+    let mut unknown = Vec::new();
+    let mut fresh: turbonop_hash::Map<usize, (ModuleInfo, Vec<u8>, Vec<u8>)> =
+        turbonop_hash::Map::default();
+    // (Each changed section's size now, by its address; and those whose size
+    // changed: where, the size before and now.)
+    let mut sizes: turbonop_hash::Map<u32, u32> = turbonop_hash::Map::default();
+    let mut resized: Vec<(u32, u32, u32)> = Vec::new();
+    for (f, file) in files.iter().enumerate().take(changed) {
+        let FileKind::Object { object, .. } = &file.kind else {
+            continue;
+        };
+        let (name, obj) = module_key(&file.name);
+        let i = *by_key
+            .get(&(name.clone(), obj.clone()))
+            .ok_or_else(|| format!("{}: not a module of the last PDB", file.name))?;
+        let m = crate::n16(i);
+        let places = patcher.places(&file.name, object);
+        for (s, sec) in object.sections.iter().enumerate() {
+            if let Some(p) = places[s] {
+                sizes.insert(p.rva, sec.size);
+                if p.size != sec.size {
+                    resized.push((p.rva, p.size, sec.size));
+                }
+            }
+        }
+        let d = object_debug(
+            object,
+            &|s| places.get(s).is_some_and(Option::is_some),
+            &|s| patcher.relocated(object, &places, s),
+        );
+        let map = match types[f] {
+            Types::Source(s) | Types::Server(s) => &merged.maps[s],
+            Types::None => &none,
+        };
+        let mut b = module_built(&d, map, &func_type, m, &filtered);
+        let mut info = ModuleInfo {
+            name,
+            obj,
+            ..ModuleInfo::default()
+        };
+        finish_module(
+            &mut b,
+            &mut names,
+            &mut info.files,
+            &mut new_fpo,
+            &mut unknown,
+        );
+        let globals = std::mem::take(&mut b.stream.globals);
+        info.sym_bytes = b.stream.sym_bytes();
+        info.c13_bytes = b.stream.c13_bytes();
+        fresh.insert(i, (info, b.stream.finish(), globals));
+    }
+    for k in unknown {
+        warnings.push(format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)"));
+    }
+    lap("modules built");
+    // The contributions: the last PDB's, the changed sections' sizes now.
+    let section_rva = |section: u16| {
+        patcher
+            .last
+            .sections
+            .get(usize::from(section).wrapping_sub(1))
+            .map_or(0, |s| s.rva)
+    };
+    let contribs: Vec<Contrib> = dbi
+        .section_contribs()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|c| {
+            let section = c.section.get();
+            let offset = u32::try_from(c.offset.get()).unwrap_or(0);
+            let size = u32::try_from(c.size.get()).unwrap_or(0);
+            let module = c.module_index.get();
+            let now = if fresh.contains_key(&usize::from(module)) {
+                sizes
+                    .get(&(section_rva(section) + offset))
+                    .copied()
+                    .unwrap_or(size)
+            } else {
+                size
+            };
+            Contrib {
+                section,
+                offset,
+                size: now,
+                characteristics: c.characteristics.get(),
+                module,
+                data_crc: c.data_crc.get(),
+                reloc_crc: c.reloc_crc.get(),
+            }
+        })
+        .collect();
+    // The modules: the last PDB's (their streams kept), the changed ones
+    // afresh.
+    let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = Vec::new();
+    let mut kept: Vec<Option<u32>> = Vec::new();
+    let mut globals: Vec<Vec<u8>> = Vec::new();
+    let mut fresh_globals: turbonop_hash::Map<usize, usize> = turbonop_hash::Map::default();
+    for (i, om) in dbi.modules().iter().enumerate() {
+        let first_of = |module: usize| {
+            contribs
+                .iter()
+                .find(|c| usize::from(c.module) == module)
+                .copied()
+                .unwrap_or(Contrib {
+                    section: 0xFFFF,
+                    module: 0xFFFF,
+                    ..Contrib::default()
+                })
+        };
+        // (`* Linker *`: its COFF groups' sizes, those that end where a
+        // resized contribution ended, now.)
+        if om.name == b"* Linker *"
+            && !resized.is_empty()
+            && let Some(old_stream) = om.stream().and_then(|s| msf.stream(s).ok())
+        {
+            let mut bytes = old_stream.to_vec();
+            let sym_end = (om.header.sym_byte_size.get() as usize).min(bytes.len());
+            let mut at = 4usize;
+            let mut changed_any = false;
+            while at + 4 <= sym_end {
+                let len = usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+                let kind = u16::from_le_bytes([bytes[at + 2], bytes[at + 3]]);
+                // S_COFFGROUP: its size, characteristics, offset, section.
+                if kind == 0x1137 && at + 18 <= sym_end {
+                    let u32_at =
+                        |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().expect("4"));
+                    let cb = u32_at(at + 4);
+                    let offset = u32_at(at + 12);
+                    let segment = u16::from_le_bytes([bytes[at + 16], bytes[at + 17]]);
+                    let end = section_rva(segment) + offset + cb;
+                    let mut now = cb;
+                    for &(rva, before, after) in &resized {
+                        if rva + before == end {
+                            now = now.wrapping_add(after).wrapping_sub(before);
+                        }
+                    }
+                    if now != cb {
+                        bytes[at + 4..at + 8].copy_from_slice(&now.to_le_bytes());
+                        changed_any = true;
+                    }
+                }
+                at += 2 + len;
+            }
+            if changed_any {
+                let h = om.header;
+                let info = ModuleInfo {
+                    name: om.name.to_vec(),
+                    obj: om.object_name.to_vec(),
+                    stream: None,
+                    sym_bytes: h.sym_byte_size.get(),
+                    c13_bytes: h.c13_byte_size.get(),
+                    files: dbi
+                        .module_files(i)
+                        .map(|v| v.into_iter().map(<[u8]>::to_vec).collect())
+                        .unwrap_or_default(),
+                    first: {
+                        let c = &h.section_contrib;
+                        Contrib {
+                            section: c.section.get(),
+                            offset: u32::try_from(c.offset.get()).unwrap_or(0),
+                            size: u32::try_from(c.size.get()).unwrap_or(0),
+                            characteristics: c.characteristics.get(),
+                            module: c.module_index.get(),
+                            data_crc: c.data_crc.get(),
+                            reloc_crc: c.reloc_crc.get(),
+                        }
+                    },
+                    pdb_path_ni: h.pdb_file_path_name_index.get(),
+                };
+                kept.push(None);
+                modules.push((info, Some(bytes)));
+                continue;
+            }
+        }
+        if let Some((mut info, stream, g)) = fresh.remove(&i) {
+            info.first = first_of(i);
+            info.pdb_path_ni = om.header.pdb_file_path_name_index.get();
+            if !g.is_empty() {
+                fresh_globals.insert(i, globals.len());
+                globals.push(g);
+            }
+            kept.push(None);
+            modules.push((info, Some(stream)));
+            continue;
+        }
+        let h = om.header;
+        let info = ModuleInfo {
+            name: om.name.to_vec(),
+            obj: om.object_name.to_vec(),
+            stream: None,
+            sym_bytes: h.sym_byte_size.get(),
+            c13_bytes: h.c13_byte_size.get(),
+            files: dbi
+                .module_files(i)
+                .map(|v| v.into_iter().map(<[u8]>::to_vec).collect())
+                .unwrap_or_default(),
+            // (As the last PDB has it: the link writes no first
+            // contribution for some modules, the DLLs' and its own.)
+            first: {
+                let c = &h.section_contrib;
+                Contrib {
+                    section: c.section.get(),
+                    offset: u32::try_from(c.offset.get()).unwrap_or(0),
+                    size: u32::try_from(c.size.get()).unwrap_or(0),
+                    characteristics: c.characteristics.get(),
+                    module: c.module_index.get(),
+                    data_crc: c.data_crc.get(),
+                    reloc_crc: c.reloc_crc.get(),
+                }
+            },
+            pdb_path_ni: h.pdb_file_path_name_index.get(),
+        };
+        match om.stream() {
+            Some(s) => {
+                kept.push(Some(s));
+                modules.push((info, Some(Vec::new())));
+            }
+            None => modules.push((info, None)),
+        }
+    }
+    lap("contributions and modules");
+    // The section headers, as they were; the EC names too.
+    let headers = dbi
+        .debug_stream(turbonop_pdb_write::dbi::debug_stream::SECTION_HEADERS)
+        .and_then(|s| msf.stream(s).ok())
+        .map(|d| d.to_vec())
+        .unwrap_or_default();
+    let sections: Vec<(u32, u32)> = headers
+        .as_chunks::<40>()
+        .0
+        .iter()
+        .map(|h| {
+            (
+                u32::from_le_bytes(h[36..40].try_into().expect("4")),
+                u32::from_le_bytes(h[8..12].try_into().expect("4")),
+            )
+        })
+        .collect();
+    let mut ec_names = StringTable::default();
+    if let Ok(old_ec) = dbi.ec_names() {
+        let mut strings: Vec<(u32, &[u8])> = old_ec.iter().collect();
+        strings.sort_unstable_by_key(|s| s.0);
+        for (_, s) in strings {
+            ec_names.insert(s);
+        }
+    }
+    // The GSI: the changed modules' globals, the publics kept.
+    // (Past as many dead bytes as live, the GSI is made afresh, from every
+    // module's globals: a full relink's to do, not a patch's.)
+    let st = match read_ahead {
+        Some((k, st)) if k == last_key => Some(st),
+        _ => crate::incremental::load_gsi(&pdb_path.with_extension("gsi"), last_key),
+    }
+    .ok_or("the last PDB's GSI state isn't at hand")?;
+    if !st.worth_updating() {
+        return Err("the GSI is to be made afresh".to_owned());
+    }
+    lap("the GSI's state read");
+    let mut gsi_modules: Vec<GsiModule> = st
+        .modules
+        .iter()
+        .map(|(k, m)| (k.clone(), m.index, None))
+        .collect();
+    let mut module_globals: Vec<crate::incremental::ModuleGlobals> = Vec::new();
+    for (i, (info, _)) in modules.iter().enumerate() {
+        let key = globals_key(&info.name, &info.obj);
+        if let Some(&b) = fresh_globals.get(&i) {
+            gsi_modules.retain(|g| g.0 != key);
+            gsi_modules.push((key.clone(), crate::n16(i), Some(Some(b))));
+            module_globals.push(crate::incremental::ModuleGlobals {
+                key,
+                records: globals[b].clone(),
+                unchanged: false,
+            });
+        } else if st.modules.contains_key(&key) {
+            module_globals.push(crate::incremental::ModuleGlobals {
+                key,
+                records: Vec::new(),
+                unchanged: true,
+            });
+        }
+    }
+    let (gsi_update, gsi_state) = update_gsi(st, None, &globals, &gsi_modules, &old)?;
+    drop(lookups);
+    lap("the GSI updated");
+    let input = Input {
+        machine,
+        age: 1,
+        signature: time_stamp,
+        merged,
+        modules,
+        contribs,
+        sections,
+        section_headers: headers,
+        publics: Vec::new(),
+        globals: Vec::new(),
+        names,
+        ec_names,
+        new_fpo,
+        gsi_update: Some(gsi_update),
+    };
+    let updated = turbonop_pdb_write::update(&old, input, &kept)?;
+    lap("the update made");
+    let kept_globals =
+        crate::incremental::load_globals(&pdb_path.with_extension("globals"), last_key);
+    drop(dbi);
+    drop(last);
+    drop(old);
+    Ok(BuiltPdb {
+        written: PdbOut::Updated(updated),
+        warnings,
+        hashes: record_hashes,
+        module_globals,
+        last: Some((last_key, last_known)),
+        kept_globals,
+        gsi: Some(gsi_state),
+    })
 }
 
 #[cfg(test)]

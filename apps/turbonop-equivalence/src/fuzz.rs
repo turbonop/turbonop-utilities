@@ -101,6 +101,8 @@ type LinkSays = (
     Option<[u64; 3]>,
     Option<Result<(), String>>,
     Option<(u64, Option<String>, Option<String>)>,
+    Option<String>,
+    Option<String>,
 );
 
 /// One step's outcome.
@@ -487,7 +489,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         let compiled = write_and_compile(&project, &src, &obj)?;
         let objects = objects(&obj)?;
         let started = Instant::now();
-        let (fell_back, plan, types, patch, patch_differs) = link(
+        let (fell_back, plan, types, patch, patch_differs, pdb_patch, patch_done) = link(
             &s.incremental_linker,
             &s.incremental_options,
             &objects,
@@ -508,6 +510,13 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         let (checked, patch_differs, patched) = patch_differs.unwrap_or((0, None, None));
         run.patch_checked += checked;
         run.patched.extend(patched);
+        if let Some(p) = pdb_patch {
+            run.patched.push(format!("the PDB: {p}"));
+        }
+        // (A patch relink done, or why not.)
+        if let Some(l) = patch_done {
+            run.patched.push(l);
+        }
         if let Some(m) = patch_differs {
             run.failure = Some((step, format!("a patch relink would differ: {m}")));
             return Ok(run);
@@ -662,6 +671,26 @@ fn link(
         relink_types(&text),
         relink_patch(&text),
         patch_check(&text),
+        text.lines().find_map(|l| {
+            l.trim()
+                .strip_prefix("turbonop-link: incremental patch check, the PDB: ")
+                .map(str::to_owned)
+        }),
+        text.lines().find_map(|l| {
+            let l = l
+                .trim()
+                .strip_prefix("turbonop-link: incremental patch: ")?;
+            if l.starts_with("done") {
+                Some("a patch relink done".to_owned())
+            } else {
+                l.strip_prefix("not done: ").map(|w| {
+                    format!(
+                        "a patch relink not done: {}",
+                        w.split(": ").last().unwrap_or(w)
+                    )
+                })
+            }
+        }),
     ))
 }
 
@@ -703,9 +732,18 @@ fn patch_check(text: &str) -> Option<(u64, Option<String>, Option<String>)> {
             .strip_prefix("turbonop-link: incremental patch check: ")
     })?;
     let sections: u64 = line.split(' ').next()?.parse().ok()?;
-    let differ: u64 = line.split(", ").nth(1)?.split(' ').next()?.parse().ok()?;
+    let mut differ: u64 = line.split(", ").nth(1)?.split(' ').next()?.parse().ok()?;
+    // (Its debug sections relocated, apart: any that differ fail it too.)
+    let (line_image, debug) = line.split_once("; debug sections: ").unwrap_or((line, ""));
+    if let Some(d) = debug
+        .split(", ")
+        .nth(1)
+        .and_then(|d| d.split(' ').next()?.parse::<u64>().ok())
+    {
+        differ += d;
+    }
     // (The image patched: exact, or where it differs, by section.)
-    if let Some(image) = line.split_once("; the image patched: ").map(|x| x.1) {
+    if let Some(image) = line_image.split_once("; the image patched: ").map(|x| x.1) {
         let mut names: Vec<String> = image
             .split("; ")
             .skip(1)
@@ -728,9 +766,12 @@ fn patch_check(text: &str) -> Option<(u64, Option<String>, Option<String>)> {
 /// turbonop-link's `incremental patch:` line: whether a patch relink could
 /// have done it, or why not.
 fn relink_patch(text: &str) -> Option<Result<(), String>> {
-    let line = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("turbonop-link: incremental patch: "))?;
+    let line = text.lines().find_map(|l| {
+        let l = l
+            .trim()
+            .strip_prefix("turbonop-link: incremental patch: ")?;
+        (l == "yes" || l.starts_with("no: ")).then_some(l)
+    })?;
     Some(match line.strip_prefix("no: ") {
         Some(why) => Err(why.to_owned()),
         None => Ok(()),

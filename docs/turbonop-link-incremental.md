@@ -649,6 +649,31 @@ PDB. Next, by size:
    Its floor: the changed objects' work, the state's lookups, and the
    writes (the PDB's types for a PCH user, 0.2 s today, the largest).
 
+   **The patch relink, built** (`/TURBONOP:patch`, opt-in while it is
+   proven). Each half was first built as a check beside the pinned
+   relink (`/TURBONOP:check-patch`): the last image patched from the
+   state alone is the relink's, byte for byte, in all 197 fuzzed relinks
+   a patch could do, and on clang's one-object edit (226 MB); the last
+   PDB patched for the changed objects alone is the relink's update,
+   stream for stream (167; the other 30 were due a GSI made afresh,
+   which isn't a patch's). Then the patch itself: before resolution, the
+   state names what changed (stamps, then contents); a changed object
+   that keeps its shape, fits its places, refers only to what the last
+   image had, and keeps its base relocations where they were is linked
+   alone into the last image and PDB, in place, and the side files and
+   the state follow. Anything else links as the pinned relink does. Under
+   the fuzzer, 167 of 672 steps were patches, every step equivalent
+   (later pinned relinks build on states patches left).
+
+   On clang, a one-object edit (ThreadRipper): 3.2 s pinned, 0.94 s
+   patched: the state read 0.13, the changed object's types merged 0.26
+   (its precompiled header's types hashed again, 0.1), the DBI made again
+   and the update 0.13, the image and PDB written 0.06, the state written
+   0.18. Next: the state read lazily and updated in place (fixed-size
+   records); the precompiled headers' hashes kept; then the shapes that
+   only call another function (per-symbol reference counts), to patch
+   more of the edits there are.
+
 
 2. The image: keep each section's file offset, and write only the chunks
    whose bytes changed (and the headers, `.pdata`, `.reloc`).

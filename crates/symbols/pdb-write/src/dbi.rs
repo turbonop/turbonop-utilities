@@ -42,50 +42,66 @@ impl Contrib {
 const CONTRIB_BYTES: usize = 28;
 
 /// The modules' source files' names, each once (in order of first
-/// naming), and each module's files' offsets among them, in order: the
-/// names grouped by a hash of them, each group deduplicated at once (on a
-/// large link, a million names).
+/// naming), and each module's files' offsets among them, in order. (Split
+/// across cores, no faster: a large link's half million names are only
+/// ten thousand, each found in a small map.)
 fn file_names(modules: &[ModuleInfo]) -> (Vec<u8>, Vec<u32>) {
-    let files: Vec<&[u8]> = modules
-        .iter()
-        .flat_map(|m| m.files.iter().map(Vec::as_slice))
-        .collect();
-    let groups: usize = if files.len() < 1 << 15 { 1 } else { 64 };
-    let group_of: Vec<u8> = turbonop_par::map(&files, 1 << 14, |f| {
-        let mut h = 0xCBF2_9CE4_8422_2325u64;
-        for &b in *f {
-            h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3);
-        }
-        u8::try_from(h % groups as u64).expect("under 64")
-    });
-    // Each name's first naming's index.
-    let found: Vec<Vec<(u32, u32)>> = turbonop_par::map_range(groups, 1, |g| {
-        let mut first: turbonop_hash::Map<&[u8], u32> = turbonop_hash::Map::default();
-        let mut out = Vec::new();
-        for (i, (&f, &k)) in files.iter().zip(&group_of).enumerate() {
-            if usize::from(k) == g {
-                let i = u32_of(i);
-                out.push((i, *first.entry(f).or_insert(i)));
-            }
-        }
-        out
-    });
-    let mut first = vec![0u32; files.len()];
-    for (i, f) in found.into_iter().flatten() {
-        first[i as usize] = f;
-    }
     let mut names = Vec::new();
-    let mut at = vec![0u32; files.len()];
-    let mut offsets = Vec::with_capacity(files.len());
-    for (i, &f) in first.iter().enumerate() {
-        if f as usize == i {
-            at[i] = u32_of(names.len());
-            names.extend_from_slice(files[i]);
-            names.push(0);
+    let mut name_at: turbonop_hash::Map<&[u8], u32> = turbonop_hash::Map::default();
+    let mut offsets = Vec::new();
+    for m in modules {
+        for f in &m.files {
+            let o = *name_at.entry(f.as_slice()).or_insert_with(|| {
+                let o = u32_of(names.len());
+                names.extend_from_slice(f);
+                names.push(0);
+                o
+            });
+            offsets.push(o);
         }
-        offsets.push(at[f as usize]);
     }
     (names, offsets)
+}
+
+/// The DBI's file info substream: the modules' files' names, each once,
+/// and each module's (padded to 4 bytes).
+fn file_info(modules: &[ModuleInfo]) -> Vec<u8> {
+    let (names, offsets) = file_names(modules);
+    let mut fi = Vec::new();
+    let nmods = u16::try_from(modules.len()).unwrap_or(u16::MAX);
+    fi.extend_from_slice(&nmods.to_le_bytes());
+    fi.extend_from_slice(&(u16::try_from(offsets.len()).unwrap_or(u16::MAX)).to_le_bytes());
+    let mut start = 0usize;
+    for m in modules {
+        // (Truncated, as the reference implementation's field is.)
+        fi.extend_from_slice(&u16::try_from(start & 0xFFFF).unwrap_or(0).to_le_bytes());
+        start += m.files.len();
+    }
+    for m in modules {
+        fi.extend_from_slice(
+            &u16::try_from(m.files.len())
+                .unwrap_or(u16::MAX)
+                .to_le_bytes(),
+        );
+    }
+    for o in &offsets {
+        fi.extend_from_slice(&o.to_le_bytes());
+    }
+    fi.extend_from_slice(&names);
+    while fi.len() % 4 != 0 {
+        fi.push(0);
+    }
+    fi
+}
+
+/// A DBI's file info substream kept as it was, and how many files each
+/// module names in it (see [`crate::Input::file_info`]).
+#[derive(Clone, Debug, Default)]
+pub struct KeptFiles {
+    /// The substream (its size a multiple of 4).
+    pub substream: Vec<u8>,
+    /// Each module's count of files.
+    pub counts: Vec<u16>,
 }
 
 /// One module (an object, or `* Linker *`).
@@ -149,9 +165,10 @@ pub fn dbi_stream(
     sections: &[(u32, u32)],
     ec_names: &StringTable,
     debug_streams: &[u16; debug_stream::COUNT],
+    kept_files: Option<&KeptFiles>,
 ) -> Vec<u8> {
     let mut modi = Vec::new();
-    for m in modules {
+    for (i, m) in modules.iter().enumerate() {
         modi.extend_from_slice(&0u32.to_le_bytes());
         modi.extend_from_slice(&m.first.bytes());
         modi.extend_from_slice(&0u16.to_le_bytes()); // flags
@@ -159,7 +176,10 @@ pub fn dbi_stream(
         modi.extend_from_slice(&m.sym_bytes.to_le_bytes());
         modi.extend_from_slice(&0u32.to_le_bytes()); // C11
         modi.extend_from_slice(&m.c13_bytes.to_le_bytes());
-        let files = u16::try_from(m.files.len()).unwrap_or(u16::MAX);
+        let files = match kept_files {
+            Some(k) => k.counts.get(i).copied().unwrap_or(0),
+            None => u16::try_from(m.files.len()).unwrap_or(u16::MAX),
+        };
         modi.extend_from_slice(&files.to_le_bytes());
         modi.extend_from_slice(&0u16.to_le_bytes());
         modi.extend_from_slice(&0u32.to_le_bytes());
@@ -205,32 +225,15 @@ pub fn dbi_stream(
         entry(f, u16::try_from(i + 1).unwrap_or(u16::MAX), size);
     }
     entry(0x0208, n, u32::MAX);
-    // Source files: per module, offsets of its files' names.
-    let (names, offsets) = file_names(modules);
-    let mut fi = Vec::new();
-    let nmods = u16::try_from(modules.len()).unwrap_or(u16::MAX);
-    fi.extend_from_slice(&nmods.to_le_bytes());
-    fi.extend_from_slice(&(u16::try_from(offsets.len()).unwrap_or(u16::MAX)).to_le_bytes());
-    let mut start = 0usize;
-    for m in modules {
-        // (Truncated, as the reference implementation's field is.)
-        fi.extend_from_slice(&u16::try_from(start & 0xFFFF).unwrap_or(0).to_le_bytes());
-        start += m.files.len();
-    }
-    for m in modules {
-        fi.extend_from_slice(
-            &u16::try_from(m.files.len())
-                .unwrap_or(u16::MAX)
-                .to_le_bytes(),
-        );
-    }
-    for o in &offsets {
-        fi.extend_from_slice(&o.to_le_bytes());
-    }
-    fi.extend_from_slice(&names);
-    while fi.len() % 4 != 0 {
-        fi.push(0);
-    }
+    // Source files: kept, or per module, offsets of its files' names.
+    let made;
+    let fi: &[u8] = match kept_files {
+        Some(k) => &k.substream,
+        None => {
+            made = file_info(modules);
+            &made
+        }
+    };
     let ec = ec_names.serialize();
     let dbg: Vec<u8> = debug_streams.iter().flat_map(|s| s.to_le_bytes()).collect();
 
@@ -269,7 +272,7 @@ pub fn dbi_stream(
     });
     drop(slots);
     out.extend_from_slice(&map);
-    out.extend_from_slice(&fi);
+    out.extend_from_slice(fi);
     out.extend_from_slice(&ec);
     out.extend_from_slice(&dbg);
     out
@@ -279,8 +282,8 @@ pub fn dbi_stream(
 mod tests {
     use super::*;
 
-    /// The files' names deduplicated in groups at once are what one map,
-    /// in order, makes: few files (one group) and many (64).
+    /// Each file's name once, in order of first naming; each module's
+    /// files' offsets among them.
     #[test]
     fn file_names_are_each_named_once_in_order() {
         for (modules, per) in [(3usize, 5usize), (400, 120)] {
@@ -306,5 +309,47 @@ mod tests {
             }
             assert_eq!(file_names(&modules), (names, offsets));
         }
+    }
+
+    /// A DBI with the last one's file info kept whole is the one its
+    /// modules' files would make.
+    #[test]
+    fn kept_file_info_is_what_the_files_make() {
+        let modules: Vec<ModuleInfo> = (0..5usize)
+            .map(|m| ModuleInfo {
+                name: format!("m{m}.obj").into_bytes(),
+                files: (0..m)
+                    .map(|f| format!("f{}.h", f % 3).into_bytes())
+                    .collect(),
+                ..ModuleInfo::default()
+            })
+            .collect();
+        let h = || Header {
+            age: 2,
+            machine: 0x8664,
+            globals: 7,
+            publics: 8,
+            records: 9,
+        };
+        let contribs = [Contrib::default()];
+        let ec = StringTable::default();
+        let debug = [0xFFFF; debug_stream::COUNT];
+        let whole = dbi_stream(h(), &modules, &contribs, &[(0, 16)], &ec, &debug, None);
+        let kept = KeptFiles {
+            substream: file_info(&modules),
+            counts: modules
+                .iter()
+                .map(|m| u16::try_from(m.files.len()).unwrap())
+                .collect(),
+        };
+        let bare: Vec<ModuleInfo> = modules
+            .iter()
+            .map(|m| ModuleInfo {
+                files: Vec::new(),
+                ..m.clone()
+            })
+            .collect();
+        let with_kept = dbi_stream(h(), &bare, &contribs, &[(0, 16)], &ec, &debug, Some(&kept));
+        assert_eq!(with_kept, whole);
     }
 }

@@ -315,6 +315,25 @@ impl<'s> DbiStream<'s> {
         files_of(self.file_info, module)
     }
 
+    /// The file info substream, as it is (its size padded to 4 bytes).
+    pub fn file_info(&self) -> &'s [u8] {
+        self.file_info
+    }
+
+    /// How many source files each module names (by the file info
+    /// substream; none if it has none).
+    pub fn module_file_counts(&self) -> Result<Vec<u16>> {
+        if self.file_info.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut r = Reader::new(self.file_info);
+        let modules = usize::from(r.u16_le()?);
+        let _ignored = r.u16_le()?;
+        let _indices: &[U16Le] = r.read_slice(modules)?;
+        let counts: &[U16Le] = r.read_slice(modules)?;
+        Ok(counts.iter().map(|c| c.get()).collect())
+    }
+
     /// The EC (edit and continue) name table.
     pub fn ec_names(&self) -> Result<crate::names::StringTable<'s>> {
         crate::names::StringTable::parse(self.ec)

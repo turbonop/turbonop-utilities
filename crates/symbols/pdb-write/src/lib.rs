@@ -55,6 +55,10 @@ pub struct Input {
     /// the last PDB's, made by the linker, rather than from `publics` and
     /// `globals` (which are then empty).
     pub gsi_update: Option<GsiUpdate>,
+    /// The DBI's file info as the last PDB has it, kept whole: each
+    /// module's [`dbi::ModuleInfo::files`] then unused (an update's, whose
+    /// modules name the files they did).
+    pub file_info: Option<dbi::KeptFiles>,
 }
 
 /// An update's globals and publics: records appended to the last PDB's
@@ -242,7 +246,7 @@ fn n16(n: usize) -> u16 {
 /// Writes the PDB (`block_size` 4096, unless the file needs larger).
 pub fn write(input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
     let age = input.age;
-    let parts = parts_of(input, &[0; 16]);
+    let parts = parts_of(input, &[0; 16], true);
     let started = std::time::Instant::now();
     let lens: Vec<usize> = parts
         .pieces()
@@ -300,12 +304,6 @@ pub struct GsiLayout {
 /// the age one more. An error if `old` isn't a PDB this can update.
 pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Updated, String> {
     let gsi_update = input.gsi_update.take();
-    // (Updated as changes: the tables aren't made afresh, only to be
-    // dropped.)
-    if gsi_update.is_some() {
-        input.publics = Vec::new();
-        input.globals = Vec::new();
-    }
     let last = turbonop_pdb::Pdb::parse(old).map_err(|e| e.to_string())?;
     let guid = last.info().guid();
     let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;
@@ -328,7 +326,9 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     let (tpi_hash_old, ipi_hash_old) = (hash_of(&tpi_old)?, hash_of(&ipi_old)?);
     input.age = last.info().age() + 1;
     let age = input.age;
-    let mut parts = parts_of(input, &guid);
+    // (Updated as changes: the tables aren't made afresh, only to be
+    // dropped.)
+    let mut parts = parts_of(input, &guid, gsi_update.is_none());
     let appended = |head: &[u8], hash: &[u8], m: &merge::Stream| {
         streams::tpi_streams_appended(head, hash, &m.records, &m.offsets, &m.hashes)
             .ok_or_else(|| "the last PDB's type streams aren't ones this writes".to_owned())
@@ -387,8 +387,9 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     })
 }
 
-/// The streams `input` makes, the info stream's GUID `guid`.
-fn parts_of(input: Input, guid: &[u8; 16]) -> Parts {
+/// The streams `input` makes, the info stream's GUID `guid`; the GSI's
+/// only if `gsi` (else empty).
+fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
     let Input {
         machine,
         age,
@@ -404,6 +405,7 @@ fn parts_of(input: Input, guid: &[u8; 16]) -> Parts {
         ec_names,
         new_fpo,
         gsi_update: _,
+        file_info,
     } = input;
     let (tpi, ipi) = turbonop_par::join(
         || {
@@ -435,7 +437,11 @@ fn parts_of(input: Input, guid: &[u8; 16]) -> Parts {
         last = std::time::Instant::now();
     };
     lap("tpi");
-    let gsi = gsi::build(publics, &globals);
+    let gsi = if gsi {
+        gsi::build(publics, &globals)
+    } else {
+        gsi::Built::default()
+    };
     lap("gsi");
     let mut infos = Vec::with_capacity(modules.len());
     let mut module_streams = Vec::new();
@@ -464,6 +470,7 @@ fn parts_of(input: Input, guid: &[u8; 16]) -> Parts {
         &sections,
         &ec_names,
         &debug,
+        file_info.as_ref(),
     );
     let names = names.serialize();
     let info = streams::info_stream(

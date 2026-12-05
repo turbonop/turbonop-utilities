@@ -1962,6 +1962,7 @@ pub fn build(
         ec_names,
         new_fpo,
         gsi_update,
+        file_info: None,
     };
     lap("publics, headers");
     let written = match &last_pdb {
@@ -2363,6 +2364,24 @@ pub fn build_patch(
     for k in unknown {
         warnings.push(format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)"));
     }
+    // (The last PDB's file info kept whole, if the changed modules name
+    // the files they did: the others' lists aren't read.)
+    let kept_files = dbi
+        .module_file_counts()
+        .ok()
+        .filter(|c| c.len() == dbi.modules().len())
+        .filter(|_| {
+            fresh.iter().all(|(&i, (info, _, _))| {
+                dbi.module_files(i).is_ok_and(|old| {
+                    old.len() == info.files.len()
+                        && old.iter().zip(&info.files).all(|(a, b)| *a == b.as_slice())
+                })
+            })
+        })
+        .map(|counts| turbonop_pdb_write::dbi::KeptFiles {
+            substream: dbi.file_info().to_vec(),
+            counts,
+        });
     lap("modules built");
     // The contributions: the last PDB's, the changed sections' sizes now.
     let section_rva = |section: u16| {
@@ -2460,10 +2479,13 @@ pub fn build_patch(
                     stream: None,
                     sym_bytes: h.sym_byte_size.get(),
                     c13_bytes: h.c13_byte_size.get(),
-                    files: dbi
-                        .module_files(i)
-                        .map(|v| v.into_iter().map(<[u8]>::to_vec).collect())
-                        .unwrap_or_default(),
+                    files: if kept_files.is_some() {
+                        Vec::new()
+                    } else {
+                        dbi.module_files(i)
+                            .map(|v| v.into_iter().map(<[u8]>::to_vec).collect())
+                            .unwrap_or_default()
+                    },
                     first: {
                         let c = &h.section_contrib;
                         Contrib {
@@ -2501,10 +2523,13 @@ pub fn build_patch(
             stream: None,
             sym_bytes: h.sym_byte_size.get(),
             c13_bytes: h.c13_byte_size.get(),
-            files: dbi
-                .module_files(i)
-                .map(|v| v.into_iter().map(<[u8]>::to_vec).collect())
-                .unwrap_or_default(),
+            files: if kept_files.is_some() {
+                Vec::new()
+            } else {
+                dbi.module_files(i)
+                    .map(|v| v.into_iter().map(<[u8]>::to_vec).collect())
+                    .unwrap_or_default()
+            },
             // (As the last PDB has it: the link writes no first
             // contribution for some modules, the DLLs' and its own.)
             first: {
@@ -2629,6 +2654,7 @@ pub fn build_patch(
         ec_names,
         new_fpo,
         gsi_update: Some(gsi_update),
+        file_info: kept_files,
     };
     let updated = turbonop_pdb_write::update(&old, input, &kept)?;
     lap("the update made");

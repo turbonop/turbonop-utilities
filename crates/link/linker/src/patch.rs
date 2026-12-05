@@ -474,8 +474,8 @@ pub fn relink(
     started: std::time::SystemTime,
 ) -> Result<Patched, String> {
     use crate::incremental::{
-        load, object_key, save, save_globals, save_gsi, save_hashes, section_identities,
-        sections_hash, shape, stable_id, stamp, stamp_of, types_hash,
+        object_key, save_globals, save_gsi, save_hashes, section_identities, sections_hash, shape,
+        stable_id, stamp, stamp_of, types_hash,
     };
     use std::io::{Read as _, Seek, SeekFrom, Write};
     let path_of = |p: &str| std::path::PathBuf::from(p);
@@ -494,7 +494,8 @@ pub fn relink(
         let p = pdb_path.to_path_buf();
         std::thread::spawn(move || crate::incremental::load_gsi_beside(&p))
     };
-    let mut last = load(&out.with_extension("ilk")).ok_or("no state")?;
+    let (mut last, offsets) =
+        crate::incremental::load_with_offsets(&out.with_extension("ilk")).ok_or("no state")?;
     lap("state read");
     if last.command != config.command {
         return Err("the command line changed".to_owned());
@@ -777,8 +778,10 @@ pub fn relink(
         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
     }
     lap("side files written");
-    // The state: the changed objects' contents, stamps, types and places.
+    // The state: the changed objects' contents, stamps, types and places,
+    // rewritten where they are in its file.
     drop(syms);
+    let mut records = crate::incremental::ChangedRecords::default();
     for file in files.iter().take(n_changed) {
         let crate::resolve::FileKind::Object { object, .. } = &file.kind else {
             continue;
@@ -788,28 +791,28 @@ pub fn relink(
         let sections = sections_hash(object);
         if let Ok(i) = last.objects.binary_search_by_key(&key, |o| o.0) {
             last.objects[i].1 = stable_id(&[&sections.to_le_bytes(), &kept]);
+            records.objects.push(i);
         }
         if let Ok(i) = last.types.binary_search_by_key(&key, |o| o.0) {
             last.types[i].1 = types_hash(object);
+            records.types.push(i);
         }
         let now = stamp(&path_of(&file.name), started);
-        match (last.stamps.binary_search_by_key(&key, |x| x.0), now) {
-            (Ok(i), Some(st)) => {
-                last.stamps[i].1 = st;
-                last.stamps[i].2 = sections;
-            }
-            (Ok(i), None) => {
-                last.stamps.remove(i);
-            }
-            (Err(i), Some(st)) => last.stamps.insert(i, (key, st, sections, shape(object))),
-            (Err(_), None) => {}
+        // (In place: a stamp not to be trusted, all zeros, which no file's
+        // is; an object with none gets none, and is hashed next time.)
+        if let Ok(i) = last.stamps.binary_search_by_key(&key, |x| x.0) {
+            last.stamps[i].1 = now.unwrap_or_default();
+            last.stamps[i].2 = sections;
+            records.stamps.push(i);
         }
         restamped.push((file.name.clone(), now));
         let ids = section_identities(&file.name, object);
         for (s, sec) in object.sections.iter().enumerate() {
-            if let Some(p) = last.places.get(&ids[s]).copied()
+            if let Some(i) = last.places.index_of(ids[s])
+                && let Some(p) = last.places.get(&ids[s]).copied()
                 && p.size != sec.size
             {
+                records.places.push(i);
                 let room = (p.size + p.room).saturating_sub(sec.size);
                 last.places.set(
                     ids[s],
@@ -823,12 +826,14 @@ pub fn relink(
         }
     }
     for (p, st) in restamped {
-        if let Some(x) = last.inputs.iter_mut().find(|x| x.0 == p) {
-            x.1 = st;
+        if let Some(i) = last.inputs.iter().position(|x| x.0 == p) {
+            last.inputs[i].1 = st;
+            records.inputs.push(i);
         }
     }
     last.image = stamp_of(out);
-    save(&out.with_extension("ilk"), &last).map_err(|e| e.to_string())?;
+    crate::incremental::update_records(&out.with_extension("ilk"), &last, &offsets, &records)
+        .map_err(|e| e.to_string())?;
     lap("state written (the GSI's still being)");
     if let Ok(Err(e)) = gsi_saving.join() {
         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));

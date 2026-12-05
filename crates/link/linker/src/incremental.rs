@@ -46,6 +46,11 @@ pub struct SectionState {
 pub struct Places(Vec<(Id, Place)>);
 
 impl Places {
+    /// Where `id` is among the places, if it has one.
+    pub fn index_of(&self, id: Id) -> Option<usize> {
+        self.0.binary_search_by_key(&id, |p| p.0).ok()
+    }
+
     /// Each of `ids`' place (by index), if it has one: the identities
     /// sorted, then walked beside the places once (not a search each: on
     /// clang's 700,000, the searches' cache misses were most of a relink's
@@ -2077,10 +2082,29 @@ pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
 /// Reads the state at `path`; `None` if there is none, or it isn't one
 /// (another linker's `.ilk`, an older format, a damaged file).
 pub fn load(path: &Path) -> Option<State> {
+    load_with_offsets(path).map(|x| x.0)
+}
+
+/// Where a state file's fixed-size records are (see
+/// [`update_records`]): each list's first's offset in the file, and each
+/// input's stamp's.
+#[derive(Clone, Debug, Default)]
+pub struct Offsets {
+    places: usize,
+    types: usize,
+    objects: usize,
+    stamps: usize,
+    inputs: Vec<usize>,
+}
+
+/// [`load`], and where its fixed-size records are.
+pub fn load_with_offsets(path: &Path) -> Option<(State, Offsets)> {
     let data = std::fs::read(path).ok()?;
+    let mut o = Offsets::default();
     let mut r = Reader {
         data: data.strip_prefix(MAGIC)?,
     };
+    let at = |r: &Reader<'_>| data.len() - r.data.len();
     let mut s = State {
         link: r.u128()?,
         ..State::default()
@@ -2097,6 +2121,7 @@ pub fn load(path: &Path) -> Option<State> {
         });
     }
     let n = r.u32()?;
+    o.places = at(&r);
     let mut places = Vec::with_capacity(n as usize);
     for _ in 0..n {
         let id = r.u128()?;
@@ -2120,13 +2145,19 @@ pub fn load(path: &Path) -> Option<State> {
         raw,
         map: std::sync::OnceLock::new(),
     };
-    for _ in 0..r.u32()? {
+    let n = r.u32()?;
+    o.types = at(&r);
+    for _ in 0..n {
         s.types.push((r.u128()?, r.u128()?));
     }
-    for _ in 0..r.u32()? {
+    let n = r.u32()?;
+    o.objects = at(&r);
+    for _ in 0..n {
         s.objects.push((r.u128()?, r.u128()?));
     }
-    for _ in 0..r.u32()? {
+    let n = r.u32()?;
+    o.stamps = at(&r);
+    for _ in 0..n {
         let name = r.u128()?;
         let stamp = [r.u64()?, r.u64()?, r.u64()?, r.u64()?];
         s.stamps.push((name, stamp, r.u128()?, r.u128()?));
@@ -2141,9 +2172,12 @@ pub fn load(path: &Path) -> Option<State> {
         let st = [r.u64()?, r.u64()?, r.u64()?, r.u64()?];
         Some((flag != 0).then_some(st))
     };
-    for list in [&mut s.inputs, &mut s.libraries] {
+    for (k, list) in [&mut s.inputs, &mut s.libraries].into_iter().enumerate() {
         for _ in 0..r.u32()? {
             let path = String::from_utf8(r.bytes()?.to_vec()).ok()?;
+            if k == 0 {
+                o.inputs.push(at(&r));
+            }
             list.push((path, stamped(&mut r)?));
         }
     }
@@ -2161,7 +2195,92 @@ pub fn load(path: &Path) -> Option<State> {
     if !s.stamps.is_sorted_by_key(|x| x.0) {
         return None;
     }
-    r.data.is_empty().then_some(s)
+    let s = r.data.is_empty().then_some(s)?;
+    Some((s, o))
+}
+
+/// The records of a state a patch changed, by their indices (see
+/// [`update_records`]).
+#[derive(Clone, Debug, Default)]
+pub struct ChangedRecords {
+    pub places: Vec<usize>,
+    pub types: Vec<usize>,
+    pub objects: Vec<usize>,
+    pub stamps: Vec<usize>,
+    pub inputs: Vec<usize>,
+}
+
+/// Writes into the state file at `path` (whose records are at `o`: see
+/// [`load_with_offsets`]) `s`'s records at the indices given: places,
+/// types, objects, stamps, inputs' stamps; and its image's stamp. The
+/// magic cleared first and written last: a write cut short leaves no
+/// state.
+pub fn update_records(
+    path: &Path,
+    s: &State,
+    o: &Offsets,
+    changed: &ChangedRecords,
+) -> std::io::Result<()> {
+    let ChangedRecords {
+        places,
+        types,
+        objects,
+        stamps,
+        inputs,
+    } = changed;
+    use std::io::{Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+    let put = |f: &mut std::fs::File, at: usize, b: &[u8]| -> std::io::Result<()> {
+        f.seek(SeekFrom::Start(at as u64))?;
+        f.write_all(b)
+    };
+    put(&mut f, 0, &[0u8; 8])?;
+    for &i in places {
+        let (id, p) = s.places.0[i];
+        let mut b = id.to_le_bytes().to_vec();
+        for v in [p.rva, p.size, p.room] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        put(&mut f, o.places + 28 * i, &b)?;
+    }
+    for (list, base, idx) in [
+        (&s.types, o.types, types.as_slice()),
+        (&s.objects, o.objects, objects.as_slice()),
+    ] {
+        for &i in idx {
+            let (k, v) = list[i];
+            put(
+                &mut f,
+                base + 32 * i,
+                &[k.to_le_bytes(), v.to_le_bytes()].concat(),
+            )?;
+        }
+    }
+    for &i in stamps {
+        let (k, st, h, form) = s.stamps[i];
+        let mut b = k.to_le_bytes().to_vec();
+        for v in st {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&h.to_le_bytes());
+        b.extend_from_slice(&form.to_le_bytes());
+        put(&mut f, o.stamps + 80 * i, &b)?;
+    }
+    let stamped = |st: Option<Stamp>| {
+        let mut b = vec![u8::from(st.is_some())];
+        for v in st.unwrap_or_default() {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b
+    };
+    for &i in inputs {
+        put(&mut f, o.inputs[i], &stamped(s.inputs[i].1))?;
+    }
+    let len = usize::try_from(std::fs::metadata(path)?.len()).unwrap_or(0);
+    put(&mut f, len - 33, &stamped(s.image))?;
+    f.flush()?;
+    put(&mut f, 0, MAGIC)?;
+    f.flush()
 }
 
 struct Reader<'a> {
@@ -2510,6 +2629,65 @@ mod tests {
         assert_eq!(t.index_of(0), None);
         assert_eq!(t.index_of(u128::MAX), None);
         drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A state's fixed-size records rewritten in place read back as the
+    /// state changed so.
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn a_states_records_are_rewritten_in_place() {
+        let dir = side_dir("records");
+        let p = dir.join("p.ilk");
+        let mut s = State::default();
+        s.places = Places::new(
+            (0..5u128)
+                .map(|i| {
+                    (
+                        i * 7 + 1,
+                        Place {
+                            rva: 0x1000 * u32::try_from(i).unwrap(),
+                            size: 16,
+                            room: 4,
+                        },
+                    )
+                })
+                .collect(),
+        );
+        s.types = vec![(1, 2), (3, 4)];
+        s.objects = vec![(1, 5), (3, 6)];
+        s.stamps = vec![(1, [1, 2, 3, 4], 7, 8), (3, [5, 6, 7, 8], 9, 10)];
+        s.inputs = vec![
+            ("a.obj".to_owned(), None),
+            ("bb.obj".to_owned(), Some([1, 1, 1, 1])),
+        ];
+        s.libraries = vec![("x.lib".to_owned(), None)];
+        s.image = Some([4, 3, 2, 1]);
+        save(&p, &s).unwrap();
+        let (mut t, o) = load_with_offsets(&p).unwrap();
+        assert_eq!(t, s);
+        t.places.set(
+            15,
+            Place {
+                rva: 0x2000,
+                size: 18,
+                room: 2,
+            },
+        );
+        t.types[1].1 = 40;
+        t.objects[0].1 = 50;
+        t.stamps[1] = (3, [0; 4], 90, 10);
+        t.inputs[1].1 = Some([2, 2, 2, 2]);
+        t.image = Some([9, 9, 9, 9]);
+        let changed = ChangedRecords {
+            places: vec![t.places.index_of(15).unwrap()],
+            types: vec![1],
+            objects: vec![0],
+            stamps: vec![1],
+            inputs: vec![1],
+        };
+        update_records(&p, &t, &o, &changed).unwrap();
+        assert_eq!(load(&p), Some(t));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

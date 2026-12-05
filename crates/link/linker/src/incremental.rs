@@ -47,6 +47,11 @@ pub struct SectionState {
 pub struct Places(Vec<(Id, Place)>);
 
 impl Places {
+    /// Every place, by identity.
+    pub fn iter(&self) -> impl Iterator<Item = &(Id, Place)> {
+        self.0.iter()
+    }
+
     /// Where `id` is among the places, if it has one.
     pub fn index_of(&self, id: Id) -> Option<usize> {
         self.0.binary_search_by_key(&id, |p| p.0).ok()

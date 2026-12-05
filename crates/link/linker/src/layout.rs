@@ -2164,9 +2164,31 @@ fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[String]>) -> Roo
                 }
             }
         }
+        // (The TLS template: room at its end, before `_tls_end`'s
+        // `.tls$ZZZ`, for the thread-local variables a patch adds. Its
+        // variables' offsets are in code: none of them moves.)
+        if s.name == b".tls"
+            && let Some(end) = s.groups.iter().position(|g| g.0 == b".tls$ZZZ")
+            && let Some(&c) = s.groups[..end].iter().rev().find_map(|g| g.1.last())
+            && matches!(l.chunks[c as usize].kind, ChunkKind::Input(..))
+        {
+            let size: u64 = s.groups[..end]
+                .iter()
+                .flat_map(|g| &g.1)
+                .map(|&c| u64::from(l.chunks[c as usize].size))
+                .sum();
+            let room = u32::try_from(size * u64::from(percent) / 100)
+                .unwrap_or(u32::MAX)
+                .max(TLS_ROOM);
+            out.set(c, room);
+        }
     }
     out
 }
+
+/// The least room at the TLS template's end in the incremental layout:
+/// a few variables' worth.
+const TLS_ROOM: u32 = 64;
 
 pub(crate) fn align_up(v: u32, a: u32) -> u32 {
     v.div_ceil(a.max(1)) * a.max(1)

@@ -479,8 +479,17 @@ impl<'a> Prehashed<'a> {
 
     /// An object's `records` (as [`Source::Object`]'s) whose first ones'
     /// hashes and flags are `prefix` ([`hash_records`]: a precompiled
-    /// header's, kept): only the rest hashed.
-    pub fn with_prefix(records: Vec<&'a [u8]>, prefix: &[(u128, u8)]) -> Prehashed<'a> {
+    /// header's, kept): only the rest hashed. `fixed`: the first records'
+    /// indices (0 for none) in the merge's known source, which they map to
+    /// without being looked up (the caller's to prove they're that
+    /// source's: a precompiled header's records as the last link numbered
+    /// them, in the PDB it updates).
+    pub fn with_prefix(
+        records: Vec<&'a [u8]>,
+        prefix: &[(u128, u8)],
+        fixed: Vec<u32>,
+    ) -> Prehashed<'a> {
+        let fixed = [fixed, Vec::new()];
         let mut out = HashedTable::with_capacity(records.len());
         for &(h, f) in prefix.iter().take(records.len()) {
             out.push(h, f);
@@ -490,7 +499,7 @@ impl<'a> Prehashed<'a> {
             .map(|()| (out, HashedTable::default()));
         let mut hashed = hashed;
         let bins = match &mut hashed {
-            Ok(h) => bin(h, &NO_FIXED),
+            Ok(h) => bin(h, &fixed),
             Err(_) => vec![Bin::default(); SHARDS],
         };
         Prehashed {
@@ -498,7 +507,7 @@ impl<'a> Prehashed<'a> {
             hashed,
             bins,
             table: None,
-            fixed: NO_FIXED,
+            fixed,
         }
     }
 

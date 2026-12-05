@@ -652,6 +652,12 @@ pub struct TypeWork {
     /// [`crate::incremental::ServerHashes`]): each one's place among the
     /// sources (for its map), path, and hashes.
     servers: Vec<(usize, String, crate::incremental::ServerHashes)>,
+    /// The objects that use a precompiled header: each one's place among
+    /// the sources (for its map), the header's key, and how many of its
+    /// first records are the header's; and the headers' records' indices
+    /// they were given, fixed (see [`crate::incremental::save_pch_indices`]).
+    pch_users: Vec<(usize, crate::incremental::Id, usize)>,
+    pch_fixed: turbonop_hash::Map<crate::incremental::Id, Vec<u32>>,
 }
 
 /// The PDB's types for the link `r`, before its layout ([`TypeWork`]).
@@ -996,16 +1002,36 @@ pub fn types_of(
             _ => types.push(Types::None),
         }
     }
-    // (Hashed on from their headers', on every core.)
+    // (Hashed on from their headers', on every core. Their headers'
+    // records numbered as the last link did, in the PDB this link updates
+    // in place: not looked up again.)
+    let key_of_sig: turbonop_hash::Map<u32, crate::incremental::Id> =
+        sigs.iter().copied().zip(keys.iter().copied()).collect();
+    let pch_fixed = match (ilk, last_key) {
+        (Some(i), Some(k)) => {
+            crate::incremental::load_pch_indices(&i.side(kind::PCH_INDICES), k.guid)
+        }
+        _ => turbonop_hash::Map::default(),
+    };
+    let pch_users: Vec<(usize, crate::incremental::Id, usize)> = with_prefix
+        .iter()
+        .filter_map(|&(i, sig, count)| Some((i, *key_of_sig.get(&sig)?, count)))
+        .collect();
     let prehashed: Vec<Option<merge::Prehashed<'static>>> =
         turbonop_par::map_balanced(&with_prefix, 1, |&(i, sig, count)| {
             let SourceOrPrehashed::Source(Source::Object(recs)) = &sources[i] else {
                 return None;
             };
             let prefix = pch_hashes.get(&sig)?;
+            let fixed = key_of_sig
+                .get(&sig)
+                .and_then(|k| pch_fixed.get(k))
+                .map(|v| v[..count.min(v.len())].to_vec())
+                .unwrap_or_default();
             Some(merge::Prehashed::with_prefix(
                 recs.clone(),
                 &prefix[..count.min(prefix.len())],
+                fixed,
             ))
         });
     for (&(i, _, _), p) in with_prefix.iter().zip(prehashed) {
@@ -1027,6 +1053,8 @@ pub fn types_of(
         },
         last,
         servers: servers_now,
+        pch_users,
+        pch_fixed,
     }
 }
 
@@ -1124,6 +1152,8 @@ pub fn build(
         last: last_pdb,
         copied,
         servers: _,
+        pch_users: _,
+        pch_fixed: _,
     } = work;
     // (The last PDB's modules, by key, for those copied.)
     let last_parsed = last_pdb
@@ -2398,10 +2428,27 @@ pub fn build_patch(
         mut warnings,
         last: last_pdb,
         servers,
+        pch_users,
+        pch_fixed,
         ..
     } = types_of(files, timing, Some(pdb_path), &copied, true, Some(ilk));
     let old = last_pdb.ok_or("the last PDB's types aren't known")?;
     let merged = prepared.finish_all();
+    // (The precompiled headers' records' indices now, for the next patch:
+    // kept if they're more than the last ones.)
+    let mut pch_now: turbonop_hash::Map<crate::incremental::Id, Vec<u32>> = pch_fixed.clone();
+    let mut pch_new = false;
+    for &(s, key, count) in &pch_users {
+        let Some(map) = merged.maps.get(s).filter(|m| m.error.is_none()) else {
+            continue;
+        };
+        let now = &map.types[..count.min(map.types.len())];
+        let was = pch_now.entry(key).or_default();
+        if now.len() > was.len() || now.iter().zip(was.iter()).any(|(a, b)| a != b) {
+            *was = now.to_vec();
+            pch_new = true;
+        }
+    }
     // (Each server's records' indices now: the next patch's, fixed.)
     let servers: Vec<(String, crate::incremental::ServerHashes)> = servers
         .into_iter()
@@ -2420,6 +2467,18 @@ pub fn build_patch(
         guid: last.info().guid(),
         age: last.info().age(),
     };
+    // (Of the PDB updated in place: its GUID the same.)
+    if pch_new {
+        let entries: Vec<(crate::incremental::Id, &[u32])> =
+            pch_now.iter().map(|(k, v)| (*k, v.as_slice())).collect();
+        if let Err(e) = crate::incremental::save_pch_indices(
+            &ilk.side(kind::PCH_INDICES),
+            last_key.guid,
+            &entries,
+        ) {
+            warnings.push(format!("the precompiled headers' indices: {e}"));
+        }
+    }
     let dbi = last.dbi().map_err(|e| e.to_string())?;
     let msf = last.msf();
     let lookups = TypeLookups::new(&merged, Some(msf));

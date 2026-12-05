@@ -38,6 +38,8 @@ pub mod kind {
     pub const PCH: u32 = 7;
     /// The type servers' records' hashes and indices.
     pub const SERVERS: u32 = 8;
+    /// The precompiled headers' records' indices in the PDB.
+    pub const PCH_INDICES: u32 = 9;
 }
 
 /// The superblocks' first bytes (and the format's version).

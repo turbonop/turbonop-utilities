@@ -490,6 +490,69 @@ impl<'a> Prehashed<'a> {
         }
     }
 
+    /// A PDB `source` (a type server) whose first types' and ids' hashes are
+    /// `types` and `ids` (kept from a link before: its records then, the
+    /// same now), the rest hashed on from them; and all their hashes, to be
+    /// kept for the next. `None` if `source` isn't a PDB's.
+    #[allow(clippy::type_complexity)]
+    pub fn pdb_with_prefix(
+        source: Source<'a>,
+        types: &[u128],
+        ids: &[u128],
+    ) -> Option<(Prehashed<'a>, Result<[Vec<u128>; 2], String>)> {
+        let Source::Pdb {
+            types: tr, ids: dr, ..
+        } = &source
+        else {
+            return None;
+        };
+        let mut refs = Vec::new();
+        let hashed = (|| -> Result<HashedSource, String> {
+            let mut t = HashedTable::with_capacity(tr.len());
+            for &h in types.iter().take(tr.len()) {
+                t.push(h, 0);
+            }
+            for r in tr.iter().skip(t.len()) {
+                let hash = record_hash(r, &mut refs, |ti, _| t.hash_of(ti))?;
+                t.push(hash, 0);
+            }
+            let mut d = HashedTable::with_capacity(dr.len());
+            for &h in ids.iter().take(dr.len()) {
+                d.push(h, ID);
+            }
+            for r in dr.iter().skip(d.len()) {
+                let hash =
+                    record_hash(
+                        r,
+                        &mut refs,
+                        |ti, id| {
+                            if id { d.hash_of(ti) } else { t.hash_of(ti) }
+                        },
+                    )?;
+                d.push(hash, ID);
+            }
+            Ok((t, d))
+        })();
+        let all = hashed
+            .as_ref()
+            .map(|(t, d)| [t.hashes.clone(), d.hashes.clone()])
+            .map_err(Clone::clone);
+        let mut hashed = hashed;
+        let bins = match &mut hashed {
+            Ok(h) => bin(h),
+            Err(_) => vec![Bin::default(); SHARDS],
+        };
+        Some((
+            Prehashed {
+                source,
+                hashed,
+                bins,
+                table: None,
+            },
+            all,
+        ))
+    }
+
     /// A known PDB's records (`types` and `ids` of them), by their indices'
     /// table (`table`): the first source of a merge, numbered first, each
     /// record its index. Unlike [`Prehashed::from_hashes`], its hashes

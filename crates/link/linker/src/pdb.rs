@@ -242,6 +242,51 @@ fn read_server(
     Ok(SourceOrPrehashed::Source(server_source(&path, data)?))
 }
 
+/// [`read_server`]'s source, and where it was found.
+fn read_server_source(
+    name: &[u8],
+    object_path: &str,
+    member: bool,
+) -> Result<(PathBuf, Source<'static>), String> {
+    let name = String::from_utf8_lossy(name).into_owned();
+    let candidates = server_candidates(&name, object_path, member);
+    let path = candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| format!("type server '{name}' not found"))?;
+    let data = crate::inputs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let src = server_source(&path, data)?;
+    Ok((path, src))
+}
+
+/// A type server's (`src`'s) kept hashes (`kept`), if it still begins with
+/// the records they were of (their bytes' hash the same); and what it is
+/// now, for the next (its counts and bytes' hashes, the hashes to come).
+fn server_hashes_now<'k>(
+    src: &Source<'_>,
+    kept: Option<&'k crate::incremental::ServerHashes>,
+) -> (Option<&'k [Vec<u128>; 2]>, crate::incremental::ServerHashes) {
+    let Source::Pdb { types, ids, .. } = src else {
+        return (None, crate::incremental::ServerHashes::default());
+    };
+    let bytes = |r: &merge::Records<'_>, n: usize| {
+        let parts: Vec<&[u8]> = r.iter().take(n).collect();
+        crate::incremental::stable_id(&parts)
+    };
+    let valid = kept.filter(|k| {
+        k.counts[0] as usize <= types.len()
+            && k.counts[1] as usize <= ids.len()
+            && bytes(types, k.counts[0] as usize) == k.bytes[0]
+            && bytes(ids, k.counts[1] as usize) == k.bytes[1]
+    });
+    let now = crate::incremental::ServerHashes {
+        counts: [crate::n32(types.len()), crate::n32(ids.len())],
+        bytes: [bytes(types, types.len()), bytes(ids, ids.len())],
+        hashes: [Vec::new(), Vec::new()],
+    };
+    (valid.map(|k| &k.hashes), now)
+}
+
 /// The type server at `path` (its bytes `data`) as a merge's source: its
 /// TPI and IPI records, and its names.
 fn server_source(path: &Path, data: &'static [u8]) -> Result<Source<'static>, String> {
@@ -594,7 +639,7 @@ pub struct TypeWork {
 /// are copied from it ([`build`]), so they take no part in the merge.
 pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork {
     let all: Vec<&crate::resolve::File> = r.files.iter().collect();
-    types_of(&all, r.config.time_detail, last_pdb, copied)
+    types_of(&all, r.config.time_detail, last_pdb, copied, false)
 }
 
 /// A precompiled header's records' hashes and flags, and whether they were
@@ -608,6 +653,7 @@ pub fn types_of(
     timing: bool,
     last_pdb: Option<&Path>,
     copied: &[bool],
+    servers_kept: bool,
 ) -> TypeWork {
     let mut warnings = Vec::new();
     let n = all.len();
@@ -753,15 +799,58 @@ pub fn types_of(
             }
         }
     }
+    // (A patch's type servers hashed on from what the last patch kept of
+    // them, if they begin as they did then: `<pdb>.tsh`.)
+    let kept_path = last_pdb
+        .filter(|_| servers_kept)
+        .map(|p| p.with_extension("tsh"));
+    let kept_servers = kept_path
+        .as_deref()
+        .map(crate::incremental::load_server_hashes)
+        .unwrap_or_default();
+    #[allow(clippy::type_complexity)]
+    let read_all: Vec<(
+        Result<SourceOrPrehashed<'static>, String>,
+        Option<(String, crate::incremental::ServerHashes)>,
+    )> = turbonop_par::map_balanced(&first_named, 1, |(_, name, f)| {
+        let file = &all[*f];
+        if kept_path.is_none() {
+            return (read_server(name, &file.name, file.library.is_some()), None);
+        }
+        match read_server_source(name, &file.name, file.library.is_some()) {
+            Err(e) => (Err(e), None),
+            Ok((path, src)) => {
+                let key = path.to_string_lossy().into_owned();
+                let (kept, now) = server_hashes_now(&src, kept_servers.get(&key));
+                let empty = [Vec::new(), Vec::new()];
+                let prefix = kept.unwrap_or(&empty);
+                match merge::Prehashed::pdb_with_prefix(src, &prefix[0], &prefix[1]) {
+                    Some((p, Ok(all_hashes))) => (
+                        Ok(SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))),
+                        Some((key, now.with_hashes(all_hashes))),
+                    ),
+                    Some((p, Err(_))) => (
+                        Ok(SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))),
+                        None,
+                    ),
+                    None => (Err(format!("{key}: not a PDB")), None),
+                }
+            }
+        }
+    });
+    let mut servers_now: Vec<(String, crate::incremental::ServerHashes)> = Vec::new();
     let mut read: turbonop_hash::Map<Vec<u8>, Result<SourceOrPrehashed<'static>, String>> =
-        turbonop_par::map_balanced(&first_named, 1, |(_, name, f)| {
-            let file = &all[*f];
-            read_server(name, &file.name, file.library.is_some())
-        })
-        .into_iter()
-        .zip(&first_named)
-        .map(|(src, (key, _, _))| (key.clone(), src))
-        .collect();
+        turbonop_hash::Map::default();
+    for ((src, kept), (key, _, _)) in read_all.into_iter().zip(&first_named) {
+        servers_now.extend(kept);
+        read.insert(key.clone(), src);
+    }
+    if let Some(path) = &kept_path
+        && !servers_now.is_empty()
+        && let Err(e) = crate::incremental::save_server_hashes(path, &servers_now)
+    {
+        warnings.push(format!("{}: {e}", path.display()));
+    }
     for (f, (file, (t, p))) in all.iter().zip(records).enumerate() {
         let FileKind::Object { .. } = &file.kind else {
             types.push(Types::None);
@@ -2150,7 +2239,7 @@ pub fn build_patch(
         mut warnings,
         last: last_pdb,
         ..
-    } = types_of(files, timing, Some(pdb_path), &copied);
+    } = types_of(files, timing, Some(pdb_path), &copied, true);
     let old = last_pdb.ok_or("the last PDB's types aren't known")?;
     let merged = prepared.finish_all();
     lap("types merged");

@@ -1950,6 +1950,78 @@ pub fn load_pch_hashes(path: &Path) -> Map<Id, Vec<(u128, u8)>> {
     read().unwrap_or_default()
 }
 
+/// The type servers' hashes side file's first bytes.
+const TSH_MAGIC: &[u8; 8] = b"TNTSH001";
+
+/// What a patch kept of a type server: its types' and ids' counts, their
+/// records' bytes' hashes, and their records' hashes (see
+/// `merge::Prehashed::pdb_with_prefix`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerHashes {
+    pub counts: [u32; 2],
+    pub bytes: [Id; 2],
+    pub hashes: [Vec<u128>; 2],
+}
+
+impl ServerHashes {
+    /// The same, its records' hashes `hashes`.
+    pub fn with_hashes(mut self, hashes: [Vec<u128>; 2]) -> ServerHashes {
+        self.hashes = hashes;
+        self
+    }
+}
+
+/// Writes the type servers' hashes (`servers`: by path) to `path`.
+pub fn save_server_hashes(path: &Path, servers: &[(String, ServerHashes)]) -> std::io::Result<()> {
+    let mut out = TSH_MAGIC.to_vec();
+    out.extend_from_slice(&crate::n32(servers.len()).to_le_bytes());
+    for (p, s) in servers {
+        out.extend_from_slice(&crate::n32(p.len()).to_le_bytes());
+        out.extend_from_slice(p.as_bytes());
+        for k in 0..2 {
+            out.extend_from_slice(&s.counts[k].to_le_bytes());
+            out.extend_from_slice(&s.bytes[k].to_le_bytes());
+            out.extend_from_slice(&crate::n32(s.hashes[k].len()).to_le_bytes());
+            for h in &s.hashes[k] {
+                out.extend_from_slice(&h.to_le_bytes());
+            }
+        }
+    }
+    std::fs::write(path, out)
+}
+
+/// The type servers' hashes at `path`, by path (see
+/// [`save_server_hashes`]); none if there are none (or they're damaged).
+pub fn load_server_hashes(path: &Path) -> Map<String, ServerHashes> {
+    let read = || -> Option<Map<String, ServerHashes>> {
+        let data = std::fs::read(path).ok()?;
+        let mut r = Reader {
+            data: data.strip_prefix(TSH_MAGIC)?,
+        };
+        let mut out = Map::default();
+        for _ in 0..r.u32()? {
+            let p = String::from_utf8(r.bytes()?.to_vec()).ok()?;
+            let mut s = ServerHashes::default();
+            for k in 0..2 {
+                s.counts[k] = r.u32()?;
+                s.bytes[k] = r.u128()?;
+                let n = r.u32()? as usize;
+                let (b, rest) = r.data.split_at_checked(16 * n)?;
+                r.data = rest;
+                s.hashes[k] = b
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|c| u128::from_le_bytes(*c))
+                    .collect();
+            }
+            out.insert(p, s);
+        }
+        r.data.is_empty().then_some(out)
+    };
+    read().unwrap_or_default()
+}
+
 /// The GSI side file's first bytes (and its format's version).
 const GSI_MAGIC: &[u8; 8] = b"TNGSI002";
 

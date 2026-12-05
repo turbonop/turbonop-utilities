@@ -412,10 +412,40 @@ pub fn link(mut config: Config) -> Outcome {
     let mut bytes = bytes;
     // (A patch relink, checked: the changed objects' sections relocated
     // from the last link's state alone, against what was written.)
+    // (Not comparable where a changed object refers to a function a patch
+    // added: the patch reaches it directly, this link through a stub.)
+    let unstubbed = |syms: &crate::incremental::SymbolTable, image_now: &Image<'_>| {
+        patch_plan.as_ref().is_some_and(|(_, changed)| {
+            changed.iter().any(|&f| {
+                let crate::resolve::FileKind::Object { object, .. } = &resolved.files[f].kind
+                else {
+                    return false;
+                };
+                object.symbols.iter().any(|sym| {
+                    sym.is_external()
+                        && syms.place(sym.name).is_some_and(|p| p.stub.is_none())
+                        && resolved
+                            .names
+                            .get(sym.name)
+                            .is_some_and(|&g| image_now.global_place(g).1.is_some())
+                })
+            })
+        })
+    };
     if let Some((last, changed)) = &patch_plan
         && resolved.config.turbonop.check_patch
         && let Some(syms) =
             crate::incremental::SymbolTable::open(&path.with_extension("syms"), last.link)
+        && {
+            let image_now = Image::new(&resolved, &layout);
+            let not = unstubbed(&syms, &image_now);
+            if not {
+                crate::tell(
+                    "turbonop-link: incremental patch check: not comparable (a function a patch added, reached without a stub)",
+                );
+            }
+            !not
+        }
     {
         let patcher = crate::patch::Patcher::new(last, &syms);
         let (mut sections, mut differ) = (0usize, Vec::new());

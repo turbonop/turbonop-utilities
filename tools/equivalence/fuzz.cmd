@@ -1,8 +1,10 @@
 @echo off
 rem Runs turbonop-equivalence's fuzzer (apps\turbonop-equivalence) in the
-rem MSVC x64 environment, which it needs for cl.exe and link.exe:
+rem MSVC x64 environment, which it needs for cl.exe, lib.exe and link.exe:
 rem
 rem   tools\equivalence\fuzz.cmd [--seed N] [--sequences N] [--steps N] [--units N]
+rem       [--library-units N^|FRACTION] [--library-update rebuild^|replace]
+rem       [--librarian PATH]
 rem       [--work DIR] [--linker PATH] [--incremental-linker PATH]
 rem       [--omissions none^|link.exe] [--jobs N]
 rem

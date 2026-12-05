@@ -19,6 +19,13 @@ pub struct Settings {
     pub steps: usize,
     /// Translation units the program starts with.
     pub units: usize,
+    /// How many of them are archived in static libraries (one or two)
+    /// instead of linked as objects of their own.
+    pub library_units: usize,
+    /// The librarian that archives them (lib.exe).
+    pub librarian: PathBuf,
+    /// How a library is updated when a member is compiled again.
+    pub library_update: LibraryUpdate,
     /// Where each sequence works (`seq-<seed>`), and failures are kept.
     pub work: PathBuf,
     /// The full link's linker.
@@ -39,6 +46,29 @@ pub struct Settings {
     pub shrink: bool,
 }
 
+/// How a library is updated when a member is compiled again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryUpdate {
+    /// Made again from all its members, in their order (what MSBuild's and
+    /// CMake's builds run): the members' order kept.
+    Rebuild,
+    /// The members compiled again given to the librarian with the library
+    /// (`lib /OUT:l1.lib l1.lib u3.obj`, a makefile's way): lib.exe takes
+    /// the old member out and puts the new one at the end, so the members'
+    /// order changes.
+    Replace,
+}
+
+impl LibraryUpdate {
+    pub fn parse(s: &str) -> Option<LibraryUpdate> {
+        match s {
+            "rebuild" => Some(LibraryUpdate::Rebuild),
+            "replace" => Some(LibraryUpdate::Replace),
+            _ => None,
+        }
+    }
+}
+
 /// A sequence of edits, replayable: the program's seed, and each step's
 /// edit with a seed of its own (so that with steps removed, each other
 /// still makes its own choices).
@@ -46,22 +76,29 @@ pub struct Settings {
 pub struct Plan {
     pub seed: u64,
     pub units: usize,
+    /// How many of the units start in static libraries.
+    pub library_units: usize,
     pub steps: Vec<(Edit, u64)>,
 }
 
 impl Plan {
-    pub fn random(seed: u64, units: usize, steps: usize) -> Plan {
+    pub fn random(seed: u64, units: usize, library_units: usize, steps: usize) -> Plan {
         let mut r = Random::new(seed ^ 0x5EED_5EED_5EED_5EED);
         Plan {
             seed,
             units,
+            library_units,
             steps: (0..steps).map(|_| (Edit::pick(&mut r), r.next())).collect(),
         }
     }
 
-    /// As text: `seed N`, `units N`, then an edit and its seed a line.
+    /// As text: `seed N`, `units N`, `library-units N`, then an edit and
+    /// its seed a line.
     pub fn text(&self) -> String {
-        let mut s = format!("seed {}\nunits {}\n", self.seed, self.units);
+        let mut s = format!(
+            "seed {}\nunits {}\nlibrary-units {}\n",
+            self.seed, self.units, self.library_units
+        );
         for (e, seed) in &self.steps {
             s.push_str(&format!("{} {seed}\n", e.name()));
         }
@@ -72,6 +109,7 @@ impl Plan {
         let mut p = Plan {
             seed: 0,
             units: 0,
+            library_units: 0,
             steps: Vec::new(),
         };
         for (n, line) in text.lines().enumerate() {
@@ -85,6 +123,7 @@ impl Plan {
             match k {
                 "seed" => p.seed = v,
                 "units" => p.units = usize::try_from(v).map_err(|_| bad())?,
+                "library-units" => p.library_units = usize::try_from(v).map_err(|_| bad())?,
                 _ => p.steps.push((Edit::from_name(k).ok_or_else(bad)?, v)),
             }
         }
@@ -114,6 +153,9 @@ type LinkSays = (
 struct Step {
     edit: Edit,
     compiled: usize,
+    /// Library members the edit changed: compiled again (and replaced in
+    /// their library) or removed.
+    library_members: usize,
     incremental: f64,
     full: f64,
 
@@ -163,7 +205,7 @@ pub fn run(s: &Settings) -> Result<bool, String> {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(&seed) = seeds.get(i) else { break };
-                    let o = sequence(s, &Plan::random(seed, s.units, s.steps));
+                    let o = sequence(s, &Plan::random(seed, s.units, s.library_units, s.steps));
                     if let Ok(mut v) = outcomes.lock() {
                         v.push(o);
                     }
@@ -202,6 +244,15 @@ fn summarize(outcomes: &[Outcome]) -> bool {
         mean(&|s| s.incremental),
         mean(&|s| s.full),
         mean(&|s| s.compiled as f64)
+    );
+    let library_steps: Vec<&&Step> = steps.iter().filter(|s| s.library_members > 0).collect();
+    println!(
+        "{} steps changed a library member ({} members compiled again or removed)",
+        library_steps.len(),
+        library_steps
+            .iter()
+            .map(|s| s.library_members)
+            .sum::<usize>()
     );
     // The fallbacks: how often each edit made the incremental linker link
     // in full, and why.
@@ -464,19 +515,35 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
     if dir.exists() {
         std::fs::remove_dir_all(dir).map_err(|e| io(dir, e))?;
     }
-    let (src, obj, inc, full) = (
+    let (src, obj, lib, inc, full) = (
         dir.join("src"),
         dir.join("obj"),
+        dir.join("lib"),
         dir.join("inc"),
         dir.join("full"),
     );
-    for d in [&src, &obj, &inc, &full] {
+    for d in [&src, &obj, &lib, &inc, &full] {
         std::fs::create_dir_all(d).map_err(|e| io(d, e))?;
     }
+    // (The libraries a lib.exe run in `obj` writes, by a path that doesn't
+    // depend on the directory it's run in.)
+    let lib = std::path::absolute(&lib).map_err(|e| io(&lib, e))?;
     let mut project = Project::new(&mut Random::new(plan.seed), plan.units);
+    // (Chosen from a sequence of their own: the program the same as
+    // without libraries.)
+    project.put_in_libraries(
+        &mut Random::new(plan.seed ^ 0x11B5_11B5_11B5_11B5),
+        plan.library_units,
+    );
+    let mut last_members: Vec<Vec<u32>> = Vec::new();
     let mut run = Run {
         steps: Vec::new(),
-        log: vec![format!("seed {}: {} units", plan.seed, project.units.len())],
+        log: vec![format!(
+            "seed {}: {} units, {} in libraries",
+            plan.seed,
+            project.units.len(),
+            project.units.iter().filter(|u| u.library.is_some()).count()
+        )],
         failure: None,
         patch_checked: 0,
         patched: Vec::new(),
@@ -495,7 +562,21 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
             Some((e, seed)) => project.apply(e, &mut Random::new(seed)),
         };
         let compiled = write_and_compile(&project, &src, &obj, &s.compile_options)?;
-        let objects = objects(&obj)?;
+        let members = project.libraries();
+        let (libraries, library_members) = update_libraries(
+            &s.librarian,
+            s.library_update,
+            &members,
+            &last_members,
+            &compiled,
+            &obj,
+            &lib,
+        )?;
+        last_members = members;
+        let in_library: std::collections::HashSet<u32> =
+            last_members.iter().flatten().copied().collect();
+        let objects = objects(&obj, &in_library)?;
+        let compiled = compiled.len();
         let started = Instant::now();
         let incremental_options: Vec<String> = s
             .link_options
@@ -507,16 +588,29 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
             &s.incremental_linker,
             &incremental_options,
             &objects,
+            &libraries,
             &inc,
             true,
         )?;
         let incremental = started.elapsed().as_secs_f64();
         let started = Instant::now();
-        link(&s.linker, &s.link_options, &objects, &full, false)?;
+        link(
+            &s.linker,
+            &s.link_options,
+            &objects,
+            &libraries,
+            &full,
+            false,
+        )?;
         let full_time = started.elapsed().as_secs_f64();
         run.log.push(format!(
-            "step {step}: {} ({compiled} compiled; incremental {incremental:.3} s{}, full {full_time:.3} s)",
+            "step {step}: {} ({compiled} compiled{}; incremental {incremental:.3} s{}, full {full_time:.3} s)",
             edit.name(),
+            if library_members > 0 {
+                format!(", {library_members} library members")
+            } else {
+                String::new()
+            },
             fell_back
                 .as_ref()
                 .map_or_else(String::new, |r| format!(", linked in full: {r}"))
@@ -539,6 +633,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         run.steps.push(Step {
             edit,
             compiled,
+            library_members: if step == 0 { 0 } else { library_members },
             incremental,
             full: full_time,
             fell_back: if step == 0 { None } else { fell_back },
@@ -567,13 +662,13 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
 
 /// Writes the sources whose text changed, and compiles the units among
 /// them (all of them if the header changed); removes what was removed.
-/// Returns how many were compiled.
+/// Returns the units compiled (their numbers; main is 0).
 fn write_and_compile(
     p: &Project,
     src: &Path,
     obj: &Path,
     options: &[String],
-) -> Result<usize, String> {
+) -> Result<std::collections::HashSet<u32>, String> {
     let sources = p.sources();
     let mut changed_header = false;
     let mut compile = Vec::new();
@@ -609,7 +704,7 @@ fn write_and_compile(
         }
     }
     if compile.is_empty() {
-        return Ok(0);
+        return Ok(Default::default());
     }
     let mut c = Command::new("cl");
     c.current_dir(src)
@@ -627,17 +722,114 @@ fn write_and_compile(
             String::from_utf8_lossy(&o.stderr)
         ));
     }
-    Ok(compile.len())
+    Ok(compile.iter().map(|n| unit_number(Path::new(n))).collect())
 }
 
-/// The objects, sorted (main first, then the units by number: the same
-/// order for both links).
-fn objects(obj: &Path) -> Result<Vec<PathBuf>, String> {
+/// The unit a source or object file is of (`u3.cpp`, `u3.obj`: 3); main's
+/// is 0.
+fn unit_number(p: &Path) -> u32 {
+    p.file_stem()
+        .and_then(|s| s.to_str()?.strip_prefix('u')?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Brings the static libraries (`lib`\l1.lib, l2.lib) up to date with
+/// `members` (each library's units, in order), against `last`'s: see
+/// [`LibraryUpdate`] for a member compiled again; a library that lost a
+/// member, or is new, made from scratch in its members' order; one with
+/// none left removed. A library none of whose members changed is left
+/// alone, its time too; both links see the same files throughout.
+/// Returns the libraries to link, and how many members changed.
+fn update_libraries(
+    librarian: &Path,
+    update: LibraryUpdate,
+    members: &[Vec<u32>],
+    last: &[Vec<u32>],
+    compiled: &std::collections::HashSet<u32>,
+    obj: &Path,
+    lib: &Path,
+) -> Result<(Vec<PathBuf>, usize), String> {
+    let mut libraries = Vec::new();
+    let mut changed = 0;
+    for l in 0..members.len().max(last.len()) {
+        let now = members.get(l).map_or(&[][..], Vec::as_slice);
+        let before = last.get(l).map_or(&[][..], Vec::as_slice);
+        let path = lib.join(format!("l{}.lib", l + 1));
+        let removed = before.iter().filter(|u| !now.contains(u)).count();
+        let replaced: Vec<u32> = now
+            .iter()
+            .copied()
+            .filter(|u| compiled.contains(u))
+            .collect();
+        changed += removed + replaced.len();
+        if now.is_empty() {
+            if path.exists() {
+                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            continue;
+        }
+        let names = |units: &[u32]| {
+            units
+                .iter()
+                .map(|u| format!("u{u}.obj"))
+                .collect::<Vec<_>>()
+        };
+        let rebuild = update == LibraryUpdate::Rebuild && !replaced.is_empty();
+        if rebuild || removed > 0 || before.is_empty() || !path.exists() {
+            if path.exists() {
+                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            archive(librarian, obj, &path, None, &names(now))?;
+        } else if !replaced.is_empty() {
+            archive(librarian, obj, &path, Some(&path), &names(&replaced))?;
+        }
+        libraries.push(path);
+    }
+    Ok((libraries, changed))
+}
+
+/// Runs the librarian in `obj` (members named by their file names alone,
+/// so that a member replaced is found by its name): `out` written from
+/// `from` (if any) and `objects`.
+fn archive(
+    librarian: &Path,
+    obj: &Path,
+    out: &Path,
+    from: Option<&Path>,
+    objects: &[String],
+) -> Result<(), String> {
+    let mut c = Command::new(librarian);
+    c.current_dir(obj)
+        .arg("/NOLOGO")
+        .arg(format!("/OUT:{}", out.display()))
+        .args(from)
+        .args(objects);
+    let o = c
+        .output()
+        .map_err(|e| format!("{}: {e}", librarian.display()))?;
+    if !o.status.success() {
+        return Err(format!(
+            "{} failed: {}{}",
+            librarian.display(),
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        ));
+    }
+    Ok(())
+}
+
+/// The objects linked as themselves (not those of `in_library`), sorted
+/// (main first, then the units by number: the same order for both links).
+fn objects(
+    obj: &Path,
+    in_library: &std::collections::HashSet<u32>,
+) -> Result<Vec<PathBuf>, String> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(obj)
         .map_err(|e| format!("{}: {e}", obj.display()))?
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "obj"))
+        .filter(|p| !in_library.contains(&unit_number(p)))
         .collect();
     let key = |p: &PathBuf| {
         let stem = p
@@ -653,12 +845,14 @@ fn objects(obj: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(v)
 }
 
-/// Links `objects` into `dir`\p.exe; incrementally, or not. Returns, for an
-/// incremental link, why it linked in full if it says so.
+/// Links `objects`, then `libraries`, into `dir`\p.exe; incrementally, or
+/// not. Returns, for an incremental link, why it linked in full if it says
+/// so.
 fn link(
     linker: &Path,
     options: &[String],
     objects: &[PathBuf],
+    libraries: &[PathBuf],
     dir: &Path,
     incremental: bool,
 ) -> Result<LinkSays, String> {
@@ -672,6 +866,7 @@ fn link(
         .arg(format!("/OUT:{}", dir.join("p.exe").display()))
         .arg(format!("/PDB:{}", dir.join("p.pdb").display()))
         .args(objects)
+        .args(libraries)
         .arg("kernel32.lib")
         .args(options);
     if incremental {
@@ -877,14 +1072,14 @@ mod tests {
 
     #[test]
     fn a_plan_reads_back_as_written() {
-        let p = Plan::random(7, 5, 30);
+        let p = Plan::random(7, 5, 2, 30);
         assert_eq!(Plan::parse(&p.text()).unwrap(), p);
     }
 
     #[test]
     fn a_plan_is_the_same_for_the_same_seed() {
-        assert_eq!(Plan::random(11, 6, 20), Plan::random(11, 6, 20));
-        assert_ne!(Plan::random(11, 6, 20), Plan::random(12, 6, 20));
+        assert_eq!(Plan::random(11, 6, 0, 20), Plan::random(11, 6, 0, 20));
+        assert_ne!(Plan::random(11, 6, 0, 20), Plan::random(12, 6, 0, 20));
     }
 
     #[test]

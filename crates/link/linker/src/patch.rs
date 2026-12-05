@@ -753,7 +753,10 @@ pub fn relink(
             let name = String::from_utf8_lossy(sec.name);
             // (Plain code or data, or debug information: not a piece of a
             // table the image reads whole.)
-            let kind = crate::incremental::is_plain(sec.name, sec.characteristics);
+            // (Or a thread-local variable: placed at the TLS template's end,
+            // in its room.)
+            let kind =
+                crate::incremental::is_plain(sec.name, sec.characteristics) || sec.name == b".tls$";
             if !kind {
                 return Err(format!("{p}: a section added ({name})"));
             }
@@ -989,6 +992,14 @@ pub fn relink(
     // object's others of their name are; `.pdata`'s, at the end of its
     // table).
     let mut added_places: Vec<(crate::incremental::Id, Place)> = Vec::new();
+    // (The TLS template's room: after its last variable, before
+    // `_tls_end`; and that variable, which gives its room up.)
+    let tls_end = match syms.place(b"_tls_end").map(|p| p.target) {
+        Some(crate::write::Target::Rva(r)) => Some(r),
+        _ => None,
+    };
+    let mut tls_last: Option<(crate::incremental::Id, Place)> = None;
+    let mut rooms_taken: Vec<(crate::incremental::Id, Place)> = Vec::new();
     for r in changed.iter().filter(|r| !r.added.is_empty()) {
         let ids = section_identities(&r.path, &r.object);
         let places = patcher.places(&r.path, &r.object);
@@ -999,6 +1010,56 @@ pub fn relink(
             }
             let name = String::from_utf8_lossy(sec.name).into_owned();
             let no_room = || format!("{}: no room for a section added ({name})", r.path);
+            if sec.name == b".tls$" {
+                let (Some(end), Some((lo, _))) = (tls_end, syms.tls) else {
+                    return Err(no_room());
+                };
+                // (Aligned as the template is, at most: its directory says.)
+                let align = section_alignment(sec.characteristics);
+                if align > 8 {
+                    return Err(format!(
+                        "{}: a thread-local variable aligned past 8",
+                        r.path
+                    ));
+                }
+                let (prior_id, prior) = match tls_last {
+                    Some(x) => x,
+                    None => last
+                        .places
+                        .iter()
+                        .filter(|(_, p)| p.rva >= lo && p.rva < end)
+                        .max_by_key(|(_, p)| p.rva + p.size)
+                        .copied()
+                        .ok_or_else(no_room)?,
+                };
+                let at = crate::layout::align_up(prior.rva + prior.size, align);
+                if at + sec.size > end {
+                    return Err(no_room());
+                }
+                let taken = Place {
+                    room: at - prior.rva - prior.size,
+                    ..prior
+                };
+                rooms_taken.retain(|x| x.0 != prior_id);
+                rooms_taken.push((prior_id, taken));
+                let place = Place {
+                    rva: at,
+                    size: sec.size,
+                    room: end - at - sec.size,
+                };
+                tls_last = Some((ids[k], place));
+                patcher.moved.insert(ids[k], place);
+                added_places.push((ids[k], place));
+                for sym in &r.object.symbols {
+                    if let SymbolKind::Defined { section, value } = sym.kind
+                        && section as usize == k
+                    {
+                        patcher.moved_symbols.insert(sym.name.to_vec(), at + value);
+                        patcher.added_symbols.insert(sym.name.to_vec(), 0);
+                    }
+                }
+                continue;
+            }
             let i = if sec.name.starts_with(b".pdata") {
                 last.sections.iter().position(|x| x.name == b".pdata")
             } else {
@@ -1625,6 +1686,13 @@ pub fn relink(
     for id in &removed_places {
         last.places.remove(*id);
         whole = true;
+    }
+    // (The TLS template's last variable's room, given up to those added.)
+    for (id, p) in rooms_taken {
+        if let Some(i) = last.places.index_of(id) {
+            last.places.set(id, p);
+            records.places.push(i);
+        }
     }
     for (p, st) in restamped {
         if let Some(i) = last.inputs.iter().position(|x| x.0 == p) {

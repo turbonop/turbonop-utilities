@@ -293,6 +293,67 @@ struct Built {
     in_gsi: bool,
 }
 
+/// A module's finishing steps (`b`, built: see [`module_built`]): a fresh
+/// one's file statics' and checksums' names put in `/names` (`names`), and
+/// its files (`files`); its frame data put in `new_fpo`; the symbol kinds it
+/// kept as they were noted in `unknown`.
+fn finish_module(
+    b: &mut Built,
+    names: &mut StringTable,
+    files: &mut Vec<Vec<u8>>,
+    new_fpo: &mut Vec<u8>,
+    unknown: &mut Vec<u16>,
+) {
+    // (Each S_FILESTATIC's file name, from the object's string table to
+    // the PDB's.)
+    if !b.copied {
+        let strings = &b.strings;
+        b.stream.remap_file_statics(&mut |off| {
+            let name = strings
+                .get(off as usize..)
+                .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
+                .unwrap_or_default();
+            names.insert(name)
+        });
+    }
+    if !b.copied && !b.checksums.is_empty() {
+        // Each entry: name offset (in the object's string table), size,
+        // kind, the checksum, padded to 4.
+        let mut c = b.checksums.clone();
+        let mut at = 0usize;
+        while at + 6 <= c.len() {
+            let off = u32::from_le_bytes(c[at..at + 4].try_into().expect("4")) as usize;
+            let len = usize::from(c[at + 4]);
+            let name = b
+                .strings
+                .get(off..)
+                .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
+                .unwrap_or_default();
+            let new = names.insert(name);
+            files.push(name.to_vec());
+            c[at..at + 4].copy_from_slice(&new.to_le_bytes());
+            at = (at + 6 + len).next_multiple_of(4);
+        }
+        b.stream.add_subsection(sub::CHECKSUMS, &c);
+    }
+    if b.frames.len() >= 4 {
+        // A relocated base (the function's address), then FRAMEDATA
+        // records (32 bytes) whose start is relative to it.
+        let base = u32::from_le_bytes(b.frames[0..4].try_into().expect("4"));
+        for rec in b.frames[4..].as_chunks::<32>().0 {
+            let mut rec = rec.to_vec();
+            let start = u32::from_le_bytes(rec[0..4].try_into().expect("4"));
+            rec[0..4].copy_from_slice(&start.wrapping_add(base).to_le_bytes());
+            new_fpo.extend_from_slice(&rec);
+        }
+    }
+    for k in &b.stream.unknown_kinds {
+        if !unknown.contains(k) {
+            unknown.push(*k);
+        }
+    }
+}
+
 /// A module built afresh from its object's debug information (`d`): its
 /// symbols' and subsections' type indices renumbered by `map` (ids'
 /// function types by `func_type`), as module `m`; its globals filtered by
@@ -1172,54 +1233,13 @@ pub fn build(
                 b.stream.add_subsection(sub::CHECKSUMS, c);
             }
         }
-        // (Each S_FILESTATIC's file name, from the object's string table to
-        // the PDB's.)
-        if !b.copied {
-            let strings = &b.strings;
-            b.stream.remap_file_statics(&mut |off| {
-                let name = strings
-                    .get(off as usize..)
-                    .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
-                    .unwrap_or_default();
-                names.insert(name)
-            });
-        }
-        if !b.copied && !b.checksums.is_empty() {
-            // Each entry: name offset (in the object's string table), size,
-            // kind, the checksum, padded to 4.
-            let mut c = b.checksums.clone();
-            let mut at = 0usize;
-            while at + 6 <= c.len() {
-                let off = u32::from_le_bytes(c[at..at + 4].try_into().expect("4")) as usize;
-                let len = usize::from(c[at + 4]);
-                let name = b
-                    .strings
-                    .get(off..)
-                    .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
-                    .unwrap_or_default();
-                let new = names.insert(name);
-                info.files.push(name.to_vec());
-                c[at..at + 4].copy_from_slice(&new.to_le_bytes());
-                at = (at + 6 + len).next_multiple_of(4);
-            }
-            b.stream.add_subsection(sub::CHECKSUMS, &c);
-        }
-        if b.frames.len() >= 4 {
-            // A relocated base (the function's address), then FRAMEDATA
-            // records (32 bytes) whose start is relative to it.
-            let base = u32::from_le_bytes(b.frames[0..4].try_into().expect("4"));
-            for rec in b.frames[4..].as_chunks::<32>().0 {
-                let mut rec = rec.to_vec();
-                let start = u32::from_le_bytes(rec[0..4].try_into().expect("4"));
-                rec[0..4].copy_from_slice(&start.wrapping_add(base).to_le_bytes());
-                new_fpo.extend_from_slice(&rec);
-            }
-        }
-        for k in &b.stream.unknown_kinds {
-            if !unknown.contains(k) {
-                unknown.push(*k);
-            }
-        }
+        finish_module(
+            &mut b,
+            &mut names,
+            &mut info.files,
+            &mut new_fpo,
+            &mut unknown,
+        );
         // (A copied module's globals, as the last link kept them, its
         // module's number now; and each module's kept, for the next.)
         let mut unchanged = false;

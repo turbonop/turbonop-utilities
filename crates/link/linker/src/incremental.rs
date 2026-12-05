@@ -87,6 +87,11 @@ impl Places {
         self.get(id).is_some()
     }
 
+    /// Each contribution's identity and place, by identity.
+    pub fn entries(&self) -> &[(Id, Place)] {
+        &self.0
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }

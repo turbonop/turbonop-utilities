@@ -164,6 +164,8 @@ pub struct Image<'a> {
     /// The incremental layout's stubs' address, if it has them.
     stubs: Option<u32>,
     relocator: Relocator,
+    /// The link's time stamp: taken once, for every place that holds it.
+    stamp: u32,
 }
 
 impl<'a> Image<'a> {
@@ -218,6 +220,7 @@ impl<'a> Image<'a> {
             delay,
             stubs,
             relocator,
+            stamp: timestamp(&r.config),
         }
     }
 
@@ -317,6 +320,12 @@ impl<'a> Image<'a> {
             .get(&d)
             .and_then(|&n| self.stubs.map(|s| s + 5 * n));
         (self.global(g), stub)
+    }
+
+    /// The link's time stamp (the headers', the debug directory's, the
+    /// PDB's signature).
+    pub fn time_stamp(&self) -> u32 {
+        self.stamp
     }
 
     /// The relocations' arithmetic (see [`Relocator`]), and the stubs'
@@ -750,7 +759,7 @@ impl<'a> Image<'a> {
                         continue;
                     };
                     let e = &mut out[i * 28..i * 28 + 28];
-                    e[4..8].copy_from_slice(&timestamp(&self.r.config).to_le_bytes());
+                    e[4..8].copy_from_slice(&self.stamp.to_le_bytes());
                     e[12..16].copy_from_slice(&ty.to_le_bytes());
                     // (The COFF groups' list is shorter than its room.)
                     let size = if ty == 13 {
@@ -1180,7 +1189,7 @@ impl<'a> Image<'a> {
         let sections = &self.l.sections;
         w.u16(machine.coff().0);
         w.u16(u16::try_from(sections.len()).unwrap_or(u16::MAX));
-        w.u32(timestamp(c));
+        w.u32(self.stamp);
         w.u32(0);
         w.u32(0);
         w.u16(if is64 { 240 } else { 224 });

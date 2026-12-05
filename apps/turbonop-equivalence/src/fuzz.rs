@@ -100,7 +100,7 @@ type LinkSays = (
     Option<RelinkPlan>,
     Option<[u64; 3]>,
     Option<Result<(), String>>,
-    Option<(u64, Option<String>)>,
+    Option<(u64, Option<String>, Option<String>)>,
 );
 
 /// One step's outcome.
@@ -130,6 +130,8 @@ struct Run {
     failure: Option<(usize, String)>,
     /// How many sections a patch relocated, checked against the link's.
     patch_checked: u64,
+    /// Each patched image: how it compares with the link's.
+    patched: Vec<String>,
 }
 
 /// A sequence's outcome: its steps, and the first failure.
@@ -137,8 +139,9 @@ struct Outcome {
     seed: u64,
     steps: Vec<Step>,
     failure: Option<String>,
-    /// See [`Run::patch_checked`].
+    /// See [`Run::patch_checked`] and [`Run::patched`].
     patch_checked: u64,
+    patched: Vec<String>,
 }
 
 /// Runs the sequences; returns whether all were equivalent throughout.
@@ -262,6 +265,14 @@ fn summarize(outcomes: &[Outcome]) -> bool {
         for (w, n) in &why {
             println!("  {n}: {w}");
         }
+        let mut patched: std::collections::BTreeMap<&str, usize> = Default::default();
+        for p in outcomes.iter().flat_map(|o| &o.patched) {
+            *patched.entry(p.as_str()).or_default() += 1;
+        }
+        println!("the last images patched, against the links':");
+        for (w, n) in &patched {
+            println!("  {n}: {w}");
+        }
     }
     let types: Vec<&[u64; 3]> = steps.iter().filter_map(|s| s.types.as_ref()).collect();
     if !types.is_empty() {
@@ -293,12 +304,14 @@ fn sequence(s: &Settings, plan: &Plan) -> Outcome {
         steps: Vec::new(),
         failure: None,
         patch_checked: 0,
+        patched: Vec::new(),
     };
     match run_plan(s, plan, &dir) {
         Err(e) => out.failure = Some(e),
         Ok(run) => {
             out.steps = run.steps;
             out.patch_checked = run.patch_checked;
+            out.patched = run.patched;
             if let Some((step, report)) = run.failure {
                 // The plan to the failing step, and what it left.
                 let failed = Plan {
@@ -459,6 +472,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         log: vec![format!("seed {}: {} units", plan.seed, project.units.len())],
         failure: None,
         patch_checked: 0,
+        patched: Vec::new(),
     };
     // (turbonop-link's incremental layout keeps each type and id record's
     // index: the last link's records checked to be the new ones' first.)
@@ -491,8 +505,9 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
                 .as_ref()
                 .map_or_else(String::new, |r| format!(", linked in full: {r}"))
         ));
-        let (checked, patch_differs) = patch_differs.unwrap_or((0, None));
+        let (checked, patch_differs, patched) = patch_differs.unwrap_or((0, None, None));
         run.patch_checked += checked;
+        run.patched.extend(patched);
         if let Some(m) = patch_differs {
             run.failure = Some((step, format!("a patch relink would differ: {m}")));
             return Ok(run);
@@ -682,14 +697,32 @@ fn relink_plan(text: &str) -> Option<RelinkPlan> {
 /// turbonop-link's `incremental patch check:` line: how many sections a
 /// patch relocated, and the line, if it says one differs from what the link
 /// wrote.
-fn patch_check(text: &str) -> Option<(u64, Option<String>)> {
+fn patch_check(text: &str) -> Option<(u64, Option<String>, Option<String>)> {
     let line = text.lines().find_map(|l| {
         l.trim()
             .strip_prefix("turbonop-link: incremental patch check: ")
     })?;
     let sections: u64 = line.split(' ').next()?.parse().ok()?;
     let differ: u64 = line.split(", ").nth(1)?.split(' ').next()?.parse().ok()?;
-    Some((sections, (differ > 0).then(|| line.to_owned())))
+    // (The image patched: exact, or where it differs, by section.)
+    if let Some(image) = line.split_once("; the image patched: ").map(|x| x.1) {
+        let mut names: Vec<String> = image
+            .split("; ")
+            .skip(1)
+            .filter_map(|r| r.split(" at ").next().map(str::to_owned))
+            .collect();
+        names.sort();
+        names.dedup();
+        let what = if image.starts_with("0 runs differ") {
+            "exact".to_owned()
+        } else if names.is_empty() {
+            image.to_owned()
+        } else {
+            format!("differs in {}", names.join(", "))
+        };
+        return Some((sections, (differ > 0).then(|| line.to_owned()), Some(what)));
+    }
+    Some((sections, (differ > 0).then(|| line.to_owned()), None))
 }
 
 /// turbonop-link's `incremental patch:` line: whether a patch relink could

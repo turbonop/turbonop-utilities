@@ -377,11 +377,14 @@ pub fn link(mut config: Config) -> Outcome {
     // (A patch relink, checked: the changed objects' sections relocated
     // from the last link's state alone, against what was written.)
     if let Some((last, changed)) = &patch_plan
+        && resolved.config.turbonop.check_patch
         && let Some(syms) =
             crate::incremental::SymbolTable::open(&path.with_extension("syms"), last.link)
     {
         let patcher = crate::patch::Patcher::new(last, &syms);
         let (mut sections, mut differ) = (0usize, Vec::new());
+        // (And the whole image: the last one, patched, against this one.)
+        let mut patched = std::fs::read(&path).unwrap_or_default();
         for &f in changed {
             let file = &resolved.files[f];
             let crate::resolve::FileKind::Object { object, .. } = &file.kind else {
@@ -402,6 +405,7 @@ pub fn link(mut config: Config) -> Outcome {
                 let mut buf = vec![0u8; sec.data.len()];
                 let same = patcher.section(object, &places, s, &mut buf).is_ok()
                     && bytes.get(at..at + buf.len()) == Some(&buf[..]);
+                let _ = patcher.write_section(&mut patched, object, &places, s);
                 if !same {
                     differ.push(format!(
                         "{}:{}",
@@ -411,8 +415,115 @@ pub fn link(mut config: Config) -> Outcome {
                 }
             }
         }
+        // (The rest of a patch: the changed functions' `.pdata` entries,
+        // the time stamps; the CodeView record as the PDB's step sets it.)
+        let mut entries: Vec<[u8; 12]> = Vec::new();
+        for &f in changed {
+            let file = &resolved.files[f];
+            let crate::resolve::FileKind::Object { object, .. } = &file.kind else {
+                continue;
+            };
+            let places = patcher.places(&file.name, object);
+            for (s, sec) in object.sections.iter().enumerate() {
+                if sec.name.starts_with(b".pdata") && places[s].is_some() {
+                    let mut buf = vec![0u8; sec.data.len()];
+                    if patcher.section(object, &places, s, &mut buf).is_ok() {
+                        entries.extend(buf.as_chunks::<12>().0.iter().copied());
+                    }
+                }
+            }
+        }
+        if let Some(p) = last.sections.iter().find(|s| s.name == b".pdata") {
+            let range = p.file_offset as usize..(p.file_offset + p.virtual_size) as usize;
+            if let Some(pdata) = patched.get_mut(range) {
+                let _ = crate::patch::replace_pdata(pdata, &entries);
+            }
+        }
+        if let Some(stamp) = bytes
+            .get(0x3C..0x40)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+            .and_then(|pe| bytes.get(pe + 8..pe + 12))
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        {
+            let _ = crate::patch::set_time_stamps(&mut patched, stamp);
+        }
+        if let Some(cv) = layout
+            .chunks
+            .iter()
+            .find(|c| c.kind == crate::layout::ChunkKind::CodeView)
+            .and_then(|c| {
+                layout
+                    .file_offset_of(c.rva)
+                    .map(|a| (a as usize, c.size as usize))
+            })
+            && let (Some(src), true) = (bytes.get(cv.0..cv.0 + cv.1), patched.len() >= cv.0 + cv.1)
+        {
+            patched[cv.0..cv.0 + cv.1].copy_from_slice(src);
+        }
+        // (Where the patched image differs: each run of bytes, by section.)
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        if patched.len() == bytes.len() {
+            let mut i = 0;
+            while i < bytes.len() {
+                if patched[i] == bytes[i] {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < bytes.len() && patched[i] != bytes[i] {
+                    i += 1;
+                }
+                runs.push((start, i - start));
+            }
+        }
+        let section_at = |at: usize| -> String {
+            let Some(sec) = layout.sections.iter().find(|s| {
+                (s.file_offset as usize..(s.file_offset + s.raw_size) as usize).contains(&at)
+            }) else {
+                return "headers".to_owned();
+            };
+            let rva = sec.rva + crate::n32(at - sec.file_offset as usize);
+            // (The chunk there: an input section's name, or the linker's.)
+            let found = layout
+                .chunks
+                .iter()
+                .find(|c| rva >= c.rva && rva < c.rva + c.size.max(1));
+            let within = found.map_or(0, |c| rva - c.rva);
+            let chunk = found.map_or_else(
+                || "gap".to_owned(),
+                |c| match c.kind {
+                    crate::layout::ChunkKind::Input(f, x) => {
+                        match &resolved.files[f as usize].kind {
+                            crate::resolve::FileKind::Object { object, .. } => {
+                                String::from_utf8_lossy(object.sections[x as usize].name)
+                                    .into_owned()
+                            }
+                            crate::resolve::FileKind::Import { .. } => "import".to_owned(),
+                        }
+                    }
+                    k => format!("{k:?}")
+                        .split('(')
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
+                },
+            );
+            format!("{}/{chunk}+{within:#x}", String::from_utf8_lossy(&sec.name))
+        };
+        let image = if patched.len() == bytes.len() {
+            format!(
+                "{} runs differ{}",
+                runs.len(),
+                runs.iter()
+                    .take(6)
+                    .map(|&(at, n)| format!("; {} at {at:#x} ({n})", section_at(at)))
+                    .collect::<String>()
+            )
+        } else {
+            format!("{} bytes, not {}", patched.len(), bytes.len())
+        };
         crate::tell(&format!(
-            "turbonop-link: incremental patch check: {sections} sections, {} differ{}",
+            "turbonop-link: incremental patch check: {sections} sections, {} differ{}; the image patched: {image}",
             differ.len(),
             differ
                 .iter()

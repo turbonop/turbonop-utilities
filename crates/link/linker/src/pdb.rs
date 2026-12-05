@@ -1677,7 +1677,7 @@ pub fn build(
             .coff()
             .0,
         age: 1,
-        signature: crate::write::timestamp(&r.config),
+        signature: image.time_stamp(),
         merged,
         modules,
         contribs,

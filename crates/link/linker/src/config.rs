@@ -331,6 +331,10 @@ pub struct Turbonop {
     /// before any `$`) that get room after each contribution (an option to
     /// measure; by default .text, .data, .rdata and .bss).
     pub slack_in: Option<Vec<String>>,
+    /// `check-patch`: with `incremental`, a relink a patch relink could do
+    /// checks the patch (the last image patched from the state alone)
+    /// against what it writes, and says how they compare (for the fuzzer).
+    pub check_patch: bool,
 }
 
 impl Turbonop {
@@ -359,6 +363,7 @@ impl Turbonop {
             ("ltcg-keep-raw", v) => self.ltcg_keep_raw = Some(path(v)?),
             ("worker", None) => self.worker = true,
             ("incremental", None) => self.incremental = true,
+            ("check-patch", None) => self.check_patch = true,
             ("slack-in", Some(v)) => {
                 // (Separated by commas, or by `+`: a batch file's arguments
                 // split at commas.)

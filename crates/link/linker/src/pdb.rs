@@ -246,6 +246,85 @@ fn server_source(path: &Path, data: &'static [u8]) -> Result<Source<'static>, St
     })
 }
 
+/// A module, built: its stream, and what its finishing steps need.
+struct Built {
+    stream: ModuleStream,
+    strings: Vec<u8>,
+    checksums: Vec<u8>,
+    frames: Vec<u8>,
+    /// Copied from the last PDB: its checksums' and file statics'
+    /// names are `/names`' offsets already.
+    copied: bool,
+    /// Copied: the last PDB's stream, and its symbols' and C13
+    /// subsections' sizes (the stream kept as it is).
+    old: Option<(u32, u32, u32)>,
+    /// Copied: its globals as the last link kept them (its module's
+    /// number now).
+    kept_globals: Option<Vec<u8>>,
+    /// Copied, its globals where they are in the last PDB (see
+    /// `last_gsi`): `kept_globals` empty.
+    in_gsi: bool,
+}
+
+/// A module built afresh from its object's debug information (`d`): its
+/// symbols' and subsections' type indices renumbered by `map` (ids'
+/// function types by `func_type`), as module `m`; its globals filtered by
+/// `filtered`.
+fn module_built(
+    d: &ObjectDebug,
+    map: &IndexMap,
+    func_type: &(dyn Fn(u32) -> u32 + Sync),
+    m: u16,
+    filtered: &dyn Fn(&[u8]) -> Vec<u8>,
+) -> Built {
+    let mut stream = ModuleStream::default();
+    let mut strings = Vec::new();
+    let mut checksums = Vec::new();
+    let mut frames = Vec::new();
+    let remap = |ti: u32, id: bool| map.map(ti, id);
+    for (kind, data) in d.subs() {
+        match kind {
+            sub::SYMBOLS => stream.add_symbols(data, &remap, &func_type, m),
+            sub::STRINGS if strings.is_empty() => strings = data.to_vec(),
+            sub::CHECKSUMS if checksums.is_empty() => checksums = data.to_vec(),
+            sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS => {
+                stream.add_subsection(kind, data);
+            }
+            sub::INLINEE_LINES => {
+                let mut v = data.to_vec();
+                if v.len() >= 4 {
+                    let extra = u32::from_le_bytes(v[0..4].try_into().expect("4")) == 1;
+                    let mut at = 4usize;
+                    while at + 12 <= v.len() {
+                        let ti = u32::from_le_bytes(v[at..at + 4].try_into().expect("4"));
+                        v[at..at + 4].copy_from_slice(&map.map(ti, true).to_le_bytes());
+                        at += 12;
+                        if extra && at + 4 <= v.len() {
+                            let k =
+                                u32::from_le_bytes(v[at..at + 4].try_into().expect("4")) as usize;
+                            at += 4 + 4 * k;
+                        }
+                    }
+                }
+                stream.add_subsection(kind, &v);
+            }
+            sub::FRAMEDATA => frames.extend_from_slice(data),
+            _ => {}
+        }
+    }
+    stream.globals = filtered(&stream.globals);
+    Built {
+        stream,
+        strings,
+        checksums,
+        frames,
+        copied: false,
+        old: None,
+        kept_globals: None,
+        in_gsi: false,
+    }
+}
+
 /// What one object gives the PDB, read in parallel: its relocated
 /// subsections.
 struct ObjectDebug {
@@ -905,24 +984,6 @@ pub fn build(
         }
     };
 
-    struct Built {
-        stream: ModuleStream,
-        strings: Vec<u8>,
-        checksums: Vec<u8>,
-        frames: Vec<u8>,
-        /// Copied from the last PDB: its checksums' and file statics'
-        /// names are `/names`' offsets already.
-        copied: bool,
-        /// Copied: the last PDB's stream, and its symbols' and C13
-        /// subsections' sizes (the stream kept as it is).
-        old: Option<(u32, u32, u32)>,
-        /// Copied: its globals as the last link kept them (its module's
-        /// number now).
-        kept_globals: Option<Vec<u8>>,
-        /// Copied, its globals where they are in the last PDB (see
-        /// `last_gsi`): `kept_globals` empty.
-        in_gsi: bool,
-    }
     // Typedefs of a tag to its own name (`typedef enum X X`) aren't
     // globals in link.exe's PDBs: the type has the name. (Each module's
     // globals filtered as its module is built; kept filtered.)
@@ -1045,53 +1106,7 @@ pub fn build(
             });
         }
         let d = debug[f].as_ref()?;
-        let map = map_of(f);
-        let mut stream = ModuleStream::default();
-        let mut strings = Vec::new();
-        let mut checksums = Vec::new();
-        let mut frames = Vec::new();
-        let remap = |ti: u32, id: bool| map.map(ti, id);
-        for (kind, data) in d.subs() {
-            match kind {
-                sub::SYMBOLS => stream.add_symbols(data, &remap, &func_type, m),
-                sub::STRINGS if strings.is_empty() => strings = data.to_vec(),
-                sub::CHECKSUMS if checksums.is_empty() => checksums = data.to_vec(),
-                sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS => {
-                    stream.add_subsection(kind, data);
-                }
-                sub::INLINEE_LINES => {
-                    let mut v = data.to_vec();
-                    if v.len() >= 4 {
-                        let extra = u32::from_le_bytes(v[0..4].try_into().expect("4")) == 1;
-                        let mut at = 4usize;
-                        while at + 12 <= v.len() {
-                            let ti = u32::from_le_bytes(v[at..at + 4].try_into().expect("4"));
-                            v[at..at + 4].copy_from_slice(&map.map(ti, true).to_le_bytes());
-                            at += 12;
-                            if extra && at + 4 <= v.len() {
-                                let k = u32::from_le_bytes(v[at..at + 4].try_into().expect("4"))
-                                    as usize;
-                                at += 4 + 4 * k;
-                            }
-                        }
-                    }
-                    stream.add_subsection(kind, &v);
-                }
-                sub::FRAMEDATA => frames.extend_from_slice(data),
-                _ => {}
-            }
-        }
-        stream.globals = filtered(&stream.globals);
-        Some(Built {
-            stream,
-            strings,
-            checksums,
-            frames,
-            copied: false,
-            old: None,
-            kept_globals: None,
-            in_gsi: false,
-        })
+        Some(module_built(d, map_of(f), &func_type, m, &filtered))
     });
 
     lap("modules");

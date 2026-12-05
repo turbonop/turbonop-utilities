@@ -224,6 +224,15 @@ pub fn section_layouts(name: &str, object: &crate::object::Object) -> (Id, Vec<(
                         format!("{:?} {}", sec.comdat, sec.size).as_bytes(),
                     );
                 }
+                // (Its parent by identity, not by number: a section added
+                // before it renumbers it.)
+                Some((Selection::Associative(parent), _)) => {
+                    let id = ids.get(parent as usize).copied().unwrap_or(0);
+                    put(
+                        &mut out,
+                        &[b"associative ".as_slice(), &id.to_le_bytes()].concat(),
+                    );
+                }
                 Some((sel, _)) => put(&mut out, format!("{sel:?}").as_bytes()),
             }
             out

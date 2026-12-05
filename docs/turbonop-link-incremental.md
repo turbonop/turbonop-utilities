@@ -691,6 +691,34 @@ PDB. Next, by size:
    the state read 0.04; and 338 threads started (about 80 us each on
    Windows, 27 ms: a pool would need unsafe code or a dependency).
 
+   **Moving a function in a patch (planned).** Under the fuzzer with /Gy,
+   the patches not done are mostly a function grown past its room (89 of
+   672 steps) or a layout changed (206: functions and data added or
+   removed). The pinned relink moves what outgrew its place to overflow
+   sections; a patch can't add sections cheaply, but each section has a
+   tail its alignment leaves unused (up to a section alignment, between
+   its virtual size and the next section). The first step uses only that
+   (no new policy; reserving more is an option to measure):
+   - a code section grown past its room moves to its section's tail, if
+     everything outside the object reaches it through stubs (each external
+     symbol it defines has one), no base relocation is in it, and it isn't
+     the entry point, exported or in a guard table; data sections that
+     define no external symbol may move too;
+   - its stubs are rewritten, `.pdata` re-sorted (the moved functions'
+     entries replaced), the section header's virtual size grown, the old
+     place filled as a gap;
+   - the patcher's places and the moved symbols' targets overridden, so the
+     object and its debug information are relocated to the new place;
+   - the publics made again from the last PDB's, the moved ones' addresses
+     changed (only when something moved);
+   - the symbol table's, the state's places and sections' entries updated
+     in place;
+   - `/TURBONOP:check-patch` can't compare such a patch with the pinned
+     relink (which uses overflow sections): it says so, and the fuzzer's
+     equivalence check is what proves it.
+   Next after it: new functions in the tail, with new stubs from the stub
+   room.
+
 
 2. The image: keep each section's file offset, and write only the chunks
    whose bytes changed (and the headers, `.pdata`, `.reloc`).

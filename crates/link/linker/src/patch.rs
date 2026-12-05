@@ -837,9 +837,8 @@ pub fn relink(
     };
     let mut changed: Vec<Read> = Vec::new();
     let mut restamped: Vec<(String, Option<crate::incremental::Stamp>)> = Vec::new();
-    // (Each one's stamp at once, on many threads: a stat each, thousands.)
-    let inputs_now = turbonop_par::map(&last.inputs, 16, |(p, _)| stamp(&path_of(p), started));
-    for ((p, st), now) in last.inputs.iter().zip(inputs_now) {
+    for (p, st) in &last.inputs {
+        let now = stamp(&path_of(p), started);
         if st.is_some() && now == *st {
             continue;
         }
@@ -889,6 +888,9 @@ pub fn relink(
     // (The members the same: their stamps, the library's now.)
     let mut members_same: Vec<(crate::incremental::Id, Option<crate::incremental::Stamp>)> =
         Vec::new();
+    // (Each library's stamp on many threads: a stat each of hundreds of
+    // large files, 10.9 to 4.7 ms on clang's. The objects' stats, a few
+    // microseconds each, gained nothing so.)
     let libraries_stamped =
         turbonop_par::map(&last.libraries, 4, |(p, _)| stamp(&path_of(p), started));
     for (i, ((p, st), now)) in last.libraries.iter().zip(libraries_stamped).enumerate() {

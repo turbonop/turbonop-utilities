@@ -299,6 +299,7 @@ fn record_name(record: &[u8]) -> &[u8] {
 }
 
 /// The symbol record stream, the globals stream, and the publics stream.
+#[derive(Default)]
 pub struct Built {
     /// The records: the publics'...
     pub records: Vec<u8>,

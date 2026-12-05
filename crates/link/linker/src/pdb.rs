@@ -242,6 +242,67 @@ fn read_server(
     Ok(SourceOrPrehashed::Source(server_source(&path, data)?))
 }
 
+/// [`read_server`]'s source, and where it was found.
+fn read_server_source(
+    name: &[u8],
+    object_path: &str,
+    member: bool,
+) -> Result<(PathBuf, Source<'static>), String> {
+    let name = String::from_utf8_lossy(name).into_owned();
+    let candidates = server_candidates(&name, object_path, member);
+    let path = candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| format!("type server '{name}' not found"))?;
+    let data = crate::inputs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let src = server_source(&path, data)?;
+    Ok((path, src))
+}
+
+/// A type server's (`src`'s) kept hashes (`kept`), if it still begins with
+/// the records they were of (their bytes' chunks' hashes the same); and
+/// what it is now, for the next (its counts and chunks' hashes, the hashes
+/// to come). Each chunk hashed once, on every core.
+fn server_hashes_now<'k>(
+    src: &Source<'_>,
+    kept: Option<&'k crate::incremental::ServerHashes>,
+) -> (Option<&'k [Vec<u128>; 2]>, crate::incremental::ServerHashes) {
+    use crate::incremental::SERVER_CHUNK;
+    let Source::Pdb { types, ids, .. } = src else {
+        return (None, crate::incremental::ServerHashes::default());
+    };
+    // (Records `range`'s bytes' hash.)
+    let bytes = |r: &merge::Records<'_>, range: std::ops::Range<usize>| {
+        let parts: Vec<&[u8]> = range.filter_map(|i| r.get(i)).collect();
+        crate::incremental::stable_id(&parts)
+    };
+    let chunks = |r: &merge::Records<'_>| -> Vec<crate::incremental::Id> {
+        let n = r.len();
+        let starts: Vec<usize> = (0..n).step_by(SERVER_CHUNK).collect();
+        turbonop_par::map_balanced(&starts, 1, |&s| bytes(r, s..n.min(s + SERVER_CHUNK)))
+    };
+    let now = crate::incremental::ServerHashes {
+        counts: [crate::n32(types.len()), crate::n32(ids.len())],
+        chunks: [chunks(types), chunks(ids)],
+        hashes: [Vec::new(), Vec::new()],
+    };
+    // (Its whole chunks the same as now's; a last part chunk, hashed
+    // again over just its records.)
+    let begins_with =
+        |r: &merge::Records<'_>, k: usize, kept: &crate::incremental::ServerHashes| {
+            let count = kept.counts[k] as usize;
+            let was = &kept.chunks[k];
+            if count > r.len() || was.len() != count.div_ceil(SERVER_CHUNK) {
+                return false;
+            }
+            let whole = count / SERVER_CHUNK;
+            was[..whole] == now.chunks[k][..whole]
+                && (whole == was.len() || bytes(r, whole * SERVER_CHUNK..count) == was[whole])
+        };
+    let valid = kept.filter(|k| begins_with(types, 0, k) && begins_with(ids, 1, k));
+    (valid.map(|k| &k.hashes), now)
+}
+
 /// The type server at `path` (its bytes `data`) as a merge's source: its
 /// TPI and IPI records, and its names.
 fn server_source(path: &Path, data: &'static [u8]) -> Result<Source<'static>, String> {
@@ -594,8 +655,12 @@ pub struct TypeWork {
 /// are copied from it ([`build`]), so they take no part in the merge.
 pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork {
     let all: Vec<&crate::resolve::File> = r.files.iter().collect();
-    types_of(&all, r.config.time_detail, last_pdb, copied)
+    types_of(&all, r.config.time_detail, last_pdb, copied, false)
 }
+
+/// A precompiled header's records' hashes and flags, and whether they were
+/// made in this link (else kept from the last).
+type HeaderHashes = (Vec<(u128, u8)>, bool);
 
 /// [`types`], of the files `all` (a link's, or a patch's changed objects
 /// and their precompiled headers' objects); `timing`: `/TIME+`.
@@ -604,6 +669,7 @@ pub fn types_of(
     timing: bool,
     last_pdb: Option<&Path>,
     copied: &[bool],
+    servers_kept: bool,
 ) -> TypeWork {
     let mut warnings = Vec::new();
     let n = all.len();
@@ -672,6 +738,7 @@ pub fn types_of(
         }
         (find(b".debug$T"), find(b".debug$P"))
     });
+    lap("type sources: records found");
     for (_, p) in &records {
         if !p.is_empty() {
             let recs = p.clone();
@@ -684,6 +751,46 @@ pub fn types_of(
             }
         }
     }
+    // Each precompiled header's records hashed once, on every core: its
+    // users' sources take their hashes rather than hash them again.
+    // (In the incremental layout, kept beside the PDB from one link to the
+    // next, by their records' hash.)
+    let sigs: Vec<u32> = pch.keys().copied().collect();
+    let cache_path = last_pdb.map(|p| p.with_extension("pch"));
+    let cached = cache_path
+        .as_deref()
+        .map(crate::incremental::load_pch_hashes)
+        .unwrap_or_default();
+    let keys: Vec<crate::incremental::Id> =
+        turbonop_par::map_balanced(&sigs, 1, |sig| crate::incremental::stable_id(&pch[sig]));
+    let made: Vec<Option<HeaderHashes>> =
+        turbonop_par::map_balanced(&(0..sigs.len()).collect::<Vec<_>>(), 1, |&i| {
+            match cached.get(&keys[i]) {
+                Some(h) => Some((h.clone(), false)),
+                None => merge::hash_records(&pch[&sigs[i]]).ok().map(|h| (h, true)),
+            }
+        });
+    if let Some(path) = &cache_path
+        && made.iter().flatten().any(|m| m.1)
+    {
+        let entries: Vec<(crate::incremental::Id, &[(u128, u8)])> = keys
+            .iter()
+            .zip(&made)
+            .filter_map(|(&k, m)| m.as_ref().map(|m| (k, m.0.as_slice())))
+            .collect();
+        if let Err(e) = crate::incremental::save_pch_hashes(path, &entries) {
+            warnings.push(format!("{}: {e}", path.display()));
+        }
+    }
+    let pch_hashes: turbonop_hash::Map<u32, Vec<(u128, u8)>> = made
+        .into_iter()
+        .zip(&sigs)
+        .filter_map(|(h, &sig)| h.map(|h| (sig, h.0)))
+        .collect();
+    lap("type sources: precompiled headers");
+    // (The sources to hash on from their headers': each one's place among
+    // the sources, its header's signature, how many of its records.)
+    let mut with_prefix: Vec<(usize, u32, usize)> = Vec::new();
     // The type servers' names, as LF_TYPESERVER2 records give them.
     let server_name = |t: &[&'static [u8]]| -> Option<&'static [u8]> {
         let rec = *t.first().filter(|x| kind_of(x) == 0x1515)?;
@@ -710,15 +817,73 @@ pub fn types_of(
             }
         }
     }
+    // (A patch's type servers hashed on from what the last patch kept of
+    // them, if they begin as they did then: `<pdb>.tsh`.)
+    let kept_path = last_pdb
+        .filter(|_| servers_kept)
+        .map(|p| p.with_extension("tsh"));
+    let kept_servers = kept_path
+        .as_deref()
+        .map(crate::incremental::load_server_hashes)
+        .unwrap_or_default();
+    lap("type sources: servers' hashes read");
+    #[allow(clippy::type_complexity)]
+    let read_all: Vec<(
+        Result<SourceOrPrehashed<'static>, String>,
+        Option<(String, crate::incremental::ServerHashes)>,
+    )> = turbonop_par::map_balanced(&first_named, 1, |(_, name, f)| {
+        let file = &all[*f];
+        if kept_path.is_none() {
+            return (read_server(name, &file.name, file.library.is_some()), None);
+        }
+        let t0 = std::time::Instant::now();
+        let say = |what: &str, t: std::time::Instant| {
+            if timing {
+                eprintln!(
+                    "  server: {what}: {:.1} ms",
+                    t.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+        };
+        match read_server_source(name, &file.name, file.library.is_some()) {
+            Err(e) => (Err(e), None),
+            Ok((path, src)) => {
+                say("read", t0);
+                let t0 = std::time::Instant::now();
+                let key = path.to_string_lossy().into_owned();
+                let (kept, now) = server_hashes_now(&src, kept_servers.get(&key));
+                say("chunks", t0);
+                let empty = [Vec::new(), Vec::new()];
+                let prefix = kept.unwrap_or(&empty);
+                match merge::Prehashed::pdb_with_prefix(src, &prefix[0], &prefix[1]) {
+                    Some((p, Ok(all_hashes))) => (
+                        Ok(SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))),
+                        Some((key, now.with_hashes(all_hashes))),
+                    ),
+                    Some((p, Err(_))) => (
+                        Ok(SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))),
+                        None,
+                    ),
+                    None => (Err(format!("{key}: not a PDB")), None),
+                }
+            }
+        }
+    });
+    lap("type sources: servers read");
+    let mut servers_now: Vec<(String, crate::incremental::ServerHashes)> = Vec::new();
     let mut read: turbonop_hash::Map<Vec<u8>, Result<SourceOrPrehashed<'static>, String>> =
-        turbonop_par::map_balanced(&first_named, 1, |(_, name, f)| {
-            let file = &all[*f];
-            read_server(name, &file.name, file.library.is_some())
-        })
-        .into_iter()
-        .zip(&first_named)
-        .map(|(src, (key, _, _))| (key.clone(), src))
-        .collect();
+        turbonop_hash::Map::default();
+    for ((src, kept), (key, _, _)) in read_all.into_iter().zip(&first_named) {
+        servers_now.extend(kept);
+        read.insert(key.clone(), src);
+    }
+    if let Some(path) = &kept_path
+        && !servers_now.is_empty()
+        && let Err(e) = crate::incremental::save_server_hashes(path, &servers_now)
+    {
+        warnings.push(format!("{}: {e}", path.display()));
+    }
+    lap("type sources: servers' hashes saved");
     for (f, (file, (t, p))) in all.iter().zip(records).enumerate() {
         let FileKind::Object { .. } = &file.kind else {
             types.push(Types::None);
@@ -772,6 +937,9 @@ pub fn types_of(
                         let mut recs: Vec<&'static [u8]> =
                             h.iter().take(count as usize).copied().collect();
                         recs.extend_from_slice(&t[1..]);
+                        if pch_hashes.contains_key(&sig) {
+                            with_prefix.push((sources.len(), sig, count as usize));
+                        }
                         sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
                         types.push(Types::Source(sources.len() - 1));
                     }
@@ -791,6 +959,23 @@ pub fn types_of(
                 types.push(Types::Source(sources.len() - 1));
             }
             _ => types.push(Types::None),
+        }
+    }
+    // (Hashed on from their headers', on every core.)
+    let prehashed: Vec<Option<merge::Prehashed<'static>>> =
+        turbonop_par::map_balanced(&with_prefix, 1, |&(i, sig, count)| {
+            let SourceOrPrehashed::Source(Source::Object(recs)) = &sources[i] else {
+                return None;
+            };
+            let prefix = pch_hashes.get(&sig)?;
+            Some(merge::Prehashed::with_prefix(
+                recs.clone(),
+                &prefix[..count.min(prefix.len())],
+            ))
+        });
+    for (&(i, _, _), p) in with_prefix.iter().zip(prehashed) {
+        if let Some(p) = p {
+            sources[i] = SourceOrPrehashed::Prehashed(std::sync::Arc::new(p));
         }
     }
     lap("type sources");
@@ -1777,6 +1962,7 @@ pub fn build(
         ec_names,
         new_fpo,
         gsi_update,
+        file_info: None,
     };
     lap("publics, headers");
     let written = match &last_pdb {
@@ -2087,7 +2273,7 @@ pub fn build_patch(
         mut warnings,
         last: last_pdb,
         ..
-    } = types_of(files, timing, Some(pdb_path), &copied);
+    } = types_of(files, timing, Some(pdb_path), &copied, true);
     let old = last_pdb.ok_or("the last PDB's types aren't known")?;
     let merged = prepared.finish_all();
     lap("types merged");
@@ -2178,6 +2364,24 @@ pub fn build_patch(
     for k in unknown {
         warnings.push(format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)"));
     }
+    // (The last PDB's file info kept whole, if the changed modules name
+    // the files they did: the others' lists aren't read.)
+    let kept_files = dbi
+        .module_file_counts()
+        .ok()
+        .filter(|c| c.len() == dbi.modules().len())
+        .filter(|_| {
+            fresh.iter().all(|(&i, (info, _, _))| {
+                dbi.module_files(i).is_ok_and(|old| {
+                    old.len() == info.files.len()
+                        && old.iter().zip(&info.files).all(|(a, b)| *a == b.as_slice())
+                })
+            })
+        })
+        .map(|counts| turbonop_pdb_write::dbi::KeptFiles {
+            substream: dbi.file_info().to_vec(),
+            counts,
+        });
     lap("modules built");
     // The contributions: the last PDB's, the changed sections' sizes now.
     let section_rva = |section: u16| {
@@ -2275,10 +2479,13 @@ pub fn build_patch(
                     stream: None,
                     sym_bytes: h.sym_byte_size.get(),
                     c13_bytes: h.c13_byte_size.get(),
-                    files: dbi
-                        .module_files(i)
-                        .map(|v| v.into_iter().map(<[u8]>::to_vec).collect())
-                        .unwrap_or_default(),
+                    files: if kept_files.is_some() {
+                        Vec::new()
+                    } else {
+                        dbi.module_files(i)
+                            .map(|v| v.into_iter().map(<[u8]>::to_vec).collect())
+                            .unwrap_or_default()
+                    },
                     first: {
                         let c = &h.section_contrib;
                         Contrib {
@@ -2316,10 +2523,13 @@ pub fn build_patch(
             stream: None,
             sym_bytes: h.sym_byte_size.get(),
             c13_bytes: h.c13_byte_size.get(),
-            files: dbi
-                .module_files(i)
-                .map(|v| v.into_iter().map(<[u8]>::to_vec).collect())
-                .unwrap_or_default(),
+            files: if kept_files.is_some() {
+                Vec::new()
+            } else {
+                dbi.module_files(i)
+                    .map(|v| v.into_iter().map(<[u8]>::to_vec).collect())
+                    .unwrap_or_default()
+            },
             // (As the last PDB has it: the link writes no first
             // contribution for some modules, the DLLs' and its own.)
             first: {
@@ -2444,6 +2654,7 @@ pub fn build_patch(
         ec_names,
         new_fpo,
         gsi_update: Some(gsi_update),
+        file_info: kept_files,
     };
     let updated = turbonop_pdb_write::update(&old, input, &kept)?;
     lap("the update made");

@@ -674,6 +674,23 @@ PDB. Next, by size:
    only call another function (per-symbol reference counts), to patch
    more of the edits there are.
 
+   Since then 0.70 s (the state read lazily and its changed records
+   rewritten in place; the GSI's state a base and a change log), then
+   0.57 s: the type server the edited object uses (/Zi: a 60 MB PDB, not
+   a precompiled header) hashed on from what the last patch kept of it
+   (`<pdb>.tsh`: its records' hashes, proven by their bytes' hashes in
+   4,096-record chunks; 96 ms to 0.5), its records found in parts at
+   once, split where its hash stream's index says (40 ms to 26); the
+   state mapped, its stubs not read (66 ms to 44); the last PDB's DBI
+   file info kept whole when the changed modules name the files they did
+   (the update 128 ms to 70). link.exe's own `/INCREMENTAL` relink of the
+   same edit takes 4.7-5.1 s (its first link 21.4 s). What's left: the
+   PDB 0.40 (the server's records looked up in the known table, 50 ms:
+   a kept map from its records to the last PDB's indices would end it;
+   the server read and check, 50 ms), the image and PDB written 0.06,
+   the state read 0.04; and 338 threads started (about 80 us each on
+   Windows, 27 ms: a pool would need unsafe code or a dependency).
+
 
 2. The image: keep each section's file offset, and write only the chunks
    whose bytes changed (and the headers, `.pdata`, `.reloc`).

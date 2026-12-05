@@ -325,6 +325,9 @@ pub struct Stubs {
     count: u32,
     raw: Vec<u8>,
     map: std::sync::OnceLock<Map<Vec<u8>, u32>>,
+    /// Not read (a patch's state, [`load_for_patch`]): never decoded or
+    /// written.
+    unread: bool,
 }
 
 // (Two are the same by their encoding: one may be decoded, the other not.)
@@ -355,11 +358,13 @@ impl Stubs {
             count,
             raw,
             map: lock,
+            unread: false,
         }
     }
 
     /// The stubs, decoded (once).
     pub fn map(&self) -> &Map<Vec<u8>, u32> {
+        assert!(!self.unread, "a patch's state: its stubs weren't read");
         self.map.get_or_init(|| {
             let mut m = turbonop_hash::map_with_capacity(self.count as usize);
             let mut r = Reader { data: &self.raw };
@@ -1708,6 +1713,7 @@ pub fn encode(s: &State) -> Vec<u8> {
         u32s(&mut out, &[p.rva, p.size, p.room]);
     }
     // (The stubs as encoded: their count, room, bytes' length, bytes.)
+    assert!(!s.stubs.unread, "a patch's state: its stubs weren't read");
     u32s(
         &mut out,
         &[s.stubs.count, s.stub_room, crate::n32(s.stubs.raw.len())],
@@ -1902,6 +1908,134 @@ impl SymbolTable {
         }
         None
     }
+}
+
+/// The precompiled headers' hashes side file's first bytes.
+const PCH_MAGIC: &[u8; 8] = b"TNPCH001";
+
+/// Writes each precompiled header's records' hashes and flags (see
+/// `merge::hash_records`), by its records' hash, to `path`.
+pub fn save_pch_hashes(path: &Path, entries: &[(Id, &[(u128, u8)])]) -> std::io::Result<()> {
+    let mut out = PCH_MAGIC.to_vec();
+    out.extend_from_slice(&crate::n32(entries.len()).to_le_bytes());
+    for (key, list) in entries {
+        out.extend_from_slice(&key.to_le_bytes());
+        out.extend_from_slice(&crate::n32(list.len()).to_le_bytes());
+        for (h, f) in *list {
+            out.extend_from_slice(&h.to_le_bytes());
+            out.push(*f);
+        }
+    }
+    std::fs::write(path, out)
+}
+
+/// The precompiled headers' hashes at `path` (see [`save_pch_hashes`]);
+/// none if there are none (or they're damaged).
+pub fn load_pch_hashes(path: &Path) -> Map<Id, Vec<(u128, u8)>> {
+    let read = || -> Option<Map<Id, Vec<(u128, u8)>>> {
+        let data = std::fs::read(path).ok()?;
+        let mut r = Reader {
+            data: data.strip_prefix(PCH_MAGIC)?,
+        };
+        let mut out = Map::default();
+        for _ in 0..r.u32()? {
+            let key = r.u128()?;
+            let n = r.u32()? as usize;
+            let (bytes, rest) = r.data.split_at_checked(17 * n)?;
+            r.data = rest;
+            let list = bytes
+                .as_chunks::<17>()
+                .0
+                .iter()
+                .map(|e| (u128::from_le_bytes(e[..16].try_into().expect("16")), e[16]))
+                .collect();
+            out.insert(key, list);
+        }
+        r.data.is_empty().then_some(out)
+    };
+    read().unwrap_or_default()
+}
+
+/// The type servers' hashes side file's first bytes.
+const TSH_MAGIC: &[u8; 8] = b"TNTSH002";
+
+/// How many of a type server's records one of [`ServerHashes`]' chunk
+/// ids is of: each chunk's bytes hashed apart, on every core.
+pub const SERVER_CHUNK: usize = 4096;
+
+/// What a patch kept of a type server: its types' and ids' counts, their
+/// records' bytes' hashes ([`SERVER_CHUNK`] records each, the last
+/// perhaps fewer), and their records' hashes (see
+/// `merge::Prehashed::pdb_with_prefix`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerHashes {
+    pub counts: [u32; 2],
+    pub chunks: [Vec<Id>; 2],
+    pub hashes: [Vec<u128>; 2],
+}
+
+impl ServerHashes {
+    /// The same, its records' hashes `hashes`.
+    pub fn with_hashes(mut self, hashes: [Vec<u128>; 2]) -> ServerHashes {
+        self.hashes = hashes;
+        self
+    }
+}
+
+/// Writes the type servers' hashes (`servers`: by path) to `path`.
+pub fn save_server_hashes(path: &Path, servers: &[(String, ServerHashes)]) -> std::io::Result<()> {
+    let mut out = TSH_MAGIC.to_vec();
+    out.extend_from_slice(&crate::n32(servers.len()).to_le_bytes());
+    for (p, s) in servers {
+        out.extend_from_slice(&crate::n32(p.len()).to_le_bytes());
+        out.extend_from_slice(p.as_bytes());
+        for k in 0..2 {
+            out.extend_from_slice(&s.counts[k].to_le_bytes());
+            out.extend_from_slice(&crate::n32(s.chunks[k].len()).to_le_bytes());
+            for c in &s.chunks[k] {
+                out.extend_from_slice(&c.to_le_bytes());
+            }
+            out.extend_from_slice(&crate::n32(s.hashes[k].len()).to_le_bytes());
+            for h in &s.hashes[k] {
+                out.extend_from_slice(&h.to_le_bytes());
+            }
+        }
+    }
+    std::fs::write(path, out)
+}
+
+/// The type servers' hashes at `path`, by path (see
+/// [`save_server_hashes`]); none if there are none (or they're damaged).
+pub fn load_server_hashes(path: &Path) -> Map<String, ServerHashes> {
+    let read = || -> Option<Map<String, ServerHashes>> {
+        let data = std::fs::read(path).ok()?;
+        let mut r = Reader {
+            data: data.strip_prefix(TSH_MAGIC)?,
+        };
+        let mut out = Map::default();
+        for _ in 0..r.u32()? {
+            let p = String::from_utf8(r.bytes()?.to_vec()).ok()?;
+            let mut s = ServerHashes::default();
+            for k in 0..2 {
+                s.counts[k] = r.u32()?;
+                for _ in 0..r.u32()? {
+                    s.chunks[k].push(r.u128()?);
+                }
+                let n = r.u32()? as usize;
+                let (b, rest) = r.data.split_at_checked(16 * n)?;
+                r.data = rest;
+                s.hashes[k] = b
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|c| u128::from_le_bytes(*c))
+                    .collect();
+            }
+            out.insert(p, s);
+        }
+        r.data.is_empty().then_some(out)
+    };
+    read().unwrap_or_default()
 }
 
 /// The GSI side file's first bytes (and its format's version).
@@ -2215,7 +2349,7 @@ pub fn load(path: &Path) -> Option<State> {
 /// Where a state file's fixed-size records are (see
 /// [`update_records`]): each list's first's offset in the file, and each
 /// input's stamp's.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Offsets {
     places: usize,
     types: usize,
@@ -2224,9 +2358,27 @@ pub struct Offsets {
     inputs: Vec<usize>,
 }
 
+/// A place's bytes in a state file: its identity, RVA, size and room.
+const PLACE_BYTES: usize = 28;
+
 /// [`load`], and where its fixed-size records are.
 pub fn load_with_offsets(path: &Path) -> Option<(State, Offsets)> {
-    let data = std::fs::read(path).ok()?;
+    load_state(path, true)
+}
+
+/// [`load_with_offsets`] for a patch relink, which updates the state's
+/// records in place ([`update_records`]) and never asks for its stubs:
+/// they aren't read (most of the file, after the places).
+pub fn load_for_patch(path: &Path) -> Option<(State, Offsets)> {
+    load_state(path, false)
+}
+
+/// [`load_with_offsets`]: the stubs read if `stubs`.
+fn load_state(path: &Path, stubs: bool) -> Option<(State, Offsets)> {
+    // (Mapped, not read: it's tens of megabytes, its places most of it,
+    // decoded on every core. Given up before it's updated in place.)
+    let map = turbonop_mmap::Mmap::open(path).ok()?;
+    let data: &[u8] = &map[..];
     let mut o = Offsets::default();
     let mut r = Reader {
         data: data.strip_prefix(MAGIC)?,
@@ -2249,16 +2401,20 @@ pub fn load_with_offsets(path: &Path) -> Option<(State, Offsets)> {
     }
     let n = r.u32()?;
     o.places = at(&r);
-    let mut places = Vec::with_capacity(n as usize);
-    for _ in 0..n {
-        let id = r.u128()?;
-        let place = Place {
-            rva: r.u32()?,
-            size: r.u32()?,
-            room: r.u32()?,
-        };
-        places.push((id, place));
-    }
+    let (raw, rest) = r.data.split_at_checked(PLACE_BYTES * n as usize)?;
+    r.data = rest;
+    let places: Vec<(Id, Place)> =
+        turbonop_par::map(raw.as_chunks::<PLACE_BYTES>().0, 1 << 16, |e| {
+            let u = |at: usize| u32::from_le_bytes(e[at..at + 4].try_into().expect("4"));
+            (
+                u128::from_le_bytes(e[..16].try_into().expect("16")),
+                Place {
+                    rva: u(16),
+                    size: u(20),
+                    room: u(24),
+                },
+            )
+        });
     // (Written sorted: kept so, but checked.)
     if !places.is_sorted_by_key(|p| p.0) {
         return None;
@@ -2266,11 +2422,12 @@ pub fn load_with_offsets(path: &Path) -> Option<(State, Offsets)> {
     s.places = Places(places);
     let (n, room) = (r.u32()?, r.u32()?);
     s.stub_room = room;
-    let raw = r.bytes()?.to_vec();
+    let raw = r.bytes()?;
     s.stubs = Stubs {
         count: n,
-        raw,
+        raw: if stubs { raw.to_vec() } else { Vec::new() },
         map: std::sync::OnceLock::new(),
+        unread: !stubs,
     };
     let n = r.u32()?;
     o.types = at(&r);
@@ -2790,9 +2947,30 @@ mod tests {
         ];
         s.libraries = vec![("x.lib".to_owned(), None)];
         s.image = Some([4, 3, 2, 1]);
+        s.stubs = Stubs::from_map(
+            [(b"f".to_vec(), 3), (b"g".to_vec(), 7)]
+                .into_iter()
+                .collect(),
+        );
         save(&p, &s).unwrap();
+        // (A patch's load: all but the stubs, which it doesn't read.)
+        let (patch, patch_offsets) = load_for_patch(&p).unwrap();
+        assert!(patch.stubs.unread && patch.stubs.raw.is_empty());
+        assert_eq!(patch.places, s.places);
+        assert_eq!(
+            (
+                &patch.types,
+                &patch.objects,
+                &patch.stamps,
+                &patch.inputs,
+                &patch.image
+            ),
+            (&s.types, &s.objects, &s.stamps, &s.inputs, &s.image)
+        );
         let (mut t, o) = load_with_offsets(&p).unwrap();
         assert_eq!(t, s);
+        assert_eq!(t.stubs.map().get(&b"g"[..]), Some(&7));
+        assert_eq!(patch_offsets, o);
         t.places.set(
             15,
             Place {
@@ -2868,6 +3046,34 @@ mod tests {
         // (Of another PDB than the one named: written whole.)
         save_gsi_changes(&path, key(9), key(3), &g, &[], &[]).unwrap();
         assert_eq!(load_gsi(&path, key(3)), Some(g));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The type servers' hashes: written, read back the same, by path; a
+    /// damaged file is none.
+    #[test]
+    fn type_servers_hashes_survive_a_round_trip() {
+        let dir = side_dir("tsh");
+        let path = dir.join("p.tsh");
+        let a = ServerHashes {
+            counts: [5000, 3],
+            chunks: [vec![1, 2], vec![3]],
+            hashes: [vec![7; 5000], vec![8, 9, 10]],
+        };
+        let b = ServerHashes::default();
+        save_server_hashes(
+            &path,
+            &[("a.pdb".into(), a.clone()), ("b.pdb".into(), b.clone())],
+        )
+        .unwrap();
+        let got = load_server_hashes(&path);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got.get("a.pdb"), Some(&a));
+        assert_eq!(got.get("b.pdb"), Some(&b));
+        let mut data = std::fs::read(&path).unwrap();
+        data.pop();
+        std::fs::write(&path, data).unwrap();
+        assert!(load_server_hashes(&path).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -399,3 +399,59 @@ fn a_merge_keeping_all_is_one_rooted_in_every_record() {
     }
     assert_eq!(all.hashes, rooted.hashes);
 }
+
+/// An object whose precompiled header's records' hashes are kept
+/// (`Prehashed::with_prefix`) merges as the object hashed whole.
+#[test]
+fn an_object_with_its_headers_hashes_kept_merges_as_one_hashed_whole() {
+    let pch = [ptr(0x70), arglist(&[0x1000]), procedure(0x74, 0x1001)];
+    let own = [ptr(0x1002), func_id(0x1002, "f")];
+    let records: Vec<&[u8]> = pch.iter().chain(&own).map(Vec::as_slice).collect();
+    let header: Vec<&[u8]> = pch.iter().map(Vec::as_slice).collect();
+    let prefix = hash_records(&header).unwrap();
+    let whole = merge(&[Source::Object(records.clone())], keep_all);
+    let kept = prepare_inputs(vec![SourceOrPrehashed::Prehashed(std::sync::Arc::new(
+        Prehashed::with_prefix(records, &prefix),
+    ))])
+    .finish(keep_all);
+    assert_eq!(records_of(&kept.types), records_of(&whole.types));
+    assert_eq!(records_of(&kept.ids), records_of(&whole.ids));
+    assert_eq!(kept.maps[0].types, whole.maps[0].types);
+    assert_eq!(kept.hashes, whole.hashes);
+}
+
+/// A type server hashed on from its first records' hashes, kept
+/// (`Prehashed::pdb_with_prefix`), merges as one hashed whole; and gives
+/// all its hashes for the next.
+#[test]
+fn a_type_server_hashed_on_from_kept_hashes_merges_as_one_hashed_whole() {
+    let obj = [
+        ptr(0x70),
+        ptr(0x74),
+        arglist(&[0x1001]),
+        procedure(0x74, 0x1002),
+        func_id(0x1003, "f"),
+        func_id(0x1003, "g"),
+    ];
+    let first = merge(
+        &[Source::Object(obj.iter().map(Vec::as_slice).collect())],
+        keep_all,
+    );
+    let server = || Source::Pdb {
+        types: records_of(&first.types).into_iter().collect(),
+        ids: records_of(&first.ids).into_iter().collect(),
+        names: None,
+    };
+    let whole = merge(&[server()], keep_all);
+    let (_, all) = Prehashed::pdb_with_prefix(server(), &[], &[]).unwrap();
+    let all = all.unwrap();
+    for (k, m) in [(0, 0), (2, 1), (all[0].len(), all[1].len())] {
+        let (p, again) = Prehashed::pdb_with_prefix(server(), &all[0][..k], &all[1][..m]).unwrap();
+        assert_eq!(again.unwrap(), all);
+        let kept = prepare_inputs(vec![SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))])
+            .finish(keep_all);
+        assert_eq!(records_of(&kept.types), records_of(&whole.types));
+        assert_eq!(records_of(&kept.ids), records_of(&whole.ids));
+        assert_eq!(kept.hashes, whole.hashes);
+    }
+}

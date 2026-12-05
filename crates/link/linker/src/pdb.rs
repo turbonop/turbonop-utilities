@@ -1747,7 +1747,7 @@ pub fn build(
     let (gsi_update, gsi_state, publics, globals) = match (last_gsi, &last_pdb) {
         (Some(st), Some(old)) => {
             lap("publics");
-            let (u, st) = update_gsi(st, publics, &globals, &gsi_modules, old)?;
+            let (u, st) = update_gsi(st, Some(publics), &globals, &gsi_modules, old)?;
             lap("the GSI updated");
             (Some(u), Some(st), Vec::new(), Vec::new())
         }
@@ -1837,7 +1837,7 @@ type GsiModule = (Vec<u8>, u16, Option<Option<usize>>);
 /// their buffers.
 fn update_gsi(
     mut st: crate::incremental::GsiState,
-    publics: Vec<Public>,
+    publics: Option<Vec<Public>>,
     globals: &[Vec<u8>],
     modules: &[GsiModule],
     old: &[u8],
@@ -1854,18 +1854,23 @@ fn update_gsi(
     let mut tail: Vec<u8> = Vec::new();
     // (Where each record added starts in `tail`.)
     let mut added: Vec<u32> = Vec::new();
-    // The publics: kept if they are the last link's; else made again,
-    // after the last records.
-    let hash = crate::incremental::publics_hash(&publics);
-    let publics_stream = if hash == st.publics {
-        None
-    } else {
+    // The publics: kept if they are the last link's (`None`: known to be,
+    // a patch's); else made again, after the last records.
+    let publics = publics
+        .map(|p| {
+            let h = crate::incremental::publics_hash(&p);
+            (p, h)
+        })
+        .filter(|&(_, h)| h != st.publics);
+    let publics_stream = if let Some((publics, hash)) = publics {
         let (records, stream) = gsi::publics_at(publics, base);
         st.live = st.live - u64::from(st.publics_bytes) + records.len() as u64;
         st.publics_bytes = crate::n32(records.len());
         st.publics = hash;
         tail.extend_from_slice(&records);
         Some(stream)
+    } else {
+        None
     };
     // The changed modules' records first (a record kept once that a
     // changed module still has stays where it is), then the old ones

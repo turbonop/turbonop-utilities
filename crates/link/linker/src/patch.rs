@@ -550,7 +550,9 @@ pub fn relink(
     };
     // An object laid out as it was that refers to other names: patched if
     // every name it refers to is in the last image (resolved as it is), and
-    // a full link would pull in the same libraries' members; not if
+    // no name a library's member defines is referred to anew or no longer
+    // (a full link would pull in its members, imports too, in another
+    // order); not if
     // unreferenced sections are left out (references then decide what's
     // kept). Each one's references, for the side file.
     let mut referred: Option<Option<crate::incremental::References>> = None;
@@ -584,7 +586,9 @@ pub fn relink(
             }
         }
         if !refs.may_refer_to(i, &names) {
-            return Err(format!("{p}: a library's member it kept would be left out"));
+            return Err(format!(
+                "{p}: it refers anew, or no longer, to a library member's name"
+            ));
         }
         refs.objects[i].names = names;
         Ok(())

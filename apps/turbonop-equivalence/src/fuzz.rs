@@ -27,6 +27,9 @@ pub struct Settings {
     pub incremental_linker: PathBuf,
     /// More options for the incremental link (`/TURBONOP:incremental`).
     pub incremental_options: Vec<String>,
+    /// More options for the compiler (`/Gy`, say: each function its own
+    /// section, as most debug builds have it through `/ZI`).
+    pub compile_options: Vec<String>,
     pub omissions: Omissions,
     /// Sequences run at once.
     pub jobs: usize,
@@ -486,7 +489,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
             None => Edit::AddUnit,
             Some((e, seed)) => project.apply(e, &mut Random::new(seed)),
         };
-        let compiled = write_and_compile(&project, &src, &obj)?;
+        let compiled = write_and_compile(&project, &src, &obj, &s.compile_options)?;
         let objects = objects(&obj)?;
         let started = Instant::now();
         let (fell_back, plan, types, patch, patch_differs, pdb_patch, patch_done) = link(
@@ -554,7 +557,12 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
 /// Writes the sources whose text changed, and compiles the units among
 /// them (all of them if the header changed); removes what was removed.
 /// Returns how many were compiled.
-fn write_and_compile(p: &Project, src: &Path, obj: &Path) -> Result<usize, String> {
+fn write_and_compile(
+    p: &Project,
+    src: &Path,
+    obj: &Path,
+    options: &[String],
+) -> Result<usize, String> {
     let sources = p.sources();
     let mut changed_header = false;
     let mut compile = Vec::new();
@@ -597,6 +605,7 @@ fn write_and_compile(p: &Project, src: &Path, obj: &Path) -> Result<usize, Strin
         .args([
             "/c", "/nologo", "/Od", "/Z7", "/RTC1", "/EHsc", "/MDd", "/Brepro", "/MP",
         ])
+        .args(options)
         .arg(format!("/Fo{}\\", obj.display()))
         .args(&compile);
     let o = c.output().map_err(|e| format!("cl: {e}"))?;

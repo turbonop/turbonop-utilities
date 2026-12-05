@@ -1961,26 +1961,19 @@ impl References {
         self.objects.binary_search_by_key(&key, |o| o.key).ok()
     }
 
-    /// Whether a full link would still pull in the same members if object
-    /// `i` referred to `names` instead: each name it no longer refers to
-    /// is referred to by another object, or no library's member defines
-    /// it. (Names it newly refers to are the caller's to find in the
-    /// image.)
+    /// Whether a full link would pull in the same members, in the same
+    /// order, if object `i` referred to `names` instead: no name it no
+    /// longer refers to, or newly does, is one a library's member defines.
+    /// (A member is pulled in where its name is first referred to: a
+    /// reference moved, even one kept by another object, can reorder them,
+    /// and the imports with them. Names it newly refers to are the
+    /// caller's to find in the image.)
     pub fn may_refer_to(&self, i: usize, names: &[Id]) -> bool {
         let was = &self.objects[i].names;
-        let gone: Vec<Id> = was
-            .iter()
-            .filter(|n| names.binary_search(n).is_err())
-            .copied()
-            .collect();
-        gone.iter().all(|n| {
-            self.members.binary_search(n).is_err()
-                || self
-                    .objects
-                    .iter()
-                    .enumerate()
-                    .any(|(j, o)| j != i && o.names.binary_search(n).is_ok())
-        })
+        let gone = was.iter().filter(|n| names.binary_search(n).is_err());
+        let new = names.iter().filter(|n| was.binary_search(n).is_err());
+        gone.chain(new)
+            .all(|n| self.members.binary_search(n).is_err())
     }
 }
 
@@ -3334,8 +3327,8 @@ mod tests {
 
     /// The references side file reads back as written (another link's is
     /// none); an object may stop referring to a name another object refers
-    /// to, or that no library's member defines, but not to the last
-    /// reference to a member's.
+    /// to that no library's member defines, but not refer anew, or no
+    /// longer, to a member's.
     #[test]
     fn references_say_which_members_a_full_link_keeps() {
         let dir = side_dir("refs");
@@ -3354,13 +3347,15 @@ mod tests {
         save_references(&path, &refs).unwrap();
         assert_eq!(load_references(&path, 77), Some(refs.clone()));
         assert_eq!(load_references(&path, 78), None);
-        // (Dropping 3: an object's, kept anyway; 2: object 6 refers to it
-        // too; 1: the last reference to a member's.)
+        // (Dropping or adding 3 or 4, no member's: the same members. Dropping
+        // 2, though object 6 refers to it too, or 1, or adding a member's
+        // name: members perhaps in another order.)
         assert!(refs.may_refer_to(0, &[1, 2]));
-        assert!(refs.may_refer_to(0, &[1]));
-        assert!(!refs.may_refer_to(0, &[2, 3]));
         assert!(refs.may_refer_to(0, &[1, 2, 3, 4]));
-        assert!(refs.may_refer_to(1, &[]));
+        assert!(!refs.may_refer_to(0, &[1]));
+        assert!(!refs.may_refer_to(0, &[2, 3]));
+        assert!(!refs.may_refer_to(1, &[]));
+        assert!(!refs.may_refer_to(1, &[1, 2]));
         let mut data = std::fs::read(&path).unwrap();
         data.pop();
         std::fs::write(&path, data).unwrap();

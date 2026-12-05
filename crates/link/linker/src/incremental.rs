@@ -2861,6 +2861,9 @@ pub struct GsiState {
 struct GsiBase {
     view: crate::ilk::View,
     modules: Vec<u32>,
+    /// Each module's key and number, read with its place (in the
+    /// background, where the state is read ahead).
+    keys: Vec<(Box<[u8]>, u16)>,
     shared_at: usize,
     shared_n: usize,
 }
@@ -2877,11 +2880,8 @@ impl std::fmt::Debug for GsiBase {
 impl GsiBase {
     /// Module `i`'s key and number (its lists not read).
     fn module_index(&self, i: usize) -> Option<(Vec<u8>, u16)> {
-        let mut r = Reader {
-            data: self.view.get(self.modules[i] as usize..)?,
-        };
-        let key = r.bytes()?.to_vec();
-        Some((key, u16::try_from(r.u32()?).ok()?))
+        let (k, n) = self.keys.get(i)?;
+        Some((k.to_vec(), *n))
     }
 
     fn module_at(&self, i: usize) -> Option<(Vec<u8>, ModuleGsi)> {
@@ -2892,10 +2892,7 @@ impl GsiBase {
     }
 
     fn module_key(&self, i: usize) -> Option<&[u8]> {
-        let mut r = Reader {
-            data: self.view.get(self.modules[i] as usize..)?,
-        };
-        r.bytes()
+        self.keys.get(i).map(|k| &*k.0)
     }
 
     fn find_module(&self, key: &[u8]) -> Option<usize> {
@@ -3338,10 +3335,11 @@ pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
     // its records kept once: where they start.)
     let n = r.u32()? as usize;
     let mut modules = Vec::with_capacity(n);
+    let mut keys = Vec::with_capacity(n);
     for _ in 0..n {
         modules.push(u32::try_from(at(&r)).ok()?);
-        r.bytes()?;
-        r.u32()?;
+        let key: Box<[u8]> = r.bytes()?.into();
+        keys.push((key, u16::try_from(r.u32()?).ok()?));
         let own = r.u32()? as usize;
         r.data = r.data.get(8 * own..)?;
         let shared = r.u32()? as usize;
@@ -3354,6 +3352,7 @@ pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
     let base = std::sync::Arc::new(GsiBase {
         view,
         modules,
+        keys,
         shared_at,
         shared_n,
     });

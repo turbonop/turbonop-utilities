@@ -190,3 +190,22 @@ fn failifmismatch_is_only_a_directive() {
     assert!(c.fail_if_mismatch.is_empty());
     assert_eq!(d, [Diagnostic::Unknown("/FAILIFMISMATCH:Key=Three".into())]);
 }
+
+/// The patch relink is the default under the incremental layout, but not
+/// under `check-patch` (which compares one with the pinned relink); `patch`
+/// and `no-patch` say which, either way.
+#[test]
+fn the_patch_relink_is_the_default_but_when_checked() {
+    let patches = |settings: &[&str]| {
+        let mut t = Turbonop::default();
+        for s in settings {
+            t.apply(s).unwrap();
+        }
+        t.patches()
+    };
+    assert!(patches(&["incremental"]));
+    assert!(!patches(&["incremental", "no-patch"]));
+    assert!(!patches(&["incremental", "check-patch"]));
+    assert!(patches(&["incremental", "check-patch", "patch"]));
+    assert!(!patches(&["incremental", "patch", "no-patch"]));
+}

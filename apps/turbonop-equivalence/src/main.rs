@@ -2,10 +2,10 @@
 //! equivalent (an incremental link and a full one), and the fuzzer that
 //! proves an incremental linker by it.
 //!
-//!     turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe|turbonop-link]
+//!     turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe|turbonop-link|turbonop-link-kept]
 //!     turbonop-equivalence fuzz [--seed N] [--sequences N] [--steps N] [--units N]
 //!         [--work DIR] [--linker PATH] [--incremental-linker PATH]
-//!         [--omissions none|link.exe|turbonop-link] [--jobs N] [--shrink yes|no] [--replay plan.txt]
+//!         [--omissions none|link.exe|turbonop-link|turbonop-link-kept] [--jobs N] [--shrink yes|no] [--replay plan.txt]
 //!
 //! `compare` compares the images and, beside each, its PDB. Exits 0 if
 //! equivalent, 1 if not, 2 for an error. `fuzz` needs cl.exe and the
@@ -23,10 +23,11 @@ use std::process::ExitCode;
 use verdict::Omissions;
 
 const USAGE: &str = "usage:
-  turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe|turbonop-link]
+  turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe|turbonop-link|turbonop-link-kept]
   turbonop-equivalence fuzz [--seed N] [--sequences N] [--steps N] [--units N] [--work DIR]
-      [--linker PATH] [--incremental-linker PATH] [--omissions none|link.exe|turbonop-link] [--jobs N]
-      [--incremental-options \"...\"] [--compile-options \"...\"] [--shrink yes|no] [--replay plan.txt]";
+      [--linker PATH] [--incremental-linker PATH] [--omissions none|link.exe|turbonop-link|turbonop-link-kept] [--jobs N]
+      [--incremental-options \"...\"] [--compile-options \"...\"] [--link-options \"...\"]
+      [--shrink yes|no] [--replay plan.txt]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -108,6 +109,10 @@ fn run(args: &[String]) -> Result<bool, String> {
                 incremental_linker,
                 incremental_options: values
                     .get("incremental-options")
+                    .map(|v| v.split_whitespace().map(str::to_owned).collect())
+                    .unwrap_or_default(),
+                link_options: values
+                    .get("link-options")
                     .map(|v| v.split_whitespace().map(str::to_owned).collect())
                     .unwrap_or_default(),
                 compile_options: values

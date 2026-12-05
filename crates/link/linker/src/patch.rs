@@ -648,9 +648,10 @@ pub fn relink(
     // every name it refers to is in the last image (resolved as it is), and
     // no name a library's member defines is referred to anew or no longer
     // (a full link would pull in its members, imports too, in another
-    // order); not if
-    // unreferenced sections are left out (references then decide what's
-    // kept). Each one's references, for the side file.
+    // order). Under /OPT:REF too: what a patch leaves unreferenced stays
+    // (as an incremental link may keep it); what it refers to anew that the
+    // last link left out isn't in the image, and declines (a pinned relink
+    // brings it back). Each one's references, for the side file.
     let mut referred: Option<Option<crate::incremental::References>> = None;
     #[allow(clippy::type_complexity)]
     let mut refers_anew = |object: &crate::object::Object,
@@ -658,9 +659,6 @@ pub fn relink(
                            p: &str|
      -> Result<Changes, String> {
         let shape_changed = || format!("{p}: its shape changed");
-        if config.gc_sections() {
-            return Err(shape_changed());
-        }
         let refs = referred
             .get_or_insert_with(|| {
                 crate::incremental::load_references(&out.with_extension("refs"), last.link)

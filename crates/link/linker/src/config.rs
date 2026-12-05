@@ -335,13 +335,22 @@ pub struct Turbonop {
     /// checks the patch (the last image patched from the state alone)
     /// against what it writes, and says how they compare (for the fuzzer).
     pub check_patch: bool,
-    /// `patch`: with `incremental`, a relink a patch relink can do is done
-    /// so (the changed objects alone linked, the image and the PDB patched),
-    /// without the link's resolution or layout.
-    pub patch: bool,
+    /// `patch` / `no-patch`: with `incremental`, whether a relink a patch
+    /// relink can do is done so (the changed objects alone linked, the
+    /// image and the PDB patched, without the link's resolution or
+    /// layout), or a pinned one. By default it is, but under `check-patch`
+    /// (which compares a patch with the pinned relink): see
+    /// [`Turbonop::patches`].
+    pub patch: Option<bool>,
 }
 
 impl Turbonop {
+    /// Whether a relink a patch relink can do is done so (see
+    /// [`Turbonop::patch`]).
+    pub fn patches(&self) -> bool {
+        self.patch.unwrap_or(!self.check_patch)
+    }
+
     /// Applies one setting (`name[=value]`, the name in any case).
     pub fn apply(&mut self, setting: &str) -> Result<(), String> {
         let (name, value) = match setting.split_once('=') {
@@ -368,7 +377,8 @@ impl Turbonop {
             ("worker", None) => self.worker = true,
             ("incremental", None) => self.incremental = true,
             ("check-patch", None) => self.check_patch = true,
-            ("patch", None) => self.patch = true,
+            ("patch", None) => self.patch = Some(true),
+            ("no-patch", None) => self.patch = Some(false),
             ("slack-in", Some(v)) => {
                 // (Separated by commas, or by `+`: a batch file's arguments
                 // split at commas.)

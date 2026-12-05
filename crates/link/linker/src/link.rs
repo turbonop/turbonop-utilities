@@ -127,7 +127,7 @@ pub fn link(mut config: Config) -> Outcome {
     // (A patch relink, if it can: the changed objects alone linked into the
     // last image and PDB, in place.)
     if config.turbonop.incremental
-        && config.turbonop.patch
+        && config.turbonop.patches()
         && config.debug != crate::config::Debug::None
     {
         let pdb = config

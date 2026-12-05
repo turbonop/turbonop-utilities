@@ -659,7 +659,7 @@ pub fn relink(
                 .ok_or_else(shape_changed)?;
             let i = refs.index_of(key).ok_or_else(shape_changed)?;
             // (Section by section: each one's as it was, none removed. Added
-            // ones: COMDATs, code (with their unwind data) or debug information,
+            // ones: plain code (with its unwind data) or data, or debug information,
             // whose names nothing in the last image defines.)
             let (rest, sections) = crate::incremental::section_layouts(p, object);
             let was = &refs.objects[i];
@@ -716,7 +716,7 @@ pub fn relink(
                 // (Plain code or data, or debug information: not a piece of a
                 // table the image reads whole.)
                 let kind = crate::incremental::is_plain(sec.name, sec.characteristics);
-                if sec.comdat.is_none() || !kind {
+                if !kind {
                     return Err(format!("{p}: a section added ({name})"));
                 }
                 for sym in &object.symbols {

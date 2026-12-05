@@ -2063,6 +2063,7 @@ pub fn build_patch(
     machine: u16,
     time_stamp: u32,
     timing: bool,
+    read_ahead: Option<(crate::incremental::PdbKey, crate::incremental::GsiState)>,
 ) -> Result<BuiltPdb, String> {
     let mut lap_at = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -2368,8 +2369,11 @@ pub fn build_patch(
     // The GSI: the changed modules' globals, the publics kept.
     // (Past as many dead bytes as live, the GSI is made afresh, from every
     // module's globals: a full relink's to do, not a patch's.)
-    let st = crate::incremental::load_gsi(&pdb_path.with_extension("gsi"), last_key)
-        .ok_or("the last PDB's GSI state isn't at hand")?;
+    let st = match read_ahead {
+        Some((k, st)) if k == last_key => Some(st),
+        _ => crate::incremental::load_gsi(&pdb_path.with_extension("gsi"), last_key),
+    }
+    .ok_or("the last PDB's GSI state isn't at hand")?;
     if !st.worth_updating() {
         return Err("the GSI is to be made afresh".to_owned());
     }

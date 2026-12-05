@@ -615,6 +615,7 @@ pub fn link(mut config: Config) -> Outcome {
                     .and_then(|pe| bytes.get(pe + 8..pe + 12))
                     .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
                 false,
+                None,
             ) {
                 Err(e) => format!("not made: {e}"),
                 Ok(crate::pdb::BuiltPdb {

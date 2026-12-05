@@ -489,6 +489,11 @@ pub fn relink(
         }
         lap_at = std::time::Instant::now();
     };
+    // (The GSI's state read meanwhile: the PDB's step needs it.)
+    let gsi_ahead = {
+        let p = pdb_path.to_path_buf();
+        std::thread::spawn(move || crate::incremental::load_gsi_beside(&p))
+    };
     let mut last = load(&out.with_extension("ilk")).ok_or("no state")?;
     lap("state read");
     if last.command != config.command {
@@ -706,6 +711,7 @@ pub fn relink(
         machine,
         stamp_now,
         config.time_detail,
+        gsi_ahead.join().ok().flatten(),
     )?;
     lap("PDB made");
     let crate::pdb::PdbOut::Updated(u) = &built.written else {
@@ -732,6 +738,18 @@ pub fn relink(
             .map_err(|e| e.to_string())?;
     }
     crate::output::write_updates(pdb_path, u.len, &u.writes).map_err(|e| e.to_string())?;
+    // (The GSI's state written meanwhile, once the PDB is: of its key.)
+    let gsi_saving = {
+        let (g, p, k) = (
+            built.gsi.clone(),
+            pdb_path.with_extension("gsi"),
+            crate::incremental::PdbKey {
+                guid: u.guid,
+                age: u.age,
+            },
+        );
+        std::thread::spawn(move || g.map_or(Ok(()), |g| save_gsi(&p, k, &g)))
+    };
     patch_headers(&mut image, stamp_now, &u.guid, u.age)?;
     image.flush().map_err(|e| e.to_string())?;
     drop(image);
@@ -754,10 +772,6 @@ pub fn relink(
             built.last.map(|(k, _)| k),
             built.kept_globals,
         )
-    })
-    .and_then(|()| match &built.gsi {
-        Some(g) => save_gsi(&pdb_path.with_extension("gsi"), key, g),
-        None => Ok(()),
     });
     if let Err(e) = saved {
         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
@@ -815,6 +829,9 @@ pub fn relink(
     }
     last.image = stamp_of(out);
     save(&out.with_extension("ilk"), &last).map_err(|e| e.to_string())?;
+    if let Ok(Err(e)) = gsi_saving.join() {
+        crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
+    }
     lap("state written");
     Ok(Patched {
         changed: n_changed,

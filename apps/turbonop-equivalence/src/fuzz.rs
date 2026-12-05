@@ -30,6 +30,8 @@ pub struct Settings {
     /// More options for the compiler (`/Gy`, say: each function its own
     /// section, as most debug builds have it through `/ZI`).
     pub compile_options: Vec<String>,
+    /// More options for both links (`/OPT:REF`, say).
+    pub link_options: Vec<String>,
     pub omissions: Omissions,
     /// Sequences run at once.
     pub jobs: usize,
@@ -481,7 +483,10 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
     };
     // (turbonop-link's incremental layout keeps each type and id record's
     // index: the last link's records checked to be the new ones' first.)
-    let check_indices = s.omissions == Omissions::TurbonopLink;
+    let check_indices = matches!(
+        s.omissions,
+        Omissions::TurbonopLink | Omissions::TurbonopLinkKept
+    );
     let mut last_records: Option<Records> = None;
     // Step 0 links what was generated; each step after it, one edit.
     for step in 0..=plan.steps.len() {
@@ -492,16 +497,22 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         let compiled = write_and_compile(&project, &src, &obj, &s.compile_options)?;
         let objects = objects(&obj)?;
         let started = Instant::now();
+        let incremental_options: Vec<String> = s
+            .link_options
+            .iter()
+            .chain(&s.incremental_options)
+            .cloned()
+            .collect();
         let (fell_back, plan, types, patch, patch_differs, pdb_patch, patch_done) = link(
             &s.incremental_linker,
-            &s.incremental_options,
+            &incremental_options,
             &objects,
             &inc,
             true,
         )?;
         let incremental = started.elapsed().as_secs_f64();
         let started = Instant::now();
-        link(&s.linker, &[], &objects, &full, false)?;
+        link(&s.linker, &s.link_options, &objects, &full, false)?;
         let full_time = started.elapsed().as_secs_f64();
         run.log.push(format!(
             "step {step}: {} ({compiled} compiled; incremental {incremental:.3} s{}, full {full_time:.3} s)",

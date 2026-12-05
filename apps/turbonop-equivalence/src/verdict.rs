@@ -35,6 +35,10 @@ pub enum Omissions {
     /// record instead of the right one is still a difference: in the
     /// symbols or records that hold it.)
     TurbonopLink,
+    /// turbonop-link's, and anything only in the incremental image: what
+    /// an incremental link keeps that a full link with /OPT:REF leaves out
+    /// (code and data a patch left unreferenced, and what goes with it).
+    TurbonopLinkKept,
 }
 
 impl Omissions {
@@ -43,6 +47,7 @@ impl Omissions {
             "none" => Some(Omissions::None),
             "link.exe" | "link" => Some(Omissions::LinkExe),
             "turbonop-link" => Some(Omissions::TurbonopLink),
+            "turbonop-link-kept" => Some(Omissions::TurbonopLinkKept),
             _ => None,
         }
     }
@@ -52,7 +57,12 @@ impl Omissions {
     fn allows(self, key: &str, line: &str, c: &Context) -> bool {
         match self {
             Omissions::None => return false,
-            Omissions::TurbonopLink => {
+            Omissions::TurbonopLinkKept
+                if line.contains("only in b") || line.contains(" more times in b") =>
+            {
+                return true;
+            }
+            Omissions::TurbonopLink | Omissions::TurbonopLinkKept => {
                 return (matches!(key, "types" | "ids") && line.starts_with("only in b: "))
                     // (`/names` strings matter through what refers to them,
                     // compared by name: checksums, file statics. Source

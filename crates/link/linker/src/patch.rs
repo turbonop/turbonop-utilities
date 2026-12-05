@@ -1536,6 +1536,7 @@ pub fn relink(
             }
         }
     }
+    lap("precompiled headers' objects read");
     // The PDB: updated in place for the changed objects.
     let n_changed = changed.len();
     let files: Vec<crate::resolve::File> = changed
@@ -1571,6 +1572,9 @@ pub fn relink(
         .unwrap_or(crate::config::Machine::X64)
         .coff()
         .0;
+    // (The GSI's state, read meanwhile: waited for.)
+    let gsi_read = gsi_ahead.join().ok().flatten();
+    lap("the GSI's state waited for");
     let mut built = crate::pdb::build_patch(
         &refs,
         n_changed,
@@ -1579,7 +1583,7 @@ pub fn relink(
         machine,
         stamp_now,
         config.time_detail,
-        gsi_ahead.join().ok().flatten(),
+        gsi_read,
         &ilk,
     )?;
     lap("PDB made");

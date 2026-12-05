@@ -783,7 +783,10 @@ pub fn types_of(
         .map(crate::incremental::load_pch_hashes)
         .unwrap_or_default();
     let keys: Vec<crate::incremental::Id> =
-        turbonop_par::map_balanced(&sigs, 1, |sig| crate::incremental::stable_id(&pch[sig]));
+        // (Tens of megabytes each: hashed on every core.)
+        sigs.iter()
+            .map(|sig| crate::incremental::stable_id_parallel(&pch[sig]))
+            .collect();
     let made: Vec<Option<HeaderHashes>> =
         turbonop_par::map_balanced(&(0..sigs.len()).collect::<Vec<_>>(), 1, |&i| {
             match cached.get(&keys[i]) {
@@ -2935,9 +2938,11 @@ pub fn build_patch(
     let updated = turbonop_pdb_write::update(&old, input, &kept)?;
     lap("the update made");
     let kept_globals = crate::incremental::load_globals(&ilk.side(kind::GLOBALS), last_key);
+    lap("the kept globals read");
     drop(dbi);
     drop(last);
     drop(old);
+    lap("the last PDB given up");
     Ok(BuiltPdb {
         written: PdbOut::Updated(updated),
         warnings,

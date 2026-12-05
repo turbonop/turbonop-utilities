@@ -791,6 +791,21 @@ impl Stubs {
 /// 128-bit hash of what names it; 0 for none.
 pub type Id = u128;
 
+/// [`stable_id`]'s like, of many megabytes (a precompiled header's
+/// records): each megabyte's on its own core, then theirs (another hash
+/// than [`stable_id`]'s of the same bytes).
+pub fn stable_id_parallel(parts: &[&[u8]]) -> Id {
+    const CHUNK: usize = 1 << 20;
+    let chunks: Vec<&[u8]> = parts.iter().flat_map(|p| p.chunks(CHUNK)).collect();
+    let ids: Vec<Id> = turbonop_par::map(&chunks, 1, |c| stable_id(&[c]));
+    let joined: Vec<u8> = ids.iter().flat_map(|h| h.to_le_bytes()).collect();
+    let lens: Vec<u8> = parts
+        .iter()
+        .flat_map(|p| (p.len() as u64).to_le_bytes())
+        .collect();
+    stable_id(&[&joined, &lens])
+}
+
 /// A stable hash of `parts` (the same in every process, unlike
 /// `turbonop_hash`'s, which is seeded for each): two lanes of
 /// multiply-and-rotate over each part's length and bytes.

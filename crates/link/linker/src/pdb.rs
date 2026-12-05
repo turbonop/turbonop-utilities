@@ -260,30 +260,46 @@ fn read_server_source(
 }
 
 /// A type server's (`src`'s) kept hashes (`kept`), if it still begins with
-/// the records they were of (their bytes' hash the same); and what it is
-/// now, for the next (its counts and bytes' hashes, the hashes to come).
+/// the records they were of (their bytes' chunks' hashes the same); and
+/// what it is now, for the next (its counts and chunks' hashes, the hashes
+/// to come). Each chunk hashed once, on every core.
 fn server_hashes_now<'k>(
     src: &Source<'_>,
     kept: Option<&'k crate::incremental::ServerHashes>,
 ) -> (Option<&'k [Vec<u128>; 2]>, crate::incremental::ServerHashes) {
+    use crate::incremental::SERVER_CHUNK;
     let Source::Pdb { types, ids, .. } = src else {
         return (None, crate::incremental::ServerHashes::default());
     };
-    let bytes = |r: &merge::Records<'_>, n: usize| {
-        let parts: Vec<&[u8]> = r.iter().take(n).collect();
+    // (Records `range`'s bytes' hash.)
+    let bytes = |r: &merge::Records<'_>, range: std::ops::Range<usize>| {
+        let parts: Vec<&[u8]> = range.filter_map(|i| r.get(i)).collect();
         crate::incremental::stable_id(&parts)
     };
-    let valid = kept.filter(|k| {
-        k.counts[0] as usize <= types.len()
-            && k.counts[1] as usize <= ids.len()
-            && bytes(types, k.counts[0] as usize) == k.bytes[0]
-            && bytes(ids, k.counts[1] as usize) == k.bytes[1]
-    });
+    let chunks = |r: &merge::Records<'_>| -> Vec<crate::incremental::Id> {
+        let n = r.len();
+        let starts: Vec<usize> = (0..n).step_by(SERVER_CHUNK).collect();
+        turbonop_par::map_balanced(&starts, 1, |&s| bytes(r, s..n.min(s + SERVER_CHUNK)))
+    };
     let now = crate::incremental::ServerHashes {
         counts: [crate::n32(types.len()), crate::n32(ids.len())],
-        bytes: [bytes(types, types.len()), bytes(ids, ids.len())],
+        chunks: [chunks(types), chunks(ids)],
         hashes: [Vec::new(), Vec::new()],
     };
+    // (Its whole chunks the same as now's; a last part chunk, hashed
+    // again over just its records.)
+    let begins_with =
+        |r: &merge::Records<'_>, k: usize, kept: &crate::incremental::ServerHashes| {
+            let count = kept.counts[k] as usize;
+            let was = &kept.chunks[k];
+            if count > r.len() || was.len() != count.div_ceil(SERVER_CHUNK) {
+                return false;
+            }
+            let whole = count / SERVER_CHUNK;
+            was[..whole] == now.chunks[k][..whole]
+                && (whole == was.len() || bytes(r, whole * SERVER_CHUNK..count) == was[whole])
+        };
+    let valid = kept.filter(|k| begins_with(types, 0, k) && begins_with(ids, 1, k));
     (valid.map(|k| &k.hashes), now)
 }
 

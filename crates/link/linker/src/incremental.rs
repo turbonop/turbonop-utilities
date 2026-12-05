@@ -19,7 +19,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK009";
+const MAGIC: &[u8; 8] = b"TNILK010";
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -551,13 +551,38 @@ pub fn section_identities(name: &str, object: &crate::object::Object) -> Vec<Id>
             leader[section] = Some(s.name);
         }
     }
+    // (An associative COMDAT without a symbol of its own, its function's
+    // `.pdata`, `.xdata` or `.debug$S`, by the section it goes with: so
+    // that a function added before it leaves it as it was.)
+    let lead_of = |i: usize| -> Vec<u8> {
+        let mut at = i;
+        for depth in 0..4 {
+            if let Some(l) = leader[at] {
+                return if depth == 0 {
+                    l.to_vec()
+                } else {
+                    [b"->".as_slice(), l].concat()
+                };
+            }
+            match object.sections[at].comdat {
+                Some((crate::object::Selection::Associative(parent), _))
+                    if (parent as usize) < object.sections.len() =>
+                {
+                    at = parent as usize;
+                }
+                _ => break,
+            }
+        }
+        Vec::new()
+    };
+    let leads: Vec<Vec<u8>> = (0..object.sections.len()).map(lead_of).collect();
     let mut seen: Map<(&[u8], &[u8]), u32> = Map::default();
     object
         .sections
         .iter()
         .enumerate()
         .map(|(i, sec)| {
-            let lead = leader[i].unwrap_or(b"");
+            let lead = leads[i].as_slice();
             let n = seen.entry((sec.name, lead)).or_insert(0);
             *n += 1;
             stable_id(&[name.as_bytes(), sec.name, lead, &(*n - 1).to_le_bytes()])

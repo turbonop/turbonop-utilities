@@ -631,7 +631,17 @@ pub fn relink(
         for &(id, layout) in &was.sections {
             match sections.binary_search_by_key(&id, |x| x.0) {
                 Ok(k) if sections[k].1 == layout => {}
-                Ok(_) => return Err(format!("{p}: a section's layout changed")),
+                Ok(k) => {
+                    let ids = crate::incremental::section_identities(p, object);
+                    let name = ids
+                        .iter()
+                        .position(|&x| x == sections[k].0)
+                        .map_or(&b"?"[..], |j| object.sections[j].name);
+                    return Err(format!(
+                        "{p}: a section's layout changed ({})",
+                        String::from_utf8_lossy(name)
+                    ));
+                }
                 Err(_) => return Err(format!("{p}: a section removed")),
             }
         }

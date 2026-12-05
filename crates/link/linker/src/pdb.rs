@@ -2110,8 +2110,10 @@ pub fn build_patch(
     let mut unknown = Vec::new();
     let mut fresh: turbonop_hash::Map<usize, (ModuleInfo, Vec<u8>, Vec<u8>)> =
         turbonop_hash::Map::default();
-    // (Each changed section's size now, by its address.)
+    // (Each changed section's size now, by its address; and those whose size
+    // changed: where, the size before and now.)
     let mut sizes: turbonop_hash::Map<u32, u32> = turbonop_hash::Map::default();
+    let mut resized: Vec<(u32, u32, u32)> = Vec::new();
     for (f, file) in files.iter().enumerate().take(changed) {
         let FileKind::Object { object, .. } = &file.kind else {
             continue;
@@ -2125,6 +2127,9 @@ pub fn build_patch(
         for (s, sec) in object.sections.iter().enumerate() {
             if let Some(p) = places[s] {
                 sizes.insert(p.rva, sec.size);
+                if p.size != sec.size {
+                    resized.push((p.rva, p.size, sec.size));
+                }
             }
         }
         let d = object_debug(
@@ -2211,6 +2216,71 @@ pub fn build_patch(
                     ..Contrib::default()
                 })
         };
+        // (`* Linker *`: its COFF groups' sizes, those that end where a
+        // resized contribution ended, now.)
+        if om.name == b"* Linker *"
+            && !resized.is_empty()
+            && let Some(old_stream) = om.stream().and_then(|s| msf.stream(s).ok())
+        {
+            let mut bytes = old_stream.to_vec();
+            let sym_end = (om.header.sym_byte_size.get() as usize).min(bytes.len());
+            let mut at = 4usize;
+            let mut changed_any = false;
+            while at + 4 <= sym_end {
+                let len = usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+                let kind = u16::from_le_bytes([bytes[at + 2], bytes[at + 3]]);
+                // S_COFFGROUP: its size, characteristics, offset, section.
+                if kind == 0x1137 && at + 18 <= sym_end {
+                    let u32_at =
+                        |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().expect("4"));
+                    let cb = u32_at(at + 4);
+                    let offset = u32_at(at + 12);
+                    let segment = u16::from_le_bytes([bytes[at + 16], bytes[at + 17]]);
+                    let end = section_rva(segment) + offset + cb;
+                    let mut now = cb;
+                    for &(rva, before, after) in &resized {
+                        if rva + before == end {
+                            now = now.wrapping_add(after).wrapping_sub(before);
+                        }
+                    }
+                    if now != cb {
+                        bytes[at + 4..at + 8].copy_from_slice(&now.to_le_bytes());
+                        changed_any = true;
+                    }
+                }
+                at += 2 + len;
+            }
+            if changed_any {
+                let h = om.header;
+                let info = ModuleInfo {
+                    name: om.name.to_vec(),
+                    obj: om.object_name.to_vec(),
+                    stream: None,
+                    sym_bytes: h.sym_byte_size.get(),
+                    c13_bytes: h.c13_byte_size.get(),
+                    files: dbi
+                        .module_files(i)
+                        .map(|v| v.into_iter().map(<[u8]>::to_vec).collect())
+                        .unwrap_or_default(),
+                    first: {
+                        let c = &h.section_contrib;
+                        Contrib {
+                            section: c.section.get(),
+                            offset: u32::try_from(c.offset.get()).unwrap_or(0),
+                            size: u32::try_from(c.size.get()).unwrap_or(0),
+                            characteristics: c.characteristics.get(),
+                            module: c.module_index.get(),
+                            data_crc: c.data_crc.get(),
+                            reloc_crc: c.reloc_crc.get(),
+                        }
+                    },
+                    pdb_path_ni: h.pdb_file_path_name_index.get(),
+                };
+                kept.push(None);
+                modules.push((info, Some(bytes)));
+                continue;
+            }
+        }
         if let Some((mut info, stream, g)) = fresh.remove(&i) {
             info.first = first_of(i);
             info.pdb_path_ni = om.header.pdb_file_path_name_index.get();

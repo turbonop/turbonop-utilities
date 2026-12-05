@@ -576,14 +576,26 @@ pub fn link(mut config: Config) -> Outcome {
                     .unwrap_or(crate::config::Machine::X64)
                     .coff()
                     .0,
-                image_now.time_stamp(),
+                bytes
+                    .get(0x3C..0x40)
+                    .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+                    .and_then(|pe| bytes.get(pe + 8..pe + 12))
+                    .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
                 false,
             ) {
                 Err(e) => format!("not made: {e}"),
                 Ok(crate::pdb::BuiltPdb {
                     written: crate::pdb::PdbOut::Updated(patch),
+                    warnings,
                     ..
-                }) => crate::patch::compare_updates(&pdb_path, ours, &patch),
+                }) => {
+                    let r = crate::patch::compare_updates(&pdb_path, ours, &patch);
+                    if r == "the same" {
+                        r
+                    } else {
+                        format!("{r} {}", warnings.join(" "))
+                    }
+                }
                 Ok(_) => "not an update".to_owned(),
             };
             crate::tell(&format!(

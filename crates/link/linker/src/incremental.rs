@@ -240,7 +240,14 @@ fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, 
         .map(|sec| {
             let mut out = Vec::new();
             put(&mut out, sec.name);
-            put(&mut out, &sec.characteristics.to_le_bytes());
+            // (Its alignment in the layout, not the form: a patch checks its
+            // place still has it, or moves it.)
+            let chars = if values {
+                sec.characteristics
+            } else {
+                sec.characteristics & !crate::object::scn::ALIGN_MASK
+            };
+            put(&mut out, &chars.to_le_bytes());
             match sec.comdat {
                 None => put(&mut out, b"-"),
                 Some((Selection::ExactMatch, sum)) => {
@@ -2053,7 +2060,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF008";
+const REFS_MAGIC: &[u8; 8] = b"TNREF009";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an

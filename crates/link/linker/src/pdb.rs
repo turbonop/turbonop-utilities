@@ -2425,7 +2425,9 @@ pub fn build_patch(
         turbonop_hash::Map::default();
     // (Each changed section's size now, by its address; and those whose size
     // changed: where, the size before and now.)
-    let mut sizes: turbonop_hash::Map<u32, (u32, u32)> = turbonop_hash::Map::default();
+    // (Each changed section's, by where it was: where it is, its size and
+    // characteristics now.)
+    let mut sizes: turbonop_hash::Map<u32, (u32, u32, u32)> = turbonop_hash::Map::default();
     // (Added sections' contributions: RVA, size, characteristics, module.)
     let mut added_contribs: Vec<(u32, u32, u32, u16)> = Vec::new();
     let mut resized: Vec<(u32, u32, u32)> = Vec::new();
@@ -2449,7 +2451,7 @@ pub fn build_patch(
                 }
                 // (By where it was: a moved one's contribution moves.)
                 let was = patcher.last.places.get(&ids[s]).copied().unwrap_or(p);
-                sizes.insert(was.rva, (p.rva, sec.size));
+                sizes.insert(was.rva, (p.rva, sec.size, sec.characteristics));
                 if was.rva == p.rva && p.size != sec.size {
                     resized.push((p.rva, p.size, sec.size));
                 }
@@ -2538,20 +2540,20 @@ pub fn build_patch(
             let mut offset = u32::try_from(c.offset.get()).unwrap_or(0);
             let size = u32::try_from(c.size.get()).unwrap_or(0);
             let module = c.module_index.get();
-            let now = match sizes.get(&(section_rva(section) + offset)) {
-                Some(&(rva, now)) if fresh.contains_key(&usize::from(module)) => {
+            let (now, characteristics) = match sizes.get(&(section_rva(section) + offset)) {
+                Some(&(rva, now, chars)) if fresh.contains_key(&usize::from(module)) => {
                     if let Some((s, o)) = section_of(rva) {
                         (section, offset) = (s, o);
                     }
-                    now
+                    (now, chars)
                 }
-                _ => size,
+                _ => (size, c.characteristics.get()),
             };
             Contrib {
                 section,
                 offset,
                 size: now,
-                characteristics: c.characteristics.get(),
+                characteristics,
                 module,
                 data_crc: c.data_crc.get(),
                 reloc_crc: c.reloc_crc.get(),

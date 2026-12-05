@@ -13,13 +13,11 @@ leave this list when they ship.
   - the patch relink, coverage (2026-12-05, PRs #203-#212): of 672 fuzzed
     steps, 410 patch with /Gy and 381 without (175 and 167 before), all
     equivalent. Left, and what was learned:
-    - `.rdata`/`.data` "layout changed" (about 36 steps): a data section
-      whose alignment grew with its size (8 to 16 bytes, a string table
-      grown by an added global). Taking alignment out of the section's form
-      (and moving it when its place lacks the alignment) gave 16
-      inequivalent steps under the fuzzer, at REL32 references to the
-      moved strings from the same object; not understood yet (replay:
-      seed 4, units 6, `add-global 13367495140280064269`, /Gy);
+    - `.rdata`/`.data` "layout changed": a data section whose alignment
+      grew with its size. Done: alignment out of the section's form, the
+      place checked to have it (else moved), and the PDB contribution's
+      characteristics updated (the stale alignment was what the tester
+      flagged): 435 of 672 with /Gy, 405 without;
     - re-relocating the objects that refer to a datum that moved (built on
       branch incremental-dependents, dropped): never needed by the fuzzer's
       edits; worth it once data moves are;

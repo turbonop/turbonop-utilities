@@ -2796,9 +2796,15 @@ pub fn build_patch(
         let mut every: Vec<GsiModule> = Vec::new();
         for (i, (info, _)) in modules.iter().enumerate() {
             let key = globals_key(&info.name, &info.obj);
+            // (A kept module's references set to its number now, as when a
+            // relink copies it.)
             let records = match fresh_globals.get(&i) {
                 Some(&b) => globals[b].clone(),
-                None => kept_now.get(&key).map(<[u8]>::to_vec).unwrap_or_default(),
+                None => {
+                    let mut v = kept_now.get(&key).map(<[u8]>::to_vec).unwrap_or_default();
+                    set_module(&mut v, crate::n16(i));
+                    v
+                }
             };
             if !records.is_empty() {
                 every.push((key, crate::n16(i), Some(Some(all.len()))));

@@ -16,7 +16,7 @@
 
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use turbonop_hash::Map;
 
@@ -49,6 +49,9 @@ const PAGE: u64 = 4096;
 const SUPER: usize = 8 + 8 + 8 + 8 + 8;
 /// A directory entry's size: kind, place, length, capacity.
 const ENTRY: usize = 4 + 8 + 8 + 8;
+/// Dead bytes a file may have past twice its live ones before it's
+/// compacted (a small file's never worth it).
+const COMPACT_SLACK: u64 = if cfg!(test) { 64 << 10 } else { 16 << 20 };
 
 /// A region: where it is, how long, and how many bytes its pages hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,31 +91,49 @@ impl Ilk {
     /// The `.ilk` at `path`, as last committed; empty if there's none (or
     /// it isn't one, or is damaged: a link then writes it afresh).
     pub fn open(path: &Path) -> Ilk {
-        let map = turbonop_mmap::Mmap::open_updatable(path).ok();
-        let (regions, generation, end) = map.as_deref().and_then(read_current).map_or(
-            (Map::default(), 0, 2 * PAGE),
-            |(r, g)| {
-                let end = r
-                    .values()
-                    .map(|x: &Region| x.at + x.capacity)
-                    .max()
-                    .unwrap_or(2 * PAGE)
-                    .max(2 * PAGE);
-                (r, g, end)
-            },
-        );
+        let mut map = turbonop_mmap::Mmap::open_updatable(path).ok();
+        let Some((regions, generation)) = map.as_deref().and_then(read_current) else {
+            return Ilk::fresh(path);
+        };
+        let live: u64 = regions.values().map(|r| r.capacity).sum();
+        let len = map.as_deref().map_or(0, |m| m.len() as u64);
+        if len > 2 * (live + 2 * PAGE) + COMPACT_SLACK {
+            // (Mostly pages given up: its regions copied into a fresh file,
+            // which takes its place, read from then.)
+            if compact(path, map.take().expect("mapped"), &regions, generation).is_ok() {
+                return Ilk::open_compacted(path);
+            }
+            return Ilk::fresh(path);
+        }
         // (Past every page the file has, even a directory's: never over
         // what the current superblock names.)
-        let end = map
-            .as_deref()
-            .map_or(end, |m| end.max(round_up(m.len() as u64)));
-        let fresh = map.is_none() || generation == 0;
+        let end = round_up(len).max(2 * PAGE);
         Ilk {
             path: path.to_path_buf(),
             map,
             regions,
             generation,
-            fresh,
+            fresh: false,
+            pending: Mutex::new(Pending {
+                end,
+                ..Pending::default()
+            }),
+        }
+    }
+
+    /// [`Ilk::open`] after compacting: not compacted again.
+    fn open_compacted(path: &Path) -> Ilk {
+        let map = turbonop_mmap::Mmap::open_updatable(path).ok();
+        let Some((regions, generation)) = map.as_deref().and_then(read_current) else {
+            return Ilk::fresh(path);
+        };
+        let end = round_up(map.as_deref().map_or(0, |m| m.len() as u64)).max(2 * PAGE);
+        Ilk {
+            path: path.to_path_buf(),
+            map,
+            regions,
+            generation,
+            fresh: false,
             pending: Mutex::new(Pending {
                 end,
                 ..Pending::default()
@@ -217,20 +238,11 @@ impl Ilk {
 
     /// The update made the file's: the directory written after the new
     /// pages, then the other superblock, last. A fresh `.ilk` is written
-    /// beside the old one and put in its place.
-    pub fn commit(self) -> std::io::Result<()> {
-        let Ilk {
-            path,
-            map,
-            mut regions,
-            generation,
-            fresh,
-            pending,
-        } = self;
-        drop(map);
-        let mut p = pending
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// beside the old one and put in its place. (Once: the `Ilk` reads as
+    /// it did, the last commit's, after it.)
+    pub fn commit(&self) -> std::io::Result<()> {
+        let mut p = std::mem::take(&mut *self.lock());
+        let mut regions = self.regions.clone();
         for k in &p.removed {
             regions.remove(k);
         }
@@ -249,7 +261,7 @@ impl Ilk {
             }
         }
         let dir_at = p.end;
-        let next = generation + 1;
+        let next = self.generation + 1;
         let mut sb = Vec::with_capacity(SUPER);
         sb.extend_from_slice(MAGIC);
         for v in [next, dir_at, dir.len() as u64] {
@@ -257,27 +269,52 @@ impl Ilk {
         }
         sb.extend_from_slice(&check(&sb).to_le_bytes());
         let slot = next % 2 * PAGE;
-        let target = if fresh {
-            path.with_extension("ilk-new")
-        } else {
-            path.clone()
-        };
         let mut f = match p.file.take() {
             Some(f) => f,
-            None => open_for_writing(&target, fresh)?,
+            None => open_for_writing(&self.target(), self.fresh)?,
         };
         f.seek(SeekFrom::Start(dir_at))?;
         f.write_all(&dir)?;
-        f.set_len(round_up(dir_at + dir.len() as u64).max(f.metadata()?.len()))?;
         f.flush()?;
         f.seek(SeekFrom::Start(slot))?;
         f.write_all(&sb)?;
         f.flush()?;
         drop(f);
-        if fresh {
-            std::fs::rename(&target, &path)?;
+        if self.fresh {
+            std::fs::rename(self.target(), &self.path)?;
         }
         Ok(())
+    }
+
+    /// The file an update writes: the `.ilk`, or for a fresh one the file
+    /// beside it.
+    fn target(&self) -> PathBuf {
+        if self.fresh {
+            self.path.with_extension("ilk-new")
+        } else {
+            self.path.clone()
+        }
+    }
+
+    /// Region `kind`'s length now (as this update has it).
+    pub fn len(&self, kind: u32) -> Option<u64> {
+        let p = self.lock();
+        if p.removed.contains(&kind) && !p.regions.contains_key(&kind) {
+            return None;
+        }
+        p.regions
+            .get(&kind)
+            .or_else(|| self.regions.get(&kind))
+            .map(|r| r.len)
+    }
+
+    /// Region `kind`, as last committed, as bytes that own their `Ilk`.
+    pub fn view(self: &Arc<Self>, kind: u32) -> Option<View> {
+        self.get(kind)?;
+        Some(View {
+            ilk: Arc::clone(self),
+            kind,
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Pending> {
@@ -290,13 +327,7 @@ impl Ilk {
     /// `.ilk` itself, or for a fresh one the file beside it).
     fn write(&self, p: &mut Pending, at: u64, bytes: &[u8]) -> std::io::Result<()> {
         if p.file.is_none() {
-            let fresh = self.fresh;
-            let target = if fresh {
-                self.path.with_extension("ilk-new")
-            } else {
-                self.path.clone()
-            };
-            p.file = Some(open_for_writing(&target, fresh)?);
+            p.file = Some(open_for_writing(&self.target(), self.fresh)?);
         }
         let f = p.file.as_mut().expect("opened");
         f.seek(SeekFrom::Start(at))?;
@@ -329,6 +360,21 @@ impl Ilk {
     }
 }
 
+/// A region of an [`Ilk`], as last committed: its bytes, holding the
+/// `Ilk` (its mapping) for as long as they're read.
+pub struct View {
+    ilk: Arc<Ilk>,
+    kind: u32,
+}
+
+impl std::ops::Deref for View {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.ilk.get(self.kind).unwrap_or_default()
+    }
+}
+
 /// `path` opened to write regions into (and read moved ones back): a
 /// fresh file emptied first, its superblocks' pages zero.
 fn open_for_writing(path: &Path, fresh: bool) -> std::io::Result<std::fs::File> {
@@ -342,6 +388,35 @@ fn open_for_writing(path: &Path, fresh: bool) -> std::io::Result<std::fs::File> 
         f.set_len(2 * PAGE)?;
     }
     Ok(f)
+}
+
+/// The file at `path` (mapped, `map`: given up here) written afresh with
+/// only its live `regions`, as generation `generation`.
+fn compact(
+    path: &Path,
+    map: turbonop_mmap::Mmap,
+    regions: &Map<u32, Region>,
+    generation: u64,
+) -> std::io::Result<()> {
+    let fresh = Ilk::fresh(path);
+    let mut kinds: Vec<u32> = regions.keys().copied().collect();
+    kinds.sort_unstable();
+    for k in kinds {
+        let r = regions[&k];
+        let at = usize::try_from(r.at).map_err(std::io::Error::other)?;
+        let len = usize::try_from(r.len).map_err(std::io::Error::other)?;
+        let bytes = map
+            .get(at..at + len)
+            .ok_or_else(|| std::io::Error::other("a region past the file"))?;
+        fresh.replace(k, bytes)?;
+    }
+    drop(map);
+    // (Its generation the old one's: the next commit's the one after.)
+    let fresh = Ilk {
+        generation,
+        ..fresh
+    };
+    fresh.commit()
 }
 
 /// The current superblock's directory (the one of the two with the higher
@@ -429,6 +504,7 @@ mod tests {
         assert_eq!(before.get(kind::GSI), None);
         drop(before);
         ilk.commit().unwrap();
+        drop(ilk);
 
         let ilk = Ilk::open(&path);
         assert_eq!(ilk.get(kind::STATE), Some(&b"state ONE, more"[..]));
@@ -438,6 +514,7 @@ mod tests {
         assert_eq!(ilk.get(kind::GSI), Some(&b"gsi"[..]));
         ilk.remove(kind::GSI);
         ilk.commit().unwrap();
+        drop(ilk);
         let ilk = Ilk::open(&path);
         assert_eq!(ilk.get(kind::GSI), None);
         assert_eq!(ilk.get(kind::STATE), Some(&b"state ONE, more"[..]));
@@ -464,6 +541,35 @@ mod tests {
         // (Dropped: its pages written, never committed.)
         drop(ilk);
         assert_eq!(Ilk::open(&path).get(kind::STATE), Some(&b"first"[..]));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A file mostly of pages given up is compacted when opened: its
+    /// regions as they were, its file smaller.
+    #[test]
+    fn a_file_mostly_given_up_is_compacted() {
+        let d = dir("compact");
+        let path = d.join("p.ilk");
+        let ilk = Ilk::fresh(&path);
+        ilk.replace(kind::STATE, &[1u8; 40_000]).unwrap();
+        ilk.commit().unwrap();
+        for i in 2..6u8 {
+            let ilk = Ilk::open(&path);
+            ilk.replace(kind::STATE, &[i; 40_000]).unwrap();
+            ilk.replace(kind::GSI, &[i; 100]).unwrap();
+            ilk.commit().unwrap();
+        }
+        let ilk = Ilk::open(&path);
+        assert_eq!(ilk.get(kind::STATE), Some(&[5u8; 40_000][..]));
+        assert_eq!(ilk.get(kind::GSI), Some(&[5u8; 100][..]));
+        assert!(std::fs::metadata(&path).unwrap().len() < 150_000);
+        // (And updated as any other.)
+        ilk.append(kind::GSI, b"more").unwrap();
+        ilk.commit().unwrap();
+        drop(ilk);
+        let ilk = Ilk::open(&path);
+        assert_eq!(ilk.len(kind::GSI), Some(104));
+        drop(ilk);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

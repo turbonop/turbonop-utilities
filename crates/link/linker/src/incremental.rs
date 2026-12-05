@@ -11,6 +11,7 @@
 //! chunk the linker makes, by its group and ordinal there. Not by file or
 //! section index, which an edit renumbers.
 
+use crate::ilk::Side;
 use std::path::Path;
 
 use turbonop_hash::Map;
@@ -1247,7 +1248,7 @@ pub struct Prepared {
 pub fn prepare(
     r: &Resolved,
     l: &mut Layout,
-    ilk: &Path,
+    ilk: &Side,
     started: std::time::SystemTime,
 ) -> Prepared {
     // (/TIME+'s breakdown.)
@@ -1487,44 +1488,32 @@ fn side_contents<'a>(data: &'a [u8], magic: &[u8; 8], key: PdbKey) -> Option<&'a
 /// to it. Either way the header (the PDB's key, `key`) is written last, so
 /// that a link cut short leaves a file of no PDB's.
 fn save_side(
-    path: &Path,
+    side: &Side,
     magic: &[u8; 8],
     key: PdbKey,
     append: Option<PdbKey>,
     whole: &mut dyn FnMut(&mut Vec<u8>) -> bool,
     tail: &mut dyn FnMut(&mut Vec<u8>),
 ) -> std::io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom, Write};
     if let Some(old) = append
-        && let Ok(mut f) = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
+        && side
+            .read()
+            .is_some_and(|d| d.get(..28) == Some(&side_header(magic, old)[..]))
     {
-        let mut head = [0u8; 28];
-        if f.read_exact(&mut head).is_ok() && head == side_header(magic, old) {
-            let mut out = Vec::new();
-            tail(&mut out);
-            // (No PDB's while the tail is written.)
-            f.seek(SeekFrom::Start(0))?;
-            f.write_all(&[0u8; 28])?;
-            f.flush()?;
-            f.seek(SeekFrom::End(0))?;
-            f.write_all(&out)?;
-            f.flush()?;
-            f.seek(SeekFrom::Start(0))?;
-            return f.write_all(&side_header(magic, key));
-        }
+        let mut out = Vec::new();
+        tail(&mut out);
+        // (No PDB's while the tail is written.)
+        side.write_at(0, &[0u8; 28])?;
+        side.append(&out)?;
+        return side.write_at(0, &side_header(magic, key));
     }
     let mut out = vec![0u8; 28];
     if !whole(&mut out) {
-        return match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+        side.remove();
+        return Ok(());
     }
     out[..28].copy_from_slice(&side_header(magic, key));
-    std::fs::write(path, out)
+    side.write(&out)
 }
 
 /// The record hashes file: the side header, then how many types and ids
@@ -1576,7 +1565,7 @@ fn merge_entries(a: &[HashEntry], b: &[HashEntry]) -> Vec<HashEntry> {
 /// The last PDB's records' indices by hash, read where they lie (the
 /// record hashes file, mapped): a merge's known table.
 pub struct KnownTable {
-    map: turbonop_mmap::Mmap,
+    map: crate::ilk::View,
     counts: [u32; 2],
     /// How many entries the base has, and the delta.
     base: usize,
@@ -1586,8 +1575,8 @@ pub struct KnownTable {
 impl KnownTable {
     /// The table at `path` of the PDB `key`; `None` if it is another
     /// PDB's (or none, or damaged).
-    pub fn open(path: &Path, key: PdbKey) -> Option<KnownTable> {
-        let map = turbonop_mmap::Mmap::open(path).ok()?;
+    pub fn open(side: &Side, key: PdbKey) -> Option<KnownTable> {
+        let map = side.read()?;
         let mut r = Reader {
             data: side_contents(&map, HASHES_MAGIC, key)?,
         };
@@ -1669,12 +1658,11 @@ impl turbonop_pdb_write::merge::KnownIndices for KnownTable {
 /// updated, the new records' (after the last ones), added to the table's
 /// delta. The delta is folded into the base once it is an eighth of it.
 pub fn save_hashes(
-    path: &Path,
+    side: &Side,
     key: PdbKey,
     hashes: &[Vec<u128>; 2],
     last: Option<(PdbKey, [u32; 2])>,
 ) -> std::io::Result<()> {
-    use std::io::{Seek, SeekFrom, Write};
     let first = last.map_or([0, 0], |(_, c)| c);
     let mut new: Vec<HashEntry> = hashes[0]
         .iter()
@@ -1701,7 +1689,7 @@ pub fn save_hashes(
     };
     // (Appended: the last file's delta and the new entries, as the delta.)
     if let Some((old_key, old_counts)) = last
-        && let Some(table) = KnownTable::open(path, old_key)
+        && let Some(table) = KnownTable::open(side, old_key)
         && table.counts == old_counts
     {
         let (base_bytes, delta_bytes) = table.parts();
@@ -1710,18 +1698,12 @@ pub fn save_hashes(
         let base = table.base;
         if delta.len() * 8 <= base {
             drop(table);
-            let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
             // (No PDB's while the delta is written.)
-            f.seek(SeekFrom::Start(0))?;
-            f.write_all(&[0u8; HASHES_HEAD])?;
-            f.flush()?;
+            side.write_at(0, &[0u8; HASHES_HEAD])?;
             let mut out = Vec::new();
             put_entries(&mut out, &delta);
-            f.seek(SeekFrom::Start((HASHES_HEAD + HASH_ENTRY * base) as u64))?;
-            f.write_all(&out)?;
-            f.flush()?;
-            f.seek(SeekFrom::Start(0))?;
-            return f.write_all(&head(base));
+            side.write_from((HASHES_HEAD + HASH_ENTRY * base) as u64, &out)?;
+            return side.write_at(0, &head(base));
         }
         // (The delta folded into the base: the file written whole.)
         let base: Vec<HashEntry> = (0..base).map(|i| entry_at(base_bytes, i)).collect();
@@ -1729,19 +1711,17 @@ pub fn save_hashes(
         drop(table);
         let mut out = head(all.len());
         put_entries(&mut out, &all);
-        return std::fs::write(path, out);
+        return side.write(&out);
     }
     // (An update's new records alone, the last table gone: no table, and
     // the next link writes its PDB whole.)
     if last.is_some() {
-        return match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+        side.remove();
+        return Ok(());
     }
     let mut out = head(new.len());
     put_entries(&mut out, &new);
-    std::fs::write(path, out)
+    side.write(&out)
 }
 
 /// One module's globals to keep: its key, and its records, unless the
@@ -1760,7 +1740,7 @@ pub struct ModuleGlobals {
 /// of them, the unchanged ones' from `kept` (the last ones, read from this
 /// file: given up before it is written).
 pub fn save_globals(
-    path: &Path,
+    side: &Side,
     key: PdbKey,
     globals: &[ModuleGlobals],
     last: Option<PdbKey>,
@@ -1774,7 +1754,7 @@ pub fn save_globals(
         }
     };
     let live = globals_live(globals, kept.as_ref());
-    let last = last.filter(|_| kept.is_none() || globals_append_fits(path, globals, kept.as_ref()));
+    let last = last.filter(|_| kept.is_none() || globals_append_fits(side, globals, kept.as_ref()));
     let entry = |out: &mut Vec<u8>, k: &[u8], r: &[u8]| {
         for part in [k, r] {
             out.extend_from_slice(&crate::n32(part.len()).to_le_bytes());
@@ -1786,7 +1766,7 @@ pub fn save_globals(
         kept = None;
     }
     save_side(
-        path,
+        side,
         GLOBALS_MAGIC,
         key,
         last,
@@ -1837,7 +1817,7 @@ fn globals_live(globals: &[ModuleGlobals], kept: Option<&KeptGlobals>) -> usize 
 /// (the unchanged modules' as `kept` has them): if so, [`save_globals`]
 /// needs no kept globals.
 pub fn globals_append_fits(
-    path: &Path,
+    side: &Side,
     globals: &[ModuleGlobals],
     kept: Option<&KeptGlobals>,
 ) -> bool {
@@ -1846,22 +1826,19 @@ pub fn globals_append_fits(
         .filter(|g| !g.unchanged)
         .map(|g| 8 + g.key.len() + g.records.len())
         .sum();
-    let size = std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
+    let size = side.size().unwrap_or(u64::MAX);
     size.saturating_add(added as u64) <= 2 * globals_live(globals, kept) as u64
 }
 
 /// Whether the globals file at `path` is the PDB `key`'s.
-pub fn globals_are(path: &Path, key: PdbKey) -> bool {
-    use std::io::Read;
-    let mut head = [0u8; 28];
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut head))
-        .is_ok_and(|()| head == side_header(GLOBALS_MAGIC, key))
+pub fn globals_are(side: &Side, key: PdbKey) -> bool {
+    side.read()
+        .is_some_and(|d| d.get(..28) == Some(&side_header(GLOBALS_MAGIC, key)[..]))
 }
 
 /// The modules' globals kept for the PDB `key`, read where they lie.
 pub struct KeptGlobals {
-    map: turbonop_mmap::Mmap,
+    map: crate::ilk::View,
     /// Each key's records: where they are in the file (the last of the
     /// key's).
     at: Map<Vec<u8>, (usize, usize)>,
@@ -1876,8 +1853,8 @@ impl KeptGlobals {
 
 /// The modules' globals at `path`, of the PDB `key`; `None` if they are
 /// another PDB's (or none, or damaged).
-pub fn load_globals(path: &Path, key: PdbKey) -> Option<KeptGlobals> {
-    let map = turbonop_mmap::Mmap::open(path).ok()?;
+pub fn load_globals(side: &Side, key: PdbKey) -> Option<KeptGlobals> {
+    let map = side.read()?;
     let mut r = Reader {
         data: side_contents(&map, GLOBALS_MAGIC, key)?,
     };
@@ -2006,7 +1983,7 @@ const SYMS_ENTRY: usize = 32;
 /// state, and of the same link): what a patch relocates the changed
 /// objects' references against. Mapped, searched in place.
 pub struct SymbolTable {
-    map: turbonop_mmap::Mmap,
+    map: crate::ilk::View,
     /// The image's base, its TLS template's range, its stubs' address.
     pub base: u64,
     pub tls: Option<(u32, u32)>,
@@ -2024,7 +2001,7 @@ pub struct SymbolPlace {
 /// Writes the symbol table of the link `link` to `path`: each global's
 /// name and place (see [`SymbolTable`]).
 pub fn save_syms(
-    path: &Path,
+    side: &Side,
     link: Id,
     base: u64,
     tls: Option<(u32, u32)>,
@@ -2056,7 +2033,7 @@ pub fn save_syms(
         out.extend_from_slice(&[kind, 0, 0, 0]);
         out.extend_from_slice(&stub.to_le_bytes());
     }
-    std::fs::write(path, out)
+    side.write(&out)
 }
 
 /// The references side file's first bytes (`<out>.refs`).
@@ -2212,7 +2189,7 @@ impl References {
 
 /// Writes `refs` to `path` (by way of a file beside it, renamed: never
 /// half written).
-pub fn save_references(path: &Path, refs: &References) -> std::io::Result<()> {
+pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
     let mut out = REFS_MAGIC.to_vec();
     out.extend_from_slice(&refs.link.to_le_bytes());
     out.extend_from_slice(&crate::n32(refs.members.len()).to_le_bytes());
@@ -2238,15 +2215,13 @@ pub fn save_references(path: &Path, refs: &References) -> std::io::Result<()> {
             }
         }
     }
-    let new = path.with_extension("refs-new");
-    std::fs::write(&new, out)?;
-    std::fs::rename(&new, path)
+    side.write(&out)
 }
 
 /// The references at `path` of the link `link`; `None` if they're
 /// another's (or none, or damaged).
-pub fn load_references(path: &Path, link: Id) -> Option<References> {
-    let map = turbonop_mmap::Mmap::open(path).ok()?;
+pub fn load_references(side: &Side, link: Id) -> Option<References> {
+    let map = side.read()?;
     let mut r = Reader {
         data: map.strip_prefix(REFS_MAGIC)?,
     };
@@ -2312,8 +2287,8 @@ pub fn load_references(path: &Path, link: Id) -> Option<References> {
 impl SymbolTable {
     /// The table at `path` of the link `link`; `None` if it is another's
     /// (or none, or damaged).
-    pub fn open(path: &Path, link: Id) -> Option<SymbolTable> {
-        let map = turbonop_mmap::Mmap::open(path).ok()?;
+    pub fn open(side: &Side, link: Id) -> Option<SymbolTable> {
+        let map = side.read()?;
         let mut r = Reader {
             data: map.strip_prefix(SYMS_MAGIC)?,
         };
@@ -2395,12 +2370,12 @@ impl SymbolTable {
 /// Adds to the symbol table at `path` the globals `added` (each one's name
 /// and RVA; reached directly, no stub), the table sorted again and written
 /// by way of a file beside it. An error if one is there already.
-pub fn add_syms(path: &Path, added: &[(&[u8], u32)]) -> std::io::Result<()> {
+pub fn add_syms(side: &Side, added: &[(&[u8], u32)]) -> std::io::Result<()> {
     if added.is_empty() {
         return Ok(());
     }
     let bad = || std::io::Error::other("the symbol table isn't one");
-    let data = std::fs::read(path)?;
+    let data = side.read().ok_or_else(bad)?;
     let (head, body) = data.split_at_checked(SYMS_HEAD).ok_or_else(bad)?;
     let mut entries: Vec<[u8; SYMS_ENTRY]> = body.as_chunks::<SYMS_ENTRY>().0.to_vec();
     for &(name, rva) in added {
@@ -2421,16 +2396,14 @@ pub fn add_syms(path: &Path, added: &[(&[u8], u32)]) -> std::io::Result<()> {
     for e in &entries {
         out.extend_from_slice(e);
     }
-    let new = path.with_extension("syms-new");
-    std::fs::write(&new, out)?;
-    std::fs::rename(&new, path)
+    drop(data);
+    side.write(&out)
 }
 
 /// Marks the globals whose names' [`stable_id`]s are `gone` as no longer in
 /// the image (their entries' kinds: none), in the symbol table at `path`
 /// (`table`, open), in place.
-pub fn write_gone(path: &Path, table: SymbolTable, gone: &[Id]) -> std::io::Result<()> {
-    use std::io::{Seek, SeekFrom, Write};
+pub fn write_gone(side: &Side, table: SymbolTable, gone: &[Id]) -> std::io::Result<()> {
     let at: Vec<usize> = gone
         .iter()
         .filter_map(|&k| table.index_of_key(k))
@@ -2440,28 +2413,20 @@ pub fn write_gone(path: &Path, table: SymbolTable, gone: &[Id]) -> std::io::Resu
     if at.is_empty() {
         return Ok(());
     }
-    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
     for a in at {
-        f.seek(SeekFrom::Start(a as u64))?;
-        f.write_all(&[0])?;
+        side.write_at(a as u64, &[0])?;
     }
-    f.flush()
+    Ok(())
 }
 
 /// Writes into the symbol table at `path` the moved globals' new addresses
 /// (`entries`: see [`SymbolTable::moved_entries`]), in place.
-pub fn write_moved(path: &Path, entries: &[(usize, u32)]) -> std::io::Result<()> {
-    use std::io::{Seek, SeekFrom, Write};
-    if entries.is_empty() {
-        return Ok(());
-    }
-    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+pub fn write_moved(side: &Side, entries: &[(usize, u32)]) -> std::io::Result<()> {
     for &(at, rva) in entries {
-        f.seek(SeekFrom::Start(at as u64))?;
         // (Its value, an RVA: its kind already is.)
-        f.write_all(&u64::from(rva).to_le_bytes())?;
+        side.write_at(at as u64, &u64::from(rva).to_le_bytes())?;
     }
-    f.flush()
+    Ok(())
 }
 
 /// The precompiled headers' hashes side file's first bytes.
@@ -2469,7 +2434,7 @@ const PCH_MAGIC: &[u8; 8] = b"TNPCH001";
 
 /// Writes each precompiled header's records' hashes and flags (see
 /// `merge::hash_records`), by its records' hash, to `path`.
-pub fn save_pch_hashes(path: &Path, entries: &[(Id, &[(u128, u8)])]) -> std::io::Result<()> {
+pub fn save_pch_hashes(side: &Side, entries: &[(Id, &[(u128, u8)])]) -> std::io::Result<()> {
     let mut out = PCH_MAGIC.to_vec();
     out.extend_from_slice(&crate::n32(entries.len()).to_le_bytes());
     for (key, list) in entries {
@@ -2480,14 +2445,14 @@ pub fn save_pch_hashes(path: &Path, entries: &[(Id, &[(u128, u8)])]) -> std::io:
             out.push(*f);
         }
     }
-    std::fs::write(path, out)
+    side.write(&out)
 }
 
 /// The precompiled headers' hashes at `path` (see [`save_pch_hashes`]);
 /// none if there are none (or they're damaged).
-pub fn load_pch_hashes(path: &Path) -> Map<Id, Vec<(u128, u8)>> {
+pub fn load_pch_hashes(side: &Side) -> Map<Id, Vec<(u128, u8)>> {
     let read = || -> Option<Map<Id, Vec<(u128, u8)>>> {
-        let data = std::fs::read(path).ok()?;
+        let data = side.read()?;
         let mut r = Reader {
             data: data.strip_prefix(PCH_MAGIC)?,
         };
@@ -2550,7 +2515,7 @@ pub struct TypeServers {
 /// Writes the type servers' hashes (`servers`: by path), their indices
 /// those of the PDB `key`, to `path`.
 pub fn save_server_hashes(
-    path: &Path,
+    side: &Side,
     key: PdbKey,
     servers: &[(String, ServerHashes)],
 ) -> std::io::Result<()> {
@@ -2577,14 +2542,14 @@ pub fn save_server_hashes(
             }
         }
     }
-    std::fs::write(path, out)
+    side.write(&out)
 }
 
 /// The type servers' hashes at `path` (see [`save_server_hashes`]); none
 /// if there are none (or they're damaged).
-pub fn load_server_hashes(path: &Path) -> TypeServers {
+pub fn load_server_hashes(side: &Side) -> TypeServers {
     let read = || -> Option<TypeServers> {
-        let data = std::fs::read(path).ok()?;
+        let data = side.read()?;
         let mut r = Reader {
             data: data.strip_prefix(TSH_MAGIC)?,
         };
@@ -2703,9 +2668,9 @@ pub fn publics_hash(publics: &[turbonop_pdb_write::gsi::Public]) -> Id {
     stable_id(&[&joined, &crate::n32(publics.len()).to_le_bytes()])
 }
 
-/// The GSI state beside the PDB at `pdb` (`<pdb>.gsi`), if it is that
-/// PDB's (its GUID and age read from it): for a relink, read ahead.
-pub fn load_gsi_beside(pdb: &Path) -> Option<(PdbKey, GsiState)> {
+/// The GSI state in `side`, if it is the PDB at `pdb`'s (its GUID and age
+/// read from it): for a relink, read ahead.
+pub fn load_gsi_beside(pdb: &Path, side: &Side) -> Option<(PdbKey, GsiState)> {
     let map = turbonop_mmap::Mmap::open(pdb).ok()?;
     let p = turbonop_pdb::Pdb::parse(&map).ok()?;
     let key = PdbKey {
@@ -2714,11 +2679,11 @@ pub fn load_gsi_beside(pdb: &Path) -> Option<(PdbKey, GsiState)> {
     };
     drop(p);
     drop(map);
-    Some((key, load_gsi(&pdb.with_extension("gsi"), key)?))
+    Some((key, load_gsi(side, key)?))
 }
 
 /// Writes the GSI state of the PDB `key` to `path`.
-pub fn save_gsi(path: &Path, key: PdbKey, g: &GsiState) -> std::io::Result<()> {
+pub fn save_gsi(side: &Side, key: PdbKey, g: &GsiState) -> std::io::Result<()> {
     let size = 128
         + g.modules
             .iter()
@@ -2740,7 +2705,7 @@ pub fn save_gsi(path: &Path, key: PdbKey, g: &GsiState) -> std::io::Result<()> {
     }
     let base_end = out.len() as u64;
     out[..GSI_HEAD].copy_from_slice(&gsi_header(key, g, base_end));
-    std::fs::write(path, out)
+    side.write(&out)
 }
 
 /// The GSI file's header: the side header, the state's counts, and where
@@ -2814,30 +2779,23 @@ fn read_shared(r: &mut Reader<'_>) -> Option<(Id, SharedRecord)> {
 /// appended to its log. Past a log as long as its base, written whole.
 /// The header cleared first and written last.
 pub fn save_gsi_changes(
-    path: &Path,
+    side: &Side,
     last: PdbKey,
     key: PdbKey,
     g: &GsiState,
     modules: &[Vec<u8>],
     shared: &[Id],
 ) -> std::io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom, Write};
-    let whole = || save_gsi(path, key, g);
-    let Ok(mut f) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-    else {
+    let whole = || save_gsi(side, key, g);
+    let Some(base_end) = side.read().and_then(|d| {
+        let head = d.get(..GSI_HEAD)?;
+        (head[..28] == side_header(GSI_MAGIC, last))
+            .then(|| u64::from_le_bytes(head[60..68].try_into().expect("8")))
+    }) else {
         return whole();
     };
-    let mut head = [0u8; GSI_HEAD];
-    if f.read_exact(&mut head).is_err() || head[..28] != side_header(GSI_MAGIC, last) {
-        return whole();
-    }
-    let base_end = u64::from_le_bytes(head[60..68].try_into().expect("8"));
-    let len = f.metadata()?.len();
+    let len = side.size().unwrap_or(u64::MAX);
     if base_end < GSI_HEAD as u64 || len > 2 * base_end {
-        drop(f);
         return whole();
     }
     let mut out = Vec::new();
@@ -2868,21 +2826,15 @@ pub fn save_gsi_changes(
             }
         }
     }
-    f.seek(SeekFrom::Start(0))?;
-    f.write_all(&[0u8; GSI_HEAD])?;
-    f.flush()?;
-    f.seek(SeekFrom::End(0))?;
-    f.write_all(&out)?;
-    f.flush()?;
-    f.seek(SeekFrom::Start(0))?;
-    f.write_all(&gsi_header(key, g, base_end))?;
-    f.flush()
+    side.write_at(0, &[0u8; GSI_HEAD])?;
+    side.append(&out)?;
+    side.write_at(0, &gsi_header(key, g, base_end))
 }
 
 /// The GSI state at `path` of the PDB `key`; `None` if it is another
 /// PDB's (or none, or damaged).
-pub fn load_gsi(path: &Path, key: PdbKey) -> Option<GsiState> {
-    let data = std::fs::read(path).ok()?;
+pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
+    let data = side.read()?;
     let side = side_contents(&data, GSI_MAGIC, key)?;
     let mut r = Reader { data: side };
     let mut g = GsiState {
@@ -2929,15 +2881,15 @@ pub fn load_gsi(path: &Path, key: PdbKey) -> Option<GsiState> {
     Some(g)
 }
 
-/// Writes `s` to `path`.
-pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
-    std::fs::write(path, encode(s))
+/// Writes `s` to `side`.
+pub fn save(side: &Side, s: &State) -> std::io::Result<()> {
+    side.write(&encode(s))
 }
 
-/// Reads the state at `path`; `None` if there is none, or it isn't one
-/// (another linker's `.ilk`, an older format, a damaged file).
-pub fn load(path: &Path) -> Option<State> {
-    load_with_offsets(path).map(|x| x.0)
+/// Reads the state in `side`; `None` if there is none, or it isn't one
+/// (an older format, a damaged file).
+pub fn load(side: &Side) -> Option<State> {
+    load_with_offsets(side).map(|x| x.0)
 }
 
 /// Where a state file's fixed-size records are (see
@@ -2961,39 +2913,40 @@ pub struct Offsets {
 const PLACE_BYTES: usize = 28;
 
 /// [`load`], and where its fixed-size records are.
-pub fn load_with_offsets(path: &Path) -> Option<(State, Offsets)> {
-    load_state(path, true)
+pub fn load_with_offsets(side: &Side) -> Option<(State, Offsets)> {
+    load_state(side, true)
 }
 
 /// [`load_with_offsets`] for a patch relink, which updates the state's
 /// records in place ([`update_records`]) and never asks for its stubs:
 /// they aren't read (most of the file, after the places).
-pub fn load_for_patch(path: &Path) -> Option<(State, Offsets)> {
-    load_state(path, false)
+pub fn load_for_patch(side: &Side) -> Option<(State, Offsets)> {
+    load_state(side, false)
 }
 
 /// Reads `s`'s stubs (a patch's state, which left them unread: see
 /// [`load_for_patch`]) from its file at `path` (its records at `o`), so
 /// that it can be written whole.
-pub fn read_stubs(path: &Path, s: &mut State, o: &Offsets) -> std::io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
+pub fn read_stubs(side: &Side, s: &mut State, o: &Offsets) -> std::io::Result<()> {
     if !s.stubs.unread {
         return Ok(());
     }
-    let mut f = std::fs::File::open(path)?;
-    f.seek(SeekFrom::Start(o.stubs.0 as u64))?;
-    let mut raw = vec![0u8; o.stubs.1];
-    f.read_exact(&mut raw)?;
-    s.stubs.raw = raw;
+    let data = side
+        .read()
+        .ok_or_else(|| std::io::Error::other("no state"))?;
+    let raw = data
+        .get(o.stubs.0..o.stubs.0 + o.stubs.1)
+        .ok_or_else(|| std::io::Error::other("the state isn't one"))?;
+    s.stubs.raw = raw.to_vec();
     s.stubs.unread = false;
     Ok(())
 }
 
 /// [`load_with_offsets`]: the stubs read if `stubs`.
-fn load_state(path: &Path, stubs: bool) -> Option<(State, Offsets)> {
+fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
     // (Mapped, not read: it's tens of megabytes, its places most of it,
-    // decoded on every core. Given up before it's updated in place.)
-    let map = turbonop_mmap::Mmap::open(path).ok()?;
+    // decoded on every core.)
+    let map = side.read()?;
     let data: &[u8] = &map[..];
     let mut o = Offsets::default();
     let mut r = Reader {
@@ -3124,7 +3077,7 @@ pub struct ChangedRecords {
 /// magic cleared first and written last: a write cut short leaves no
 /// state.
 pub fn update_records(
-    path: &Path,
+    side: &Side,
     s: &State,
     o: &Offsets,
     changed: &ChangedRecords,
@@ -3138,12 +3091,8 @@ pub fn update_records(
         inputs,
         sections,
     } = changed;
-    use std::io::{Seek, SeekFrom, Write};
-    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
-    let put = |f: &mut std::fs::File, at: usize, b: &[u8]| -> std::io::Result<()> {
-        f.seek(SeekFrom::Start(at as u64))?;
-        f.write_all(b)
-    };
+    let put = |_: &mut (), at: usize, b: &[u8]| side.write_at(at as u64, b);
+    let mut f = ();
     put(&mut f, 0, &[0u8; 8])?;
     for &i in places {
         let (id, p) = s.places.0[i];
@@ -3194,11 +3143,9 @@ pub fn update_records(
             &s.sections[i].virtual_size.to_le_bytes(),
         )?;
     }
-    let len = usize::try_from(std::fs::metadata(path)?.len()).unwrap_or(0);
+    let len = usize::try_from(side.size().unwrap_or(0)).unwrap_or(0);
     put(&mut f, len - 33, &stamped(s.image))?;
-    f.flush()?;
-    put(&mut f, 0, MAGIC)?;
-    f.flush()
+    put(&mut f, 0, MAGIC)
 }
 
 struct Reader<'a> {
@@ -3256,9 +3203,15 @@ mod tests {
         let h = |i: u32| u128::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835);
         let mut types: Vec<u128> = (0..40).map(h).collect();
         let mut ids: Vec<u128> = (1000..1010).map(h).collect();
-        save_hashes(&path, key(1), &[types.clone(), ids.clone()], None).unwrap();
+        save_hashes(
+            &crate::ilk::write_side(&path),
+            key(1),
+            &[types.clone(), ids.clone()],
+            None,
+        )
+        .unwrap();
         let check = |age: u32, types: &[u128], ids: &[u128]| {
-            let t = KnownTable::open(&path, key(age)).unwrap();
+            let t = KnownTable::open(&crate::ilk::read_side(&path), key(age)).unwrap();
             assert_eq!(t.counts(), [crate::n32(types.len()), crate::n32(ids.len())]);
             for (i, &x) in types.iter().enumerate() {
                 assert_eq!(t.index_of(x), Some(0x1000 + crate::n32(i)));
@@ -3275,7 +3228,7 @@ mod tests {
             let new_t: Vec<u128> = (0..2).map(|k| h(100 + 10 * age + k)).collect();
             let new_i: Vec<u128> = vec![h(2000 + age)];
             save_hashes(
-                &path,
+                &crate::ilk::write_side(&path),
                 key(age),
                 &[new_t.clone(), new_i.clone()],
                 Some((key(age - 1), counts)),
@@ -3284,8 +3237,8 @@ mod tests {
             types.extend(new_t);
             ids.extend(new_i);
             check(age, &types, &ids);
-            assert!(KnownTable::open(&path, key(age - 1)).is_none());
-            sizes.push(std::fs::metadata(&path).unwrap().len());
+            assert!(KnownTable::open(&crate::ilk::read_side(&path), key(age - 1)).is_none());
+            sizes.push(crate::ilk::read_side(&path).size().unwrap());
         }
         // (The file holds each record once, base or delta.)
         let last = *sizes.last().unwrap();
@@ -3296,13 +3249,13 @@ mod tests {
         // (An update of a table that isn't there: none, rather than one of
         // the new records alone.)
         save_hashes(
-            &path,
+            &crate::ilk::write_side(&path),
             key(20),
             &[vec![h(9)], vec![]],
             Some((key(19), [1, 0])),
         )
         .unwrap();
-        assert!(!path.exists());
+        assert!(crate::ilk::read_side(&path).read().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3321,59 +3274,62 @@ mod tests {
         };
         let big = vec![5u8; 1000];
         save_globals(
-            &path,
+            &crate::ilk::write_side(&path),
             key(1),
             &[g("a", &big, false), g("b", b"bb", false)],
             None,
             None,
         )
         .unwrap();
-        let whole = std::fs::metadata(&path).unwrap().len();
+        let whole = crate::ilk::read_side(&path).size().unwrap();
         save_globals(
-            &path,
+            &crate::ilk::write_side(&path),
             key(2),
             &[g("a", &[], true), g("b", b"BBB", false)],
             Some(key(1)),
-            load_globals(&path, key(1)),
+            load_globals(&crate::ilk::read_side(&path), key(1)),
         )
         .unwrap();
-        let kept = load_globals(&path, key(2)).unwrap();
+        let kept = load_globals(&crate::ilk::read_side(&path), key(2)).unwrap();
         assert_eq!(kept.get(b"a"), Some(&big[..]));
         assert_eq!(kept.get(b"b"), Some(&b"BBB"[..]));
         assert_eq!(kept.get(b"c"), None);
         drop(kept);
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), whole + 8 + 1 + 3);
-        assert!(load_globals(&path, key(1)).is_none());
+        assert_eq!(
+            crate::ilk::read_side(&path).size().unwrap(),
+            whole + 8 + 1 + 3
+        );
+        assert!(load_globals(&crate::ilk::read_side(&path), key(1)).is_none());
         // (The big one changed, again and again: compacted.)
         for age in 3..8 {
             let changed = vec![u8::try_from(age).unwrap(); 1000];
             save_globals(
-                &path,
+                &crate::ilk::write_side(&path),
                 key(age),
                 &[g("a", &changed, false), g("b", &[], true)],
                 Some(key(age - 1)),
-                load_globals(&path, key(age - 1)),
+                load_globals(&crate::ilk::read_side(&path), key(age - 1)),
             )
             .unwrap();
-            let kept = load_globals(&path, key(age)).unwrap();
+            let kept = load_globals(&crate::ilk::read_side(&path), key(age)).unwrap();
             assert_eq!(kept.get(b"a"), Some(&changed[..]));
             assert_eq!(kept.get(b"b"), Some(&b"BBB"[..]));
             drop(kept);
-            assert!(std::fs::metadata(&path).unwrap().len() <= 2 * whole + 28);
+            assert!(crate::ilk::read_side(&path).size().unwrap() <= 2 * whole + 28);
         }
-        assert!(globals_are(&path, key(7)));
+        assert!(globals_are(&crate::ilk::read_side(&path), key(7)));
         // (Written whole, an unchanged module's records not at hand: no
         // file, of no PDB, rather than one without them.)
         save_globals(
-            &path,
+            &crate::ilk::write_side(&path),
             key(8),
             &[g("a", b"new", false), g("b", &[], true)],
             Some(key(1)),
             None,
         )
         .unwrap();
-        assert!(!path.exists());
-        assert!(!globals_are(&path, key(8)));
+        assert!(crate::ilk::read_side(&path).read().is_none());
+        assert!(!globals_are(&crate::ilk::read_side(&path), key(8)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3429,11 +3385,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("turbonop-ilk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("p.ilk");
-        save(&p, &s).unwrap();
-        assert_eq!(load(&p), Some(s));
+        save(&crate::ilk::write_side(&p), &s).unwrap();
+        assert_eq!(load(&crate::ilk::read_side(&p)), Some(s));
         // Another linker's file, or a damaged one, isn't a state.
         std::fs::write(&p, b"Microsoft C/C++ MSF 7.00").unwrap();
-        assert_eq!(load(&p), None);
+        assert_eq!(load(&crate::ilk::read_side(&p)), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3512,9 +3468,9 @@ mod tests {
                 count: 2,
             },
         );
-        save_gsi(&path, key(2), &g).unwrap();
-        assert_eq!(load_gsi(&path, key(2)), Some(g));
-        assert_eq!(load_gsi(&path, key(1)), None);
+        save_gsi(&crate::ilk::write_side(&path), key(2), &g).unwrap();
+        assert_eq!(load_gsi(&crate::ilk::read_side(&path), key(2)), Some(g));
+        assert_eq!(load_gsi(&crate::ilk::read_side(&path), key(1)), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3532,8 +3488,14 @@ mod tests {
         let h = |i: u64| stable_id(&[&i.to_le_bytes()]);
         let types: Vec<u128> = (0..150_000).map(h).collect();
         let ids: Vec<u128> = (150_000..200_000).map(h).collect();
-        save_hashes(&path, key, &[types.clone(), ids.clone()], None).unwrap();
-        let t = KnownTable::open(&path, key).unwrap();
+        save_hashes(
+            &crate::ilk::write_side(&path),
+            key,
+            &[types.clone(), ids.clone()],
+            None,
+        )
+        .unwrap();
+        let t = KnownTable::open(&crate::ilk::read_side(&path), key).unwrap();
         for (i, &x) in types.iter().enumerate() {
             assert_eq!(t.index_of(x), Some(0x1000 + crate::n32(i)));
         }
@@ -3599,12 +3561,12 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        save(&p, &s).unwrap();
+        save(&crate::ilk::write_side(&p), &s).unwrap();
         // (A patch's load: all but the stubs, which it doesn't read.)
-        let (patch, patch_offsets) = load_for_patch(&p).unwrap();
+        let (patch, patch_offsets) = load_for_patch(&crate::ilk::read_side(&p)).unwrap();
         assert!(patch.stubs.unread && patch.stubs.raw.is_empty());
         let mut read = patch.clone();
-        read_stubs(&p, &mut read, &patch_offsets).unwrap();
+        read_stubs(&crate::ilk::read_side(&p), &mut read, &patch_offsets).unwrap();
         assert_eq!(read.stubs, s.stubs);
         assert_eq!(patch.places, s.places);
         assert_eq!(
@@ -3617,7 +3579,7 @@ mod tests {
             ),
             (&s.types, &s.objects, &s.stamps, &s.inputs, &s.image)
         );
-        let (mut t, o) = load_with_offsets(&p).unwrap();
+        let (mut t, o) = load_with_offsets(&crate::ilk::read_side(&p)).unwrap();
         assert_eq!(t, s);
         assert_eq!(t.stubs.map().get(&b"g"[..]), Some(&7));
         assert_eq!(patch_offsets, o);
@@ -3645,8 +3607,8 @@ mod tests {
             inputs: vec![1],
             sections: vec![1],
         };
-        update_records(&p, &t, &o, &changed).unwrap();
-        assert_eq!(load(&p), Some(t));
+        update_records(&crate::ilk::write_side(&p), &t, &o, &changed).unwrap();
+        assert_eq!(load(&crate::ilk::read_side(&p)), Some(t));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3677,8 +3639,11 @@ mod tests {
             .insert(b"b".to_vec(), module(1, vec![(28, 8)], vec![7, 9]));
         g.shared.insert(7, record(36, 2));
         g.shared.insert(9, record(44, 1));
-        save_gsi(&path, key(1), &g).unwrap();
-        assert_eq!(load_gsi(&path, key(1)), Some(g.clone()));
+        save_gsi(&crate::ilk::write_side(&path), key(1), &g).unwrap();
+        assert_eq!(
+            load_gsi(&crate::ilk::read_side(&path), key(1)),
+            Some(g.clone())
+        );
         // Module b changed: no more 9, its own record moved.
         g.modules
             .insert(b"b".to_vec(), module(1, vec![(100, 8)], vec![7]));
@@ -3687,7 +3652,7 @@ mod tests {
         g.shared.insert(7, record(36, 1));
         g.records_len = 108;
         save_gsi_changes(
-            &path,
+            &crate::ilk::write_side(&path),
             key(1),
             key(2),
             &g,
@@ -3695,11 +3660,14 @@ mod tests {
             &[7, 9],
         )
         .unwrap();
-        assert_eq!(load_gsi(&path, key(2)), Some(g.clone()));
-        assert_eq!(load_gsi(&path, key(1)), None);
+        assert_eq!(
+            load_gsi(&crate::ilk::read_side(&path), key(2)),
+            Some(g.clone())
+        );
+        assert_eq!(load_gsi(&crate::ilk::read_side(&path), key(1)), None);
         // (Of another PDB than the one named: written whole.)
-        save_gsi_changes(&path, key(9), key(3), &g, &[], &[]).unwrap();
-        assert_eq!(load_gsi(&path, key(3)), Some(g));
+        save_gsi_changes(&crate::ilk::write_side(&path), key(9), key(3), &g, &[], &[]).unwrap();
+        assert_eq!(load_gsi(&crate::ilk::read_side(&path), key(3)), Some(g));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3721,20 +3689,21 @@ mod tests {
             age: 9,
         };
         save_server_hashes(
-            &path,
+            &crate::ilk::write_side(&path),
             key,
             &[("a.pdb".into(), a.clone()), ("b.pdb".into(), b.clone())],
         )
         .unwrap();
-        let got = load_server_hashes(&path);
+        let got = load_server_hashes(&crate::ilk::read_side(&path));
         assert_eq!(got.key, Some(key));
         assert_eq!(got.servers.len(), 2);
         assert_eq!(got.servers.get("a.pdb"), Some(&a));
         assert_eq!(got.servers.get("b.pdb"), Some(&b));
-        let mut data = std::fs::read(&path).unwrap();
-        data.pop();
-        std::fs::write(&path, data).unwrap();
-        assert_eq!(load_server_hashes(&path), TypeServers::default());
+        crate::ilk::truncate_side(&path);
+        assert_eq!(
+            load_server_hashes(&crate::ilk::read_side(&path)),
+            TypeServers::default()
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3763,9 +3732,12 @@ mod tests {
             members: vec![1, 2],
             objects: vec![object(5, vec![1, 2, 3]), object(6, vec![2])],
         };
-        save_references(&path, &refs).unwrap();
-        assert_eq!(load_references(&path, 77), Some(refs.clone()));
-        assert_eq!(load_references(&path, 78), None);
+        save_references(&crate::ilk::write_side(&path), &refs).unwrap();
+        assert_eq!(
+            load_references(&crate::ilk::read_side(&path), 77),
+            Some(refs.clone())
+        );
+        assert_eq!(load_references(&crate::ilk::read_side(&path), 78), None);
         // (Dropping or adding 3 or 4, no member's: the same members. Dropping
         // 2, though object 6 refers to it too, or 1, or adding a member's
         // name: members perhaps in another order.)
@@ -3777,10 +3749,8 @@ mod tests {
         // to them move no member.)
         assert!(refs.may_refer_to(1, &[]));
         assert!(refs.may_refer_to(1, &[1, 2]));
-        let mut data = std::fs::read(&path).unwrap();
-        data.pop();
-        std::fs::write(&path, data).unwrap();
-        assert_eq!(load_references(&path, 77), None);
+        crate::ilk::truncate_side(&path);
+        assert_eq!(load_references(&crate::ilk::read_side(&path), 77), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3800,23 +3770,35 @@ mod tests {
             (b"f", place(0x1000, Some(0x20))),
             (b"g", place(0x2000, None)),
         ];
-        save_syms(&path, 9, 0x1_4000_0000, None, Some(0x20), &globals).unwrap();
-        add_syms(&path, &[(b"h", 0x3000), (b"a", 0x3100)]).unwrap();
-        let t = SymbolTable::open(&path, 9).unwrap();
+        save_syms(
+            &crate::ilk::write_side(&path),
+            9,
+            0x1_4000_0000,
+            None,
+            Some(0x20),
+            &globals,
+        )
+        .unwrap();
+        add_syms(
+            &crate::ilk::write_side(&path),
+            &[(b"h", 0x3000), (b"a", 0x3100)],
+        )
+        .unwrap();
+        let t = SymbolTable::open(&crate::ilk::read_side(&path), 9).unwrap();
         assert_eq!(t.place(b"f"), Some(place(0x1000, Some(0x20))));
         assert_eq!(t.place(b"h"), Some(place(0x3000, None)));
         assert_eq!(t.place(b"a"), Some(place(0x3100, None)));
         assert_eq!(t.place(b"z"), None);
         let moved = t.moved_entries(&[(b"f", 0x4000)]);
         drop(t);
-        write_moved(&path, &moved).unwrap();
-        let t = SymbolTable::open(&path, 9).unwrap();
+        write_moved(&crate::ilk::write_side(&path), &moved).unwrap();
+        let t = SymbolTable::open(&crate::ilk::read_side(&path), 9).unwrap();
         assert_eq!(t.place(b"f"), Some(place(0x4000, Some(0x20))));
         drop(t);
-        assert!(add_syms(&path, &[(b"g", 1)]).is_err());
-        let t = SymbolTable::open(&path, 9).unwrap();
-        write_gone(&path, t, &[stable_id(&[b"g"])]).unwrap();
-        let t = SymbolTable::open(&path, 9).unwrap();
+        assert!(add_syms(&crate::ilk::write_side(&path), &[(b"g", 1)]).is_err());
+        let t = SymbolTable::open(&crate::ilk::read_side(&path), 9).unwrap();
+        write_gone(&crate::ilk::write_side(&path), t, &[stable_id(&[b"g"])]).unwrap();
+        let t = SymbolTable::open(&crate::ilk::read_side(&path), 9).unwrap();
         assert_eq!(t.place(b"g").map(|p| p.target), Some(Target::None));
         assert_eq!(t.place(b"h"), Some(place(0x3000, None)));
         drop(t);

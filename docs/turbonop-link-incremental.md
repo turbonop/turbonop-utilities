@@ -754,6 +754,43 @@ sections, patching in place, and updating the PDB are the same work. So
 replaces its front half where the measurements say. Neither is a decision
 yet.
 
+## One `.ilk`
+
+An incremental link kept its state in eight files: `<out>.ilk`, `.syms`
+and `.refs`, and `<pdb>.hashes`, `.globals`, `.gsi`, `.pch` and `.tsh`. A
+build system (Buck2's above all) must declare its outputs, and eight
+undeclared ones beside the image are a problem. Now there is one `.ilk`,
+as link.exe has (`crates/link/linker/src/ilk.rs`), mapped, each kind of
+state a region of it, read where it is.
+
+The file: 4 KB pages; two superblocks (pages 0 and 1, the one with the
+higher generation and a sound checksum current), each naming the
+directory: one entry per region (its kind, offset, length and capacity;
+page-aligned, with room to grow: a quarter more when written whole, twice
+its length when it outgrows it). An update writes:
+
+- a region written whole into fresh pages past the file's end;
+- a log appended within its capacity, or a fixed record, in place (each
+  region's own header cleared first and written last, as the side files'
+  were);
+- at the end, its directory after the new pages, then the other
+  superblock, last. Until then the file is the last link's: a link cut
+  short leaves it whole, its new pages dead.
+
+A file with more dead pages than twice its live ones (and 16 MB more) is
+compacted when it's opened: its live regions copied into a fresh file
+that takes its place. A first link, or one whose `.ilk` isn't one (an
+older format, link.exe's), writes it afresh beside it and renames it into
+place. A standalone full link (no `/TURBONOP:incremental`) writes no
+`.ilk` at all.
+
+The regions keep the side files' formats, the PDB's key in each that held
+one: the PDB can be written without the `.ilk` committed (a link cut short
+between them), and a region of another PDB's is none. Still to do: the
+state's fixed-size tables read in place rather than decoded (reading the
+state takes about 47 ms of a 0.5 s patch of clang, most of it decoding a
+million places).
+
 ## Order of work
 
 1. This design, reviewed.

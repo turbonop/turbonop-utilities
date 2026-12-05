@@ -58,6 +58,17 @@ impl Mmap {
         Self::of_file(file, len)
     }
 
+    /// Maps the file at `path`, letting this process write it through
+    /// another handle while it is mapped (in places the mapping's reader
+    /// knows aren't read meanwhile, or are rewritten with the same bytes):
+    /// a state file updated in place. Other processes may write it too, so
+    /// only the program's own files are opened so.
+    pub fn open_updatable(path: impl AsRef<Path>) -> io::Result<Self> {
+        let file = open_updatable(path.as_ref())?;
+        let len = file.metadata()?.len();
+        Self::of_file(file, len)
+    }
+
     /// Maps the open `file`, `len` bytes long.
     fn of_file(file: File, len: u64) -> io::Result<Self> {
         let len = usize::try_from(len).map_err(|_| {
@@ -645,6 +656,25 @@ fn open_read_only(path: &Path) -> io::Result<File> {
 
 #[cfg(not(windows))]
 fn open_read_only(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+/// Opens a file to map that this process will write (see
+/// [`Mmap::open_updatable`]): on Windows, sharing it for reading and
+/// writing (not for deleting: it can't be replaced while mapped).
+#[cfg(windows)]
+fn open_updatable(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_updatable(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 

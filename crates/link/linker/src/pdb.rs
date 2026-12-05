@@ -5,7 +5,9 @@
 //! module built on its own core; the types are merged on every core
 //! (`turbonop_pdb_write::merge`).
 
+use crate::ilk::{Ilk, kind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
 use turbonop_pdb_write::gsi::Public;
@@ -661,9 +663,14 @@ pub struct TypeWork {
 /// The objects `copied` names (by file) have the same module as the last
 /// link's: their records are its PDB's already, and their module streams
 /// are copied from it ([`build`]), so they take no part in the merge.
-pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork {
+pub fn types(
+    r: &Resolved,
+    last_pdb: Option<&Path>,
+    copied: &[bool],
+    ilk: Option<&Arc<Ilk>>,
+) -> TypeWork {
     let all: Vec<&crate::resolve::File> = r.files.iter().collect();
-    types_of(&all, r.config.time_detail, last_pdb, copied, false)
+    types_of(&all, r.config.time_detail, last_pdb, copied, false, ilk)
 }
 
 /// A precompiled header's records' hashes and flags, and whether they were
@@ -678,6 +685,7 @@ pub fn types_of(
     last_pdb: Option<&Path>,
     copied: &[bool],
     servers_kept: bool,
+    ilk: Option<&Arc<Ilk>>,
 ) -> TypeWork {
     let mut warnings = Vec::new();
     let n = all.len();
@@ -713,8 +721,10 @@ pub fn types_of(
             .ok();
         // (Its modules' globals must be its too: copied modules take theirs.)
         let table = key
-            .filter(|&k| crate::incremental::globals_are(&path.with_extension("globals"), k))
-            .and_then(|k| crate::incremental::KnownTable::open(&path.with_extension("hashes"), k));
+            .filter(|&k| {
+                ilk.is_some_and(|i| crate::incremental::globals_are(&i.side(kind::GLOBALS), k))
+            })
+            .and_then(|k| crate::incremental::KnownTable::open(&ilk?.side(kind::HASHES), k));
         if let Some(t) = table {
             last_key = key;
             let [types, ids] = t.counts();
@@ -767,9 +777,9 @@ pub fn types_of(
     // (In the incremental layout, kept beside the PDB from one link to the
     // next, by their records' hash.)
     let sigs: Vec<u32> = pch.keys().copied().collect();
-    let cache_path = last_pdb.map(|p| p.with_extension("pch"));
-    let cached = cache_path
-        .as_deref()
+    let cache_side = last_pdb.and(ilk).map(|i| i.side(kind::PCH));
+    let cached = cache_side
+        .as_ref()
         .map(crate::incremental::load_pch_hashes)
         .unwrap_or_default();
     let keys: Vec<crate::incremental::Id> =
@@ -781,7 +791,7 @@ pub fn types_of(
                 None => merge::hash_records(&pch[&sigs[i]]).ok().map(|h| (h, true)),
             }
         });
-    if let Some(path) = &cache_path
+    if let Some(side) = &cache_side
         && made.iter().flatten().any(|m| m.1)
     {
         let entries: Vec<(crate::incremental::Id, &[(u128, u8)])> = keys
@@ -789,8 +799,8 @@ pub fn types_of(
             .zip(&made)
             .filter_map(|(&k, m)| m.as_ref().map(|m| (k, m.0.as_slice())))
             .collect();
-        if let Err(e) = crate::incremental::save_pch_hashes(path, &entries) {
-            warnings.push(format!("{}: {e}", path.display()));
+        if let Err(e) = crate::incremental::save_pch_hashes(side, &entries) {
+            warnings.push(format!("the precompiled headers' hashes: {e}"));
         }
     }
     let pch_hashes: turbonop_hash::Map<u32, Vec<(u128, u8)>> = made
@@ -832,15 +842,16 @@ pub fn types_of(
     // them, if they begin as they did then: `<pdb>.tsh`.)
     let kept_path = last_pdb
         .filter(|_| servers_kept)
-        .map(|p| p.with_extension("tsh"));
+        .and(ilk)
+        .map(|i| i.side(kind::SERVERS));
     let kept_servers = kept_path
-        .as_deref()
+        .as_ref()
         .map(crate::incremental::load_server_hashes)
         .unwrap_or_default();
     // (Given up as read: written again, of the PDB written, once it is. Its
     // indices are the last PDB's only if it was written for it.)
     if let Some(p) = &kept_path {
-        let _ = std::fs::remove_file(p);
+        p.remove();
     }
     let indices_kept = last_key.is_some() && kept_servers.key == last_key;
     lap("type sources: servers' hashes read");
@@ -1101,6 +1112,7 @@ pub fn build(
     pdb_path: &Path,
     work: TypeWork,
     read_ahead: Option<(crate::incremental::PdbKey, crate::incremental::GsiState)>,
+    ilk: Option<&Arc<Ilk>>,
 ) -> Result<BuiltPdb, String> {
     let TypeWork {
         types,
@@ -1353,7 +1365,8 @@ pub fn build(
         age: p.info().age(),
     });
     let last_globals = last_key
-        .and_then(|k| crate::incremental::load_globals(&pdb_path.with_extension("globals"), k));
+        .zip(ilk)
+        .and_then(|(k, i)| crate::incremental::load_globals(&i.side(kind::GLOBALS), k));
     // (The last PDB's globals and publics, where they are in it: if worth
     // it, updated rather than made afresh.)
     // (Read ahead while the image was laid out, if it was.)
@@ -1361,7 +1374,7 @@ pub fn build(
         .filter(|_| last_globals.is_some())
         .and_then(|k| match read_ahead {
             Some((key, g)) if key == k => Some(g),
-            _ => crate::incremental::load_gsi(&pdb_path.with_extension("gsi"), k),
+            _ => crate::incremental::load_gsi(&ilk?.side(kind::GSI), k),
         })
         .filter(crate::incremental::GsiState::worth_updating);
     lap("the last GSI's state read");
@@ -2023,9 +2036,14 @@ pub fn build(
     };
     // (The kept globals given up here, at once with the image's writing,
     // unless the side file is to be written whole, with them.)
-    let globals_path = pdb_path.with_extension("globals");
     let kept_globals = last_globals.filter(|k| {
-        !crate::incremental::globals_append_fits(&globals_path, &module_globals, Some(k))
+        !ilk.is_some_and(|i| {
+            crate::incremental::globals_append_fits(
+                &i.side(kind::GLOBALS),
+                &module_globals,
+                Some(k),
+            )
+        })
     });
     drop(last_parsed);
     drop(last_pdb);
@@ -2354,6 +2372,7 @@ pub fn build_patch(
     time_stamp: u32,
     timing: bool,
     read_ahead: Option<(crate::incremental::PdbKey, crate::incremental::GsiState)>,
+    ilk: &Arc<Ilk>,
 ) -> Result<BuiltPdb, String> {
     let mut lap_at = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -2374,7 +2393,7 @@ pub fn build_patch(
         last: last_pdb,
         servers,
         ..
-    } = types_of(files, timing, Some(pdb_path), &copied, true);
+    } = types_of(files, timing, Some(pdb_path), &copied, true, Some(ilk));
     let old = last_pdb.ok_or("the last PDB's types aren't known")?;
     let merged = prepared.finish_all();
     // (Each server's records' indices now: the next patch's, fixed.)
@@ -2759,7 +2778,7 @@ pub fn build_patch(
     // unchanged ones' as the side file keeps them.)
     let st = match read_ahead {
         Some((k, st)) if k == last_key => Some(st),
-        _ => crate::incremental::load_gsi(&pdb_path.with_extension("gsi"), last_key),
+        _ => crate::incremental::load_gsi(&ilk.side(kind::GSI), last_key),
     }
     .ok_or("the last PDB's GSI state isn't at hand")?;
     let afresh = !st.worth_updating();
@@ -2789,9 +2808,8 @@ pub fn build_patch(
         }
     }
     if afresh {
-        let kept_now =
-            crate::incremental::load_globals(&pdb_path.with_extension("globals"), last_key)
-                .ok_or("the last PDB's globals aren't at hand")?;
+        let kept_now = crate::incremental::load_globals(&ilk.side(kind::GLOBALS), last_key)
+            .ok_or("the last PDB's globals aren't at hand")?;
         let mut all: Vec<Vec<u8>> = Vec::new();
         let mut every: Vec<GsiModule> = Vec::new();
         for (i, (info, _)) in modules.iter().enumerate() {
@@ -2913,8 +2931,7 @@ pub fn build_patch(
     };
     let updated = turbonop_pdb_write::update(&old, input, &kept)?;
     lap("the update made");
-    let kept_globals =
-        crate::incremental::load_globals(&pdb_path.with_extension("globals"), last_key);
+    let kept_globals = crate::incremental::load_globals(&ilk.side(kind::GLOBALS), last_key);
     drop(dbi);
     drop(last);
     drop(old);

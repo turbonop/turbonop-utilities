@@ -4,9 +4,11 @@
 //! resolution or layout. (See the design, "What is left is the front
 //! half".)
 
+use crate::ilk::{Ilk, kind};
 use crate::incremental::{Place, State, SymbolTable};
 use crate::object::{Object, SymbolKind, scn};
 use crate::write::{Relocator, Target};
+use std::sync::Arc;
 use turbonop_coff::relocation::amd64;
 
 /// What a patch writes against: the last link's state and symbol table.
@@ -598,12 +600,13 @@ pub fn relink(
         lap_at = std::time::Instant::now();
     };
     // (The GSI's state read meanwhile: the PDB's step needs it.)
+    let ilk = Arc::new(Ilk::open(&out.with_extension("ilk")));
     let gsi_ahead = {
-        let p = pdb_path.to_path_buf();
-        std::thread::spawn(move || crate::incremental::load_gsi_beside(&p))
+        let (p, side) = (pdb_path.to_path_buf(), ilk.side(kind::GSI));
+        std::thread::spawn(move || crate::incremental::load_gsi_beside(&p, &side))
     };
     let (mut last, offsets) =
-        crate::incremental::load_for_patch(&out.with_extension("ilk")).ok_or("no state")?;
+        crate::incremental::load_for_patch(&ilk.side(kind::STATE)).ok_or("no state")?;
     lap("state read");
     if last.command != config.command {
         return Err("the command line changed".to_owned());
@@ -630,7 +633,7 @@ pub fn relink(
             return Err(format!("{i}: an input the state doesn't have"));
         }
     }
-    let syms = SymbolTable::open(&out.with_extension("syms"), last.link)
+    let syms = SymbolTable::open(&ilk.side(kind::SYMBOLS), last.link)
         .ok_or("no symbol table of the last link")?;
     for (p, st) in &last.libraries {
         if st.is_none() || stamp(&path_of(p), started) != *st {
@@ -661,7 +664,7 @@ pub fn relink(
         let shape_changed = || format!("{p}: its shape changed");
         let refs = referred
             .get_or_insert_with(|| {
-                crate::incremental::load_references(&out.with_extension("refs"), last.link)
+                crate::incremental::load_references(&ilk.side(kind::REFERENCES), last.link)
             })
             .as_mut()
             .ok_or_else(shape_changed)?;
@@ -1185,7 +1188,7 @@ pub fn relink(
     if !directly.is_empty() {
         let refs = match &referred {
             Some(Some(r)) => Some(r.clone()),
-            _ => crate::incremental::load_references(&out.with_extension("refs"), last.link),
+            _ => crate::incremental::load_references(&ilk.side(kind::REFERENCES), last.link),
         }
         .ok_or("what moved is reached directly, by objects unknown")?;
         let mine: Vec<crate::incremental::Id> = changed.iter().map(|r| key_of(&r.path)).collect();
@@ -1374,6 +1377,7 @@ pub fn relink(
         stamp_now,
         config.time_detail,
         gsi_ahead.join().ok().flatten(),
+        &ilk,
     )?;
     lap("PDB made");
     // (What moved, for the state and the symbol table: the patcher done.)
@@ -1397,15 +1401,12 @@ pub fn relink(
     let crate::pdb::PdbOut::Updated(u) = &built.written else {
         return Err("the PDB isn't an update".to_owned());
     };
-    // (The type servers' hashes and indices written meanwhile, under a
-    // name of their own: given the side file's once the PDB they're of is
-    // written.)
-    let tsh = pdb_path.with_extension("tsh");
-    let tsh_new = pdb_path.with_extension("tsh-new");
+    // (The type servers' hashes and indices written meanwhile: the
+    // `.ilk`'s once it's committed, after the PDB they're of is written.)
     let servers_saving = {
         let (servers, p, k) = (
             std::mem::take(&mut built.servers),
-            tsh_new.clone(),
+            ilk.side(kind::SERVERS),
             crate::incremental::PdbKey {
                 guid: u.guid,
                 age: u.age,
@@ -1467,7 +1468,7 @@ pub fn relink(
         let (g, changes, p, k, from) = (
             built.gsi.clone(),
             built.gsi_changes.clone(),
-            pdb_path.with_extension("gsi"),
+            ilk.side(kind::GSI),
             crate::incremental::PdbKey {
                 guid: u.guid,
                 age: u.age,
@@ -1490,26 +1491,20 @@ pub fn relink(
         guid: u.guid,
         age: u.age,
     };
-    let saved = save_hashes(
-        &pdb_path.with_extension("hashes"),
-        key,
-        &built.hashes,
-        built.last,
-    )
-    .and_then(|()| {
-        save_globals(
-            &pdb_path.with_extension("globals"),
-            key,
-            &built.module_globals,
-            built.last.map(|(k, _)| k),
-            built.kept_globals,
-        )
-    });
+    let saved =
+        save_hashes(&ilk.side(kind::HASHES), key, &built.hashes, built.last).and_then(|()| {
+            save_globals(
+                &ilk.side(kind::GLOBALS),
+                key,
+                &built.module_globals,
+                built.last.map(|(k, _)| k),
+                built.kept_globals,
+            )
+        });
     // (The type servers' hashes and indices: of this PDB, now it's
     // written.)
     let saved = saved.and_then(|()| match servers_saving.join() {
-        Ok(Ok(true)) => std::fs::rename(&tsh_new, &tsh),
-        Ok(Ok(false)) => Ok(()),
+        Ok(Ok(_)) => Ok(()),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(std::io::Error::other(
             "the type servers' hashes not written",
@@ -1523,12 +1518,11 @@ pub fn relink(
     // rewritten where they are in its file.
     // (The removed globals gone, and the moved globals' addresses, before
     // the state that relies on them.)
-    crate::incremental::write_gone(&out.with_extension("syms"), syms, &gone)
-        .map_err(|e| e.to_string())?;
-    crate::incremental::write_moved(&out.with_extension("syms"), &moved_entries)
-        .map_err(|e| e.to_string())?;
+    let syms_side = ilk.side(kind::SYMBOLS);
+    crate::incremental::write_gone(&syms_side, syms, &gone).map_err(|e| e.to_string())?;
+    crate::incremental::write_moved(&syms_side, &moved_entries).map_err(|e| e.to_string())?;
     crate::incremental::add_syms(
-        &out.with_extension("syms"),
+        &syms_side,
         &added_names
             .iter()
             .map(|(n, r)| (n.as_slice(), *r))
@@ -1632,19 +1626,18 @@ pub fn relink(
     }
     // (The changed references, before the state that relies on them.)
     if let Some(Some(r)) = &referred {
-        crate::incremental::save_references(&out.with_extension("refs"), r)
+        crate::incremental::save_references(&ilk.side(kind::REFERENCES), r)
             .map_err(|e| e.to_string())?;
     }
     last.image = stamp_of(out);
-    let ilk = out.with_extension("ilk");
+    let state = ilk.side(kind::STATE);
     if whole {
-        crate::incremental::read_stubs(&ilk, &mut last, &offsets).map_err(|e| e.to_string())?;
-        let new = out.with_extension("ilk-new");
-        std::fs::write(&new, crate::incremental::encode(&last))
-            .and_then(|()| std::fs::rename(&new, &ilk))
+        crate::incremental::read_stubs(&state, &mut last, &offsets).map_err(|e| e.to_string())?;
+        state
+            .write(&crate::incremental::encode(&last))
             .map_err(|e| e.to_string())?;
     } else {
-        crate::incremental::update_records(&ilk, &last, &offsets, &records)
+        crate::incremental::update_records(&state, &last, &offsets, &records)
             .map_err(|e| e.to_string())?;
     }
     lap("state written (the GSI's still being)");
@@ -1652,6 +1645,10 @@ pub fn relink(
         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
     }
     lap("the GSI's state written");
+    // (All of it the `.ilk`'s at once: its new directory, then its
+    // superblock.)
+    ilk.commit().map_err(|e| e.to_string())?;
+    lap("the .ilk committed");
     Ok(Patched {
         changed: n_changed,
         warnings: built.warnings,

@@ -16,6 +16,7 @@ pub mod exp;
 pub mod exports;
 pub mod guard;
 pub mod icf;
+pub mod ilk;
 pub mod implib;
 pub mod incremental;
 pub mod inputs;

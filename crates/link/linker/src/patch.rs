@@ -950,6 +950,18 @@ pub fn relink(
                     && section as usize == s
                 {
                     patcher.moved_symbols.insert(sym.name.to_vec(), at + value);
+                    // (A name new to the image: added, as a shifted
+                    // section's is.)
+                    if syms.place(sym.name).is_none() {
+                        let flags = if sym.ty & 0xF0 == 0x20 {
+                            2
+                        } else if sec.characteristics & scn::MEM_EXECUTE != 0 {
+                            1
+                        } else {
+                            0
+                        };
+                        patcher.added_symbols.insert(sym.name.to_vec(), flags);
+                    }
                 }
             }
             moves.push((p, new, i));

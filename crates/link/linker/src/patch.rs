@@ -1110,7 +1110,7 @@ pub fn relink(
             if sec.characteristics & scn::MEM_EXECUTE != 0
                 && let Some(p) = last.places.get(&ids[s])
             {
-                owned.push((p.rva, p.size.max(sec.size)));
+                owned.push((p.rva, p.size));
             }
         }
     }

@@ -476,7 +476,7 @@ pub fn link(mut config: Config) -> Outcome {
                 if sec.characteristics & crate::object::scn::MEM_EXECUTE != 0
                     && let Some(p) = places[s]
                 {
-                    owned.push((p.rva, p.size.max(sec.size)));
+                    owned.push((p.rva, p.size));
                 }
                 if sec.name.starts_with(b".pdata") && places[s].is_some() {
                     let mut buf = vec![0u8; sec.data.len()];

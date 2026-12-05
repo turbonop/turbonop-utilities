@@ -780,8 +780,10 @@ pub fn link(mut config: Config) -> Outcome {
     // The incremental layout's state, for the next link: last, so that it
     // never describes an image not written.
     let mut syms_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
-    if let Some((state, (places, base, tls, stubs))) = ilk {
+    if let Some((mut state, (places, base, tls, stubs))) = ilk {
         let ilk_path = path.with_extension("ilk");
+        // (The image's stamp, as written: a patch patches only that image.)
+        crate::incremental::set_image_stamp(&mut state, crate::incremental::stamp_of(&path));
         if let Err(e) = std::fs::write(&ilk_path, state) {
             crate::tell(&format!("turbonop-link: {}: {e}", ilk_path.display()));
         }

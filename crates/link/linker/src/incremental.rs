@@ -19,7 +19,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK007";
+const MAGIC: &[u8; 8] = b"TNILK008";
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +130,21 @@ pub struct State {
     /// The link's identity: the side files it wrote beside the state (the
     /// symbol table) carry it too.
     pub link: Id,
+    /// The command line's hash (see `Config::command`).
+    pub command: Id,
+    /// The objects on the command line (not libraries' members), and the
+    /// libraries: each one's path and its file's stamp, if it could be
+    /// trusted.
+    pub inputs: Vec<(String, Option<Stamp>)>,
+    pub libraries: Vec<(String, Option<Stamp>)>,
+    /// Each object's sections the link kept (a COMDAT that lost to another
+    /// copy wasn't), by its key, sorted: a byte each.
+    pub kept: Vec<(Id, Vec<u8>)>,
+    /// The precompiled headers' objects: each one's signature and path.
+    pub pch: Vec<(u32, String)>,
+    /// The image's file's stamp, once written (last in the file: see
+    /// [`set_image_stamp`]).
+    pub image: Option<Stamp>,
 }
 
 /// An object's shape: what of it reaches past its own bytes — what it
@@ -221,17 +236,23 @@ fn object_key(file: &crate::resolve::File) -> Id {
 
 /// The objects' contents' hashes and their files' stamps (see
 /// [`object_contents`]).
-pub type Contents = (Vec<(Id, Id)>, Vec<ObjectStamp>, Vec<(Id, Id)>);
+pub type Contents = (
+    Vec<(Id, Id)>,
+    Vec<ObjectStamp>,
+    Vec<(Id, Id)>,
+    Vec<(Id, Vec<u8>)>,
+);
 
 /// An object's name's hash, its file's stamp, its sections' hash (see
 /// [`State::stamps`]).
 pub type ObjectStamp = (Id, Stamp, Id, Id);
 
 impl State {
-    fn with_contents(mut self, (objects, stamps, shapes): Contents) -> State {
+    fn with_contents(mut self, (objects, stamps, shapes, kept): Contents) -> State {
         self.objects = objects;
         self.stamps = stamps;
         self.shapes = shapes;
+        self.kept = kept;
         self
     }
 }
@@ -246,6 +267,14 @@ pub type Stamp = [u64; 4];
 /// `started` (the link's start) by more than the coarsest file times'
 /// grain, so that it can't have changed since the link read it.
 pub fn stamp(path: &Path, started: std::time::SystemTime) -> Option<Stamp> {
+    let s = stamp_of(path)?;
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(s[1]);
+    (written + std::time::Duration::from_secs(2) <= started).then_some(s)
+}
+
+/// The stamp of the file at `path` (see [`Stamp`]), however recent (an
+/// output's, just written).
+pub fn stamp_of(path: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(path).ok()?;
     if !m.is_file() {
         return None;
@@ -254,9 +283,6 @@ pub fn stamp(path: &Path, started: std::time::SystemTime) -> Option<Stamp> {
         u64::try_from(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos()).ok()
     };
     let written = m.modified().ok()?;
-    if written + std::time::Duration::from_secs(2) > started {
-        return None;
-    }
     #[cfg(windows)]
     let (a, b) = {
         use std::os::windows::fs::MetadataExt;
@@ -467,8 +493,61 @@ pub fn state(
         stamps: Vec::new(),
         shapes: Vec::new(),
         link: 0,
+        command: r.config.command,
+        inputs: inputs_of(r, started),
+        libraries: r
+            .library_paths
+            .iter()
+            .map(|p| (p.to_string_lossy().into_owned(), stamp(p, started)))
+            .collect(),
+        kept: Vec::new(),
+        pch: pch_of(r),
+        image: None,
     }
     .with_contents(contents.unwrap_or_else(|| object_contents(r, None, started)))
+}
+
+/// The objects on the command line (not libraries' members, nor import
+/// libraries' pieces), each once: its path and its file's stamp.
+fn inputs_of(r: &Resolved, started: std::time::SystemTime) -> Vec<(String, Option<Stamp>)> {
+    let mut seen = turbonop_hash::Set::default();
+    r.files
+        .iter()
+        .filter(|f| {
+            f.library.is_none()
+                && f.idata.is_none()
+                && matches!(f.kind, FileKind::Object { .. })
+                && seen.insert(f.name.clone())
+        })
+        .map(|f| (f.name.clone(), stamp(Path::new(&f.name), started)))
+        .collect()
+}
+
+/// The precompiled headers' objects on the command line: each one's
+/// signature (its `.debug$P`'s `LF_ENDPRECOMP`'s) and path.
+fn pch_of(r: &Resolved) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    for f in r.files.iter().filter(|f| f.library.is_none()) {
+        let FileKind::Object { object, .. } = &f.kind else {
+            continue;
+        };
+        for sec in object.sections.iter().filter(|s| s.name == b".debug$P") {
+            // (A signature, then records: each its length, then its kind.)
+            let d = sec.data;
+            let mut at = 4usize;
+            while at + 4 <= d.len() {
+                let len = usize::from(u16::from_le_bytes([d[at], d[at + 1]]));
+                let kind = u16::from_le_bytes([d[at + 2], d[at + 3]]);
+                if kind == 0x0014 && at + 8 <= d.len() {
+                    let sig = u32::from_le_bytes([d[at + 4], d[at + 5], d[at + 6], d[at + 7]]);
+                    out.push((sig, f.name.clone()));
+                    break;
+                }
+                at += 2 + len;
+            }
+        }
+    }
+    out
 }
 
 /// Each object's types' hash (its `.debug$T`'s contents: see
@@ -556,6 +635,7 @@ pub fn object_contents(
             (name, contents),
             now.map(|s| (name, s, sections, form)),
             (name, form),
+            (name, kept),
         ))
     });
     if r.config.time_detail {
@@ -570,16 +650,19 @@ pub fn object_contents(
     let mut contents: Vec<(Id, Id)> = Vec::new();
     let mut stamps: Vec<ObjectStamp> = Vec::new();
     let mut shapes: Vec<(Id, Id)> = Vec::new();
-    for (c, s, f) in both.into_iter().flatten() {
+    let mut kept_bits: Vec<(Id, Vec<u8>)> = Vec::new();
+    for (c, s, f, k) in both.into_iter().flatten() {
         contents.push(c);
         stamps.extend(s);
         shapes.push(f);
+        kept_bits.push(k);
     }
     contents.sort_unstable();
     stamps.sort_unstable_by_key(|x| x.0);
     stamps.dedup_by_key(|x| x.0);
     shapes.sort_unstable();
-    (contents, stamps, shapes)
+    kept_bits.sort_unstable_by_key(|k| k.0);
+    (contents, stamps, shapes, kept_bits)
 }
 
 /// How this link's objects' types compare with the last link's: the same,
@@ -913,7 +996,8 @@ pub fn prepare(
     let same_sections = sections(&mut l.sections.iter().map(|s| &s.name[..]))
         == sections(&mut last.sections.iter().map(|s| &s.name[..]));
     if pinned && same_sections {
-        let (now, _, _) = contents.get_or_insert_with(|| object_contents(r, Some(&last), started));
+        let (now, _, _, _) =
+            contents.get_or_insert_with(|| object_contents(r, Some(&last), started));
         note("contents");
         for (f, file) in r.files.iter().enumerate() {
             // (Not an import library's own pieces: the linker writes their
@@ -972,7 +1056,7 @@ pub fn prepare(
         if p.overflowed + p.added + p.removed > 0 {
             no_patch.push("contributions moved".to_owned());
         }
-        if let Some((now, _, shapes)) = &contents {
+        if let Some((now, _, shapes, _)) = &contents {
             if now.len() != last.objects.len() {
                 no_patch.push("objects added or removed".to_owned());
             }
@@ -1026,7 +1110,7 @@ turbonop-link: incremental patch: {}",
     // (The changed objects, for a patch.)
     let patch = (no_patch.is_empty())
         .then(|| {
-            let (now, _, _) = contents.as_ref()?;
+            let (now, _, _, _) = contents.as_ref()?;
             let changed: Vec<usize> = r
                 .files
                 .iter()
@@ -1557,7 +1641,46 @@ pub fn encode(s: &State) -> Vec<u8> {
         out.extend_from_slice(&name.to_le_bytes());
         out.extend_from_slice(&form.to_le_bytes());
     }
+    out.extend_from_slice(&s.command.to_le_bytes());
+    let stamped = |out: &mut Vec<u8>, st: Option<Stamp>| {
+        out.push(u8::from(st.is_some()));
+        for v in st.unwrap_or_default() {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    };
+    for list in [&s.inputs, &s.libraries] {
+        u32s(&mut out, &[crate::n32(list.len())]);
+        for (path, st) in list {
+            bytes(&mut out, path.as_bytes());
+            stamped(&mut out, *st);
+        }
+    }
+    u32s(&mut out, &[crate::n32(s.kept.len())]);
+    for (key, bits) in &s.kept {
+        out.extend_from_slice(&key.to_le_bytes());
+        bytes(&mut out, bits);
+    }
+    u32s(&mut out, &[crate::n32(s.pch.len())]);
+    for (sig, path) in &s.pch {
+        u32s(&mut out, &[*sig]);
+        bytes(&mut out, path.as_bytes());
+    }
+    // (The image's stamp last, a fixed size: set once the image is written.)
+    stamped(&mut out, s.image);
     out
+}
+
+/// Sets the image's stamp in an encoded state (`state`: see [`encode`]).
+pub fn set_image_stamp(state: &mut [u8], image: Option<Stamp>) {
+    let n = state.len();
+    if n < 33 {
+        return;
+    }
+    let tail = &mut state[n - 33..];
+    tail[0] = u8::from(image.is_some());
+    for (i, v) in image.unwrap_or_default().iter().enumerate() {
+        tail[1 + 8 * i..9 + 8 * i].copy_from_slice(&v.to_le_bytes());
+    }
 }
 
 /// The symbol table side file's first bytes (and its format's version).
@@ -1921,6 +2044,29 @@ pub fn load(path: &Path) -> Option<State> {
     for _ in 0..r.u32()? {
         s.shapes.push((r.u128()?, r.u128()?));
     }
+    s.command = r.u128()?;
+    let stamped = |r: &mut Reader<'_>| -> Option<Option<Stamp>> {
+        let (&flag, rest) = r.data.split_first()?;
+        r.data = rest;
+        let st = [r.u64()?, r.u64()?, r.u64()?, r.u64()?];
+        Some((flag != 0).then_some(st))
+    };
+    for list in [&mut s.inputs, &mut s.libraries] {
+        for _ in 0..r.u32()? {
+            let path = String::from_utf8(r.bytes()?.to_vec()).ok()?;
+            list.push((path, stamped(&mut r)?));
+        }
+    }
+    for _ in 0..r.u32()? {
+        let key = r.u128()?;
+        s.kept.push((key, r.bytes()?.to_vec()));
+    }
+    for _ in 0..r.u32()? {
+        let sig = r.u32()?;
+        s.pch
+            .push((sig, String::from_utf8(r.bytes()?.to_vec()).ok()?));
+    }
+    s.image = stamped(&mut r)?;
     // (Written sorted: kept so, but checked.)
     if !s.stamps.is_sorted_by_key(|x| x.0) {
         return None;
@@ -2144,6 +2290,15 @@ mod tests {
         s.objects = vec![(1, 2), (3, 4)];
         s.stamps = vec![(1, [5, 6, 7, 8], 9, 15), (3, [10, 11, 12, 13], 14, 16)];
         s.shapes = vec![(1, 15), (3, 16)];
+        s.command = 99;
+        s.inputs = vec![
+            ("a.obj".to_owned(), Some([1, 2, 3, 4])),
+            ("b.obj".to_owned(), None),
+        ];
+        s.libraries = vec![("x.lib".to_owned(), Some([5, 6, 7, 8]))];
+        s.kept = vec![(1, vec![1, 0, 1])];
+        s.pch = vec![(0x1234, "pch.obj".to_owned())];
+        s.image = Some([9, 10, 11, 12]);
         let dir = std::env::temp_dir().join(format!("turbonop-ilk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("p.ilk");

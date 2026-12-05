@@ -2947,8 +2947,12 @@ impl GsiModules {
         b.module_at(b.find_module(key)?).map(|x| x.1)
     }
 
+    /// Whether `key` has records (searched, not read).
     pub fn contains_key(&self, key: &[u8]) -> bool {
-        self.get(key).is_some()
+        match self.changed.get(key) {
+            Some(m) => m.is_some(),
+            None => self.base.as_ref().and_then(|b| b.find_module(key)).is_some(),
+        }
     }
 
     /// Sets `key`'s records; the ones it had, if it had any.

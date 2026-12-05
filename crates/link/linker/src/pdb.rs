@@ -843,6 +843,9 @@ pub struct BuiltPdb {
     /// Where the globals and publics are in the PDB (the incremental
     /// layout's, for the next link's update).
     pub gsi: Option<crate::incremental::GsiState>,
+    /// A patch's: the modules and the records kept once whose GSI state it
+    /// changed (written as changes to the last).
+    pub gsi_changes: Option<(Vec<Vec<u8>>, Vec<crate::incremental::Id>)>,
 }
 
 /// A PDB's bytes: a whole file, or an in-place update of the last one.
@@ -1824,6 +1827,7 @@ pub fn build(
         last,
         kept_globals,
         gsi: gsi_state,
+        gsi_changes: None,
     })
 }
 
@@ -2402,7 +2406,27 @@ pub fn build_patch(
             });
         }
     }
+    // (What of the GSI's state changes: the changed modules, and the records
+    // kept once they had or have.)
+    let touched: Vec<Vec<u8>> = gsi_modules
+        .iter()
+        .filter(|g| g.2.is_some())
+        .map(|g| g.0.clone())
+        .collect();
+    let mut shared: Vec<crate::incremental::Id> = touched
+        .iter()
+        .filter_map(|k| st.modules.get(k))
+        .flat_map(|m| m.shared.iter().copied())
+        .collect();
     let (gsi_update, gsi_state) = update_gsi(st, None, &globals, &gsi_modules, &old)?;
+    shared.extend(
+        touched
+            .iter()
+            .filter_map(|k| gsi_state.modules.get(k))
+            .flat_map(|m| m.shared.iter().copied()),
+    );
+    shared.sort_unstable();
+    shared.dedup();
     drop(lookups);
     lap("the GSI updated");
     let input = Input {
@@ -2436,6 +2460,7 @@ pub fn build_patch(
         last: Some((last_key, last_known)),
         kept_globals,
         gsi: Some(gsi_state),
+        gsi_changes: Some((touched, shared)),
     })
 }
 

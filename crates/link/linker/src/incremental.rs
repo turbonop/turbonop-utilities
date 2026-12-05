@@ -19,7 +19,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK008";
+const MAGIC: &[u8; 8] = b"TNILK009";
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +46,11 @@ pub struct SectionState {
 pub struct Places(Vec<(Id, Place)>);
 
 impl Places {
+    /// Where `id` is among the places, if it has one.
+    pub fn index_of(&self, id: Id) -> Option<usize> {
+        self.0.binary_search_by_key(&id, |p| p.0).ok()
+    }
+
     /// Each of `ids`' place (by index), if it has one: the identities
     /// sorted, then walked beside the places once (not a search each: on
     /// clang's 700,000, the searches' cache misses were most of a relink's
@@ -117,7 +122,7 @@ pub struct State {
     pub places: Places,
     /// Each stub's number, by its global's name; and how many stubs there
     /// is room for.
-    pub stubs: Map<Vec<u8>, u32>,
+    pub stubs: Stubs,
     pub stub_room: u32,
     /// Each object's types (its `.debug$T`'s contents), by the object's
     /// name: a hash, sorted by name's (what an in-place PDB could keep).
@@ -312,6 +317,73 @@ pub fn stamp_of(path: &Path) -> Option<Stamp> {
     Some([m.len(), nanos(written)?, a, b])
 }
 
+/// The stubs' numbers, by their globals' names: as the state file has
+/// them (each name, then its number), decoded only when asked (a patch
+/// relink never asks: it writes them back as they were).
+#[derive(Clone, Debug, Default)]
+pub struct Stubs {
+    count: u32,
+    raw: Vec<u8>,
+    map: std::sync::OnceLock<Map<Vec<u8>, u32>>,
+}
+
+// (Two are the same by their encoding: one may be decoded, the other not.)
+impl PartialEq for Stubs {
+    fn eq(&self, other: &Stubs) -> bool {
+        self.count == other.count && self.raw == other.raw
+    }
+}
+
+impl Eq for Stubs {}
+
+impl Stubs {
+    /// The stubs of `map`, encoded (in names' order: the same state, the
+    /// same bytes).
+    pub fn from_map(map: Map<Vec<u8>, u32>) -> Stubs {
+        let mut list: Vec<(&Vec<u8>, &u32)> = map.iter().collect();
+        list.sort_unstable();
+        let mut raw = Vec::new();
+        for (name, n) in &list {
+            raw.extend_from_slice(&crate::n32(name.len()).to_le_bytes());
+            raw.extend_from_slice(name);
+            raw.extend_from_slice(&n.to_le_bytes());
+        }
+        let count = crate::n32(list.len());
+        let lock = std::sync::OnceLock::new();
+        let _ = lock.set(map);
+        Stubs {
+            count,
+            raw,
+            map: lock,
+        }
+    }
+
+    /// The stubs, decoded (once).
+    pub fn map(&self) -> &Map<Vec<u8>, u32> {
+        self.map.get_or_init(|| {
+            let mut m = turbonop_hash::map_with_capacity(self.count as usize);
+            let mut r = Reader { data: &self.raw };
+            for _ in 0..self.count {
+                let (Some(name), Some(n)) = (r.bytes(), r.u32()) else {
+                    break;
+                };
+                m.insert(name.to_vec(), n);
+            }
+            m
+        })
+    }
+
+    /// How many stubs.
+    pub fn len(&self) -> usize {
+        self.count as usize
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+}
+
 /// A contribution's identity (see the module's description): a stable
 /// 128-bit hash of what names it; 0 for none.
 pub type Id = u128;
@@ -470,11 +542,12 @@ pub fn state(
         ));
     }
     let places = Places::new(places);
-    let stubs = l
-        .stubs
-        .iter()
-        .map(|(&g, &n)| (r.globals[g as usize].name.to_vec(), n))
-        .collect();
+    let stubs = Stubs::from_map(
+        l.stubs
+            .iter()
+            .map(|(&g, &n)| (r.globals[g as usize].name.to_vec(), n))
+            .collect(),
+    );
     let stub_room = l
         .chunks
         .iter()
@@ -863,7 +936,7 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
     let new_stubs = l
         .stubs
         .keys()
-        .filter(|&&g| !last.stubs.contains_key(r.globals[g as usize].name))
+        .filter(|&&g| !last.stubs.map().contains_key(r.globals[g as usize].name))
         .count();
     if crate::n32(last.stubs.len() + new_stubs) > last.stub_room {
         fall_back(
@@ -902,11 +975,11 @@ fn pins(
             }
         }
     }
-    let mut next = last.stubs.values().max().map_or(0, |&n| n + 1);
+    let mut next = last.stubs.map().values().max().map_or(0, |&n| n + 1);
     let mut globals: Vec<u32> = l.stubs.keys().copied().collect();
     globals.sort_unstable();
     for g in globals {
-        let n = match last.stubs.get(r.globals[g as usize].name) {
+        let n = match last.stubs.map().get(r.globals[g as usize].name) {
             Some(&n) => n,
             None => {
                 next += 1;
@@ -1634,13 +1707,12 @@ pub fn encode(s: &State) -> Vec<u8> {
         out.extend_from_slice(&id.to_le_bytes());
         u32s(&mut out, &[p.rva, p.size, p.room]);
     }
-    let mut stubs: Vec<(&Vec<u8>, &u32)> = s.stubs.iter().collect();
-    stubs.sort_unstable();
-    u32s(&mut out, &[crate::n32(stubs.len()), s.stub_room]);
-    for (name, n) in stubs {
-        bytes(&mut out, name);
-        u32s(&mut out, &[*n]);
-    }
+    // (The stubs as encoded: their count, room, bytes' length, bytes.)
+    u32s(
+        &mut out,
+        &[s.stubs.count, s.stub_room, crate::n32(s.stubs.raw.len())],
+    );
+    out.extend_from_slice(&s.stubs.raw);
     for list in [&s.types, &s.objects] {
         u32s(&mut out, &[crate::n32(list.len())]);
         for (name, hash) in list {
@@ -1833,7 +1905,7 @@ impl SymbolTable {
 }
 
 /// The GSI side file's first bytes (and its format's version).
-const GSI_MAGIC: &[u8; 8] = b"TNGSI001";
+const GSI_MAGIC: &[u8; 8] = b"TNGSI002";
 
 /// Where the last PDB's global and public records are in its symbol
 /// record stream, so that a relink updates its tables rather than making
@@ -1919,53 +1991,172 @@ pub fn load_gsi_beside(pdb: &Path) -> Option<(PdbKey, GsiState)> {
 
 /// Writes the GSI state of the PDB `key` to `path`.
 pub fn save_gsi(path: &Path, key: PdbKey, g: &GsiState) -> std::io::Result<()> {
-    let size = 64
+    let size = 128
         + g.modules
             .iter()
             .map(|(k, m)| 16 + k.len() + 8 * m.own.len() + 16 * m.shared.len())
             .sum::<usize>()
         + 28 * g.shared.len();
     let mut out = Vec::with_capacity(size);
-    out.extend_from_slice(&side_header(GSI_MAGIC, key));
-    let u32s = |out: &mut Vec<u8>, v: &[u32]| {
-        for x in v {
-            out.extend_from_slice(&x.to_le_bytes());
-        }
-    };
-    u32s(&mut out, &[g.records_len]);
-    out.extend_from_slice(&g.live.to_le_bytes());
-    out.extend_from_slice(&g.publics.to_le_bytes());
-    u32s(&mut out, &[g.publics_bytes, crate::n32(g.modules.len())]);
+    out.extend_from_slice(&gsi_header(key, g, 0));
     let mut modules: Vec<(&Vec<u8>, &ModuleGsi)> = g.modules.iter().collect();
     modules.sort_unstable_by_key(|m| m.0);
+    out.extend_from_slice(&crate::n32(modules.len()).to_le_bytes());
     for (key, m) in modules {
-        u32s(&mut out, &[crate::n32(key.len())]);
-        out.extend_from_slice(key);
-        u32s(&mut out, &[u32::from(m.index), crate::n32(m.own.len())]);
-        for &(o, n) in &m.own {
-            u32s(&mut out, &[o, n]);
-        }
-        u32s(&mut out, &[crate::n32(m.shared.len())]);
-        for h in &m.shared {
-            out.extend_from_slice(&h.to_le_bytes());
-        }
+        put_module(&mut out, key, m);
     }
-    u32s(&mut out, &[crate::n32(g.shared.len())]);
+    out.extend_from_slice(&crate::n32(g.shared.len()).to_le_bytes());
     // (In the map's order: read back into a map, it needs none.)
     for (h, r) in &g.shared {
-        out.extend_from_slice(&h.to_le_bytes());
-        u32s(&mut out, &[r.offset, r.len, r.count]);
+        put_shared(&mut out, *h, r);
     }
+    let base_end = out.len() as u64;
+    out[..GSI_HEAD].copy_from_slice(&gsi_header(key, g, base_end));
     std::fs::write(path, out)
+}
+
+/// The GSI file's header: the side header, the state's counts, and where
+/// its base ends (its log of changes after).
+const GSI_HEAD: usize = 28 + 4 + 8 + 16 + 4 + 8;
+
+fn gsi_header(key: PdbKey, g: &GsiState, base_end: u64) -> [u8; GSI_HEAD] {
+    let mut h = [0u8; GSI_HEAD];
+    h[..28].copy_from_slice(&side_header(GSI_MAGIC, key));
+    h[28..32].copy_from_slice(&g.records_len.to_le_bytes());
+    h[32..40].copy_from_slice(&g.live.to_le_bytes());
+    h[40..56].copy_from_slice(&g.publics.to_le_bytes());
+    h[56..60].copy_from_slice(&g.publics_bytes.to_le_bytes());
+    h[60..68].copy_from_slice(&base_end.to_le_bytes());
+    h
+}
+
+fn put_module(out: &mut Vec<u8>, key: &[u8], m: &ModuleGsi) {
+    out.extend_from_slice(&crate::n32(key.len()).to_le_bytes());
+    out.extend_from_slice(key);
+    out.extend_from_slice(&u32::from(m.index).to_le_bytes());
+    out.extend_from_slice(&crate::n32(m.own.len()).to_le_bytes());
+    for &(o, n) in &m.own {
+        out.extend_from_slice(&o.to_le_bytes());
+        out.extend_from_slice(&n.to_le_bytes());
+    }
+    out.extend_from_slice(&crate::n32(m.shared.len()).to_le_bytes());
+    for h in &m.shared {
+        out.extend_from_slice(&h.to_le_bytes());
+    }
+}
+
+fn put_shared(out: &mut Vec<u8>, h: Id, r: &SharedRecord) {
+    out.extend_from_slice(&h.to_le_bytes());
+    for v in [r.offset, r.len, r.count] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn read_module(r: &mut Reader<'_>) -> Option<(Vec<u8>, ModuleGsi)> {
+    let key = r.bytes()?.to_vec();
+    let index = u16::try_from(r.u32()?).ok()?;
+    let mut m = ModuleGsi {
+        index,
+        ..ModuleGsi::default()
+    };
+    for _ in 0..r.u32()? {
+        m.own.push((r.u32()?, r.u32()?));
+    }
+    for _ in 0..r.u32()? {
+        m.shared.push(r.u128()?);
+    }
+    Some((key, m))
+}
+
+fn read_shared(r: &mut Reader<'_>) -> Option<(Id, SharedRecord)> {
+    let h = r.u128()?;
+    Some((
+        h,
+        SharedRecord {
+            offset: r.u32()?,
+            len: r.u32()?,
+            count: r.u32()?,
+        },
+    ))
+}
+
+/// Writes the GSI state of the PDB `key` to `path` as changes to the file
+/// there, if it is of the PDB `last` (else whole): the modules `modules`
+/// and the records kept once `shared` (each as `g` has it now, or gone),
+/// appended to its log. Past a log as long as its base, written whole.
+/// The header cleared first and written last.
+pub fn save_gsi_changes(
+    path: &Path,
+    last: PdbKey,
+    key: PdbKey,
+    g: &GsiState,
+    modules: &[Vec<u8>],
+    shared: &[Id],
+) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let whole = || save_gsi(path, key, g);
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    else {
+        return whole();
+    };
+    let mut head = [0u8; GSI_HEAD];
+    if f.read_exact(&mut head).is_err() || head[..28] != side_header(GSI_MAGIC, last) {
+        return whole();
+    }
+    let base_end = u64::from_le_bytes(head[60..68].try_into().expect("8"));
+    let len = f.metadata()?.len();
+    if base_end < GSI_HEAD as u64 || len > 2 * base_end {
+        drop(f);
+        return whole();
+    }
+    let mut out = Vec::new();
+    for k in modules {
+        out.push(1);
+        match g.modules.get(k) {
+            Some(m) => {
+                out.push(1);
+                put_module(&mut out, k, m);
+            }
+            None => {
+                out.push(0);
+                out.extend_from_slice(&crate::n32(k.len()).to_le_bytes());
+                out.extend_from_slice(k);
+            }
+        }
+    }
+    for h in shared {
+        out.push(2);
+        match g.shared.get(h) {
+            Some(r) => {
+                out.push(1);
+                put_shared(&mut out, *h, r);
+            }
+            None => {
+                out.push(0);
+                out.extend_from_slice(&h.to_le_bytes());
+            }
+        }
+    }
+    f.seek(SeekFrom::Start(0))?;
+    f.write_all(&[0u8; GSI_HEAD])?;
+    f.flush()?;
+    f.seek(SeekFrom::End(0))?;
+    f.write_all(&out)?;
+    f.flush()?;
+    f.seek(SeekFrom::Start(0))?;
+    f.write_all(&gsi_header(key, g, base_end))?;
+    f.flush()
 }
 
 /// The GSI state at `path` of the PDB `key`; `None` if it is another
 /// PDB's (or none, or damaged).
 pub fn load_gsi(path: &Path, key: PdbKey) -> Option<GsiState> {
     let data = std::fs::read(path).ok()?;
-    let mut r = Reader {
-        data: side_contents(&data, GSI_MAGIC, key)?,
-    };
+    let side = side_contents(&data, GSI_MAGIC, key)?;
+    let mut r = Reader { data: side };
     let mut g = GsiState {
         records_len: r.u32()?,
         live: r.u64()?,
@@ -1973,33 +2164,41 @@ pub fn load_gsi(path: &Path, key: PdbKey) -> Option<GsiState> {
         publics_bytes: r.u32()?,
         ..GsiState::default()
     };
+    let _base_end = r.u64()?;
     for _ in 0..r.u32()? {
-        let key = r.bytes()?.to_vec();
-        let index = u16::try_from(r.u32()?).ok()?;
-        let mut m = ModuleGsi {
-            index,
-            ..ModuleGsi::default()
-        };
-        for _ in 0..r.u32()? {
-            m.own.push((r.u32()?, r.u32()?));
-        }
-        for _ in 0..r.u32()? {
-            m.shared.push(r.u128()?);
-        }
-        g.modules.insert(key, m);
+        let (k, m) = read_module(&mut r)?;
+        g.modules.insert(k, m);
     }
     for _ in 0..r.u32()? {
-        let h = r.u128()?;
-        g.shared.insert(
-            h,
-            SharedRecord {
-                offset: r.u32()?,
-                len: r.u32()?,
-                count: r.u32()?,
-            },
-        );
+        let (h, x) = read_shared(&mut r)?;
+        g.shared.insert(h, x);
     }
-    r.data.is_empty().then_some(g)
+    // (The log: each change, in order.)
+    while let Some((&tag, rest)) = r.data.split_first() {
+        r.data = rest;
+        let (&present, rest) = r.data.split_first()?;
+        r.data = rest;
+        match (tag, present) {
+            (1, 1) => {
+                let (k, m) = read_module(&mut r)?;
+                g.modules.insert(k, m);
+            }
+            (1, _) => {
+                let k = r.bytes()?.to_vec();
+                g.modules.remove(&k);
+            }
+            (2, 1) => {
+                let (h, x) = read_shared(&mut r)?;
+                g.shared.insert(h, x);
+            }
+            (2, _) => {
+                let h = r.u128()?;
+                g.shared.remove(&h);
+            }
+            _ => return None,
+        }
+    }
+    Some(g)
 }
 
 /// Writes `s` to `path`.
@@ -2010,10 +2209,29 @@ pub fn save(path: &Path, s: &State) -> std::io::Result<()> {
 /// Reads the state at `path`; `None` if there is none, or it isn't one
 /// (another linker's `.ilk`, an older format, a damaged file).
 pub fn load(path: &Path) -> Option<State> {
+    load_with_offsets(path).map(|x| x.0)
+}
+
+/// Where a state file's fixed-size records are (see
+/// [`update_records`]): each list's first's offset in the file, and each
+/// input's stamp's.
+#[derive(Clone, Debug, Default)]
+pub struct Offsets {
+    places: usize,
+    types: usize,
+    objects: usize,
+    stamps: usize,
+    inputs: Vec<usize>,
+}
+
+/// [`load`], and where its fixed-size records are.
+pub fn load_with_offsets(path: &Path) -> Option<(State, Offsets)> {
     let data = std::fs::read(path).ok()?;
+    let mut o = Offsets::default();
     let mut r = Reader {
         data: data.strip_prefix(MAGIC)?,
     };
+    let at = |r: &Reader<'_>| data.len() - r.data.len();
     let mut s = State {
         link: r.u128()?,
         ..State::default()
@@ -2030,6 +2248,7 @@ pub fn load(path: &Path) -> Option<State> {
         });
     }
     let n = r.u32()?;
+    o.places = at(&r);
     let mut places = Vec::with_capacity(n as usize);
     for _ in 0..n {
         let id = r.u128()?;
@@ -2047,17 +2266,25 @@ pub fn load(path: &Path) -> Option<State> {
     s.places = Places(places);
     let (n, room) = (r.u32()?, r.u32()?);
     s.stub_room = room;
+    let raw = r.bytes()?.to_vec();
+    s.stubs = Stubs {
+        count: n,
+        raw,
+        map: std::sync::OnceLock::new(),
+    };
+    let n = r.u32()?;
+    o.types = at(&r);
     for _ in 0..n {
-        let name = r.bytes()?.to_vec();
-        s.stubs.insert(name, r.u32()?);
-    }
-    for _ in 0..r.u32()? {
         s.types.push((r.u128()?, r.u128()?));
     }
-    for _ in 0..r.u32()? {
+    let n = r.u32()?;
+    o.objects = at(&r);
+    for _ in 0..n {
         s.objects.push((r.u128()?, r.u128()?));
     }
-    for _ in 0..r.u32()? {
+    let n = r.u32()?;
+    o.stamps = at(&r);
+    for _ in 0..n {
         let name = r.u128()?;
         let stamp = [r.u64()?, r.u64()?, r.u64()?, r.u64()?];
         s.stamps.push((name, stamp, r.u128()?, r.u128()?));
@@ -2072,9 +2299,12 @@ pub fn load(path: &Path) -> Option<State> {
         let st = [r.u64()?, r.u64()?, r.u64()?, r.u64()?];
         Some((flag != 0).then_some(st))
     };
-    for list in [&mut s.inputs, &mut s.libraries] {
+    for (k, list) in [&mut s.inputs, &mut s.libraries].into_iter().enumerate() {
         for _ in 0..r.u32()? {
             let path = String::from_utf8(r.bytes()?.to_vec()).ok()?;
+            if k == 0 {
+                o.inputs.push(at(&r));
+            }
             list.push((path, stamped(&mut r)?));
         }
     }
@@ -2092,7 +2322,92 @@ pub fn load(path: &Path) -> Option<State> {
     if !s.stamps.is_sorted_by_key(|x| x.0) {
         return None;
     }
-    r.data.is_empty().then_some(s)
+    let s = r.data.is_empty().then_some(s)?;
+    Some((s, o))
+}
+
+/// The records of a state a patch changed, by their indices (see
+/// [`update_records`]).
+#[derive(Clone, Debug, Default)]
+pub struct ChangedRecords {
+    pub places: Vec<usize>,
+    pub types: Vec<usize>,
+    pub objects: Vec<usize>,
+    pub stamps: Vec<usize>,
+    pub inputs: Vec<usize>,
+}
+
+/// Writes into the state file at `path` (whose records are at `o`: see
+/// [`load_with_offsets`]) `s`'s records at the indices given: places,
+/// types, objects, stamps, inputs' stamps; and its image's stamp. The
+/// magic cleared first and written last: a write cut short leaves no
+/// state.
+pub fn update_records(
+    path: &Path,
+    s: &State,
+    o: &Offsets,
+    changed: &ChangedRecords,
+) -> std::io::Result<()> {
+    let ChangedRecords {
+        places,
+        types,
+        objects,
+        stamps,
+        inputs,
+    } = changed;
+    use std::io::{Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+    let put = |f: &mut std::fs::File, at: usize, b: &[u8]| -> std::io::Result<()> {
+        f.seek(SeekFrom::Start(at as u64))?;
+        f.write_all(b)
+    };
+    put(&mut f, 0, &[0u8; 8])?;
+    for &i in places {
+        let (id, p) = s.places.0[i];
+        let mut b = id.to_le_bytes().to_vec();
+        for v in [p.rva, p.size, p.room] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        put(&mut f, o.places + 28 * i, &b)?;
+    }
+    for (list, base, idx) in [
+        (&s.types, o.types, types.as_slice()),
+        (&s.objects, o.objects, objects.as_slice()),
+    ] {
+        for &i in idx {
+            let (k, v) = list[i];
+            put(
+                &mut f,
+                base + 32 * i,
+                &[k.to_le_bytes(), v.to_le_bytes()].concat(),
+            )?;
+        }
+    }
+    for &i in stamps {
+        let (k, st, h, form) = s.stamps[i];
+        let mut b = k.to_le_bytes().to_vec();
+        for v in st {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&h.to_le_bytes());
+        b.extend_from_slice(&form.to_le_bytes());
+        put(&mut f, o.stamps + 80 * i, &b)?;
+    }
+    let stamped = |st: Option<Stamp>| {
+        let mut b = vec![u8::from(st.is_some())];
+        for v in st.unwrap_or_default() {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b
+    };
+    for &i in inputs {
+        put(&mut f, o.inputs[i], &stamped(s.inputs[i].1))?;
+    }
+    let len = usize::try_from(std::fs::metadata(path)?.len()).unwrap_or(0);
+    put(&mut f, len - 33, &stamped(s.image))?;
+    f.flush()?;
+    put(&mut f, 0, MAGIC)?;
+    f.flush()
 }
 
 struct Reader<'a> {
@@ -2307,7 +2622,7 @@ mod tests {
                 room: 0xC,
             },
         )]);
-        s.stubs.insert(b"f".to_vec(), 0);
+        s.stubs = Stubs::from_map([(b"f".to_vec(), 0)].into_iter().collect());
         s.objects = vec![(1, 2), (3, 4)];
         s.stamps = vec![(1, [5, 6, 7, 8], 9, 15), (3, [10, 11, 12, 13], 14, 16)];
         s.shapes = vec![(1, 15), (3, 16)];
@@ -2391,7 +2706,7 @@ mod tests {
             ..GsiState::default()
         };
         g.modules.insert(
-            b"a.obj a.obj".to_vec(),
+            b"a.obj\0a.obj".to_vec(),
             ModuleGsi {
                 index: 3,
                 own: vec![(300, 20), (320, 24)],
@@ -2441,6 +2756,118 @@ mod tests {
         assert_eq!(t.index_of(0), None);
         assert_eq!(t.index_of(u128::MAX), None);
         drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A state's fixed-size records rewritten in place read back as the
+    /// state changed so.
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn a_states_records_are_rewritten_in_place() {
+        let dir = side_dir("records");
+        let p = dir.join("p.ilk");
+        let mut s = State::default();
+        s.places = Places::new(
+            (0..5u128)
+                .map(|i| {
+                    (
+                        i * 7 + 1,
+                        Place {
+                            rva: 0x1000 * u32::try_from(i).unwrap(),
+                            size: 16,
+                            room: 4,
+                        },
+                    )
+                })
+                .collect(),
+        );
+        s.types = vec![(1, 2), (3, 4)];
+        s.objects = vec![(1, 5), (3, 6)];
+        s.stamps = vec![(1, [1, 2, 3, 4], 7, 8), (3, [5, 6, 7, 8], 9, 10)];
+        s.inputs = vec![
+            ("a.obj".to_owned(), None),
+            ("bb.obj".to_owned(), Some([1, 1, 1, 1])),
+        ];
+        s.libraries = vec![("x.lib".to_owned(), None)];
+        s.image = Some([4, 3, 2, 1]);
+        save(&p, &s).unwrap();
+        let (mut t, o) = load_with_offsets(&p).unwrap();
+        assert_eq!(t, s);
+        t.places.set(
+            15,
+            Place {
+                rva: 0x2000,
+                size: 18,
+                room: 2,
+            },
+        );
+        t.types[1].1 = 40;
+        t.objects[0].1 = 50;
+        t.stamps[1] = (3, [0; 4], 90, 10);
+        t.inputs[1].1 = Some([2, 2, 2, 2]);
+        t.image = Some([9, 9, 9, 9]);
+        let changed = ChangedRecords {
+            places: vec![t.places.index_of(15).unwrap()],
+            types: vec![1],
+            objects: vec![0],
+            stamps: vec![1],
+            inputs: vec![1],
+        };
+        update_records(&p, &t, &o, &changed).unwrap();
+        assert_eq!(load(&p), Some(t));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A GSI state's changes appended to its file read back as the state
+    /// changed so (a module and a record kept once changed, others gone).
+    #[test]
+    fn a_gsi_states_changes_read_back() {
+        let dir = side_dir("gsilog");
+        let path = dir.join("p.gsi");
+        let key = |age| PdbKey { guid: [4; 16], age };
+        let module =
+            |index, own: Vec<(u32, u32)>, shared: Vec<Id>| ModuleGsi { index, own, shared };
+        let record = |offset, count| SharedRecord {
+            offset,
+            len: 8,
+            count,
+        };
+        let mut g = GsiState {
+            records_len: 100,
+            live: 90,
+            publics: 1,
+            publics_bytes: 20,
+            ..GsiState::default()
+        };
+        g.modules
+            .insert(b"a".to_vec(), module(0, vec![(20, 8)], vec![7]));
+        g.modules
+            .insert(b"b".to_vec(), module(1, vec![(28, 8)], vec![7, 9]));
+        g.shared.insert(7, record(36, 2));
+        g.shared.insert(9, record(44, 1));
+        save_gsi(&path, key(1), &g).unwrap();
+        assert_eq!(load_gsi(&path, key(1)), Some(g.clone()));
+        // Module b changed: no more 9, its own record moved.
+        g.modules
+            .insert(b"b".to_vec(), module(1, vec![(100, 8)], vec![7]));
+        g.shared.remove(&9);
+        g.modules.remove(b"a".as_slice());
+        g.shared.insert(7, record(36, 1));
+        g.records_len = 108;
+        save_gsi_changes(
+            &path,
+            key(1),
+            key(2),
+            &g,
+            &[b"a".to_vec(), b"b".to_vec()],
+            &[7, 9],
+        )
+        .unwrap();
+        assert_eq!(load_gsi(&path, key(2)), Some(g.clone()));
+        assert_eq!(load_gsi(&path, key(1)), None);
+        // (Of another PDB than the one named: written whole.)
+        save_gsi_changes(&path, key(9), key(3), &g, &[], &[]).unwrap();
+        assert_eq!(load_gsi(&path, key(3)), Some(g));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

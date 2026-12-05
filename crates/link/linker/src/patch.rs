@@ -741,15 +741,23 @@ pub fn relink(
     crate::output::write_updates(pdb_path, u.len, &u.writes).map_err(|e| e.to_string())?;
     // (The GSI's state written meanwhile, once the PDB is: of its key.)
     let gsi_saving = {
-        let (g, p, k) = (
+        let (g, changes, p, k, from) = (
             built.gsi.clone(),
+            built.gsi_changes.clone(),
             pdb_path.with_extension("gsi"),
             crate::incremental::PdbKey {
                 guid: u.guid,
                 age: u.age,
             },
+            built.last.map(|l| l.0),
         );
-        std::thread::spawn(move || g.map_or(Ok(()), |g| save_gsi(&p, k, &g)))
+        std::thread::spawn(move || match (g, changes, from) {
+            (Some(g), Some((m, sh)), Some(from)) => {
+                crate::incremental::save_gsi_changes(&p, from, k, &g, &m, &sh)
+            }
+            (Some(g), _, _) => save_gsi(&p, k, &g),
+            _ => Ok(()),
+        })
     };
     patch_headers(&mut image, stamp_now, &u.guid, u.age)?;
     image.flush().map_err(|e| e.to_string())?;

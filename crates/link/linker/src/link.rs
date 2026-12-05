@@ -651,6 +651,7 @@ pub fn link(mut config: Config) -> Outcome {
                 last,
                 kept_globals,
                 gsi,
+                gsi_changes: _,
             }) => {
                 for w in warnings {
                     out.diagnostics.push(LinkError {

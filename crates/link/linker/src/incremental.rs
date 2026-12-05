@@ -2040,7 +2040,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF005";
+const REFS_MAGIC: &[u8; 8] = b"TNREF006";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -2063,6 +2063,10 @@ pub struct References {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ObjectReferences {
     pub key: Id,
+    /// Its place among the link's files (the command line's objects
+    /// first, in order): undefined names are searched for in the order
+    /// they were first referred to.
+    pub order: u32,
     /// Its [`section_layouts`]: what isn't any one section's, and each
     /// section's, by identity.
     pub layout: Id,
@@ -2082,7 +2086,8 @@ impl References {
     /// The link `r`'s (its id `link`).
     pub fn of(r: &Resolved, link: Id) -> References {
         use crate::resolve::Def;
-        let mut objects: Vec<ObjectReferences> = turbonop_par::map(&r.files, 4, |file| {
+        let files: Vec<(usize, &crate::resolve::File)> = r.files.iter().enumerate().collect();
+        let mut objects: Vec<ObjectReferences> = turbonop_par::map(&files, 4, |&(f, file)| {
             let FileKind::Object { object, kept, .. } = &file.kind else {
                 return None;
             };
@@ -2104,6 +2109,7 @@ impl References {
                 .collect();
             Some(ObjectReferences {
                 key: object_key(file),
+                order: crate::n32(f),
                 layout,
                 sections,
                 kept,
@@ -2155,18 +2161,24 @@ impl References {
     }
 
     /// Whether a full link would pull in the same members, in the same
-    /// order, if object `i` referred to `names` instead: no name it no
-    /// longer refers to, or newly does, is one a library's member defines.
-    /// (A member is pulled in where its name is first referred to: a
-    /// reference moved, even one kept by another object, can reorder them,
-    /// and the imports with them. Names it newly refers to are the
-    /// caller's to find in the image.)
+    /// order, if object `i` referred to `names` instead: each name it no
+    /// longer refers to, or newly does, that a library's member defines is
+    /// referred to by an object before it. (A member is pulled in where
+    /// its name is first referred to: a first reference moved can reorder
+    /// them, and the imports with them; one after another's moves none.
+    /// Names it newly refers to are the caller's to find in the image.)
     pub fn may_refer_to(&self, i: usize, names: &[Id]) -> bool {
-        let was = &self.objects[i].names;
+        let me = &self.objects[i];
+        let was = &me.names;
         let gone = was.iter().filter(|n| names.binary_search(n).is_err());
         let new = names.iter().filter(|n| was.binary_search(n).is_err());
-        gone.chain(new)
-            .all(|n| self.members.binary_search(n).is_err())
+        gone.chain(new).all(|n| {
+            self.members.binary_search(n).is_err()
+                || self
+                    .objects
+                    .iter()
+                    .any(|o| o.order < me.order && o.names.binary_search(n).is_ok())
+        })
     }
 }
 
@@ -2182,6 +2194,7 @@ pub fn save_references(path: &Path, refs: &References) -> std::io::Result<()> {
     out.extend_from_slice(&crate::n32(refs.objects.len()).to_le_bytes());
     for o in &refs.objects {
         out.extend_from_slice(&o.key.to_le_bytes());
+        out.extend_from_slice(&o.order.to_le_bytes());
         out.extend_from_slice(&o.layout.to_le_bytes());
         out.extend_from_slice(&crate::n32(o.sections.len()).to_le_bytes());
         for (((id, l), &k), &p) in o.sections.iter().zip(&o.kept).zip(&o.plain) {
@@ -2229,7 +2242,7 @@ pub fn load_references(path: &Path, link: Id) -> Option<References> {
     let n = r.u32()? as usize;
     refs.members = ids(&mut r, n)?;
     for _ in 0..r.u32()? {
-        let (key, layout) = (r.u128()?, r.u128()?);
+        let (key, order, layout) = (r.u128()?, r.u32()?, r.u128()?);
         let mut sections = Vec::new();
         let mut kept = Vec::new();
         let mut plain = Vec::new();
@@ -2246,6 +2259,7 @@ pub fn load_references(path: &Path, link: Id) -> Option<References> {
         let defines = ids(&mut r, n)?;
         refs.objects.push(ObjectReferences {
             key,
+            order,
             layout,
             sections,
             kept,
@@ -3702,6 +3716,7 @@ mod tests {
         let path = dir.join("p.refs");
         let object = |key, names: Vec<Id>| ObjectReferences {
             key,
+            order: u32::try_from(key).unwrap(),
             layout: key * 10,
             sections: vec![(key * 100, 1), (key * 100 + 1, 2)],
             kept: vec![true, false],
@@ -3725,8 +3740,10 @@ mod tests {
         assert!(refs.may_refer_to(0, &[1, 2, 3, 4]));
         assert!(!refs.may_refer_to(0, &[1]));
         assert!(!refs.may_refer_to(0, &[2, 3]));
-        assert!(!refs.may_refer_to(1, &[]));
-        assert!(!refs.may_refer_to(1, &[1, 2]));
+        // (Object 6 comes after 5, which refers to 1 and 2: its references
+        // to them move no member.)
+        assert!(refs.may_refer_to(1, &[]));
+        assert!(refs.may_refer_to(1, &[1, 2]));
         let mut data = std::fs::read(&path).unwrap();
         data.pop();
         std::fs::write(&path, data).unwrap();

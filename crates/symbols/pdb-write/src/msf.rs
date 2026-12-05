@@ -309,6 +309,18 @@ pub enum NewStream<'a> {
         /// The bytes appended, in pieces.
         tail: Pieces<'a>,
     },
+    /// The old file's stream `old`, its first `head.len()` bytes replaced
+    /// by `head`, its bytes from `keep` on dropped, and `tail` written after
+    /// them: [`NewStream::Append`] of a shorter stream. The old bytes before
+    /// `keep` are neither read nor compared: their whole blocks are kept. A
+    /// hash stream's values are kept so, the new ones and its index written
+    /// after them.
+    Splice {
+        old: u32,
+        head: &'a [u8],
+        keep: usize,
+        tail: Pieces<'a>,
+    },
     /// New bytes, in pieces, written into new blocks.
     Fresh(Pieces<'a>),
     /// New bytes, in pieces, for the old file's stream `old`: each block
@@ -612,10 +624,21 @@ impl<'a> Update<'a> {
                     blocks.push(old_blocks[s as usize].clone());
                     segments.push(Vec::new());
                 }
-                NewStream::Append { old: s, head, tail } => {
+                NewStream::Append { old: s, head, tail }
+                | NewStream::Splice {
+                    old: s, head, tail, ..
+                } => {
                     let s = *s;
                     name(s)?;
-                    let len = msf.stream_size(s).ok_or(UpdateError::NilStream(s))?;
+                    let whole = msf.stream_size(s).ok_or(UpdateError::NilStream(s))?;
+                    // (A splice's kept bytes: as much of the old stream as
+                    // it keeps, no more than it has.)
+                    let len = match stream {
+                        NewStream::Splice { keep, .. } => {
+                            u32::try_from(*keep).unwrap_or(u32::MAX).min(whole)
+                        }
+                        _ => whole,
+                    };
                     if head.len() > len as usize {
                         return Err(UpdateError::HeadTooLong {
                             stream: s,
@@ -623,7 +646,7 @@ impl<'a> Update<'a> {
                             len,
                         });
                     }
-                    let mine = &old_blocks[s as usize];
+                    let mine = &old_blocks[s as usize][..per(len as usize)];
                     // (The bytes read of it must be in the file.)
                     for (i, &b) in mine.iter().enumerate() {
                         let used = (len as usize - i * bs as usize).min(bs as usize);

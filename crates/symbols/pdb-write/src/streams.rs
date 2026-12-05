@@ -243,22 +243,22 @@ pub fn type_hash(record: &[u8]) -> u32 {
     hash_record(record)
 }
 
-/// A TPI or IPI stream's header (`records` follow it in the stream) and
-/// its hash stream, for `records` (each whole, 4-byte aligned, the first
-/// index 0x1000), with `hashes` each record's [`type_hash`], `hash_stream`
-/// its stream number.
-/// [`tpi_streams`] for records appended to a TPI or IPI stream written
-/// already: its header (`old_head`, 56 bytes) and hash stream (`old_hash`)
-/// given, the new header (for an in-place update, its stream's first 56
-/// bytes rewritten) and hash stream (the old values and index offsets, then
-/// the new records'). `None` if `old_head` isn't a TPI header this writes.
+/// A TPI or IPI stream's header and hash stream as the last PDB's
+/// (`old_head`: its stream's first 56 bytes; `old_index`: its hash stream's
+/// index offsets) with `records` appended (their offsets in them, and
+/// their hashes): the new header; the new hash stream's bytes after the
+/// old values (the new values, then the index offsets: the old, and one
+/// each 8 KB on, as if the records had been written with the old); and how
+/// many of the old hash stream's first bytes (its values) are kept, not
+/// read. `None` if the old streams aren't ones this writes (values first,
+/// the index after them, no adjusters).
 pub fn tpi_streams_appended(
     old_head: &[u8],
-    old_hash: &[u8],
+    old_index: &[u8],
     records: &[u8],
     offsets: &[u32],
     hashes: &[u32],
-) -> Option<(Vec<u8>, Vec<u8>)> {
+) -> Option<(Vec<u8>, Vec<u8>, usize)> {
     let u32_at = |o: usize| -> Option<u32> {
         old_head
             .get(o..o + 4)
@@ -268,23 +268,21 @@ pub fn tpi_streams_appended(
         || u32_at(4)? != 56
         || u32_at(24)? != 4
         || u32_at(28)? != TPI_BUCKETS
+        || u32_at(32)? != 0
+        || u32_at(40)? != u32_at(36)?
+        || u32_at(44)? as usize != old_index.len()
+        || u32_at(52)? != 0
     {
         return None;
     }
     let (end, bytes) = (u32_at(12)?, u32_at(16)?);
-    let (values_at, values_len) = (u32_at(32)? as usize, u32_at(36)? as usize);
-    let (index_at, index_len) = (u32_at(40)? as usize, u32_at(44)? as usize);
-    let old_values = old_hash.get(values_at..values_at + values_len)?;
-    let old_index = old_hash.get(index_at..index_at + index_len)?;
-    // The values: the old, then each new record's bucket.
-    let mut hash = Vec::with_capacity(old_values.len() + 4 * hashes.len() + old_index.len());
-    hash.extend_from_slice(old_values);
+    let values_len = u32_at(36)? as usize;
+    // The values after the old: each new record's bucket.
+    let mut tail = Vec::with_capacity(4 * hashes.len() + old_index.len() + 64);
     for &h in hashes {
-        hash.extend_from_slice(&(h % TPI_BUCKETS).to_le_bytes());
+        tail.extend_from_slice(&(h % TPI_BUCKETS).to_le_bytes());
     }
-    let values = u32::try_from(hash.len()).ok()?;
-    // The index offsets: the old, then one each 8 KB on, as if the records
-    // had been written with the old.
+    let values = u32::try_from(values_len + tail.len()).ok()?;
     let mut index_offsets = old_index.to_vec();
     let mut size = bytes as usize;
     for (i, &o) in offsets.iter().enumerate() {
@@ -296,7 +294,7 @@ pub fn tpi_streams_appended(
         }
         size += len;
     }
-    hash.extend_from_slice(&index_offsets);
+    tail.extend_from_slice(&index_offsets);
     let mut out = old_head[..56].to_vec();
     let new_end = end + u32::try_from(offsets.len()).ok()?;
     let new_bytes = bytes + u32::try_from(records.len()).ok()?;
@@ -309,7 +307,7 @@ pub fn tpi_streams_appended(
     {
         out[32 + 4 * k..36 + 4 * k].copy_from_slice(&v.to_le_bytes());
     }
-    Some((out, hash))
+    Some((out, tail, values_len))
 }
 
 pub fn tpi_streams(

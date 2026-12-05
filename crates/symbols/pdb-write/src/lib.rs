@@ -319,9 +319,6 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     let guid = last.info().guid();
     let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;
     let old_streams = msf.stream_count().min(stream::FIRST_MODULE);
-    let stream = |i: u32| -> Result<Vec<u8>, String> {
-        msf.stream(i).map(|d| d.to_vec()).map_err(|e| e.to_string())
-    };
     // (Of the type streams, only their headers: the records stay where
     // they are.)
     let head = |i: u32| -> Result<Vec<u8>, String> {
@@ -331,25 +328,40 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     };
     let tpi_old = head(2)?;
     let ipi_old = head(4)?;
-    let hash_of = |head: &[u8]| -> Result<Vec<u8>, String> {
+    // (Of the hash streams, only their index offsets: their values stay
+    // where they are, the new ones written after them.)
+    let index_of = |head: &[u8]| -> Result<(u32, Vec<u8>), String> {
+        let u = |at: usize| -> Result<u32, String> {
+            head.get(at..at + 4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .ok_or_else(|| "a TPI header too short".to_owned())
+        };
         let h = head.get(20..22).ok_or("a TPI header too short")?;
-        stream(u32::from(u16::from_le_bytes([h[0], h[1]])))
+        let s = u32::from(u16::from_le_bytes([h[0], h[1]]));
+        let index = msf
+            .read(s, u64::from(u(40)?), u64::from(u(44)?))
+            .map(|d| d.to_vec())
+            .map_err(|e| e.to_string())?;
+        Ok((s, index))
     };
     lap("the last PDB parsed");
-    let (tpi_hash_old, ipi_hash_old) = (hash_of(&tpi_old)?, hash_of(&ipi_old)?);
-    lap("the last hash streams read");
+    let ((tpi_hash_old, tpi_index), (ipi_hash_old, ipi_index)) =
+        (index_of(&tpi_old)?, index_of(&ipi_old)?);
+    lap("the last hash streams' indices read");
     input.age = last.info().age() + 1;
     let age = input.age;
     // (Updated as changes: the tables aren't made afresh, only to be
     // dropped.)
     let mut parts = parts_of(input, &guid, gsi_update.is_none());
     lap("the streams made");
-    let appended = |head: &[u8], hash: &[u8], m: &merge::Stream| {
-        streams::tpi_streams_appended(head, hash, &m.records, &m.offsets, &m.hashes)
+    let appended = |head: &[u8], index: &[u8], m: &merge::Stream| {
+        streams::tpi_streams_appended(head, index, &m.records, &m.offsets, &m.hashes)
             .ok_or_else(|| "the last PDB's type streams aren't ones this writes".to_owned())
     };
-    parts.tpi = appended(&tpi_old, &tpi_hash_old, &parts.merged.types)?;
-    parts.ipi = appended(&ipi_old, &ipi_hash_old, &parts.merged.ids)?;
+    let (tpi_head, tpi_tail, tpi_keep) = appended(&tpi_old, &tpi_index, &parts.merged.types)?;
+    let (ipi_head, ipi_tail, ipi_keep) = appended(&ipi_old, &ipi_index, &parts.merged.ids)?;
+    parts.tpi = (tpi_head, Vec::new());
+    parts.ipi = (ipi_head, Vec::new());
     lap("the type streams appended");
     let pieces = parts.pieces();
     let streams: Vec<msf::NewStream<'_>> = pieces
@@ -366,6 +378,18 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
                 old: 4,
                 head: &parts.ipi.0,
                 tail: vec![&parts.merged.ids.records],
+            },
+            stream::TPI_HASH => msf::NewStream::Splice {
+                old: tpi_hash_old,
+                head: &[],
+                keep: tpi_keep,
+                tail: vec![&tpi_tail],
+            },
+            stream::IPI_HASH => msf::NewStream::Splice {
+                old: ipi_hash_old,
+                head: &[],
+                keep: ipi_keep,
+                tail: vec![&ipi_tail],
             },
             // (The globals and publics as changes to the last PDB's.)
             stream::GLOBALS if let Some(u) = &gsi_update => msf::NewStream::Replace {

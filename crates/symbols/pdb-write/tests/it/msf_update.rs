@@ -92,6 +92,18 @@ fn expected(old: &[Option<Vec<u8>>], streams: &[NewStream<'_>]) -> Vec<Option<Ve
                 v.extend(tail.concat());
                 Some(v)
             }
+            NewStream::Splice {
+                old: o,
+                head,
+                keep,
+                tail,
+            } => {
+                let mut v = old[*o as usize].clone().unwrap();
+                v.truncate(*keep);
+                v[..head.len()].copy_from_slice(head);
+                v.extend(tail.concat());
+                Some(v)
+            }
             NewStream::Fresh(pieces) | NewStream::Replace { pieces, .. } => Some(pieces.concat()),
         })
         .collect()
@@ -162,9 +174,16 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
         let mine = &new_blocks[s];
         match stream {
             NewStream::Keep(o) => assert_eq!(mine, &old_blocks[*o as usize], "stream {s}"),
-            NewStream::Append { old: o, head, tail } => {
-                let theirs = &old_blocks[*o as usize];
-                let old_len = old_streams[*o as usize].as_ref().unwrap().len();
+            NewStream::Append { old: o, head, tail }
+            | NewStream::Splice {
+                old: o, head, tail, ..
+            } => {
+                let whole = old_streams[*o as usize].as_ref().unwrap().len();
+                let old_len = match stream {
+                    NewStream::Splice { keep, .. } => (*keep).min(whole),
+                    _ => whole,
+                };
+                let theirs = &old_blocks[*o as usize][..old_len.div_ceil(bs as usize)];
                 let partial = !old_len.is_multiple_of(bs as usize);
                 let tail_len: usize = tail.iter().map(|p| p.len()).sum();
                 for (i, &b) in mine.iter().enumerate() {
@@ -644,4 +663,57 @@ fn a_stream_made_again_writes_only_its_changed_blocks() {
     // and the first bytes of its third are as they were); the directory
     // and its map; the free block map.
     assert_eq!(written, (3 + 2 + 1) * bs);
+}
+
+/// A splice keeps a stream's first bytes in their blocks (unread), drops
+/// the rest, and writes the new bytes after them: from the middle of a
+/// block, at a block's end, of the whole stream, and of none of it.
+#[test]
+fn a_spliced_stream_keeps_its_first_blocks() {
+    let bs = 4096usize;
+    let old: Vec<Vec<u8>> = [0, 10, 5 * bs + 300, 3 * bs, 2 * bs + 7, 100]
+        .iter()
+        .zip(1..)
+        .map(|(&n, seed)| bytes(n, seed))
+        .collect();
+    let file = file_of(&old, 4096);
+    let (tail2, tail3, tail4, head4) =
+        (bytes(9000, 70), bytes(10, 71), bytes(5, 72), bytes(16, 73));
+    let streams = [
+        NewStream::Fresh(vec![]),
+        NewStream::Keep(1),
+        // (From the middle of block 2, 3 whole blocks after.)
+        NewStream::Splice {
+            old: 2,
+            head: &[],
+            keep: 2 * bs + 1000,
+            tail: vec![&tail2],
+        },
+        // (At block 2's end: blocks 0 and 1 kept, one new.)
+        NewStream::Splice {
+            old: 3,
+            head: &[],
+            keep: 2 * bs,
+            tail: vec![&tail3],
+        },
+        // (All of it, a head rewritten too.)
+        NewStream::Splice {
+            old: 4,
+            head: &head4,
+            keep: 2 * bs + 7,
+            tail: vec![&tail4],
+        },
+        // (None of it.)
+        NewStream::Splice {
+            old: 5,
+            head: &[],
+            keep: 0,
+            tail: vec![&tail3],
+        },
+    ];
+    let (_, written) = update(&file, &streams);
+    // Written: stream 2's partial block and 2 more (9000 bytes after 1000);
+    // stream 3's one; stream 4's head block and its partial last; stream
+    // 5's one: 7 blocks; the directory and its map; free block map 2.
+    assert_eq!(written, (7 + 2 + 1) * bs);
 }

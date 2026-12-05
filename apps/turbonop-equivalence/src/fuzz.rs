@@ -703,9 +703,18 @@ fn patch_check(text: &str) -> Option<(u64, Option<String>, Option<String>)> {
             .strip_prefix("turbonop-link: incremental patch check: ")
     })?;
     let sections: u64 = line.split(' ').next()?.parse().ok()?;
-    let differ: u64 = line.split(", ").nth(1)?.split(' ').next()?.parse().ok()?;
+    let mut differ: u64 = line.split(", ").nth(1)?.split(' ').next()?.parse().ok()?;
+    // (Its debug sections relocated, apart: any that differ fail it too.)
+    let (line_image, debug) = line.split_once("; debug sections: ").unwrap_or((line, ""));
+    if let Some(d) = debug
+        .split(", ")
+        .nth(1)
+        .and_then(|d| d.split(' ').next()?.parse::<u64>().ok())
+    {
+        differ += d;
+    }
     // (The image patched: exact, or where it differs, by section.)
-    if let Some(image) = line.split_once("; the image patched: ").map(|x| x.1) {
+    if let Some(image) = line_image.split_once("; the image patched: ").map(|x| x.1) {
         let mut names: Vec<String> = image
             .split("; ")
             .skip(1)

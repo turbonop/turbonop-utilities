@@ -383,6 +383,8 @@ pub fn link(mut config: Config) -> Outcome {
     {
         let patcher = crate::patch::Patcher::new(last, &syms);
         let (mut sections, mut differ) = (0usize, Vec::new());
+        let image_now = Image::new(&resolved, &layout);
+        let (mut debug_checked, mut debug_differ) = (0usize, 0usize);
         // (And the whole image: the last one, patched, against this one.)
         let mut patched = std::fs::read(&path).unwrap_or_default();
         for &f in changed {
@@ -392,6 +394,15 @@ pub fn link(mut config: Config) -> Outcome {
             };
             let places = patcher.places(&file.name, object);
             for (s, sec) in object.sections.iter().enumerate() {
+                // (Debug information, relocated as the PDB takes it.)
+                if sec.name.starts_with(b".debug$S") {
+                    debug_checked += 1;
+                    let ours = patcher.relocated(object, &places, s);
+                    if ours != image_now.relocated(crate::n32(f), crate::n32(s)) {
+                        debug_differ += 1;
+                    }
+                    continue;
+                }
                 let Some(p) = places[s] else { continue };
                 // (`.pdata`'s entries are sorted together after; data
                 // with no bytes has none to write.)
@@ -523,7 +534,7 @@ pub fn link(mut config: Config) -> Outcome {
             format!("{} bytes, not {}", patched.len(), bytes.len())
         };
         crate::tell(&format!(
-            "turbonop-link: incremental patch check: {sections} sections, {} differ{}; the image patched: {image}",
+            "turbonop-link: incremental patch check: {sections} sections, {} differ{}; the image patched: {image}; debug sections: {debug_checked}, {debug_differ} differ",
             differ.len(),
             differ
                 .iter()

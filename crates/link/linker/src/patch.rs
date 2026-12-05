@@ -267,3 +267,42 @@ pub fn set_time_stamps(image: &mut [u8], stamp: u32) -> Option<()> {
     }
     Some(())
 }
+
+impl Patcher<'_> {
+    /// Section `s` of `object` (its sections at `places`) with its
+    /// relocations applied, as the image writer's `relocated` does for debug
+    /// information: a SECREL in a thread-local's record, its offset in the
+    /// TLS template; in any other, its offset in its section; a relocation
+    /// to what the last image hadn't, its field as it was.
+    pub fn relocated(&self, object: &Object, places: &[Option<Place>], s: usize) -> Vec<u8> {
+        let sec = &object.sections[s];
+        let mut out = sec.data.to_vec();
+        let thread = if sec.name.starts_with(b".debug$S") {
+            crate::write::Image::thread_records(sec.data)
+        } else {
+            Vec::new()
+        };
+        for rel in sec.relocations {
+            let at = rel.virtual_address.get() as usize;
+            let target = self.target(object, places, rel.symbol_table_index.get(), false);
+            if rel.kind.get() == amd64::SECREL
+                && !thread.iter().any(|r| r.contains(&at))
+                && let Target::Rva(rva) = target
+                && let Some(field) = out.get_mut(at..at + 4)
+            {
+                let n = self.relocator.section_number(rva);
+                let start = n
+                    .checked_sub(1)
+                    .and_then(|i| self.relocator.sections.get(usize::from(i)))
+                    .map_or(0, |&(start, _)| start);
+                let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
+                field.copy_from_slice(&old.wrapping_add(rva - start).to_le_bytes());
+                continue;
+            }
+            let _ = self
+                .relocator
+                .relocate(&mut out, at, rel.kind.get(), target, 0);
+        }
+        out
+    }
+}

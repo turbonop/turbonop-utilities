@@ -283,10 +283,15 @@ pub fn replace_pdata(
         .iter()
         .position(|t| begin(t) == 0)
         .unwrap_or(table.len());
+    // (The places sorted, each entry found among them by search: a
+    // changed object can have thousands, the table hundreds of thousands
+    // of entries.)
+    let mut places: Vec<(u32, u32)> = owned.to_vec();
+    places.sort_unstable();
     let mine = |b: u32| {
-        owned
-            .iter()
-            .any(|&(at, size)| b >= at && b < at + size.max(1))
+        let i = places.partition_point(|&(at, _)| at <= b);
+        i.checked_sub(1)
+            .is_some_and(|i| b < places[i].0 + places[i].1.max(1))
     };
     // (The others' entries are in order already: the changed objects'
     // sorted and merged in, not the whole table sorted again.)
@@ -1423,6 +1428,7 @@ pub fn relink(
             .and_then(|_| image.write_all(bytes))
             .map_err(|e| e.to_string())?;
     }
+    lap("the image's sections written");
     if let Some(p) = last.sections.iter().find(|s| s.name == b".pdata") {
         // (As large as it grew, entries added.)
         let size = grown
@@ -1448,7 +1454,16 @@ pub fn relink(
             .and_then(|_| image.write_all(&b))
             .map_err(|e| e.to_string())?;
     }
+    lap(".pdata written");
     crate::output::write_updates(pdb_path, u.len, &u.writes).map_err(|e| e.to_string())?;
+    if config.time_detail {
+        let bytes: usize = u.writes.iter().map(|w| w.bytes.len()).sum();
+        crate::tell(&format!(
+            "turbonop-link:   patch, the PDB's writes: {} of {bytes} bytes",
+            u.writes.len()
+        ));
+    }
+    lap("the PDB written");
     // (The GSI's state written meanwhile, once the PDB is: of its key.)
     let gsi_saving = {
         let (g, changes, p, k, from) = (

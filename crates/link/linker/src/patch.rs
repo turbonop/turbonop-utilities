@@ -794,6 +794,14 @@ pub fn relink(
             built.kept_globals,
         )
     });
+    // (The type servers' hashes and indices: of this PDB, now it's
+    // written.)
+    let saved = saved.and_then(|()| {
+        if built.servers.is_empty() {
+            return Ok(());
+        }
+        crate::incremental::save_server_hashes(&pdb_path.with_extension("tsh"), key, &built.servers)
+    });
     if let Err(e) = saved {
         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
     }

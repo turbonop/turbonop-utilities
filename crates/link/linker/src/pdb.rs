@@ -266,7 +266,10 @@ fn read_server_source(
 fn server_hashes_now<'k>(
     src: &Source<'_>,
     kept: Option<&'k crate::incremental::ServerHashes>,
-) -> (Option<&'k [Vec<u128>; 2]>, crate::incremental::ServerHashes) {
+) -> (
+    Option<&'k crate::incremental::ServerHashes>,
+    crate::incremental::ServerHashes,
+) {
     use crate::incremental::SERVER_CHUNK;
     let Source::Pdb { types, ids, .. } = src else {
         return (None, crate::incremental::ServerHashes::default());
@@ -285,6 +288,7 @@ fn server_hashes_now<'k>(
         counts: [crate::n32(types.len()), crate::n32(ids.len())],
         chunks: [chunks(types), chunks(ids)],
         hashes: [Vec::new(), Vec::new()],
+        indices: [Vec::new(), Vec::new()],
     };
     // (Its whole chunks the same as now's; a last part chunk, hashed
     // again over just its records.)
@@ -300,7 +304,7 @@ fn server_hashes_now<'k>(
                 && (whole == was.len() || bytes(r, whole * SERVER_CHUNK..count) == was[whole])
         };
     let valid = kept.filter(|k| begins_with(types, 0, k) && begins_with(ids, 1, k));
-    (valid.map(|k| &k.hashes), now)
+    (valid, now)
 }
 
 /// The type server at `path` (its bytes `data`) as a merge's source: its
@@ -642,6 +646,10 @@ pub struct TypeWork {
     last: Option<turbonop_mmap::Mmap>,
     /// By file: whether its module stream is copied from the last PDB.
     copied: Vec<bool>,
+    /// The type servers to keep (a patch's: see
+    /// [`crate::incremental::ServerHashes`]): each one's place among the
+    /// sources (for its map), path, and hashes.
+    servers: Vec<(usize, String, crate::incremental::ServerHashes)>,
 }
 
 /// The PDB's types for the link `r`, before its layout ([`TypeWork`]).
@@ -688,6 +696,8 @@ pub fn types_of(
     // precompiled header's), and type servers, each read once.
     let mut sources: Vec<SourceOrPrehashed<'static>> = Vec::new();
     let mut last: Option<turbonop_mmap::Mmap> = None;
+    // (Its key, if it's a known source.)
+    let mut last_key: Option<crate::incremental::PdbKey> = None;
     // (Mapped, and given up before this link updates it in place. Its
     // records' hashes as the last link's merge kept them, if they are this
     // PDB's: a known source, its records neither read nor written again.
@@ -706,6 +716,7 @@ pub fn types_of(
             .filter(|&k| crate::incremental::globals_are(&path.with_extension("globals"), k))
             .and_then(|k| crate::incremental::KnownTable::open(&path.with_extension("hashes"), k));
         if let Some(t) = table {
+            last_key = key;
             let [types, ids] = t.counts();
             sources.push(SourceOrPrehashed::Prehashed(std::sync::Arc::new(
                 merge::Prehashed::known(types, ids, Box::new(t)),
@@ -826,6 +837,12 @@ pub fn types_of(
         .as_deref()
         .map(crate::incremental::load_server_hashes)
         .unwrap_or_default();
+    // (Given up as read: written again, of the PDB written, once it is. Its
+    // indices are the last PDB's only if it was written for it.)
+    if let Some(p) = &kept_path {
+        let _ = std::fs::remove_file(p);
+    }
+    let indices_kept = last_key.is_some() && kept_servers.key == last_key;
     lap("type sources: servers' hashes read");
     #[allow(clippy::type_complexity)]
     let read_all: Vec<(
@@ -851,11 +868,14 @@ pub fn types_of(
                 say("read", t0);
                 let t0 = std::time::Instant::now();
                 let key = path.to_string_lossy().into_owned();
-                let (kept, now) = server_hashes_now(&src, kept_servers.get(&key));
+                let (kept, now) = server_hashes_now(&src, kept_servers.servers.get(&key));
                 say("chunks", t0);
                 let empty = [Vec::new(), Vec::new()];
-                let prefix = kept.unwrap_or(&empty);
-                match merge::Prehashed::pdb_with_prefix(src, &prefix[0], &prefix[1]) {
+                let prefix = kept.map_or(&empty, |k| &k.hashes);
+                let fixed = kept
+                    .filter(|_| indices_kept)
+                    .map_or([Vec::new(), Vec::new()], |k| k.indices.clone());
+                match merge::Prehashed::pdb_with_prefix(src, &prefix[0], &prefix[1], fixed) {
                     Some((p, Ok(all_hashes))) => (
                         Ok(SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))),
                         Some((key, now.with_hashes(all_hashes))),
@@ -870,20 +890,18 @@ pub fn types_of(
         }
     });
     lap("type sources: servers read");
-    let mut servers_now: Vec<(String, crate::incremental::ServerHashes)> = Vec::new();
+    let mut pending: turbonop_hash::Map<Vec<u8>, (String, crate::incremental::ServerHashes)> =
+        turbonop_hash::Map::default();
     let mut read: turbonop_hash::Map<Vec<u8>, Result<SourceOrPrehashed<'static>, String>> =
         turbonop_hash::Map::default();
     for ((src, kept), (key, _, _)) in read_all.into_iter().zip(&first_named) {
-        servers_now.extend(kept);
+        if let Some(k) = kept {
+            pending.insert(key.clone(), k);
+        }
         read.insert(key.clone(), src);
     }
-    if let Some(path) = &kept_path
-        && !servers_now.is_empty()
-        && let Err(e) = crate::incremental::save_server_hashes(path, &servers_now)
-    {
-        warnings.push(format!("{}: {e}", path.display()));
-    }
-    lap("type sources: servers' hashes saved");
+    // (Each server kept, with its place among the sources, for its map.)
+    let mut servers_now: Vec<(usize, String, crate::incremental::ServerHashes)> = Vec::new();
     for (f, (file, (t, p))) in all.iter().zip(records).enumerate() {
         let FileKind::Object { .. } = &file.kind else {
             types.push(Types::None);
@@ -908,6 +926,9 @@ pub fn types_of(
                     {
                         Ok(src) => {
                             sources.push(src);
+                            if let Some((path, sh)) = pending.remove(&key) {
+                                servers_now.push((sources.len() - 1, path, sh));
+                            }
                             servers.insert(key, sources.len() - 1);
                             Some(sources.len() - 1)
                         }
@@ -991,6 +1012,7 @@ pub fn types_of(
             Vec::new()
         },
         last,
+        servers: servers_now,
     }
 }
 
@@ -1031,6 +1053,9 @@ pub struct BuiltPdb {
     /// A patch's: the modules and the records kept once whose GSI state it
     /// changed (written as changes to the last).
     pub gsi_changes: Option<(Vec<Vec<u8>>, Vec<crate::incremental::Id>)>,
+    /// A patch's type servers' hashes and indices, by path, to keep beside
+    /// the PDB once it is written (`<pdb>.tsh`).
+    pub servers: Vec<(String, crate::incremental::ServerHashes)>,
 }
 
 /// A PDB's bytes: a whole file, or an in-place update of the last one.
@@ -1083,6 +1108,7 @@ pub fn build(
         mut warnings,
         last: last_pdb,
         copied,
+        servers: _,
     } = work;
     // (The last PDB's modules, by key, for those copied.)
     let last_parsed = last_pdb
@@ -2014,6 +2040,7 @@ pub fn build(
         kept_globals,
         gsi: gsi_state,
         gsi_changes: None,
+        servers: Vec::new(),
     })
 }
 
@@ -2272,10 +2299,21 @@ pub fn build_patch(
         prepared,
         mut warnings,
         last: last_pdb,
+        servers,
         ..
     } = types_of(files, timing, Some(pdb_path), &copied, true);
     let old = last_pdb.ok_or("the last PDB's types aren't known")?;
     let merged = prepared.finish_all();
+    // (Each server's records' indices now: the next patch's, fixed.)
+    let servers: Vec<(String, crate::incremental::ServerHashes)> = servers
+        .into_iter()
+        .map(|(s, path, mut sh)| {
+            if let Some(m) = merged.maps.get(s).filter(|m| m.error.is_none()) {
+                sh.indices = [m.types.clone(), m.ids.clone()];
+            }
+            (path, sh)
+        })
+        .collect();
     lap("types merged");
     let record_hashes = merged.hashes.clone();
     let last_known = merged.known;
@@ -2672,6 +2710,7 @@ pub fn build_patch(
         kept_globals,
         gsi: Some(gsi_state),
         gsi_changes: Some((touched, shared)),
+        servers,
     })
 }
 

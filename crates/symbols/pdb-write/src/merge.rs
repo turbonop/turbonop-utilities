@@ -407,7 +407,7 @@ type Bins = Vec<Bin>;
 fn hash_and_bin(src: &Source<'_>) -> (Result<HashedSource, String>, Bins) {
     let mut h = hash_source(src);
     let bins = match &mut h {
-        Ok(hashed) => bin(hashed),
+        Ok(hashed) => bin(hashed, &NO_FIXED),
         Err(_) => vec![Bin::default(); SHARDS],
     };
     (h, bins)
@@ -415,13 +415,19 @@ fn hash_and_bin(src: &Source<'_>) -> (Result<HashedSource, String>, Bins) {
 
 /// A source's records' hashes, binned by shard (the table's hashes moved
 /// into the bins: only the flags stay).
-fn bin(h: &mut HashedSource) -> Bins {
+/// No records' indices fixed ([`Prehashed::fixed`]).
+const NO_FIXED: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+
+/// `h`'s records binned by shard (but those dropped, and those whose index
+/// is `fixed`: the types' and the ids', a nonzero index each).
+fn bin(h: &mut HashedSource, fixed: &[Vec<u32>; 2]) -> Bins {
     let mut bins: Bins = vec![Bin::default(); SHARDS];
     {
         let (a, b) = h;
         for (t, list) in [(0u32, &mut *a), (1u32, &mut *b)] {
+            let fixed = &fixed[t as usize];
             for (i, (&hash, &f)) in list.hashes.iter().zip(&list.flags).enumerate() {
-                if f & DROPPED == 0 {
+                if f & DROPPED == 0 && fixed.get(i).is_none_or(|&v| v == 0) {
                     assert!(i < 1 << 31, "fewer than 2 billion records in a source");
                     let bin = &mut bins[shard(hash)];
                     bin.hashes.push(hash);
@@ -444,6 +450,10 @@ pub struct Prehashed<'a> {
     bins: Bins,
     /// A known source's records' indices by hash ([`Prehashed::known`]).
     table: Option<Box<dyn KnownIndices + 'a>>,
+    /// The first records' indices, fixed (the types', the ids'; 0 for
+    /// none): the known source's they were, not looked up again
+    /// ([`Prehashed::pdb_with_prefix`]).
+    fixed: [Vec<u32>; 2],
 }
 
 /// A known source's records' indices, by their hashes: an incremental
@@ -463,6 +473,7 @@ impl<'a> Prehashed<'a> {
             hashed,
             bins,
             table: None,
+            fixed: NO_FIXED,
         }
     }
 
@@ -479,7 +490,7 @@ impl<'a> Prehashed<'a> {
             .map(|()| (out, HashedTable::default()));
         let mut hashed = hashed;
         let bins = match &mut hashed {
-            Ok(h) => bin(h),
+            Ok(h) => bin(h, &NO_FIXED),
             Err(_) => vec![Bin::default(); SHARDS],
         };
         Prehashed {
@@ -487,18 +498,23 @@ impl<'a> Prehashed<'a> {
             hashed,
             bins,
             table: None,
+            fixed: NO_FIXED,
         }
     }
 
     /// A PDB `source` (a type server) whose first types' and ids' hashes are
     /// `types` and `ids` (kept from a link before: its records then, the
     /// same now), the rest hashed on from them; and all their hashes, to be
-    /// kept for the next. `None` if `source` isn't a PDB's.
+    /// kept for the next. `fixed`: the first records' indices (types', ids';
+    /// 0 for none) in the merge's known source, which they map to without
+    /// being looked up (the caller's to prove they're that source's). `None`
+    /// if `source` isn't a PDB's.
     #[allow(clippy::type_complexity)]
     pub fn pdb_with_prefix(
         source: Source<'a>,
         types: &[u128],
         ids: &[u128],
+        fixed: [Vec<u32>; 2],
     ) -> Option<(Prehashed<'a>, Result<[Vec<u128>; 2], String>)> {
         let Source::Pdb {
             types: tr, ids: dr, ..
@@ -539,7 +555,7 @@ impl<'a> Prehashed<'a> {
             .map_err(Clone::clone);
         let mut hashed = hashed;
         let bins = match &mut hashed {
-            Ok(h) => bin(h),
+            Ok(h) => bin(h, &fixed),
             Err(_) => vec![Bin::default(); SHARDS],
         };
         Some((
@@ -548,6 +564,7 @@ impl<'a> Prehashed<'a> {
                 hashed,
                 bins,
                 table: None,
+                fixed,
             },
             all,
         ))
@@ -565,6 +582,7 @@ impl<'a> Prehashed<'a> {
             hashed: Ok((HashedTable::default(), HashedTable::default())),
             bins: vec![Bin::default(); SHARDS],
             table: Some(table),
+            fixed: NO_FIXED,
         }
     }
 
@@ -597,12 +615,13 @@ impl<'a> Prehashed<'a> {
                 flags: vec![ID; m],
             },
         );
-        let bins = bin(&mut hashed);
+        let bins = bin(&mut hashed, &NO_FIXED);
         Some(Prehashed {
             source,
             hashed: Ok(hashed),
             bins,
             table: None,
+            fixed: NO_FIXED,
         })
     }
 
@@ -939,6 +958,16 @@ fn number(
                         types[i as usize] = v;
                     } else {
                         ids[i as usize] = v;
+                    }
+                }
+            }
+            // (Fixed indices: their records weren't binned.)
+            if let Some(p) = pre[s] {
+                for (list, fixed) in [(&mut types, &p.fixed[0]), (&mut ids, &p.fixed[1])] {
+                    for (v, &f) in list.iter_mut().zip(fixed) {
+                        if f != 0 {
+                            *v = f;
+                        }
                     }
                 }
             }

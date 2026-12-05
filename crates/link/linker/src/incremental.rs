@@ -92,6 +92,13 @@ impl Places {
         self.get(id).is_some()
     }
 
+    /// Removes `id`'s place, if it has one.
+    pub fn remove(&mut self, id: Id) {
+        if let Ok(i) = self.0.binary_search_by_key(&id, |p| p.0) {
+            self.0.remove(i);
+        }
+    }
+
     /// Adds `id`'s place (or sets it, if it has one).
     pub fn insert(&mut self, id: Id, place: Place) {
         match self.0.binary_search_by_key(&id, |p| p.0) {
@@ -285,6 +292,41 @@ pub fn section_layouts(name: &str, object: &crate::object::Object) -> (Id, Vec<(
         .collect();
     sections.sort_unstable();
     (stable_id(&[&rest]), sections)
+}
+
+/// Whether a section named `name` (characteristics `characteristics`) is
+/// plain code or data, or debug information: not a piece of a table the
+/// image reads whole (initializers, TLS, the imports...), which a patch
+/// mustn't leave out.
+pub fn is_plain(name: &[u8], characteristics: u32) -> bool {
+    let base = name
+        .iter()
+        .position(|&b| b == b'$')
+        .map_or(name, |i| &name[..i]);
+    characteristics & crate::object::scn::MEM_DISCARDABLE != 0
+        || (matches!(
+            base,
+            b".text" | b".data" | b".rdata" | b".bss" | b".xdata" | b".pdata"
+        ) && !matches!(name, b".rdata$voltmd" | b".rdata$zzzdbg"))
+}
+
+/// The external names `object` defines (in a section, or common), each
+/// one's [`stable_id`], sorted, once each.
+pub fn definitions(object: &crate::object::Object) -> Vec<Id> {
+    let mut out: Vec<Id> = object
+        .symbols
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.kind,
+                crate::object::SymbolKind::Defined { .. } | crate::object::SymbolKind::Common(_)
+            )
+        })
+        .map(|s| stable_id(&[s.name]))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// [`shape`], or without what it refers to.
@@ -1998,7 +2040,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF003";
+const REFS_MAGIC: &[u8; 8] = b"TNREF005";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -2028,7 +2070,12 @@ pub struct ObjectReferences {
     /// Whether the link kept each section (a COMDAT another copy of which
     /// won isn't), in the order of `sections`.
     pub kept: Vec<bool>,
+    /// Whether each is plain code or data (see [`is_plain`]): one a patch
+    /// may drop, not a piece of a table the image reads whole.
+    pub plain: Vec<bool>,
     pub names: Vec<Id>,
+    /// The external names it defines, each one's [`stable_id`], sorted.
+    pub defines: Vec<Id>,
 }
 
 impl References {
@@ -2041,12 +2088,18 @@ impl References {
             };
             let (layout, sections) = section_layouts(&file.name, object);
             let ids = section_identities(&file.name, object);
+            let index = |id: &Id| ids.iter().position(|x| x == id);
             let kept = sections
                 .iter()
+                .map(|(id, _)| index(id).is_none_or(|i| kept.get(i).copied().unwrap_or(true)))
+                .collect();
+            let plain = sections
+                .iter()
                 .map(|(id, _)| {
-                    ids.iter()
-                        .position(|x| x == id)
-                        .is_none_or(|i| kept.get(i).copied().unwrap_or(true))
+                    index(id).is_some_and(|i| {
+                        let sec = &object.sections[i];
+                        is_plain(sec.name, sec.characteristics)
+                    })
                 })
                 .collect();
             Some(ObjectReferences {
@@ -2054,7 +2107,9 @@ impl References {
                 layout,
                 sections,
                 kept,
+                plain,
                 names: references(object),
+                defines: definitions(object),
             })
         })
         .into_iter()
@@ -2129,14 +2184,16 @@ pub fn save_references(path: &Path, refs: &References) -> std::io::Result<()> {
         out.extend_from_slice(&o.key.to_le_bytes());
         out.extend_from_slice(&o.layout.to_le_bytes());
         out.extend_from_slice(&crate::n32(o.sections.len()).to_le_bytes());
-        for ((id, l), &k) in o.sections.iter().zip(&o.kept) {
+        for (((id, l), &k), &p) in o.sections.iter().zip(&o.kept).zip(&o.plain) {
             out.extend_from_slice(&id.to_le_bytes());
             out.extend_from_slice(&l.to_le_bytes());
-            out.push(u8::from(k));
+            out.push(u8::from(k) | u8::from(p) << 1);
         }
-        out.extend_from_slice(&crate::n32(o.names.len()).to_le_bytes());
-        for n in &o.names {
-            out.extend_from_slice(&n.to_le_bytes());
+        for list in [&o.names, &o.defines] {
+            out.extend_from_slice(&crate::n32(list.len()).to_le_bytes());
+            for n in list {
+                out.extend_from_slice(&n.to_le_bytes());
+            }
         }
     }
     let new = path.with_extension("refs-new");
@@ -2175,25 +2232,34 @@ pub fn load_references(path: &Path, link: Id) -> Option<References> {
         let (key, layout) = (r.u128()?, r.u128()?);
         let mut sections = Vec::new();
         let mut kept = Vec::new();
+        let mut plain = Vec::new();
         for _ in 0..r.u32()? {
             sections.push((r.u128()?, r.u128()?));
             let (&k, rest) = r.data.split_first()?;
             r.data = rest;
-            kept.push(k != 0);
+            kept.push(k & 1 != 0);
+            plain.push(k & 2 != 0);
         }
         let n = r.u32()? as usize;
         let names = ids(&mut r, n)?;
+        let n = r.u32()? as usize;
+        let defines = ids(&mut r, n)?;
         refs.objects.push(ObjectReferences {
             key,
             layout,
             sections,
             kept,
+            plain,
             names,
+            defines,
         });
     }
     let sorted = refs.members.is_sorted()
         && refs.objects.is_sorted_by_key(|o| o.key)
-        && refs.objects.iter().all(|o| o.names.is_sorted());
+        && refs
+            .objects
+            .iter()
+            .all(|o| o.names.is_sorted() && o.defines.is_sorted());
     (sorted && r.data.is_empty()).then_some(refs)
 }
 
@@ -2224,7 +2290,11 @@ impl SymbolTable {
 
     /// The entry of the global named `name`, if the last image had it.
     fn index_of(&self, name: &[u8]) -> Option<usize> {
-        let key = stable_id(&[name]);
+        self.index_of_key(stable_id(&[name]))
+    }
+
+    /// The entry of the global whose name's [`stable_id`] is `key`.
+    fn index_of_key(&self, key: Id) -> Option<usize> {
         let entries = &self.map[SYMS_HEAD..];
         let at = |i: usize| -> u128 {
             u128::from_le_bytes(
@@ -2308,6 +2378,28 @@ pub fn add_syms(path: &Path, added: &[(&[u8], u32)]) -> std::io::Result<()> {
     let new = path.with_extension("syms-new");
     std::fs::write(&new, out)?;
     std::fs::rename(&new, path)
+}
+
+/// Marks the globals whose names' [`stable_id`]s are `gone` as no longer in
+/// the image (their entries' kinds: none), in the symbol table at `path`
+/// (`table`, open), in place.
+pub fn write_gone(path: &Path, table: SymbolTable, gone: &[Id]) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    let at: Vec<usize> = gone
+        .iter()
+        .filter_map(|&k| table.index_of_key(k))
+        .map(|i| SYMS_HEAD + SYMS_ENTRY * i + 24)
+        .collect();
+    drop(table);
+    if at.is_empty() {
+        return Ok(());
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+    for a in at {
+        f.seek(SeekFrom::Start(a as u64))?;
+        f.write_all(&[0])?;
+    }
+    f.flush()
 }
 
 /// Writes into the symbol table at `path` the moved globals' new addresses
@@ -3613,7 +3705,9 @@ mod tests {
             layout: key * 10,
             sections: vec![(key * 100, 1), (key * 100 + 1, 2)],
             kept: vec![true, false],
+            plain: vec![true, false],
             names,
+            defines: vec![key * 1000],
         };
         // Names 1 and 2 are members'; 3 an object's.
         let refs = References {
@@ -3670,6 +3764,12 @@ mod tests {
         assert_eq!(t.place(b"f"), Some(place(0x4000, Some(0x20))));
         drop(t);
         assert!(add_syms(&path, &[(b"g", 1)]).is_err());
+        let t = SymbolTable::open(&path, 9).unwrap();
+        write_gone(&path, t, &[stable_id(&[b"g"])]).unwrap();
+        let t = SymbolTable::open(&path, 9).unwrap();
+        assert_eq!(t.place(b"g").map(|p| p.target), Some(Target::None));
+        assert_eq!(t.place(b"h"), Some(place(0x3000, None)));
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

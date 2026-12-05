@@ -283,10 +283,15 @@ pub fn replace_pdata(
         .iter()
         .position(|t| begin(t) == 0)
         .unwrap_or(table.len());
+    // (The places sorted, each entry found among them by search: a
+    // changed object can have thousands, the table hundreds of thousands
+    // of entries.)
+    let mut places: Vec<(u32, u32)> = owned.to_vec();
+    places.sort_unstable();
     let mine = |b: u32| {
-        owned
-            .iter()
-            .any(|&(at, size)| b >= at && b < at + size.max(1))
+        let i = places.partition_point(|&(at, _)| at <= b);
+        i.checked_sub(1)
+            .is_some_and(|i| b < places[i].0 + places[i].1.max(1))
     };
     // (The others' entries are in order already: the changed objects'
     // sorted and merged in, not the whole table sorted again.)

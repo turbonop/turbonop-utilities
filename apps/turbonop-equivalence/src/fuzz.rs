@@ -645,6 +645,24 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
             run.failure = Some((step, v.text));
             return Ok(run);
         }
+        // (And both images run, alike: a structurally equivalent image the
+        // loader refuses, or that crashes, isn't one. The program's exit
+        // code is a sum over every unit's code.)
+        let ran = [
+            run_image(&full.join("p.exe")),
+            run_image(&inc.join("p.exe")),
+        ];
+        if ran[0] != ran[1] {
+            run.failure = Some((
+                step,
+                format!(
+                    "the images ran differently: the full link's {}, the incremental's {}
+",
+                    ran[0], ran[1]
+                ),
+            ));
+            return Ok(run);
+        }
         if check_indices {
             let now = pdb_records(&inc.join("p.pdb"));
             if let (Some(last), Some(now)) = (&last_records, &now)
@@ -848,6 +866,38 @@ fn objects(
 /// Links `objects`, then `libraries`, into `dir`\p.exe; incrementally, or
 /// not. Returns, for an incremental link, why it linked in full if it says
 /// so.
+/// How the program at `image` ran: its exit code, or why it didn't run
+/// (it couldn't start, or ran past a minute).
+fn run_image(image: &Path) -> String {
+    let mut child = match std::process::Command::new(image)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return format!("didn't start ({e})"),
+    };
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return status.code().map_or_else(
+                    || "ended without a code".to_owned(),
+                    |c| format!("exit code {c:#x}"),
+                );
+            }
+            Ok(None) if started.elapsed() > std::time::Duration::from_secs(60) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return "ran past a minute".to_owned();
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            Err(e) => return format!("couldn't be waited for ({e})"),
+        }
+    }
+}
+
 fn link(
     linker: &Path,
     options: &[String],

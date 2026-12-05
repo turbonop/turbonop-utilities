@@ -127,6 +127,11 @@ pub struct File {
     /// Its offset in its library, as a member of one (link.exe keeps a
     /// library's modules in the order of their offsets).
     pub member: Option<u64>,
+    /// Its place among its library's members of its name (0 unless the
+    /// name is used twice): with its name, the member's identity from one
+    /// link to the next, as its offset moves when an earlier member
+    /// changes.
+    pub member_ordinal: Option<u32>,
 }
 
 /// One of an import library's own objects.
@@ -301,6 +306,10 @@ struct Library {
     /// Members parsed ahead and not loaded (yet): kept from walk to walk,
     /// so that none is parsed twice.
     parsed: Map<u64, Parsed>,
+    /// Each member's place among those of its name (see
+    /// [`File::member_ordinal`]), by offset: worked out once a member is
+    /// loaded.
+    ordinals: Option<Map<u64, u32>>,
 }
 
 /// The link after symbol resolution.
@@ -491,9 +500,22 @@ impl Linker {
     fn add(&mut self, name: String, kind: LoadedKind) {
         let start = std::time::Instant::now();
         self.add_file(name, kind);
+        let ordinal = self
+            .loading_from
+            .zip(self.loading_member)
+            .map(|(lib, member)| {
+                let l = &mut self.libraries[lib as usize];
+                let archive = &l.archive;
+                l.ordinals
+                    .get_or_insert_with(|| crate::incremental::member_ordinals(archive))
+                    .get(&member)
+                    .copied()
+                    .unwrap_or(0)
+            });
         if let Some(f) = self.files.last_mut() {
             f.library = self.loading_from;
             f.member = self.loading_member.take();
+            f.member_ordinal = ordinal;
         }
         self.t_add += start.elapsed();
     }
@@ -597,6 +619,7 @@ impl Linker {
                     idata,
                     library: None,
                     member: None,
+                    member_ordinal: None,
                     kind: FileKind::Object {
                         object,
                         globals,
@@ -652,6 +675,7 @@ impl Linker {
                     idata: None,
                     library: None,
                     member: None,
+                    member_ordinal: None,
                     kind: FileKind::Import {
                         import,
                         address,
@@ -970,6 +994,7 @@ impl Linker {
             index: std::sync::Arc::new(index),
             loaded: Set::default(),
             parsed: Map::default(),
+            ordinals: None,
             default,
         });
         self.t_index += start.elapsed();

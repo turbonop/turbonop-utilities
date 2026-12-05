@@ -465,6 +465,7 @@ pub fn link(mut config: Config) -> Outcome {
         // (The rest of a patch: the changed functions' `.pdata` entries,
         // the time stamps; the CodeView record as the PDB's step sets it.)
         let mut entries: Vec<[u8; 12]> = Vec::new();
+        let mut owned: Vec<(u32, u32)> = Vec::new();
         for &f in changed {
             let file = &resolved.files[f];
             let crate::resolve::FileKind::Object { object, .. } = &file.kind else {
@@ -472,6 +473,11 @@ pub fn link(mut config: Config) -> Outcome {
             };
             let places = patcher.places(&file.name, object);
             for (s, sec) in object.sections.iter().enumerate() {
+                if sec.characteristics & crate::object::scn::MEM_EXECUTE != 0
+                    && let Some(p) = places[s]
+                {
+                    owned.push((p.rva, p.size.max(sec.size)));
+                }
                 if sec.name.starts_with(b".pdata") && places[s].is_some() {
                     let mut buf = vec![0u8; sec.data.len()];
                     if patcher.section(object, &places, s, &mut buf).is_ok() {
@@ -483,7 +489,7 @@ pub fn link(mut config: Config) -> Outcome {
         if let Some(p) = last.sections.iter().find(|s| s.name == b".pdata") {
             let range = p.file_offset as usize..(p.file_offset + p.virtual_size) as usize;
             if let Some(pdata) = patched.get_mut(range) {
-                let _ = crate::patch::replace_pdata(pdata, &entries, &[], &[], 0);
+                let _ = crate::patch::replace_pdata(pdata, &entries, &owned);
             }
         }
         if let Some(stamp) = bytes

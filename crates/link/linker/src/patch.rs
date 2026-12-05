@@ -265,16 +265,16 @@ impl Patcher<'_> {
     }
 }
 
-/// Replaces, in the last image's `.pdata` (`pdata`: its bytes, sorted by
-/// function), each entry of `entries` whose function's start it has: a
-/// patched function is where it was, so the table stays sorted. Fails if
-/// one's function isn't there.
+/// Writes into the last image's `.pdata` (`pdata`: its bytes, as large as
+/// the section may be, sorted by function) the changed objects' entries
+/// (`entries`): every old entry for a function in their code as it was
+/// (`owned`: its places, RVA and size) left out, theirs put in, the table
+/// sorted again (as long as it is now, the rest of the old one cleared).
+/// How many entries it has now.
 pub fn replace_pdata(
     pdata: &mut [u8],
     entries: &[[u8; 12]],
-    moved: &[(u32, u32)],
-    removed: &[(u32, u32)],
-    added: usize,
+    owned: &[(u32, u32)],
 ) -> Result<usize, String> {
     let begin = |e: &[u8]| u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
     let table = pdata.as_chunks_mut::<12>().0;
@@ -283,37 +283,29 @@ pub fn replace_pdata(
         .iter()
         .position(|t| begin(t) == 0)
         .unwrap_or(table.len());
-    let within =
-        |r: &[(u32, u32)], b: u32| r.iter().any(|&(at, size)| b >= at && b < at + size.max(1));
-    let gone = table[..n]
+    let mine = |b: u32| {
+        owned
+            .iter()
+            .any(|&(at, size)| b >= at && b < at + size.max(1))
+    };
+    let mut now: Vec<[u8; 12]> = table[..n]
         .iter()
-        .filter(|t| within(removed, begin(*t)))
-        .count();
-    let mut kept: Vec<[u8; 12]> = table[..n]
-        .iter()
-        .filter(|t| !within(moved, begin(*t)) && !within(removed, begin(*t)))
+        .filter(|t| !mine(begin(*t)))
         .copied()
         .collect();
-    let reshaped = !moved.is_empty() || added > 0;
-    for e in entries {
-        let b = begin(e);
-        if b == 0 {
-            continue;
-        }
-        match kept.binary_search_by_key(&b, |t| begin(t)) {
-            Ok(i) => kept[i] = *e,
-            Err(i) if reshaped => kept.insert(i, *e),
-            Err(_) => return Err(format!("no .pdata entry for the function at {b:#x}")),
-        }
+    now.extend(entries.iter().filter(|e| begin(*e) != 0).copied());
+    now.sort_unstable_by_key(|e| begin(e));
+    if now.windows(2).any(|w| begin(&w[0]) == begin(&w[1])) {
+        return Err("two .pdata entries for one function".to_owned());
     }
-    if kept.len() + gone != n + added || kept.len() > table.len() {
-        return Err("the .pdata entries changed in number".to_owned());
+    if now.len() > table.len() {
+        return Err("the .pdata entries past their section".to_owned());
     }
-    table[..kept.len()].copy_from_slice(&kept);
-    for t in &mut table[kept.len()..n.max(kept.len())] {
+    table[..now.len()].copy_from_slice(&now);
+    for t in &mut table[now.len()..n.max(now.len())] {
         *t = [0; 12];
     }
-    Ok(kept.len())
+    Ok(now.len())
 }
 
 /// Sets the last image's time stamps (`image`: its file) to `stamp`, as a
@@ -926,7 +918,6 @@ pub fn relink(
     // object's others of their name are; `.pdata`'s, at the end of its
     // table).
     let mut added_places: Vec<(crate::incremental::Id, Place)> = Vec::new();
-    let mut pdata_added = 0usize;
     for r in changed.iter().filter(|r| !r.added.is_empty()) {
         let ids = section_identities(&r.path, &r.object);
         let places = patcher.places(&r.path, &r.object);
@@ -971,9 +962,6 @@ pub fn relink(
             };
             patcher.moved.insert(ids[k], place);
             added_places.push((ids[k], place));
-            if sec.name.starts_with(b".pdata") {
-                pdata_added += sec.data.len() / 12;
-            }
             for sym in &r.object.symbols {
                 if let SymbolKind::Defined { section, value } = sym.kind
                     && section as usize == k
@@ -1113,8 +1101,19 @@ pub fn relink(
             writes.push((at + 8, size.to_le_bytes().to_vec()));
         }
     }
-    let moved_ranges: Vec<(u32, u32)> = moves.iter().map(|m| (m.0.rva, m.0.size)).collect();
-    let removed_ranges = patcher.removed.clone();
+    // (The changed objects' code as it was, and what was removed: their
+    // functions' old `.pdata` entries left out.)
+    let mut owned: Vec<(u32, u32)> = patcher.removed.clone();
+    for r in &changed {
+        let ids = section_identities(&r.path, &r.object);
+        for (s, sec) in r.object.sections.iter().enumerate() {
+            if sec.characteristics & scn::MEM_EXECUTE != 0
+                && let Some(p) = last.places.get(&ids[s])
+            {
+                owned.push((p.rva, p.size.max(sec.size)));
+            }
+        }
+    }
     lap("sections patched");
     // The precompiled headers' objects the changed ones need.
     let mut pch: Vec<Read> = Vec::new();
@@ -1250,14 +1249,7 @@ pub fn relink(
             .seek(SeekFrom::Start(u64::from(p.file_offset)))
             .and_then(|_| image.read_exact(&mut b))
             .map_err(|e| e.to_string())?;
-        let removed_ranges = removed_ranges.clone();
-        let count = replace_pdata(
-            &mut b,
-            &entries,
-            &moved_ranges,
-            &removed_ranges,
-            pdata_added,
-        )?;
+        let count = replace_pdata(&mut b, &entries, &owned)?;
         // (And the exception directory, if entries were added or removed.)
         let table = crate::n32(12 * count);
         if table != head.exceptions.1 {

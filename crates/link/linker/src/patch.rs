@@ -505,6 +505,8 @@ struct Read {
     /// Its sections removed (by identity), and the names they defined.
     removed: Vec<crate::incremental::Id>,
     removed_names: Vec<crate::incremental::Id>,
+    /// Its sections whose symbols moved within them (by identity).
+    shifted: Vec<crate::incremental::Id>,
 }
 
 /// How a changed object's sections changed (see [`Read`]).
@@ -514,6 +516,7 @@ struct Changes {
     kept: Option<Vec<u8>>,
     removed: Vec<crate::incremental::Id>,
     removed_names: Vec<crate::incremental::Id>,
+    shifted: Vec<crate::incremental::Id>,
 }
 
 /// Reads the object at `path` (kept for the process: the patch's objects
@@ -669,9 +672,13 @@ pub fn relink(
             // (Removed ones: plain code or data, whose names no other object
             // refers to or defines.)
             let mut removed: Vec<crate::incremental::Id> = Vec::new();
+            // (A section whose symbols only moved within it: shifted.)
+            let forms = crate::incremental::section_forms(p, object);
+            let mut shifted: Vec<crate::incremental::Id> = Vec::new();
             for (j, &(id, layout)) in was.sections.iter().enumerate() {
                 match sections.binary_search_by_key(&id, |x| x.0) {
                     Ok(k) if sections[k].1 == layout => {}
+                    Ok(k) if was.forms.get(j) == Some(&forms[k].1) => shifted.push(id),
                     Ok(k) => {
                         let ids = crate::incremental::section_identities(p, object);
                         let name = ids
@@ -780,12 +787,14 @@ pub fn relink(
             entry.kept = kept_sorted;
             entry.plain = plain;
             entry.defines = defines;
+            entry.forms = forms.into_iter().map(|f| f.1).collect();
             let reshaped = !added.is_empty() || !removed.is_empty();
             Ok(Changes {
                 added,
                 kept: reshaped.then_some(kept_now),
                 removed,
                 removed_names,
+                shifted,
             })
         };
     let mut changed: Vec<Read> = Vec::new();
@@ -825,6 +834,7 @@ pub fn relink(
             kept: changes.kept,
             removed: changes.removed,
             removed_names: changes.removed_names,
+            shifted: changes.shifted,
         });
     }
     lap("inputs checked");
@@ -946,6 +956,16 @@ pub fn relink(
                             .iter()
                             .position(|x| rva >= x.rva && rva < x.rva + x.virtual_size.max(1))
                     })
+                    // (None of its name in the object: the section its
+                    // name's part before `$` names, `.text` for `.text$x`.)
+                    .or_else(|| {
+                        let base = sec
+                            .name
+                            .iter()
+                            .position(|&b| b == b'$')
+                            .map_or(sec.name, |i| &sec.name[..i]);
+                        last.sections.iter().position(|x| x.name == base)
+                    })
             }
             .ok_or_else(no_room)?;
             let x = &last.sections[i];
@@ -986,6 +1006,50 @@ pub fn relink(
                     };
                     patcher.added_symbols.insert(sym.name.to_vec(), flags);
                 }
+            }
+        }
+    }
+    // Shifted: their symbols where they are now; a function's stub pointed
+    // at it, a datum only where no other object refers to it.
+    for r in changed.iter().filter(|r| !r.shifted.is_empty()) {
+        let ids = section_identities(&r.path, &r.object);
+        let places = patcher.places(&r.path, &r.object);
+        let me = key_of(&r.path);
+        for id in &r.shifted {
+            let Some(s) = ids.iter().position(|x| x == id) else {
+                continue;
+            };
+            let Some(p) = places[s] else { continue };
+            for sym in &r.object.symbols {
+                let SymbolKind::Defined { section, value } = sym.kind else {
+                    continue;
+                };
+                if section as usize != s || patcher.moved_symbols.contains_key(sym.name) {
+                    continue;
+                }
+                let now = p.rva + value;
+                let Some(was) = syms.place(sym.name) else {
+                    continue;
+                };
+                if was.target == Target::Rva(now) {
+                    continue;
+                }
+                let referred_to = referred
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .is_none_or(|refs| {
+                        let n = stable_id(&[sym.name]);
+                        refs.objects
+                            .iter()
+                            .any(|o| o.key != me && o.names.binary_search(&n).is_ok())
+                    });
+                if was.stub.is_none() && referred_to {
+                    return Err(format!(
+                        "{}: a datum moved that another object refers to",
+                        r.path
+                    ));
+                }
+                patcher.moved_symbols.insert(sym.name.to_vec(), now);
             }
         }
     }
@@ -1155,6 +1219,7 @@ pub fn relink(
                     kept: None,
                     removed: Vec::new(),
                     removed_names: Vec::new(),
+                    shifted: Vec::new(),
                 });
             }
         }

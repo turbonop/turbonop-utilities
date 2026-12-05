@@ -300,6 +300,12 @@ pub struct GsiLayout {
 /// the age one more. An error if `old` isn't a PDB this can update.
 pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Updated, String> {
     let gsi_update = input.gsi_update.take();
+    // (Updated as changes: the tables aren't made afresh, only to be
+    // dropped.)
+    if gsi_update.is_some() {
+        input.publics = Vec::new();
+        input.globals = Vec::new();
+    }
     let last = turbonop_pdb::Pdb::parse(old).map_err(|e| e.to_string())?;
     let guid = last.info().guid();
     let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;

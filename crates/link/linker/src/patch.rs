@@ -829,10 +829,11 @@ pub fn relink(
     }
     last.image = stamp_of(out);
     save(&out.with_extension("ilk"), &last).map_err(|e| e.to_string())?;
+    lap("state written (the GSI's still being)");
     if let Ok(Err(e)) = gsi_saving.join() {
         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
     }
-    lap("state written");
+    lap("the GSI's state written");
     Ok(Patched {
         changed: n_changed,
         warnings: built.warnings,

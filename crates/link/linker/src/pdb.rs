@@ -2471,7 +2471,7 @@ pub fn build_patch(
                     continue;
                 }
                 // (By where it was: a moved one's contribution moves.)
-                let was = patcher.last.places.get(&ids[s]).copied().unwrap_or(p);
+                let was = patcher.last.places.get(&ids[s]).unwrap_or(p);
                 sizes.insert(was.rva, (p.rva, sec.size, sec.characteristics));
                 if was.rva == p.rva && p.size != sec.size {
                     resized.push((p.rva, p.size, sec.size));

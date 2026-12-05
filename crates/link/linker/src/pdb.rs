@@ -593,13 +593,14 @@ pub struct TypeWork {
 /// link's: their records are its PDB's already, and their module streams
 /// are copied from it ([`build`]), so they take no part in the merge.
 pub fn types(r: &Resolved, last_pdb: Option<&Path>, copied: &[bool]) -> TypeWork {
-    types_of(&r.files, r.config.time_detail, last_pdb, copied)
+    let all: Vec<&crate::resolve::File> = r.files.iter().collect();
+    types_of(&all, r.config.time_detail, last_pdb, copied)
 }
 
 /// [`types`], of the files `all` (a link's, or a patch's changed objects
 /// and their precompiled headers' objects); `timing`: `/TIME+`.
 pub fn types_of(
-    all: &[crate::resolve::File],
+    all: &[&crate::resolve::File],
     timing: bool,
     last_pdb: Option<&Path>,
     copied: &[bool],
@@ -2044,6 +2045,308 @@ fn gsi_state_of(
         + st.shared.values().map(|r| u64::from(r.len)).sum::<u64>();
     st.records_len = end;
     st
+}
+
+/// A patch relink's PDB: the last one updated for the changed objects
+/// alone, from the last link's state (`patcher`) and PDB, without this
+/// link's resolution or layout. `files`: the changed objects (the first
+/// `changed` of them), then the objects that hold their precompiled
+/// headers' types. Everything else is the last PDB's: its modules (their
+/// streams kept), contributions (the changed modules' sizes now), section
+/// headers, `/names` (appended to), publics.
+#[allow(clippy::too_many_arguments)]
+pub fn build_patch(
+    files: &[&crate::resolve::File],
+    changed: usize,
+    patcher: &crate::patch::Patcher<'_>,
+    pdb_path: &Path,
+    machine: u16,
+    time_stamp: u32,
+    timing: bool,
+) -> Result<BuiltPdb, String> {
+    use turbonop_pdb_write::dbi::Contrib;
+    let copied: Vec<bool> = (0..files.len()).map(|f| f >= changed).collect();
+    let TypeWork {
+        types,
+        prepared,
+        mut warnings,
+        last: last_pdb,
+        ..
+    } = types_of(files, timing, Some(pdb_path), &copied);
+    let old = last_pdb.ok_or("the last PDB's types aren't known")?;
+    let merged = prepared.finish_all();
+    let record_hashes = merged.hashes.clone();
+    let last_known = merged.known;
+    let last = turbonop_pdb::Pdb::parse(&old).map_err(|e| e.to_string())?;
+    let last_key = crate::incremental::PdbKey {
+        guid: last.info().guid(),
+        age: last.info().age(),
+    };
+    let dbi = last.dbi().map_err(|e| e.to_string())?;
+    let msf = last.msf();
+    let lookups = TypeLookups::new(&merged, Some(msf));
+    let func_type = |id: u32| lookups.func_type(id);
+    let filtered = |buffer: &[u8]| lookups.filtered(buffer);
+    let none = IndexMap::default();
+    // The last PDB's modules, by key.
+    let by_key: turbonop_hash::Map<(Vec<u8>, Vec<u8>), usize> = dbi
+        .modules()
+        .iter()
+        .enumerate()
+        .map(|(i, m)| ((m.name.to_vec(), m.object_name.to_vec()), i))
+        .collect();
+    // `/names`: the last PDB's strings first, at their offsets.
+    let mut names = StringTable::default();
+    if let Ok(old_names) = last.names() {
+        let mut strings: Vec<(u32, &[u8])> = old_names.iter().collect();
+        strings.sort_unstable_by_key(|s| s.0);
+        for (_, s) in strings {
+            names.insert(s);
+        }
+    }
+    // Each changed module, built afresh: (its place among the last PDB's
+    // modules, its info, its stream, its globals).
+    let mut new_fpo = Vec::new();
+    let mut unknown = Vec::new();
+    let mut fresh: turbonop_hash::Map<usize, (ModuleInfo, Vec<u8>, Vec<u8>)> =
+        turbonop_hash::Map::default();
+    // (Each changed section's size now, by its address.)
+    let mut sizes: turbonop_hash::Map<u32, u32> = turbonop_hash::Map::default();
+    for (f, file) in files.iter().enumerate().take(changed) {
+        let FileKind::Object { object, .. } = &file.kind else {
+            continue;
+        };
+        let (name, obj) = module_key(&file.name);
+        let i = *by_key
+            .get(&(name.clone(), obj.clone()))
+            .ok_or_else(|| format!("{}: not a module of the last PDB", file.name))?;
+        let m = crate::n16(i);
+        let places = patcher.places(&file.name, object);
+        for (s, sec) in object.sections.iter().enumerate() {
+            if let Some(p) = places[s] {
+                sizes.insert(p.rva, sec.size);
+            }
+        }
+        let d = object_debug(
+            object,
+            &|s| places.get(s).is_some_and(Option::is_some),
+            &|s| patcher.relocated(object, &places, s),
+        );
+        let map = match types[f] {
+            Types::Source(s) | Types::Server(s) => &merged.maps[s],
+            Types::None => &none,
+        };
+        let mut b = module_built(&d, map, &func_type, m, &filtered);
+        let mut info = ModuleInfo {
+            name,
+            obj,
+            ..ModuleInfo::default()
+        };
+        finish_module(
+            &mut b,
+            &mut names,
+            &mut info.files,
+            &mut new_fpo,
+            &mut unknown,
+        );
+        let globals = std::mem::take(&mut b.stream.globals);
+        info.sym_bytes = b.stream.sym_bytes();
+        info.c13_bytes = b.stream.c13_bytes();
+        fresh.insert(i, (info, b.stream.finish(), globals));
+    }
+    for k in unknown {
+        warnings.push(format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)"));
+    }
+    // The contributions: the last PDB's, the changed sections' sizes now.
+    let section_rva = |section: u16| {
+        patcher
+            .last
+            .sections
+            .get(usize::from(section).wrapping_sub(1))
+            .map_or(0, |s| s.rva)
+    };
+    let contribs: Vec<Contrib> = dbi
+        .section_contribs()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|c| {
+            let section = c.section.get();
+            let offset = u32::try_from(c.offset.get()).unwrap_or(0);
+            let size = u32::try_from(c.size.get()).unwrap_or(0);
+            let module = c.module_index.get();
+            let now = if fresh.contains_key(&usize::from(module)) {
+                sizes
+                    .get(&(section_rva(section) + offset))
+                    .copied()
+                    .unwrap_or(size)
+            } else {
+                size
+            };
+            Contrib {
+                section,
+                offset,
+                size: now,
+                characteristics: c.characteristics.get(),
+                module,
+                data_crc: c.data_crc.get(),
+                reloc_crc: c.reloc_crc.get(),
+            }
+        })
+        .collect();
+    // The modules: the last PDB's (their streams kept), the changed ones
+    // afresh.
+    let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = Vec::new();
+    let mut kept: Vec<Option<u32>> = Vec::new();
+    let mut globals: Vec<Vec<u8>> = Vec::new();
+    let mut fresh_globals: turbonop_hash::Map<usize, usize> = turbonop_hash::Map::default();
+    for (i, om) in dbi.modules().iter().enumerate() {
+        let first_of = |module: usize| {
+            contribs
+                .iter()
+                .find(|c| usize::from(c.module) == module)
+                .copied()
+                .unwrap_or(Contrib {
+                    section: 0xFFFF,
+                    module: 0xFFFF,
+                    ..Contrib::default()
+                })
+        };
+        if let Some((mut info, stream, g)) = fresh.remove(&i) {
+            info.first = first_of(i);
+            info.pdb_path_ni = om.header.pdb_file_path_name_index.get();
+            if !g.is_empty() {
+                fresh_globals.insert(i, globals.len());
+                globals.push(g);
+            }
+            kept.push(None);
+            modules.push((info, Some(stream)));
+            continue;
+        }
+        let h = om.header;
+        let info = ModuleInfo {
+            name: om.name.to_vec(),
+            obj: om.object_name.to_vec(),
+            stream: None,
+            sym_bytes: h.sym_byte_size.get(),
+            c13_bytes: h.c13_byte_size.get(),
+            files: dbi
+                .module_files(i)
+                .map(|v| v.into_iter().map(<[u8]>::to_vec).collect())
+                .unwrap_or_default(),
+            // (As the last PDB has it: the link writes no first
+            // contribution for some modules, the DLLs' and its own.)
+            first: {
+                let c = &h.section_contrib;
+                Contrib {
+                    section: c.section.get(),
+                    offset: u32::try_from(c.offset.get()).unwrap_or(0),
+                    size: u32::try_from(c.size.get()).unwrap_or(0),
+                    characteristics: c.characteristics.get(),
+                    module: c.module_index.get(),
+                    data_crc: c.data_crc.get(),
+                    reloc_crc: c.reloc_crc.get(),
+                }
+            },
+            pdb_path_ni: h.pdb_file_path_name_index.get(),
+        };
+        match om.stream() {
+            Some(s) => {
+                kept.push(Some(s));
+                modules.push((info, Some(Vec::new())));
+            }
+            None => modules.push((info, None)),
+        }
+    }
+    // The section headers, as they were; the EC names too.
+    let headers = dbi
+        .debug_stream(turbonop_pdb_write::dbi::debug_stream::SECTION_HEADERS)
+        .and_then(|s| msf.stream(s).ok())
+        .map(|d| d.to_vec())
+        .unwrap_or_default();
+    let sections: Vec<(u32, u32)> = headers
+        .as_chunks::<40>()
+        .0
+        .iter()
+        .map(|h| {
+            (
+                u32::from_le_bytes(h[36..40].try_into().expect("4")),
+                u32::from_le_bytes(h[8..12].try_into().expect("4")),
+            )
+        })
+        .collect();
+    let mut ec_names = StringTable::default();
+    if let Ok(old_ec) = dbi.ec_names() {
+        let mut strings: Vec<(u32, &[u8])> = old_ec.iter().collect();
+        strings.sort_unstable_by_key(|s| s.0);
+        for (_, s) in strings {
+            ec_names.insert(s);
+        }
+    }
+    // The GSI: the changed modules' globals, the publics kept.
+    // (Past as many dead bytes as live, the GSI is made afresh, from every
+    // module's globals: a full relink's to do, not a patch's.)
+    let st = crate::incremental::load_gsi(&pdb_path.with_extension("gsi"), last_key)
+        .ok_or("the last PDB's GSI state isn't at hand")?;
+    if !st.worth_updating() {
+        return Err("the GSI is to be made afresh".to_owned());
+    }
+    let mut gsi_modules: Vec<GsiModule> = st
+        .modules
+        .iter()
+        .map(|(k, m)| (k.clone(), m.index, None))
+        .collect();
+    let mut module_globals: Vec<crate::incremental::ModuleGlobals> = Vec::new();
+    for (i, (info, _)) in modules.iter().enumerate() {
+        let key = globals_key(&info.name, &info.obj);
+        if let Some(&b) = fresh_globals.get(&i) {
+            gsi_modules.retain(|g| g.0 != key);
+            gsi_modules.push((key.clone(), crate::n16(i), Some(Some(b))));
+            module_globals.push(crate::incremental::ModuleGlobals {
+                key,
+                records: globals[b].clone(),
+                unchanged: false,
+            });
+        } else if st.modules.contains_key(&key) {
+            module_globals.push(crate::incremental::ModuleGlobals {
+                key,
+                records: Vec::new(),
+                unchanged: true,
+            });
+        }
+    }
+    let (gsi_update, gsi_state) = update_gsi(st, None, &globals, &gsi_modules, &old)?;
+    drop(lookups);
+    let input = Input {
+        machine,
+        age: 1,
+        signature: time_stamp,
+        merged,
+        modules,
+        contribs,
+        sections,
+        section_headers: headers,
+        publics: Vec::new(),
+        globals: Vec::new(),
+        names,
+        ec_names,
+        new_fpo,
+        gsi_update: Some(gsi_update),
+    };
+    let updated = turbonop_pdb_write::update(&old, input, &kept)?;
+    let kept_globals =
+        crate::incremental::load_globals(&pdb_path.with_extension("globals"), last_key);
+    drop(dbi);
+    drop(last);
+    drop(old);
+    Ok(BuiltPdb {
+        written: PdbOut::Updated(updated),
+        warnings,
+        hashes: record_hashes,
+        module_globals,
+        last: Some((last_key, last_known)),
+        kept_globals,
+        gsi: Some(gsi_state),
+    })
 }
 
 #[cfg(test)]

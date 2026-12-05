@@ -306,3 +306,81 @@ impl Patcher<'_> {
         out
     }
 }
+
+/// How two updates of the PDB at `path` compare (each applied to a copy of
+/// it): "the same", or which streams differ (their numbers, and where).
+pub fn compare_updates(
+    path: &std::path::Path,
+    a: &turbonop_pdb_write::Updated,
+    b: &turbonop_pdb_write::Updated,
+) -> String {
+    let Ok(old) = std::fs::read(path) else {
+        return "the last PDB isn't there".to_owned();
+    };
+    let apply = |u: &turbonop_pdb_write::Updated| {
+        let mut file = old.clone();
+        if (file.len() as u64) < u.len {
+            file.resize(usize::try_from(u.len).unwrap_or(usize::MAX), 0);
+        }
+        for w in &u.writes {
+            let at = usize::try_from(w.offset).unwrap_or(usize::MAX);
+            if let Some(dst) = file.get_mut(at..at + w.bytes.len()) {
+                dst.copy_from_slice(&w.bytes);
+            }
+        }
+        file
+    };
+    let (fa, fb) = (apply(a), apply(b));
+    let (Ok(ma), Ok(mb)) = (turbonop_pdb::Msf::parse(&fa), turbonop_pdb::Msf::parse(&fb)) else {
+        return "one isn't an MSF file".to_owned();
+    };
+    if ma.stream_count() != mb.stream_count() {
+        return format!("{} streams, not {}", mb.stream_count(), ma.stream_count());
+    }
+    let mut differ = Vec::new();
+    for i in 0..u32::try_from(ma.stream_count()).unwrap_or(0) {
+        let (sa, sb) = (ma.stream(i).ok(), mb.stream(i).ok());
+        let same = match (&sa, &sb) {
+            (Some(x), Some(y)) => x[..] == y[..],
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            let at = match (&sa, &sb) {
+                (Some(x), Some(y)) => x
+                    .iter()
+                    .zip(y.iter())
+                    .position(|(p, q)| p != q)
+                    .unwrap_or(x.len().min(y.len())),
+                _ => 0,
+            };
+            let near = |x: &Option<turbonop_pdb::StreamData<'_>>| {
+                x.as_ref()
+                    .and_then(|x| x.get(at..(at + 12).min(x.len())))
+                    .map(|b| b.iter().map(|v| format!("{v:02x}")).collect::<String>())
+                    .unwrap_or_default()
+            };
+            differ.push(format!(
+                "stream {i} ({} | {} bytes, from {at:#x}: {} | {})",
+                sa.as_ref().map_or(0, |x| x.len()),
+                sb.as_ref().map_or(0, |x| x.len()),
+                near(&sa),
+                near(&sb)
+            ));
+        }
+    }
+    if differ.is_empty() {
+        "the same".to_owned()
+    } else {
+        format!(
+            "{} streams differ: {}",
+            differ.len(),
+            differ
+                .iter()
+                .take(6)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    }
+}

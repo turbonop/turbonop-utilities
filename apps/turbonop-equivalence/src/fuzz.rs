@@ -101,6 +101,7 @@ type LinkSays = (
     Option<[u64; 3]>,
     Option<Result<(), String>>,
     Option<(u64, Option<String>, Option<String>)>,
+    Option<String>,
 );
 
 /// One step's outcome.
@@ -487,7 +488,7 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         let compiled = write_and_compile(&project, &src, &obj)?;
         let objects = objects(&obj)?;
         let started = Instant::now();
-        let (fell_back, plan, types, patch, patch_differs) = link(
+        let (fell_back, plan, types, patch, patch_differs, pdb_patch) = link(
             &s.incremental_linker,
             &s.incremental_options,
             &objects,
@@ -508,6 +509,9 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
         let (checked, patch_differs, patched) = patch_differs.unwrap_or((0, None, None));
         run.patch_checked += checked;
         run.patched.extend(patched);
+        if let Some(p) = pdb_patch {
+            run.patched.push(format!("the PDB: {p}"));
+        }
         if let Some(m) = patch_differs {
             run.failure = Some((step, format!("a patch relink would differ: {m}")));
             return Ok(run);
@@ -662,6 +666,11 @@ fn link(
         relink_types(&text),
         relink_patch(&text),
         patch_check(&text),
+        text.lines().find_map(|l| {
+            l.trim()
+                .strip_prefix("turbonop-link: incremental patch check, the PDB: ")
+                .map(str::to_owned)
+        }),
     ))
 }
 

@@ -542,6 +542,54 @@ pub fn link(mut config: Config) -> Outcome {
                 .map(|d| format!("; {d}"))
                 .collect::<String>()
         ));
+        // (And the PDB: the last one patched for the changed objects
+        // alone, against this link's update, stream by stream.)
+        if let Some(Ok(crate::pdb::BuiltPdb {
+            written: crate::pdb::PdbOut::Updated(ours),
+            ..
+        })) = &pdb
+        {
+            let pch: Vec<usize> = resolved
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(f, file)| {
+                    !changed.contains(f)
+                        && matches!(&file.kind, crate::resolve::FileKind::Object { object, .. }
+                            if object.sections.iter().any(|s| s.name == b".debug$P"))
+                })
+                .map(|(f, _)| f)
+                .collect();
+            let files: Vec<&crate::resolve::File> = changed
+                .iter()
+                .chain(&pch)
+                .map(|&f| &resolved.files[f])
+                .collect();
+            let report = match crate::pdb::build_patch(
+                &files,
+                changed.len(),
+                &patcher,
+                &pdb_path,
+                resolved
+                    .config
+                    .machine
+                    .unwrap_or(crate::config::Machine::X64)
+                    .coff()
+                    .0,
+                image_now.time_stamp(),
+                false,
+            ) {
+                Err(e) => format!("not made: {e}"),
+                Ok(crate::pdb::BuiltPdb {
+                    written: crate::pdb::PdbOut::Updated(patch),
+                    ..
+                }) => crate::patch::compare_updates(&pdb_path, ours, &patch),
+                Ok(_) => "not an update".to_owned(),
+            };
+            crate::tell(&format!(
+                "turbonop-link: incremental patch check, the PDB: {report}"
+            ));
+        }
         drop(syms);
     }
     let image = Image::new(&resolved, &layout);

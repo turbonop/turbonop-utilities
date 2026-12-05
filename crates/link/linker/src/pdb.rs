@@ -738,6 +738,7 @@ pub fn types_of(
         }
         (find(b".debug$T"), find(b".debug$P"))
     });
+    lap("type sources: records found");
     for (_, p) in &records {
         if !p.is_empty() {
             let recs = p.clone();
@@ -786,6 +787,7 @@ pub fn types_of(
         .zip(&sigs)
         .filter_map(|(h, &sig)| h.map(|h| (sig, h.0)))
         .collect();
+    lap("type sources: precompiled headers");
     // (The sources to hash on from their headers': each one's place among
     // the sources, its header's signature, how many of its records.)
     let mut with_prefix: Vec<(usize, u32, usize)> = Vec::new();
@@ -824,6 +826,7 @@ pub fn types_of(
         .as_deref()
         .map(crate::incremental::load_server_hashes)
         .unwrap_or_default();
+    lap("type sources: servers' hashes read");
     #[allow(clippy::type_complexity)]
     let read_all: Vec<(
         Result<SourceOrPrehashed<'static>, String>,
@@ -833,11 +836,23 @@ pub fn types_of(
         if kept_path.is_none() {
             return (read_server(name, &file.name, file.library.is_some()), None);
         }
+        let t0 = std::time::Instant::now();
+        let say = |what: &str, t: std::time::Instant| {
+            if timing {
+                eprintln!(
+                    "  server: {what}: {:.1} ms",
+                    t.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+        };
         match read_server_source(name, &file.name, file.library.is_some()) {
             Err(e) => (Err(e), None),
             Ok((path, src)) => {
+                say("read", t0);
+                let t0 = std::time::Instant::now();
                 let key = path.to_string_lossy().into_owned();
                 let (kept, now) = server_hashes_now(&src, kept_servers.get(&key));
+                say("chunks", t0);
                 let empty = [Vec::new(), Vec::new()];
                 let prefix = kept.unwrap_or(&empty);
                 match merge::Prehashed::pdb_with_prefix(src, &prefix[0], &prefix[1]) {
@@ -854,6 +869,7 @@ pub fn types_of(
             }
         }
     });
+    lap("type sources: servers read");
     let mut servers_now: Vec<(String, crate::incremental::ServerHashes)> = Vec::new();
     let mut read: turbonop_hash::Map<Vec<u8>, Result<SourceOrPrehashed<'static>, String>> =
         turbonop_hash::Map::default();
@@ -867,6 +883,7 @@ pub fn types_of(
     {
         warnings.push(format!("{}: {e}", path.display()));
     }
+    lap("type sources: servers' hashes saved");
     for (f, (file, (t, p))) in all.iter().zip(records).enumerate() {
         let FileKind::Object { .. } = &file.kind else {
             types.push(Types::None);

@@ -325,6 +325,9 @@ pub struct Stubs {
     count: u32,
     raw: Vec<u8>,
     map: std::sync::OnceLock<Map<Vec<u8>, u32>>,
+    /// Not read (a patch's state, [`load_for_patch`]): never decoded or
+    /// written.
+    unread: bool,
 }
 
 // (Two are the same by their encoding: one may be decoded, the other not.)
@@ -355,11 +358,13 @@ impl Stubs {
             count,
             raw,
             map: lock,
+            unread: false,
         }
     }
 
     /// The stubs, decoded (once).
     pub fn map(&self) -> &Map<Vec<u8>, u32> {
+        assert!(!self.unread, "a patch's state: its stubs weren't read");
         self.map.get_or_init(|| {
             let mut m = turbonop_hash::map_with_capacity(self.count as usize);
             let mut r = Reader { data: &self.raw };
@@ -1708,6 +1713,7 @@ pub fn encode(s: &State) -> Vec<u8> {
         u32s(&mut out, &[p.rva, p.size, p.room]);
     }
     // (The stubs as encoded: their count, room, bytes' length, bytes.)
+    assert!(!s.stubs.unread, "a patch's state: its stubs weren't read");
     u32s(
         &mut out,
         &[s.stubs.count, s.stub_room, crate::n32(s.stubs.raw.len())],
@@ -2343,7 +2349,7 @@ pub fn load(path: &Path) -> Option<State> {
 /// Where a state file's fixed-size records are (see
 /// [`update_records`]): each list's first's offset in the file, and each
 /// input's stamp's.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Offsets {
     places: usize,
     types: usize,
@@ -2352,9 +2358,27 @@ pub struct Offsets {
     inputs: Vec<usize>,
 }
 
+/// A place's bytes in a state file: its identity, RVA, size and room.
+const PLACE_BYTES: usize = 28;
+
 /// [`load`], and where its fixed-size records are.
 pub fn load_with_offsets(path: &Path) -> Option<(State, Offsets)> {
-    let data = std::fs::read(path).ok()?;
+    load_state(path, true)
+}
+
+/// [`load_with_offsets`] for a patch relink, which updates the state's
+/// records in place ([`update_records`]) and never asks for its stubs:
+/// they aren't read (most of the file, after the places).
+pub fn load_for_patch(path: &Path) -> Option<(State, Offsets)> {
+    load_state(path, false)
+}
+
+/// [`load_with_offsets`]: the stubs read if `stubs`.
+fn load_state(path: &Path, stubs: bool) -> Option<(State, Offsets)> {
+    // (Mapped, not read: it's tens of megabytes, its places most of it,
+    // decoded on every core. Given up before it's updated in place.)
+    let map = turbonop_mmap::Mmap::open(path).ok()?;
+    let data: &[u8] = &map[..];
     let mut o = Offsets::default();
     let mut r = Reader {
         data: data.strip_prefix(MAGIC)?,
@@ -2377,16 +2401,20 @@ pub fn load_with_offsets(path: &Path) -> Option<(State, Offsets)> {
     }
     let n = r.u32()?;
     o.places = at(&r);
-    let mut places = Vec::with_capacity(n as usize);
-    for _ in 0..n {
-        let id = r.u128()?;
-        let place = Place {
-            rva: r.u32()?,
-            size: r.u32()?,
-            room: r.u32()?,
-        };
-        places.push((id, place));
-    }
+    let (raw, rest) = r.data.split_at_checked(PLACE_BYTES * n as usize)?;
+    r.data = rest;
+    let places: Vec<(Id, Place)> =
+        turbonop_par::map(raw.as_chunks::<PLACE_BYTES>().0, 1 << 16, |e| {
+            let u = |at: usize| u32::from_le_bytes(e[at..at + 4].try_into().expect("4"));
+            (
+                u128::from_le_bytes(e[..16].try_into().expect("16")),
+                Place {
+                    rva: u(16),
+                    size: u(20),
+                    room: u(24),
+                },
+            )
+        });
     // (Written sorted: kept so, but checked.)
     if !places.is_sorted_by_key(|p| p.0) {
         return None;
@@ -2394,11 +2422,12 @@ pub fn load_with_offsets(path: &Path) -> Option<(State, Offsets)> {
     s.places = Places(places);
     let (n, room) = (r.u32()?, r.u32()?);
     s.stub_room = room;
-    let raw = r.bytes()?.to_vec();
+    let raw = r.bytes()?;
     s.stubs = Stubs {
         count: n,
-        raw,
+        raw: if stubs { raw.to_vec() } else { Vec::new() },
         map: std::sync::OnceLock::new(),
+        unread: !stubs,
     };
     let n = r.u32()?;
     o.types = at(&r);
@@ -2918,9 +2947,30 @@ mod tests {
         ];
         s.libraries = vec![("x.lib".to_owned(), None)];
         s.image = Some([4, 3, 2, 1]);
+        s.stubs = Stubs::from_map(
+            [(b"f".to_vec(), 3), (b"g".to_vec(), 7)]
+                .into_iter()
+                .collect(),
+        );
         save(&p, &s).unwrap();
+        // (A patch's load: all but the stubs, which it doesn't read.)
+        let (patch, patch_offsets) = load_for_patch(&p).unwrap();
+        assert!(patch.stubs.unread && patch.stubs.raw.is_empty());
+        assert_eq!(patch.places, s.places);
+        assert_eq!(
+            (
+                &patch.types,
+                &patch.objects,
+                &patch.stamps,
+                &patch.inputs,
+                &patch.image
+            ),
+            (&s.types, &s.objects, &s.stamps, &s.inputs, &s.image)
+        );
         let (mut t, o) = load_with_offsets(&p).unwrap();
         assert_eq!(t, s);
+        assert_eq!(t.stubs.map().get(&b"g"[..]), Some(&7));
+        assert_eq!(patch_offsets, o);
         t.places.set(
             15,
             Place {

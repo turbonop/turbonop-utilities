@@ -30,17 +30,29 @@ impl<'a> Patcher<'a> {
                 .collect(),
             tls: syms.tls,
         };
-        let mut last_starts = vec![0u32; last.sections.len()];
-        for (_, p) in last.places.entries() {
-            if p.size == 0 {
-                continue;
+        // (Each section's last contribution's start: the places' chunks'
+        // on every core, then the greatest.)
+        let n = last.sections.len();
+        let parts = turbonop_par::map_chunks(last.places.entries(), 1 << 16, |chunk| {
+            let mut starts = vec![0u32; n];
+            for (_, p) in chunk {
+                if p.size == 0 {
+                    continue;
+                }
+                if let Some(i) = last
+                    .sections
+                    .iter()
+                    .position(|s| p.rva >= s.rva && p.rva < s.rva + s.virtual_size.max(1))
+                {
+                    starts[i] = starts[i].max(p.rva);
+                }
             }
-            if let Some(i) = last
-                .sections
-                .iter()
-                .position(|s| p.rva >= s.rva && p.rva < s.rva + s.virtual_size.max(1))
-            {
-                last_starts[i] = last_starts[i].max(p.rva);
+            vec![starts]
+        });
+        let mut last_starts = vec![0u32; n];
+        for part in parts {
+            for (a, b) in last_starts.iter_mut().zip(part) {
+                *a = (*a).max(b);
             }
         }
         Patcher {
@@ -495,7 +507,7 @@ pub fn relink(
         std::thread::spawn(move || crate::incremental::load_gsi_beside(&p))
     };
     let (mut last, offsets) =
-        crate::incremental::load_with_offsets(&out.with_extension("ilk")).ok_or("no state")?;
+        crate::incremental::load_for_patch(&out.with_extension("ilk")).ok_or("no state")?;
     lap("state read");
     if last.command != config.command {
         return Err("the command line changed".to_owned());

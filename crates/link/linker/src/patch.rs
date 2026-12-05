@@ -915,14 +915,12 @@ pub fn relink(
             let key = crate::incremental::key_of(&name, Some(lib), Some(ordinal));
             let taken = last.objects.binary_search_by_key(&key, |o| o.0).is_ok();
             if now_layout.names[at] != layout.names[at] {
-                if !taken {
-                    if first[at].iter().any(|n| syms.place(n).is_some()) {
-                        return Err(format!(
-                            "{name}: a member not taken names what the image has"
-                        ));
-                    }
-                } else {
+                if taken {
                     renamed.push(at);
+                } else if first[at].iter().any(|n| syms.place(n).is_some()) {
+                    return Err(format!(
+                        "{name}: a member not taken names what the image has"
+                    ));
                 }
             }
             if taken {

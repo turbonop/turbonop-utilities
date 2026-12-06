@@ -1167,6 +1167,47 @@ fn only_vtables_fold_among_data() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// /OPT:ICF compares a function's calls to itself as any other call, by
+/// what they fold to: `a` and `b`, the same bytes, each calling `a` then
+/// `b` (`a` itself first, `b` itself second), fold. (LLVM's traceBitCast
+/// and traceGEP in clang, with and without /DEBUG.)
+#[test]
+fn calls_to_itself_fold_by_class() {
+    let dir = scratch("icf-self");
+    let calls = [0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xC3];
+    // (Symbols 6, 7, 8: main, a, b.)
+    let both = [(1, 7, 4), (6, 8, 4)];
+    let sections = [
+        code(&calls, &both, false),
+        code(&calls, &both, true),
+        code(&calls, &both, true),
+    ];
+    let symbols = [
+        Symbol("main", 0, 1, 0x20, 2),
+        Symbol("a", 0, 2, 0x20, 2),
+        Symbol("b", 0, 3, 0x20, 2),
+    ];
+    std::fs::write(dir.join("o.obj"), coff(&sections, &symbols)).unwrap();
+    let image = run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/OPT:REF,ICF",
+            "o.obj",
+        ],
+    )
+    .expect("links");
+    let code = at_rva(&image, 0x1000, 11).to_vec();
+    assert_eq!(
+        rel32(&code, 0x1000, 1),
+        rel32(&code, 0x1000, 6),
+        "a and b fold"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// link.exe's manifest for `words`' options (an EXE's).
 fn manifest_for(words: &[&str]) -> String {
     let args = args::command_line(words.iter().map(|w| (*w).to_owned()), None, None, &|p| {

@@ -1800,6 +1800,25 @@ pub fn relink(
             last.kept[i].1.clone_from(&kept);
             whole = true;
         }
+        // (A precompiled header compiled again: its signature now, for
+        // the next patch's users.)
+        if let Some(signature) = crate::incremental::pch_signature(object) {
+            match last.pch.iter_mut().find(|p| p.path == file.name) {
+                Some(p) if p.signature == signature => {}
+                Some(p) => {
+                    p.signature = signature;
+                    whole = true;
+                }
+                None => {
+                    last.pch.push(crate::incremental::PchObject {
+                        signature,
+                        path: file.name.clone(),
+                        member: file.library.zip(file.member_ordinal),
+                    });
+                    whole = true;
+                }
+            }
+        }
         let sections = sections_hash(object);
         if let Ok(i) = last.objects.binary_search_by_key(&key, |o| o.0) {
             last.objects[i].1 = stable_id(&[&sections.to_le_bytes(), &kept]);

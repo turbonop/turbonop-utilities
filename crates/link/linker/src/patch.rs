@@ -1642,16 +1642,21 @@ pub fn relink(
             let end = p.rva + p.size.max(sec.size);
             let before = sites_in(p.rva, end);
             let had_sites = was.is_some_and(|w| !sites_in(w.rva, w.rva + w.size.max(1)).is_empty());
-            // (A shrunk initializer table's piece: its sites the first of
-            // those it had, the rest at its freed slots.)
+            // (A shrunk initializer table's piece, in its own place or the
+            // one of its name it had: its sites the first of those it had,
+            // the rest at its freed slots, now null.)
             if was.is_none()
-                && reused.contains(&p.rva)
                 && crate::incremental::is_initializer_piece(sec.name)
+                && sites.len() < before.len()
                 && before.starts_with(&sites)
             {
                 dead_sites.extend(before[sites.len()..].iter().map(|x| x.0));
             } else if sites != before || (was.is_some() && (had_sites || !sites.is_empty())) {
-                return Err(format!("{}: its base relocations moved", r.path));
+                return Err(format!(
+                    "{}: its base relocations moved ({})",
+                    r.path,
+                    String::from_utf8_lossy(sec.name)
+                ));
             }
             if sec.name.starts_with(b".pdata") {
                 let mut buf = vec![0u8; sec.data.len()];

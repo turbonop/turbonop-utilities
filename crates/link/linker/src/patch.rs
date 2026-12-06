@@ -958,24 +958,63 @@ pub fn relink(
             }
         }
         let allowed = refs.may_refer_to_if(i, &names);
-        // (Imports' names it refers to anew or no longer: each one's DLL
-        // imported from by an earlier object, so that the DLLs keep their
-        // order, which the loader loads them in. Their slots in the DLL's
-        // table may change order.)
+        // (Imports' names it refers to anew or no longer: the DLLs keep
+        // their order, which the loader loads them in. A DLL an earlier
+        // object imports from stays where it is. Of those this object is
+        // the first to import from, it must still import from each, none
+        // anew, and refer to them first in the order the image has them:
+        // whether the link orders them by its references or by its
+        // libraries', the same order. Their slots in a DLL's table may
+        // change order.)
         if let Some((_, imports)) = allowed.as_ref().filter(|a| !a.1.is_empty()) {
             let dlls = import_dlls(out, &last)?;
             let me = refs.objects[i].order;
-            for n in imports {
-                let Some(dll) = dlls.iter().find(|d| d.binary_search(n).is_ok()) else {
-                    return Err(format!("{p}: it refers anew to an import the image hasn't"));
-                };
-                if !refs
-                    .objects
+            let earlier = |d: &Vec<crate::incremental::Id>| {
+                refs.objects
                     .iter()
-                    .any(|o| o.order < me && crate::incremental::intersect(&o.names, dll))
-                {
+                    .any(|o| o.order < me && crate::incremental::intersect(&o.names, d))
+            };
+            for n in imports {
+                if !dlls.iter().any(|d| d.binary_search(n).is_ok()) {
+                    return Err(format!("{p}: it refers anew to an import the image hasn't"));
+                }
+            }
+            // (Before: the DLLs it was the first to import from, by its
+            // names then; now, by its names now.)
+            let first_then: Vec<usize> = (0..dlls.len())
+                .filter(|&d| {
+                    !earlier(&dlls[d])
+                        && crate::incremental::intersect(&refs.objects[i].names, &dlls[d])
+                })
+                .collect();
+            let first_now: Vec<usize> = (0..dlls.len())
+                .filter(|&d| !earlier(&dlls[d]) && crate::incremental::intersect(&names, &dlls[d]))
+                .collect();
+            let touched = |d: usize| imports.iter().any(|n| dlls[d].binary_search(n).is_ok());
+            if first_then != first_now {
+                return Err(format!(
+                    "{p}: it refers anew, or no longer, to the first import of a DLL"
+                ));
+            }
+            if first_now.iter().any(|&d| touched(d)) {
+                // (Its first references to them, in its symbols' order.)
+                let mut seen: Vec<usize> = Vec::new();
+                for sym in &object.symbols {
+                    if !matches!(sym.kind, crate::object::SymbolKind::Undefined) {
+                        continue;
+                    }
+                    let id = stable_id(&[sym.name]);
+                    if let Some(&d) = first_now
+                        .iter()
+                        .find(|&&d| dlls[d].binary_search(&id).is_ok())
+                        && !seen.contains(&d)
+                    {
+                        seen.push(d);
+                    }
+                }
+                if seen != first_now {
                     return Err(format!(
-                        "{p}: it refers anew, or no longer, to the first import of a DLL"
+                        "{p}: its first imports of DLLs in another order than the image's"
                     ));
                 }
             }

@@ -2452,15 +2452,17 @@ impl References {
     /// Names it newly refers to are the caller's to find in the image.)
     pub fn may_refer_to(&self, i: usize, names: &[Id]) -> bool {
         self.may_refer_to_if(i, names)
-            .is_some_and(|alone| alone.is_empty())
+            .is_some_and(|(alone, imports)| alone.is_empty() && imports.is_empty())
     }
 
     /// [`References::may_refer_to`], or with names it newly refers to whose
     /// member an earlier object's reference to another of its names pulls
     /// in: those returned, each to be listed by one library only (else a
     /// library searched first would give the name a member the image
-    /// hasn't). `None`: no.
-    pub fn may_refer_to_if(&self, i: usize, names: &[Id]) -> Option<Vec<Id>> {
+    /// hasn't); and the imports' names it refers to anew or no longer,
+    /// each of whose DLLs an earlier object must import from (else the
+    /// DLLs' order would change). `None`: no.
+    pub fn may_refer_to_if(&self, i: usize, names: &[Id]) -> Option<(Vec<Id>, Vec<Id>)> {
         let me = &self.objects[i];
         let was = &me.names;
         let gone = was.iter().filter(|n| names.binary_search(n).is_err());
@@ -2505,26 +2507,34 @@ impl References {
                 .enumerate()
                 .any(|(k, o)| k != i && o.names.binary_search(n).is_ok())
         };
+        let mut imports = Vec::new();
         for n in gone {
-            if !moves_none(n) && !pulled_earlier(n) && !(import(n) && referred_elsewhere(n)) {
+            if moves_none(n) || pulled_earlier(n) {
+                continue;
+            }
+            if !(import(n) && referred_elsewhere(n)) {
                 return None;
             }
+            imports.push(*n);
         }
         let mut alone = Vec::new();
         for n in new {
             if !moves_none(n) {
-                if !pulled_earlier(n) && !import(n) {
+                if pulled_earlier(n) {
+                } else if import(n) {
+                    imports.push(*n);
+                } else {
                     return None;
                 }
                 alone.push(*n);
             }
         }
-        Some(alone)
+        Some((alone, imports))
     }
 }
 
 /// Whether the sorted lists `a` and `b` have a name in common.
-fn intersect(a: &[Id], b: &[Id]) -> bool {
+pub(crate) fn intersect(a: &[Id], b: &[Id]) -> bool {
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
         match a[i].cmp(&b[j]) {
@@ -4475,24 +4485,34 @@ mod tests {
         let mut with_member = refs.clone();
         with_member.members = vec![1, 2, 7, 8];
         with_member.objects.push(member(21, vec![1, 7]));
-        assert_eq!(with_member.may_refer_to_if(1, &[2, 7]), Some(vec![7]));
+        assert_eq!(
+            with_member.may_refer_to_if(1, &[2, 7]),
+            Some((vec![7], vec![]))
+        );
         assert!(!with_member.may_refer_to(1, &[2, 7]));
         assert_eq!(with_member.may_refer_to_if(0, &[1, 2, 3, 7]), None);
         // (8, which no object defines, is an import's, if the image has it:
         // the caller's to check.)
-        assert_eq!(with_member.may_refer_to_if(1, &[2, 8]), Some(vec![8]));
+        assert_eq!(
+            with_member.may_refer_to_if(1, &[2, 8]),
+            Some((vec![8], vec![8]))
+        );
         // (And no longer: object 6 dropping 2, which 5 refers to too.)
-        assert_eq!(with_member.may_refer_to_if(1, &[]), Some(vec![]));
+        assert_eq!(with_member.may_refer_to_if(1, &[]), Some((vec![], vec![])));
         // An import (a member's name no object defines: 9): object 5 may
         // refer to it anew (the caller checks one library lists it, and the
         // image has it); 6 may stop referring to it while 5 still does, but
         // 5 may not stop while nothing else refers to it.
         let mut with_import = with_member.clone();
         with_import.members = vec![1, 2, 7, 8, 9];
-        assert_eq!(with_import.may_refer_to_if(0, &[1, 2, 3, 9]), Some(vec![9]));
+        assert_eq!(
+            with_import.may_refer_to_if(0, &[1, 2, 3, 9]),
+            Some((vec![9], vec![9]))
+        );
         with_import.objects[0].names = vec![1, 2, 3, 9];
         with_import.objects[1].names = vec![2, 9];
-        assert_eq!(with_import.may_refer_to_if(1, &[2]), Some(vec![]));
+        // (5, before it, refers to 9 still: nothing moves, no DLL to check.)
+        assert_eq!(with_import.may_refer_to_if(1, &[2]), Some((vec![], vec![])));
         with_import.objects[1].names = vec![2];
         assert_eq!(with_import.may_refer_to_if(0, &[1, 2, 3]), None);
         crate::ilk::truncate_side(&path);

@@ -567,6 +567,90 @@ fn read_member(library: &str, name: &str, ordinal: u32) -> Result<Object, String
     Object::parse(m.data).map_err(|e| format!("{name}: {e:?}"))
 }
 
+/// The image `out`'s imported DLLs (the import directory's, then the
+/// delay-load one's), each its imports' names' ids (`__imp_X` and `X`, of
+/// those imported by name), sorted; `last` its state (its sections' places
+/// in the file).
+fn import_dlls(
+    out: &std::path::Path,
+    last: &State,
+) -> Result<Vec<Vec<crate::incremental::Id>>, String> {
+    use crate::incremental::stable_id;
+    let b = std::fs::read(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let bad = || "the last image's imports aren't read".to_owned();
+    let u16_at = |at: usize| b.get(at..at + 2).map(|x| u16::from_le_bytes([x[0], x[1]]));
+    let u32_at = |at: usize| {
+        b.get(at..at + 4)
+            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
+    };
+    let u64_at = |at: usize| {
+        b.get(at..at + 8)
+            .map(|x| u64::from_le_bytes(x.try_into().unwrap_or([0; 8])))
+    };
+    // (An RVA's place in the file.)
+    let at = |rva: u32| -> Option<usize> {
+        let s = last
+            .sections
+            .iter()
+            .find(|s| rva >= s.rva && rva < s.rva + s.raw_size.max(1))?;
+        usize::try_from(rva - s.rva + s.file_offset).ok()
+    };
+    let cstr = |rva: u32| -> Option<&[u8]> {
+        let o = at(rva)?;
+        let rest = b.get(o..)?;
+        Some(&rest[..rest.iter().position(|&c| c == 0)?])
+    };
+    let pe = u32_at(0x3C).ok_or_else(bad)? as usize;
+    let opt = pe + 24;
+    let is64 = u16_at(opt).ok_or_else(bad)? == 0x20B;
+    let dirs = opt + if is64 { 112 } else { 96 };
+    // (A lookup table's names, at `rva`.)
+    let names = |rva: u32| -> Option<Vec<crate::incremental::Id>> {
+        let mut out = Vec::new();
+        let mut o = at(rva)?;
+        loop {
+            let (entry, by_ordinal) = if is64 {
+                let e = u64_at(o)?;
+                (e & 0x7FFF_FFFF, e >> 63 != 0)
+            } else {
+                let e = u64::from(u32_at(o)?);
+                (e & 0x7FFF_FFFF, e >> 31 != 0)
+            };
+            if entry == 0 && !by_ordinal {
+                break;
+            }
+            if !by_ordinal {
+                let n = cstr(u32::try_from(entry).ok()? + 2)?;
+                out.push(stable_id(&[n]));
+                out.push(stable_id(&[&[&b"__imp_"[..], n].concat()]));
+            }
+            o += if is64 { 8 } else { 4 };
+        }
+        out.sort_unstable();
+        Some(out)
+    };
+    let mut dlls = Vec::new();
+    // (Import descriptors: 20 bytes, the lookup table's RVA first; delay
+    // ones: 32, its at 16.)
+    for (dir, size, lookup) in [(1usize, 20usize, 0usize), (13, 32, 16)] {
+        let rva = u32_at(dirs + 8 * dir).ok_or_else(bad)?;
+        if rva == 0 {
+            continue;
+        }
+        let mut o = at(rva).ok_or_else(bad)?;
+        loop {
+            let table = u32_at(o + lookup).ok_or_else(bad)?;
+            let name = u32_at(o + if dir == 1 { 12 } else { 4 }).ok_or_else(bad)?;
+            if table == 0 && name == 0 {
+                break;
+            }
+            dlls.push(names(table).ok_or_else(bad)?);
+            o += size;
+        }
+    }
+    Ok(dlls)
+}
+
 /// How many of `libraries` (the state's: path and stamp) list `name` in
 /// their symbol tables.
 fn listed_by(
@@ -834,7 +918,30 @@ pub fn relink(
                 return Err(format!("{p}: a reference to what the last image hadn't"));
             }
         }
-        let alone = refs.may_refer_to_if(i, &names);
+        let allowed = refs.may_refer_to_if(i, &names);
+        // (Imports' names it refers to anew or no longer: each one's DLL
+        // imported from by an earlier object, so that the DLLs keep their
+        // order, which the loader loads them in. Their slots in the DLL's
+        // table may change order.)
+        if let Some((_, imports)) = allowed.as_ref().filter(|a| !a.1.is_empty()) {
+            let dlls = import_dlls(out, &last)?;
+            let me = refs.objects[i].order;
+            for n in imports {
+                let Some(dll) = dlls.iter().find(|d| d.binary_search(n).is_ok()) else {
+                    return Err(format!("{p}: it refers anew to an import the image hasn't"));
+                };
+                if !refs
+                    .objects
+                    .iter()
+                    .any(|o| o.order < me && crate::incremental::intersect(&o.names, dll))
+                {
+                    return Err(format!(
+                        "{p}: it refers anew, or no longer, to the first import of a DLL"
+                    ));
+                }
+            }
+        }
+        let alone = allowed.map(|a| a.0);
         // (Names it newly refers to, whose member is pulled in earlier
         // anyway: each listed by one of the link's libraries only.)
         if let Some(alone) = alone.as_ref().filter(|a| !a.is_empty()) {

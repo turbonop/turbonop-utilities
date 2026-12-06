@@ -25,8 +25,20 @@ pub struct Public {
 
 /// `S_PUB32`'s record for `p`, 4-byte aligned.
 fn public_record(p: &Public) -> Vec<u8> {
-    let len = (2 + 2 + 4 + 4 + 2 + p.name.len() + 1).next_multiple_of(4);
-    let mut r = Vec::with_capacity(len);
+    let mut r = Vec::with_capacity(public_len(p));
+    put_public(p, &mut r);
+    r
+}
+
+/// The length of `p`'s `S_PUB32` record.
+fn public_len(p: &Public) -> usize {
+    (2 + 2 + 4 + 4 + 2 + p.name.len() + 1).next_multiple_of(4)
+}
+
+/// `p`'s `S_PUB32` record, added to `r`.
+fn put_public(p: &Public, r: &mut Vec<u8>) {
+    let len = public_len(p);
+    let start = r.len();
     r.extend_from_slice(
         &u16::try_from(len - 2)
             .expect("a name under 64 KB")
@@ -37,8 +49,7 @@ fn public_record(p: &Public) -> Vec<u8> {
     r.extend_from_slice(&p.offset.to_le_bytes());
     r.extend_from_slice(&p.segment.to_le_bytes());
     r.extend_from_slice(&p.name);
-    r.resize(len, 0);
-    r
+    r.resize(start + len, 0);
 }
 
 /// How many parts the globals are deduplicated in.
@@ -370,12 +381,28 @@ pub fn build(mut publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
             .then(a.segment.cmp(&b.segment))
             .then(a.offset.cmp(&b.offset))
     });
-    let pub_records: Vec<Vec<u8>> = turbonop_par::map(&publics, 4096, public_record);
-    let mut records = Vec::new();
+    // (Their places first, then their records made into stretches of one
+    // buffer at once: not a buffer each, gathered one after another.)
     let mut pub_offsets = Vec::with_capacity(publics.len());
-    for r in &pub_records {
-        pub_offsets.push(u32::try_from(records.len()).expect("under 4 GB"));
-        records.extend_from_slice(r);
+    let mut total = 0usize;
+    for p in &publics {
+        pub_offsets.push(u32::try_from(total).expect("under 4 GB"));
+        total += public_len(p);
+    }
+    const PART: usize = 1 << 14;
+    let parts: Vec<Vec<u8>> = turbonop_par::map_range(publics.len().div_ceil(PART), 1, |k| {
+        let list = &publics[k * PART..((k + 1) * PART).min(publics.len())];
+        let mut r = Vec::with_capacity(list.iter().map(public_len).sum());
+        for p in list {
+            put_public(p, &mut r);
+        }
+        r
+    });
+    let records_len: usize = parts.iter().map(Vec::len).sum();
+    debug_assert_eq!(records_len, total);
+    let mut records = Vec::with_capacity(total);
+    for part in &parts {
+        records.extend_from_slice(part);
     }
     lap("publics sorted and made");
     // Typedefs, constants, and global data (a selectany datum has a record

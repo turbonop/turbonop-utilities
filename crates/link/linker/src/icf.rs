@@ -376,38 +376,55 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         b
     });
     let buckets = turbonop_par::map_range(BUCKETS, 1, |k| {
-        let mut v: Vec<u32> = scattered
+        let mut v: Vec<(Digest, u32)> = scattered
             .iter()
-            .flat_map(|b| b[k].iter().copied())
+            .flat_map(|b| b[k].iter().map(|&i| (digests[i as usize], i)))
             .collect();
-        v.sort_unstable_by_key(|&i| (digests[i as usize], i));
+        v.sort_unstable();
         v
     });
     drop(scattered);
-    let mut order: Vec<u32> = Vec::with_capacity(n);
-    for b in buckets {
-        order.extend(b);
-    }
-    let mut class = vec![0u32; n];
-    // (Each class's end, by its number.)
-    let mut end_of = vec![0u32; n];
-    let mut runs: Vec<(u32, u32)> = Vec::new();
-    let mut at = 0;
-    while at < n {
-        let mut end = at + 1;
-        while end < n && digests[order[end] as usize] == digests[order[at] as usize] {
-            end += 1;
-        }
-        for &i in &order[at..end] {
-            class[i as usize] = crate::n32(at);
-        }
-        end_of[at] = crate::n32(end);
-        if end - at >= 2 {
-            runs.push((crate::n32(at), crate::n32(end)));
-        }
-        at = end;
-    }
     drop(digests);
+    // Each bucket's runs of equal digests (by their places in the order),
+    // found on every core, each bucket's digests beside its candidates.
+    let mut offsets = Vec::with_capacity(BUCKETS);
+    let mut total = 0usize;
+    for b in &buckets {
+        offsets.push(total);
+        total += b.len();
+    }
+    let bucket_runs = turbonop_par::map_range(BUCKETS, 1, |k| {
+        let (v, base) = (&buckets[k], offsets[k]);
+        let mut runs = Vec::new();
+        let mut at = 0;
+        while at < v.len() {
+            let mut end = at + 1;
+            while end < v.len() && v[end].0 == v[at].0 {
+                end += 1;
+            }
+            runs.push((crate::n32(base + at), crate::n32(base + end)));
+            at = end;
+        }
+        runs
+    });
+    let mut order: Vec<u32> = Vec::with_capacity(n);
+    for b in &buckets {
+        order.extend(b.iter().map(|&(_, i)| i));
+    }
+    drop(buckets);
+    let mut class = vec![0u32; n];
+    // (Each class's end, by its number: one past it, for a class of one.)
+    let mut end_of: Vec<u32> = (1..=crate::n32(n)).collect();
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for (a, b) in bucket_runs.into_iter().flatten() {
+        for &i in &order[a as usize..b as usize] {
+            class[i as usize] = a;
+        }
+        end_of[a as usize] = b;
+        if b - a >= 2 {
+            runs.push((a, b));
+        }
+    }
     // Who refers to each candidate (its referrers are
     // `referrers[first[c]..first[c + 1]]`): a class is looked at again only
     // when a candidate one of its members refers to changed class.

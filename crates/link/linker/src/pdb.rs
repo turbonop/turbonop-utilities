@@ -993,8 +993,14 @@ pub fn types_of(
                     .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4")));
                 match pch.get(&sig) {
                     Some(h) => {
-                        let mut recs: Vec<&'static [u8]> =
-                            h.iter().take(count as usize).copied().collect();
+                        // (Its own records only, for one whose header is
+                        // hashed: the header's put first on every core,
+                        // below, not here one object at a time.)
+                        let mut recs: Vec<&'static [u8]> = if pch_hashes.contains_key(&sig) {
+                            Vec::new()
+                        } else {
+                            h.iter().take(count as usize).copied().collect()
+                        };
                         recs.extend_from_slice(&t[1..]);
                         if pch_hashes.contains_key(&sig) {
                             let count = count as usize;
@@ -1056,7 +1062,18 @@ pub fn types_of(
     turbonop_par::for_each_chunk_mut(&mut work, 1, |chunk| {
         for (i, sig, count, recs, out) in chunk.iter_mut() {
             let (i, sig, count) = (*i, *sig, *count);
-            let recs = std::mem::take(recs);
+            let own = std::mem::take(recs);
+            // (A user's records: its header's, then its own; the header's
+            // own source's, the header's alone.)
+            let recs: Vec<&'static [u8]> = if shared_of.get(&sig).is_some_and(|&(f, _)| f == i) {
+                own
+            } else {
+                let head = pch.get(&sig).map_or(&[][..], |h| &h[..count.min(h.len())]);
+                let mut v = Vec::with_capacity(head.len() + own.len());
+                v.extend_from_slice(head);
+                v.extend_from_slice(&own);
+                v
+            };
             let Some(all) = pch_hashes.get(&sig) else {
                 continue;
             };

@@ -104,6 +104,36 @@ the main thread is busy for 1.79 s of the worker's 1.9 s. Of resolve's
 0.74 s, 0.33 s is adding symbols to the table (hash probes that miss the
 cache) and 0.23 s is waiting for library members to be parsed.
 
+### turbonop-lib's compact libraries
+
+The `/Z7` build's 276 libraries (8.13 GiB) were archived again by their
+own archiver commands with turbonop-lib (`tools/turbonop-lib/corpus/pchlib.py
+archive`, 0 errors or warnings): `compact` is 6.40 GiB (21% smaller), and
+`compact pch=` (with the build's 8 PCH objects outside the libraries) is
+4.73 GiB (42% smaller). clang was linked against each set, from the same
+directory, with the libraries' paths changed (2026-12-05, medians of
+three; turbonop-link at the PDB work's head, #247, for /DEBUG; peak
+working set of the linker's processes):
+
+| | /DEBUG | | /DEBUG:NONE | |
+|---|---|---|---|---|
+| | link.exe 14.52 | turbonop-link | link.exe 14.52 | turbonop-link |
+| the build's libraries | 26.7 s, 15.3 GB | 6.4 s, 15.6 GB | 9.9 s, 2.94 GB | 2.03 s, 2.70 GB |
+| `compact` | 23.7 s, 12.0 GB | 6.1 s, 13.2 GB | 9.4 s, 2.86 GB | 1.88 s, 2.58 GB |
+| `compact pch=` | 18.4 s, 8.7 GB | 5.5 s, 10.6 GB | 9.5 s, 2.86 GB | 1.88 s, 2.55 GB |
+
+Compact libraries help where there are types to merge: with /DEBUG,
+`compact pch=` saves turbonop-link 14% of its time and 32% of its working
+set (link.exe 31% and 43%). Without /DEBUG they save 7%: the code is
+nearly all still there, only folded copies and duplicate members fewer.
+An incremental relink after an edit reads only what changed, so the
+libraries matter to it only when one of them is rebuilt.
+
+turbonop-link's images are link.exe's byte for byte against the build's
+libraries (with and without /DEBUG, after #248), but not yet against
+compact ones: one ICF leader among copies in a synthesized member differs
+(TODO.md).
+
 ## What it took
 
 - **A work queue that shuffled instead of working** (#167). The type

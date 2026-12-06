@@ -2141,19 +2141,21 @@ exports (and its x64 import library, byte for byte, and export object),
 delay loading, resources; with `/DEBUG /INCREMENTAL:NO`, the
 same but for the PDB's GUID, age, and name.
 
-- **ICF's leader among copies in turbonop-lib's synthesized members**
-  (found 2026-12-05). Linked against the /Z7 clang build's libraries
-  re-archived `compact` (and `compact pch=`), the image is the same size
-  as link.exe's but one vtable class's leader differs:
-  `??_7FixItOptions`, `??_7ModuleFileExtensionWriter` and
-  `??_7ProgramPointTag` fold in both; turbonop-link keeps the copy first
-  in the image (Writer's, in TestModuleFileExtension.cpp.obj), link.exe
-  the copy in `clangStaticAnalyzerCheckers`' synthesized
-  `turbonop-lib1-ff7ed3e3cab2.obj`, placed much later in .rdata. With the
-  build's own libraries the two agree, so the rule for which copy leads
-  (load order? the COMDAT's selection or symbol in the synthesized
-  member?) needs a fixture. The scripts: `X:\cl\ident-nd.cmd` on the
-  ThreadRipper, maps by `one-map.cmd`, compared by `mapdiff.py`.
+- **ICF's leader among copies with and without `.chks64`** (found
+  2026-12-05, cause found 2026-12-06). link.exe orders the copies of a
+  section `/OPT:ICF` folds by the compiler's section checksums
+  (`.chks64`), and, for a section of an object without one, by a value
+  of its own: identical copies with checksums tie, and the first (as
+  turbonop-link keeps) leads, but between copies with and without one the
+  leader is either (a vtable's: the one without; a large class of unwind
+  data's: the one with). turbonop-lib's synthesized members had none;
+  now they have their givers' (and clang's images against compact
+  libraries are link.exe's, with and without /DEBUG). Still differing:
+  links mixing objects with `.chks64` (cl) and without (clang-cl, the
+  assembler's, turbonop-lib's from givers without), whose leaders
+  turbonop-link would need link.exe's own value to choose as it does.
+  The repro tools (carving objects, moving sections and symbols): on the
+  ThreadRipper in `X:\cl` (`vtreal.cmd`, `carve.py`, `cyc.py`).
 - **Speed and working set, what's left** (2026-12-05; see
   docs/turbonop-link-speed.md):
   - Without /DEBUG (1.75 s for clang; link.exe 9.5 s), the link is

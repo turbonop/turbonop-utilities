@@ -1,48 +1,93 @@
-//! Mapped input bytes touched ahead of their use, on threads of their own:
-//! a page's first touch maps it into the process (a page fault, its cost
-//! in the kernel); touched while symbol resolution leaves most processors
-//! idle, the PDB's type work later finds its objects' types mapped.
+//! Work on mapped inputs done ahead of its use, on threads of their own,
+//! while symbol resolution leaves most processors idle: a page's first
+//! touch maps it into the process (a page fault, its cost in the kernel),
+//! so objects' type records are touched as they load; and a precompiled
+//! header's records hashed (its users' hashing waits for them).
 
 use std::sync::{Arc, Mutex, mpsc};
 
-/// The threads that touch what they're sent; stopped when given up (what
-/// was sent is touched first).
+/// Precompiled headers' records' hashes and flags (see
+/// `turbonop_pdb_write::merge::hash_records`), by signature.
+pub type HeaderHashes = Arc<Mutex<turbonop_hash::Map<u32, Vec<(u128, u8)>>>>;
+
+/// What the threads do.
+enum Job {
+    /// Touch these bytes, a page at a time.
+    Touch(&'static [u8]),
+    /// Hash this `.debug$P` section's records.
+    Header(&'static [u8]),
+}
+
+/// The threads that do what they're sent; stopped when given up (what was
+/// sent is done first).
 pub struct Warm {
-    send: mpsc::Sender<&'static [u8]>,
+    send: mpsc::Sender<Job>,
+    headers: HeaderHashes,
 }
 
 /// A page's size, as the touches step.
 const PAGE: usize = 4096;
 
 impl Warm {
-    /// `threads` threads touching what's sent.
+    /// `threads` threads doing what's sent.
     pub fn start(threads: usize) -> Warm {
-        let (send, take) = mpsc::channel::<&'static [u8]>();
+        let (send, take) = mpsc::channel::<Job>();
         let take = Arc::new(Mutex::new(take));
+        let headers: HeaderHashes = Arc::default();
         for _ in 0..threads.max(1) {
             let take = Arc::clone(&take);
+            let headers = Arc::clone(&headers);
             std::thread::spawn(move || {
                 loop {
                     let next = match take.lock() {
                         Ok(t) => t.recv(),
                         Err(_) => return,
                     };
-                    let Ok(bytes) = next else { return };
-                    let mut sum = 0u8;
-                    for at in (0..bytes.len()).step_by(PAGE) {
-                        sum = sum.wrapping_add(bytes[at]);
+                    match next {
+                        Ok(Job::Touch(bytes)) => {
+                            let mut sum = 0u8;
+                            for at in (0..bytes.len()).step_by(PAGE) {
+                                sum = sum.wrapping_add(bytes[at]);
+                            }
+                            std::hint::black_box(sum);
+                        }
+                        Ok(Job::Header(section)) => {
+                            let recs = crate::pdb::type_records(section);
+                            let Some(sig) = crate::pdb::header_signature(&recs) else {
+                                continue;
+                            };
+                            if let Ok(h) = turbonop_pdb_write::merge::hash_records(&recs)
+                                && let Ok(mut m) = headers.lock()
+                            {
+                                m.insert(sig, h);
+                            }
+                        }
+                        Err(_) => return,
                     }
-                    std::hint::black_box(sum);
                 }
             });
         }
-        Warm { send }
+        Warm { send, headers }
     }
 
     /// `bytes` touched, a page at a time, on the threads.
     pub fn touch(&self, bytes: &'static [u8]) {
         if !bytes.is_empty() {
-            let _ = self.send.send(bytes);
+            let _ = self.send.send(Job::Touch(bytes));
         }
+    }
+
+    /// A precompiled header's `.debug$P` section's records hashed, on the
+    /// threads (see [`Warm::headers`]).
+    pub fn hash_header(&self, section: &'static [u8]) {
+        if !section.is_empty() {
+            let _ = self.send.send(Job::Header(section));
+        }
+    }
+
+    /// The precompiled headers' hashes as they're made (those sent so far,
+    /// once done).
+    pub fn headers(&self) -> HeaderHashes {
+        Arc::clone(&self.headers)
     }
 }

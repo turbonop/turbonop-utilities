@@ -131,8 +131,15 @@ enum ModuleStreamDone {
     Stream(turbonop_pdb_write::module::ModuleStream),
 }
 
+/// A precompiled header's signature: its `.debug$P` records'
+/// `LF_ENDPRECOMP`'s.
+pub(crate) fn header_signature(recs: &[&[u8]]) -> Option<u32> {
+    let end = recs.iter().find(|x| kind_of(x) == 0x0014)?;
+    (end.len() >= 8).then(|| u32::from_le_bytes([end[4], end[5], end[6], end[7]]))
+}
+
 /// The whole records of a `.debug$T` or `.debug$P` section.
-fn type_records(data: &'static [u8]) -> Vec<&'static [u8]> {
+pub(crate) fn type_records(data: &'static [u8]) -> Vec<&'static [u8]> {
     let mut out = Vec::new();
     if data.len() < 4 || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != 4 {
         return out;
@@ -684,7 +691,15 @@ pub fn types(
     ilk: Option<&Arc<Ilk>>,
 ) -> TypeWork {
     let all: Vec<&crate::resolve::File> = r.files.iter().collect();
-    types_of(&all, r.config.time_detail, last_pdb, copied, false, ilk)
+    types_of(
+        &all,
+        r.config.time_detail,
+        last_pdb,
+        copied,
+        false,
+        ilk,
+        &r.header_hashes,
+    )
 }
 
 /// A precompiled header's records' hashes and flags, and whether they were
@@ -700,6 +715,7 @@ pub fn types_of(
     copied: &[bool],
     servers_kept: bool,
     ilk: Option<&Arc<Ilk>>,
+    ahead: &crate::warm::HeaderHashes,
 ) -> TypeWork {
     let mut warnings = Vec::new();
     let n = all.len();
@@ -796,15 +812,28 @@ pub fn types_of(
         .as_ref()
         .map(crate::incremental::load_pch_hashes)
         .unwrap_or_default();
-    let keys: Vec<crate::incremental::Id> =
-        // (Tens of megabytes each: hashed on every core.)
+    // (Their records' hashes, by which the incremental layout keeps them:
+    // tens of megabytes each, hashed on every core. Without an `.ilk`,
+    // which nothing then reads, their signatures.)
+    let keys: Vec<crate::incremental::Id> = if ilk.is_some() {
         sigs.iter()
             .map(|sig| crate::incremental::stable_id_parallel(&pch[sig]))
-            .collect();
+            .collect()
+    } else {
+        sigs.iter()
+            .map(|&sig| crate::incremental::Id::from(sig))
+            .collect()
+    };
     let made: Vec<Option<HeaderHashes>> =
         turbonop_par::map_balanced(&(0..sigs.len()).collect::<Vec<_>>(), 1, |&i| {
-            match cached.get(&keys[i]) {
-                Some(h) => Some((h.clone(), false)),
+            // (Kept from the last link; else hashed while symbols were
+            // resolved; else now.)
+            if let Some(h) = cached.get(&keys[i]) {
+                return Some((h.clone(), false));
+            }
+            let early = ahead.lock().ok().and_then(|m| m.get(&sigs[i]).cloned());
+            match early {
+                Some(h) => Some((h, true)),
                 None => merge::hash_records(&pch[&sigs[i]]).ok().map(|h| (h, true)),
             }
         });
@@ -2536,7 +2565,15 @@ pub fn build_patch(
         pch_users,
         pch_fixed,
         ..
-    } = types_of(files, timing, Some(pdb_path), &copied, true, Some(ilk));
+    } = types_of(
+        files,
+        timing,
+        Some(pdb_path),
+        &copied,
+        true,
+        Some(ilk),
+        &crate::warm::HeaderHashes::default(),
+    );
     let old = last_pdb.ok_or("the last PDB's types aren't known")?;
     let merged = prepared.finish_all();
     // (The precompiled headers' records' indices now, for the next patch:

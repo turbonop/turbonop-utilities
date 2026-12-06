@@ -4546,6 +4546,53 @@ copies, and what it refuses:
   share one copy (it would also fold the local units only code that stays
   reaches). Copying alone needs no names no compiler made.
 
+### The type index member (`types-index`)
+
+With `types-index` (which a COFF `compact` implies; `types-index=off`
+leaves it out), a folded library also holds `tnop-types.obj`: each
+member's CodeView type records hashed as turbonop-link's PDB merge hashes
+them, so that a turbonop-link `/DEBUG` link takes the hashes rather than
+make them again (`crates/symbols/pdb-write/src/type_index.rs`).
+
+It is an ordinary COFF object that every linker can read and none takes
+anything of:
+
+- No symbol of the library's index names it, so a link never loads it.
+  `/WHOLEARCHIVE` loads it (link.exe and lld-link, tested): its one
+  section, `.tntypes`, is `IMAGE_SCN_LNK_REMOVE`, and it has no symbols
+  (an empty symbol table and string table: link.exe reads one), so
+  nothing of it reaches the image. link.exe's images of the indexed
+  libraries are byte-identical to its images of the same libraries
+  without it.
+- It is the library's last member, so turbonop-link finds it by reading
+  the members after the last one the index names, not every member's
+  header.
+- Each entry is keyed by a hash of the bytes of the section it was made
+  of (`.debug$T`; a precompiled header's object's `.debug$P`; a header's
+  user's entry also by its header's). turbonop-link takes an entry only
+  for an object whose section hashes to its key, so an object changed (or
+  replaced by `lib.exe`) since is hashed at link time as ever. A library
+  without the member links as before.
+
+The section begins with the magic `TNTYPES ` and two versions, each a
+little-endian `u32`:
+
+| Field | Meaning | A reader that doesn't know it |
+|---|---|---|
+| format version (1) | the layout of what follows | ignores the member |
+| hashes version | the merge's record hashes (`merge::HASHES_VERSION`) and the section keys' hash, combined; raised whenever either changes | ignores the member, though it can read it |
+
+Then the entries' count and the entries (kind, key, header key, count,
+the 16-byte hashes, the 1-byte flags). A library may hold more than one
+`tnop-types.obj` (a tool writing two versions side by side); turbonop-link
+takes the first it can read. So old and new tools mix both ways: an old
+linker ignores a newer member, a newer linker ignores an older one (and
+hashes as if there were none), and other linkers ignore them all.
+
+The index is written only for libraries that fold; libraries passed
+through unchanged get none yet, nor do the users of precompiled headers
+outside the library (`pch=`).
+
 ## Settings: `compact` and the defaults
 
 With no options nothing is compacted, in every personality and for every
@@ -4559,7 +4606,7 @@ library's format, with the safe defaults of everything else
 
 | Format | `compact` means |
 |---|---|
-| COFF (`lib`, `llvm-lib`) | `fold=identical precomp=library max-members=auto` (the members that save at least 256 KiB each, at most half the library's member count: [2.9](#synthesized-members-to-a-budget-29)) |
+| COFF (`lib`, `llvm-lib`) | `fold=identical precomp=library max-members=auto types-index` (the members that save at least 256 KiB each, at most half the library's member count: [2.9](#synthesized-members-to-a-budget-29); the [type index](#the-type-index-member-types-index)) |
 | ELF (`ar`, `llvm-ar`, `ranlib`, `llvm-ranlib`) | `fold=identical` (`precomp` is CodeView's) |
 | Mach-O (the same, and `libtool`) | `fold=identical`, with `size-guard=on` (off by default for Mach-O). Experimental, and not profitable (the Mach-O corpus's archives folded are 5.0% larger: [7.7](#plain-archiving-by-default-and-its-speed-77)); the size guard writes the plain archive whenever the folded one wouldn't be smaller |
 

@@ -2779,6 +2779,54 @@ pub fn save_server_hashes(
     side.write(&out)
 }
 
+/// The precompiled headers' indices side's first bytes.
+const PCH_INDICES_MAGIC: &[u8; 8] = b"TNPCI001";
+
+/// Writes each precompiled header's records' indices in the PDB `guid`
+/// (by its records' hash; 0 for a record not numbered): its users' records
+/// map to them in the next link that updates that PDB, not looked up.
+pub fn save_pch_indices(
+    side: &Side,
+    guid: [u8; 16],
+    entries: &[(Id, &[u32])],
+) -> std::io::Result<()> {
+    let mut out = PCH_INDICES_MAGIC.to_vec();
+    out.extend_from_slice(&guid);
+    out.extend_from_slice(&crate::n32(entries.len()).to_le_bytes());
+    for (key, list) in entries {
+        out.extend_from_slice(&key.to_le_bytes());
+        out.extend_from_slice(&crate::n32(list.len()).to_le_bytes());
+        for v in *list {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    side.write(&out)
+}
+
+/// The precompiled headers' indices in the PDB `guid` (see
+/// [`save_pch_indices`]); none if they're another PDB's (or none, or
+/// damaged).
+pub fn load_pch_indices(side: &Side, guid: [u8; 16]) -> Map<Id, Vec<u32>> {
+    let read = || -> Option<Map<Id, Vec<u32>>> {
+        let data = side.read()?;
+        let rest = data.strip_prefix(PCH_INDICES_MAGIC)?;
+        let (g, rest) = rest.split_first_chunk::<16>()?;
+        if *g != guid {
+            return None;
+        }
+        let mut r = Reader { data: rest };
+        let mut out = Map::default();
+        for _ in 0..r.u32()? {
+            let key = r.u128()?;
+            let n = r.u32()? as usize;
+            let list = (0..n).map(|_| r.u32()).collect::<Option<Vec<u32>>>()?;
+            out.insert(key, list);
+        }
+        Some(out)
+    };
+    read().unwrap_or_default()
+}
+
 /// The type servers' hashes at `path` (see [`save_server_hashes`]); none
 /// if there are none (or they're damaged).
 pub fn load_server_hashes(side: &Side) -> TypeServers {

@@ -411,7 +411,7 @@ fn an_object_with_its_headers_hashes_kept_merges_as_one_hashed_whole() {
     let prefix = hash_records(&header).unwrap();
     let whole = merge(&[Source::Object(records.clone())], keep_all);
     let kept = prepare_inputs(vec![SourceOrPrehashed::Prehashed(std::sync::Arc::new(
-        Prehashed::with_prefix(records, &prefix),
+        Prehashed::with_prefix(records, &prefix, Vec::new()),
     ))])
     .finish(keep_all);
     assert_eq!(records_of(&kept.types), records_of(&whole.types));

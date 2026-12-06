@@ -366,6 +366,8 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
         order.extend(b);
     }
     let mut class = vec![0u32; n];
+    // (Each class's end, by its number.)
+    let mut end_of = vec![0u32; n];
     let mut runs: Vec<(u32, u32)> = Vec::new();
     let mut at = 0;
     while at < n {
@@ -376,12 +378,36 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
         for &i in &order[at..end] {
             class[i as usize] = crate::n32(at);
         }
+        end_of[at] = crate::n32(end);
         if end - at >= 2 {
             runs.push((crate::n32(at), crate::n32(end)));
         }
         at = end;
     }
     drop(digests);
+    // Who refers to each candidate (its referrers are
+    // `referrers[first[c]..first[c + 1]]`): a class is looked at again only
+    // when a candidate one of its members refers to changed class.
+    let mut first = vec![0u32; n + 1];
+    for e in &edges {
+        for &t in e {
+            first[t as usize + 1] += 1;
+        }
+    }
+    for k in 0..n {
+        first[k + 1] += first[k];
+    }
+    let mut referrers = vec![0u32; first[n] as usize];
+    {
+        let mut next = first.clone();
+        for (i, e) in edges.iter().enumerate() {
+            for &t in e {
+                referrers[next[t as usize] as usize] = crate::n32(i);
+                next[t as usize] += 1;
+            }
+        }
+    }
+    let mut queued = vec![false; n];
     let classed = started.elapsed();
     let mut rounds = 0;
     while !runs.is_empty() {
@@ -425,30 +451,42 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
             let members: Vec<u32> = keyed.into_iter().map(|(_, i)| i).collect();
             (a, b, members, cuts)
         });
-        // A round that splits nothing is the last; otherwise every class of
-        // two or more goes round again (one whose targets split may split).
-        let mut next = Vec::new();
-        let mut any = false;
+        // The classes split; the candidates that changed class (all but
+        // the first part's: it keeps the class's number).
+        let mut moved = Vec::new();
         for (a, b, members, cuts) in split {
             if cuts.is_empty() {
-                next.push((a, b));
                 continue;
             }
-            any = true;
             order[a as usize..b as usize].copy_from_slice(&members);
             let mut start = a;
             for end in cuts.into_iter().chain(std::iter::once(b)) {
                 for &i in &order[start as usize..end as usize] {
                     class[i as usize] = start;
+                    if start != a {
+                        moved.push(i);
+                    }
                 }
-                if end - start >= 2 {
-                    next.push((start, end));
-                }
+                end_of[start as usize] = end;
                 start = end;
             }
         }
-        if !any {
-            break;
+        // Next round, the classes of two or more with a member that refers
+        // to a candidate that changed class (no other can split); none, and
+        // the classes are final.
+        let mut next = Vec::new();
+        for &m in &moved {
+            for &i in &referrers[first[m as usize] as usize..first[m as usize + 1] as usize] {
+                let c = class[i as usize];
+                let end = end_of[c as usize];
+                if end - c >= 2 && !queued[c as usize] {
+                    queued[c as usize] = true;
+                    next.push((c, end));
+                }
+            }
+        }
+        for &(c, _) in &next {
+            queued[c as usize] = false;
         }
         runs = next;
     }

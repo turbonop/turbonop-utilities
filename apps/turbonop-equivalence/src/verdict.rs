@@ -31,9 +31,12 @@ pub enum Omissions {
     /// nothing refers to kept (so that each keeps its index from one link
     /// to the next), and the strings they name in `/names`, only in the
     /// incremental PDB; its source lines (`LF_UDT_MOD_SRC_LINE`) left out
-    /// for now, and so the strings only they name. (A reference to such a
-    /// record instead of the right one is still a difference: in the
-    /// symbols or records that hold it.)
+    /// for now, and so the strings only they name; and a DLL's imports in
+    /// another order (its import address table's slots: their publics
+    /// elsewhere in the same DLL's table). (A reference to such a record
+    /// instead of the right one is still a difference: in the symbols or
+    /// records that hold it.) The DLLs' order is not allowed to differ:
+    /// the loader loads them in that order.
     TurbonopLink,
     /// turbonop-link's, and anything only in the incremental image: what
     /// an incremental link keeps that a full link with /OPT:REF leaves out
@@ -64,6 +67,7 @@ impl Omissions {
             }
             Omissions::TurbonopLink | Omissions::TurbonopLinkKept => {
                 return (matches!(key, "types" | "ids") && line.starts_with("only in b: "))
+                    || (key == "publics" && c.slots_moved.iter().any(|l| l == line))
                     // (`/names` strings matter through what refers to them,
                     // compared by name: checksums, file statics. Source
                     // lines, which name some, are left out for now.)
@@ -222,6 +226,10 @@ struct Context {
     dlls: Vec<String>,
     /// Whether its DLLs are in another order.
     reordered: bool,
+    /// The PDB publics' lines of import address table slots in another
+    /// place in the same DLL's table: a public only in one at the same
+    /// place but for the offset as the other's.
+    slots_moved: Vec<String>,
 }
 
 impl Context {
@@ -256,8 +264,48 @@ impl Context {
             functions,
             dlls,
             reordered: reordered(image),
+            slots_moved: pdb.map(slots_moved).unwrap_or_default(),
         }
     }
+}
+
+/// The publics' lines (see [`Context::slots_moved`]) of `__imp_` names
+/// only in a at one place and only in b at the same place but for its
+/// offset (`at [contribution]+offset`): the same DLL's table.
+fn slots_moved(pdb: &Report) -> Vec<String> {
+    let lines: Vec<&String> = pdb
+        .parts
+        .iter()
+        .filter(|p| p.key == "publics")
+        .flat_map(|p| &p.lines)
+        .collect();
+    // (A line's name and its place without the offset.)
+    let parse = |l: &str, side: &str| -> Option<(String, String)> {
+        let (name, at) = l
+            .strip_prefix(&format!("public only in {side}: "))?
+            .split_once(" at ")?;
+        if !name.starts_with("__imp_") {
+            return None;
+        }
+        let place = at.rsplit_once("]+").map_or(at, |(p, _)| p);
+        Some((name.to_owned(), place.to_owned()))
+    };
+    let a: Vec<((String, String), &String)> = lines
+        .iter()
+        .filter_map(|l| Some((parse(l, "a")?, *l)))
+        .collect();
+    let b: Vec<((String, String), &String)> = lines
+        .iter()
+        .filter_map(|l| Some((parse(l, "b")?, *l)))
+        .collect();
+    let mut out = Vec::new();
+    for (k, la) in &a {
+        if let Some((_, lb)) = b.iter().find(|(kb, _)| kb == k) {
+            out.push((*la).clone());
+            out.push((*lb).clone());
+        }
+    }
+    out
 }
 
 /// Whether the image report notes its DLLs in another order.
@@ -308,7 +356,10 @@ pub fn compare(a: &Path, b: &Path, omit: Omissions) -> Result<Verdict, String> {
         _ => None,
     };
     let c = Context::of(&image, pdb.as_ref().map(|(_, r)| r));
-    if differs(&image, omit, &c) {
+    // (turbonop-link's DLLs in the full link's order: the loader loads
+    // them so. link.exe's incremental links may reorder them.)
+    let order_matters = matches!(omit, Omissions::TurbonopLink | Omissions::TurbonopLinkKept);
+    if differs(&image, omit, &c) || (order_matters && c.reordered) {
         equivalent = false;
         text.push_str(&image.text(&oi));
     }

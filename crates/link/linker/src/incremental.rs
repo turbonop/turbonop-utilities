@@ -464,7 +464,21 @@ pub fn is_plain(name: &[u8], characteristics: u32) -> bool {
 /// thread-local variable (`.tls$`: the template keeps its size, its bytes
 /// copied for each thread and read by no one once nothing refers to them).
 pub fn is_droppable(name: &[u8], characteristics: u32) -> bool {
-    is_plain(name, characteristics) || name == b".tls$"
+    is_plain(name, characteristics) || name == b".tls$" || is_initializer_piece(name)
+}
+
+/// Whether a section named `name` is an object's piece of an initializer
+/// or terminator table (`.CRT$XC*`, `.CRT$XI*`, `.CRT$XP*`, `.CRT$XT*`:
+/// pointers the CRT calls in order, skipping null ones), not one of the
+/// tables' markers (the CRT's `.CRT$XCA`, `.CRT$XCZ`...). A patch may
+/// shrink one in place (or drop it), its freed slots null.
+pub fn is_initializer_piece(name: &[u8]) -> bool {
+    let Some(rest) = name.strip_prefix(b".CRT$X") else {
+        return false;
+    };
+    matches!(rest.first(), Some(b'C' | b'I' | b'P' | b'T'))
+        && rest.len() >= 2
+        && !matches!(&rest[1..], b"A" | b"Z")
 }
 
 /// The external names `object` defines (in a section, or common), each
@@ -2314,7 +2328,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF009";
+const REFS_MAGIC: &[u8; 8] = b"TNREF010";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -2355,6 +2369,11 @@ pub struct ObjectReferences {
     /// data, or a thread-local variable; not a piece of a table the image
     /// reads whole.
     pub plain: Vec<bool>,
+    /// For each section that's a piece of an initializer table (see
+    /// [`is_initializer_piece`]), its name's [`stable_id`] (else 0), in the
+    /// order of `sections`: a patch puts the piece of that name the object
+    /// has now in its place.
+    pub initializers: Vec<Id>,
     pub names: Vec<Id>,
     /// The external names it defines, each one's [`stable_id`], sorted.
     pub defines: Vec<Id>,
@@ -2389,7 +2408,17 @@ impl References {
                     })
                 })
                 .collect();
+            let initializers = sections
+                .iter()
+                .map(|(id, _)| {
+                    index(id)
+                        .map(|i| object.sections[i].name)
+                        .filter(|n| is_initializer_piece(n))
+                        .map_or(0, |n| stable_id(&[n]))
+                })
+                .collect();
             Some(ObjectReferences {
+                initializers,
                 key: object_key(file),
                 order: crate::n32(f),
                 layout,
@@ -2561,11 +2590,22 @@ pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
         out.extend_from_slice(&o.order.to_le_bytes());
         out.extend_from_slice(&o.layout.to_le_bytes());
         out.extend_from_slice(&crate::n32(o.sections.len()).to_le_bytes());
-        for ((((id, l), &k), &p), f) in o.sections.iter().zip(&o.kept).zip(&o.plain).zip(&o.forms) {
+        for (((((id, l), &k), &p), f), &init) in o
+            .sections
+            .iter()
+            .zip(&o.kept)
+            .zip(&o.plain)
+            .zip(&o.forms)
+            .zip(&o.initializers)
+        {
             out.extend_from_slice(&id.to_le_bytes());
             out.extend_from_slice(&l.to_le_bytes());
             out.extend_from_slice(&f.to_le_bytes());
-            out.push(u8::from(k) | u8::from(p) << 1);
+            out.push(u8::from(k) | u8::from(p) << 1 | u8::from(init != 0) << 2);
+            // (An initializer table's piece: its name.)
+            if init != 0 {
+                out.extend_from_slice(&init.to_le_bytes());
+            }
         }
         for list in [&o.names, &o.defines] {
             out.extend_from_slice(&crate::n32(list.len()).to_le_bytes());
@@ -2610,6 +2650,7 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
         let mut kept = Vec::new();
         let mut plain = Vec::new();
         let mut forms = Vec::new();
+        let mut initializers = Vec::new();
         for _ in 0..r.u32()? {
             sections.push((r.u128()?, r.u128()?));
             forms.push(r.u128()?);
@@ -2617,6 +2658,7 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
             r.data = rest;
             kept.push(k & 1 != 0);
             plain.push(k & 2 != 0);
+            initializers.push(if k & 4 != 0 { r.u128()? } else { 0 });
         }
         let n = r.u32()? as usize;
         let names = ids(&mut r, n)?;
@@ -2630,6 +2672,7 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
             forms,
             kept,
             plain,
+            initializers,
             names,
             defines,
         });
@@ -4442,6 +4485,8 @@ mod tests {
             forms: vec![3, 4],
             kept: vec![true, false],
             plain: vec![true, false],
+            // (The second an initializer table's piece: its name kept.)
+            initializers: vec![0, key * 7],
             names,
             defines: vec![key * 1000],
         };

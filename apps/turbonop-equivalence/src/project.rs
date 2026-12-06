@@ -82,6 +82,9 @@ pub struct Unit {
     pub globals: Vec<Global>,
     /// Its thread-locals' numbers.
     pub thread_locals: Vec<u32>,
+    /// Its globals initialized at run time (`seed`'s result, a dynamic
+    /// initializer each: the object's `.CRT$XCU` pointers), by number.
+    pub initializers: Vec<u32>,
     /// Which of [`IMPORTS`] it calls, if any.
     pub import: Option<usize>,
     /// Its class's virtual function's body.
@@ -120,6 +123,8 @@ pub enum Edit {
     GrowGlobal,
     AddThreadLocal,
     RemoveThreadLocal,
+    AddInitializer,
+    RemoveInitializer,
     ToggleImport,
     ChangeClass,
     ChangeString,
@@ -148,6 +153,8 @@ impl Edit {
         Edit::ChangeLayout,
         Edit::AddUnit,
         Edit::RemoveUnit,
+        Edit::AddInitializer,
+        Edit::RemoveInitializer,
     ];
 
     /// How often it's chosen, relative to the others: a developer's loop
@@ -177,6 +184,8 @@ impl Edit {
             Edit::GrowGlobal => "grow-global",
             Edit::AddThreadLocal => "add-thread-local",
             Edit::RemoveThreadLocal => "remove-thread-local",
+            Edit::AddInitializer => "add-initializer",
+            Edit::RemoveInitializer => "remove-initializer",
             Edit::ToggleImport => "toggle-import",
             Edit::ChangeClass => "change-class",
             Edit::ChangeString => "change-string",
@@ -212,6 +221,7 @@ impl Unit {
             functions: Vec::new(),
             globals: Vec::new(),
             thread_locals: Vec::new(),
+            initializers: Vec::new(),
             import: r.one_in(3).then(|| r.below(IMPORTS.len())),
             class_variant: r.number(1000),
             strings: r.number(1000),
@@ -226,6 +236,9 @@ impl Unit {
         }
         for _ in 0..r.below(2) {
             u.add_thread_local();
+        }
+        for _ in 0..r.below(3) {
+            u.add_initializer();
         }
         u
     }
@@ -260,6 +273,11 @@ impl Unit {
         self.thread_locals.push(id);
     }
 
+    fn add_initializer(&mut self) {
+        let id = self.number();
+        self.initializers.push(id);
+    }
+
     /// The unit's source.
     fn source(&self) -> String {
         let k = self.id;
@@ -288,6 +306,9 @@ impl Unit {
         for t in &self.thread_locals {
             let _ = writeln!(s, "thread_local int u{k}_t{t} = {t};");
         }
+        for d in &self.initializers {
+            let _ = writeln!(s, "int u{k}_d{d} = seed({d});");
+        }
         s.push('\n');
         for f in &self.functions {
             self.function(&mut s, f);
@@ -315,6 +336,9 @@ impl Unit {
         }
         for f in &self.functions {
             let _ = writeln!(s, "    r += u{k}_f{}(r & 0xff);", f.id);
+        }
+        for d in &self.initializers {
+            let _ = writeln!(s, "    r += u{k}_d{d};");
         }
         s.push_str("    return r;\n}\n");
         s
@@ -475,6 +499,15 @@ impl Project {
             Edit::RemoveThreadLocal => {
                 let t = r.below(u.thread_locals.len());
                 u.thread_locals.remove(t);
+            }
+            Edit::AddInitializer => u.add_initializer(),
+            Edit::RemoveInitializer if u.initializers.is_empty() => {
+                u.add_initializer();
+                return Edit::AddInitializer;
+            }
+            Edit::RemoveInitializer => {
+                let d = r.below(u.initializers.len());
+                u.initializers.remove(d);
             }
             Edit::ToggleImport => {
                 u.import = match u.import {

@@ -812,6 +812,19 @@ struct Shard {
 type Definitions<'a> =
     turbonop_hash::Map<(u16, &'a [u8]), (std::sync::atomic::AtomicBool, Vec<u32>)>;
 
+/// How many parts [`Definitions`] are made in, each on its own core.
+const DEFINITION_SHARDS: usize = 64;
+
+/// The part of the [`Definitions`] a tag key is in.
+fn definition_shard(class: u16, key: &[u8]) -> usize {
+    let h = key
+        .iter()
+        .fold(u64::from(class) ^ 0x9E37_79B9_7F4A_7C15, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3)
+        });
+    usize::try_from(h % DEFINITION_SHARDS as u64).unwrap_or(0)
+}
+
 /// Merges `sources`' records. `roots` gives what the image refers to (the
 /// symbols' types and ids, each source's indices mapped by the maps it is
 /// given) in parts, as it finds them: types and ids, duplicates and all.
@@ -1259,20 +1272,28 @@ impl Prepared<'_, '_> {
             // is walked once, however many forward references name it.)
             let (defs, found) = turbonop_par::join(
                 || {
+                    // (In parts by key, each part on its own core, each
+                    // key's list in order.)
                     let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {
-                        Some((false, class, key)) => Some((class, key)),
+                        Some((false, class, key)) => {
+                            Some((class, key, definition_shard(class, key)))
+                        }
                         _ => None,
                     });
-                    let mut defs: Definitions<'_> = turbonop_hash::Map::default();
-                    for (g, k) in keys.into_iter().enumerate() {
-                        if let Some(k) = k {
-                            defs.entry(k)
-                                .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
-                                .1
-                                .push(crate::n32(g));
+                    turbonop_par::map_range(DEFINITION_SHARDS, 1, |part| {
+                        let mut defs: Definitions<'_> = turbonop_hash::Map::default();
+                        for (g, k) in keys.iter().enumerate() {
+                            if let Some((class, key, at)) = *k
+                                && at == part
+                            {
+                                defs.entry((class, key))
+                                    .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
+                                    .1
+                                    .push(crate::n32(g));
+                            }
                         }
-                    }
-                    defs
+                        defs
+                    })
                 },
                 || roots(&maps),
             );
@@ -1326,7 +1347,8 @@ impl Prepared<'_, '_> {
                 }
                 if !is_id
                     && let Some((true, class, key)) = tag_key(r)
-                    && let Some((walked, list)) = defs.get(&(class, key))
+                    && let Some((walked, list)) =
+                        defs[definition_shard(class, key)].get(&(class, key))
                     && !walked.swap(true, Ordering::Relaxed)
                 {
                     for &d in list {

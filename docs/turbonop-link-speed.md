@@ -157,6 +157,29 @@ already found in parallel, so an index of them would save little.
 It was built and measured on 2026-12-06, and shelved: see "Tried, and
 not kept" (a type index member).
 
+## Where the working set goes
+
+Measured on 2026-12-06 (clang's /Z7 /DEBUG link against compact
+libraries; a build recording every allocation of 1 MiB or more, with its
+stack, and those live at the highest point; not merged):
+
+- At its highest the link has 4.6 GB live: 2.5 GB in allocations under
+  1 MiB, and the largest of the rest the merge's emitted records
+  (0.43 GB), the image (0.17 GB), the modules' type lookups, the debug
+  sections relocated, the precompiled headers' hashes and the module
+  streams (about 0.15 GB each).
+- Its private memory is 7.2 to 7.8 GB: about 3 GB is memory freed but
+  kept. turbonop-link tells mimalloc never to return it
+  (`turbonop_global_alloc::for_batch_work`), and each parallel step's
+  threads have heaps of their own.
+- Returning it costs more than it saves: with mimalloc's purge delay at
+  its default (10 ms) the peak working set is 10.94 GB against 12.71, but
+  the link takes 7.61 s against 5.90; at 0, 10.12 GB and 8.82 s (medians
+  of five).
+- The PDB merge's per-record state: 59.6 million input records, 7.8
+  million kept. Its bins' hashes are freed shard by shard as they're
+  numbered (#258: 13.34 GB to 12.57).
+
 ## What it took
 
 - **A work queue that shuffled instead of working** (#167). The type
@@ -268,6 +291,15 @@ not kept" (a type index member).
   found these.
 
 ## Tried, and not kept
+
+- **An object's type records packed** (2026-12-06, /DEBUG, branch
+  `merge-packed`, not merged): each record kept as its offset in its
+  section (4 bytes) rather than a slice (16), all 59.6 million of clang's
+  /Z7 link packed, the PDB the same. Not smaller and not faster (peak
+  working set 12.76 GB against 12.67, 6.06 s against 5.76, medians of
+  five): packing took 0.2 s on the types' path, and the memory the slices
+  freed was only taken again by what came after (mimalloc keeps what's
+  freed: see "Where the working set goes").
 
 - **A type index member in compact libraries** (2026-12-06, /DEBUG;
   branch `types-index`, not merged). turbonop-lib wrote `tnop-types.obj`

@@ -1419,52 +1419,65 @@ impl Prepared<'_, '_> {
         } else {
             (kept(&ty, &|_| true), kept(&id, &|_| true))
         };
-        // Source lines of kept UDTs, one each (the first source's).
+        // Source lines of kept UDTs, one each (the first source's): each
+        // id's found in stretches on every core, then the first of each
+        // UDT's kept, in order.
+        const STRETCH: usize = 1 << 14;
+        // (Each one: its UDT, its file's name, its line, its source.)
+        type Found<'f> = Vec<(u32, &'f [u8], u32, u32)>;
+        let found: Vec<Found<'_>> = turbonop_par::map_range(id.len().div_ceil(STRETCH), 1, |c| {
+            let mut out = Vec::new();
+            for (p, _, _) in &id[c * STRETCH..((c + 1) * STRETCH).min(id.len())] {
+                let r = record(p);
+                let kind = u16::from_le_bytes([r[2], r[3]]);
+                if !matches!(kind, 0x1606 | 0x1607) || r.len() < 16 {
+                    continue;
+                }
+                let u32_at = |o: usize| u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
+                let s = p.0 as usize;
+                let Some((false, udt)) = target(s, u32_at(4), false) else {
+                    continue;
+                };
+                if !keep_t[udt as usize] {
+                    continue;
+                }
+                let file: &[u8] = if kind == 0x1606 {
+                    // An LF_STRING_ID: the substring list, then the name.
+                    let src = u32_at(8);
+                    let string = match &sources[s] {
+                        Source::Object(_) | Source::Prefixed { .. } => src
+                            .checked_sub(0x1000)
+                            .and_then(|i| object_record(sources[s], i as usize)),
+                        Source::Pdb { ids, .. } => {
+                            src.checked_sub(0x1000).and_then(|i| ids.get(i as usize))
+                        }
+                        Source::Known { .. } => None,
+                    };
+                    match string {
+                        Some(x) if x.len() > 8 && u16::from_le_bytes([x[2], x[3]]) == 0x1605 => {
+                            let n = &x[8..];
+                            &n[..n.iter().position(|&b| b == 0).unwrap_or(n.len())]
+                        }
+                        _ => continue,
+                    }
+                } else {
+                    match &sources[s] {
+                        Source::Pdb {
+                            names: Some(names), ..
+                        } => names.get(u32_at(8)).unwrap_or_default(),
+                        _ => continue,
+                    }
+                };
+                out.push((udt, file, u32_at(12), p.0));
+            }
+            out
+        });
         let mut lined = vec![false; ty.len()];
         let mut src_lines: Vec<(u32, Vec<u8>, u32, u32)> = Vec::new();
-        for (p, _, _) in &id {
-            let r = record(p);
-            let kind = u16::from_le_bytes([r[2], r[3]]);
-            if !matches!(kind, 0x1606 | 0x1607) || r.len() < 16 {
-                continue;
+        for (udt, file, line, source) in found.into_iter().flatten() {
+            if !std::mem::replace(&mut lined[udt as usize], true) {
+                src_lines.push((udt, file.to_vec(), line, source));
             }
-            let u32_at = |o: usize| u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
-            let s = p.0 as usize;
-            let Some((false, udt)) = target(s, u32_at(4), false) else {
-                continue;
-            };
-            if !keep_t[udt as usize] || lined[udt as usize] {
-                continue;
-            }
-            let file: Vec<u8> = if kind == 0x1606 {
-                // An LF_STRING_ID: the substring list, then the name.
-                let src = u32_at(8);
-                let string = match &sources[s] {
-                    Source::Object(_) | Source::Prefixed { .. } => src
-                        .checked_sub(0x1000)
-                        .and_then(|i| object_record(sources[s], i as usize)),
-                    Source::Pdb { ids, .. } => {
-                        src.checked_sub(0x1000).and_then(|i| ids.get(i as usize))
-                    }
-                    Source::Known { .. } => None,
-                };
-                match string {
-                    Some(x) if x.len() > 8 && u16::from_le_bytes([x[2], x[3]]) == 0x1605 => {
-                        let n = &x[8..];
-                        n[..n.iter().position(|&b| b == 0).unwrap_or(n.len())].to_vec()
-                    }
-                    _ => continue,
-                }
-            } else {
-                match &sources[s] {
-                    Source::Pdb {
-                        names: Some(names), ..
-                    } => names.get(u32_at(8)).unwrap_or_default().to_vec(),
-                    _ => continue,
-                }
-            };
-            lined[udt as usize] = true;
-            src_lines.push((udt, file, u32_at(12), p.0));
         }
         lap("reach: source lines");
         // Renumbered: the kept records, in order.

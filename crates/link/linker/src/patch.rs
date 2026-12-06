@@ -549,6 +549,24 @@ fn read_object(path: &str) -> Result<Object, String> {
     Object::parse(data).map_err(|e| format!("{path}: {e:?}"))
 }
 
+/// The member of library `library` named `name` (`library(member)`, as
+/// its file is), the `ordinal`th of that name, parsed.
+fn read_member(library: &str, name: &str, ordinal: u32) -> Result<Object, String> {
+    let data = crate::inputs::read(std::path::Path::new(library))
+        .map_err(|e| format!("{library}: {e}"))?;
+    let archive =
+        turbonop_archive::Archive::parse(data).map_err(|e| format!("{library}: {e:?}"))?;
+    let ordinals = crate::incremental::member_ordinals(&archive);
+    let m = archive
+        .files()
+        .find(|m| {
+            format!("{library}({})", String::from_utf8_lossy(&m.name)) == name
+                && ordinals.get(&m.header_offset).copied().unwrap_or(0) == ordinal
+        })
+        .ok_or_else(|| format!("{name}: not in its library"))?;
+    Object::parse(m.data).map_err(|e| format!("{name}: {e:?}"))
+}
+
 /// An object on the command line's key in the state (see
 /// `incremental::object_key`): its path, no library, no member.
 fn key_of(path: &str) -> crate::incremental::Id {
@@ -1515,18 +1533,43 @@ pub fn relink(
         let d = t.data;
         if d.len() >= 20 && u16::from_le_bytes([d[6], d[7]]) == 0x1509 {
             let sig = u32::from_le_bytes([d[16], d[17], d[18], d[19]]);
-            let p = last
+            // (A precompiled header compiled again: its object is one of
+            // the changed ones, its types theirs.)
+            if changed
+                .iter()
+                .any(|x| crate::incremental::pch_signature(&x.object) == Some(sig))
+            {
+                continue;
+            }
+            let known = last
                 .pch
                 .iter()
-                .find(|x| x.0 == sig)
-                .map(|x| x.1.clone())
+                .find(|x| x.signature == sig)
                 .ok_or("a precompiled header's object isn't known")?;
+            let p = known.path.clone();
             if !pch.iter().any(|x| x.path == p) && !changed.iter().any(|x| x.path == p) {
+                // (A library member read from its library: by its name and
+                // its place among the members of that name.)
+                let (object, key, library, ordinal) = match known.member {
+                    None => (read_object(&p)?, key_of(&p), None, None),
+                    Some((lib, ordinal)) => {
+                        let (lib_path, _) = last
+                            .libraries
+                            .get(lib as usize)
+                            .ok_or("a precompiled header's library isn't known")?;
+                        (
+                            read_member(lib_path, &p, ordinal)?,
+                            crate::incremental::key_of(&p, Some(lib), Some(ordinal)),
+                            Some(lib),
+                            Some(ordinal),
+                        )
+                    }
+                };
                 pch.push(Read {
-                    object: read_object(&p)?,
-                    key: key_of(&p),
-                    library: None,
-                    ordinal: None,
+                    object,
+                    key,
+                    library,
+                    ordinal,
                     path: p,
                     added: Vec::new(),
                     kept: None,
@@ -1756,6 +1799,25 @@ pub fn relink(
         {
             last.kept[i].1.clone_from(&kept);
             whole = true;
+        }
+        // (A precompiled header compiled again: its signature now, for
+        // the next patch's users.)
+        if let Some(signature) = crate::incremental::pch_signature(object) {
+            match last.pch.iter_mut().find(|p| p.path == file.name) {
+                Some(p) if p.signature == signature => {}
+                Some(p) => {
+                    p.signature = signature;
+                    whole = true;
+                }
+                None => {
+                    last.pch.push(crate::incremental::PchObject {
+                        signature,
+                        path: file.name.clone(),
+                        member: file.library.zip(file.member_ordinal),
+                    });
+                    whole = true;
+                }
+            }
         }
         let sections = sections_hash(object);
         if let Ok(i) = last.objects.binary_search_by_key(&key, |o| o.0) {

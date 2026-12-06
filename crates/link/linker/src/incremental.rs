@@ -20,7 +20,19 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK012";
+const MAGIC: &[u8; 8] = b"TNILK013";
+
+/// A precompiled header's object in the state (see [`State::pch`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PchObject {
+    /// Its `.debug$P`'s signature (its `LF_ENDPRECOMP`'s).
+    pub signature: u32,
+    /// Its file's name: a path, or a library member's `library(member)`.
+    pub path: String,
+    /// A library member's library (its place among the state's) and its
+    /// place among the library's members of its name.
+    pub member: Option<(u32, u32)>,
+}
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,8 +296,9 @@ pub struct State {
     /// Each object's sections the link kept (a COMDAT that lost to another
     /// copy wasn't), by its key, sorted: a byte each.
     pub kept: Vec<(Id, Vec<u8>)>,
-    /// The precompiled headers' objects: each one's signature and path.
-    pub pch: Vec<(u32, String)>,
+    /// The precompiled headers' objects: each one's signature and path
+    /// (a library member's `library(member)`, as its file is named).
+    pub pch: Vec<PchObject>,
     /// The image's file's stamp, once written (last in the file: see
     /// [`set_image_stamp`]).
     pub image: Option<Stamp>,
@@ -1053,31 +1066,48 @@ fn inputs_of(r: &Resolved, started: std::time::SystemTime) -> Vec<(String, Optio
         .collect()
 }
 
-/// The precompiled headers' objects on the command line: each one's
-/// signature (its `.debug$P`'s `LF_ENDPRECOMP`'s) and path.
-fn pch_of(r: &Resolved) -> Vec<(u32, String)> {
+/// The precompiled headers' objects, on the command line or members of
+/// libraries (as LLVM's are): each one's signature (its `.debug$P`'s
+/// `LF_ENDPRECOMP`'s), name, and library and ordinal.
+fn pch_of(r: &Resolved) -> Vec<PchObject> {
     let mut out = Vec::new();
-    for f in r.files.iter().filter(|f| f.library.is_none()) {
+    for f in &r.files {
         let FileKind::Object { object, .. } = &f.kind else {
             continue;
         };
-        for sec in object.sections.iter().filter(|s| s.name == b".debug$P") {
-            // (A signature, then records: each its length, then its kind.)
-            let d = sec.data;
-            let mut at = 4usize;
-            while at + 4 <= d.len() {
-                let len = usize::from(u16::from_le_bytes([d[at], d[at + 1]]));
-                let kind = u16::from_le_bytes([d[at + 2], d[at + 3]]);
-                if kind == 0x0014 && at + 8 <= d.len() {
-                    let sig = u32::from_le_bytes([d[at + 4], d[at + 5], d[at + 6], d[at + 7]]);
-                    out.push((sig, f.name.clone()));
-                    break;
-                }
-                at += 2 + len;
-            }
+        if let Some(signature) = pch_signature(object) {
+            out.push(PchObject {
+                signature,
+                path: f.name.clone(),
+                member: f.library.map(|l| (l, f.member_ordinal.unwrap_or(0))),
+            });
         }
     }
     out
+}
+
+/// A precompiled header's object's signature: its `.debug$P`'s
+/// `LF_ENDPRECOMP`'s (none for another object).
+pub fn pch_signature(object: &crate::object::Object) -> Option<u32> {
+    for sec in object.sections.iter().filter(|s| s.name == b".debug$P") {
+        // (A signature, then records: each its length, then its kind.)
+        let d = sec.data;
+        let mut at = 4usize;
+        while at + 4 <= d.len() {
+            let len = usize::from(u16::from_le_bytes([d[at], d[at + 1]]));
+            let kind = u16::from_le_bytes([d[at + 2], d[at + 3]]);
+            if kind == 0x0014 && at + 8 <= d.len() {
+                return Some(u32::from_le_bytes([
+                    d[at + 4],
+                    d[at + 5],
+                    d[at + 6],
+                    d[at + 7],
+                ]));
+            }
+            at += 2 + len;
+        }
+    }
+    None
 }
 
 /// Each object's types' hash (its `.debug$T`'s contents: see
@@ -2183,9 +2213,14 @@ pub fn encode(s: &State) -> Vec<u8> {
         bytes(&mut out, bits);
     }
     u32s(&mut out, &[crate::n32(s.pch.len())]);
-    for (sig, path) in &s.pch {
-        u32s(&mut out, &[*sig]);
-        bytes(&mut out, path.as_bytes());
+    for p in &s.pch {
+        u32s(&mut out, &[p.signature]);
+        bytes(&mut out, p.path.as_bytes());
+        // (A library member's library and ordinal, after a 1; else a 0.)
+        match p.member {
+            Some((lib, ordinal)) => u32s(&mut out, &[1, lib, ordinal]),
+            None => u32s(&mut out, &[0]),
+        }
     }
     // (The image's stamp last, a fixed size: set once the image is written.)
     stamped(&mut out, s.image);
@@ -3600,9 +3635,18 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
         s.kept.push((key, r.bytes()?.to_vec()));
     }
     for _ in 0..r.u32()? {
-        let sig = r.u32()?;
-        s.pch
-            .push((sig, String::from_utf8(r.bytes()?.to_vec()).ok()?));
+        let signature = r.u32()?;
+        let path = String::from_utf8(r.bytes()?.to_vec()).ok()?;
+        let member = match r.u32()? {
+            0 => None,
+            1 => Some((r.u32()?, r.u32()?)),
+            _ => return None,
+        };
+        s.pch.push(PchObject {
+            signature,
+            path,
+            member,
+        });
     }
     s.image = stamped(&mut r)?;
     // (Written sorted: kept so, but checked.)
@@ -3946,7 +3990,18 @@ mod tests {
             names: vec![],
         }];
         s.kept = vec![(1, vec![1, 0, 1])];
-        s.pch = vec![(0x1234, "pch.obj".to_owned())];
+        s.pch = vec![
+            PchObject {
+                signature: 0x1234,
+                path: "pch.obj".to_owned(),
+                member: None,
+            },
+            PchObject {
+                signature: 0x5678,
+                path: "x.lib(pch.obj)".to_owned(),
+                member: Some((2, 1)),
+            },
+        ];
         s.image = Some([9, 10, 11, 12]);
         let dir = std::env::temp_dir().join(format!("turbonop-ilk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

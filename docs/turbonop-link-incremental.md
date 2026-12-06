@@ -337,7 +337,12 @@ thread-locals, kernel32 imports, a class with a virtual function, and a
 shared struct every unit reads. Its edits are a developer's: functions
 changed, grown, shrunk, added and removed; globals and thread-locals
 added, removed and changed; an import toggled; the struct's layout
-changed; units added and removed.
+changed; units added and removed. With `--pch`, the units are compiled
+with a precompiled header (the shared header, `/Yc` and `/Yu`), its
+object one of the objects or (`--pch library`) the first library's first
+member, as LLVM's builds put theirs: a patch of a `/Yu` library member
+needs its precompiled header's object from its library, and a header
+edit compiles that object again with a new signature.
 
 Until turbonop-link links incrementally, its incremental side is link.exe
 `/INCREMENTAL`. That proves the tester on a real incremental linker: what

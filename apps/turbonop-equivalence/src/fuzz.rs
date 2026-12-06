@@ -26,6 +26,8 @@ pub struct Settings {
     pub librarian: PathBuf,
     /// How a library is updated when a member is compiled again.
     pub library_update: LibraryUpdate,
+    /// Whether the units use a precompiled header, and where its object is.
+    pub pch: Pch,
     /// Where each sequence works (`seq-<seed>`), and failures are kept.
     pub work: PathBuf,
     /// The full link's linker.
@@ -44,6 +46,31 @@ pub struct Settings {
     pub jobs: usize,
     /// Whether a failing sequence is shrunk.
     pub shrink: bool,
+}
+
+/// Whether the units use a precompiled header (`shared.h`, through
+/// `pch.cpp`: `/Yc` for it, `/Yu` for every unit), and where its object
+/// (`pch.obj`, whose `.debug$P` the units' types begin with) goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pch {
+    /// No precompiled header.
+    None,
+    /// Its object linked as one of the objects.
+    Object,
+    /// Its object the first library's first member, as LLVM's builds put
+    /// theirs (an object of its own when there's no library).
+    Library,
+}
+
+impl Pch {
+    pub fn parse(s: &str) -> Option<Pch> {
+        match s {
+            "none" => Some(Pch::None),
+            "object" => Some(Pch::Object),
+            "library" => Some(Pch::Library),
+            _ => None,
+        }
+    }
 }
 
 /// How a library is updated when a member is compiled again.
@@ -561,21 +588,26 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
             None => Edit::AddUnit,
             Some((e, seed)) => project.apply(e, &mut Random::new(seed)),
         };
-        let compiled = write_and_compile(&project, &src, &obj, &s.compile_options)?;
+        let (compiled, pch_compiled) =
+            write_and_compile(&project, &src, &obj, &s.compile_options, s.pch)?;
         let members = project.libraries();
+        // (The precompiled header's object in the first library, if it's
+        // to be and there is one.)
+        let pch_in_library =
+            s.pch == Pch::Library && members.first().is_some_and(|m| !m.is_empty());
         let (libraries, library_members) = update_libraries(
-            &s.librarian,
-            s.library_update,
+            s,
             &members,
             &last_members,
             &compiled,
+            (pch_in_library, pch_compiled),
             &obj,
             &lib,
         )?;
         last_members = members;
         let in_library: std::collections::HashSet<u32> =
             last_members.iter().flatten().copied().collect();
-        let objects = objects(&obj, &in_library)?;
+        let objects = objects(&obj, &in_library, pch_in_library)?;
         let compiled = compiled.len();
         let started = Instant::now();
         let incremental_options: Vec<String> = s
@@ -680,14 +712,20 @@ fn run_plan(s: &Settings, plan: &Plan, dir: &Path) -> Result<Run, String> {
 
 /// Writes the sources whose text changed, and compiles the units among
 /// them (all of them if the header changed); removes what was removed.
-/// Returns the units compiled (their numbers; main is 0).
+/// With a precompiled header (`pch`), `pch.cpp` compiled first (`/Yc`)
+/// when the header changed, and the units with `/Yu`. Returns the units
+/// compiled (their numbers; main is 0), and whether `pch.obj` was.
 fn write_and_compile(
     p: &Project,
     src: &Path,
     obj: &Path,
     options: &[String],
-) -> Result<std::collections::HashSet<u32>, String> {
-    let sources = p.sources();
+    pch: Pch,
+) -> Result<(std::collections::HashSet<u32>, bool), String> {
+    let mut sources = p.sources();
+    if pch != Pch::None {
+        sources.push(("pch.cpp".to_owned(), "#include \"shared.h\"\n".to_owned()));
+    }
     let mut changed_header = false;
     let mut compile = Vec::new();
     for (name, text) in &sources {
@@ -709,6 +747,9 @@ fn write_and_compile(
             .map(|(n, _)| n.clone())
             .collect();
     }
+    // (pch.cpp compiled apart, first.)
+    compile.retain(|n| n != "pch.cpp");
+    let pch_now = pch != Pch::None && (changed_header || !obj.join("pch.obj").exists());
     // What was removed: its source and object.
     let live: std::collections::HashSet<String> = sources.iter().map(|(n, _)| n.clone()).collect();
     for e in std::fs::read_dir(src)
@@ -721,26 +762,47 @@ fn write_and_compile(
             let _ = std::fs::remove_file(obj.join(Path::new(&name).with_extension("obj")));
         }
     }
+    let obj_abs = std::path::absolute(obj).map_err(|e| format!("{}: {e}", obj.display()))?;
+    let pch_file = format!("/Fp{}", obj_abs.join("shared.pch").display());
+    let cl = |files: &[String], extra: &[String]| -> Result<(), String> {
+        let mut c = Command::new("cl");
+        c.current_dir(src)
+            .args([
+                "/c", "/nologo", "/Od", "/Z7", "/RTC1", "/EHsc", "/MDd", "/Brepro", "/MP",
+            ])
+            .args(options)
+            .args(extra)
+            .arg(format!("/Fo{}\\", obj.display()))
+            .args(files);
+        let o = c.output().map_err(|e| format!("cl: {e}"))?;
+        if !o.status.success() {
+            return Err(format!(
+                "cl failed: {}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ));
+        }
+        Ok(())
+    };
+    if pch_now {
+        cl(
+            &["pch.cpp".to_owned()],
+            &["/Ycshared.h".to_owned(), pch_file.clone()],
+        )?;
+    }
     if compile.is_empty() {
-        return Ok(Default::default());
+        return Ok((Default::default(), pch_now));
     }
-    let mut c = Command::new("cl");
-    c.current_dir(src)
-        .args([
-            "/c", "/nologo", "/Od", "/Z7", "/RTC1", "/EHsc", "/MDd", "/Brepro", "/MP",
-        ])
-        .args(options)
-        .arg(format!("/Fo{}\\", obj.display()))
-        .args(&compile);
-    let o = c.output().map_err(|e| format!("cl: {e}"))?;
-    if !o.status.success() {
-        return Err(format!(
-            "cl failed: {}{}",
-            String::from_utf8_lossy(&o.stdout),
-            String::from_utf8_lossy(&o.stderr)
-        ));
-    }
-    Ok(compile.iter().map(|n| unit_number(Path::new(n))).collect())
+    let uses: Vec<String> = if pch == Pch::None {
+        Vec::new()
+    } else {
+        vec!["/Yushared.h".to_owned(), pch_file]
+    };
+    cl(&compile, &uses)?;
+    Ok((
+        compile.iter().map(|n| unit_number(Path::new(n))).collect(),
+        pch_now,
+    ))
 }
 
 /// The unit a source or object file is of (`u3.cpp`, `u3.obj`: 3); main's
@@ -759,11 +821,11 @@ fn unit_number(p: &Path) -> u32 {
 /// alone, its time too; both links see the same files throughout.
 /// Returns the libraries to link, and how many members changed.
 fn update_libraries(
-    librarian: &Path,
-    update: LibraryUpdate,
+    s: &Settings,
     members: &[Vec<u32>],
     last: &[Vec<u32>],
     compiled: &std::collections::HashSet<u32>,
+    (pch_in_library, pch_compiled): (bool, bool),
     obj: &Path,
     lib: &Path,
 ) -> Result<(Vec<PathBuf>, usize), String> {
@@ -779,27 +841,38 @@ fn update_libraries(
             .copied()
             .filter(|u| compiled.contains(u))
             .collect();
-        changed += removed + replaced.len();
+        // (The first library's first member the precompiled header's
+        // object, if it's to be.)
+        let with_pch = l == 0 && pch_in_library;
+        let pch_replaced = with_pch && pch_compiled;
+        changed += removed + replaced.len() + usize::from(pch_replaced);
         if now.is_empty() {
             if path.exists() {
                 std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             }
             continue;
         }
-        let names = |units: &[u32]| {
-            units
-                .iter()
-                .map(|u| format!("u{u}.obj"))
+        let names = |units: &[u32], pch: bool| {
+            pch.then(|| "pch.obj".to_owned())
+                .into_iter()
+                .chain(units.iter().map(|u| format!("u{u}.obj")))
                 .collect::<Vec<_>>()
         };
-        let rebuild = update == LibraryUpdate::Rebuild && !replaced.is_empty();
+        let rebuild =
+            s.library_update == LibraryUpdate::Rebuild && (!replaced.is_empty() || pch_replaced);
         if rebuild || removed > 0 || before.is_empty() || !path.exists() {
             if path.exists() {
                 std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             }
-            archive(librarian, obj, &path, None, &names(now))?;
-        } else if !replaced.is_empty() {
-            archive(librarian, obj, &path, Some(&path), &names(&replaced))?;
+            archive(&s.librarian, obj, &path, None, &names(now, with_pch))?;
+        } else if !replaced.is_empty() || pch_replaced {
+            archive(
+                &s.librarian,
+                obj,
+                &path,
+                Some(&path),
+                &names(&replaced, pch_replaced),
+            )?;
         }
         libraries.push(path);
     }
@@ -836,18 +909,27 @@ fn archive(
     Ok(())
 }
 
-/// The objects linked as themselves (not those of `in_library`), sorted
-/// (main first, then the units by number: the same order for both links).
+/// The objects linked as themselves (not those of `in_library`, nor
+/// `pch.obj` if it's in a library), sorted (main first, then the
+/// precompiled header's, then the units by number: the same order for
+/// both links).
 fn objects(
     obj: &Path,
     in_library: &std::collections::HashSet<u32>,
+    pch_in_library: bool,
 ) -> Result<Vec<PathBuf>, String> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(obj)
         .map_err(|e| format!("{}: {e}", obj.display()))?
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "obj"))
-        .filter(|p| !in_library.contains(&unit_number(p)))
+        .filter(|p| {
+            if p.file_stem().is_some_and(|s| s == "pch") {
+                !pch_in_library
+            } else {
+                !in_library.contains(&unit_number(p))
+            }
+        })
         .collect();
     let key = |p: &PathBuf| {
         let stem = p

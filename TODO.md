@@ -232,11 +232,6 @@ when they're ready. What's left:
   watch, kill and end, from Rust) passes there. The test says which wait
   timed out, the last events, and procupine's stderr; its live part is
   skipped on macOS until that's found and fixed.
-- **"ancestors dimmed" on Windows.** The extension's test of that name
-  failed once on CI's Windows runner (in #54, which touched no
-  Procupine code) and passed on its rerun: a race, likely the view's
-  update and the test's read of it. Again in #241 and #242 (2026-12-05),
-  each passing on its rerun: no longer rare.
 - **The system's CPU on macOS.** In `turbonop-process`'s live
   `cpu_usage` test on CI's macOS runner, the system's CPU share over a
   300 ms busy loop was once 0 (this process's own share was right): the

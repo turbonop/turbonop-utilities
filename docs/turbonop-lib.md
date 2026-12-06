@@ -4574,7 +4574,7 @@ anything of:
   replaced by `lib.exe`) since is hashed at link time as ever. A library
   without the member links as before.
 
-The section begins with the magic `TNTYPES ` and two versions, each a
+The section begins with the magic `TNTYPES\0` and two versions, each a
 little-endian `u32`:
 
 | Field | Meaning | A reader that doesn't know it |
@@ -4582,8 +4582,11 @@ little-endian `u32`:
 | format version (1) | the layout of what follows | ignores the member |
 | hashes version | the merge's record hashes (`merge::HASHES_VERSION`) and the section keys' hash, combined; raised whenever either changes | ignores the member, though it can read it |
 
-Then the entries' count and the entries (kind, key, header key, count,
-the 16-byte hashes, the 1-byte flags). A library may hold more than one
+Then the entries' count; a table of the entries (each 48 bytes: its key,
+its header's key, where its hashes are and how many, its kind), in the
+order of their keys, so that a link looks up each object's by binary
+search and reads only the entries and hashes it uses; then each entry's
+16-byte hashes and 1-byte flags. A library may hold more than one
 `tnop-types.obj` (a tool writing two versions side by side); turbonop-link
 takes the first it can read. So old and new tools mix both ways: an old
 linker ignores a newer member, a newer linker ignores an older one (and

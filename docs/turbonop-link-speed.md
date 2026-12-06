@@ -142,6 +142,19 @@ libraries (with and without /DEBUG, after #248), but not yet against
 compact ones: one ICF leader among copies in a synthesized member differs
 (TODO.md).
 
+What compact libraries could do next (docs/turbonop-link-incremental.md,
+"With turbonop-lib": an index member of work done at archive time) is
+measured now. In clang's /DEBUG link the `/Yu` objects' records are
+hashed for the merge in 16.6 CPU-seconds (about 0.5 s on every core;
+`with_shared_prefix`: 5.1 s finding the records' type indices, 3 to 4 s
+hashing, 3.9 s binning), and the types are the link's critical path: the
+write waits 0.4 s for them. Each record's merge hash (its kind and bytes,
+its indices replaced by their targets' hashes) depends only on its
+object and its precompiled header, so turbonop-lib could store it per
+member. That would save turbonop-link up to about 0.4 to 0.5 s of 6.4 s
+(6 to 8%), and the CPU to other work. Names' hashes for resolve are
+already found in parallel, so an index of them would save little.
+
 ## What it took
 
 - **A work queue that shuffled instead of working** (#167). The type

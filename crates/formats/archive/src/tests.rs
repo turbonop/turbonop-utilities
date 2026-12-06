@@ -86,6 +86,19 @@ fn gnu_archive() {
         b"another_long_name.o"
     );
     assert!(ar.member_at_offset(1).is_none());
+    // (Every member read where it is, as a walk of them all finds it; and
+    // the members from one on.)
+    for m in ar.members() {
+        assert_eq!(ar.member_at_offset(m.header_offset), Some(m));
+    }
+    let from: Vec<Vec<u8>> = ar
+        .members_at(a_at as u64)
+        .map(|m| m.name.into_owned())
+        .collect();
+    assert_eq!(
+        from,
+        [&b"a_very_long_object_name.o"[..], b"another_long_name.o"]
+    );
 }
 
 #[test]

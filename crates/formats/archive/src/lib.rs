@@ -333,9 +333,31 @@ impl<'data> Archive<'data> {
 
     /// Every member, tables included, in order.
     pub fn members(&self) -> impl Iterator<Item = Member<'data>> + 'data {
+        self.members_from(MAGIC.len() as u64, &[])
+    }
+
+    /// The members from the one whose header is at `offset` on, in order
+    /// (none if there's no header there).
+    pub fn members_at(&self, offset: u64) -> impl Iterator<Item = Member<'data>> + 'data {
+        let long_names = if offset < MAGIC.len() as u64 {
+            &[][..]
+        } else {
+            self.long_names()
+        };
+        let offset = offset.max(MAGIC.len() as u64);
+        self.members_from(offset, long_names)
+    }
+
+    /// The members from `offset` on, long names read from `long_names`
+    /// until a long names member is met.
+    fn members_from(
+        &self,
+        offset: u64,
+        long_names: &'data [u8],
+    ) -> impl Iterator<Item = Member<'data>> + 'data {
         let archive = *self;
-        let mut offset = MAGIC.len() as u64;
-        let mut long_names: &'data [u8] = &[];
+        let mut offset = offset;
+        let mut long_names = long_names;
         let mut count = 0usize;
         core::iter::from_fn(move || {
             if count >= MAX_MEMBERS {
@@ -365,9 +387,34 @@ impl<'data> Archive<'data> {
         self.members().filter(|m| m.kind == MemberKind::File)
     }
 
-    /// The member whose header is at `offset` (as symbol tables give).
+    /// The member whose header is at `offset` (as symbol tables give):
+    /// read there, not found by a walk of the members before it.
     pub fn member_at_offset(&self, offset: u64) -> Option<Member<'data>> {
-        self.members().find(|m| m.header_offset == offset)
+        if offset < MAGIC.len() as u64 {
+            return None;
+        }
+        self.member_at(offset, self.long_names())
+    }
+
+    /// The long names member's data (empty if there's none): among the
+    /// tables, which come before the files.
+    fn long_names(&self) -> &'data [u8] {
+        let mut offset = MAGIC.len() as u64;
+        for _ in 0..8 {
+            let Some(m) = self.member_at(offset, &[]) else {
+                break;
+            };
+            match m.kind {
+                MemberKind::LongNames => return m.data,
+                MemberKind::File => break,
+                _ => {}
+            }
+            if m.end() <= offset {
+                break;
+            }
+            offset = m.end();
+        }
+        &[]
     }
 
     fn member_at(&self, offset: u64, long_names: &'data [u8]) -> Option<Member<'data>> {

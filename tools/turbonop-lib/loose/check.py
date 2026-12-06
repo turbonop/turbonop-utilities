@@ -107,7 +107,7 @@ def same_output(original, folded, select_any):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("turbonop-lib")
+    ap.add_argument("turbonop_lib", metavar="turbonop-lib")
     ap.add_argument("--work")
     a = ap.parse_args()
     a.turbonop_lib = os.path.abspath(a.turbonop_lib)

@@ -66,10 +66,21 @@ impl Hash2 {
     }
 }
 
-/// The sections `/OPT:ICF` folds: for each, the section it is folded
-/// into (both as (file, section)). `live` says which sections are in the
+/// What `/OPT:ICF` folds (see [`fold`]).
+#[derive(Default)]
+pub struct Folds {
+    /// Each folded section's leader, the section it is folded into (both
+    /// as (file, section)).
+    pub folded: Map<(u32, u32), (u32, u32)>,
+    /// Each leader's class's largest alignment: the leader's (as link.exe
+    /// places main's unwind data on 8 bytes when handlers.obj's, aligned
+    /// on 8, is folded into it).
+    pub leaders: Map<(u32, u32), u32>,
+}
+
+/// The sections `/OPT:ICF` folds. `live` says which sections are in the
 /// image.
-pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
+pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
     let started = std::time::Instant::now();
     // The candidates, in link order, and each one's associative sections:
     // file by file, in parallel.
@@ -175,7 +186,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
         }
     }
     if candidates.len() < 2 {
-        return Map::default();
+        return Folds::default();
     }
 
     // Where a relocation of file `f` to its symbol `k` goes.
@@ -225,7 +236,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
     let gathered = started.elapsed();
     let parts = turbonop_par::map(&candidates, 64, |&(f, s)| {
         let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
-            return ((0, 0), Vec::new());
+            return ((0, 0), Vec::new(), 1);
         };
         let sec = &object.sections[s as usize];
         let mut h = Hash2::new();
@@ -248,6 +259,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
         let hash_relocations = |h: &mut Hash2,
                                 sec: &crate::object::Section,
                                 own: (u32, u32),
+                                code: bool,
                                 edges: &mut Vec<u32>| {
             h.u64(sec.relocations.len() as u64);
             for rel in sec.relocations {
@@ -262,7 +274,11 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
                     // ReadNoFence64, LLVM's vector<GPUEntry>::_Change_array)
                     // apart from one whose .pdata names a label in it
                     // (`$LN4`, an external function's).
-                    Target::Candidate(c, v) if candidates[c as usize] == own => {
+                    // (But the code's own calls to itself are as any other's,
+                    // by what they fold to, as link.exe sees them: LLVM's
+                    // traceBitCast and traceGEP, identical but for calling
+                    // themselves and each other, fold.)
+                    Target::Candidate(c, v) if candidates[c as usize] == own && !code => {
                         // (And by that symbol's kind: a static one isn't an
                         // external one.)
                         let k = rel.symbol_table_index.get();
@@ -318,7 +334,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
                 }
             }
         };
-        hash_relocations(&mut h, sec, (f, s), &mut edges);
+        hash_relocations(&mut h, sec, (f, s), true, &mut edges);
         // The associative sections (unwind data), in order.
         {
             for &k in kids {
@@ -326,12 +342,19 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
                 h.bytes(kid.name);
                 h.u64(u64::from(kid.size));
                 h.bytes(kid.data);
-                hash_relocations(&mut h, kid, (f, s), &mut edges);
+                hash_relocations(&mut h, kid, (f, s), false, &mut edges);
             }
         }
-        (h.digest(), edges)
+        (h.digest(), edges, sec.alignment())
     });
-    let (digests, edges): (Vec<Digest>, Vec<Vec<u32>>) = parts.into_iter().unzip();
+    let mut digests: Vec<Digest> = Vec::with_capacity(parts.len());
+    let mut edges: Vec<Vec<u32>> = Vec::with_capacity(parts.len());
+    let mut aligns: Vec<u32> = Vec::with_capacity(parts.len());
+    for (d, e, a) in parts {
+        digests.push(d);
+        edges.push(e);
+        aligns.push(a);
+    }
     let hashed = started.elapsed();
 
     // The classes: candidates with the same digest, then split, round by
@@ -353,35 +376,82 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
         b
     });
     let buckets = turbonop_par::map_range(BUCKETS, 1, |k| {
-        let mut v: Vec<u32> = scattered
+        let mut v: Vec<(Digest, u32)> = scattered
             .iter()
-            .flat_map(|b| b[k].iter().copied())
+            .flat_map(|b| b[k].iter().map(|&i| (digests[i as usize], i)))
             .collect();
-        v.sort_unstable_by_key(|&i| (digests[i as usize], i));
+        v.sort_unstable();
         v
     });
     drop(scattered);
-    let mut order: Vec<u32> = Vec::with_capacity(n);
-    for b in buckets {
-        order.extend(b);
-    }
-    let mut class = vec![0u32; n];
-    let mut runs: Vec<(u32, u32)> = Vec::new();
-    let mut at = 0;
-    while at < n {
-        let mut end = at + 1;
-        while end < n && digests[order[end] as usize] == digests[order[at] as usize] {
-            end += 1;
-        }
-        for &i in &order[at..end] {
-            class[i as usize] = crate::n32(at);
-        }
-        if end - at >= 2 {
-            runs.push((crate::n32(at), crate::n32(end)));
-        }
-        at = end;
-    }
     drop(digests);
+    // Each bucket's runs of equal digests (by their places in the order),
+    // found on every core, each bucket's digests beside its candidates.
+    let mut offsets = Vec::with_capacity(BUCKETS);
+    let mut total = 0usize;
+    for b in &buckets {
+        offsets.push(total);
+        total += b.len();
+    }
+    let bucket_runs = turbonop_par::map_range(BUCKETS, 1, |k| {
+        let (v, base) = (&buckets[k], offsets[k]);
+        let mut runs = Vec::new();
+        let mut at = 0;
+        while at < v.len() {
+            let mut end = at + 1;
+            while end < v.len() && v[end].0 == v[at].0 {
+                end += 1;
+            }
+            runs.push((crate::n32(base + at), crate::n32(base + end)));
+            at = end;
+        }
+        runs
+    });
+    let mut order: Vec<u32> = Vec::with_capacity(n);
+    for b in &buckets {
+        order.extend(b.iter().map(|&(_, i)| i));
+    }
+    drop(buckets);
+    let mut class = vec![0u32; n];
+    // (Each class's end, by its number: one past it, for a class of one.)
+    let mut end_of: Vec<u32> = (1..=crate::n32(n)).collect();
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for (a, b) in bucket_runs.into_iter().flatten() {
+        for &i in &order[a as usize..b as usize] {
+            class[i as usize] = a;
+        }
+        end_of[a as usize] = b;
+        if b - a >= 2 {
+            runs.push((a, b));
+        }
+    }
+    // Who refers to each candidate (its referrers are
+    // `referrers[first[c]..first[c + 1]]`): a class is looked at again only
+    // when a candidate one of its members refers to changed class.
+    // (Counted and filled on every core: the order of a candidate's
+    // referrers doesn't matter, only which they are.)
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    let counts: Vec<AtomicU32> = (0..=n).map(|_| AtomicU32::new(0)).collect();
+    turbonop_par::map(&edges, 4096, |e| {
+        for &t in e {
+            counts[t as usize + 1].fetch_add(1, Relaxed);
+        }
+    });
+    let mut first: Vec<u32> = counts.into_iter().map(AtomicU32::into_inner).collect();
+    for k in 0..n {
+        first[k + 1] += first[k];
+    }
+    let next: Vec<AtomicU32> = first[..n].iter().map(|&f| AtomicU32::new(f)).collect();
+    let filled: Vec<AtomicU32> = (0..first[n]).map(|_| AtomicU32::new(0)).collect();
+    turbonop_par::map_range(n, 4096, |i| {
+        for &t in &edges[i] {
+            let at = next[t as usize].fetch_add(1, Relaxed);
+            filled[at as usize].store(crate::n32(i), Relaxed);
+        }
+    });
+    drop(next);
+    let referrers: Vec<u32> = filled.into_iter().map(AtomicU32::into_inner).collect();
+    let mut queued = vec![false; n];
     let classed = started.elapsed();
     let mut rounds = 0;
     while !runs.is_empty() {
@@ -425,30 +495,42 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
             let members: Vec<u32> = keyed.into_iter().map(|(_, i)| i).collect();
             (a, b, members, cuts)
         });
-        // A round that splits nothing is the last; otherwise every class of
-        // two or more goes round again (one whose targets split may split).
-        let mut next = Vec::new();
-        let mut any = false;
+        // The classes split; the candidates that changed class (all but
+        // the first part's: it keeps the class's number).
+        let mut moved = Vec::new();
         for (a, b, members, cuts) in split {
             if cuts.is_empty() {
-                next.push((a, b));
                 continue;
             }
-            any = true;
             order[a as usize..b as usize].copy_from_slice(&members);
             let mut start = a;
             for end in cuts.into_iter().chain(std::iter::once(b)) {
                 for &i in &order[start as usize..end as usize] {
                     class[i as usize] = start;
+                    if start != a {
+                        moved.push(i);
+                    }
                 }
-                if end - start >= 2 {
-                    next.push((start, end));
-                }
+                end_of[start as usize] = end;
                 start = end;
             }
         }
-        if !any {
-            break;
+        // Next round, the classes of two or more with a member that refers
+        // to a candidate that changed class (no other can split); none, and
+        // the classes are final.
+        let mut next = Vec::new();
+        for &m in &moved {
+            for &i in &referrers[first[m as usize] as usize..first[m as usize + 1] as usize] {
+                let c = class[i as usize];
+                let end = end_of[c as usize];
+                if end - c >= 2 && !queued[c as usize] {
+                    queued[c as usize] = true;
+                    next.push((c, end));
+                }
+            }
+        }
+        for &(c, _) in &next {
+            queued[c as usize] = false;
         }
         runs = next;
     }
@@ -477,17 +559,26 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
         }
         at = end;
     }
+    // (And its class's largest alignment.)
     let leaders = turbonop_par::map(&classes, 64, |&(a, b)| {
         let members = &order[a as usize..b as usize];
-        members
+        let leader = members
             .iter()
             .copied()
             .min_by(|&x, &y| (name(x as usize), x).cmp(&(name(y as usize), y)))
-            .unwrap_or(members[0])
+            .unwrap_or(members[0]);
+        let align = members
+            .iter()
+            .map(|&i| aligns[i as usize])
+            .max()
+            .unwrap_or(1);
+        (leader, align)
     });
     let mut folded =
         turbonop_hash::map_with_capacity(classes.iter().map(|&(a, b)| (b - a) as usize).sum());
-    for (&(a, b), leader) in classes.iter().zip(leaders) {
+    let mut leader_aligns = turbonop_hash::map_with_capacity(classes.len());
+    for (&(a, b), (leader, align)) in classes.iter().zip(leaders) {
+        leader_aligns.insert(candidates[leader as usize], align);
         for &i in &order[a as usize..b as usize] {
             if i != leader {
                 folded.insert(candidates[i as usize], candidates[leader as usize]);
@@ -505,5 +596,8 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
             (started.elapsed() - refined).as_secs_f64() * 1e3,
         );
     }
-    folded
+    Folds {
+        folded,
+        leaders: leader_aligns,
+    }
 }

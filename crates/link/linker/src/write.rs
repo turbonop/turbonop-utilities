@@ -171,14 +171,30 @@ pub struct Image<'a> {
 impl<'a> Image<'a> {
     /// The image to write.
     pub fn new(r: &'a Resolved, l: &'a Layout) -> Image<'a> {
+        // (One pass over the chunks for the import address tables and the
+        // linker's own chunks; the thread-local template's from its groups,
+        // not by every input section's name.)
         let mut iat = vec![u32::MAX; l.dlls.len()];
+        let mut delay = turbonop_hash::Map::default();
+        let delays = !l.delay_dlls.is_empty();
         for (i, c) in l.chunks.iter().enumerate() {
-            if let ChunkKind::ImportAddresses(d) = c.kind {
-                iat[d as usize] = crate::n32(i);
+            match c.kind {
+                ChunkKind::Input(..)
+                | ChunkKind::Common(_)
+                | ChunkKind::Thunk(_)
+                | ChunkKind::Empty => {}
+                kind => {
+                    if let ChunkKind::ImportAddresses(d) = kind {
+                        iat[d as usize] = crate::n32(i);
+                    }
+                    if delays {
+                        delay.insert(kind, c.rva);
+                    }
+                }
             }
         }
         let mut tls: Option<(u32, u32)> = None;
-        for c in &l.chunks {
+        let mut add_tls = |c: &crate::layout::Chunk| {
             if let ChunkKind::Input(f, s) = c.kind
                 && let FileKind::Object { object, .. } = &r.files[f as usize].kind
                 && object.sections[s as usize].name.starts_with(b".tls")
@@ -186,18 +202,18 @@ impl<'a> Image<'a> {
                 let (lo, hi) = tls.unwrap_or((u32::MAX, 0));
                 tls = Some((lo.min(c.rva), hi.max(c.rva + c.size.max(1))));
             }
-        }
-        let mut delay = turbonop_hash::Map::default();
-        if !l.delay_dlls.is_empty() {
-            for c in &l.chunks {
-                if !matches!(
-                    c.kind,
-                    ChunkKind::Input(..)
-                        | ChunkKind::Common(_)
-                        | ChunkKind::Thunk(_)
-                        | ChunkKind::Empty
-                ) {
-                    delay.insert(c.kind, c.rva);
+        };
+        if l.sections.iter().all(|s| s.groups.is_empty()) {
+            l.chunks.iter().for_each(&mut add_tls);
+        } else {
+            for (_, chunks) in l
+                .sections
+                .iter()
+                .flat_map(|s| &s.groups)
+                .filter(|(name, _)| name.starts_with(b".tls"))
+            {
+                for &c in chunks {
+                    add_tls(&l.chunks[c as usize]);
                 }
             }
         }
@@ -384,12 +400,18 @@ impl<'a> Image<'a> {
         if self.r.config.fixed {
             return Vec::new();
         }
-        let mut sites = Vec::new();
-        for sec in &self.l.sections {
-            if sec.characteristics & scn::MEM_DISCARDABLE != 0 {
-                continue;
-            }
-            for &c in &sec.chunks {
+        // (The input chunks' sites found on every core, a run of chunks
+        // each, the runs in the image's order.)
+        let chunks: Vec<u32> = self
+            .l
+            .sections
+            .iter()
+            .filter(|sec| sec.characteristics & scn::MEM_DISCARDABLE == 0)
+            .flat_map(|sec| sec.chunks.iter().copied())
+            .collect();
+        let sites = turbonop_par::map_chunks(&chunks, 4096, |run| {
+            let mut sites = Vec::new();
+            for &c in run {
                 let chunk = &self.l.chunks[c as usize];
                 let ChunkKind::Input(f, s) = chunk.kind else {
                     continue;
@@ -409,13 +431,22 @@ impl<'a> Image<'a> {
                     }
                 }
             }
+            sites.sort_unstable();
+            sites
+        });
+        // (Each run sorted, and the runs in the image's order: all sorted,
+        // unless the sections aren't in address order.)
+        let mut sites = sites;
+        if !sites.is_sorted() {
+            sites.sort_unstable();
         }
+        let mut extra = Vec::new();
         // The locally imported symbols' pointers.
         for (&g, &c) in &self.l.local_imports {
             if let Def::LocalImport(t) = self.r.globals[g as usize].def
                 && let Target::Rva(_) = self.global(t)
             {
-                sites.push((self.l.chunks[c as usize].rva, 10));
+                extra.push((self.l.chunks[c as usize].rva, 10));
             }
         }
         // The delay-load address tables (and unload tables): each slot holds
@@ -425,13 +456,28 @@ impl<'a> Image<'a> {
             for kind in [ChunkKind::DelayAddresses(d), ChunkKind::DelayUnload(d)] {
                 if let Some(rva) = self.delay_rva(kind) {
                     for k in 0..dll.imports.len() {
-                        sites.push((rva + 8 * crate::n32(k), 10));
+                        extra.push((rva + 8 * crate::n32(k), 10));
                     }
                 }
             }
         }
-        sites.sort_unstable();
-        sites
+        extra.sort_unstable();
+        if extra.is_empty() {
+            return sites;
+        }
+        // (The few others merged in.)
+        let mut merged = Vec::with_capacity(sites.len() + extra.len());
+        let (mut a, mut b) = (sites.into_iter().peekable(), extra.into_iter().peekable());
+        loop {
+            let next = match (a.peek(), b.peek()) {
+                (Some(x), Some(y)) if x <= y => a.next(),
+                (Some(_) | None, Some(_)) => b.next(),
+                (Some(_), None) => a.next(),
+                (None, None) => break,
+            };
+            merged.extend(next);
+        }
+        merged
     }
 
     /// Writes chunk `c` into `out` (its bytes in the output); returns

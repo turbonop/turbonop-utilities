@@ -65,7 +65,7 @@ def run(cmd, **kw):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("turbonop-lib")
+    ap.add_argument("turbonop_lib", metavar="turbonop-lib")
     ap.add_argument("--work")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--copies", type=int, default=68)

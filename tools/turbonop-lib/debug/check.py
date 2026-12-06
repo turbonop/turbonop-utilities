@@ -80,7 +80,7 @@ def run(args, cwd, env, log):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("turbonop-lib")
+    ap.add_argument("turbonop_lib", metavar="turbonop-lib")
     ap.add_argument("--work")
     ap.add_argument("--options", default="--fold=identical --min-saving=0",
                     help="turbonop-lib's options (--name[=value], given in _LIB_), --stats added")

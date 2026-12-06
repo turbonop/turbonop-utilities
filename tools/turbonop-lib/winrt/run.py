@@ -332,8 +332,8 @@ def same_bytes(a, b):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("turbonop-lib")
-    ap.add_argument("turbonop-link")
+    ap.add_argument("turbonop_lib", metavar="turbonop-lib")
+    ap.add_argument("turbonop_link", metavar="turbonop-link")
     ap.add_argument("hexcavator")
     ap.add_argument("--windows-rs", required=True)
     ap.add_argument("--work", default=r"C:\jm\tmp\turbonop-lib-winrt")

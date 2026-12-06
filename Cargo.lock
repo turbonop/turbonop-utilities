@@ -1308,6 +1308,7 @@ dependencies = [
  "turbonop-moduledef",
  "turbonop-object",
  "turbonop-par",
+ "turbonop-pdb-write",
  "turbonop-verify",
 ]
 

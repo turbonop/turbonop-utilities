@@ -27,7 +27,7 @@
 
 use std::path::{Path, PathBuf};
 
-use turbonop_archive::Archive;
+use turbonop_archive::{Archive, ArchiveSymbol};
 use turbonop_coff_object::import_object::{ImportObject, ImportType};
 use turbonop_hash::{Map, Set};
 
@@ -316,13 +316,34 @@ struct Library {
 /// when the library is added (while other files are read and added),
 /// until a walk of it first needs it.
 struct LibraryIndex {
-    building: Option<std::thread::JoinHandle<turbonop_hash::Names<'static, u64>>>,
+    #[allow(clippy::type_complexity)]
+    building:
+        Option<std::thread::JoinHandle<(turbonop_hash::Names<'static, u64>, Option<TypeIndex>)>>,
     built: std::sync::Arc<turbonop_hash::Names<'static, u64>>,
+    types: Option<std::sync::Arc<TypeIndex>>,
+}
+
+/// A library's type hashes (see `turbonop_pdb_write::type_index`).
+pub type TypeIndex = turbonop_pdb_write::type_index::TypeIndex<'static>;
+
+/// The type index member of `archive`, whose index is `symbols`: past its
+/// last member the index names (the member none names, its last).
+fn type_index_of(
+    archive: Archive<'static>,
+    symbols: &[ArchiveSymbol<'static>],
+) -> Option<TypeIndex> {
+    let last = symbols.iter().map(|s| s.member).max()?;
+    let m = archive
+        .members_at(last)
+        .skip(1)
+        .find(|m| *m.name == *turbonop_pdb_write::type_index::MEMBER_NAME)?;
+    TypeIndex::parse(m.data)
 }
 
 impl LibraryIndex {
-    /// Starts building `archive`'s index.
-    fn start(archive: Archive<'static>) -> LibraryIndex {
+    /// Starts building `archive`'s index (and, for a link with a PDB,
+    /// reading its type index).
+    fn start(archive: Archive<'static>, types: bool) -> LibraryIndex {
         let building = std::thread::spawn(move || {
             let symbols = archive.symbols();
             // (The names hashed on every core; each found in the order
@@ -333,21 +354,34 @@ impl LibraryIndex {
             for (s, &hash) in symbols.iter().zip(&hashes) {
                 index.get_or_insert_with(hash, s.name, || s.member);
             }
-            index
+            let types = if types {
+                type_index_of(archive, &symbols)
+            } else {
+                None
+            };
+            (index, types)
         });
         LibraryIndex {
             building: Some(building),
             built: std::sync::Arc::default(),
+            types: None,
         }
     }
 
     /// The index, once built (waited for).
     fn get(&mut self) -> &std::sync::Arc<turbonop_hash::Names<'static, u64>> {
         if let Some(h) = self.building.take() {
-            self.built =
-                std::sync::Arc::new(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+            let (built, types) = h.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            self.built = std::sync::Arc::new(built);
+            self.types = types.map(std::sync::Arc::new);
         }
         &self.built
+    }
+
+    /// The type index, if the library has one (waited for).
+    fn types(&mut self) -> Option<std::sync::Arc<TypeIndex>> {
+        self.get();
+        self.types.clone()
     }
 }
 
@@ -392,6 +426,9 @@ pub struct Resolved {
     /// Precompiled headers' records' hashes, made while symbols were
     /// resolved (see [`crate::warm`]): some, or all, or none.
     pub header_hashes: crate::warm::HeaderHashes,
+    /// Each library's type index, by its index, if it has one (and the
+    /// link writes a PDB).
+    pub type_indexes: Vec<Option<std::sync::Arc<TypeIndex>>>,
 }
 
 /// Where a `/GL` object was in the link before its code was generated
@@ -1063,7 +1100,7 @@ impl Linker {
             order,
             path,
             archive,
-            index: LibraryIndex::start(archive),
+            index: LibraryIndex::start(archive, self.config.debug != crate::config::Debug::None),
             loaded: Set::default(),
             parsed: Map::default(),
             ordinals: None,
@@ -2452,6 +2489,11 @@ pub fn resolve_with(
     }
     let library_order = l.search_order().into_iter().map(crate::n32).collect();
     let library_paths = l.libraries.iter().map(|lib| lib.path.clone()).collect();
+    let type_indexes = l
+        .libraries
+        .iter_mut()
+        .map(|lib| lib.index.types())
+        .collect();
     Some(Resolved {
         library_paths,
         ltcg: l.generated,
@@ -2473,6 +2515,7 @@ pub fn resolve_with(
             .as_ref()
             .map(crate::warm::Warm::headers)
             .unwrap_or_default(),
+        type_indexes,
     })
 }
 

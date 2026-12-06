@@ -699,6 +699,7 @@ pub fn types(
         false,
         ilk,
         &r.header_hashes,
+        &r.type_indexes,
     )
 }
 
@@ -707,7 +708,10 @@ pub fn types(
 type HeaderHashes = (Vec<(u128, u8)>, bool);
 
 /// [`types`], of the files `all` (a link's, or a patch's changed objects
-/// and their precompiled headers' objects); `timing`: `/TIME+`.
+/// and their precompiled headers' objects); `timing`: `/TIME+`;
+/// `type_indexes`: each library's type index, if it has one (its
+/// objects' records' hashes, made when it was archived: not made again).
+#[allow(clippy::too_many_arguments)]
 pub fn types_of(
     all: &[&crate::resolve::File],
     timing: bool,
@@ -716,7 +720,9 @@ pub fn types_of(
     servers_kept: bool,
     ilk: Option<&Arc<Ilk>>,
     ahead: &crate::warm::HeaderHashes,
+    type_indexes: &[Option<Arc<crate::resolve::TypeIndex>>],
 ) -> TypeWork {
+    use turbonop_pdb_write::type_index::{self, Kind};
     let mut warnings = Vec::new();
     let n = all.len();
     let files: Vec<usize> = (0..n).collect();
@@ -769,28 +775,46 @@ pub fn types_of(
     let mut servers: turbonop_hash::Map<Vec<u8>, usize> = turbonop_hash::Map::default();
     // Precompiled headers by signature: their .debug$P records.
     let mut pch: turbonop_hash::Map<u32, Vec<&'static [u8]>> = turbonop_hash::Map::default();
-    // Each object's .debug$T and .debug$P records, found on every core.
-    let records: Vec<(Records, Records)> = turbonop_par::map_balanced(&files, 1, |&f| {
-        let FileKind::Object { object, .. } = &all[f].kind else {
-            return (Vec::new(), Vec::new());
-        };
-        let find = |name: &[u8]| {
-            object
-                .sections
-                .iter()
-                .find(|s| s.name == name)
-                .map(|s| type_records(s.data))
-                .unwrap_or_default()
-        };
-        // (A copied module's object takes no part: its types aren't read,
-        // but its precompiled header's, which others may need.)
-        if copied.get(f).copied().unwrap_or(false) {
-            return (Vec::new(), find(b".debug$P"));
-        }
-        (find(b".debug$T"), find(b".debug$P"))
-    });
+    // (A library member's type index, if its library has one.)
+    let index_of = |f: usize| -> Option<&crate::resolve::TypeIndex> {
+        type_indexes.get(all[f].library? as usize)?.as_deref()
+    };
+    let any_index = type_indexes.iter().any(Option::is_some);
+    // Each object's .debug$T and .debug$P records, found on every core;
+    // and, with type indexes, their sections' keys (see
+    // `type_index::key`): a library member's .debug$T's, if its library
+    // has one, and every .debug$P's.
+    #[allow(clippy::type_complexity)]
+    let (records, section_keys): (Vec<(Records, Records)>, Vec<(Option<u128>, Option<u128>)>) =
+        turbonop_par::map_balanced(&files, 1, |&f| {
+            let FileKind::Object { object, .. } = &all[f].kind else {
+                return ((Vec::new(), Vec::new()), (None, None));
+            };
+            let section = |name: &[u8]| object.sections.iter().find(|s| s.name == name);
+            let find = |name: &[u8]| {
+                section(name)
+                    .map(|s| type_records(s.data))
+                    .unwrap_or_default()
+            };
+            let p_key = section(b".debug$P")
+                .filter(|_| any_index)
+                .map(|s| type_index::key(s.data));
+            // (A copied module's object takes no part: its types aren't
+            // read, but its precompiled header's, which others may need.)
+            if copied.get(f).copied().unwrap_or(false) {
+                return ((Vec::new(), find(b".debug$P")), (None, p_key));
+            }
+            let t_key = section(b".debug$T")
+                .filter(|_| index_of(f).is_some())
+                .map(|s| type_index::key(s.data));
+            ((find(b".debug$T"), find(b".debug$P")), (t_key, p_key))
+        })
+        .into_iter()
+        .unzip();
     lap("type sources: records found");
-    for (_, p) in &records {
+    // (Each precompiled header's .debug$P's key, by its signature.)
+    let mut header_key: turbonop_hash::Map<u32, u128> = turbonop_hash::Map::default();
+    for ((_, p), &(_, p_key)) in records.iter().zip(&section_keys) {
         if !p.is_empty() {
             let recs = p.clone();
             if let Some(end) = recs.iter().find(|x| kind_of(x) == 0x0014) {
@@ -798,6 +822,9 @@ pub fn types_of(
                 if end.len() >= 8 {
                     let sig = u32::from_le_bytes([end[4], end[5], end[6], end[7]]);
                     pch.insert(sig, recs);
+                    if let Some(k) = p_key {
+                        header_key.insert(sig, k);
+                    }
                 }
             }
         }
@@ -830,6 +857,17 @@ pub fn types_of(
             // resolved; else now.)
             if let Some(h) = cached.get(&keys[i]) {
                 return Some((h.clone(), false));
+            }
+            // (Or as a library's type index has them.)
+            let indexed = header_key.get(&sigs[i]).and_then(|&k| {
+                type_indexes
+                    .iter()
+                    .flatten()
+                    .find_map(|x| x.hashes(Kind::Header, k, 0))
+                    .filter(|h| h.len() == pch[&sigs[i]].len())
+            });
+            if let Some(h) = indexed {
+                return Some((h, true));
             }
             let early = ahead.lock().ok().and_then(|m| m.get(&sigs[i]).cloned());
             match early {
@@ -977,7 +1015,12 @@ pub fn types_of(
     }
     // (Each server kept, with its place among the sources, for its map.)
     let mut servers_now: Vec<(usize, String, crate::incremental::ServerHashes)> = Vec::new();
+    // (The sources whose hashes a library's type index may have: each
+    // one's place, file, and .debug$T's key.)
+    let mut indexed_plain: Vec<(usize, usize, u128)> = Vec::new();
+    let mut indexed_user: turbonop_hash::Map<usize, (usize, u128)> = turbonop_hash::Map::default();
     for (f, (file, (t, p))) in all.iter().zip(records).enumerate() {
+        let t_key = section_keys[f].0;
         let FileKind::Object { .. } = &file.kind else {
             types.push(Types::None);
             continue;
@@ -1048,6 +1091,9 @@ pub fn types_of(
                                 )));
                             }
                             with_prefix.push((sources.len(), sig, count));
+                            if let Some(k) = t_key {
+                                indexed_user.insert(sources.len(), (f, k));
+                            }
                         }
                         sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
                         types.push(Types::Source(sources.len() - 1));
@@ -1062,6 +1108,11 @@ pub fn types_of(
                 }
             }
             _ if !p.is_empty() || !t.is_empty() => {
+                if p.is_empty()
+                    && let Some(k) = t_key
+                {
+                    indexed_plain.push((sources.len(), f, k));
+                }
                 let mut recs = p;
                 recs.extend(t);
                 sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
@@ -1123,6 +1174,21 @@ pub fn types_of(
                 && n == count
                 && let Some(head) = pch_heads.get(&sig)
             {
+                // (Its own records' hashes as its library's type index has
+                // them, if it has them.)
+                let indexed = indexed_user.get(&i).and_then(|&(f, k)| {
+                    let h = index_of(f)?.hashes(Kind::User, k, *header_key.get(&sig)?)?;
+                    (h.len() == own.len()).then_some(h)
+                });
+                if let Some(h) = indexed {
+                    return merge::Prehashed::with_shared_prefix_hashed(
+                        head.clone(),
+                        own,
+                        prefix.len(),
+                        from,
+                        &h,
+                    );
+                }
                 return Some(merge::Prehashed::with_shared_prefix(
                     head.clone(),
                     own,
@@ -1147,6 +1213,42 @@ pub fn types_of(
         if let Some(p) = p {
             sources[i] = SourceOrPrehashed::Prehashed(std::sync::Arc::new(p));
         }
+    }
+    // (The objects whose hashes their libraries' type indexes have: binned
+    // on every core, not hashed. Each one's records moved out: not copied.)
+    #[allow(clippy::type_complexity)]
+    let plain: Vec<(usize, usize, u128, std::sync::Mutex<Vec<&'static [u8]>>)> = indexed_plain
+        .into_iter()
+        .filter_map(|(i, f, k)| match &mut sources[i] {
+            SourceOrPrehashed::Source(Source::Object(recs)) => {
+                Some((i, f, k, std::sync::Mutex::new(std::mem::take(recs))))
+            }
+            _ => None,
+        })
+        .collect();
+    let made = turbonop_par::map_costed(
+        plain.len(),
+        |k| plain[k].3.lock().map_or(0, |r| r.len() as u64),
+        |k| -> SourceOrPrehashed<'static> {
+            let (_, f, key, recs) = &plain[k];
+            let recs = recs
+                .lock()
+                .map(|mut r| std::mem::take(&mut *r))
+                .unwrap_or_default();
+            let hashes = index_of(*f)
+                .and_then(|x| x.hashes(Kind::Plain, *key, 0))
+                .filter(|h| h.len() == recs.len());
+            match hashes {
+                // (As many as its records: it is made.)
+                Some(h) => SourceOrPrehashed::Prehashed(std::sync::Arc::new(
+                    merge::Prehashed::object_hashed(recs, &h).expect("as many hashes as records"),
+                )),
+                None => SourceOrPrehashed::Source(Source::Object(recs)),
+            }
+        },
+    );
+    for ((i, _, _, _), s) in plain.iter().zip(made) {
+        sources[*i] = s;
     }
     lap("type sources");
     let prepared = merge::prepare_inputs(sources);
@@ -2572,6 +2674,7 @@ pub fn build_patch(
         true,
         Some(ilk),
         &crate::warm::HeaderHashes::default(),
+        &[],
     );
     let old = last_pdb.ok_or("the last PDB's types aren't known")?;
     let merged = prepared.finish_all();

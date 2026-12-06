@@ -2141,6 +2141,13 @@ exports (and its x64 import library, byte for byte, and export object),
 delay loading, resources; with `/DEBUG /INCREMENTAL:NO`, the
 same but for the PDB's GUID, age, and name.
 
+- **The PDB's IPI isn't the same from one link to the next** (seen on a
+  /Z7 link of clang, 2026-12-05): about 49,000 `LF_UDT_MOD_SRC_LINE`
+  records' module field is 0 in one link and 1 in the next, the same
+  inputs. Each kept UDT's source line is "the first source's"
+  (`merge.rs`, `src_lines`), and `pdb.rs` takes the module from that
+  source (0: a source of no module). Find what makes the source differ
+  between runs. TPI and the other streams are the same.
 - **Not yet, for native x64 images:** delay loading on other machines;
   `/GUARD:XFG`; `/MAPINFO`'s
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), the "Creating
